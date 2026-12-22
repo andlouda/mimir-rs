@@ -525,6 +525,8 @@ impl CoreClient for FakeCore {
                                     session: name.clone(),
                                     program: None,
                                     age_seconds: None,
+                                    directory: None,
+                                    attached: false,
                                 })
                         })
                         .collect()
@@ -14433,6 +14435,8 @@ fn a_session_without_a_pane_says_what_runs_in_it_and_since_when(cx: &mut TestApp
         program: Some("claude".to_owned()),
         // Five minutes short of four hours.
         age_seconds: Some(4 * 3_600 - 300),
+        directory: None,
+        attached: false,
     }];
     build_box_without_a_pane(&mut setup);
 
@@ -14461,6 +14465,52 @@ fn a_session_without_a_pane_says_what_runs_in_it_and_since_when(cx: &mut TestApp
         },
     );
     assert!(!format!("{carried:?}").contains("claude"), "{carried:?}");
+}
+
+#[gpui::test]
+fn a_session_without_a_pane_says_where_it_works_and_that_it_is_connected_elsewhere(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    *setup.core.about.borrow_mut() = vec![SessionOnHost {
+        session: WITHOUT_PANE.to_owned(),
+        program: None,
+        age_seconds: None,
+        directory: Some("~/src/mimir".to_owned()),
+        attached: true,
+    }];
+    build_box_without_a_pane(&mut setup);
+
+    let said = session_text_of(&mut setup, &build_box().id, WITHOUT_PANE);
+    assert_eq!(said, "no pane \u{b7} connected elsewhere \u{b7} ~/src/mimir");
+    // A client is told the name alone.
+    let carried = carry(
+        &mut setup,
+        Tool::ListHostSessions {
+            profile: build_box().id,
+        },
+    );
+    let carried = format!("{carried:?}");
+    assert!(!carried.contains("src/mimir"), "{carried}");
+    assert!(!carried.contains("elsewhere"), "{carried}");
+}
+
+#[gpui::test]
+fn a_directory_from_the_host_that_the_window_would_not_show_is_not_shown(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    // Something no core lets through: a character that turns the direction
+    // of writing.
+    *setup.core.about.borrow_mut() = vec![SessionOnHost {
+        session: WITHOUT_PANE.to_owned(),
+        program: Some("claude".to_owned()),
+        age_seconds: None,
+        directory: Some("~/src/\u{202e}mimir".to_owned()),
+        attached: false,
+    }];
+    build_box_without_a_pane(&mut setup);
+
+    let said = session_text_of(&mut setup, &build_box().id, WITHOUT_PANE);
+    assert_eq!(said, "claude \u{b7} no pane");
 }
 
 #[gpui::test]
@@ -17310,4 +17360,202 @@ fn a_session_of_this_machine_without_a_pane_says_what_runs_in_it_and_since_when(
         },
     );
     assert!(!format!("{carried:?}").contains("claude"), "{carried:?}");
+}
+
+// Own shell settings at the pane (`docs/SPEC.md`, "Panes", "Eigene
+// Shell-Einstellungen am Pane").
+
+/// The build box with this start of the shell.
+fn build_box_with(shell: mimir_proto::ssh::SshShell) -> SshProfile {
+    SshProfile {
+        shell,
+        ..build_box()
+    }
+}
+
+/// The words of the tags in the header of a pane.
+fn header_words(setup: &mut Setup, pane: u64) -> Vec<String> {
+    header_tags_of(setup, pane)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect()
+}
+
+/// The host says that pane 3 is in a new session of its own.
+fn in_a_new_session(setup: &mut Setup) {
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: false,
+    });
+}
+
+#[gpui::test]
+fn a_pane_whose_shell_started_with_own_or_clean_settings_says_so_quietly_in_its_header(
+    cx: &mut TestAppContext,
+) {
+    use mimir_proto::ssh::SshShell;
+    for (shell, word) in [(SshShell::Own, "own shell"), (SshShell::Clean, "clean shell")] {
+        let mut setup = open_two(cx);
+        connect_to(&mut setup, build_box_with(shell));
+        // Before the host said that the shell is there, nothing is said.
+        assert!(!header_words(&mut setup, 3).iter().any(|tag| tag == word));
+
+        in_a_new_session(&mut setup);
+
+        let tags = header_tags_of(&mut setup, 3);
+        let tag = tags
+            .iter()
+            .find(|(text, _)| text == word)
+            .unwrap_or_else(|| panic!("{word} in {tags:?}"));
+        assert_eq!(tag.1, mimir_ui::tags::TagLook::Quiet);
+        // It is the header's: the row of the sidebar does not carry it.
+        assert!(!row_tags(&mut setup, 3).iter().any(|tag| tag == word));
+        // A pane of this machine has none.
+        assert!(header_words(&mut setup, 1).is_empty());
+    }
+
+    // The host's own start says nothing, in a session or without one.
+    let mut setup = open_two(cx);
+    connect_to(&mut setup, build_box_with(SshShell::Host));
+    in_a_new_session(&mut setup);
+    assert!(!header_words(&mut setup, 3)
+        .iter()
+        .any(|tag| tag == "own shell" || tag == "clean shell"));
+}
+
+#[gpui::test]
+fn a_shell_without_a_session_says_how_it_started_too(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to(
+        &mut setup,
+        build_box_with(mimir_proto::ssh::SshShell::Own),
+    );
+
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        session: None,
+        resumed: false,
+    });
+
+    assert!(header_words(&mut setup, 3).iter().any(|tag| tag == "own shell"));
+}
+
+#[gpui::test]
+fn a_session_taken_up_says_nothing_of_its_shell_and_a_changed_profile_changes_no_tag(
+    cx: &mut TestAppContext,
+) {
+    use mimir_proto::ssh::SshShell;
+    // A session that was there keeps the shell it had: Mimir does not know
+    // how that one started.
+    let mut setup = open_two(cx);
+    connect_to(&mut setup, build_box_with(SshShell::Own));
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: true,
+    });
+    assert!(!header_words(&mut setup, 3).iter().any(|tag| tag == "own shell"));
+
+    // What counts is how the shell started: a profile changed afterwards
+    // changes nothing at the pane.
+    let mut setup = open_two(cx);
+    connect_to(&mut setup, build_box_with(SshShell::Own));
+    in_a_new_session(&mut setup);
+    assert!(header_words(&mut setup, 3).iter().any(|tag| tag == "own shell"));
+    *setup.core.profiles.borrow_mut() = vec![build_box_with(SshShell::Clean)];
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.load_profiles(window, cx)
+        });
+    setup.cx.run_until_parked();
+    let words = header_words(&mut setup, 3);
+    assert!(words.iter().any(|tag| tag == "own shell"), "{words:?}");
+    assert!(!words.iter().any(|tag| tag == "clean shell"), "{words:?}");
+
+    // A pane that goes takes its tag along.
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+    assert!(header_words(&mut setup, 3).is_empty());
+}
+
+#[gpui::test]
+fn the_shell_tag_gives_way_before_server_and_the_name_at_text_sizes_12_and_20(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    connect_to(
+        &mut setup,
+        SshProfile {
+            shell: mimir_proto::ssh::SshShell::Own,
+            ..mail_server()
+        },
+    );
+    in_a_new_session(&mut setup);
+    assert_eq!(isolated(&mut setup), [3]);
+
+    for pixels in [12, 20] {
+        let text = mimir_ui::theme::TextSize::from_pixels(pixels).expect("a step");
+        setup
+            .workspace
+            .update_in(setup.cx, |workspace, window, cx| {
+                workspace.set_text_size(text, window, cx)
+            });
+        setup.cx.simulate_resize(size(px(1800.), px(700.)));
+        redraw(&mut setup);
+        let wanted = header_words(&mut setup, 3);
+        assert_eq!(
+            wanted.first().map(String::as_str),
+            Some(SERVER_TAG),
+            "text size {pixels}"
+        );
+        assert_eq!(
+            wanted.last().map(String::as_str),
+            Some("own shell"),
+            "text size {pixels}"
+        );
+
+        let mut server_alone = false;
+        for width in (200..=1800).rev().step_by(20) {
+            setup.cx.simulate_resize(size(px(width as f32), px(700.)));
+            redraw(&mut setup);
+            let shown = header_words(&mut setup, 3);
+            let at = format!("{width} px, text size {pixels}");
+            // Whole tags from the front: the shell goes before "Server"
+            // and every tag before it.
+            assert!(wanted.starts_with(&shown), "{shown:?} at {at}");
+            server_alone |= !shown.is_empty() && !shown.iter().any(|tag| tag == "own shell");
+            // The name says "isolated" wherever it is named, at every
+            // width: it gives way last.
+            let heading = setup.workspace.read_with(setup.cx, |workspace, _| {
+                workspace.pane_heading(PaneId(3))
+            });
+            assert!(
+                heading.as_deref().is_some_and(|name| name.contains("isolated")),
+                "{heading:?} at {at}"
+            );
+            // Drawn as counted, inside the header.
+            let header = setup.header_bounds(3);
+            const CHIPS: [&str; 6] = [
+                "pane-tag-3-0",
+                "pane-tag-3-1",
+                "pane-tag-3-2",
+                "pane-tag-3-3",
+                "pane-tag-3-4",
+                "pane-tag-3-5",
+            ];
+            for (place, chip) in CHIPS.into_iter().enumerate() {
+                let drawn = setup.cx.debug_bounds(chip);
+                assert_eq!(drawn.is_some(), place < shown.len(), "{chip} at {at}");
+                if let Some(drawn) = drawn {
+                    assert!(drawn.left() >= header.left() - px(0.5), "{chip} at {at}");
+                    assert!(drawn.right() <= header.right() + px(0.5), "{chip} at {at}");
+                }
+            }
+        }
+        assert!(
+            server_alone,
+            "at some width \"Server\" stands and the shell has given way, text size {pixels}"
+        );
+    }
 }

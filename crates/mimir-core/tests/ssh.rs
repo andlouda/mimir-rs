@@ -1428,6 +1428,110 @@ async fn a_session_on_the_host_outlives_the_connection_and_is_taken_up_again() {
     assert_eq!(server.logins(), 2);
 }
 
+/// Waits until tmux on the "host" says that the pane of the session is
+/// this wide.
+async fn pane_on_host_is_wide(server: &Server, session: &str, columns: u16) {
+    let target = format!("={session}:");
+    let waiting = async {
+        loop {
+            let told = Command::new("tmux")
+                .args(["-L", "mimir", "-f", "/dev/null", "display-message", "-p"])
+                .args(["-t", &target, "#{pane_width}"])
+                .env("TMUX_TMPDIR", server.path("tmux"))
+                .env_remove("TMUX")
+                .output()
+                .expect("tmux runs");
+            if String::from_utf8_lossy(&told.stdout).trim() == columns.to_string() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(PATIENCE, waiting)
+        .await
+        .unwrap_or_else(|_| panic!("the pane never became {columns} wide"));
+}
+
+#[tokio::test]
+async fn a_session_on_the_host_comes_back_whole_after_its_width_changed() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let host = server.host();
+    connect(&host).await;
+    // A long line in the history and one on the screen, with more lines
+    // than the screen has between them; the program then only waits.
+    let script = "stty -echo; echo pid:$$.; seq -s '' 1 80; seq 1 300; seq -s '' 1 80; \
+                  printf 'first> '; exec sleep 600";
+    let mut session = host
+        .open(in_session("mimir-t-w", script))
+        .expect("the session starts");
+    let started = output_until(&mut session, "first> ").await;
+    let pid = printed_pid(&started);
+
+    // Narrower, and wider again.
+    for columns in [40, 120] {
+        session.resize(PtySize { columns, rows: 30 }).unwrap();
+        pane_on_host_is_wide(&server, "mimir-t-w", columns).await;
+    }
+    session.leave();
+
+    // Taken up again at the width of the pane, over the same connection.
+    let mut again = host
+        .open(in_session("mimir-t-w", "echo a-new-program"))
+        .expect("the session is entered");
+    let mut terminal = mimir_term::Terminal::new(usize::from(SIZE.columns), 30, 10_000);
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !terminal.all_text().ends_with("first>") {
+        match tokio::time::timeout_at(deadline, again.events.recv()).await {
+            Ok(Some(PtyEvent::Output(bytes))) => terminal.feed(&bytes),
+            other => panic!(
+                "waiting for the earlier output, got {other:?}; shown:\n{}",
+                terminal.all_text()
+            ),
+        }
+    }
+
+    // Every line once and in its order, each long line one line, wrapped
+    // anew at the width of the pane.
+    let long: String = (1..=80).map(|number| number.to_string()).collect();
+    let lines: Vec<String> = (1..=300).map(|number| number.to_string()).collect();
+    let earlier = format!("pid:{pid}.\n{long}\n{}\n{long}\nfirst>", lines.join("\n"));
+    let shown = terminal.all_text();
+    assert!(
+        shown.ends_with(&earlier),
+        "the history is not whole after the width changed:\n{shown}"
+    );
+    assert!(!shown.contains("a-new-program"), "{shown}");
+    let top = -(terminal.history_size() as i32);
+    let rows: Vec<i32> = (top..terminal.screen_lines() as i32)
+        .filter(|row| terminal.row_text(*row).starts_with("123456789101112"))
+        .collect();
+    assert_eq!(rows.len(), 2, "both long lines start a row");
+    for row in rows {
+        assert_eq!(terminal.row_text(row), long[..100], "row {row}");
+        assert!(terminal.row_wraps(row), "row {row} wraps softly");
+        assert_eq!(terminal.row_text(row + 1), long[100..], "row {}", row + 1);
+    }
+
+    again.leave();
+    host.end_session("mimir-t-w").await.unwrap();
+    assert_eq!(server.logins(), 1);
+}
+
+/// The number in `pid:<number>.`, which the scripts print first.
+fn printed_pid(output: &str) -> u32 {
+    let from = output.find("pid:").expect("the pid of the program") + 4;
+    let digits: String = output[from..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().expect("a pid")
+}
+
 #[tokio::test]
 async fn ending_a_session_with_its_pane_ends_its_program_on_the_host() {
     let Some(server) = Server::start() else {
@@ -4902,6 +5006,137 @@ async fn a_host_whose_last_pane_went_still_has_its_sessions_listed_while_the_con
     assert_eq!(server.logins(), 1);
     connect(&host).await;
     for name in ["mimir-ffffffff-000000000000", "somebody-elses"] {
+        host.end_session(name).await.unwrap();
+    }
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+/// Makes a session of this name on the "host" behind the core's back whose
+/// program is `sleep` in `directory`, and lets go of it.
+async fn sleeping_in_directory(host: &SshHost, name: &str, directory: &Path) {
+    let script = format!(
+        "cd '{}' || exit 1; printf 'process %s here' $$; exec sleep 600",
+        directory.display()
+    );
+    let spec = SessionSpec {
+        session: Some(name.to_owned()),
+        command: Some(words(&["/bin/sh", "-c", &script])),
+        directory: None,
+        size: SIZE,
+        scrollback: 1000,
+    };
+    let mut session = host.open(spec).expect("the session starts");
+    output_until(&mut session, " here").await;
+    session.leave();
+}
+
+/// The description of one session of the profile, once `ready` holds for
+/// it: the core is asked again until then.
+async fn described_until(
+    core: &Core,
+    profile: &SshProfile,
+    session: &str,
+    ready: impl Fn(&SessionOnHost) -> bool,
+) -> SessionOnHost {
+    let asking = async {
+        loop {
+            let (connected, sessions) = described(core, profile).await;
+            assert!(connected);
+            if let Some(found) = sessions.iter().find(|one| one.session == session) {
+                if ready(found) {
+                    return found.clone();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(PATIENCE, asking)
+        .await
+        .unwrap_or_else(|_| panic!("{session} was never described as expected"))
+}
+
+#[tokio::test]
+async fn a_session_without_a_pane_tells_its_directory_and_whether_it_is_connected_elsewhere() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let (shown, _) = kept_in(&mut events, pane).await.expect("kept");
+
+    // Two sessions of the profile that no pane shows, each with its
+    // program in a directory of its own. A directory may hold the `|` that
+    // parts the fields of tmux: it is asked of the process, never read out
+    // of a field.
+    let home = server.path("home").canonicalize().unwrap();
+    let quiet_place = home.join("quiet|place");
+    let busy_place = home.join("busy-place");
+    std::fs::create_dir(&quiet_place).unwrap();
+    std::fs::create_dir(&busy_place).unwrap();
+    let host = SshHost::new(profile.clone(), server.client()).unwrap();
+    let quiet = format!("mimir-{}-feedfeedfeed", &profile.id[..8]);
+    let busy = format!("mimir-{}-cafecafecafe", &profile.id[..8]);
+    sleeping_in_directory(&host, &quiet, &quiet_place).await;
+    sleeping_in_directory(&host, &busy, &busy_place).await;
+
+    // Somebody attaches to one of them by hand on the "host", as with
+    // `tmux attach` over a plain ssh: a client of Mimir's tmux server there.
+    let mut elsewhere = Command::new("tmux")
+        .args(["-L", "mimir", "-f", "/dev/null", "-C", "attach-session", "-t"])
+        .arg(format!("={busy}"))
+        .env("TMUX_TMPDIR", server.path("tmux"))
+        .env_remove("TMUX")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("tmux attaches");
+
+    // The last pane of the host goes; the connection stands a while.
+    assert_eq!(
+        core.request(Request::ClosePane { pane }).await,
+        Response::Done
+    );
+    session_gone(&host, &shown).await;
+
+    let busy_told = described_until(&core, &profile, &busy, |one| one.attached).await;
+    assert_eq!(busy_told.program.as_deref(), Some("sleep"));
+    assert!(
+        busy_told
+            .directory
+            .as_deref()
+            .is_some_and(|directory| directory.ends_with("/busy-place")),
+        "{busy_told:?}"
+    );
+    // The other one has no client since the one that made it let go.
+    let quiet_told = described_until(&core, &profile, &quiet, |one| !one.attached).await;
+    assert!(
+        quiet_told
+            .directory
+            .as_deref()
+            .is_some_and(|directory| directory.ends_with("/quiet|place")),
+        "{quiet_told:?}"
+    );
+    // Clients hear the names alone, as before.
+    let (_, names) = on_host(&core, &profile).await;
+    assert!(names.contains(&busy) && names.contains(&quiet), "{names:?}");
+
+    // The client elsewhere goes: the session is no longer attached.
+    let _ = elsewhere.kill();
+    let _ = elsewhere.wait();
+    described_until(&core, &profile, &busy, |one| !one.attached).await;
+    // Nobody logged in again for any of it.
+    assert_eq!(server.logins(), 1);
+
+    for name in [&quiet, &busy] {
         host.end_session(name).await.unwrap();
     }
     timeout(PATIENCE, core.stop()).await.expect("stops in time");

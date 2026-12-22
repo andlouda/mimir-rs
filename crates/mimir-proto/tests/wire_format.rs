@@ -1927,12 +1927,16 @@ fn the_sessions_on_a_host_are_described_for_the_window_alone() {
                 session: SESSION.into(),
                 program: Some("claude".into()),
                 age_seconds: Some(10_800),
+                directory: None,
+                attached: false,
             },
             // What the host could not say is left out.
             SessionOnHost {
                 session: "mimir-01234567-feedfeedfeed".into(),
                 program: None,
                 age_seconds: None,
+                directory: None,
+                attached: false,
             },
         ],
     };
@@ -1954,7 +1958,7 @@ fn the_sessions_on_a_host_are_described_for_the_window_alone() {
     // A session that says more than this is no such session, and an age is
     // a number that is not negative.
     for odd in [
-        json!({"session": SESSION, "directory": "/srv"}),
+        json!({"session": SESSION, "command": "claude --resume"}),
         json!({"session": SESSION, "age_seconds": -1}),
         json!({"session": SESSION, "age_seconds": "3 h"}),
         json!({"program": "claude"}),
@@ -1965,6 +1969,50 @@ fn the_sessions_on_a_host_are_described_for_the_window_alone() {
         );
     }
 }
+#[test]
+fn a_session_on_a_host_tells_its_directory_and_whether_it_is_connected_elsewhere() {
+    use mimir_proto::SessionOnHost;
+    const SESSION: &str = "mimir-01234567-0123456789ab";
+
+    let described = SessionOnHost {
+        session: SESSION.into(),
+        program: Some("claude".into()),
+        age_seconds: Some(60),
+        directory: Some("~/src/mimir".into()),
+        attached: true,
+    };
+    let sent = json!({
+        "session": SESSION,
+        "program": "claude",
+        "age_seconds": 60,
+        "directory": "~/src/mimir",
+        "attached": true
+    });
+    assert_eq!(as_json(&described), sent);
+    assert_eq!(
+        serde_json::from_value::<SessionOnHost>(sent).unwrap(),
+        described
+    );
+    // Nobody attached and no directory: neither is written, and an answer
+    // without them means just that.
+    let quiet = json!({"session": SESSION});
+    let read = serde_json::from_value::<SessionOnHost>(quiet.clone()).unwrap();
+    assert_eq!(read.directory, None);
+    assert!(!read.attached);
+    assert_eq!(as_json(&read), quiet);
+    // Attached is yes or no, nothing else.
+    for odd in [
+        json!({"session": SESSION, "attached": 1}),
+        json!({"session": SESSION, "attached": "yes"}),
+        json!({"session": SESSION, "directory": 7}),
+    ] {
+        assert!(
+            serde_json::from_value::<SessionOnHost>(odd.clone()).is_err(),
+            "{odd}"
+        );
+    }
+}
+
 #[test]
 fn the_question_about_the_load_of_the_hosts_of_all_panes_and_its_answer() {
     use mimir_proto::{CpuLoad, HostLoad, PaneLoad};

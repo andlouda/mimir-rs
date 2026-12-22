@@ -96,6 +96,9 @@ pub struct SessionDetail {
     pub created: Option<u64>,
     /// The first process of its first pane.
     pub first: Option<u32>,
+    /// Whether a tmux client is attached to it (`#{session_attached}` is
+    /// not 0). `None` where the host did not say it as a number.
+    pub attached: Option<bool>,
 }
 
 /// What to start, and how.

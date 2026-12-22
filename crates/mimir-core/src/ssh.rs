@@ -190,12 +190,14 @@ pub(crate) fn tmux_keeps_sessions(answer: &str) -> bool {
 const SESSIONS: &str = r##"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null list-sessions -F "#{session_name}" 2>/dev/null"##;
 /// The clock of the host in seconds since 1970, then for each pane on
 /// Mimir's own tmux server on the host the name of its session, when the
-/// session was made and the first process of the pane, `|` between them.
-/// Only names tmux checked and numbers: no field that a program on the
-/// host chooses (such as the command of a pane, which may hold a line
-/// break). No tmux server there: tmux says no, and there is nothing to
-/// tell of.
-const SESSION_DETAILS: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null 2>&1 || exit 45; date +%s || exit 45; exec tmux -L mimir -f /dev/null list-panes -a -F "#{session_name}|#{session_created}|#{pane_pid}" 2>/dev/null"##;
+/// session was made, the first process of the pane and how many clients
+/// are attached to the session, `|` between them. Only names tmux checked
+/// and numbers: no field that a program on the host chooses (such as the
+/// command of a pane, which may hold a line break, or the directory of a
+/// pane, which may hold `|` as well; that is asked of each process on its
+/// own, [`WORKING_DIRECTORY`]). No tmux server there: tmux says no, and
+/// there is nothing to tell of.
+const SESSION_DETAILS: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null 2>&1 || exit 45; date +%s || exit 45; exec tmux -L mimir -f /dev/null list-panes -a -F "#{session_name}|#{session_created}|#{pane_pid}|#{session_attached}" 2>/dev/null"##;
 /// Ends the session `$1` on that server, this one and no other whose name
 /// starts like it.
 const END_SESSION: &str =

@@ -10,6 +10,13 @@
 //! word of its command line, plain and short, or not at all. How old a
 //! session is comes from the clock of the host alone.
 //!
+//! Whether a session is attached elsewhere is a number tmux counts
+//! (`#{session_attached}`). Where the program of a session works is asked
+//! of the host for that process alone ([`Host::working_directory`]), as
+//! for the header of a pane, and never read out of the format of tmux: a
+//! path may hold the `|` that parts the fields, and a line break. It is
+//! asked for at most [`MAX_DIRECTORIES_ASKED`] sessions of one answer.
+//!
 //! Nothing of this goes to a client of the control interface: the tool
 //! `list_host_sessions` hands on names, from another request.
 
@@ -18,16 +25,34 @@ use std::collections::HashSet;
 use mimir_agents::{foreground, parse_ps, program_name};
 use mimir_proto::{pane_session_number, SessionOnHost};
 
+use crate::agent::shown_path;
 use crate::host::{Host, SessionDetail, SessionDetails};
 use crate::host_sessions;
 use crate::tmux::check_session;
 
 /// The most sessions of a host that are read.
 pub(crate) const MAX_SESSIONS: usize = 1000;
+/// The most sessions of one answer whose directory is asked for, each with
+/// a question of its own over the connection; the others have none.
+pub(crate) const MAX_DIRECTORIES_ASKED: usize = 32;
 /// The most digits of a time in seconds since 1970.
 const MAX_TIME_DIGITS: usize = 12;
 /// The most digits of a process number.
 const MAX_PROCESS_DIGITS: usize = 10;
+/// The most digits of the number of clients attached to a session.
+const MAX_CLIENT_DIGITS: usize = 6;
+
+/// Whether a session has a client attached, from the count tmux printed:
+/// at most [`MAX_CLIENT_DIGITS`] ASCII digits, 0 included, or nothing.
+fn attached(text: &str) -> Option<bool> {
+    if text.is_empty()
+        || text.len() > MAX_CLIENT_DIGITS
+        || !text.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    text.parse::<u32>().ok().map(|count| count > 0)
+}
 /// The oldest a session can be: older is no age but a wrong clock.
 pub(crate) const MAX_AGE_SECONDS: u64 = 100 * 366 * 24 * 60 * 60;
 
@@ -41,12 +66,12 @@ fn number(text: &str, digits: usize) -> Option<u64> {
 
 /// Reads what the script about the sessions printed: the clock of the host
 /// in the first line, then one line for each pane on Mimir's tmux server,
-/// `name|created|first process`. `None` if the answer is no such answer
-/// (not UTF-8, the first line no time). A line without exactly three
-/// fields or with a name tmux would not take is left out; a time or a
-/// process number that is not one leaves only that value out. Of a
-/// session only its first line counts, and at most [`MAX_SESSIONS`]
-/// sessions are read.
+/// `name|created|first process|clients attached`. `None` if the answer is
+/// no such answer (not UTF-8, the first line no time). A line without
+/// exactly four fields or with a name tmux would not take is left out; a
+/// time, a process number or a count that is not one leaves only that
+/// value out. Of a session only its first line counts, and at most
+/// [`MAX_SESSIONS`] sessions are read.
 pub(crate) fn parse_session_details(answer: &[u8]) -> Option<SessionDetails> {
     let text = std::str::from_utf8(answer).ok()?;
     let mut lines = text.lines();
@@ -54,7 +79,7 @@ pub(crate) fn parse_session_details(answer: &[u8]) -> Option<SessionDetails> {
     let mut sessions: Vec<SessionDetail> = Vec::new();
     for line in lines {
         let fields: Vec<&str> = line.split('|').collect();
-        let [name, created, first] = fields.as_slice() else {
+        let [name, created, first, clients] = fields.as_slice() else {
             continue;
         };
         if check_session(name).is_err() || sessions.iter().any(|known| known.name == *name) {
@@ -67,6 +92,7 @@ pub(crate) fn parse_session_details(answer: &[u8]) -> Option<SessionDetails> {
             name: (*name).to_owned(),
             created: number(created, MAX_TIME_DIGITS),
             first: number(first, MAX_PROCESS_DIGITS).and_then(|first| u32::try_from(first).ok()),
+            attached: attached(clients),
         });
     }
     Some(SessionDetails {
@@ -128,15 +154,20 @@ async fn describe_those(
                     session,
                     program: None,
                     age_seconds: None,
+                    directory: None,
+                    attached: false,
                 })
                 .collect();
         }
     };
-    let ours: Vec<SessionDetail> = details
+    let mut ours: Vec<SessionDetail> = details
         .sessions
         .into_iter()
         .filter(|detail| takes(&detail.name))
         .collect();
+    // In the order they are told, so that the directories are asked for the
+    // first ones by name.
+    ours.sort_by(|a, b| a.name.cmp(&b.name));
     // The processes only where there is a first process to look under.
     let processes = if ours.iter().any(|detail| detail.first.is_some()) {
         host.processes()
@@ -146,22 +177,33 @@ async fn describe_those(
     } else {
         None
     };
-    let mut described: Vec<SessionOnHost> = ours
-        .into_iter()
-        .map(|detail| {
-            let program = detail
-                .first
-                .zip(processes.as_deref())
-                .and_then(|(first, processes)| foreground(processes, first))
-                .and_then(|front| program_name(&front.command));
-            SessionOnHost {
-                program,
-                age_seconds: age(details.now, detail.created),
-                session: detail.name,
-            }
-        })
-        .collect();
-    described.sort_by(|a, b| a.session.cmp(&b.session));
+    let mut described: Vec<SessionOnHost> = Vec::with_capacity(ours.len());
+    for (place, detail) in ours.into_iter().enumerate() {
+        let front = detail
+            .first
+            .zip(processes.as_deref())
+            .and_then(|(first, processes)| foreground(processes, first));
+        let program = front.and_then(|front| program_name(&front.command));
+        // Where the program found for the line works, else where the first
+        // process does.
+        let worker = front.map(|front| front.pid).or(detail.first);
+        let directory = match worker {
+            Some(worker) if place < MAX_DIRECTORIES_ASKED => host
+                .working_directory(worker)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|directory| shown_path(&directory, host.home_directory())),
+            _ => None,
+        };
+        described.push(SessionOnHost {
+            program,
+            age_seconds: age(details.now, detail.created),
+            directory,
+            attached: detail.attached.unwrap_or(false),
+            session: detail.name,
+        });
+    }
     described
 }
 
@@ -176,7 +218,8 @@ mod tests {
 
     #[test]
     fn the_answer_of_the_host_is_read_line_by_line() {
-        let answer = format!("1700003600\n{MINE}|1700000000|4711\n{ALSO_MINE}|1700003000|4800\n");
+        let answer =
+            format!("1700003600\n{MINE}|1700000000|4711|0\n{ALSO_MINE}|1700003000|4800|2\n");
 
         let details = parse_session_details(answer.as_bytes()).expect("an answer");
 
@@ -188,11 +231,13 @@ mod tests {
                     name: MINE.to_owned(),
                     created: Some(1_700_000_000),
                     first: Some(4711),
+                    attached: Some(false),
                 },
                 SessionDetail {
                     name: ALSO_MINE.to_owned(),
                     created: Some(1_700_003_000),
                     first: Some(4800),
+                    attached: Some(true),
                 },
             ]
         );
@@ -203,7 +248,7 @@ mod tests {
         for wrong in [
             &b""[..],
             b"\n",
-            b"soon\nmimir-01234567-0123456789ab|1|2\n",
+            b"soon\nmimir-01234567-0123456789ab|1|2|0\n",
             b"-5\n",
             b"0\n",
             b"1234567890123\n",
@@ -225,14 +270,15 @@ mod tests {
     fn a_line_that_is_not_as_written_is_left_out_and_a_wrong_value_alone() {
         let answer = format!(
             "1700003600\n\
-             {MINE}|1700000000|4711|more\n\
+             {MINE}|1700000000|4711|0|more\n\
+             {MINE}|1700000000|4711\n\
              {MINE}|1700000000\n\
-             mimir 0123|1700000000|4711\n\
-             -t|1700000000|4711\n\
-             |1700000000|4711\n\
-             {MINE}|yesterday|0\n\
-             {MINE}|1700000001|4712\n\
-             {ALSO_MINE}|1234567890123|99999999999\n"
+             mimir 0123|1700000000|4711|0\n\
+             -t|1700000000|4711|0\n\
+             |1700000000|4711|0\n\
+             {MINE}|yesterday|0|-1\n\
+             {MINE}|1700000001|4712|1\n\
+             {ALSO_MINE}|1234567890123|99999999999|1234567\n"
         );
 
         let details = parse_session_details(answer.as_bytes()).expect("an answer");
@@ -246,21 +292,34 @@ mod tests {
                     name: MINE.to_owned(),
                     created: None,
                     first: None,
+                    attached: None,
                 },
                 SessionDetail {
                     name: ALSO_MINE.to_owned(),
                     created: None,
                     first: None,
+                    attached: None,
                 },
             ]
         );
     }
 
     #[test]
+    fn whether_a_client_is_attached_is_a_count_of_digits_and_nothing_else() {
+        assert_eq!(attached("0"), Some(false));
+        assert_eq!(attached("1"), Some(true));
+        assert_eq!(attached("12"), Some(true));
+        assert_eq!(attached("999999"), Some(true));
+        for wrong in ["", "-1", "+1", " 1", "1 ", "one", "1234567", "١"] {
+            assert_eq!(attached(wrong), None, "{wrong:?}");
+        }
+    }
+
+    #[test]
     fn no_more_sessions_are_read_than_are_kept() {
         let mut answer = String::from("1700003600\n");
         for number in 0..MAX_SESSIONS + 5 {
-            answer.push_str(&format!("s{number}|1700000000|{}\n", number + 1));
+            answer.push_str(&format!("s{number}|1700000000|{}|0\n", number + 1));
         }
 
         let details = parse_session_details(answer.as_bytes()).expect("an answer");
@@ -330,7 +389,160 @@ mod tests {
             name: name.to_owned(),
             created,
             first,
+            attached: None,
         }
+    }
+
+    /// A host that answers as [`Told`] does and also says where processes
+    /// work, below the home it reports, and counts whom it was asked about.
+    struct Placed {
+        told: Told,
+        directories: Vec<(u32, String)>,
+        asked: std::sync::Mutex<Vec<u32>>,
+    }
+
+    impl Host for Placed {
+        fn name(&self) -> String {
+            self.told.name()
+        }
+
+        fn home_directory(&self) -> Option<&std::path::Path> {
+            Some(std::path::Path::new("/home/u"))
+        }
+
+        fn capabilities(&self) -> Answer<'_, Capabilities> {
+            self.told.capabilities()
+        }
+
+        fn open(&self, spec: SessionSpec) -> Result<Session, HostError> {
+            self.told.open(spec)
+        }
+
+        fn sessions(&self) -> Answer<'_, Vec<String>> {
+            self.told.sessions()
+        }
+
+        fn end_session<'a>(&'a self, name: &'a str) -> Answer<'a, Result<(), HostError>> {
+            self.told.end_session(name)
+        }
+
+        fn session_details(&self) -> Answer<'_, Result<SessionDetails, HostError>> {
+            self.told.session_details()
+        }
+
+        fn processes(&self) -> Answer<'_, Result<String, HostError>> {
+            self.told.processes()
+        }
+
+        fn working_directory(&self, process: u32) -> Answer<'_, Result<Option<String>, HostError>> {
+            Box::pin(async move {
+                self.asked.lock().unwrap().push(process);
+                Ok(self
+                    .directories
+                    .iter()
+                    .find(|(of, _)| *of == process)
+                    .map(|(_, directory)| directory.clone()))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_tells_where_its_program_works_and_whether_it_is_attached_elsewhere() {
+        let attached = SessionDetail {
+            attached: Some(true),
+            ..detail(ALSO_MINE, Some(9_000), Some(50))
+        };
+        let host = Placed {
+            told: Told {
+                details: Ok(SessionDetails {
+                    now: Some(10_000),
+                    sessions: vec![
+                        attached,
+                        detail(MINE, Some(1_000), Some(40)),
+                        // Not the profile's: nothing is asked about it.
+                        detail("mimir-76543210-0123456789ab", Some(1_000), Some(60)),
+                    ],
+                }),
+                names: Vec::new(),
+                processes: Some(
+                    "40 1 -bash\n41 40 /usr/bin/node /home/u/.local/bin/claude\n\
+                     50 1 sh\n60 1 sh\n"
+                        .to_owned(),
+                ),
+            },
+            directories: vec![
+                // The shell works elsewhere than its program: the program
+                // counts.
+                (40, "/srv/elsewhere".to_owned()),
+                (41, "/home/u/src/mimir".to_owned()),
+                // A part with a line break in it is no directory.
+                (50, "/srv/we\nird".to_owned()),
+                (60, "/srv/other".to_owned()),
+            ],
+            asked: std::sync::Mutex::new(Vec::new()),
+        };
+
+        let described = describe(&host, PROFILE).await;
+
+        assert_eq!(
+            described,
+            [
+                SessionOnHost {
+                    session: MINE.to_owned(),
+                    program: Some("node".to_owned()),
+                    age_seconds: Some(9_000),
+                    directory: Some("~/src/mimir".to_owned()),
+                    attached: false,
+                },
+                SessionOnHost {
+                    session: ALSO_MINE.to_owned(),
+                    program: Some("sh".to_owned()),
+                    age_seconds: Some(1_000),
+                    directory: None,
+                    attached: true,
+                },
+            ]
+        );
+        // Only about the processes of the profile's sessions.
+        let mut asked = host.asked.lock().unwrap().clone();
+        asked.sort_unstable();
+        assert_eq!(asked, [41, 50]);
+    }
+
+    #[tokio::test]
+    async fn the_directory_is_asked_for_no_more_sessions_than_the_limit() {
+        let sessions: Vec<SessionDetail> = (0..MAX_DIRECTORIES_ASKED + 3)
+            .map(|number| {
+                let name = format!("mimir-01234567-{number:012}");
+                detail(&name, Some(1_000), Some(100 + number as u32))
+            })
+            .collect();
+        let host = Placed {
+            told: Told {
+                details: Ok(SessionDetails {
+                    now: Some(10_000),
+                    sessions,
+                }),
+                names: Vec::new(),
+                processes: None,
+            },
+            directories: (0..MAX_DIRECTORIES_ASKED as u32 + 3)
+                .map(|number| (100 + number, "/srv/work".to_owned()))
+                .collect(),
+            asked: std::sync::Mutex::new(Vec::new()),
+        };
+
+        let described = describe(&host, PROFILE).await;
+
+        assert_eq!(described.len(), MAX_DIRECTORIES_ASKED + 3);
+        assert_eq!(host.asked.lock().unwrap().len(), MAX_DIRECTORIES_ASKED);
+        // The first ones by name have it, the rest none.
+        assert!(described[..MAX_DIRECTORIES_ASKED]
+            .iter()
+            .all(|one| one.directory.as_deref() == Some("/srv/work")));
+        assert!(described[MAX_DIRECTORIES_ASKED..]
+            .iter()
+            .all(|one| one.directory.is_none()));
     }
 
     #[tokio::test]
@@ -363,12 +575,16 @@ mod tests {
                     session: MINE.to_owned(),
                     program: Some("node".to_owned()),
                     age_seconds: Some(9_000),
+                    directory: None,
+                    attached: false,
                 },
                 // A name that is not plain is no program.
                 SessionOnHost {
                     session: ALSO_MINE.to_owned(),
                     program: None,
                     age_seconds: Some(1_000),
+                    directory: None,
+                    attached: false,
                 },
             ]
         );
@@ -389,6 +605,9 @@ mod tests {
         assert!(described
             .iter()
             .all(|one| one.program.is_none() && one.age_seconds.is_none()));
+        assert!(described
+            .iter()
+            .all(|one| one.directory.is_none() && !one.attached));
     }
 
     #[tokio::test]
@@ -408,6 +627,8 @@ mod tests {
                 session: MINE.to_owned(),
                 program: None,
                 age_seconds: Some(6_000),
+                directory: None,
+                attached: false,
             }]
         );
     }

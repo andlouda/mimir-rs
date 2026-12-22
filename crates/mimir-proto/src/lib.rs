@@ -688,6 +688,16 @@ pub struct SessionOnHost {
     /// that cannot be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age_seconds: Option<u64>,
+    /// Where the program of the session works, in the form a header shows
+    /// a directory (see [`PaneForeground`]). `None` where the host could
+    /// not say it in that form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+    /// A tmux client is attached to the session. For a session that no
+    /// pane of the window shows, that client is elsewhere: another Mimir,
+    /// or a `tmux attach` over a plain `ssh`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attached: bool,
 }
 
 /// Where the shell of a pane in a session on this machine works

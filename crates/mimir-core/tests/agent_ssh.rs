@@ -512,3 +512,149 @@ async fn a_host_whose_profile_does_not_ask_for_agents_is_not_asked_for_its_load(
     assert_eq!(server.logins(), 1);
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
+
+// The directory of a pane on a host follows `cd` (`docs/SPEC.md`, "Panes",
+// "Arbeitsverzeichnis über SSH").
+
+/// How long the window waits between two questions about the panes
+/// (`BRANCHES_EVERY` in `crates/mimir-ui/src/workspace/branch.rs`), the
+/// same for panes of this machine: a `cd` is to be known by the next one.
+const ROUND: Duration = Duration::from_secs(10);
+
+/// Stores the profile of the test server as a host for agents, with or
+/// without sessions in tmux.
+async fn stored_agent_host(core: &Core, server: &Server, tmux: bool) -> SshProfile {
+    let profile = Box::new(SshProfile {
+        host: "127.0.0.1".to_owned(),
+        port: server.port,
+        user: server.user.clone(),
+        auth: SshAuth::Key,
+        key_path: server.path("user_key").to_string_lossy().into_owned(),
+        tmux,
+        agent_host: true,
+        purpose: Some(SshPurpose::AgentHost),
+        ..SshProfile::default()
+    });
+    match core.request(Request::SaveProfile { profile }).await {
+        Response::ProfileSaved { profile } => *profile,
+        other => panic!("not saved: {other:?}"),
+    }
+}
+
+/// Reads the events of the core until this pane says whether it is in a
+/// session on its host, and gives that back.
+async fn kept_or_not(events: &mut tokio::sync::mpsc::Receiver<Event>, pane: PaneId) -> bool {
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::PaneKept {
+                pane: of,
+                session,
+                ..
+            })) if of == pane => return session.is_some(),
+            Ok(Some(Event::PaneExited { pane: of, exit })) if of == pane => {
+                panic!("the pane ended before it was there: {exit:?}")
+            }
+            Ok(Some(_)) => {}
+            other => panic!("the core never said whether the pane is kept: {other:?}"),
+        }
+    }
+}
+
+/// Asks the core, as the window does every round, until it tells this
+/// directory for the pane; the answer has to come within one round.
+async fn directory_told(core: &Core, pane: PaneId, ends_with: &str) {
+    let deadline = tokio::time::Instant::now() + ROUND;
+    let mut last = None;
+    loop {
+        let answer = timeout(PATIENCE, core.request(Request::PaneForegrounds {})).await;
+        let Ok(Response::PaneForegrounds { foregrounds }) = answer else {
+            panic!("no answer about the panes: {answer:?}");
+        };
+        last = foregrounds
+            .into_iter()
+            .find(|front| front.pane == pane)
+            .and_then(|front| front.directory)
+            .or(last);
+        if last
+            .as_deref()
+            .is_some_and(|directory| directory.ends_with(ends_with))
+        {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{ends_with} was not told within a round; the core said {last:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_directory_of_a_pane_on_a_host_follows_cd_with_and_without_tmux() {
+    for tmux in [true, false] {
+        let Some(server) = Server::start() else {
+            return;
+        };
+        let data = tempfile::tempdir().unwrap();
+        let (core, mut events) = core_for(&server, data.path());
+        let profile = stored_agent_host(&core, &server, tmux).await;
+        let request = Request::OpenSshPane {
+            profile: profile.id.clone(),
+            session: None,
+            columns: 100,
+            rows: 30,
+        };
+        let opened = timeout(PATIENCE, core.request(request)).await;
+        let Ok(Response::PaneOpened { pane }) = opened else {
+            panic!("no pane: {opened:?}");
+        };
+        assert_eq!(kept_or_not(&mut events, pane).await, tmux);
+
+        // A temporary directory may be reached through a link: the system
+        // names the directory of a process by where it really is.
+        let home = server.path("home").canonicalize().unwrap();
+        let places = ["first-place", "second-place"];
+        for place in places {
+            std::fs::create_dir(home.join(place)).unwrap();
+        }
+        let files_on_host = || {
+            let mut found: Vec<PathBuf> = Vec::new();
+            let mut open = vec![home.clone()];
+            while let Some(directory) = open.pop() {
+                for entry in std::fs::read_dir(&directory).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                        open.push(path.clone());
+                    }
+                    found.push(path);
+                }
+            }
+            found.sort();
+            found
+        };
+        let before = files_on_host();
+
+        for place in places {
+            // The shell prints the end of the line only when it ran it, not
+            // as it echoes what was typed.
+            let typed = format!(
+                "cd '{}' && echo now-in-$((40 + 2))-{place}\n",
+                home.join(place).display()
+            );
+            let typed = Request::Input {
+                pane,
+                bytes: typed.into_bytes(),
+            };
+            assert_eq!(core.request(typed).await, Response::Done);
+            printed(&mut events, pane, &format!("now-in-42-{place}")).await;
+
+            // "~/…" where the host reports its home, the path otherwise.
+            directory_told(&core, pane, &format!("/{place}")).await;
+        }
+        // Over the connection the pane made: nobody logged in for it, and
+        // asking wrote nothing on the host.
+        assert_eq!(server.logins(), 1, "tmux {tmux}");
+        assert_eq!(files_on_host(), before, "tmux {tmux}");
+        timeout(PATIENCE, core.stop()).await.expect("stops in time");
+    }
+}

@@ -76,6 +76,7 @@ mod hosts_without_pane;
 mod overview;
 mod record;
 mod restarted;
+mod shell_tag;
 mod shown;
 mod simple_commands;
 mod ssh_keys;
@@ -802,6 +803,12 @@ pub struct Workspace {
     /// Where the window heard last what runs in the sessions of this
     /// machine without a pane and since when.
     local_details: Option<hosts_without_pane::Described>,
+    /// The panes on a host whose shell started anew in this run: a new
+    /// session, or a shell without one (`shell_tag`).
+    fresh_shells: HashSet<PaneId>,
+    /// How the shell of each such pane started, as its profile said when
+    /// it did (`shell_tag`).
+    shell_starts: HashMap<PaneId, mimir_proto::ssh::SshShell>,
     /// The panes whose host said that it keeps no session, before the
     /// window knew what their profile asks for.
     not_kept: HashSet<PaneId>,
@@ -1027,6 +1034,8 @@ impl Workspace {
             reopened: HashMap::new(),
             directories: BTreeMap::new(),
             local_details: None,
+            fresh_shells: HashSet::new(),
+            shell_starts: HashMap::new(),
             not_kept: HashSet::new(),
             ended: HashMap::new(),
             isolated: HashSet::new(),
@@ -1809,6 +1818,8 @@ impl Workspace {
     /// one is, is the pane's. A session this run made new takes over no
     /// name: one kept for its name is left from a session that is gone.
     fn session_known(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        // The profile of the pane may have come after its shell started.
+        self.note_shell_start(pane);
         let Some(key) = self.name_key(pane) else {
             return;
         };
@@ -2269,6 +2280,11 @@ impl Workspace {
                 resumed,
             } => {
                 self.kept.insert(pane);
+                // A new session has a shell that started as its profile
+                // says; one that was taken up keeps the shell it had.
+                if !resumed {
+                    self.shell_started(pane);
+                }
                 // The layout names a pane by its session: with the name the
                 // next run finds the place of this one.
                 self.sessions.insert(pane, name);
@@ -2293,6 +2309,8 @@ impl Workspace {
                 ..
             } => {
                 self.no_session.insert(pane);
+                // A shell without a session is always a new one.
+                self.shell_started(pane);
                 self.update_sidebar(cx);
                 cx.notify();
                 if self.wants_session.contains(&pane) {
@@ -2859,6 +2877,7 @@ impl Workspace {
         self.coming_back.remove(&id);
         self.kept.remove(&id);
         self.no_session.remove(&id);
+        self.forget_shell_start(id);
         self.taken_up.remove(&id);
         self.restarted.remove(&id);
         self.reopened.remove(&id);
@@ -3496,6 +3515,9 @@ impl Workspace {
                                 Some(t!("notice.profiles_damaged", count = damaged).into_owned());
                         }
                         this.profiles = profiles.clone();
+                        // A shell that started before the profile was known
+                        // takes its start now; one that was known keeps it.
+                        this.note_shell_starts();
                         // The sidebar lists those that have no pane.
                         this.update_sidebar(cx);
                         // A switch for the hooks may have changed.
@@ -6084,6 +6106,10 @@ impl Workspace {
             .filter(|_| self.names.contains_key(&pane))
             .map(String::as_str);
         let mut wanted = self.pane_tags(pane, host);
+        // How the shell started, where it started with the profile's own
+        // settings or clean: after the tags above, so that it gives way
+        // before them.
+        wanted.extend(self.shell_start_tag(pane));
         // "Server" stands first and never gives way, so that a pane for
         // maintenance is known as one at every width: the name is cut
         // before it (`render_pane`), the other tags give way before it.

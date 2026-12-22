@@ -356,6 +356,11 @@ pub struct SessionAbout {
     pub program: Option<String>,
     /// How long the session has been there, as the owner counts it now.
     pub age: Option<Duration>,
+    /// Where its program works, as the owner let it through
+    /// (`workspace::branch::shown_directory`).
+    pub directory: Option<String>,
+    /// A tmux client elsewhere is attached to it.
+    pub elsewhere: bool,
 }
 
 /// The panes in one directory of a host.
@@ -640,6 +645,22 @@ pub fn session_line_text(program: Option<&str>, age: Option<Duration>) -> String
         (None, Some(age)) => t!("sidebar.without_pane_since", age = age).into_owned(),
         (None, None) => t!("sidebar.without_pane").into_owned(),
     }
+}
+
+/// [`session_line_text`] with what more the host could say, quietly after
+/// it: that a client elsewhere is attached, and where the program works.
+pub fn session_line_text_with(
+    program: Option<&str>,
+    age: Option<Duration>,
+    elsewhere: bool,
+    directory: Option<&str>,
+) -> String {
+    let mut line = session_line_text(program, age);
+    let elsewhere = elsewhere.then(|| t!("sidebar.connected_elsewhere").into_owned());
+    for more in elsewhere.into_iter().chain(directory.map(str::to_owned)) {
+        line = t!("sidebar.without_pane_more", line = line, more = more).into_owned();
+    }
+    line
 }
 
 /// A duration in its two largest units: `7 s`, `3 min 05 s`, `1 h 02 min`.
@@ -1672,15 +1693,17 @@ impl Sidebar {
     }
 
     /// What the line of a session without a pane says before the end of
-    /// its name ([`session_line_text`]).
+    /// its name ([`session_line_text_with`]).
     pub fn session_text(&self, session: &SessionRow) -> String {
         let about = self
             .session_about
             .iter()
             .find(|about| about.profile == session.profile && about.session == session.session);
-        session_line_text(
+        session_line_text_with(
             about.and_then(|about| about.program.as_deref()),
             about.and_then(|about| about.age),
+            about.is_some_and(|about| about.elsewhere),
+            about.and_then(|about| about.directory.as_deref()),
         )
     }
 

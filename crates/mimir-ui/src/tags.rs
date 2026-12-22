@@ -23,6 +23,7 @@
 //! half.
 
 use gpui::{div, prelude::*, rgb, Div, FontWeight};
+use mimir_proto::ssh::SshShell;
 use mimir_proto::{AgentKind, AgentState, HostLoad, PaneAgent, PaneChecks, WaitsFor};
 use rust_i18n::t;
 
@@ -76,6 +77,18 @@ pub fn server_tag() -> Tag {
 /// Whether a tag is the one of a server ([`server_tag`]).
 pub fn is_server(tag: &Tag) -> bool {
     *tag == server_tag()
+}
+
+/// The quiet tag of a pane whose shell started with the profile's own
+/// settings or as a clean shell (`docs/SPEC.md`, "Eigene
+/// Shell-Einstellungen am Pane"); none for the host's own start.
+pub fn shell_tag(shell: SshShell) -> Option<Tag> {
+    let text = match shell {
+        SshShell::Own => t!("tag.shell_own"),
+        SshShell::Clean => t!("tag.shell_clean"),
+        SshShell::Host => return None,
+    };
+    Some(Tag::quiet(text.into_owned()))
 }
 
 /// The short word for an agent, the same in every language: "CC" for

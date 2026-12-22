@@ -5895,6 +5895,8 @@ fn a_session_without_a_pane_shows_its_program_and_its_age(cx: &mut TestAppContex
         session: FIRST.into(),
         program: Some("claude".into()),
         age: Some(Duration::from_secs(3 * 3_600)),
+        directory: None,
+        elsewhere: false,
     };
     sidebar.update(cx, |sidebar, cx| {
         sidebar.set_session_about(vec![about.clone()], cx)
@@ -5924,6 +5926,66 @@ fn a_session_without_a_pane_shows_its_program_and_its_age(cx: &mut TestAppContex
         [about]
     );
     // The line is painted with what it says.
+    assert!(named(cx, "sidebar-line-9-session-text".to_owned()).is_some());
+}
+
+#[test]
+fn the_line_of_a_session_says_quietly_where_it_works_and_that_it_is_connected_elsewhere() {
+    use mimir_ui::sidebar::session_line_text_with;
+    let three_hours = Some(Duration::from_secs(3 * 3_600));
+
+    assert_eq!(
+        session_line_text_with(Some("claude"), three_hours, true, Some("~/src/mimir")),
+        "claude \u{b7} for 3 h \u{b7} no pane \u{b7} connected elsewhere \u{b7} ~/src/mimir"
+    );
+    assert_eq!(
+        session_line_text_with(None, None, false, Some("/srv/work")),
+        "no pane \u{b7} /srv/work"
+    );
+    assert_eq!(
+        session_line_text_with(None, None, true, None),
+        "no pane \u{b7} connected elsewhere"
+    );
+    // Nothing more known: the line as before.
+    assert_eq!(
+        session_line_text_with(Some("claude"), three_hours, false, None),
+        session_line_text(Some("claude"), three_hours)
+    );
+    // Both languages have the words.
+    for key in ["sidebar.connected_elsewhere", "sidebar.without_pane_more"] {
+        for locale in ["de", "en"] {
+            assert_ne!(mimir_ui::text(key, locale), key, "{key} in {locale}");
+        }
+    }
+    assert_eq!(
+        mimir_ui::text("sidebar.connected_elsewhere", "de"),
+        "anderswo verbunden"
+    );
+}
+
+#[gpui::test]
+fn a_session_without_a_pane_shows_where_it_works_and_that_it_is_connected_elsewhere(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, _events) = open(cx, with_sessions());
+    let about = SessionAbout {
+        profile: PROFILE.into(),
+        session: FIRST.into(),
+        program: Some("claude".into()),
+        age: None,
+        directory: Some("~/src/mimir".into()),
+        elsewhere: true,
+    };
+    sidebar.update(cx, |sidebar, cx| sidebar.set_session_about(vec![about], cx));
+
+    let text = sidebar.read_with(cx, |sidebar, _| sidebar.session_text(&session(FIRST)));
+    assert_eq!(
+        text,
+        "claude \u{b7} no pane \u{b7} connected elsewhere \u{b7} ~/src/mimir"
+    );
+    // The other session the host said nothing more of keeps its words.
+    let other = sidebar.read_with(cx, |sidebar, _| sidebar.session_text(&session(SECOND)));
+    assert_eq!(other, "no pane");
     assert!(named(cx, "sidebar-line-9-session-text".to_owned()).is_some());
 }
 

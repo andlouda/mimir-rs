@@ -19,8 +19,9 @@
 //! sidebar connects. The same round hands the sidebar the ages of the
 //! sessions as they are by then.
 //!
-//! What runs in a session and since when is for the sidebar alone: no
-//! tool of the control interface is told any of it.
+//! What runs in a session and since when, where it works and whether a
+//! client elsewhere is attached to it is for the sidebar alone: no tool of
+//! the control interface is told any of it.
 
 use std::time::{Duration, Instant};
 
@@ -149,14 +150,31 @@ impl Workspace {
                 described
                     .sessions
                     .iter()
-                    .filter(|one| one.program.is_some() || one.age_seconds.is_some())
-                    .map(move |one| SessionAbout {
+                    .map(|one| {
+                        // A directory from the host only as a group of the
+                        // sidebar would take it.
+                        let directory = one
+                            .directory
+                            .as_deref()
+                            .and_then(super::branch::shown_directory)
+                            .map(str::to_owned);
+                        (one, directory)
+                    })
+                    .filter(|(one, directory)| {
+                        one.program.is_some()
+                            || one.age_seconds.is_some()
+                            || directory.is_some()
+                            || one.attached
+                    })
+                    .map(move |(one, directory)| SessionAbout {
                         profile: profile.clone(),
                         session: one.session.clone(),
                         program: one.program.clone(),
                         age: one
                             .age_seconds
                             .map(|seconds| Duration::from_secs(seconds).saturating_add(since)),
+                        directory,
+                        elsewhere: one.attached,
                     })
             })
             .collect();

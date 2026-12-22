@@ -776,6 +776,82 @@ async fn a_second_spawn_with_another_size_resizes_the_session() {
     enter_until_size(&tmux, &mut events, larger).await;
 }
 
+/// The line of the history after a width change that is longer than every
+/// width of the test: the numbers 1 to 80 without a break, 151 characters.
+fn long_line() -> String {
+    (1..=80).map(|number| number.to_string()).collect()
+}
+
+/// Waits until tmux itself says that the pane of the session is this wide.
+async fn pane_is_wide(server: &Server, session: &str, columns: u16) {
+    let target = format!("={session}:");
+    wait_until(&format!("the pane to be {columns} wide"), || {
+        server.tmux(&["display-message", "-p", "-t", &target, "#{pane_width}"])
+            .trim()
+            == columns.to_string()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_history_is_whole_and_wrapped_anew_after_the_width_changed() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // A long line in the history and one on the screen, with more lines
+    // than the screen has between them; the program then only waits, and
+    // draws nothing when the width changes.
+    let script = concat!(
+        "stty -echo; echo pid:$$.; seq -s '' 1 80; seq 1 300; seq -s '' 1 80; ",
+        "printf 'first> '; exec sleep 600",
+    );
+    let command = server.sh("narrowed", script);
+    let (tmux, mut events) = Tmux::spawn(command.clone(), SIZE).unwrap();
+    let pid = pid_in(&output_until(&mut events, "first> ").await);
+
+    // Narrower, and wider again, as a pane is when the user moves a border.
+    for columns in [40, 120] {
+        tmux.resize(PtySize { columns, rows: 24 }).unwrap();
+        pane_is_wide(&server, "narrowed", columns).await;
+    }
+    tmux.detach();
+    run_to_end(&mut events).await;
+
+    // Taken up again at yet another width.
+    let wide = PtySize {
+        columns: 100,
+        rows: 30,
+    };
+    let (_tmux, mut events) = Tmux::spawn(command, wide).unwrap();
+    let mut terminal = Terminal::new(100, 30, SCROLLBACK);
+    show_until(&mut events, &mut terminal, "the earlier output", |shown| {
+        shown.all_text().ends_with("first>")
+    })
+    .await;
+
+    // Every line once and in its order; each long line is one line.
+    let long = long_line();
+    let earlier = format!("pid:{pid}.\n{long}\n{}\n{long}\nfirst>", numbers(1..=300));
+    assert!(
+        terminal.all_text() == earlier,
+        "the history is not whole after the width changed:\n{}",
+        terminal.all_text()
+    );
+    // And wrapped anew at the width of the pane: 100 characters and a
+    // soft break, then the other 51.
+    let top = -(terminal.history_size() as i32);
+    let rows: Vec<i32> = (top..terminal.screen_lines() as i32)
+        .filter(|row| terminal.row_text(*row).starts_with("123456789101112"))
+        .collect();
+    assert_eq!(rows.len(), 2, "both long lines start a row");
+    for row in rows {
+        assert_eq!(terminal.row_text(row), long[..100], "row {row}");
+        assert!(terminal.row_wraps(row), "row {row} wraps softly");
+        assert_eq!(terminal.row_text(row + 1), long[100..], "row {}", row + 1);
+        assert!(!terminal.row_wraps(row + 1), "row {} ends the line", row + 1);
+    }
+}
+
 #[tokio::test]
 async fn coming_back_to_a_program_on_the_alternate_screen() {
     let Some(server) = Server::start() else {
