@@ -122,15 +122,13 @@ impl Workspace {
         let rest: Vec<String> = words.collect();
         let (place, below) = match rest.as_slice() {
             [said, path, below] => (
-                div()
-                    .child(said.clone())
-                    .child(
-                        div()
-                            .debug_selector(move || format!("pane-restarted-directory-{pane}"))
-                            .font_family(theme::MONO_FONT)
-                            .text_color(rgb(theme::TEXT))
-                            .child(path.clone()),
-                    ),
+                div().child(said.clone()).child(
+                    div()
+                        .debug_selector(move || format!("pane-restarted-directory-{pane}"))
+                        .font_family(theme::MONO_FONT)
+                        .text_color(rgb(theme::TEXT))
+                        .child(path.clone()),
+                ),
                 below.clone(),
             ),
             [said, below] => (div().child(said.clone()), below.clone()),

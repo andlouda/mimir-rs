@@ -1121,7 +1121,9 @@ fn export_bound_to(file: &ExportFile) -> String {
         salt,
         ..
     } = file;
-    format!("{EXPORT_BOUND_TO}\0{magic}\0{format}\0{key_from}\0{memory_kib}\0{passes}\0{lanes}\0{salt}")
+    format!(
+        "{EXPORT_BOUND_TO}\0{magic}\0{format}\0{key_from}\0{memory_kib}\0{passes}\0{lanes}\0{salt}"
+    )
 }
 
 /// The secrets of an export file, opened. Printing it shows the names and

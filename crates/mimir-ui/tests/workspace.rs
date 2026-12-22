@@ -580,6 +580,8 @@ impl CoreClient for FakeCore {
                                 session: name.clone(),
                                 program: None,
                                 age_seconds: None,
+                                directory: None,
+                                attached: false,
                             })
                     })
                     .collect();
@@ -6608,6 +6610,7 @@ fn carried_text(answer: &Result<Carried, Refusal>) -> String {
             Carried::Folders(folders) => json(folders),
             Carried::FolderCreated { folder } => folder.clone(),
             Carried::Record { entries, .. } => json(entries),
+            Carried::Forwards(forwards) => json(forwards),
         },
     }
 }
@@ -14497,7 +14500,10 @@ fn a_session_without_a_pane_says_where_it_works_and_that_it_is_connected_elsewhe
     build_box_without_a_pane(&mut setup);
 
     let said = session_text_of(&mut setup, &build_box().id, WITHOUT_PANE);
-    assert_eq!(said, "no pane \u{b7} connected elsewhere \u{b7} ~/src/mimir");
+    assert_eq!(
+        said,
+        "no pane \u{b7} connected elsewhere \u{b7} ~/src/mimir"
+    );
     // A client is told the name alone.
     let carried = carry(
         &mut setup,
@@ -16705,6 +16711,17 @@ fn listed_key() -> mimir_proto::ssh::SshKeyInfo {
 /// Opens the context menu of a pane and chooses "Insert public key…".
 fn insert_public_key(setup: &mut Setup, pane: u64) {
     let at = setup.grid(pane).center();
+    setup
+        .cx
+        .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    setup
+        .cx
+        .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    let entry = painted_at(setup, "menu-public-key").expect("the entry");
+    setup.cx.simulate_click(entry.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+}
+
 // The page "Verlauf" of a pane from its context menu and from a key
 // (docs/SPEC.md, "Aufzeichnung der Agenten", "Im Fenster").
 
@@ -16751,9 +16768,12 @@ fn the_context_menu_of_a_pane_shows_the_record_of_that_pane(cx: &mut TestAppCont
     setup
         .cx
         .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
-    let entry = painted_at(setup, "menu-public-key").expect("the entry");
+    let entry = painted_at(&mut setup, "menu-record").expect("the entry");
     setup.cx.simulate_click(entry.center(), Modifiers::none());
     setup.cx.run_until_parked();
+
+    assert_eq!(record_page_of(&mut setup), Some(pane_record(1)));
+    assert!(record_asked_for(&setup.core.take(), 1));
 }
 
 #[gpui::test]
@@ -16787,106 +16807,6 @@ fn the_pane_menu_writes_the_command_of_a_key_into_the_pane_without_enter(cx: &mu
             text: command,
             confirmed: false,
         }]
-// Panes of this machine after a restart of the machine (docs/SPEC.md,
-// "Lokale Panes nach einem Neustart des Rechners").
-
-/// What the last run left: pane-1 at the left of pane-2; the shell of
-/// pane-1 worked in /home/dev/work.
-fn layout_before_the_restart() -> mimir_ui::layout::Layout {
-    let pane = |name: &str| Node::Pane(name.to_owned());
-    mimir_ui::layout::Layout {
-        version: mimir_ui::layout::VERSION,
-        tree: Some(Node::Split {
-            axis: Axis::Row,
-            children: vec![pane("pane-1"), pane("pane-2")],
-            shares: vec![0.5, 0.5],
-        }),
-        minimized: Vec::new(),
-        isolated: Vec::new(),
-        sidebar_width: 186.,
-        sidebar_shown: true,
-        directories: [("pane-1".to_owned(), "/home/dev/work".to_owned())].into(),
-    }
-}
-
-/// A workspace started as the program starts it after a restart of the
-/// machine: on the sessions that run, with the layout of the last run, and
-/// the gone sessions of that layout to be opened anew. `prepare` sets up
-/// the core first.
-fn open_after_restart<'a>(
-    cx: &'a mut TestAppContext,
-    running: &[&str],
-    layout: mimir_ui::layout::Layout,
-    prepare: impl FnOnce(&FakeCore),
-) -> Setup<'a> {
-    cx.update(workspace::init);
-    let core = Rc::new(FakeCore::default());
-    prepare(&core);
-    let client: Rc<dyn CoreClient> = core.clone();
-    let running: Vec<String> = running.iter().map(|name| name.to_string()).collect();
-    let anew = workspace::gone_after_restart(&layout, &running);
-    let (workspace, cx) = cx.add_window_view(|window, cx| {
-        let mut workspace = Workspace::new(
-            client,
-            FirstPanes::Restarted {
-                sessions: running,
-                anew,
-            },
-            window,
-            cx,
-        );
-        workspace.restore_layout(layout, cx);
-        workspace
-    });
-    cx.run_until_parked();
-    Setup {
-        core,
-        workspace,
-        cx,
-    }
-}
-
-fn restarted_words_of(setup: &mut Setup, pane: u64) -> Option<Vec<String>> {
-    setup
-        .workspace
-        .read_with(setup.cx, |workspace, _| workspace.restarted_words(PaneId(pane)))
-}
-
-#[test]
-fn the_gone_panes_of_a_layout_are_those_of_this_machine_that_do_not_run() {
-    let mut layout = layout_before_the_restart();
-    layout.tree = Some(Node::Split {
-        axis: Axis::Row,
-        children: vec![
-            Node::Pane("pane-3".to_owned()),
-            Node::Pane("mimir-0123abcd-5f0c2a9e7b3d".to_owned()),
-            Node::Pane("pane-1".to_owned()),
-            Node::Pane("pane-2".to_owned()),
-        ],
-        shares: vec![0.25, 0.25, 0.25, 0.25],
-    });
-    layout.minimized = vec!["pane-7".to_owned()];
-    // A session whose pane went while it was isolated is no pane.
-    layout.isolated = vec!["pane-9".to_owned()];
-
-    let gone = workspace::gone_after_restart(&layout, &["pane-2".to_owned()]);
-
-    assert_eq!(
-        gone,
-        [
-            workspace::Anew {
-                session: "pane-1".to_owned(),
-                directory: Some("/home/dev/work".to_owned()),
-            },
-            workspace::Anew {
-                session: "pane-3".to_owned(),
-                directory: None,
-            },
-            workspace::Anew {
-                session: "pane-7".to_owned(),
-                directory: None,
-            },
-        ]
     );
 }
 
@@ -16966,12 +16886,6 @@ fn a_hardware_key_that_refuses_its_pin_is_said_and_made_without_it_only_when_ask
         ),
         "{asked:?}"
     );
-    let entry = painted_at(&mut setup, "menu-record").expect("the entry");
-    setup.cx.simulate_click(entry.center(), Modifiers::none());
-    setup.cx.run_until_parked();
-
-    assert_eq!(record_page_of(&mut setup), Some(pane_record(1)));
-    assert!(record_asked_for(&setup.core.take(), 1));
 }
 
 #[gpui::test]
@@ -17099,7 +17013,10 @@ fn server_never_gives_way_in_a_narrow_header_the_name_is_cut_at_text_sizes_12_14
                     workspace.header_button_bounds(PaneId(3), button)
                 });
                 if let Some(place) = place {
-                    assert!(chip.right() <= place.left() + px(1.), "{at}: over {button:?}");
+                    assert!(
+                        chip.right() <= place.left() + px(1.),
+                        "{at}: over {button:?}"
+                    );
                 }
             }
             // The name is cut before it, never laid over it.
@@ -17135,6 +17052,112 @@ fn server_never_gives_way_in_the_row_of_the_sidebar_the_label_is_cut_at_text_siz
             );
         }
     }
+}
+
+// Panes of this machine after a restart of the machine (docs/SPEC.md,
+// "Lokale Panes nach einem Neustart des Rechners").
+
+/// What the last run left: pane-1 at the left of pane-2; the shell of
+/// pane-1 worked in /home/dev/work.
+fn layout_before_the_restart() -> mimir_ui::layout::Layout {
+    let pane = |name: &str| Node::Pane(name.to_owned());
+    mimir_ui::layout::Layout {
+        version: mimir_ui::layout::VERSION,
+        tree: Some(Node::Split {
+            axis: Axis::Row,
+            children: vec![pane("pane-1"), pane("pane-2")],
+            shares: vec![0.5, 0.5],
+        }),
+        minimized: Vec::new(),
+        isolated: Vec::new(),
+        sidebar_width: 186.,
+        sidebar_shown: true,
+        directories: [("pane-1".to_owned(), "/home/dev/work".to_owned())].into(),
+    }
+}
+
+/// A workspace started as the program starts it after a restart of the
+/// machine: on the sessions that run, with the layout of the last run, and
+/// the gone sessions of that layout to be opened anew. `prepare` sets up
+/// the core first.
+fn open_after_restart<'a>(
+    cx: &'a mut TestAppContext,
+    running: &[&str],
+    layout: mimir_ui::layout::Layout,
+    prepare: impl FnOnce(&FakeCore),
+) -> Setup<'a> {
+    cx.update(workspace::init);
+    let core = Rc::new(FakeCore::default());
+    prepare(&core);
+    let client: Rc<dyn CoreClient> = core.clone();
+    let running: Vec<String> = running.iter().map(|name| name.to_string()).collect();
+    let anew = workspace::gone_after_restart(&layout, &running);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::new(
+            client,
+            FirstPanes::Restarted {
+                sessions: running,
+                anew,
+            },
+            window,
+            cx,
+        );
+        workspace.restore_layout(layout, cx);
+        workspace
+    });
+    cx.run_until_parked();
+    Setup {
+        core,
+        workspace,
+        cx,
+    }
+}
+
+fn restarted_words_of(setup: &mut Setup, pane: u64) -> Option<Vec<String>> {
+    setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.restarted_words(PaneId(pane))
+    })
+}
+
+#[test]
+fn the_gone_panes_of_a_layout_are_those_of_this_machine_that_do_not_run() {
+    let mut layout = layout_before_the_restart();
+    layout.tree = Some(Node::Split {
+        axis: Axis::Row,
+        children: vec![
+            Node::Pane("pane-3".to_owned()),
+            Node::Pane("mimir-0123abcd-5f0c2a9e7b3d".to_owned()),
+            Node::Pane("pane-1".to_owned()),
+            Node::Pane("pane-2".to_owned()),
+        ],
+        shares: vec![0.25, 0.25, 0.25, 0.25],
+    });
+    layout.minimized = vec!["pane-7".to_owned()];
+    // A session whose pane went while it was isolated is no pane.
+    layout.isolated = vec!["pane-9".to_owned()];
+
+    let gone = workspace::gone_after_restart(&layout, &["pane-2".to_owned()]);
+
+    assert_eq!(
+        gone,
+        [
+            workspace::Anew {
+                session: "pane-1".to_owned(),
+                directory: Some("/home/dev/work".to_owned()),
+            },
+            workspace::Anew {
+                session: "pane-3".to_owned(),
+                directory: None,
+            },
+            workspace::Anew {
+                session: "pane-7".to_owned(),
+                directory: None,
+            },
+        ]
+    );
+}
+
+#[gpui::test]
 fn a_pane_gone_with_the_machine_comes_back_in_its_place_and_directory_said_to_be_new(
     cx: &mut TestAppContext,
 ) {
@@ -17175,7 +17198,10 @@ fn a_pane_gone_with_the_machine_comes_back_in_its_place_and_directory_said_to_be
         .expect("a heading")
         .contains("started anew"));
     let words = restarted_words_of(&mut setup, 2).expect("the line is there");
-    assert!(words.iter().any(|line| line == "/home/dev/work"), "{words:?}");
+    assert!(
+        words.iter().any(|line| line == "/home/dev/work"),
+        "{words:?}"
+    );
     assert!(
         words.iter().any(|line| line.contains("no history")),
         "{words:?}"
@@ -17219,7 +17245,10 @@ fn a_directory_that_is_gone_is_said_and_the_pane_starts_at_home(cx: &mut TestApp
         "{words:?}"
     );
     // The directory that is gone is named, so that the user knows which.
-    assert!(words.iter().any(|line| line == "/home/dev/work"), "{words:?}");
+    assert!(
+        words.iter().any(|line| line == "/home/dev/work"),
+        "{words:?}"
+    );
     assert!(!words
         .iter()
         .any(|line| line.contains("starts in the directory of before")));
@@ -17255,7 +17284,9 @@ fn a_pane_that_was_isolated_comes_back_anew_isolated_before_anybody_can_ask(
     assert_eq!(isolated(&mut setup), [2]);
     assert_eq!(setup.shape(), "[1 2]");
     // A new pane after them gets a name no session had.
-    setup.split_right(3);
+    // (`split_right` would take the requests away before they are read.)
+    setup.cx.dispatch_action(SplitRight);
+    setup.announce(3);
     assert!(sessions_asked_for(&setup.core.take()).contains(&Some("pane-3".to_owned())));
 }
 
@@ -17336,6 +17367,8 @@ fn a_session_of_this_machine_without_a_pane_says_what_runs_in_it_and_since_when(
         program: Some("claude".to_owned()),
         // Five minutes short of four hours.
         age_seconds: Some(4 * 3_600 - 300),
+        directory: None,
+        attached: false,
     }];
     let client: Rc<dyn CoreClient> = core.clone();
     let (workspace, cx) = cx.add_window_view(|window, cx| {
@@ -17410,7 +17443,10 @@ fn a_pane_whose_shell_started_with_own_or_clean_settings_says_so_quietly_in_its_
     cx: &mut TestAppContext,
 ) {
     use mimir_proto::ssh::SshShell;
-    for (shell, word) in [(SshShell::Own, "own shell"), (SshShell::Clean, "clean shell")] {
+    for (shell, word) in [
+        (SshShell::Own, "own shell"),
+        (SshShell::Clean, "clean shell"),
+    ] {
         let mut setup = open_two(cx);
         connect_to(&mut setup, build_box_with(shell));
         // Before the host said that the shell is there, nothing is said.
@@ -17442,18 +17478,20 @@ fn a_pane_whose_shell_started_with_own_or_clean_settings_says_so_quietly_in_its_
 #[gpui::test]
 fn a_shell_without_a_session_says_how_it_started_too(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
-    connect_to(
-        &mut setup,
-        build_box_with(mimir_proto::ssh::SshShell::Own),
-    );
+    connect_to(&mut setup, build_box_with(mimir_proto::ssh::SshShell::Own));
 
     setup.event(Event::PaneKept {
         pane: PaneId(3),
         session: None,
         resumed: false,
     });
+    // Room for every tag beside the name in a third of the window.
+    setup.cx.simulate_resize(size(px(2400.), px(700.)));
+    redraw(&mut setup);
 
-    assert!(header_words(&mut setup, 3).iter().any(|tag| tag == "own shell"));
+    assert!(header_words(&mut setup, 3)
+        .iter()
+        .any(|tag| tag == "own shell"));
 }
 
 #[gpui::test]
@@ -17470,14 +17508,18 @@ fn a_session_taken_up_says_nothing_of_its_shell_and_a_changed_profile_changes_no
         session: Some(SESSION_ON_HOST.to_owned()),
         resumed: true,
     });
-    assert!(!header_words(&mut setup, 3).iter().any(|tag| tag == "own shell"));
+    assert!(!header_words(&mut setup, 3)
+        .iter()
+        .any(|tag| tag == "own shell"));
 
     // What counts is how the shell started: a profile changed afterwards
     // changes nothing at the pane.
     let mut setup = open_two(cx);
     connect_to(&mut setup, build_box_with(SshShell::Own));
     in_a_new_session(&mut setup);
-    assert!(header_words(&mut setup, 3).iter().any(|tag| tag == "own shell"));
+    assert!(header_words(&mut setup, 3)
+        .iter()
+        .any(|tag| tag == "own shell"));
     *setup.core.profiles.borrow_mut() = vec![build_box_with(SshShell::Clean)];
     setup
         .workspace
@@ -17516,7 +17558,8 @@ fn the_shell_tag_gives_way_before_server_and_the_name_at_text_sizes_12_and_20(
             .update_in(setup.cx, |workspace, window, cx| {
                 workspace.set_text_size(text, window, cx)
             });
-        setup.cx.simulate_resize(size(px(1800.), px(700.)));
+        // Room for every tag beside the name in a third of the window.
+        setup.cx.simulate_resize(size(px(4000.), px(700.)));
         redraw(&mut setup);
         let wanted = header_words(&mut setup, 3);
         assert_eq!(
@@ -17531,7 +17574,10 @@ fn the_shell_tag_gives_way_before_server_and_the_name_at_text_sizes_12_and_20(
         );
 
         let mut server_alone = false;
-        for width in (200..=1800).rev().step_by(20) {
+        // Down to where the header of a third of the window still has room
+        // for "Server", which never gives way (its own test goes narrower:
+        // `server_never_gives_way_in_a_narrow_header_...`).
+        for width in (600..=4000).rev().step_by(20) {
             setup.cx.simulate_resize(size(px(width as f32), px(700.)));
             redraw(&mut setup);
             let shown = header_words(&mut setup, 3);
@@ -17542,11 +17588,13 @@ fn the_shell_tag_gives_way_before_server_and_the_name_at_text_sizes_12_and_20(
             server_alone |= !shown.is_empty() && !shown.iter().any(|tag| tag == "own shell");
             // The name says "isolated" wherever it is named, at every
             // width: it gives way last.
-            let heading = setup.workspace.read_with(setup.cx, |workspace, _| {
-                workspace.pane_heading(PaneId(3))
-            });
+            let heading = setup
+                .workspace
+                .read_with(setup.cx, |workspace, _| workspace.pane_heading(PaneId(3)));
             assert!(
-                heading.as_deref().is_some_and(|name| name.contains("isolated")),
+                heading
+                    .as_deref()
+                    .is_some_and(|name| name.contains("isolated")),
                 "{heading:?} at {at}"
             );
             // Drawn as counted, inside the header.
@@ -17671,9 +17719,7 @@ fn a_connection_test_that_fails_keeps_its_pane_and_says_why(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn a_connection_test_where_a_connection_stands_says_so_and_opens_nothing(
-    cx: &mut TestAppContext,
-) {
+fn a_connection_test_where_a_connection_stands_says_so_and_opens_nothing(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     setup.core.connection_stands.set(true);
 
@@ -17702,11 +17748,9 @@ fn switching_a_profile_to_a_key_offers_the_connection_test(cx: &mut TestAppConte
     // host yet.
     assert!(!asks_for_a_test(&setup.core.take()));
     assert_eq!(
-        setup
-            .workspace
-            .read_with(setup.cx, |workspace, _| workspace
-                .connection_test_offered()
-                .map(str::to_owned)),
+        setup.workspace.read_with(setup.cx, |workspace, _| workspace
+            .connection_test_offered()
+            .map(str::to_owned)),
         Some(build_box().id)
     );
 
@@ -17763,7 +17807,9 @@ fn taking_over_from_the_old_mimir_says_which_known_hosts_were_taken_and_which_cl
 #[gpui::test]
 fn a_long_list_of_known_hosts_is_cut_and_the_rest_counted(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
-    let taken: Vec<String> = (1..=20).map(|n| format!("host{n:02}.example.org")).collect();
+    let taken: Vec<String> = (1..=20)
+        .map(|n| format!("host{n:02}.example.org"))
+        .collect();
     *setup.core.old_known_hosts.borrow_mut() = Some(Response::KnownHostsImported {
         taken,
         taken_hashed: 0,

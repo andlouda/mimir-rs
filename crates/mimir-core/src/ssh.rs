@@ -424,7 +424,11 @@ impl SshClient {
     /// with a file of known hosts of its own (tests) no file of the system
     /// is read, and Mimir's own file is read after the system's.
     fn global_known_hosts(&self) -> Result<Option<String>, HostError> {
-        let own = self.own_known_hosts.as_deref().map(option_path).transpose()?;
+        let own = self
+            .own_known_hosts
+            .as_deref()
+            .map(option_path)
+            .transpose()?;
         Ok(match (&self.known_hosts, own) {
             (Some(_), Some(own)) => Some(own),
             (Some(_), None) => Some("/dev/null".to_owned()),
@@ -3226,7 +3230,9 @@ mod tests {
             .collect();
         assert!(options.iter().any(|word| word == global), "{options:?}");
         assert!(
-            !options.iter().any(|word| word.contains("UserKnownHostsFile")),
+            !options
+                .iter()
+                .any(|word| word.contains("UserKnownHostsFile")),
             "{options:?}"
         );
         // The jump host reads it the same way.
@@ -3240,8 +3246,12 @@ mod tests {
             SshHost::new(profile, client),
             Err(HostError::Invalid(_))
         ));
-        assert!(!SshClient::takes_path(Path::new("/data/my files/known_hosts")));
-        assert!(SshClient::takes_path(Path::new("/data/mimir-rs/known_hosts")));
+        assert!(!SshClient::takes_path(Path::new(
+            "/data/my files/known_hosts"
+        )));
+        assert!(SshClient::takes_path(Path::new(
+            "/data/mimir-rs/known_hosts"
+        )));
     }
 
     #[test]

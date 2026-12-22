@@ -72,13 +72,7 @@ impl KeyringBackend for SystemKeyring {
         collection.ensure_unlocked().map_err(failure)?;
         let label = format!("Mimir: {id}");
         collection
-            .create_item(
-                &label,
-                attributes(id),
-                secret.expose(),
-                true,
-                "text/plain",
-            )
+            .create_item(&label, attributes(id), secret.expose(), true, "text/plain")
             .map_err(failure)?;
         Ok(())
     }

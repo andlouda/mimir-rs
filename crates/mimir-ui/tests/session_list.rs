@@ -460,7 +460,12 @@ fn a_directory_the_window_does_not_know_now_stays_as_its_entry_has_it() {
 
     let entries = live(&store);
     assert_eq!(
-        entries[LOCAL].value.clone().expect("a value").directory.as_deref(),
+        entries[LOCAL]
+            .value
+            .clone()
+            .expect("a value")
+            .directory
+            .as_deref(),
         Some("/home/dev/work")
     );
     // A directory that changes is written.
@@ -473,7 +478,12 @@ fn a_directory_the_window_does_not_know_now_stays_as_its_entry_has_it() {
     .expect("written");
     let entries = live(&store);
     assert_eq!(
-        entries[LOCAL].value.clone().expect("a value").directory.as_deref(),
+        entries[LOCAL]
+            .value
+            .clone()
+            .expect("a value")
+            .directory
+            .as_deref(),
         Some("/home/dev/other")
     );
     // A directory that is no absolute path is never kept.
@@ -486,7 +496,12 @@ fn a_directory_the_window_does_not_know_now_stays_as_its_entry_has_it() {
     .expect("written");
     let entries = live(&store);
     assert_eq!(
-        entries[LOCAL].value.clone().expect("a value").directory.as_deref(),
+        entries[LOCAL]
+            .value
+            .clone()
+            .expect("a value")
+            .directory
+            .as_deref(),
         Some("/home/dev/other")
     );
 }

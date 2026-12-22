@@ -121,10 +121,7 @@ pub(crate) async fn describe(host: &dyn Host, profile: &str) -> Vec<SessionOnHos
 /// shows), described as those of a host are: the same strict reading, the
 /// same program, the same age, by the clock of this machine. For the
 /// sidebar alone ([`mimir_proto::Request::DescribeSessionsWithoutPane`]).
-pub(crate) async fn describe_here(
-    host: &dyn Host,
-    shown: &HashSet<String>,
-) -> Vec<SessionOnHost> {
+pub(crate) async fn describe_here(host: &dyn Host, shown: &HashSet<String>) -> Vec<SessionOnHost> {
     describe_those(host, &|name: &str| {
         pane_session_number(name).is_some() && !shown.contains(name)
     })
@@ -669,18 +666,24 @@ mod tests {
                     session: "pane-1".to_owned(),
                     program: Some("node".to_owned()),
                     age_seconds: Some(9_000),
+                    directory: None,
+                    attached: false,
                 },
                 // A name that is not plain is no program.
                 SessionOnHost {
                     session: "pane-3".to_owned(),
                     program: None,
                     age_seconds: Some(1_000),
+                    directory: None,
+                    attached: false,
                 },
                 // An age that cannot be is none.
                 SessionOnHost {
                     session: "pane-5".to_owned(),
                     program: Some("zsh".to_owned()),
                     age_seconds: None,
+                    directory: None,
+                    attached: false,
                 },
             ]
         );
@@ -708,6 +711,8 @@ mod tests {
                 session: "pane-1".to_owned(),
                 program: None,
                 age_seconds: None,
+                directory: None,
+                attached: false,
             }]
         );
     }

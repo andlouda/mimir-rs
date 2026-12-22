@@ -813,7 +813,10 @@ const ALL: &[Trigger] = &[
     ),
     // The offer to test after a profile was switched to a key of Mimir's,
     // and closing it.
-    entry("click:connection-test-offer.test", tools(&["connect_profile"])),
+    entry(
+        "click:connection-test-offer.test",
+        tools(&["connect_profile"]),
+    ),
     entry("click:connection-test-offer.close", HAND),
     // "Forward" and "End" at the port forwards of a profile. Typing the
     // ports is the way of the hand (the text fields); which forwards stand

@@ -387,6 +387,7 @@ impl Server {
             known_hosts: Some(self.path("known_hosts")),
             agent: false,
             control_directory: paths.ssh_sockets.clone().expect("a place for SSH sockets"),
+            own_known_hosts: None,
         }
     }
 
@@ -896,6 +897,7 @@ async fn run_everything() -> Run {
             isolated: Vec::new(),
             sidebar_width: 240.,
             sidebar_shown: true,
+            directories: Default::default(),
         }),
         window: WindowPlace::default(),
         panel: PanelPlace::default(),
@@ -1059,12 +1061,18 @@ async fn no_terminal_content_is_in_any_file_or_message_mimir_writes() {
     // `read_pane`.
     for event in &run.events {
         for mark in marks.terminal() {
-            assert!(!event.contains(mark), "terminal content in an event: {event}");
+            assert!(
+                !event.contains(mark),
+                "terminal content in an event: {event}"
+            );
         }
     }
     for answer in &run.answers {
         for mark in marks.terminal() {
-            assert!(!answer.contains(mark), "terminal content in an answer: {answer}");
+            assert!(
+                !answer.contains(mark),
+                "terminal content in an answer: {answer}"
+            );
         }
     }
     for (tool, message) in &run.to_the_client {
@@ -1159,7 +1167,11 @@ async fn every_file_and_socket_mimir_makes_is_on_the_settings_page() {
     // that was not taken over.
     for old in [&paths.layout, &paths.settings] {
         let old = old.clone().expect("a place for a file of before");
-        assert!(!run.found.contains(&old), "{} is still there", old.display());
+        assert!(
+            !run.found.contains(&old),
+            "{} is still there",
+            old.display()
+        );
         let taken = session_list::taken_over_files(&old);
         assert_eq!(taken.len(), 1, "{} was taken over once", old.display());
         assert!(run
@@ -1219,18 +1231,25 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     let left = place(PlaceKind::NotTakenOver, "/c/mimir-rs/settings.json");
     assert!(left.holds(Path::new("/c/mimir-rs/settings.json")));
     assert!(!left.holds(Path::new("/c/mimir-rs/other.json")));
-    // The kinds say what they reach; every kind has a reach.
-    assert_eq!(PlaceKind::ALL.len(), 29);
+    // Mimir's SSH keys: their entries, and everything below the short-lived
+    // directory of a login with one of them.
+    let keys = place(PlaceKind::SshKeys, "/d/mimir-rs/ssh_key");
+    assert!(keys.holds(Path::new("/d/mimir-rs/ssh_key/ab.json")));
+    assert!(!keys.holds(Path::new("/d/mimir-rs/ssh_key/x/ab.json")));
+    let logins = place(PlaceKind::SshKeyLogins, "/r/mimir-rs/ssh-keys");
+    assert!(logins.holds(Path::new("/r/mimir-rs/ssh-keys/0a1b/agent.sock")));
+    assert!(!logins.holds(Path::new("/r/mimir-rs/ssh/agent.sock")));
+    // The kinds say what they reach; every kind has a reach. Four came
+    // with the known hosts and the SSH keys of 22 December 2026.
+    assert_eq!(PlaceKind::ALL.len(), 33);
 }
 
 #[test]
 fn the_places_come_from_the_environment_and_the_data_directory_is_no_place_of_its_own() {
-    let environment: HashMap<&str, &str> = [
-        ("HOME", "/home/u"),
-        ("XDG_RUNTIME_DIR", "/run/user/1000"),
-    ]
-    .into_iter()
-    .collect();
+    let environment: HashMap<&str, &str> =
+        [("HOME", "/home/u"), ("XDG_RUNTIME_DIR", "/run/user/1000")]
+            .into_iter()
+            .collect();
     let variable = |name: &str| environment.get(name).map(|value| (*value).to_owned());
     let paths = Paths::from_environment(variable);
     assert_eq!(

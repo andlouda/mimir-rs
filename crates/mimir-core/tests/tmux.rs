@@ -786,7 +786,8 @@ fn long_line() -> String {
 async fn pane_is_wide(server: &Server, session: &str, columns: u16) {
     let target = format!("={session}:");
     wait_until(&format!("the pane to be {columns} wide"), || {
-        server.tmux(&["display-message", "-p", "-t", &target, "#{pane_width}"])
+        server
+            .tmux(&["display-message", "-p", "-t", &target, "#{pane_width}"])
             .trim()
             == columns.to_string()
     })
@@ -848,7 +849,11 @@ async fn the_history_is_whole_and_wrapped_anew_after_the_width_changed() {
         assert_eq!(terminal.row_text(row), long[..100], "row {row}");
         assert!(terminal.row_wraps(row), "row {row} wraps softly");
         assert_eq!(terminal.row_text(row + 1), long[100..], "row {}", row + 1);
-        assert!(!terminal.row_wraps(row + 1), "row {} ends the line", row + 1);
+        assert!(
+            !terminal.row_wraps(row + 1),
+            "row {} ends the line",
+            row + 1
+        );
     }
 }
 

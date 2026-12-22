@@ -86,9 +86,14 @@ fn an_export_is_sealed_under_its_own_passphrase_and_nothing_of_a_secret_stands_i
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("mimir-vault-export"), "{text}");
     // No value, no name of a secret and no passphrase, in clear or as hex.
-    for clear in [FIRST, SECOND, THIRD, PASSPHRASE, MASTER, "ssh/", "alpha", "login"] {
+    for clear in [
+        FIRST, SECOND, THIRD, PASSPHRASE, MASTER, "ssh/", "alpha", "login",
+    ] {
         assert!(!text.contains(clear), "{clear:?} stands in the export");
-        assert!(!text.contains(&hex(clear)), "{clear:?} stands in the export as hex");
+        assert!(
+            !text.contains(&hex(clear)),
+            "{clear:?} stands in the export as hex"
+        );
     }
 
     // The passphrase opens it, and nothing else: not the master password.
@@ -103,7 +108,11 @@ fn an_export_is_sealed_under_its_own_passphrase_and_nothing_of_a_secret_stands_i
     let opened = read_export(&file, &secret(PASSPHRASE)).unwrap();
     assert_eq!(
         opened.ids(),
-        [id("ssh/alpha/login"), id("ssh/bravo/login"), id("ssh/charlie/jump")]
+        [
+            id("ssh/alpha/login"),
+            id("ssh/bravo/login"),
+            id("ssh/charlie/jump")
+        ]
     );
     // What is opened shows its names when it is printed, and no value.
     let printed = format!("{opened:?}");
@@ -124,7 +133,10 @@ fn an_export_is_refused_where_it_could_be_lost_or_read_and_never_written_over_a_
         vault.export_to(&there, &secret(PASSPHRASE)),
         Err(SecretError::FileThere)
     );
-    assert_eq!(std::fs::read_to_string(&there).unwrap(), "the user's own file");
+    assert_eq!(
+        std::fs::read_to_string(&there).unwrap(),
+        "the user's own file"
+    );
 
     // No relative path, no place in a directory anybody may write to, none
     // inside the vault.
@@ -183,18 +195,31 @@ fn an_export_that_was_changed_or_asks_for_less_work_does_not_open() {
         changed("memory_kib", serde_json::json!(8)),
         Err(SecretError::Damaged)
     );
-    assert_eq!(changed("passes", serde_json::json!(1)), Err(SecretError::Damaged));
-    assert_eq!(changed("format", serde_json::json!(2)), Err(SecretError::Damaged));
+    assert_eq!(
+        changed("passes", serde_json::json!(1)),
+        Err(SecretError::Damaged)
+    );
+    assert_eq!(
+        changed("format", serde_json::json!(2)),
+        Err(SecretError::Damaged)
+    );
     assert_eq!(
         changed("magic", serde_json::json!("something-else")),
         Err(SecretError::Damaged)
     );
     // More work than it asks for is bound to the sealed part: the same
     // file with another number opens nothing.
-    assert_eq!(changed("passes", serde_json::json!(4)), Err(SecretError::Wrong));
+    assert_eq!(
+        changed("passes", serde_json::json!(4)),
+        Err(SecretError::Wrong)
+    );
     // A salt or a sealed byte changed: nothing opens.
     let salt = written["salt"].as_str().unwrap();
-    let other_salt = format!("{}{}", if salt.starts_with('0') { "1" } else { "0" }, &salt[1..]);
+    let other_salt = format!(
+        "{}{}",
+        if salt.starts_with('0') { "1" } else { "0" },
+        &salt[1..]
+    );
     assert_eq!(
         changed("salt", serde_json::json!(other_salt)),
         Err(SecretError::Wrong)
@@ -228,7 +253,9 @@ fn an_import_adds_what_is_new_and_replaces_a_conflict_only_where_it_was_chosen()
     // its own, and one missing.
     let other = set_up(&root.path().join("other"), OTHER_MASTER);
     other.put(&id("ssh/bravo/login"), &secret(SECOND)).unwrap();
-    other.put(&id("ssh/charlie/jump"), &secret(CHANGED)).unwrap();
+    other
+        .put(&id("ssh/charlie/jump"), &secret(CHANGED))
+        .unwrap();
     other.put(&id("ssh/delta/login"), &secret(FOURTH)).unwrap();
     let opened = read_export(&file, &secret(PASSPHRASE)).unwrap();
 
@@ -310,9 +337,8 @@ fn places() -> Places {
 
 /// A core with a vault, and with the log of hooks if `logged`.
 fn start(places: &Places, logged: bool) -> Core {
-    let hooks = logged.then(|| {
-        HookListener::bind(&places.socket, &places.audit).expect("the socket is bound")
-    });
+    let hooks = logged
+        .then(|| HookListener::bind(&places.socket, &places.audit).expect("the socket is bound"));
     let (core, mut events) = Core::start(CoreOptions {
         shell: "/bin/sh".into(),
         data: Some(places.data.clone()),
@@ -334,7 +360,15 @@ async fn ask(core: &Core, request: Request) -> Response {
         .await
         .expect("an answer in time");
     let printed = format!("{response:?}");
-    for typed in [MASTER, PASSPHRASE, WRONG_PASSPHRASE, FIRST, SECOND, THIRD, CHANGED] {
+    for typed in [
+        MASTER,
+        PASSPHRASE,
+        WRONG_PASSPHRASE,
+        FIRST,
+        SECOND,
+        THIRD,
+        CHANGED,
+    ] {
         assert!(!printed.contains(typed), "{typed:?} shows in {printed}");
     }
     response
@@ -473,7 +507,9 @@ async fn the_core_shows_what_an_import_would_do_and_replaces_only_what_was_chose
     let vault = Vault::open(&places.vault);
     vault.unlock(&secret(MASTER)).unwrap();
     vault.put(&id("ssh/bravo/login"), &secret(SECOND)).unwrap();
-    vault.put(&id("ssh/charlie/jump"), &secret(CHANGED)).unwrap();
+    vault
+        .put(&id("ssh/charlie/jump"), &secret(CHANGED))
+        .unwrap();
     let path = file.to_str().unwrap().to_owned();
     let read = |passphrase: &str| Request::ReadVaultExport {
         file: path.clone(),
@@ -521,7 +557,10 @@ async fn the_core_shows_what_an_import_would_do_and_replaces_only_what_was_chose
         }
     );
     assert_eq!(value(&vault, "ssh/charlie/jump").as_deref(), Some(THIRD));
-    assert_eq!(logged_by_user(&places), ["vault_imported", "vault_imported"]);
+    assert_eq!(
+        logged_by_user(&places),
+        ["vault_imported", "vault_imported"]
+    );
 
     // Into a locked vault nothing is read or imported.
     let lock = Request::LockVault {};
@@ -530,6 +569,9 @@ async fn the_core_shows_what_an_import_would_do_and_replaces_only_what_was_chose
     assert!(is_error(&locked, ErrorCode::Locked), "{locked:?}");
     let locked = ask(&core, read(PASSPHRASE)).await;
     assert!(is_error(&locked, ErrorCode::Locked), "{locked:?}");
-    assert_eq!(logged_by_user(&places), ["vault_imported", "vault_imported"]);
+    assert_eq!(
+        logged_by_user(&places),
+        ["vault_imported", "vault_imported"]
+    );
     core.stop().await;
 }

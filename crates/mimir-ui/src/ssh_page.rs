@@ -950,7 +950,10 @@ enum Act {
 impl Act {
     /// Whether the owner decides where the keyboard goes after this.
     fn hands_over(&self) -> bool {
-        matches!(self, Act::Close | Act::Connect(_) | Act::SetUpHooks(_) | Act::Test(_))
+        matches!(
+            self,
+            Act::Close | Act::Connect(_) | Act::SetUpHooks(_) | Act::Test(_)
+        )
     }
 }
 

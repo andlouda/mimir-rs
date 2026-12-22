@@ -548,9 +548,7 @@ async fn kept_or_not(events: &mut tokio::sync::mpsc::Receiver<Event>, pane: Pane
     loop {
         match timeout(PATIENCE, events.recv()).await {
             Ok(Some(Event::PaneKept {
-                pane: of,
-                session,
-                ..
+                pane: of, session, ..
             })) if of == pane => return session.is_some(),
             Ok(Some(Event::PaneExited { pane: of, exit })) if of == pane => {
                 panic!("the pane ended before it was there: {exit:?}")
@@ -622,7 +620,11 @@ async fn the_directory_of_a_pane_on_a_host_follows_cd_with_and_without_tmux() {
             let mut found: Vec<PathBuf> = Vec::new();
             let mut open = vec![home.clone()];
             while let Some(directory) = open.pop() {
-                for entry in std::fs::read_dir(&directory).into_iter().flatten().flatten() {
+                for entry in std::fs::read_dir(&directory)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                {
                     let path = entry.path();
                     if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                         open.push(path.clone());

@@ -151,7 +151,11 @@ fn plain_and_hashed_lines_are_taken_and_markers_patterns_and_weak_keys_are_not()
         [
             format!("build.example.org,10.0.0.5 ssh-ed25519 {}", ed25519(1)),
             format!("[10.0.0.6]:2222 ecdsa-sha2-nistp256 {}", ecdsa(2)),
-            format!("{} ssh-ed25519 {}", hashed("hidden.example.org", 3), ed25519(4)),
+            format!(
+                "{} ssh-ed25519 {}",
+                hashed("hidden.example.org", 3),
+                ed25519(4)
+            ),
             format!("old.example.org ssh-rsa {}", rsa(256)),
         ]
     );
@@ -207,7 +211,11 @@ fn a_hashed_name_is_compared_with_the_plain_names_by_its_hash() {
     assert_eq!(report.known, 1);
 
     // Hashed in Mimir's file, plain in the old one.
-    let own = format!("{} ssh-ed25519 {}\n", hashed("hidden.example.org", 9), ed25519(1));
+    let own = format!(
+        "{} ssh-ed25519 {}\n",
+        hashed("hidden.example.org", 9),
+        ed25519(1)
+    );
     let old = format!("hidden.example.org ssh-ed25519 {}\n", ed25519(2));
     let (added, report) = merge(&own, &old);
     assert_eq!(added, Vec::<String>::new());
@@ -215,8 +223,16 @@ fn a_hashed_name_is_compared_with_the_plain_names_by_its_hash() {
 
     // Two hashed names under the same salt are the same name: with
     // another key they clash, and there is no name to say.
-    let own = format!("{} ssh-ed25519 {}\n", hashed("hidden.example.org", 9), ed25519(1));
-    let old = format!("{} ssh-ed25519 {}\n", hashed("hidden.example.org", 9), ed25519(2));
+    let own = format!(
+        "{} ssh-ed25519 {}\n",
+        hashed("hidden.example.org", 9),
+        ed25519(1)
+    );
+    let old = format!(
+        "{} ssh-ed25519 {}\n",
+        hashed("hidden.example.org", 9),
+        ed25519(2)
+    );
     let (added, report) = merge(&own, &old);
     assert_eq!(added, Vec::<String>::new());
     assert_eq!(report.conflicts_hashed, 1);
@@ -416,7 +432,10 @@ async fn the_core_takes_over_the_known_hosts_into_its_own_file_and_says_what_it_
         }
     );
     assert_eq!(
-        std::fs::read_to_string(files.own()).unwrap().lines().count(),
+        std::fs::read_to_string(files.own())
+            .unwrap()
+            .lines()
+            .count(),
         2
     );
     timeout(PATIENCE, core.stop()).await.unwrap();
@@ -433,7 +452,13 @@ async fn a_core_without_a_file_of_its_own_takes_nothing_over() {
         .unwrap();
 
     assert!(
-        matches!(answer, Response::Error { code: ErrorCode::Unavailable, .. }),
+        matches!(
+            answer,
+            Response::Error {
+                code: ErrorCode::Unavailable,
+                ..
+            }
+        ),
         "{answer:?}"
     );
     assert!(!files.own().exists());

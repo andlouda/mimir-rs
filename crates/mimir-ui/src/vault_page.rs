@@ -531,7 +531,10 @@ pub enum VaultPageEvent {
     },
     /// Open the export file at `file` with its passphrase and say what it
     /// holds against the vault. Changes nothing.
-    ImportReadRequested { file: String, passphrase: SecretText },
+    ImportReadRequested {
+        file: String,
+        passphrase: SecretText,
+    },
     /// Import the export file at `file`: add what is new, and replace the
     /// conflicts in `replace`, which the user chose one by one, and no
     /// other.
@@ -1549,9 +1552,7 @@ impl VaultPage {
         match self.shown_form()? {
             Form::KeyUnlock { .. } => Some(1),
             Form::AddKey => Some(2 + proof),
-            Form::RemoveWay { .. } | Form::DeleteVault | Form::Export => {
-                (proof == 1).then_some(1)
-            }
+            Form::RemoveWay { .. } | Form::DeleteVault | Form::Export => (proof == 1).then_some(1),
             Form::ChangePassword | Form::Import => None,
         }
     }
@@ -3901,11 +3902,7 @@ impl VaultPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.form_head(
-            blocks,
-            "vault-form-export",
-            t!("vault.export").into_owned(),
-        );
+        self.form_head(blocks, "vault-form-export", t!("vault.export").into_owned());
         let count = self.view.kept.len();
         let what = form_sentence(
             "vault-export-what",
@@ -3983,11 +3980,7 @@ impl VaultPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.form_head(
-            blocks,
-            "vault-form-import",
-            t!("vault.import").into_owned(),
-        );
+        self.form_head(blocks, "vault-form-import", t!("vault.import").into_owned());
         let Some((file, holds)) = self.holds.clone() else {
             let how = form_sentence("vault-import-how", t!("vault.import_how").into_owned());
             self.push(blocks, how.mt(m(PAD)));
@@ -4101,10 +4094,7 @@ impl VaultPage {
             self.push(blocks, row.mt(m(PAD_SMALL)));
         }
 
-        let again = form_sentence(
-            "vault-import-again",
-            t!("vault.import_again").into_owned(),
-        );
+        let again = form_sentence("vault-import-again", t!("vault.import_again").into_owned());
         self.push(blocks, again.mt(m(PAD)));
         self.typed_row(
             blocks,

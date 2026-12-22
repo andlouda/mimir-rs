@@ -6132,7 +6132,10 @@ fn an_export_asks_for_a_new_file_a_passphrase_twice_and_a_way_in_before_anything
         }
     );
     let printed = format!("{:?}", events.borrow());
-    assert!(!printed.contains(PASSPHRASE) && !printed.contains(MASTER), "{printed}");
+    assert!(
+        !printed.contains(PASSPHRASE) && !printed.contains(MASTER),
+        "{printed}"
+    );
 
     // A place the core does not write to is said at the path.
     refuse(&page, cx, VaultRefusal::NoPlace);
@@ -6158,7 +6161,10 @@ fn an_import_shows_what_the_file_holds_and_replaces_only_the_conflicts_chosen_on
     let (page, cx, events) = open(cx, open_with(vec![master_way()], Some(READY)));
     click(cx, "vault-import");
     assert!(shown(cx, "vault-form-import"));
-    assert!(!shown(cx, "vault-proof-master"), "an import asks for no proof");
+    assert!(
+        !shown(cx, "vault-proof-master"),
+        "an import asks for no proof"
+    );
 
     click(cx, "vault-import-read");
     assert_eq!(
@@ -6256,7 +6262,10 @@ fn a_no_to_an_export_or_an_import_is_said_in_their_own_words() {
         export.refusals().of(ErrorCode::WrongSecret),
         VaultRefusal::WrongProof
     );
-    assert_eq!(export.refusals().of(ErrorCode::Invalid), VaultRefusal::NoPlace);
+    assert_eq!(
+        export.refusals().of(ErrorCode::Invalid),
+        VaultRefusal::NoPlace
+    );
     let read = VaultPageEvent::ImportReadRequested {
         file: EXPORT_FILE.to_owned(),
         passphrase: secret(PASSPHRASE),
@@ -6265,7 +6274,10 @@ fn a_no_to_an_export_or_an_import_is_said_in_their_own_words() {
         read.refusals().of(ErrorCode::WrongSecret),
         VaultRefusal::WrongPassphrase
     );
-    assert_eq!(read.refusals().of(ErrorCode::Invalid), VaultRefusal::NotAnExport);
+    assert_eq!(
+        read.refusals().of(ErrorCode::Invalid),
+        VaultRefusal::NotAnExport
+    );
     // Every text of export and import is there in both languages.
     for key in [
         "vault.export_no_place",
@@ -6276,7 +6288,10 @@ fn a_no_to_an_export_or_an_import_is_said_in_their_own_words() {
     ] {
         for locale in ["de", "en"] {
             let text = mimir_ui::text(key, locale);
-            assert!(!text.is_empty() && !text.starts_with("vault."), "{key} {locale}");
+            assert!(
+                !text.is_empty() && !text.starts_with("vault."),
+                "{key} {locale}"
+            );
         }
     }
     // No promise beyond what the core does: there is no export in clear.

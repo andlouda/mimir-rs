@@ -110,6 +110,20 @@ async fn sessions(core: &Core) -> Vec<String> {
     }
 }
 
+/// The sessions of the server once this one is among them, or as they are
+/// after a while: the answer to a reopen comes as the pane starts, and tmux
+/// makes the session a moment later.
+async fn sessions_once_there(core: &Core, session: &str) -> Vec<String> {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let listed = sessions(core).await;
+        if listed.iter().any(|name| name == session) || tokio::time::Instant::now() > deadline {
+            return listed;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Takes the events so that the panes never wait for their client.
 fn drain(mut events: Receiver<Event>) {
     tokio::spawn(async move { while events.recv().await.is_some() {} });
@@ -627,8 +641,11 @@ async fn a_session_without_a_pane_is_ended_but_never_one_of_the_user_or_one_a_pa
 fn guarded_shell(server: &Server) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = server.directory.path().join("guarded-shell");
-    std::fs::write(&path, format!("#!/bin/sh\n{WATCHDOG}\nexec /bin/sh \"$@\"\n"))
-        .expect("the shell is written");
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\n{WATCHDOG}\nexec /bin/sh \"$@\"\n"),
+    )
+    .expect("the shell is written");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("the shell can be started");
     path
@@ -737,9 +754,12 @@ async fn a_session_lost_with_the_machine_is_made_anew_in_its_directory_and_said_
     drain(events);
     assert_eq!(sessions(&core).await, Vec::<String>::new());
 
-    let reopened = timeout(PATIENCE, core.request(reopen_request("pane-4", Some(&work))))
-        .await
-        .expect("answers in time");
+    let reopened = timeout(
+        PATIENCE,
+        core.request(reopen_request("pane-4", Some(&work))),
+    )
+    .await
+    .expect("answers in time");
 
     // A new program in a new session of the same name, in the directory it
     // was left in.
@@ -754,7 +774,7 @@ async fn a_session_lost_with_the_machine_is_made_anew_in_its_directory_and_said_
         ),
         "{reopened:?}"
     );
-    assert_eq!(sessions(&core).await, ["pane-4"]);
+    assert_eq!(sessions_once_there(&core, "pane-4").await, ["pane-4"]);
     assert_eq!(directory_of(&core, "pane-4").await, work);
 }
 
@@ -768,9 +788,12 @@ async fn a_directory_that_is_gone_starts_the_new_session_at_home_and_says_so() {
     let (core, events) = core_with_shell(&server, &shell);
     drain(events);
 
-    let reopened = timeout(PATIENCE, core.request(reopen_request("pane-2", Some(&gone))))
-        .await
-        .expect("answers in time");
+    let reopened = timeout(
+        PATIENCE,
+        core.request(reopen_request("pane-2", Some(&gone))),
+    )
+    .await
+    .expect("answers in time");
 
     assert!(
         matches!(
@@ -783,7 +806,7 @@ async fn a_directory_that_is_gone_starts_the_new_session_at_home_and_says_so() {
         ),
         "{reopened:?}"
     );
-    assert_eq!(sessions(&core).await, ["pane-2"]);
+    assert_eq!(sessions_once_there(&core, "pane-2").await, ["pane-2"]);
     // Not where it cannot be.
     assert_ne!(directory_of(&core, "pane-2").await, gone);
 }

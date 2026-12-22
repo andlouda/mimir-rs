@@ -252,7 +252,11 @@ pub fn load(geometry: &Path, store: Option<&Store>) -> (Kept, Option<LayoutError
             }
         }
     }
-    let name = |id: &String| by_id.get(id.as_str()).map(|session| session.session.clone());
+    let name = |id: &String| {
+        by_id
+            .get(id.as_str())
+            .map(|session| session.session.clone())
+    };
     kept.layout = match arrangement {
         Some(arrangement) => Some(Layout {
             version: layout::VERSION,
@@ -347,9 +351,12 @@ pub fn save(
             // profile. A directory that is no sound one is not kept.
             let directory = match &profile {
                 Some(_) => None,
+                // One the window knows now that is no sound one leaves the
+                // entry's as it is.
                 None => layout
                     .directories
                     .get(name)
+                    .filter(|directory| is_sound_directory(directory))
                     .cloned()
                     .or_else(|| before.as_ref().and_then(|(_, old)| old.directory.clone()))
                     .filter(|directory| is_sound_directory(directory)),

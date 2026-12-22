@@ -1515,7 +1515,10 @@ pub enum Request {
     /// Opens an export file with its passphrase and says what an import
     /// of it into the open vault would do: the names, never a value.
     /// Changes nothing.
-    ReadVaultExport { file: String, passphrase: SecretText },
+    ReadVaultExport {
+        file: String,
+        passphrase: SecretText,
+    },
     /// Imports an export file into the open vault. New secrets are added;
     /// a secret whose name is in the vault with another value is replaced
     /// only if its name is in `replace`, and kept otherwise.
@@ -1806,7 +1809,9 @@ pub enum Response {
         ways: Vec<VaultWay>,
     },
     /// The vault was written into the export file: how many secrets.
-    VaultExported { secrets: u32 },
+    VaultExported {
+        secrets: u32,
+    },
     /// What an export file holds, by the names of its secrets (sorted),
     /// against the open vault: names the vault does not have, names it
     /// has with the same value, and names it has with another value.
@@ -1826,7 +1831,9 @@ pub enum Response {
     },
     /// The sources of secrets of this run, by the names a profile gives
     /// them (`vault`, `keyring`).
-    SecretSources { sources: Vec<String> },
+    SecretSources {
+        sources: Vec<String>,
+    },
     /// What the hardware key says about itself.
     HardwareKey {
         status: KeyStatus,

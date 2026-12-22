@@ -146,12 +146,18 @@ fn one_profile_reads_from_the_vault_and_another_from_the_keyring_under_the_same_
     assert_eq!(read(&*of_b, &name), Ok(Some(IN_THE_KEYRING.to_owned())));
     // The vault named by its name is the same as no name.
     let named_vault = sources.named(Some("vault")).unwrap();
-    assert_eq!(read(&*named_vault, &name), Ok(Some(IN_THE_VAULT.to_owned())));
+    assert_eq!(
+        read(&*named_vault, &name),
+        Ok(Some(IN_THE_VAULT.to_owned()))
+    );
 
     // What B keeps goes to the keyring and nowhere else.
     let other = SecretId::new("ssh/0123456789abcdef0123456789abcdef/jump").unwrap();
     of_b.put(&other, &secret(IN_THE_KEYRING)).unwrap();
-    assert_eq!(stand_in.holds(other.as_str()).as_deref(), Some(IN_THE_KEYRING));
+    assert_eq!(
+        stand_in.holds(other.as_str()).as_deref(),
+        Some(IN_THE_KEYRING)
+    );
     assert_eq!(vault.get(&other).map(|found| found.is_some()), Ok(false));
     assert_eq!(of_b.kept(), Ok(vec![other.clone(), name.clone()]));
 }
@@ -195,10 +201,7 @@ fn a_keyring_that_is_missing_or_locked_is_said_and_no_other_source_stands_in() {
     assert_eq!(read(&*keyring, &name), Err(SecretError::KeyringMissing));
     assert_eq!(keyring.kept(), Err(SecretError::KeyringMissing));
     // The vault is as it was.
-    assert_eq!(
-        read(&*vault, &name),
-        Ok(Some(IN_THE_VAULT.to_owned()))
-    );
+    assert_eq!(read(&*vault, &name), Ok(Some(IN_THE_VAULT.to_owned())));
 }
 
 // Through the core, as the profile form asks for it.
@@ -261,7 +264,10 @@ fn is_error(response: &Response, expected: ErrorCode) -> bool {
 #[tokio::test]
 async fn the_core_keeps_a_secret_of_a_profile_in_the_source_the_profile_names() {
     let directory = tempfile::tempdir().unwrap();
-    let (data, place) = (directory.path().join("data"), directory.path().join("vault"));
+    let (data, place) = (
+        directory.path().join("data"),
+        directory.path().join("vault"),
+    );
     let stand_in = StandIn::new();
     let core = start(&data, &place, Some(stand_in.clone()));
     assert_eq!(
@@ -280,8 +286,14 @@ async fn the_core_keeps_a_secret_of_a_profile_in_the_source_the_profile_names() 
     assert_eq!(ask(&core, store(&a, IN_THE_VAULT)).await, Response::Done);
     assert_eq!(ask(&core, store(&b, IN_THE_KEYRING)).await, Response::Done);
     assert!(in_vault(&place, &a));
-    assert!(!in_vault(&place, &b), "the secret of the keyring's profile is in the vault");
-    assert_eq!(stand_in.holds(&login_of(&b)).as_deref(), Some(IN_THE_KEYRING));
+    assert!(
+        !in_vault(&place, &b),
+        "the secret of the keyring's profile is in the vault"
+    );
+    assert_eq!(
+        stand_in.holds(&login_of(&b)).as_deref(),
+        Some(IN_THE_KEYRING)
+    );
     assert_eq!(stand_in.holds(&login_of(&a)), None);
 
     // Forgetting goes to the same source.
@@ -309,7 +321,10 @@ async fn the_core_keeps_a_secret_of_a_profile_in_the_source_the_profile_names() 
 #[tokio::test]
 async fn a_core_without_a_keyring_says_so_and_keeps_nothing_of_a_profile_that_names_it() {
     let directory = tempfile::tempdir().unwrap();
-    let (data, place) = (directory.path().join("data"), directory.path().join("vault"));
+    let (data, place) = (
+        directory.path().join("data"),
+        directory.path().join("vault"),
+    );
     let core = start(&data, &place, None);
     assert_eq!(
         ask(&core, Request::SecretSources {}).await,

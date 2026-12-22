@@ -7142,8 +7142,8 @@ impl Element for Arranger {
                 // The name: where its text stands, as far as the header
                 // leaves it room before the buttons and the tags that never
                 // give way.
-                let used: f32 = shown.iter().map(|(_, place)| place.width).sum::<f32>()
-                    + steadfast * scale;
+                let used: f32 =
+                    shown.iter().map(|(_, place)| place.width).sum::<f32>() + steadfast * scale;
                 if let Some(spot) = name_spot(header, &heading, used, scale, window) {
                     let hitbox = window.insert_hitbox(spot, HitboxBehavior::Normal);
                     grips.push((Grip::Name(pane), hitbox));

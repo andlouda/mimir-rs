@@ -923,7 +923,7 @@ impl Host for LocalHost {
                 "list-panes",
                 "-a",
                 "-F",
-                "#{session_name}|#{session_created}|#{pane_pid}",
+                "#{session_name}|#{session_created}|#{pane_pid}|#{session_attached}",
             ]);
             let output = match timeout(TMUX_PATIENCE, tmux.output()).await {
                 Ok(Ok(output)) => output,

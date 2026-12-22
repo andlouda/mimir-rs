@@ -1489,7 +1489,9 @@ async fn a_session_on_the_host_comes_back_whole_after_its_width_changed() {
     let deadline = tokio::time::Instant::now() + PATIENCE;
     while !terminal.all_text().ends_with("first>") {
         match tokio::time::timeout_at(deadline, again.events.recv()).await {
-            Ok(Some(PtyEvent::Output(bytes))) => terminal.feed(&bytes),
+            Ok(Some(PtyEvent::Output(bytes))) => {
+                terminal.feed(&bytes);
+            }
             other => panic!(
                 "waiting for the earlier output, got {other:?}; shown:\n{}",
                 terminal.all_text()
@@ -5092,7 +5094,15 @@ async fn a_session_without_a_pane_tells_its_directory_and_whether_it_is_connecte
     // Somebody attaches to one of them by hand on the "host", as with
     // `tmux attach` over a plain ssh: a client of Mimir's tmux server there.
     let mut elsewhere = Command::new("tmux")
-        .args(["-L", "mimir", "-f", "/dev/null", "-C", "attach-session", "-t"])
+        .args([
+            "-L",
+            "mimir",
+            "-f",
+            "/dev/null",
+            "-C",
+            "attach-session",
+            "-t",
+        ])
         .arg(format!("={busy}"))
         .env("TMUX_TMPDIR", server.path("tmux"))
         .env_remove("TMUX")

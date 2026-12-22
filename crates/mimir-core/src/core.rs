@@ -25,6 +25,7 @@ use crate::hooks::{self, HookEvent, HookEventName, HookState};
 use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
 use crate::host_sessions::{self, HostSessions};
 use crate::key_login::{KeyLogin, KeyPlaces};
+use crate::keyring::{Keyring, KeyringBackend};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
 use crate::pane_mark::PaneMark;
 use crate::pane_numbers::PaneNumbers;
@@ -32,7 +33,6 @@ use crate::profiles::Profiles;
 use crate::pty::{Kept, ProcessNumber, PtyEvent, PtySize};
 use crate::record::{self, AgentRecord, RecordRate, RecordSite, RecordStore};
 use crate::remote_hooks::{self, HookSender, HookServing, HostSettings, Planned};
-use crate::keyring::{Keyring, KeyringBackend};
 use crate::secrets::{
     read_export, Exported, KeyQuestion, Secret, SecretError, SecretId, SecretSource, Sources,
     Vault, VaultState, WayKind, RELYING_PARTY,
@@ -1494,7 +1494,8 @@ impl State {
                     let deleted = profiles.delete(&id);
                     // A profile that goes takes its secrets along: nothing
                     // of it is left to be found later.
-                    if let (Response::Done, Ok(source)) = (&deleted, sources.named(named.as_deref()))
+                    if let (Response::Done, Ok(source)) =
+                        (&deleted, sources.named(named.as_deref()))
                     {
                         for slot in [SecretSlot::Login, SecretSlot::Jump] {
                             if let Some(name) = secret_of(&id, slot) {
@@ -1660,7 +1661,14 @@ impl State {
                 let log = self.hook_log.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(export_vault(vault, key, log.as_deref(), &proof, &file, &passphrase))
+                    either(export_vault(
+                        vault,
+                        key,
+                        log.as_deref(),
+                        &proof,
+                        &file,
+                        &passphrase,
+                    ))
                 });
                 return;
             }
@@ -4410,6 +4418,7 @@ fn vault_logged(log: Option<&AuditLog>, tool: &'static str) -> Result<(), Respon
         pane: None,
         profile: None,
         key: None,
+        ssh_key: None,
         size: None,
         address: None,
         allowed_by: None,
@@ -4448,9 +4457,7 @@ fn export_vault(
         .may_export_to(file, &passphrase)
         .map_err(vault_refusal)?;
     vault_logged(log, "vault_exported")?;
-    let written = vault
-        .export_to(file, &passphrase)
-        .map_err(vault_refusal)?;
+    let written = vault.export_to(file, &passphrase).map_err(vault_refusal)?;
     Ok(Response::VaultExported {
         secrets: u32::try_from(written).unwrap_or(u32::MAX),
     })
@@ -4516,9 +4523,7 @@ fn import_vault(
         .filter_map(|name| SecretId::new(name))
         .collect();
     vault_logged(log, "vault_imported")?;
-    let done = vault
-        .import(&exported, &replace)
-        .map_err(vault_refusal)?;
+    let done = vault.import(&exported, &replace).map_err(vault_refusal)?;
     let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
     Ok(Response::VaultImported {
         added: count(done.added),
@@ -4597,10 +4602,7 @@ fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Re
 /// Takes over the known hosts of the Go version from its file into Mimir's
 /// own file of known hosts (`crate::known_hosts`). The file of the Go
 /// version is read and nothing else.
-fn import_go_known_hosts(
-    old: Option<&std::path::Path>,
-    own: Option<&std::path::Path>,
-) -> Response {
+fn import_go_known_hosts(old: Option<&std::path::Path>, own: Option<&std::path::Path>) -> Response {
     let Some(old) = old else {
         return error(
             ErrorCode::Unavailable,

@@ -223,7 +223,9 @@ fn read_name(name: &str) -> Option<String> {
             && port.len() <= 5
             && !port.starts_with('0')
             && port.bytes().all(|byte| byte.is_ascii_digit())
-            && port.parse::<u32>().is_ok_and(|port| (1..=65535).contains(&port));
+            && port
+                .parse::<u32>()
+                .is_ok_and(|port| (1..=65535).contains(&port));
         if !fits || !host_fits(host) {
             return None;
         }
@@ -241,7 +243,7 @@ fn canonical(text: &str) -> Option<Vec<u8>> {
 
 /// Takes one string of the SSH wire format off the front.
 fn take<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
-    let all: &'a [u8] = *bytes;
+    let all: &'a [u8] = bytes;
     let (length, rest) = all.split_first_chunk::<4>()?;
     let length = usize::try_from(u32::from_be_bytes(*length)).ok()?;
     if rest.len() < length {
@@ -285,7 +287,10 @@ fn key_fits(kind: &str, key: &str) -> bool {
         "ssh-rsa" => {
             let exponent = take(&mut rest).is_some_and(|exponent| !exponent.is_empty());
             let modulus = take(&mut rest).is_some_and(|modulus| {
-                let first = modulus.iter().position(|byte| *byte != 0).unwrap_or(modulus.len());
+                let first = modulus
+                    .iter()
+                    .position(|byte| *byte != 0)
+                    .unwrap_or(modulus.len());
                 modulus.len() - first >= MIN_RSA_BYTES
             });
             exponent && modulus
@@ -484,7 +489,9 @@ pub fn import_file(old: &Path, own: &Path) -> Result<Report, ImportError> {
         Err(ReadFailure::TooLarge) => return Err(ImportError::TooLarge),
         Err(ReadFailure::NotText) => return Err(ImportError::NotText),
     };
-    let _writing = WRITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _writing = WRITING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let own_text = match read_text(own) {
         Ok(text) => text.unwrap_or_default(),
         Err(_) => return Err(ImportError::OwnFile),

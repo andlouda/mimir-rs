@@ -189,7 +189,10 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
     place(PlaceKind::HostSessions, kept("host_session"));
     place(PlaceKind::PaneNames, kept(crate::pane_names::KIND));
     place(PlaceKind::Folders, kept(crate::pane_folders::FOLDER_KIND));
-    place(PlaceKind::PaneFolders, kept(crate::pane_folders::MEMBER_KIND));
+    place(
+        PlaceKind::PaneFolders,
+        kept(crate::pane_folders::MEMBER_KIND),
+    );
     place(PlaceKind::PaneNumbers, kept(mimir_core::pane_numbers::KIND));
     place(PlaceKind::OldProfiles, paths.old_profiles.clone());
     // The known hosts of the old Mimir lie beside its profiles; Mimir only
@@ -218,9 +221,18 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
             .map(|mimir| mimir.join(mimir_core::ssh_keys::RUNTIME_DIRECTORY)),
     );
     place(PlaceKind::Profiles, kept("ssh_profile"));
-    place(PlaceKind::ApprovalRules, kept(mimir_core::access::RULE_KIND));
-    place(PlaceKind::DangerPatterns, kept(mimir_core::access::DANGER_KIND));
-    place(PlaceKind::DeveloperMode, kept(mimir_core::access::DEVELOPER_KIND));
+    place(
+        PlaceKind::ApprovalRules,
+        kept(mimir_core::access::RULE_KIND),
+    );
+    place(
+        PlaceKind::DangerPatterns,
+        kept(mimir_core::access::DANGER_KIND),
+    );
+    place(
+        PlaceKind::DeveloperMode,
+        kept(mimir_core::access::DEVELOPER_KIND),
+    );
     place(PlaceKind::RecordLevel, kept(mimir_core::record::LEVEL_KIND));
     place(PlaceKind::Device, kept("device"));
     place(PlaceKind::Vault, paths.vault.clone());
