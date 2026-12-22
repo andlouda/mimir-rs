@@ -1981,6 +1981,23 @@ fn sidebar_of(setup: &mut Setup) -> (Vec<(u64, String)>, Option<PaneId>) {
     })
 }
 
+/// The words of the tags of a pane's row in the sidebar ("isolated" is a
+/// tag, not a part of the label).
+fn sidebar_tags_of(setup: &mut Setup, pane: u64) -> Vec<String> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let sidebar = workspace.sidebar().read(cx);
+        sidebar
+            .overview()
+            .hosts
+            .iter()
+            .flat_map(|host| &host.directories)
+            .flat_map(|directory| &directory.rows)
+            .filter(|row| row.pane.0 == pane)
+            .flat_map(|row| row.tags.iter().map(|tag| tag.text.clone()))
+            .collect()
+    })
+}
+
 #[gpui::test]
 fn the_sidebar_lists_the_panes_by_what_their_headers_say(cx: &mut TestAppContext) {
     let mut setup = open(cx);
@@ -2093,11 +2110,17 @@ fn the_sidebar_shows_the_branch_or_worktree_of_a_pane_and_its_title_where_none_i
     );
 
     // What is said about the pane follows the branch as it follows a
-    // title: an isolated pane shows its branch, and that it is isolated.
+    // title: an isolated pane shows its branch, and that it is isolated,
+    // with the tag that never gives way (docs/SPEC.md, "Isolierte Panes").
     setup.cx.dispatch_action(ToggleIsolation);
     assert_eq!(
         sidebar_of(&mut setup).0[2],
-        (3, "detached at 1a2b3c4 (isolated)".to_owned())
+        (3, "detached at 1a2b3c4".to_owned())
+    );
+    assert!(
+        row_tags(&mut setup, 3).contains(&ISOLATED_TAG.to_owned()),
+        "{:?}",
+        row_tags(&mut setup, 3)
     );
     setup.cx.dispatch_action(ToggleIsolation);
 
@@ -6798,9 +6821,12 @@ fn a_pane_is_isolated_in_the_window_and_the_window_says_so(cx: &mut TestAppConte
         }]
     );
     // Header and sidebar say it; the other pane is as it was.
-    let (rows, _) = sidebar_of(&mut setup);
-    assert!(rows[1].1.contains("isolated"), "{rows:?}");
-    assert!(!rows[0].1.contains("isolated"), "{rows:?}");
+    // Isolation is a tag of the row that never gives way (no longer a part
+    // of the label).
+    let tags_2 = sidebar_tags_of(&mut setup, 2);
+    let tags_1 = sidebar_tags_of(&mut setup, 1);
+    assert!(tags_2.iter().any(|tag| tag == "isolated"), "{tags_2:?}");
+    assert!(!tags_1.iter().any(|tag| tag == "isolated"), "{tags_1:?}");
     // The gate is still told that the pane exists: it has to count it.
     assert_eq!(panes_for_the_gate(&mut setup).len(), 2);
 
@@ -15254,6 +15280,37 @@ fn panes_in_two_worktrees(cx: &mut TestAppContext) -> Setup<'_> {
 }
 
 #[gpui::test]
+fn rows_under_different_git_directories_are_not_told_apart_by_what_their_headings_say(
+    cx: &mut TestAppContext,
+) {
+    // Pane 1 on "main" in ~/mimir-rs here, pane 3 on "main" in /srv/app
+    // on the build box: each under its own heading.
+    let mut setup = panes_in_two_worktrees(cx);
+
+    assert_eq!(label_of(&mut setup, 1), "main");
+    assert_eq!(label_of(&mut setup, 3), "main");
+    // The headers have no headings above them: there they are told apart.
+    assert_ne!(heading_of(&mut setup, 1), heading_of(&mut setup, 3));
+
+    // Two rows under the same heading never look alike.
+    *setup.core.branches.borrow_mut() = vec![
+        in_git(1, "main", None, Some("~/mimir-rs")),
+        in_git(3, "main", None, Some("/srv/app")),
+        in_git(4, "fix/login", Some("hotfix"), Some("/srv/app-hotfix")),
+        in_git(5, "main", None, Some("/srv/app")),
+    ];
+    a_branch_round(&mut setup);
+    let (three, five) = (label_of(&mut setup, 3), label_of(&mut setup, 5));
+    assert_ne!(three, five);
+    assert!(
+        three.starts_with("main") && five.starts_with("main"),
+        "{three} {five}"
+    );
+    // Pane 1 has nobody like it under its heading.
+    assert_eq!(label_of(&mut setup, 1), "main");
+}
+
+#[gpui::test]
 fn the_sidebar_groups_the_panes_of_each_host_by_the_git_directory_they_work_in(
     cx: &mut TestAppContext,
 ) {
@@ -15368,13 +15425,8 @@ fn an_isolated_pane_stands_in_its_group_for_the_user_and_is_told_to_no_client(
             ("/srv/app-hotfix".to_owned(), vec![4]),
         ]
     );
-    let row = sidebar_of(&mut setup)
-        .0
-        .into_iter()
-        .find(|(pane, _)| *pane == 4)
-        .expect("a row")
-        .1;
-    assert!(row.contains("isolated"), "{row}");
+    let tags = sidebar_tags_of(&mut setup, 4);
+    assert!(tags.iter().any(|tag| tag == "isolated"), "{tags:?}");
     // The gate hears of no directory: not of the isolated pane's, not of
     // the others'.
     let told = format!("{:?}", panes_for_the_gate(&mut setup));
@@ -15539,6 +15591,8 @@ fn agent_box() -> SshProfile {
 
 /// The word the tag of a server says, in the language of the tests.
 const SERVER_TAG: &str = "Server";
+/// The word the tag of an isolated pane says, in the language of the tests.
+const ISOLATED_TAG: &str = "isolated";
 
 #[gpui::test]
 fn a_pane_of_a_server_opens_isolated_and_says_server_in_its_header_and_its_row(
@@ -16790,18 +16844,62 @@ fn insert_public_key(setup: &mut Setup, pane: u64) {
 
 /// Whose record the page "Verlauf" shows, if it stands in the place of the
 /// panes.
+/// For a pane only which pane it is: how the page names it is the test
+/// `the_record_of_a_pane_is_named_as_the_sidebar_names_it`.
 fn record_page_of(setup: &mut Setup) -> Option<mimir_ui::record_page::RecordFor> {
+    use mimir_ui::record_page::RecordFor;
     setup.workspace.read_with(setup.cx, |workspace, cx| {
         workspace
             .record_page()
-            .map(|page| page.read(cx).state().of.clone())
+            .map(|page| match page.read(cx).state().of.clone() {
+                RecordFor::Pane { pane, .. } => RecordFor::Pane {
+                    pane,
+                    name: String::new(),
+                    digit: None,
+                },
+                other => other,
+            })
     })
 }
 
 fn pane_record(pane: u64) -> mimir_ui::record_page::RecordFor {
     mimir_ui::record_page::RecordFor::Pane {
         pane: PaneId(pane),
-        number: usize::try_from(pane).expect("a small number"),
+        name: String::new(),
+        digit: None,
+    }
+}
+
+/// The page "Verlauf" of a pane says the pane as the sidebar says it: its
+/// digit and its name there, never the internal number alone.
+#[gpui::test]
+fn the_record_of_a_pane_is_named_as_the_sidebar_names_it(cx: &mut TestAppContext) {
+    use mimir_ui::record_page::RecordFor;
+    let setup = open_two(cx);
+    // The rows of the sidebar, as it shows them.
+    let rows: Vec<mimir_ui::sidebar::AgentRow> =
+        setup.workspace.read_with(setup.cx, |workspace, cx| {
+            let overview = workspace.sidebar().read(cx).overview();
+            overview
+                .hosts
+                .iter()
+                .flat_map(|host| &host.directories)
+                .flat_map(|directory| &directory.rows)
+                .chain(overview.folders.iter().flat_map(|folder| &folder.rows))
+                .cloned()
+                .collect()
+        });
+    assert!(rows.len() >= 2, "{rows:?}");
+    for row in rows {
+        let of = setup
+            .workspace
+            .read_with(setup.cx, |workspace, _| workspace.pane_record_for(row.pane));
+        let RecordFor::Pane { name, digit, .. } = of else {
+            panic!("a pane")
+        };
+        assert_eq!(name, row.label, "{row:?}");
+        assert_eq!(digit, row.digit, "{row:?}");
+        assert!(!name.is_empty(), "{row:?}");
     }
 }
 
@@ -16898,6 +16996,70 @@ fn the_pane_menu_copies_the_command_and_the_public_key(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn the_three_buttons_of_each_key_stand_together_inside_the_window_at_every_width_and_size(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    let second = mimir_proto::ssh::SshKeyInfo {
+        id: "fedcba9876543210fedcba9876543210".to_owned(),
+        name: "Work".to_owned(),
+        ..listed_key()
+    };
+    setup
+        .core
+        .ssh_keys
+        .borrow_mut()
+        .extend([listed_key(), second]);
+    insert_public_key(&mut setup, 1);
+    for pixels in [14, 20] {
+        set_text_size_of(&mut setup, pixels);
+        for width in [1200., 640.] {
+            setup.cx.simulate_resize(size(px(width), px(700.)));
+            redraw(&mut setup);
+            let at = format!("{width} px, text size {pixels}");
+            for index in 0..2 {
+                let button = |setup: &mut Setup, what: &str| {
+                    painted_at(setup, &format!("key-picker-{what}-{index}"))
+                        .unwrap_or_else(|| panic!("no {what} of key {index} at {at}"))
+                };
+                let into = button(&mut setup, "into-pane");
+                let command = button(&mut setup, "command");
+                let public = button(&mut setup, "public");
+                // One line, in their order.
+                for other in [command, public] {
+                    assert!(
+                        (other.top() - into.top()).abs() < px(1.),
+                        "key {index} at {at}: {into:?} {other:?}"
+                    );
+                }
+                assert!(into.right() <= command.left() && command.right() <= public.left());
+                // Inside the window.
+                assert!(
+                    into.left() >= px(0.) && public.right() <= px(width) + px(0.5),
+                    "key {index} at {at}: {into:?} .. {public:?}"
+                );
+                // The words of the key are beside the buttons or above
+                // them, never over them.
+                let words = button(&mut setup, "words");
+                assert!(
+                    words.right() <= into.left() + px(0.5)
+                        || words.bottom() <= into.top() + px(0.5),
+                    "key {index} at {at}: {words:?} {into:?}"
+                );
+            }
+            // Both keys are laid out alike: their buttons start in the same
+            // column.
+            let first = painted_at(&mut setup, "key-picker-into-pane-0").expect("key 0");
+            let second = painted_at(&mut setup, "key-picker-into-pane-1").expect("key 1");
+            assert!(
+                (first.left() - second.left()).abs() < px(1.),
+                "at {at}: {first:?} {second:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
 fn a_hardware_key_that_refuses_its_pin_is_said_and_made_without_it_only_when_asked(
     cx: &mut TestAppContext,
 ) {
@@ -16949,6 +17111,105 @@ fn a_hardware_key_that_refuses_its_pin_is_said_and_made_without_it_only_when_ask
         ),
         "{asked:?}"
     );
+}
+
+/// Asks for a key "Stick" on the hardware key on the page SSH, in the
+/// editor of a new profile; the pane of `ssh-keygen` is there. Gives back
+/// its number.
+fn make_stick_from_the_page(setup: &mut Setup) -> u64 {
+    choose_in_sidebar(setup, SidebarEvent::SshRequested);
+    press(setup, "ssh-new");
+    press(setup, "ssh-way-hardware-key");
+    type_into_ssh_field(setup, "key-name", "Stick");
+    press(setup, "ssh-make-hardware-key");
+    let pane = setup.core.panes_opened.get();
+    setup.announce(pane);
+    pane
+}
+
+#[gpui::test]
+fn the_pane_of_ssh_keygen_is_named_for_the_key_it_makes_without_a_stored_name(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    let pane = make_stick_from_the_page(&mut setup);
+
+    // Where the user looks now: the pane, called for what runs in it.
+    assert!(!ssh_shown(&mut setup));
+    let heading = heading_of(&mut setup, pane).expect("a heading");
+    assert_eq!(heading, "ssh-keygen: new key Stick");
+    assert_eq!(label_of(&mut setup, pane), "ssh-keygen: new key Stick");
+    // No name of the pane: nothing of it is kept.
+    assert_eq!(
+        setup.workspace.read_with(setup.cx, |workspace, _| workspace
+            .pane_name(PaneId(pane))
+            .map(str::to_owned)),
+        None
+    );
+}
+
+#[gpui::test]
+fn a_key_made_on_the_hardware_key_from_the_page_ssh_leads_back_to_its_profile(
+    cx: &mut TestAppContext,
+) {
+    // In both orders in which the core may tell the end.
+    for made_first in [true, false] {
+        let mut setup = open_two(cx);
+        let pane = make_stick_from_the_page(&mut setup);
+        let made = Event::SshKeyMade {
+            pane: PaneId(pane),
+            outcome: mimir_proto::SshKeygenOutcome::Made {
+                key: mimir_proto::ssh::SshKeyInfo {
+                    name: "Stick".to_owned(),
+                    ..listed_key()
+                },
+            },
+        };
+        if made_first {
+            setup.event(made.clone());
+        }
+        setup.event(Event::PaneExited {
+            pane: PaneId(pane),
+            exit: Exit::Code(0),
+        });
+        assert!(setup
+            .core
+            .take()
+            .contains(&Request::ClosePane { pane: PaneId(pane) }));
+        setup.event(Event::PaneClosed { pane: PaneId(pane) });
+        if !made_first {
+            setup.event(made);
+        }
+        setup.cx.run_until_parked();
+
+        // The page SSH, with the profile as the user left it.
+        assert!(ssh_shown(&mut setup), "made first: {made_first}");
+        assert!(
+            painted_at(&mut setup, "ssh-field-key-name").is_some(),
+            "the editor is kept, made first: {made_first}"
+        );
+        let said = notice_of(&mut setup).expect("the user is told");
+        assert!(said.contains("Stick"), "{said}");
+    }
+}
+
+#[gpui::test]
+fn a_key_that_was_not_made_keeps_its_pane_and_the_page_stays_away(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let pane = make_stick_from_the_page(&mut setup);
+    setup.event(Event::SshKeyMade {
+        pane: PaneId(pane),
+        outcome: mimir_proto::SshKeygenOutcome::Failed,
+    });
+    setup.event(Event::PaneExited {
+        pane: PaneId(pane),
+        exit: Exit::Code(1),
+    });
+    setup.cx.run_until_parked();
+
+    // The words of ssh-keygen are read in the pane.
+    assert!(!ssh_shown(&mut setup));
+    assert!(setup.pane_bounds(pane).size.width > px(0.));
 }
 
 #[gpui::test]
@@ -17113,6 +17374,125 @@ fn server_never_gives_way_in_the_row_of_the_sidebar_the_label_is_cut_at_text_siz
                 chip.left() >= sidebar.left() - slack && chip.right() <= sidebar.right() + slack,
                 "{at}: {chip:?} not in {sidebar:?}"
             );
+        }
+    }
+}
+
+// "isolated" never gives way either (docs/SPEC.md, "Isolierte Panes"):
+// a tag in the header and the row, not words at the end of the name that
+// a narrow header cuts.
+
+#[gpui::test]
+fn an_isolated_pane_says_so_with_a_tag_that_never_gives_way_at_text_sizes_14_and_20(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    setup.event(Event::Title {
+        pane: PaneId(2),
+        title: Some("a very long title of a shell ".repeat(4).trim().to_owned()),
+    });
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    assert_eq!(isolated(&mut setup), [2]);
+    for pixels in [14, 20] {
+        set_text_size_of(&mut setup, pixels);
+        for width in [1800., 1200., 900., 640.] {
+            setup.cx.simulate_resize(size(px(width), px(700.)));
+            redraw(&mut setup);
+            let at = format!("{width} px, text size {pixels}");
+            let header = setup.header_bounds(2);
+            // A header with no room for a word has none for a tag either.
+            if f32::from(header.size.width) < 80. * pixels as f32 / 14. {
+                continue;
+            }
+            // First in the header, painted inside it, and the name is cut
+            // before it.
+            let tags = header_words(&mut setup, 2);
+            assert_eq!(
+                tags.first().map(String::as_str),
+                Some(ISOLATED_TAG),
+                "{tags:?} at {at}"
+            );
+            let chip = painted_at(&mut setup, "pane-tag-2-0")
+                .unwrap_or_else(|| panic!("no tag in the header at {at}"));
+            assert!(
+                chip.left() >= header.left() - px(0.5) && chip.right() <= header.right() + px(0.5),
+                "{chip:?} in {header:?} at {at}"
+            );
+            let name = setup.workspace.read_with(setup.cx, |workspace, _| {
+                workspace.header_name_bounds(PaneId(2))
+            });
+            if let Some(name) = name {
+                assert!(name.right() <= chip.left() + px(1.), "{at}: over the name");
+            }
+            // The name itself no longer carries it.
+            let heading = heading_of(&mut setup, 2).expect("a heading");
+            assert!(!heading.contains(ISOLATED_TAG), "{heading} at {at}");
+            // And in the row of the sidebar.
+            let sidebar = painted_at(&mut setup, "sidebar").expect("the sidebar");
+            let row_chip = painted_at(&mut setup, "sidebar-isolated-2")
+                .unwrap_or_else(|| panic!("no tag in the row at {at}"));
+            assert!(
+                row_chip.left() >= sidebar.left() - px(0.5)
+                    && row_chip.right() <= sidebar.right() + px(0.5),
+                "{row_chip:?} in {sidebar:?} at {at}"
+            );
+        }
+    }
+    // Isolation ended: the tag goes.
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    assert!(!header_words(&mut setup, 2).contains(&ISOLATED_TAG.to_owned()));
+    assert!(painted_at(&mut setup, "sidebar-isolated-2").is_none());
+}
+
+#[gpui::test]
+fn a_pane_of_a_server_shows_server_and_isolated_in_its_header_and_row_at_sizes_14_and_20(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = a_server_pane_with_a_long_title(cx);
+    for pixels in [14, 20] {
+        set_text_size_of(&mut setup, pixels);
+        for width in [1800., 1200.] {
+            setup.cx.simulate_resize(size(px(width), px(700.)));
+            redraw(&mut setup);
+            let at = format!("{width} px, text size {pixels}");
+            let tags = header_words(&mut setup, 3);
+            assert_eq!(
+                tags.get(..2),
+                Some(&[SERVER_TAG.to_owned(), ISOLATED_TAG.to_owned()][..]),
+                "{tags:?} at {at}"
+            );
+            let header = setup.header_bounds(3);
+            for chip in ["pane-tag-3-0", "pane-tag-3-1"] {
+                let drawn =
+                    painted_at(&mut setup, chip).unwrap_or_else(|| panic!("no {chip} at {at}"));
+                assert!(
+                    drawn.left() >= header.left() - px(0.5)
+                        && drawn.right() <= header.right() + px(0.5),
+                    "{chip} {drawn:?} in {header:?} at {at}"
+                );
+            }
+            let sidebar = painted_at(&mut setup, "sidebar").expect("the sidebar");
+            for chip in ["sidebar-server-3", "sidebar-isolated-3"] {
+                let drawn =
+                    painted_at(&mut setup, chip).unwrap_or_else(|| panic!("no {chip} at {at}"));
+                // At text size 20 the sidebar keeps its 186 pixels (its
+                // width does not follow the text size, docs/BLOCKED.md):
+                // "Server" and "isolated" do not both fit, and "isolated"
+                // starts inside it and is cut at its edge. Open for the
+                // owner; at 14 both stand whole.
+                let whole = pixels == 14 || chip == "sidebar-server-3";
+                assert!(
+                    drawn.left() >= sidebar.left() - px(0.5)
+                        && if whole {
+                            drawn.right() <= sidebar.right() + px(0.5)
+                        } else {
+                            drawn.left() + px(8.) <= sidebar.right()
+                        },
+                    "{chip} {drawn:?} in {sidebar:?} at {at}"
+                );
+            }
         }
     }
 }
@@ -17292,6 +17672,38 @@ fn a_pane_gone_with_the_machine_comes_back_in_its_place_and_directory_said_to_be
     assert!(!heading_of(&mut setup, 2)
         .expect("a heading")
         .contains("started anew"));
+}
+
+#[gpui::test]
+fn the_line_of_a_pane_started_anew_takes_at_most_half_of_a_small_pane_and_keeps_its_title(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_after_restart(cx, &["pane-2"], layout_before_the_restart(), |_| {});
+    setup.announce(1);
+    setup.announce(2);
+    assert!(restarted_words_of(&mut setup, 2).is_some());
+    for (width, height) in [(640., 400.), (500., 320.)] {
+        setup.cx.simulate_resize(gpui::size(px(width), px(height)));
+        redraw(&mut setup);
+        let pane = setup.pane_bounds(2);
+        let line = setup
+            .cx
+            .debug_bounds("pane-restarted-2")
+            .expect("the line is shown");
+        assert!(
+            f32::from(line.size.height) <= f32::from(pane.size.height) / 2. + 1.,
+            "{width}x{height}: {line:?} in {pane:?}"
+        );
+        // Its title stands at its top, whole.
+        let title = setup
+            .cx
+            .debug_bounds("pane-restarted-title-2")
+            .expect("the title is shown");
+        assert!(
+            title.top() >= line.top() && title.bottom() <= line.bottom() + px(0.5),
+            "{width}x{height}: {title:?} in {line:?}"
+        );
+    }
 }
 
 #[gpui::test]
@@ -17638,9 +18050,12 @@ fn the_shell_tag_gives_way_before_server_and_the_name_at_text_sizes_12_and_20(
 
         let mut server_alone = false;
         // Down to where the header of a third of the window still has room
-        // for "Server", which never gives way (its own test goes narrower:
-        // `server_never_gives_way_in_a_narrow_header_...`).
-        for width in (600..=4000).rev().step_by(20) {
+        // for "Server" and "isolated", which never give way (its own test
+        // goes narrower: `server_never_gives_way_in_a_narrow_header_...`).
+        // Below this the header is narrower than both tags at this size
+        // (at size 20 both take 196 pixels).
+        let lowest = if pixels > 14 { 1040 } else { 720 };
+        for width in (lowest..=4000).rev().step_by(20) {
             setup.cx.simulate_resize(size(px(width as f32), px(700.)));
             redraw(&mut setup);
             let shown = header_words(&mut setup, 3);
@@ -17649,16 +18064,12 @@ fn the_shell_tag_gives_way_before_server_and_the_name_at_text_sizes_12_and_20(
             // and every tag before it.
             assert!(wanted.starts_with(&shown), "{shown:?} at {at}");
             server_alone |= !shown.is_empty() && !shown.iter().any(|tag| tag == "own shell");
-            // The name says "isolated" wherever it is named, at every
-            // width: it gives way last.
-            let heading = setup
-                .workspace
-                .read_with(setup.cx, |workspace, _| workspace.pane_heading(PaneId(3)));
-            assert!(
-                heading
-                    .as_deref()
-                    .is_some_and(|name| name.contains("isolated")),
-                "{heading:?} at {at}"
+            // The header says "isolated" at every width, with the tag that
+            // never gives way, right after "Server".
+            assert_eq!(
+                shown.get(1).map(String::as_str),
+                Some(ISOLATED_TAG),
+                "{shown:?} at {at}"
             );
             // Drawn as counted, inside the header.
             let header = setup.header_bounds(3);
@@ -17675,7 +18086,10 @@ fn the_shell_tag_gives_way_before_server_and_the_name_at_text_sizes_12_and_20(
                 assert_eq!(drawn.is_some(), place < shown.len(), "{chip} at {at}");
                 if let Some(drawn) = drawn {
                     assert!(drawn.left() >= header.left() - px(0.5), "{chip} at {at}");
-                    assert!(drawn.right() <= header.right() + px(0.5), "{chip} at {at}");
+                    assert!(
+                        drawn.right() <= header.right() + px(0.5),
+                        "{chip} at {at}: {drawn:?} in {header:?}"
+                    );
                 }
             }
         }
@@ -17825,6 +18239,66 @@ fn switching_a_profile_to_a_key_offers_the_connection_test(cx: &mut TestAppConte
     assert!(painted_at(&mut setup, "connection-test-offer").is_none());
 }
 
+#[gpui::test]
+fn the_offer_to_switch_names_key_and_profile_and_the_test_waits_for_the_host(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    setup.core.ssh_keys.borrow_mut().push(listed_key());
+    connect_to_build_box(&mut setup);
+    insert_public_key(&mut setup, 3);
+    let into = painted_at(&mut setup, "key-picker-into-pane-0").expect("into the pane");
+    setup.cx.simulate_click(into.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+
+    // Which key, for which profile.
+    let offer = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.key_switch_offer());
+    assert_eq!(offer.as_deref(), Some("Use Laptop for Build box"));
+
+    let switch = painted_at(&mut setup, "key-picker-switch").expect("the offer to switch");
+    setup.cx.simulate_click(switch.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+
+    // What was switched, and that the test comes once the command ran on
+    // the host; nothing points to where the button is.
+    let said = notice_of(&mut setup).expect("the user is told");
+    assert!(
+        said.contains("Build box") && said.contains("Laptop"),
+        "{said}"
+    );
+    assert!(said.contains("“Test connection”"), "{said}");
+    assert!(said.contains("on the host"), "{said}");
+    assert!(!said.contains("below"), "{said}");
+}
+
+#[test]
+fn switching_a_profile_to_a_key_is_said_with_both_names_in_both_languages() {
+    use mimir_ui::workspace::{switch_offer_words, switched_words};
+    assert_eq!(
+        switch_offer_words("laptop", "Agent VM", "en"),
+        "Use laptop for Agent VM"
+    );
+    assert_eq!(
+        switch_offer_words("laptop", "Agent VM", "de"),
+        "laptop für Agent VM verwenden"
+    );
+    for (locale, below) in [("en", "below"), ("de", "unten")] {
+        let said = switched_words("laptop", "Agent VM", locale);
+        assert!(
+            said.contains("laptop") && said.contains("Agent VM"),
+            "{said}"
+        );
+        // The button by its own words, and no place it would be in.
+        assert!(
+            said.contains(&mimir_ui::text("ssh.test", locale)),
+            "{locale}: {said}"
+        );
+        assert!(!said.contains(below), "{locale}: {said}");
+    }
+}
+
 // The known hosts of the old Mimir (docs/SPEC.md, "Bekannte Hosts der
 // Go-Version"): taken over with the profiles, said with them.
 
@@ -17890,4 +18364,33 @@ fn a_long_list_of_known_hosts_is_cut_and_the_rest_counted(cx: &mut TestAppContex
     assert!(said.contains("host12.example.org"), "{said}");
     assert!(!said.contains("host13.example.org"), "{said}");
     assert!(said.contains('8'), "{said}");
+}
+
+#[gpui::test]
+fn taking_over_says_only_what_is_not_zero_in_the_singular_or_plural(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    // One profile taken over; the fake core counts one known and two that
+    // are no profiles. Of the known hosts one line without an entry, and
+    // nothing else.
+    *setup.core.old_profiles.borrow_mut() = Some(Ok(vec![build_box()]));
+    *setup.core.old_known_hosts.borrow_mut() = Some(Response::KnownHostsImported {
+        taken: Vec::new(),
+        taken_hashed: 0,
+        known: 0,
+        conflicts: Vec::new(),
+        conflicts_hashed: 0,
+        markers: 0,
+        skipped: 1,
+    });
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+
+    press(&mut setup, "ssh-import");
+
+    let said = notice_of(&mut setup).expect("the user is told");
+    assert_eq!(
+        said,
+        "From the old Mimir: 1 profile taken over, 1 profile here already, \
+         2 profiles not usable. Known hosts of the old Mimir: 1 line without a usable entry."
+    );
+    assert!(!says_a_failure(&mut setup));
 }

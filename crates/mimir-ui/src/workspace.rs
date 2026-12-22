@@ -92,6 +92,7 @@ pub use agent::{
 pub use access::{time_left_text, Ask, QUESTION_LINES, QUESTION_SHARE};
 pub use branch::BRANCHES_EVERY;
 pub use hosts_without_pane::HOSTS_WITHOUT_PANE_EVERY;
+pub use ssh_keys::{switch_offer_words, switched_words};
 
 actions!(
     workspace,
@@ -258,8 +259,13 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-k", OpenVault, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-l", OpenAudit, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-i", ToggleIsolation, Some(KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-x", ToggleSimpleCommands, Some(KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-h", ShowRecord, Some(KEY_CONTEXT)),
+        // The pane menu shows these keys beside its entries.
+        KeyBinding::new(
+            terminal::SIMPLE_COMMANDS_KEYS,
+            ToggleSimpleCommands,
+            Some(KEY_CONTEXT),
+        ),
+        KeyBinding::new(terminal::RECORD_KEYS, ShowRecord, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-y", AllowAi, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-n", RefuseAi, Some(KEY_CONTEXT)),
         // With Shift a digit key arrives on Linux as the sign above the
@@ -288,7 +294,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-m", MinimizePane, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-o", RestorePane, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-z", ZoomPane, Some(KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-r", RenamePane, Some(KEY_CONTEXT)),
+        KeyBinding::new(terminal::RENAME_KEYS, RenamePane, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-d", SplitRight, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-e", SplitDown, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-w", ClosePane, Some(KEY_CONTEXT)),
@@ -539,8 +545,16 @@ fn button_width(button: HeaderButton, scale: f32) -> f32 {
 /// The buttons a header shows and where, at its right end, at a text size
 /// of this scale. The action for the agent panel only where `agent` says
 /// so; the others stand where they stand either way.
-fn header_buttons(header: Rect, scale: f32, agent: bool) -> Vec<(HeaderButton, Rect)> {
-    let mut room = header.width - TITLE_ROOM * scale;
+/// `steadfast`: the width of the tags that never give way ("AI unasked",
+/// "Server", "isolated") at the default text size; the buttons give way
+/// before them.
+fn header_buttons(
+    header: Rect,
+    scale: f32,
+    agent: bool,
+    steadfast: f32,
+) -> Vec<(HeaderButton, Rect)> {
+    let mut room = header.width - TITLE_ROOM * scale - steadfast * scale;
     let mut right = header.x + header.width;
     let mut shown = Vec::with_capacity(HEADER_BUTTONS.len());
     // From the right end, so that a button stands where it stands whatever
@@ -566,6 +580,10 @@ fn header_buttons(header: Rect, scale: f32, agent: bool) -> Vec<(HeaderButton, R
     shown.reverse();
     shown
 }
+
+/// The panes of a host by the Git directory they work in, as the sidebar
+/// groups them: the host's name, and each directory with its panes.
+type HostGroups = (String, Vec<(String, Vec<PaneId>)>);
 
 /// A pane that is out of the arrangement. Its view and its program go on.
 struct Minimized {
@@ -854,11 +872,14 @@ pub struct Workspace {
     /// shows them among what the vault keeps, since their secret part is
     /// there.
     ssh_key_list: Vec<mimir_proto::ssh::SshKeyInfo>,
+    /// The words of each pane's row as the sidebar was last told them,
+    /// for the places that name a pane as the sidebar does.
+    shown_labels: HashMap<PaneId, String>,
     /// The panes in which `ssh-keygen` makes a key on the hardware key.
     keygens: HashMap<PaneId, ssh_keys::Keygen>,
-    /// The name of the key the hardware key refused `verify-required` for,
-    /// while the window offers to make it without.
-    keygen_retry: Option<String>,
+    /// The key the hardware key refused `verify-required` for, while the
+    /// window offers to make it without.
+    keygen_retry: Option<ssh_keys::Keygen>,
     /// The panes that test the login of a profile, with the name of the
     /// profile (`docs/SPEC.md`, "Verbindung testen").
     connection_tests: HashMap<PaneId, String>,
@@ -1061,6 +1082,7 @@ impl Workspace {
             tmux_offers: Vec::new(),
             key_picker: None,
             ssh_key_list: Vec::new(),
+            shown_labels: HashMap::new(),
             keygens: HashMap::new(),
             keygen_retry: None,
             connection_tests: HashMap::new(),
@@ -1446,7 +1468,7 @@ impl Workspace {
             Some(title) if !title.is_empty() => title.to_owned(),
             _ => t!("pane.shell").into_owned(),
         };
-        Some(self.described(pane, label))
+        Some(self.described_with_isolation(pane, label))
     }
 
     /// What the header of a pane says (`docs/SPEC.md`, "Panes",
@@ -1517,6 +1539,10 @@ impl Workspace {
         let held = self.panes.get(&pane)?;
         if let Some(name) = self.names.get(&pane) {
             return Some(name.clone());
+        }
+        // `ssh-keygen` making a key: said by what it does, not as a shell.
+        if let Some(keygen) = self.keygen_caption(pane) {
+            return Some(keygen);
         }
         if let Some(agent) = self.agents.get(&pane) {
             return Some(agent_product(agent.kind));
@@ -1776,8 +1802,21 @@ impl Workspace {
         }
     }
 
-    /// What a pane is called, with what is to be said about its state.
+    /// What a pane is called in its header and its row of the sidebar,
+    /// with what is to be said about its state. That it is isolated is a
+    /// tag there (`pane_tags`), not words of its name.
     fn described(&self, pane: PaneId, label: String) -> String {
+        self.described_as(pane, label, false)
+    }
+
+    /// What a pane is called where no tag stands beside the name, with
+    /// what is to be said about its state: an isolated pane says so in its
+    /// title.
+    fn described_with_isolation(&self, pane: PaneId, label: String) -> String {
+        self.described_as(pane, label, true)
+    }
+
+    fn described_as(&self, pane: PaneId, label: String, isolation: bool) -> String {
         // A pane that stays although its program has ended says so.
         let label = match self.ended.get(&pane) {
             Some(Exit::Code(code)) => {
@@ -1798,13 +1837,12 @@ impl Workspace {
             }
             None => label,
         };
-        // An isolated pane says so wherever it is named.
-        let label = if self.isolated.contains(&pane) {
+        let label = if isolation && self.isolated.contains(&pane) {
             t!("pane.isolated", title = label).into_owned()
         } else {
             label
         };
-        // So does a pane that something is being put on the host of.
+        // A pane that something is being put on the host of says so.
         if self.uploads.contains_key(&pane) {
             t!("pane.uploading", title = label).into_owned()
         } else {
@@ -2208,10 +2246,15 @@ impl Workspace {
         button: HeaderButton,
     ) -> Option<Bounds<Pixels>> {
         let header = header_of(self.pane_rect(pane)?, self.scale());
-        header_buttons(header, self.scale(), self.has_agent_action(pane))
-            .into_iter()
-            .find(|(other, _)| *other == button)
-            .map(|(_, place)| to_bounds(place))
+        header_buttons(
+            header,
+            self.scale(),
+            self.has_agent_action(pane),
+            self.steadfast_width(pane),
+        )
+        .into_iter()
+        .find(|(other, _)| *other == button)
+        .map(|(_, place)| to_bounds(place))
     }
 
     /// Whether the header of a pane has the action for the agent panel:
@@ -2410,7 +2453,7 @@ impl Workspace {
                 cx.notify();
             }
             // `ssh-keygen` for a key on the hardware key has ended.
-            Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, cx),
+            Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, window, cx),
         }
     }
 
@@ -2809,7 +2852,9 @@ impl Workspace {
         {
             self.key_picker = None;
         }
-        self.keygens.remove(&id);
+        // A key made at the request of the page "SSH": back to that page
+        // once its pane has gone (`ssh_keys`).
+        let back_to_ssh = self.panes.contains_key(&id) && self.keygen_pane_gone(id);
         self.unreached.remove(&id);
         self.branches.remove(&id);
         self.loads.remove(&id);
@@ -2941,6 +2986,9 @@ impl Workspace {
         }
         if local_session {
             self.look_at_this_machine(window, cx);
+        }
+        if back_to_ssh {
+            self.show_ssh(window, cx);
         }
         self.update_sidebar(cx);
         self.update_inbox(cx);
@@ -3703,7 +3751,7 @@ impl Workspace {
             // The SSH keys of Mimir: the user's own acts, no tool.
             SshPageEvent::MakeVaultKeyRequested { name } => self.make_vault_key(name.clone(), cx),
             SshPageEvent::MakeHardwareKeyRequested { name } => {
-                self.make_hardware_key(name.clone(), true, window, cx)
+                self.make_hardware_key(name.clone(), true, true, window, cx)
             }
             SshPageEvent::DeleteKeyRequested { id } => self.delete_ssh_key(id.clone(), cx),
             SshPageEvent::KeyIntoPaneRequested { id } => self.key_into_pane_from_page(id, cx),
@@ -4208,43 +4256,16 @@ impl Workspace {
         let hosts = self.client.send(Request::ImportGoKnownHosts {});
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
-            let hosts = known_hosts_said(&hosts.await);
-            let failed = matches!(response, Response::Error { .. });
+            let hosts = hosts.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                match response {
-                    Response::ProfilesImported {
-                        added,
-                        known,
-                        skipped,
-                    } => {
-                        this.note = Some(
-                            t!(
-                                "notice.import_done",
-                                added = added,
-                                known = known,
-                                skipped = skipped
-                            )
-                            .into_owned(),
-                        );
-                    }
-                    Response::Error { message, .. } => {
-                        this.notice =
-                            Some(t!("notice.import_failed", reason = message).into_owned());
-                    }
-                    _ => {}
-                }
-                // What came of the known hosts follows what came of the
-                // profiles, in the same words at the bottom of the window.
-                if let Some(hosts) = hosts {
-                    let said = if failed {
-                        &mut this.notice
+                let locale = rust_i18n::locale();
+                let (said, failed) = import_outcome(&response, &hosts, &locale);
+                if let Some(said) = said {
+                    if failed {
+                        this.notice = Some(said);
                     } else {
-                        &mut this.note
-                    };
-                    *said = Some(match said.take() {
-                        Some(before) => format!("{before} {hosts}"),
-                        None => hosts,
-                    });
+                        this.note = Some(said);
+                    }
                 }
                 this.load_profiles(window, cx);
                 cx.notify();
@@ -4633,14 +4654,17 @@ impl Workspace {
     }
 
     /// The tags of a pane in the header and the sidebar, in their order:
-    /// "Server" first for a pane of a server (it never gives way), then
-    /// those of its agent with what the checking hook decided, tmux and
-    /// the host where one is given. The mark of simple commands that run
-    /// unasked and the load are added where they stand.
+    /// "Server" first for a pane of a server, then "isolated" for an
+    /// isolated pane (neither ever gives way), then those of its agent with
+    /// what the checking hook decided, tmux and the host where one is
+    /// given. The mark of simple commands that run unasked and the load
+    /// are added where they stand.
     fn pane_tags(&self, pane: PaneId, host: Option<&str>) -> Vec<tags::Tag> {
         let server = self.is_server_pane(pane).then(tags::server_tag);
+        let isolated = self.isolated.contains(&pane).then(tags::isolated_tag);
         server
             .into_iter()
+            .chain(isolated)
             .chain(tags::with_check_tag(
                 tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), host),
                 self.host_hooks.pane_checks.get(&pane),
@@ -4648,17 +4672,23 @@ impl Workspace {
             .collect()
     }
 
-    /// What the sidebar calls each pane, told apart where two would look
-    /// alike (see `distinct`).
-    fn sidebar_labels(&self) -> HashMap<PaneId, String> {
-        let mut all: Vec<PaneId> = self.panes.keys().copied().collect();
-        all.sort_unstable();
+    /// What the sidebar calls each pane, told apart where two in the same
+    /// group (a folder, or a Git directory under its host) would look
+    /// alike (see `distinct`). Rows of different groups are told apart by
+    /// the headings of their groups.
+    fn sidebar_labels(&self, groups: &[&[PaneId]]) -> HashMap<PaneId, String> {
+        let mut all: Vec<PaneId> = Vec::new();
+        let mut group: Vec<usize> = Vec::new();
+        for (place, panes) in groups.iter().enumerate() {
+            all.extend(panes.iter().copied());
+            group.extend(std::iter::repeat_n(place, panes.len()));
+        }
         let facts: Vec<Facts> = all
             .iter()
             .map(|pane| self.facts(*pane, self.sidebar_label(*pane).unwrap_or_default()))
             .collect();
         all.into_iter()
-            .zip(distinct::distinct_labels(&facts))
+            .zip(distinct::distinct_labels_in_groups(&facts, &group))
             .collect()
     }
 
@@ -4714,8 +4744,25 @@ impl Workspace {
         self.tell_simple_commands(cx);
         let mut index = 0;
         let now = cx.background_executor().now();
-        let mut labels = self.sidebar_labels();
         let (in_folders, by_host) = self.panes_by_folder_and_host();
+        let by_host: Vec<HostGroups> = by_host
+            .into_iter()
+            .map(|(host, panes)| (host, self.by_directory(panes)))
+            .collect();
+        // A row is told apart from the rows of its own group: a folder, or
+        // a Git directory under its host.
+        let groups: Vec<&[PaneId]> = in_folders
+            .iter()
+            .map(|(_, panes)| panes.as_slice())
+            .chain(
+                by_host
+                    .iter()
+                    .flat_map(|(_, directories)| directories.iter())
+                    .map(|(_, panes)| panes.as_slice()),
+            )
+            .collect();
+        let mut labels = self.sidebar_labels(&groups);
+        self.shown_labels = labels.clone();
         let folders = in_folders
             .into_iter()
             .map(|(folder, panes)| {
@@ -4737,9 +4784,8 @@ impl Workspace {
         let hosts = by_host
             .into_iter()
             .enumerate()
-            .map(|(place, (host, panes))| {
-                let directories = self
-                    .by_directory(panes)
+            .map(|(place, (host, directories))| {
+                let directories = directories
                     .into_iter()
                     .map(|(path, panes)| {
                         let rows = panes
@@ -6143,10 +6189,15 @@ impl Workspace {
         };
         let scale = self.scale();
         let agent = self.has_agent_action(pane);
-        let buttons: f32 = header_buttons(header_of(rect, scale), scale, agent)
-            .iter()
-            .map(|(_, place)| place.width)
-            .sum();
+        let buttons: f32 = header_buttons(
+            header_of(rect, scale),
+            scale,
+            agent,
+            self.steadfast_width(pane),
+        )
+        .iter()
+        .map(|(_, place)| place.width)
+        .sum();
         let heading = self.pane_heading(pane).unwrap_or_default();
         // The mark that the user lets simple AI commands run unasked here
         // and "Server" never give way: the others give way before them.
@@ -6167,33 +6218,37 @@ impl Workspace {
         // settings or clean: after the tags above, so that it gives way
         // before them.
         wanted.extend(self.shell_start_tag(pane));
-        // "Server" stands first and never gives way, so that a pane for
-        // maintenance is known as one at every width: the name is cut
-        // before it (`render_pane`), the other tags give way before it.
-        let server = wanted
-            .first()
-            .is_some_and(tags::is_server)
-            .then(|| wanted.remove(0));
+        // "Server" and "isolated" stand first and never give way, so that a
+        // pane for maintenance and a pane no AI client reaches are known as
+        // such at every width: the name is cut before them (`render_pane`),
+        // the other tags give way before them.
+        let steadfast = wanted
+            .iter()
+            .take_while(|tag| tags::is_steadfast(tag))
+            .count();
+        let first: Vec<tags::Tag> = wanted.drain(..steadfast).collect();
         // That the record keeps the prompts of this agent, quietly, before
         // the load of the host.
         if self.records_prompts(pane) {
             wanted.push(tags::prompts_tag());
         }
         wanted.extend(self.loads.get(&pane).and_then(tags::load_tag));
-        server
+        first
             .into_iter()
             .chain(tags::fitting(&wanted, room))
             .collect()
     }
 
     /// How wide the tags of the header of a pane are that never give way:
-    /// the mark of simple AI commands that run unasked, and "Server". In
-    /// measures of the default text size, each with the gap before it. The
-    /// room of the other tags and the spot of the name end before them.
+    /// the mark of simple AI commands that run unasked, "Server" and
+    /// "isolated". In measures of the default text size, each with the gap
+    /// before it. The room of the other tags and the spot of the name end
+    /// before them.
     fn steadfast_width(&self, pane: PaneId) -> f32 {
         self.simple_commands_tag(pane)
             .into_iter()
             .chain(self.is_server_pane(pane).then(tags::server_tag))
+            .chain(self.isolated.contains(&pane).then(tags::isolated_tag))
             .map(|tag| tags::TAG_GAP + tags::tag_width(&tag))
             .sum()
     }
@@ -6427,7 +6482,12 @@ impl Workspace {
         // the title gets all the room.
         let scale = self.scale();
         let buttons = self.pane_rect(id).map_or(0., |rect| {
-            let shown = header_buttons(header_of(rect, scale), scale, self.has_agent_action(id));
+            let shown = header_buttons(
+                header_of(rect, scale),
+                scale,
+                self.has_agent_action(id),
+                self.steadfast_width(id),
+            );
             shown.iter().map(|(_, place)| place.width).sum::<f32>()
         });
         // The mark that the user lets simple AI commands run unasked here
@@ -7161,7 +7221,7 @@ impl Element for Arranger {
         let mut buttons = Vec::new();
         let mut spots = Vec::new();
         for (pane, header, agent, heading, steadfast) in headers {
-            let shown = header_buttons(to_rect(header), scale, agent);
+            let shown = header_buttons(to_rect(header), scale, agent, steadfast);
             // The header in which a pane is being named is the field's:
             // a press there places the cursor and moves no pane.
             if naming != Some(pane) {
@@ -7380,29 +7440,33 @@ impl Element for Arranger {
     }
 }
 
-/// The most names of hosts the window lists after an import of known
-/// hosts, each list; the rest is counted.
-const KNOWN_HOSTS_LISTED: usize = 12;
-
-/// What the window says about an import of the known hosts of the old
-/// Mimir, after what it says about the profiles: how many were taken,
-/// known, not taken for another key, with a marker or unusable, and the
-/// names of the hosts that were taken and of those with another key. No
-/// key is in it. `None` where the core said nothing about it.
-fn known_hosts_said(response: &Response) -> Option<String> {
-    let list = |names: &[String]| {
-        if names.len() <= KNOWN_HOSTS_LISTED {
-            names.join(", ")
-        } else {
-            t!(
-                "known_hosts.more",
-                names = names[..KNOWN_HOSTS_LISTED].join(", "),
-                count = names.len() - KNOWN_HOSTS_LISTED
-            )
-            .into_owned()
-        }
+/// What the window says after an import from the old Mimir: what came of
+/// the profiles, then what came of the known hosts, each from its parts
+/// that are not zero (`crate::import_words`), and that nothing new was
+/// found where nothing came of either. No key is in it. The second value
+/// says whether something went wrong: then it is said as a failure.
+/// `None` where the core said nothing about either.
+fn import_outcome(profiles: &Response, hosts: &Response, locale: &str) -> (Option<String>, bool) {
+    use crate::import_words::{hosts_said, import_said, profiles_said, HostCounts, ProfileCounts};
+    let profile_counts = match profiles {
+        Response::ProfilesImported {
+            added,
+            known,
+            skipped,
+        } => Some(ProfileCounts {
+            added: *added,
+            known: *known,
+            skipped: *skipped,
+        }),
+        _ => None,
     };
-    match response {
+    let profiles_failed = match profiles {
+        Response::Error { message, .. } => {
+            Some(t!("notice.import_failed", reason = message, locale = locale).into_owned())
+        }
+        _ => None,
+    };
+    let host_counts = match hosts {
         Response::KnownHostsImported {
             taken,
             taken_hashed,
@@ -7411,35 +7475,46 @@ fn known_hosts_said(response: &Response) -> Option<String> {
             conflicts_hashed,
             markers,
             skipped,
-        } => {
-            let mut said = t!(
-                "known_hosts.import_done",
-                taken = taken.len() + *taken_hashed as usize,
-                known = known,
-                conflicts = conflicts.len() + *conflicts_hashed as usize,
-                markers = markers,
-                skipped = skipped
-            )
-            .into_owned();
-            if !taken.is_empty() {
-                said.push(' ');
-                said.push_str(&t!("known_hosts.taken_names", names = list(taken)));
-            }
-            if *taken_hashed > 0 {
-                said.push(' ');
-                said.push_str(&t!("known_hosts.hashed", count = taken_hashed));
-            }
-            // A hashed name that clashes has nothing to show: it is
-            // counted in the sentence before.
-            if !conflicts.is_empty() {
-                said.push(' ');
-                said.push_str(&t!("known_hosts.conflict_names", names = list(conflicts)));
-            }
-            Some(said)
-        }
-        Response::Error { message, .. } => {
-            Some(t!("known_hosts.import_failed", reason = message).into_owned())
-        }
+        } => Some(HostCounts {
+            taken,
+            taken_hashed: *taken_hashed,
+            known: *known,
+            conflicts,
+            conflicts_hashed: *conflicts_hashed,
+            markers: *markers,
+            skipped: *skipped,
+        }),
         _ => None,
+    };
+    let hosts_failed = match hosts {
+        Response::Error { message, .. } => Some(
+            t!(
+                "known_hosts.import_failed",
+                reason = message,
+                locale = locale
+            )
+            .into_owned(),
+        ),
+        _ => None,
+    };
+    let failed = profiles_failed.is_some();
+    // Both were answered: one sentence for both, or that nothing new was
+    // found.
+    if profile_counts.is_some() && hosts_failed.is_none() {
+        return (
+            Some(import_said(profile_counts, host_counts, locale)),
+            false,
+        );
     }
+    // Something went wrong or was not answered: what is known, in order.
+    let said: Vec<String> = [
+        profiles_failed,
+        profile_counts.and_then(|counts| profiles_said(counts, locale)),
+        host_counts.and_then(|counts| hosts_said(counts, locale)),
+        hosts_failed,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    ((!said.is_empty()).then(|| said.join(" ")), failed)
 }

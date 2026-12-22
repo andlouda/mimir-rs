@@ -14,7 +14,7 @@
 //! [`Request::SessionDirectories`]: mimir_proto::Request::SessionDirectories
 //! [`Request::ReopenPane`]: mimir_proto::Request::ReopenPane
 
-use gpui::{div, prelude::*, rgb, Context, Div, FontWeight, Stateful};
+use gpui::{div, prelude::*, relative, rgb, Context, Div, FontWeight, Stateful};
 use mimir_proto::{PaneId, Response};
 use rust_i18n::t;
 
@@ -139,6 +139,10 @@ impl Workspace {
                 .id(("pane-restarted", pane.0 as usize))
                 .debug_selector(move || format!("pane-restarted-{pane}"))
                 .flex_shrink_0()
+                // In a small pane the line takes at most half of it, as the
+                // words about a failed connection do: the title stays, the
+                // rest scrolls, and the shell below stays in view.
+                .max_h(relative(0.5))
                 .flex()
                 .flex_col()
                 .px(theme::m(theme::PAD))
@@ -150,10 +154,23 @@ impl Workspace {
                 .font_family(theme::PROSE_FONT)
                 .text_size(theme::m(theme::PROSE_SIZE))
                 .line_height(theme::m(theme::PROSE_LINE))
-                .child(div().font_weight(FontWeight::BOLD).child(title))
-                .child(div().child(what))
-                .child(place)
-                .child(div().text_color(rgb(theme::TEXT_MUTED)).child(below)),
+                .child(
+                    div()
+                        .debug_selector(move || format!("pane-restarted-title-{pane}"))
+                        .flex_none()
+                        .font_weight(FontWeight::BOLD)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .id(("pane-restarted-rest", pane.0 as usize))
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(div().child(what))
+                        .child(place)
+                        .child(div().text_color(rgb(theme::TEXT_MUTED)).child(below)),
+                ),
         )
     }
 }

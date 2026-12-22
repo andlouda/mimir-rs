@@ -407,9 +407,39 @@ fn a_row_of_an_entry_and_its_words() {
     assert!(row.ago.is_some());
     let pane = RecordFor::Pane {
         pane: PaneId(3),
-        number: 3,
+        name: "Shell".into(),
+        digit: Some(1),
     };
     assert_ne!(pane, host());
+}
+
+/// The title names a pane as the sidebar does: its digit and its name
+/// there, never the internal number of the pane.
+#[gpui::test]
+fn the_title_names_a_pane_as_the_sidebar_does(cx: &mut TestAppContext) {
+    let of = RecordFor::Pane {
+        pane: PaneId(6),
+        name: "Shell · Build server".into(),
+        digit: Some(2),
+    };
+    let (page, cx, _events) = open(cx, RecordState::empty(of));
+    assert!(shown(cx, "record-title"));
+    let title = page.read_with(cx, |page, _| page.title());
+    assert!(title.contains("2 Shell · Build server"), "{title}");
+    assert!(!title.contains('6'), "{title}");
+    // Without a digit in the sidebar, the name alone.
+    let of = RecordFor::Pane {
+        pane: PaneId(12),
+        name: "claude".into(),
+        digit: None,
+    };
+    page.update(cx, |page, cx| page.set_state(RecordState::empty(of), cx));
+    let title = page.read_with(cx, |page, _| page.title());
+    assert!(title.ends_with("claude"), "{title}");
+    assert!(!title.contains("12"), "{title}");
+    // The words of the question to delete name it the same way.
+    assert!(!mimir_ui::text("record.delete_question_pane", "de").contains("Pane %{pane}"));
+    assert!(!mimir_ui::text("record.title_pane", "en").contains("pane %{pane}"));
 }
 
 /// Whether the control with this name wears the frame of the keyboard: a

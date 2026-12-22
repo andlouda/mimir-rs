@@ -27,6 +27,7 @@ use rust_i18n::t;
 use super::{
     control, marked, prose_row, value_row, HooksPage, HooksPageEvent, Stop, TabStops, COLUMN_GAP,
     EVENT_COLUMN, FAILED_MARK, KEPT_MARK, MATCHER_COLUMN, MISSING_MARK, NAME_COLUMN, ON_MARK,
+    ROW_INSET,
 };
 use crate::ai_page::as_data;
 use crate::page::{self, Tone};
@@ -102,7 +103,23 @@ pub(super) struct ShownHost {
 /// the session files of the agents meanwhile; on a host without a sender
 /// that stays so, and the sentence says that Mimir installs nothing there.
 pub fn host_state_text(hooks: &HostHooks) -> (&'static str, String) {
-    if hooks.active {
+    host_state_text_for(hooks, None)
+}
+
+/// [`host_state_text`] with the settings file of the host as the window
+/// read it: where it holds none of Mimir's hooks, no event can arrive, and
+/// the sentence says so ([`HooksTag::decide`]).
+pub fn host_state_text_for(
+    hooks: &HostHooks,
+    file: Option<&HostSettingsFile>,
+) -> (&'static str, String) {
+    let tag = HooksTag::of_host(hooks, file);
+    if hooks.active && tag == HooksTag::OnWithoutEvents {
+        let why = t!("hooks.not_set_up_yet").into_owned();
+        let said = t!("hooks.host_on_without_events", why = why).into_owned();
+        return (MISSING_MARK, said);
+    }
+    if tag == HooksTag::On {
         return (ON_MARK, t!("hooks.host_on").into_owned());
     }
     if !hooks.switched_on {
@@ -167,16 +184,38 @@ pub enum HooksTag {
 }
 
 impl HooksTag {
-    /// The tag of a host as the core listed it. A switched-on host never
-    /// says "off": that its events do not arrive is its own state.
-    pub fn of(hooks: &HostHooks) -> Self {
-        if !hooks.switched_on {
+    /// The one place that decides how hooks stand (docs/SPEC.md, "Hooks
+    /// über SSH"), for a host and for this machine alike: `switched_on`
+    /// (this machine: the core serves the socket), `active` (the way for
+    /// events stands) and, where the window read a settings file, whether
+    /// any of Mimir's reporting hooks is set up in it. "On" means events
+    /// arrive: with a read file that holds none of Mimir's hooks nothing
+    /// can arrive, so that is "on, no events". A switched-on host never
+    /// says "off".
+    pub fn decide(switched_on: bool, active: bool, set_up: Option<bool>) -> Self {
+        if !switched_on {
             Self::Off
-        } else if hooks.active {
+        } else if active && set_up != Some(false) {
             Self::On
         } else {
             Self::OnWithoutEvents
         }
+    }
+
+    /// The tag of a host as the core listed it, with nothing known of its
+    /// settings file.
+    pub fn of(hooks: &HostHooks) -> Self {
+        Self::of_host(hooks, None)
+    }
+
+    /// The tag of a host as the core listed it, with its settings file as
+    /// the window read it last, if it did.
+    pub fn of_host(hooks: &HostHooks, file: Option<&HostSettingsFile>) -> Self {
+        Self::decide(
+            hooks.switched_on,
+            hooks.active,
+            file.and_then(reporting_set_up),
+        )
     }
 
     /// The short words of the tag.
@@ -193,6 +232,16 @@ impl HooksTag {
 /// show them.
 pub fn host_tag_text(hooks: &HostHooks) -> String {
     HooksTag::of(hooks).text()
+}
+
+/// Whether Mimir's entries are set up in a settings file on a host, as it
+/// was read: `Some(false)` where Mimir offers entries there and none of
+/// them is on; `None` where it offers none and so cannot tell.
+pub fn reporting_set_up(file: &HostSettingsFile) -> Option<bool> {
+    if file.entries.is_empty() {
+        return None;
+    }
+    Some(file.entries.iter().any(|entry| entry.on))
 }
 
 /// Whether the socket is forwarded, in words.
@@ -423,7 +472,7 @@ impl HooksPage {
             page::section(title).debug_selector(move || selector),
         );
         let hooks = &host.hooks;
-        let (mark, state) = host_state_text(hooks);
+        let (mark, state) = host_state_text_for(hooks, host.file.as_ref());
         let selector = name("state");
         stops.push(
             blocks,
@@ -600,6 +649,17 @@ impl HooksPage {
             )
             .mt(m(PAD)),
         );
+        // The matchers stand whole: their column is as wide as the longest
+        // of them (a cell is half of an indent), and where the page is too
+        // narrow even for that, a matcher wraps rather than being cut.
+        let longest = file
+            .entries
+            .iter()
+            .filter_map(|entry| entry.matcher.as_deref())
+            .map(|matcher| as_data(matcher).chars().count())
+            .max()
+            .unwrap_or(0);
+        let matcher_column = MATCHER_COLUMN.max(INDENT * 0.5 * (longest as f32 + 1.));
         for (place, entry) in file.entries.iter().enumerate() {
             let (mark, word, colour) = if entry.on {
                 (ON_MARK, t!("hooks.on").into_owned(), TEXT)
@@ -637,9 +697,11 @@ impl HooksPage {
                                     .child(as_data(&entry.event)),
                             )
                             .child(
-                                page::cell(MATCHER_COLUMN)
-                                    .h(m(ROW_HEIGHT))
-                                    .truncate()
+                                div()
+                                    .w(m(matcher_column))
+                                    .max_w_full()
+                                    .flex_none()
+                                    .py(m(ROW_INSET))
                                     .child(
                                         entry.matcher.as_deref().map(as_data).unwrap_or_default(),
                                     )

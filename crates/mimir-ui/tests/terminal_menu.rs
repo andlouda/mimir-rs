@@ -429,6 +429,163 @@ fn the_menu_asks_the_owner_to_switch_simple_ai_commands_and_says_which_way(
     );
 }
 
+// How wide the menu is and where it stands, at the widths and text sizes
+// the window is used at.
+
+/// The windows the menu is looked at in: a usual one and a small laptop's
+/// screen, each at the default text size and the largest.
+const WINDOWS: [(f32, u32); 4] = [(1200., 14), (1200., 20), (640., 14), (640., 20)];
+const HEIGHT: f32 = 700.;
+
+/// Makes the window this wide at this text size and gives back where the
+/// grid of the pane is now.
+fn resize(
+    view: &Entity<TerminalView>,
+    cx: &mut VisualTestContext,
+    width: f32,
+    text_size: u32,
+) -> Geometry {
+    let text_size = mimir_ui::theme::TextSize::from_pixels(text_size).expect("a step");
+    cx.update(|window, _| mimir_ui::theme::apply_text_size(text_size, window));
+    cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(HEIGHT)));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| view.geometry()).unwrap()
+}
+
+/// How wide a text is in the type of the menu at this scale. The text
+/// system of the tests gives every character six tenths of the size of
+/// the type, as the real terminal type does within a hundredth.
+fn menu_text_width(text: &str, scale: f32) -> f32 {
+    text.chars().count() as f32 * 0.6 * 13. * scale
+}
+
+/// The entries of the menu with their words and the keys they show, in
+/// the language of the tests.
+fn entries_with_words(
+    view: &Entity<TerminalView>,
+    cx: &mut VisualTestContext,
+) -> Vec<(&'static str, String, Option<&'static str>)> {
+    let words = |key: &str| mimir_ui::text(key, "en");
+    let simple = view.read_with(cx, |view, _| view.simple_commands_words());
+    vec![
+        ("menu-copy", words("menu.copy"), Some("ctrl-shift-c")),
+        ("menu-copy-one-line", words("menu.copy_one_line"), None),
+        ("menu-paste", words("menu.paste"), Some("ctrl-shift-v")),
+        ("menu-copy-output", words("menu.copy_output"), None),
+        (
+            "menu-rename-pane",
+            words("menu.rename_pane"),
+            Some("ctrl-shift-r"),
+        ),
+        ("menu-public-key", words("menu.public_key"), None),
+        ("menu-simple-commands", simple, Some("ctrl-shift-x")),
+        ("menu-record", words("menu.record"), Some("ctrl-shift-h")),
+    ]
+}
+
+#[gpui::test]
+fn every_entry_of_the_menu_stands_whole_inside_it_at_every_width_and_text_size(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx, _events, _geometry) = open(cx);
+    for (width, text_size) in WINDOWS {
+        let geometry = resize(&view, cx, width, text_size);
+        let scale = text_size as f32 / 14.;
+        let at = format!("{width} px, text size {text_size}");
+        right_click(cx, geometry.cell_center(2, 2));
+        let menu = cx.debug_bounds("context-menu").expect("the menu is open");
+        for (selector, words, keys) in entries_with_words(&view, cx) {
+            let entry = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("no {selector} at {at}"));
+            // The words, the keys beside them and the insets of the entry.
+            let keys = keys.map_or(0., |keys| {
+                2. * 8. * scale + menu_text_width(&mimir_ui::shortcuts::display(keys), scale)
+            });
+            let needed = menu_text_width(&words, scale) + keys + 2. * 12. * scale;
+            assert!(
+                f32::from(entry.size.width) >= needed - 1.,
+                "{at}: \"{words}\" needs {needed} and has {entry:?}"
+            );
+            assert!(
+                entry.left() >= menu.left() - gpui::px(0.5)
+                    && entry.right() <= menu.right() + gpui::px(0.5),
+                "{at}: {selector} {entry:?} runs out of the menu {menu:?}"
+            );
+        }
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
+fn the_menu_opened_near_an_edge_stays_inside_the_window(cx: &mut TestAppContext) {
+    let (view, cx, _events, _geometry) = open(cx);
+    for (width, text_size) in WINDOWS {
+        let geometry = resize(&view, cx, width, text_size);
+        let at = format!("{width} px, text size {text_size}");
+        let corners = [
+            gpui::point(
+                geometry.bounds.right() - gpui::px(3.),
+                geometry.bounds.top() + gpui::px(3.),
+            ),
+            gpui::point(
+                geometry.bounds.right() - gpui::px(3.),
+                geometry.bounds.bottom() - gpui::px(3.),
+            ),
+            gpui::point(
+                geometry.bounds.left() + gpui::px(3.),
+                geometry.bounds.bottom() - gpui::px(3.),
+            ),
+        ];
+        for corner in corners {
+            right_click(cx, corner);
+            let menu = cx.debug_bounds("context-menu").expect("the menu is open");
+            let slack = gpui::px(0.5);
+            assert!(
+                menu.left() >= -slack
+                    && menu.right() <= gpui::px(width) + slack
+                    && menu.top() >= -slack
+                    && menu.bottom() <= gpui::px(HEIGHT) + slack,
+                "{at}, opened at {corner:?}: {menu:?}"
+            );
+            cx.simulate_keystrokes("escape");
+        }
+    }
+}
+
+#[gpui::test]
+fn the_menu_shows_the_keys_of_the_entries_that_have_some(cx: &mut TestAppContext) {
+    let (view, cx, _events, geometry) = open(cx);
+    right_click(cx, geometry.cell_center(5, 10));
+    let scale = 1.;
+    for (selector, _words, keys) in entries_with_words(&view, cx) {
+        let name: &'static str = Box::leak(format!("{selector}-keys").into_boxed_str());
+        let shown = cx.debug_bounds(name);
+        let Some(keys) = keys else {
+            assert!(shown.is_none(), "{selector} has no keys");
+            continue;
+        };
+        let shown = shown.unwrap_or_else(|| panic!("{selector} shows no keys"));
+        let entry = cx.debug_bounds(selector).expect("the entry");
+        let label: &'static str = Box::leak(format!("{selector}-label").into_boxed_str());
+        let label = cx.debug_bounds(label).expect("the words of the entry");
+        // Beside the words, at the right end of the entry, whole.
+        assert!(
+            shown.left() >= label.right(),
+            "{selector}: {label:?} {shown:?}"
+        );
+        assert!(
+            shown.right() <= entry.right() + gpui::px(0.5),
+            "{selector}: {shown:?} {entry:?}"
+        );
+        assert!(
+            f32::from(shown.size.width)
+                >= menu_text_width(&mimir_ui::shortcuts::display(keys), scale) - 0.5,
+            "{selector}: {shown:?}"
+        );
+    }
+}
+
 #[gpui::test]
 fn the_menu_asks_the_owner_to_show_the_record_of_the_pane(cx: &mut TestAppContext) {
     let (_view, cx, events, geometry) = open(cx);

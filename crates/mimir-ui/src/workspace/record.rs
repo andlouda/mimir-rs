@@ -82,15 +82,34 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The record of a pane, by its number.
+    /// The record of a pane, named as the sidebar names it.
     pub(super) fn show_pane_record(
         &mut self,
         pane: PaneId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let number = usize::try_from(pane.0).unwrap_or(usize::MAX);
-        self.show_record(RecordFor::Pane { pane, number }, window, cx);
+        let of = self.pane_record_for(pane);
+        self.show_record(of, window, cx);
+    }
+
+    /// What the page "Verlauf" is for a pane: its name as the sidebar shows
+    /// it, and its digit where the sidebar gives it one (its place in the
+    /// order of the sidebar, 1 to 9), never its internal number.
+    pub fn pane_record_for(&self, pane: PaneId) -> RecordFor {
+        let name = self
+            .shown_labels
+            .get(&pane)
+            .cloned()
+            .or_else(|| self.pane_label(pane))
+            .unwrap_or_default();
+        let digit = self
+            .panes_in_order()
+            .iter()
+            .position(|other| *other == pane)
+            .and_then(|at| u8::try_from(at + 1).ok())
+            .filter(|digit| *digit <= 9);
+        RecordFor::Pane { pane, name, digit }
     }
 
     /// Ctrl+Shift+H: the record of the active pane, from wherever the

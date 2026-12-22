@@ -88,7 +88,8 @@ mod record;
 
 pub use host::{
     file_after_text, forward_text, host_file_text, host_outcome_text, host_state_text,
-    host_tag_text, plan_socket_text, problem_text, sender_text, HooksTag, HostOutcome, HostView,
+    host_state_text_for, host_tag_text, plan_socket_text, problem_text, reporting_set_up,
+    sender_text, HooksTag, HostOutcome, HostView,
 };
 pub use record::{record_level_text, three_switches_text};
 
@@ -212,6 +213,9 @@ const TARGET_LEAST: f32 = INDENT * 12.;
 const ACTIONS_COLUMN: f32 = INDENT * 11.;
 /// How wide a field of the form gets at most: 40 cells.
 const FIELD_WIDTH: f32 = INDENT * 20.;
+/// How wide a sentence that explains gets at most, in the main part as in
+/// the rail: about 64 characters, as on the other pages.
+pub const PROSE_WIDTH: f32 = INDENT * 32.;
 
 /// Registers the key binding of the page and those of its fields. They
 /// only apply while the page has the keyboard.
@@ -536,6 +540,28 @@ fn read_files(setup: &HooksSetup) -> Vec<FileView> {
     .collect()
 }
 
+/// Whether any of Mimir's reporting hooks is set up for the panes of this
+/// machine, in Mimir's own settings file or in the user's, read now:
+/// `Some(false)` where the files were read and neither holds one, `None`
+/// where the place of Mimir's hook or of both files is not known. With
+/// `Some(false)` no event can arrive, whatever the core serves
+/// ([`HooksTag::decide`]).
+pub fn local_reporting_set_up(setup: &HooksSetup) -> Option<bool> {
+    let command = claude_hooks::hook_command(setup.hook_program.as_deref()?);
+    let mut read = false;
+    for path in [&setup.mimir_file, &setup.user_file].into_iter().flatten() {
+        read = true;
+        let loaded = claude_hooks::load(path);
+        if claude_hooks::status(&loaded.hooks, &command)
+            .iter()
+            .any(|(_, on)| *on)
+        {
+            return Some(true);
+        }
+    }
+    read.then_some(false)
+}
+
 /// Milliseconds since the Unix epoch, for the audit log.
 fn now() -> u64 {
     SystemTime::now()
@@ -773,6 +799,22 @@ impl HooksPage {
             Ok(hooks) => self.write(which, &hooks, change, cx),
             Err(error) => self.tell(which, Outcome::Edit(error), cx),
         }
+    }
+
+    /// Whether removing the recommended hooks from a file would take
+    /// anything out of it, as it was read: Mimir's reporting hooks or its
+    /// recording entries. Where it would not, the page does not offer it.
+    pub fn has_recommended(&self, which: Which) -> bool {
+        let (Some(file), Some(command)) = (self.file(which), self.hook_command()) else {
+            return false;
+        };
+        let hooks = &file.loaded.hooks;
+        let removed = claude_hooks::remove_recommended(hooks, &command);
+        let removed = match &self.setup.hook_program {
+            Some(program) => claude_hooks::remove_recording(&removed, program),
+            None => removed,
+        };
+        removed != *hooks
     }
 
     /// The command of Mimir's checking hook, if the place of its program is
@@ -1382,14 +1424,8 @@ impl HooksPage {
         stops.push(
             blocks,
             false,
-            div()
+            value_row(t!("hooks.recommended").into_owned(), head)
                 .mt(m(PAD))
-                .min_h(m(ROW_HEIGHT))
-                .py(m(ROW_INSET))
-                .flex()
-                .gap(m(COLUMN_GAP))
-                .child(page::cell(NAME_COLUMN).child(t!("hooks.recommended").into_owned()))
-                .child(div().flex_1().min_w_0().text_color(rgb(TEXT)).child(head))
                 .debug_selector(move || format!("hooks-{tag}-summary")),
         );
         for (event, is_on) in &status {
@@ -1436,14 +1472,17 @@ impl HooksPage {
             if missing { Tone::Primary } else { Tone::Plain },
             cx,
         );
-        let remove = control(
-            stops,
-            Stop::RemoveRecommended(which),
-            format!("hooks-{tag}-remove"),
-            t!("hooks.remove_recommended").into_owned(),
-            Tone::Plain,
-            cx,
-        );
+        // Removing is offered only where there is something to remove.
+        let remove = self.has_recommended(which).then(|| {
+            control(
+                stops,
+                Stop::RemoveRecommended(which),
+                format!("hooks-{tag}-remove"),
+                t!("hooks.remove_recommended").into_owned(),
+                Tone::Plain,
+                cx,
+            )
+        });
         stops.push(
             blocks,
             false,
@@ -1453,7 +1492,7 @@ impl HooksPage {
                 .flex_wrap()
                 .gap(m(PAD))
                 .child(set_up)
-                .child(remove),
+                .children(remove),
         );
         // The checking hook of this file: whether it is on, and the one
         // action that sets it up or takes it out.
@@ -1495,6 +1534,7 @@ impl HooksPage {
                 .child(
                     div()
                         .min_w_0()
+                        .max_w(m(PROSE_WIDTH))
                         .text_color(rgb(TEXT_MUTED))
                         .child(t!("hooks.checking_help").into_owned()),
                 ),
@@ -1883,10 +1923,11 @@ impl HooksPage {
             if !links.is_empty() {
                 let mut row = div().flex().flex_wrap().gap(m(PAD_SMALL));
                 for slug in links {
-                    if doc_url(slug).is_none() {
+                    // A link without its address or its own name is left
+                    // out rather than named for another page.
+                    let (Some(_), Some(name)) = (doc_url(slug), doc_name(slug)) else {
                         continue;
-                    }
-                    let name = doc_name(slug);
+                    };
                     let label = t!("hooks.doc_open", name = name).into_owned();
                     row = row.child(control(
                         stops,
@@ -1905,6 +1946,13 @@ impl HooksPage {
                 (_, 0) => note.mt(m(PAD)),
                 (true, _) => note,
                 (false, _) => note.mt(m(2. * PAD)),
+            };
+            // In the main part a note is read like prose, not across the
+            // whole width of a table.
+            let note = if rail {
+                note
+            } else {
+                note.max_w(m(PROSE_WIDTH))
             };
             stops.push(
                 blocks,
@@ -1933,21 +1981,28 @@ fn field_row(name: &'static str, label: String, entity: &Entity<TextField>) -> D
         )
 }
 
-/// A row with a name and its value. The value is what is read.
+/// A row with a name and its value. The value is what is read: beside its
+/// name where it has room, under it where it would be squeezed
+/// ([`page::form_row`]), so that a long sentence is never a narrow strip.
 fn value_row(name: String, value: impl IntoElement) -> Div {
+    page::form_row(
+        page::cell(NAME_COLUMN).child(name),
+        div().text_color(rgb(TEXT)).child(value),
+    )
+    // The columns of the page: the value starts where the events of the
+    // recommended hooks start.
+    .gap_x(m(COLUMN_GAP))
+    .min_h(m(ROW_HEIGHT))
+    .py(m(ROW_INSET))
+}
+
+/// A sentence as a row of the main part, no wider than prose is read.
+fn prose_row(text: String) -> Div {
     div()
         .min_h(m(ROW_HEIGHT))
         .py(m(ROW_INSET))
-        .flex()
-        .items_start()
-        .gap(m(COLUMN_GAP))
-        .child(page::cell(NAME_COLUMN).child(name))
-        .child(div().flex_1().min_w_0().text_color(rgb(TEXT)).child(value))
-}
-
-/// A sentence as a row of the main part.
-fn prose_row(text: String) -> Div {
-    div().min_h(m(ROW_HEIGHT)).py(m(ROW_INSET)).child(text)
+        .max_w(m(PROSE_WIDTH))
+        .child(text)
 }
 
 /// A text behind its mark.
@@ -2028,17 +2083,27 @@ pub fn doc_url(slug: &str) -> Option<&'static str> {
         .map(|(_, url)| *url)
 }
 
-/// What a page of the documentation is called on its action.
-fn doc_name(slug: &str) -> String {
-    let key = match slug {
+/// The key of the text a page of the documentation is called by on its
+/// action, by its short name. Every page of [`DOCS`] has its own; a short
+/// name the page does not know has none, and no page is named for another.
+pub fn doc_key(slug: &str) -> Option<&'static str> {
+    Some(match slug {
         "hooks" => "hooks.doc_hooks",
         "settings" => "hooks.doc_settings",
         "cli-reference" => "hooks.doc_cli",
         "sessions" => "hooks.doc_sessions",
         "env-vars" => "hooks.doc_env",
-        _ => "hooks.doc_cross",
-    };
-    t!(key).into_owned()
+        "cross-session-messaging" => "hooks.doc_cross",
+        "permissions" => "hooks.doc_permissions",
+        "sandboxing" => "hooks.doc_sandboxing",
+        _ => return None,
+    })
+}
+
+/// What a page of the documentation is called on its action, if the page
+/// knows it.
+fn doc_name(slug: &str) -> Option<String> {
+    doc_key(slug).map(|key| t!(key).into_owned())
 }
 
 /// The state of a file in words, with its mark.

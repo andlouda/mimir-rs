@@ -409,7 +409,9 @@ async fn a_second_mimir_does_not_take_the_socket_of_the_first() {
     let second = Access::start(asks, &places.log(), &places.socket());
 
     let why = second.err().expect("the second one does not start");
-    assert!(why.contains("another Mimir"), "{why}");
+    // In Mimir's words since 22.12.2026 ("Another Mimir on this machine
+    // already serves the socket …").
+    assert!(why.to_lowercase().contains("another mimir"), "{why}");
     assert!(places.socket().exists(), "the first keeps its socket");
     drop(first);
 }

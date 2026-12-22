@@ -638,7 +638,8 @@ fn a_client_reads_the_record_of_a_pane_and_does_nothing_else_with_it() {
     ));
     let pane = RecordFor::Pane {
         pane: PaneId(1),
-        number: 1,
+        name: "Shell".into(),
+        digit: Some(1),
     };
     let host = RecordFor::Host {
         profile: Some("p".into()),

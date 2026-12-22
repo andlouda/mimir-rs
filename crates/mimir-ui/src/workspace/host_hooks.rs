@@ -547,28 +547,36 @@ impl Workspace {
         let mut hosts: Vec<(String, HooksTag)> = Vec::new();
         let by_host = self.panes_by_host();
         // This machine first, where it has panes and the core has said.
-        if let (Some((host, panes)), Some(local)) = (by_host.first(), self.host_hooks.local) {
+        if let (Some((host, panes)), Some(tag)) = (by_host.first(), self.local_hooks_tag()) {
             if !panes.is_empty() {
-                // This machine has no switch: its hooks are on where the
-                // core serves their socket, and off where it does not.
-                let tag = if local { HooksTag::On } else { HooksTag::Off };
                 hosts.push((host.clone(), tag));
             }
         }
         for (host, panes) in by_host.into_iter().skip(1) {
             let tag = panes.iter().find_map(|pane| {
                 let profile = self.pane_profiles.get(pane)?;
-                self.host_hooks
-                    .listed
-                    .iter()
-                    .find(|listed| listed.profile == *profile)
-                    .map(HooksTag::of)
+                self.host_hooks.tag_for(profile)
             });
             if let Some(tag) = tag {
                 hosts.push((host, tag));
             }
         }
         hosts
+    }
+
+    /// How the hooks of this machine stand, once the core has said whether
+    /// it serves their socket. This machine has no switch: serving the
+    /// socket stands for it. Where Mimir's own settings file and the
+    /// user's, read now, hold none of Mimir's hooks, nothing can arrive:
+    /// "on, no events" ([`HooksTag::decide`]).
+    pub(super) fn local_hooks_tag(&self) -> Option<HooksTag> {
+        let serving = self.host_hooks.local?;
+        let set_up = if serving {
+            crate::hooks_page::local_reporting_set_up(&self.hooks_setup)
+        } else {
+            None
+        };
+        Some(HooksTag::decide(serving, serving, set_up))
     }
 
     /// Hands what the window knows about the hooks of the hosts to the
@@ -684,6 +692,18 @@ impl HostHooksState {
     /// What the core listed last about the host of a profile, if it did.
     pub(super) fn listed_for(&self, profile: &str) -> Option<&HostHooks> {
         self.listed.iter().find(|host| host.profile == profile)
+    }
+
+    /// The tag of the host of a profile, from what the core listed and the
+    /// settings file the window read there, if it did; `None` where the
+    /// core listed nothing about it.
+    pub(super) fn tag_for(&self, profile: &str) -> Option<HooksTag> {
+        let listed = self.listed_for(profile)?;
+        let file = self
+            .hosts
+            .get(profile)
+            .and_then(|state| state.file.as_ref());
+        Some(HooksTag::of_host(listed, file))
     }
 
     /// Whether the hooks of this machine reach Mimir, as the core said;

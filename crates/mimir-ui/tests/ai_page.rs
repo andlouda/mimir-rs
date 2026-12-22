@@ -2090,3 +2090,119 @@ fn opening_a_port_is_listed_under_running_and_says_where_it_listens() {
         assert_ne!(german, english, "{key}");
     }
 }
+
+/// The selector of the switch of a level, as the page names it.
+fn level_name(level: Level) -> &'static str {
+    match level {
+        Level::Read => "ai-level-1",
+        Level::Navigate => "ai-level-2",
+        Level::Write => "ai-level-3",
+        Level::Run => "ai-level-4",
+    }
+}
+
+/// A tool's name is one word a client types: it never breaks, in a usual
+/// and a narrow window, at the text sizes 14 and 20. The names are the
+/// same in both languages, and the column fits the longest of them; the
+/// words beside a name go under it where the row has no room, never over
+/// it.
+#[gpui::test]
+fn the_name_of_every_tool_stands_whole_in_one_line(cx: &mut TestAppContext) {
+    use mimir_ui::theme::{self, TextSize, TEXT_LINE, TEXT_SIZE};
+    // The longest name fits the column of names.
+    let longest = Level::ALL
+        .iter()
+        .flat_map(|level| level_tools(*level))
+        .map(|tool| tool.name.chars().count())
+        .max()
+        .expect("tools");
+    assert!(
+        (longest as f32) * 0.6 * TEXT_SIZE <= ai_page::TOOL_COLUMN,
+        "{longest} characters do not fit the column"
+    );
+    let (_page, cx, _events) = open(cx, ready());
+    for pixels in [14, 20] {
+        let text_size = TextSize::from_pixels(pixels).expect("a step");
+        cx.update(|window, _| theme::apply_text_size(text_size, window));
+        for width in [USUAL, 640.] {
+            cx.simulate_resize(size(px(width), px(8000.)));
+            cx.run_until_parked();
+            let scale = cx.update(|window, _| theme::scale(window));
+            for level in Level::ALL {
+                for (index, tool) in level_tools(level).iter().enumerate() {
+                    let at = format!("{} at {pixels} px in {width}", tool.name);
+                    let name = bounds(cx, &format!("{}-tool-{index}", level_name(level)));
+                    let whole = tool.name.chars().count() as f32 * 0.6 * TEXT_SIZE * scale;
+                    assert!(f32::from(name.size.width) >= whole - 0.5, "{at}: {name:?}");
+                    assert!(
+                        f32::from(name.size.height) < 1.5 * TEXT_LINE * scale,
+                        "{at}: the name breaks: {name:?}"
+                    );
+                    let words = bounds(cx, &format!("{}-tool-{index}-words", level_name(level)));
+                    let apart = words.left() >= name.right() || words.top() >= name.bottom();
+                    assert!(apart, "{at}: {name:?} {words:?}");
+                    assert!(words.right() <= px(width) + px(0.5), "{at}: {words:?}");
+                }
+            }
+        }
+    }
+}
+
+/// "Copy" beside the command is an action: it wears the frame every action
+/// of a page wears, not a bare word.
+#[gpui::test]
+fn copy_beside_the_command_is_a_framed_button(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open(cx, ready());
+    cx.run_until_parked();
+    let copy = bounds(cx, "ai-copy");
+    let left = f32::from(copy.left());
+    let top = f32::from(copy.top());
+    let frame: Hsla = rgb(mimir_ui::theme::LINE).into();
+    let framed = cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window.painted_quads().iter().any(|quad| {
+            quad.border_color == frame
+                && quad.border_widths.top.0 > 0.
+                && (quad.bounds.origin.x.0 / scale - left).abs() < 1.
+                && (quad.bounds.origin.y.0 / scale - top).abs() < 1.
+        })
+    });
+    assert!(framed, "Copy has no frame: {copy:?}");
+}
+
+/// When the access cannot start because another Mimir serves the socket,
+/// the reason is Mimir's own sentence in the language of the interface:
+/// the German one holds no English sentence, only the path as data.
+#[test]
+fn the_reason_the_access_cannot_start_is_said_in_both_languages() {
+    use mimir_ui::access::{claim_socket_problem, socket_problem_text, SocketProblem};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("control.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let problem = claim_socket_problem(&path).unwrap_err();
+    assert_eq!(problem, SocketProblem::InUse(path.clone()));
+    let german = socket_problem_text(&problem, Some("de"));
+    let english = socket_problem_text(&problem, Some("en"));
+    let shown = path.display().to_string();
+    assert!(german.contains(&shown) && english.contains(&shown));
+    assert!(german.contains("anderes Mimir"), "{german}");
+    for english_word in ["another", "listening", "Another", " is "] {
+        assert!(!german.contains(english_word), "{german}");
+    }
+    assert_ne!(german, english);
+    // Every reason of the socket has its words in both languages.
+    for problem in [
+        SocketProblem::InUse(path.clone()),
+        SocketProblem::InTheWay(path.clone()),
+        SocketProblem::Io {
+            path: path.clone(),
+            reason: "Permission denied (os error 13)".into(),
+        },
+    ] {
+        let german = socket_problem_text(&problem, Some("de"));
+        let english = socket_problem_text(&problem, Some("en"));
+        assert!(!german.starts_with("ai."), "{german}");
+        assert!(!english.starts_with("ai."), "{english}");
+        assert_ne!(german, english);
+    }
+}

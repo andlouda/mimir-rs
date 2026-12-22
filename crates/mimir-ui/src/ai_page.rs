@@ -155,8 +155,9 @@ const KNOB_WIDTH: f32 = 10.;
 const HANG: f32 = PAD + SWITCH_WIDTH + PAD;
 /// The first column of a row with a name and its value: 11 cells.
 const FIRST_COLUMN: f32 = INDENT * 5.5;
-/// The column with the name of a tool: 14 cells, the longest name has 13.
-const TOOL_COLUMN: f32 = INDENT * 7.;
+/// The column with the name of a tool: 24 cells, the longest name
+/// ("show_terminal_overview") has 22.
+pub const TOOL_COLUMN: f32 = INDENT * 12.;
 /// How far an arrow key scrolls.
 const SCROLL_STEP: f32 = 3. * ROW_HEIGHT;
 /// What the list of shortcuts calls the key that opens the page "Log". The
@@ -1587,7 +1588,8 @@ impl AiPage {
             .line_height(m(ROW_HEIGHT))
             .text_color(rgb(TEXT))
             .child(summary_text(&self.state));
-        // The reason comes from the program and is shown as it is.
+        // The reason comes from the program, in Mimir's words and the
+        // language of the interface (`access::socket_problem_text`).
         let reason = self.state.unavailable.clone().map(|reason| {
             prose(reason)
                 .text_color(rgb(TEXT))
@@ -1685,7 +1687,12 @@ impl AiPage {
                 .debug_selector(move || format!("{selector}-tools"))
                 .flex()
                 .flex_col()
-                .children(lines.iter().map(tool_row));
+                .children(
+                    lines
+                        .iter()
+                        .enumerate()
+                        .map(|(index, tool)| tool_row(selector, index, tool)),
+                );
             // What the level covers and means hangs under its name.
             let detail = div()
                 .pl(m(HANG))
@@ -1927,7 +1934,9 @@ impl AiPage {
                         act: Act::CopyCommand,
                         selector: "ai-copy",
                         label: t!("ai.copy").into_owned(),
-                        tone: Tone::Quiet,
+                        // An action, framed like every action of a page:
+                        // never a bare word beside the command.
+                        tone: Tone::Framed,
                     },
                     window,
                     cx,
@@ -2186,14 +2195,21 @@ fn pair(name: String, value: String, value_colour: u32) -> Div {
 }
 
 /// A tool under its level: its name as a client calls it, and beside it
-/// what it does.
-fn tool_row(tool: &ToolLine) -> Div {
-    div()
-        .flex()
-        .items_start()
-        .gap(m(PAD))
-        .child(cell(TOOL_COLUMN).text_color(rgb(TEXT)).child(tool.name))
-        .child(div().flex_1().min_w_0().child(tool.words.clone()))
+/// what it does. The name is one word a client types and is never broken:
+/// its column is as wide as the longest name, a longer one takes more room,
+/// and where the row has too little room beside it ([`page::form_row`]) the
+/// words go under the name.
+fn tool_row(level: &'static str, index: usize, tool: &ToolLine) -> Div {
+    let name = div()
+        .debug_selector(move || format!("{level}-tool-{index}"))
+        .min_w(m(TOOL_COLUMN))
+        .whitespace_nowrap()
+        .text_color(rgb(TEXT))
+        .child(tool.name);
+    let words = div()
+        .debug_selector(move || format!("{level}-tool-{index}-words"))
+        .child(tool.words.clone());
+    page::form_row(name, words)
 }
 
 /// The row of a connected client: what it says it is and what it calls

@@ -19,9 +19,7 @@
 //! keys.
 
 use gpui::{App, Context, Window};
-use mimir_proto::{
-    AgentShown, HostHooks, HostHooksChange, PaneId, PaneShown, TestPage, UiResponse, WaitsFor,
-};
+use mimir_proto::{AgentShown, HostHooksChange, PaneId, PaneShown, TestPage, UiResponse, WaitsFor};
 
 use super::Workspace;
 use crate::hooks_page::{HooksTag, HostOutcome};
@@ -89,11 +87,11 @@ fn outcome_word(outcome: &HostOutcome) -> &'static str {
     }
 }
 
-/// The tag of the hooks of a host in a fixed word, from what the core
-/// listed about it: the same three states as the tag in the sidebar and the
-/// overview ([`HooksTag::of`]).
-fn host_tag_word(hooks: &HostHooks) -> &'static str {
-    match HooksTag::of(hooks) {
+/// The tag of the hooks of a host or of this machine in a fixed word: the
+/// same three states as the tag in the sidebar and the overview
+/// ([`HooksTag::decide`]).
+fn tag_word(tag: HooksTag) -> &'static str {
+    match tag {
         HooksTag::On => "on",
         HooksTag::OnWithoutEvents => "no_events",
         HooksTag::Off => "off",
@@ -127,15 +125,9 @@ impl Workspace {
     /// overview show it; `none` where they show none.
     fn host_tag(&self, pane: PaneId) -> &'static str {
         match self.pane_profiles.get(&pane) {
-            Some(profile) => self
-                .host_hooks
-                .listed_for(profile)
-                .map_or("none", host_tag_word),
-            None => match self.host_hooks.local_hooks() {
-                Some(true) => "on",
-                Some(false) => "off",
-                None => "none",
-            },
+            // The same decision as the sidebar's (`HooksTag::decide`).
+            Some(profile) => self.host_hooks.tag_for(profile).map_or("none", tag_word),
+            None => self.local_hooks_tag().map_or("none", tag_word),
         }
     }
 

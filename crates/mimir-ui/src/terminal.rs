@@ -219,8 +219,23 @@ const MENU_BACKGROUND: u32 = theme::SURFACE;
 const MENU_BORDER: u32 = theme::LINE;
 const MENU_HOVER: u32 = theme::SURFACE_RAISED;
 const MENU_TEXT_DISABLED: u32 = theme::TEXT_FAINT;
-const MENU_WIDTH: f32 = 280.;
+/// The keys of the menu stand quieter than its words.
+const MENU_KEYS: u32 = theme::TEXT_MUTED;
+/// The least width of the menu: a menu of short words still reads as one.
+const MENU_MIN_WIDTH: f32 = 200.;
+/// The type of the menu, a step smaller than the terminal's.
+const MENU_TEXT_SIZE: f32 = 13.;
+/// Between the edge of the menu and the words of an entry.
+const MENU_INSET: f32 = 12.;
 const MENU_ENTRY_HEIGHT: f32 = theme::ROW_HEIGHT;
+/// The keys the menu shows beside its entries, as they are bound: the
+/// bindings use the same constants, so that what the menu says is what the
+/// keys do.
+pub const COPY_KEYS: &str = "ctrl-shift-c";
+pub const PASTE_KEYS: &str = "ctrl-shift-v";
+pub const RENAME_KEYS: &str = "ctrl-shift-r";
+pub const SIMPLE_COMMANDS_KEYS: &str = "ctrl-shift-x";
+pub const RECORD_KEYS: &str = "ctrl-shift-h";
 const MENU_PADDING: f32 = theme::PAD_SMALL;
 // The question before a paste waits for the user: the amber lamp.
 const QUESTION_BACKGROUND: u32 = theme::WAITING_SURFACE;
@@ -241,8 +256,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("up", SearchOlder, Some(SEARCH_CONTEXT)),
         KeyBinding::new("down", SearchNewer, Some(SEARCH_CONTEXT)),
         KeyBinding::new("shift-enter", SearchNewer, Some(SEARCH_CONTEXT)),
-        KeyBinding::new("ctrl-shift-c", Copy, Some(KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-v", Paste, Some(KEY_CONTEXT)),
+        KeyBinding::new(COPY_KEYS, Copy, Some(KEY_CONTEXT)),
+        KeyBinding::new(PASTE_KEYS, Paste, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-pageup", ScrollPageUp, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-pagedown", ScrollPageDown, Some(KEY_CONTEXT)),
     ]);
@@ -314,6 +329,9 @@ struct MenuEntry {
     /// Name under which tests find the entry.
     selector: &'static str,
     label: String,
+    /// The keys that do the same, as bound (`"ctrl-shift-v"`), for the
+    /// entries that have some.
+    keys: Option<&'static str>,
     /// A disabled entry is greyed out and does nothing.
     enabled: bool,
     action: fn(&mut TerminalView, &mut Context<TerminalView>),
@@ -1807,18 +1825,29 @@ impl TerminalView {
         }
     }
 
-    /// The menu of a right click, laid over the pane where it was opened.
-    fn context_menu(&self, scale: f32, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    /// The menu of a right click, opened at the pointer over everything
+    /// else in the window. It is as wide as its longest entry with the keys
+    /// beside it, in every language and at every text size, but never
+    /// wider than the window; where it would leave the window it opens to
+    /// the left of the pointer or above it, and is moved in as far as
+    /// needed. `room` is the width of the window.
+    fn context_menu(
+        &self,
+        scale: f32,
+        room: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let position = self.menu?;
-        let pane = self.geometry?.bounds;
+        let geometry = self.geometry?;
         let has_selection = self.selected_text().is_some_and(|text| !text.is_empty());
-        let mut entries = Vec::with_capacity(8);
+        let mut entries = Vec::with_capacity(10);
         // Only where the menu was opened over an address: the first entry
         // is about what is under the pointer.
         if self.menu_target().is_some() {
             entries.push(MenuEntry {
                 selector: "menu-copy-address",
                 label: t!("menu.copy_address").into_owned(),
+                keys: None,
                 enabled: true,
                 action: Self::copy_menu_address,
             });
@@ -1827,30 +1856,35 @@ impl TerminalView {
             MenuEntry {
                 selector: "menu-copy",
                 label: t!("menu.copy").into_owned(),
+                keys: Some(COPY_KEYS),
                 enabled: has_selection,
                 action: Self::copy_selection,
             },
             MenuEntry {
                 selector: "menu-copy-one-line",
                 label: t!("menu.copy_one_line").into_owned(),
+                keys: None,
                 enabled: has_selection,
                 action: Self::copy_as_one_line,
             },
             MenuEntry {
                 selector: "menu-paste",
                 label: t!("menu.paste").into_owned(),
+                keys: Some(PASTE_KEYS),
                 enabled: true,
                 action: Self::paste_clipboard,
             },
             MenuEntry {
                 selector: "menu-copy-output",
                 label: t!("menu.copy_output").into_owned(),
+                keys: None,
                 enabled: self.terminal.last_command_output().is_some(),
                 action: Self::copy_last_output,
             },
             MenuEntry {
                 selector: "menu-rename-pane",
                 label: t!("menu.rename_pane").into_owned(),
+                keys: Some(RENAME_KEYS),
                 enabled: true,
                 action: |_, cx| cx.emit(TerminalViewEvent::RenameRequested),
             },
@@ -1859,6 +1893,7 @@ impl TerminalView {
             MenuEntry {
                 selector: "menu-public-key",
                 label: t!("menu.public_key").into_owned(),
+                keys: None,
                 enabled: true,
                 action: |_, cx| cx.emit(TerminalViewEvent::PublicKeyRequested),
             },
@@ -1867,6 +1902,7 @@ impl TerminalView {
         entries.push(MenuEntry {
             selector: "menu-simple-commands",
             label: self.simple_commands_words(),
+            keys: Some(SIMPLE_COMMANDS_KEYS),
             enabled: true,
             action: |_, cx| cx.emit(TerminalViewEvent::SimpleCommandsRequested),
         });
@@ -1875,6 +1911,7 @@ impl TerminalView {
         entries.push(MenuEntry {
             selector: "menu-record",
             label: t!("menu.record").into_owned(),
+            keys: Some(RECORD_KEYS),
             enabled: true,
             action: |_, cx| cx.emit(TerminalViewEvent::RecordRequested),
         });
@@ -1883,47 +1920,76 @@ impl TerminalView {
             entries.push(MenuEntry {
                 selector: "menu-detach-pane",
                 label: t!("menu.detach_pane").into_owned(),
+                keys: None,
                 enabled: true,
                 action: |_, cx| cx.emit(TerminalViewEvent::DetachRequested),
             });
         }
-        // Opens at the pointer, moved as far as needed to stay in the pane.
-        let width = theme::raster(MENU_WIDTH, scale);
-        // The border of one pixel on each side counts.
-        let height =
-            px((MENU_ENTRY_HEIGHT * entries.len() as f32 + 2. * MENU_PADDING) * scale + 2.);
-        let left = (position.x - pane.origin.x)
-            .min(pane.size.width - width)
-            .max(px(0.));
-        let top = (position.y - pane.origin.y)
-            .min(pane.size.height - height)
-            .max(px(0.));
+        // As wide as the longest entry: the menu is in the terminal's type,
+        // where every character takes one advance, so the width is counted
+        // and not left to the room of the pane it was opened in.
+        let advance = f32::from(geometry.cell_width) * MENU_TEXT_SIZE / FONT_SIZE;
+        let widest = entries
+            .iter()
+            .map(|entry| {
+                let keys = entry.keys.map_or(0., |keys| {
+                    2. * theme::PAD * scale
+                        + crate::shortcuts::display(keys).chars().count() as f32 * advance
+                });
+                entry.label.chars().count() as f32 * advance + keys
+            })
+            .fold(0., f32::max);
+        // The insets of an entry and the border of one pixel on each side.
+        let wanted = (widest + 2. * MENU_INSET * scale + 2.).ceil();
+        let width = px(wanted.max(MENU_MIN_WIDTH * scale)).min(room);
         let mut menu = div()
             .debug_selector(|| "context-menu".into())
-            .absolute()
-            .left(left)
-            .top(top)
             .w(width)
+            .flex()
+            .flex_col()
             .py(theme::m(MENU_PADDING))
             .occlude()
             .bg(rgb(MENU_BACKGROUND))
             .border_1()
             .border_color(rgb(MENU_BORDER))
-            .text_size(theme::m(13.));
+            .text_size(theme::m(MENU_TEXT_SIZE))
+            // A press outside the pane closes it, as one beside it in the
+            // pane does (`pressed`); what was pressed there gets the press.
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                let in_pane = this
+                    .geometry
+                    .is_some_and(|geometry| geometry.bounds.contains(&event.position));
+                if !in_pane && this.menu.take().is_some() {
+                    cx.notify();
+                }
+            }));
         for entry in entries {
             let MenuEntry {
                 selector,
                 label,
+                keys,
                 enabled,
                 action,
             } = entry;
+            // The keys stand quietly at the right end: read once, then
+            // used instead of the menu.
+            let keys = keys.map(|keys| {
+                div()
+                    .debug_selector(move || format!("{selector}-keys"))
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_color(rgb(MENU_KEYS))
+                    .child(crate::shortcuts::display(keys))
+            });
             menu = menu.child(
                 div()
                     .debug_selector(move || selector.into())
-                    .h(theme::m(MENU_ENTRY_HEIGHT))
-                    .px_3()
+                    .min_h(theme::m(MENU_ENTRY_HEIGHT))
+                    .px(theme::m(MENU_INSET))
                     .flex()
                     .items_center()
+                    .justify_between()
+                    .gap(theme::m(2. * theme::PAD))
                     .text_color(rgb(if enabled {
                         FOREGROUND
                     } else {
@@ -1943,10 +2009,21 @@ impl TerminalView {
                             cx.notify();
                         }),
                     )
-                    .child(label),
+                    // The words are whole; only in a window narrower than
+                    // the entry do they wrap, never past its edge.
+                    .child(
+                        div()
+                            .debug_selector(move || format!("{selector}-label"))
+                            .flex_grow(1.)
+                            .flex_shrink(1.)
+                            .flex_basis(gpui::Length::Auto)
+                            .min_w_0()
+                            .child(label),
+                    )
+                    .children(keys),
             );
         }
-        Some(menu)
+        Some(gpui::deferred(gpui::anchored().position(position).child(menu)).with_priority(1))
     }
 
     /// What the element paints: the runs of every row of the view, the
@@ -2041,7 +2118,7 @@ impl Render for TerminalView {
             .children(self.link_target_line(scale))
             .children(self.paste_question())
             .children(self.close_question_bar(cx))
-            .children(self.context_menu(scale, cx))
+            .children(self.context_menu(scale, window.viewport_size().width, cx))
             .children(self.search_bar(cx))
     }
 }

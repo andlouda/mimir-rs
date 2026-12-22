@@ -137,8 +137,14 @@ pub fn init(cx: &mut App) {
 /// Whose record the page shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordFor {
-    /// The agent of one pane, with the number the sidebar gives it.
-    Pane { pane: PaneId, number: usize },
+    /// The agent of one pane, named as the sidebar names it: its name or
+    /// label there, and its digit where it has one. The internal number of
+    /// the pane is never shown for it.
+    Pane {
+        pane: PaneId,
+        name: String,
+        digit: Option<u8>,
+    },
     /// Every pane of a host: `None` for this machine, else the id of the
     /// SSH profile, with what the profile is called.
     Host {
@@ -900,9 +906,12 @@ impl RecordPage {
 
     /// What the page shows, in the words of the band: the pane or the
     /// host.
-    fn title(&self) -> String {
+    pub fn title(&self) -> String {
         match &self.state.of {
-            RecordFor::Pane { number, .. } => t!("record.title_pane", pane = number).into_owned(),
+            RecordFor::Pane { name, digit, .. } => {
+                let pane = shown_pane(name, *digit);
+                t!("record.title_pane", pane = pane).into_owned()
+            }
             RecordFor::Host { profile: None, .. } => t!("record.title_local").into_owned(),
             RecordFor::Host { label, .. } => {
                 t!("record.title_host", host = as_data(label)).into_owned()
@@ -972,8 +981,9 @@ impl RecordPage {
         cx: &mut Context<Self>,
     ) {
         let question = match &self.state.of {
-            RecordFor::Pane { number, .. } => {
-                t!("record.delete_question_pane", pane = number).into_owned()
+            RecordFor::Pane { name, digit, .. } => {
+                let pane = shown_pane(name, *digit);
+                t!("record.delete_question_pane", pane = pane).into_owned()
             }
             RecordFor::Host { profile: None, .. } => {
                 t!("record.delete_question_local").into_owned()
@@ -1222,6 +1232,16 @@ impl RecordPage {
             .overflow_y_scroll()
             .track_scroll(&self.rail_scroll)
             .children(notes)
+    }
+}
+
+/// A pane as the sidebar shows it: its digit, where it has one, before its
+/// name. The name is data (a title a program set, a branch).
+pub fn shown_pane(name: &str, digit: Option<u8>) -> String {
+    let name = as_data(name);
+    match digit {
+        Some(digit) => format!("{digit} {name}"),
+        None => name,
     }
 }
 

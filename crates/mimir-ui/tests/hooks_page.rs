@@ -685,7 +685,8 @@ fn every_control(
         "hooks-record-local-view",
         "hooks-mimir-copy",
         "hooks-mimir-set-up",
-        "hooks-mimir-remove",
+        // No "Remove recommended hooks": neither file holds any of them,
+        // and an action with nothing to do is not offered.
         "hooks-mimir-checking",
     ]
     .map(String::from)
@@ -701,7 +702,6 @@ fn every_control(
             "hooks-form-apply",
             "hooks-form-cancel",
             "hooks-user-set-up",
-            "hooks-user-remove",
             "hooks-user-checking",
             "hooks-user-edit-0",
             "hooks-user-delete-0",
@@ -835,8 +835,9 @@ fn the_form_takes_the_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
     // remove, checking) and Add of Mimir's file stand before it, and the
     // first row's two actions.
     // (And since the record of the agents the four controls of the record
-    // of this machine.)
-    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab tab tab tab tab tab tab tab tab");
+    // of this machine.) Remove stands only where there is something to
+    // remove: not in either file, which hold none of Mimir's hooks here.
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab tab tab tab tab tab tab");
     assert_eq!(
         ringed(cx, std::slice::from_ref(&edit)),
         std::slice::from_ref(&edit)
@@ -1666,5 +1667,292 @@ fn the_controls_of_the_record_fit_a_narrow_window_at_14_and_20(cx: &mut TestAppC
                 );
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What the build showed on 22 December 2026: names of links, matchers,
+// the way to the record, the overview row, what "on" means, actions with
+// nothing to do, and prose across the whole width.
+
+/// How wide a text of so many characters is in the type of the page at
+/// this scale (the text system of the tests gives each character six
+/// tenths of the size).
+fn text_width(text: &str, scale: f32) -> f32 {
+    text.chars().count() as f32 * 0.6 * mimir_ui::theme::TEXT_SIZE * scale
+}
+
+/// Every page of the documentation the notes link to has its own name,
+/// in both languages; none is named for another.
+#[test]
+fn every_page_of_the_documentation_has_its_own_name_in_both_languages() {
+    for locale in ["de", "en"] {
+        let mut names: Vec<String> = Vec::new();
+        for (slug, _) in DOCS {
+            let key = hooks_page::doc_key(slug).unwrap_or_else(|| panic!("{slug} has no name"));
+            let name = mimir_ui::text(key, locale);
+            assert!(!name.is_empty() && name != key, "{slug} in {locale}");
+            assert!(
+                !names.contains(&name),
+                "{slug} in {locale} is named {name} twice"
+            );
+            names.push(name);
+        }
+    }
+    assert_eq!(hooks_page::doc_key("no-such-page"), None);
+}
+
+/// A host file whose Notification entries have long matchers.
+fn file_with_matchers() -> HostSettingsFile {
+    let entry = |event: &str, matcher: Option<&str>| HostHookEntry {
+        event: event.into(),
+        matcher: matcher.map(Into::into),
+        on: false,
+    };
+    HostSettingsFile {
+        entries: vec![
+            entry("Stop", None),
+            entry("Notification", Some("permission_prompt")),
+            entry("Notification", Some("elicitation_dialog")),
+            entry("Notification", Some("agent_needs_input")),
+        ],
+        ..vm_file()
+    }
+}
+
+/// The matcher of an entry stands whole: at 1200 in one line as wide as
+/// its words, in a narrow window whole or wrapped, never cut and never past
+/// the edge.
+#[gpui::test]
+fn the_matcher_of_every_entry_on_a_host_stands_whole(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let (page, cx, _events) = open(cx, home.setup());
+    let mut view = vm(HostHooksForward::Up);
+    view.file = Some(file_with_matchers());
+    with_hosts(&page, cx, vec![view]);
+    for pixels in [14, 20] {
+        let text_size = mimir_ui::theme::TextSize::from_pixels(pixels).expect("a step");
+        cx.update(|window, _| mimir_ui::theme::apply_text_size(text_size, window));
+        for width in [1200., 640.] {
+            cx.simulate_resize(size(px(width), px(4000.)));
+            cx.run_until_parked();
+            let scale = cx.update(|window, _| mimir_ui::theme::scale(window));
+            let line = mimir_ui::theme::TEXT_LINE * scale;
+            for (place, entry) in file_with_matchers().entries.iter().enumerate() {
+                let Some(matcher) = &entry.matcher else {
+                    continue;
+                };
+                let at = format!("{matcher} at {pixels} px in {width}");
+                let bounds = bounds_if_any(cx, &format!("hooks-host-0-entry-{place}-matcher"))
+                    .unwrap_or_else(|| panic!("no matcher: {at}"));
+                assert!(bounds.right() <= px(width) + px(0.5), "{at}: {bounds:?}");
+                let wide = f32::from(bounds.size.width) >= text_width(matcher, scale) - 0.5;
+                let wrapped = f32::from(bounds.size.height) >= 2. * line - 0.5;
+                assert!(wide || wrapped, "{at} is cut: {bounds:?}");
+                if width >= 1200. && pixels == 14 {
+                    assert!(wide, "{at}: {bounds:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The three levels are one group; the way to the record stands in a line
+/// of its own under it and says that it opens the page.
+#[gpui::test]
+fn the_way_to_the_record_is_not_a_fourth_level(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let (page, cx, _events) = open(cx, home.setup());
+    with_hosts(&page, cx, vec![vm(HostHooksForward::Up)]);
+    for prefix in ["hooks-host-0-record", "hooks-record-local"] {
+        let group = bounds_if_any(cx, &format!("{prefix}-choices")).expect("the group");
+        let view = bounds_if_any(cx, &format!("{prefix}-view")).expect("the way");
+        assert!(view.top() >= group.bottom(), "{prefix}: {group:?} {view:?}");
+        for level in ["off", "actions", "prompts"] {
+            let choice = bounds_if_any(cx, &format!("{prefix}-{level}")).expect("a level");
+            assert!(
+                choice.top() >= group.top() && choice.bottom() <= group.bottom(),
+                "{prefix}-{level} is outside its group"
+            );
+        }
+    }
+    for locale in ["de", "en"] {
+        for key in ["hooks.record_view", "hooks.record_view_local"] {
+            let words = mimir_ui::text(key, locale);
+            let opens = if locale == "de" { "öffnen" } else { "Open" };
+            assert!(words.contains(opens), "{key} in {locale}: {words}");
+        }
+    }
+}
+
+/// The row of report, check and record has a short name that fits the
+/// column of names, and its value is no string of middle dots.
+#[gpui::test]
+fn the_overview_row_of_a_host_has_a_short_name_and_plain_words(cx: &mut TestAppContext) {
+    // The column of names has 14 cells.
+    for locale in ["de", "en"] {
+        let name = mimir_ui::text("hooks.three_title", locale);
+        assert!(name.chars().count() <= 13, "{locale}: {name}");
+        assert!(!name.contains('\u{b7}'), "{locale}: {name}");
+        assert!(!mimir_ui::text("hooks.three", locale).contains('\u{b7}'));
+    }
+    let home = Home::new();
+    let (page, cx, _events) = open(cx, home.setup());
+    with_hosts(&page, cx, vec![vm(HostHooksForward::Up)]);
+    let host = page.read_with(cx, |page, _| page.hosts()[0].clone());
+    let three = hooks_page::three_switches_text(&host);
+    assert!(!three.contains('\u{b7}'), "{three}");
+    let row = bounds_if_any(cx, "hooks-host-0-three").expect("the row");
+    let scale = cx.update(|window, _| mimir_ui::theme::scale(window));
+    // One line at 1920: the name does not wrap.
+    assert!(
+        f32::from(row.size.height) < 1.5 * mimir_ui::theme::TEXT_LINE * scale,
+        "{row:?}"
+    );
+}
+
+/// The settings file on a VM that holds none of Mimir's entries.
+fn file_without_mimir() -> HostSettingsFile {
+    let mut file = vm_file();
+    for entry in &mut file.entries {
+        entry.on = false;
+    }
+    file
+}
+
+/// "Hooks on" means events arrive (docs/SPEC.md, "Hooks über SSH"): a host
+/// whose way for events stands but whose settings file holds none of
+/// Mimir's hooks is "on, no events", in the page, the tag and the overview
+/// row alike, with the reason.
+#[gpui::test]
+fn a_host_without_mimirs_hooks_in_its_file_is_on_without_events(cx: &mut TestAppContext) {
+    let hooks = vm_hooks(HostHooksForward::Up);
+    assert!(hooks.active);
+    let empty = file_without_mimir();
+    assert_eq!(hooks_page::reporting_set_up(&empty), Some(false));
+    assert_eq!(hooks_page::reporting_set_up(&vm_file()), Some(true));
+    assert_eq!(
+        HooksTag::of_host(&hooks, Some(&empty)),
+        HooksTag::OnWithoutEvents
+    );
+    assert_eq!(HooksTag::of_host(&hooks, Some(&vm_file())), HooksTag::On);
+    // Without a file read, the core's word stands.
+    assert_eq!(HooksTag::of_host(&hooks, None), HooksTag::On);
+    // A file where Mimir offers nothing says nothing either way.
+    let none_offered = HostSettingsFile {
+        entries: Vec::new(),
+        ..vm_file()
+    };
+    assert_eq!(hooks_page::reporting_set_up(&none_offered), None);
+    let (mark, text) = hooks_page::host_state_text_for(&hooks, Some(&empty));
+    assert_eq!(mark, MISSING_MARK);
+    assert!(text.contains("not set up there yet"), "{text}");
+    assert!(!text.starts_with("on:"), "{text}");
+    let (mark, _) = hooks_page::host_state_text_for(&hooks, Some(&vm_file()));
+    assert_eq!(mark, ON_MARK);
+    // The one decider, also for a switch that is off.
+    assert_eq!(HooksTag::decide(false, true, Some(true)), HooksTag::Off);
+    assert_eq!(
+        HooksTag::decide(true, true, Some(false)),
+        HooksTag::OnWithoutEvents
+    );
+    for locale in ["de", "en"] {
+        let why = mimir_ui::text("hooks.not_set_up_yet", locale);
+        assert!(!why.is_empty() && why != "hooks.not_set_up_yet", "{locale}");
+    }
+
+    // On the page: the state row and the overview row say it.
+    let home = Home::new();
+    let (page, cx, _events) = open(cx, home.setup());
+    let mut view = vm(HostHooksForward::Up);
+    view.file = Some(empty);
+    with_hosts(&page, cx, vec![view]);
+    let host = page.read_with(cx, |page, _| page.hosts()[0].clone());
+    let three = hooks_page::three_switches_text(&host);
+    assert!(three.contains("Report: on, no events"), "{three}");
+    assert!(shown(cx, "hooks-host-0-state"));
+}
+
+/// This machine: where Mimir's own file and the user's hold none of
+/// Mimir's reporting hooks, nothing can arrive however the core serves the
+/// socket; once one of them holds them, events can.
+#[test]
+fn this_machine_without_mimirs_hooks_in_either_file_is_on_without_events() {
+    let home = Home::new();
+    // Neither file is there yet.
+    assert_eq!(
+        hooks_page::local_reporting_set_up(&home.setup()),
+        Some(false)
+    );
+    put(&home.user_file(), r#"{"model": "opus"}"#);
+    assert_eq!(
+        hooks_page::local_reporting_set_up(&home.setup()),
+        Some(false)
+    );
+    assert_eq!(
+        HooksTag::decide(
+            true,
+            true,
+            hooks_page::local_reporting_set_up(&home.setup())
+        ),
+        HooksTag::OnWithoutEvents
+    );
+    let hooks = add_recommended(&Value::Null, &home.command()).unwrap();
+    put(&home.user_file(), &json!({ "hooks": hooks }).to_string());
+    assert_eq!(
+        hooks_page::local_reporting_set_up(&home.setup()),
+        Some(true)
+    );
+    // Without the place of the hook nothing can be told.
+    let unknown = HooksSetup {
+        hook_program: None,
+        ..home.setup()
+    };
+    assert_eq!(hooks_page::local_reporting_set_up(&unknown), None);
+}
+
+/// "Remove recommended hooks" is offered only where there is something to
+/// remove.
+#[gpui::test]
+fn removing_is_not_offered_where_nothing_is_there_to_remove(cx: &mut TestAppContext) {
+    let home = Home::new();
+    put(&home.user_file(), r#"{"model": "opus"}"#);
+    let (page, cx, _events) = open(cx, home.setup());
+    assert!(shown(cx, "hooks-user-set-up"));
+    assert!(
+        !shown(cx, "hooks-user-remove"),
+        "0 are on: nothing to remove"
+    );
+    assert!(
+        !shown(cx, "hooks-mimir-remove"),
+        "no file: nothing to remove"
+    );
+    assert!(!page.read_with(cx, |page, _| page.has_recommended(Which::User)));
+
+    click(cx, "hooks-user-set-up");
+    assert!(page.read_with(cx, |page, _| page.has_recommended(Which::User)));
+    assert!(shown(cx, "hooks-user-remove"));
+    assert!(!shown(cx, "hooks-mimir-remove"));
+}
+
+/// In a window of the usual size the notes stand under the content and are
+/// read like prose: no wider than the prose of the other pages.
+#[gpui::test]
+fn the_notes_under_the_content_are_no_wider_than_prose(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let (_page, cx, _events) = open(cx, home.setup());
+    cx.simulate_resize(size(px(1200.), px(6000.)));
+    cx.run_until_parked();
+    assert!(!shown(cx, "hooks-rail"), "1200 is no wide window");
+    let scale = cx.update(|window, _| mimir_ui::theme::scale(window));
+    let most = hooks_page::PROSE_WIDTH * scale + 0.5;
+    for number in 0..10 {
+        let note = bounds_if_any(cx, &format!("hooks-note-{number}"))
+            .unwrap_or_else(|| panic!("no note {number}"));
+        assert!(
+            f32::from(note.size.width) <= most,
+            "note {number} is {:?} wide",
+            note.size.width
+        );
     }
 }

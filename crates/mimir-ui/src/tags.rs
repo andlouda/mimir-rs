@@ -86,6 +86,27 @@ pub fn is_server(tag: &Tag) -> bool {
     *tag == server_tag()
 }
 
+/// The tag of an isolated pane (`docs/SPEC.md`, "Isolierte Panes"): no AI
+/// client reaches it. Quiet like "Server", for it is no state that waits
+/// for the user, and like "Server" it never gives way: the name is cut
+/// before it, so that isolation is seen at every width. On a pane of a
+/// server it stands right after "Server".
+pub fn isolated_tag() -> Tag {
+    Tag::quiet(t!("tag.isolated").into_owned())
+}
+
+/// Whether a tag is the one of an isolated pane ([`isolated_tag`]).
+pub fn is_isolated(tag: &Tag) -> bool {
+    *tag == isolated_tag()
+}
+
+/// Whether a tag never gives way where room is short: "Server" and
+/// "isolated". The mark of simple AI commands that run unasked has a look
+/// of its own ([`TagLook::Unasked`]) and never gives way either.
+pub fn is_steadfast(tag: &Tag) -> bool {
+    is_server(tag) || is_isolated(tag)
+}
+
 /// The quiet tag of a pane whose shell started with the profile's own
 /// settings or as a clean shell (`docs/SPEC.md`, "Eigene
 /// Shell-Einstellungen am Pane"); none for the host's own start.

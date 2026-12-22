@@ -13,7 +13,7 @@ use gpui::{div, prelude::*, rgb, AnyElement, Context};
 use mimir_proto::{CheckState, RecordLevel};
 use rust_i18n::t;
 
-use super::host::HostView;
+use super::host::{HooksTag, HostView};
 use super::{
     control, marked, prose_row, value_row, HooksPage, HooksPageEvent, Stop, TabStops, MISSING_MARK,
     ON_MARK,
@@ -48,12 +48,14 @@ pub fn record_level_text(level: RecordLevel) -> String {
     }
 }
 
-/// Report, check and record of a host in one sentence of fixed words.
+/// Report, check and record of a host in one sentence of fixed words,
+/// each part a name and its state. Reporting is said as the tag says it
+/// ([`HooksTag::decide`]): on only where events can arrive.
 pub fn three_switches_text(host: &HostView) -> String {
-    let report = if host.hooks.switched_on {
-        t!("hooks.three_on").into_owned()
-    } else {
-        t!("hooks.three_off").into_owned()
+    let report = match HooksTag::of_host(&host.hooks, host.file.as_ref()) {
+        HooksTag::On => t!("hooks.three_on").into_owned(),
+        HooksTag::OnWithoutEvents => t!("hooks.three_no_events").into_owned(),
+        HooksTag::Off => t!("hooks.three_off").into_owned(),
     };
     let check = match host.checking.as_ref().map(|checking| checking.state) {
         Some(CheckState::On) => t!("hooks.three_on").into_owned(),
@@ -86,7 +88,7 @@ impl HooksPage {
         blocks: &mut Vec<AnyElement>,
     ) {
         let selector = format!("hooks-host-{index}-three");
-        let mark = if host.hooks.switched_on {
+        let mark = if HooksTag::of_host(&host.hooks, host.file.as_ref()) == HooksTag::On {
             ON_MARK
         } else {
             MISSING_MARK
@@ -127,7 +129,15 @@ impl HooksPage {
                 state.debug_selector(move || selector),
             ),
         );
-        let mut row = div().mt(m(PAD_SMALL)).flex().flex_wrap().gap(m(PAD));
+        // The three levels are one group, and only they are in it: the way
+        // to the record is no fourth level and stands in a line of its own.
+        let choices = name(place, "choices");
+        let mut row = div()
+            .debug_selector(move || choices)
+            .mt(m(PAD_SMALL))
+            .flex()
+            .flex_wrap()
+            .gap(m(PAD));
         for choice in [RecordLevel::Off, RecordLevel::Actions, RecordLevel::Prompts] {
             let tone = if choice == level {
                 Tone::Primary
@@ -143,19 +153,22 @@ impl HooksPage {
                 cx,
             ));
         }
+        stops.push(blocks, false, row);
+        // Its words say that it opens a page; it stays next in the order of
+        // Tab, under the group.
         let view = match place {
             Some(_) => t!("hooks.record_view").into_owned(),
             None => t!("hooks.record_view_local").into_owned(),
         };
-        row = row.child(control(
+        let open = control(
             stops,
             Stop::RecordView(place),
             name(place, "view"),
             view,
             Tone::Plain,
             cx,
-        ));
-        stops.push(blocks, false, row);
+        );
+        stops.push(blocks, false, div().mt(m(PAD_SMALL)).flex().child(open));
         if self.record_pending == Some(place) {
             let warning = name(place, "warning");
             let question = div()

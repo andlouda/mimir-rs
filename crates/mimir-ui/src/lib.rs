@@ -9,6 +9,7 @@ pub mod connect_failure;
 pub mod desktop_notice;
 pub mod distinct;
 pub mod hooks_page;
+pub mod import_words;
 pub mod inbox;
 pub mod layout;
 pub mod markdown;

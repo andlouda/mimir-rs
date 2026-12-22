@@ -4972,6 +4972,88 @@ fn the_heading_of_a_host_says_whether_its_hooks_are_on_on_without_events_or_off(
     assert!(named(cx, "sidebar-host-hooks-0".into()).is_none());
 }
 
+/// One SSH host "Agent VM" with one pane; line 0 is the host.
+fn agent_vm() -> Overview {
+    Overview {
+        hosts: vec![HostGroup {
+            host: "Agent VM".into(),
+            directories: vec![DirectoryGroup {
+                path: String::new(),
+                rows: vec![shell(1, "zsh")],
+            }],
+            without_pane: Vec::new(),
+        }],
+        profiles: Vec::new(),
+        folders: Vec::new(),
+    }
+}
+
+#[gpui::test]
+fn a_host_keeps_six_characters_of_its_name_beside_the_tag_of_its_hooks(cx: &mut TestAppContext) {
+    use mimir_ui::hooks_page::HooksTag;
+    use std::collections::BTreeMap;
+
+    let (sidebar, cx, _events) = open(cx, agent_vm());
+    for state in [HooksTag::OnWithoutEvents, HooksTag::On, HooksTag::Off] {
+        for width in [SIDEBAR_WIDTH, 240.] {
+            set_width(&sidebar, cx, width);
+            let told = BTreeMap::from([("Agent VM".to_owned(), state)]);
+            sidebar.update(cx, |sidebar, cx| sidebar.set_host_hooks(told, cx));
+            cx.run_until_parked();
+            let at = format!("{state:?} at {width} px");
+            let row = line_row(cx, 0);
+            let tag = named(cx, "sidebar-host-hooks-0".into()).expect("the tag of the host");
+            // Six characters of the terminal's type in the test's text
+            // system, after the indentation of the line.
+            let six = 6. * 0.6 * 14.;
+            assert!(
+                f32::from(tag.left() - row.left()) >= six + PAD - 1.,
+                "{at}: the name has {:?} before the tag {tag:?} in {row:?}",
+                tag.left() - row.left()
+            );
+            // The tag stays whole, inside the line.
+            assert!(inside(tag, row), "{at}: {tag:?} {row:?}");
+        }
+    }
+}
+
+#[test]
+fn the_short_words_of_the_hooks_of_a_host_say_the_same_state_in_both_languages() {
+    use mimir_ui::hooks_page::HooksTag;
+    use mimir_ui::sidebar::host_hooks_text_in;
+
+    for locale in ["en", "de"] {
+        let states = [HooksTag::On, HooksTag::OnWithoutEvents, HooksTag::Off];
+        let short: Vec<String> = states
+            .iter()
+            .map(|state| host_hooks_text_in(*state, true, locale))
+            .collect();
+        // Three states, three different words, each about the hooks: told
+        // apart without the colour.
+        for (place, words) in short.iter().enumerate() {
+            assert!(words.contains("Hooks"), "{locale}: {words}");
+            assert!(
+                !short[place + 1..].contains(words),
+                "{locale}: {short:?} are not all different"
+            );
+        }
+        // The short form is no longer than the long one, and the long one
+        // is that of the page "Hooks".
+        for state in states {
+            let long = host_hooks_text_in(state, false, locale);
+            let short = host_hooks_text_in(state, true, locale);
+            assert!(
+                short.chars().count() <= long.chars().count(),
+                "{short} {long}"
+            );
+        }
+        assert_eq!(
+            host_hooks_text_in(HooksTag::OnWithoutEvents, false, locale),
+            mimir_ui::text("hooks.host_tag_no_events", locale)
+        );
+    }
+}
+
 // Dragging rows of the list: panes into and out of folders, folders among
 // each other. The lines of `with_folders`:
 //

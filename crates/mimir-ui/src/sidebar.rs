@@ -3378,8 +3378,17 @@ impl Sidebar {
                 tally,
                 ..
             } => {
+                // The name of a host keeps at least its first characters
+                // beside the tag of its hooks; the tag says less before it
+                // takes them.
+                let kept = match line {
+                    Line::Host { .. } => name.chars().count().min(HOST_NAME_KEPT),
+                    _ => 0,
+                };
+                let name_cells = kept as f32 * CELL;
                 let name = div()
-                    .min_w_0()
+                    .min_w(m(name_cells))
+                    .flex_shrink(1.)
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(name.clone());
@@ -3396,12 +3405,34 @@ impl Sidebar {
                     0
                 };
                 // Whether the hooks of an SSH host reach Mimir: a quiet tag
-                // after its name. It stays whole; a long name is cut first.
+                // after its name. It stays whole; a long name is cut first,
+                // down to its first characters. Where the tag would take
+                // those, it says the same in fewer words.
                 let hooks = match line {
                     Line::Host { host, .. } => self.host_hooks(host).map(|hooks| {
-                        let tag = Tag {
-                            text: hooks.text(),
+                        let locale = rust_i18n::locale();
+                        let full = Tag {
+                            text: host_hooks_text_in(hooks, false, &locale),
                             look: tags::TagLook::Quiet,
+                        };
+                        // The line less its insets and outline, the kept
+                        // name, the gaps before the tag and the marks.
+                        let room = width
+                            - GAP
+                            - left
+                            - (PAD - OUTLINE)
+                            - 2. * OUTLINE
+                            - name_cells
+                            - PAD
+                            - tags::TAG_GAP
+                            - marks_width(sessions, *folded, *tally);
+                        let tag = if tags::tag_width(&full) <= room {
+                            full
+                        } else {
+                            Tag {
+                                text: host_hooks_text_in(hooks, true, &locale),
+                                look: tags::TagLook::Quiet,
+                            }
                         };
                         tags::chip(&tag, format!("sidebar-host-hooks-{index}")).ml(m(tags::TAG_GAP))
                     }),
@@ -3424,13 +3455,13 @@ impl Sidebar {
                 let pane = agent.pane;
                 // The mark that the user lets simple AI commands run
                 // unasked here stands right after the label and never gives
-                // way, and "Server" after it never does either: the label is
-                // cut first. The other tags, and in a folder the host, take
-                // the room the label leaves: they give way before it, whole
-                // or not at all.
+                // way, and "Server" and "isolated" after it never do either:
+                // the label is cut first. The other tags, and in a folder the
+                // host, take the room the label leaves: they give way before
+                // it, whole or not at all.
                 let (fixed, mut wanted): (Vec<Tag>, Vec<Tag>) =
                     agent.tags.iter().cloned().partition(|tag| {
-                        tag.look == tags::TagLook::Unasked || tags::is_server(tag)
+                        tag.look == tags::TagLook::Unasked || tags::is_steadfast(tag)
                     });
                 if let Some(host) = &agent.host {
                     wanted.push(Tag {
@@ -3459,6 +3490,10 @@ impl Sidebar {
                     .iter()
                     .find(|tag| tags::is_server(tag))
                     .map(|tag| tags::chip(tag, format!("sidebar-server-{}", pane.0)));
+                let isolated = fixed
+                    .iter()
+                    .find(|tag| tags::is_isolated(tag))
+                    .map(|tag| tags::chip(tag, format!("sidebar-isolated-{}", pane.0)));
                 let tag_row = (!shown.is_empty()).then(|| {
                     div()
                         .flex_1()
@@ -3502,6 +3537,7 @@ impl Sidebar {
                             .child(state_tile(agent))
                             .children(unasked)
                             .children(server)
+                            .children(isolated)
                             .children(tag_row),
                     )
                     .children(right_end(agent))
@@ -3883,6 +3919,40 @@ impl Sidebar {
 
 /// How many characters of a label a row keeps before its tags have room.
 const LABEL_KEPT: usize = 12;
+
+/// How many characters of its name the line of a host keeps beside the
+/// tag of its hooks (all of a shorter name): enough to tell the hosts
+/// apart. The tag takes its short form before the name gets fewer.
+pub const HOST_NAME_KEPT: usize = 6;
+
+/// What the tag of the hooks of a host says, in `locale`: the words of the
+/// page "Hooks", or in a narrow sidebar the same state in fewer words. The
+/// state is in the words, so it reads without the colour.
+pub fn host_hooks_text_in(tag: crate::hooks_page::HooksTag, short: bool, locale: &str) -> String {
+    use crate::hooks_page::HooksTag;
+    let key = match (tag, short) {
+        (HooksTag::On, _) => "hooks.host_tag_on",
+        (HooksTag::Off, _) => "hooks.host_tag_off",
+        (HooksTag::OnWithoutEvents, false) => "hooks.host_tag_no_events",
+        (HooksTag::OnWithoutEvents, true) => "sidebar.hooks_short_no_events",
+    };
+    t!(key, locale = locale).into_owned()
+}
+
+/// How wide the marks at the right end of the line of a group are
+/// ([`group_marks`]), with the gap before them, at the default text size.
+fn marks_width(without_pane: usize, folded: bool, tally: Tally) -> f32 {
+    let sessions = without_pane_text(without_pane).map(|text| text.chars().count() as f32 * CELL);
+    let folded = folded.then(|| {
+        let count = tally.lamp().map_or(tally.rows, |(_, count)| count);
+        count.to_string().chars().count() as f32 * CELL_SMALL + 2. * PAD_SMALL
+    });
+    match (sessions, folded) {
+        (None, None) => 0.,
+        (Some(one), None) | (None, Some(one)) => PAD + one,
+        (Some(sessions), Some(folded)) => PAD + sessions + PAD + folded,
+    }
+}
 
 /// How wide what runs is at the end of a row, at the default text size.
 fn running_width(agent: &AgentRow) -> f32 {

@@ -21,6 +21,7 @@ use mimir_core::access_server::{AccessServer, Connected};
 use mimir_core::audit::AuditLog;
 use mimir_core::audit::ReadOutcome;
 use mimir_proto::control::{Level, Levels, PaneInfo, RefusalCode, Tool};
+use rust_i18n::t;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::ai_page::{AiState, ClientRow, LogOutcome, LogRow};
@@ -208,21 +209,69 @@ impl Executor for WindowExecutor {
 /// socket nobody listens on, left behind by a run that ended badly. A
 /// socket in use belongs to another Mimir and stays; what is no socket is
 /// never removed.
+///
+/// The error is said in Mimir's words, in the language of the interface
+/// ([`socket_problem_text`]); the page "AI" shows it as the reason.
 pub fn claim_socket(path: &Path) -> Result<(), String> {
+    claim_socket_problem(path).map_err(|problem| socket_problem_text(&problem, None))
+}
+
+/// Why the place of the control socket cannot be taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SocketProblem {
+    /// Another Mimir listens there.
+    InUse(PathBuf),
+    /// Something that is no socket is there.
+    InTheWay(PathBuf),
+    /// The system said no; its words, as data.
+    Io { path: PathBuf, reason: String },
+}
+
+/// [`claim_socket`], with the problem as it is rather than in words.
+pub fn claim_socket_problem(path: &Path) -> Result<(), SocketProblem> {
+    let io = |error: std::io::Error| SocketProblem::Io {
+        path: path.to_owned(),
+        reason: error.to_string(),
+    };
     let found = match std::fs::symlink_metadata(path) {
         Ok(found) => found,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("{}: {error}", path.display())),
+        Err(error) => return Err(io(error)),
     };
     if !found.file_type().is_socket() {
-        return Err(format!("{} is in the way and is no socket", path.display()));
+        return Err(SocketProblem::InTheWay(path.to_owned()));
     }
     match UnixStream::connect(path) {
-        Ok(_) => Err(format!("another Mimir is listening on {}", path.display())),
+        Ok(_) => Err(SocketProblem::InUse(path.to_owned())),
         Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
-            std::fs::remove_file(path).map_err(|error| format!("{}: {error}", path.display()))
+            std::fs::remove_file(path).map_err(io)
         }
-        Err(error) => Err(format!("{}: {error}", path.display())),
+        Err(error) => Err(io(error)),
+    }
+}
+
+/// A problem with the control socket in Mimir's own words: in the language
+/// of the interface, or with `Some(locale)` in that one (for tests). The
+/// path and the system's words stay as they are: they are data.
+pub fn socket_problem_text(problem: &SocketProblem, locale: Option<&str>) -> String {
+    let (key, path, reason) = match problem {
+        SocketProblem::InUse(path) => ("ai.unavailable_in_use", path, ""),
+        SocketProblem::InTheWay(path) => ("ai.unavailable_in_the_way", path, ""),
+        SocketProblem::Io { path, reason } => ("ai.unavailable_io", path, reason.as_str()),
+    };
+    let path = path.display().to_string();
+    localized(key, locale, &path, reason)
+}
+
+/// Why the access could not start, past the socket, in Mimir's words.
+fn start_failed(reason: impl std::fmt::Display) -> String {
+    localized("ai.unavailable_start", None, "", &reason.to_string())
+}
+
+fn localized(key: &str, locale: Option<&str>, path: &str, reason: &str) -> String {
+    match locale {
+        Some(locale) => t!(key, locale = locale, path = path, reason = reason).into_owned(),
+        None => t!(key, path = path, reason = reason).into_owned(),
     }
 }
 
@@ -254,13 +303,21 @@ impl Access {
                 .recursive(true)
                 .mode(0o700)
                 .create(directory)
-                .map_err(|error| format!("{}: {error}", directory.display()))?;
+                .map_err(|error| {
+                    socket_problem_text(
+                        &SocketProblem::Io {
+                            path: directory.to_owned(),
+                            reason: error.to_string(),
+                        },
+                        None,
+                    )
+                })?;
         }
         claim_socket(socket)?;
-        let log = Arc::new(AuditLog::open(log_directory).map_err(|error| error.to_string())?);
+        let log = Arc::new(AuditLog::open(log_directory).map_err(start_failed)?);
         let executor = Arc::new(WindowExecutor::new(asks, WINDOW_PATIENCE));
         let gate = Arc::new(Gate::new(executor, log.clone()));
-        let server = AccessServer::bind(socket, gate.clone()).map_err(|error| error.to_string())?;
+        let server = AccessServer::bind(socket, gate.clone()).map_err(start_failed)?;
         Ok(Self {
             gate,
             log,

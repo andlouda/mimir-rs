@@ -181,6 +181,31 @@ pub fn distinct_labels(all: &[Facts]) -> Vec<String> {
     shown
 }
 
+/// The labels as a list in groups shows them, in the order of `all`:
+/// `group[i]` names the group `all[i]` stands in (in the sidebar a folder,
+/// or a Git directory under its host). Rows in different groups are told
+/// apart by the heading of their group already; within a group no two rows
+/// ever look alike, by the same steps as [`distinct_labels`].
+pub fn distinct_labels_in_groups(all: &[Facts], group: &[usize]) -> Vec<String> {
+    debug_assert_eq!(all.len(), group.len(), "a group for every row");
+    let mut shown: Vec<String> = all.iter().map(|facts| facts.label.clone()).collect();
+    // A row without a group is a group of its own.
+    let group_of = |row: usize| group.get(row).copied().unwrap_or(usize::MAX - row);
+    let mut names: Vec<usize> = (0..all.len()).map(group_of).collect();
+    names.sort_unstable();
+    names.dedup();
+    for name in names {
+        let members: Vec<usize> = (0..all.len())
+            .filter(|&row| group_of(row) == name)
+            .collect();
+        let facts: Vec<Facts> = members.iter().map(|&row| all[row].clone()).collect();
+        for (row, label) in members.into_iter().zip(distinct_labels(&facts)) {
+            shown[row] = label;
+        }
+    }
+    shown
+}
+
 /// The groups of places whose labels are the same, each of two or more.
 fn alike(labels: &[String]) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
@@ -268,6 +293,42 @@ mod tests {
         assert_eq!(
             distinct_labels(&all),
             ["bash · a/x · pane-1", "bash · a/x · pane-2", "bash · b/x"]
+        );
+    }
+
+    #[test]
+    fn rows_in_different_groups_are_not_told_apart_from_each_other() {
+        // "main" in two Git directories: each under its own heading.
+        let main = |pane: u64, directory: &str| Facts {
+            label: "main".to_owned(),
+            ..shell(pane, directory)
+        };
+        let all = [
+            main(1, "~/src/shop-frontend"),
+            main(2, "~/src/shop-backend"),
+        ];
+        assert_eq!(distinct_labels_in_groups(&all, &[0, 1]), ["main", "main"]);
+        // In one list without groups they are told apart, as before.
+        assert_eq!(
+            distinct_labels(&all),
+            ["main · src/shop-frontend", "main · src/shop-backend"]
+        );
+    }
+
+    #[test]
+    fn rows_in_the_same_group_never_look_alike() {
+        let main = |pane: u64| Facts {
+            label: "main".to_owned(),
+            ..shell(pane, "~/src/shop-frontend")
+        };
+        let other = Facts {
+            label: "main".to_owned(),
+            ..shell(3, "~/src/shop-backend")
+        };
+        let all = [main(1), main(2), other];
+        assert_eq!(
+            distinct_labels_in_groups(&all, &[7, 7, 9]),
+            ["main · pane-1", "main · pane-2", "main"]
         );
     }
 

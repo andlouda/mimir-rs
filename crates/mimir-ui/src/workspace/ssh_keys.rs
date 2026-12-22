@@ -13,11 +13,14 @@
 //!   (`workspace/connection_test.rs`).
 //! - **Making a key on the hardware key.** `ssh-keygen` runs in a pane of
 //!   its own (`Request::MakeHardwareSshKey`), where it asks for touch and
-//!   PIN. When it has ended the core says what came of it
-//!   (`Event::SshKeyMade`): made, failed (the pane stays, with the words of
-//!   `ssh-keygen`), or the hardware key cannot ask for its PIN on every use;
-//!   then a bar says so and offers to make the key without that, never
-//!   silently.
+//!   PIN. The pane is called for what runs in it ("ssh-keygen: new key
+//!   Stick"), without a name of the pane that would be kept. When it has
+//!   ended the core says what came of it (`Event::SshKeyMade`): made (the
+//!   pane closes, and a request from the page "SSH" leads back there, to
+//!   the profile as the user left it), failed (the pane stays, with the
+//!   words of `ssh-keygen`), or the hardware key cannot ask for its PIN on
+//!   every use; then a bar says so and offers to make the key without
+//!   that, never silently.
 //!
 //! No tool of the control interface leads to any of this: the keys are on
 //! the list of exceptions.
@@ -30,6 +33,11 @@ use rust_i18n::t;
 use super::{Workspace, FIRST_COLUMNS, FIRST_ROWS};
 use crate::ssh_page::key_kind_text;
 use crate::theme;
+
+/// The least width the words of a key keep beside its buttons, at the
+/// default text size: 24 cells. Where less is left, the buttons go under
+/// the words.
+const KEY_WORDS_MIN: f32 = theme::INDENT * 12.;
 
 /// The bar of the pane menu while it is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +55,13 @@ pub(super) struct KeyPicker {
 pub(super) struct Keygen {
     pub(super) name: String,
     pub(super) verify_required: bool,
+    /// The user asked for it on the page "SSH": once the key is made the
+    /// window goes back there, to the profile they were editing.
+    pub(super) from_page: bool,
+    /// `ssh-keygen` made the key; the pane closes on its own.
+    pub(super) made: bool,
+    /// The pane went before the core said what came of it.
+    pub(super) gone: bool,
 }
 
 impl Workspace {
@@ -220,6 +235,7 @@ impl Workspace {
         let Some(key) = picker.keys.iter().find(|key| key.id == id) else {
             return;
         };
+        let key_name = key.name.clone();
         let Some(mut profile) = self
             .pane_profiles
             .get(&picker.pane)
@@ -247,8 +263,11 @@ impl Workspace {
                         // The next step: testing the login with the key
                         // (`docs/SPEC.md`, "Verbindung testen").
                         this.test_offer = Some(profile.id.clone());
-                        this.note =
-                            Some(t!("ssh_keys.switched", profile = profile.label()).into_owned());
+                        this.note = Some(switched_words(
+                            &key_name,
+                            &profile.label(),
+                            &rust_i18n::locale(),
+                        ));
                         // The list of the profiles is the core's: asked anew.
                         this.load_profiles(window, cx);
                     }
@@ -298,6 +317,7 @@ impl Workspace {
         &mut self,
         name: String,
         verify_required: bool,
+        from_page: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -318,6 +338,9 @@ impl Workspace {
                             Keygen {
                                 name,
                                 verify_required,
+                                from_page,
+                                made: false,
+                                gone: false,
                             },
                         );
                         this.note = Some(t!("ssh_keys.hardware_touch").into_owned());
@@ -326,6 +349,8 @@ impl Workspace {
                         } else {
                             this.ssh_shown = false;
                         }
+                        // Its header and its row say what runs in it.
+                        this.update_sidebar(cx);
                     }
                     Response::Error { message, .. } => {
                         this.notice = Some(t!("ssh_keys.not_made", reason = message).into_owned());
@@ -338,22 +363,41 @@ impl Workspace {
         .detach();
     }
 
-    /// What came of `ssh-keygen` in a pane.
+    /// What came of `ssh-keygen` in a pane. A key made at the request of
+    /// the page "SSH" brings the window back to that page, with the
+    /// profile as the user left it: its pane closes on its own, before or
+    /// after this.
     pub(super) fn keygen_ended(
         &mut self,
         pane: PaneId,
         outcome: SshKeygenOutcome,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let keygen = self.keygens.get(&pane).cloned();
+        let gone = keygen.as_ref().is_some_and(|keygen| keygen.gone);
+        // A pane that is gone has nothing left to be told.
+        if gone {
+            self.keygens.remove(&pane);
+        }
         match outcome {
             SshKeygenOutcome::Made { key } => {
-                self.keygens.remove(&pane);
                 self.note = Some(t!("ssh_keys.made", name = key.name).into_owned());
+                let from_page = keygen.as_ref().is_some_and(|keygen| keygen.from_page);
+                if from_page && gone {
+                    self.show_ssh(window, cx);
+                } else if from_page {
+                    // The pane closes next; back to the page then.
+                    if let Some(kept) = self.keygens.get_mut(&pane) {
+                        kept.made = true;
+                    }
+                } else {
+                    self.keygens.remove(&pane);
+                }
             }
             // Never silently without the PIN: the user is told, and asked.
             SshKeygenOutcome::VerifyRequiredUnsupported => {
-                self.keygen_retry = keygen.map(|keygen| keygen.name);
+                self.keygen_retry = keygen;
             }
             // The pane stays with the words of `ssh-keygen` (see
             // `keeps_keygen_pane`).
@@ -363,6 +407,36 @@ impl Workspace {
         }
         self.load_ssh_keys(cx);
         cx.notify();
+    }
+
+    /// The pane of a run of `ssh-keygen` goes. Whether the window goes back
+    /// to the page "SSH" depends on what came of it: if that is known, now;
+    /// if not, when the core says it (see `keygen_ended`). Says whether
+    /// the page is to be shown now.
+    pub(super) fn keygen_pane_gone(&mut self, pane: PaneId) -> bool {
+        let Some(keygen) = self.keygens.get_mut(&pane) else {
+            return false;
+        };
+        if keygen.made {
+            let back = keygen.from_page;
+            self.keygens.remove(&pane);
+            return back;
+        }
+        if keygen.from_page {
+            // Only for going back: nothing else asks for it any more.
+            keygen.gone = true;
+        } else {
+            self.keygens.remove(&pane);
+        }
+        false
+    }
+
+    /// What a pane in which `ssh-keygen` makes a key is called, while it
+    /// runs: the program and the name of the key. Not a name of the pane:
+    /// nothing of it is kept.
+    pub(super) fn keygen_caption(&self, pane: PaneId) -> Option<String> {
+        let keygen = self.keygens.get(&pane).filter(|keygen| !keygen.gone)?;
+        Some(t!("ssh_keys.keygen_pane", name = keygen.name).into_owned())
     }
 
     /// Whether a pane whose program ended is one of `ssh-keygen` that did
@@ -404,14 +478,32 @@ impl Workspace {
     /// The name of the key whose `ssh-keygen` the hardware key refused
     /// `verify-required` for, while the bar offers to make it without.
     pub fn keygen_retry(&self) -> Option<&str> {
-        self.keygen_retry.as_deref()
+        self.keygen_retry.as_ref().map(|retry| retry.name.as_str())
+    }
+
+    /// What the button says that switches the profile of the pane's host
+    /// to the key the user did something with: the key and the profile by
+    /// their names. `None` while there is nothing to switch.
+    pub fn key_switch_offer(&self) -> Option<String> {
+        let picker = self.key_picker.as_ref()?;
+        let used = picker.used.as_ref()?;
+        let key = picker.keys.iter().find(|key| key.id == *used)?;
+        let profile = self
+            .pane_profiles
+            .get(&picker.pane)
+            .and_then(|profile| self.profiles.iter().find(|known| known.id == *profile))?;
+        Some(switch_offer_words(
+            &key.name,
+            &profile.label(),
+            &rust_i18n::locale(),
+        ))
     }
 
     /// The bar of the pane menu, or the bar that offers to make a key on
     /// the hardware key without the PIN on every use.
     pub(super) fn ssh_key_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if let Some(name) = self.keygen_retry.clone() {
-            return Some(self.keygen_retry_bar(name, cx));
+        if let Some(retry) = self.keygen_retry.clone() {
+            return Some(self.keygen_retry_bar(retry, cx));
         }
         let picker = self.key_picker.as_ref()?;
         let mut rows = div()
@@ -436,91 +528,116 @@ impl Workspace {
                 key_kind_text(key.kind),
                 key.fingerprint
             );
+            // The three buttons of a key belong together: they stand as one
+            // group, beside the words where there is room and under them
+            // where there is not. Only where the group alone is wider than
+            // the bar do its buttons go under each other, each whole.
+            let buttons = div()
+                .debug_selector(move || format!("key-picker-buttons-{index}"))
+                .flex_none()
+                .max_w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme::m(theme::PAD_SMALL))
+                .child(
+                    bar_button(
+                        format!("key-picker-into-pane-{index}"),
+                        t!("ssh_keys.into_pane").into_owned(),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| this.key_into_pane(pane, &into, cx)),
+                    ),
+                )
+                .child(
+                    bar_button(
+                        format!("key-picker-command-{index}"),
+                        t!("ssh_keys.copy_command").into_owned(),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| this.copy_key_text(&command, true, cx)),
+                    ),
+                )
+                .child(
+                    bar_button(
+                        format!("key-picker-public-{index}"),
+                        t!("ssh_keys.copy_public").into_owned(),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| this.copy_key_text(&public, false, cx)),
+                    ),
+                );
+            // The words of the key take the room the buttons leave, and
+            // wrap within it; a fingerprint is long.
+            let text = div()
+                .debug_selector(move || format!("key-picker-words-{index}"))
+                .flex_grow(1.)
+                .flex_shrink(1.)
+                .flex_basis(theme::m(KEY_WORDS_MIN))
+                .min_w_0()
+                .child(words);
             rows = rows.child(
                 div()
                     .debug_selector(move || format!("key-picker-{index}"))
+                    .w_full()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(theme::m(theme::PAD))
-                    .child(div().min_w_0().child(words))
-                    .child(
-                        bar_button(
-                            format!("key-picker-into-pane-{index}"),
-                            t!("ssh_keys.into_pane").into_owned(),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| this.key_into_pane(pane, &into, cx)),
-                        ),
-                    )
-                    .child(
-                        bar_button(
-                            format!("key-picker-command-{index}"),
-                            t!("ssh_keys.copy_command").into_owned(),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.copy_key_text(&command, true, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        bar_button(
-                            format!("key-picker-public-{index}"),
-                            t!("ssh_keys.copy_public").into_owned(),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.copy_key_text(&public, false, cx)
-                            }),
-                        ),
-                    ),
+                    .gap_x(theme::m(theme::PAD))
+                    .gap_y(theme::m(theme::PAD_SMALL))
+                    .child(text)
+                    .child(buttons),
             );
         }
-        // After a key was used: switch the profile of the pane's host to it.
-        let offer = picker
-            .used
-            .as_ref()
-            .filter(|_| self.pane_profiles.contains_key(&picker.pane))
-            .map(|_| {
-                bar_button(
-                    "key-picker-switch".into(),
-                    t!("ssh_keys.switch_profile").into_owned(),
-                )
-                .on_mouse_down(
+        // After a key was used: switch the profile of the pane's host to it,
+        // both named on the button.
+        let offer = self.key_switch_offer().map(|words| {
+            div()
+                .flex()
+                .child(bar_button("key-picker-switch".into(), words).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.switch_profile_to_key(window, cx)),
-                )
-            });
+                ))
+        });
         let close = bar_button("key-picker-close".into(), t!("ssh_keys.close").into_owned())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close_key_picker(cx)),
             );
+        // The title with the way out beside it, then the keys over the whole
+        // width of the bar, then what comes next.
+        let head = div()
+            .flex()
+            .items_start()
+            .gap(theme::m(theme::PAD))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(t!("ssh_keys.picker_title", pane = picker.pane.0).into_owned()),
+            )
+            .child(close);
         Some(
-            bar()
-                .debug_selector(|| "key-picker".into())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(theme::m(theme::PAD_SMALL))
-                        .child(t!("ssh_keys.picker_title", pane = picker.pane.0).into_owned())
-                        .child(rows),
-                )
-                .children(offer)
-                .child(close),
+            bar().debug_selector(|| "key-picker".into()).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::m(theme::PAD_SMALL))
+                    .child(head)
+                    .child(rows)
+                    .children(offer),
+            ),
         )
     }
 
     /// The hardware key refused `verify-required`: said in Mimir's words,
     /// with the offer to make the key with touch alone, and the way out.
-    fn keygen_retry_bar(&self, name: String, cx: &mut Context<Self>) -> Div {
+    fn keygen_retry_bar(&self, asked: Keygen, cx: &mut Context<Self>) -> Div {
         let retry = bar_button(
             "keygen-without-pin".into(),
             t!("ssh_keys.without_pin").into_owned(),
@@ -528,7 +645,7 @@ impl Workspace {
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, window, cx| {
-                this.make_hardware_key(name.clone(), false, window, cx)
+                this.make_hardware_key(asked.name.clone(), false, asked.from_page, window, cx)
             }),
         );
         let cancel = bar_button("keygen-cancel".into(), t!("ssh_keys.cancel").into_owned())
@@ -550,6 +667,31 @@ impl Workspace {
             .child(cancel)
             .child(retry)
     }
+}
+
+/// The words of the offer to switch a profile to a key, in `locale`: which
+/// key, for which profile ("Use laptop for Agent VM").
+pub fn switch_offer_words(key: &str, profile: &str, locale: &str) -> String {
+    t!(
+        "ssh_keys.switch_profile",
+        key = key,
+        profile = profile,
+        locale = locale
+    )
+    .into_owned()
+}
+
+/// What the window says once the profile was switched, in `locale`: which
+/// profile logs in with which key from now on, and that the login is
+/// tested once the command of the key ran on the host.
+pub fn switched_words(key: &str, profile: &str, locale: &str) -> String {
+    t!(
+        "ssh_keys.switched",
+        key = key,
+        profile = profile,
+        locale = locale
+    )
+    .into_owned()
 }
 
 /// A bar at the bottom of the window, as the offer for tmux has it.
