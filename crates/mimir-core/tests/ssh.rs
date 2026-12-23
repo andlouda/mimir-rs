@@ -12,7 +12,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use mimir_core::host::{
     Capabilities, FileInfo, HomePath, Host, HostError, Session, SessionSpec, MAX_LISTING_BYTES,
@@ -5211,6 +5211,8 @@ async fn described_until(
     session: &str,
     ready: impl Fn(&SessionOnHost) -> bool,
 ) -> SessionOnHost {
+    // What the core said last, for the message if it never comes.
+    let last = std::sync::Mutex::new(None);
     let asking = async {
         loop {
             let (connected, sessions) = described(core, profile).await;
@@ -5220,12 +5222,16 @@ async fn described_until(
                     return found.clone();
                 }
             }
+            *last.lock().unwrap() = Some((Instant::now(), sessions));
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     };
-    timeout(PATIENCE, asking)
-        .await
-        .unwrap_or_else(|_| panic!("{session} was never described as expected"))
+    let started = Instant::now();
+    timeout(PATIENCE, asking).await.unwrap_or_else(|_| {
+        let last = last.lock().unwrap().take();
+        let last = last.map(|(when, sessions)| (when - started, sessions));
+        panic!("{session} was never described as expected; last (after, sessions): {last:?}")
+    })
 }
 
 #[tokio::test]
@@ -5280,6 +5286,12 @@ async fn a_session_without_a_pane_tells_its_directory_and_whether_it_is_connecte
         .process_group(0)
         .spawn()
         .expect("tmux attaches");
+    // Only once that client is in: tmux 3.3a ends its server (SIGSEGV, every
+    // session gone) when a session is destroyed while a control client is
+    // still joining, and closing the pane below destroys its session
+    // (docs/BLOCKED.md, "tmux 3.3a"). Mimir keeps its own clients apart from
+    // its own ends of sessions; a client of somebody else it cannot.
+    described_until(&core, &profile, &busy, |one| one.attached).await;
 
     // The last pane of the host goes; the connection stands a while.
     assert_eq!(
