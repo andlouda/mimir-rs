@@ -181,6 +181,43 @@ pub(crate) fn restricted(profile: SshProfile) -> SshProfile {
     }
 }
 
+/// Where a profile that is stored comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The user saved it in the window.
+    Window,
+    /// The Go version.
+    Earlier,
+    /// Another instance of this Mimir.
+    Elsewhere,
+}
+
+/// Copies of the profiles in the entries of another instance of Mimir, and
+/// how many there could not be read. Only for
+/// [`Profiles::save_to_be_confirmed`]: no seal of that instance says
+/// anything here.
+///
+/// A copy is without what belongs to the instance it comes from: its id,
+/// where its secrets are, a key of Mimir's (kept in the vault there), and
+/// the hooks, which each instance sets up on a host for itself. The way of
+/// the login is then OpenSSH as the user configured it.
+pub(crate) fn copies_from(data: &Path) -> Result<(Vec<SshProfile>, usize), StoreError> {
+    let listing = crate::store::list_elsewhere::<SshProfile>(data, KIND)?;
+    let copies = listing
+        .live()
+        .filter_map(|entry| entry.value.clone())
+        .map(|profile| SshProfile {
+            id: String::new(),
+            secret_source: None,
+            login: SshLogin::default(),
+            hooks: false,
+            hooks_declined: false,
+            ..profile
+        })
+        .collect();
+    Ok((copies, listing.damaged.len()))
+}
+
 /// The profiles, or why there are none to be had.
 #[derive(Clone)]
 pub(crate) struct Profiles {
@@ -374,19 +411,30 @@ impl Profiles {
     /// Stores a profile after checking it. A new profile has to say what
     /// it is for.
     pub(crate) fn save(&self, profile: &SshProfile) -> Response {
-        self.store_checked(profile, true)
+        self.store_checked(profile, Origin::Window)
     }
 
     /// Stores a profile taken over from the Go version, which knew no
     /// kinds: it is stored without one, "not chosen", and behaves as
     /// before until the user chooses.
     pub(crate) fn save_imported(&self, profile: &SshProfile) -> Response {
-        self.store_checked(profile, false)
+        self.store_checked(profile, Origin::Earlier)
     }
 
-    /// Stores a profile after checking it; `needs_kind`: a new profile
+    /// Stores a profile copied from another instance of Mimir. It waits for
+    /// the user's confirmation, with a vault and without one: until then it
+    /// is read restrictively ([`restricted`]).
+    pub(crate) fn save_to_be_confirmed(&self, profile: &SshProfile) -> Response {
+        if !self.seals.can_hold() {
+            return unavailable("this run cannot keep what waits for a confirmation".to_owned());
+        }
+        self.store_checked(profile, Origin::Elsewhere)
+    }
+
+    /// Stores a profile after checking it; from the window, a new profile
     /// without a kind is refused.
-    fn store_checked(&self, profile: &SshProfile, needs_kind: bool) -> Response {
+    fn store_checked(&self, profile: &SshProfile, origin: Origin) -> Response {
+        let needs_kind = origin == Origin::Window;
         let store = match self.store() {
             Ok(store) => store,
             Err(response) => return response,
@@ -476,6 +524,14 @@ impl Profiles {
                 code: ErrorCode::Locked,
                 message: VAULT_FOR_PROFILE.to_owned(),
             };
+        }
+        // The note before the entry: a run that ends between the two leaves
+        // a note about nothing, never a profile that counts.
+        if let (Origin::Elsewhere, Ok(shared)) = (origin, self.store.as_ref()) {
+            let waits = vec![(KIND.to_owned(), profile.id.clone())];
+            if !self.seals.hold(shared, waits) {
+                return unavailable("the note that the profile waits was not kept".to_owned());
+            }
         }
         match store.put(KIND, &profile.id, &profile) {
             Ok(_) => {
@@ -883,6 +939,39 @@ mod tests {
         assert!(matches!(
             profiles.get(&profile.id),
             Err(Response::Error { message, .. }) if message == CHANGED_OUTSIDE
+        ));
+    }
+
+    /// A profile copied from another instance counts for nothing until the
+    /// user confirms it, also where there is no vault and an entry would
+    /// otherwise count as it is stored.
+    #[test]
+    fn a_profile_copied_from_another_instance_waits_without_a_vault_too() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = MemorySeals::not_set_up();
+        let copy = SshProfile {
+            clipboard_write: true,
+            ..agent_host()
+        };
+        let profiles = profiles(&place, directory.path());
+        let Response::ProfileSaved { profile } = profiles.save_to_be_confirmed(&copy) else {
+            panic!("not saved");
+        };
+        let used = |profiles: &Profiles| profiles.get(&profile.id).ok().unwrap().into_profile();
+        assert!(!used(&profiles).clipboard_write);
+        assert_eq!(used(&profiles).purpose, Some(SshPurpose::Server));
+        assert!(profiles.get_for_client(&profile.id).is_err());
+        // One the user saves in the window counts at once, as ever.
+        let Response::ProfileSaved { profile: own } = profiles.save(&copy) else {
+            panic!("not saved");
+        };
+        assert!(profiles.get_for_client(&own.id).is_ok());
+        // Without a place for seals nothing could wait: then nothing is
+        // copied.
+        let without = Profiles::open(Some(directory.path()));
+        assert!(matches!(
+            without.save_to_be_confirmed(&copy),
+            Response::Error { .. }
         ));
     }
 

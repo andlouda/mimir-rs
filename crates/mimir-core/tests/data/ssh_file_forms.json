@@ -116,7 +116,20 @@
     "ls ~/.mimir-rs",
     "cat ~/.cache/mimir-rs/x",
     "ls ~/.local/share/mimir-{rs..rs}",
-    "ls ~/.local/share/@(mimir-rs|x)"
+    "ls ~/.local/share/@(mimir-rs|x)",
+    "ls ~/.local/share/mimir-rs-dev",
+    "cat ~/.local/share/mimir-rs-vault/vault.json",
+    "cat ~/.local/share/mimir-rs-dev-vault/vault.json",
+    "cat /srv/copy/mimir-rs-dev-record/pane-1",
+    "ls /run/user/1000/mimir-rs-dev",
+    "ls ~/.config/mimir-rs-*",
+    "ls ~/.local/share/*rs-dev",
+    "ls ~/.local/state/mimi*",
+    "ls ~/.local/share/mimir-r?-d*",
+    "ls ~/.mimir-rs-dev",
+    "cat /home/dev/.mimir-rs-dev/hook-0123.sock",
+    "ls ~/.mimir*",
+    "ls ~/.mim*-dev"
   ],
   "not_globs": [
     "ls *",
@@ -144,6 +157,12 @@
     "ls ~/work/mimir-rs/crates",
     "git clone https://example.org/x/mimir-rs",
     "ls mimir-rs",
+    "cd /srv/nvme/mimir/mimir-rs-dev",
+    "ls mimir-rs-dev/crates",
+    "ls ~/.config/*-dev",
+    "ls *-rs-*",
+    "ls ~/.local/share/mimirror",
+    "ls ~/.mimirrors",
     "ls ~/.local/share/other"
   ]
 }

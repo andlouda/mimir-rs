@@ -236,6 +236,33 @@ Der Kern ist von Anfang an eine eigene Crate mit dieser Schnittstelle. Bis Meile
 
 Die Versionen werden in Meilenstein 0 festgelegt. GPUI ist das größte technische Risiko, weil es noch keine stabile Version hat; Tauri mit xterm.js auf demselben Kern ist nur eine Notlösung, falls GPUI in Meilenstein 0 scheitert. Tauri nutzt unter Linux dasselbe WebKitGTK wie die Go-Version und brächte deren Darstellungsfehler unter Wayland und die GPU-Einschränkungen wieder mit.
 
+### Instanzen: dein eigenes Mimir und eines zum Entwickeln
+
+(Wunsch des Eigentümers vom 23. Dezember 2026: "Das Development soll eine andere Config bzw. einen Ordnerpfad haben als dann produktiv.") Ein Mimir im Bau darf nichts mit dem teilen, mit dem du arbeitest: keine Datei, keinen Tresor, keinen Socket, keine Sitzung, keinen Hook.
+
+- **Welche Instanz:** Ohne Schalter ist es dein eigenes Mimir (Produktion), mit genau den Pfaden von bisher. `mimir --instance <Name>` ist eine eigene Instanz. Der Name hat 1 bis 16 Zeichen aus `a-z`, `0-9` und einzelnen Bindestrichen, beginnt mit einem Buchstaben und enthält keinen der Teile `record`, `vault`, `install` (sie gehören zu Verzeichnissen der Produktion). Ein falscher Name ist ein falsches Argument: Der Start wird abgelehnt, nie läuft statt dessen die Produktion. Das Fenster liest den Namen nur vom Schalter, nie aus der Umgebung.
+- **Was den Namen trägt:** alles, was Mimir ablegt, bindet oder startet.
+
+| Was | Produktion | Instanz `dev` |
+| --- | --- | --- |
+| Einträge | `$XDG_DATA_HOME/mimir-rs` | `…/mimir-rs-dev` |
+| Tresor, Aufzeichnung | `$XDG_DATA_HOME/mimir-rs-vault`, `…-record` | `…/mimir-rs-dev-vault`, `…-dev-record` |
+| Einstellungsdatei von früher | `$XDG_CONFIG_HOME/mimir-rs` | `…/mimir-rs-dev` |
+| Zustand, Protokolle | `$XDG_STATE_HOME/mimir-rs` | `…/mimir-rs-dev` |
+| Sockets, Anmeldungen mit Mimirs Schlüsseln | `$XDG_RUNTIME_DIR/mimir-rs` | `…/mimir-rs-dev` |
+| tmux-Server, hier und auf Hosts | `tmux -L mimir` | `tmux -L mimir-dev` |
+| Verzeichnis auf Hosts für Hooks | `~/.mimir-rs` | `~/.mimir-rs-dev` |
+| Hochgeladenes auf Hosts | `~/.cache/mimir/paste` | `~/.cache/mimir-dev/paste` |
+| Kennzeichen im System-Schlüsselbund | `mimir` | `mimir-dev` |
+
+- **Eine Stelle für alle Namen:** `mimir_core::instance`. Ein Prozess ist von Anfang bis Ende eine Instanz. Ein Quelltext-Test (`tests/instance.rs`) lässt keinen dieser Namen an einer anderen Stelle zu; ausgenommen sind die Skripte, die allein auf einem Host laufen, und `mimir-hook`.
+- **Agenten erreichen das Mimir ihres Panes:** `MIMIR_HOOK_SOCKET` zeigt auf den Socket der Instanz des Panes. `mimir mcp` nimmt die Instanz aus `MIMIR_INSTANCE`, das Mimir in die Umgebung seiner Panes setzt (in Panes der Produktion fehlt es; was ein Mimir außen herum gesetzt hat, wird weggenommen). Ein unbrauchbarer Wert ist ein Fehler, nie die Produktion. Außerhalb eines Panes gilt die Produktion oder `mimir mcp --instance <Name>`. Zugang und Rechte entscheidet jede Instanz für sich.
+- **Hooks:** Die Einträge einer Instanz tragen ihren Namen (auf Hosts `mimir-hook-dev`, `mimir-check-dev`, `mimir-record-dev`; auf diesem Rechner `mimir-hook --instance dev …`). Eine Instanz zählt, ersetzt und entfernt nur ihre eigenen. Der meldende und der aufzeichnende Hook schweigen in einem Pane einer anderen Instanz, damit nichts doppelt ankommt. Der prüfende Hook fragt in jedem Pane das Mimir dieses Panes, wer immer ihn eingerichtet hat: Eine Prüfung zu viel schadet nicht, eine zu wenig schon.
+- **Die Wächter gelten für alle Instanzen:** Ein Befehl oder Dateizugriff, der ein Verzeichnis irgendeiner Instanz nennt (`mimir-rs`, `mimir-rs-*`, auf Hosts `.mimir-rs`, `.mimir-rs-*`, auch als Glob), wird abgelehnt wie bei SSH-Dateien, im Kern und in der kleinen Regel der Hooks, während Mimir fehlt. Grenze: Ein Glob, der nur aus dem Ende eines Instanznamens besteht (`~/.config/*-dev`), sagt nichts von Mimir und wird nicht erkannt.
+- **Sichtbar:** Eine Instanz mit Namen trägt ihn im Fenstertitel (`[dev] Mimir`), an der Stelle des Namens oben in der Leiste (hell gefüllt) und in den Desktop-Meldungen; die Seite "Einstellungen" sagt über der Liste der Orte, welche Instanz läuft, und listet deren Orte.
+- **SSH-Profile kopieren:** Eine Instanz mit Namen bietet auf der Seite "Einstellungen" an, die SSH-Profile der Produktion zu kopieren. Das geschieht nur auf deinen Klick; dafür gibt es kein Werkzeug (`Reason::Profiles`). Die Produktion wird nur gelesen; ist ihr Verzeichnis ein Verweis, gehört es jemand anderem oder können andere es ändern, wird nicht kopiert. Mit kommt der Weg zum Host und was das Profil sonst sagt; nicht mit kommen Geheimnisse und woher sie kommen, ein von Mimir verwalteter Schlüssel, eingerichtete Hooks, Regeln, Entwicklermodus und Siegel. Jede Kopie hat eine eigene ID und wartet, mit und ohne Tresor, auf dein Bestätigen auf der Seite "KI"; bis dahin wird sie eingeschränkt gelesen (wie ein Profil ohne gültiges Siegel). Ein Profil, das es schon gibt (Name, Nutzer, Host, Port), wird nicht noch einmal kopiert.
+- **Gemeinsam bleibt nur**, was Mimir nicht gehört: deine `~/.ssh`, deine Einstellungsdatei von Claude Code (mit getrennten Einträgen, siehe oben) und die nur gelesenen Dateien der Go-Version.
+
 ## Terminal und Copy/Paste
 
 Auswahl, Verlauf und Zwischenablage gehören immer Mimir, nie tmux und nie dem Programm im Pane. Damit entfallen die Überschneidungen der Go-Version, in der xterm.js, tmux und der Agent je nach Modus um Maus und Verlauf konkurrierten.

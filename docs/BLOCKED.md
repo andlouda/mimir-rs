@@ -16,6 +16,20 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
 
+## Instanzen: Entscheidungen beim Bau (23. Dezember 2026, Nacht)
+
+Wunsch des Eigentümers: Entwicklung und Produktion teilen keine Daten. Regeln in `docs/SPEC.md`, "Instanzen". Selbst entschieden (Sicherheit und Stabilität zuerst):
+
+1. **Ein Prozess ist eine Instanz, einmal festgelegt** (`mimir_core::instance::use_instance`). Wer vorher fragt, legt die Produktion fest, und ein späteres Festlegen scheitert: Kein Lauf ist halb das eine und halb das andere. Preis: Tests einer benannten Instanz brauchen ein eigenes Testprogramm (`mimir-core/tests/instance.rs`).
+2. **Namen mit den Teilen `record`, `vault`, `install` sind verboten**, sonst wäre `mimir-rs-vault` zugleich der Tresor der Produktion und die Daten einer Instanz "vault".
+3. **Der prüfende Hook fragt in jedem Pane das Mimir des Panes**, auch wenn eine andere Instanz ihn eingerichtet hat. Sind beide eingerichtet, wird doppelt geprüft und doppelt protokolliert; schwiege er, könnte ein Pane ungeprüft bleiben. Melden und Aufzeichnen schweigen dagegen in fremden Panes.
+4. **Die Skripte der Hooks auf Hosts haben sich geändert** (Instanz am Namen `$0`, neue kleine Regel). **Du musst die Hooks auf Hosts einmal neu einrichten** (Seite Hooks). Alte Einträge laufen weiter, gelten auf der Seite aber als nicht aktuell; Einrichten und Entfernen nehmen sie mit.
+5. **`mimir mcp` auf der Seite "KI" bleibt ohne `--instance`:** Die Einstellung von Claude Code gilt für alle Panes; stünde dort der Name, redeten Agenten in Panes der Produktion mit der Entwicklungsinstanz. Die Instanz kommt aus der Umgebung des Panes.
+6. **Beim Ändern gefunden, dieselbe Fehlerart:** Der Wächter kannte den Tresor (`mimir-rs-vault`) nicht als Mimirs Verzeichnis und `~/.mimir*` nicht als Glob dafür. Beides wird jetzt abgelehnt. Auch der System-Schlüsselbund hätte Einträge zweier Instanzen in einer Liste geführt; das Kennzeichen trägt jetzt den Namen.
+7. **Kopierte Profile verlieren** Geheimnisquelle, Mimir-Schlüssel und eingeschaltete Hooks. Alles andere steht so in der Kopie, gilt aber erst nach dem Bestätigen (`Seals::hold`, auch ohne Tresor).
+
+Geänderte bestehende Tests: `mimir-ui/tests/startup.rs::the_word_mcp_starts_the_server_for_agents_and_takes_nothing_else` (`Command::Mcp` trägt jetzt die Instanz), `mimir-ui/tests/settings_page.rs` (Beispiel mit den zwei neuen Feldern), `mimir-core/src/tmux.rs` (erwartete Quelltextzeile mit `@SERVER@` statt `mimir`), `tests/data/ssh_file_forms.json` (nur Fälle dazu), `mimir-ui/tests/support/workspace.rs` (die Attrappe beantwortet die neue Anfrage).
+
 ## Entschieden am 19. Dezember 2026
 
 | Frage | Entscheidung | Grund |

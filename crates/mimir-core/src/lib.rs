@@ -18,6 +18,7 @@ pub mod hardware_key;
 pub mod hook_server;
 pub mod hooks;
 pub mod host;
+pub mod instance;
 pub mod keyring;
 // The real keyring, once its crate is a dependency (`docs/BLOCKED.md`,
 // "Vault-Export, -Import und Schlüsselbund: Entscheidungen beim Bau").

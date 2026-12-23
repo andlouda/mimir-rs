@@ -169,7 +169,7 @@ pub struct TmuxCommand {
 
 impl TmuxCommand {
     /// The session `session` on Mimir's own tmux server: the program `tmux`
-    /// and the socket named `mimir`, never the user's default server.
+    /// and the socket of this instance (`mimir`, [`crate::instance`]), never the user's default server.
     ///
     /// The name may consist of ASCII letters, digits, dashes and underscores
     /// only; tmux reads other characters as something else in one place or
@@ -182,7 +182,7 @@ impl TmuxCommand {
     pub fn new(session: impl Into<String>, gate: Arc<ServerGate>) -> Self {
         Self {
             tmux: OsString::from("tmux"),
-            socket_name: "mimir".to_owned(),
+            socket_name: crate::instance::current().tmux_server(),
             socket_path: None,
             session: session.into(),
             program: None,
@@ -767,7 +767,8 @@ impl ServerGate {
     /// one gate. Two names for one machine are two gates: that cannot be
     /// told from here.
     pub fn on_host(user: &str, host: &str, port: u16) -> Arc<Self> {
-        Self::of(format!("ssh\0{user}\0{host}\0{port}\0mimir"))
+        let server = crate::instance::current().tmux_server();
+        Self::of(format!("ssh\0{user}\0{host}\0{port}\0{server}"))
     }
 
     /// One gate per server for the whole program.
@@ -3379,7 +3380,7 @@ mod tests {
             places,
             [
                 r#"host.rs: let mut tmux = self.tmux(&["kill-session", "-t", &target]);"#,
-                r##"ssh.rs: r#"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null kill-session -t "=$1" 2>/dev/null"#;"##,
+                r##"ssh.rs: r#"unset TMUX TMUX_PANE; exec tmux -L @SERVER@ -f /dev/null kill-session -t "=$1" 2>/dev/null"#;"##,
                 r#"tmux.rs: command.args(["attach-session", "-t"]);"#,
                 r#"tmux.rs: command.args(["new-session", "-s", self.session.as_str(), "-x"]);"#,
                 r#"tmux.rs: format!("kill-session -t '${session}'\n")"#,

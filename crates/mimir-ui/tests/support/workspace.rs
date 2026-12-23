@@ -516,6 +516,18 @@ impl CoreClient for FakeCore {
                 },
                 None => Response::Done,
             },
+            Request::CopyProductionProfiles {} => match self.old_profiles.borrow().clone() {
+                Some(Ok(found)) => Response::ProfilesImported {
+                    added: found.len() as u32,
+                    known: 1,
+                    skipped: 2,
+                },
+                Some(Err(message)) => Response::Error {
+                    code: ErrorCode::Unavailable,
+                    message,
+                },
+                None => Response::Done,
+            },
             Request::ListForwards {} => Response::Forwards {
                 forwards: self.forwards.borrow().clone(),
             },

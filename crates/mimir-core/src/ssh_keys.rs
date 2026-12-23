@@ -767,10 +767,11 @@ fn read_limited(path: &Path, limit: usize) -> io::Result<Zeroizing<Vec<u8>>> {
 /// `$XDG_RUNTIME_DIR/mimir-rs/ssh-keys`, beside the other sockets of
 /// Mimir. `None` without an absolute `XDG_RUNTIME_DIR`.
 pub fn runtime_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let runtime = variable("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())?;
-    Some(runtime.join("mimir-rs").join(RUNTIME_DIRECTORY))
+    Some(
+        crate::instance::current()
+            .runtime(variable)?
+            .join(RUNTIME_DIRECTORY),
+    )
 }
 
 /// Whether `ssh` takes this path as it is in `IdentityFile` and

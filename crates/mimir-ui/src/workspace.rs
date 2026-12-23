@@ -3370,6 +3370,9 @@ impl Workspace {
                     SettingsPageEvent::TextSizeChosen(size) => {
                         this.choose_text_size(*size, window, cx)
                     }
+                    SettingsPageEvent::CopyProfilesRequested => {
+                        this.copy_production_profiles(window, cx)
+                    }
                 },
             );
             self.settings = Some((page, closed));
@@ -4809,6 +4812,40 @@ impl Workspace {
                     } else {
                         this.note = Some(said);
                     }
+                }
+                this.load_profiles(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks the core to copy the SSH profiles of the user's own Mimir into
+    /// this instance, and says what came of it.
+    fn copy_production_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let response = self.client.send(Request::CopyProductionProfiles {});
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match response {
+                    Response::ProfilesImported {
+                        added,
+                        known,
+                        skipped,
+                    } => {
+                        let words = t!(
+                            "notice.profiles_copied",
+                            added = added,
+                            known = known,
+                            skipped = skipped
+                        );
+                        this.note = Some(words.into_owned());
+                    }
+                    Response::Error { message, .. } => {
+                        let words = t!("notice.profiles_not_copied", reason = message);
+                        this.notice = Some(words.into_owned());
+                    }
+                    _ => {}
                 }
                 this.load_profiles(window, cx);
                 cx.notify();

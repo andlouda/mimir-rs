@@ -4484,7 +4484,11 @@ impl SshPage {
             self.push(blocks, block().mt(m(PAD_SMALL)).child(fixed));
             return;
         }
-        let help = t!("ssh.hooks_help").into_owned();
+        let help = t!(
+            "ssh.hooks_help",
+            directory = mimir_core::remote_hooks::remote_directory()
+        )
+        .into_owned();
         self.switch_block(blocks, Switch::Hooks, Some(help), window, cx);
         if draft.id.is_empty() {
             let hint = prose(t!("ssh.hooks_save_first").into_owned())
@@ -4536,7 +4540,11 @@ impl SshPage {
         self.switch_block(blocks, Switch::HooksCheck, Some(help), window, cx);
         // What the agents are decides what the hook answers while Mimir
         // cannot be reached ("Wenn Mimir fehlt").
-        let help = t!("ssh.autonomous_help").into_owned();
+        let help = t!(
+            "ssh.autonomous_help",
+            directory = mimir_core::remote_hooks::remote_directory()
+        )
+        .into_owned();
         self.switch_block(blocks, Switch::Autonomous, Some(help), window, cx);
         // The record of the agents ("Aufzeichnung der Agenten"): what was
         // done by default; prompts and answers only after the question

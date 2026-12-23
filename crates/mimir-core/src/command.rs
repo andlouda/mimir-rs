@@ -38,6 +38,8 @@
 
 use std::fmt;
 
+use crate::instance;
+
 /// The most bytes a command of `run_command` may have.
 pub const MAX_COMMAND: usize = 4096;
 /// The most words a rule for commands may have.
@@ -1612,25 +1614,22 @@ const USER_DIRECTORIES: [&str; 10] = [
     "$XDG_RUNTIME_DIR",
 ];
 
-/// The names of Mimir's own directories below those.
-const OWN_DIRECTORIES: [&str; 2] = ["mimir-rs", "mimir-rs-record"];
+/// How many plain characters a glob needs before it is taken for one of
+/// Mimir's directories.
+const PLAIN_OF_OWN: usize = 4;
 
-/// Whether the parts of a path name one of Mimir's own directories: its
-/// data (rules, the developer mode, profiles, the vault, the audit log),
-/// its record, its runtime directory with the sockets, or its directory on
-/// a host. Those decide what a client may do and hold what it must not
-/// read, so a command that names them is refused like one that names SSH
-/// files. A directory of that name anywhere else (a project) is not meant.
+/// Whether the parts of a path name a directory of Mimir's, of whichever
+/// instance ([`crate::instance`]: the user's own Mimir and one under
+/// development guard each other's files as their own): its data (rules, the
+/// developer mode, profiles, the audit log), its vault, its record, its
+/// runtime directory with the sockets, or its directory on a host. Those
+/// decide what a client may do and hold what it must not read, so a command
+/// that names them is refused like one that names SSH files. A directory of
+/// that name anywhere else (a project) is not meant.
 fn names_own_directory(components: &[&str]) -> bool {
-    let is_own = |name: &str| {
-        OWN_DIRECTORIES.contains(&name)
-            || Glob::of(name).is_some_and(|glob| {
-                glob.plain() >= 4 && OWN_DIRECTORIES.iter().any(|own| glob.is(own))
-            })
-    };
     if components
         .iter()
-        .any(|name| *name == ".mimir-rs" || *name == "mimir-rs-record")
+        .any(|name| is_host_directory(name) || instance::is_a_record(name))
     {
         return true;
     }
@@ -1640,7 +1639,28 @@ fn names_own_directory(components: &[&str]) -> bool {
             || USER_DIRECTORIES.iter().any(|known| known[1..] == *parent)
             // `/run/user/<uid>`.
             || (!pair[0].is_empty() && pair[0].bytes().all(|byte| byte.is_ascii_digit()));
-        below_user_directory && is_own(pair[1])
+        below_user_directory
+            && (instance::is_a_directory(pair[1])
+                || is_glob_of_own(pair[1], instance::directory_start()))
+    })
+}
+
+/// Whether a name is that of the directory of an instance on a host, or a
+/// glob for it. A shell takes a hidden name only for a glob that begins
+/// with the dot itself.
+fn is_host_directory(name: &str) -> bool {
+    instance::is_a_host_directory(name)
+        || (name.starts_with('.')
+            && is_glob_of_own(name, &format!(".{}", instance::directory_start())))
+}
+
+/// Whether a name is a glob with enough plain characters that can stand for
+/// the directory of production (`start`) or of an instance with a name
+/// (`start-…`).
+fn is_glob_of_own(name: &str, start: &str) -> bool {
+    Glob::of(name).is_some_and(|glob| {
+        glob.plain() >= PLAIN_OF_OWN
+            && (glob.is(start) || glob.can_stand_for_start(&format!("{start}-")))
     })
 }
 
@@ -1818,6 +1838,36 @@ impl Glob {
     fn is(&self, name: &str) -> bool {
         let name: Vec<char> = name.chars().collect();
         fits(&self.0, &name)
+    }
+
+    /// Whether it can stand for a name that begins so, with at least three
+    /// plain characters of its own in that beginning, wherever its `*`
+    /// stand (`*rs-dev` for `mimir-rs-`; not `*-dev`, which says nothing of
+    /// Mimir). The scripts of the checking hook on a host do the same
+    /// (`remote_hooks`, `BS`).
+    fn can_stand_for_start(&self, start: &str) -> bool {
+        let start: Vec<char> = start.chars().collect();
+        let end = (start.len(), 3);
+        // Where in `start` the pieces so far can end, and with how many
+        // plain characters (three count as many).
+        let mut reached = std::collections::HashSet::from([(0, 0)]);
+        for piece in &self.0 {
+            reached = reached
+                .iter()
+                .flat_map(|&(at, plain)| match piece {
+                    Piece::Many => (at..=start.len()).map(|next| (next, plain)).collect(),
+                    Piece::One if at < start.len() => vec![(at + 1, plain)],
+                    Piece::Plain(own) if start.get(at) == Some(own) => {
+                        vec![(at + 1, (plain + 1).min(3))]
+                    }
+                    _ => Vec::new(),
+                })
+                .collect();
+            if reached.contains(&end) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether it can stand for a name that begins so.

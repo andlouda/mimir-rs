@@ -120,6 +120,7 @@ impl Request {
             | Request::DeleteProfile { .. }
             | Request::ListKeys {}
             | Request::ImportGoProfiles {}
+            | Request::CopyProductionProfiles {}
             | Request::ImportGoKnownHosts {}
             | Request::KnownHosts {}
             | Request::Vault {}
@@ -1791,6 +1792,13 @@ pub enum Request {
     /// file, once: a profile that is there already is not taken again.
     /// The file is only read. No secret comes with a profile.
     ImportGoProfiles {},
+    /// Copies the SSH profiles of the user's own Mimir into this instance,
+    /// at the user's wish in the window: only the profiles, without
+    /// anything that leads to a secret, and each waits for the user's
+    /// confirmation. The user's own Mimir is only read. Refused in the
+    /// user's own Mimir itself. Answered like
+    /// [`Request::ImportGoProfiles`].
+    CopyProductionProfiles {},
     /// Takes over the known hosts of the Go version of Mimir from its file
     /// into Mimir's own file of known hosts, which `ssh` reads beside the
     /// user's (`docs/SPEC.md`, "Übernahme aus der Go-Version"). Every line

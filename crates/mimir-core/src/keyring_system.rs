@@ -21,8 +21,12 @@ use secret_service::{EncryptionType, Error};
 use crate::keyring::{KeyringBackend, KeyringError};
 use crate::secrets::Secret;
 
-/// The attribute every secret of Mimir carries in the keyring.
-const APPLICATION: &str = "mimir";
+/// The attribute every secret of this instance carries in the keyring:
+/// another instance neither finds, lists nor deletes them.
+fn application() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| crate::instance::current().keyring_application())
+}
 
 /// The keyring of the session of this user.
 pub struct SystemKeyring;
@@ -49,7 +53,7 @@ fn connect() -> Result<SecretService<'static>, KeyringError> {
 
 /// The attributes of the secret of this name.
 fn attributes(id: &str) -> HashMap<&str, &str> {
-    HashMap::from([("application", APPLICATION), ("id", id)])
+    HashMap::from([("application", application()), ("id", id)])
 }
 
 impl KeyringBackend for SystemKeyring {
@@ -91,7 +95,7 @@ impl KeyringBackend for SystemKeyring {
     fn kept(&self) -> Result<Vec<String>, KeyringError> {
         let service = connect()?;
         let found = service
-            .search_items(HashMap::from([("application", APPLICATION)]))
+            .search_items(HashMap::from([("application", application())]))
             .map_err(failure)?;
         let mut kept = Vec::new();
         // The attributes of an item can be read while it is locked.

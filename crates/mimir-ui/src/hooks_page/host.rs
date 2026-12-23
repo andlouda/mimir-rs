@@ -186,8 +186,12 @@ pub fn host_checking_text(checking: &HostChecking) -> (&'static str, String) {
 /// while Mimir cannot be reached ("Wenn Mimir fehlt").
 pub fn agents_text(agents: mimir_proto::ssh::HostAgents) -> String {
     match agents {
-        mimir_proto::ssh::HostAgents::Personal => t!("hooks.agents_personal").into_owned(),
-        mimir_proto::ssh::HostAgents::Autonomous => t!("hooks.agents_autonomous").into_owned(),
+        mimir_proto::ssh::HostAgents::Personal => {
+            t!("hooks.agents_personal", directory = own_directory()).into_owned()
+        }
+        mimir_proto::ssh::HostAgents::Autonomous => {
+            t!("hooks.agents_autonomous", directory = own_directory()).into_owned()
+        }
     }
 }
 
@@ -299,7 +303,12 @@ pub fn problem_text(problem: HostHooksProblem) -> String {
         HostHooksProblem::SocketGone => "hooks.host_problem_socket_gone",
         HostHooksProblem::DeadlineRefused => "hooks.host_problem_deadline_refused",
     };
-    t!(key).into_owned()
+    t!(key, directory = own_directory()).into_owned()
+}
+
+/// Mimir's directory on a host, for the texts that name it.
+fn own_directory() -> String {
+    mimir_core::remote_hooks::remote_directory()
 }
 
 /// Which program on the host sends the lines, in words.

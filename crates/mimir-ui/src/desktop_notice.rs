@@ -182,7 +182,7 @@ impl SystemNotifier {
                     // A failure is not said anywhere: there is nothing in
                     // a notice that the window does not show.
                     let _ = notify_rust::Notification::new()
-                        .appname("Mimir")
+                        .appname(&mimir_core::instance::current().window_title())
                         .summary(&notice.summary)
                         .body(&escaped(&notice.body))
                         .show();

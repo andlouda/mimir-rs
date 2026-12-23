@@ -807,6 +807,8 @@ const ALL: &[Trigger] = &[
         "event:SettingsPageEvent.TextSizeChosen",
         tools(&["set_text_size"]),
     ),
+    entry("settings_page::Press", HAND),
+    entry("event:SettingsPageEvent.CopyProfilesRequested", PROFILES),
     // The page SSH.
     entry("ssh_page::Close", LEAVE_PAGE),
     entry("ssh_page::FocusNext", HAND),
@@ -1255,6 +1257,9 @@ pub fn settings_page_event(event: &SettingsPageEvent) -> &'static str {
     match event {
         SettingsPageEvent::Closed => on_list!("event:SettingsPageEvent.Closed"),
         SettingsPageEvent::TextSizeChosen(_) => on_list!("event:SettingsPageEvent.TextSizeChosen"),
+        SettingsPageEvent::CopyProfilesRequested => {
+            on_list!("event:SettingsPageEvent.CopyProfilesRequested")
+        }
     }
 }
 

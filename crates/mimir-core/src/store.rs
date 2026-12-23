@@ -335,83 +335,7 @@ impl Store {
     /// empty listing. A directory with more files or more bytes than a
     /// listing may take is an error, not a part of the truth.
     pub fn list<T: DeserializeOwned>(&self, kind: &str) -> Result<Listing<T>, StoreError> {
-        let directory = self.kind_directory(kind)?;
-        let failed = |source| StoreError::Io {
-            path: directory.clone(),
-            source,
-        };
-        let too_much = |reason: String| StoreError::Damaged {
-            path: directory.clone(),
-            reason,
-        };
-        let mut listing = Listing {
-            entries: Vec::new(),
-            damaged: Vec::new(),
-        };
-        let found = match std::fs::read_dir(&directory) {
-            Ok(found) => found,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(listing),
-            Err(source) => return Err(failed(source)),
-        };
-        let mut names = Vec::new();
-        for item in found {
-            let name = item.map_err(failed)?.file_name();
-            if !name.as_encoded_bytes().ends_with(ENTRY_ENDING.as_bytes()) {
-                continue;
-            }
-            if names.len() >= MAX_LISTED_FILES {
-                return Err(too_much(format!(
-                    "it holds more than {MAX_LISTED_FILES} entries"
-                )));
-            }
-            names.push(name);
-        }
-        // The name of an entry is its id, so this is the order of the ids.
-        names.sort();
-
-        let mut read: u64 = 0;
-        for name in names {
-            let file = directory.join(&name);
-            let id = name
-                .as_encoded_bytes()
-                .strip_suffix(ENTRY_ENDING.as_bytes())
-                .and_then(|stem| std::str::from_utf8(stem).ok())
-                .filter(|stem| is_id(stem));
-            let Some(id) = id else {
-                listing.damaged.push(Damaged {
-                    file,
-                    reason: "the name of the file is not an id".to_owned(),
-                });
-                continue;
-            };
-            let bytes = match read_bytes(&file, MAX_ENTRY_BYTES) {
-                Ok(Some(bytes)) => bytes,
-                // Gone since the directory was read.
-                Ok(None) => continue,
-                Err(Unreadable::Io(error)) => {
-                    listing.damaged.push(Damaged {
-                        file,
-                        reason: format!("it cannot be read: {error}"),
-                    });
-                    continue;
-                }
-                Err(Unreadable::Damaged(reason)) => {
-                    listing.damaged.push(Damaged { file, reason });
-                    continue;
-                }
-            };
-            read = read.saturating_add(length(&bytes));
-            if read > MAX_LISTED_BYTES {
-                return Err(too_much(format!(
-                    "its entries have more than {MAX_LISTED_BYTES} bytes"
-                )));
-            }
-            match decode(&bytes, id).and_then(|raw| typed(id, raw)) {
-                Ok(entry) => listing.entries.push(entry),
-                Err(reason) => listing.damaged.push(Damaged { file, reason }),
-            }
-        }
-        Ok(listing)
+        listing_of(self.kind_directory(kind)?)
     }
 
     /// The directory of a kind. The only way from the name of a kind to a
@@ -433,6 +357,122 @@ impl Store {
         let file = directory.join(format!("{id}{ENTRY_ENDING}"));
         Ok((directory, file))
     }
+}
+
+/// The entries of a kind in the store of another instance of Mimir, for the
+/// user's wish to copy them ([`crate::instance`]). Nothing there is
+/// written, made or changed, not even the mode of a directory: a directory
+/// that is a link, another user's or open to others is refused.
+pub(crate) fn list_elsewhere<T: DeserializeOwned>(
+    directory: &Path,
+    kind: &str,
+) -> Result<Listing<T>, StoreError> {
+    use std::os::unix::fs::MetadataExt;
+
+    if !is_kind(kind) {
+        return Err(StoreError::InvalidKind);
+    }
+    let failed = |source| StoreError::Io {
+        path: directory.to_owned(),
+        source,
+    };
+    let of_kind = directory.join(kind);
+    for place in [directory, &of_kind] {
+        let found = match std::fs::symlink_metadata(place) {
+            Ok(found) => found,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && place != directory => {
+                return listing_of(of_kind.clone());
+            }
+            Err(source) => return Err(failed(source)),
+        };
+        let own = found.is_dir()
+            && found.uid() == rustix::process::getuid().as_raw()
+            && found.mode() & 0o022 == 0;
+        if !own {
+            return Err(failed(io::ErrorKind::PermissionDenied.into()));
+        }
+    }
+    listing_of(of_kind)
+}
+
+/// Everything in the directory of a kind ([`Store::list`]).
+fn listing_of<T: DeserializeOwned>(directory: PathBuf) -> Result<Listing<T>, StoreError> {
+    let failed = |source| StoreError::Io {
+        path: directory.clone(),
+        source,
+    };
+    let too_much = |reason: String| StoreError::Damaged {
+        path: directory.clone(),
+        reason,
+    };
+    let mut listing = Listing {
+        entries: Vec::new(),
+        damaged: Vec::new(),
+    };
+    let found = match std::fs::read_dir(&directory) {
+        Ok(found) => found,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(listing),
+        Err(source) => return Err(failed(source)),
+    };
+    let mut names = Vec::new();
+    for item in found {
+        let name = item.map_err(failed)?.file_name();
+        if !name.as_encoded_bytes().ends_with(ENTRY_ENDING.as_bytes()) {
+            continue;
+        }
+        if names.len() >= MAX_LISTED_FILES {
+            return Err(too_much(format!(
+                "it holds more than {MAX_LISTED_FILES} entries"
+            )));
+        }
+        names.push(name);
+    }
+    // The name of an entry is its id, so this is the order of the ids.
+    names.sort();
+
+    let mut read: u64 = 0;
+    for name in names {
+        let file = directory.join(&name);
+        let id = name
+            .as_encoded_bytes()
+            .strip_suffix(ENTRY_ENDING.as_bytes())
+            .and_then(|stem| std::str::from_utf8(stem).ok())
+            .filter(|stem| is_id(stem));
+        let Some(id) = id else {
+            listing.damaged.push(Damaged {
+                file,
+                reason: "the name of the file is not an id".to_owned(),
+            });
+            continue;
+        };
+        let bytes = match read_bytes(&file, MAX_ENTRY_BYTES) {
+            Ok(Some(bytes)) => bytes,
+            // Gone since the directory was read.
+            Ok(None) => continue,
+            Err(Unreadable::Io(error)) => {
+                listing.damaged.push(Damaged {
+                    file,
+                    reason: format!("it cannot be read: {error}"),
+                });
+                continue;
+            }
+            Err(Unreadable::Damaged(reason)) => {
+                listing.damaged.push(Damaged { file, reason });
+                continue;
+            }
+        };
+        read = read.saturating_add(length(&bytes));
+        if read > MAX_LISTED_BYTES {
+            return Err(too_much(format!(
+                "its entries have more than {MAX_LISTED_BYTES} bytes"
+            )));
+        }
+        match decode(&bytes, id).and_then(|raw| typed(id, raw)) {
+            Ok(entry) => listing.entries.push(entry),
+            Err(reason) => listing.damaged.push(Damaged { file, reason }),
+        }
+    }
+    Ok(listing)
 }
 
 /// Makes `directory` if it is not there (mode 0700, with what is missing

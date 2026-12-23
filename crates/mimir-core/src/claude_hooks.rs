@@ -181,9 +181,16 @@ pub fn shell_word(text: &str) -> String {
 }
 
 /// The command of Mimir's hook as it stands in a settings file: the path
-/// of the program as one word of the shell, which runs it.
+/// of the program as one word of the shell, which runs it. An instance with
+/// a name puts it behind the program, so that its entries are told from
+/// those of another instance with the same program, and neither removes the
+/// other's.
 pub fn hook_command(program: &Path) -> String {
-    shell_word(&program.to_string_lossy())
+    let program = shell_word(&program.to_string_lossy());
+    match crate::instance::current().name() {
+        None => program,
+        Some(name) => format!("{program} {} {name}", crate::instance::SWITCH),
+    }
 }
 
 /// The command line that starts Claude Code with a settings file of its

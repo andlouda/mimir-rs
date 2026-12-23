@@ -1180,6 +1180,12 @@ impl Seals {
         Some(found)
     }
 
+    /// Whether an entry can be made to wait ([`Seals::hold`]): there is a
+    /// place for a vault, set up or not.
+    pub fn can_hold(&self) -> bool {
+        self.inner.is_some()
+    }
+
     /// These entries (kind and id) wait for the user's confirmation once
     /// there is no vault: they counted for nothing while there was one, and
     /// its end is no word of the user's for them. They wait in this run in

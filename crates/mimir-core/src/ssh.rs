@@ -49,7 +49,7 @@ use crate::pty::{Pty, PtyCommand, PtyEvent, PtySize};
 use crate::remote_hooks::{
     self, old_socket_name, parse_sender, parse_settings, socket_name, usable_in_forward,
     HookSender, HookServing, HostSettings, RemoteHookServer, CLAUDE_DIRECTORY,
-    MAX_SOCKET_PATH as MAX_HOOK_SOCKET_PATH, REMOTE_DIRECTORY, SETTINGS_FILE,
+    MAX_SOCKET_PATH as MAX_HOOK_SOCKET_PATH, SETTINGS_FILE,
 };
 use crate::sessions_on_host::parse_session_details;
 use crate::ssh_keys::RuntimeDir;
@@ -163,13 +163,12 @@ const OWN_SHELL_IN_TMUX: &str = r#"exec bash --noprofile --rcfile <(tmux show-op
 /// Starts Mimir's tmux server if it does not run, tells it to stay
 /// although it has no session yet, and empties the option for the
 /// settings of a session.
-const SETTINGS_START: &str = r#"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null start-server \; set-option -s exit-empty off \; set-option -s "@mimir-rc-$1" """#;
+const SETTINGS_START: &str = r#"unset TMUX TMUX_PANE; exec tmux -L @SERVER@ -f /dev/null start-server \; set-option -s exit-empty off \; set-option -s "@mimir-rc-$1" """#;
 /// Adds a piece to the settings of a session.
-const SETTINGS_PIECE_MORE: &str =
-    r#"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null set-option -as "@mimir-rc-$1" "$2""#;
+const SETTINGS_PIECE_MORE: &str = r#"unset TMUX TMUX_PANE; exec tmux -L @SERVER@ -f /dev/null set-option -as "@mimir-rc-$1" "$2""#;
 /// Takes the settings of a session away again and lets the server end
 /// when it is empty.
-const SETTINGS_DROP: &str = r#"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null set-option -suq "@mimir-rc-$1" \; set-option -s exit-empty on"#;
+const SETTINGS_DROP: &str = r#"unset TMUX TMUX_PANE; exec tmux -L @SERVER@ -f /dev/null set-option -suq "@mimir-rc-$1" \; set-option -s exit-empty on"#;
 /// How many sessions that stay Mimir puts on one shared connection. An SSH
 /// server allows ten on a connection unless its owner says otherwise
 /// (`MaxSessions`); two are left for what is asked beside the panes.
@@ -184,13 +183,18 @@ const HOLD: &str = r#"echo held; read rest"#;
 const IGNORE_HANGUP: &str = r#"trap "" HUP; exec "$@""#;
 /// Runs the words after it as a command, at home.
 const RUN: &str = r#"cd -- "$HOME" 2>/dev/null; exec "$@""#;
+/// The directory of the sockets of shared connections in the runtime
+/// directory of an instance.
+pub const CONTROL_DIRECTORY: &str = "ssh";
 /// Writes what it is given into the file `$1`, for its owner only, and
 /// shows it under its name only when it is complete.
 /// It prints the whole path of the file, as a program anywhere on the
 /// host needs it.
 const UPLOAD: &str = r#"cd -- "$HOME" || exit 125; umask 077; directory=$(dirname -- "$1") && mkdir -p -- "$directory" && cat > "$1.part" && mv -f -- "$1.part" "$1" || { rm -f -- "$1.part"; exit 1; }; case "$1" in /*) printf %s "$1";; *) printf %s "$HOME/$1";; esac"#;
 /// Where pictures and dropped files go on a host, below its home.
-pub const UPLOAD_DIRECTORY: &str = ".cache/mimir/paste";
+pub fn upload_directory() -> String {
+    crate::instance::current().host_upload_directory()
+}
 /// Removes what Mimir put into that directory more than a week ago: files
 /// with the names it gives, directly in it, and nothing else.
 const SWEEP: &str = r#"cd -- "$HOME" || exit 125; [ -d "$1" ] || exit 0; find "$1" -maxdepth 1 -type f \( -name 'paste-*' -o -name 'drop-*' \) -mtime +7 -exec rm -f -- {} +"#;
@@ -234,7 +238,7 @@ pub(crate) fn tmux_keeps_sessions(answer: &str) -> bool {
 }
 /// The sessions on Mimir's own tmux server on the host. A server that
 /// does not run has none.
-const SESSIONS: &str = r##"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null list-sessions -F "#{session_name}" 2>/dev/null"##;
+const SESSIONS: &str = r##"unset TMUX TMUX_PANE; exec tmux -L @SERVER@ -f /dev/null list-sessions -F "#{session_name}" 2>/dev/null"##;
 /// The clock of the host in seconds since 1970, then for each pane on
 /// Mimir's own tmux server on the host the name of its session, when the
 /// session was made, the first process of the pane and how many clients
@@ -244,11 +248,11 @@ const SESSIONS: &str = r##"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null
 /// pane, which may hold `|` as well; that is asked of each process on its
 /// own, [`WORKING_DIRECTORY`]). No tmux server there: tmux says no, and
 /// there is nothing to tell of.
-const SESSION_DETAILS: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null 2>&1 || exit 45; date +%s || exit 45; exec tmux -L mimir -f /dev/null list-panes -a -F "#{session_name}|#{session_created}|#{pane_pid}|#{session_attached}" 2>/dev/null"##;
+const SESSION_DETAILS: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null 2>&1 || exit 45; date +%s || exit 45; exec tmux -L @SERVER@ -f /dev/null list-panes -a -F "#{session_name}|#{session_created}|#{pane_pid}|#{session_attached}" 2>/dev/null"##;
 /// Ends the session `$1` on that server, this one and no other whose name
 /// starts like it.
 const END_SESSION: &str =
-    r#"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null kill-session -t "=$1" 2>/dev/null"#;
+    r#"unset TMUX TMUX_PANE; exec tmux -L @SERVER@ -f /dev/null kill-session -t "=$1" 2>/dev/null"#;
 /// Starts the user's shell in the directory `$1`.
 const SHELL_IN: &str = r#"cd -- "$1" || exit 125; exec "${SHELL:-/bin/sh}" -l"#;
 /// Puts the mark `$1` of a pane without a session into the environment and
@@ -342,7 +346,7 @@ const READ_SETTINGS: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export P
 const WRITE_SETTINGS: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; umask 077; command -v cmp >/dev/null 2>&1 || exit 45; d=./$1; f=$d/$2; b=$f.mimir-backup; t=$d/.$2.mimir-$$; if [ -L "$d" ]; then exit 46; fi; if [ -e "$d" ]; then [ -d "$d" ] || exit 47; else mkdir -- "$d" || exit 1; fi; if [ -L "$f" ]; then exit 46; fi; case $3 in none) if [ -e "$f" ]; then exit 48; fi;; *) [ -f "$f" ] || exit 48; [ -O "$f" ] || exit 49;; esac; if [ -L "$b" ]; then rm -f -- "$b" || exit 1; elif [ -e "$b" ]; then [ -f "$b" ] || exit 47; fi; trap "rm -f -- \"$t.old\" \"$t.new\"" EXIT; case $3 in none) ;; *) head -c "$3" > "$t.old" || exit 1; [ "$(wc -c < "$t.old" | tr -d " ")" = "$3" ] || exit 1; cmp -s -- "$t.old" "$f" || exit 48;; esac; case $4 in delete) ;; *) case $3 in none) ;; *) cp -p -- "$f" "$t.new" || exit 1;; esac; head -c "$4" > "$t.new" || exit 1; [ "$(wc -c < "$t.new" | tr -d " ")" = "$4" ] || exit 1;; esac; case $3 in none) ;; *) mv -f -- "$t.old" "$b" || exit 1;; esac; case $4 in delete) rm -f -- "$f" || exit 1;; *) mv -f -- "$t.new" "$f" || exit 1;; esac; exit 0"#;
 /// The mark in the environment of the session `$1` on Mimir's tmux server
 /// on the host, as tmux prints it (`MIMIR_PANE_MARK=<mark>`).
-const SESSION_MARK: &str = r#"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null show-environment -t "=$1" MIMIR_PANE_MARK 2>/dev/null"#;
+const SESSION_MARK: &str = r#"unset TMUX TMUX_PANE; exec tmux -L @SERVER@ -f /dev/null show-environment -t "=$1" MIMIR_PANE_MARK 2>/dev/null"#;
 /// The exit codes of the scripts about the hooks for what is not as it
 /// must be on the host.
 const UNSAFE_PLACE: [i32; 5] = [46, 47, 49, 50, 51];
@@ -373,7 +377,7 @@ const NOT_STARTED: [i32; 2] = [126, 127];
 /// this session and no other whose name starts like it. Without tmux the
 /// script says that the host lacks it (45); tmux itself says no when the
 /// session or its server is not there. No server is started.
-const FIRST_PROCESS: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null 2>&1 || exit 45; exec tmux -L mimir -f /dev/null list-panes -s -t "=$1:" -F "#{pane_pid}" 2>/dev/null"##;
+const FIRST_PROCESS: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null 2>&1 || exit 45; exec tmux -L @SERVER@ -f /dev/null list-panes -s -t "=$1:" -F "#{pane_pid}" 2>/dev/null"##;
 /// The processes of the host: number, parent and command line of each,
 /// with the same columns and signs whatever language the host speaks.
 const PROCESSES: &str = r#"LC_ALL=C; export LC_ALL; exec ps -eo pid=,ppid=,args="#;
@@ -1269,7 +1273,8 @@ impl SshHost {
         // A socket of this device's own: another Mimir with the same
         // profile has another one, and neither removes the other's.
         let name = socket_name(&self.profile.id, &serving.device);
-        let words = [REMOTE_DIRECTORY, name.as_str()];
+        let directory = remote_hooks::remote_directory();
+        let words = [directory.as_str(), name.as_str()];
         let prepared = self
             .side_on(carrier, PREPARE_HOOK_SOCKET, &words, None)
             .await;
@@ -1283,7 +1288,7 @@ impl SshHost {
             }
             Err(_) => return Err(HostHooksProblem::HostFailed),
         };
-        let remote = remote_hooks::join(&home, &[REMOTE_DIRECTORY, &name]);
+        let remote = remote_hooks::join(&home, &[&directory, &name]);
         if remote.len() > MAX_HOOK_SOCKET_PATH || !usable_in_forward(&remote) {
             return Err(HostHooksProblem::PathUnusable);
         }
@@ -1321,7 +1326,8 @@ impl SshHost {
         } else {
             ("socket", String::new())
         };
-        let words = [REMOTE_DIRECTORY, name.as_str(), how, old.as_str()];
+        let directory = remote_hooks::remote_directory();
+        let words = [directory.as_str(), name.as_str(), how, old.as_str()];
         match (carrier, state) {
             (Some(carrier), Some(Ok(forwarded))) => {
                 let (remote, local) = (&forwarded.remote, forwarded.server.path());
@@ -2582,7 +2588,7 @@ impl SshHost {
     /// Removes the pictures and files Mimir put on the host more than a
     /// week ago. What the user or a program put beside them stays.
     pub async fn sweep_uploads(&self) -> Result<(), HostError> {
-        self.side(SWEEP, &[UPLOAD_DIRECTORY], None)
+        self.side(SWEEP, &[&upload_directory()], None)
             .await
             .map(|_| ())
     }
@@ -3893,7 +3899,9 @@ fn option_path(path: &Path) -> Result<String, HostError> {
 /// whichever it is, hands it on unchanged.
 pub(crate) fn remote_command(script: &str, arguments: &[&str]) -> Result<String, HostError> {
     let mut line = String::from("exec /bin/sh -c ");
-    line.push_str(&quoted(script)?);
+    // Mimir's tmux server on the host is that of this instance.
+    let script = script.replace("@SERVER@", &crate::instance::current().tmux_server());
+    line.push_str(&quoted(&script)?);
     // The name of the script, for its messages.
     line.push_str(" mimir");
     for argument in arguments {

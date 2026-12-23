@@ -586,16 +586,12 @@ impl Kept {
     }
 }
 
+/// The name of the layout file of before.
+pub const FILE: &str = "layout.json";
+
 /// Where the layout file is, from the environment: with the state of
 /// programs, not with their settings. `variable` looks up an environment
 /// variable.
 pub fn layout_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let absolute = |name: &str| {
-        variable(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    let state = absolute("XDG_STATE_HOME")
-        .or_else(|| absolute("HOME").map(|home| home.join(".local").join("state")))?;
-    Some(state.join("mimir-rs").join("layout.json"))
+    Some(mimir_core::instance::current().state(variable)?.join(FILE))
 }

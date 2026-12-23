@@ -78,15 +78,19 @@ pub(crate) const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 /// What a hook is answered: one byte.
 pub(crate) const ACK: &[u8] = b"\n";
 
+/// The name of that socket in the runtime directory of its instance.
+pub const SOCKET_NAME: &str = "hook.sock";
+
 /// Where the socket of the hooks of the running Mimir is:
 /// `$XDG_RUNTIME_DIR/mimir-rs/hook.sock`, beside the control socket.
 /// `None` without an absolute `XDG_RUNTIME_DIR`. `variable` looks up an
 /// environment variable.
 pub fn socket_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let runtime = variable("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())?;
-    Some(runtime.join("mimir-rs").join("hook.sock"))
+    Some(
+        crate::instance::current()
+            .runtime(variable)?
+            .join(SOCKET_NAME),
+    )
 }
 
 #[derive(Debug, thiserror::Error)]

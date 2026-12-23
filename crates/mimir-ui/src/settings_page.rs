@@ -99,6 +99,8 @@ actions!(
         Close,
         /// Takes the keyboard from the page to the text size, or back.
         FocusNext,
+        /// Presses the button the keyboard is on.
+        Press,
         /// The same the other way round; with one control it is the same.
         FocusPrevious,
         /// Chooses the next smaller text size.
@@ -112,6 +114,8 @@ const KEY_CONTEXT: &str = "SettingsPage";
 /// The context of the buttons of the text size while they have the
 /// keyboard: only there do the arrow keys choose a size.
 const SIZE_CONTEXT: &str = "SettingsTextSize";
+/// The key context of the button that copies the profiles.
+const COPY_CONTEXT: &str = "SettingsCopyProfiles";
 /// How high the bar under the chosen text size is, and how far it stands
 /// from the lower edge of its button.
 const CHOSEN_BAR: f32 = 2.;
@@ -156,6 +160,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
         KeyBinding::new("tab", FocusNext, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-tab", FocusPrevious, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", Press, Some(COPY_CONTEXT)),
+        KeyBinding::new("space", Press, Some(COPY_CONTEXT)),
         KeyBinding::new("left", Smaller, Some(SIZE_CONTEXT)),
         KeyBinding::new("right", Larger, Some(SIZE_CONTEXT)),
     ]);
@@ -177,6 +183,12 @@ pub struct SettingsInfo {
     /// directories and sockets. The page lists them so that nobody has to
     /// search the disk to know what Mimir stores.
     pub places: Vec<Place>,
+    /// The name of the instance this run is; `None` for the user's own
+    /// Mimir ([`mimir_core::instance`]).
+    pub instance: Option<String>,
+    /// Where the entries of the user's own Mimir are, in an instance with a
+    /// name: the page then offers to copy the SSH profiles from there.
+    pub production: Option<PathBuf>,
 }
 
 /// A place where Mimir keeps something, and what it is.
@@ -502,6 +514,8 @@ pub enum SettingsPageEvent {
     Closed,
     /// The user chose this text size. The owner applies it and keeps it.
     TextSizeChosen(TextSize),
+    /// The user wants the SSH profiles of their own Mimir in this instance.
+    CopyProfilesRequested,
 }
 
 pub struct SettingsPage {
@@ -513,6 +527,8 @@ pub struct SettingsPage {
     text_size_kept: TextSizeKept,
     /// The keyboard on the buttons of the text size.
     size_focus: FocusHandle,
+    /// The keyboard on the button that copies the profiles.
+    copy_focus: FocusHandle,
     /// Where the main part is scrolled to. Held here and not by the
     /// element, so that the page is where the user left it when its owner
     /// shows it again.
@@ -529,6 +545,7 @@ impl SettingsPage {
             text_size: TextSize::DEFAULT,
             text_size_kept: TextSizeKept::InFile,
             size_focus: cx.focus_handle(),
+            copy_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         }
@@ -588,23 +605,88 @@ impl SettingsPage {
         self.step_text_size(true, cx);
     }
 
-    /// Tab: from the page to the text size, and from there back to the
-    /// page. There is one control the keyboard can reach.
+    /// Tab: from the page to the text size, then to the button that copies
+    /// the profiles where there is one, and back to the page.
     fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
-        self.switch_focus(window, cx);
+        self.move_focus(1, window, cx);
     }
 
     fn focus_previous(&mut self, _: &FocusPrevious, window: &mut Window, cx: &mut Context<Self>) {
-        self.switch_focus(window, cx);
+        self.move_focus(-1, window, cx);
     }
 
-    fn switch_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.size_focus.is_focused(window) {
-            self.focus_handle.focus(window, cx);
-        } else {
-            self.size_focus.focus(window, cx);
+    fn move_focus(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let mut stops = vec![&self.focus_handle, &self.size_focus];
+        if self.info.production.is_some() {
+            stops.push(&self.copy_focus);
         }
+        let at = stops
+            .iter()
+            .rposition(|stop| stop.is_focused(window))
+            .unwrap_or(0);
+        let count = stops.len() as isize;
+        let next = (at as isize + step).rem_euclid(count) as usize;
+        stops[next].focus(window, cx);
         cx.notify();
+    }
+
+    /// Enter or space on the button that copies the profiles.
+    fn press(&mut self, _: &Press, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(SettingsPageEvent::CopyProfilesRequested);
+    }
+
+    /// Which Mimir this is, above everything it keeps: the user's own, or
+    /// an instance beside it that shares nothing with it. There the page
+    /// offers the one thing that can be brought over.
+    fn instance(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let which = match &self.info.instance {
+            None => t!("settings.instance_own").into_owned(),
+            Some(name) => t!("settings.instance_named", name = name).into_owned(),
+        };
+        let mut rows = vec![value_row(t!("settings.instance").into_owned(), which, TEXT)
+            .debug_selector(|| "settings-instance".into())];
+        let Some(from) = &self.info.production else {
+            return rows;
+        };
+        let button = div()
+            .id("settings-copy-profiles")
+            .debug_selector(|| "settings-copy-profiles".into())
+            .track_focus(&self.copy_focus)
+            .key_context(COPY_CONTEXT)
+            .on_action(cx.listener(Self::press))
+            .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(SettingsPageEvent::CopyProfilesRequested);
+            }))
+            .child(t!("settings.copy_profiles_button").into_owned());
+        let focused = self.copy_focus.is_focused(window);
+        let button = page::button_look(button, Tone::Plain, focused);
+        let what = t!(
+            "settings.copy_profiles_what",
+            place = from.display().to_string()
+        )
+        .into_owned();
+        rows.push(
+            div()
+                .min_h(m(ROW_HEIGHT))
+                .py(m(ROW_INSET))
+                .flex()
+                .items_start()
+                .gap(m(COLUMN_GAP))
+                .child(page::cell(FIRST_COLUMN).child(t!("settings.copy_profiles").into_owned()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(m(PAD))
+                        .child(page::note(what))
+                        .child(button),
+                ),
+        );
+        rows
     }
 
     /// The text size in the band: its name and a button for each step. The
@@ -1062,6 +1144,7 @@ impl Render for SettingsPage {
             .children(shortcut_groups())
             .child(page::section(t!("settings.installation").into_owned()))
             .children(self.installation())
+            .children(self.instance(window, cx))
             .children(self.places())
             .children(Self::desktop_notices());
         if !wide {

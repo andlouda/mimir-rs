@@ -309,6 +309,10 @@ fn events() {
         json!({"type": "import_go_profiles"})
     );
     assert_eq!(
+        as_json(&Request::CopyProductionProfiles {}),
+        json!({"type": "copy_production_profiles"})
+    );
+    assert_eq!(
         as_json(&Response::ProfilesImported {
             added: 2,
             known: 1,

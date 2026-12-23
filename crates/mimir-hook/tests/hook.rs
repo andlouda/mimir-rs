@@ -412,3 +412,39 @@ fn a_socket_that_others_could_reach_is_not_used() {
     silent(&output);
     nobody_came(&listener);
 }
+
+/// Two instances of Mimir can have their hooks in one settings file
+/// (`docs/SPEC.md`, "Instanzen"): the reporting and the recording hook tell
+/// only the one that set them up, so nothing arrives twice. The check asks
+/// the Mimir of the pane whoever set it up.
+#[test]
+fn a_hook_tells_only_the_instance_that_set_it_up_and_the_check_asks_in_any_pane() {
+    let event = json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_input": {"command": "ls"}});
+    let told = |directory: &str, words: &[&str]| {
+        let base = tempfile::tempdir().unwrap();
+        let directory = base.path().join(directory);
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = directory.join("hook.sock");
+        let listener = listen(&socket);
+        let mut command = hook(Some(&socket), Some(MARK));
+        command.args(words);
+        let child = start(command, bytes(&event));
+        let (_output, _) = finish(child, Duration::from_secs(10));
+        // It connected before it ended, or never did.
+        listener.accept().is_ok()
+    };
+    for words in [&[][..], &["record", "actions"]] {
+        let devs: Vec<&str> = ["--instance", "dev"].iter().chain(words).copied().collect();
+        assert!(told("mimir-rs", words), "{words:?}");
+        assert!(!told("mimir-rs-dev", words), "{words:?}");
+        assert!(told("mimir-rs-dev", &devs), "{devs:?}");
+        assert!(!told("mimir-rs", &devs), "{devs:?}");
+        assert!(!told("mimir-rs-dev-2", &devs), "{devs:?}");
+    }
+    for directory in ["mimir-rs", "mimir-rs-dev"] {
+        assert!(told(directory, &["check"]));
+        assert!(told(directory, &["--instance", "dev", "check"]));
+    }
+}

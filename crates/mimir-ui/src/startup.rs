@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use mimir_core::instance::{Instance, SWITCH as INSTANCE};
 use serde::Deserialize;
 
 use crate::layout::Fixed;
@@ -23,6 +24,9 @@ pub enum Rendering {
 /// The arguments of a start.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Options {
+    /// Which instance this run is ([`mimir_core::instance`]): from the
+    /// switch alone, never from the environment.
+    pub instance: Instance,
     /// Overrides the setting.
     pub rendering: Option<Rendering>,
     /// Test mode: the socket of the control interface.
@@ -70,14 +74,20 @@ impl Options {
 pub enum Command {
     Run(Options),
     /// `mimir mcp`: no window, but the server an agent starts to reach the
-    /// running Mimir.
-    Mcp,
+    /// running Mimir: the instance named, else the one of its pane.
+    Mcp(Option<Instance>),
     Help,
     Version,
 }
 
 /// The word that makes the program the server for agents.
 const MCP: &str = "mcp";
+
+/// The instance of this name. A name that is none is a wrong argument: the
+/// run then does not start, least of all as the user's own Mimir.
+fn instance_named(name: &str) -> Result<Instance, String> {
+    Instance::named(name).map_err(|_| format!("{INSTANCE} {name}"))
+}
 
 /// Reads the arguments after the program name. The error is the argument
 /// that is wrong, for the message to the user.
@@ -86,13 +96,23 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
     let mut command = None;
     let mut arguments = arguments.into_iter().peekable();
     // The word for the server for agents is the first one or it is wrong.
-    // That server has no options; only help may follow.
-    if arguments.peek().is_some_and(|first| first == MCP) {
-        return match arguments.nth(1) {
-            None => Ok(Command::Mcp),
-            Some(help) if help == "--help" || help == "-h" => Ok(Command::Help),
-            Some(other) => Err(other),
-        };
+    // That server has no options but the instance; only help may follow.
+    if arguments.next_if(|first| first == MCP).is_some() {
+        let mut instance = None;
+        while let Some(argument) = arguments.next() {
+            if argument == "--help" || argument == "-h" {
+                return Ok(Command::Help);
+            }
+            let named = match argument.split_once('=') {
+                Some((INSTANCE, name)) => Some(name.to_owned()),
+                _ if argument == INSTANCE => {
+                    Some(arguments.next().ok_or_else(|| argument.clone())?)
+                }
+                _ => None,
+            };
+            instance = Some(instance_named(&named.ok_or(argument)?)?);
+        }
+        return Ok(Command::Mcp(instance));
     }
     while let Some(argument) = arguments.next() {
         // `--name value` and `--name=value` are the same.
@@ -118,6 +138,7 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
                     _ => return Err(format!("--render {value}")),
                 });
             }
+            INSTANCE => options.instance = instance_named(&value_of(name)?)?,
             "--test-socket" => options.test_socket = Some(PathBuf::from(value_of(name)?)),
             "--test-hardware-key" => options.test_hardware_key = true,
             "--test-ssh-config" => {
@@ -311,45 +332,31 @@ fn write_beside_then_rename(path: &Path, content: &[u8]) -> std::io::Result<()> 
     written
 }
 
+/// The name of the settings file of before.
+pub const SETTINGS_FILE: &str = "settings.json";
+
 /// Where the settings file is, from the environment. `variable` looks up an
 /// environment variable. Mimir in Rust has a directory of its own; the files
 /// of the Go version in `mimir/` stay untouched.
 pub fn settings_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let absolute = |name: &str| {
-        variable(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    let configuration = absolute("XDG_CONFIG_HOME")
-        .or_else(|| absolute("HOME").map(|home| home.join(".config")))?;
-    Some(configuration.join("mimir-rs").join("settings.json"))
+    Some(
+        mimir_core::instance::current()
+            .configuration(variable)?
+            .join(SETTINGS_FILE),
+    )
 }
 
 /// Where Mimir keeps its data as single entries (SSH profiles first): the
 /// place the system has for the data of programs.
 pub fn data_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let absolute = |name: &str| {
-        variable(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    let data = absolute("XDG_DATA_HOME")
-        .or_else(|| absolute("HOME").map(|home| home.join(".local").join("share")))?;
-    Some(data.join("mimir-rs"))
+    mimir_core::instance::current().data(variable)
 }
 
 /// Where the vault of secrets is: a directory of its own beside the one
 /// of the entries, never inside it. Secrets are not entries, and whatever
 /// walks the entries one day must not meet them.
 pub fn vault_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let absolute = |name: &str| {
-        variable(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    let data = absolute("XDG_DATA_HOME")
-        .or_else(|| absolute("HOME").map(|home| home.join(".local").join("share")))?;
-    Some(data.join("mimir-rs-vault"))
+    mimir_core::instance::current().vault(variable)
 }
 
 /// Where tmux puts the socket of Mimir's own server (`tmux -L mimir`) for
@@ -359,7 +366,9 @@ pub fn tmux_socket(variable: impl Fn(&str) -> Option<String>, user: u32) -> Path
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| PathBuf::from("/tmp"));
-    directory.join(format!("tmux-{user}")).join("mimir")
+    directory
+        .join(format!("tmux-{user}"))
+        .join(mimir_core::instance::current().tmux_server())
 }
 
 /// What the machine offers for drawing.

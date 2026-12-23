@@ -636,6 +636,46 @@ fn the_settings_say_what_this_installation_does(cx: &mut TestAppContext) {
     assert_eq!(shown, Some(info));
 }
 
+/// `docs/SPEC.md`, "Instanzen": the user's click copies the profiles, and
+/// the window says what came of it and what is left to do.
+#[gpui::test]
+fn copying_the_profiles_of_the_own_mimir_asks_the_core_and_says_what_came_of_it(
+    cx: &mut TestAppContext,
+) {
+    use mimir_ui::settings_page::SettingsInfo;
+    let mut setup = open(cx);
+    let info = SettingsInfo {
+        instance: Some("dev".to_owned()),
+        production: Some("/home/someone/.local/share/mimir-rs".into()),
+        ..SettingsInfo::default()
+    };
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_settings_info(info, cx)
+    });
+    *setup.core.old_profiles.borrow_mut() = Some(Ok(vec![build_box()]));
+    setup.cx.dispatch_action(OpenSettings);
+    setup.core.take();
+
+    setup.cx.simulate_keystrokes("tab tab enter");
+
+    let asked = setup.core.take();
+    assert!(
+        asked.contains(&Request::CopyProductionProfiles {}),
+        "{asked:?}"
+    );
+    let said = notice_of(&mut setup).expect("the user is told");
+    for part in ["1 copied", "1 already here", "2 not usable", "AI"] {
+        assert!(said.contains(part), "{said}");
+    }
+    assert!(!says_a_failure(&mut setup));
+
+    *setup.core.old_profiles.borrow_mut() = Some(Err("no way in".to_owned()));
+    setup.cx.simulate_keystrokes("enter");
+    let said = notice_of(&mut setup).expect("the user is told");
+    assert!(said.contains("no way in"), "{said}");
+    assert!(says_a_failure(&mut setup));
+}
+
 #[gpui::test]
 fn every_shortcut_the_settings_list_is_bound_to_its_keys(cx: &mut TestAppContext) {
     let setup = open(cx);

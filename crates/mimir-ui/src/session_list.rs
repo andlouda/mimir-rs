@@ -117,10 +117,13 @@ struct Arrangement {
     sidebar_shown: bool,
 }
 
+/// The name of the geometry file.
+pub const GEOMETRY_FILE: &str = "geometry.json";
+
 /// Where the geometry file is, from the environment: beside the
 /// `layout.json` of before, with the state of programs.
 pub fn geometry_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    layout::layout_path(variable).map(|old| old.with_file_name("geometry.json"))
+    layout::layout_path(variable).map(|old| old.with_file_name(GEOMETRY_FILE))
 }
 
 /// The live, sound entries of this device, with their ids and when they

@@ -638,6 +638,12 @@ impl LocalHost {
             .map(str::to_owned);
         environment.push((crate::pane_mark::VARIABLE.to_owned(), mark));
         environment.push((crate::hooks::SOCKET_VARIABLE.to_owned(), socket));
+        // `mimir mcp` in the pane reaches this instance, not the one a
+        // Mimir around this one said.
+        environment.push((
+            crate::instance::VARIABLE.to_owned(),
+            crate::instance::current().name().map(str::to_owned),
+        ));
         environment
     }
 

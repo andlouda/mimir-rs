@@ -460,14 +460,19 @@ fn parse_answer(line: &[u8]) -> io::Result<ServerMessage> {
     serde_json::from_value(value).map_err(|_| no_message())
 }
 
+/// The name of the control socket in the runtime directory of its
+/// instance.
+pub const SOCKET_NAME: &str = "control.sock";
+
 /// Where the control socket of the running Mimir is:
 /// `$XDG_RUNTIME_DIR/mimir-rs/control.sock`. `None` without an absolute
 /// `XDG_RUNTIME_DIR`. `variable` looks up an environment variable.
 pub fn socket_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let runtime = variable("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())?;
-    Some(runtime.join("mimir-rs").join("control.sock"))
+    Some(
+        crate::instance::current()
+            .runtime(variable)?
+            .join(SOCKET_NAME),
+    )
 }
 
 /// Serves one MCP client until its input ends.

@@ -11,10 +11,11 @@
 use std::path::{Path, PathBuf};
 
 use crate::access::claim_socket;
-use crate::layout::layout_path;
-use crate::session_list::{geometry_path, taken_over_files};
+use crate::layout::FILE as LAYOUT_FILE;
+use crate::session_list::{taken_over_files, GEOMETRY_FILE};
 use crate::settings_page::{is_file_or_beside, Place, PlaceKind};
-use crate::startup::{data_path, settings_path, vault_path};
+use crate::startup::SETTINGS_FILE;
+use mimir_core::instance::Instance;
 
 /// Every place this run may keep something, as the environment says.
 /// `None` where the environment names none: the run then keeps nothing
@@ -55,41 +56,46 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// The places for this environment. `variable` looks up an environment
-    /// variable.
+    /// The places of the instance this process is, for this environment.
+    /// `variable` looks up an environment variable.
     pub fn from_environment(variable: impl Fn(&str) -> Option<String>) -> Self {
+        Self::of(mimir_core::instance::current(), variable)
+    }
+
+    /// The places of an instance ([`mimir_core::instance`]) in this
+    /// environment. Two instances share none of them but the files of the
+    /// Go version, which Mimir only reads.
+    pub fn of(instance: &Instance, variable: impl Fn(&str) -> Option<String>) -> Self {
         let absolute = |name: &str| {
             variable(name)
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
         };
-        let layout = layout_path(&variable);
+        let state = instance.state(&variable);
+        let runtime = instance.runtime(&variable);
+        let socket = |name: &str| runtime.as_ref().map(|runtime| runtime.join(name));
         // Where the Go version of Mimir kept its SSH profiles.
         let old_profiles = absolute("XDG_CONFIG_HOME")
             .or_else(|| absolute("HOME").map(|home| home.join(".config")))
             .map(|config| config.join("mimir").join("ssh_profiles.json"));
-        // The audit log beside the layout, in the state of this device.
-        let audit = layout
-            .as_deref()
-            .and_then(Path::parent)
-            .map(|state| state.join("audit"));
-        // The sockets of shared SSH connections live where the system keeps
-        // what belongs to this login and goes with it.
-        let ssh_sockets =
-            absolute("XDG_RUNTIME_DIR").map(|runtime| runtime.join("mimir-rs").join("ssh"));
         Self {
-            settings: settings_path(&variable),
-            geometry: geometry_path(&variable),
-            layout,
-            data: data_path(&variable),
-            vault: vault_path(&variable),
-            record: mimir_core::record::record_path(&variable),
+            settings: instance
+                .configuration(&variable)
+                .map(|configuration| configuration.join(SETTINGS_FILE)),
+            geometry: state.as_ref().map(|state| state.join(GEOMETRY_FILE)),
+            layout: state.as_ref().map(|state| state.join(LAYOUT_FILE)),
+            data: instance.data(&variable),
+            vault: instance.vault(&variable),
+            record: instance.record(&variable),
             old_profiles,
-            audit,
-            control_socket: mimir_core::mcp::socket_path(&variable),
-            hook_socket: mimir_core::hook_server::socket_path(&variable),
-            askpass_socket: mimir_core::askpass::socket_path(&variable),
-            ssh_sockets,
+            // The audit log beside the layout, in the state of this device.
+            audit: state.map(|state| state.join("audit")),
+            control_socket: socket(mimir_core::mcp::SOCKET_NAME),
+            hook_socket: socket(mimir_core::hook_server::SOCKET_NAME),
+            askpass_socket: socket(mimir_core::askpass::SOCKET_NAME),
+            // The sockets of shared SSH connections live where the system
+            // keeps what belongs to this login and goes with it.
+            ssh_sockets: socket(mimir_core::ssh::CONTROL_DIRECTORY),
         }
     }
 }

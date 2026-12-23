@@ -17,6 +17,7 @@ use mimir_core::access::{AccessSettings, PaneSession, SealedKind};
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
 use mimir_core::control::{ControlServer, Handler};
+use mimir_core::instance::{self, Instance};
 use mimir_core::ssh::SshClient;
 use mimir_core::usb_key::UsbKey;
 use mimir_core::{Core, CoreOptions};
@@ -99,13 +100,23 @@ fn main() -> ExitCode {
             println!("mimir {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        Ok(Command::Mcp) => return serve_agent(),
+        Ok(Command::Mcp(instance)) => return serve_agent(instance),
         Err(argument) => {
             eprintln!("mimir: {}", t!("cli.wrong_argument", argument = argument));
             eprintln!("{}", t!("cli.help"));
             return ExitCode::from(EXIT_USAGE);
         }
     };
+
+    // Which Mimir this is, before anything asks for a path: everything it
+    // keeps, binds and starts carries the name from here on.
+    if let Err(error) = instance::use_instance(options.instance.clone()) {
+        eprintln!(
+            "mimir: {}",
+            t!("cli.cannot_start", reason = error.to_string())
+        );
+        return ExitCode::FAILURE;
+    }
 
     // What the user has to be told once the window is there.
     let mut notices: Vec<String> = Vec::new();
@@ -216,6 +227,12 @@ fn main() -> ExitCode {
     // Where the Go version of Mimir kept its SSH profiles. The core reads
     // the file when the user asks for the import, and never writes it.
     core_options.go_profiles = paths.old_profiles.clone();
+    // An instance with a name may copy the profiles of the user's own
+    // Mimir, on the user's wish on the settings page.
+    let production = (!instance::current().is_production())
+        .then(|| Instance::PRODUCTION.data(variable))
+        .flatten();
+    core_options.production_data = production.clone();
     // Its known hosts lie beside them, read the same way.
     core_options.go_known_hosts = core_options
         .go_profiles
@@ -569,6 +586,8 @@ fn main() -> ExitCode {
             software,
             persistence: settings.persistence,
             places,
+            instance: instance::current().name().map(str::to_owned),
+            production,
         },
         text_size: settings.text_size,
         settings_refused,
@@ -722,7 +741,21 @@ fn seen_now(window: &Window, places: bool) -> Seen {
 /// input ends, and hands its calls to the running Mimir. No window, no
 /// core and nothing printed but the answers: the output belongs to the
 /// protocol, and neither arguments nor pane content may reach a log.
-fn serve_agent() -> ExitCode {
+fn serve_agent(named: Option<Instance>) -> ExitCode {
+    // Without a name on the command line it is the Mimir whose pane this
+    // runs in. A name in the environment that is none is an error, never
+    // the user's own Mimir.
+    let variable = |name: &str| std::env::var(name).ok();
+    let instance = match named.map_or_else(|| Instance::of_pane(variable), Ok) {
+        Ok(instance) => instance,
+        Err(error) => {
+            eprintln!("mimir: {}: {error}", instance::VARIABLE);
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    if instance::use_instance(instance).is_err() {
+        return ExitCode::FAILURE;
+    }
     let connect = || match mimir_core::mcp::socket_path(|name| std::env::var(name).ok()) {
         Some(path) => mimir_core::mcp::SocketConnection::connect(&path),
         None => Err(std::io::ErrorKind::NotFound.into()),
@@ -944,9 +977,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
             titlebar: Some(TitlebarOptions {
-                title: Some("Mimir".into()),
+                title: Some(instance::current().window_title().into()),
                 ..Default::default()
             }),
+            app_id: Some(instance::current().app_id()),
             ..Default::default()
         };
         (options, places)

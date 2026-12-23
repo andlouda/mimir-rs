@@ -100,14 +100,18 @@ const HELPER_PATIENCE: Duration = Duration::from_secs(150);
 const GIVE: u8 = b'S';
 const PANE: &[u8] = b"P\n";
 
+/// The name of that socket in the runtime directory of its instance.
+pub const SOCKET_NAME: &str = "askpass.sock";
+
 /// Where the socket of the running Mimir is:
 /// `$XDG_RUNTIME_DIR/mimir-rs/askpass.sock`, beside the control socket.
 /// `None` without an absolute `XDG_RUNTIME_DIR`.
 pub fn socket_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let runtime = variable("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())?;
-    Some(runtime.join("mimir-rs").join("askpass.sock"))
+    Some(
+        crate::instance::current()
+            .runtime(variable)?
+            .join(SOCKET_NAME),
+    )
 }
 
 /// The name under which the vault keeps a secret of a profile:

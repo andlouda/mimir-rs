@@ -40,7 +40,7 @@ use crate::secrets::{
     SecretSource, Sources, Vault, VaultState, WayKind, RELYING_PARTY,
 };
 use crate::sessions_on_host;
-use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
+use crate::ssh::{quoted, upload_directory, SshClient, SshHost, MAX_UPLOAD};
 use crate::ssh_keys::{HardwareKeygen, KeyError as SshKeyError, KeyStore, RuntimeDir};
 use crate::tmux_offer;
 use mimir_proto::ssh::{SshProfile, SshShell};
@@ -100,6 +100,11 @@ pub struct CoreOptions {
     /// The file in which the Go version of Mimir kept its SSH profiles,
     /// for the import the user can ask for. Never written.
     pub go_profiles: Option<PathBuf>,
+    /// The directory of the entries of the user's own Mimir, for an
+    /// instance with a name ([`crate::instance`]): from there the user may
+    /// copy the SSH profiles (`Request::CopyProductionProfiles`). Only
+    /// read. `None` in the user's own Mimir.
+    pub production_data: Option<PathBuf>,
     /// The file in which the Go version of Mimir kept its known hosts, for
     /// the import the user can ask for. Never written. What is taken goes
     /// into the file of known hosts of `ssh` ([`SshClient::own_known_hosts`]).
@@ -181,6 +186,7 @@ impl fmt::Debug for CoreOptions {
             .field("home", &self.home)
             .field("vault", &self.vault)
             .field("go_profiles", &self.go_profiles)
+            .field("production_data", &self.production_data)
             .field("go_known_hosts", &self.go_known_hosts)
             .field("ssh", &self.ssh)
             .field("agent_patience", &self.agent_patience)
@@ -218,7 +224,7 @@ impl Default for TmuxServer {
     fn default() -> Self {
         Self {
             program: PathBuf::from("tmux"),
-            socket: TmuxSocket::Name("mimir".to_owned()),
+            socket: TmuxSocket::Name(crate::instance::current().tmux_server()),
         }
     }
 }
@@ -234,6 +240,7 @@ impl Default for CoreOptions {
             ssh_directory: None,
             home: None,
             go_profiles: None,
+            production_data: None,
             go_known_hosts: None,
             vault: None,
             ssh: None,
@@ -260,13 +267,12 @@ impl CoreOptions {
             .filter(|shell| shell.is_absolute() && shell.is_file());
         // The sockets of shared SSH connections live where the system keeps
         // what belongs to this login and goes with it.
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .filter(|runtime| runtime.is_absolute());
+        let runtime = crate::instance::current().runtime(|name| std::env::var(name).ok());
         Self {
             shell: shell.unwrap_or_else(|| PathBuf::from("/bin/sh")),
             ssh_keys: crate::ssh_keys::runtime_path(|name| std::env::var(name).ok()),
-            ssh: runtime.map(|runtime| SshClient::for_user(runtime.join("mimir-rs").join("ssh"))),
+            ssh: runtime
+                .map(|runtime| SshClient::for_user(runtime.join(crate::ssh::CONTROL_DIRECTORY))),
             ..Self::default()
         }
     }
@@ -2508,6 +2514,14 @@ impl State {
                 });
                 return;
             }
+            Request::CopyProductionProfiles {} => {
+                let profiles = self.profiles.clone();
+                let from = self.options.production_data.clone();
+                answer_later(reply, move || {
+                    copy_production_profiles(&profiles, from.as_deref())
+                });
+                return;
+            }
             Request::ImportGoKnownHosts {} => {
                 let old = self.options.go_known_hosts.clone();
                 let client = self.options.ssh.clone();
@@ -4109,7 +4123,7 @@ impl State {
                     }
                 },
             };
-            let to = format!("{UPLOAD_DIRECTORY}/{name}");
+            let to = format!("{}/{name}", upload_directory());
             let path = match host.put(content, &to).await {
                 Ok(path) => path,
                 Err(HostError::Invalid(message)) => {
@@ -5978,6 +5992,50 @@ fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Re
         Ok(imported) => imported,
         Err(refused) => return error(ErrorCode::Invalid, refused.to_string()),
     };
+    // Without a kind: the Go version knew none (`docs/SPEC.md`, "Wofür ein
+    // Profil ist").
+    take_over_profiles(
+        profiles,
+        imported.profiles.into_iter().map(|found| found.profile),
+        imported.skipped.len(),
+        Profiles::save_imported,
+    )
+}
+
+/// Copies the SSH profiles of the user's own Mimir into this instance
+/// (`docs/SPEC.md`, "Instanzen"). The entries there are read and nothing is
+/// written. A copy has an id of its own and nothing that leads to a secret
+/// or a key of the other instance; it waits for the user's confirmation.
+fn copy_production_profiles(profiles: &Profiles, from: Option<&std::path::Path>) -> Response {
+    let Some(from) = from else {
+        return error(
+            ErrorCode::Unavailable,
+            "this is the user's own Mimir: there is no other one to copy from",
+        );
+    };
+    let Ok((copies, damaged)) = crate::profiles::copies_from(from) else {
+        // The reason names the path; what the user can check is said.
+        return error(
+            ErrorCode::Unavailable,
+            "the profiles of the user's own Mimir could not be read",
+        );
+    };
+    take_over_profiles(
+        profiles,
+        copies.into_iter(),
+        damaged,
+        Profiles::save_to_be_confirmed,
+    )
+}
+
+/// Stores each of these profiles with `save`, unless one like it (the same
+/// name for the same user on the same host and port) is here already.
+fn take_over_profiles(
+    profiles: &Profiles,
+    candidates: impl Iterator<Item = SshProfile>,
+    mut skipped: usize,
+    save: impl Fn(&Profiles, &SshProfile) -> Response,
+) -> Response {
     let mut there = match profiles.list() {
         Response::Profiles { profiles, .. } => profiles,
         other => return other,
@@ -5986,23 +6044,17 @@ fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Re
         a.name == b.name && a.host == b.host && a.port == b.port && a.user == b.user
     };
     let (mut added, mut known) = (0, 0);
-    let mut skipped = imported.skipped.len();
-    for candidate in imported.profiles {
-        if there
-            .iter()
-            .any(|profile| same(profile, &candidate.profile))
-        {
+    for candidate in candidates {
+        if there.iter().any(|profile| same(profile, &candidate)) {
             known += 1;
             continue;
         }
-        // Without a kind: the Go version knew none (`docs/SPEC.md`, "Wofür
-        // ein Profil ist").
-        match profiles.save_imported(&candidate.profile) {
+        match save(profiles, &candidate) {
             Response::ProfileSaved { profile } => {
                 added += 1;
                 there.push(*profile);
             }
-            // A profile that passed the check of the import and not that
+            // A profile that passed the check of its source and not that
             // of the store is counted with the ones that cannot be used.
             Response::ProfileRefused { .. } => skipped += 1,
             other => return other,

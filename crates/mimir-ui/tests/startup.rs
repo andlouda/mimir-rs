@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use mimir_core::instance::Instance;
 use mimir_ui::layout::Fixed;
 use mimir_ui::startup::{
     choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, vault_path,
@@ -358,8 +359,8 @@ fn local_panes_are_kept_in_tmux_unless_the_settings_say_otherwise() {
 
 #[test]
 fn the_word_mcp_starts_the_server_for_agents_and_takes_nothing_else() {
-    assert_eq!(arguments(&["mcp"]), Ok(Command::Mcp));
-    // It has no options: what follows is wrong, not ignored.
+    assert_eq!(arguments(&["mcp"]), Ok(Command::Mcp(None)));
+    // It has no options but the instance: what follows is wrong, not ignored.
     assert_eq!(
         arguments(&["mcp", "--render", "gpu"]),
         Err("--render".to_owned())
@@ -372,6 +373,34 @@ fn the_word_mcp_starts_the_server_for_agents_and_takes_nothing_else() {
     );
     // Whoever asks for help gets help.
     assert_eq!(arguments(&["mcp", "--help"]), Ok(Command::Help));
+}
+
+/// A name that is none never starts the user's own Mimir in its stead.
+#[test]
+fn an_instance_is_named_by_a_switch_and_a_wrong_name_is_a_wrong_argument() {
+    let dev = Instance::named("dev").unwrap();
+    for given in [&["--instance", "dev"][..], &["--instance=dev"]] {
+        let Ok(Command::Run(options)) = arguments(given) else {
+            panic!("{given:?}");
+        };
+        assert_eq!(options.instance, dev);
+        let with_word: Vec<&str> = ["mcp"].iter().chain(given).copied().collect();
+        assert_eq!(arguments(&with_word), Ok(Command::Mcp(Some(dev.clone()))));
+    }
+    let Ok(Command::Run(options)) = arguments(&[]) else {
+        panic!("a run");
+    };
+    assert!(options.instance.is_production());
+    for name in ["", "../x", "a/b", "Dev", "vault", "a-record"] {
+        let wrong = Err(format!("--instance {name}"));
+        assert_eq!(arguments(&["--instance", name]), wrong);
+        assert_eq!(arguments(&["mcp", "--instance", name]), wrong);
+    }
+    assert_eq!(arguments(&["--instance"]), Err("--instance".to_owned()));
+    assert_eq!(
+        arguments(&["mcp", "--instance"]),
+        Err("--instance".to_owned())
+    );
 }
 
 #[test]

@@ -68,6 +68,8 @@ fn other_installation() -> SettingsInfo {
                 path: PathBuf::from("/run/user/1000/mimir-rs/ssh"),
             },
         ],
+        instance: Some("dev".to_owned()),
+        production: Some(PathBuf::from("/home/user/.local/share/mimir-rs")),
     }
 }
 
@@ -449,6 +451,45 @@ fn escape_in_the_page_asks_for_the_panes_once(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
 
     assert_eq!(*events.borrow(), [SettingsPageEvent::Closed]);
+}
+
+/// Which Mimir this is stands over the list of places, in every one. Only
+/// an instance beside the user's own offers to copy the profiles, by a
+/// click or by the keyboard, and only asks its owner to.
+#[gpui::test]
+fn the_page_says_which_instance_runs_and_only_a_named_one_offers_the_profiles(
+    cx: &mut TestAppContext,
+) {
+    let own = SettingsInfo {
+        instance: None,
+        production: None,
+        ..other_installation()
+    };
+    let (page, cx, events) = open(cx, own);
+    let row = bounds(cx, "settings-instance");
+    assert!(row.bottom() <= place_row(cx, 0).top());
+    assert!(cx.debug_bounds("settings-copy-profiles").is_none());
+    cx.focus(&page);
+    cx.simulate_keystrokes("tab tab enter");
+    assert!(has_keyboard(&page, cx), "two stops without the button");
+    assert_eq!(*events.borrow(), []);
+
+    page.update(cx, |page, cx| page.set_info(other_installation(), cx));
+    for narrow in [true, false] {
+        if narrow {
+            make_narrow(cx);
+        } else {
+            make_wide(cx);
+        }
+        let button = bounds(cx, "settings-copy-profiles");
+        let main = main_part(cx);
+        assert!(button.left() >= main.left() && button.right() <= main.right());
+        assert!(button.bottom() <= place_row(cx, 0).top());
+    }
+    cx.simulate_keystrokes("tab tab enter");
+    assert_eq!(*events.borrow(), [SettingsPageEvent::CopyProfilesRequested]);
+    cx.simulate_keystrokes("tab");
+    assert!(has_keyboard(&page, cx));
 }
 
 #[gpui::test]

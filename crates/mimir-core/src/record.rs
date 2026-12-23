@@ -2758,14 +2758,7 @@ pub fn set_local_level_in(
 /// directory of the entries (`<data>/mimir-rs`) and the vault, never in
 /// either. `variable` looks up an environment variable.
 pub fn record_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let absolute = |name: &str| {
-        variable(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    let data = absolute("XDG_DATA_HOME")
-        .or_else(|| absolute("HOME").map(|home| home.join(".local").join("share")))?;
-    Some(data.join("mimir-rs-record"))
+    crate::instance::current().record(variable)
 }
 
 #[cfg(test)]

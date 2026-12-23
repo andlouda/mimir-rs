@@ -1569,7 +1569,21 @@ fn brand_row(scale: f32, new_folder: Stateful<Div>) -> Div {
                 .size(m(LOGO_SIZE))
                 .flex_none(),
         )
-        .child(div().flex_1().min_w_0().truncate().child(NAME))
+        // Another instance than the user's own Mimir is marked where the
+        // program is named: its name stands there, filled, and the logo
+        // says of what it is one. Both do not fit beside the button.
+        .child(match mimir_core::instance::current().name() {
+            None => div().min_w_0().truncate().child(NAME),
+            Some(name) => div()
+                .debug_selector(|| "sidebar-instance".into())
+                .min_w_0()
+                .truncate()
+                .px(m(PAD_SMALL))
+                .bg(rgb(TEXT))
+                .text_color(rgb(SURFACE))
+                .child(name),
+        })
+        .child(div().flex_1())
         .child(new_folder)
 }
 

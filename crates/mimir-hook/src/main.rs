@@ -43,6 +43,10 @@
 //!
 //! Mimir checks all of it again: it does not take this program at its word.
 //!
+//! `--instance <name>` in front of everything says which instance of Mimir
+//! wrote the entry (`docs/SPEC.md`, "Instanzen"). Reporting and recording
+//! are silent in a pane of another instance.
+//!
 //! # It never stands in the agent's way
 //!
 //! The program always ends with code 0 and never writes to standard output
@@ -51,6 +55,7 @@
 //! whatever it does, it is over within about two seconds: a Mimir that does
 //! not answer, an input that does not end and a panic end it all the same.
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
@@ -69,6 +74,11 @@ mod record;
 const SOCKET_VARIABLE: &str = "MIMIR_HOOK_SOCKET";
 /// The variable with the mark of the pane.
 const MARK_VARIABLE: &str = "MIMIR_PANE_MARK";
+/// The switch with the name of the instance whose entry runs this program,
+/// and what the runtime directory of the user's own Mimir is called: as in
+/// `mimir_core::instance`, which this small program does not carry.
+const INSTANCE_SWITCH: &str = "--instance";
+const DIRECTORY: &str = "mimir-rs";
 /// How many digits a mark has.
 const MARK_LENGTH: usize = 32;
 /// The most bytes of input that are read. An event that is larger is
@@ -98,19 +108,29 @@ const EVENTS: [&str; 12] = [
 fn main() -> ExitCode {
     // A panic prints nothing: Claude Code would read it.
     std::panic::set_hook(Box::new(|_| {}));
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|word| word == "check")
-    {
+    let mut words = std::env::args_os()
+        .skip(1)
+        .map(|word| word.to_string_lossy().into_owned())
+        .peekable();
+    // The instance whose entry in the settings file this is.
+    let mut instance = None;
+    if words.next_if(|word| word == INSTANCE_SWITCH).is_some() {
+        instance = Some(words.next().unwrap_or_default());
+    }
+    let word = words.next();
+    // The check asks the Mimir of its pane, whichever instance set the
+    // hook up: a verdict too many costs nothing, a missing one would.
+    if word.as_deref() == Some("check") {
         check::main();
         return ExitCode::SUCCESS;
     }
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|word| word == "record")
-    {
-        let level = std::env::args().nth(2);
-        record::main(level.as_deref());
+    // The other two only tell. In a pane of another instance that one's
+    // own hook does, and nothing is told twice.
+    if is_of_another_instance(std::env::var_os(SOCKET_VARIABLE), instance.as_deref()) {
+        return ExitCode::SUCCESS;
+    }
+    if word.as_deref() == Some("record") {
+        record::main(words.next().as_deref());
         return ExitCode::SUCCESS;
     }
     let (done, finished) = mpsc::channel::<()>();
@@ -125,6 +145,27 @@ fn main() -> ExitCode {
         let _ = finished.recv_timeout(PATIENCE);
     }
     ExitCode::SUCCESS
+}
+
+/// Whether the socket of the pane is that of another instance of Mimir
+/// than `own` (`None` for the user's own Mimir), by the name of its
+/// directory (`mimir_core::instance`). A directory of any other name says
+/// nothing of an instance.
+fn is_of_another_instance(socket: Option<OsString>, own: Option<&str>) -> bool {
+    let Some(socket) = socket else {
+        return false;
+    };
+    let directory = Path::new(&socket)
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str());
+    let Some(rest) = directory.and_then(|name| name.strip_prefix(DIRECTORY)) else {
+        return false;
+    };
+    match rest.strip_prefix('-') {
+        Some(name) => own != Some(name),
+        None => rest.is_empty() && own.is_some(),
+    }
 }
 
 /// The work of one run. Every way out is silent.
