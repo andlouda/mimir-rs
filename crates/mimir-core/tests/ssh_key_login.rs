@@ -784,6 +784,86 @@ async fn a_way_no_seal_vouches_for_is_shown_and_needs_a_yes_before_ssh_starts() 
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
+/// Finding Q8 of the sixth review: the yes to a way no seal vouches for is
+/// an entry of the log, with what the question showed, before `ssh` starts.
+/// Where the log cannot take it the yes does not hold, and nothing starts.
+///
+/// On the old code the login started and nothing said afterwards that a pane
+/// went there without a seal.
+#[tokio::test]
+async fn a_yes_to_a_way_without_a_seal_is_in_the_log_or_does_not_hold() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // Notes each login, and whether the log had the yes by then.
+    let calls = server.path("calls");
+    let log = server.path("audit").join("logins").join("audit.log");
+    let ssh = script(
+        &server.path("noting-ssh"),
+        &format!(
+            "#!/bin/sh\nfor word; do [ \"$word\" = -N ] && \
+             grep -c way_confirmed '{}' >>'{}'; done; exit 255\n",
+            log.display(),
+            calls.display()
+        ),
+    );
+    let noted = || std::fs::read_to_string(&calls).unwrap_or_default();
+    let (core, mut events) = core_for(
+        &server,
+        &ssh,
+        Path::new("ssh-keygen"),
+        Duration::from_secs(1),
+    );
+    set_up_vault(&core).await;
+    let profile = saved(&core, server.profile(SshLogin::Configured)).await;
+    assert_eq!(ask(&core, Request::LockVault {}).await, Response::Done);
+    let yeses = || -> Vec<ReadEntry> {
+        logins_log(&server)
+            .into_iter()
+            .filter(|entry| entry.tool == mimir_core::audit::WAY_CONFIRMED)
+            .collect()
+    };
+
+    let asking = open_on_host(&core, &profile.id).await;
+    until_there(&mut events, asking).await;
+    assert!(yeses().is_empty(), "a question alone is no yes");
+    // The log cannot take an entry: something else stands in its place.
+    let aside = server.path("audit.log.aside");
+    let there = log.exists();
+    if there {
+        std::fs::rename(&log, &aside).unwrap();
+    }
+    std::fs::create_dir(&log).unwrap();
+    let yes = Request::ConnectUnconfirmed {
+        pane: asking,
+        test: false,
+        columns: 100,
+        rows: 30,
+    };
+    assert!(matches!(ask(&core, yes).await, Response::Error { .. }));
+    std::fs::remove_dir(&log).unwrap();
+    if there {
+        std::fs::rename(&aside, &log).unwrap();
+    }
+    assert_eq!(noted(), "", "no login without the entry");
+
+    // That yes did not hold: the next pane asks, and this time it is logged.
+    let pane = open_and_confirm(&core, &mut events, &profile).await;
+    until_there(&mut events, pane).await;
+    assert_eq!(noted(), "1\n", "the entry was there before the login");
+    let entries = yeses();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].role, "user");
+    assert_eq!(entries[0].profile.as_deref(), Some(profile.id.as_str()));
+    let way = entries[0].way.as_ref().expect("which way");
+    assert_eq!(way.host.host, profile.host);
+    assert_eq!(way.host.port, profile.port);
+    assert_eq!(way.host.user, profile.user);
+    assert_eq!(way.jump, None);
+    assert_eq!(way.why, ProfileRestriction::VaultLocked);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
 /// Finding Q7 of the sixth review: with the vault locked every profile asks
 /// at its first connection of a run, so the question says whether the way is
 /// the one of the last time. The note never answers it: a way that is the

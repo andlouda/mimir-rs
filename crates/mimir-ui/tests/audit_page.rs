@@ -55,6 +55,7 @@ fn entry(
 ) -> LogRow {
     LogRow {
         host_key: None,
+        way: None,
         time,
         role: "mcp".to_owned(),
         client: client.to_owned(),
@@ -3102,6 +3103,72 @@ fn seals_made_anew_are_said_in_words_in_both_languages() {
     assert!(german.contains("Siegel"), "{german}");
     row.role = "mcp".to_owned();
     assert_eq!(mimir_ui::audit_page::line_of(&row, None).tool, word);
+}
+
+/// Finding Q8 of the sixth review: the page says where the user let a pane
+/// go without a seal, through which host, why it was asked and how Mimir's
+/// known hosts stood, in both languages.
+#[test]
+fn a_yes_to_a_way_without_a_seal_is_said_with_the_way() {
+    use mimir_core::audit::{WayDetails, WAY_CONFIRMED};
+    use mimir_proto::ssh::{KnownHostsCheck, WayHop};
+    let hop = |host: &str| WayHop {
+        user: "dev".to_owned(),
+        host: host.to_owned(),
+        port: 22,
+    };
+    let mut row = entry(
+        at(14, 0, 0),
+        "window",
+        WAY_CONFIRMED,
+        None,
+        None,
+        LogOutcome::Done,
+    );
+    row.role = "user".to_owned();
+    for (jump, why, known_hosts) in [
+        (
+            None,
+            mimir_proto::ProfileRestriction::VaultLocked,
+            KnownHostsCheck::NotChecked,
+        ),
+        (
+            Some(hop("jump.example")),
+            mimir_proto::ProfileRestriction::NotConfirmed,
+            KnownHostsCheck::Differs,
+        ),
+    ] {
+        let with_jump = jump.is_some();
+        row.way = Some(WayDetails {
+            host: hop("build.example"),
+            jump,
+            why,
+            known_hosts,
+        });
+        let tool = mimir_ui::audit_page::line_of(&row, None).tool;
+        let word = mimir_ui::text("audit.tool_way_confirmed", "en");
+        assert!(tool.starts_with(&word), "{tool}");
+        assert!(tool.contains("dev@build.example:22"), "{tool}");
+        assert_eq!(tool.contains("dev@jump.example:22"), with_jump, "{tool}");
+        assert!(!tool.contains("audit.") && !tool.contains("%{"), "{tool}");
+    }
+    for key in [
+        "tool_way_confirmed",
+        "way",
+        "way_jump",
+        "way_locked",
+        "way_unreadable",
+        "way_not_confirmed",
+        "way_known_hosts_as_sealed",
+        "way_known_hosts_differ",
+        "way_known_hosts_not_sealed",
+        "way_known_hosts_not_checked",
+    ] {
+        for locale in ["en", "de"] {
+            let words = mimir_ui::text(&format!("audit.{key}"), locale);
+            assert!(!words.starts_with("audit."), "{locale}: {words}");
+        }
+    }
 }
 
 #[test]

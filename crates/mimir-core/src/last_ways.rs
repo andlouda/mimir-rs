@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use mimir_proto::ssh::{KnownHostsCheck, SshProfile, WayHop};
 use serde::{Deserialize, Serialize};
 
-use crate::ssh_profile::{MAX_HOST, MAX_USER};
+use crate::audit::hop_fits;
 
 /// The name of the file, in the state directory of the instance.
 pub const FILE: &str = "last-ways.json";
@@ -61,14 +61,8 @@ pub(crate) struct Way {
 impl Way {
     /// Whether every part has the form a profile gives it.
     fn fits(&self) -> bool {
-        let line = |text: &str, most: usize| {
-            text.len() <= most && !text.chars().any(|letter| letter.is_control())
-        };
-        let hop = |hop: &WayHop| {
-            !hop.host.is_empty() && line(&hop.host, MAX_HOST) && line(&hop.user, MAX_USER)
-        };
-        hop(&self.host)
-            && self.jump.as_ref().is_none_or(hop)
+        hop_fits(&self.host)
+            && self.jump.as_ref().is_none_or(hop_fits)
             && self.known_hosts.as_ref().is_none_or(|digest| {
                 digest.is_empty()
                     || (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))

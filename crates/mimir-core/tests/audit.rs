@@ -110,6 +110,7 @@ fn read_done(time: u64) -> ReadEntry {
         named: false,
         check: None,
         host_key: None,
+        way: None,
         local_port: None,
         remote_port: None,
         ssh_key: None,
@@ -541,6 +542,7 @@ fn what_is_read_back_is_what_was_written() {
                     named: false,
                     check: None,
                     host_key: None,
+                    way: None,
                     local_port: None,
                     remote_port: None,
                     ssh_key: None,
@@ -561,6 +563,7 @@ fn what_is_read_back_is_what_was_written() {
                     named: false,
                     check: None,
                     host_key: None,
+                    way: None,
                     local_port: None,
                     remote_port: None,
                     ssh_key: None,
@@ -581,6 +584,7 @@ fn what_is_read_back_is_what_was_written() {
                     named: false,
                     check: None,
                     host_key: None,
+                    way: None,
                     local_port: None,
                     remote_port: None,
                     ssh_key: None,
@@ -2581,6 +2585,69 @@ fn a_removed_host_key_names_the_host_the_line_and_both_fingerprints() {
         .record_host_key(START, "no id", &key, AuditOutcome::Done);
     assert!(nameless.is_err());
     assert_eq!(setup.log.recent(10).unwrap().entries.len(), 2);
+}
+
+/// Finding Q8 of the sixth review: the user's yes to a way no seal vouches
+/// for, with what the question showed. Only in this one form, and only as
+/// the user's.
+#[test]
+fn a_yes_to_a_way_names_the_hosts_the_reason_and_the_known_hosts() {
+    use mimir_core::audit::{WayDetails, WAY_CONFIRMED};
+    use mimir_proto::ssh::{KnownHostsCheck, WayHop};
+    use mimir_proto::ProfileRestriction;
+    let setup = setup();
+    let profile = "0123456789abcdef0123456789abcdef";
+    let hop = |user: &str, host: &str| WayHop {
+        user: user.to_owned(),
+        host: host.to_owned(),
+        port: 2222,
+    };
+    let way = WayDetails {
+        host: hop("dev", "build.example"),
+        jump: Some(hop("", "::1")),
+        why: ProfileRestriction::VaultLocked,
+        known_hosts: KnownHostsCheck::NotChecked,
+    };
+    setup.log.record_way(START, profile, &way).unwrap();
+    let recent = setup.log.recent(10).unwrap();
+    assert_eq!((recent.damaged, recent.entries.len()), (0, 1));
+    let entry = &recent.entries[0];
+    assert_eq!((entry.role.as_str(), entry.tool.as_str()), ("user", WAY_CONFIRMED));
+    assert_eq!(entry.profile.as_deref(), Some(profile));
+    assert_eq!(entry.way.as_ref(), Some(&way));
+    assert_eq!(entry.outcome, ReadOutcome::Done);
+
+    for (id, host, jump) in [
+        ("no id", hop("dev", "build.example"), None),
+        (profile, hop("dev", ""), None),
+        (profile, hop("dev", "a\nb"), None),
+        (profile, hop(&"u".repeat(200), "build.example"), None),
+        (profile, hop("dev", "build.example"), Some(hop("", "\u{1b}[2J"))),
+    ] {
+        let wrong = WayDetails {
+            host,
+            jump,
+            ..way.clone()
+        };
+        assert!(
+            setup.log.record_way(START, id, &wrong).is_err(),
+            "{id} {wrong:?}"
+        );
+    }
+    // The word without its way is no entry, whoever says it.
+    for role in ["user", "mcp"] {
+        let bare = AuditEntry {
+            role,
+            client: "window".to_owned(),
+            tool: WAY_CONFIRMED,
+            level: None,
+            pane: None,
+            profile: Some(profile.to_owned()),
+            ..done(START)
+        };
+        assert!(setup.log.record(&bare).is_err(), "{role}");
+    }
+    assert_eq!(setup.log.recent(10).unwrap().entries.len(), 1);
 }
 
 // A name given to a pane when it is opened (`docs/SPEC.md`, "Werkzeug für

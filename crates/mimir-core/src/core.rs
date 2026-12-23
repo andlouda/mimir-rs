@@ -332,6 +332,8 @@ struct WayQuestion {
     /// The id of the profile.
     profile: String,
     asked: WayAsked,
+    /// The way as it was shown, for the entry a yes leaves in the log.
+    shown: crate::audit::WayDetails,
     /// The session the pane was to take up.
     session: Option<String>,
 }
@@ -370,6 +372,15 @@ enum Envelope {
         /// Mimir's own file of known hosts as it stood when the profile was
         /// read, and where the profile led the last time.
         seen: Box<WaySeen>,
+        reply: oneshot::Sender<Response>,
+    },
+    /// The user's yes to the way a pane asked about is in the log: now it
+    /// holds, and the pane is opened (`Request::ConnectUnconfirmed`).
+    WayConfirmed {
+        question: Box<WayQuestion>,
+        test: bool,
+        columns: u16,
+        rows: u16,
         reply: oneshot::Sender<Response>,
     },
     /// The host has said whether a session of this machine that is to be
@@ -1577,6 +1588,23 @@ async fn serve(
                 let opened = state.open_on_host(*profile, session, size, test, isolated, said);
                 let _ = reply.send(opened);
             }
+            Some(Envelope::WayConfirmed {
+                question,
+                test,
+                columns,
+                rows,
+                reply,
+            }) => {
+                let WayQuestion {
+                    profile,
+                    asked,
+                    session,
+                    shown: _,
+                } = *question;
+                state.confirmed_ways.insert(profile.clone(), asked);
+                let way = if test { Way::Test } else { Way::Pane };
+                state.open_ssh_pane(profile, session, columns, rows, way, None, reply);
+            }
             Some(Envelope::Reopen {
                 session,
                 directory,
@@ -2228,7 +2256,9 @@ impl State {
             }
             // The user's yes in the window to the way a pane asked about:
             // to that way alone. The profile is read again, and another
-            // way, or another file of known hosts, is asked about anew.
+            // way, or another file of known hosts, is asked about anew. The
+            // yes is written into the log first; without that entry it is
+            // none, and nothing connects (finding Q8 of the sixth review).
             Request::ConnectUnconfirmed {
                 pane,
                 test,
@@ -2242,14 +2272,32 @@ impl State {
                     ));
                     return;
                 };
-                let WayQuestion {
-                    profile,
-                    asked,
-                    session,
-                } = question;
-                self.confirmed_ways.insert(profile.clone(), asked);
-                let way = if test { Way::Test } else { Way::Pane };
-                self.open_ssh_pane(profile, session, columns, rows, way, None, reply);
+                let Some(log) = self.way_log() else {
+                    let _ = reply.send(no_way_log());
+                    return;
+                };
+                let back = self.back.clone();
+                tokio::spawn(async move {
+                    let (profile, shown) = (question.profile.clone(), question.shown.clone());
+                    let written = tokio::task::spawn_blocking(move || {
+                        log.record_way(crate::hook_server::now_ms(), &profile, &shown)
+                    });
+                    if !matches!(written.await, Ok(Ok(()))) {
+                        let _ = reply.send(no_way_log());
+                        return;
+                    }
+                    if let Some(back) = back.upgrade() {
+                        let _ = back
+                            .send(Envelope::WayConfirmed {
+                                question: Box::new(question),
+                                test,
+                                columns,
+                                rows,
+                                reply,
+                            })
+                            .await;
+                    }
+                });
                 return;
             }
             Request::ListProfiles {} => {
@@ -4559,6 +4607,14 @@ impl State {
         self.askpass.as_ref().map(|server| server.log())
     }
 
+    /// The log for the user's yes to a way no seal vouches for: that of the
+    /// logins, and the one of the hooks in a run that serves no password
+    /// helper (its memory is not protected). `None` where neither can be
+    /// written: then no yes holds.
+    fn way_log(&self) -> Option<Arc<AuditLog>> {
+        self.key_log().or_else(|| self.hook_log.clone())
+    }
+
     /// Makes a key on the hardware key: OpenSSH's `ssh-keygen` runs in a
     /// new pane on this machine, where it asks for touch and PIN itself;
     /// Mimir never sees the PIN. When it has ended, what it left is kept
@@ -4855,10 +4911,17 @@ impl State {
                 jump: last.jump,
             }),
         };
+        let shown = crate::audit::WayDetails {
+            host: way.host.clone(),
+            jump: way.jump.clone(),
+            why,
+            known_hosts: check,
+        };
         let way = Box::new(way);
         let question = WayQuestion {
             profile: profile.id.clone(),
             asked,
+            shown,
             session: taken_up.as_ref().map(|(name, _)| name.clone()),
         };
         Some((ConnectFailure::UnconfirmedWay { way }, question))
@@ -5497,6 +5560,15 @@ fn no_key_log() -> Response {
     error(
         ErrorCode::Unavailable,
         "the log of the logins cannot be written, so nothing was done with the key",
+    )
+}
+
+/// The answer where no log takes the entry about the user's yes to a way no
+/// seal vouches for: then nothing connects.
+fn no_way_log() -> Response {
+    error(
+        ErrorCode::Unavailable,
+        "the log cannot be written, so your yes does not hold and nothing was connected",
     )
 }
 
