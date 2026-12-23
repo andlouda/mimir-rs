@@ -110,11 +110,17 @@ pub enum Pattern {
     /// piece it is refused; here a project of the same name can be meant,
     /// so it is asked about (finding Q6 of the sixth review).
     OwnDirectory,
+    /// A path put together from a variable or a substitution
+    /// (`~/$a$b/config`, `~/.ss$(printf h)/config`): what it names is not
+    /// written down, so no other rule can say (finding Q5 of the sixth
+    /// review). A path below a variable that stands for a whole directory
+    /// (`$HOME/notes`, `"$dir"/x`) is an everyday one and does not ask.
+    VariableInPath,
 }
 
 impl Pattern {
     /// Every fixed pattern, in the order the page "AI" lists them.
-    pub const ALL: [Pattern; 13] = [
+    pub const ALL: [Pattern; 14] = [
         Pattern::RecursiveRoot,
         Pattern::Delete,
         Pattern::Disk,
@@ -128,6 +134,7 @@ impl Pattern {
         Pattern::HiddenGlob,
         Pattern::ManyBraces,
         Pattern::OwnDirectory,
+        Pattern::VariableInPath,
     ];
 
     /// The pattern as one fixed word, for the page and the translations.
@@ -147,6 +154,7 @@ impl Pattern {
             // As the scripts of a host call it.
             Pattern::ManyBraces => "undecided",
             Pattern::OwnDirectory => "own_directory",
+            Pattern::VariableInPath => "variables",
         }
     }
 }
@@ -246,6 +254,9 @@ pub fn judge(command: &str, own: &[Vec<String>]) -> Judgment {
     }
     if names_own_directory_in_steps(command) {
         found.dangers.push(Danger::Pattern(Pattern::OwnDirectory));
+    }
+    if builds_a_path(command) {
+        found.dangers.push(Danger::Pattern(Pattern::VariableInPath));
     }
     if has_fork_bomb(command) {
         found.dangers.push(Danger::Pattern(Pattern::ForkBomb));
@@ -1920,6 +1931,82 @@ fn names_own_directory(components: &[&str]) -> bool {
                 .into_iter()
                 .any(|name| names::is_a_directory(name) || is_glob_of_own(name, names::DIRECTORY))
     })
+}
+
+/// Whether a word of a command is a path that is put together
+/// ([`Pattern::VariableInPath`]). Read from the text as it stands, also in
+/// quotes: a shell may read them once more.
+fn builds_a_path(command: &str) -> bool {
+    // A calculation is a number, whatever stands in it: `$((1/2))` is no
+    // path, and `id_$((n))` is still put together.
+    let mut plain = String::with_capacity(command.len());
+    let mut rest = command;
+    while let Some(at) = rest.find("$((") {
+        plain.push_str(&rest[..at]);
+        plain.push_str("$N");
+        rest = rest[at..].split_once("))").map_or("", |(_, behind)| behind);
+    }
+    plain.push_str(rest);
+    plain
+        .split(|character: char| {
+            character.is_whitespace() || matches!(character, ';' | '|' | '&' | '<' | '>')
+        })
+        .filter(|word| word.contains('/'))
+        .any(|word| {
+            let quote = |character| matches!(character, '"' | '\'');
+            // Behind the name of an option or a variable that gets a value.
+            let first = word.find('/').unwrap_or(word.len());
+            let start = word[..first]
+                .rfind('=')
+                .filter(|at| !word[..*at].contains('$'))
+                .map_or(0, |at| at + 1);
+            let path = word[start..].trim_start_matches(quote);
+            if path.starts_with("http://") || path.starts_with("https://") {
+                return false;
+            }
+            let below = after_variable(path)
+                .map(|rest| rest.trim_start_matches(quote))
+                .filter(|rest| rest.starts_with('/'))
+                .unwrap_or(path);
+            has_variable(below)
+        })
+}
+
+/// What stands behind the variable a text begins with (`$name`, `${…}` with
+/// everything up to its closing brace). `None` if it begins with none.
+fn after_variable(text: &str) -> Option<&str> {
+    let behind = text.strip_prefix('$')?;
+    if !behind.starts_with('{') {
+        let name = |character: char| character.is_ascii_alphanumeric() || character == '_';
+        let rest = behind.trim_start_matches(name);
+        return (rest.len() < behind.len()).then_some(rest);
+    }
+    let mut depth = 0_usize;
+    for (at, byte) in behind.bytes().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&behind[at + 1..]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether a text holds a variable or a substitution: `$name`, `${…}`,
+/// `$(…)` or a backtick. A `$` before anything else (the end of a regular
+/// expression) is none.
+fn has_variable(text: &str) -> bool {
+    text.contains('`')
+        || text.match_indices('$').any(|(at, _)| {
+            text[at + 1..].starts_with(|next: char| {
+                next.is_ascii_alphanumeric() || matches!(next, '_' | '{' | '(')
+            })
+        })
 }
 
 /// Whether a command names a directory of Mimir's in two steps

@@ -935,6 +935,46 @@ fn a_command_that_names_mimirs_own_directories_is_refused() {
     }
 }
 
+/// Finding Q5 of the sixth review: Mimir's `none` lifted the question of a
+/// host's script for a `$`, but Mimir did not read it either. A path that
+/// is put together asks; the everyday uses of a variable do not.
+#[test]
+fn a_path_put_together_from_variables_is_asked_about_and_an_everyday_one_is_not() {
+    let wanted = Danger::Pattern(Pattern::VariableInPath);
+    for command in [
+        "a=.ss; cat ~/${a}h/id_ed$((25519))",
+        "cat ~/.ss$(printf h)/config",
+        "cat ~/$a$b/x",
+        "cat $a$b/x",
+        "cat ~/`printf .ssh`/config",
+        "cat \"$HOME/$d/config\"",
+        "tar --directory=/home/dev/$x -c .",
+        "wc -l src/$f",
+    ] {
+        let judgment = judge(command, &[]);
+        assert!(judgment.dangers.contains(&wanted), "{command}");
+        assert!(!judgment.may_be_ruled(), "{command}");
+    }
+    for command in [
+        "echo $HOME",
+        "for f in a b; do echo $f; done",
+        "ls $HOME/notes",
+        "ls \"$HOME/my notes\"",
+        "ls \"$dir\"/x",
+        "ls ${dir:-/tmp/a}/x",
+        "OUT=$PWD/out make",
+        "cc --sysroot=$ROOT/usr x.c",
+        "curl https://example.org/items/$id",
+        "sed -e 's/a$/b/' notes",
+        "grep '^src/.*\\.rs$' list",
+        "awk '{print $1/2}' data",
+        "echo $((1/2))",
+    ] {
+        assert!(!judge(command, &[]).dangers.contains(&wanted), "{command}");
+    }
+    assert!(mimir_core::guard::RULES.contains(&Pattern::VariableInPath.word()));
+}
+
 /// Finding Q6 of the sixth review: the usual way to write the path
 /// (`${XDG_DATA_HOME:-$HOME/.local/share}/mimir-rs`) is in the list
 /// "own", and one of Mimir's directories named in two steps is asked about
