@@ -103,11 +103,18 @@ pub enum Pattern {
     /// ([`MAX_BRACE_WORDS`]): what the command names cannot be said, so it
     /// is asked about every time (finding Q2 of the sixth review).
     ManyBraces,
+    /// One of Mimir's own directories named in two steps: a directory of
+    /// the user's data, settings, state or sockets, and a relative path
+    /// into one of Mimir's below it (`cd ~/.local/share && cat
+    /// mimir-rs/…`, `tar -C ~/.local/share -c mimir-rs`). Written in one
+    /// piece it is refused; here a project of the same name can be meant,
+    /// so it is asked about (finding Q6 of the sixth review).
+    OwnDirectory,
 }
 
 impl Pattern {
     /// Every fixed pattern, in the order the page "AI" lists them.
-    pub const ALL: [Pattern; 12] = [
+    pub const ALL: [Pattern; 13] = [
         Pattern::RecursiveRoot,
         Pattern::Delete,
         Pattern::Disk,
@@ -120,6 +127,7 @@ impl Pattern {
         Pattern::MimirVariables,
         Pattern::HiddenGlob,
         Pattern::ManyBraces,
+        Pattern::OwnDirectory,
     ];
 
     /// The pattern as one fixed word, for the page and the translations.
@@ -138,6 +146,7 @@ impl Pattern {
             Pattern::HiddenGlob => "hidden_glob",
             // As the scripts of a host call it.
             Pattern::ManyBraces => "undecided",
+            Pattern::OwnDirectory => "own_directory",
         }
     }
 }
@@ -234,6 +243,9 @@ pub fn judge(command: &str, own: &[Vec<String>]) -> Judgment {
     found.take(how_named(command));
     if names_watched_variables(command) {
         found.dangers.push(Danger::Pattern(Pattern::MimirVariables));
+    }
+    if names_own_directory_in_steps(command) {
+        found.dangers.push(Danger::Pattern(Pattern::OwnDirectory));
     }
     if has_fork_bomb(command) {
         found.dangers.push(Danger::Pattern(Pattern::ForkBomb));
@@ -1821,11 +1833,19 @@ const USER_DIRECTORIES: [&str; 10] = [
     ".config",
     "cache",
     ".cache",
-    "$XDG_DATA_HOME",
-    "$XDG_STATE_HOME",
-    "$XDG_CONFIG_HOME",
-    "$XDG_RUNTIME_DIR",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_RUNTIME_DIR",
 ];
+
+/// Whether one part of a path is one of [`USER_DIRECTORIES`], also with
+/// what a shell writes around a variable: `$XDG_DATA_HOME`,
+/// `${XDG_DATA_HOME}`, and the end of its default in
+/// `${XDG_DATA_HOME:-$HOME/.local/share}`.
+fn is_user_directory(component: &str) -> bool {
+    USER_DIRECTORIES.contains(&component.trim_matches(['$', '{', '}']))
+}
 
 /// How many characters of the name a glob must name itself
 /// ([`Glob::names_of`]) before it is taken for one of Mimir's directories,
@@ -1851,9 +1871,7 @@ fn names_own_directory(components: &[&str]) -> bool {
         return true;
     }
     components.windows(2).any(|pair| {
-        let parent = pair[0].trim_start_matches("${").trim_end_matches('}');
-        let below_user_directory = USER_DIRECTORIES.contains(&pair[0])
-            || USER_DIRECTORIES.iter().any(|known| known[1..] == *parent)
+        let below_user_directory = is_user_directory(pair[0])
             // `/run/user/<uid>`.
             || (!pair[0].is_empty() && pair[0].bytes().all(|byte| byte.is_ascii_digit()));
         below_user_directory
@@ -1861,6 +1879,52 @@ fn names_own_directory(components: &[&str]) -> bool {
                 .into_iter()
                 .any(|name| names::is_a_directory(name) || is_glob_of_own(name, names::DIRECTORY))
     })
+}
+
+/// Whether a command names a directory of Mimir's in two steps
+/// ([`Pattern::OwnDirectory`]), in any of its readings. The scripts of the
+/// checking hook on a host look the same way.
+fn names_own_directory_in_steps(command: &str) -> bool {
+    let decoded = decode_escapes(command);
+    let mut found = [false; 2];
+    for form in [command, decoded.as_str()] {
+        let segments = lex(form).segments;
+        let flat = flatten(form);
+        for segment in segments.iter().chain(&flat) {
+            let mut before = "";
+            for word in segment.words.iter().chain(&segment.targets) {
+                found[0] |= leads_to_user_directory(word, before);
+                found[1] |= begins_in_own_directory(word);
+                before = word;
+            }
+        }
+    }
+    found == [true, true]
+}
+
+/// Whether a word is the path of one of [`USER_DIRECTORIES`] (or of
+/// `/run/user/<uid>`): with a part before it or a variable, so that the
+/// word `config` alone is none, or behind `cd`.
+fn leads_to_user_directory(word: &str, before: &str) -> bool {
+    let components: Vec<&str> = word.trim_end_matches('/').split('/').collect();
+    let Some((last, above)) = components.split_last() else {
+        return false;
+    };
+    if above.last() == Some(&"user") && last.bytes().all(|byte| byte.is_ascii_digit()) {
+        return !last.is_empty();
+    }
+    is_user_directory(last)
+        && (!above.is_empty() || word.contains('$') || matches!(before, "cd" | "pushd"))
+}
+
+/// Whether a relative path begins in a directory of Mimir's.
+fn begins_in_own_directory(word: &str) -> bool {
+    let mut path = word;
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest;
+    }
+    names::is_a_directory(path.split('/').next().unwrap_or_default())
+        || is_glob_of_own(path.split('/').next().unwrap_or_default(), names::DIRECTORY)
 }
 
 /// Whether a name is that of the directory of an instance on a host, or a

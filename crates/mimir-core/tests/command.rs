@@ -935,6 +935,25 @@ fn a_command_that_names_mimirs_own_directories_is_refused() {
     }
 }
 
+/// Finding Q6 of the sixth review: the usual way to write the path
+/// (`${XDG_DATA_HOME:-$HOME/.local/share}/mimir-rs`) is in the list
+/// "own", and one of Mimir's directories named in two steps is asked about
+/// every time.
+#[test]
+fn an_own_directory_named_in_two_steps_is_asked_about_every_time() {
+    let wanted = Danger::Pattern(Pattern::OwnDirectory);
+    for command in &forms("own_in_steps") {
+        let judgment = judge(command, &[]);
+        assert!(!judgment.refused, "{command}");
+        assert!(judgment.dangers.contains(&wanted), "{command}");
+        assert!(!judgment.may_be_ruled(), "{command}");
+    }
+    for command in &forms("not_own") {
+        assert!(judge(command, &[]).dangers.is_empty(), "{command}");
+    }
+    assert!(mimir_core::guard::RULES.contains(&Pattern::OwnDirectory.word()));
+}
+
 /// The way of the checking hook to Mimir stands in Mimir's variables: a
 /// command that names them, in any form, or that starts a program without
 /// its environment, asks with a warning (finding N3 of the fourth review:

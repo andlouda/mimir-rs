@@ -234,7 +234,7 @@ fn a_socket_in_mimirs_place_lifts_nothing_the_program_decides_itself() {
     let mut cases = Vec::new();
     for (sections, wanted) in [
         (&["named", "globs", "hidden", "own"][..], Some("deny")),
-        (&["asked"][..], Some("ask")),
+        (&["asked", "own_in_steps"][..], Some("ask")),
         (&["not_globs", "not_own"][..], None),
     ] {
         for section in sections {

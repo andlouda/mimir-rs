@@ -28,6 +28,8 @@ Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.
 - **Grenze:** Liegt `XDG_RUNTIME_DIR` woanders als `/run/user/<uid>`, findet der Prüfer ohne die Variable kein Mimir; sein eigenes Urteil bleibt. Die Variable zu übernehmen gäbe sie dem Agenten in die Hand.
 - **Geänderte Tests** (`crates/mimir-hook/tests/check.rs`): `without_the_socket_of_a_pane_nothing_is_decided` heißt jetzt `…_the_rules_hold_all_the_same` und verlangt das Gegenteil; `with_mimir_away_…_an_ssh_file_too` verlangt für die SSH-Datei jetzt `deny` statt `ask`. `tests/instance.rs` erlaubt den Namen `mimir-rs` in `mimir-judge/src/names.rs` statt in `mimir-hook/src/main.rs`.
 
+**Q6, Mimirs Verzeichnisse:** Die Form mit `${XDG_…:-…}` steht jetzt in der gemeinsamen Liste (`own`). Für den Weg in zwei Schritten schlug die Prüfung vor, bei mehr als einem Teilbefehl zu fragen. Gebaut ist es enger: Gefragt wird nur, wenn der Befehl selbst eines der Verzeichnisse darüber nennt. Sonst fragte jedes `cd …/mimir && ls mimir-rs` in diesem Projekt. Neue Liste `own_in_steps` für Kern, beide Skripte und `mimir-hook`. Der Prüfer auf den Hosts hat sich geändert: Er zählt dort erst nach einer neuen Einrichtung wieder als an.
+
 **Q2, zu viele Klammern:** Über 64 Wörter wird jedes Stück zwischen Klammern und Kommas für sich angesehen (steht dort ein geschützter Name ganz, wird abgelehnt), und sonst wird jedes Mal gefragt (Regel `undecided`, wie in den Skripten). Ein Name, der sich erst aus zwei Klammern zusammensetzt (`.s{sh,x}`), wird also gefragt, nicht abgelehnt: Um ihn zu finden, müsste Mimir alles ausschreiben.
 
 ## Fünfte Prüfung, Kern (P8 bis P13): Entscheidungen beim Bau (23. Dezember 2026)

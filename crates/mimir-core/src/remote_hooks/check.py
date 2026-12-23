@@ -202,6 +202,16 @@ def wd(w):
         if (x.strip("${}") in U or x.isdigit()) and any(dn(y, O) for y in Z):
             return 2
     return g
+def rl(ws):
+    d = m = False
+    b = ""
+    for x in ws:
+        C = x.rstrip("/").split("/")
+        z = C[-1]
+        d = d or (C[-2:-1] == ["user"] and z.isdigit()) or (z.strip("${}") in U and (len(C) > 1 or "$" in x or b in ("cd", "pushd")))
+        m = m or dn(re.sub(r"\A(?:\./)+", "", x).split("/")[0], O)
+        b = x
+    return d and m
 def br(w):
     a = [re.sub(r"\{([^{},]*)\}", lambda m: "*" if ".." in m.group(1) else m.group(0), w)]
     d = []
@@ -249,6 +259,8 @@ def vd(v):
         w = W(s)
         if re.search("(?i)identityfile|certificatefile", s) or si(w):
             return "deny"
+        if rl(w):
+            g = g or "undecided"
         for x in w:
             b = br(x)
             if b is None:
