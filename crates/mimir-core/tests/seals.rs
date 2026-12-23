@@ -21,7 +21,7 @@ use mimir_core::seal::{
 };
 use mimir_core::secrets::{Secret, Vault};
 use mimir_core::store::Store;
-use mimir_proto::control::{Levels, PaneInfo, RefusalCode, ServerMessage, Tool};
+use mimir_proto::control::{Levels, PaneInfo, ProfileInfo, RefusalCode, ServerMessage, Tool};
 use mimir_proto::ssh::{SshProfile, SshPurpose};
 
 const PROFILE: &str = "0123456789abcdef0123456789abcdef";
@@ -154,6 +154,16 @@ fn session(isolated: bool) -> serde_json::Value {
     serde_json::json!({"profile": null, "session": "work", "isolated": isolated})
 }
 
+/// The user presses "Confirm" at the entry the page "AI" lists for this
+/// kind and id, as the page shows it: `false` if it lists none.
+fn confirm_listed(gate: &Gate, kind: SealedKind, id: &str) -> bool {
+    let listed = gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == kind && entry.id == id);
+    shown.is_some_and(|entry| gate.confirm(entry))
+}
+
 fn client() -> ClientInfo {
     ClientInfo {
         role: Role::Test,
@@ -231,15 +241,21 @@ async fn with_the_vault_locked_nothing_grants() {
         .store
         .put(PROFILE_KIND, PROFILE, &agent_host())
         .unwrap();
-    assert!(setup.gate.confirm(SealedKind::Profile, PROFILE));
+    assert!(confirm_listed(&setup.gate, SealedKind::Profile, PROFILE));
     let entry = Store::new_id().unwrap();
     setup
         .store
         .put(SESSION_KIND, &entry, &session(false))
         .unwrap();
-    setup
-        .seals
-        .after_write(&setup.store, SESSION_KIND, &entry, None, true, false);
+    setup.seals.after_write(
+        &setup.store,
+        SESSION_KIND,
+        &entry,
+        None,
+        Some(&session(false)),
+        true,
+        false,
+    );
     setup.gate.hold_pane(2, entry);
     assert_eq!(setup.gate.rules().len(), 1);
     assert!(setup.gate.developer().on);
@@ -287,9 +303,15 @@ fn opening_the_vault_releases_everything_at_once_without_a_restart() {
         .store
         .put(SESSION_KIND, &entry, &session(false))
         .unwrap();
-    setup
-        .seals
-        .after_write(&setup.store, SESSION_KIND, &entry, None, true, false);
+    setup.seals.after_write(
+        &setup.store,
+        SESSION_KIND,
+        &entry,
+        None,
+        Some(&session(false)),
+        true,
+        false,
+    );
     setup.gate.hold_pane(2, entry);
     setup.place.lock();
     assert!(setup.gate.rules().is_empty());
@@ -329,9 +351,15 @@ fn nothing_is_written_while_the_vault_is_locked_and_opening_restores_exactly_wha
         .store
         .put(SESSION_KIND, &entry, &session(false))
         .unwrap();
-    setup
-        .seals
-        .after_write(&setup.store, SESSION_KIND, &entry, None, true, false);
+    setup.seals.after_write(
+        &setup.store,
+        SESSION_KIND,
+        &entry,
+        None,
+        Some(&session(false)),
+        true,
+        false,
+    );
     setup.gate.hold_pane(2, entry);
     let kept = setup.on_disk();
     setup.place.lock();
@@ -539,7 +567,7 @@ async fn a_profile_without_a_seal_counts_as_a_server_until_confirmed() {
         .iter()
         .any(|entry| entry.kind == SealedKind::Profile && entry.what == "Build box"));
 
-    assert!(setup.gate.confirm(SealedKind::Profile, PROFILE));
+    assert!(confirm_listed(&setup.gate, SealedKind::Profile, PROFILE));
     let answer = setup.gate.call(&client(), 2, tool.clone()).await;
     assert!(!barred(&answer), "{answer:?}");
 
@@ -568,7 +596,7 @@ fn deleting_a_profile_releases_none_of_its_panes() {
         .store
         .put(PROFILE_KIND, PROFILE, &agent_host())
         .unwrap();
-    assert!(setup.gate.confirm(SealedKind::Profile, PROFILE));
+    assert!(confirm_listed(&setup.gate, SealedKind::Profile, PROFILE));
     setup.gate.set_pane_profile(2, PROFILE.to_owned());
     assert!(!setup.gate.is_isolated(2), "sealed and open: reachable");
     setup.place.lock();
@@ -640,6 +668,7 @@ fn a_session_marked_reachable_by_hand_does_not_get_a_seal_through_an_isolation_a
         SESSION_KIND,
         &entry,
         Some(&session(false)),
+        Some(&session(true)),
         false,
         false,
     );
@@ -652,6 +681,7 @@ fn a_session_marked_reachable_by_hand_does_not_get_a_seal_through_an_isolation_a
         SESSION_KIND,
         &entry,
         Some(&session(true)),
+        Some(&session(false)),
         true,
         false,
     );
@@ -673,9 +703,15 @@ fn a_session_the_window_writes_while_locked_is_sealed_at_the_next_opening() {
         .store
         .put(SESSION_KIND, &entry, &session(false))
         .unwrap();
-    setup
-        .seals
-        .after_write(&setup.store, SESSION_KIND, &entry, None, true, false);
+    setup.seals.after_write(
+        &setup.store,
+        SESSION_KIND,
+        &entry,
+        None,
+        Some(&session(false)),
+        true,
+        false,
+    );
     setup.gate.hold_pane(2, entry);
     assert!(setup.gate.is_isolated(2));
 
@@ -691,9 +727,15 @@ fn an_isolation_written_while_locked_cannot_be_undone_by_the_copy_of_before() {
         .store
         .put(SESSION_KIND, &entry, &session(false))
         .unwrap();
-    setup
-        .seals
-        .after_write(&setup.store, SESSION_KIND, &entry, None, true, false);
+    setup.seals.after_write(
+        &setup.store,
+        SESSION_KIND,
+        &entry,
+        None,
+        Some(&session(false)),
+        true,
+        false,
+    );
     setup.place.lock();
     // The user isolates the pane while the vault is locked.
     setup
@@ -705,6 +747,7 @@ fn an_isolation_written_while_locked_cannot_be_undone_by_the_copy_of_before() {
         SESSION_KIND,
         &entry,
         Some(&session(false)),
+        Some(&session(true)),
         false,
         false,
     );
@@ -729,7 +772,7 @@ fn confirming_on_the_page_seals_it_and_is_logged_as_the_users() {
         .put(RULE_KIND, &id, &rule_value("focus_pane"))
         .unwrap();
 
-    assert!(setup.gate.confirm(SealedKind::Rule, &id));
+    assert!(confirm_listed(&setup.gate, SealedKind::Rule, &id));
 
     assert_eq!(setup.gate.rules().len(), 1);
     assert!(setup.gate.unconfirmed().is_empty());
@@ -743,7 +786,7 @@ fn confirming_on_the_page_seals_it_and_is_logged_as_the_users() {
 fn only_what_the_page_lists_is_confirmed() {
     let setup = setup();
     let id = Store::new_id().unwrap();
-    assert!(!setup.gate.confirm(SealedKind::Rule, &id));
+    assert!(!confirm_listed(&setup.gate, SealedKind::Rule, &id));
     assert!(setup.log.0.lock().unwrap().is_empty());
     // Locked: nothing is listed, nothing is confirmed.
     setup
@@ -751,7 +794,7 @@ fn only_what_the_page_lists_is_confirmed() {
         .put(RULE_KIND, &id, &rule_value("focus_pane"))
         .unwrap();
     setup.place.lock();
-    assert!(!setup.gate.confirm(SealedKind::Rule, &id));
+    assert!(!confirm_listed(&setup.gate, SealedKind::Rule, &id));
     assert!(setup.log.0.lock().unwrap().is_empty());
 }
 
@@ -823,7 +866,7 @@ fn a_pattern_removed_outside_the_window_holds_and_is_listed() {
         .iter()
         .any(|entry| entry.kind == SealedKind::PatternRemoved && entry.id == id));
 
-    assert!(setup.gate.confirm(SealedKind::PatternRemoved, &id));
+    assert!(confirm_listed(&setup.gate, SealedKind::PatternRemoved, &id));
     assert!(setup.gate.own_patterns().is_empty());
 }
 
@@ -1053,4 +1096,182 @@ async fn no_control_tool_seals_or_confirms() {
     ] {
         assert!(serde_json::from_str::<Tool>(wire).is_err(), "{wire}");
     }
+}
+
+// The third review of 22 December 2026: what is confirmed is what was
+// shown, and a check and a use read the same value.
+
+/// Finding M2: the page shows a profile without its seal; before the user
+/// presses "Confirm", somebody points it at another host. The user's word
+/// was for what the page showed, not for the new host: nothing is sealed,
+/// the profile still counts as a server, and the page lists the new host
+/// to be confirmed anew.
+///
+/// On the old code `confirm` took only the kind and the id and sealed
+/// whatever the file held at the click: the host the user never saw.
+#[tokio::test]
+async fn confirming_seals_what_the_page_showed_and_not_what_the_file_says_now() {
+    let setup = setup();
+    setup
+        .store
+        .put(PROFILE_KIND, PROFILE, &agent_host())
+        .unwrap();
+    let shown = setup
+        .gate
+        .unconfirmed()
+        .into_iter()
+        .find(|entry| entry.kind == SealedKind::Profile)
+        .expect("listed");
+    let details = shown
+        .profile
+        .clone()
+        .expect("what its seal would vouch for");
+    assert_eq!(details.target, "dev@10.0.0.5:22");
+    assert_eq!(details.purpose.as_deref(), Some("agent_host"));
+
+    let moved = SshProfile {
+        host: "10.6.6.6".to_owned(),
+        ..agent_host()
+    };
+    setup.store.put(PROFILE_KIND, PROFILE, &moved).unwrap();
+
+    assert!(!setup.gate.confirm(&shown), "not what the user saw");
+    let tool = Tool::ListHostSessions {
+        profile: PROFILE.to_owned(),
+    };
+    let answer = setup.gate.call(&client(), 1, tool).await;
+    assert!(barred(&answer), "{answer:?}");
+    let listed = setup.gate.unconfirmed();
+    let again = listed
+        .iter()
+        .find(|entry| entry.kind == SealedKind::Profile)
+        .expect("listed anew");
+    assert_eq!(
+        again.profile.as_ref().map(|shown| shown.target.as_str()),
+        Some("dev@10.6.6.6:22")
+    );
+    // Nothing of the user's is logged for a confirmation that sealed
+    // nothing.
+    assert!(!setup
+        .log
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.tool == SEAL_CONFIRMED));
+}
+
+/// Finding M2, the other way round: the user confirms what was shown, and
+/// the file is changed right after. The seal is over what was shown: the
+/// changed file does not carry it.
+#[tokio::test]
+async fn a_change_after_the_confirmation_does_not_carry_its_seal() {
+    let setup = setup();
+    setup
+        .store
+        .put(PROFILE_KIND, PROFILE, &agent_host())
+        .unwrap();
+    assert!(confirm_listed(&setup.gate, SealedKind::Profile, PROFILE));
+    let moved = SshProfile {
+        host: "10.6.6.6".to_owned(),
+        ..agent_host()
+    };
+    setup.store.put(PROFILE_KIND, PROFILE, &moved).unwrap();
+    let tool = Tool::ListHostSessions {
+        profile: PROFILE.to_owned(),
+    };
+    let answer = setup.gate.call(&client(), 1, tool).await;
+    assert!(barred(&answer), "{answer:?}");
+}
+
+/// A window that lists the one profile as an agent host, whatever its
+/// entry says.
+struct Lister;
+
+impl Executor for Lister {
+    fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn carry_out(&self, _tool: Tool) -> Reply<'_, Result<Carried, Refusal>> {
+        Box::pin(async {
+            Ok(Carried::Profiles(vec![ProfileInfo {
+                profile: PROFILE.to_owned(),
+                name: "Build box".to_owned(),
+                purpose: Some(SshPurpose::AgentHost),
+            }]))
+        })
+    }
+
+    fn confirm(&self, _question: Confirmation) -> Reply<'_, bool> {
+        Box::pin(async { false })
+    }
+}
+
+/// Finding L6: a client that lists the profiles hears what each is for as
+/// it stands for clients. A profile without its seal counts as a server,
+/// and is told as one, until the user confirms it.
+///
+/// On the old code the gate passed on the window's word, `agent_host`, for
+/// a profile whose every tool it then refused as a server's.
+#[tokio::test]
+async fn a_client_hears_a_profile_without_its_seal_as_a_server() {
+    let directory = tempfile::tempdir().unwrap();
+    let log = Arc::new(Log(Mutex::new(Vec::new())));
+    let gate = Gate::with_clock(Arc::new(Lister), log, || 1_000_000);
+    gate.set_settings(AccessSettings {
+        enabled: true,
+        levels: Levels {
+            read: true,
+            navigate: true,
+            write: true,
+            run: true,
+        },
+    });
+    gate.use_seals(Seals::new(MemorySeals::open()));
+    let store = Arc::new(Store::open(directory.path()).unwrap());
+    gate.use_store(store.clone(), directory.path().to_owned());
+    store.put(PROFILE_KIND, PROFILE, &agent_host()).unwrap();
+    let purposes = |answer: ServerMessage| match answer {
+        ServerMessage::Profiles { profiles, .. } => profiles
+            .into_iter()
+            .map(|info| info.purpose)
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+
+    let answer = gate.call(&client(), 1, Tool::ListProfiles {}).await;
+    assert_eq!(purposes(answer), [Some(SshPurpose::Server)]);
+
+    assert!(confirm_listed(&gate, SealedKind::Profile, PROFILE));
+    let answer = gate.call(&client(), 2, Tool::ListProfiles {}).await;
+    assert_eq!(purposes(answer), [Some(SshPurpose::AgentHost)]);
+}
+
+/// Finding M1, the structure behind it: an entry is read once, and what
+/// is used of it is what its seal was checked over. A later change of the
+/// file changes nothing of a value already read.
+#[test]
+fn a_verified_entry_is_the_value_its_seal_was_checked_over() {
+    let setup = setup();
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    let id = setup.gate.rules()[0].id.clone();
+    let reading = setup.seals.reading();
+    let read = reading
+        .entry(&setup.store, RULE_KIND, &id)
+        .unwrap()
+        .expect("there");
+    assert!(read.counts());
+    setup
+        .store
+        .put(RULE_KIND, &id, &rule_value("close_pane"))
+        .unwrap();
+    assert_eq!(read.value(), &rule_value("focus_pane"));
+    assert!(read.counts(), "what was read and checked stays as it was");
+    let now = reading
+        .entry(&setup.store, RULE_KIND, &id)
+        .unwrap()
+        .expect("there");
+    assert!(!now.counts(), "the changed file carries no seal");
+    assert!(setup.gate.rules().is_empty());
 }

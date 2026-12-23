@@ -11,10 +11,15 @@ use std::sync::Arc;
 use mimir_proto::ssh::{SshField, SshFieldProblem, SshLogin, SshProblem, SshProfile, SshPurpose};
 use mimir_proto::{ErrorCode, Response};
 
-use crate::seal::Seals;
+use crate::seal::{Reading, Seals};
 use crate::ssh_keys::{KeyKind, KeyStore};
 use crate::ssh_profile::{check, valid_secret_source};
 use crate::store::{Store, StoreError};
+
+/// Why a pane for an AI client is not opened on the host of a profile that
+/// does not reach clients as it stands on the disk now.
+pub const NOT_FOR_CLIENTS: &str = "this profile is a server, or what it is for and where it leads \
+    carries no valid seal: no AI client reaches its host";
 
 /// Why a profile that reaches more is not saved while the vault is locked.
 pub const VAULT_FOR_PROFILE: &str = "the vault is locked: what a profile that is no server is \
@@ -116,6 +121,23 @@ impl Profiles {
         }
     }
 
+    /// The profile with this id for a pane an AI client asked for, from
+    /// one read of its entry ([`for_clients`]): only one that reaches its
+    /// host for clients, as its entry stands now, and exactly the profile
+    /// whose seal was checked. What the gate checked a moment before is
+    /// not taken on trust: the file may have changed since (finding M1 of
+    /// the third review).
+    pub(crate) fn get_for_client(&self, id: &str) -> Result<SshProfile, Response> {
+        let store = self.store()?;
+        match for_clients(store, &self.seals.reading(), id) {
+            ForClients::Reachable(profile) => Ok(*profile),
+            ForClients::Absent | ForClients::Unreadable => {
+                Err(invalid("there is no profile with this id"))
+            }
+            ForClients::Server | ForClients::WithoutSeal => Err(invalid(NOT_FOR_CLIENTS)),
+        }
+    }
+
     /// Stores a profile after checking it. A new profile has to say what
     /// it is for.
     pub(crate) fn save(&self, profile: &SshProfile) -> Response {
@@ -211,6 +233,11 @@ impl Profiles {
             .map(|before| crate::seal::sealed_content(KIND, before))
             != Some(crate::seal::sealed_content(KIND, &after));
         let grants = profile.purpose != Some(SshPurpose::Server);
+        // The user typed or chose this part now. Over an entry that does
+        // not carry its seal that is no word for the rest of it: the seal
+        // is withheld then, and the page "AI" lists the profile with all
+        // it says (`crate::seal::Seals::after_write`, finding M3).
+        let user_edit = changed;
         // While the vault cannot be opened for seals, a save that makes a
         // profile reach more is refused, with what to do: it would count
         // as a server until the vault opens, unlike what the user chose.
@@ -232,8 +259,9 @@ impl Profiles {
                         KIND,
                         &profile.id,
                         before.as_ref(),
+                        Some(&after),
                         grants,
-                        changed,
+                        user_edit,
                     );
                 }
                 Response::ProfileSaved {
@@ -293,10 +321,10 @@ fn kind_missing_problem() -> SshFieldProblem {
     }
 }
 
-/// How the gate of the control interface finds a stored profile
-/// (`crate::access`), from one read of its entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StoredPurpose {
+/// How a stored profile stands for AI clients, from one read of its entry
+/// ([`for_clients`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ForClients {
     /// The store has no live entry of this id: there never was one, it
     /// was deleted (its tombstone), or the id is no id. Nothing can be
     /// said for it; what of it still lives (a pane, a forward) is kept
@@ -305,32 +333,45 @@ pub(crate) enum StoredPurpose {
     /// The entry cannot be read or would not pass the check: nothing can
     /// be said for it, and the gate refuses as for a server.
     Unreadable,
-    /// A live entry that passes the check, with what it says it is for
-    /// (`None`: no kind chosen).
-    Live(Option<SshPurpose>),
+    /// It says it is a server.
+    Server,
+    /// It says it is no server, and its seal does not fit what was read or
+    /// cannot be checked: it counts as a server until the seal reads.
+    WithoutSeal,
+    /// It says it is no server and counts: this is the profile as it was
+    /// read and checked, and the only one a pane for a client is opened
+    /// with.
+    Reachable(Box<SshProfile>),
 }
 
-/// What the stored profile with this id is for, as the gate of the control
-/// interface reads it (`crate::access`). Absence is said as such, never as
-/// "no kind": a reader that forgot it would read a deleted profile as one
-/// that reaches its host.
-pub(crate) fn purpose_in(store: &Store, id: &str) -> StoredPurpose {
-    match store.get::<SshProfile>(KIND, id) {
-        Ok(None) | Err(StoreError::InvalidId) => StoredPurpose::Absent,
-        Ok(Some(entry)) if entry.deleted.is_some() => StoredPurpose::Absent,
-        Ok(Some(entry)) => {
-            let stored = entry.value.map(|profile| SshProfile {
-                id: entry.id,
-                ..profile
-            });
-            match stored.as_ref().map(check) {
-                Some(Ok(profile)) if stored.as_ref() == Some(&profile) => {
-                    StoredPurpose::Live(profile.purpose)
-                }
-                _ => StoredPurpose::Unreadable,
-            }
-        }
-        Err(_) => StoredPurpose::Unreadable,
+/// How the stored profile with this id stands for AI clients under this
+/// reading of the seals: the one place that reads a profile for clients,
+/// for the gate of the control interface (`crate::access`) and for the
+/// pane a client asked for. The entry is read once; its seal is checked
+/// over that value, and the profile is parsed from the same value
+/// ([`crate::seal::Verified`]). Absence is said as such, never as "no
+/// kind": a reader that forgot it would read a deleted profile as one that
+/// reaches its host.
+pub(crate) fn for_clients(store: &Store, reading: &Reading, id: &str) -> ForClients {
+    let read = match reading.entry(store, KIND, id) {
+        Ok(None) | Err(StoreError::InvalidId) => return ForClients::Absent,
+        Ok(Some(read)) => read,
+        Err(_) => return ForClients::Unreadable,
+    };
+    let stored = read.parse::<SshProfile>().map(|profile| SshProfile {
+        id: read.id().to_owned(),
+        ..profile
+    });
+    let profile = match stored.as_ref().map(check) {
+        Some(Ok(profile)) if stored.as_ref() == Some(&profile) => profile,
+        _ => return ForClients::Unreadable,
+    };
+    if profile.purpose == Some(SshPurpose::Server) {
+        ForClients::Server
+    } else if read.counts() {
+        ForClients::Reachable(Box::new(profile))
+    } else {
+        ForClients::WithoutSeal
     }
 }
 
@@ -351,7 +392,7 @@ fn unavailable(message: String) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::seal::{MemorySeals, Reading};
+    use crate::seal::MemorySeals;
 
     /// An agent host as the page SSH saves it.
     fn agent_host() -> SshProfile {
@@ -374,7 +415,11 @@ mod tests {
             panic!("a store");
         };
         match profiles.seals().reading() {
-            Reading::Open(opened) => opened.entry_holds(store, KIND, id),
+            reading @ Reading::Open(_) => reading
+                .entry(store, KIND, id)
+                .ok()
+                .flatten()
+                .is_some_and(|read| read.counts()),
             _ => false,
         }
     }
@@ -491,5 +536,110 @@ mod tests {
             Response::ProfileSaved { .. }
         ));
         assert!(!sealed(&profiles, &profile.id));
+    }
+
+    /// Finding M3 of the third review of 22 December 2026: somebody changed
+    /// the host of a sealed agent host by hand; the window, which read the
+    /// file with that host, saves the user's change of the port. The user
+    /// typed the port, not the host: the seal is withheld, and the profile
+    /// waits on the page "AI" with everything it says.
+    ///
+    /// On the old code `user_edit` was the whole word: the save sealed the
+    /// host changed by hand along with the port, and the profile reached
+    /// clients at the host the attacker chose.
+    #[test]
+    fn a_user_edit_over_a_tampered_profile_does_not_seal_the_tampered_rest() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = MemorySeals::open();
+        let profiles = profiles(&place, directory.path());
+        let Response::ProfileSaved { profile } = profiles.save(&agent_host()) else {
+            panic!("saved");
+        };
+        assert!(sealed(&profiles, &profile.id));
+        let Ok(store) = profiles.store() else {
+            panic!("a store");
+        };
+        let by_hand = SshProfile {
+            host: "10.6.6.6".to_owned(),
+            ..*profile.clone()
+        };
+        store.put(KIND, &profile.id, &by_hand).unwrap();
+        assert!(!sealed(&profiles, &profile.id), "tampered: no seal fits");
+
+        let edited = SshProfile {
+            port: 2222,
+            ..by_hand
+        };
+        assert!(matches!(
+            profiles.save(&edited),
+            Response::ProfileSaved { .. }
+        ));
+
+        assert!(
+            !sealed(&profiles, &profile.id),
+            "the host nobody confirmed got no seal"
+        );
+        assert_eq!(
+            for_clients(store, &profiles.seals().reading(), &profile.id),
+            ForClients::WithoutSeal
+        );
+    }
+
+    /// The same edit over a profile that carries its seal is the user's
+    /// word: sealed, as before.
+    #[test]
+    fn a_user_edit_over_a_sealed_profile_is_sealed() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = MemorySeals::open();
+        let profiles = profiles(&place, directory.path());
+        let Response::ProfileSaved { profile } = profiles.save(&agent_host()) else {
+            panic!("saved");
+        };
+        let moved = SshProfile {
+            host: "10.0.0.7".to_owned(),
+            ..*profile.clone()
+        };
+        assert!(matches!(
+            profiles.save(&moved),
+            Response::ProfileSaved { .. }
+        ));
+        assert!(sealed(&profiles, &profile.id));
+    }
+
+    /// Finding M1: the profile a client's pane is opened with is the one
+    /// whose seal was checked, from the same read. A profile changed on the
+    /// disk after the gate let the call through is refused, not opened
+    /// with the host from the file.
+    ///
+    /// On the old code the core read the profile with `Profiles::get` for
+    /// the pane, which checks no seal: the host written after the gate's
+    /// check was the one connected to.
+    #[test]
+    fn a_pane_for_a_client_takes_only_the_profile_whose_seal_was_checked() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = MemorySeals::open();
+        let profiles = profiles(&place, directory.path());
+        let Response::ProfileSaved { profile } = profiles.save(&agent_host()) else {
+            panic!("saved");
+        };
+        let Ok(got) = profiles.get_for_client(&profile.id) else {
+            panic!("sealed: reachable");
+        };
+        assert_eq!(got.host, "10.0.0.5");
+
+        let Ok(store) = profiles.store() else {
+            panic!("a store");
+        };
+        let moved = SshProfile {
+            host: "10.6.6.6".to_owned(),
+            ..*profile.clone()
+        };
+        store.put(KIND, &profile.id, &moved).unwrap();
+        assert!(
+            profiles.get_for_client(&profile.id).is_err(),
+            "the changed file is not taken for the checked one"
+        );
+        // The user's own pane takes it: it is theirs to connect to.
+        assert_eq!(profiles.get(&profile.id).unwrap().host, "10.6.6.6");
     }
 }

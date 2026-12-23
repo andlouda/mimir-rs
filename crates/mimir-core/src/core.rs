@@ -256,6 +256,18 @@ impl CoreOptions {
     }
 }
 
+/// What a pane on a host is opened for (`open_ssh_pane`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// A pane the user opened in the window.
+    Pane,
+    /// Only the first step of the login (`Request::TestSshProfile`).
+    Test,
+    /// A pane an AI client of the control interface asked for: only with
+    /// the profile as it reaches clients, read and checked at once.
+    ForClient,
+}
+
 enum Envelope {
     Request(Request, oneshot::Sender<Response>),
     /// A profile was read from the disk for a pane on its host; the core
@@ -1693,8 +1705,14 @@ impl State {
                 session,
                 columns,
                 rows,
+                for_client,
             } => {
-                self.open_ssh_pane(profile, session, columns, rows, false, None, reply);
+                let way = if for_client {
+                    Way::ForClient
+                } else {
+                    Way::Pane
+                };
+                self.open_ssh_pane(profile, session, columns, rows, way, None, reply);
                 return;
             }
             // `docs/SPEC.md`, "Verbindung testen": the same way as a pane,
@@ -1704,7 +1722,7 @@ impl State {
                 columns,
                 rows,
             } => {
-                self.open_ssh_pane(profile, None, columns, rows, true, None, reply);
+                self.open_ssh_pane(profile, None, columns, rows, Way::Test, None, reply);
                 return;
             }
             // The user's answer in the window to the question about the
@@ -1726,7 +1744,8 @@ impl State {
                     return;
                 };
                 let profile = host.profile_id().to_owned();
-                self.open_ssh_pane(profile, None, columns, rows, test, Some(answer), reply);
+                let way = if test { Way::Test } else { Way::Pane };
+                self.open_ssh_pane(profile, None, columns, rows, way, Some(answer), reply);
                 return;
             }
             Request::ListProfiles {} => {
@@ -3904,8 +3923,11 @@ impl State {
     }
 
     /// Reads the profile of a pane on a host from the disk, away from the
-    /// core, and takes the request up again when it is there. With `test`
-    /// the pane only tests the login (`Request::TestSshProfile`).
+    /// core, and takes the request up again when it is there. With
+    /// [`Way::Test`] the pane only tests the login
+    /// (`Request::TestSshProfile`); with [`Way::ForClient`] it is opened
+    /// only with the profile as it reaches AI clients, from one read
+    /// ([`Profiles::get_for_client`]).
     #[allow(clippy::too_many_arguments)]
     fn open_ssh_pane(
         &mut self,
@@ -3913,7 +3935,7 @@ impl State {
         session: Option<String>,
         columns: u16,
         rows: u16,
-        test: bool,
+        way: Way,
         once: Option<mimir_proto::ssh::OtherKeysAnswer>,
         reply: oneshot::Sender<Response>,
     ) {
@@ -3927,7 +3949,10 @@ impl State {
         tokio::spawn(async move {
             let wanted = session.clone();
             let read = tokio::task::spawn_blocking(move || {
-                let profile = profiles.get(&profile)?;
+                let profile = match way {
+                    Way::ForClient => profiles.get_for_client(&profile)?,
+                    Way::Pane | Way::Test => profiles.get(&profile)?,
+                };
                 // A name is a way into a session only if it can be one of
                 // this profile. Whether the session is to be made anew if
                 // the host has lost it: only if the core itself remembers
@@ -3967,7 +3992,7 @@ impl State {
                         profile,
                         session: session.map(|name| (name, known)),
                         size,
-                        test,
+                        test: way == Way::Test,
                         once,
                         reply,
                     })

@@ -1282,8 +1282,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // The user's word on the page about an
                                 // entry without its seal: the gate seals
                                 // it or takes it away, and logs it.
-                                AiPageEvent::SealConfirmed(kind, id) => {
-                                    access.gate.confirm(*kind, id);
+                                // Only what the page showed: if the entry
+                                // says something else by now, nothing is
+                                // sealed, and the page shows it anew.
+                                AiPageEvent::SealConfirmed(entry) => {
+                                    access.gate.confirm(entry);
                                 }
                                 // A remembered session taken away is not
                                 // deleted but isolated: the gate marks its

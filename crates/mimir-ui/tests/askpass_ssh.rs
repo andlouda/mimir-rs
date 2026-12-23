@@ -296,6 +296,7 @@ async fn open_on_host(core: &Core, profile: &str) -> PaneId {
         session: None,
         columns: 100,
         rows: 30,
+        for_client: false,
     };
     match timeout(PATIENCE, core.request(request)).await {
         Ok(Response::PaneOpened { pane }) => pane,

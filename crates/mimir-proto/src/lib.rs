@@ -1816,6 +1816,14 @@ pub enum Request {
         session: Option<String>,
         columns: u16,
         rows: u16,
+        /// The pane is for an AI client of the control interface: the core
+        /// opens it only on the host of a profile that reaches clients as
+        /// its entry stands now, and with exactly the profile whose seal it
+        /// checked in the same read (`docs/SPEC.md`, "Siegel über
+        /// Einträge, die Rechte geben oder etwas verbergen"). Left out of
+        /// the message when it is off.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        for_client: bool,
     },
     /// Tests the login of an SSH profile (`docs/SPEC.md`, "Verbindung
     /// testen"): a pane on its host in which only the first step runs,

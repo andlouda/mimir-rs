@@ -344,11 +344,13 @@ pub fn save_sealed(
     let mut seal = |id: &str, before: Option<&OpenSession>, after: Option<&OpenSession>| {
         let value = |session: &OpenSession| serde_json::to_value(session).ok();
         match after {
+            // Sealed as written here, never as read back from the store.
             Some(after) => seals.after_write(
                 store,
                 KIND,
                 id,
                 before.and_then(value).as_ref(),
+                value(after).as_ref(),
                 !after.isolated,
                 false,
             ),

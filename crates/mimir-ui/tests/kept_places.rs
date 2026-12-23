@@ -864,6 +864,7 @@ async fn run_everything() -> Run {
                 session: None,
                 columns: 100,
                 rows: 30,
+                for_client: false,
             })
             .await;
         let Response::PaneOpened { pane } = opened else {

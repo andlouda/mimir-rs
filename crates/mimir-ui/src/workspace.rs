@@ -2664,6 +2664,7 @@ impl Workspace {
             session: None,
             columns: FIRST_COLUMNS,
             rows: FIRST_ROWS,
+            for_client: false,
         });
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
@@ -4252,11 +4253,14 @@ impl Workspace {
                 columns: FIRST_COLUMNS,
                 rows: FIRST_ROWS,
             },
+            // For a client the core opens the pane only with the profile
+            // as it reaches clients when it reads it, from that one read.
             None => Request::OpenSshPane {
                 profile: id.clone(),
                 session: None,
                 columns: FIRST_COLUMNS,
                 rows: FIRST_ROWS,
+                for_client: by_client,
             },
         });
         self.awaited += 1;
@@ -4404,6 +4408,8 @@ impl Workspace {
             session: Some(name.clone()),
             columns: FIRST_COLUMNS,
             rows: FIRST_ROWS,
+            // See `connect_answered`.
+            for_client: asked.is_some(),
         });
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
@@ -4502,6 +4508,7 @@ impl Workspace {
                 session: Some(name.clone()),
                 columns: FIRST_COLUMNS,
                 rows: FIRST_ROWS,
+                for_client: false,
             },
             // A session on this machine.
             None => Request::OpenPane {

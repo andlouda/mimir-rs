@@ -260,8 +260,8 @@ use crate::command::{self, Danger};
 use crate::forge;
 use crate::host_sessions;
 use crate::pane_name;
-use crate::profiles::StoredPurpose;
-use crate::seal::{self, Opened, Reading, SealState, Seals};
+use crate::profiles::ForClients;
+use crate::seal::{self, Reading, SealState, Seals, Verified};
 use crate::store::Store;
 
 /// The most bytes the text of a `Tool::WriteText` may have.
@@ -1623,12 +1623,9 @@ impl Gate {
         let Some(store) = store else {
             return off;
         };
-        match stored_developer(&store) {
-            Some((id, stored))
-                if stored == mode && opened.entry_holds(&store, DEVELOPER_KIND, &id) =>
-            {
-                mode
-            }
+        // One read of its entry: the seal is checked over what is compared.
+        match read_developer(&store, &Reading::Open(opened)) {
+            Some((read, stored)) if stored == mode && read.counts() => mode,
             _ => off,
         }
     }
@@ -1747,18 +1744,20 @@ impl Gate {
         }
         // The user switched it in the window: sealed now where there is a
         // vault (it is open: a locked one refused above).
-        self.sealed_now(&store, DEVELOPER_KIND, &id)
+        self.sealed_now(DEVELOPER_KIND, &id, &mode)
     }
 
     /// Seals an entry the user just wrote in the window, where there is a
-    /// vault; `true` if it counts now. Without a vault every entry counts
-    /// as stored.
-    fn sealed_now(&self, store: &Store, kind: &str, id: &str) -> bool {
+    /// vault: `written` as the window wrote it, never what the store holds
+    /// a moment later (`Seals::seal_written`). `true` if it counts now.
+    /// Without a vault every entry counts as stored.
+    fn sealed_now<T: Serialize>(&self, kind: &str, id: &str, written: &T) -> bool {
         let seals = self.seals();
         match seals.reading() {
             Reading::Unsealed => true,
             Reading::Withheld(_) => false,
-            Reading::Open(_) => seals.seal_entry(store, kind, id),
+            Reading::Open(_) => serde_json::to_value(written)
+                .is_ok_and(|content| seals.seal_written(kind, id, &content)),
         }
     }
 
@@ -1779,18 +1778,18 @@ impl Gate {
     /// counts, and none while the vault is locked ([`crate::seal`]). The
     /// others are on the page "AI" for the user to confirm
     /// ([`Gate::unconfirmed`]). Without a vault every stored rule counts.
+    ///
+    /// Each entry is read once, and the rule that counts is parsed from the
+    /// very value its seal was checked over ([`Verified`]).
     pub fn rules(&self) -> Vec<Rule> {
         let Some(store) = self.store() else {
             return Vec::new();
         };
-        match self.seals().reading() {
-            Reading::Unsealed => stored_rules(&store),
-            Reading::Withheld(_) => Vec::new(),
-            Reading::Open(opened) => stored_rules(&store)
-                .into_iter()
-                .filter(|rule| opened.entry_holds(&store, RULE_KIND, &rule.id))
-                .collect(),
-        }
+        stored_rules(&store, &self.seals().reading())
+            .into_iter()
+            .filter(|(_, read)| read.counts())
+            .map(|(rule, _)| rule)
+            .collect()
     }
 
     /// The rules as the page "AI" lists them: those that count, and while
@@ -1799,9 +1798,14 @@ impl Gate {
     /// not among them: it is listed with the entries to confirm.
     pub fn rules_as_left(&self) -> Vec<Rule> {
         match self.seals().reading() {
-            Reading::Withheld(_) => self
+            reading @ Reading::Withheld(_) => self
                 .store()
-                .map(|store| stored_rules(&store))
+                .map(|store| {
+                    stored_rules(&store, &reading)
+                        .into_iter()
+                        .map(|(rule, _)| rule)
+                        .collect()
+                })
                 .unwrap_or_default(),
             _ => self.rules(),
         }
@@ -1849,7 +1853,7 @@ impl Gate {
             return false;
         }
         // The user's word in the window: sealed now where there is a vault.
-        self.sealed_now(&store, RULE_KIND, &id)
+        self.sealed_now(RULE_KIND, &id, &value)
     }
 
     /// The user's own dangerous patterns as they hold, read from the disk
@@ -1901,7 +1905,7 @@ impl Gate {
         if store.put(DANGER_KIND, &id, &value).is_err() {
             return false;
         }
-        let _ = self.sealed_now(&store, DANGER_KIND, &id);
+        let _ = self.sealed_now(DANGER_KIND, &id, &value);
         true
     }
 
@@ -1951,67 +1955,85 @@ impl Gate {
     /// geben oder etwas verbergen"): rules, the developer mode switched on,
     /// profiles that are no server, remembered sessions that are not
     /// isolated, and the user's patterns that are not sealed or whose
-    /// removal was not the user's. Only while the vault is open: otherwise
-    /// nothing can be told, and the list is empty ([`Gate::seal_state`]
-    /// says why).
+    /// removal was not the user's. Each with everything its seal would
+    /// vouch for, from one read of its entry ([`Unconfirmed::content`]).
+    /// Only while the vault is open: otherwise nothing can be told, and the
+    /// list is empty ([`Gate::seal_state`] says why).
     pub fn unconfirmed(&self) -> Vec<Unconfirmed> {
         let Some(store) = self.store() else {
             return Vec::new();
         };
-        let Reading::Open(opened) = self.seals().reading() else {
+        let reading = self.seals().reading();
+        let Reading::Open(opened) = &reading else {
             return Vec::new();
         };
         let mut found = Vec::new();
-        for rule in stored_rules(&store) {
-            if !opened.entry_holds(&store, RULE_KIND, &rule.id) {
+        for (rule, read) in stored_rules(&store, &reading) {
+            if !read.counts() {
                 let what = match &rule.allows {
                     Allows::Tool(name) => name.clone(),
                     Allows::Host(host) => host.clone(),
                     Allows::Command(words) => words.join(" "),
                 };
-                found.push(Unconfirmed {
-                    kind: SealedKind::Rule,
-                    id: rule.id,
+                found.push(Unconfirmed::of(
+                    SealedKind::Rule,
+                    rule.id,
                     what,
-                });
+                    read.value(),
+                ));
             }
         }
-        if let Some((id, mode)) = stored_developer(&store) {
-            if mode.on && !opened.entry_holds(&store, DEVELOPER_KIND, &id) {
+        if let Some((read, mode)) = read_developer(&store, &reading) {
+            if mode.on && !read.counts() {
                 let what = if mode.ssh { "ssh" } else { "" };
-                found.push(Unconfirmed {
-                    kind: SealedKind::Developer,
-                    id,
-                    what: what.to_owned(),
-                });
+                found.push(Unconfirmed::of(
+                    SealedKind::Developer,
+                    read.id().to_owned(),
+                    what.to_owned(),
+                    read.value(),
+                ));
             }
         }
-        found.extend(unconfirmed_profiles(&store, &opened));
-        found.extend(unconfirmed_sessions(&store, &opened));
-        found.extend(unconfirmed_patterns(&store, &opened));
+        found.extend(unconfirmed_profiles(&store, &reading));
+        found.extend(unconfirmed_sessions(&store, &reading));
+        found.extend(unconfirmed_patterns(&store, opened));
         found
     }
 
     /// Seals an entry the page "AI" lists, as the user confirmed it there:
     /// it counts from now on, a pane it kept back is reachable at once.
-    /// Only the window calls this, and only for what the user pressed:
-    /// there is no tool for it, and there must never be one. `false`, and
-    /// nothing done, if the vault is not open, the entry is not as listed or
+    /// Only the window calls this, and only with the entry the user saw
+    /// and pressed: there is no tool for it, and there must never be one.
+    ///
+    /// What is sealed is what the user saw (finding M2 of the third
+    /// review): the entry is read again, and only if the page lists it now
+    /// with the very content of `shown` is that content sealed, not what
+    /// the store holds a moment later. If the file changed in between,
+    /// nothing is done, and the page shows it anew. `false`, and nothing
+    /// done, if the vault is not open, the entry is not listed as shown or
     /// the audit log does not take the entry for it.
-    pub fn confirm(&self, kind: SealedKind, id: &str) -> bool {
+    pub fn confirm(&self, shown: &Unconfirmed) -> bool {
         let Some(store) = self.store() else {
             return false;
         };
-        if !self.listed(kind, id) || !self.note_user(SEAL_CONFIRMED) {
+        let Some(now) = self
+            .unconfirmed()
+            .into_iter()
+            .find(|entry| entry.kind == shown.kind && entry.id == shown.id)
+        else {
+            return false;
+        };
+        if now.content != shown.content || !self.note_user(SEAL_CONFIRMED) {
             return false;
         }
         let seals = self.seals();
-        let done = match kind {
-            SealedKind::Rule => seals.seal_entry(&store, RULE_KIND, id),
-            SealedKind::Developer => seals.seal_entry(&store, DEVELOPER_KIND, id),
-            SealedKind::Profile => seals.seal_entry(&store, seal::PROFILE_KIND, id),
-            SealedKind::Session => seals.seal_entry(&store, seal::SESSION_KIND, id),
-            SealedKind::Pattern => seals.seal_entry(&store, DANGER_KIND, id),
+        let id = now.id.as_str();
+        let done = match now.kind {
+            SealedKind::Rule => seals.seal_written(RULE_KIND, id, &now.content),
+            SealedKind::Developer => seals.seal_written(DEVELOPER_KIND, id, &now.content),
+            SealedKind::Profile => seals.seal_written(seal::PROFILE_KIND, id, &now.content),
+            SealedKind::Session => seals.seal_written(seal::SESSION_KIND, id, &now.content),
+            SealedKind::Pattern => seals.seal_written(DANGER_KIND, id, &now.content),
             // The user says the removal was theirs: the seal goes, and with
             // it the words that held.
             SealedKind::PatternRemoved => {
@@ -2019,9 +2041,9 @@ impl Gate {
                 seals.unseal(DANGER_KIND, id)
             }
         };
-        if done && kind == SealedKind::Developer {
-            // What the entry says is what holds now.
-            if let Some((_, mode)) = stored_developer(&store) {
+        if done && now.kind == SealedKind::Developer {
+            // What the user confirmed is what holds now.
+            if let Ok(mode) = serde_json::from_value::<DeveloperMode>(now.content.clone()) {
                 self.state().developer = mode;
             }
         }
@@ -2053,7 +2075,8 @@ impl Gate {
                 };
                 self.state().developer = off;
                 store.put(DEVELOPER_KIND, id, &off).is_ok()
-                    && seals.seal_entry(&store, DEVELOPER_KIND, id)
+                    && serde_json::to_value(off)
+                        .is_ok_and(|content| seals.seal_written(DEVELOPER_KIND, id, &content))
             }
             SealedKind::Profile => {
                 let deleted = store.delete(seal::PROFILE_KIND, id).unwrap_or(false);
@@ -2065,10 +2088,9 @@ impl Gate {
                 Ok(Some(entry)) => match entry.value {
                     Some(serde_json::Value::Object(mut fields)) => {
                         fields.insert("isolated".to_owned(), serde_json::Value::Bool(true));
-                        store
-                            .put(seal::SESSION_KIND, id, &serde_json::Value::Object(fields))
-                            .is_ok()
-                            && seals.seal_entry(&store, seal::SESSION_KIND, id)
+                        let isolated = serde_json::Value::Object(fields);
+                        store.put(seal::SESSION_KIND, id, &isolated).is_ok()
+                            && seals.seal_written(seal::SESSION_KIND, id, &isolated)
                     }
                     _ => false,
                 },
@@ -2089,7 +2111,8 @@ impl Gate {
                 match kept.and_then(|value| serde_json::from_value::<PatternValue>(value).ok()) {
                     Some(value) => {
                         store.put(DANGER_KIND, id, &value).is_ok()
-                            && seals.seal_entry(&store, DANGER_KIND, id)
+                            && serde_json::to_value(&value)
+                                .is_ok_and(|content| seals.seal_written(DANGER_KIND, id, &content))
                     }
                     None => false,
                 }
@@ -2361,25 +2384,37 @@ impl Gate {
         let Some(store) = self.store() else {
             return ProfileStanding::Reachable;
         };
-        match crate::profiles::purpose_in(&store, profile) {
-            StoredPurpose::Live(Some(mimir_proto::ssh::SshPurpose::Server))
-            | StoredPurpose::Unreadable => ProfileStanding::Server,
-            StoredPurpose::Absent => ProfileStanding::Absent,
-            StoredPurpose::Live(_) => {
-                let holds = match reading {
-                    Reading::Unsealed => true,
-                    Reading::Withheld(_) => false,
-                    Reading::Open(opened) => {
-                        opened.entry_holds(&store, seal::PROFILE_KIND, profile)
-                    }
-                };
-                if holds {
-                    ProfileStanding::Reachable
-                } else {
-                    ProfileStanding::WithoutSeal
-                }
-            }
+        // One read of its entry; the core opens a client's pane only from
+        // a read of its own of the same kind (`Profiles::get_for_client`).
+        match crate::profiles::for_clients(&store, reading, profile) {
+            ForClients::Server | ForClients::Unreadable => ProfileStanding::Server,
+            ForClients::Absent => ProfileStanding::Absent,
+            ForClients::WithoutSeal => ProfileStanding::WithoutSeal,
+            ForClients::Reachable(_) => ProfileStanding::Reachable,
         }
+    }
+
+    /// The profiles the window lists, each with what it is for as it
+    /// reaches clients, from one read of its entry ([`Gate::standing`]):
+    /// only a profile that is reachable says what its entry says; every
+    /// other one is told as a server. Without a store the gate cannot tell,
+    /// and the window's word stands.
+    fn purposes_for_clients(&self, profiles: Vec<ProfileInfo>) -> Vec<ProfileInfo> {
+        let Some(store) = self.store() else {
+            return profiles;
+        };
+        let reading = self.seals().reading();
+        profiles
+            .into_iter()
+            .map(|info| {
+                let stands = crate::profiles::for_clients(&store, &reading, &info.profile);
+                let purpose = match stands {
+                    ForClients::Reachable(profile) => profile.purpose,
+                    _ => Some(mimir_proto::ssh::SshPurpose::Server),
+                };
+                ProfileInfo { purpose, ..info }
+            })
+            .collect()
     }
 
     /// Steps 1 and 2, from one look at the settings.
@@ -2601,7 +2636,12 @@ impl Gate {
             (Expected::Opened, Carried::Opened { pane }) if !self.is_isolated(pane) => {
                 Ok(ServerMessage::Opened { id, pane })
             }
+            // What each profile is for as it stands for clients (finding L6
+            // of the third review): one that does not reach clients as its
+            // entry stands now is told as a server, whatever the window
+            // or the file says.
             (Expected::Profiles, Carried::Profiles(profiles)) => {
+                let profiles = self.purposes_for_clients(profiles);
                 Ok(ServerMessage::Profiles { id, profiles })
             }
             // Only names that can be sessions of the profile that was
@@ -3469,19 +3509,19 @@ impl ProfileStanding {
 /// entry, as it stands now, says it is not isolated and carries its seal;
 /// otherwise never.
 fn session_released(reading: &Reading, store: Option<&Store>, entry: &str) -> bool {
-    let opened = match reading {
+    match reading {
         Reading::Unsealed => return true,
         Reading::Withheld(_) => return false,
-        Reading::Open(opened) => opened,
-    };
+        Reading::Open(_) => {}
+    }
     let Some(store) = store else {
         return false;
     };
-    match store.get::<serde_json::Value>(seal::SESSION_KIND, entry) {
-        Ok(Some(found)) => found.value.as_ref().is_some_and(|value| {
-            value.get("isolated") == Some(&serde_json::Value::Bool(false))
-                && opened.holds(seal::SESSION_KIND, entry, value)
-        }),
+    // One read: the mark and the seal of the same value.
+    match reading.entry(store, seal::SESSION_KIND, entry) {
+        Ok(Some(read)) => {
+            read.value().get("isolated") == Some(&serde_json::Value::Bool(false)) && read.counts()
+        }
         _ => false,
     }
 }
@@ -3489,12 +3529,22 @@ fn session_released(reading: &Reading, store: Option<&Store>, entry: &str) -> bo
 /// The developer mode kept in the store, with the id of its entry: the
 /// newest live entry that reads as one.
 fn stored_developer(store: &Store) -> Option<(String, DeveloperMode)> {
-    let listing = store.list::<DeveloperMode>(DEVELOPER_KIND).ok()?;
-    listing
-        .live()
-        .filter_map(|entry| Some((entry.modified, entry.id.clone(), (*entry.value.as_ref()?))))
-        .max_by_key(|(modified, id, _)| (*modified, id.clone()))
-        .map(|(_, id, mode)| (id, mode))
+    read_developer(store, &Reading::Unsealed).map(|(read, mode)| (read.id().to_owned(), mode))
+}
+
+/// The developer mode kept in the store under this reading of the seals:
+/// the newest live entry that reads as one, read once, with the mode parsed
+/// from the very value its seal was checked over.
+fn read_developer(store: &Store, reading: &Reading) -> Option<(Verified, DeveloperMode)> {
+    reading
+        .entries(store, DEVELOPER_KIND)
+        .ok()?
+        .into_iter()
+        .filter_map(|read| {
+            let mode = read.parse::<DeveloperMode>()?;
+            Some((read, mode))
+        })
+        .max_by_key(|(read, _)| (read.modified(), read.id().to_owned()))
 }
 
 /// What the audit log calls the user confirming an entry on the page "AI",
@@ -3533,25 +3583,121 @@ pub struct Unconfirmed {
     /// profile, the name of a session, the words of a pattern. Read from a
     /// file anybody of the user's could have written: data.
     pub what: String,
+    /// For a profile: what its seal would vouch for, as the page shows it
+    /// beside its name (finding M2 of the third review). `None` for every
+    /// other kind, whose `what` says all of it.
+    pub profile: Option<ProfileShown>,
+    /// The part of the entry the seal is made over, from the same read as
+    /// everything above: what [`Gate::confirm`] seals, and only while the
+    /// entry still says exactly this.
+    content: serde_json::Value,
 }
 
-/// The rules in the store, sealed or not, sorted. An entry that is no rule
-/// that can be is left out.
-fn stored_rules(store: &Store) -> Vec<Rule> {
-    let Ok(listing) = store.list::<RuleValue>(RULE_KIND) else {
+impl Unconfirmed {
+    /// An entry as a page shows it without a content of its own: for a
+    /// page made in a test. [`Gate::confirm`] confirms none of them.
+    pub fn new(kind: SealedKind, id: String, what: String) -> Self {
+        Self {
+            kind,
+            id,
+            what,
+            profile: None,
+            content: serde_json::Value::Null,
+        }
+    }
+
+    /// An entry of `kind` with the value it was read with; the seal would
+    /// be made over [`seal::sealed_content`] of it.
+    fn of(kind: SealedKind, id: String, what: String, value: &serde_json::Value) -> Self {
+        let sealed_kind = match kind {
+            SealedKind::Rule => RULE_KIND,
+            SealedKind::Developer => DEVELOPER_KIND,
+            SealedKind::Profile => seal::PROFILE_KIND,
+            SealedKind::Session => seal::SESSION_KIND,
+            SealedKind::Pattern | SealedKind::PatternRemoved => DANGER_KIND,
+        };
+        let content = seal::sealed_content(sealed_kind, value);
+        let profile = (kind == SealedKind::Profile).then(|| ProfileShown::of(&content));
+        Self {
+            kind,
+            id,
+            what,
+            profile,
+            content,
+        }
+    }
+
+    /// The part of the entry the seal would be made over, as it was read
+    /// for this list.
+    pub fn content(&self) -> &serde_json::Value {
+        &self.content
+    }
+}
+
+/// What the seal of a profile vouches for, as the page "AI" shows it before
+/// the user confirms it: what it is for, where it leads, through which jump
+/// host, and what its agents are. Every part as its entry says it, read
+/// from a file anybody of the user's could have written: data.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProfileShown {
+    /// The word of what it is for (`agent_host`, `server`); `None` where
+    /// nothing was chosen.
+    pub purpose: Option<String>,
+    /// `user@host:port`, or `host:port` without a user.
+    pub target: String,
+    /// The jump host as `user@host:port`; `None` without one.
+    pub jump: Option<String>,
+    /// The word of what its agents are (`personal`, `autonomous`); `None`
+    /// where the entry leaves it out (personal).
+    pub agents: Option<String>,
+}
+
+impl ProfileShown {
+    /// From the part of a profile its seal is made over.
+    fn of(content: &serde_json::Value) -> Self {
+        fn text(value: Option<&serde_json::Value>) -> Option<String> {
+            match value? {
+                serde_json::Value::Null => None,
+                serde_json::Value::String(text) => Some(text.clone()),
+                other => Some(other.to_string()),
+            }
+        }
+        fn at(value: &serde_json::Value) -> String {
+            let host = text(value.get("host")).unwrap_or_default();
+            let port = text(value.get("port")).unwrap_or_default();
+            match text(value.get("user")).filter(|user| !user.is_empty()) {
+                Some(user) => format!("{user}@{host}:{port}"),
+                None => format!("{host}:{port}"),
+            }
+        }
+        Self {
+            purpose: text(content.get("purpose")),
+            target: at(content),
+            jump: content.get("jump").filter(|jump| !jump.is_null()).map(at),
+            agents: text(content.get("agents")),
+        }
+    }
+}
+
+/// The rules in the store, sealed or not, sorted, each from one read of
+/// its entry with whether it counts under this reading ([`Verified`]). An
+/// entry that is no rule that can be is left out.
+fn stored_rules(store: &Store, reading: &Reading) -> Vec<(Rule, Verified)> {
+    let Ok(entries) = reading.entries(store, RULE_KIND) else {
         return Vec::new();
     };
-    let mut rules: Vec<Rule> = listing
-        .live()
-        .filter_map(|entry| {
-            let allows = entry.value.as_ref()?.allows()?;
-            Some(Rule {
-                id: entry.id.clone(),
+    let mut rules: Vec<(Rule, Verified)> = entries
+        .into_iter()
+        .filter_map(|read| {
+            let allows = read.parse::<RuleValue>()?.allows()?;
+            let rule = Rule {
+                id: read.id().to_owned(),
                 allows,
-            })
+            };
+            Some((rule, read))
         })
         .collect();
-    rules.sort_by(|a, b| {
+    rules.sort_by(|(a, _), (b, _)| {
         let key = |rule: &Rule| match &rule.allows {
             Allows::Tool(name) => (0, name.clone(), rule.id.clone()),
             Allows::Host(host) => (1, host.clone(), rule.id.clone()),
@@ -3562,18 +3708,19 @@ fn stored_rules(store: &Store) -> Vec<Rule> {
     rules
 }
 
-/// The profiles without their seal, by their names.
-fn unconfirmed_profiles(store: &Store, opened: &Opened) -> Vec<Unconfirmed> {
-    let Ok(listing) = store.list::<serde_json::Value>(seal::PROFILE_KIND) else {
+/// The profiles without their seal, by their names and with what their
+/// seal would vouch for, each from one read.
+fn unconfirmed_profiles(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
+    let Ok(entries) = reading.entries(store, seal::PROFILE_KIND) else {
         return Vec::new();
     };
-    listing
-        .live()
-        .filter_map(|entry| {
-            let value = entry.value.as_ref()?;
+    entries
+        .into_iter()
+        .filter_map(|read| {
+            let value = read.value();
             // A server grants nothing a seal would have to vouch for.
             let server = value.get("purpose").and_then(serde_json::Value::as_str) == Some("server");
-            if server || opened.holds(seal::PROFILE_KIND, &entry.id, value) {
+            if server || read.counts() {
                 return None;
             }
             let name = value
@@ -3582,11 +3729,12 @@ fn unconfirmed_profiles(store: &Store, opened: &Opened) -> Vec<Unconfirmed> {
                 .filter(|name| !name.is_empty())
                 .or_else(|| value.get("host").and_then(serde_json::Value::as_str))
                 .unwrap_or_default();
-            Some(Unconfirmed {
-                kind: SealedKind::Profile,
-                id: entry.id.clone(),
-                what: name.to_owned(),
-            })
+            Some(Unconfirmed::of(
+                SealedKind::Profile,
+                read.id().to_owned(),
+                name.to_owned(),
+                value,
+            ))
         })
         .collect()
 }
@@ -3594,28 +3742,29 @@ fn unconfirmed_profiles(store: &Store, opened: &Opened) -> Vec<Unconfirmed> {
 /// The remembered sessions of this device that are not isolated and do
 /// not carry their seal, by their names. An isolated one hides what it
 /// should and needs none.
-fn unconfirmed_sessions(store: &Store, opened: &Opened) -> Vec<Unconfirmed> {
-    let Ok(listing) = store.list::<serde_json::Value>(seal::SESSION_KIND) else {
+fn unconfirmed_sessions(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
+    let Ok(entries) = reading.entries(store, seal::SESSION_KIND) else {
         return Vec::new();
     };
-    listing
-        .live()
-        .filter(|entry| entry.device == store.device())
-        .filter_map(|entry| {
-            let value = entry.value.as_ref()?;
+    entries
+        .into_iter()
+        .filter(|read| read.device() == store.device())
+        .filter_map(|read| {
+            let value = read.value();
             let isolated = value.get("isolated").and_then(serde_json::Value::as_bool);
-            if isolated == Some(true) || opened.holds(seal::SESSION_KIND, &entry.id, value) {
+            if isolated == Some(true) || read.counts() {
                 return None;
             }
             let name = value
                 .get("session")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default();
-            Some(Unconfirmed {
-                kind: SealedKind::Session,
-                id: entry.id.clone(),
-                what: name.to_owned(),
-            })
+            Some(Unconfirmed::of(
+                SealedKind::Session,
+                read.id().to_owned(),
+                name.to_owned(),
+                value,
+            ))
         })
         .collect()
 }
@@ -3623,7 +3772,7 @@ fn unconfirmed_sessions(store: &Store, opened: &Opened) -> Vec<Unconfirmed> {
 /// The user's patterns that nobody sealed, and those whose seal stands
 /// while their entry is gone or says something else: removed or changed
 /// outside the window.
-fn unconfirmed_patterns(store: &Store, opened: &Opened) -> Vec<Unconfirmed> {
+fn unconfirmed_patterns(store: &Store, opened: &seal::Opened) -> Vec<Unconfirmed> {
     let mut found = Vec::new();
     let live: Vec<(String, PatternValue)> = store
         .list::<PatternValue>(DANGER_KIND)
@@ -3641,11 +3790,12 @@ fn unconfirmed_patterns(store: &Store, opened: &Opened) -> Vec<Unconfirmed> {
         };
         // One whose seal stands for other words is named below.
         if !opened.holds(DANGER_KIND, id, &content) && !sealed.contains(id) {
-            found.push(Unconfirmed {
-                kind: SealedKind::Pattern,
-                id: id.clone(),
-                what: value.words.join(" "),
-            });
+            found.push(Unconfirmed::of(
+                SealedKind::Pattern,
+                id.clone(),
+                value.words.join(" "),
+                &content,
+            ));
         }
     }
     for (id, kept) in opened.kept(DANGER_KIND) {
@@ -3654,14 +3804,15 @@ fn unconfirmed_patterns(store: &Store, opened: &Opened) -> Vec<Unconfirmed> {
             .and_then(|(_, value)| serde_json::to_value(value).ok())
             .is_some_and(|content| content == kept);
         if !as_sealed {
-            let words = serde_json::from_value::<PatternValue>(kept)
+            let words = serde_json::from_value::<PatternValue>(kept.clone())
                 .map(|value| value.words.join(" "))
                 .unwrap_or_default();
-            found.push(Unconfirmed {
-                kind: SealedKind::PatternRemoved,
+            found.push(Unconfirmed::of(
+                SealedKind::PatternRemoved,
                 id,
-                what: words,
-            });
+                words,
+                &kept,
+            ));
         }
     }
     found

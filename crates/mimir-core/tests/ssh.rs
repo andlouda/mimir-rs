@@ -1025,6 +1025,7 @@ async fn open_on_host(core: &Core, profile: &str) -> Response {
         session: None,
         columns: 100,
         rows: 30,
+        for_client: false,
     };
     timeout(PATIENCE, core.request(request))
         .await
@@ -1115,6 +1116,7 @@ async fn a_pane_for_a_profile_that_is_not_there_is_refused_and_nothing_is_starte
         session: None,
         columns: 0,
         rows: 30,
+        for_client: false,
     };
     let refused = core.request(request).await;
     assert!(matches!(
@@ -2089,6 +2091,7 @@ async fn take_up(core: &Core, profile: &str, session: &str) -> Response {
         session: Some(session.to_owned()),
         columns: 100,
         rows: 30,
+        for_client: false,
     };
     timeout(PATIENCE, core.request(request))
         .await

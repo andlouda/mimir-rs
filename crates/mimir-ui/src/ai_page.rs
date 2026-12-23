@@ -338,9 +338,11 @@ pub enum AiPageEvent {
     /// The user switched the developer mode or one of its switches: the
     /// whole mode as it is to be. The owner tells the gate.
     DeveloperChanged(DeveloperMode),
-    /// The user confirmed an entry without its seal: the owner has the gate
-    /// seal it, as the user's, and answers with a new state.
-    SealConfirmed(SealedKind, String),
+    /// The user confirmed an entry without its seal, as the page showed it:
+    /// the owner has the gate seal exactly that, as the user's, and answers
+    /// with a new state. If the entry says something else by now, the gate
+    /// seals nothing.
+    SealConfirmed(Unconfirmed),
     /// The user took such an entry away (for a pattern removed outside the
     /// window: kept it).
     SealDiscarded(SealedKind, String),
@@ -1025,8 +1027,9 @@ pub struct AiPage {
     /// a click removes the rule the user saw in that row and no other.
     shown_rules: Vec<String>,
     /// The entries without their seal as the frame that is shown lists
-    /// them, for the same reason.
-    shown_seals: Vec<(SealedKind, String)>,
+    /// them, with what they say, for the same reason: a confirmation seals
+    /// what the user saw in that row and nothing else.
+    shown_seals: Vec<Unconfirmed>,
     /// The focus handles of the stops.
     handles: HashMap<Stop, FocusHandle>,
     /// The stops of the frame that is shown, in the order of reading.
@@ -1331,13 +1334,12 @@ impl AiPage {
             // Only the entry the user saw in that row, and only on a page
             // that can be used in this run.
             Act::Seal(row, confirm) => {
-                if let (true, Some((kind, id))) =
-                    (self.switchable(), self.shown_seals.get(row).cloned())
+                if let (true, Some(entry)) = (self.switchable(), self.shown_seals.get(row).cloned())
                 {
                     cx.emit(if confirm {
-                        AiPageEvent::SealConfirmed(kind, id)
+                        AiPageEvent::SealConfirmed(entry)
                     } else {
-                        AiPageEvent::SealDiscarded(kind, id)
+                        AiPageEvent::SealDiscarded(entry.kind, entry.id)
                     });
                 }
             }
@@ -2027,10 +2029,7 @@ impl AiPage {
             return;
         };
         let listed = self.state.unconfirmed.clone();
-        self.shown_seals = listed
-            .iter()
-            .map(|entry| (entry.kind, entry.id.clone()))
-            .collect();
+        self.shown_seals = listed.clone();
         self.section(blocks, t!("ai.seals_title").into_owned());
         self.push(
             blocks,
@@ -2144,22 +2143,36 @@ impl AiPage {
                 window,
                 cx,
             );
+            // What the seal would vouch for stands below the name and the
+            // buttons, over the whole width: the user confirms what is shown
+            // here (finding M2), and in a narrow window the buttons beside
+            // it would leave it a column of single words.
+            let details = unconfirmed_details(entry).map(|details| {
+                div()
+                    .text_color(rgb(TEXT_MUTED))
+                    .debug_selector(|| "ai-seal-shown".into())
+                    .child(details)
+            });
             let line = block()
                 .mt(m(PAD_SMALL))
-                .flex()
-                .items_start()
-                .justify_between()
-                .gap(m(PAD))
                 .debug_selector(|| "ai-seal".into())
-                .child(div().flex_1().min_w_0().text_color(rgb(TEXT)).child(words))
                 .child(
                     div()
                         .flex()
-                        .flex_none()
-                        .gap(m(PAD_SMALL))
-                        .child(confirm)
-                        .child(discard),
-                );
+                        .items_start()
+                        .justify_between()
+                        .gap(m(PAD))
+                        .child(div().flex_1().min_w_0().text_color(rgb(TEXT)).child(words))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .gap(m(PAD_SMALL))
+                                .child(confirm)
+                                .child(discard),
+                        ),
+                )
+                .children(details);
             self.push(blocks, line);
         }
     }
@@ -2622,6 +2635,31 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
         SealedKind::PatternRemoved => t!("ai.seal_pattern_removed", what = what),
     }
     .into_owned()
+}
+
+/// What the seal of a profile without one would vouch for, in one short
+/// line below its name: what it is for, where it leads, through which jump
+/// host, and what its agents are. `None` for the other kinds, whose line
+/// says all of it. Every part came from a file: data.
+pub fn unconfirmed_details(entry: &Unconfirmed) -> Option<String> {
+    let shown = entry.profile.as_ref()?;
+    let purpose = match shown.purpose.as_deref() {
+        None => t!("ai.seal_shown_no_purpose").into_owned(),
+        Some("agent_host") => t!("ssh.purpose_agent_host").into_owned(),
+        Some("server") => t!("ssh.purpose_server").into_owned(),
+        Some(other) => as_data(other),
+    };
+    let mut parts = vec![purpose, as_data(&shown.target)];
+    if let Some(jump) = &shown.jump {
+        parts.push(t!("ai.seal_shown_jump", jump = as_data(jump)).into_owned());
+    }
+    let agents = match shown.agents.as_deref() {
+        None | Some("personal") => t!("hooks.agents_personal_word").into_owned(),
+        Some("autonomous") => t!("hooks.agents_autonomous_word").into_owned(),
+        Some(other) => as_data(other),
+    };
+    parts.push(t!("ai.seal_shown_agents", agents = agents).into_owned());
+    Some(parts.join(" · "))
 }
 
 /// A danger as the page and the question name it.

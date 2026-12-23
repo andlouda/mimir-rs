@@ -5041,6 +5041,7 @@ fn the_sidebar_lists_the_profiles_without_a_pane_and_choosing_one_connects(
             session: None,
             columns: 80,
             rows: 24,
+            for_client: false,
         }]
     );
     assert!(!ssh_shown(&mut setup));
@@ -5215,6 +5216,7 @@ fn connect_opens_a_pane_on_the_host_of_the_profile(cx: &mut TestAppContext) {
             session: None,
             columns: 80,
             rows: 24,
+            for_client: false,
         }]
     );
     setup.announce(3);
@@ -6008,6 +6010,7 @@ fn a_session_on_a_host_from_the_last_run_gets_its_pane_back_where_it_stood(
             session: Some(SESSION_ON_HOST.to_owned()),
             columns: 80,
             rows: 24,
+            for_client: false,
         }),
         "{asked:?}"
     );
@@ -6171,6 +6174,7 @@ fn takes_up_on_build_box() -> Request {
         session: Some(SESSION_ON_HOST.to_owned()),
         columns: 80,
         rows: 24,
+        for_client: false,
     }
 }
 
@@ -6401,6 +6405,7 @@ fn choosing_a_session_without_a_pane_opens_a_pane_for_it_once(cx: &mut TestAppCo
             session: Some(WITHOUT_PANE.to_owned()),
             columns: 80,
             rows: 24,
+            for_client: false,
         }]
     );
     setup.announce(4);
@@ -6607,6 +6612,7 @@ fn splitting_a_pane_on_a_host_opens_another_pane_on_that_host_beside_it(cx: &mut
             session: None,
             columns: 80,
             rows: 24,
+            for_client: false,
         }]
     );
     setup.announce(4);
@@ -8391,6 +8397,7 @@ fn a_client_that_connects_gets_the_pane_and_the_user_sees_that_it_did(cx: &mut T
             session: None,
             columns: 80,
             rows: 24,
+            for_client: true,
         }]
     );
     setup.announce(3);
@@ -8469,6 +8476,7 @@ fn a_pane_a_client_opens_on_a_host_with_a_name_carries_it_before_the_client_hear
             session: None,
             columns: 80,
             rows: 24,
+            for_client: true,
         }]
     );
     setup.announce(3);
@@ -8586,6 +8594,7 @@ fn a_client_opens_a_pane_for_a_session_without_one_and_the_user_sees_it(cx: &mut
             session: Some(WITHOUT_PANE.to_owned()),
             columns: 80,
             rows: 24,
+            for_client: true,
         }]
     );
     setup.announce(4);
@@ -8621,6 +8630,7 @@ fn a_pane_a_client_opens_for_a_session_with_a_name_carries_it(cx: &mut TestAppCo
             session: Some(WITHOUT_PANE.to_owned()),
             columns: 80,
             rows: 24,
+            for_client: true,
         }]
     );
     setup.announce(4);
@@ -14765,6 +14775,7 @@ fn a_session_on_a_host_without_a_pane_opens_under_its_host(cx: &mut TestAppConte
             session: Some(WITHOUT_PANE.to_owned()),
             columns: 80,
             rows: 24,
+            for_client: false,
         }]
     );
     setup.announce(4);
@@ -14856,6 +14867,7 @@ fn a_client_reaches_the_sessions_of_a_host_without_a_pane_while_it_is_connected(
             session: Some(WITHOUT_PANE.to_owned()),
             columns: 80,
             rows: 24,
+            for_client: true,
         }]
     );
     setup.announce(4);

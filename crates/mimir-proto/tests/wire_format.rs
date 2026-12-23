@@ -345,6 +345,7 @@ fn events() {
             session: Some("mimir-01234567-0123456789ab".to_owned()),
             columns: 80,
             rows: 24,
+            for_client: false,
         }),
         json!({
             "type": "open_ssh_pane",
@@ -367,7 +368,26 @@ fn events() {
             session: None,
             columns: 80,
             rows: 24,
+            for_client: false,
         }
+    );
+    // A pane for an AI client says so; the core opens it only with the
+    // profile as it reaches clients.
+    assert_eq!(
+        as_json(&Request::OpenSshPane {
+            profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            session: None,
+            columns: 80,
+            rows: 24,
+            for_client: true,
+        }),
+        json!({
+            "type": "open_ssh_pane",
+            "profile": "0123456789abcdef0123456789abcdef",
+            "columns": 80,
+            "rows": 24,
+            "for_client": true
+        })
     );
     assert_eq!(
         as_json(&Response::HostSessions {

@@ -1219,7 +1219,15 @@ async fn a_pane_a_seal_keeps_back_is_refused_like_a_missing_one_until_the_vault_
     let entry = Store::new_id().unwrap();
     let session = serde_json::json!({"profile": null, "session": "work", "isolated": false});
     store.put(SESSION_KIND, &entry, &session).unwrap();
-    seals.after_write(&store, SESSION_KIND, &entry, None, true, false);
+    seals.after_write(
+        &store,
+        SESSION_KIND,
+        &entry,
+        None,
+        Some(&session),
+        true,
+        false,
+    );
     setup.gate.hold_pane(2, entry.clone());
     assert!(!setup.gate.is_isolated(2), "sealed and open: reachable");
     place.lock();
@@ -1291,7 +1299,15 @@ async fn a_pane_whose_entry_was_made_reachable_by_hand_stays_kept_back() {
     let entry = Store::new_id().unwrap();
     let isolated = serde_json::json!({"profile": null, "session": "work", "isolated": true});
     store.put(SESSION_KIND, &entry, &isolated).unwrap();
-    seals.after_write(&store, SESSION_KIND, &entry, None, false, false);
+    seals.after_write(
+        &store,
+        SESSION_KIND,
+        &entry,
+        None,
+        Some(&isolated),
+        false,
+        false,
+    );
     // Somebody lifts the mark in the file.
     let lifted = serde_json::json!({"profile": null, "session": "work", "isolated": false});
     store.put(SESSION_KIND, &entry, &lifted).unwrap();

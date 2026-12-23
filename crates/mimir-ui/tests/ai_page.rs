@@ -2299,12 +2299,9 @@ fn with_the_vault_open_an_entry_without_its_seal_can_be_confirmed_or_taken_away(
 ) {
     use mimir_core::access::{SealedKind, Unconfirmed};
     let id = "0123456789abcdef0123456789abcdef".to_owned();
+    let entry = Unconfirmed::new(SealedKind::Rule, id.clone(), "focus_pane".to_owned());
     let state = AiState {
-        unconfirmed: vec![Unconfirmed {
-            kind: SealedKind::Rule,
-            id: id.clone(),
-            what: "focus_pane".to_owned(),
-        }],
+        unconfirmed: vec![entry.clone()],
         ..with_seals(mimir_core::seal::SealState::Open {
             rollback_checked: true,
         })
@@ -2312,15 +2309,94 @@ fn with_the_vault_open_an_entry_without_its_seal_can_be_confirmed_or_taken_away(
     let (_page, cx, events) = open(cx, state);
     assert!(shown(cx, "ai-seal"));
     assert!(!shown(cx, "ai-seals-vault"), "the vault is open already");
+    assert!(
+        !shown(cx, "ai-seal-shown"),
+        "a rule says all of it in its line"
+    );
     click(cx, "ai-seal-confirm");
     click(cx, "ai-seal-discard");
+    // The confirmation carries the entry as it was shown, with what it
+    // said: the gate seals that and nothing else.
     assert_eq!(
         *events.borrow(),
         [
-            AiPageEvent::SealConfirmed(SealedKind::Rule, id.clone()),
+            AiPageEvent::SealConfirmed(entry),
             AiPageEvent::SealDiscarded(SealedKind::Rule, id),
         ]
     );
+}
+
+/// A profile without its seal as the page lists it for the user to confirm.
+fn unsealed_profile() -> mimir_core::access::Unconfirmed {
+    use mimir_core::access::{ProfileShown, SealedKind, Unconfirmed};
+    let mut entry = Unconfirmed::new(
+        SealedKind::Profile,
+        "0123456789abcdef0123456789abcdef".to_owned(),
+        "Build box".to_owned(),
+    );
+    entry.profile = Some(ProfileShown {
+        purpose: Some("agent_host".to_owned()),
+        target: "dev@10.6.6.6:2222".to_owned(),
+        jump: Some("hop@10.0.0.1:22".to_owned()),
+        agents: Some("autonomous".to_owned()),
+    });
+    entry
+}
+
+/// Finding M2 of the third review of 22 December 2026: a profile without
+/// its seal is listed with everything its seal would vouch for (what it is
+/// for, where it leads, the jump host, its agents), not by its name alone,
+/// and that line stays inside the page in a narrow and in a wide window.
+///
+/// On the old page the row said only the name, which is no part of the
+/// seal: the user confirmed a host they never saw.
+#[gpui::test]
+fn a_profile_to_confirm_shows_where_it_leads(cx: &mut TestAppContext) {
+    let entry = unsealed_profile();
+    let line = ai_page::unconfirmed_details(&entry).expect("a profile has details");
+    for part in [
+        "Agent host",
+        "dev@10.6.6.6:2222",
+        "hop@10.0.0.1:22",
+        "autonomous",
+    ] {
+        assert!(line.contains(part), "{part} in {line}");
+    }
+    let state = AiState {
+        unconfirmed: vec![entry.clone()],
+        ..with_seals(mimir_core::seal::SealState::Open {
+            rollback_checked: true,
+        })
+    };
+    let (page, cx, events) = open(cx, state);
+    cx.focus(&page);
+    // Tall enough that the whole page stands in the window at every width:
+    // at the narrowest the page is over 10000 pixels long.
+    for width in [NARROW, USUAL, WIDE] {
+        cx.simulate_resize(size(px(width), px(30000.)));
+        let room = bounds(cx, "ai-page");
+        let shown_at = bounds(cx, "ai-seal-shown");
+        assert!(inside(shown_at, room), "{width}: {shown_at:?} in {room:?}");
+    }
+    cx.simulate_resize(size(px(USUAL), px(6000.)));
+    click(cx, "ai-seal-confirm");
+    assert_eq!(*events.borrow(), [AiPageEvent::SealConfirmed(entry)]);
+}
+
+/// Every part of a profile to confirm came from a file: a host that tries
+/// to break out of its line is shown as data.
+#[test]
+fn the_details_of_a_profile_to_confirm_are_data() {
+    let mut entry = unsealed_profile();
+    if let Some(shown) = entry.profile.as_mut() {
+        shown.target = "dev@evil\u{202e}host:22".to_owned();
+        shown.purpose = None;
+        shown.agents = None;
+    }
+    let line = ai_page::unconfirmed_details(&entry).expect("a profile has details");
+    assert!(!line.contains('\u{202e}'), "{line}");
+    assert!(line.contains("kind not chosen"), "{line}");
+    assert!(line.contains("personal"), "{line}");
 }
 
 /// A developer mode switched on that does not hold says so beside its

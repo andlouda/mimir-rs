@@ -391,6 +391,7 @@ impl Mimir {
             // Wide enough for the longest line a test reads back.
             columns: 250,
             rows: 30,
+            for_client: false,
         };
         let Response::PaneOpened { pane } = self.request(request).await else {
             panic!("no pane");

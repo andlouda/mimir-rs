@@ -44,6 +44,17 @@
 //!   sealed. Nothing is written for that reading: the stored entries stay as
 //!   they are, so that opening the vault gives back exactly what was kept.
 //!
+//! - **Checked and used from one read.** What grants is only ever read
+//!   through [`Reading::entry`] or [`Reading::entries`]: each entry is read
+//!   from the disk once, its seal is checked over exactly that value, and
+//!   whatever is used of it is parsed from the same value ([`Verified`]). A
+//!   file changed between a check and a use cannot slip in, because there
+//!   is no second read. Sealing works the same way round: the window seals
+//!   the value it has just written ([`Seals::seal_written`],
+//!   [`Seals::after_write`]) or the value the user saw on the page "AI"
+//!   (`crate::access::Gate::confirm`), never what is on the disk a moment
+//!   later.
+//!
 //! There is no tool of the control interface that seals, confirms or
 //! removes a seal, and there must never be one: a client could grant itself
 //! rights with it.
@@ -55,13 +66,14 @@ use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use crate::secrets::{HeldCopy, Layout, Secret, SecretId, SecretSource, Vault, VaultState};
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 use crate::vault_seen::VaultSeen;
 
 /// The name of the key of the seals in the vault.
@@ -446,18 +458,6 @@ impl Opened {
         bool::from(made.as_slice().ct_eq(kept.as_slice()))
     }
 
-    /// Whether the entry `id` of `kind`, as it stands in the store now,
-    /// carries its seal: it is there, not deleted, and its content fits.
-    pub fn entry_holds(&self, store: &Store, kind: &str, id: &str) -> bool {
-        match store.get::<Value>(kind, id) {
-            Ok(Some(entry)) => entry
-                .value
-                .as_ref()
-                .is_some_and(|value| self.holds(kind, id, value)),
-            _ => false,
-        }
-    }
-
     /// Whether the index holds a seal for this entry at all.
     pub fn has_seal(&self, kind: &str, id: &str) -> bool {
         self.index
@@ -524,16 +524,138 @@ pub enum Reading {
     Open(Arc<Opened>),
 }
 
+impl Reading {
+    /// Whether this value of the entry `id` of `kind` counts under this
+    /// reading: without a vault always, while the seals cannot be checked
+    /// never, with the vault open only if it carries its seal.
+    fn counts(&self, kind: &str, id: &str, value: &Value) -> bool {
+        match self {
+            Reading::Unsealed => true,
+            Reading::Withheld(_) => false,
+            Reading::Open(opened) => opened.holds(kind, id, value),
+        }
+    }
+
+    /// The live entry `id` of `kind`, read from the disk once, with whether
+    /// it counts ([`Verified`]). `Ok(None)` if there is no live entry of
+    /// this id (never there, or deleted); `Err` as the store says (also for
+    /// an id that is no id).
+    pub fn entry(
+        &self,
+        store: &Store,
+        kind: &str,
+        id: &str,
+    ) -> Result<Option<Verified>, StoreError> {
+        let Some(entry) = store.get::<Value>(kind, id)? else {
+            return Ok(None);
+        };
+        let Some(value) = entry.value else {
+            return Ok(None);
+        };
+        let counts = self.counts(kind, &entry.id, &value);
+        Ok(Some(Verified {
+            kind: kind.to_owned(),
+            id: entry.id,
+            modified: entry.modified,
+            device: entry.device,
+            value,
+            counts,
+        }))
+    }
+
+    /// Every live entry of `kind`, each read from the disk once, with
+    /// whether it counts ([`Verified`]). Files that are no entries are left
+    /// out, and so are deleted entries.
+    pub fn entries(&self, store: &Store, kind: &str) -> Result<Vec<Verified>, StoreError> {
+        let listing = store.list::<Value>(kind)?;
+        Ok(listing
+            .entries
+            .into_iter()
+            .filter_map(|entry| {
+                let value = entry.value?;
+                let counts = self.counts(kind, &entry.id, &value);
+                Some(Verified {
+                    kind: kind.to_owned(),
+                    id: entry.id,
+                    modified: entry.modified,
+                    device: entry.device,
+                    value,
+                    counts,
+                })
+            })
+            .collect())
+    }
+}
+
+/// One entry of the store as it was read once, and whether it counts under
+/// the reading of the seals it was read with: its seal was checked over
+/// exactly [`Verified::value`], and everything used of the entry is parsed
+/// from that value ([`Verified::parse`]). Only [`Reading::entry`] and
+/// [`Reading::entries`] make one, so that a check and a use can never read
+/// the disk twice (finding M1 of the third review of 22 December 2026).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Verified {
+    kind: String,
+    id: String,
+    modified: u64,
+    device: String,
+    value: Value,
+    counts: bool,
+}
+
+impl Verified {
+    /// The kind of the entry.
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    /// The id of the entry.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// When it was last changed, as its entry says.
+    pub fn modified(&self) -> u64 {
+        self.modified
+    }
+
+    /// The device that changed it last, as its entry says.
+    pub fn device(&self) -> &str {
+        &self.device
+    }
+
+    /// The value as it was read: data, from a file anybody of the user's
+    /// could have written.
+    pub fn value(&self) -> &Value {
+        &self.value
+    }
+
+    /// Whether it counts: no vault, or its seal fits [`Verified::value`].
+    pub fn counts(&self) -> bool {
+        self.counts
+    }
+
+    /// The value as a `T`; `None` if it is none.
+    pub fn parse<T: DeserializeOwned>(&self) -> Option<T> {
+        serde_json::from_value(self.value.clone()).ok()
+    }
+}
+
 /// Something the window wrote while the vault was locked, to be done to the
 /// index as soon as it is open in this run.
 enum Pending {
-    /// Seal this content of the entry, if the store still holds it then.
+    /// Seal this content of the entry, if the store still holds it then
+    /// and the rule of [`Seals::after_write`] allows it under the index
+    /// as it reads at the opening.
     Seal {
         store: Arc<Store>,
         kind: String,
         id: String,
         content: Value,
-        lineage: bool,
+        /// The sealed part of what the entry held before the write.
+        before: Option<Value>,
+        grants: bool,
+        user_edit: bool,
     },
     /// Drop the seal of the entry.
     Drop { kind: String, id: String },
@@ -734,21 +856,20 @@ impl Seals {
         lock(&inner.remembered).clone()
     }
 
-    /// Seals the entry `id` of `kind` as it stands in the store now, as the
-    /// user's word in the window, in the place of its seal before. `true`
-    /// if it is sealed now; `false` if there is no vault, it is not open,
-    /// the entry is not there or the index cannot be written. Nothing waits
-    /// for a later opening: whoever calls this while the vault is locked
-    /// refuses the change instead (`docs/SPEC.md`).
-    pub fn seal_entry(&self, store: &Store, kind: &str, id: &str) -> bool {
-        let value = match store.get::<Value>(kind, id) {
-            Ok(Some(entry)) => entry.value,
-            _ => None,
-        };
-        match value {
-            Some(value) => self.seal(kind, id, &value, true),
-            None => false,
-        }
+    /// Seals `content` as the entry `id` of `kind`, as the user's word in
+    /// the window, in the place of its seal before: the value the window
+    /// has just written, or the one the user saw and confirmed on the page
+    /// "AI". Never a value read back from the store for it: the file may
+    /// have changed in between, and that change would get the seal
+    /// (finding M2 of the third review). If the file differs from
+    /// `content`, its seal does not fit it, and it counts for nothing.
+    ///
+    /// `true` if it is sealed now; `false` if there is no vault, it is not
+    /// open or the index cannot be written. Nothing waits for a later
+    /// opening: whoever calls this while the vault is locked refuses the
+    /// change instead (`docs/SPEC.md`).
+    pub fn seal_written(&self, kind: &str, id: &str, content: &Value) -> bool {
+        self.seal(kind, id, content, true)
     }
 
     /// Seals this content of the entry `id` of `kind`.
@@ -805,81 +926,77 @@ impl Seals {
     /// The seal of an entry the window writes now from its own state (a
     /// remembered session, a profile the user saved), called right after
     /// the write. `before` is the content the entry had (`None` for a new
-    /// entry); `grants` says whether the content written now grants or
-    /// hides nothing less than the restrictive reading (a session that is
-    /// not isolated, a profile that is no server); `user_edit` that the
-    /// user typed or chose the sealed part of it now.
+    /// entry); `after` the content the window has just written (`None`: it
+    /// deleted the entry). The seal is made over `after` as the window
+    /// wrote it, never over what the store holds a moment later. `grants`
+    /// says whether the content written now grants or hides nothing less
+    /// than the restrictive reading (a session that is not isolated, a
+    /// profile that is no server); `user_edit` that the user typed or chose
+    /// the sealed part of it now.
     ///
     /// The rule (`docs/SPEC.md`): what grants is sealed only if the entry
-    /// is new, the user chose it now, or the content before carried its
-    /// seal and that seal was the user's word ([`SealRecord::lineage`]).
-    /// So no write of the window turns a content nobody sealed into one
-    /// with a seal on the way, also not through a step that grants nothing
-    /// (an isolation of a pane the window lifts again by itself). What
-    /// grants nothing is sealed always, so that an older version that
-    /// granted cannot be put back. A write that leaves the sealed part as
-    /// it was changes nothing. With the vault locked the same is done at
-    /// its next opening in this run, from what is known now.
+    /// is new, or the content before carried its seal and either the user
+    /// chose the change now or that seal was the user's word
+    /// ([`SealRecord::lineage`]). An edit of the user's over a content that
+    /// does not carry its seal is no word for the rest of it: a field
+    /// changed by hand beside the one the user typed would get the seal
+    /// with it (finding M3 of the third review). Such an entry is left
+    /// without a seal, and the page "AI" lists it with everything it says,
+    /// for the user to confirm. So no write of the window turns a content
+    /// nobody sealed into one with a seal on the way, also not through a
+    /// step that grants nothing (an isolation of a pane the window lifts
+    /// again by itself). What grants nothing is sealed always, so that an
+    /// older version that granted cannot be put back. A write that leaves
+    /// the sealed part as it was changes nothing. With the vault locked the
+    /// same is decided at its next opening in this run, under the index as
+    /// it reads then.
+    #[allow(clippy::too_many_arguments)]
     pub fn after_write(
         &self,
         store: &Arc<Store>,
         kind: &str,
         id: &str,
         before: Option<&Value>,
+        after: Option<&Value>,
         grants: bool,
         user_edit: bool,
     ) {
         let Some(inner) = self.inner.as_ref() else {
             return;
         };
-        let content = match store.get::<Value>(kind, id) {
-            Ok(Some(entry)) => entry.value,
-            _ => None,
-        };
-        let Some(content) = content else {
+        let Some(content) = after else {
             self.dropped(kind, id);
             return;
         };
         // The part the seal is made over did not change: the seal it had
         // (or that it had none) stays as it is.
         if before
-            .is_some_and(|before| sealed_content(kind, before) == sealed_content(kind, &content))
+            .is_some_and(|before| sealed_content(kind, before) == sealed_content(kind, content))
         {
             return;
         }
         match self.reading() {
             Reading::Unsealed => {}
             Reading::Open(opened) => {
-                let lineage = user_edit
-                    || before.is_none_or(|before| {
-                        opened.holds(kind, id, before) && opened.lineage(kind, id)
-                    });
+                let lineage = may_follow(&opened, kind, id, before, user_edit);
                 if grants && !lineage {
                     let _ = self.unseal(kind, id);
                 } else {
-                    let _ = self.seal(kind, id, &content, lineage);
+                    let _ = self.seal(kind, id, content, lineage);
                 }
             }
             Reading::Withheld(_) => {
                 // Whether the content before carried its seal cannot be
-                // told now: only a new entry or the user's own choice keeps
-                // its lineage.
-                let lineage = user_edit || before.is_none();
-                let item = if grants && !lineage {
-                    Pending::Drop {
-                        kind: kind.to_owned(),
-                        id: id.to_owned(),
-                    }
-                } else {
-                    Pending::Seal {
-                        store: store.clone(),
-                        kind: kind.to_owned(),
-                        id: id.to_owned(),
-                        content: sealed_content(kind, &content),
-                        lineage,
-                    }
-                };
-                lock(&inner.pending).push(item);
+                // told now: decided at the opening, from what is known now.
+                lock(&inner.pending).push(Pending::Seal {
+                    store: store.clone(),
+                    kind: kind.to_owned(),
+                    id: id.to_owned(),
+                    content: sealed_content(kind, content),
+                    before: before.map(|before| sealed_content(kind, before)),
+                    grants,
+                    user_edit,
+                });
             }
         }
     }
@@ -939,9 +1056,16 @@ fn apply(opened: &mut Opened, item: &Pending) {
             kind,
             id,
             content,
-            lineage,
+            before,
+            grants,
+            user_edit,
         } => {
             let place = (kind.clone(), id.clone());
+            let lineage = may_follow(opened, kind, id, before.as_ref(), *user_edit);
+            if *grants && !lineage {
+                opened.index.seals.remove(&place);
+                return;
+            }
             // Only what the store still holds as it was written: a file
             // changed meanwhile is not sealed, and loses the seal it had.
             let same = matches!(
@@ -959,11 +1083,30 @@ fn apply(opened: &mut Opened, item: &Pending) {
                 kind: kind.clone(),
                 id: id.clone(),
                 mac: hex(mac(&opened.key, kind, id, content).as_slice()),
-                lineage: *lineage,
+                lineage,
                 kept: (kind == PATTERN_KIND).then(|| content.clone()),
             };
             opened.index.seals.insert(place, record);
         }
+    }
+}
+
+/// Whether a content written now may carry a seal that a content granting
+/// may follow ([`SealRecord::lineage`]): a new entry, or one whose content
+/// before carried its seal and either the user chose the change now or
+/// that seal was the user's word. The user's edit counts only over a
+/// content that carried its seal: the rest of a content nobody sealed is
+/// not the user's word (finding M3 of the third review).
+fn may_follow(
+    opened: &Opened,
+    kind: &str,
+    id: &str,
+    before: Option<&Value>,
+    user_edit: bool,
+) -> bool {
+    match before {
+        None => true,
+        Some(before) => opened.holds(kind, id, before) && (user_edit || opened.lineage(kind, id)),
     }
 }
 

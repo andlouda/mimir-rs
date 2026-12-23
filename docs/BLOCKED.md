@@ -1526,3 +1526,49 @@ Neue Tests (jeder scheitert auf dem alten Code):
 - `mimir-ui/tests/vault_page.rs::a_directory_of_the_vault_mimir_does_not_use_is_said_as_such` und `a_new_master_password_says_that_old_copies_still_open`.
 
 Zu beachten beim Testen: Das Formular "Zugang entfernen" ist um einen Absatz länger; Tests, die dort auf `vault-remove-yes` klicken, in kleinen Fenstern (1000×650) könnten ihn außerhalb des Sichtbaren finden.
+
+## Dritte Prüfung, M1–M3, L6 (22. Dezember 2026): Prüfen und Benutzen, Bestätigen und Zeigen
+
+Befunde der unabhängigen Prüfung (Angreifer oder Agent mit Schreibrecht auf Mimirs Dateien, ohne den Tresor):
+
+- **M1:** Siegel bei einem Lesen geprüft, Inhalt aus einem anderen benutzt: `rules()` las die Liste und prüfte jedes Siegel mit einem zweiten Lesen (`Opened::entry_holds`); ebenso der Entwicklermodus und die Stellung eines Profils (`purpose_in` und danach `entry_holds`). Das Pane für `connect_profile` öffnete der Kern mit einem dritten Lesen (`Profiles::get`), das gar kein Siegel prüft.
+- **M2:** "Bestätigen" auf der Seite "KI" versiegelte, was beim Klick auf der Platte stand (`Seals::seal_entry`), und die Seite zeigte nur einen Namen.
+- **M3:** Speicherte der Nutzer an einem versiegelten Profil, dessen Host jemand von Hand geändert hatte, eine Änderung eines anderen versiegelten Felds, versiegelte Mimir den geänderten Host mit (`user_edit` galt für den ganzen Inhalt).
+- **L6:** `list_profiles` nannte Clients den rohen Zweck auch unversiegelter Profile.
+
+**Ursache (eine Klasse):** Zwischen Prüfen und Benutzen, und zwischen Zeigen und Versiegeln, wurde die Platte ein zweites Mal gelesen. Mimir nahm, was dann dastand.
+
+**Entscheidungen (nach "Sicherheit zuerst"):**
+
+1. **Ein Lesen, ein Wert** (`seal::Verified`): Nur `Reading::entry` und `Reading::entries` lesen Rechte-Einträge; sie prüfen das Siegel über genau den gelesenen Wert, und alles Benutzte wird daraus gelesen (`Verified::parse`). `Opened::entry_holds` ist entfernt, damit es keinen Weg mehr gibt, ein Siegel mit einem eigenen Lesen zu prüfen. Umgestellt: `Gate::rules`, `rules_as_left`, `developer`, `unconfirmed`, `standing` (über `profiles::for_clients`, ersetzt `purpose_in`), `session_released`.
+2. **Das Pane eines Clients nur mit dem geprüften Profil:** `Request::OpenSshPane` hat ein neues Feld `for_client` (fehlt es, ist es aus; die Nachricht bleibt sonst gleich). Das Fenster setzt es bei `connect_profile` und `open_host_session` eines Clients; der Kern liest das Profil dann mit `Profiles::get_for_client` (ein Lesen, kein Server, Siegel passt) und öffnet genau dieses. Sonst Fehler `Invalid` mit `NOT_FOR_CLIENTS`. Die Panes des Nutzers bleiben, wie sie waren (`Profiles::get`): sein eigenes Verbinden braucht kein Siegel.
+3. **Versiegelt wird, was geschrieben wurde:** `Seals::seal_entry` (las die Platte) ist ersetzt durch `Seals::seal_written` (versiegelt den übergebenen Wert). `Seals::after_write` bekommt den geschriebenen Wert (`after`) und liest nichts zurück. So auch `set_developer`, `add_rule`, `add_own_pattern` und `discard`.
+4. **Bestätigt wird, was gezeigt wurde:** `Unconfirmed` trägt den versiegelbaren Inhalt (privat, aus demselben Lesen) und bei Profilen `ProfileShown` (Zweck, `Benutzer@Host:Port`, Sprung-Host, Agenten). Die Seite zeigt das unter dem Namen (eine kurze Zeile, drei neue Texte `ai.seal_shown_*`) und schickt beim Bestätigen den gezeigten Eintrag (`AiPageEvent::SealConfirmed(Unconfirmed)`). `Gate::confirm(&Unconfirmed)` listet neu und versiegelt nur, wenn der Eintrag jetzt genau diesen Inhalt hat, und dann diesen Inhalt. Statt eines Hashes geht der Inhalt selbst mit: Er bleibt im Prozess, und ein Vergleich des ganzen Werts ist strenger als einer seines Hashes.
+5. **Ein Wort des Nutzers nur über Versiegeltes:** In `Seals::after_write` (und beim nächsten Öffnen für das, was bei gesperrtem Tresor wartete) zählt `user_edit` nur, wenn der Inhalt davor sein Siegel trug (`may_follow`). Sonst bleibt der Eintrag ohne Siegel und steht auf der Seite "KI". Das Speichern selbst wird nicht abgelehnt: Der Nutzer hat gespeichert, was er wollte; nur das Recht wartet auf seine Bestätigung. Die Seite SSH sagt dazu noch nichts (siehe Offen).
+6. **L6:** Das Tor ersetzt in der Antwort auf `list_profiles` den Zweck jedes Profils, das für Clients nicht erreichbar ist, durch "Server" (`Gate::purposes_for_clients`).
+
+**Dieselbe Klasse, gesucht:**
+
+- Muster (`read_patterns`): kein Recht, nur strenger; das Siegel hält die Wörter selbst. Nicht geändert.
+- Weiterleitungen und Sitzungslisten eines Clients (`AddForward`, `ListHostSessions`, `EndHostSession`) laufen über eine bestehende Verbindung des Profils; der Kern liest dafür kein Profil. Die Verbindung entstand beim letzten Öffnen eines Panes aus dem damals gelesenen Profil (der Kern baut sie neu, wenn sich der Weg ändert). **Rest:** Öffnet der Nutzer selbst ein Pane eines von Hand umgelenkten (also unversiegelten) Profils und legt der Angreifer danach die versiegelte Fassung zurück, gilt das Profil für Clients wieder als erreichbar, und eine Weiterleitung eines Clients liefe über die Verbindung zum umgelenkten Host. Vorschlag: Der Kern merkt sich an jeder Verbindung, ob sie aus einem für Clients geprüften Profil entstand, und lehnt Weiterleitungen und Sitzungen für Clients sonst ab. Nicht gebaut (braucht ein Feld an weiteren Anfragen).
+- Die Aufzeichnung der Agenten (`record_seal.rs`) ist kein Rechte-Eintrag; nicht Teil dieses Auftrags.
+- `Seals::after_write` bei gesperrtem Tresor: entschied vorher beim Schreiben ("`user_edit` oder neu" genügte); jetzt beim Öffnen mit dem Index, wie er dann gelesen wird.
+
+**Geänderte bestehende Tests:**
+
+- `crates/mimir-core/tests/seals.rs`: alle Aufrufe von `gate.confirm(kind, id)` gehen über die neue Hilfe `confirm_listed` (drückt "Bestätigen" an der gelisteten Zeile); alle Aufrufe von `after_write` geben den geschriebenen Wert mit.
+- `crates/mimir-core/tests/access.rs`: zwei Aufrufe von `after_write` mit dem geschriebenen Wert.
+- `crates/mimir-core/src/profiles.rs` (Einheitstests): die Hilfe `sealed` liest über `Reading::entry`.
+- `crates/mimir-ui/tests/ai_page.rs`: `with_the_vault_open_an_entry_without_its_seal_can_be_confirmed_or_taken_away` baut den Eintrag mit `Unconfirmed::new` und erwartet `SealConfirmed(entry)`.
+- Alle Stellen, die `Request::OpenSshPane` bauen (Kern-, Fenster- und Protokolltests), nennen `for_client: false`; die fünf Tests in `crates/mimir-ui/tests/workspace.rs`, in denen ein Client verbindet oder eine Sitzung öffnet, erwarten `for_client: true`.
+
+**Neue Tests** (noch nicht gebaut und nicht ausgeführt; Bauen und Prüfen in der Hauptkopie): in `crates/mimir-core/src/profiles.rs` M3 (Bearbeitung über manipuliertem Profil bleibt unversiegelt), Gegenprobe (über versiegeltem Profil versiegelt), M1 (`get_for_client` lehnt die nach der Prüfung geänderte Datei ab); in `crates/mimir-core/tests/seals.rs` M2 (Bestätigen nach Änderung der Datei versiegelt nichts und loggt nichts; Änderung nach dem Bestätigen trägt kein Siegel), L6 (Client hört "Server" bis zur Bestätigung), M1-Struktur (`Verified` bleibt der geprüfte Wert); in `crates/mimir-ui/tests/ai_page.rs` die Zeile eines Profils (zeigt Zweck, Ziel, Sprung-Host, Agenten; bleibt schmal und breit in der Seite; Bestätigen trägt den Inhalt) und die Zeile als Daten; in `crates/mimir-proto/tests/wire_format.rs` `for_client` auf der Leitung.
+
+**Offen:**
+
+- Die Seite SSH sagt nach dem Speichern eines Profils, das so ohne Siegel bleibt, noch nicht, dass es auf der Seite "KI" auf Bestätigung wartet. Vorschlag: ein Satz in der Meldung nach dem Speichern, wenn `Gate::unconfirmed` das Profil danach listet.
+- Bei einer gemerkten Sitzung zeigt die Zeile nur den Namen der Sitzung; das Profil, zu dem sie gehört, steht im Namen (`mimir-<Profil>-…`) und ist über das Siegel des Profils selbst gesichert.
+
+### M1–M3, L6 der dritten Prüfung: Übernahme durch den Lead (23. Dezember 2026)
+
+Beim Übernehmen geändert: Die Zeile, die zeigt, was ein Siegel verbürgen würde (`ai-seal-shown`), stand neben den Knöpfen und war im schmalen Fenster (240 px) nur 54 px breit, ein Wort je Zeile; jetzt steht sie unter Name und Knöpfen über die ganze Breite. Der neue Test `ai_page.rs::a_profile_to_confirm_shows_where_it_leads` prüfte in einem 6000 px hohen Fenster, die Seite ist bei 240 px aber über 10000 px lang; jetzt 30000 px, damit die Prüfung "steht in der Seite" etwas über die Breite sagt. Die neuen Tests brauchen neue Schnittstellen (`Verified`, `Unconfirmed` mit Inhalt) und übersetzen auf dem alten Code nicht; nicht dort laufen gesehen.
