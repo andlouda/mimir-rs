@@ -396,6 +396,7 @@ mod tests {
             crate::record::KEY_ORPHANED_WORD,
             "vault_seals_unreadable",
             "vault_gone_confirmed",
+            "vault_deletions_taken_in",
         ];
         for tool in tools {
             log.record(&vault_entry(tool)).unwrap();

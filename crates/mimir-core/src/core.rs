@@ -657,6 +657,16 @@ impl Core {
                     let _ = log.record(&crate::vault_lock::vault_entry("vault_master_wrong"));
                 }
             }));
+            // Every taking in of deletions made while the vault was
+            // locked: their files are gone then, and somebody who can
+            // write the files could have left the notes (finding L1 of the
+            // second review of the vault).
+            let log = hook_log.clone();
+            vault.when_deletions_are_taken_in(Box::new(move || {
+                if let Some(log) = &log {
+                    let _ = log.record(&crate::vault_lock::vault_entry(DELETIONS_TAKEN_IN));
+                }
+            }));
         }
         // After how long without use the vault locks itself: the user's
         // setting, 30 minutes where there is none (decision D2).
@@ -971,6 +981,11 @@ fn confirm_vault_gone(
     }
     Response::Done
 }
+
+/// The word of the entry written when the vault takes in deletions made
+/// while it was locked ([`Vault::when_deletions_are_taken_in`]); one of
+/// `crate::audit::VAULT_ACTIONS`.
+const DELETIONS_TAKEN_IN: &str = "vault_deletions_taken_in";
 
 fn stopped() -> Response {
     error(ErrorCode::Stopped, "the core has stopped")
@@ -4631,7 +4646,13 @@ fn vault_refusal(failure: SecretError) -> Response {
         SecretError::PlaceRefused => ErrorCode::VaultPlaceRefused,
         SecretError::NoHardLinks => ErrorCode::NoHardLinks,
         SecretError::KeyringLocked => ErrorCode::Locked,
-        SecretError::Damaged
+        // The vault locked itself: what the client asks next is an
+        // opening, with the ways of the head on disk.
+        SecretError::NewKeyUnproved => ErrorCode::Locked,
+        // Another window holds the vault; nothing was changed, and the
+        // fixed words say so.
+        SecretError::Busy
+        | SecretError::Damaged
         | SecretError::Io(_)
         | SecretError::NoSuchSource
         | SecretError::KeyringMissing

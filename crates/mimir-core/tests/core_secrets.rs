@@ -1752,3 +1752,104 @@ fn the_settings_of_a_core_say_of_the_hardware_key_only_whether_there_is_one() {
     let without = format!("{:?}", CoreOptions::default());
     assert!(without.contains("hardware_key: false"), "{without}");
 }
+
+/// How many secrets the writing core stores, and how many new keys the
+/// other core gives the vault meanwhile, in the test below.
+const STORED: usize = 9;
+const NEW_KEYS: usize = 3;
+
+/// Finding M4 of the second review of the vault: two cores (two windows)
+/// on one vault. One stores secrets, locking and opening the vault now and
+/// then (an opening tidies what new keys left behind); the other gives the
+/// vault a new key, again and again, by "changing" the master password to
+/// itself. Before, nothing kept the two apart: one wrote its index over the
+/// new head of the other, or tidied away the secrets of a new key it had
+/// not seen, and the one with the old key in memory called every secret
+/// damaged. Now each turn at the vault holds a lock on its directory, and
+/// a core whose key was replaced is locked and opens again.
+///
+/// Afterwards, and after every new key, every secret that was stored reads
+/// back as it was, and the index and the files agree: nothing is missing,
+/// rolled back or foreign.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_cores_on_one_vault_lose_no_secret_while_one_gives_it_new_keys() {
+    use mimir_core::askpass::secret_id;
+    use mimir_core::secrets::{Secret, SecretSource, Vault};
+    use std::sync::{Arc, Mutex};
+
+    let directory = tempfile::tempdir().unwrap();
+    let place = directory.path().join("vault");
+    let writer = start(&directory.path().join("writer"), Some(&place));
+    let changer = start(&directory.path().join("changer"), Some(&place));
+    assert_eq!(ask(&writer, set_up()).await, Response::Done);
+    let unlock = || Request::UnlockVault {
+        master: text(MASTER),
+    };
+    assert_eq!(ask(&changer, unlock()).await, Response::Done);
+    let mut profiles = Vec::new();
+    for number in 0..STORED {
+        profiles.push(saved(&writer, &format!("Box {number}")).await);
+    }
+
+    // What was stored, as the writer heard it: the name and the value.
+    let stored: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    // Every stored secret reads back, and index and files agree.
+    let check = |stored: &[(String, String)]| {
+        let vault = Vault::open(&place);
+        let master = Secret::new(MASTER.as_bytes().to_vec());
+        vault.unlock(&master).unwrap();
+        let found = vault.findings().unwrap();
+        assert!(found.is_clean(), "{found:?}");
+        assert!(found.foreign.is_empty(), "{found:?}");
+        for (profile, value) in stored {
+            let id = secret_id(profile, SecretSlot::Login).unwrap();
+            let back = vault.get(&id).unwrap().expect("a stored secret is there");
+            assert_eq!(back.expose(), value.as_bytes(), "{profile}");
+        }
+    };
+
+    let writes = async {
+        for (number, profile) in profiles.iter().enumerate() {
+            // gitleaks:allow (test dummy, not a key)
+            let value = format!("not-a-real-password-{number}");
+            let store = Request::StoreSecret {
+                profile: profile.id.clone(),
+                slot: SecretSlot::Login,
+                secret: text(&value),
+            };
+            let mut tries = 0;
+            loop {
+                tries += 1;
+                assert!(tries <= 2 * NEW_KEYS + 2, "secret {number} never stored");
+                let answer = ask(&writer, store.clone()).await;
+                if answer == Response::Done {
+                    break;
+                }
+                // The other core gave the vault a new key: the old one in
+                // memory opens nothing, and this core locked its vault.
+                assert!(is_error(&answer, ErrorCode::Locked), "{answer:?}");
+                assert_eq!(ask(&writer, unlock()).await, Response::Done);
+            }
+            stored.lock().unwrap().push((profile.id.clone(), value));
+            if number % 3 == 2 {
+                lock(&writer).await;
+                assert_eq!(ask(&writer, unlock()).await, Response::Done);
+            }
+        }
+    };
+    let new_keys = async {
+        for _ in 0..NEW_KEYS {
+            let answer = ask(&changer, change(MASTER, MASTER)).await;
+            assert_eq!(answer, Response::Done);
+            let seen = stored.lock().unwrap().clone();
+            tokio::task::block_in_place(|| check(&seen));
+        }
+    };
+    tokio::join!(writes, new_keys);
+
+    let all = stored.lock().unwrap().clone();
+    assert_eq!(all.len(), STORED);
+    tokio::task::block_in_place(|| check(&all));
+    timeout(PATIENCE, writer.stop()).await.unwrap();
+    timeout(PATIENCE, changer.stop()).await.unwrap();
+}

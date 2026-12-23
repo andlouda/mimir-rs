@@ -867,7 +867,13 @@ fn a_write_that_broke_off_between_index_and_file_is_no_attack() {
         pending: Some(next),
         ..listed
     });
-    vault.write_index(&key, &head, &index).unwrap();
+    // Written as the vault writes it: with the lock on its directory.
+    {
+        let turn = vault.turn().unwrap();
+        vault
+            .write_index(turn.held().unwrap(), &key, &head, &index)
+            .unwrap();
+    }
     reads_all(&vault);
     assert!(vault.findings().unwrap().is_clean());
 
@@ -1353,4 +1359,463 @@ fn every_wrong_master_password_is_counted_and_told_by_whatever_way_it_came() {
     vault.keep_attempts(Attempts::default());
     vault.unlock(&secret(MASTER)).unwrap();
     assert_eq!(told.load(Ordering::SeqCst), 4);
+}
+
+// The second review of the vault: two runs of Mimir on one vault (M4),
+// notes of deletions (L1, L2), a new key that neither proves itself nor
+// can be undone (L3), and a vault on hardware keys alone (L4).
+
+#[test]
+fn a_second_vault_on_the_same_directory_waits_while_the_first_holds_it() {
+    let place = tempfile::tempdir().unwrap();
+    let first = Vault::open(place.path());
+    first.set_up(&secret(MASTER)).unwrap();
+    put_all(&first);
+    // Another run of Mimir: a vault of its own on the same directory.
+    let second = Arc::new(Vault::open(place.path()));
+    second.unlock(&secret(MASTER)).unwrap();
+
+    // The first holds its turn, as it does for as long as it writes a new
+    // key or reads the head it decides on.
+    let turn = first.turn().unwrap();
+    assert!(turn.held().is_ok());
+    let written = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let (second, written) = (second.clone(), written.clone());
+        std::thread::spawn(move || {
+            let (login, _) = kept().remove(0);
+            let put = second.put(&login, &secret("made-up-login-changed"));
+            written.store(true, Ordering::SeqCst);
+            put
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    // Before, the turn kept out only the threads of its own run: the
+    // second wrote its index at once, over whatever the first was about
+    // to write.
+    assert!(
+        !written.load(Ordering::SeqCst),
+        "the second run wrote while the first held the vault"
+    );
+    drop(turn);
+    writer.join().unwrap().unwrap();
+    assert!(written.load(Ordering::SeqCst));
+
+    // The first reads what the second wrote, and index and files agree.
+    let (login, _) = kept().remove(0);
+    assert_eq!(
+        first.get(&login).unwrap().unwrap().expose(),
+        b"made-up-login-changed"
+    );
+    assert!(first.findings().unwrap().is_clean());
+}
+
+#[test]
+fn a_run_whose_key_another_run_replaced_is_locked_and_opens_with_the_new_one() {
+    let place = tempfile::tempdir().unwrap();
+    let first = Vault::open(place.path());
+    first.set_up(&secret(MASTER)).unwrap();
+    put_all(&first);
+    let second = Vault::open(place.path());
+    second
+        .change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[])
+        .unwrap();
+
+    // The first still holds the old key, which opens nothing of the new
+    // vault. Before, it stayed open and called every secret damaged (and
+    // a removal of a way with it failed the same way).
+    let (login, value) = kept().remove(0);
+    assert_eq!(first.get(&login).map(|_| ()), Err(SecretError::Locked));
+    assert!(!first.is_open());
+    assert_eq!(first.put(&login, &secret(value)), Err(SecretError::Locked));
+    // Opened again, with the new master password, it has the new key.
+    first.unlock(&secret(NEW_MASTER)).unwrap();
+    reads_all(&first);
+    assert!(first.findings().unwrap().is_clean());
+}
+
+#[test]
+fn a_deletion_while_locked_that_is_taken_in_is_told() {
+    let place = tempfile::tempdir().unwrap();
+    let vault = Vault::open(place.path());
+    vault.set_up(&secret(MASTER)).unwrap();
+    put_all(&vault);
+    let told = Arc::new(AtomicUsize::new(0));
+    {
+        let told = told.clone();
+        vault.when_deletions_are_taken_in(Box::new(move || {
+            told.fetch_add(1, Ordering::SeqCst);
+        }));
+    }
+    let (jump, _) = kept().remove(1);
+
+    // Whoever can write the files leaves a note while the vault is
+    // locked: an empty file, as Mimir's own notes are.
+    vault.lock();
+    std::fs::write(place.path().join(ENTRIES).join(gone_note(&jump)), b"").unwrap();
+    vault.unlock(&secret(MASTER)).unwrap();
+    assert_eq!(
+        vault.findings().unwrap().deleted_while_locked,
+        vec![jump.clone()]
+    );
+    assert_eq!(told.load(Ordering::SeqCst), 0, "named, not taken in yet");
+
+    // The next write of the index takes it in: the file goes, and that is
+    // told (the core writes it into the log). Before, the finding was gone
+    // with that write and nothing said that a secret had been removed.
+    let (login, value) = kept().remove(0);
+    vault.put(&login, &secret(value)).unwrap();
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+    assert!(!place.path().join(ENTRIES).join(jump.file_name()).exists());
+    assert_eq!(vault.findings(), Ok(Findings::default()));
+    // Nothing more to take in: nothing more is told.
+    vault.put(&login, &secret(value)).unwrap();
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_note_that_does_not_go_refuses_a_new_write_of_its_secret() {
+    let place = tempfile::tempdir().unwrap();
+    let vault = Vault::open(place.path());
+    vault.set_up(&secret(MASTER)).unwrap();
+    put_all(&vault);
+    let (jump, _) = kept().remove(1);
+    let note = place.path().join(ENTRIES).join(gone_note(&jump));
+
+    // Something stands under the name of a note that no removal of a file
+    // takes away. (A note whose removal failed after it was taken in is
+    // the same: it stays where the next write of its secret meets it.)
+    std::fs::create_dir(&note).unwrap();
+    std::fs::write(note.join("inside"), b"").unwrap();
+    // Before, the write was taken and then read back as nothing: the note
+    // made it one deleted while locked, and a note that is a file had the
+    // next write of the index remove it.
+    assert!(matches!(
+        vault.put(&jump, &secret("made-up-jump-changed")),
+        Err(SecretError::Io(_))
+    ));
+
+    // Nothing of the refused write was written.
+    std::fs::remove_dir_all(&note).unwrap();
+    reads_all(&vault);
+    assert!(vault.findings().unwrap().is_clean());
+    // With nothing in the way the write is taken.
+    vault.put(&jump, &secret("made-up-jump-changed")).unwrap();
+    assert_eq!(
+        vault.get(&jump).unwrap().unwrap().expose(),
+        b"made-up-jump-changed"
+    );
+}
+
+#[test]
+fn a_new_key_that_neither_proves_itself_nor_can_be_undone_locks_the_vault() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Vault::open(&directory);
+    vault.set_up(&secret(MASTER)).unwrap();
+    put_all(&vault);
+
+    vault.fault.leave_unproved();
+    assert_eq!(
+        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[]),
+        Err(SecretError::NewKeyUnproved)
+    );
+    // Before, an error with the new head on disk and the old key in
+    // memory: the vault stayed open and called every secret damaged.
+    assert_eq!(vault.state(), VaultState::Locked);
+    let (login, _) = kept().remove(0);
+    assert_eq!(vault.get(&login).map(|_| ()), Err(SecretError::Locked));
+    // The backup of the old head is still beside the new one.
+    let left = beside_the_head(&directory);
+    assert!(left.iter().any(|name| name.ends_with(".old")), "{left:?}");
+
+    // What stands is the new vault (whole here: only its proof was made
+    // to fail), and the new master password opens it.
+    let next = Vault::open(&directory);
+    next.unlock(&secret(NEW_MASTER)).unwrap();
+    reads_all(&next);
+    assert!(next.findings().unwrap().is_clean());
+}
+
+/// A vault with the master password, two made-up keys and the secrets of
+/// the tests; the id of the way of the master password and the two keys.
+fn vault_with_two_keys(directory: &Path) -> (Vault, String, Way, Way) {
+    let vault = Vault::open(directory);
+    vault.set_up(&secret(MASTER)).unwrap();
+    put_all(&vault);
+    let first = add_key(&vault, 1);
+    let second = add_key(&vault, 2);
+    let password = vault.ways().unwrap()[0].id.clone();
+    assert_eq!(vault.ways().unwrap()[0].kind, WayKind::MasterPassword);
+    (vault, password, first, second)
+}
+
+#[test]
+fn a_vault_on_keys_alone_keeps_the_old_one_until_a_key_has_opened_the_new_one() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let (vault, password, first, _second) = vault_with_two_keys(&directory);
+
+    let answers = new_key_answers(&vault, Some(&password));
+    let proofs = Proofs {
+        master: None,
+        keys: &answers,
+    };
+    vault.remove_way(&password, &proofs).unwrap();
+    let new_entries = head_on_disk(&directory).entries_name().to_owned();
+    assert_ne!(new_entries, ENTRIES);
+    // Before, the old entries and the backup of the old head were gone as
+    // soon as the new vault had read back from memory's answers.
+    let left = beside_the_head(&directory);
+    assert!(left.contains(&ENTRIES.to_owned()), "{left:?}");
+    assert!(left.iter().any(|name| name.ends_with(".old")), "{left:?}");
+
+    // A key opens the new vault: now the old one goes.
+    vault.lock();
+    let question = vault.key_question(&first.id).unwrap();
+    vault.unlock_with_key(&first.id, &ask(&question)).unwrap();
+    reads_all(&vault);
+    assert_eq!(beside_the_head(&directory), [new_entries]);
+}
+
+#[test]
+fn keys_that_do_not_answer_again_as_they_did_for_a_new_key_lose_no_secret() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let (vault, password, first, second) = vault_with_two_keys(&directory);
+
+    // Both keys answered the new salts with what they will not answer
+    // again (as a key does that answers one way with its PIN and another
+    // without): the new vault proves itself all the same, from memory.
+    let answers: Vec<KeyAnswer> = vault
+        .questions_for_new_key(Some(&password))
+        .unwrap()
+        .into_iter()
+        .map(|(way, question)| KeyAnswer {
+            way: way.id,
+            answer: made_up_answer(0xEE, &question.salt),
+            salt: question.salt,
+        })
+        .collect();
+    let proofs = Proofs {
+        master: None,
+        keys: &answers,
+    };
+    vault.remove_way(&password, &proofs).unwrap();
+    vault.lock();
+    for way in [&first, &second] {
+        let question = vault.key_question(&way.id).unwrap();
+        assert_eq!(
+            vault.unlock_with_key(&way.id, &ask(&question)),
+            Err(SecretError::Wrong)
+        );
+    }
+
+    // The old vault is still there. Its head put back by hand, the keys
+    // open it with the salts they were asked before, and every secret is
+    // in it. Before, the old entries were removed with the new key, and
+    // every secret was lost.
+    let backup = beside_the_head(&directory)
+        .into_iter()
+        .find(|name| name.ends_with(".old"))
+        .expect("the backup of the old head");
+    std::fs::rename(directory.join(&backup), directory.join(HEAD)).unwrap();
+    let back = Vault::open(&directory);
+    let question = back.key_question(&first.id).unwrap();
+    back.unlock_with_key(&first.id, &ask(&question)).unwrap();
+    reads_all(&back);
+}
+
+// The second version of the lock on the directory (23 December 2026): no
+// Argon2id under the lock, a blocking wait with a bound, and a key made
+// for a head that changed before the lock is made anew.
+
+#[test]
+fn no_lock_on_the_directory_is_held_while_a_key_is_made_from_a_master_password() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Vault::open(&directory);
+    vault.set_up(&secret(MASTER)).unwrap();
+    put_all(&vault);
+    vault.lock();
+
+    // Just before each Argon2id, another run takes the lock on the
+    // directory and lets it go again. Before, the key was made with the
+    // lock held, and the other run waited for all of it (a new master
+    // password: two keys in a row).
+    let free = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let (directory, free) = (directory.clone(), free.clone());
+        vault.fault.when_deriving(move || {
+            let taken = VaultLock::take_within(&directory, Duration::from_millis(500));
+            free.lock().unwrap().push(matches!(taken, Ok(Some(_))));
+        });
+    }
+    vault.unlock(&secret(MASTER)).unwrap();
+    vault
+        .change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[])
+        .unwrap();
+    // One key to open; the old and the new master password to change it.
+    assert_eq!(*free.lock().unwrap(), [true, true, true]);
+
+    // And what was done under the lock is whole.
+    reads_all(&vault);
+    let next = Vault::open(&directory);
+    next.unlock(&secret(NEW_MASTER)).unwrap();
+    reads_all(&next);
+    assert!(next.findings().unwrap().is_clean());
+}
+
+#[test]
+fn a_wait_for_the_lock_ends_when_it_is_let_go_and_at_its_bound_with_a_clear_error() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().to_owned();
+    let held = VaultLock::take(&directory)
+        .unwrap()
+        .expect("a directory to lock");
+
+    // The bound: then a reason of its own, not a word of the system. (A
+    // short bound for the test; a turn waits `LOCK_WAIT`.)
+    let began = Instant::now();
+    assert!(matches!(
+        VaultLock::take_within(&directory, Duration::from_millis(300)),
+        Err(SecretError::Busy)
+    ));
+    let waited = began.elapsed();
+    assert!(
+        waited >= Duration::from_millis(300) && waited < Duration::from_secs(10),
+        "{waited:?}"
+    );
+
+    // A waiter blocked in the lock has it as soon as the holder lets go:
+    // no try now and then that a holder taking it again can slip past.
+    let (taken, when) = std::sync::mpsc::channel();
+    let waiter = {
+        let directory = directory.clone();
+        std::thread::spawn(move || {
+            let lock = VaultLock::take_within(&directory, Duration::from_secs(30));
+            let _ = taken.send(Instant::now());
+            lock.map(|lock| lock.is_some())
+        })
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        when.try_recv().is_err(),
+        "the waiter had the lock while it was held"
+    );
+    let let_go = Instant::now();
+    drop(held);
+    let got = when
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the waiter got the lock");
+    // Also no wait for the thread of the wait that gave up above: it got
+    // the lock with nobody to hand it to, and let it go at once.
+    assert!(
+        got.duration_since(let_go) < Duration::from_secs(1),
+        "{:?}",
+        got.duration_since(let_go)
+    );
+    assert_eq!(waiter.join().unwrap(), Ok(true));
+    // Nothing holds the directory any more.
+    assert!(matches!(
+        VaultLock::take_within(&directory, Duration::from_millis(500)),
+        Ok(Some(_))
+    ));
+}
+
+/// A vault in its own directory with the secrets of the tests, locked; and
+/// the count of the rounds of [`Vault::after_deriving`], in which `between`
+/// is called in the first round, after the keys are made and before the
+/// lock is taken.
+fn vault_changed_between(
+    directory: &Path,
+    between: impl FnOnce() + Send + 'static,
+) -> (Vault, Arc<AtomicUsize>) {
+    let vault = Vault::open(directory);
+    vault.set_up(&secret(MASTER)).unwrap();
+    put_all(&vault);
+    vault.lock();
+    let rounds = Arc::new(AtomicUsize::new(0));
+    {
+        let rounds = rounds.clone();
+        let mut between = Some(between);
+        vault.fault.when_before_lock(move || {
+            rounds.fetch_add(1, Ordering::SeqCst);
+            if let Some(between) = between.take() {
+                between();
+            }
+        });
+    }
+    (vault, rounds)
+}
+
+#[test]
+fn a_key_made_for_a_head_whose_ways_changed_before_the_lock_is_made_anew() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    // Between the key and the lock another run gives the vault a new key:
+    // the same master password, under a new salt.
+    let other = directory.clone();
+    let (vault, rounds) = vault_changed_between(&directory, move || {
+        Vault::open(&other)
+            .change_master_password(&secret(MASTER), &secret(MASTER), &[])
+            .unwrap();
+    });
+    vault.unlock(&secret(MASTER)).unwrap();
+    // The key made for the old salt was not used: a second round made it
+    // for the head as it is, and that key opens what is on disk.
+    assert_eq!(rounds.load(Ordering::SeqCst), 2);
+    reads_all(&vault);
+    assert!(vault.findings().unwrap().is_clean());
+
+    // The same for a new master password: nothing is written with what
+    // was made for the old head.
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let other = directory.clone();
+    let (vault, rounds) = vault_changed_between(&directory, move || {
+        Vault::open(&other)
+            .change_master_password(&secret(MASTER), &secret(MASTER), &[])
+            .unwrap();
+    });
+    vault
+        .change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[])
+        .unwrap();
+    assert_eq!(rounds.load(Ordering::SeqCst), 2);
+    let next = Vault::open(&directory);
+    assert_eq!(next.unlock(&secret(MASTER)), Err(SecretError::Wrong));
+    next.unlock(&secret(NEW_MASTER)).unwrap();
+    reads_all(&next);
+    assert!(next.findings().unwrap().is_clean());
+}
+
+#[test]
+fn a_secret_written_while_a_key_was_made_costs_no_second_round_and_is_kept() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    // Another run writes a secret between the key and the lock: the head
+    // has another index then, and the same ways.
+    let (vault, rounds) = vault_changed_between(&directory, {
+        let directory = directory.clone();
+        move || {
+            let other = Vault::open(&directory);
+            other.unlock(&secret(MASTER)).unwrap();
+            let (login, _) = kept().remove(0);
+            other.put(&login, &secret("made-up-login-changed")).unwrap();
+        }
+    });
+    vault
+        .change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[])
+        .unwrap();
+    // What the key was made from (the salt and the work of the way) did
+    // not change: one round, and the new key carries the secret written.
+    assert_eq!(rounds.load(Ordering::SeqCst), 1);
+    let next = Vault::open(&directory);
+    next.unlock(&secret(NEW_MASTER)).unwrap();
+    let (login, _) = kept().remove(0);
+    assert_eq!(
+        next.get(&login).unwrap().unwrap().expose(),
+        b"made-up-login-changed"
+    );
+    assert!(next.findings().unwrap().is_clean());
 }

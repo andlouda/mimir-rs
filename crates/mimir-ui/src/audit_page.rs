@@ -523,6 +523,7 @@ pub fn tool_text(entry: &LogRow) -> String {
         "vault_record_key_orphaned" => "audit.tool_vault_record_key_orphaned",
         "vault_seals_unreadable" => "audit.tool_vault_seals_unreadable",
         "vault_gone_confirmed" => "audit.tool_vault_gone_confirmed",
+        "vault_deletions_taken_in" => "audit.tool_vault_deletions_taken_in",
         _ => return as_data(&entry.tool),
     };
     t!(key).into_owned()
