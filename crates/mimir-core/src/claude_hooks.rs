@@ -1930,6 +1930,15 @@ fn write(
         file.discard();
         return Err(SaveError::Audit);
     }
+    // Preparing brought two files to the disk and an entry into the log,
+    // which takes time: what Claude Code wrote into the file meanwhile is
+    // not lost.
+    let now = read_file(path).map(|found| found.map(|(bytes, _)| bytes));
+    if now.as_ref().map(|found| found.as_deref()) != Ok(previous) {
+        discard_backup(&backup);
+        file.discard();
+        return Err(SaveError::Changed);
+    }
     if let Some(backup) = &backup {
         if let Err(error) = fs::rename(&backup.temporary, &backup.target) {
             backup.discard();
