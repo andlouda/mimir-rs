@@ -162,6 +162,9 @@ pub struct TmuxCommand {
     /// Variables the transport does not get from this process's
     /// environment.
     transport_withheld: Vec<&'static str>,
+    /// What every client and every end of a session on this server keeps
+    /// to: see [`ServerGate`].
+    gate: Arc<ServerGate>,
 }
 
 impl TmuxCommand {
@@ -171,7 +174,12 @@ impl TmuxCommand {
     /// The name may consist of ASCII letters, digits, dashes and underscores
     /// only; tmux reads other characters as something else in one place or
     /// another. `Tmux::spawn` refuses any other name.
-    pub fn new(session: impl Into<String>) -> Self {
+    ///
+    /// `gate` is the one of the server the session is on
+    /// ([`ServerGate::local`], [`ServerGate::on_host`]). There is no
+    /// command without one: a client that signs on past it can cost every
+    /// session of the server.
+    pub fn new(session: impl Into<String>, gate: Arc<ServerGate>) -> Self {
         Self {
             tmux: OsString::from("tmux"),
             socket_name: "mimir".to_owned(),
@@ -183,6 +191,7 @@ impl TmuxCommand {
             history_limit: 10_000,
             transport: None,
             transport_withheld: Vec::new(),
+            gate,
         }
     }
 
@@ -550,7 +559,7 @@ impl Tmux {
         } else {
             Start::Attach
         };
-        // The client waits for its turn to sign on (see `Server`); here it
+        // The client waits for its turn to sign on (see `ServerGate`); here it
         // is only made sure that the program to start is there at all.
         command.find_program()?;
 
@@ -680,11 +689,12 @@ struct Links {
     /// `None` as long as the owner holds the handle.
     wish: Option<Wish>,
     /// Held while this client signs on, until tmux has named its session:
-    /// see [`Server`].
+    /// see [`ServerGate`].
     turn: Option<Turn>,
 }
 
-/// What the clients this program has on one tmux server share.
+/// What the clients this program has on one tmux server share, and what
+/// every end of a session there keeps to.
 ///
 /// tmux can crash when it tells a control client something at the moment
 /// that client is still signing on: between saying that it is a control
@@ -693,54 +703,120 @@ struct Links {
 /// 3.6). Not all news is told to a client that is in no session yet. What
 /// is: a session was made, has ended or was renamed, a client has left,
 /// and from tmux 3.4 on a paste buffer was set or deleted. News about
-/// sizes and about the names of windows is not.
+/// sizes and about the names of windows is not. Ending a session while a
+/// client signs on was measured on 23 December 2026 with tmux 3.3a: about
+/// one start in ten lost the server.
 ///
 /// Mimir causes such news itself, so one of its clients can hit another
 /// that is just signing on: two panes that are opened at once, a pane
-/// that is closed while another comes back, a paste into one pane while
-/// another is opened. So the clients of one server keep out of each
-/// other's way:
+/// that is closed while another comes back, a session that is ended from
+/// the list while a pane is opened, a paste into one pane while another
+/// is opened. So the clients of one server keep out of each other's way:
 ///
-/// - One client at a time signs on or ends ([`Turn`]): no session is made
-///   or ended and no client leaves while another signs on.
+/// - One client at a time signs on or ends, and no session is ended
+///   otherwise while one signs on ([`Turn`], [`ServerGate::ending`]): no
+///   session is made or ended and no client leaves while another signs
+///   on. A turn to sign on is held from just before the client starts
+///   until tmux has named its session, or the client has failed or ended;
+///   that takes at most the patience of the gate, so that a client that
+///   hangs cannot hold back every end for good. Signing on excludes
+///   signing on too: a session that is made is news as well.
 /// - While one signs on, no other client writes anything to the server,
 ///   so none sets a paste buffer. What they have to say waits a moment.
 ///   (This part cannot be tried with tmux 3.3a, which has no news about
 ///   paste buffers.)
 ///
-/// What happens to the server from elsewhere at that moment is not
-/// Mimir's to hold back: a program that ends by itself and takes its
-/// session with it, or another program at the same server.
-struct Server {
+/// There is one gate per server in this program, whichever host value
+/// asks for it: a host that is made anew for a changed profile still
+/// shares the gate with the sessions the one before it opened. What
+/// happens to the server from elsewhere at that moment is not Mimir's to
+/// hold back: a program that ends by itself and takes its session with
+/// it, or a client another program starts.
+pub struct ServerGate {
     turn: Arc<tokio::sync::Mutex<()>>,
     /// Whether a client is signing on right now.
     signing_on: watch::Sender<bool>,
+    /// How long a client that signs on gets until tmux has named its
+    /// session; it gives the turn back then at the latest.
+    patience: Duration,
 }
 
-/// The server of this command: the way to its machine and its socket.
-fn server_of(command: &TmuxCommand) -> Arc<Server> {
-    static SERVERS: OnceLock<std::sync::Mutex<HashMap<String, Arc<Server>>>> = OnceLock::new();
-    let name = format!(
-        "{:?}\0{:?}\0{}",
-        command.transport, command.socket_path, command.socket_name
-    );
-    let mut servers = SERVERS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let server = servers.entry(name).or_insert_with(|| {
-        Arc::new(Server {
+impl std::fmt::Debug for ServerGate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ServerGate")
+            .field("signing_on", &*self.signing_on.borrow())
+            .field("patience", &self.patience)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ServerGate {
+    /// The gate of Mimir's tmux server on this machine at that socket.
+    pub fn local(socket: &crate::core::TmuxSocket) -> Arc<Self> {
+        let key = match socket {
+            crate::core::TmuxSocket::Name(name) => format!("local\0name\0{name}"),
+            crate::core::TmuxSocket::Path(path) => format!("local\0path\0{path:?}"),
+        };
+        Self::of(key)
+    }
+
+    /// The gate of Mimir's tmux server (`tmux -L mimir`) of the user `user`
+    /// on the host `host`. Whatever way leads there (which of the shared
+    /// connections, which jump host, which profile), it is one server and
+    /// one gate. Two names for one machine are two gates: that cannot be
+    /// told from here.
+    pub fn on_host(user: &str, host: &str, port: u16) -> Arc<Self> {
+        Self::of(format!("ssh\0{user}\0{host}\0{port}\0mimir"))
+    }
+
+    /// One gate per server for the whole program.
+    fn of(key: String) -> Arc<Self> {
+        static GATES: OnceLock<std::sync::Mutex<HashMap<String, Arc<ServerGate>>>> =
+            OnceLock::new();
+        let mut gates = GATES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let gate = gates
+            .entry(key)
+            .or_insert_with(|| Self::with_patience(START_PATIENCE));
+        Arc::clone(gate)
+    }
+
+    /// A gate of its own, shared with nobody: for tests that need a server
+    /// that no other test knows of, or a shorter patience.
+    fn with_patience(patience: Duration) -> Arc<Self> {
+        Arc::new(Self {
             turn: Arc::default(),
             signing_on: watch::channel(false).0,
+            patience,
         })
-    });
-    Arc::clone(server)
+    }
+
+    /// Waits until no client of this program signs on to the server or
+    /// ends there, and keeps every other one from starting until the
+    /// answer is dropped. Whoever ends a session or the server holds it
+    /// from before the command goes out until tmux has answered it (or a
+    /// short time has passed), and does not wait on another client of the
+    /// server meanwhile.
+    pub async fn ending(self: &Arc<Self>) -> Ending {
+        Ending {
+            _turn: Turn::take(self, false).await,
+        }
+    }
+}
+
+/// The turn of one who ends a session: see [`ServerGate::ending`].
+#[must_use = "the turn is over when it is dropped"]
+pub struct Ending {
+    _turn: Turn,
 }
 
 /// The turn to sign on to a server or to end a client there. While it is
 /// held nobody else of this program does either.
 struct Turn {
-    server: Arc<Server>,
+    gate: Arc<ServerGate>,
     /// Whether this turn is one to sign on: then the others are silent
     /// until it is given back.
     signs_on: bool,
@@ -751,15 +827,15 @@ impl Turn {
     /// Waits for the turn. One that signs on also tells the other clients
     /// to be silent and gives tmux a moment to take what they wrote before
     /// they heard.
-    async fn take(server: &Arc<Server>, signs_on: bool) -> Self {
-        let held = Arc::clone(&server.turn).lock_owned().await;
+    async fn take(gate: &Arc<ServerGate>, signs_on: bool) -> Self {
+        let held = Arc::clone(&gate.turn).lock_owned().await;
         let turn = Self {
-            server: Arc::clone(server),
+            gate: Arc::clone(gate),
             signs_on,
             _held: held,
         };
         if signs_on {
-            server.signing_on.send_replace(true);
+            gate.signing_on.send_replace(true);
             tokio::time::sleep(SETTLE).await;
         }
         turn
@@ -769,7 +845,7 @@ impl Turn {
 impl Drop for Turn {
     fn drop(&mut self) {
         if self.signs_on {
-            self.server.signing_on.send_replace(false);
+            self.gate.signing_on.send_replace(false);
         }
     }
 }
@@ -777,7 +853,7 @@ impl Drop for Turn {
 /// Starts a client when it is its turn, and works with it until it has
 /// ended.
 async fn begin(command: &TmuxCommand, start: Start, size: PtySize, links: &mut Links) -> Served {
-    links.turn = Some(Turn::take(&server_of(command), true).await);
+    links.turn = Some(Turn::take(&command.gate, true).await);
     let served = match Client::start(command, start, size) {
         Ok(client) => serve(command, client, start, size, links).await,
         Err(error) => Served::NotStarted(error.to_string()),
@@ -862,7 +938,7 @@ async fn run(command: TmuxCommand, start: Start, size: PtySize, mut links: Links
             break Served::Over;
         }
         // The server went away under this client: something told it news
-        // while the client signed on (see `Server`; the turns keep the
+        // while the client signed on (see `ServerGate`; the turns keep the
         // clients of this program apart, not those of another). The
         // session is not there, and after a moment a server takes it.
         if tries < START_TRIES && met_a_starting_server(&reason) && links.wish.is_none() {
@@ -954,10 +1030,11 @@ async fn serve(
     // A session that existed has to be shown before its output makes sense,
     // and so has a pane that was paused before it gives output again.
     let mut seed_due = start == Start::Attach;
-    let start_deadline = Instant::now() + START_PATIENCE;
+    // The turn of this client is given back at this time at the latest.
+    let start_deadline = Instant::now() + command.gate.patience;
     let ask_deadline = Instant::now() + ASK_PATIENCE;
     let mut leave_deadline: Option<Instant> = None;
-    let server = server_of(command);
+    let server = Arc::clone(&command.gate);
     let mut silence = server.signing_on.subscribe();
     let mut silence_open = true;
 
@@ -1082,7 +1159,7 @@ async fn serve(
         // Leaving begins when the start is over, so only one of them runs.
         let deadline = match identity {
             None if stream.heard => Some(start_deadline),
-            None => Some(ask_deadline),
+            None => Some(ask_deadline.min(start_deadline)),
             Some(_) => leave_deadline,
         };
         let alarm = async {
@@ -2246,6 +2323,11 @@ mod tests {
         rows: 40,
     };
 
+    /// A session on a server whose gate no other test shares.
+    fn alone(session: &str) -> TmuxCommand {
+        TmuxCommand::new(session, ServerGate::with_patience(START_PATIENCE))
+    }
+
     fn fed(stream: &mut Stream, transcript: &[u8], step: usize) -> Vec<u8> {
         let mut out = Vec::new();
         for piece in transcript.chunks(step) {
@@ -2713,7 +2795,7 @@ mod tests {
 
     #[test]
     fn a_new_session_gets_its_settings_before_its_window() {
-        let command = TmuxCommand::new("pane-7")
+        let command = alone("pane-7")
             .socket_path("/run/mimir/tmux")
             .program(vec![
                 "agent".to_owned(),
@@ -2789,7 +2871,7 @@ mod tests {
 
     #[test]
     fn a_session_that_exists_is_entered_by_its_exact_name() {
-        let command = TmuxCommand::new("pane-7").socket_name("other");
+        let command = alone("pane-7").socket_name("other");
 
         let client = command.client(Start::Attach, SIZE);
 
@@ -2811,8 +2893,8 @@ mod tests {
 
     #[test]
     fn a_program_of_one_word_or_with_a_dash_in_front_is_no_riddle_for_tmux() {
-        let one_word = TmuxCommand::new("a").program(vec!["my prog".to_owned()]);
-        let dashed = TmuxCommand::new("a").program(vec!["-x".to_owned(), "y".to_owned()]);
+        let one_word = alone("a").program(vec!["my prog".to_owned()]);
+        let dashed = alone("a").program(vec!["-x".to_owned(), "y".to_owned()]);
         let tail = |command: &TmuxCommand| {
             let all = arguments(&command.client(Start::Create, SIZE));
             let from = all.iter().position(|word| word == "40").expect("the rows");
@@ -2825,27 +2907,27 @@ mod tests {
 
     #[test]
     fn what_tmux_cannot_take_as_a_name_is_refused() {
-        let empty_program = TmuxCommand::new("a").program(Vec::new());
+        let empty_program = alone("a").program(Vec::new());
         assert!(matches!(
             empty_program.check(),
             Err(TmuxError::EmptyProgram)
         ));
         for name in ["", "A=B", "1A", "A B", "A;"] {
-            let command = TmuxCommand::new("a").env_remove(name);
+            let command = alone("a").env_remove(name);
             assert!(
                 matches!(command.check(), Err(TmuxError::InvalidVariable { .. })),
                 "{name:?}"
             );
         }
         for name in ["", "a/b"] {
-            let command = TmuxCommand::new("a").socket_name(name);
+            let command = alone("a").socket_name(name);
             assert!(
                 matches!(command.check(), Err(TmuxError::InvalidSocket { .. })),
                 "{name:?}"
             );
             assert!(command.socket_path("/run/mimir/tmux").check().is_ok());
         }
-        let fine = TmuxCommand::new("a").env("_A1", "x").env_remove("B");
+        let fine = alone("a").env("_A1", "x").env_remove("B");
         assert!(fine.check().is_ok());
     }
 
@@ -3102,5 +3184,222 @@ mod tests {
         assert!(Input::Keys(b"abc".to_vec()).is_done(3));
         assert!(!Input::Keys(b"abc".to_vec()).is_done(2));
         assert!(!Input::Paste("abc".to_owned()).is_done(3));
+    }
+
+    /// How long a test gives a turn to change hands when nothing holds it
+    /// back; far more than that takes.
+    const HANDOVER: Duration = Duration::from_secs(5);
+    /// How long a test watches something that must not happen.
+    const WATCH: Duration = Duration::from_millis(200);
+
+    #[tokio::test]
+    async fn an_end_waits_for_a_client_that_signs_on_and_goes_on_once_it_is_in() {
+        let gate = ServerGate::with_patience(START_PATIENCE);
+        let signing_on = Turn::take(&gate, true).await;
+        assert!(*gate.signing_on.borrow());
+
+        let ended = tokio::spawn({
+            let gate = Arc::clone(&gate);
+            async move {
+                let _ending = gate.ending().await;
+            }
+        });
+        tokio::time::sleep(WATCH).await;
+        assert!(
+            !ended.is_finished(),
+            "a session was ended while a client signed on"
+        );
+
+        // tmux has named the session of the client: it is in.
+        drop(signing_on);
+        assert!(!*gate.signing_on.borrow());
+        timeout(HANDOVER, ended)
+            .await
+            .expect("the end goes on once the client is in")
+            .expect("the end does not fail");
+    }
+
+    #[tokio::test]
+    async fn a_client_does_not_start_while_a_session_is_ended() {
+        let gate = ServerGate::with_patience(START_PATIENCE);
+        let ending = gate.ending().await;
+
+        let joined = tokio::spawn({
+            let gate = Arc::clone(&gate);
+            async move {
+                let _turn = Turn::take(&gate, true).await;
+            }
+        });
+        tokio::time::sleep(WATCH).await;
+        assert!(
+            !joined.is_finished(),
+            "a client signed on while a session was ended"
+        );
+        // Nobody is told to be silent for a client that is not on its way.
+        assert!(!*gate.signing_on.borrow());
+
+        // tmux has answered the end.
+        drop(ending);
+        timeout(HANDOVER, joined)
+            .await
+            .expect("the client starts once the end is over")
+            .expect("the client does not fail");
+    }
+
+    /// A client that never hears from tmux (here a "transport" that only
+    /// sleeps) keeps the turn no longer than the patience of its gate, and
+    /// then says why its pane is empty.
+    #[tokio::test]
+    async fn a_client_that_never_gets_in_gives_the_turn_back_at_the_patience_of_its_gate() {
+        let patience = Duration::from_millis(300);
+        let gate = ServerGate::with_patience(patience);
+        let hangs = TmuxCommand::new("hangs", Arc::clone(&gate)).via(
+            ["/bin/sh", "-c", "exec sleep 30"]
+                .map(OsString::from)
+                .to_vec(),
+        );
+        let (_tmux, mut events) = Tmux::spawn(hangs, SIZE).expect("/bin/sh is there");
+        let on_its_way = async {
+            let mut signing_on = gate.signing_on.subscribe();
+            while !*signing_on.borrow_and_update() {
+                if signing_on.changed().await.is_err() {
+                    return false;
+                }
+            }
+            true
+        };
+        let seen = timeout(HANDOVER, on_its_way).await;
+        assert_eq!(seen, Ok(true), "the client takes its turn");
+
+        let asked = Instant::now();
+        let ending = timeout(patience + HANDOVER, gate.ending())
+            .await
+            .expect("a client that hangs gives the turn back");
+        let waited = asked.elapsed();
+        // The client got its patience from when it started, which is after
+        // it took the turn: the end waited for nearly all of it.
+        assert!(
+            waited >= patience - SETTLE,
+            "the end waited only {waited:?}"
+        );
+        drop(ending);
+
+        let mut said = Vec::new();
+        let exit = loop {
+            match timeout(patience * 4 + HANDOVER, events.recv()).await {
+                Ok(Some(PtyEvent::Output(bytes))) => said.extend_from_slice(&bytes),
+                Ok(Some(PtyEvent::Exited(exit))) => break exit,
+                other => panic!("the pane did not end: {other:?}"),
+            }
+        };
+        assert_eq!(exit, Exit::Lost);
+        let said = String::from_utf8_lossy(&said);
+        assert!(said.contains("did not answer in time"), "{said:?}");
+    }
+
+    #[test]
+    fn one_server_has_one_gate_whatever_way_leads_to_it() {
+        use crate::core::TmuxSocket;
+        let path = || TmuxSocket::Path(PathBuf::from("/run/mimir-test/gate-a"));
+        let name = || TmuxSocket::Name("mimir-test-gate-a".to_owned());
+        assert!(Arc::ptr_eq(
+            &ServerGate::local(&path()),
+            &ServerGate::local(&path())
+        ));
+        assert!(Arc::ptr_eq(
+            &ServerGate::local(&name()),
+            &ServerGate::local(&name())
+        ));
+        assert!(!Arc::ptr_eq(
+            &ServerGate::local(&path()),
+            &ServerGate::local(&name())
+        ));
+        let other = TmuxSocket::Path(PathBuf::from("/run/mimir-test/gate-b"));
+        assert!(!Arc::ptr_eq(
+            &ServerGate::local(&path()),
+            &ServerGate::local(&other)
+        ));
+
+        let host = ServerGate::on_host("ada", "build.example", 22);
+        assert!(Arc::ptr_eq(
+            &host,
+            &ServerGate::on_host("ada", "build.example", 22)
+        ));
+        // Another user is another tmux server, and so is another machine.
+        assert!(!Arc::ptr_eq(
+            &host,
+            &ServerGate::on_host("bob", "build.example", 22)
+        ));
+        assert!(!Arc::ptr_eq(
+            &host,
+            &ServerGate::on_host("ada", "build.example", 2222)
+        ));
+        // A local socket of that name is not the host's.
+        let local = ServerGate::local(&TmuxSocket::Name("mimir".to_owned()));
+        assert!(!Arc::ptr_eq(&host, &local));
+        assert_eq!(host.patience, START_PATIENCE);
+    }
+
+    /// Every place in the core that makes, enters or ends a session on a
+    /// tmux server. A new one fails here, so that whoever adds it decides
+    /// how it keeps to the gate of its server (`ServerGate`): a client
+    /// cannot be made without one (`TmuxCommand::new`), and every end of a
+    /// session outside a client takes `ServerGate::ending` first.
+    #[test]
+    fn every_session_is_made_and_ended_where_the_gate_of_its_server_is_kept() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let tmux_words = [
+            "kill-session",
+            "kill-server",
+            "new-session",
+            "attach-session",
+        ];
+        let mut places = Vec::new();
+        let mut files: Vec<_> = std::fs::read_dir(&source)
+            .expect("the source")
+            .map(|entry| entry.expect("an entry").path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+            .collect();
+        files.sort();
+        for file in files {
+            let text = std::fs::read_to_string(&file).expect("a source file");
+            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
+            let name = file
+                .file_name()
+                .expect("a name")
+                .to_string_lossy()
+                .into_owned();
+            for line in code.lines().map(str::trim) {
+                if !line.starts_with("//") && tmux_words.iter().any(|word| line.contains(word)) {
+                    places.push(format!("{name}: {line}"));
+                }
+            }
+        }
+        assert_eq!(
+            places,
+            [
+                r#"host.rs: let mut tmux = self.tmux(&["kill-session", "-t", &target]);"#,
+                r##"ssh.rs: r#"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null kill-session -t "=$1" 2>/dev/null"#;"##,
+                r#"tmux.rs: command.args(["attach-session", "-t"]);"#,
+                r#"tmux.rs: command.args(["new-session", "-s", self.session.as_str(), "-x"]);"#,
+                r#"tmux.rs: format!("kill-session -t '${session}'\n")"#,
+            ]
+        );
+
+        // Both ends of a session outside a client wait for the gate.
+        let ends = [
+            ("host.rs", "self.tmux(&[\"kill-session\""),
+            ("ssh.rs", "END_SESSION, &[name]"),
+        ];
+        for (file, end) in ends {
+            let text = std::fs::read_to_string(source.join(file)).expect("a source file");
+            let at = text.find(end).expect("the end of a session");
+            let before = &text[..at];
+            let body = &before[before.rfind("fn end_session").expect("in end_session")..];
+            assert!(
+                body.contains("self.gate.ending().await"),
+                "{file} ends a session past the gate"
+            );
+        }
     }
 }

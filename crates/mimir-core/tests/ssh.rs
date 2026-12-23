@@ -5265,6 +5265,14 @@ async fn a_session_without_a_pane_tells_its_directory_and_whether_it_is_connecte
     sleeping_in_directory(&host, &quiet, &quiet_place).await;
     sleeping_in_directory(&host, &busy, &busy_place).await;
 
+    // The clients that made the two have let go of them first: tmux 3.3a
+    // also ends its server when a control client leaves while another one
+    // joins (docs/BLOCKED.md, "tmux 3.3a"), and the one below is nobody's
+    // that Mimir could keep apart from its own.
+    for name in [&quiet, &busy] {
+        described_until(&core, &profile, name, |one| !one.attached).await;
+    }
+
     // Somebody attaches to one of them by hand on the "host", as with
     // `tmux attach` over a plain ssh: a client of Mimir's tmux server there.
     let mut elsewhere = Command::new("tmux")

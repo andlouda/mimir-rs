@@ -51,7 +51,7 @@ use crate::remote_hooks::{
 };
 use crate::sessions_on_host::parse_session_details;
 use crate::ssh_keys::RuntimeDir;
-use crate::tmux::{check_session, Tmux, TmuxCommand, TmuxError};
+use crate::tmux::{check_session, ServerGate, Tmux, TmuxCommand, TmuxError};
 use mimir_proto::ssh::{
     AcceptedKey, KeyLoginProblem, OnlyChosenBlocked, OtherKeysAnswer, SshLogin,
 };
@@ -668,6 +668,10 @@ pub struct SshHost {
     hook_turn: Mutex<()>,
     /// The forwarding of the socket of the hooks.
     forwarding: std::sync::Mutex<Forwarding>,
+    /// The gate of Mimir's tmux server on the host, shared by every client
+    /// of it and every end of a session there, over whichever of the
+    /// shared connections, and with a host made anew for the same machine.
+    gate: Arc<ServerGate>,
     /// The port forwards over the shared connections, in the order they
     /// were made. Held across the question to `ssh`, so that forwards are
     /// made and ended one at a time.
@@ -850,6 +854,7 @@ impl SshHost {
         let agents_autonomous =
             AtomicBool::new(profile.agents == mimir_proto::ssh::HostAgents::Autonomous);
         let record_on = AtomicU8::new(level_index(profile.records()));
+        let gate = ServerGate::on_host(&profile.user, &profile.host, profile.port);
         Ok(Self {
             profile,
             client,
@@ -869,6 +874,7 @@ impl SshHost {
             serving: None,
             hook_turn: Mutex::new(()),
             forwarding: std::sync::Mutex::new(Forwarding::default()),
+            gate,
             port_forwards: Mutex::new(Vec::new()),
         })
     }
@@ -1484,7 +1490,7 @@ impl SshHost {
         transport.extend(self.riding(carrier));
         transport.extend(["-T", "--"].map(OsString::from));
         transport.push((&self.profile.host).into());
-        let mut tmux = TmuxCommand::new(session)
+        let mut tmux = TmuxCommand::new(session, Arc::clone(&self.gate))
             .history_limit(spec.scrollback)
             .env("COLORTERM", "truecolor")
             .env("TERM_PROGRAM", "mimir")
@@ -2834,6 +2840,10 @@ impl Host for SshHost {
         Box::pin(async move {
             // The name goes into a tmux target: only a plain one may.
             check_session(name).map_err(|failure| invalid(failure.to_string()))?;
+            // Not while a client of this program signs on to the server
+            // there: tmux 3.3a can crash then and take every session with
+            // it. The gate is held until the host has answered.
+            let _ending = self.gate.ending().await;
             match self.side(END_SESSION, &[name], None).await {
                 // tmux says no when the session or its server is not
                 // there: then it is gone already, which is what was asked.
@@ -3765,7 +3775,7 @@ mod tests {
                 "PtyCommand::new(&self.client.program)",
                 "let mut ssh = std::process::Command::new(&self.program);",
                 "let mut ssh = tokio::process::Command::new(program);",
-                "let mut tmux = TmuxCommand::new(session)",
+                "let mut tmux = TmuxCommand::new(session, Arc::clone(&self.gate))",
             ]
         );
         // Both terminal starts go through the helper before anything else.
@@ -4316,6 +4326,40 @@ mod tests {
         let line = host.jump.as_deref().unwrap();
         assert!(line.contains("'-o' 'IdentityAgent="), "{line}");
         assert!(line.contains("'-o' 'ForwardAgent=no'"), "{line}");
+    }
+
+    /// A profile that was changed gets a host of its own (`Core`), while the
+    /// panes the old one opened still run on the same tmux server: both
+    /// keep to one gate, and so do the panes on every shared connection.
+    #[test]
+    fn every_host_value_for_one_machine_keeps_to_one_gate_of_its_tmux_server() {
+        let profile = SshProfile {
+            id: "0123456789abcdef0123456789abcdef".to_owned(),
+            host: "gate.invalid".to_owned(),
+            user: "dev".to_owned(),
+            ..SshProfile::default()
+        };
+        let client = SshClient::for_user("/nonexistent/control".into());
+        let before = SshHost::new(profile.clone(), client.clone()).expect("a good profile");
+        let changed = SshProfile {
+            jump: Some(SshJump {
+                host: "bastion.invalid".to_owned(),
+                port: 22,
+                user: String::new(),
+                auth: SshAuth::Agent,
+                key_path: String::new(),
+            }),
+            ..profile.clone()
+        };
+        let after = SshHost::new(changed, client.clone()).expect("a good profile");
+        assert!(Arc::ptr_eq(&before.gate, &after.gate));
+
+        let elsewhere = SshProfile {
+            user: "other".to_owned(),
+            ..profile
+        };
+        let elsewhere = SshHost::new(elsewhere, client).expect("a good profile");
+        assert!(!Arc::ptr_eq(&before.gate, &elsewhere.gate));
     }
 
     #[test]

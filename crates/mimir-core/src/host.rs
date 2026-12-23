@@ -28,6 +28,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use mimir_proto::{ForwardProblem, HostHooksForward, PortForward};
@@ -40,7 +41,7 @@ use crate::pane::{Backend, Closing};
 use crate::pane_mark::PaneMark;
 use crate::pty::{ProcessNumber, Pty, PtyCommand, PtyError, PtyEvent, PtySize};
 use crate::remote_hooks::{HookSender, HostSettings};
-use crate::tmux::{check_session, Tmux, TmuxCommand, TmuxError};
+use crate::tmux::{check_session, ServerGate, Tmux, TmuxCommand, TmuxError};
 
 /// How long tmux gets to answer a question about its sessions.
 const TMUX_PATIENCE: Duration = Duration::from_secs(5);
@@ -572,6 +573,9 @@ impl HooksState {
 pub struct LocalHost {
     shell: PathBuf,
     tmux: TmuxServer,
+    /// The gate of that tmux server: every client of it and every end of a
+    /// session there keeps to it.
+    gate: Arc<ServerGate>,
     environment: Vec<(String, Option<String>)>,
     /// The home directory of the user. Files are listed and read below it
     /// and nowhere else; without it none are.
@@ -590,6 +594,7 @@ impl LocalHost {
     ) -> Self {
         Self {
             shell,
+            gate: ServerGate::local(&tmux.socket),
             tmux,
             environment,
             home: None,
@@ -711,7 +716,7 @@ impl LocalHost {
         hooks: Option<&PaneHooks>,
     ) -> Result<Session, HostError> {
         let shell = self.shell.to_string_lossy().into_owned();
-        let mut tmux = TmuxCommand::new(session)
+        let mut tmux = TmuxCommand::new(session, Arc::clone(&self.gate))
             .tmux_program(&self.tmux.program)
             // The user's own limit for core files (`crate::harden`).
             .program(crate::harden::program_with_core_limit(
@@ -820,6 +825,10 @@ impl Host for LocalHost {
             // The name goes into a tmux target: only a plain one may.
             check_session(name).map_err(|failure| HostError::Invalid(failure.to_string()))?;
             let target = format!("={name}");
+            // Not while a client of this program signs on to the server:
+            // tmux 3.3a can crash then and take every session with it. The
+            // gate is held until tmux has answered.
+            let _ending = self.gate.ending().await;
             let mut tmux = self.tmux(&["kill-session", "-t", &target]);
             tmux.stdout(Stdio::null());
             // tmux says no when the session or the server is not there:

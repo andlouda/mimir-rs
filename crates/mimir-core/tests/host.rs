@@ -660,6 +660,95 @@ async fn a_session_outlives_its_pane_is_listed_and_can_be_ended_without_one() {
     host.end_session("pane-4").await.unwrap();
 }
 
+/// How often a pane is opened while the session of another is ended.
+const GATE_ROUNDS: u64 = 80;
+
+/// Reads output until it contains `needle`, or says what came instead.
+async fn shows(
+    events: &mut tokio::sync::mpsc::Receiver<PtyEvent>,
+    needle: &str,
+) -> Result<(), String> {
+    let mut output = Vec::new();
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(PtyEvent::Output(bytes))) => {
+                output.extend_from_slice(&bytes);
+                if String::from_utf8_lossy(&output).contains(needle) {
+                    return Ok(());
+                }
+            }
+            other => {
+                let output = String::from_utf8_lossy(&output);
+                return Err(format!("{other:?} after {output:?}"));
+            }
+        }
+    }
+}
+
+/// Waits for the end of a session's events.
+async fn ends(events: &mut tokio::sync::mpsc::Receiver<PtyEvent>) -> bool {
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(PtyEvent::Output(_))) => {}
+            Ok(Some(PtyEvent::Exited(_))) => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// tmux 3.3a crashes, and every session of its server ends with it, when
+/// a session is ended while a control client is still signing on (measured
+/// on 23 December 2026 with plain tmux: about one start in ten). Every pane
+/// with tmux is such a client. So the session of one pane is ended through
+/// the host here while another pane opens, over and over, with the end
+/// sent at moments around the one the new client starts (after the
+/// `SETTLE` of its turn); the session `keep` must outlive all of it.
+/// Without the gate in `LocalHost::end_session` the server is expected to
+/// be lost within these rounds.
+#[tokio::test]
+async fn ending_a_session_while_another_pane_opens_never_costs_the_server_its_sessions() {
+    if !tmux_is_installed() {
+        return;
+    }
+    let place = Place::new();
+    let host = place.host();
+    let mut keep = host
+        .open(script(Some("keep"), "printf 'kept'; sleep 600"))
+        .unwrap();
+    output_until(&mut keep.events, "kept").await;
+    let mut ending = host
+        .open(script(Some("pane-0"), "printf 'up'; sleep 600"))
+        .unwrap();
+    output_until(&mut ending.events, "up").await;
+
+    for round in 1..=GATE_ROUNDS {
+        let name = format!("pane-{round}");
+        let before = format!("pane-{}", round - 1);
+        let mut opened = host
+            .open(script(Some(&name), "printf 'up'; sleep 600"))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(24 + 4 * (round % 10))).await;
+        host.end_session(&before).await.unwrap();
+
+        let ended = ends(&mut ending.events).await;
+        assert!(ended, "round {round}: {before} did not end");
+        let came_in = shows(&mut opened.events, "up").await;
+        let sessions = host.sessions().await;
+        assert!(
+            sessions.iter().any(|session| session == "keep"),
+            "round {round}: the tmux server lost its sessions; it has {sessions:?}, \
+             and {name} got {came_in:?}"
+        );
+        assert_eq!(came_in, Ok(()), "round {round}: {name} did not come in");
+        assert_eq!(sessions, ["keep", name.as_str()], "round {round}");
+        ending = opened;
+    }
+    host.end_session(&format!("pane-{GATE_ROUNDS}"))
+        .await
+        .unwrap();
+    assert_eq!(host.sessions().await, ["keep"]);
+}
+
 #[tokio::test]
 async fn a_session_is_refused_where_none_can_be_kept() {
     let place = Place::new();

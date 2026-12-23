@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mimir_core::pty::{Exit, PtyEvent, PtySize};
-use mimir_core::tmux::{PasteError, Tmux, TmuxCommand, TmuxError};
+use mimir_core::tmux::{PasteError, ServerGate, Tmux, TmuxCommand, TmuxError};
+use mimir_core::TmuxSocket;
 use mimir_term::Terminal;
 use tokio::sync::mpsc::Receiver;
 use tokio::time::{sleep, timeout, timeout_at, Instant};
@@ -73,7 +74,8 @@ impl Server {
 
     /// A session of this server without a program yet.
     fn session(&self, name: &str) -> TmuxCommand {
-        TmuxCommand::new(name).socket_path(self.socket())
+        let gate = ServerGate::local(&TmuxSocket::Path(self.socket()));
+        TmuxCommand::new(name, gate).socket_path(self.socket())
     }
 
     /// A session of this server that runs `script` in a shell.
@@ -1164,9 +1166,11 @@ async fn a_client_that_is_cut_off_ends_as_lost_and_its_session_runs_on() {
 #[tokio::test]
 async fn a_missing_tmux_is_an_error() {
     let directory = tempfile::tempdir().unwrap();
-    let command = TmuxCommand::new("pane-1_A")
+    let socket = directory.path().join("socket");
+    let gate = ServerGate::local(&TmuxSocket::Path(socket.clone()));
+    let command = TmuxCommand::new("pane-1_A", gate)
         .tmux_program("/nonexistent/mimir-test-tmux")
-        .socket_path(directory.path().join("socket"));
+        .socket_path(socket);
 
     let result = Tmux::spawn(command, SIZE);
 
@@ -1194,9 +1198,11 @@ async fn session_names_that_tmux_would_read_as_something_else_are_refused() {
     ];
     for name in names {
         // Without a tmux nothing starts, whatever this test finds.
-        let command = TmuxCommand::new(name)
+        let socket = directory.path().join("socket");
+        let gate = ServerGate::local(&TmuxSocket::Path(socket.clone()));
+        let command = TmuxCommand::new(name, gate)
             .tmux_program("/nonexistent/mimir-test-tmux")
-            .socket_path(directory.path().join("socket"));
+            .socket_path(socket);
 
         let result = Tmux::spawn(command, SIZE);
 
