@@ -2294,6 +2294,62 @@ fn only_a_missing_vault_can_be_said_to_be_gone(cx: &mut TestAppContext) {
     }
 }
 
+/// "Siegel neu anlegen" (`docs/SPEC.md`): while the seals do not read the
+/// page says what making them anew does and what holds afterwards, and
+/// offers the action, in a narrow and a wide window. The action leads to
+/// the page Vault for the way in once more; nothing is confirmed by it.
+/// On the old code the state had no way back at all.
+#[gpui::test]
+fn with_the_seals_unreadable_the_page_offers_to_make_them_anew(cx: &mut TestAppContext) {
+    let (_page, cx, events) = open(cx, with_seals(mimir_core::seal::SealState::Unreadable));
+    for width in [NARROW, WIDE] {
+        // At 240 pixels the page is far longer than 10000 pixels.
+        cx.simulate_resize(size(px(width), px(30000.)));
+        assert!(shown(cx, "ai-seals-now"), "at {width}");
+        assert!(shown(cx, "ai-seals-anew-what"), "at {width}");
+        let action = bounds(cx, "ai-seals-anew");
+        assert!(
+            f32::from(action.right()) <= width,
+            "the action fits at {width}: {action:?}"
+        );
+        // What it does is said before the action.
+        assert!(
+            bounds(cx, "ai-seals-anew-what").bottom() <= action.top(),
+            "at {width}"
+        );
+        assert!(!shown(cx, "ai-seal"), "nothing to confirm yet");
+    }
+    click(cx, "ai-seals-anew");
+    assert_eq!(*events.borrow(), [AiPageEvent::SealsAnewRequested]);
+    for locale in ["en", "de"] {
+        let what = mimir_ui::text("ai.seals_anew_what", locale);
+        assert!(
+            what.contains("Master") || what.contains("master"),
+            "{locale}: {what}"
+        );
+        assert_ne!(mimir_ui::text("ai.seals_anew", locale), "ai.seals_anew");
+    }
+    assert_eq!(mimir_ui::text("ai.seals_anew", "de"), "Siegel neu anlegen");
+}
+
+/// Only while the seals do not read: in every other state there is no
+/// such action.
+#[gpui::test]
+fn only_seals_that_do_not_read_can_be_made_anew(cx: &mut TestAppContext) {
+    for seals in [
+        mimir_core::seal::SealState::NoVault,
+        mimir_core::seal::SealState::Locked,
+        mimir_core::seal::SealState::Gone,
+        mimir_core::seal::SealState::Open {
+            rollback_checked: true,
+        },
+    ] {
+        let (_page, cx, _events) = open(cx, with_seals(seals));
+        assert!(!shown(cx, "ai-seals-anew"), "{seals:?}");
+        assert!(!shown(cx, "ai-seals-anew-what"), "{seals:?}");
+    }
+}
+
 /// Open: an entry without its seal is listed in plain words with its two
 /// actions; a click says which entry the user meant, and nothing else.
 #[gpui::test]

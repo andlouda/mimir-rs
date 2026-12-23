@@ -610,3 +610,25 @@ fn the_plain_record_beside_the_vault_goes_only_on_the_owners_word(cx: &mut TestA
     assert!(!shown(cx, "record-plain"));
     assert!(shown(cx, "record-locked"));
 }
+
+/// A record that cannot be read because the vault is locked is no dead
+/// end: beside the sentence that says so stands the way to the vault, in
+/// a narrow and in a wide window, and it leads to the page "Tresor".
+#[gpui::test]
+fn a_locked_record_offers_the_way_to_open_the_vault(cx: &mut TestAppContext) {
+    let mut locked = state(Vec::new());
+    locked.locked = true;
+    let (_page, cx, events) = open(cx, locked);
+    for width in [NARROW, WIDE] {
+        cx.simulate_resize(size(px(width), px(TALL)));
+        assert!(shown(cx, "record-locked"), "at {width}");
+        let way = bounds(cx, "record-open-vault");
+        let said = bounds(cx, "record-locked");
+        assert!(
+            way.origin.x >= said.origin.x && way.right() <= said.right(),
+            "the action stands within its block at {width}"
+        );
+    }
+    click(cx, "record-open-vault");
+    assert_eq!(*events.borrow(), [RecordPageEvent::VaultRequested]);
+}

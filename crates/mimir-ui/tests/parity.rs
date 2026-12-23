@@ -615,6 +615,29 @@ fn nothing_at_the_vault_reaches_a_tool() {
             Parity::Exception(Reason::Vault)
         ));
     }
+    // No client takes the protection of the memory away, and none makes
+    // the seals anew: that would take the alarm away (docs/SPEC.md, "Tresor
+    // ohne Schutz des Speichers", "Siegel neu anlegen").
+    assert!(matches!(
+        parity(triggers::vault_page_event(
+            &VaultPageEvent::OpenUnprotectedRequested
+        )),
+        Parity::Exception(Reason::Vault)
+    ));
+    assert!(matches!(
+        parity(triggers::vault_page_event(
+            &VaultPageEvent::SealsAnewRequested {
+                proof: mimir_proto::VaultProof::Master {
+                    master: mimir_proto::SecretText::new(String::new()),
+                },
+            }
+        )),
+        Parity::Exception(Reason::ClientRights)
+    ));
+    assert!(matches!(
+        parity(triggers::ai_page_event(&AiPageEvent::SealsAnewRequested)),
+        Parity::Exception(Reason::ClientRights)
+    ));
 }
 
 #[test]

@@ -1336,6 +1336,10 @@ fn the_requests_about_the_vault_and_their_answers() {
         json!("vault_place_refused")
     );
     assert_eq!(as_json(&ErrorCode::NoHardLinks), json!("no_hard_links"));
+    assert_eq!(
+        as_json(&ErrorCode::MemoryUnprotected),
+        json!("memory_unprotected")
+    );
     // A request with a secret is read back as it was sent.
     let sent = Request::StoreSecret {
         profile: "0123456789abcdef0123456789abcdef".to_owned(),
@@ -1489,13 +1493,26 @@ fn requests_that_manage_the_vault() -> Vec<(Request, Value)> {
             Request::ConfirmVaultGone {},
             json!({"type": "confirm_vault_gone"}),
         ),
+        (
+            Request::OpenVaultUnprotected {},
+            json!({"type": "open_vault_unprotected"}),
+        ),
+        (
+            Request::StartSealsAnew {
+                proof: proof_by_master(),
+            },
+            json!({
+                "type": "start_seals_anew",
+                "proof": {"by": "master", "master": TYPED_MASTER},
+            }),
+        ),
     ]
 }
 
 #[test]
 fn the_requests_that_manage_the_vault_survive_writing_and_reading() {
     let requests = requests_that_manage_the_vault();
-    assert_eq!(requests.len(), 8);
+    assert_eq!(requests.len(), 10);
     for (request, wire) in requests {
         assert_eq!(as_json(&request), wire, "{request:?}");
         // Read back from the value and from a line of text, as on a socket.
@@ -1779,6 +1796,8 @@ fn an_ai_client_has_no_tool_that_manages_the_vault_or_reaches_a_hardware_key() {
             "change_master_password",
             "delete_vault",
             "confirm_vault_gone",
+            "open_vault_unprotected",
+            "start_seals_anew",
         ]
     );
     for (name, (_, wire)) in names.iter().zip(&requests) {

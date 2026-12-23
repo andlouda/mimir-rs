@@ -1044,6 +1044,115 @@ fn with_the_seals_unreadable_every_command_asks_and_the_patterns_last_read_hold(
     assert!(reading.patterns.iter().any(|own| own.words == words));
 }
 
+/// "Siegel neu anlegen" (`docs/SPEC.md`): while the index of the seals is
+/// gone the strict reading holds; making the seals anew gives nothing
+/// back by itself, but lists every rights entry with its content for the
+/// user to confirm again, one by one. The proof and the log are the
+/// core's (`tests/vault_memory.rs`); here what the seals do.
+///
+/// Without `Seals::start_anew` the vault stays in the strict reading for
+/// good: the state below stays `Unreadable`.
+#[test]
+fn seals_made_anew_give_nothing_back_and_list_every_entry_to_confirm() {
+    let setup = setup();
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    let developer = Store::new_id().unwrap();
+    setup
+        .store
+        .put(DEVELOPER_KIND, &developer, &DEVELOPER_ON)
+        .unwrap();
+    assert!(confirm_listed(
+        &setup.gate,
+        SealedKind::Developer,
+        &developer
+    ));
+    setup
+        .store
+        .put(PROFILE_KIND, PROFILE, &agent_host())
+        .unwrap();
+    assert!(confirm_listed(&setup.gate, SealedKind::Profile, PROFILE));
+    let entry = Store::new_id().unwrap();
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(false))
+        .unwrap();
+    assert!(confirm_listed(&setup.gate, SealedKind::Session, &entry));
+    let words = vec!["terraform".to_owned(), "apply".to_owned()];
+    assert!(setup.gate.add_own_pattern(&words));
+    assert!(setup.gate.unconfirmed().is_empty(), "all sealed");
+    assert_eq!(setup.gate.rules().len(), 1);
+    let before = setup.on_disk();
+
+    // The index is deleted from outside.
+    setup.place.lock();
+    setup.place.take_away(INDEX_NAME);
+    setup.place.unlock();
+    assert_eq!(setup.gate.seal_state(), SealState::Unreadable);
+    assert!(setup.gate.rules().is_empty(), "strict until made anew");
+    assert!(!setup.gate.developer().on);
+    assert!(setup.gate.unconfirmed().is_empty(), "nothing can be told");
+
+    assert!(setup.seals.start_anew());
+    assert!(
+        matches!(setup.gate.seal_state(), SealState::Open { .. }),
+        "the seals read again"
+    );
+    assert_eq!(setup.on_disk(), before, "no entry is written by it");
+    // Nothing grants by the new seals alone.
+    assert!(setup.gate.rules().is_empty());
+    assert!(!setup.gate.developer().on);
+    setup.gate.hold_pane(2, entry.clone());
+    assert!(setup.gate.is_isolated(2), "the session is still kept back");
+    // Every entry that would grant waits with its content.
+    let listed = setup.gate.unconfirmed();
+    for (kind, id) in [
+        (SealedKind::Developer, developer.as_str()),
+        (SealedKind::Profile, PROFILE),
+        (SealedKind::Session, entry.as_str()),
+    ] {
+        let shown = listed
+            .iter()
+            .find(|listed| listed.kind == kind && listed.id == id)
+            .unwrap_or_else(|| panic!("{kind:?} is not listed: {listed:?}"));
+        assert!(!shown.content().is_null(), "shown with its content");
+    }
+    let rule = listed
+        .iter()
+        .find(|listed| listed.kind == SealedKind::Rule)
+        .expect("the rule is listed");
+    assert_eq!(rule.what, "focus_pane");
+    let profile = listed
+        .iter()
+        .find(|listed| listed.kind == SealedKind::Profile)
+        .unwrap();
+    assert_eq!(
+        profile.profile.as_ref().map(|shown| shown.target.as_str()),
+        Some("dev@10.0.0.5:22")
+    );
+    // The user's pattern holds as before and needs no confirmation.
+    assert!(setup
+        .gate
+        .pattern_reading()
+        .patterns
+        .iter()
+        .any(|own| own.words == words));
+
+    // Each is confirmed one by one, and only then counts.
+    assert!(confirm_listed(&setup.gate, SealedKind::Rule, &rule.id));
+    assert_eq!(setup.gate.rules().len(), 1);
+    assert!(!setup.gate.developer().on, "the others still wait");
+    assert!(confirm_listed(
+        &setup.gate,
+        SealedKind::Developer,
+        &developer
+    ));
+    assert!(setup.gate.developer().on);
+
+    // Seals that read are never made anew.
+    assert!(!setup.seals.start_anew());
+    assert_eq!(setup.gate.rules().len(), 1);
+}
+
 /// A vault that never had seals still makes them, in the order that a
 /// crash between the two steps can finish: the empty index first.
 #[test]

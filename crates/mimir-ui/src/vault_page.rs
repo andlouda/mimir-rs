@@ -122,6 +122,11 @@
 //!   part of the safeguard. Who has no way in any more cannot delete the
 //!   vault in Mimir: the section names the directory and says that it can
 //!   be removed by hand.
+//! - **Mimir's memory not protected** (`docs/SPEC.md`, "Tresor ohne Schutz
+//!   des Speichers") is said right under the state: which part of the
+//!   protection did not hold and what an open vault holds there. Until the
+//!   user chooses "open anyway for this run", with what follows written out
+//!   beside it, nothing on the page opens or sets up the vault.
 //! - **What is wrong** is said in a sentence at the field it is about, as
 //!   bright as text that is read, with a bar at the edge of that row. A
 //!   problem is told by its place and its words, not by a colour: red is
@@ -135,9 +140,11 @@
 //!
 //! # The forms
 //!
-//! Seven things open a form in the slot: opening the vault with a hardware
-//! key, adding a hardware key, removing a way, changing the master
-//! password, deleting the vault, exporting it and importing into it. A form
+//! These open a form in the slot: opening the vault with a hardware key,
+//! adding a hardware key, removing a way, changing the master password,
+//! deleting the vault, exporting it and importing into it, answering for a
+//! new key, the takeover, and, asked for from the page "AI" alone, making
+//! the seals anew ([`VaultPage::open_seals_anew`]). A form
 //! has its name on a rule, the names
 //! of its fields in one column and everything that is typed or read in the
 //! next, and at its end the action that sends it and the action that
@@ -291,8 +298,8 @@ use gpui::{
 use mimir_proto::ssh::SshKeyKind;
 use mimir_proto::{
     ErrorCode, KeyHeld, KeyRefusal, KeySends, KeyStatus, SecretSlot, SecretText, VaultAutoLock,
-    VaultAutoLockWhy, VaultHealth, VaultLayout, VaultLocking, VaultProof, VaultStatus, VaultWay,
-    VaultWayKind,
+    VaultAutoLockWhy, VaultHealth, VaultLayout, VaultLocking, VaultMemory, VaultProof, VaultStatus,
+    VaultWay, VaultWayKind,
 };
 use rust_i18n::t;
 
@@ -650,6 +657,17 @@ pub enum VaultPageEvent {
     /// marks the choice once the owner says it is kept
     /// ([`VaultPage::set_locking`]).
     AutoLockChosen(VaultAutoLock),
+    /// The user's choice to open the vault in this run although the
+    /// protection of Mimir's memory did not hold (`docs/SPEC.md`, "Tresor
+    /// ohne Schutz des Speichers"). The page shows the choice once the
+    /// owner says it holds ([`VaultPage::set_locking`]). Only the page
+    /// sends this, never a tool of the control interface.
+    OpenUnprotectedRequested,
+    /// Make the key and the index of the seals over rights entries anew,
+    /// with this way in once more (`docs/SPEC.md`, "Siegel neu anlegen").
+    /// Opened from the page "AI" ([`VaultPage::open_seals_anew`]); the
+    /// answer comes back in [`VaultPage::seals_made_anew`].
+    SealsAnewRequested { proof: VaultProof },
 }
 
 /// Stands for something typed where an event is printed.
@@ -760,6 +778,11 @@ impl fmt::Debug for VaultPageEvent {
                 .debug_tuple("AutoLockChosen")
                 .field(choice)
                 .finish(),
+            Self::OpenUnprotectedRequested => formatter.write_str("OpenUnprotectedRequested"),
+            Self::SealsAnewRequested { proof } => formatter
+                .debug_struct("SealsAnewRequested")
+                .field("proof", &ProofShown(proof))
+                .finish(),
         }
     }
 }
@@ -818,7 +841,9 @@ impl VaultPageEvent {
             Self::UnlockWithKeyRequested { .. } | Self::NewKeyAnswerRequested { .. } => {
                 (NotThisKey, Failed)
             }
-            Self::TakeOverRequested { .. } => (WrongProof, Failed),
+            Self::TakeOverRequested { .. } | Self::SealsAnewRequested { .. } => {
+                (WrongProof, Failed)
+            }
             // A way in was asked for once more: the proof is wrong.
             Self::AddKeyRequested { .. } => (WrongProof, NameRefused),
             Self::RemoveWayRequested { .. } => (WrongProof, Failed),
@@ -1107,6 +1132,9 @@ enum Stop {
     TakeOver,
     /// A choice of the time without use, by its place among the choices.
     AutoLock(usize),
+    /// The action that opens the vault in this run although Mimir's memory
+    /// is not protected.
+    OpenAnyway,
 }
 
 /// What the page asks before it has a secret deleted: this one? A secret
@@ -1146,6 +1174,9 @@ enum Form {
     NewKeyAnswer { way: String },
     /// Take the vault of an older format over into the format of today.
     TakeOver,
+    /// Make the key and the index of the seals anew, while they do not
+    /// read. Opened only from the page "AI".
+    SealsAnew,
 }
 
 /// The open form, and the action it was opened from: where the keyboard
@@ -1196,6 +1227,8 @@ enum Act {
     Replace(String),
     /// Chooses the time without use after which the vault locks itself.
     AutoLock(VaultAutoLock),
+    /// Opens the vault in this run without the protection of the memory.
+    OpenAnyway,
 }
 
 /// Why the page says that something is wrong. There is one reason at a
@@ -1311,12 +1344,15 @@ enum Done {
     Answered,
     /// The vault is taken over into the format of today.
     TakenOver,
+    /// The key and the index of the seals are made anew.
+    SealsAnew,
 }
 
 impl Done {
     fn text(self) -> String {
         match self {
             Done::Answered => t!("vault.done_answered").into_owned(),
+            Done::SealsAnew => t!("vault.done_seals_anew").into_owned(),
             Done::TakenOver => t!("vault.done_taken_over").into_owned(),
             Done::Added => t!("vault.done_added").into_owned(),
             Done::Removed => t!("vault.done_removed").into_owned(),
@@ -1449,6 +1485,10 @@ pub struct VaultPage {
     /// page keeps no clock of its own: the owner reads it again when the
     /// page is shown and after every answer of the core.
     locking: Option<VaultLocking>,
+    /// The page "AI" asked for the form that makes the seals anew
+    /// ([`VaultPage::open_seals_anew`]) and it is not open yet: it opens as
+    /// soon as the owner says the vault is open and a way in can be given.
+    seals_anew_wanted: bool,
     /// The focus handles of the stops that are no fields.
     handles: HashMap<Stop, FocusHandle>,
     /// The stops of the frame that is shown, in the order of reading.
@@ -1513,6 +1553,7 @@ impl VaultPage {
             asked: None,
             health: None,
             locking: None,
+            seals_anew_wanted: false,
             handles: HashMap::new(),
             order: Vec::new(),
             place: HashMap::new(),
@@ -1642,6 +1683,7 @@ impl VaultPage {
                     Form::AddKey => Some(Done::Added),
                     Form::RemoveWay { .. } => Some(Done::Removed),
                     Form::ChangePassword => Some(Done::Changed),
+                    Form::SealsAnew => Some(Done::SealsAnew),
                     // These two end in another state of the vault.
                     Form::KeyUnlock { .. } | Form::DeleteVault => None,
                     // Their owner says what came of them in words of its
@@ -1656,6 +1698,49 @@ impl VaultPage {
         }
         self.forget_what_is_gone(cx);
         self.ask_the_key_on_arrival(cx);
+        self.open_what_was_wanted(cx);
+        cx.notify();
+    }
+
+    /// The page "AI" asks for the form that makes the seals anew
+    /// (`docs/SPEC.md`, "Siegel neu anlegen"): the way in is given once
+    /// more here, as for every heavy step of the vault. The form opens at
+    /// once if the vault is open and a way in can be given, else as soon as
+    /// the owner says so; a vault that is not open has no place for it, and
+    /// the wish is gone then. Nothing is sent before the user sends the
+    /// form.
+    pub fn open_seals_anew(&mut self, cx: &mut Context<Self>) {
+        self.seals_anew_wanted = true;
+        self.open_what_was_wanted(cx);
+        cx.notify();
+    }
+
+    /// The form the page "AI" asked for, once it has a place.
+    fn open_what_was_wanted(&mut self, cx: &mut Context<Self>) {
+        if !self.seals_anew_wanted {
+            return;
+        }
+        match self.view.status {
+            // Not known yet: the wish waits for the owner's word.
+            None => {}
+            Some(VaultStatus::Unlocked) => {
+                if self.place_form(Form::SealsAnew, Stop::Back, cx) {
+                    self.seals_anew_wanted = false;
+                }
+            }
+            Some(_) => self.seals_anew_wanted = false,
+        }
+    }
+
+    /// The owner's answer to [`VaultPageEvent::SealsAnewRequested`]: the
+    /// seals are made anew. The form is done, and the page says that every
+    /// entry that grants rights now waits on the page "AI".
+    pub fn seals_made_anew(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.shown_form(), Some(Form::SealsAnew)) {
+            return;
+        }
+        self.finish_form(cx);
+        self.done = Some(Done::SealsAnew);
         cx.notify();
     }
 
@@ -1701,8 +1786,57 @@ impl VaultPage {
     pub fn set_locking(&mut self, locking: VaultLocking, cx: &mut Context<Self>) {
         if self.locking != Some(locking) {
             self.locking = Some(locking);
+            // Whether the vault may be opened in this run is part of it: a
+            // form that would open it has no place while it may not.
+            self.forget_what_is_gone(cx);
             cx.notify();
         }
+    }
+
+    /// How Mimir's memory is protected in this run, where it is not, as
+    /// the owner last said (`docs/SPEC.md`, "Tresor ohne Schutz des
+    /// Speichers"). `None` while it is, or while the owner has not said.
+    pub fn memory_unprotected(&self) -> Option<VaultMemory> {
+        self.locking
+            .map(|locking| locking.memory)
+            .filter(|memory| !memory.is_protected())
+    }
+
+    /// Whether the vault may not be opened in this run: the memory is not
+    /// protected and the user has not chosen to open it anyway. Nothing on
+    /// the page then opens or sets it up, by a field or a key; the core
+    /// refuses the same.
+    pub fn memory_shut(&self) -> bool {
+        self.memory_unprotected()
+            .is_some_and(|memory| !memory.may_open())
+    }
+
+    /// What the page says of Mimir's memory where it is not protected,
+    /// sentence by sentence in the order they are read: which part of the
+    /// protection did not hold, what an open vault holds in that memory,
+    /// and either what follows from opening it anyway or that the user
+    /// chose so for this run. Empty while the memory is protected.
+    pub fn memory_says(&self) -> Vec<String> {
+        let Some(memory) = self.memory_unprotected() else {
+            return Vec::new();
+        };
+        let mut sentences = Vec::new();
+        if !memory.not_dumpable {
+            sentences.push(t!("vault.memory_dumpable").into_owned());
+        }
+        if !memory.no_core_file {
+            sentences.push(t!("vault.memory_core_file").into_owned());
+        }
+        sentences.push(t!("vault.memory_holds").into_owned());
+        if memory.open_anyway {
+            sentences.push(t!("vault.memory_chosen").into_owned());
+        } else {
+            sentences.push(t!("vault.memory_shut").into_owned());
+            sentences.push(t!("vault.memory_consequence").into_owned());
+            sentences.push(t!("vault.memory_this_run").into_owned());
+        }
+        sentences.push(t!("vault.memory_helper").into_owned());
+        sentences
     }
 
     /// How the vault locks itself, as the owner last said.
@@ -1746,12 +1880,21 @@ impl VaultPage {
     /// the core says it: a screen lock and a suspend while it hears logind;
     /// otherwise that no screen lock is noticed, and whether a suspend is.
     /// `None` until the owner has said how the vault locks itself.
+    ///
+    /// Why no screen lock is noticed is said as the core knows it: a run
+    /// that was started not to listen to logind (a run a test drives) says
+    /// that, and only one that tried and could not reach it says so.
     pub fn noticed_says(&self) -> Option<String> {
         let locking = self.locking?;
+        let not_asked = locking.screen_lock_not_asked;
         Some(if locking.screen_lock_watched {
             t!("vault.auto_lock_screen_noticed").into_owned()
+        } else if locking.suspend_watched && not_asked {
+            t!("vault.auto_lock_screen_not_asked").into_owned()
         } else if locking.suspend_watched {
             t!("vault.auto_lock_screen_not_noticed").into_owned()
+        } else if not_asked {
+            t!("vault.auto_lock_nothing_not_asked").into_owned()
         } else {
             t!("vault.auto_lock_nothing_noticed").into_owned()
         })
@@ -2072,9 +2215,11 @@ impl VaultPage {
         match self.shown_form()? {
             Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => Some(1),
             Form::AddKey => Some(2 + proof),
-            Form::RemoveWay { .. } | Form::DeleteVault | Form::Export | Form::TakeOver => {
-                (proof == 1).then_some(1)
-            }
+            Form::RemoveWay { .. }
+            | Form::DeleteVault
+            | Form::Export
+            | Form::TakeOver
+            | Form::SealsAnew => (proof == 1).then_some(1),
             Form::ChangePassword | Form::Import => None,
         }
     }
@@ -2238,9 +2383,11 @@ impl VaultPage {
     fn uses_key(&self, form: &Form) -> bool {
         match form {
             Form::KeyUnlock { .. } | Form::AddKey | Form::NewKeyAnswer { .. } => true,
-            Form::RemoveWay { .. } | Form::DeleteVault | Form::Export | Form::TakeOver => {
-                self.proof_by() == Some(ProofBy::Key)
-            }
+            Form::RemoveWay { .. }
+            | Form::DeleteVault
+            | Form::Export
+            | Form::TakeOver
+            | Form::SealsAnew => self.proof_by() == Some(ProofBy::Key),
             Form::ChangePassword | Form::Import => false,
         }
     }
@@ -2275,17 +2422,24 @@ impl VaultPage {
     fn has_place_for(&self, form: &Form) -> bool {
         let open = self.view.status == Some(VaultStatus::Unlocked);
         match form {
+            // Not while Mimir's memory is not protected and the user has
+            // not chosen to open the vault anyway.
             Form::KeyUnlock { way } => {
                 self.view.status == Some(VaultStatus::Locked)
+                    && !self.memory_shut()
                     && self
                         .way(way)
                         .is_some_and(|way| way.kind == VaultWayKind::HardwareKey)
             }
+            // Only an open vault, with a way in to prove it by. Whether the
+            // seals read is the core's to say: the page "AI" asks for it.
+            Form::SealsAnew => open && !self.view.ways.is_empty(),
             Form::AddKey => open && !self.view.ways.is_empty(),
             // Only a way whose removal leaves enough ways in: the core
             // would refuse any other, always.
             Form::RemoveWay { way } => open && self.way(way).is_some() && self.may_remove(way),
-            Form::ChangePassword => self.lists() && self.has_master(),
+            // A new key of the vault reads every secret into the memory.
+            Form::ChangePassword => self.lists() && self.has_master() && !self.memory_shut(),
             Form::DeleteVault => self.lists() && !self.view.ways.is_empty(),
             // Only out of an open vault, with a way in to prove it by.
             Form::Export => open && !self.view.ways.is_empty(),
@@ -2324,7 +2478,9 @@ impl VaultPage {
         match form {
             Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => self.keys_usable(),
             Form::AddKey => self.keys_usable() && self.can_prove(),
-            Form::RemoveWay { .. } | Form::DeleteVault | Form::TakeOver => self.can_prove(),
+            Form::RemoveWay { .. } | Form::DeleteVault | Form::TakeOver | Form::SealsAnew => {
+                self.can_prove()
+            }
             // An export that would hold nothing is not offered: the
             // section says why instead.
             Form::Export => self.can_prove() && !self.view.kept.is_empty(),
@@ -2382,7 +2538,9 @@ impl VaultPage {
             Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => {
                 pin_missing.then_some(Problem::PinEmpty)
             }
-            Form::TakeOver => self.proof_missing(cx).then_some(Problem::ProofEmpty),
+            Form::TakeOver | Form::SealsAnew => {
+                self.proof_missing(cx).then_some(Problem::ProofEmpty)
+            }
             Form::AddKey => {
                 if self.name.read(cx).text().trim().is_empty() {
                     Some(Problem::NameEmpty)
@@ -2781,8 +2939,9 @@ impl VaultPage {
     /// and the page says which of the two it is at the field it is about.
     fn set_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The click may be older than the state, and a request that is not
-        // answered is not sent again.
-        if self.view.status != Some(VaultStatus::NotSetUp) || self.sent {
+        // answered is not sent again. A vault set up is open: not while
+        // the memory is not protected and nobody chose so.
+        if self.view.status != Some(VaultStatus::NotSetUp) || self.sent || self.memory_shut() {
             return;
         }
         match self.typed_problem(cx) {
@@ -2816,8 +2975,13 @@ impl VaultPage {
     /// The action that opens the vault: sends what the field holds. An
     /// empty field is not sent.
     fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Not while a form has the slot: the field is not shown then.
-        if self.view.status != Some(VaultStatus::Locked) || self.sent || self.form.is_some() {
+        // Not while a form has the slot: the field is not shown then. Nor
+        // while the vault may not be opened in this run.
+        if self.view.status != Some(VaultStatus::Locked)
+            || self.sent
+            || self.form.is_some()
+            || self.memory_shut()
+        {
             return;
         }
         if self.typed_problem(cx).is_some() {
@@ -2873,6 +3037,7 @@ impl VaultPage {
         self.sent = false;
         self.awaiting_key = false;
         self.key_asked = false;
+        self.seals_anew_wanted = false;
         // Where the keyboard goes from here is up to the owner.
         cx.emit(VaultPageEvent::Closed);
         cx.notify();
@@ -2891,9 +3056,18 @@ impl VaultPage {
     /// Opens a form in the slot. What was typed elsewhere was typed for
     /// something else: it is gone, and so is what the page said.
     fn open_form(&mut self, form: Form, from: Stop, window: &mut Window, cx: &mut Context<Self>) {
+        if self.place_form(form, from, cx) {
+            self.focus_handle.focus(window, cx);
+        }
+    }
+
+    /// Opens a form in the slot, if it can be opened as things stand:
+    /// whether it was. The keyboard arrives in it as it arrives on the
+    /// page, in its first field once that is shown.
+    fn place_form(&mut self, form: Form, from: Stop, cx: &mut Context<Self>) -> bool {
         // The click may be older than the state.
         if !self.can_open(&form) {
-            return;
+            return false;
         }
         self.clear_typed(cx);
         self.asked = None;
@@ -2915,8 +3089,8 @@ impl VaultPage {
         // that is shown.
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.arrived_at = None;
-        self.focus_handle.focus(window, cx);
         cx.notify();
+        true
     }
 
     /// Leaves the open form and sends nothing. What was typed in it is
@@ -2984,6 +3158,12 @@ impl VaultPage {
                     return;
                 };
                 VaultPageEvent::TakeOverRequested { proof }
+            }
+            Form::SealsAnew => {
+                let Some(proof) = self.proof(confirmed, cx) else {
+                    return;
+                };
+                VaultPageEvent::SealsAnewRequested { proof }
             }
             Form::AddKey => {
                 let Some(proof) = self.proof(confirmed, cx) else {
@@ -3105,7 +3285,7 @@ impl VaultPage {
         let careful = importing
             || matches!(
                 self.shown_form(),
-                Some(Form::RemoveWay { .. } | Form::DeleteVault | Form::TakeOver)
+                Some(Form::RemoveWay { .. } | Form::DeleteVault | Form::TakeOver | Form::SealsAnew)
             );
         if careful {
             self.focus_stop(Stop::Cancel, window, cx);
@@ -3366,6 +3546,14 @@ impl VaultPage {
                 });
                 if self.lists() && !stands {
                     cx.emit(VaultPageEvent::AutoLockChosen(choice));
+                }
+            }
+            // The choice is the user's, for this run; the page shows it
+            // once the owner says it holds. Only while there is one to make.
+            Act::OpenAnyway => {
+                if self.memory_shut() {
+                    self.said = None;
+                    cx.emit(VaultPageEvent::OpenUnprotectedRequested);
                 }
             }
         }
@@ -3976,6 +4164,7 @@ impl VaultPage {
                 self.new_key_answer_blocks(blocks, way, problem, window, cx)
             }
             Form::TakeOver => self.take_over_form_blocks(blocks, problem, window, cx),
+            Form::SealsAnew => self.seals_anew_form_blocks(blocks, problem, window, cx),
         }
     }
 
@@ -4659,6 +4848,110 @@ impl VaultPage {
             marked,
         };
         self.form_ends(blocks, ends, window, cx);
+    }
+
+    /// Making the seals anew (`docs/SPEC.md`, "Siegel neu anlegen"): what
+    /// it does and what holds afterwards, the way in once more, and only
+    /// then the action that makes them. Enter in the field sends nothing:
+    /// the answer that keeps is the one that stands out.
+    fn seals_anew_form_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form_head(
+            blocks,
+            "vault-form-seals-anew",
+            t!("vault.seals_anew_title").into_owned(),
+        );
+        let does = form_sentence(
+            "vault-seals-anew-does",
+            t!("vault.seals_anew_does").into_owned(),
+        );
+        self.push(blocks, does.mt(m(PAD)));
+        let after = form_sentence(
+            "vault-seals-anew-after",
+            t!("vault.seals_anew_after").into_owned(),
+        );
+        self.push(blocks, after.mt(m(PAD_SMALL)));
+        self.proof_blocks(blocks, true, problem, window, cx);
+        let by_key = self.proof_by() == Some(ProofBy::Key);
+        let send = (!by_key || self.key_takes_pin()).then(|| Button {
+            stop: Stop::Submit,
+            act: Act::Submit,
+            selector: "vault-seals-anew-yes".into(),
+            label: t!("vault.seals_anew_yes").into_owned(),
+            tone: Tone::Plain,
+        });
+        let going_on = if by_key {
+            self.touch_going_on()
+        } else {
+            going_on("vault-working", t!("vault.seals_anew_working").into_owned())
+        };
+        let above = self.said_at(Place::Answers, problem);
+        let marked = above.is_some();
+        let ends = Ends {
+            send,
+            going_on,
+            leave: Button {
+                stop: Stop::Cancel,
+                act: Act::Cancel,
+                selector: "vault-seals-anew-no".into(),
+                label: t!("vault.seals_anew_no").into_owned(),
+                tone: Tone::Primary,
+            },
+            above,
+            marked,
+        };
+        self.form_ends(blocks, ends, window, cx);
+    }
+
+    /// Mimir's memory is not protected in this run (`docs/SPEC.md`,
+    /// "Tresor ohne Schutz des Speichers"): which part of the protection
+    /// did not hold and what that means for an open vault, stated plainly
+    /// right under the state, and, while the user has not chosen, the
+    /// action that opens the vault in this run anyway with what follows
+    /// from it written out beside it. Nothing where the memory is
+    /// protected, and nothing until the owner has said how it stands.
+    fn memory_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(memory) = self.memory_unprotected() else {
+            return;
+        };
+        let title = page::section(t!("vault.memory_title").into_owned());
+        let head = block()
+            .debug_selector(|| "vault-memory".into())
+            .mt(m(PAD))
+            .child(title);
+        self.push(blocks, head);
+        for (index, sentence) in self.memory_says().into_iter().enumerate() {
+            // As bright as text that is read: the vault does not open, and
+            // this is why.
+            let line = said(sentence)
+                .text_color(rgb(TEXT))
+                .debug_selector(move || format!("vault-memory-{index}"));
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        }
+        if !memory.open_anyway && !self.sent {
+            let open = self.button(
+                Button {
+                    stop: Stop::OpenAnyway,
+                    act: Act::OpenAnyway,
+                    selector: "vault-open-anyway".into(),
+                    label: t!("vault.memory_open_anyway").into_owned(),
+                    tone: Tone::Plain,
+                },
+                window,
+                cx,
+            );
+            self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(open));
+        }
     }
 
     /// What the index of the vault found, each secret named by its name in
@@ -6341,16 +6634,29 @@ impl Render for VaultPage {
         let problem = self.current_problem(cx);
         let mut blocks = Vec::new();
         match self.view.status {
-            Some(VaultStatus::NotSetUp) => self.set_up_blocks(&mut blocks, problem, window, cx),
+            // While the memory is not protected and nobody chose to open
+            // the vault anyway there is nothing to type: the page says why
+            // under the state, and offers the choice.
+            Some(VaultStatus::NotSetUp) if self.memory_shut() => {
+                self.state_block(&mut blocks);
+                self.memory_blocks(&mut blocks, window, cx);
+            }
+            Some(VaultStatus::NotSetUp) => {
+                self.set_up_blocks(&mut blocks, problem, window, cx);
+                self.memory_blocks(&mut blocks, window, cx);
+            }
             Some(VaultStatus::Locked) => {
                 // The slot: the field of the master password, or the form
                 // that is open in its place.
                 if self.form.is_some() {
                     self.state_block(&mut blocks);
                     self.form_blocks(&mut blocks, problem, window, cx);
+                } else if self.memory_shut() {
+                    self.state_block(&mut blocks);
                 } else {
                     self.unlock_blocks(&mut blocks, problem, window, cx);
                 }
+                self.memory_blocks(&mut blocks, window, cx);
                 // An older format says what it lacks; the keys can answer
                 // for a new key also while the vault is locked.
                 self.take_over_blocks(&mut blocks, window, cx);
@@ -6366,6 +6672,9 @@ impl Render for VaultPage {
             Some(VaultStatus::Unlocked) => {
                 self.state_block(&mut blocks);
                 self.form_blocks(&mut blocks, problem, window, cx);
+                // Opened without the protection of the memory: said for as
+                // long as it is open.
+                self.memory_blocks(&mut blocks, window, cx);
                 // What the index found is read before anything else is
                 // done with the vault.
                 self.health_blocks(&mut blocks);

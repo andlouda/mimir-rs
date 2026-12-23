@@ -250,8 +250,9 @@ pub enum RecordPageEvent {
     SealPlainRequested,
     /// The owner said yes to removing the plain record of before the seal.
     RemovePlainRequested,
-    /// There is no vault, and the user wants to set one up: the window
-    /// shows the page "Tresor".
+    /// There is no vault and the user wants to set one up, or the vault is
+    /// locked and the user wants to open it: the window shows the page
+    /// "Tresor".
     VaultRequested,
     /// "Copy the list" put the rows shown on the clipboard.
     Copied,
@@ -500,7 +501,7 @@ enum Stop {
     RemovePlain,
     ConfirmRemovePlain,
     CancelRemovePlain,
-    /// The way to the vault, while there is none.
+    /// The way to the vault, while there is none or it is locked.
     Vault,
 }
 
@@ -682,7 +683,7 @@ impl RecordPage {
             "cancel_remove_plain" if self.remove_plain_asked => {
                 (Stop::CancelRemovePlain, Act::CancelRemovePlain)
             }
-            "vault" if !self.state.seal.vault => (Stop::Vault, Act::OpenVault),
+            "vault" if !self.state.seal.vault || self.state.locked => (Stop::Vault, Act::OpenVault),
             _ => return false,
         };
         self.pressed(stop, act, window, cx);
@@ -1649,11 +1650,27 @@ impl Render for RecordPage {
         }
         self.seal_blocks(&mut blocks, window, cx);
         match self.state.unavailable.clone() {
+            // The page says why it shows nothing and offers the way to the
+            // vault, where it is opened: a page that says "locked" and
+            // leaves the user to find the vault is a dead end.
             _ if self.state.locked => {
-                let locked = said(t!("record.locked").into_owned())
-                    .text_color(rgb(TEXT))
-                    .debug_selector(|| "record-locked".into());
-                self.push(&mut blocks, block().child(locked));
+                let locked = said(t!("record.locked").into_owned()).text_color(rgb(TEXT));
+                let way = self.button(
+                    (Stop::Vault, Act::OpenVault),
+                    "record-open-vault",
+                    t!("record.locked_action").into_owned(),
+                    Tone::Primary,
+                    window,
+                    cx,
+                );
+                let block = block()
+                    .debug_selector(|| "record-locked".into())
+                    .flex()
+                    .flex_col()
+                    .gap(m(PAD_SMALL))
+                    .child(locked)
+                    .child(div().flex().child(way));
+                self.push(&mut blocks, block);
             }
             Some(reason) => {
                 let reason = said(reason)

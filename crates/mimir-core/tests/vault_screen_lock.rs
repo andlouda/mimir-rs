@@ -480,6 +480,9 @@ async fn without_a_bus_or_with_a_dead_one_nothing_is_heard_and_everything_else_w
         tokio::time::sleep(NOT_IN).await;
         let open = locking(&core).await;
         assert!(!open.screen_lock_watched, "{bus:?}");
+        // Why: a core started without a bus says that it does not listen
+        // at all (a run a test drives); one whose bus is dead tried.
+        assert_eq!(open.screen_lock_not_asked, bus.is_none(), "{bus:?}");
         // The suspend is still noticed by the clocks, and the time without
         // use runs.
         assert!(open.suspend_watched, "{bus:?}");

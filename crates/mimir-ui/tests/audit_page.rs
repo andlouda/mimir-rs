@@ -3086,6 +3086,23 @@ fn an_export_or_import_of_the_vault_is_said_in_words_in_both_languages() {
     }
 }
 
+/// "Siegel neu anlegen" is said in words in both languages, as the user's;
+/// a client that wrote the word is shown the word.
+#[test]
+fn seals_made_anew_are_said_in_words_in_both_languages() {
+    let word = "seals_started_anew";
+    assert!(mimir_core::audit::SEAL_ACTIONS.contains(&word));
+    let mut row = entry(at(14, 0, 0), "window", word, None, None, LogOutcome::Done);
+    row.role = "user".to_owned();
+    let tool = mimir_ui::audit_page::line_of(&row, None).tool;
+    assert_eq!(tool, mimir_ui::text("audit.tool_seals_started_anew", "en"));
+    assert!(tool.contains("seals"), "{tool}");
+    let german = mimir_ui::text("audit.tool_seals_started_anew", "de");
+    assert!(german.contains("Siegel"), "{german}");
+    row.role = "mcp".to_owned();
+    assert_eq!(mimir_ui::audit_page::line_of(&row, None).tool, word);
+}
+
 #[test]
 fn a_row_of_a_pane_opened_under_a_name_says_so_and_not_the_name() {
     // The log holds that a client named the pane it opened, never the

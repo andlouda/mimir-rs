@@ -366,6 +366,12 @@ pub enum AiPageEvent {
     /// (`Request::ConfirmVaultGone`), and from then on there is no vault.
     /// No tool of the control interface does this.
     VaultGoneConfirmed,
+    /// The user wants the key and the index of the seals made anew, while
+    /// they do not read (`SealState::Unreadable`; `docs/SPEC.md`, "Siegel
+    /// neu anlegen"): the page "Vault", in the place of this one, with the
+    /// form that asks for the way in once more. No tool of the control
+    /// interface does this.
+    SealsAnewRequested,
 }
 
 /// A tool as the page lists it under its level.
@@ -939,6 +945,9 @@ enum Stop {
     /// The action, from the part about seals, that says the missing vault
     /// is gone.
     VaultGone,
+    /// The action, from the part about seals, that has them made anew
+    /// while they do not read.
+    SealsAnew,
     /// The action that removes the rule shown in this row.
     Rule(usize),
     /// A switch of the developer mode.
@@ -965,6 +974,7 @@ enum Act {
     OpenHooks,
     OpenVault,
     VaultGone,
+    SealsAnew,
     RemoveRule(usize),
     ToggleDeveloper(DeveloperSwitch),
     /// Confirm (`true`) or take away the entry without its seal in this
@@ -989,7 +999,7 @@ impl Act {
     fn hands_over(self) -> bool {
         matches!(
             self,
-            Act::Close | Act::OpenLog | Act::OpenHooks | Act::OpenVault
+            Act::Close | Act::OpenLog | Act::OpenHooks | Act::OpenVault | Act::SealsAnew
         )
     }
 }
@@ -1327,6 +1337,13 @@ impl AiPage {
                     cx.emit(AiPageEvent::VaultGoneConfirmed);
                 }
             }
+            // Only while the seals do not read; the page "Vault" asks for
+            // the way in once more, and nothing is made before that.
+            Act::SealsAnew => {
+                if self.state.seals == Some(SealState::Unreadable) {
+                    cx.emit(AiPageEvent::SealsAnewRequested);
+                }
+            }
             Act::RemoveRule(row) => {
                 if let Some(id) = self.shown_rules.get(row).cloned() {
                     cx.emit(AiPageEvent::RuleRemoved(id));
@@ -1438,6 +1455,7 @@ impl AiPage {
                     | Stop::OpenHooks
                     | Stop::OpenVault
                     | Stop::VaultGone
+                    | Stop::SealsAnew
                     | Stop::Yes
                     | Stop::No
                     | Stop::Access
@@ -2110,6 +2128,28 @@ impl AiPage {
                     .child(open)
                     .children(gone),
             );
+        }
+        // The way back from seals that do not read (`docs/SPEC.md`,
+        // "Siegel neu anlegen"): what it does and what holds afterwards,
+        // said before the action, which leads to the page Vault for the
+        // way in once more.
+        if seals == SealState::Unreadable {
+            let anew = prose(t!("ai.seals_anew_what").into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "ai-seals-anew-what".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(anew));
+            let action = self.button(
+                Button {
+                    stop: Stop::SealsAnew,
+                    act: Act::SealsAnew,
+                    selector: "ai-seals-anew",
+                    label: t!("ai.seals_anew").into_owned(),
+                    tone: Tone::Framed,
+                },
+                window,
+                cx,
+            );
+            self.push(blocks, bare_block().mt(m(PAD)).flex().child(action));
         }
         if !matches!(seals, SealState::Open { .. }) {
             return;

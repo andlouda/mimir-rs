@@ -204,10 +204,13 @@ pub const RECORD_ACTIONS: [&str; 6] = [
 /// gone then (`crate::secrets::Vault::when_deletions_are_taken_in`); and
 /// that the file of the count of wrong master passwords was no count and
 /// closed the way of the master password
-/// (`crate::secrets::Vault::when_attempts_are_damaged`). They
-/// belong to the role [`USER`] alone and name nothing: no path, no secret,
-/// no name of one, nothing that was typed.
-pub const VAULT_ACTIONS: [&str; 13] = [
+/// (`crate::secrets::Vault::when_attempts_are_damaged`); and the user's
+/// choice on the page "Vault" to open the vault in this run although the
+/// protection of Mimir's memory did not hold (`vault_opened_unprotected`,
+/// `docs/SPEC.md`, "Tresor ohne Schutz des Speichers"). They belong to the
+/// role [`USER`] alone and name nothing: no path, no secret, no name of
+/// one, nothing that was typed.
+pub const VAULT_ACTIONS: [&str; 14] = [
     "vault_exported",
     "vault_imported",
     "vault_master_wrong",
@@ -221,13 +224,16 @@ pub const VAULT_ACTIONS: [&str; 13] = [
     "vault_gone_confirmed",
     "vault_deletions_taken_in",
     "vault_attempts_damaged",
+    "vault_opened_unprotected",
 ];
 /// The words of the entries the window writes when the user confirmed an
 /// entry without its seal on the page "AI", or took it away there
 /// (`crate::access::Gate::confirm`, `crate::access::Gate::discard`;
 /// `docs/SPEC.md`, "Siegel über Einträge, die Rechte geben oder etwas
-/// verbergen"). They belong to the role [`USER`] alone and name nothing.
-pub const SEAL_ACTIONS: [&str; 2] = ["seal_confirmed", "seal_discarded"];
+/// verbergen"), and the one the core writes before it makes the key and
+/// the index of the seals anew (`seals_started_anew`, "Siegel neu
+/// anlegen"). They belong to the role [`USER`] alone and name nothing.
+pub const SEAL_ACTIONS: [&str; 3] = ["seal_confirmed", "seal_discarded", "seals_started_anew"];
 /// The role of an entry the core writes when Mimir, as the password helper
 /// of `ssh`, gave a stored secret for a login or withheld it
 /// (`crate::askpass`), the only client such an entry may name, and the only

@@ -196,6 +196,11 @@ fn main() -> ExitCode {
     };
     let rendering = options.rendering.unwrap_or(settings.rendering);
     let mut core_options = CoreOptions::from_environment();
+    // What the protection of this process did, as it did it: where it did
+    // not hold, the vault stays shut until the user chooses otherwise for
+    // this run, and no password helper is served (`docs/SPEC.md`, "Tresor
+    // ohne Schutz des Speichers").
+    core_options.memory = hardened;
     // The sockets of shared SSH connections, where the settings page says.
     core_options.ssh = paths.ssh_sockets.clone().map(SshClient::for_user);
     // What the core keeps lives with the data of the user's programs, and
@@ -273,12 +278,14 @@ fn main() -> ExitCode {
     let hooks_running = core_options.hooks.is_some();
     // The socket of Mimir as the password helper of `ssh`, with this very
     // program as the helper. A run that cannot offer it goes on without it:
-    // `ssh` then asks for every password in the pane.
+    // `ssh` then asks for every password in the pane. A run whose memory is
+    // not protected offers none at all: the core would not serve it.
     core_options.askpass = match (
         &paths.askpass_socket,
         &audit_directory,
         std::env::current_exe().ok(),
     ) {
+        _ if !hardened.is_whole() => None,
         (Some(socket), Some(audit), Some(program)) => listen_for_logins(socket, audit, &program),
         _ => None,
     };
@@ -1343,6 +1350,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 | AiPageEvent::HooksRequested
                                 | AiPageEvent::VaultRequested
                                 | AiPageEvent::VaultGoneConfirmed
+                                | AiPageEvent::SealsAnewRequested
                                 | AiPageEvent::Closed
                                 | AiPageEvent::CommandCopied => {}
                             }

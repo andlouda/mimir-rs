@@ -619,11 +619,13 @@ mod tests {
             "vault_gone_confirmed",
             "vault_deletions_taken_in",
             "vault_attempts_damaged",
+            "vault_opened_unprotected",
+            "seals_started_anew",
         ];
         for tool in tools {
             log.record(&vault_entry(tool)).unwrap();
         }
-        let read = log.recent(20).unwrap();
+        let read = log.recent(tools.len()).unwrap();
         assert_eq!(read.damaged, 0);
         let written: Vec<&str> = read
             .entries

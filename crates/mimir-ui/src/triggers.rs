@@ -868,6 +868,13 @@ const ALL: &[Trigger] = &[
     entry("event:VaultPageEvent.TakeOverRequested", VAULT),
     // The time without use after which the vault locks itself.
     entry("event:VaultPageEvent.AutoLockChosen", VAULT),
+    // Opening the vault without the protection of the memory, for this
+    // run (docs/SPEC.md, "Tresor ohne Schutz des Speichers"): a client
+    // could take the protection away.
+    entry("event:VaultPageEvent.OpenUnprotectedRequested", VAULT),
+    // Making the seals anew takes the alarm away, and its fresh proof
+    // never goes through a client (docs/SPEC.md, "Siegel neu anlegen").
+    entry("event:VaultPageEvent.SealsAnewRequested", RIGHTS),
     // The page AI.
     entry("ai_page::Close", LEAVE_PAGE),
     entry("ai_page::FocusNext", HAND),
@@ -896,6 +903,7 @@ const ALL: &[Trigger] = &[
     entry("event:AiPageEvent.SealDiscarded", RIGHTS),
     entry("event:AiPageEvent.VaultRequested", VAULT),
     entry("event:AiPageEvent.VaultGoneConfirmed", VAULT),
+    entry("event:AiPageEvent.SealsAnewRequested", RIGHTS),
     // The page Hooks.
     entry("hooks_page::Close", LEAVE_PAGE),
     entry("hooks_page::FocusNext", HAND),
@@ -1285,6 +1293,12 @@ pub fn vault_page_event(event: &VaultPageEvent) -> &'static str {
             on_list!("event:VaultPageEvent.TakeOverRequested")
         }
         VaultPageEvent::AutoLockChosen(_) => on_list!("event:VaultPageEvent.AutoLockChosen"),
+        VaultPageEvent::OpenUnprotectedRequested => {
+            on_list!("event:VaultPageEvent.OpenUnprotectedRequested")
+        }
+        VaultPageEvent::SealsAnewRequested { .. } => {
+            on_list!("event:VaultPageEvent.SealsAnewRequested")
+        }
     }
 }
 
@@ -1305,6 +1319,7 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
         AiPageEvent::SealDiscarded(..) => on_list!("event:AiPageEvent.SealDiscarded"),
         AiPageEvent::VaultRequested => on_list!("event:AiPageEvent.VaultRequested"),
         AiPageEvent::VaultGoneConfirmed => on_list!("event:AiPageEvent.VaultGoneConfirmed"),
+        AiPageEvent::SealsAnewRequested => on_list!("event:AiPageEvent.SealsAnewRequested"),
     }
 }
 

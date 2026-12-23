@@ -3336,6 +3336,15 @@ impl Workspace {
                         // From the part about seals: the vault is to be
                         // opened or set up.
                         AiPageEvent::VaultRequested => this.show_vault(window, cx),
+                        // The seals are to be made anew: on the page Vault,
+                        // where the way in is given once more, with the
+                        // form open (`docs/SPEC.md`, "Siegel neu anlegen").
+                        AiPageEvent::SealsAnewRequested => {
+                            this.show_vault(window, cx);
+                            if let Some((page, _)) = &this.vault {
+                                page.update(cx, |page, cx| page.open_seals_anew(cx));
+                            }
+                        }
                         // The user's word that the missing vault is gone:
                         // the window's own request, as on the page Vault.
                         AiPageEvent::VaultGoneConfirmed => this.confirm_vault_gone(window, cx),
@@ -3714,7 +3723,16 @@ impl Workspace {
             VaultPageEvent::AutoLockChosen(choice) => {
                 Request::SetVaultAutoLock { auto_lock: *choice }
             }
+            // Answered with how the vault locks itself, which holds the
+            // choice: the page shows it from there.
+            VaultPageEvent::OpenUnprotectedRequested => Request::OpenVaultUnprotected {},
+            VaultPageEvent::SealsAnewRequested { proof } => Request::StartSealsAnew {
+                proof: proof.clone(),
+            },
         };
+        // Made anew, the seals let through what the user confirms from now
+        // on: the page "AI" reads them anew.
+        let seals_anew = matches!(event, VaultPageEvent::SealsAnewRequested { .. });
         let response = self.client.send(request);
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
@@ -3799,6 +3817,16 @@ impl Workspace {
                                 page.imported(added, replaced, kept, same, cx)
                             });
                         }
+                        this.load_profiles(window, cx);
+                        None
+                    }
+                    // The seals are made anew: the page says so, and what
+                    // they let through is read anew for the page "AI".
+                    Response::Done if seals_anew => {
+                        if let Some((page, _)) = &this.vault {
+                            page.update(cx, |page, cx| page.seals_made_anew(cx));
+                        }
+                        cx.emit(WorkspaceEvent::VaultChanged);
                         this.load_profiles(window, cx);
                         None
                     }

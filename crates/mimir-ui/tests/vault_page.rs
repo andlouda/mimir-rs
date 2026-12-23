@@ -6893,11 +6893,19 @@ fn the_question_before_deleting_the_vault_names_its_keys_and_who_logs_in_with_th
 
 // Locks itself (`docs/SPEC.md`, "Selbstsperre des Tresors").
 
-use mimir_proto::{VaultAutoLock, VaultLocking};
+use mimir_proto::{VaultAutoLock, VaultLocking, VaultMemory};
 use mimir_ui::vault_page::{auto_lock_text, wait_words};
 
+/// Mimir's memory protected as a whole, as in a run whose protection held.
+const PROTECTED: VaultMemory = VaultMemory {
+    not_dumpable: true,
+    no_core_file: true,
+    open_anyway: false,
+};
+
 /// How the vault locks itself as the core says it: this choice, this time
-/// left, no wrong master password, a suspend noticed and a screen lock not.
+/// left, no wrong master password, a suspend noticed and a screen lock not
+/// (logind tried and not reached), and the memory protected.
 fn locking(auto_lock: VaultAutoLock, locks_in_seconds: Option<u64>) -> VaultLocking {
     VaultLocking {
         auto_lock,
@@ -6908,6 +6916,8 @@ fn locking(auto_lock: VaultAutoLock, locks_in_seconds: Option<u64>) -> VaultLock
         suspend_watched: true,
         screen_lock_watched: false,
         held_instead: None,
+        screen_lock_not_asked: false,
+        memory: PROTECTED,
     }
 }
 
@@ -7056,6 +7066,44 @@ fn the_page_says_what_holds_instead_of_the_choice_and_why(cx: &mut TestAppContex
     // Sealed, it stands: not asked for again.
     click(cx, "vault-auto-lock-only_screen_lock_and_suspend");
     assert_eq!(events.borrow().len(), 1);
+}
+
+/// A run a test drives does not listen to logind at all, and the core says
+/// so: the page says that, not "logind cannot be reached", which would
+/// send whoever reads it looking for a fault that is none.
+#[gpui::test]
+fn a_run_that_does_not_listen_to_logind_says_why_and_not_that_logind_is_unreachable(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, _events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    for (suspend_watched, key) in [
+        (true, "vault.auto_lock_screen_not_asked"),
+        (false, "vault.auto_lock_nothing_not_asked"),
+    ] {
+        tell_locking(
+            &page,
+            cx,
+            VaultLocking {
+                suspend_watched,
+                screen_lock_not_asked: true,
+                ..locking(VaultAutoLock::After30Minutes, Some(60))
+            },
+        );
+        let said = page.read_with(cx, |page, _| page.noticed_says());
+        assert_eq!(said, Some(mimir_ui::text(key, "en")), "{key}");
+        assert!(shown(cx, "vault-auto-lock-noticed"), "{key}");
+        for (locale, test, unreachable) in [
+            ("en", "a test drives it", "cannot be reached"),
+            ("de", "Ein Test steuert es", "nicht zu erreichen"),
+        ] {
+            let text = mimir_ui::text(key, locale);
+            assert!(
+                text.to_lowercase().contains(&test.to_lowercase()),
+                "{locale}: {text}"
+            );
+            assert!(!text.contains(unreachable), "{locale}: {text}");
+        }
+    }
 }
 
 #[gpui::test]
@@ -7284,4 +7332,260 @@ fn a_new_master_password_says_that_old_copies_still_open(cx: &mut TestAppContext
             "{locale}: {old_copies}"
         );
     }
+}
+
+// Mimir's memory not protected (`docs/SPEC.md`, "Tresor ohne Schutz des
+// Speichers").
+
+/// What the core says where the protection of the memory did not hold:
+/// the program is dumpable; the user has not chosen anything yet.
+const DUMPABLE: VaultMemory = VaultMemory {
+    not_dumpable: false,
+    no_core_file: true,
+    open_anyway: false,
+};
+
+/// How the vault locks itself, with Mimir's memory as `memory` says.
+fn with_memory(memory: VaultMemory) -> VaultLocking {
+    VaultLocking {
+        memory,
+        ..locking(VaultAutoLock::After30Minutes, None)
+    }
+}
+
+/// While the memory is not protected the vault does not open by any way
+/// in: no field for the master password, no key that opens, and the page
+/// says why right under the state, in a narrow and a wide window. Only the
+/// user's choice for this run opens it, and the page asks the owner for
+/// that and opens nothing itself.
+///
+/// On the old code the page offered the master password as always.
+#[gpui::test]
+fn an_unprotected_memory_keeps_the_vault_shut_and_says_why(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, locked_with(vec![master_way(), desk_key()], Some(READY)));
+    assert!(shown(cx, "vault-master"), "before the owner said anything");
+    tell_locking(&page, cx, with_memory(DUMPABLE));
+    assert!(page.read_with(cx, |page, _| page.memory_shut()));
+    for width in [NARROW, WIDE] {
+        cx.simulate_resize(size(px(width), px(TALL)));
+        assert!(!shown(cx, "vault-master"), "at {width}");
+        assert!(!shown(cx, "vault-unlock"), "at {width}");
+        assert!(!shown(cx, "vault-way-open-1"), "no key opens at {width}");
+        assert!(!shown(cx, "vault-change-password"), "at {width}");
+        assert!(shown(cx, "vault-open-anyway"), "at {width}");
+        assert_in_order(cx, &["vault-state", "vault-memory", "vault-ways"]);
+        let action = bounds(cx, "vault-open-anyway");
+        assert!(f32::from(action.right()) <= width, "fits at {width}");
+    }
+    // Which part did not hold, what an open vault holds there, what follows
+    // from opening it anyway, that it is for this run, and the helper.
+    let says = page.read_with(cx, |page, _| page.memory_says());
+    for key in [
+        "vault.memory_dumpable",
+        "vault.memory_holds",
+        "vault.memory_shut",
+        "vault.memory_consequence",
+        "vault.memory_this_run",
+        "vault.memory_helper",
+    ] {
+        assert!(says.contains(&mimir_ui::text(key, "en")), "{key}: {says:?}");
+    }
+    assert!(!says.contains(&mimir_ui::text("vault.memory_core_file", "en")));
+    let consequence = mimir_ui::text("vault.memory_consequence", "en");
+    for part in ["other processes", "core dump", "systemd-coredump"] {
+        assert!(consequence.contains(part), "{part}: {consequence}");
+    }
+    assert_eq!(
+        mimir_ui::text("vault.memory_open_anyway", "de"),
+        "Für diesen Lauf trotzdem öffnen"
+    );
+
+    // The choice: asked of the owner, and nothing opens by it here.
+    click(cx, "vault-open-anyway");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::OpenUnprotectedRequested)
+    );
+    assert!(!events
+        .borrow()
+        .iter()
+        .any(|event| matches!(event, VaultPageEvent::UnlockRequested(_))));
+    assert!(!shown(cx, "vault-master"), "shut until the owner says so");
+
+    // The owner says the choice holds: the vault can be opened as always,
+    // and the page still says that the memory is not protected.
+    tell_locking(
+        &page,
+        cx,
+        with_memory(VaultMemory {
+            open_anyway: true,
+            ..DUMPABLE
+        }),
+    );
+    assert!(!page.read_with(cx, |page, _| page.memory_shut()));
+    assert!(shown(cx, "vault-memory"));
+    assert!(!shown(cx, "vault-open-anyway"));
+    let says = page.read_with(cx, |page, _| page.memory_says());
+    assert!(says.contains(&mimir_ui::text("vault.memory_chosen", "en")));
+    assert!(says.contains(&mimir_ui::text("vault.memory_helper", "en")));
+    type_into(cx, "vault-master", MASTER);
+    click(cx, "vault-unlock");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::UnlockRequested(secret(MASTER)))
+    );
+}
+
+/// Where the memory is protected nothing of it is said, and the vault
+/// opens as always.
+#[gpui::test]
+fn a_protected_memory_is_not_spoken_of(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, locked_with(vec![master_way()], Some(READY)));
+    tell_locking(&page, cx, with_memory(PROTECTED));
+    assert!(!page.read_with(cx, |page, _| page.memory_shut()));
+    assert!(page.read_with(cx, |page, _| page.memory_says()).is_empty());
+    assert!(!shown(cx, "vault-memory"));
+    assert!(!shown(cx, "vault-open-anyway"));
+    assert!(shown(cx, "vault-master") && shown(cx, "vault-unlock"));
+}
+
+/// A vault set up is open: none is set up in an unprotected memory either,
+/// and the page says why in the place of the fields. A missing limit for
+/// core dumps is said in its own words.
+#[gpui::test]
+fn an_unprotected_memory_sets_no_vault_up(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, not_set_up());
+    tell_locking(
+        &page,
+        cx,
+        with_memory(VaultMemory {
+            not_dumpable: true,
+            no_core_file: false,
+            open_anyway: false,
+        }),
+    );
+    assert!(!shown(cx, "vault-set-up"));
+    assert!(!shown(cx, "vault-master"));
+    assert!(shown(cx, "vault-memory") && shown(cx, "vault-open-anyway"));
+    let says = page.read_with(cx, |page, _| page.memory_says());
+    assert!(says.contains(&mimir_ui::text("vault.memory_core_file", "en")));
+    assert!(!says.contains(&mimir_ui::text("vault.memory_dumpable", "en")));
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+}
+
+// Making the seals anew (`docs/SPEC.md`, "Siegel neu anlegen").
+
+/// The page "AI" asks for the form; it says what it does and what holds
+/// afterwards, asks for the way in once more, never sends on Enter, and
+/// sends the proof only from its action. Narrow and wide.
+#[gpui::test]
+fn the_seals_are_made_anew_only_with_the_way_in_given_once_more(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, open_with(vec![master_way(), desk_key()], Some(READY)));
+    assert!(!shown(cx, "vault-form-seals-anew"), "only when asked for");
+    page.update(cx, |page, cx| page.open_seals_anew(cx));
+    for width in [NARROW, WIDE] {
+        cx.simulate_resize(size(px(width), px(TALL)));
+        for part in [
+            "vault-form-seals-anew",
+            "vault-seals-anew-does",
+            "vault-seals-anew-after",
+            "vault-why-proof",
+            "vault-proof-master",
+            "vault-seals-anew-yes",
+            "vault-seals-anew-no",
+        ] {
+            assert!(shown(cx, part), "{part} at {width}");
+        }
+        assert_in_order(
+            cx,
+            &[
+                "vault-seals-anew-does",
+                "vault-seals-anew-after",
+                "vault-proof-master",
+            ],
+        );
+        let yes = bounds(cx, "vault-seals-anew-yes");
+        assert!(f32::from(yes.right()) <= width, "fits at {width}");
+    }
+    let asked = |events: &Events| {
+        events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, VaultPageEvent::SealsAnewRequested { .. }))
+    };
+    assert!(!asked(&events), "nothing is sent by opening it");
+
+    // Without the way in nothing goes.
+    click(cx, "vault-seals-anew-yes");
+    assert!(!asked(&events));
+    assert_eq!(
+        problem(&page, cx),
+        Some(mimir_ui::text("vault.problem_empty", "en"))
+    );
+    // Enter in the field sends nothing either.
+    type_into(cx, "vault-proof-master", MASTER);
+    cx.simulate_keystrokes("enter");
+    assert!(!asked(&events));
+    click(cx, "vault-seals-anew-yes");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::SealsAnewRequested {
+            proof: VaultProof::Master {
+                master: secret(MASTER),
+            },
+        })
+    );
+    assert_eq!(typed_all(&page, cx).master, 0, "the field is empty again");
+
+    // A wrong way in: said at its field, the form stays.
+    refuse(&page, cx, VaultRefusal::WrongProof);
+    assert_eq!(
+        problem(&page, cx),
+        Some(mimir_ui::text("vault.wrong_proof_master", "en"))
+    );
+    assert!(shown(cx, "vault-form-seals-anew"));
+
+    // Done: the page says that every entry now waits on the page AI.
+    type_into(cx, "vault-proof-master", MASTER);
+    click(cx, "vault-seals-anew-yes");
+    page.update(cx, |page, cx| page.seals_made_anew(cx));
+    assert_eq!(
+        done(&page, cx),
+        Some(mimir_ui::text("vault.done_seals_anew", "en"))
+    );
+    assert!(!shown(cx, "vault-form-seals-anew"));
+    for locale in ["en", "de"] {
+        let after = mimir_ui::text("vault.seals_anew_after", locale);
+        assert!(after.contains("KI") || after.contains("AI"), "{after}");
+    }
+}
+
+/// The wish for the form waits until the owner says how the vault stands,
+/// and is gone with a vault that is not open: a locked vault has no place
+/// for it, and opening it later does not bring the form back by itself.
+#[gpui::test]
+fn the_form_for_new_seals_waits_for_an_open_vault_and_no_longer(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, VaultView::default());
+    page.update(cx, |page, cx| page.open_seals_anew(cx));
+    assert!(!shown(cx, "vault-form-seals-anew"));
+    set(&page, cx, open_with(vec![master_way()], Some(READY)));
+    assert!(
+        shown(cx, "vault-form-seals-anew"),
+        "opened once it is known"
+    );
+    click(cx, "vault-seals-anew-no");
+    assert!(!shown(cx, "vault-form-seals-anew"));
+    assert!(!events
+        .borrow()
+        .iter()
+        .any(|event| matches!(event, VaultPageEvent::SealsAnewRequested { .. })));
+
+    set(&page, cx, locked_with(vec![master_way()], Some(READY)));
+    page.update(cx, |page, cx| page.open_seals_anew(cx));
+    assert!(!shown(cx, "vault-form-seals-anew"));
+    set(&page, cx, open_with(vec![master_way()], Some(READY)));
+    assert!(
+        !shown(cx, "vault-form-seals-anew"),
+        "the wish went with the locked vault"
+    );
 }

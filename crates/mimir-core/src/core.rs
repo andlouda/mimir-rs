@@ -18,6 +18,7 @@ use crate::agent;
 use crate::askpass::{AskpassListener, AskpassServer, Ticket};
 use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, HOST_HOOK_ACTIONS, USER};
 use crate::guard::{Call, Decision, Verdict};
+use crate::harden::Hardened;
 use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
 use crate::hook_server::HookListener;
 use crate::hooks::{self, HookEvent, HookEventName, HookState};
@@ -51,7 +52,7 @@ use mimir_proto::{
     KeptSecret, SecretSlot, SecretText, SshKeygenOutcome, UploadSource, VaultStatus,
 };
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
-use mimir_proto::{VaultHealth, VaultLayout, VaultLockReason, VaultLocking};
+use mimir_proto::{VaultHealth, VaultLayout, VaultLockReason, VaultLocking, VaultMemory};
 
 /// Requests waiting for the core.
 const REQUEST_QUEUE: usize = 256;
@@ -149,6 +150,18 @@ pub struct CoreOptions {
     /// one nothing is listened to, and the core says that it does not
     /// notice a screen lock.
     pub screen_lock_bus: Option<ScreenLockBus>,
+    /// What the protection of this process's memory did at its start
+    /// ([`crate::harden::harden`]; `docs/SPEC.md`, "Tresor ohne Schutz des
+    /// Speichers"). Where it did not hold as a whole, the vault does not
+    /// open, is not set up and gets no new master password, unless the
+    /// user chooses on the page "Vault" to open it in this run
+    /// (`Request::OpenVaultUnprotected`), and the core serves no password
+    /// helper at all, whatever is chosen. The program gives what `harden`
+    /// returned. The default is [`Hardened::WHOLE`], for tests and
+    /// embedders that harden nothing of their own: a test of the other case
+    /// says "not hardened" here, and never depends on how the process that
+    /// runs it stands.
+    pub memory: Hardened,
 }
 
 impl fmt::Debug for CoreOptions {
@@ -178,6 +191,7 @@ impl fmt::Debug for CoreOptions {
             .field("ssh_keygen", &self.ssh_keygen)
             .field("keyring", &self.keyring.is_some())
             .field("screen_lock_bus", &self.screen_lock_bus)
+            .field("memory", &self.memory)
             .finish()
     }
 }
@@ -231,6 +245,7 @@ impl Default for CoreOptions {
             ssh_keygen: PathBuf::from("ssh-keygen"),
             keyring: None,
             screen_lock_bus: None,
+            memory: Hardened::WHOLE,
         }
     }
 }
@@ -679,7 +694,10 @@ impl Core {
         }
         let suspend_watched = crate::vault_lock::boot_time().is_some();
         // What logind says of a screen lock and a suspend, heard by a task
-        // of its own; the core decides what follows.
+        // of its own; the core decides what follows. A core started without
+        // a bus does not listen at all, by how it was started (a run a test
+        // drives), and says so in those words.
+        let screen_lock_asked = options.screen_lock_bus.is_some();
         let screen_lock = options
             .screen_lock_bus
             .clone()
@@ -711,7 +729,13 @@ impl Core {
             });
         // Mimir as the password helper of `ssh`, with the secrets of this
         // vault; the window hears when a login waits for it to be opened.
-        let askpass = options.askpass.take().map(|listener| {
+        // Never where this process's memory is not protected, also not
+        // after the user chose to open the vault anyway (`docs/SPEC.md`,
+        // "Tresor ohne Schutz des Speichers"): the helper's listener is
+        // dropped, and `ssh` asks in the pane as for any other profile.
+        let memory = options.memory;
+        let askpass = options.askpass.take().filter(|_| memory.is_whole());
+        let askpass = askpass.map(|listener| {
             Arc::new(crate::askpass::start(
                 listener,
                 vault.clone(),
@@ -775,6 +799,8 @@ impl Core {
             sleep_watch: crate::vault_lock::SleepWatch::default(),
             suspend_watched,
             screen_lock_watched: false,
+            screen_lock_asked,
+            memory: MemoryGuard::new(memory),
         };
         tokio::spawn(run(state, receiver, screen_lock));
         (Self { envelopes, seals }, events_receiver)
@@ -1167,7 +1193,84 @@ struct State {
     /// Whether the subscription to logind stands now, as its watcher last
     /// said.
     screen_lock_watched: bool,
+    /// Whether this run was started to listen to logind at all
+    /// ([`CoreOptions::screen_lock_bus`]).
+    screen_lock_asked: bool,
+    /// What the protection of this process's memory did at its start, and
+    /// whether the user chose to open the vault without it in this run.
+    memory: MemoryGuard,
 }
+
+/// Whether the vault may be opened in this run as Mimir's own memory is
+/// protected (`docs/SPEC.md`, "Tresor ohne Schutz des Speichers"): what
+/// the protection did at the start ([`CoreOptions::memory`]), and the
+/// user's choice on the page "Vault" to open the vault without it. The
+/// choice lives in memory only, shared by every clone: it is never
+/// written, and the next start asks again.
+#[derive(Debug, Clone)]
+struct MemoryGuard {
+    hardened: Hardened,
+    open_anyway: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl MemoryGuard {
+    fn new(hardened: Hardened) -> Self {
+        Self {
+            hardened,
+            open_anyway: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    /// As the page shows it.
+    fn view(&self) -> VaultMemory {
+        VaultMemory {
+            not_dumpable: self.hardened.not_dumpable,
+            no_core_file: self.hardened.no_core_file,
+            open_anyway: self.open_anyway.load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+
+    /// The one check before the vault is opened, set up or given a new
+    /// master password (which reads every secret for the new key): the
+    /// memory is protected, or the user chose so for this run. Asked
+    /// before any key is made from what was typed, so that nothing of the
+    /// vault is ever in an unprotected memory without that choice.
+    fn lets_open(&self) -> Result<(), Response> {
+        if self.view().may_open() {
+            Ok(())
+        } else {
+            Err(error(
+                ErrorCode::MemoryUnprotected,
+                "Mimir's memory is not protected in this run: the vault is not opened \
+                 unless the user chooses so on the page Vault",
+            ))
+        }
+    }
+
+    /// The user's choice to open the vault in this run all the same: in
+    /// the log of hooks first, and without that entry it does not hold.
+    /// Refused where the memory is protected: there is nothing to choose.
+    fn open_anyway(&self, log: Option<&AuditLog>) -> Result<(), Response> {
+        if self.hardened.is_whole() {
+            return Err(error(
+                ErrorCode::Invalid,
+                "Mimir's memory is protected in this run: there is nothing to open anyway",
+            ));
+        }
+        vault_logged(log, OPENED_UNPROTECTED)?;
+        self.open_anyway
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// The word of the entry [`MemoryGuard::open_anyway`] writes; one of
+/// `crate::audit::VAULT_ACTIONS`.
+const OPENED_UNPROTECTED: &str = "vault_opened_unprotected";
+
+/// The word of the entry [`start_seals_anew`] writes; one of
+/// `crate::audit::SEAL_ACTIONS`.
+const SEALS_STARTED_ANEW: &str = "seals_started_anew";
 
 /// The next thing the watcher of logind has seen. Without a watcher, or
 /// once it has ended, this never comes.
@@ -1917,12 +2020,18 @@ impl State {
                 let (seen, markers) = (self.vault_seen.clone(), self.vault_markers.clone());
                 let (seals, store) = (self.profiles.seals().clone(), self.data_store.clone());
                 let auto_lock = Arc::clone(&self.auto_lock);
+                let memory = self.memory.clone();
                 answer_later(reply, move || {
                     // Never a new vault silently over a missing one: only
                     // after the user said in the window that it is gone
                     // (finding H5).
                     if vault_missing(vault.as_deref(), &seen) {
                         return error(ErrorCode::Invalid, MISSING_NOT_SET_UP);
+                    }
+                    // A vault set up is open: not in a memory that is not
+                    // protected, unless the user chose so for this run.
+                    if let Err(refused) = memory.lets_open() {
+                        return refused;
                     }
                     let answer =
                         with_vault(
@@ -1941,7 +2050,12 @@ impl State {
                 let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
                 let markers = self.vault_markers.clone();
                 let (store, auto_lock) = (self.data_store.clone(), Arc::clone(&self.auto_lock));
+                let memory = self.memory.clone();
                 answer_later(reply, move || {
+                    // Before the master password becomes a key.
+                    if let Err(refused) = memory.lets_open() {
+                        return refused;
+                    }
                     let answer =
                         with_vault(
                             vault.as_deref(),
@@ -1968,12 +2082,36 @@ impl State {
             }
             Request::VaultLocking {} => {
                 let (vault, auto_lock) = (self.vault.clone(), Arc::clone(&self.auto_lock));
-                let watched = (self.suspend_watched, self.screen_lock_watched);
+                let (watch, memory) = (self.watch(), self.memory.clone());
                 answer_later(reply, move || {
                     let setting = *auto_lock
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    locking_of(vault.as_deref(), setting, watched.0, watched.1)
+                    locking_of(vault.as_deref(), setting, watch, memory.view())
+                });
+                return;
+            }
+            Request::OpenVaultUnprotected {} => {
+                let (vault, auto_lock) = (self.vault.clone(), Arc::clone(&self.auto_lock));
+                let (watch, memory) = (self.watch(), self.memory.clone());
+                let log = self.hook_log.clone();
+                answer_later(reply, move || {
+                    if let Err(refused) = memory.open_anyway(log.as_deref()) {
+                        return refused;
+                    }
+                    let setting = *auto_lock
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    locking_of(vault.as_deref(), setting, watch, memory.view())
+                });
+                return;
+            }
+            Request::StartSealsAnew { proof } => {
+                let (vault, key) = (self.vault.clone(), self.key.clone());
+                let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
+                answer_later(reply, move || {
+                    let (vault, key) = (vault.as_deref(), key.as_deref());
+                    either(start_seals_anew(vault, key, &seals, log.as_deref(), &proof))
                 });
                 return;
             }
@@ -1981,7 +2119,7 @@ impl State {
                 let (vault, auto_lock) = (self.vault.clone(), Arc::clone(&self.auto_lock));
                 let (store, log) = (self.data_store.clone(), self.hook_log.clone());
                 let seals = self.profiles.seals().clone();
-                let watched = (self.suspend_watched, self.screen_lock_watched);
+                let (watch, memory) = (self.watch(), self.memory.clone());
                 answer_later(reply, move || {
                     let Some(store) = store else {
                         return no_data();
@@ -2009,7 +2147,7 @@ impl State {
                             *auto_lock
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = setting;
-                            locking_of(vault.as_deref(), setting, watched.0, watched.1)
+                            locking_of(vault.as_deref(), setting, watch, memory.view())
                         })
                         .unwrap_or_else(|refused| refused)
                 });
@@ -2083,7 +2221,13 @@ impl State {
                 let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
                 let markers = self.vault_markers.clone();
                 let (store, auto_lock) = (self.data_store.clone(), Arc::clone(&self.auto_lock));
+                let memory = self.memory.clone();
                 answer_later(reply, move || {
+                    // Before the key is asked: no touch for a vault that
+                    // would not open.
+                    if let Err(refused) = memory.lets_open() {
+                        return refused;
+                    }
                     let (vault, key) = (vault.as_deref(), key.as_deref());
                     let answer = either(unlock_with_key(vault, key, &way, &pin, confirmed));
                     markers_after_opening(&markers, vault);
@@ -2117,7 +2261,13 @@ impl State {
             }
             Request::ChangeMasterPassword { old, new } => {
                 let vault = self.vault.clone();
+                let memory = self.memory.clone();
                 answer_later(reply, move || {
+                    // A new key of the vault reads every secret into this
+                    // memory to seal it again.
+                    if let Err(refused) = memory.lets_open() {
+                        return refused;
+                    }
                     // The old master password is the proof here, and the
                     // vault checks it before it looks at the new one.
                     with_vault(vault.as_deref(), |vault| {
@@ -4773,13 +4923,19 @@ fn vault_state(vault: Option<&Vault>, seen: &crate::vault_seen::VaultSeen) -> Re
 /// How the vault locks itself and how the master password may be tried
 /// now (`docs/SPEC.md`, "Selbstsperre des Tresors"). Asking is no use of
 /// the vault. A suspend is noticed by the clocks or, while the
-/// subscription to logind stands, by logind.
+/// subscription to logind stands, by logind. With it how Mimir's memory is
+/// protected, which decides whether the vault opens at all.
 fn locking_of(
     vault: Option<&Vault>,
     setting: crate::vault_lock::AutoLockSetting,
-    suspend_watched: bool,
-    screen_lock_watched: bool,
+    watch: Watch,
+    memory: VaultMemory,
 ) -> Response {
+    let Watch {
+        suspend: suspend_watched,
+        screen_lock: screen_lock_watched,
+        asked: screen_lock_asked,
+    } = watch;
     let wait = vault.map(Vault::master_wait).unwrap_or_default();
     // What holds, which is what the time left counts by.
     let (held, held_instead) = crate::vault_lock::in_force(setting, screen_lock_watched);
@@ -4799,11 +4955,34 @@ fn locking_of(
             password_closed: wait.closed,
             suspend_watched: suspend_watched || screen_lock_watched,
             screen_lock_watched,
+            screen_lock_not_asked: !screen_lock_asked,
+            memory,
         },
     }
 }
 
+/// What this run notices beside the time without use, as the core knows it
+/// at a request.
+#[derive(Debug, Clone, Copy)]
+struct Watch {
+    /// The clock that counts a suspend can be read.
+    suspend: bool,
+    /// The subscription to logind stands.
+    screen_lock: bool,
+    /// The run was started to listen to logind at all.
+    asked: bool,
+}
+
 impl State {
+    /// What this run notices beside the time without use, as it stands now.
+    fn watch(&self) -> Watch {
+        Watch {
+            suspend: self.suspend_watched,
+            screen_lock: self.screen_lock_watched,
+            asked: self.screen_lock_asked,
+        }
+    }
+
     /// Locks the vault if its time without use is over or the machine was
     /// suspended since the last look. On the core's own task: it reads no
     /// disk (the clock of the boot is the kernel's).
@@ -5326,6 +5505,54 @@ fn take_over_vault(
     }
     taken.map_err(vault_refusal)?;
     Ok(vault_health(Some(vault)))
+}
+
+/// Makes the key and the index of the seals over rights entries anew,
+/// while they do not read (`docs/SPEC.md`, "Siegel neu anlegen"): only
+/// with the vault open and a fresh proof of it, as every heavy step on the
+/// page "Vault", and only after the entry of the log of hooks
+/// (`seals_started_anew`, nothing beside it). An open vault alone is not
+/// enough: a process that finds it open must not take the alarm away.
+/// Nothing is sealed by it ([`crate::seal::Seals::start_anew`]); every
+/// rights entry then waits on the page "AI" for the user to confirm it.
+fn start_seals_anew(
+    vault: Option<&Vault>,
+    key: Option<&Mutex<KeyGuard>>,
+    seals: &crate::seal::Seals,
+    log: Option<&AuditLog>,
+    proof: &VaultProof,
+) -> Result<Response, Response> {
+    let vault = proved(vault, key, proof)?;
+    vault_open(vault)?;
+    // Said before the log is written: seals that read are not made anew.
+    if seals.state() != crate::seal::SealState::Unreadable {
+        return Err(error(
+            ErrorCode::Invalid,
+            "the seals read: there is nothing to make anew",
+        ));
+    }
+    seals_logged(log)?;
+    if !seals.start_anew() {
+        return Err(error(
+            ErrorCode::Unavailable,
+            "the vault did not take the new key or index of the seals",
+        ));
+    }
+    Ok(Response::Done)
+}
+
+/// Writes the entry of making the seals anew into the log of hooks; without
+/// it nothing is made.
+fn seals_logged(log: Option<&AuditLog>) -> Result<(), Response> {
+    let refused = || {
+        error(
+            ErrorCode::Unavailable,
+            "the log cannot be written: the seals were not made anew",
+        )
+    };
+    let log = log.ok_or_else(refused)?;
+    log.record(&crate::vault_lock::vault_entry(SEALS_STARTED_ANEW))
+        .map_err(|_| refused())
 }
 
 /// Deletes the vault with everything in it: only with a proof, and only

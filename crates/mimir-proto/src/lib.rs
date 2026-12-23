@@ -136,6 +136,8 @@ impl Request {
             | Request::TakeOverVault { .. }
             | Request::DeleteVault { .. }
             | Request::ConfirmVaultGone {}
+            | Request::OpenVaultUnprotected {}
+            | Request::StartSealsAnew { .. }
             | Request::ExportVault { .. }
             | Request::ReadVaultExport { .. }
             | Request::ImportVault { .. }
@@ -597,6 +599,16 @@ pub struct VaultLocking {
     /// what holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_instead: Option<VaultAutoLockHeld>,
+    /// Whether this run does not listen to logind at all, by how it was
+    /// started: a run a test drives leaves the screen lock of the machine
+    /// alone, which is not the test's. The page then says so, and not that
+    /// logind cannot be reached. Left out of the message when it is off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub screen_lock_not_asked: bool,
+    /// How Mimir's own memory is protected in this run, and whether the
+    /// user chose to open the vault without that protection
+    /// (`docs/SPEC.md`, "Tresor ohne Schutz des Speichers").
+    pub memory: VaultMemory,
 }
 
 /// A time without use that holds in the place of the one chosen
@@ -618,6 +630,38 @@ pub enum VaultAutoLockWhy {
     /// "Only on screen lock and suspend", and this run does not hear a
     /// screen lock: the default holds instead of never by time.
     ScreenLockNotHeard,
+}
+
+/// How Mimir's own memory is protected in this run (`docs/SPEC.md`,
+/// "Mimirs eigener Speicher"), as the page "Vault" says it before the vault
+/// is opened. Only both parts together count as protected; without them
+/// the vault does not open unless the user chose so for this run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultMemory {
+    /// The program is not dumpable: no other process of the user reads its
+    /// memory (`ptrace`, `/proc/<pid>/mem`), and the kernel makes no core
+    /// dump of it.
+    pub not_dumpable: bool,
+    /// Its soft limit for core files is 0.
+    pub no_core_file: bool,
+    /// The user chose on the page "Vault" to open the vault in this run all
+    /// the same (`Request::OpenVaultUnprotected`). Kept in memory only:
+    /// the next start asks again.
+    pub open_anyway: bool,
+}
+
+impl VaultMemory {
+    /// Whether the memory is protected as a whole: both parts held.
+    pub fn is_protected(self) -> bool {
+        self.not_dumpable && self.no_core_file
+    }
+
+    /// Whether the vault may be opened in this run as things stand: the
+    /// memory is protected, or the user chose to open it anyway.
+    pub fn may_open(self) -> bool {
+        self.is_protected() || self.open_anyway
+    }
 }
 
 /// A way into the vault, given once more before the vault is changed: an
@@ -1811,6 +1855,26 @@ pub enum Request {
     /// no proof to give: the vault is not there. No tool of the control
     /// interface sends this. Answered `Response::Done`.
     ConfirmVaultGone {},
+    /// The user's choice on the page "Vault" to open the vault in this run
+    /// although the protection of Mimir's memory did not hold at the start
+    /// (`docs/SPEC.md`, "Tresor ohne Schutz des Speichers"). Written into
+    /// the log of hooks first (`vault_opened_unprotected`); without that
+    /// entry it does not hold. Kept in memory only, never written: the
+    /// next start asks again. Opens nothing by itself, and the password
+    /// helper stays shut all the same. Refused (`ErrorCode::Invalid`) where
+    /// the memory is protected. No tool of the control interface sends
+    /// this. Answered `Response::VaultLocking`.
+    OpenVaultUnprotected {},
+    /// Makes the key and the index of the seals over rights entries anew,
+    /// while they do not read (`docs/SPEC.md`, "Siegel neu anlegen"). Only
+    /// with the vault open and a fresh proof; written into the log of
+    /// hooks first (`seals_started_anew`). Nothing that grants is sealed
+    /// by it (only what this run last read under valid seals of the user's
+    /// patterns and of sessions kept isolated is carried): every rights
+    /// entry is then listed on the page "AI" for the user to confirm
+    /// again. Refused (`ErrorCode::Invalid`) while the seals read. No tool
+    /// of the control interface sends this. Answered `Response::Done`.
+    StartSealsAnew { proof: VaultProof },
     /// Writes every secret of the open vault into a new file, sealed under
     /// `passphrase` (`docs/SPEC.md`, "Export und Import"). Only with a
     /// proof; `file` is an absolute path where nothing is yet. There is no
@@ -2059,6 +2123,10 @@ pub enum ErrorCode {
     /// The file system of the vault makes no hard links, which a new key
     /// of the vault needs. Nothing was changed.
     NoHardLinks,
+    /// The protection of Mimir's memory did not hold in this run, and the
+    /// user has not chosen to open the vault all the same
+    /// (`Request::OpenVaultUnprotected`): the vault is not opened.
+    MemoryUnprotected,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -33,6 +33,15 @@ pub struct Hardened {
 }
 
 impl Hardened {
+    /// Both held: what a core is told by default
+    /// (`crate::core::CoreOptions::memory`), for tests and embedders that
+    /// harden no process of their own. The program says what [`harden`]
+    /// did instead, and a test of the other case says so.
+    pub const WHOLE: Self = Self {
+        not_dumpable: true,
+        no_core_file: true,
+    };
+
     /// Whether both held. The limit alone is not enough: a system that
     /// hands core dumps to a program (`core_pattern` starting with `|`,
     /// such as `systemd-coredump`) ignores it, and only the mark keeps the

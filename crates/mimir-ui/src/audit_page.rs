@@ -525,6 +525,8 @@ pub fn tool_text(entry: &LogRow) -> String {
         "vault_gone_confirmed" => "audit.tool_vault_gone_confirmed",
         "vault_deletions_taken_in" => "audit.tool_vault_deletions_taken_in",
         "vault_attempts_damaged" => "audit.tool_vault_attempts_damaged",
+        "vault_opened_unprotected" => "audit.tool_vault_opened_unprotected",
+        "seals_started_anew" => "audit.tool_seals_started_anew",
         _ => return as_data(&entry.tool),
     };
     t!(key).into_owned()

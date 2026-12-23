@@ -38,7 +38,9 @@
 //!   written over: then nothing counts as sealed ([`SealState::Unreadable`]).
 //!   One that is gone, although the vault lists it, does not read either
 //!   (`crate::secrets::OWN_SECRETS`): it is never taken for "never made",
-//!   and no new key or empty index takes its place (`read_or_make`).
+//!   and no new key or empty index takes its place (`read_or_make`). Only
+//!   the user makes them anew, in the window, with a fresh proof of the
+//!   vault ([`Seals::start_anew`]), and that seals no rights entry.
 //! - **Without a vault** nothing can be sealed: entries count as stored, as
 //!   before seals ([`SealState::NoVault`]). The page "AI" says so. "No
 //!   vault" is believed only while none was seen in this run, by the seals
@@ -1001,6 +1003,74 @@ impl Seals {
         inner.vault.is_open() && matches!(read_kept(inner.vault.as_ref()), Kept::Unreadable)
     }
 
+    /// Makes the key and the index of the seals anew while they do not read
+    /// or are gone although the vault lists them ([`SealState::Unreadable`];
+    /// `docs/SPEC.md`, "Siegel neu anlegen"): what is there is replaced,
+    /// not repaired. Whoever calls this has checked a fresh proof of the
+    /// vault and written the entry of the log (`seals_started_anew`);
+    /// here only the state of the seals is checked, under the one turn at
+    /// the index.
+    ///
+    /// No rights entry is sealed by it, and what the window wrote while
+    /// the vault was locked and waited for an opening is dropped with the
+    /// old index: every rule, the developer mode, every profile that is no
+    /// server and every remembered session that is not isolated is without
+    /// its seal afterwards, grants nothing, and is listed on the page "AI"
+    /// for the user to confirm again (`crate::access::Gate::unconfirmed`).
+    ///
+    /// Carried over is only what this run last read under valid seals of
+    /// what makes Mimir stricter ([`Seals::remembered_of`]): the user's
+    /// patterns, and the remembered sessions whose seal kept that they are
+    /// isolated (the third review, M6). Nothing of it grants. It is kept in
+    /// the new index as before, so that a pattern removed, or a session
+    /// deleted or made not isolated, from outside while the seals did not
+    /// read is listed for the user to confirm or undo, and is not taken for
+    /// the user's word. Each carried seal is made without lineage
+    /// ([`SealRecord::lineage`]): the old lineage was not kept in memory,
+    /// and without it a content that grants never follows on its own.
+    ///
+    /// The new index is written first, then the new key, each in the place
+    /// of what is there. A crash between the two leaves the old key beside
+    /// the new index (whose seals then do not fit: nothing counts that the
+    /// user did not confirm) or the old unreadable key (still
+    /// [`SealState::Unreadable`]). Both are read back as an opening reads
+    /// them. `false`, and nothing written, without a vault, while it is not
+    /// open, or while the seals read; `false` as well if the vault did not
+    /// take a write.
+    pub fn start_anew(&self) -> bool {
+        let Some(inner) = self.inner.as_ref() else {
+            return false;
+        };
+        let _turn = lock(&inner.turn);
+        if !inner.vault.is_open() || !matches!(read_kept(inner.vault.as_ref()), Kept::Unreadable) {
+            return false;
+        }
+        let Some(key) = random_key() else {
+            return false;
+        };
+        let remembered = lock(&inner.remembered).clone().unwrap_or_default();
+        let index = carried_over(&key, &remembered);
+        lock(&inner.pending).clear();
+        inner.end();
+        if !write_index(inner.vault.as_ref(), &index) {
+            return false;
+        }
+        if inner.vault.put(KEY_NAME, key.0.as_slice()).is_err() {
+            return false;
+        }
+        // What counts is what the vault keeps, read back the way every
+        // opening reads it.
+        let Kept::Read(opened) = read_kept(inner.vault.as_ref()) else {
+            return false;
+        };
+        if opened.key.0.as_slice() != key.0.as_slice() || opened.index != index {
+            return false;
+        }
+        let opened = Arc::new(opened);
+        *lock(&inner.remembered) = Some(remember(&opened));
+        keep_while_open(inner, opened)
+    }
+
     /// The user ended the vault in the window: from now on there is no
     /// vault, and entries count as stored (as at a start without one).
     pub fn vault_ended(&self) {
@@ -1348,6 +1418,41 @@ fn may_follow(
         None => true,
         Some(before) => opened.holds(kind, id, before) && (user_edit || opened.lineage(kind, id)),
     }
+}
+
+/// The index [`Seals::start_anew`] begins with, under its new key: the
+/// user's patterns and the remembered sessions kept isolated, as this run
+/// last read them under valid seals, each without lineage; nothing that
+/// grants. At most [`MAX_SEALS`].
+fn carried_over(key: &SealKey, remembered: &Remembered) -> Index {
+    let mut index = Index::default();
+    let carried = [PATTERN_KIND, SESSION_KIND]
+        .into_iter()
+        .flat_map(|kind| {
+            remembered
+                .get(kind)
+                .into_iter()
+                .flatten()
+                .map(move |(id, content)| (kind, id, content))
+        })
+        .filter(|&(kind, _, content)| {
+            kind == PATTERN_KIND || content.get("isolated") == Some(&Value::Bool(true))
+        });
+    for (kind, id, content) in carried {
+        if index.seals.len() >= MAX_SEALS {
+            break;
+        }
+        let content = sealed_content(kind, content);
+        let record = SealRecord {
+            kind: kind.to_owned(),
+            id: id.clone(),
+            mac: hex(mac(key, kind, id, &content).as_slice()),
+            lineage: false,
+            kept: Some(content),
+        };
+        index.seals.insert((kind.to_owned(), id.clone()), record);
+    }
+    index
 }
 
 /// What is kept with the seals of every kind that keeps its content, whose
@@ -1791,6 +1896,132 @@ mod tests {
             true
         ));
         assert_eq!(place.get_raw(INDEX_NAME), Some(b"{not an index".to_vec()));
+    }
+
+    /// "Siegel neu anlegen": a key that does not read is replaced, with an
+    /// empty index, and nothing that was sealed before counts afterwards.
+    #[test]
+    fn starting_anew_replaces_a_key_that_does_not_read_and_seals_nothing() {
+        let place = MemorySeals::open();
+        place.put_raw(KEY_NAME, b"short");
+        let seals = Seals::new(place.clone());
+        assert_eq!(seals.state(), SealState::Unreadable);
+        assert!(seals.start_anew());
+        assert_eq!(
+            seals.state(),
+            SealState::Open {
+                rollback_checked: true
+            }
+        );
+        let key = place.get_raw(KEY_NAME).expect("a new key");
+        assert_eq!(key.len(), KEY_LENGTH);
+        assert_ne!(key, b"short".to_vec());
+        let Reading::Open(opened) = seals.reading() else {
+            panic!("open");
+        };
+        assert!(opened.index.seals.is_empty(), "nothing is sealed by it");
+        // Read back as the next opening reads it.
+        let again = Seals::new(place.clone());
+        assert!(matches!(again.reading(), Reading::Open(_)));
+    }
+
+    /// An index that does not read is replaced as well, and the key with
+    /// it: a seal made under the old key over the old index is no seal.
+    #[test]
+    fn starting_anew_replaces_an_index_that_does_not_read_and_the_key_with_it() {
+        let place = MemorySeals::open();
+        place.put_raw(INDEX_NAME, b"{not an index");
+        place.put_raw(KEY_NAME, &[7u8; 32]);
+        let seals = Seals::new(place.clone());
+        assert_eq!(seals.state(), SealState::Unreadable);
+        assert!(seals.start_anew());
+        assert!(matches!(seals.state(), SealState::Open { .. }));
+        assert_ne!(place.get_raw(KEY_NAME), Some(vec![7u8; 32]));
+        assert_ne!(place.get_raw(INDEX_NAME), Some(b"{not an index".to_vec()));
+    }
+
+    /// Only while the seals do not read: seals that read are never thrown
+    /// away by it, and a locked vault gets nothing written.
+    #[test]
+    fn starting_anew_is_refused_while_the_seals_read_or_the_vault_is_locked() {
+        let place = MemorySeals::open();
+        let seals = Seals::new(place.clone());
+        let content = serde_json::json!({"tool": "focus_pane"});
+        assert!(seals.seal("approval_rule", "aa", &content, true));
+        let writes = place.writes();
+        assert!(!seals.start_anew());
+        assert_eq!(place.writes(), writes, "nothing written");
+        let Reading::Open(opened) = seals.reading() else {
+            panic!("open");
+        };
+        assert!(opened.holds("approval_rule", "aa", &content));
+
+        place.put_raw(KEY_NAME, b"short");
+        place.lock();
+        assert!(!seals.start_anew());
+        assert_eq!(place.get_raw(KEY_NAME), Some(b"short".to_vec()));
+        assert!(!Seals::none().start_anew());
+    }
+
+    /// The user's patterns this run last read under valid seals are kept in
+    /// the new index, so that a removal from outside while the seals did
+    /// not read is listed and not taken for the user's. Nothing else is.
+    #[test]
+    fn starting_anew_keeps_the_patterns_this_run_read_and_nothing_else() {
+        let place = MemorySeals::open();
+        let seals = Seals::new(place.clone());
+        let pattern = serde_json::json!({"words": ["rm", "-rf"]});
+        let rule = serde_json::json!({"tool": "focus_pane"});
+        assert!(seals.seal(PATTERN_KIND, "p1", &pattern, true));
+        assert!(seals.seal("approval_rule", "aa", &rule, true));
+        // The index is damaged from outside; a lock wipes what was read.
+        place.put_raw(INDEX_NAME, b"{not an index");
+        place.lock();
+        place.unlock();
+        assert_eq!(seals.state(), SealState::Unreadable);
+        assert!(seals.start_anew());
+        let Reading::Open(opened) = seals.reading() else {
+            panic!("open");
+        };
+        assert_eq!(opened.kept(PATTERN_KIND), vec![("p1".to_owned(), pattern)]);
+        assert!(!opened.has_seal("approval_rule", "aa"));
+        assert!(!opened.holds("approval_rule", "aa", &rule));
+    }
+
+    /// A remembered session whose seal kept that it is isolated stays so
+    /// after the seals are made anew (the third review, M6): its seal is
+    /// carried with what it kept. A session that was not isolated is not:
+    /// that would grant. Neither carried seal may be followed on its own by
+    /// a content that grants.
+    #[test]
+    fn starting_anew_keeps_the_sessions_kept_isolated_and_no_lineage() {
+        let place = MemorySeals::open();
+        let seals = Seals::new(place.clone());
+        let isolated = serde_json::json!({"isolated": true, "profile": null, "session": "a"});
+        let released = serde_json::json!({"isolated": false, "profile": null, "session": "b"});
+        assert!(seals.seal(SESSION_KIND, "s1", &isolated, true));
+        assert!(seals.seal(SESSION_KIND, "s2", &released, true));
+        place.put_raw(INDEX_NAME, b"{not an index");
+        place.lock();
+        place.unlock();
+        assert_eq!(seals.state(), SealState::Unreadable);
+        assert!(seals.start_anew());
+        let Reading::Open(opened) = seals.reading() else {
+            panic!("open");
+        };
+        assert_eq!(
+            opened.kept(SESSION_KIND),
+            vec![("s1".to_owned(), sealed_content(SESSION_KIND, &isolated))]
+        );
+        assert!(!opened.has_seal(SESSION_KIND, "s2"));
+        assert!(!opened.lineage(SESSION_KIND, "s1"));
+        assert_eq!(
+            seals.remembered_of(SESSION_KIND),
+            Some(vec![(
+                "s1".to_owned(),
+                sealed_content(SESSION_KIND, &isolated)
+            )])
+        );
     }
 
     #[test]
