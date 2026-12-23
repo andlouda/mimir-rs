@@ -1404,6 +1404,20 @@ impl Workspace {
         )
     }
 
+    /// Beside which pane one opens that a client asked for without saying
+    /// where, if the pane with the keyboard is isolated: the last one of
+    /// the split a client may know. A client neither takes room from an
+    /// isolated pane nor finds out by the panes around the new one where it
+    /// stands. `None` where the pane with the keyboard is not isolated, or
+    /// there is no other.
+    pub(super) fn beside_for_client(&self) -> Option<PaneId> {
+        self.active.filter(|active| self.isolated.contains(active))?;
+        self.tree
+            .panes()
+            .into_iter()
+            .rfind(|pane| !self.isolated.contains(pane))
+    }
+
     /// The panes in the order of the sidebar, each with what a client may
     /// know of it. Title and host come from programs and profiles, the name
     /// from the user: data. The agent and its state follow the one rule of
@@ -1640,7 +1654,11 @@ impl Workspace {
                     Some(Side::Below) => Edge::Bottom,
                     Some(Side::Right) | None => Edge::Right,
                 };
-                let placement = beside.map(PaneId).or(self.active).map(|pane| (pane, edge));
+                let placement = beside
+                    .map(PaneId)
+                    .or_else(|| self.beside_for_client())
+                    .or(self.active)
+                    .map(|pane| (pane, edge));
                 let reply = self.naming_new_pane(name, reply, window, cx);
                 self.open_pane_for(placement, Some(reply), window, cx);
             }

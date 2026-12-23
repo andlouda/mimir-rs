@@ -4599,6 +4599,10 @@ impl Workspace {
             );
         }
         let by_client = asked.is_some();
+        let placement = asked
+            .as_ref()
+            .and_then(|_| self.beside_for_client())
+            .map(|pane| (pane, Edge::Right));
         let label = profile.label();
         // Whether the profile asks for a session that outlives the
         // connection. If the host cannot keep one, the user is told.
@@ -4649,6 +4653,7 @@ impl Workspace {
                 }
                 match response {
                     Response::PaneOpened { pane } => {
+                        this.place(pane, placement, cx);
                         if by_client {
                             // The user sees that a client did this, and
                             // where it leads.
@@ -4767,6 +4772,10 @@ impl Workspace {
     ) {
         let name = session.session;
         let profile = session.profile.clone();
+        let placement = asked
+            .as_ref()
+            .and_then(|_| self.beside_for_client())
+            .map(|pane| (pane, Edge::Right));
         // A session of a server comes back isolated, whatever the last run
         // had.
         let server = self.is_server_profile(&profile);
@@ -4797,6 +4806,7 @@ impl Workspace {
                 }
                 match response {
                     Response::PaneOpened { pane } => {
+                        this.place(pane, placement, cx);
                         // A pane that was isolated in the last run, or
                         // whose session's pane was isolated when it went,
                         // is isolated from the moment it is known, before

@@ -1070,6 +1070,30 @@ fn a_pane_is_named_for_a_client_and_an_empty_name_takes_it_away(cx: &mut TestApp
     assert_eq!(setup.core.take(), [], "nothing reached a program");
 }
 
+/// Finding C9 of the council: a pane a client opened took its room from the
+/// isolated pane with the keyboard, and stood beside it.
+#[gpui::test]
+fn a_pane_a_client_opens_does_not_stand_beside_the_isolated_one(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    // Pane 2 has the keyboard; the user isolates it.
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [2]);
+
+    let answer = carry(
+        &mut setup,
+        Tool::OpenPane {
+            beside: None,
+            side: None,
+            name: None,
+        },
+    );
+    let Ok(Carried::Opened { pane }) = answer else {
+        panic!("not opened: {answer:?}");
+    };
+    setup.announce(pane);
+    assert_eq!(setup.shape(), format!("[1 {pane} 2]"));
+}
+
 #[gpui::test]
 fn a_pane_that_cannot_be_opened_for_a_client_is_an_answer(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
