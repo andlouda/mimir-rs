@@ -568,6 +568,8 @@ fn rows_of(
                         ReadOutcome::Allowed => LogOutcome::Allowed,
                         ReadOutcome::Done => LogOutcome::Done,
                         ReadOutcome::Refused(code) => LogOutcome::Refused(code),
+                        ReadOutcome::ClientLeft => LogOutcome::ClientLeft,
+                        ReadOutcome::Unknown => LogOutcome::Unknown,
                     },
                 })
                 .collect();

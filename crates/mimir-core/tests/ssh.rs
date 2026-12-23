@@ -321,6 +321,7 @@ async fn one_login_makes_a_connection_that_everything_else_shares() {
             directory: None,
             size: SIZE,
             scrollback: 1000,
+            isolated: false,
         })
         .expect("ssh starts");
     shell
@@ -351,6 +352,7 @@ async fn a_shell_on_the_host_has_a_terminal_of_the_size_of_its_pane() {
             directory: None,
             size: SIZE,
             scrollback: 1000,
+            isolated: false,
         })
         .expect("ssh starts");
 
@@ -667,6 +669,7 @@ async fn disconnecting_ends_the_shared_connection_and_what_runs_over_it() {
             directory: None,
             size: SIZE,
             scrollback: 1000,
+            isolated: false,
         })
         .unwrap();
     output_until(&mut shell, "started").await;
@@ -771,6 +774,7 @@ fn plain_shell(script: &str) -> SessionSpec {
         directory: None,
         size: SIZE,
         scrollback: 1000,
+        isolated: false,
     }
 }
 
@@ -1026,6 +1030,7 @@ async fn open_on_host(core: &Core, profile: &str) -> Response {
         columns: 100,
         rows: 30,
         for_client: false,
+        isolated: false,
     };
     timeout(PATIENCE, core.request(request))
         .await
@@ -1117,6 +1122,7 @@ async fn a_pane_for_a_profile_that_is_not_there_is_refused_and_nothing_is_starte
         columns: 0,
         rows: 30,
         for_client: false,
+        isolated: false,
     };
     let refused = core.request(request).await;
     assert!(matches!(
@@ -1525,6 +1531,7 @@ fn in_session(name: &str, script: &str) -> SessionSpec {
         directory: None,
         size: SIZE,
         scrollback: 1000,
+        isolated: false,
     }
 }
 
@@ -2092,6 +2099,7 @@ async fn take_up(core: &Core, profile: &str, session: &str) -> Response {
         columns: 100,
         rows: 30,
         for_client: false,
+        isolated: false,
     };
     timeout(PATIENCE, core.request(request))
         .await
@@ -2201,6 +2209,67 @@ async fn a_remembered_session_that_is_gone_starts_anew_and_says_so() {
         Some((name.clone(), false))
     );
     assert_eq!(remembered(&core).await, [of(&profile, &name)]);
+    assert_eq!(
+        core.request(Request::ClosePane { pane }).await,
+        Response::Done
+    );
+    remembers(&core, &[]).await;
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+/// The rest of owner's decision D6: a session of an agent host whose pane
+/// the user had isolated, gone with the host. Its shell is made anew and
+/// keeps its history in no file, as the shells of a server do. The first
+/// shell of the session, whose pane was not isolated, had a history file.
+#[tokio::test]
+async fn the_shell_made_anew_for_an_isolated_session_keeps_its_history_in_no_file() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    // A shell that sets no `HISTFILE` says so.
+    let asks = "echo \"file=<${HISTFILE-none}>\"";
+    let answers = ["file=<>", "file=<none>", "file=</"];
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored_as(&core, &server, |profile| {
+        profile.tmux = true;
+        profile.purpose = Some(SshPurpose::AgentHost);
+    })
+    .await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let (name, _) = kept_in(&mut events, pane).await.expect("kept");
+    let first = answer_in(&core, &mut events, pane, asks, &answers).await;
+    assert_ne!(first, "file=<>", "a normal pane keeps its history as ever");
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+
+    let host = SshHost::new(profile.clone(), server.client()).unwrap();
+    connect(&host).await;
+    host.end_session(&name).await.unwrap();
+    host.disconnect().await;
+
+    let (core, mut events) = core_for(&server, data.path());
+    let request = Request::OpenSshPane {
+        profile: profile.id.clone(),
+        session: Some(name.clone()),
+        columns: 100,
+        rows: 30,
+        for_client: false,
+        isolated: true,
+    };
+    let opened = timeout(PATIENCE, core.request(request))
+        .await
+        .expect("an answer in time");
+    let Response::PaneOpened { pane } = opened else {
+        panic!("no pane: {opened:?}");
+    };
+    assert_eq!(kept_in(&mut events, pane).await, Some((name, false)));
+    let anew = answer_in(&core, &mut events, pane, asks, &answers).await;
+    assert_eq!(anew, "file=<>");
     assert_eq!(
         core.request(Request::ClosePane { pane }).await,
         Response::Done
@@ -2688,6 +2757,7 @@ async fn a_profile_with_a_jump_host_reaches_its_host_through_it() {
             directory: None,
             size: SIZE,
             scrollback: 1000,
+            isolated: false,
         })
         .expect("ssh starts");
     let (output, exit) = to_the_end(&mut shell).await;
@@ -2777,6 +2847,7 @@ async fn a_shell_never_makes_the_connection_itself_and_the_login_goes_through_th
         directory: None,
         size: SIZE,
         scrollback: 1000,
+        isolated: false,
     });
     assert!(refused.is_err());
     assert_eq!((jump.logins(), target.logins()), (0, 0));
@@ -2791,6 +2862,7 @@ async fn a_shell_never_makes_the_connection_itself_and_the_login_goes_through_th
             directory: None,
             size: SIZE,
             scrollback: 1000,
+            isolated: false,
         })
         .expect("ssh starts");
     let (output, exit) = to_the_end(&mut shell).await;
@@ -3508,6 +3580,7 @@ async fn a_program_on_the_host_has_no_number_on_this_machine() {
             directory: None,
             size: SIZE,
             scrollback: 1000,
+            isolated: false,
         })
         .expect("ssh starts");
     output_until(&mut shell, "there").await;
@@ -5028,6 +5101,7 @@ fn sleeping_in(name: &str) -> SessionSpec {
         directory: None,
         size: SIZE,
         scrollback: 1000,
+        isolated: false,
     }
 }
 
@@ -5216,6 +5290,7 @@ async fn sleeping_in_directory(host: &SshHost, name: &str, directory: &Path) {
         directory: None,
         size: SIZE,
         scrollback: 1000,
+        isolated: false,
     };
     let mut session = host.open(spec).expect("the session starts");
     output_until(&mut session, " here").await;

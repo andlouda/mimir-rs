@@ -58,6 +58,7 @@ use crate::theme::{
     self, m, AgentState, INDENT, MONO_FONT, PAD, PAD_SMALL, RADIUS, ROW_HEIGHT, SURFACE_RAISED,
     TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL,
 };
+use crate::vault_content::HoldsVaultContent;
 
 actions!(
     record_page,
@@ -548,6 +549,33 @@ pub struct RecordPage {
 }
 
 impl EventEmitter<RecordPageEvent> for RecordPage {}
+
+impl HoldsVaultContent for RecordPage {
+    const NAME: &'static str = "record";
+
+    /// The entries go, and what was searched for in them. The owner reads
+    /// the record again; until then a record sealed with the vault says
+    /// that the vault is locked.
+    fn vault_locked(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut state = RecordState::empty(self.state.of.clone());
+        state.level = self.state.level;
+        state.place = self.state.place.clone();
+        state.locked = self.state.seal.vault;
+        state.seal = self.state.seal.clone();
+        self.text.clear();
+        self.field.update(cx, |field, cx| field.set_text("", cx));
+        self.set_state(state, cx);
+        cx.notify();
+        false
+    }
+
+    fn holds_vault_content(&self, cx: &App) -> bool {
+        self.state.seal.vault
+            && !(self.state.entries.is_empty()
+                && self.text.is_empty()
+                && self.field.read(cx).text().is_empty())
+    }
+}
 
 impl RecordPage {
     pub fn new(state: RecordState, cx: &mut Context<Self>) -> Self {

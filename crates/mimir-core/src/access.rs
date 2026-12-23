@@ -36,7 +36,16 @@
 //!    that its agent waits (`Tool::ReadInbox`). What the window says it
 //!    changed (`Carried::Changed`) is passed on in `ServerMessage::Done`
 //!    only if it belongs to the call (`Change::belongs_to`).
-//! 8. A second audit entry says what became of the call.
+//! 8. A second audit entry says what became of the call, whatever becomes
+//!    of the client: from step 5 on it is written when the last hand lets
+//!    go of the call ([`OpenCall`]). A client that leaves before the tool
+//!    went to the `Executor` leaves nothing carried out
+//!    (`AuditOutcome::ClientLeft`, or not confirmed while its question
+//!    stands). One that leaves afterwards does not call the tool back: the
+//!    answer is waited for without the client ([`Carrying`]), and the log
+//!    says what it says. Only where no answer comes any more
+//!    ([`LEFT_PATIENCE`], or Mimir ends) it says `AuditOutcome::Unknown`:
+//!    never a guess.
 //!
 //! Between steps 4 and 5 a call that opens an address, waits, opens a pane
 //! or asks again what was just refused may be refused for its rate
@@ -326,6 +335,7 @@ use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
@@ -362,6 +372,11 @@ pub const CONFIRM_PATIENCE: Duration = Duration::from_secs(120);
 /// question in the window, or in a window that is not the active one. A
 /// whole question before it fits, and some more.
 pub const QUEUE_PATIENCE: Duration = Duration::from_secs(150);
+
+/// How long the answer to a tool that is being carried out is waited for
+/// after its client has left: longer than the window takes for any tool
+/// (30 seconds), and not for ever.
+pub const LEFT_PATIENCE: Duration = Duration::from_secs(60);
 
 /// Tells the gate that a question stands before the user now: from that
 /// moment on the user's time to answer runs, and it is
@@ -1693,6 +1708,10 @@ struct State {
     closed: BTreeSet<u64>,
 }
 
+/// Tells the milliseconds since the Unix epoch. Shared with the calls that
+/// are still open ([`OpenCall`]).
+type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
 /// A permission for a pane: what the user allowed there, and to whom. It
 /// lasts until the pane is closed or isolated or the connection ends.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -1756,8 +1775,10 @@ pub struct Gate {
     executor: Arc<dyn Executor>,
     audit: Arc<dyn AuditSink>,
     /// Milliseconds since the Unix epoch.
-    clock: Box<dyn Fn() -> u64 + Send + Sync>,
-    state: Mutex<State>,
+    clock: Clock,
+    /// Shared with the tools that are being carried out ([`Carrying`]): one
+    /// whose client has left still counts the pane it opened.
+    state: Arc<Mutex<State>>,
     /// One change of the switches of panes at a time, so that an isolation
     /// or an end of the developer mode finds the entry a switching has just
     /// written. Taken before `state`, never while it is held.
@@ -1788,8 +1809,8 @@ impl Gate {
         Self {
             executor,
             audit,
-            clock: Box::new(clock),
-            state: Mutex::new(State {
+            clock: Arc::new(clock),
+            state: Arc::new(Mutex::new(State {
                 settings: AccessSettings::default(),
                 isolated: BTreeSet::new(),
                 patience: CONFIRM_PATIENCE,
@@ -1819,7 +1840,7 @@ impl Gate {
                 waits: HashMap::new(),
                 waits_all: 0,
                 closed: BTreeSet::new(),
-            }),
+            })),
             switching: Mutex::new(()),
             agents: watch::Sender::new(Agents::default()),
             hasher: RandomState::new(),
@@ -3620,25 +3641,82 @@ impl Gate {
 
         // Step 5. Nothing is asked of the user and nothing is carried out
         // without this entry.
-        let allowed = self.entry(&record, AuditOutcome::Allowed);
-        if self.audit.record(&allowed).is_err() {
+        let Some(open) = self.let_through(&record) else {
             let refusal = fixed(RefusalCode::Busy, CALL_NOT_RECORDED);
             self.note(&record, AuditOutcome::Refused(refusal.code));
             return Err(refusal);
-        }
+        };
 
-        // Steps 6 and 7.
+        // Steps 6 and 7. If this future is dropped in between, `open` says
+        // what became of the call all the same.
         let outcome = self
-            .perform(&record, id, tool, opening, judged, question, unasked)
+            .perform(&record, id, tool, opening, judged, question, unasked, &open)
             .await;
 
         // Step 8.
-        let became = match &outcome {
+        open.ends(match &outcome {
             Ok(_) => AuditOutcome::Done,
             Err(refusal) => AuditOutcome::Refused(refusal.code),
-        };
-        self.note(&record, became);
+        });
         outcome
+    }
+
+    /// Step 5: writes that the call is let through. `None` if that cannot
+    /// be written. What it gives back owes the log the second entry: the
+    /// one way to the first entry is the one that cannot forget the second.
+    fn let_through(&self, record: &Record) -> Option<OpenCall> {
+        let allowed = self.entry(record, AuditOutcome::Allowed);
+        self.audit.record(&allowed).ok()?;
+        Some(OpenCall(Arc::new(OpenEntry {
+            audit: Arc::clone(&self.audit),
+            clock: Arc::clone(&self.clock),
+            entry: Mutex::new(AuditEntry {
+                outcome: AuditOutcome::ClientLeft,
+                ..allowed
+            }),
+        })))
+    }
+
+    /// Hands a tool that passed every check to the executor. Dropped before
+    /// the answer is there (the client left), it goes on by itself until
+    /// the answer comes, and tells `open` what that was: what the window
+    /// was told to do it does, whoever asked for it.
+    fn carry(
+        &self,
+        record: &Record,
+        tool: Tool,
+        unasked: Option<Unasked>,
+        open: &OpenCall,
+    ) -> Carrying {
+        let executor = Arc::clone(&self.executor);
+        let state = Arc::clone(&self.state);
+        let open = open.clone();
+        let opener = (opens_pane(&tool) && record.connection != 0).then(|| record.client_key());
+        Carrying {
+            work: Some(Box::pin(async move {
+                // From here on the window may have been told.
+                open.stands(AuditOutcome::Unknown);
+                let carried = match (tool, unasked) {
+                    // Let through because the program takes pasted text: as
+                    // pasted text or not at all, never as keys.
+                    (Tool::WriteText { pane, text }, Some(Unasked::Paste)) => {
+                        executor.write_as_paste(pane, text).await
+                    }
+                    (tool, _) => executor.carry_out(tool).await,
+                }
+                .map_err(from_executor);
+                open.stands(match &carried {
+                    Ok(_) => AuditOutcome::Done,
+                    Err(refusal) => AuditOutcome::Refused(refusal.code),
+                });
+                // Counted here and not by the call: a client that leaves
+                // while its panes open would otherwise open any number.
+                if let (Some(by), Ok(Carried::Opened { pane })) = (opener, &carried) {
+                    count_pane(&state, by, *pane);
+                }
+                carried
+            })),
+        }
     }
 
     /// Puts a question to the user and waits for the answer. The user's
@@ -3837,6 +3915,7 @@ impl Gate {
         judged: Option<Judged>,
         question: Option<u64>,
         unasked: Option<Unasked>,
+        open: &OpenCall,
     ) -> Result<ServerMessage, Refusal> {
         let client = &record.client;
         // The line the question is about, as it was judged.
@@ -3865,13 +3944,10 @@ impl Gate {
             };
             // Dropped while the question stands (the client went or took
             // the call back): the log says it was not confirmed.
-            let mut unanswered = Unanswered {
-                gate: self,
-                record,
-                armed: true,
-            };
+            open.stands(AuditOutcome::Refused(RefusalCode::NotConfirmed));
             let verdict = self.ask_user(question, offer).await;
-            unanswered.armed = false;
+            // Answered, and nothing is carried out yet.
+            open.stands(AuditOutcome::ClientLeft);
             if verdict == Verdict::Refuse {
                 // A no and no answer alike: neither is asked again at once.
                 self.remember_refused(question_key);
@@ -3976,18 +4052,7 @@ impl Gate {
         // What the window says it changed is held against the call as the
         // window got it.
         let asked = matches!(expected, Expected::Done).then(|| tool.clone());
-        let carried = match (tool, unasked) {
-            // Let through because the program takes pasted text: as pasted
-            // text or not at all, never as keys.
-            (Tool::WriteText { pane, text }, Some(Unasked::Paste)) => {
-                self.executor.write_as_paste(pane, text).await
-            }
-            (tool, _) => self.executor.carry_out(tool).await,
-        }
-        .map_err(from_executor)?;
-        if let (Expected::Opened, Carried::Opened { pane }) = (&expected, &carried) {
-            self.count_pane(record, *pane);
-        }
+        let carried = self.carry(record, tool, unasked, open).await?;
         match (expected, carried) {
             (Expected::Done, Carried::Done) => Ok(ServerMessage::Done { id, changed: None }),
             (Expected::Done, Carried::Changed(change))
@@ -4228,14 +4293,6 @@ impl Gate {
             state.panes_opened.count(now, PANES_OPENED);
         }
         Ok(())
-    }
-
-    /// Remembers who opened a pane, until it is closed.
-    fn count_pane(&self, record: &Record, pane: u64) {
-        let mut state = self.state();
-        if record.connection != 0 && !state.closed.contains(&pane) {
-            state.client_panes.insert(pane, record.client_key());
-        }
     }
 
     /// What a question is about, as a number: the call as it would be
@@ -5112,24 +5169,93 @@ struct Record {
     named: bool,
 }
 
-/// Stands while a question waits for the user. If the call is dropped
-/// meanwhile (the client went, or `mimir mcp` ended the connection of a
-/// call that was taken back), the log gets what became of the call: not
-/// confirmed. Without it, `allowed` would stand alone in the log, as if the
-/// call had gone through.
-struct Unanswered<'a> {
-    gate: &'a Gate,
-    record: &'a Record,
-    armed: bool,
+/// Remembers who opened a pane, until it is closed.
+fn count_pane(state: &Mutex<State>, by: (&'static str, String), pane: u64) {
+    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+    if !state.closed.contains(&pane) {
+        state.client_panes.insert(pane, by);
+    }
 }
 
-impl Drop for Unanswered<'_> {
+/// A call the log says was let through, for as long as the log does not say
+/// what became of it. The call holds one, and so does the tool while it is
+/// carried out ([`Carrying`]); when the last of them is dropped the second
+/// entry is written, with what stands then. There is no other way to that
+/// entry, so none can leave it out: neither an early return nor a future
+/// that is dropped because the client went (the rest of finding G13).
+/// Without it, `allowed` would stand alone in the log, and nobody could say
+/// whether the call was carried out.
+#[derive(Clone)]
+struct OpenCall(Arc<OpenEntry>);
+
+struct OpenEntry {
+    audit: Arc<dyn AuditSink>,
+    clock: Clock,
+    /// The entry as it is written if nothing more happens.
+    entry: Mutex<AuditEntry>,
+}
+
+impl OpenCall {
+    /// What became of the call if it ends now.
+    fn stands(&self, outcome: AuditOutcome) {
+        self.0
+            .entry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .outcome = outcome;
+    }
+
+    /// The call is over, and this came of it.
+    fn ends(self, outcome: AuditOutcome) {
+        self.stands(outcome);
+    }
+}
+
+impl Drop for OpenEntry {
     fn drop(&mut self) {
-        if self.armed {
-            self.gate.note(
-                self.record,
-                AuditOutcome::Refused(RefusalCode::NotConfirmed),
-            );
+        let now = (self.clock)();
+        let entry = self.entry.get_mut().unwrap_or_else(PoisonError::into_inner);
+        entry.time = now;
+        // Its loss changes nothing about what happened.
+        let _ = self.audit.record(entry);
+    }
+}
+
+/// A tool that is being carried out ([`Gate::carry`]). Dropped before its
+/// answer is there, because the client of the call went, it goes on on a
+/// task of its own for at most [`LEFT_PATIENCE`]: the window does what it
+/// was told either way, and the log has to say what came of it.
+struct Carrying {
+    /// `None` once it is done.
+    work: Option<Reply<'static, Result<Carried, Refusal>>>,
+}
+
+impl Future for Carrying {
+    type Output = Result<Carried, Refusal>;
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let Some(work) = self.work.as_mut() else {
+            return Poll::Pending;
+        };
+        let polled = work.as_mut().poll(context);
+        if polled.is_ready() {
+            self.work = None;
+        }
+        polled
+    }
+}
+
+impl Drop for Carrying {
+    fn drop(&mut self) {
+        let Some(work) = self.work.take() else {
+            return;
+        };
+        // Without a runtime (Mimir ends) the work is dropped here, and the
+        // log says that what became of it is not known.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ = timeout(LEFT_PATIENCE, work).await;
+            });
         }
     }
 }

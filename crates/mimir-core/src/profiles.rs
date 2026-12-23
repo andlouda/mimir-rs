@@ -40,7 +40,7 @@ pub const SEALS_UNREADABLE: &str = "the seals of the vault do not read, so nobod
     connecting with it";
 
 /// The kind of the entries in the store.
-const KIND: &str = "ssh_profile";
+pub(crate) const KIND: &str = "ssh_profile";
 
 /// Why a profile is read restrictively for the user's own use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

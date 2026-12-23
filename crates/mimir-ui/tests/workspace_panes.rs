@@ -2552,9 +2552,63 @@ fn an_isolated_pane_is_not_switched(cx: &mut TestAppContext) {
     setup.cx.dispatch_action(ToggleSimpleCommands);
 
     assert_eq!(*events.borrow(), []);
-    assert!(setup
-        .workspace
-        .read_with(setup.cx, |workspace, _| workspace.notice().is_some()));
+    // Said for this, not only what isolating the pane said.
+    let why = mimir_ui::text("notice.simple_isolated", "en").replace("%{pane}", "2");
+    assert_eq!(notice_of(&mut setup), Some(why));
+}
+
+/// The rest of owner's decision D6: a pane isolated by the user has its
+/// shell already, and that shell goes on writing its history. The window
+/// says so where the pane is isolated, with what to type, and Mimir types
+/// nothing itself. On the old code nothing was said.
+#[gpui::test]
+fn isolating_a_pane_whose_shell_runs_says_that_its_history_goes_on(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.take();
+    let said = mimir_ui::text("notice.isolated_shell_history", "en").replace("%{pane}", "2");
+    for command in ["unset HISTFILE", "set -g fish_history ''"] {
+        for locale in ["en", "de"] {
+            let text = mimir_ui::text("notice.isolated_shell_history", locale);
+            assert!(text.contains(command), "{locale}: {text}");
+        }
+    }
+
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [2]);
+    assert_eq!(notice_of(&mut setup), Some(said));
+    assert!(!says_a_failure(&mut setup));
+    assert!(
+        !setup.core.take().iter().any(|request| matches!(
+            request,
+            Request::Input { .. } | Request::Paste { .. } | Request::PasteAsText { .. }
+        )),
+        "nothing is typed into a running shell"
+    );
+
+    // The isolation ends, and what was said about it with it.
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), Vec::<u64>::new());
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+/// The shell of a pane opened anew isolated has no history file: isolating
+/// such a pane again says nothing that is not true of it.
+#[gpui::test]
+fn a_shell_that_began_isolated_is_not_said_to_write_its_history(cx: &mut TestAppContext) {
+    let layout = mimir_ui::layout::Layout {
+        isolated: vec!["pane-2".to_owned()],
+        ..layout_before_the_restart()
+    };
+    let mut setup = open_after_restart(cx, &[], layout, |_| {});
+    setup.announce(1);
+    setup.announce(2);
+    assert_eq!(setup.active(), Some(PaneId(2)));
+
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), Vec::<u64>::new());
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [2]);
+    assert_eq!(notice_of(&mut setup), None);
 }
 
 #[gpui::test]
@@ -3113,8 +3167,9 @@ fn the_gone_panes_of_a_layout_are_those_of_this_machine_that_do_not_run() {
         shares: vec![0.25, 0.25, 0.25, 0.25],
     });
     layout.minimized = vec!["pane-7".to_owned()];
-    // A session whose pane went while it was isolated is no pane.
-    layout.isolated = vec!["pane-9".to_owned()];
+    // A session whose pane went while it was isolated is no pane; one that
+    // is a pane says that it was isolated.
+    layout.isolated = vec!["pane-9".to_owned(), "pane-3".to_owned()];
 
     let gone = workspace::gone_after_restart(&layout, &["pane-2".to_owned()]);
 
@@ -3124,14 +3179,17 @@ fn the_gone_panes_of_a_layout_are_those_of_this_machine_that_do_not_run() {
             workspace::Anew {
                 session: "pane-1".to_owned(),
                 directory: Some("/home/dev/work".to_owned()),
+                isolated: false,
             },
             workspace::Anew {
                 session: "pane-3".to_owned(),
                 directory: None,
+                isolated: true,
             },
             workspace::Anew {
                 session: "pane-7".to_owned(),
                 directory: None,
+                isolated: false,
             },
         ]
     );
@@ -3157,6 +3215,7 @@ fn a_pane_gone_with_the_machine_comes_back_in_its_place_and_directory_said_to_be
             directory: Some("/home/dev/work".to_owned()),
             columns: 80,
             rows: 24,
+            isolated: false,
         }),
         "{asked:?}"
     );
@@ -3284,14 +3343,18 @@ fn a_pane_that_was_isolated_comes_back_anew_isolated_before_anybody_can_ask(
     // Both are asked for anew, and no pane in a session of its own besides.
     let asked = setup.core.take();
     assert_eq!(sessions_asked_for(&asked), Vec::<Option<String>>::new());
-    let anew: Vec<&str> = asked
+    // The shell of the isolated one is to keep its history in no file
+    // (owner's decision D6): the core is told with the request.
+    let anew: Vec<(&str, bool)> = asked
         .iter()
         .filter_map(|request| match request {
-            Request::ReopenPane { session, .. } => Some(session.as_str()),
+            Request::ReopenPane {
+                session, isolated, ..
+            } => Some((session.as_str(), *isolated)),
             _ => None,
         })
         .collect();
-    assert_eq!(anew, ["pane-1", "pane-2"]);
+    assert_eq!(anew, [("pane-1", false), ("pane-2", true)]);
     // Known from the answer of the core, before the pane is even shown.
     assert_eq!(isolated(&mut setup), [2]);
     setup.announce(1);

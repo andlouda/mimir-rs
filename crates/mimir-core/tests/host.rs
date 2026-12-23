@@ -182,6 +182,7 @@ fn script(session: Option<&str>, script: &str) -> SessionSpec {
         directory: None,
         size: SIZE,
         scrollback: 1000,
+        isolated: false,
     }
 }
 

@@ -43,6 +43,7 @@ use crate::sessions_on_host;
 use crate::ssh::{quoted, upload_directory, SshClient, SshHost, MAX_UPLOAD};
 use crate::ssh_keys::{HardwareKeygen, KeyError as SshKeyError, KeyStore, RuntimeDir};
 use crate::tmux_offer;
+use crate::vault_lock::LockTeller;
 use mimir_proto::ssh::{SshProfile, SshShell};
 use mimir_proto::{forward_problem, ForwardProblem};
 use mimir_proto::{
@@ -283,6 +284,9 @@ impl CoreOptions {
 enum Way {
     /// A pane the user opened in the window.
     Pane,
+    /// The same, for a session whose pane the user had isolated: a shell
+    /// that is made anew for it keeps its history in no file.
+    IsolatedPane,
     /// Only the first step of the login (`Request::TestSshProfile`).
     Test,
     /// A pane an AI client of the control interface asked for: only with
@@ -340,6 +344,8 @@ enum Envelope {
         /// Only the login is tested: the pane runs the first step alone
         /// (`Request::TestSshProfile`).
         test: bool,
+        /// The pane is isolated ([`Way::IsolatedPane`]).
+        isolated: bool,
         /// The user's answer to the question about other keys, for this
         /// one login (`Request::AnswerOtherKeys`).
         once: Option<mimir_proto::ssh::OtherKeysAnswer>,
@@ -361,6 +367,7 @@ enum Envelope {
         at_home: bool,
         columns: u16,
         rows: u16,
+        isolated: bool,
         reply: oneshot::Sender<Response>,
     },
     /// A round over the agents of all panes is done, and this is what it
@@ -738,6 +745,10 @@ impl Core {
                 }
             }));
         }
+        // Every lock of the vault, whoever locks it, is told to the window.
+        let lock_teller = vault
+            .as_deref()
+            .map(|vault| LockTeller::listen(vault, events.clone(), hook_log.clone()));
         let suspend_watched = crate::vault_lock::boot_time().is_some();
         // What logind says of a screen lock and a suspend, heard by a task
         // of its own; the core decides what follows. A core started without
@@ -815,6 +826,7 @@ impl Core {
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
             vault,
+            lock_teller,
             vault_seen,
             vault_markers,
             sources,
@@ -1175,6 +1187,9 @@ struct State {
     go_profiles: Option<PathBuf>,
     /// The vault of secrets, if the core has a place for one.
     vault: Option<Arc<Vault>>,
+    /// Tells the window of every lock of that vault. It listens for as
+    /// long as it is here.
+    lock_teller: Option<Arc<LockTeller>>,
     /// Whether a vault was seen in this run: the one latch of the record
     /// and the seals (`crate::vault_seen`). Seen and not set up now is a
     /// missing vault (`VaultStatus::Missing`).
@@ -1407,12 +1422,14 @@ async fn run(
                 session,
                 size,
                 test,
+                isolated,
                 once,
                 known_hosts,
                 reply,
             }) => {
                 let said = (once, known_hosts);
-                let _ = reply.send(state.open_on_host(*profile, session, size, test, said));
+                let opened = state.open_on_host(*profile, session, size, test, isolated, said);
+                let _ = reply.send(opened);
             }
             Some(Envelope::Reopen {
                 session,
@@ -1421,9 +1438,11 @@ async fn run(
                 at_home,
                 columns,
                 rows,
+                isolated,
                 reply,
             }) => {
-                let opened = state.open_pane(None, directory, Some(session), columns, rows);
+                let opened =
+                    state.open_pane(None, directory, Some(session), columns, rows, isolated);
                 let response = match opened {
                     Response::PaneOpened { pane } => Response::PaneReopened {
                         pane,
@@ -1543,7 +1562,8 @@ impl State {
                 columns,
                 rows,
             } => {
-                let _ = reply.send(self.open_pane(command, directory, session, columns, rows));
+                let opened = self.open_pane(command, directory, session, columns, rows, false);
+                let _ = reply.send(opened);
                 return;
             }
             Request::ReopenPane {
@@ -1551,8 +1571,9 @@ impl State {
                 directory,
                 columns,
                 rows,
+                isolated,
             } => {
-                self.reopen_pane(session, directory, columns, rows, reply);
+                self.reopen_pane(session, directory, columns, rows, isolated, reply);
                 return;
             }
             Request::UploadToPane { pane, source } => {
@@ -2001,9 +2022,13 @@ impl State {
                 columns,
                 rows,
                 for_client,
+                isolated,
             } => {
                 let way = if for_client {
+                    // No client opens an isolated pane.
                     Way::ForClient
+                } else if isolated {
+                    Way::IsolatedPane
                 } else {
                     Way::Pane
                 };
@@ -2487,6 +2512,7 @@ impl State {
                 let record = self.record_store.clone();
                 let markers = self.vault_markers.clone();
                 let store = self.data_store.clone();
+                let lock_teller = self.lock_teller.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
                     // What counts for nothing under its seals now goes on
@@ -2514,7 +2540,12 @@ impl State {
                             "that the vault ends could not be noted, so nothing was changed",
                         );
                     }
-                    let done = delete_vault(vault, key, &proof, &name);
+                    // Deleting locks the vault first, at the user's word.
+                    let delete = || delete_vault(vault, key, &proof, &name);
+                    let done = match &lock_teller {
+                        Some(teller) => teller.because(VaultLockReason::Asked, delete),
+                        None => delete(),
+                    };
                     // The user ended the vault: from now on there is none,
                     // and entries count as stored, as at a start without
                     // one. A vault that vanishes otherwise stays "gone".
@@ -3365,6 +3396,7 @@ impl State {
         directory: Option<String>,
         columns: u16,
         rows: u16,
+        isolated: bool,
         reply: oneshot::Sender<Response>,
     ) {
         if let Err(response) = check_size(columns, rows) {
@@ -3422,6 +3454,7 @@ impl State {
                         at_home,
                         columns,
                         rows,
+                        isolated,
                         reply,
                     })
                     .await;
@@ -3429,6 +3462,8 @@ impl State {
         });
     }
 
+    /// `isolated`: a shell that starts in the pane keeps its history in no
+    /// file ([`SessionSpec::isolated`]).
     fn open_pane(
         &mut self,
         command: Option<Vec<String>>,
@@ -3436,6 +3471,7 @@ impl State {
         session: Option<String>,
         columns: u16,
         rows: u16,
+        isolated: bool,
     ) -> Response {
         if let Err(response) = check_size(columns, rows) {
             return response;
@@ -3458,6 +3494,7 @@ impl State {
             directory: directory.map(PathBuf::from),
             size: PtySize { columns, rows },
             scrollback: self.options.scrollback,
+            isolated,
         };
         // The mark of the pane, new for every pane, and the socket of the
         // hooks: by them a hook of an agent in the pane reaches the core.
@@ -4409,6 +4446,7 @@ impl State {
             directory: None,
             size: PtySize { columns, rows },
             scrollback: self.options.scrollback,
+            isolated: false,
         };
         let opened = match self.host.open(spec) {
             Ok(opened) => opened,
@@ -4497,7 +4535,7 @@ impl State {
             let read = tokio::task::spawn_blocking(move || {
                 let profile = match way {
                     Way::ForClient => profiles.get_for_client(&profile)?,
-                    Way::Pane | Way::Test => profiles.get(&profile)?,
+                    Way::Pane | Way::IsolatedPane | Way::Test => profiles.get(&profile)?,
                 };
                 // The vault is open and its seals are damaged or gone: that
                 // does not happen by itself, and nobody can say where the
@@ -4551,6 +4589,7 @@ impl State {
                         session: session.map(|name| (name, known)),
                         size,
                         test: way == Way::Test,
+                        isolated: way == Way::IsolatedPane,
                         once,
                         known_hosts,
                         reply,
@@ -4571,6 +4610,7 @@ impl State {
         taken_up: Option<(String, bool)>,
         size: PtySize,
         test: bool,
+        isolated: bool,
         (once, known_hosts): (Option<mimir_proto::ssh::OtherKeysAnswer>, KnownHostsSeen),
     ) -> Response {
         let (unconfirmed, question) = match self.way_question(&used, known_hosts, &taken_up) {
@@ -4578,7 +4618,7 @@ impl State {
             None => (None, None),
         };
         let word = LoginWord { once, unconfirmed };
-        let opened = self.open_on_host_with(used.clone(), taken_up, size, test, word);
+        let opened = self.open_on_host_with(used.clone(), taken_up, size, test, isolated, word);
         if let (Response::PaneOpened { pane }, Some(question)) = (&opened, question) {
             self.way_questions.insert(*pane, question);
         }
@@ -4652,6 +4692,7 @@ impl State {
         taken_up: Option<(String, bool)>,
         size: PtySize,
         test: bool,
+        isolated: bool,
         LoginWord { once, unconfirmed }: LoginWord,
     ) -> Response {
         // What vouches for the profile when a stored secret is handed out
@@ -4795,6 +4836,7 @@ impl State {
                 scrollback: self.options.scrollback,
                 remembered: self.host_sessions.clone(),
                 test: false,
+                isolated,
             };
             tokio::spawn(run_stages(host, stages, to_pane, plan));
             return Response::PaneOpened { pane };
@@ -4826,6 +4868,7 @@ impl State {
             scrollback: self.options.scrollback,
             remembered: self.host_sessions.clone(),
             test,
+            isolated,
         };
         tokio::spawn(run_stages(host, stages, to_pane, plan));
         Response::PaneOpened { pane }
@@ -5474,23 +5517,12 @@ impl State {
     /// Locks the vault and says so: the vault wipes its key, the answers
     /// kept for a new key and the copies logins hold, and the password
     /// helper ends its logins (`Vault::lock`). The window is told, and a
-    /// lock the user did not ask for is in the log of hooks.
+    /// lock the user did not ask for is in the log of hooks: by
+    /// [`LockTeller`], as of every lock of the vault.
     fn lock_vault(&self, vault: &Vault, why: VaultLockReason) {
-        vault.lock();
-        let events = self.events.clone();
-        tokio::spawn(async move {
-            let _ = events.send(Event::VaultLocked { why }).await;
-        });
-        let tool = match why {
-            VaultLockReason::Asked => return,
-            VaultLockReason::Idle => "vault_locked_idle",
-            VaultLockReason::Suspend => "vault_locked_suspend",
-            VaultLockReason::ScreenLock => "vault_locked_screen",
-        };
-        if let Some(log) = self.hook_log.clone() {
-            tokio::task::spawn_blocking(move || {
-                let _ = log.record(&crate::vault_lock::vault_entry(tool));
-            });
+        match &self.lock_teller {
+            Some(teller) => teller.because(why, || vault.lock()),
+            None => vault.lock(),
         }
     }
 }
@@ -6428,6 +6460,9 @@ struct Plan {
     /// The pane only tests the login (`Request::TestSshProfile`): it ends
     /// with the first step, and nothing runs on the host.
     test: bool,
+    /// The user had isolated the pane of this session: its shell, if it is
+    /// made anew, keeps its history in no file.
+    isolated: bool,
 }
 
 /// Does something with the remembered sessions away from the runtime: it
@@ -6564,6 +6599,7 @@ async fn run_stages(
         scrollback,
         remembered,
         test: _,
+        isolated,
     } = plan;
     // The connection stands: if the profile asks for the hooks of the
     // host, their socket is forwarded over it now, once for the
@@ -6595,6 +6631,7 @@ async fn run_stages(
         directory: None,
         size: stages.size(),
         scrollback,
+        isolated,
     };
     // A session that is there has its shell; only a new one starts with
     // the user's own settings. A file that cannot be read or carried ends
@@ -7188,6 +7225,74 @@ mod tests {
             locking(&core).await.auto_lock,
             VaultAutoLock::After30Minutes
         );
+        drop(core);
+    }
+
+    /// The class of finding M9 of the third review: the window lets go of
+    /// what came out of the vault when it hears of a lock, so it has to
+    /// hear of every one. Before, the core told only of the locks it made
+    /// itself: neither of the one that comes before a deletion, nor of a
+    /// vault that locked itself because another Mimir gave it a new key.
+    #[tokio::test]
+    async fn a_lock_the_vault_makes_itself_is_told_to_the_window_as_well() {
+        async fn told(events: &mut mpsc::Receiver<Event>) -> VaultLockReason {
+            loop {
+                match tokio::time::timeout(Duration::from_secs(20), events.recv()).await {
+                    Ok(Some(Event::VaultLocked { why })) => break why,
+                    Ok(Some(_)) => {}
+                    other => panic!("the window is not told of the lock: {other:?}"),
+                }
+            }
+        }
+        let place = tempfile::tempdir().unwrap();
+        let directory = place.path().join("vault");
+        let options = CoreOptions {
+            vault: Some(directory.clone()),
+            data: Some(place.path().join("data")),
+            ..CoreOptions::default()
+        };
+        let machine = Arc::new(Machine::default());
+        let (core, mut events) = Core::start_on(options, machine as Arc<dyn Host>);
+        let (old, new) = ("not-a-real-master-password", "another-made-up-password");
+        assert_eq!(
+            core.request(Request::SetUpVault {
+                master: SecretText::new(old.to_owned()),
+            })
+            .await,
+            Response::Done
+        );
+
+        // Another Mimir on the same vault gives it a new key; this one
+        // finds out as it next needs its own.
+        let elsewhere = directory.clone();
+        tokio::task::spawn_blocking(move || {
+            let secret = |text: &str| crate::secrets::Secret::new(text.as_bytes().to_vec());
+            let vault = Vault::open(&elsewhere);
+            vault.unlock(&secret(old)).unwrap();
+            vault
+                .change_master_password(&secret(old), &secret(new), &[])
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        let _ = core.request(Request::VaultHealth {}).await;
+        assert_eq!(told(&mut events).await, VaultLockReason::KeyReplaced);
+
+        // Deleted by the user: it is locked first, and that was asked for.
+        let master = || SecretText::new(new.to_owned());
+        assert!(!matches!(
+            core.request(Request::UnlockVault { master: master() })
+                .await,
+            Response::Error { .. }
+        ));
+        let deleted = core
+            .request(Request::DeleteVault {
+                proof: VaultProof::Master { master: master() },
+                name: "vault".to_owned(),
+            })
+            .await;
+        assert!(!matches!(deleted, Response::Error { .. }), "{deleted:?}");
+        assert_eq!(told(&mut events).await, VaultLockReason::Asked);
         drop(core);
     }
 

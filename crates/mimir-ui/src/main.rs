@@ -1010,7 +1010,12 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     // Rechners"). Their names and folders are kept for them.
     let (first, local_sessions) = match (first, &kept.layout) {
         (FirstPanes::Sessions(sessions), Some(layout)) => {
-            let anew = workspace::gone_after_restart(layout, &sessions);
+            let mut anew = workspace::gone_after_restart(layout, &sessions);
+            // One a seal keeps isolated is isolated, whatever its entry
+            // says: its new shell keeps its history in no file either.
+            for gone in &mut anew {
+                gone.isolated |= isolated_by_seal.isolates(&gone.session);
+            }
             let known = local_sessions.map(|mut known| {
                 known.extend(anew.iter().map(|gone| gone.session.clone()));
                 known

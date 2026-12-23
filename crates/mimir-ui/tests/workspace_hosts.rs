@@ -471,6 +471,7 @@ fn the_sidebar_lists_the_profiles_without_a_pane_and_choosing_one_connects(
             columns: 80,
             rows: 24,
             for_client: false,
+            isolated: false,
         }]
     );
     assert!(!ssh_shown(&mut setup));
@@ -624,6 +625,7 @@ fn connect_opens_a_pane_on_the_host_of_the_profile(cx: &mut TestAppContext) {
             columns: 80,
             rows: 24,
             for_client: false,
+            isolated: false,
         }]
     );
     setup.announce(3);
@@ -1363,6 +1365,7 @@ fn a_session_on_a_host_from_the_last_run_gets_its_pane_back_where_it_stood(
             columns: 80,
             rows: 24,
             for_client: false,
+            isolated: false,
         }),
         "{asked:?}"
     );
@@ -1407,9 +1410,69 @@ fn a_pane_on_a_host_that_was_isolated_is_isolated_again_before_anybody_can_ask(
 
     // Known from the answer of the core, before the pane is even shown.
     assert_eq!(isolated(&mut setup), [2]);
+    // And told with the request: if the host has lost the session, its new
+    // shell keeps its history in no file (owner's decision D6).
+    let told: Vec<bool> = setup
+        .core
+        .take()
+        .iter()
+        .filter_map(|request| match request {
+            Request::OpenSshPane { isolated, .. } => Some(*isolated),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, [true]);
     setup.announce(1);
     setup.announce(2);
     assert_eq!(isolated(&mut setup), [2]);
+}
+
+/// The same for an isolated pane that lost its session and comes back to
+/// it, on a host and on this machine.
+#[gpui::test]
+fn an_isolated_pane_that_comes_back_says_so_to_the_core(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    lost_on_build_box(&mut setup);
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [3]);
+    setup.core.take();
+    setup.cx.simulate_keystrokes("enter");
+    let asked = setup.core.take();
+    assert!(
+        matches!(
+            asked.first(),
+            Some(Request::OpenSshPane { isolated: true, .. })
+        ),
+        "{asked:?}"
+    );
+}
+
+#[gpui::test]
+fn an_isolated_pane_of_this_machine_that_comes_back_says_so_to_the_core(cx: &mut TestAppContext) {
+    let mut setup = open_with_sessions(cx, &["pane-1"], false);
+    setup.announce(1);
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.event(Event::PaneExited {
+        pane: PaneId(1),
+        exit: Exit::Lost,
+    });
+    setup.core.take();
+    setup.cx.simulate_keystrokes("enter");
+    assert_eq!(
+        setup.core.take(),
+        [
+            Request::ReopenPane {
+                session: "pane-1".to_owned(),
+                directory: None,
+                columns: 80,
+                rows: 24,
+                isolated: true,
+            },
+            Request::ClosePane { pane: PaneId(1) }
+        ]
+    );
+    // The new pane is isolated before anybody can ask for it.
+    assert!(isolated(&mut setup).contains(&2), "the new pane");
 }
 
 #[gpui::test]
@@ -1612,6 +1675,7 @@ fn choosing_a_session_without_a_pane_opens_a_pane_for_it_once(cx: &mut TestAppCo
             columns: 80,
             rows: 24,
             for_client: false,
+            isolated: false,
         }]
     );
     setup.announce(4);
@@ -1807,6 +1871,7 @@ fn splitting_a_pane_on_a_host_opens_another_pane_on_that_host_beside_it(cx: &mut
             columns: 80,
             rows: 24,
             for_client: false,
+            isolated: false,
         }]
     );
     setup.announce(4);
@@ -3386,6 +3451,7 @@ fn a_session_on_a_host_without_a_pane_opens_under_its_host(cx: &mut TestAppConte
             columns: 80,
             rows: 24,
             for_client: false,
+            isolated: false,
         }]
     );
     setup.announce(4);

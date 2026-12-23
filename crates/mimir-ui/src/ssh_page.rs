@@ -159,6 +159,7 @@ use crate::theme::{
     PROSE_SIZE, RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED,
     TEXT_SIZE, TEXT_SMALL,
 };
+use crate::vault_content::HoldsVaultContent;
 
 actions!(
     ssh_page,
@@ -1387,6 +1388,30 @@ pub struct SshPage {
 
 impl EventEmitter<SshPageEvent> for SshPage {}
 
+impl HoldsVaultContent for SshPage {
+    const NAME: &'static str = "ssh";
+
+    /// Passwords and passphrases typed for a profile and not saved yet go,
+    /// also on a page that is not shown. They did not come out of the
+    /// vault, but they are typed to go into it, and a vault that locks
+    /// itself means that nobody may be at the machine. The rest of the
+    /// editor stays: nothing of it is secret.
+    fn vault_locked(&mut self, cx: &mut Context<Self>) -> bool {
+        let typed = self.holds_vault_content(cx);
+        self.clear_secrets(cx);
+        if typed {
+            cx.notify();
+        }
+        typed
+    }
+
+    fn holds_vault_content(&self, cx: &App) -> bool {
+        Input::ALL
+            .into_iter()
+            .any(|input| input.secret() && !self.field(input).read(cx).text().is_empty())
+    }
+}
+
 impl SshPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut fields = Vec::with_capacity(Input::ALL.len());
@@ -2100,16 +2125,21 @@ impl SshPage {
         self.focus_stop(Stop::Input(Input::Name), window, cx);
     }
 
-    /// Closes the editor and shows the list. The secrets that were typed do
-    /// not stay in their fields.
-    fn leave_editor(&mut self, cx: &mut Context<Self>) -> Option<Editor> {
-        let editor = self.editor.take()?;
+    /// Empties every field for a password or a passphrase, shown or not.
+    fn clear_secrets(&self, cx: &mut Context<Self>) {
         for input in Input::ALL {
             if input.secret() {
                 self.field(input)
                     .update(cx, |field, cx| field.set_text("", cx));
             }
         }
+    }
+
+    /// Closes the editor and shows the list. The secrets that were typed do
+    /// not stay in their fields.
+    fn leave_editor(&mut self, cx: &mut Context<Self>) -> Option<Editor> {
+        let editor = self.editor.take()?;
+        self.clear_secrets(cx);
         self.asked = None;
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();

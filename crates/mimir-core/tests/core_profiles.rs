@@ -4,11 +4,12 @@
 use std::path::Path;
 use std::time::Duration;
 
+use mimir_core::ssh::SshClient;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::ssh::{
     SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile, SshPurpose,
 };
-use mimir_proto::{ErrorCode, Request, Response};
+use mimir_proto::{ErrorCode, Event, ProfileRestriction, Request, Response, SecretText};
 use tokio::time::timeout;
 
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -22,6 +23,72 @@ fn start(data: &Path) -> Core {
         ..CoreOptions::default()
     });
     core
+}
+
+/// A pane on a host whose profile is read restrictively says so to the
+/// window, with the reason (`Event::PaneProfileRestricted`, from
+/// `State::open_on_host`); one whose profile carries its seal says nothing
+/// of the kind. The `ssh` here is `/bin/false`: nobody connects anywhere.
+#[tokio::test]
+async fn a_pane_whose_profile_is_read_restrictively_tells_the_window_why() {
+    let directory = tempfile::tempdir().unwrap();
+    let (core, mut events) = Core::start(CoreOptions {
+        shell: "/bin/sh".into(),
+        data: Some(directory.path().join("data")),
+        vault: Some(directory.path().join("vault")),
+        ssh: Some(SshClient {
+            program: "/bin/false".into(),
+            config: Some("/dev/null".into()),
+            known_hosts: Some(directory.path().join("known_hosts")),
+            own_known_hosts: None,
+            agent: false,
+            control_directory: directory.path().join("control"),
+        }),
+        ..CoreOptions::default()
+    });
+    let master = SecretText::new("not-a-real-master-password".to_owned());
+    assert_eq!(
+        ask(&core, Request::SetUpVault { master }).await,
+        Response::Done
+    );
+    // Saved with the vault open: it carries its seal.
+    let saved = save(&core, profile("Lab")).await;
+
+    for (locked, wanted) in [(false, None), (true, Some(ProfileRestriction::VaultLocked))] {
+        if locked {
+            assert_eq!(ask(&core, Request::LockVault {}).await, Response::Done);
+        }
+        let opened = ask(
+            &core,
+            Request::OpenSshPane {
+                profile: saved.id.clone(),
+                session: None,
+                columns: 80,
+                rows: 24,
+                for_client: false,
+                isolated: false,
+            },
+        )
+        .await;
+        let Response::PaneOpened { pane } = opened else {
+            panic!("no pane: {opened:?}");
+        };
+        // Until the pane has ended, and until it has said what it has to:
+        // the two come on different ways.
+        let (mut told, mut ended) = (None, false);
+        while !ended || (locked && told.is_none()) {
+            match timeout(PATIENCE, events.recv()).await {
+                Ok(Some(Event::PaneProfileRestricted { pane: of, why })) if of == pane => {
+                    told = Some(why);
+                }
+                Ok(Some(Event::PaneExited { pane: of, .. })) if of == pane => ended = true,
+                Ok(Some(_)) => {}
+                other => panic!("locked: {locked}, told {told:?}, ended {ended}: {other:?}"),
+            }
+        }
+        assert_eq!(told, wanted, "locked: {locked}");
+    }
+    timeout(PATIENCE, core.stop()).await.unwrap();
 }
 
 /// A profile as the form sends it. A new profile needs a kind; a server

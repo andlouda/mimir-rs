@@ -47,6 +47,8 @@ pub mod seal;
 pub mod secrets;
 mod sessions_on_host;
 mod spawn;
+
+mod shell_history;
 pub mod ssh;
 pub mod ssh_agent;
 pub mod ssh_keys;

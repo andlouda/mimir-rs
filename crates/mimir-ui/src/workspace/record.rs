@@ -9,7 +9,7 @@
 //! core) and the user's yes to a deletion (`DeleteRecord`), and shows what
 //! the core answers.
 
-use gpui::{prelude::*, Context, Focusable, Window};
+use gpui::{prelude::*, Context, Entity, Focusable, Subscription, Window};
 use mimir_proto::{
     ErrorCode, PaneId, RecordLevel, RecordScope, RecordShownInfo, Request, Response, UiResponse,
 };
@@ -18,6 +18,9 @@ use super::{ShowRecord, Workspace};
 use crate::record_page::{
     RecordFor, RecordPage, RecordPageEvent, RecordSeal, RecordState, MOST_ENTRIES,
 };
+use crate::ssh_page::SshPage;
+use crate::vault_content::{Holder, HoldsVaultContent, VaultClipboard};
+use crate::vault_page::VaultPage;
 
 /// What the core is asked for, for what the page shows.
 fn scope_of(of: &RecordFor) -> RecordScope {
@@ -256,35 +259,50 @@ impl Workspace {
         .detach();
     }
 
+    /// THE list of what holds content of the vault in this window: every
+    /// holder that is there now. Whoever adds a page or a field for such
+    /// content adds it here (`tests/vault_holders.rs` asks for it), and
+    /// nothing else has to be thought of at a lock.
+    fn vault_holders(&self) -> Vec<Box<dyn Holder>> {
+        fn shown<P: HoldsVaultContent>(
+            page: &Option<(Entity<P>, Subscription)>,
+        ) -> Option<Box<dyn Holder>> {
+            let (page, _) = page.as_ref()?;
+            Some(Box::new(page.clone()))
+        }
+        let clipboard: Entity<VaultClipboard> = self.vault_clipboard.clone();
+        let mut holders: Vec<Box<dyn Holder>> = vec![Box::new(clipboard)];
+        holders.extend(shown::<RecordPage>(&self.record));
+        holders.extend(shown::<VaultPage>(&self.vault));
+        holders.extend(shown::<SshPage>(&self.ssh));
+        holders
+    }
+
     /// The vault was locked (finding M9 of the third review): what the
-    /// window shows or holds that came out of it goes at once. The page
-    /// "Verlauf" is emptied and read again (sealed with the vault, it says
-    /// now that the vault is locked), a read still on its way is dropped
-    /// ([`Workspace::read_record`]), and the clipboard is emptied if it
-    /// still holds exactly what "Copy the list" put there from a sealed
-    /// record. Every page that shows something opened with the vault is
-    /// handled here.
-    pub(super) fn forget_what_the_vault_gave(&mut self, cx: &mut Context<Self>) {
+    /// window shows or holds that came out of it goes at once, wherever it
+    /// is ([`Workspace::vault_holders`]). A read of the record still on its
+    /// way is dropped ([`Workspace::read_record`]), and the page "Verlauf"
+    /// is read again: sealed with the vault, it says now that the vault is
+    /// locked. `true` if secrets the user had typed went with it.
+    ///
+    /// Called where `Event::VaultLocked` is taken and nowhere else.
+    pub(super) fn forget_what_the_vault_gave(&mut self, cx: &mut Context<Self>) -> bool {
         self.vault_locks = self.vault_locks.wrapping_add(1);
-        if let Some(page) = self.record.as_ref().map(|(page, _)| page.clone()) {
-            let shown = page.read(cx).state().clone();
-            let mut state = RecordState::empty(shown.of);
-            state.level = shown.level;
-            state.place = shown.place;
-            state.locked = shown.seal.vault;
-            state.seal = shown.seal;
-            page.update(cx, |page, cx| page.set_state(state, cx));
-            self.read_record(cx);
+        let mut typed_went = false;
+        for holder in self.vault_holders() {
+            typed_went |= holder.tell_locked(cx);
         }
-        if let Some(copied) = self.vault_clipboard.take() {
-            let still = cx
-                .read_from_clipboard()
-                .and_then(|item| item.text())
-                .is_some_and(|text| text == copied);
-            if still {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
-            }
-        }
+        self.read_record(cx);
+        typed_went
+    }
+
+    /// Test only: the holders of the list that are there now, by name, and
+    /// whether each holds anything of the vault.
+    pub fn vault_holders_for_test(&self, cx: &gpui::App) -> Vec<(&'static str, bool)> {
+        self.vault_holders()
+            .iter()
+            .map(|holder| (holder.name(), holder.holds(cx)))
+            .collect()
     }
 
     /// "Copy the list" on the page "Verlauf": if what it shows is sealed
@@ -296,7 +314,8 @@ impl Workspace {
         };
         let page = page.read(cx);
         let copied = page.state().seal.vault.then(|| page.copy_text());
-        self.vault_clipboard = copied;
+        self.vault_clipboard
+            .update(cx, |clipboard, _| clipboard.remember(copied));
     }
 
     /// Whether a lock of the vault came since `locks`

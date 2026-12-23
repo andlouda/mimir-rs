@@ -6650,6 +6650,68 @@ fn an_export_says_what_goes_for_one_secret_and_offers_nothing_for_none(cx: &mut 
     );
 }
 
+/// The class of finding M9 of the third review: at a lock everything typed
+/// and everything read of an export file goes at once, before the new state
+/// of the vault arrives. On the old code the names out of the file stayed
+/// in the page even after that state had come.
+#[gpui::test]
+fn a_lock_takes_what_was_typed_and_what_an_import_had_read_at_once(cx: &mut TestAppContext) {
+    use mimir_ui::vault_content::HoldsVaultContent;
+    let (page, cx, _events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    let read_a_file = |page: &Entity<VaultPage>, cx: &mut VisualTestContext| {
+        click(cx, "vault-import");
+        type_into(cx, "vault-file", EXPORT_FILE);
+        type_into(cx, "vault-passphrase", PASSPHRASE);
+        click(cx, "vault-import-read");
+        let holds = ImportHolds {
+            new: names(&["ssh/p-new/login"]),
+            same: Vec::new(),
+            conflicts: names(&["ssh/p-lab/login"]),
+        };
+        show_import(page, cx, holds);
+        type_into(cx, "vault-passphrase", PASSPHRASE);
+        assert!(page.read_with(cx, |page, cx| page.holds_vault_content(cx)));
+    };
+    let nothing = (Vec::<String>::new(), Vec::<String>::new());
+
+    read_a_file(&page, cx);
+    page.update(cx, |page, cx| page.vault_locked(cx));
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    assert_eq!(page.read_with(cx, |page, _| page.import_names()), nothing);
+    assert!(!page.read_with(cx, |page, cx| page.holds_vault_content(cx)));
+
+    // The new state alone takes it as well: a lock whose event is late.
+    set(&page, cx, locked_with(vec![master_way()], Some(READY)));
+    set(&page, cx, open_with(vec![master_way()], Some(READY)));
+    read_a_file(&page, cx);
+    set(&page, cx, locked_with(vec![master_way()], Some(READY)));
+    assert_eq!(page.read_with(cx, |page, _| page.import_names()), nothing);
+    assert!(!page.read_with(cx, |page, cx| page.holds_vault_content(cx)));
+}
+
+/// Deleting the vault locks it first, and the window hears of every lock
+/// and reads the state: the "locked" in between is not the answer to the
+/// deletion, and the page still says at the end what was done.
+#[gpui::test]
+fn the_lock_before_a_deletion_is_not_taken_for_its_answer(cx: &mut TestAppContext) {
+    use mimir_ui::vault_content::HoldsVaultContent;
+    let (page, cx, events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    click(cx, "vault-delete-vault");
+    type_into(cx, "vault-proof-master", MASTER);
+    type_into(cx, "vault-delete-name-field", VAULT);
+    click(cx, "vault-delete-vault-yes");
+    assert_eq!(events.borrow().len(), 1, "{:?}", events.borrow());
+
+    page.update(cx, |page, cx| page.vault_locked(cx));
+    set(&page, cx, locked_with(vec![master_way()], Some(READY)));
+    assert_eq!(done(&page, cx), None);
+    set(&page, cx, not_set_up());
+    assert_eq!(
+        done(&page, cx),
+        Some(mimir_ui::text("vault.done_deleted", "en"))
+    );
+}
+
 #[gpui::test]
 fn an_import_names_what_it_adds_by_profile_and_says_a_profile_that_is_not_here(
     cx: &mut TestAppContext,

@@ -353,6 +353,7 @@ impl Setup {
             columns: 250,
             rows: 30,
             for_client: false,
+            isolated: false,
         };
         let Response::PaneOpened { pane } = self.request(request).await else {
             panic!("no pane");

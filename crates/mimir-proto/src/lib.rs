@@ -590,6 +590,10 @@ pub enum VaultLockReason {
     Suspend,
     /// The screen was locked, as logind said.
     ScreenLock,
+    /// The vault locked itself: the key this run had open does not fit it
+    /// any more. Another Mimir on the same vault gave it a new key, or a
+    /// new key could be neither proved nor undone.
+    KeyReplaced,
 }
 
 /// How the vault locks itself and how the master password may be tried,
@@ -1604,14 +1608,21 @@ pub enum Request {
     /// Only a name of Mimir's making ([`pane_session_number`]) that no pane
     /// shows; any other is refused, and nothing is opened. If the session
     /// is there after all, the pane shows it as `OpenPane` would. The
-    /// answer is `Response::PaneReopened`. For the window as it starts: no
-    /// tool of the control interface leads here.
+    /// answer is `Response::PaneReopened`. For the window as it starts, and
+    /// where an isolated pane comes back to its session: no tool of the
+    /// control interface leads here.
     ReopenPane {
         session: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         directory: Option<String>,
         columns: u16,
         rows: u16,
+        /// The pane is isolated: a shell that is made anew for it keeps its
+        /// history in no file (`docs/SPEC.md`, "Kein gemeinsamer Verlauf
+        /// der Shell"). It says nothing about who reaches the pane; that
+        /// is the gate's. Left out of the message when it is off.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        isolated: bool,
     },
     /// Where the shell of each pane in a session on this machine works:
     /// the working directory of the first process of its session, as the
@@ -2004,6 +2015,10 @@ pub enum Request {
         /// the message when it is off.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         for_client: bool,
+        /// The pane is isolated, as `ReopenPane` has it. A pane of a server
+        /// is so without a word.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        isolated: bool,
     },
     /// Tests the login of an SSH profile (`docs/SPEC.md`, "Verbindung
     /// testen"): a pane on its host in which only the first step runs,

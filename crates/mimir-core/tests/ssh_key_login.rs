@@ -290,6 +290,7 @@ async fn open_on_host(core: &Core, profile: &str) -> PaneId {
         columns: 100,
         rows: 30,
         for_client: false,
+        isolated: false,
     };
     match ask(core, request).await {
         Response::PaneOpened { pane } => pane,

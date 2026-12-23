@@ -1399,6 +1399,7 @@ fn a_client_that_connects_gets_the_pane_and_the_user_sees_that_it_did(cx: &mut T
             columns: 80,
             rows: 24,
             for_client: true,
+            isolated: false,
         }]
     );
     setup.announce(3);
@@ -1458,6 +1459,7 @@ fn a_pane_a_client_opens_on_a_host_with_a_name_carries_it_before_the_client_hear
             columns: 80,
             rows: 24,
             for_client: true,
+            isolated: false,
         }]
     );
     setup.announce(3);
@@ -1533,6 +1535,7 @@ fn a_client_opens_a_pane_for_a_session_without_one_and_the_user_sees_it(cx: &mut
             columns: 80,
             rows: 24,
             for_client: true,
+            isolated: false,
         }]
     );
     setup.announce(4);
@@ -1569,6 +1572,7 @@ fn a_pane_a_client_opens_for_a_session_with_a_name_carries_it(cx: &mut TestAppCo
             columns: 80,
             rows: 24,
             for_client: true,
+            isolated: false,
         }]
     );
     setup.announce(4);
@@ -2522,6 +2526,7 @@ fn a_client_reaches_the_sessions_of_a_host_without_a_pane_while_it_is_connected(
             columns: 80,
             rows: 24,
             for_client: true,
+            isolated: false,
         }]
     );
     setup.announce(4);
@@ -3832,6 +3837,96 @@ fn a_lock_of_the_vault_empties_the_record_page_and_what_it_put_on_the_clipboard(
     });
     let left = setup.cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(left.as_deref(), Some("mine"));
+}
+
+/// The class of finding M9: every holder of the one list
+/// (`Workspace::vault_holders`) is empty after a lock, whatever page is
+/// shown, and the user is told that what they had typed is gone. The state
+/// of the vault does not change here for the page "Vault" (it was locked
+/// before): on the old code only a change of that state emptied its fields,
+/// and nothing ever emptied a password typed on the page "SSH".
+#[gpui::test]
+fn a_lock_of_the_vault_empties_every_holder_of_its_content(cx: &mut TestAppContext) {
+    use mimir_ui::record_page::RecordState;
+    let mut setup = open_two(cx);
+    *setup.core.ways.borrow_mut() = vec![master_way()];
+    let holders = |setup: &mut Setup| {
+        setup.workspace.read_with(setup.cx, |workspace, cx| {
+            workspace.vault_holders_for_test(cx)
+        })
+    };
+    assert_eq!(holders(&mut setup), [("clipboard", false)]);
+
+    // The list of a sealed record, copied; what was searched for in it.
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.show_record_for_test(Some(PaneId(1)), None, window, cx)
+        });
+    setup.cx.run_until_parked();
+    let page = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.record_page().cloned())
+        .expect("the page Verlauf");
+    page.update(setup.cx, |page, cx| {
+        let mut state = RecordState::empty(page.state().of.clone());
+        state.entries = vec![mimir_proto::RecordEntry {
+            time: 1_000,
+            pane: 1,
+            event: "PostToolUse".to_owned(),
+            tool: Some("Bash".to_owned()),
+            subject: Some("cat notes.txt".to_owned()),
+            ok: Some(true),
+            ..mimir_proto::RecordEntry::default()
+        }];
+        page.set_state(state, cx);
+    });
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            assert!(workspace.press_on_record_for_test("copy", window, cx));
+        });
+    setup.cx.run_until_parked();
+    assert_eq!(holders(&mut setup), [("clipboard", true), ("record", true)]);
+    // A password for a profile, typed and not saved; the page is left.
+    type_a_profile_with_a_password(&mut setup, "not-a-real-password");
+    // The master password, typed as the proof in a form of the vault.
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    press(&mut setup, "vault-delete-vault");
+    type_into_vault_field(&mut setup, "vault-proof-master", MASTER);
+    assert_eq!(
+        holders(&mut setup),
+        [("clipboard", true), ("vault", true), ("ssh", true)]
+    );
+
+    setup.event(Event::VaultLocked {
+        why: mimir_proto::VaultLockReason::Idle,
+    });
+
+    assert_eq!(
+        holders(&mut setup),
+        [("clipboard", false), ("vault", false), ("ssh", false)]
+    );
+    let said = notice_of(&mut setup).expect("the user is told");
+    for key in ["notice.vault_locked_idle", "notice.typed_secrets_emptied"] {
+        assert!(said.contains(&mimir_ui::text(key, "en")), "{said}");
+    }
+    // The rest of the editor stays.
+    let host = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let page = workspace.ssh_page().expect("the page SSH").read(cx);
+        page.field_text(SshField::Host, cx)
+    });
+    assert_eq!(host, "lab.example.org");
+
+    // Nothing typed, nothing said of it; and a vault that locked itself
+    // because its key does not fit any more says that.
+    setup.event(Event::VaultLocked {
+        why: mimir_proto::VaultLockReason::KeyReplaced,
+    });
+    assert_eq!(
+        notice_of(&mut setup),
+        Some(mimir_ui::text("notice.vault_locked_key_replaced", "en"))
+    );
 }
 
 /// M5: a held session without a pane is kept from clients while its entry

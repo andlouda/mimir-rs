@@ -63,6 +63,7 @@ use crate::tags;
 use crate::terminal::{self, TerminalView, TerminalViewEvent};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, TextSize};
+use crate::vault_content::VaultClipboard;
 use crate::vault_page::{
     self, ImportHolds, KeptKey, KeptRow, KnownProfile, VaultPage, VaultPageEvent, VaultRefusal,
     VaultView,
@@ -341,6 +342,10 @@ pub struct Anew {
     pub session: String,
     /// Where its shell worked, as far as the last run knew.
     pub directory: Option<String>,
+    /// Its pane was isolated: its new shell keeps its history in no file
+    /// (docs/SPEC.md, "Kein gemeinsamer Verlauf der Shell"). Known here,
+    /// because the pane is asked for before the window has the layout.
+    pub isolated: bool,
 }
 
 /// The panes of this machine in the layout of the last run whose sessions
@@ -368,6 +373,7 @@ pub fn gone_after_restart(layout: &Layout, running: &[String]) -> Vec<Anew> {
     gone.into_iter()
         .map(|(_, session)| Anew {
             directory: layout.directories.get(&session).cloned(),
+            isolated: layout.isolated.contains(&session),
             session,
         })
         .collect()
@@ -799,9 +805,8 @@ pub struct Workspace {
     /// and is answered after it is dropped (finding M9 of the third review).
     vault_locks: u64,
     /// What "Copy the list" of the page "Verlauf" put on the clipboard from
-    /// a record sealed with the vault: if the clipboard still holds exactly
-    /// that at the next lock, it is emptied.
-    vault_clipboard: Option<String>,
+    /// a record sealed with the vault.
+    vault_clipboard: Entity<VaultClipboard>,
     /// The level of the record of this machine, as the core said it last.
     record_local: mimir_proto::RecordLevel,
     /// The page with the vault while it is shown. It is not kept behind
@@ -904,6 +909,11 @@ pub struct Workspace {
     /// shell with the keys of vi reads what follows as commands
     /// ([`Workspace::note_keys`]).
     escaped: HashSet<PaneId>,
+
+    /// The panes of this machine whose shell started isolated and keeps its
+    /// history in no file. The shell of any other pane that is isolated,
+    /// but for those of servers, began before, and the user is told so.
+    no_history_file: HashSet<PaneId>,
     /// How many panes of servers are on their way: while one is, a pane
     /// the core announces before the window knows whose it is begins
     /// isolated (`docs/SPEC.md`, "Wofür ein Profil ist").
@@ -1134,7 +1144,7 @@ impl Workspace {
             known_hosts: None,
             changed_key_of: None,
             vault_locks: 0,
-            vault_clipboard: None,
+            vault_clipboard: cx.new(|_| VaultClipboard::default()),
             record_local: mimir_proto::RecordLevel::default(),
             vault: None,
             hooks: None,
@@ -1169,6 +1179,8 @@ impl Workspace {
             ended: HashMap::new(),
             isolated: HashSet::new(),
             escaped: HashSet::new(),
+
+            no_history_file: HashSet::new(),
             server_opening: 0,
             unclaimed: HashSet::new(),
             answered: HashSet::new(),
@@ -2313,9 +2325,29 @@ impl Workspace {
 
     fn toggle_isolation(&mut self, _: &ToggleIsolation, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.active {
-            // What the user decides is no longer provisional.
-            self.unclaimed.remove(&pane);
-            self.set_isolated(pane, !self.isolated.contains(&pane), cx);
+            self.isolate_by_user(pane, !self.isolated.contains(&pane), cx);
+        }
+    }
+
+    /// The user isolates a pane or ends its isolation, wherever they do so.
+    /// A shell that runs already has its history file, and Mimir types
+    /// nothing into it: the user is told so, and what to do (docs/SPEC.md,
+    /// "Kein gemeinsamer Verlauf der Shell").
+    pub(super) fn isolate_by_user(&mut self, pane: PaneId, isolated: bool, cx: &mut Context<Self>) {
+        // What the user decides is no longer provisional.
+        self.unclaimed.remove(&pane);
+        let was = self.isolated.contains(&pane);
+        self.set_isolated(pane, isolated, cx);
+        let said = t!("notice.isolated_shell_history", pane = pane.0).into_owned();
+        if !isolated {
+            if self.note.as_deref() == Some(said.as_str()) {
+                self.note = None;
+            }
+            return;
+        }
+        let without_file = self.no_history_file.contains(&pane) || self.is_server_pane(pane);
+        if !was && !without_file && !self.ended.contains_key(&pane) {
+            self.note = Some(said);
         }
     }
 
@@ -2323,8 +2355,7 @@ impl Workspace {
     /// the page "AI", the entry that said its session was not isolated.
     pub fn isolate_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         if self.panes.contains_key(&pane) {
-            self.unclaimed.remove(&pane);
-            self.set_isolated(pane, true, cx);
+            self.isolate_by_user(pane, true, cx);
         }
     }
 
@@ -2399,9 +2430,19 @@ impl Workspace {
             .map(|(pane, _)| *pane)
             .collect();
         for pane in panes {
-            self.unclaimed.remove(&pane);
-            self.set_isolated(pane, true, cx);
+            self.isolate_by_user(pane, true, cx);
         }
+    }
+
+    /// Whether the pane of this session was isolated, as far as the window
+    /// remembers: when it went in this run, in the last run, or by a seal.
+    fn remembered_isolated(&self, name: &str) -> bool {
+        self.isolated_without_pane.contains(name)
+            || self
+                .saved
+                .as_ref()
+                .is_some_and(|saved| saved.isolated.iter().any(|kept| kept == name))
+            || self.ai_state.isolated_by_seal.isolates(name)
     }
 
     /// Notes the profile of a pane on a host, and tells whoever lets AI
@@ -2768,9 +2809,9 @@ impl Workspace {
             // `ssh-keygen` for a key on the hardware key has ended.
             Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, window, cx),
             // The vault was locked (`docs/SPEC.md`, "Selbstsperre des
-            // Tresors"): what the window shows of it is read again, and the
-            // page empties its fields as it does whenever the state of the
-            // vault changes. A lock the user did not ask for is said.
+            // Tresors"): what the window holds of it goes, and its state is
+            // read again. The one place that takes this event. A lock the
+            // user did not ask for is said.
             Event::VaultLocked { why } => {
                 let said = match why {
                     mimir_proto::VaultLockReason::Asked => None,
@@ -2781,13 +2822,23 @@ impl Workspace {
                     mimir_proto::VaultLockReason::ScreenLock => {
                         Some(t!("notice.vault_locked_screen"))
                     }
+                    mimir_proto::VaultLockReason::KeyReplaced => {
+                        Some(t!("notice.vault_locked_key_replaced"))
+                    }
                 };
-                if let Some(said) = said {
-                    self.note = Some(said.into_owned());
-                }
                 // What the window shows or holds that came out of the vault
-                // goes with the lock.
-                self.forget_what_the_vault_gave(cx);
+                // goes with the lock, and so do passwords typed for a
+                // profile: the user is told that those are gone.
+                let typed_went = self.forget_what_the_vault_gave(cx);
+                let typed = typed_went.then(|| t!("notice.typed_secrets_emptied"));
+                let sentences: Vec<String> = said
+                    .into_iter()
+                    .chain(typed)
+                    .map(|sentence| sentence.into_owned())
+                    .collect();
+                if !sentences.is_empty() {
+                    self.note = Some(sentences.join(" "));
+                }
                 // Nothing counts as sealed from now on: the panes a seal
                 // kept back are marked so at once.
                 cx.emit(WorkspaceEvent::VaultChanged);
@@ -2860,6 +2911,7 @@ impl Workspace {
             columns: FIRST_COLUMNS,
             rows: FIRST_ROWS,
             for_client: false,
+            isolated: false,
         });
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
@@ -3036,9 +3088,11 @@ impl Workspace {
             directory: gone.directory.clone(),
             columns: FIRST_COLUMNS,
             rows: FIRST_ROWS,
+            isolated: gone.isolated,
         });
         self.awaited += 1;
         let directory = gone.directory;
+        let isolated = gone.isolated;
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -3056,6 +3110,9 @@ impl Workspace {
                         // A session that was there after all is shown as
                         // it is, like any other.
                         if anew {
+                            if isolated {
+                                this.no_history_file.insert(pane);
+                            }
                             this.restarted.insert(pane);
                             this.reopened.insert(pane, Reopened { directory, at_home });
                         }
@@ -3302,6 +3359,8 @@ impl Workspace {
         self.ended.remove(&id);
         self.isolated.remove(&id);
         self.escaped.remove(&id);
+
+        self.no_history_file.remove(&id);
         self.held_panes.remove(&id);
         self.uploads.remove(&id);
         self.wait_order.remove(&id);
@@ -4510,6 +4569,7 @@ impl Workspace {
                 columns: FIRST_COLUMNS,
                 rows: FIRST_ROWS,
                 for_client: by_client,
+                isolated: false,
             },
         });
         self.awaited += 1;
@@ -4660,6 +4720,8 @@ impl Workspace {
             rows: FIRST_ROWS,
             // See `connect_answered`.
             for_client: asked.is_some(),
+            // If the host has lost the session, its shell is made anew.
+            isolated: self.remembered_isolated(&name),
         });
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
@@ -4752,6 +4814,9 @@ impl Workspace {
             .get(&lost)
             .cloned()
             .zip(self.pane_hosts.get(&lost).cloned());
+        // Where the session is gone by now its shell is made anew: that of
+        // an isolated pane keeps its history in no file.
+        let isolated = self.isolated.contains(&lost);
         let request = match &host {
             Some((profile, _)) => Request::OpenSshPane {
                 profile: profile.clone(),
@@ -4759,8 +4824,16 @@ impl Workspace {
                 columns: FIRST_COLUMNS,
                 rows: FIRST_ROWS,
                 for_client: false,
+                isolated,
             },
             // A session on this machine.
+            None if isolated => Request::ReopenPane {
+                session: name.clone(),
+                directory: self.directories.get(&name).cloned(),
+                columns: FIRST_COLUMNS,
+                rows: FIRST_ROWS,
+                isolated,
+            },
             None => Request::OpenPane {
                 command: None,
                 directory: None,
@@ -4783,6 +4856,16 @@ impl Workspace {
             let _ = this.update_in(cx, |this, _, cx| {
                 this.awaited = this.awaited.saturating_sub(1);
                 this.coming_back.remove(&lost);
+                // The same answer in the words of the other request.
+                let response = match response {
+                    Response::PaneReopened { pane, anew, .. } => {
+                        if anew {
+                            this.no_history_file.insert(pane);
+                        }
+                        Response::PaneOpened { pane }
+                    }
+                    other => other,
+                };
                 if let Response::PaneOpened { pane } = &response {
                     this.pane_answered(*pane, server, cx);
                 }

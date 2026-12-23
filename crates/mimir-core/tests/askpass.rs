@@ -526,6 +526,31 @@ async fn with_the_vault_locked_the_window_is_asked_and_nothing_is_given_until_it
     assert_eq!(summary(&setup.logged()), [given()]);
 }
 
+/// The same question as for the calls of AI clients (the rest of finding
+/// G13): a helper that is gone before its answer still has its entry. This
+/// server drops no future when a helper goes, so it holds; the test keeps
+/// it so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helper_that_leaves_while_its_login_waits_for_the_vault_is_in_the_log() {
+    let setup = setup(false, PATIENCE);
+    let ticket = setup.ticket(vec![password_hop()]);
+    let (socket, token) = (setup.socket(), ticket.token().to_owned());
+    let answer = tokio::task::spawn_blocking(move || {
+        askpass::ask_core(&socket, &token, DEV_ASKED, Duration::from_millis(300))
+    })
+    .await
+    .unwrap();
+    assert_eq!(secret_of(&answer), None);
+
+    for _ in 0..200 {
+        if !setup.logged().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(summary(&setup.logged()), [withheld("not_confirmed")]);
+}
+
 // A lock of the vault (`docs/SPEC.md`, "Selbstsperre des Tresors").
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
