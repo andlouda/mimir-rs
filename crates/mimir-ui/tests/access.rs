@@ -527,6 +527,8 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         // What the user allowed for a pane alone: tools, keys and words the
         // user chose, no entry of the log.
         pane_permissions: _,
+        // The highest levels of panes by their numbers, no entry of the log.
+        pane_levels: _,
         // Session names and ids of entries, no entry of the log.
         isolated_by_seal: _,
         released_sessions: _,

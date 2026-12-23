@@ -18,9 +18,9 @@ use gpui::{
 };
 use mimir_proto::control::{Level, Levels, RefusalCode, Tool};
 use mimir_ui::ai_page::{
-    self, as_data, damaged_text, disconnect_question, isolated_text, level_tools, log_keys,
-    outcome_text, role_text, span_text, summary_text, utc_day, utc_time, AiPage, AiPageEvent,
-    AiState, ClientLine, ClientRow, LogOutcome, PaneReach, PaneRow,
+    self, as_asked, as_data, damaged_text, disconnect_question, isolated_text, level_tools,
+    log_keys, outcome_text, role_text, span_text, summary_text, utc_day, utc_time, AiPage,
+    AiPageEvent, AiState, ClientLine, ClientRow, LogOutcome, PaneReach, PaneRow,
 };
 use mimir_ui::theme::{ROW_HEIGHT, TEXT};
 
@@ -808,6 +808,7 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         developer_withheld: false,
         seals: None,
         pane_permissions: Default::default(),
+        pane_levels: Default::default(),
         unconfirmed: Vec::new(),
         withheld_panes: Default::default(),
         // Session names and ids of entries, no entry of the log.
@@ -2428,7 +2429,194 @@ fn pane_row(pane: u64, reach: PaneReach) -> PaneRow {
         reach,
         simple: false,
         permissions: Vec::new(),
+        highest: Level::Run,
     }
+}
+
+/// The highest level of a pane (docs/SPEC.md, "Höchste Stufe je Pane"):
+/// four choices at a pane an AI reaches, the one it has with a filled mark;
+/// a click says which one the user wants and moves nothing here.
+#[gpui::test]
+fn a_pane_offers_its_highest_level_and_a_click_says_which(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, ready());
+    let rows = vec![
+        pane_row(1, PaneReach::Reached),
+        PaneRow {
+            highest: Level::Navigate,
+            simple: true,
+            ..pane_row(2, PaneReach::Reached)
+        },
+        PaneRow {
+            highest: Level::Read,
+            ..pane_row(3, PaneReach::Isolated)
+        },
+    ];
+    page.update(cx, |page, cx| page.set_panes(rows, cx));
+
+    for width in [NARROW, WIDE] {
+        cx.simulate_resize(size(px(width), px(30000.)));
+        for (pane, offered) in [(1, true), (2, true), (3, false)] {
+            for level in 1..=4 {
+                let name = format!("ai-pane-{pane}-level-{level}");
+                let place = bounds_if_any(cx, &name);
+                assert_eq!(place.is_some(), offered, "{name} at {width}");
+                if let Some(place) = place {
+                    assert!(f32::from(place.right()) <= width, "{name} at {width}");
+                }
+            }
+        }
+        // Below level 4 no command runs: that switch would do nothing.
+        assert!(shown(cx, "ai-pane-1-simple"));
+        assert!(!shown(cx, "ai-pane-2-simple"));
+    }
+
+    cx.simulate_resize(size(px(USUAL), px(10000.)));
+    click(cx, "ai-pane-1-level-1");
+    click(cx, "ai-pane-2-level-4");
+    assert_eq!(
+        *events.borrow(),
+        [
+            AiPageEvent::PaneLevelChosen(1, Level::Read),
+            AiPageEvent::PaneLevelChosen(2, Level::Run),
+        ]
+    );
+    let held = page.read_with(cx, |page, _| page.panes()[0].highest);
+    assert_eq!(held, Level::Run, "it moves when the gate says so");
+}
+
+#[test]
+fn what_a_lower_level_means_is_said_in_words_and_marked_only_where_it_takes_something_away() {
+    let words: BTreeSet<String> = Level::ALL
+        .into_iter()
+        .map(|highest| {
+            PaneRow {
+                highest,
+                ..pane_row(1, PaneReach::Reached)
+            }
+            .words()
+        })
+        .collect();
+    assert_eq!(words.len(), 4, "{words:?}");
+    // Simple commands unasked are no word of a pane where none runs.
+    let simple = PaneRow {
+        highest: Level::Write,
+        simple: true,
+        ..pane_row(1, PaneReach::Reached)
+    };
+    assert!(!simple.words().contains("unasked"), "{}", simple.words());
+
+    let state = |levels| AiState {
+        levels,
+        pane_levels: [(1, Level::Read), (2, Level::Navigate)]
+            .into_iter()
+            .collect(),
+        ..ready()
+    };
+    // Read and navigate are switched on: level 2 takes nothing away.
+    let usual = state(Levels::default());
+    assert_eq!(usual.lower_level(1), Some(Level::Read));
+    assert_eq!(usual.lower_level(2), None);
+    assert_eq!(usual.lower_level(3), None);
+    let all = state(Levels {
+        read: true,
+        navigate: true,
+        write: true,
+        run: true,
+    });
+    assert_eq!(all.lower_level(2), Some(Level::Navigate));
+}
+
+/// Finding P16 of the fifth review: the list showed every sealed field and
+/// not which had changed.
+#[test]
+fn a_profile_to_confirm_names_what_changed_since_the_seal() {
+    use mimir_core::access::{ChangedField, SealedBefore};
+    let field = |name: &str, sealed: Option<&str>, now: Option<&str>| ChangedField {
+        name: name.to_owned(),
+        sealed: sealed.map(str::to_owned),
+        now: now.map(str::to_owned),
+    };
+    let mut entry = unsealed_profile();
+    entry.before = SealedBefore::Kept(vec![
+        field("host", Some("10.0.0.5"), Some("10.6.6.6")),
+        field("key_path", Some(""), Some("~/.ssh/a\u{a0}b\u{202e}c")),
+        field("jump.host", Some("10.0.0.1"), None),
+    ]);
+    let said = ai_page::unconfirmed_changes(&entry).expect("it changed");
+    for part in [
+        "host is now 10.6.6.6, was 10.0.0.5",
+        "key_path is now ~/.ssh/a\\u{a0}b\\u{202e}c, was empty",
+        "jump.host is now not set, was 10.0.0.1",
+    ] {
+        assert!(said.contains(part), "{part:?} in {said}");
+    }
+
+    // Silence would read as "nothing changed".
+    entry.before = SealedBefore::Unknown;
+    let unknown = ai_page::unconfirmed_changes(&entry).expect("said");
+    entry.before = SealedBefore::Never;
+    let never = ai_page::unconfirmed_changes(&entry).expect("said");
+    assert_ne!(unknown, never);
+    assert!(unknown.contains("cannot tell"), "{unknown}");
+}
+
+#[gpui::test]
+fn the_changed_fields_stand_in_the_row_to_confirm(cx: &mut TestAppContext) {
+    use mimir_core::access::{ChangedField, SealedBefore};
+    let mut entry = unsealed_profile();
+    entry.before = SealedBefore::Kept(vec![ChangedField {
+        name: "host".to_owned(),
+        sealed: Some("10.0.0.5".to_owned()),
+        now: Some("10.6.6.6".to_owned()),
+    }]);
+    let state = AiState {
+        unconfirmed: vec![entry],
+        ..with_seals(mimir_core::seal::SealState::Open {
+            rollback_checked: true,
+        })
+    };
+    let (_page, cx, _events) = open(cx, state);
+    for width in [NARROW, WIDE] {
+        cx.simulate_resize(size(px(width), px(30000.)));
+        let row = bounds(cx, "ai-seal");
+        let changed = bounds(cx, "ai-seal-changed");
+        assert!(inside(changed, row), "{width}: {changed:?} in {row:?}");
+        // Before everything else the seal would vouch for.
+        assert!(changed.bottom() <= bounds(cx, "ai-seal-shown").top() + px(0.5));
+    }
+}
+
+#[test]
+fn a_level_without_its_seal_is_said_to_hold_all_the_same() {
+    use mimir_core::access::{SealedKind, Unconfirmed};
+    let entry = |kind| {
+        Unconfirmed::new(
+            kind,
+            "0123456789abcdef0123456789abcdef".to_owned(),
+            "pane-3".to_owned(),
+        )
+    };
+    let planted = ai_page::unconfirmed_text(&entry(SealedKind::PaneLevel));
+    assert!(planted.contains("pane-3"), "{planted}");
+    assert!(planted.contains("holds either way"), "{planted}");
+    let removed = ai_page::unconfirmed_text(&entry(SealedKind::PaneLevelRemoved));
+    assert!(removed.contains("the lower one holds"), "{removed}");
+}
+
+/// Finding P15: where the user decides, a blank that is none and a letter
+/// written from right to left are codes; a list that only names a pane
+/// leaves a Hebrew name readable.
+#[test]
+fn what_the_user_confirms_is_written_with_codes_where_it_misleads() {
+    let hebrew = "\u{5d0}\u{5d1}";
+    assert_eq!(as_asked(hebrew), "\\u{5d0}\\u{5d1}");
+    assert_eq!(as_data(hebrew), hebrew);
+    assert_eq!(as_asked("a\u{a0}b"), "a\\u{a0}b");
+    assert_eq!(as_asked("a\u{201d}b\"c"), "a\\u{201d}b\\u{22}c");
+    assert_eq!(as_asked("Müller & Söhne"), "Müller & Söhne");
+    // What is confirmed is seen whole.
+    let long = "p/".repeat(500);
+    assert_eq!(as_asked(&long), long);
 }
 
 /// Every pane is listed with what holds there, in a narrow and a wide

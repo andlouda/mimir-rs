@@ -329,11 +329,20 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
         Tool::CurrentAccess {} => access(id),
         Tool::ListPaneRights {} => ServerMessage::PaneRights {
             id,
-            panes: vec![PaneRights {
-                pane: 1,
-                simple_commands_unasked: true,
-                permissions: 2,
-            }],
+            panes: vec![
+                PaneRights {
+                    pane: 1,
+                    highest: None,
+                    simple_commands_unasked: true,
+                    permissions: 2,
+                },
+                PaneRights {
+                    pane: 2,
+                    highest: Some(Level::Write),
+                    simple_commands_unasked: false,
+                    permissions: 0,
+                },
+            ],
             isolated: 1,
         },
         Tool::ReadRecord { pane, .. } => ServerMessage::Record {
@@ -1895,7 +1904,11 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
             "list_pane_rights" => {
                 assert_eq!(
                     structured["panes"],
-                    json!([{"pane": 1, "simple_commands_unasked": true, "permissions": 2}])
+                    json!([
+                        {"pane": 1, "simple_commands_unasked": true, "permissions": 2},
+                        {"pane": 2, "highest": 3, "simple_commands_unasked": false,
+                         "permissions": 0},
+                    ])
                 );
                 assert_eq!(structured["isolated"], 1);
                 let note = structured["note"].as_str().expect("a note");

@@ -112,6 +112,10 @@ pub const PATTERN_KIND: &str = "danger_pattern";
 /// keeps the digest of the file as Mimir last wrote it or the user last
 /// confirmed it (finding P8 of the fifth review).
 pub const KNOWN_HOSTS_KIND: &str = "known_hosts_file";
+/// The kind of the entries that hold the highest level of a pane
+/// (`crate::access`), whose seals keep them so that a level removed or
+/// raised outside the window holds on.
+pub const LEVEL_KIND: &str = "pane_level";
 /// What every seal is bound to, first in its message.
 const BOUND_TO: &[u8] = b"mimir entry seal 1";
 
@@ -242,16 +246,34 @@ fn sealed_fields(kind: &str) -> Option<&'static [&'static str]> {
 /// so that a sealed choice whose entry is gone or changed is still known
 /// and the strictest of what is known holds (`crate::vault_lock`; finding
 /// N9 of the fourth review), and the digest of Mimir's file of known
-/// hosts, which is kept nowhere else.
+/// hosts, which is kept nowhere else. The levels of panes as well
+/// (`crate::access::PANE_LEVEL_KIND`): a lower level only takes rights
+/// away, so one that was removed or raised outside the window holds on.
 fn keeps_content(kind: &str) -> bool {
     [
         PATTERN_KIND,
         SESSION_KIND,
+        LEVEL_KIND,
         crate::vault_lock::SETTING_KIND,
         KNOWN_HOSTS_KIND,
     ]
     .contains(&kind)
 }
+
+/// Whether the content is written beside the seal of this kind: for every
+/// kind of [`keeps_content`], and for the SSH profiles, there only so that
+/// the page "AI" can say which field of a profile differs from what was
+/// sealed (finding P16 of the fifth review). Nothing is decided by the
+/// content kept for a profile, and the index drops it where it would grow
+/// too large ([`INDEX_ROOM`]).
+fn stores_content(kind: &str) -> bool {
+    keeps_content(kind) || kind == PROFILE_KIND
+}
+
+/// The most bytes of an index that also keeps what was sealed of the
+/// profiles; a larger one is written without that. The vault takes 64 KiB
+/// a secret.
+const INDEX_ROOM: usize = 60 << 10;
 /// The version of the index as it is written. Another is not read.
 const INDEX_VERSION: u32 = 1;
 const KEY_LENGTH: usize = 32;
@@ -557,9 +579,9 @@ struct SealRecord {
     /// that grants nothing and came after a content without a valid seal.
     #[serde(default = "yes")]
     lineage: bool,
-    /// For the user's dangerous patterns and the remembered sessions
-    /// ([`keeps_content`]): the content the seal was made over, so that a
-    /// removal or a change outside the window can be told, and undone.
+    /// For the kinds of [`keeps_content`]: the content the seal was made
+    /// over, so that a removal or a change outside the window can be told,
+    /// and undone. For a profile it is only shown ([`stores_content`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kept: Option<Value>,
 }
@@ -598,6 +620,18 @@ impl Index {
             }
         }
         Some(Self { seals })
+    }
+
+    /// The same seals without the content that is kept to be shown only
+    /// ([`stores_content`]).
+    fn without_shown_content(&self) -> Self {
+        let mut index = self.clone();
+        for record in index.seals.values_mut() {
+            if !keeps_content(&record.kind) {
+                record.kept = None;
+            }
+        }
+        index
     }
 
     fn write(&self) -> Option<Zeroizing<Vec<u8>>> {
@@ -709,6 +743,14 @@ impl Opened {
                 self.holds(kind, id, &kept).then(|| (id.clone(), kept))
             })
             .collect()
+    }
+
+    /// The content kept with the seal of one entry, if there is one and the
+    /// seal fits it: what the user sealed, whatever the entry says now.
+    pub fn kept_of(&self, kind: &str, id: &str) -> Option<Value> {
+        let record = self.index.seals.get(&(kind.to_owned(), id.to_owned()))?;
+        let kept = record.kept.clone()?;
+        self.holds(kind, id, &kept).then_some(kept)
     }
 
     /// Whether a record of this kind keeps no content, or one its seal
@@ -1054,7 +1096,8 @@ struct HeldNote {
 }
 
 /// The kinds whose entries give a right as they are stored. The user's
-/// patterns are not among them: they only make the gate stricter.
+/// patterns and the levels of panes are not among them: they only make the
+/// gate stricter, and hold with or without a seal.
 const GRANTING_KINDS: &[&str] = &[
     crate::access::RULE_KIND,
     crate::access::DEVELOPER_KIND,
@@ -1481,7 +1524,7 @@ impl Seals {
     }
 
     /// Gives every seal of `kind` that keeps no content yet
-    /// ([`keeps_content`]; a seal made before the kind kept it) the content
+    /// ([`stores_content`]; a seal made before the kind kept it) the content
     /// of its entry, where the entry as it stands carries that very seal.
     /// No seal is made or changed by it: only what it was made over is
     /// written beside it. `false` if the vault is not open or the index
@@ -1490,7 +1533,7 @@ impl Seals {
         let Some(inner) = self.inner.as_ref() else {
             return false;
         };
-        if !keeps_content(kind) {
+        if !stores_content(kind) {
             return true;
         }
         let Reading::Open(opened) = self.reading() else {
@@ -1561,7 +1604,7 @@ impl Seals {
                 id: id.to_owned(),
                 mac: hex(mac(&opened.key, kind, id, &content).as_slice()),
                 lineage,
-                kept: keeps_content(kind).then(|| content.clone()),
+                kept: stores_content(kind).then(|| content.clone()),
             };
             let place = (kind.to_owned(), id.to_owned());
             if !opened.index.seals.contains_key(&place) && opened.index.seals.len() >= MAX_SEALS {
@@ -1792,7 +1835,7 @@ fn apply(opened: &mut Opened, item: &Pending) {
                 id: id.clone(),
                 mac: hex(mac(&opened.key, kind, id, content).as_slice()),
                 lineage,
-                kept: keeps_content(kind).then(|| content.clone()),
+                kept: stores_content(kind).then(|| content.clone()),
             };
             opened.index.seals.insert(place, record);
         }
@@ -1819,12 +1862,12 @@ fn may_follow(
 }
 
 /// The index [`Seals::start_anew`] begins with, under its new key: the
-/// user's patterns and the remembered sessions kept isolated, as this run
-/// last read them under valid seals, each without lineage; nothing that
-/// grants. At most [`MAX_SEALS`].
+/// user's patterns, the levels of panes and the remembered sessions kept
+/// isolated, as this run last read them under valid seals, each without
+/// lineage; nothing that grants. At most [`MAX_SEALS`].
 fn carried_over(key: &SealKey, remembered: &Remembered) -> Index {
     let mut index = Index::default();
-    let carried = [PATTERN_KIND, SESSION_KIND]
+    let carried = STRICT_KINDS
         .into_iter()
         .flat_map(|kind| {
             remembered
@@ -1834,7 +1877,7 @@ fn carried_over(key: &SealKey, remembered: &Remembered) -> Index {
                 .map(move |(id, content)| (kind, id, content))
         })
         .filter(|&(kind, _, content)| {
-            kind == PATTERN_KIND || content.get("isolated") == Some(&Value::Bool(true))
+            kind != SESSION_KIND || content.get("isolated") == Some(&Value::Bool(true))
         });
     for (kind, id, content) in carried {
         if index.seals.len() >= MAX_SEALS {
@@ -1859,17 +1902,26 @@ fn carried_over(key: &SealKey, remembered: &Remembered) -> Index {
 /// and content.
 type Remembered = BTreeMap<&'static str, Vec<(String, Value)>>;
 
+/// The kinds whose kept content makes Mimir stricter (of the sessions, those
+/// kept isolated): what a run remembers and what new seals begin with.
+const STRICT_KINDS: [&str; 3] = [PATTERN_KIND, SESSION_KIND, LEVEL_KIND];
+
 fn remember(opened: &Opened) -> Remembered {
-    [PATTERN_KIND, SESSION_KIND, KNOWN_HOSTS_KIND]
+    STRICT_KINDS
         .into_iter()
+        .chain([KNOWN_HOSTS_KIND])
         .map(|kind| (kind, opened.kept(kind)))
         .collect()
 }
 
 fn write_index(vault: &dyn SealVault, index: &Index) -> bool {
-    let written = index
-        .write()
-        .is_some_and(|bytes| vault.put(INDEX_NAME, &bytes).is_ok());
+    let bytes = match index.write() {
+        // What was sealed of the profiles is there to be shown only: it
+        // goes before a seal could find no room.
+        Some(bytes) if bytes.len() > INDEX_ROOM => index.without_shown_content().write(),
+        bytes => bytes,
+    };
+    let written = bytes.is_some_and(|bytes| vault.put(INDEX_NAME, &bytes).is_ok());
     // The index decides; what is kept beside it only helps to begin anew,
     // and one that cannot be written undoes nothing.
     if written {
@@ -1886,6 +1938,10 @@ struct Strict {
     patterns: Vec<(String, Value)>,
     /// Id and sealed fields of every session a seal keeps isolated.
     sessions: Vec<(String, Value)>,
+    /// Id and content of every sealed level of a pane. Left out where there
+    /// is none, as before there were levels of panes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    levels: Vec<(String, Value)>,
 }
 
 /// Writes [`STRICT_NAME`] where it says something else than the index, or
@@ -1903,6 +1959,7 @@ fn write_strict(vault: &dyn SealVault, index: &Index) {
         v: INDEX_VERSION,
         patterns: of(PATTERN_KIND),
         sessions: of(SESSION_KIND),
+        levels: of(LEVEL_KIND),
     };
     strict
         .sessions
@@ -1912,7 +1969,9 @@ fn write_strict(vault: &dyn SealVault, index: &Index) {
     };
     let same = match vault.get(STRICT_NAME) {
         Ok(Some(before)) => before.as_slice() == bytes.as_slice(),
-        Ok(None) => strict.patterns.is_empty() && strict.sessions.is_empty(),
+        Ok(None) => {
+            strict.patterns.is_empty() && strict.sessions.is_empty() && strict.levels.is_empty()
+        }
         Err(VaultUnreadable) => false,
     };
     if !same {
@@ -1928,6 +1987,7 @@ fn read_strict(vault: &dyn SealVault) -> Option<Remembered> {
         BTreeMap::from([
             (PATTERN_KIND, strict.patterns),
             (SESSION_KIND, strict.sessions),
+            (LEVEL_KIND, strict.levels),
         ])
     })
 }

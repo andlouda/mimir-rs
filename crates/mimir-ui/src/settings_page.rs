@@ -283,6 +283,9 @@ pub enum PlaceKind {
     /// The switches "simple commands without a question" of panes, one
     /// entry for each session that has it on.
     PaneSwitches,
+    /// The highest levels of panes, one entry for each session whose pane
+    /// has one of its own.
+    PaneLevels,
     /// Which rights entries wait for a confirmation since a vault ended.
     AwaitsConfirmation,
     /// The level of the record of the agents for this machine, as one
@@ -322,7 +325,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 37] = [
+    pub const ALL: [PlaceKind; 38] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -352,6 +355,7 @@ impl PlaceKind {
         PlaceKind::DangerPatterns,
         PlaceKind::DeveloperMode,
         PlaceKind::PaneSwitches,
+        PlaceKind::PaneLevels,
         PlaceKind::AwaitsConfirmation,
         PlaceKind::RecordLevel,
         PlaceKind::HookLog,
@@ -393,6 +397,7 @@ impl PlaceKind {
             | PlaceKind::DangerPatterns
             | PlaceKind::DeveloperMode
             | PlaceKind::PaneSwitches
+            | PlaceKind::PaneLevels
             | PlaceKind::AwaitsConfirmation
             | PlaceKind::RecordLevel
             | PlaceKind::HookLog
@@ -485,6 +490,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::DangerPatterns => "settings.place_danger_patterns",
         PlaceKind::DeveloperMode => "settings.place_developer_mode",
         PlaceKind::PaneSwitches => "settings.place_pane_switches",
+        PlaceKind::PaneLevels => "settings.place_pane_levels",
         PlaceKind::AwaitsConfirmation => "settings.place_awaits_confirmation",
         PlaceKind::RecordLevel => "settings.place_record_level",
         PlaceKind::HookLog => "settings.place_hook_log",

@@ -26,19 +26,24 @@ use mimir_proto::control::{
     AgentInfo, Change, FolderInfo, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side,
     Tool, MAX_AGENT_DIRECTORY, THIS_MACHINE,
 };
-use mimir_proto::hidden::{is_emoji_style, is_hidden};
+use mimir_proto::hidden::{is_emoji_style, misleads};
 use mimir_proto::{AgentReport, ErrorCode, PaneId, ReadScope, Request, Response};
 use mimir_term::{encode_key, KeyModifiers};
 use rust_i18n::t;
 use tokio::sync::oneshot;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{div, prelude::*, px, rgb, App, Context, Div, MouseButton, Window};
+use gpui::{
+    canvas, div, point, prelude::*, px, rgb, App, Context, Div, MouseButton, Pixels, ScrollHandle,
+    Window,
+};
 
 use super::{AllowAi, RefuseAi, Workspace};
 use crate::agent_panel::cleaned;
-use crate::ai_page::as_data;
+use crate::ai_page::as_asked;
 use crate::desktop_notice::question_notice;
 use crate::overview_page::OverviewView;
 use crate::pane_names::{self, SessionKey};
@@ -174,6 +179,14 @@ pub(super) struct Question {
     /// user last changed what it offers. Answers count [`ANSWER_REST`]
     /// after that.
     unchanged: Option<Instant>,
+    /// Where its text is scrolled to.
+    scroll: ScrollHandle,
+    /// How much of its text the user has had in view, as the frames that
+    /// were drawn say.
+    reach: Rc<Cell<Reach>>,
+    /// When the user last went on in the text with the key for "yes"; a yes
+    /// counts [`ANSWER_REST`] after that.
+    read_on: Option<Instant>,
 }
 
 impl Question {
@@ -184,6 +197,54 @@ impl Question {
         self.unchanged
             .is_some_and(|since| now.saturating_duration_since(since) >= ANSWER_REST)
     }
+
+    /// Whether a yes of any kind counts at `now`: an answer does, and the
+    /// end of the text was in view (`docs/SPEC.md`, "Kein Ja, bevor das Ende
+    /// zu sehen war"). A no never waits for that.
+    fn takes_yes(&self, now: Instant) -> bool {
+        self.takes_answers(now)
+            && self.reach.get().end_seen
+            && self
+                .read_on
+                .is_none_or(|last| now.saturating_duration_since(last) >= ANSWER_REST)
+    }
+}
+
+/// How much of the text of a question was in view. Both only ever become
+/// true: what the user has seen stays seen, and the label in the place of
+/// the yes keeps its room, so that no button moves under the pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Reach {
+    /// The text was longer than its room.
+    long: bool,
+    /// Its last character was in view: the text fits, or it was scrolled to
+    /// its end.
+    end_seen: bool,
+}
+
+impl Reach {
+    /// After a frame in which the text could be scrolled by `most` and
+    /// stood `down` from its beginning.
+    fn after(self, most: Pixels, down: Pixels) -> Self {
+        // Less than a pixel is rounding and hides no line.
+        let end = down + px(1.) >= most;
+        Self {
+            long: self.long || !end,
+            end_seen: self.end_seen || end,
+        }
+    }
+}
+
+/// A part of a question.
+enum Part {
+    /// Mimir's own words. What a client or a host brings into them is a name
+    /// or an address in the form the gate checked, or stands in quotation
+    /// marks it cannot close (`as_asked`).
+    Words(String),
+    /// What a client, a program or a host wrote, whole, in a frame of its
+    /// own under Mimir's word for it: nothing in the frame can pass for a
+    /// word of Mimir's (finding P2 of the fifth review).
+    Framed { label: String, text: String },
 }
 
 /// Where the user's answer goes, and which answers are offered.
@@ -243,13 +304,37 @@ pub fn time_left_text(left: Duration) -> String {
 /// How often the bar is drawn anew while a question stands.
 const QUESTION_TICK: Duration = Duration::from_secs(1);
 
-/// The whole text a client wants to send, with every key in it named and
-/// every character that does not show written as its code: no line break,
-/// no escape sequence and nothing that hides reaches the screen as itself.
-fn visible_keys(text: &str) -> String {
+/// From how many blanks in a row on a text in a question shows a mark that
+/// says how many there are. Fewer stand as they are.
+pub const BLANK_RUN: usize = 3;
+
+/// The signs [`visible_text`] writes for keys and for a run of blanks. One
+/// that stands in the text itself is written as its code, so that a text
+/// cannot say a key or blanks that are not there.
+const SIGNS: [char; 5] = ['⏎', '⇥', '␣', '⟨', '⟩'];
+
+/// The whole text of a client, or a line of a program, as a question shows
+/// it: every key in it named, a run of [`BLANK_RUN`] blanks or more as one
+/// mark with their number, and every character that does not show or that
+/// misleads ([`misleads`]) written as its code. No line break, no escape
+/// sequence and nothing that hides reaches the screen as itself, and blanks
+/// push nothing out of sight.
+pub fn visible_text(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
-    for character in text.chars() {
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
         match character {
+            ' ' => {
+                let mut count = 1;
+                while characters.next_if_eq(&' ').is_some() {
+                    count += 1;
+                }
+                if count < BLANK_RUN {
+                    shown.extend(std::iter::repeat_n(' ', count));
+                } else {
+                    shown.push_str(&format!("⟨␣×{count}⟩"));
+                }
+            }
             '\n' | '\r' => shown.push('⏎'),
             '\t' => shown.push('⇥'),
             '\u{7f}' => shown.push_str("^?"),
@@ -257,7 +342,9 @@ fn visible_keys(text: &str) -> String {
                 shown.push('^');
                 shown.push(char::from(control as u8 + 0x40));
             }
-            hidden if is_hidden(hidden) => shown.extend(hidden.escape_unicode()),
+            coded if misleads(coded) || SIGNS.contains(&coded) => {
+                shown.extend(coded.escape_unicode())
+            }
             other => shown.push(other),
         }
     }
@@ -311,6 +398,31 @@ fn refusal(code: RefusalCode, message: &str) -> Refusal {
 fn has_keys(text: &str) -> bool {
     text.chars()
         .any(|character| character != '\t' && character.is_control())
+}
+
+/// A part of a question as it is drawn. What a client, a program or a host
+/// wrote stands in the terminal's typeface on a ground and in a frame of its
+/// own, under Mimir's label: whatever it says, it is not a word of Mimir's.
+fn question_part((place, part): (usize, Part)) -> Div {
+    match part {
+        Part::Words(words) => div().w_full().child(words),
+        Part::Framed { label, text } => div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(div().text_color(rgb(theme::TEXT_MUTED)).child(label))
+            .child(
+                div()
+                    .debug_selector(move || format!("ai-question-frame-{place}"))
+                    .w_full()
+                    .px(theme::m(theme::PAD_SMALL))
+                    .border_1()
+                    .border_color(rgb(theme::LINE))
+                    .bg(rgb(theme::GROUND))
+                    .font_family(theme::MONO_FONT)
+                    .child(text),
+            ),
+    }
 }
 
 /// What the core reports of an agent, as a client is told it: which agent
@@ -462,6 +574,9 @@ impl Workspace {
                 shown,
                 since: None,
                 unchanged: None,
+                scroll: ScrollHandle::new(),
+                reach: Rc::default(),
+                read_on: None,
             });
             self.show_front(window, cx);
         } else {
@@ -672,12 +787,28 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    /// What the window asks the user right now, in words; `None` if it
-    /// asks nothing.
+    /// What the window asks the user right now, in words, with what stands
+    /// in a frame behind its label; `None` if it asks nothing.
     pub fn question(&self) -> Option<String> {
+        let parts = self.question_parts()?;
+        let said: Vec<String> = parts
+            .into_iter()
+            .map(|part| match part {
+                Part::Words(words) => words,
+                Part::Framed { label, text } => format!("{label} {text}"),
+            })
+            .collect();
+        Some(said.join(" "))
+    }
+
+    /// The question in its parts, in the order they are read: Mimir's words,
+    /// then in frames what the client wants to run, type or open, the
+    /// beginning a permission would be for, and last the line at the
+    /// cursor, which a program or a host wrote.
+    fn question_parts(&self) -> Option<Vec<Part>> {
         let first = self.questions.front()?;
         // The client chose its name: data, however the gate cleaned it.
-        let name = as_data(&first.question.client.name);
+        let name = as_asked(&first.question.client.name);
         let client = match first.question.client.role {
             Role::Mcp => t!("question.client_mcp", name = name),
             Role::BuiltIn => t!("question.client_built_in", name = name),
@@ -703,7 +834,7 @@ impl Workspace {
             // The pane by its number and the name it has, and the new name
             // as it will stand: cleaned by the gate, shown as data.
             Tool::NamePane { pane: number, name } => {
-                let old = self.pane_name(PaneId(*number)).map(as_data);
+                let old = self.pane_name(PaneId(*number)).map(as_asked);
                 let mut text = match old {
                     Some(old) => {
                         t!(
@@ -720,7 +851,7 @@ impl Workspace {
                 if name.is_empty() {
                     text.push_str(&t!("question.name_pane_remove"));
                 } else {
-                    text.push_str(&t!("question.name_pane_new", name = as_data(name)));
+                    text.push_str(&t!("question.name_pane_new", name = as_asked(name)));
                 }
                 text
             }
@@ -731,13 +862,13 @@ impl Workspace {
                     .folders
                     .iter()
                     .find(|known| known.id == *folder)
-                    .map(|known| as_data(&known.name))
+                    .map(|known| as_asked(&known.name))
                     .unwrap_or_default();
                 t!(
                     "question.rename_folder",
                     client = client,
                     old = old,
-                    name = as_data(name)
+                    name = as_asked(name)
                 )
                 .into_owned()
             }
@@ -745,12 +876,7 @@ impl Workspace {
                 // By what the user calls the profile. One that is not
                 // there has no name: the call is refused when it is
                 // carried out.
-                let label = self
-                    .profiles
-                    .iter()
-                    .find(|known| known.id == *profile)
-                    .map(|known| known.label())
-                    .unwrap_or_default();
+                let label = as_asked(&self.profile_name(profile));
                 let mut text =
                     t!("question.connect", client = client, profile = label).into_owned();
                 // The name the new pane will carry, as the gate cleaned it:
@@ -758,15 +884,17 @@ impl Workspace {
                 // the name.
                 if let Some(name) = name {
                     text.push(' ');
-                    text.push_str(&t!("question.new_pane_name", name = as_data(name)));
+                    text.push_str(&t!("question.new_pane_name", name = as_asked(name)));
                 }
                 text
             }
             Tool::OpenHostSession {
                 profile,
-                session,
+                session: named,
                 name,
             } => {
+                // A host may have named it: data.
+                let session = as_asked(named);
                 // A session of this machine is no host's: the question says
                 // so, and nothing of ssh.
                 let mut text = if profile == THIS_MACHINE {
@@ -781,7 +909,7 @@ impl Workspace {
                         "question.open_session",
                         client = client,
                         session = session,
-                        profile = self.profile_name(profile)
+                        profile = as_asked(&self.profile_name(profile))
                     )
                     .into_owned()
                 };
@@ -791,13 +919,13 @@ impl Workspace {
                     // renaming, and that is `name_pane`'s, asked on its
                     // own. The question says so.
                     text.push(' ');
-                    match self.kept_session_name(profile, session) {
+                    match self.kept_session_name(profile, named) {
                         Some(old) if old != *name => text.push_str(&t!(
                             "question.new_pane_name_kept",
-                            name = as_data(name),
-                            old = as_data(&old)
+                            name = as_asked(name),
+                            old = as_asked(&old)
                         )),
-                        _ => text.push_str(&t!("question.new_pane_name", name = as_data(name))),
+                        _ => text.push_str(&t!("question.new_pane_name", name = as_asked(name))),
                     }
                 }
                 text
@@ -813,13 +941,13 @@ impl Workspace {
                 let host = remote_host
                     .as_deref()
                     .unwrap_or(mimir_proto::FORWARD_DEFAULT_HOST);
-                let target = as_data(&format!("{host}:{remote_port}"));
+                let target = as_asked(&format!("{host}:{remote_port}"));
                 let mut text = t!(
                     "question.add_forward",
                     client = client,
                     local = local_port,
                     target = target,
-                    profile = self.profile_name(profile)
+                    profile = as_asked(&self.profile_name(profile))
                 )
                 .into_owned();
                 text.push(' ');
@@ -829,24 +957,19 @@ impl Workspace {
             Tool::EndHostSession { profile, session } if profile == THIS_MACHINE => t!(
                 "question.end_local_session",
                 client = client,
-                session = session
+                session = as_asked(session)
             )
             .into_owned(),
             Tool::EndHostSession { profile, session } => t!(
                 "question.end_session",
                 client = client,
-                session = session,
-                profile = self.profile_name(profile)
+                session = as_asked(session),
+                profile = as_asked(&self.profile_name(profile))
             )
             .into_owned(),
-            Tool::OpenLink { url } => {
-                // The whole address: it is what the user decides about.
-                // It passed the rule for links, so no character in it
-                // hides or breaks the line.
-                t!("question.open_link", client = client, url = url).into_owned()
-            }
-            // The command and the text themselves stand at the end of the
-            // question (below).
+            // The address, the command and the text themselves stand in
+            // frames behind Mimir's words (below).
+            Tool::OpenLink { .. } => t!("question.open_link", client = client).into_owned(),
             Tool::RunCommand { command, .. } => t!(
                 "question.run",
                 client = client,
@@ -886,14 +1009,6 @@ impl Workspace {
                 t!("question.not_at_prompt")
             });
         }
-        // The beginning a permission would be for is said here, in the text
-        // that scrolls, and not on the buttons: a long beginning on a
-        // button could leave the question no room.
-        let beginning = self.question_beginning();
-        if !beginning.is_empty() {
-            text.push(' ');
-            text.push_str(&t!("question.beginning", words = beginning.as_str()));
-        }
         // Said where the answer is offered: what "for this pane" is.
         let offer = first.answer.offer();
         if matches!(offer, Offer::Tool | Offer::Pane | Offer::Command) {
@@ -909,30 +1024,39 @@ impl Workspace {
             text.push(' ');
             text.push_str(&t!("question.more", count = waiting));
         }
-        // Last, and whole: the line at the cursor, then what the client
-        // wants to run or type. Both can be long and say anything. In front,
-        // they would push Mimir's own words out of sight; behind them
-        // nothing follows that they could imitate.
-        let shown = first.question.check.as_ref();
-        if let Some(shown) = shown.and_then(|check| check.shown.as_deref()) {
-            text.push(' ');
-            text.push_str(&t!("question.shown", line = visible_keys(shown)));
-        }
+        // Mimir's words are all said. What follows can be long and say
+        // anything; each stands in a frame of its own, whole.
+        let mut parts = vec![Part::Words(text)];
         let whole = match tool {
-            Tool::RunCommand { command, .. } => Some(t!(
-                "question.whole_command",
-                command = visible_keys(command)
-            )),
-            Tool::WriteText { text, .. } => {
-                Some(t!("question.whole_text", text = visible_keys(text)))
-            }
+            Tool::RunCommand { command, .. } => Some((t!("question.whole_command"), command)),
+            Tool::WriteText { text, .. } => Some((t!("question.whole_text"), text)),
+            Tool::OpenLink { url } => Some((t!("question.whole_address"), url)),
             _ => None,
         };
-        if let Some(whole) = whole {
-            text.push(' ');
-            text.push_str(&whole);
+        parts.extend(whole.map(|(label, text)| Part::Framed {
+            label: label.into_owned(),
+            text: visible_text(text),
+        }));
+        // The beginning a permission would be for is said here, in the text
+        // that scrolls, and not on the buttons: a long beginning on a
+        // button could leave the question no room.
+        let beginning = self.question_beginning();
+        if !beginning.is_empty() {
+            parts.push(Part::Framed {
+                label: t!("question.beginning").into_owned(),
+                text: visible_text(&beginning),
+            });
         }
-        Some(text)
+        // Behind what the client wants: a program or a host that prints a
+        // long line there cannot push the command out of sight.
+        let line = first.question.check.as_ref();
+        if let Some(line) = line.and_then(|check| check.shown.as_deref()) {
+            parts.push(Part::Framed {
+                label: t!("question.shown").into_owned(),
+                text: visible_text(line),
+            });
+        }
+        Some(parts)
     }
 
     /// Answers the question `id`. Only a click on one of its answers or the
@@ -941,7 +1065,8 @@ impl Workspace {
     ///
     /// The answer is for the question the user saw. If that one is gone, or
     /// another stands at the front, nothing happens; and neither if it has
-    /// stood for less than [`ANSWER_REST`].
+    /// stood for less than [`ANSWER_REST`]. A yes counts only once the end
+    /// of the text was in view; a no never waits for that.
     pub fn answer_question(
         &mut self,
         id: u64,
@@ -955,10 +1080,13 @@ impl Workspace {
         // can be answered after it.
         self.begin_front(window, cx);
         let now = cx.background_executor().now();
-        let counts = self
-            .questions
-            .front()
-            .is_some_and(|first| first.id == id && first.takes_answers(now));
+        let counts = self.questions.front().is_some_and(|first| {
+            first.id == id
+                && match verdict {
+                    Verdict::Refuse => first.takes_answers(now),
+                    _ => first.takes_yes(now),
+                }
+        });
         if !counts {
             return;
         }
@@ -972,11 +1100,54 @@ impl Workspace {
     }
 
     /// The keys answer the question that was drawn last: the one the user
-    /// can have read.
+    /// can have read. While the end of its text was not in view, the key for
+    /// "yes" goes on in the text instead.
     pub(super) fn allow_ai(&mut self, _: &AllowAi, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.question_drawn.get() {
-            self.answer_question(id, Verdict::Once, window, cx);
+            if !self.read_on(id, window, cx) {
+                self.answer_question(id, Verdict::Once, window, cx);
+            }
         }
+    }
+
+    /// Goes on by what the bar shows of the text of the question `id`, less
+    /// a line to read on from, so that the question can be read and allowed
+    /// without a pointer. `true` if the key press was for that.
+    ///
+    /// A key held down must not run through the text and then say yes: a
+    /// yes rests after the last page, and a press while it rests starts the
+    /// rest anew.
+    fn read_on(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let now = cx.background_executor().now();
+        let Some(first) = self.questions.front_mut().filter(|first| first.id == id) else {
+            return false;
+        };
+        let reach = first.reach.get();
+        if reach.end_seen {
+            let rests = first
+                .read_on
+                .is_some_and(|last| now.saturating_duration_since(last) < ANSWER_REST);
+            if rests {
+                first.read_on = Some(now);
+                self.draw_when_answers_count(window, cx);
+            }
+            return rests;
+        }
+        // Not laid out yet: how long the text is nobody knows.
+        if !reach.long {
+            return false;
+        }
+        let line = theme::m(theme::PROSE_LINE).to_pixels(window.rem_size());
+        let page = (first.scroll.bounds().size.height - line).max(line);
+        let offset = first.scroll.offset();
+        // The element keeps it within what there is to scroll.
+        first.scroll.set_offset(point(offset.x, offset.y - page));
+        first.read_on = Some(now);
+        // The user is at this window, as with an answer.
+        self.begin_front(window, cx);
+        self.draw_when_answers_count(window, cx);
+        cx.notify();
+        true
     }
 
     pub(super) fn refuse_ai(&mut self, _: &RefuseAi, window: &mut Window, cx: &mut Context<Self>) {
@@ -995,20 +1166,29 @@ impl Workspace {
     /// [`QUESTION_LINES`] lines to the text, and scroll themselves beyond
     /// that. The buttons carry fixed words only: what a client brings into
     /// the question is in the text.
+    ///
+    /// No yes counts before the last character of the text was in view
+    /// ([`Question::takes_yes`]). Until then the button for it says what is
+    /// missing, in the place where the yes will stand.
     pub(super) fn question_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         self.question_drawn
             .set(self.questions.front().map(|first| first.id));
-        let text = self.question()?;
+        let parts = self.question_parts()?;
         let first = self.questions.front()?;
         let id = first.id;
         let left = self.question_left(cx);
-        // Pale until an answer counts.
-        let color = if first.takes_answers(cx.background_executor().now()) {
-            theme::TEXT
-        } else {
-            theme::TEXT_FAINT
+        let now = cx.background_executor().now();
+        // Pale until an answer counts; the yes later than the no.
+        let pale_until = |counts: bool| {
+            if counts {
+                theme::TEXT
+            } else {
+                theme::TEXT_FAINT
+            }
         };
-        let answer = |name: &'static str, label: String| {
+        let no_color = pale_until(first.takes_answers(now));
+        let yes_color = pale_until(first.takes_yes(now));
+        let answer = |name: &'static str, label: String, color: u32| {
             div()
                 .id(name)
                 .debug_selector(move || name.into())
@@ -1019,7 +1199,8 @@ impl Workspace {
                 .border_color(rgb(theme::LINE))
                 .text_color(rgb(color))
                 .hover(|style| style.bg(rgb(theme::SURFACE_RAISED)))
-                .child(label)
+                // An empty label would take a line of its own.
+                .children((!label.is_empty()).then_some(label))
         };
         // Only the answers the question offers have a button. The
         // question never takes the keyboard: a click or Ctrl+Shift+Y (once)
@@ -1027,7 +1208,12 @@ impl Workspace {
         // it was drawn for and no other.
         let offer = first.answer.offer();
         let button = |name: &'static str, label: String, verdict: Verdict| {
-            answer(name, label).on_mouse_down(
+            let color = if verdict == Verdict::Refuse {
+                no_color
+            } else {
+                yes_color
+            };
+            answer(name, label, color).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     this.answer_question(id, verdict, window, cx)
@@ -1039,11 +1225,36 @@ impl Workspace {
             t!("question.refuse").into_owned(),
             Verdict::Refuse,
         );
-        let allow = button(
-            "ai-question-allow",
-            t!("question.allow").into_owned(),
-            Verdict::Once,
-        );
+        // Why the yes is not possible yet stands where the yes will be. Its
+        // words keep their room afterwards, not to be seen: no button moves
+        // under the pointer when the end of the text comes into view.
+        let reach = first.reach.get();
+        let allow = if reach.long {
+            let read_on = div()
+                .debug_selector(|| "ai-question-read-on".into())
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child(t!("question.read_on").into_owned())
+                .when(reach.end_seen, |words| words.invisible());
+            let words = reach.end_seen.then(|| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(t!("question.allow").into_owned())
+            });
+            button("ai-question-allow", String::new(), Verdict::Once)
+                .relative()
+                .child(read_on)
+                .children(words)
+        } else {
+            button(
+                "ai-question-allow",
+                t!("question.allow").into_owned(),
+                Verdict::Once,
+            )
+        };
         let for_pane = offer.offers(Verdict::ForPane).then(|| {
             button(
                 "ai-question-pane",
@@ -1075,7 +1286,12 @@ impl Workspace {
             )
         });
         let shorten = (offer == Offer::Command && words > 1).then(|| {
-            answer("ai-question-shorten", t!("question.shorten").into_owned()).on_mouse_down(
+            answer(
+                "ai-question-shorten",
+                t!("question.shorten").into_owned(),
+                no_color,
+            )
+            .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| this.shorten_question_words(id, window, cx)),
             )
@@ -1105,12 +1321,35 @@ impl Workspace {
             .min_h_0()
             .flex_shrink(1.)
             .overflow_y_scroll()
+            .track_scroll(&first.scroll)
             .child(
                 div()
                     .debug_selector(|| "ai-question-words".into())
                     .w_full()
-                    .child(text),
+                    .flex()
+                    .flex_col()
+                    .gap(theme::m(theme::PAD_SMALL))
+                    .children(parts.into_iter().enumerate().map(question_part)),
             );
+        // Once the text is laid out in this frame: whether its end is in
+        // view. The first frame in which it is draws the bar once more.
+        let (scroll, seen) = (first.scroll.clone(), first.reach.clone());
+        let this = cx.entity().downgrade();
+        let measure = canvas(
+            move |_, window, cx| {
+                let before = seen.get();
+                let after = before.after(scroll.max_offset().y, -scroll.offset().y);
+                if after != before {
+                    seen.set(after);
+                    window.defer(cx, move |_, cx| {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0();
         // How long the user has left, beside the answers: fixed words and
         // a number, by the window's clock.
         let time = left.map(|left| {
@@ -1158,7 +1397,9 @@ impl Workspace {
                 .text_size(theme::m(theme::PROSE_SIZE))
                 .line_height(theme::m(theme::PROSE_LINE))
                 .child(question)
-                .child(answers),
+                .child(answers)
+                // Behind the text: it is measured when the text is.
+                .child(measure),
         )
     }
 

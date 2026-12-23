@@ -97,8 +97,8 @@ use gpui::{
     ScrollHandle, Stateful, Window,
 };
 use mimir_core::access::{
-    Allows, DeveloperMode, IsolatedBySeal, OwnPattern, PanePermission, Rule, SealedKind,
-    Unconfirmed,
+    Allows, DeveloperMode, IsolatedBySeal, OwnPattern, PanePermission, Rule, SealedBefore,
+    SealedKind, Unconfirmed,
 };
 use mimir_core::command::{Danger, Pattern};
 use mimir_core::seal::SealState;
@@ -170,6 +170,9 @@ const LOG_SHORTCUT: &str = "keys.open_audit";
 /// The most characters of a text from a client that are shown. A name is a
 /// few words; what is longer is cut, and the page says by how much.
 const DATA_SHOWN: usize = 120;
+/// The most characters of a text the user is asked to confirm: a path or a
+/// name on Linux fits.
+const ASKED_SHOWN: usize = 4096;
 
 /// Registers the key bindings of the page. They only apply while the page
 /// has the keyboard, so Escape in a pane stays input for its program.
@@ -260,6 +263,25 @@ pub struct AiState {
     /// What the user allowed for each pane alone, as the gate says
     /// (`Gate::pane_permissions`).
     pub pane_permissions: std::collections::BTreeMap<u64, Vec<PanePermission>>,
+    /// The panes with a highest level of their own that is lower than 4, as
+    /// the gate says (`Gate::pane_levels`).
+    pub pane_levels: std::collections::BTreeMap<u64, Level>,
+}
+
+impl AiState {
+    /// The highest level of a pane where it is lower than what the switches
+    /// of the levels let an AI do anywhere: what the pane is marked with.
+    /// `None` where the pane takes nothing away.
+    pub fn lower_level(&self, pane: u64) -> Option<Level> {
+        let everywhere = Level::ALL
+            .into_iter()
+            .filter(|level| self.levels.allows(*level))
+            .max()?;
+        self.pane_levels
+            .get(&pane)
+            .copied()
+            .filter(|highest| *highest < everywhere)
+    }
 }
 
 /// An open pane as the page lists it, with what an AI may do in it now
@@ -276,6 +298,9 @@ pub struct PaneRow {
     /// Simple commands run unasked there.
     pub simple: bool,
     pub permissions: Vec<PanePermission>,
+    /// The highest level an AI may use there; level 4 where the pane has
+    /// none of its own. The switches of the levels stay the upper bound.
+    pub highest: Level,
 }
 
 /// Whether an AI reaches a pane at all, and if not, why.
@@ -298,8 +323,14 @@ impl PaneRow {
             PaneReach::Isolated => t!("ai.pane_isolated"),
             PaneReach::Withheld => t!("ai.pane_withheld"),
             PaneReach::Server => t!("ai.pane_server"),
-            PaneReach::Reached if self.simple => t!("ai.pane_simple"),
-            PaneReach::Reached => t!("ai.pane_asks"),
+            // Below level 4 no command runs there, whatever else is set.
+            PaneReach::Reached => match self.highest {
+                Level::Read => t!("ai.pane_level_read"),
+                Level::Navigate => t!("ai.pane_level_navigate"),
+                Level::Write => t!("ai.pane_level_write"),
+                Level::Run if self.simple => t!("ai.pane_simple"),
+                Level::Run => t!("ai.pane_asks"),
+            },
         }
         .into_owned()
     }
@@ -424,6 +455,9 @@ pub enum AiPageEvent {
     /// The user wants simple commands to run unasked in this pane, or asked
     /// again: the window asks the gate, as from the menu of the pane.
     PaneSimpleToggled(u64),
+    /// The user gives this pane this highest level; level 4 takes its own
+    /// away. The gate decides and logs it.
+    PaneLevelChosen(u64, Level),
     /// The user takes away what was allowed for this pane alone.
     PanePermissionsTaken(u64),
     /// The user switched the developer mode or one of its switches: the
@@ -860,16 +894,46 @@ fn tool_words(name: &str) -> String {
 /// What is longer than a name has reason to be is cut, and the text says by
 /// how much.
 pub fn as_data(text: &str) -> String {
+    coded(text, DATA_SHOWN, mimir_proto::hidden::is_hidden)
+}
+
+/// A text of a client, a host or a file as it stands in what the user is
+/// asked to confirm: as [`as_data`], and what misleads where a decision is
+/// made ([`mimir_proto::hidden::misleads`]: blanks that are no plain ones,
+/// letters from right to left) is written as its code too, and so is every
+/// double quotation mark, so that a name cannot close the marks Mimir puts
+/// round it and go on in Mimir's voice (findings P2 and P15 of the fifth
+/// review). Elsewhere a Hebrew name of a pane stays readable
+/// ([`as_data`]). Cut only where it is longer than anything the user could
+/// have meant: what is confirmed has to be seen.
+pub fn as_asked(text: &str) -> String {
+    coded(text, ASKED_SHOWN, |character| {
+        mimir_proto::hidden::misleads(character) || is_quotation_mark(character)
+    })
+}
+
+/// A double quotation mark, of any of the forms Mimir's texts use or that
+/// look like one.
+pub fn is_quotation_mark(character: char) -> bool {
+    matches!(
+        character,
+        '"' | '\u{201c}'..='\u{201f}' | '\u{ab}' | '\u{bb}' | '\u{2039}' | '\u{203a}' | '\u{ff02}'
+    )
+}
+
+/// The text with every character `hides` names written as its code, cut
+/// after `most` characters.
+fn coded(text: &str, most: usize, hides: impl Fn(char) -> bool) -> String {
     // The place of the cut is found without reading the text to its end: a
     // client may have sent a very long one.
-    let cut = text.char_indices().nth(DATA_SHOWN).map(|(at, _)| at);
+    let cut = text.char_indices().nth(most).map(|(at, _)| at);
     let (head, rest) = match cut {
         Some(at) => text.split_at(at),
         None => (text, ""),
     };
     let mut shown = String::with_capacity(head.len());
     for character in head.chars() {
-        if mimir_proto::hidden::is_hidden(character) {
+        if hides(character) {
             shown.extend(character.escape_unicode());
         } else {
             shown.push(character);
@@ -1055,6 +1119,8 @@ enum PaneControl {
     Simple,
     /// The action that takes away what was allowed for the pane.
     TakePermissions,
+    /// The choice of this highest level.
+    Level(Level),
 }
 
 /// One of the switches of the developer mode.
@@ -1449,6 +1515,7 @@ impl AiPage {
                         PaneControl::Isolated => AiPageEvent::PaneIsolationToggled(pane),
                         PaneControl::Simple => AiPageEvent::PaneSimpleToggled(pane),
                         PaneControl::TakePermissions => AiPageEvent::PanePermissionsTaken(pane),
+                        PaneControl::Level(level) => AiPageEvent::PaneLevelChosen(pane, level),
                     });
                 }
             }
@@ -1990,6 +2057,9 @@ impl AiPage {
             let now = prose(row.words())
                 .debug_selector(move || format!("ai-pane-{pane}-now"))
                 .text_color(rgb(TEXT));
+            // Built before the switches: Tab goes in the order of reading.
+            let levels = (row.reach == PaneReach::Reached)
+                .then(|| self.pane_level_choice(pane, row.highest, window, cx));
             let mut controls = Vec::new();
             // At a server nothing that could be switched would change
             // anything: no AI reaches it.
@@ -2007,7 +2077,9 @@ impl AiPage {
                 );
                 controls.push(pane_control(pane, "isolated").child(isolated));
             }
-            if row.reach == PaneReach::Reached {
+            // Below level 4 no command runs there: the switch would do
+            // nothing.
+            if row.reach == PaneReach::Reached && row.highest == Level::Run {
                 let simple = self.switch(
                     Switch {
                         stop: Stop::Pane(pane, PaneControl::Simple),
@@ -2053,6 +2125,7 @@ impl AiPage {
                 .flex_col()
                 .child(title)
                 .child(now)
+                .children(levels)
                 .children(given)
                 // The marks of the switches stand at the edge of the text.
                 .child(
@@ -2065,6 +2138,64 @@ impl AiPage {
                 );
             self.push(blocks, listed);
         }
+    }
+
+    /// The four levels a pane can have as its highest, the one it has with a
+    /// filled mark before it: told by its shape, not by a colour. Level 4 is
+    /// "as the switches above say".
+    fn pane_level_choice(
+        &mut self,
+        pane: u64,
+        highest: Level,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut choices = Vec::new();
+        for level in Level::ALL {
+            let (selector, control) = match level {
+                Level::Read => ("ai-pane-level-read", "level-1"),
+                Level::Navigate => ("ai-pane-level-navigate", "level-2"),
+                Level::Write => ("ai-pane-level-write", "level-3"),
+                Level::Run => ("ai-pane-level-run", "level-4"),
+            };
+            let words = match level {
+                Level::Run => t!("ai.pane_level_all").into_owned(),
+                level => format!("{} {}", level.number(), level_name(level)),
+            };
+            let mark = if level == highest {
+                '\u{25cf}'
+            } else {
+                '\u{25cb}'
+            };
+            let choice = self.button(
+                Button {
+                    stop: Stop::Pane(pane, PaneControl::Level(level)),
+                    act: Act::Pane(pane, PaneControl::Level(level)),
+                    selector,
+                    label: format!("{mark} {words}"),
+                    tone: if level == highest {
+                        Tone::Main
+                    } else {
+                        Tone::Quiet
+                    },
+                },
+                window,
+                cx,
+            );
+            choices.push(pane_control(pane, control).child(choice));
+        }
+        div()
+            .debug_selector(move || format!("ai-pane-{pane}-levels"))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(m(PAD_SMALL))
+            .child(
+                div()
+                    .pr(m(PAD_SMALL))
+                    .child(t!("ai.pane_level_title").into_owned()),
+            )
+            .children(choices)
     }
 
     /// The dangerous patterns: the fixed ones, which only grow, and the
@@ -2408,7 +2539,9 @@ impl AiPage {
             let words = unconfirmed_text(entry);
             let removed = matches!(
                 entry.kind,
-                SealedKind::PatternRemoved | SealedKind::SessionRemoved
+                SealedKind::PatternRemoved
+                    | SealedKind::SessionRemoved
+                    | SealedKind::PaneLevelRemoved
             );
             let confirm = self.button(
                 Button {
@@ -2429,6 +2562,7 @@ impl AiPage {
                 SealedKind::PatternRemoved => t!("ai.seal_keep_pattern"),
                 SealedKind::Session => t!("ai.seal_isolate"),
                 SealedKind::SessionRemoved => t!("ai.seal_keep_isolated"),
+                SealedKind::PaneLevelRemoved => t!("ai.seal_keep_level"),
                 SealedKind::Developer | SealedKind::PaneSwitch => t!("ai.seal_switch_off"),
                 _ => t!("ai.seal_delete"),
             };
@@ -2453,6 +2587,14 @@ impl AiPage {
                     .debug_selector(|| "ai-seal-shown".into())
                     .child(details)
             });
+            // What differs from what was sealed, as bright as the name: the
+            // one line to read before a yes (finding P16).
+            let changes = unconfirmed_changes(entry).map(|changes| {
+                div()
+                    .text_color(rgb(TEXT))
+                    .debug_selector(|| "ai-seal-changed".into())
+                    .child(changes)
+            });
             let line = block()
                 .mt(m(PAD_SMALL))
                 .debug_selector(|| "ai-seal".into())
@@ -2472,6 +2614,7 @@ impl AiPage {
                                 .child(discard),
                         ),
                 )
+                .children(changes)
                 .children(details);
             self.push(blocks, line);
         }
@@ -2937,7 +3080,15 @@ impl Render for AiPage {
 /// not do until the user confirms it. What it names came from a file:
 /// data.
 pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
-    let what = as_data(&entry.what);
+    let what = as_asked(&entry.what);
+    // The level an entry of a pane says now, by its number.
+    let level = || {
+        entry
+            .content()
+            .get("highest")
+            .and_then(serde_json::Value::as_u64)
+            .map_or_else(|| "?".to_owned(), |level| level.to_string())
+    };
     match entry.kind {
         SealedKind::Rule => t!("ai.seal_rule", what = what),
         SealedKind::Developer if entry.what == "ssh" => t!("ai.seal_developer_ssh"),
@@ -2950,8 +3101,52 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
         SealedKind::SessionRemoved => t!("ai.seal_session_removed", what = what),
         SealedKind::Pattern => t!("ai.seal_pattern", what = what),
         SealedKind::PatternRemoved => t!("ai.seal_pattern_removed", what = what),
+        SealedKind::PaneLevel => t!("ai.seal_level", what = what, level = level()),
+        SealedKind::PaneLevelRemoved => t!("ai.seal_level_removed", what = what),
     }
     .into_owned()
+}
+
+/// What an entry to confirm says otherwise than what was sealed before,
+/// each field with its old value (finding P16 of the fifth review). `None`
+/// where nothing is to be said: nothing differs, or the entry is of a kind
+/// whose line says all of it and nothing of its seal is known. For a
+/// profile it is also said that it was never sealed, or that Mimir cannot
+/// tell what changed: silence would read as "nothing changed". Every part
+/// came from a file: data.
+pub fn unconfirmed_changes(entry: &Unconfirmed) -> Option<String> {
+    match &entry.before {
+        SealedBefore::Kept(changed) if changed.is_empty() => None,
+        SealedBefore::Kept(changed) => {
+            let said = |value: &Option<String>| match value {
+                Some(value) if value.is_empty() => t!("ai.seal_field_empty").into_owned(),
+                Some(value) => as_asked(value),
+                None => t!("ai.seal_field_unset").into_owned(),
+            };
+            let fields = changed
+                .iter()
+                .map(|field| {
+                    t!(
+                        "ai.seal_changed_field",
+                        name = as_asked(&field.name),
+                        now = said(&field.now),
+                        before = said(&field.sealed)
+                    )
+                    .into_owned()
+                })
+                .collect::<Vec<_>>()
+                .join(" · ");
+            Some(t!("ai.seal_changed", fields = fields).into_owned())
+        }
+        // The line of a profile with an older seal says why it waits.
+        SealedBefore::Unknown if entry.kind == SealedKind::Profile => {
+            Some(t!("ai.seal_changed_unknown").into_owned())
+        }
+        SealedBefore::Never if entry.kind == SealedKind::Profile => {
+            Some(t!("ai.seal_never").into_owned())
+        }
+        SealedBefore::Unknown | SealedBefore::Never => None,
+    }
 }
 
 /// What the seal of a profile without one would vouch for, in one short
@@ -2961,20 +3156,24 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
 pub fn unconfirmed_details(entry: &Unconfirmed) -> Option<String> {
     // The seal of a session covers the profile it belongs to as well
     // (finding N15 of the fourth review): its id, as the entry says it.
-    // So does the seal of the switch of its pane.
+    // So do the seals of the switch and of the level of its pane.
     if matches!(
         entry.kind,
-        SealedKind::Session | SealedKind::SessionRemoved | SealedKind::PaneSwitch
+        SealedKind::Session
+            | SealedKind::SessionRemoved
+            | SealedKind::PaneSwitch
+            | SealedKind::PaneLevel
+            | SealedKind::PaneLevelRemoved
     ) {
         return match entry.content().get("profile") {
             Some(serde_json::Value::String(profile)) => {
-                Some(t!("ai.seal_session_profile", profile = as_data(profile)).into_owned())
+                Some(t!("ai.seal_session_profile", profile = as_asked(profile)).into_owned())
             }
             Some(serde_json::Value::Null) => Some(t!("ai.seal_session_local").into_owned()),
             Some(other) => Some(
                 t!(
                     "ai.seal_session_profile",
-                    profile = as_data(&other.to_string())
+                    profile = as_asked(&other.to_string())
                 )
                 .into_owned(),
             ),
@@ -2989,16 +3188,16 @@ pub fn unconfirmed_details(entry: &Unconfirmed) -> Option<String> {
         None => t!("ai.seal_shown_no_purpose").into_owned(),
         Some("agent_host") => t!("ssh.purpose_agent_host").into_owned(),
         Some("server") => t!("ssh.purpose_server").into_owned(),
-        Some(other) => as_data(other),
+        Some(other) => as_asked(other),
     };
-    let mut parts = vec![purpose, as_data(&shown.target)];
+    let mut parts = vec![purpose, as_asked(&shown.target)];
     if let Some(jump) = &shown.jump {
-        parts.push(t!("ai.seal_shown_jump", jump = as_data(jump)).into_owned());
+        parts.push(t!("ai.seal_shown_jump", jump = as_asked(jump)).into_owned());
     }
     let agents = match shown.agents.as_deref() {
         None | Some("personal") => t!("hooks.agents_personal_word").into_owned(),
         Some("autonomous") => t!("hooks.agents_autonomous_word").into_owned(),
-        Some(other) => as_data(other),
+        Some(other) => as_asked(other),
     };
     parts.push(t!("ai.seal_shown_agents", agents = agents).into_owned());
     // What else the confirmation seals (how it logs in, what the host may
@@ -3007,7 +3206,7 @@ pub fn unconfirmed_details(entry: &Unconfirmed) -> Option<String> {
         let also = shown
             .also
             .iter()
-            .map(|(name, value)| format!("{}: {}", as_data(name), as_data(value)))
+            .map(|(name, value)| format!("{}: {}", as_asked(name), as_asked(value)))
             .collect::<Vec<_>>()
             .join(", ");
         parts.push(t!("ai.seal_shown_also", also = also).into_owned());

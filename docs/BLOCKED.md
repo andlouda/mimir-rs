@@ -40,6 +40,42 @@ Grundlage: `target/m2/review-findings-5.md`. SPEC: "Wie Mimir Programme startet"
 - `tests/ssh.rs`, `an_old_host_key_in_mimirs_file_…`: zwei Einträge im Log, mit Host, Zeile und Fingerabdrücken.
 - `tests/ssh_key_login.rs` (zwei Tests bei gesperrtem Tresor) und `mimir-ui/tests/askpass_ssh.rs` (einer): Vor der Anmeldung kommt die Frage nach dem Weg.
 
+## Fünfte Prüfung, Fenster (P2, P15, P16) und Stufe je Pane (D7): Entscheidungen beim Bau (23. Dezember 2026)
+
+Selbst entschieden nach "Sicherheit und Stabilität zuerst"; geschrieben, vom Schreiber nicht gebaut und nicht getestet (nur der Leiter baut).
+
+**P2, die Frage eines Clients**
+
+- "Bis zum Ende gesehen" bleibt gesetzt, wenn du wieder hochblätterst, das Fenster kleiner machst oder "Ein Wort weniger" drückst. Grund: Der Text dahinter ist derselbe oder kürzer. Ob du ihn gelesen hast, kann Mimir nicht wissen, nur ob er im Bild war.
+- Der Grund, warum das Ja noch nicht geht, steht auf dem Knopf "Einmal erlauben" selbst, nicht in einer eigenen Zeile. Eine eigene Zeile hätte im kleinsten geprüften Fenster (480 mal 320, Stufe 20) den Antworten den Platz genommen, und ihr Verschwinden hätte die Knöpfe verschoben.
+- Strg+Shift+Y blättert weiter, solange das Ende nicht zu sehen war. Grund: Die Frage ließ sich bisher nur mit dem Mausrad blättern; ohne Maus wäre nie ein Ja möglich. Eine gehaltene Taste antwortet nie.
+- Drei Leerzeichen und mehr werden zu einem Zeichen mit ihrer Zahl. Zwei bleiben stehen, damit gewöhnlicher Text lesbar bleibt.
+- Der Kern packt die Leerzeichen der Zeile am Cursor nicht mehr zu einem: Das Fenster konnte sonst nicht zeigen, dass dort viele stehen.
+
+**P15, Zeichen, die in die Irre führen**
+
+- Eigene Funktion `misleads` neben `is_hidden`. `is_hidden` bleibt, wie es ist, denn viele Stellen lehnen seine Zeichen ab oder lassen sie weg: Namen von Panes, Links, Titel, Branches, tmux, Fehlermeldungen. Ein hebräischer Dateiname darf dort weder abgelehnt noch verstümmelt werden.
+- Als Code stehen sie nur, wo du entscheidest: in der Frage und in der Liste "Bestätigen". `as_data` (Übersicht, Log, Inbox, Verlauf und andere) bleibt unverändert.
+- Ein Befehl mit solchen Zeichen fragt nicht häufiger als vorher. Nur ein unsichtbares Zeichen nimmt ihm weiter das "einfach".
+
+**P16, was sich geändert hat**
+
+- Das Siegel eines Profils hält seinen Inhalt jetzt im Klartext im Siegelverzeichnis (im Tresor, also verschlüsselt). Nur zum Zeigen: Nichts wird damit entschieden, und beim Neuanlegen der Siegel kommt er nicht mit.
+- Die Anmeldung am Sprung-Host (`jump.auth`, `jump.key_path`) war mitversiegelt und stand nirgends auf der Seite. Sie steht jetzt unter "versiegelt auch".
+
+**D7, höchste Stufe je Pane** ("Ja, Stufe je Pane")
+
+- Gelesen wie ein Muster, nicht wie der Schalter für einfache Befehle: Sie nimmt nur weg. Deshalb steht `pane_level` nicht in `GRANTING_KINDS`; eine Stufe ohne Siegel zählt.
+- "Streng" bei fehlendem Eintrag heißt: Es gilt, was das Siegel hält; was niemand sagen kann, ist Stufe 1.
+- Der Eintrag nennt nicht, wann die Sitzung angelegt wurde. Abweichung vom Schalter, zur strengeren Seite: Nach einem Neustart des Rechners behält das Pane unter demselben Namen die niedrigere Stufe. So gilt sie auch sofort und nicht erst, wenn der Host geantwortet hat.
+- Eine Isolation nimmt die Stufe nicht weg (den Schalter schon), weil ihr Wegfall etwas freigäbe.
+- Clients lesen sie mit `list_pane_rights`. Das Werkzeug gibt es seit 9371c76 für genau diese Frage; `current_access` und `list_panes` bleiben, wie sie sind, und der Hinweis von `current_access` verweist darauf.
+- Grenze ohne Tresor: Wer die Datei löscht, hebt die Stufe auf, ohne dass es auffällt.
+
+**Geänderte Tests:** `run_command.rs::the_question_shows_the_end_of_a_line_too_long_or_padded_with_blanks` (Leerzeichen gehen ungepackt ans Fenster), `kept_places.rs` und `settings_page.rs` (38 statt 37 Orte), dazu das neue Feld `highest` in `pane_switch.rs`, `mcp.rs` und `control_wire.rs` und das neue Feld `pane_levels` in `mimir-ui/tests/access.rs` (dort steht jedes Feld des Seitenzustands mit Grund).
+
+**Offen, nicht gebaut:** Eine Zeile am Cursor über 16384 Zeichen zeigt weiter eine Lücke in der Mitte; ein Ja geht dort, obwohl nicht alles zu sehen war. Vorschlag: dort kein Ja anbieten.
+
 ## Prüfender Hook und Muster nach der fünften Prüfung (P4, P5, P6, P7, P14): Entscheidungen beim Bau (23. Dezember 2026)
 
 Die Regeln stehen in `docs/SPEC.md` ("Muster: genannt, möglich oder nichts", "Die Reihenfolge der kleinen Regel", "Wenn Mimir auf diesem Rechner fehlt", "Die Umgebung des Prüfers", "Prüfen an heißt der ganze Eintrag").

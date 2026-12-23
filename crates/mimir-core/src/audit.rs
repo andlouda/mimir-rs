@@ -32,7 +32,8 @@
 //! `"pane_simple"` (the pane lets simple commands run unasked) or the id of
 //! the rule that let a call of level 4 through without a question. Entries
 //! with the role `user` and the client `window` say what the user switched
-//! about the developer mode or about simple commands in a pane, or which
+//! about the developer mode, about simple commands in a pane or its highest
+//! level, or which
 //! settings file of Claude Code the user had Mimir write hooks into; their
 //! tool is one of `USER_ACTIONS`, `PANE_ACTIONS` (with the pane) or
 //! `HOOK_ACTIONS`, or `HOST_HOOK_ACTIONS` with the profile of the SSH host
@@ -120,9 +121,18 @@ pub const USER_ACTIONS: [&str; 6] = [
 ];
 /// The words of the entries the gate writes when the user lets simple
 /// commands run unasked in a pane, or has them asked again
-/// (`crate::access::Gate::set_simple_commands`). They belong to the role
+/// (`crate::access::Gate::set_simple_commands`), and when the user gives a
+/// pane a highest level or takes it away
+/// (`crate::access::Gate::set_pane_level`). They belong to the role
 /// [`USER`] alone, and the entry names the pane.
-pub const PANE_ACTIONS: [&str; 2] = ["simple_commands_on", "simple_commands_off"];
+pub const PANE_ACTIONS: [&str; 6] = [
+    "simple_commands_on",
+    "simple_commands_off",
+    "pane_level_read",
+    "pane_level_navigate",
+    "pane_level_write",
+    "pane_level_all",
+];
 /// The role of an entry the core writes for a message of a hook of a coding
 /// agent, the only client such an entry may name, and the only words it may
 /// have as its tool: one for every event Mimir takes, and one for a message

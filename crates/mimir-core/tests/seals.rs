@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use mimir_core::access::{
     isolated_by_seal, AccessSettings, Allows, Carried, ClientInfo, Confirmation, DeveloperMode,
-    Executor, Gate, IsolatedBySeal, Refusal, Reply, Role, SealedKind, Service, DANGER_KIND,
-    DEVELOPER_KIND, RULE_KIND, SEAL_CONFIRMED, SEAL_DISCARDED,
+    Executor, Gate, IsolatedBySeal, Refusal, Reply, Role, SealedBefore, SealedKind, Service,
+    DANGER_KIND, DEVELOPER_KIND, RULE_KIND, SEAL_CONFIRMED, SEAL_DISCARDED,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::seal::{
@@ -1740,6 +1740,112 @@ fn a_change_by_hand_of_what_a_profile_grants_takes_its_seal_away() {
     };
     setup.store.put(PROFILE_KIND, PROFILE, &renamed).unwrap();
     assert!(!setup.gate.is_isolated(2));
+}
+
+/// Finding P16 of the fifth review: the list showed every sealed field of a
+/// profile and not which of them had changed. What was sealed is kept with
+/// the seal, so the page can name each field that differs and its old
+/// value; nothing is decided by it.
+#[test]
+fn a_changed_profile_names_the_fields_that_differ_from_what_was_sealed() {
+    let setup = setup();
+    setup
+        .store
+        .put(PROFILE_KIND, PROFILE, &agent_host())
+        .unwrap();
+    assert_eq!(
+        setup.gate.unconfirmed()[0].before,
+        SealedBefore::Never,
+        "nothing was sealed yet"
+    );
+    assert!(confirm_listed(&setup.gate, SealedKind::Profile, PROFILE));
+
+    let changed = SshProfile {
+        host: "10.6.6.6".to_owned(),
+        clipboard_write: true,
+        jump: Some(SshJump {
+            host: "10.0.0.1".to_owned(),
+            key_path: "~/.ssh/other".to_owned(),
+            ..SshJump::default()
+        }),
+        name: "Builds".to_owned(),
+        // Outside the seal: no word of it.
+        tmux: false,
+        ..agent_host()
+    };
+    setup.store.put(PROFILE_KIND, PROFILE, &changed).unwrap();
+
+    let listed = setup.gate.unconfirmed();
+    let SealedBefore::Kept(fields) = &listed[0].before else {
+        panic!("what was sealed is known: {listed:?}");
+    };
+    let names: Vec<&str> = fields.iter().map(|field| field.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "clipboard_write",
+            "host",
+            "jump.auth",
+            "jump.host",
+            "jump.key_path",
+            "jump.port",
+            "jump.user",
+            "name"
+        ]
+    );
+    assert_eq!(fields[1].sealed.as_deref(), Some("10.0.0.5"));
+    assert_eq!(fields[1].now.as_deref(), Some("10.6.6.6"));
+    // Also what a jump host logs in with, not only where it is.
+    assert_eq!(fields[4].sealed, None);
+    assert_eq!(fields[4].now.as_deref(), Some("~/.ssh/other"));
+    let shown = listed[0].profile.as_ref().expect("a profile");
+    let key = ("jump.key_path".to_owned(), "~/.ssh/other".to_owned());
+    assert!(shown.also.contains(&key), "{:?}", shown.also);
+    // It is shown and grants nothing.
+    setup.gate.set_pane_profile(2, PROFILE.to_owned());
+    assert!(setup.gate.is_isolated(2));
+}
+
+/// A seal made before profiles kept what was sealed gets it at the first
+/// look, while the entry still carries that very seal; if it was changed
+/// before that, the page says that it cannot tell what changed.
+#[test]
+fn what_was_sealed_of_a_profile_is_kept_from_the_first_look_on() {
+    let without_content = |place: &Arc<MemorySeals>| {
+        let bytes = place.get_raw(INDEX_NAME).unwrap();
+        let mut index: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        for seal in index["seals"].as_array_mut().unwrap() {
+            seal.as_object_mut().unwrap().remove("kept");
+        }
+        place.put_raw(INDEX_NAME, &serde_json::to_vec(&index).unwrap());
+        place.lock();
+        place.unlock();
+    };
+    let moved = SshProfile {
+        host: "10.6.6.6".to_owned(),
+        ..agent_host()
+    };
+    for looked in [true, false] {
+        let setup = setup();
+        setup
+            .store
+            .put(PROFILE_KIND, PROFILE, &agent_host())
+            .unwrap();
+        assert!(confirm_listed(&setup.gate, SealedKind::Profile, PROFILE));
+        without_content(&setup.place);
+        if looked {
+            let _ = setup.gate.isolated_by_seal();
+        }
+
+        setup.store.put(PROFILE_KIND, PROFILE, &moved).unwrap();
+
+        let before = setup.gate.unconfirmed()[0].before.clone();
+        match before {
+            SealedBefore::Kept(fields) if looked => assert_eq!(fields.len(), 1, "{fields:?}"),
+            SealedBefore::Unknown if !looked => {}
+            other => panic!("looked: {looked}: {other:?}"),
+        }
+    }
 }
 
 /// M2 with M10: a confirmation seals every field of [`PROFILE_SEALED`],

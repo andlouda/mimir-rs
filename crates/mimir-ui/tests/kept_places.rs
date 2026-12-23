@@ -1258,9 +1258,12 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // with the known hosts and the SSH keys of 22 December 2026, one with
     // the marker that a vault existed (finding H5 of the third review), one
     // with the entries that wait for a confirmation (finding N6 of the
-    // fourth) and one with the kept switches of panes (owner's decision
-    // D7).
-    assert_eq!(PlaceKind::ALL.len(), 37);
+    // fourth), one with the kept switches of panes and one with their
+    // highest levels (owner's decision D7).
+    assert_eq!(PlaceKind::ALL.len(), 38);
+    let levels = place(PlaceKind::PaneLevels, "/d/mimir-rs/pane_level");
+    assert!(levels.holds(Path::new("/d/mimir-rs/pane_level/ab.json")));
+    assert!(!levels.holds(Path::new("/d/mimir-rs/pane_switch/ab.json")));
     let switches = place(PlaceKind::PaneSwitches, "/d/mimir-rs/pane_switch");
     assert!(switches.holds(Path::new("/d/mimir-rs/pane_switch/ab.json")));
     assert!(!switches.holds(Path::new("/d/mimir-rs/pane_name/ab.json")));

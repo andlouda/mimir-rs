@@ -1344,6 +1344,12 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 AiPageEvent::PanePermissionsTaken(pane) => {
                                     access.gate.drop_pane_permissions(*pane);
                                 }
+                                // The highest level of one pane: the gate
+                                // decides, keeps and logs it, and the page
+                                // shows what holds afterwards.
+                                AiPageEvent::PaneLevelChosen(pane, highest) => {
+                                    access.gate.set_pane_level(*pane, *highest);
+                                }
                                 // Kept and logged by the gate; it holds
                                 // from the next check on.
                                 AiPageEvent::DeveloperChanged(mode) => {
@@ -1420,6 +1426,19 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     WorkspaceEvent::PaneProfile { pane, profile } => {
                         if let Some(access) = &access {
                             access.gate.set_pane_profile(pane.0, profile.clone());
+                        }
+                    }
+                    // The highest level of a pane is kept for its session
+                    // by name: known before anybody asks.
+                    WorkspaceEvent::SessionNamed {
+                        pane,
+                        profile,
+                        session,
+                    } => {
+                        if let Some(access) = &access {
+                            access
+                                .gate
+                                .set_pane_place(pane.0, profile.clone(), session.clone());
                         }
                     }
                     // The switch of a pane is kept for its very session:

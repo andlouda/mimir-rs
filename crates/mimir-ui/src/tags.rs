@@ -23,6 +23,7 @@
 //! half.
 
 use gpui::{div, prelude::*, rgb, AnyElement, Context, Div, FontWeight, Window};
+use mimir_proto::control::Level;
 use mimir_proto::ssh::SshShell;
 use mimir_proto::{AgentKind, AgentState, HostLoad, PaneAgent, PaneChecks, WaitsFor};
 use rust_i18n::t;
@@ -143,6 +144,22 @@ pub fn is_withheld(tag: &Tag) -> bool {
 /// gives way either.
 pub fn is_steadfast(tag: &Tag) -> bool {
     is_server(tag) || is_isolated(tag) || is_withheld(tag)
+}
+
+/// The tag of a pane with a highest level of its own that is lower than what
+/// the switches of the levels let an AI do elsewhere (`docs/SPEC.md`,
+/// "Höchste Stufe je Pane"); none for level 4, which takes nothing away.
+/// Quiet: it says that less is allowed, and like the tags of the agent it
+/// gives way where room is short, before "Server" and "isolated", behind
+/// which it stands.
+pub fn level_tag(highest: Level) -> Option<Tag> {
+    let text = match highest {
+        Level::Read => t!("tag.level_read"),
+        Level::Navigate => t!("tag.level_navigate"),
+        Level::Write => t!("tag.level_write"),
+        Level::Run => return None,
+    };
+    Some(Tag::quiet(text.into_owned()))
 }
 
 /// The quiet tag of a pane whose shell started with the profile's own

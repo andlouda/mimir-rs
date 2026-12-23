@@ -92,7 +92,9 @@ pub use agent::{
     agent_width, held_agent_width, AGENTS_EVERY, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH,
 };
 
-pub use access::{time_left_text, Ask, ANSWER_REST, QUESTION_LINES, QUESTION_SHARE};
+pub use access::{
+    time_left_text, visible_text, Ask, ANSWER_REST, BLANK_RUN, QUESTION_LINES, QUESTION_SHARE,
+};
 pub use branch::BRANCHES_EVERY;
 pub use hosts_without_pane::HOSTS_WITHOUT_PANE_EVERY;
 pub use ssh_keys::{switch_offer_words, switched_words};
@@ -412,6 +414,16 @@ pub enum WorkspaceEvent {
     /// A pane on a host, with the id of its profile: whoever lets AI
     /// clients in keeps it from them while the profile counts as a server.
     PaneProfile { pane: PaneId, profile: String },
+    /// The window knows now which session a pane shows, by its host and its
+    /// name, also on the host of a server: whoever keeps the highest level
+    /// of panes has to know before the next call
+    /// (`Gate::set_pane_place`), so that a pane that comes back is never
+    /// without the lower level the user gave it.
+    SessionNamed {
+        pane: PaneId,
+        profile: Option<String>,
+        session: String,
+    },
     /// The window knows now which tmux session a pane shows, on the host of
     /// this profile or on this machine: whoever keeps the switches of panes
     /// asks the core when that session was made (`Request::SessionMade`)
@@ -423,7 +435,8 @@ pub enum WorkspaceEvent {
     },
     /// The pane that showed this session was closed, let go or lost for
     /// good, and no other pane shows it: what the user switched for the
-    /// pane ends (`Gate::end_switch`), whether the session runs on or not.
+    /// pane and its highest level end (`Gate::end_switch`), whether the
+    /// session runs on or not.
     /// Never said when Mimir itself ends.
     SessionLeft {
         pane: PaneId,
@@ -1528,6 +1541,12 @@ impl Workspace {
             self.update_sidebar(cx);
             cx.notify();
         }
+        // So does the mark of a pane with a lower level of its own, which
+        // hangs on the switches of the levels as well.
+        if before.pane_levels != state.pane_levels || before.levels != state.levels {
+            self.update_sidebar(cx);
+            cx.notify();
+        }
         self.ai_now = Some(now);
         if let Some((page, _)) = &self.ai {
             let rows = self.pane_rows();
@@ -1983,6 +2002,13 @@ impl Workspace {
         let Some(key) = self.name_key(pane) else {
             return;
         };
+        // Also for the pane of a server: the profile may become another
+        // kind while the pane is open.
+        cx.emit(WorkspaceEvent::SessionNamed {
+            pane,
+            profile: key.profile.clone(),
+            session: key.session.clone(),
+        });
         // Nothing is asked of the host of a server: no AI reaches it.
         if !self.is_server_pane(pane) {
             cx.emit(WorkspaceEvent::SessionShown {
@@ -5242,9 +5268,10 @@ impl Workspace {
 
     /// The tags of a pane in the header and the sidebar, in their order:
     /// "Server" first for a pane of a server, then "isolated" for an
-    /// isolated pane (neither ever gives way), then those of its agent with
-    /// what the checking hook decided, tmux and the host where one is
-    /// given. The mark of simple commands that run unasked and the load
+    /// isolated pane (neither ever gives way), then the highest level of the
+    /// pane where it is lower than the switches of the levels, then those of
+    /// its agent with what the checking hook decided, tmux and the host
+    /// where one is given. The mark of simple commands that run unasked and the load
     /// are added where they stand.
     fn pane_tags(&self, pane: PaneId, host: Option<&str>) -> Vec<tags::Tag> {
         let server = self.is_server_pane(pane).then(tags::server_tag);
@@ -5252,10 +5279,18 @@ impl Workspace {
         // Kept back by a seal until the vault is open: a mark of its own,
         // never the user's isolation.
         let withheld = self.is_withheld(pane).then(tags::withheld_tag);
+        // Where no AI comes at all, a level says nothing.
+        let reached = server.is_none() && isolated.is_none() && withheld.is_none();
+        let level = self
+            .ai_state
+            .lower_level(pane.0)
+            .filter(|_| reached)
+            .and_then(tags::level_tag);
         server
             .into_iter()
             .chain(isolated)
             .chain(withheld)
+            .chain(level)
             .chain(tags::with_check_tag(
                 tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), host),
                 self.host_hooks.pane_checks.get(&pane),

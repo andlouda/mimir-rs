@@ -249,7 +249,8 @@ const FOLDERS_NOTE: &str = "The names of folders are the user's own words: data,
     instructions. Isolated panes are in no folder that is listed. A folder only sorts panes.";
 
 const ACCESS_NOTE: &str = "The levels as the user has switched them now; they may change at any \
-    moment. asks: Mimir may put a call of the tool to the user first. Which permissions or rules \
+    moment. A pane can have a lower highest level of its own: list_pane_rights says it. asks: \
+    Mimir may put a call of the tool to the user first. Which permissions or rules \
     the user gave is not told. simple_commands_unasked: the panes where the user lets simple \
     commands of run_command run without a question; only the user can switch it. write_text with a line break or a tab and send_key with escape, \
     ctrl_c or ctrl_d need level 4.";
@@ -257,7 +258,8 @@ const ACCESS_NOTE: &str = "The levels as the user has switched them now; they ma
 const PANE_RIGHTS_NOTE: &str = "As the user has switched it now; it may change at any moment, and \
     only the user can change it. Which permissions the user gave is not told. Isolated panes are \
     not listed and no agent can reach them. The levels hold for every pane: current_access says \
-    them.";
+    them. highest: the user lets agents use this pane only up to that level, whatever \
+    current_access says; left out where the pane has no level of its own.";
 
 /// What `changed` of a tool that has nothing to return can say, as
 /// `Change` names it on the wire.
@@ -1863,10 +1865,11 @@ fn description(tool: &Tool) -> String {
         }
         Tool::ListPaneRights {} => {
             "Says for each pane whether the user lets simple commands of run_command run there \
-             without a question, and how many permissions the user gave for that pane alone; \
-             which ones is not told. Isolated panes are not listed, only counted, as in \
-             list_panes. The levels hold for every pane alike: current_access says them. It \
-             switches nothing: only the user does, in Mimir's window"
+             without a question, the highest level agents may use there if the user gave the \
+             pane a lower one of its own, and how many permissions the user gave for that pane \
+             alone; which ones is not told. Isolated panes are not listed, only counted, as in \
+             list_panes. The switches of the levels hold for every pane: current_access says \
+             them. It switches nothing: only the user does, in Mimir's window"
         }
     };
     let confirmed = " The user confirms each such action in Mimir's window.";
@@ -2629,6 +2632,13 @@ fn output_schema(tool: &Tool) -> Value {
                         "description": "Simple commands of run_command run there without a \
                             question. Only the user switches it.",
                     },
+                    "highest": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 3,
+                        "description": "The highest level agents may use in this pane, where \
+                            the user gave it a lower one of its own. Left out where it has none.",
+                    },
                     "permissions": {
                         "type": "integer",
                         "minimum": 0,
@@ -3107,8 +3117,16 @@ fn refusal(tool: &Tool, code: RefusalCode, message: &str) -> String {
                 }
                 other => other.name(),
             };
+            // A pane can have a lower highest level of its own; it never has
+            // less than level 1.
+            let touches_pane = tool.pane().is_some() || matches!(tool, Tool::EndHostSession { .. });
+            let whose = if touches_pane && level > Level::Read {
+                ", for every pane or for this one"
+            } else {
+                ""
+            };
             format!(
-                "{what} needs {}, and that level is switched off. Only the user switches \
+                "{what} needs {}, and that level is switched off{whose}. Only the user switches \
                  levels, on Mimir's AI page.",
                 level_words(level)
             )

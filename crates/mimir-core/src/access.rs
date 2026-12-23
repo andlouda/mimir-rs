@@ -14,7 +14,9 @@
 //!    Profil ist"), as its stored entry says, or its entry cannot be read:
 //!    refused (`RefusalCode::Barred`, [`SERVER_PROFILE`]). The pane the
 //!    tool names is isolated or is not there: refused
-//!    (`RefusalCode::UnknownPane`), the same answer for both.
+//!    (`RefusalCode::UnknownPane`), the same answer for both. The pane has
+//!    a lower highest level than the call needs: refused
+//!    (`RefusalCode::Level`, see "The highest level of a pane" below).
 //! 4. The call is wrong in itself: refused (`RefusalCode::Invalid`).
 //! 5. The audit entry `AuditOutcome::Allowed` is written. If it cannot be
 //!    written the call is refused (`RefusalCode::Busy`): no tool without
@@ -126,6 +128,27 @@
 //! [`PANE_SIMPLE`] in its entries, after a rule or a permission for the
 //! pane that covers it as well; switching it is logged as the user's
 //! ([`SIMPLE_ON`], [`SIMPLE_OFF`]).
+//!
+//! # The highest level of a pane
+//!
+//! The user may give a pane a highest level of its own (owner's decision D7
+//! of 23 December 2026; `docs/SPEC.md`, "Höchste Stufe je Pane"):
+//! [`Gate::set_pane_level`]. The switches of the levels stay the upper
+//! bound; a level of a pane only takes away, and without one the pane has
+//! what the switches say. It is checked in step 3, after the pane was found
+//! to be there and not isolated, and so again after the user's answer; a
+//! call above it is refused with `RefusalCode::Level`. It holds for every
+//! pane a tool names and for the pane of a session `end_host_session` names
+//! ([`Gate::within_pane_levels`]).
+//!
+//! It is an entry of its own ([`PANE_LEVEL_KIND`]) for the session the pane
+//! shows, by its host and its name. Because it only takes rights away it is
+//! read like the user's patterns: a stored level counts whoever wrote it,
+//! with or without its seal; one whose seal stands counts although its
+//! entry is gone, broken or higher now; the lowest of all holds. What
+//! cannot be read counts as level 1. Raising it needs the open vault where
+//! there is one; lowering never waits. Only the window sets it; clients
+//! read it with `list_pane_rights`.
 //!
 //! # Tools that open an address
 //!
@@ -244,8 +267,9 @@
 //! mode: no tool reads those.
 //!
 //! `list_pane_rights` (level 1) tells for each pane a client may see
-//! whether simple commands run unasked there and how many permissions the
-//! user gave for it, never which. The panes that are kept from clients
+//! whether simple commands run unasked there, the highest level of its own
+//! where it has a lower one, and how many permissions the user gave for it,
+//! never which. The panes that are kept from clients
 //! (isolated, held back by a seal, on a server) are only counted, together,
 //! as in the answer to `list_panes`.
 //!
@@ -425,6 +449,9 @@ pub const DEVELOPER_KIND: &str = "developer_mode";
 /// The kind of the entries that keep the switch "simple commands without a
 /// question" of a pane, one for each tmux session that has it on.
 pub const SWITCH_KIND: &str = "pane_switch";
+/// The kind of the entries that keep the highest level of a pane, one for
+/// each session whose pane has a level of its own.
+pub const PANE_LEVEL_KIND: &str = seal::LEVEL_KIND;
 /// What the audit entry says of a call that the developer mode with its
 /// switch SSH let through.
 pub const DEVELOPER_SSH: &str = "developer_ssh";
@@ -509,6 +536,9 @@ pub const BRACKETED_PASTE: &str = "bracketed_paste";
 
 /// For an isolated pane and for a pane that does not exist alike.
 const UNKNOWN_PANE: &str = "There is no such pane.";
+/// For a call above the highest level of a pane it touches.
+const PANE_LEVEL_LOW: &str = "The user lets AI clients use this pane only up to a lower level \
+     than this call needs; list_pane_rights says which, and only the user can change it.";
 /// For text that may go in only as pasted text where the window cannot
 /// paste it so.
 const NO_PASTE: &str = "Mimir could not write the text as pasted text, so it wrote nothing.";
@@ -897,6 +927,151 @@ impl SwitchValue {
     /// Whether it is for this very session.
     fn is_for(&self, session: &PaneSession) -> bool {
         self.names(session.profile.as_deref(), &session.session) && self.created == session.created
+    }
+}
+
+/// The session a pane shows, by the profile of its host (`None` on this
+/// machine) and its name: what the highest level of a pane is kept for
+/// ([`Gate::set_pane_place`]). Without when it was made, which the host says
+/// and only later: a new session under the name keeps the lower level.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct SessionPlace {
+    profile: Option<String>,
+    session: String,
+}
+
+/// What an entry of kind [`PANE_LEVEL_KIND`] holds. No secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct LevelValue {
+    /// `null` for a session on this machine.
+    profile: Option<String>,
+    session: String,
+    /// The number of the highest level, 1 to 4.
+    highest: Level,
+}
+
+impl LevelValue {
+    fn of(place: &SessionPlace, highest: Level) -> Self {
+        Self {
+            profile: place.profile.clone(),
+            session: place.session.clone(),
+            highest,
+        }
+    }
+
+    /// The level an entry holds. Read leniently, for it only takes rights
+    /// away: a session that can be told with a level that cannot has level
+    /// 1. `None` if it cannot be told which session it is for.
+    fn read(value: &serde_json::Value) -> Option<Self> {
+        let profile = match value.get("profile") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(id)) if is_profile_id(id) => Some(id.clone()),
+            Some(_) => return None,
+        };
+        let session = value.get("session")?.as_str()?;
+        crate::tmux::check_session(session).ok()?;
+        let highest = value
+            .get("highest")
+            .and_then(|level| serde_json::from_value(level.clone()).ok())
+            .unwrap_or(Level::Read);
+        Some(Self {
+            profile,
+            session: session.to_owned(),
+            highest,
+        })
+    }
+
+    fn is_for(&self, place: &SessionPlace) -> bool {
+        self.profile == place.profile && self.session == place.session
+    }
+}
+
+/// The levels of panes as they stand in the store and under the seals
+/// ([`read_levels`]).
+struct LevelReading {
+    /// Every level that counts: each one stored, and each one a seal keeps.
+    known: Vec<LevelValue>,
+    /// The ids of entries that do not say whose level they hold, and that
+    /// no seal says it of.
+    unreadable: Vec<String>,
+    /// The entries cannot be listed at all.
+    blind: bool,
+    /// The seals were never read in this run: a level that was removed
+    /// cannot be told.
+    untold: bool,
+}
+
+impl LevelReading {
+    /// The highest level of a pane that shows this session. `older`: the
+    /// session may be from before this run, so it may have had a level.
+    /// What cannot be told is level 1, never more.
+    fn highest(&self, place: &SessionPlace, older: bool) -> Level {
+        if self.blind || !self.unreadable.is_empty() || (self.untold && older) {
+            return Level::Read;
+        }
+        self.known_for(place).unwrap_or(Level::Run)
+    }
+
+    /// The lowest level that is known for this session.
+    fn known_for(&self, place: &SessionPlace) -> Option<Level> {
+        self.known
+            .iter()
+            .filter(|level| level.is_for(place))
+            .map(|level| level.highest)
+            .min()
+    }
+}
+
+/// The one reading of the levels of panes. They only make the gate
+/// stricter, so they are read like the user's patterns ([`read_patterns`]).
+fn read_levels(store: &Store, seals: &Seals) -> LevelReading {
+    let kept = match seals.reading() {
+        Reading::Open(opened) => Some(opened.kept(PANE_LEVEL_KIND)),
+        Reading::Unsealed | Reading::Held(_) => Some(Vec::new()),
+        Reading::Withheld(_) => seals.remembered_of(PANE_LEVEL_KIND),
+    };
+    let untold = kept.is_none();
+    let kept = kept.unwrap_or_default();
+    let is_kept = |id: &str| kept.iter().any(|(known, _)| known == id);
+    let mut known = Vec::new();
+    let mut unreadable = Vec::new();
+    let mut blind = false;
+    match store.list::<serde_json::Value>(PANE_LEVEL_KIND) {
+        Ok(listing) => {
+            for entry in listing.live() {
+                match entry.value.as_ref().and_then(LevelValue::read) {
+                    Some(level) => known.push(level),
+                    None if is_kept(&entry.id) => {}
+                    None => unreadable.push(entry.id.clone()),
+                }
+            }
+            for damaged in &listing.damaged {
+                // A file whose name is no id is none that Mimir wrote.
+                let id = damaged.file.file_stem().and_then(|stem| stem.to_str());
+                if let Some(id) = id.filter(|id| is_profile_id(id) && !is_kept(id)) {
+                    unreadable.push(id.to_owned());
+                }
+            }
+        }
+        Err(_) => blind = true,
+    }
+    known.extend(kept.iter().filter_map(|(_, value)| LevelValue::read(value)));
+    LevelReading {
+        known,
+        unreadable,
+        blind,
+        untold,
+    }
+}
+
+/// What the audit log calls the user giving a pane this highest level
+/// (`crate::audit::PANE_ACTIONS`).
+fn level_word(highest: Level) -> &'static str {
+    match highest {
+        Level::Read => "pane_level_read",
+        Level::Navigate => "pane_level_navigate",
+        Level::Write => "pane_level_write",
+        Level::Run => "pane_level_all",
     }
 }
 
@@ -1487,6 +1662,12 @@ struct State {
     /// The ids of entries of [`SWITCH_KIND`] that ended in this run and
     /// could not be deleted: they count for nothing all the same.
     ended_switches: BTreeSet<String>,
+    /// The highest level the user gave panes whose session is not known, or
+    /// whose entry could not be written: for this run only.
+    own_levels: BTreeMap<u64, Level>,
+    /// The session each pane shows, by its host and its name
+    /// ([`Gate::set_pane_place`]): known before `sessions`.
+    places: BTreeMap<u64, SessionPlace>,
     /// When each client had an address opened, within the last minute.
     opened: HashMap<(&'static str, String), VecDeque<u64>>,
     opened_all: VecDeque<u64>,
@@ -1585,6 +1766,9 @@ pub struct Gate {
     agents: watch::Sender<Agents>,
     /// Makes the keys of refused questions, so that no text is kept.
     hasher: RandomState,
+    /// When this gate was made, by the clock of the system (the one tmux
+    /// dates its sessions by): a session from before may have had a level.
+    began: u64,
 }
 
 impl Gate {
@@ -1620,6 +1804,8 @@ impl Gate {
                 simple: BTreeMap::new(),
                 sessions: BTreeMap::new(),
                 ended_switches: BTreeSet::new(),
+                own_levels: BTreeMap::new(),
+                places: BTreeMap::new(),
                 opened: HashMap::new(),
                 opened_all: VecDeque::new(),
                 calls: HashMap::new(),
@@ -1637,6 +1823,7 @@ impl Gate {
             switching: Mutex::new(()),
             agents: watch::Sender::new(Agents::default()),
             hasher: RandomState::new(),
+            began: system_clock(),
         }
     }
 
@@ -1818,6 +2005,8 @@ impl Gate {
     pub fn forget_pane(&self, pane: u64) {
         let mut state = self.state();
         state.sessions.remove(&pane);
+        state.places.remove(&pane);
+        state.own_levels.remove(&pane);
         state.isolated.remove(&pane);
         state.held.remove(&pane);
         state.pane_profiles.remove(&pane);
@@ -1995,6 +2184,7 @@ impl Gate {
     ///
     /// Only the window calls this, once it knows the session of a pane.
     pub fn set_pane_session(&self, pane: u64, session: PaneSession) {
+        self.set_pane_place(pane, session.profile.clone(), session.session.clone());
         let _turn = self.switching();
         let (isolated, early, store) = {
             let mut state = self.state();
@@ -2030,9 +2220,9 @@ impl Gate {
     }
 
     /// The pane that showed this session is gone for good, or the session
-    /// is: its switch ends. Only the window calls this; it knows whether a
-    /// pane was closed or Mimir itself ends, and whether another pane shows
-    /// the session.
+    /// is: its switch ends, and so does the highest level of the pane. Only
+    /// the window calls this; it knows whether a pane was closed or Mimir
+    /// itself ends, and whether another pane shows the session.
     pub fn end_switch(&self, pane: u64, profile: Option<&str>, session: &str) {
         let Some(store) = self.store() else {
             return;
@@ -2041,25 +2231,293 @@ impl Gate {
         if self.end_switches(&store, |kept| kept.names(profile, session)) {
             self.note_simple(pane, false);
         }
+        self.end_levels(&store, |level| {
+            level.profile.as_deref() == profile && level.session == session
+        });
     }
 
-    /// Ends the switches of sessions that are gone, at the start: `local`
-    /// is every session on this machine, `hosts` every session (profile and
-    /// name) on hosts that Mimir keeps; `None` where that list is not known
-    /// to be complete, and then nothing of that side ends.
+    /// Ends the switches and the levels of sessions that are gone, at the
+    /// start: `local` is every session on this machine, `hosts` every
+    /// session (profile and name) on hosts that Mimir keeps; `None` where
+    /// that list is not known to be complete, and then nothing of that side
+    /// ends.
     pub fn end_gone_switches(&self, local: Option<&[String]>, hosts: Option<&[(String, String)]>) {
         let Some(store) = self.store() else {
             return;
         };
-        let _turn = self.switching();
-        self.end_switches(&store, |kept| match &kept.profile {
-            None => local.is_some_and(|local| !local.contains(&kept.session)),
+        let gone = |profile: &Option<String>, name: &String| match profile {
+            None => local.is_some_and(|local| !local.contains(name)),
             Some(profile) => hosts.is_some_and(|hosts| {
                 !hosts
                     .iter()
-                    .any(|(host, session)| host == profile && *session == kept.session)
+                    .any(|(host, session)| host == profile && session == name)
             }),
+        };
+        let _turn = self.switching();
+        self.end_switches(&store, |kept| gone(&kept.profile, &kept.session));
+        self.end_levels(&store, |level| gone(&level.profile, &level.session));
+    }
+
+    /// Notes which session a pane shows, by the profile of its host (`None`
+    /// on this machine) and its name, as soon as the window knows it. From
+    /// now on the highest level kept for that session is the pane's: a pane
+    /// that comes back is never without it, not even until the host has
+    /// said when the session was made ([`Gate::set_pane_session`]).
+    ///
+    /// Only the window calls this, before the pane is reported to anybody.
+    pub fn set_pane_place(&self, pane: u64, profile: Option<String>, session: String) {
+        // A name Mimir gives no session could not be read back.
+        let sound = profile.as_deref().is_none_or(is_profile_id)
+            && crate::tmux::check_session(&session).is_ok();
+        if !sound {
+            return;
+        }
+        let place = SessionPlace { profile, session };
+        let _turn = self.switching();
+        let (early, store) = {
+            let mut state = self.state();
+            if state.closed.contains(&pane) {
+                return;
+            }
+            state.places.insert(pane, place.clone());
+            (
+                state.own_levels.get(&pane).copied(),
+                state.hosts.as_ref().map(|(store, _)| store.clone()),
+            )
+        };
+        // Given before the session was known: kept from now on, and never
+        // in the place of a lower one the session has already.
+        if let (Some(early), Some(store)) = (early, store) {
+            let known = read_levels(&store, &self.seals()).known_for(&place);
+            let level = known.map_or(early, |known| known.min(early));
+            if self.keep_level(&store, &place, level) {
+                self.state().own_levels.remove(&pane);
+            }
+        }
+    }
+
+    /// The panes with a highest level of their own that is lower than
+    /// [`Level::Run`], as it holds right now. Every other pane has what the
+    /// switches of the levels say; so has none of these more than that.
+    pub fn pane_levels(&self) -> BTreeMap<u64, Level> {
+        let (mut levels, places, sessions, store) = {
+            let state = self.state();
+            (
+                state.own_levels.clone(),
+                state.places.clone(),
+                state.sessions.clone(),
+                state.hosts.as_ref().map(|(store, _)| store.clone()),
+            )
+        };
+        if let (false, Some(store)) = (places.is_empty(), store) {
+            let reading = read_levels(&store, &self.seals());
+            for (pane, place) in places {
+                let older = sessions
+                    .get(&pane)
+                    .is_none_or(|session| session.created.saturating_mul(1_000) < self.began);
+                let highest = reading.highest(&place, older);
+                let level = levels.entry(pane).or_insert(highest);
+                *level = (*level).min(highest);
+            }
+        }
+        levels.retain(|_, level| *level < Level::Run);
+        levels
+    }
+
+    /// The highest level a client may use in this pane, whatever the
+    /// switches of the levels say; [`Level::Run`] where the pane has none of
+    /// its own.
+    pub fn pane_level(&self, pane: u64) -> Level {
+        self.pane_levels().get(&pane).copied().unwrap_or(Level::Run)
+    }
+
+    /// Gives a pane this highest level, as the user chose it on the page
+    /// "AI"; [`Level::Run`] takes its own level away. `true` if the pane has
+    /// exactly this level afterwards. Holds from the next check on, also
+    /// for a call whose question stands. Only the window calls this: there
+    /// is no tool for it, and there must never be one.
+    ///
+    /// Lowering always holds, also while the vault is locked (its seal is
+    /// made at the next opening in this run) and where nothing can be
+    /// written (then for this run). Raising gives a right: while the vault
+    /// cannot be opened for seals ([`Gate::rights_wait_for_vault`]) nothing
+    /// changes, and none is raised without its entry in the log.
+    pub fn set_pane_level(&self, pane: u64, highest: Level) -> bool {
+        let _turn = self.switching();
+        let before = self.pane_level(pane);
+        let raises = highest > before;
+        if raises && self.rights_wait_for_vault() {
+            return false;
+        }
+        let (closed, place, store) = {
+            let state = self.state();
+            (
+                state.closed.contains(&pane),
+                state.places.get(&pane).cloned(),
+                state.hosts.as_ref().map(|(store, _)| store.clone()),
+            )
+        };
+        if closed {
+            return false;
+        }
+        if raises
+            && self
+                .audit
+                .record(&self.pane_entry(pane, level_word(highest)))
+                .is_err()
+        {
+            return false;
+        }
+        let kept = match (place, store) {
+            (Some(place), Some(store)) => {
+                let settled = !raises || self.settle_unreadable_levels(&store, &place);
+                settled
+                    && if highest == Level::Run {
+                        self.take_level(&store, &place)
+                    } else {
+                        self.keep_level(&store, &place, highest)
+                    }
+            }
+            // For this run only.
+            _ => false,
+        };
+        {
+            let mut state = self.state();
+            if kept || highest == Level::Run {
+                state.own_levels.remove(&pane);
+            } else {
+                state.own_levels.insert(pane, highest);
+            }
+        }
+        let now = self.pane_level(pane);
+        // What holds is what the log says last.
+        let unsaid = if raises {
+            now != highest
+        } else {
+            now != before
+        };
+        if unsaid {
+            self.note_level(pane, now);
+        }
+        now == highest
+    }
+
+    /// The ids of the entries and seals of the level of this session.
+    fn level_ids(&self, store: &Store, place: &SessionPlace) -> Vec<String> {
+        self.level_ids_where(store, |level| level.is_for(place))
+    }
+
+    /// The ids of the entries and seals of the levels `wanted` names.
+    fn level_ids_where(&self, store: &Store, wanted: impl Fn(&LevelValue) -> bool) -> Vec<String> {
+        let seals = self.seals();
+        let mut found: Vec<(String, serde_json::Value)> = store
+            .list::<serde_json::Value>(PANE_LEVEL_KIND)
+            .map(|listing| {
+                listing
+                    .live()
+                    .filter_map(|entry| Some((entry.id.clone(), entry.value.clone()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        found.extend(match seals.reading() {
+            Reading::Open(opened) => opened.kept(PANE_LEVEL_KIND),
+            _ => seals.remembered_of(PANE_LEVEL_KIND).unwrap_or_default(),
         });
+        let mut ids: Vec<String> = found
+            .into_iter()
+            .filter(|(_, value)| LevelValue::read(value).is_some_and(|level| wanted(&level)))
+            .map(|(id, _)| id)
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// Writes this level for a session, in the place of any it had, and
+    /// seals it where there is a vault, now or at its next opening in this
+    /// run. `false` if it could not be written. Called with the turn at the
+    /// switches.
+    fn keep_level(&self, store: &Arc<Store>, place: &SessionPlace, highest: Level) -> bool {
+        let mut ids = self.level_ids(store, place).into_iter();
+        let id = match ids.next().map_or_else(Store::new_id, Ok) {
+            Ok(id) => id,
+            Err(_) => return false,
+        };
+        let value = LevelValue::of(place, highest);
+        if store.put(PANE_LEVEL_KIND, &id, &value).is_err() {
+            return false;
+        }
+        // Without its seal it counts all the same, and is listed on the
+        // page "AI".
+        let _ = self.sealed_now_or_at_opening(store, PANE_LEVEL_KIND, &id, &value);
+        // A second one for the session, if somebody put one there.
+        for other in ids {
+            self.end_level(store, &other);
+        }
+        true
+    }
+
+    /// Takes the level of a session away as the user wants it: the seal
+    /// first, so that a level never ends while its seal stands. `false` if
+    /// something of it is left, and then it holds on.
+    fn take_level(&self, store: &Store, place: &SessionPlace) -> bool {
+        let seals = self.seals();
+        self.level_ids(store, place).iter().all(|id| {
+            seals.unseal(PANE_LEVEL_KIND, id) && store.delete(PANE_LEVEL_KIND, id).is_ok()
+        })
+    }
+
+    /// Ends one entry of [`PANE_LEVEL_KIND`] whose pane or session is gone:
+    /// its seal goes now or at the next opening of the vault in this run.
+    fn end_level(&self, store: &Store, id: &str) {
+        self.seals().dropped(PANE_LEVEL_KIND, id);
+        // One that stays keeps a session of that name at a lower level.
+        let _ = store.delete(PANE_LEVEL_KIND, id);
+    }
+
+    /// Ends every level `ends` names. Called with the turn at the switches.
+    fn end_levels(&self, store: &Store, ends: impl Fn(&LevelValue) -> bool) {
+        for id in self.level_ids_where(store, ends) {
+            self.end_level(store, &id);
+        }
+    }
+
+    /// While an entry does not say whose level it holds, every pane with a
+    /// known session is at level 1 ([`LevelReading::highest`]). When the
+    /// user raises one of them (`raised`), such entries go, and each other
+    /// open pane without a level that reads gets level 1 as its own: the
+    /// user raises one pane and never the others with it. `false` if that
+    /// could not be done.
+    fn settle_unreadable_levels(&self, store: &Arc<Store>, raised: &SessionPlace) -> bool {
+        let reading = read_levels(store, &self.seals());
+        if reading.blind {
+            return false;
+        }
+        if reading.unreadable.is_empty() {
+            return true;
+        }
+        let others: BTreeSet<SessionPlace> = self
+            .state()
+            .places
+            .values()
+            .filter(|place| *place != raised && reading.known_for(place).is_none())
+            .cloned()
+            .collect();
+        others
+            .iter()
+            .all(|place| self.keep_level(store, place, Level::Read))
+            && reading.unreadable.iter().all(|id| {
+                self.seals().unseal(PANE_LEVEL_KIND, id)
+                    && store.delete(PANE_LEVEL_KIND, id).is_ok()
+            })
+    }
+
+    /// Writes the highest level a pane has now into the log. It holds
+    /// whether the entry can be written or not.
+    fn note_level(&self, pane: u64, highest: Level) {
+        let _ = self
+            .audit
+            .record(&self.pane_entry(pane, level_word(highest)));
     }
 
     /// Ends the switches of every pane and session on SSH hosts: the
@@ -2203,11 +2661,17 @@ impl Gate {
 
     /// The entry for the user switching simple commands in a pane.
     fn simple_entry(&self, pane: u64, on: bool) -> AuditEntry {
+        self.pane_entry(pane, if on { SIMPLE_ON } else { SIMPLE_OFF })
+    }
+
+    /// An entry for something the user set for a pane in the window, by its
+    /// word (`crate::audit::PANE_ACTIONS`).
+    fn pane_entry(&self, pane: u64, tool: &'static str) -> AuditEntry {
         AuditEntry {
             time: (self.clock)(),
             role: USER_ROLE,
             client: WINDOW.to_owned(),
-            tool: if on { SIMPLE_ON } else { SIMPLE_OFF },
+            tool,
             level: None,
             pane: Some(pane),
             profile: None,
@@ -2744,6 +3208,8 @@ impl Gate {
         found.extend(removed.into_iter().map(RemovedSession::listed));
         if let Reading::Open(opened) = &reading {
             found.extend(unconfirmed_patterns(&store, opened));
+            let shown: BTreeSet<SessionPlace> = self.state().places.values().cloned().collect();
+            found.extend(unconfirmed_levels(&store, &reading, opened, &shown));
         }
         found
     }
@@ -2834,6 +3300,16 @@ impl Gate {
             SealedKind::PatternRemoved => {
                 let _ = store.delete(DANGER_KIND, id);
                 seals.unseal(DANGER_KIND, id)
+            }
+            SealedKind::PaneLevel => seals.seal_written(PANE_LEVEL_KIND, id, &now.content),
+            // The user says the change was theirs: the entry as the page
+            // showed it is sealed, or the seal of one that is gone goes.
+            SealedKind::PaneLevelRemoved => {
+                if now.content.is_null() {
+                    seals.unseal(PANE_LEVEL_KIND, id)
+                } else {
+                    seals.seal_written(PANE_LEVEL_KIND, id, &now.content)
+                }
             }
         };
         if done && now.kind == SealedKind::Developer {
@@ -2942,6 +3418,15 @@ impl Gate {
                     }
                     None => false,
                 }
+            }
+            SealedKind::PaneLevel => self.delete_with_seal(&store, PANE_LEVEL_KIND, id),
+            // Kept: what its seal keeps goes back into the store.
+            SealedKind::PaneLevelRemoved => {
+                let kept = match seals.reading() {
+                    Reading::Open(opened) => opened.kept_of(PANE_LEVEL_KIND, id),
+                    _ => None,
+                };
+                kept.is_some_and(|value| store.put(PANE_LEVEL_KIND, id, &value).is_ok())
             }
         };
         self.ring();
@@ -3183,7 +3668,7 @@ impl Gate {
     }
 
     /// Steps 1 to 3: access, the level, the profile and the pane the tool
-    /// names.
+    /// names, with the highest level of that pane.
     async fn check(&self, tool: &Tool) -> Result<(), Refusal> {
         self.admit(tool)?;
         self.not_a_server(tool)?;
@@ -3191,7 +3676,7 @@ impl Gate {
         // is held to the same rule as the first.
         let named: Vec<u64> = tool.pane().into_iter().chain(tool.second_pane()).collect();
         if named.is_empty() {
-            return Ok(());
+            return self.within_pane_levels(tool, named);
         }
         // An isolated pane takes the same way as one that is not there, up
         // to the same answer: the executor is asked in both cases, and what
@@ -3199,11 +3684,53 @@ impl Gate {
         let panes = self.executor.panes().await.map_err(from_executor)?;
         let known =
             |pane: u64| panes.iter().any(|info| info.pane == pane) && !self.is_isolated(pane);
-        if named.into_iter().all(known) {
-            Ok(())
-        } else {
-            Err(fixed(RefusalCode::UnknownPane, UNKNOWN_PANE))
+        if !named.iter().copied().all(known) {
+            return Err(fixed(RefusalCode::UnknownPane, UNKNOWN_PANE));
         }
+        // Only of panes the client may know of: a level never tells an
+        // isolated pane from one that is not there.
+        self.within_pane_levels(tool, named)
+    }
+
+    /// Whether every pane a call touches has a highest level that allows it
+    /// (`docs/SPEC.md`, "Höchste Stufe je Pane"). The one place that checks
+    /// it. `named` are the panes the call names, each of them there and not
+    /// isolated.
+    ///
+    /// `end_host_session` names a session and no pane, and ends the program
+    /// of the pane that shows it: that pane counts as well, unless it is
+    /// kept from clients (the window answers for such a session as for one
+    /// that is not there).
+    fn within_pane_levels(&self, tool: &Tool, named: Vec<u64>) -> Result<(), Refusal> {
+        let level = tool.level();
+        // No pane has less than level 1.
+        if level == Level::Read {
+            return Ok(());
+        }
+        let levels = self.pane_levels();
+        if levels.is_empty() {
+            return Ok(());
+        }
+        let mut touched = named;
+        if let Tool::EndHostSession { profile, session } = tool {
+            let profile = Some(profile).filter(|profile| *profile != THIS_MACHINE);
+            let showing: Vec<u64> = self
+                .state()
+                .places
+                .iter()
+                .filter(|(_, place)| place.profile.as_ref() == profile && place.session == *session)
+                .map(|(pane, _)| *pane)
+                .collect();
+            touched.extend(showing.into_iter().filter(|pane| !self.is_isolated(*pane)));
+        }
+        if touched
+            .iter()
+            .filter_map(|pane| levels.get(pane))
+            .any(|highest| level > *highest)
+        {
+            return Err(fixed(RefusalCode::Level, PANE_LEVEL_LOW));
+        }
+        Ok(())
     }
 
     /// A tool on the host of a profile is refused if the user made that
@@ -4314,8 +4841,9 @@ impl Gate {
     }
 
     /// `Tool::ListPaneRights`: for each pane a client may see, whether
-    /// simple commands run unasked there and how many permissions the user
-    /// gave for it, and how many panes are kept from clients. The same
+    /// simple commands run unasked there, its own highest level if it has
+    /// one, and how many permissions the user gave for it, and how many
+    /// panes are kept from clients. The same
     /// panes, and the same number, as [`Gate::list`] tells.
     async fn pane_rights(&self, id: u64) -> Result<ServerMessage, Refusal> {
         let all = self.executor.panes().await.map_err(from_executor)?;
@@ -4323,6 +4851,7 @@ impl Gate {
         let hidden = self.isolated();
         let unasked = self.simple_commands_panes();
         let given = self.pane_permissions();
+        let levels = self.pane_levels();
         let total = all.len();
         let panes: Vec<PaneRights> = all
             .into_iter()
@@ -4330,6 +4859,7 @@ impl Gate {
             .filter(|pane| !hidden.contains(pane))
             .map(|pane| PaneRights {
                 pane,
+                highest: levels.get(&pane).copied(),
                 simple_commands_unasked: unasked.contains(&pane),
                 permissions: given
                     .get(&pane)
@@ -4743,6 +5273,13 @@ pub enum SealedKind {
     /// One of the user's patterns whose removal was not the user's in the
     /// window: it holds still.
     PatternRemoved,
+    /// The highest level of a pane that nobody sealed. It holds all the
+    /// same: it only takes rights away.
+    PaneLevel,
+    /// The highest level of a pane that is open, whose entry was removed or
+    /// changed outside the window while its seal stands: the lower of the
+    /// two holds.
+    PaneLevelRemoved,
 }
 
 /// An entry the page "AI" lists for the user to confirm or take away.
@@ -4760,6 +5297,9 @@ pub struct Unconfirmed {
     /// beside its name (finding M2 of the third review). `None` for every
     /// other kind, whose `what` says all of it.
     pub profile: Option<ProfileShown>,
+    /// What was sealed for this entry before, against what it says now
+    /// (finding P16 of the fifth review): the page marks what changed.
+    pub before: SealedBefore,
     /// The part of the entry the seal is made over, from the same read as
     /// everything above: what [`Gate::confirm`] seals, and only while the
     /// entry still says exactly this.
@@ -4775,8 +5315,23 @@ impl Unconfirmed {
             id,
             what,
             profile: None,
+            before: SealedBefore::Unknown,
             content: serde_json::Value::Null,
         }
+    }
+
+    /// The same entry with what its seal kept, as this reading of the seals
+    /// has it.
+    fn compared(mut self, reading: &Reading, kind: &str) -> Self {
+        self.before = match reading {
+            Reading::Open(opened) => match opened.kept_of(kind, &self.id) {
+                Some(kept) => SealedBefore::Kept(changed_fields(&kept, &self.content)),
+                None if opened.has_seal(kind, &self.id) => SealedBefore::Unknown,
+                None => SealedBefore::Never,
+            },
+            _ => SealedBefore::Unknown,
+        };
+        self
     }
 
     /// An entry of `kind` with the value it was read with; the seal would
@@ -4791,6 +5346,7 @@ impl Unconfirmed {
             }
             SealedKind::Session | SealedKind::SessionRemoved => seal::SESSION_KIND,
             SealedKind::Pattern | SealedKind::PatternRemoved => DANGER_KIND,
+            SealedKind::PaneLevel | SealedKind::PaneLevelRemoved => PANE_LEVEL_KIND,
         };
         let content = seal::sealed_content(sealed_kind, value);
         let profile = (sealed_kind == seal::PROFILE_KIND).then(|| ProfileShown::of(&content));
@@ -4799,6 +5355,7 @@ impl Unconfirmed {
             id,
             what,
             profile,
+            before: SealedBefore::Unknown,
             content,
         }
     }
@@ -4807,6 +5364,103 @@ impl Unconfirmed {
     /// for this list.
     pub fn content(&self) -> &serde_json::Value {
         &self.content
+    }
+}
+
+/// What is known of the seal an entry had, for the user who is to confirm
+/// it as it is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SealedBefore {
+    /// No seal was ever made for an entry of this id, or it was dropped.
+    Never,
+    /// There is a seal, and what it was made over is not kept with it (one
+    /// from before profiles kept it), or nothing can be told of it: which
+    /// fields changed cannot be said.
+    Unknown,
+    /// What was sealed is known: every field that differs now. Empty if
+    /// none does.
+    Kept(Vec<ChangedField>),
+}
+
+/// A field of an entry that says something else than what was sealed.
+/// Name and values as they stand in the entry and in the seals: data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedField {
+    pub name: String,
+    /// What was sealed; `None` where it was not set.
+    pub sealed: Option<String>,
+    /// What the entry says now; `None` where it is not set.
+    pub now: Option<String>,
+}
+
+/// The fields in which `now` differs from what was sealed, sorted by their
+/// names. A field that is missing and one that is null say the same. A
+/// field that holds fields of its own (a jump host, how a profile logs in)
+/// is compared field by field, as `jump.key_path`: named whole, a changed
+/// key of a jump host would read as the same jump host.
+fn changed_fields(sealed: &serde_json::Value, now: &serde_json::Value) -> Vec<ChangedField> {
+    let mut found = Vec::new();
+    compare_fields("", sealed, now, &mut found);
+    found
+}
+
+/// Adds what differs between two values of the field `name`, or of the
+/// whole entry for an empty name.
+fn compare_fields(
+    name: &str,
+    sealed: &serde_json::Value,
+    now: &serde_json::Value,
+    found: &mut Vec<ChangedField>,
+) {
+    if sealed == now {
+        return;
+    }
+    if !sealed.is_object() && !now.is_object() {
+        found.push(ChangedField {
+            name: name.to_owned(),
+            sealed: field_text(Some(sealed)),
+            now: field_text(Some(now)),
+        });
+        return;
+    }
+    let names: BTreeSet<&String> = [sealed, now]
+        .into_iter()
+        .filter_map(|value| value.as_object())
+        .flat_map(|fields| fields.keys())
+        .collect();
+    let nothing = serde_json::Value::Null;
+    for field in names {
+        let whole = if name.is_empty() {
+            field.clone()
+        } else {
+            format!("{name}.{field}")
+        };
+        compare_fields(
+            &whole,
+            sealed.get(field).unwrap_or(&nothing),
+            now.get(field).unwrap_or(&nothing),
+            found,
+        );
+    }
+}
+
+/// A field as text; `None` where it is missing or null.
+fn field_text(value: Option<&serde_json::Value>) -> Option<String> {
+    match value? {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(text) => Some(text.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
+/// `user@host:port` of a profile or a jump host, or `host:port` without a
+/// user.
+fn place_words(value: &serde_json::Value) -> String {
+    let host = field_text(value.get("host")).unwrap_or_default();
+    let port = field_text(value.get("port")).unwrap_or_default();
+    match field_text(value.get("user")).filter(|user| !user.is_empty()) {
+        Some(user) => format!("{user}@{host}:{port}"),
+        None => format!("{host}:{port}"),
     }
 }
 
@@ -4843,42 +5497,37 @@ const SHOWN_ON_THEIR_OWN: [&str; 7] = ["agents", "host", "jump", "name", "port",
 impl ProfileShown {
     /// From the part of a profile its seal is made over.
     fn of(content: &serde_json::Value) -> Self {
-        fn text(value: Option<&serde_json::Value>) -> Option<String> {
-            match value? {
-                serde_json::Value::Null => None,
-                serde_json::Value::String(text) => Some(text.clone()),
-                other => Some(other.to_string()),
-            }
-        }
-        fn at(value: &serde_json::Value) -> String {
-            let host = text(value.get("host")).unwrap_or_default();
-            let port = text(value.get("port")).unwrap_or_default();
-            match text(value.get("user")).filter(|user| !user.is_empty()) {
-                Some(user) => format!("{user}@{host}:{port}"),
-                None => format!("{host}:{port}"),
-            }
-        }
         // An entry leaves out what is off. Hooks that are to check and do
         // not report are named all the same: that is what a planted "off"
         // looks like.
         let unreported = seal::checks_without_reporting(content);
+        // How the login at the jump host goes is sealed with it, and `jump`
+        // says only where it is.
+        let at_jump = ["auth", "key_path"].into_iter().filter_map(|name| {
+            let value = field_text(content.get("jump")?.get(name))?;
+            (!value.is_empty()).then(|| (format!("jump.{name}"), value))
+        });
         let also = seal::PROFILE_SEALED
             .iter()
             .filter(|name| !SHOWN_ON_THEIR_OWN.contains(name))
             .filter_map(|name| {
-                let value = text(content.get(*name)).filter(|value| !value.is_empty());
+                let value = field_text(content.get(*name)).filter(|value| !value.is_empty());
                 let value = match value {
                     None if *name == "hooks" && unreported => "false".to_owned(),
                     value => value?,
                 };
                 Some(((*name).to_owned(), value))
             })
+            .chain(at_jump)
             .collect();
         Self {
-            purpose: text(content.get("purpose")),
-            target: at(content),
-            jump: content.get("jump").filter(|jump| !jump.is_null()).map(at),
-            agents: text(content.get("agents")),
+            purpose: field_text(content.get("purpose")),
+            target: place_words(content),
+            jump: content
+                .get("jump")
+                .filter(|jump| !jump.is_null())
+                .map(place_words),
+            agents: field_text(content.get("agents")),
             also,
         }
     }
@@ -4950,12 +5599,10 @@ fn unconfirmed_profiles(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
                 .filter(|name| !name.is_empty())
                 .or_else(|| value.get("host").and_then(serde_json::Value::as_str))
                 .unwrap_or_default();
-            Some(Unconfirmed::of(
-                kind,
-                read.id().to_owned(),
-                name.to_owned(),
-                value,
-            ))
+            Some(
+                Unconfirmed::of(kind, read.id().to_owned(), name.to_owned(), value)
+                    .compared(reading, seal::PROFILE_KIND),
+            )
         })
         .collect()
 }
@@ -4980,12 +5627,15 @@ fn unconfirmed_sessions(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
                 .get("session")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default();
-            Some(Unconfirmed::of(
-                SealedKind::Session,
-                read.id().to_owned(),
-                name.to_owned(),
-                value,
-            ))
+            Some(
+                Unconfirmed::of(
+                    SealedKind::Session,
+                    read.id().to_owned(),
+                    name.to_owned(),
+                    value,
+                )
+                .compared(reading, seal::SESSION_KIND),
+            )
         })
         .collect()
 }
@@ -5023,6 +5673,7 @@ impl RemovedSession {
                 id: self.id,
                 what: self.name,
                 profile: None,
+                before: SealedBefore::Unknown,
                 content: serde_json::Value::Null,
             },
         }
@@ -5115,6 +5766,8 @@ pub fn isolated_by_seal(seals: &Seals, store: &Store) -> IsolatedBySeal {
         Reading::Unsealed | Reading::Held(_) => IsolatedBySeal::default(),
         Reading::Open(_) => {
             let _ = seals.keep_contents(store, seal::SESSION_KIND);
+            // So that a change of a profile can be named from now on.
+            let _ = seals.keep_contents(store, seal::PROFILE_KIND);
             match seals.reading() {
                 reading @ Reading::Open(_) => IsolatedBySeal::Known(
                     removed_sessions(store, &reading)
@@ -5186,6 +5839,63 @@ fn unconfirmed_patterns(store: &Store, opened: &seal::Opened) -> Vec<Unconfirmed
                 &kept,
             ));
         }
+    }
+    found
+}
+
+/// The levels of panes that nobody sealed, and those of a pane that is open
+/// (`shown`: the sessions of the panes) whose seal stands while their entry
+/// is gone or says something else. A seal left behind for a session no pane
+/// shows holds nobody back and is not listed.
+fn unconfirmed_levels(
+    store: &Store,
+    reading: &Reading,
+    opened: &seal::Opened,
+    shown: &BTreeSet<SessionPlace>,
+) -> Vec<Unconfirmed> {
+    let live: Vec<(String, serde_json::Value)> = store
+        .list::<serde_json::Value>(PANE_LEVEL_KIND)
+        .map(|listing| {
+            listing
+                .live()
+                .filter_map(|entry| Some((entry.id.clone(), entry.value.clone()?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let sealed = opened.sealed_ids(PANE_LEVEL_KIND);
+    let mut found = Vec::new();
+    for (id, value) in &live {
+        // One whose seal stands for something else is named below.
+        if sealed.contains(id) {
+            continue;
+        }
+        if let Some(level) = LevelValue::read(value) {
+            found.push(
+                Unconfirmed::of(SealedKind::PaneLevel, id.clone(), level.session, value)
+                    .compared(reading, PANE_LEVEL_KIND),
+            );
+        }
+    }
+    for (id, kept) in opened.kept(PANE_LEVEL_KIND) {
+        let Some(level) = LevelValue::read(&kept) else {
+            continue;
+        };
+        let is_shown = shown.iter().any(|place| level.is_for(place));
+        let now = live
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, value)| value);
+        if !is_shown || now == Some(&kept) {
+            continue;
+        }
+        // An entry that says no level is as good as gone.
+        let now = now
+            .filter(|value| LevelValue::read(value).is_some())
+            .unwrap_or(&serde_json::Value::Null);
+        found.push(
+            Unconfirmed::of(SealedKind::PaneLevelRemoved, id, level.session, now)
+                .compared(reading, PANE_LEVEL_KIND),
+        );
     }
     found
 }
@@ -5896,34 +6606,31 @@ fn one_line(text: &str, limit: usize) -> String {
 /// How many characters of the end of a line too long to show are kept.
 const SHOWN_END: usize = 4 << 10;
 
-/// The line at the cursor as a question shows it: one line, every run of
-/// blanks one blank, and what does not show written as its code, whole up
-/// to [`MAX_SHOWN_LINE`] characters. A line longer than that is shown by its
-/// beginning and its end with a mark between that says how much is left
-/// out: what stands at the end runs too, and blanks must not push it out of
-/// sight.
+/// The line at the cursor as a question shows it: one line, and what does
+/// not show written as its code, whole up to [`MAX_SHOWN_LINE`] characters.
+/// Blanks stay as they are: the window writes a run of them as a counted
+/// mark and one that is no plain blank as its code (findings P2 and P15 of
+/// the fifth review); packed into one here, neither could be seen. A line
+/// longer than that is shown by its beginning and its end with a mark
+/// between that says how much is left out: what stands at the end runs too.
 fn shown_line(line: &str) -> String {
-    let mut packed = String::with_capacity(line.len());
+    let mut written = String::with_capacity(line.len());
     for character in line.trim().chars() {
-        if character.is_whitespace() && !breaks_line(character) {
-            if !packed.ends_with(' ') {
-                packed.push(' ');
-            }
-        } else if is_hidden(character) {
-            packed.extend(character.escape_unicode());
+        if is_hidden(character) {
+            written.extend(character.escape_unicode());
         } else {
-            packed.push(character);
+            written.push(character);
         }
     }
-    let count = packed.chars().count();
+    let count = written.chars().count();
     if count <= MAX_SHOWN_LINE {
-        return packed;
+        return written;
     }
     let mark_room = 32;
     let head = MAX_SHOWN_LINE - SHOWN_END - mark_room;
     let left_out = count - head - SHOWN_END;
-    let beginning: String = packed.chars().take(head).collect();
-    let end: String = packed.chars().skip(count - SHOWN_END).collect();
+    let beginning: String = written.chars().take(head).collect();
+    let end: String = written.chars().skip(count - SHOWN_END).collect();
     format!("{beginning} [… {left_out} more …] {end}")
 }
 

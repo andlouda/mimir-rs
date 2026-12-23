@@ -4531,6 +4531,121 @@ fn a_locked_vault_is_said_where_simple_commands_would_be_switched_on(cx: &mut Te
     assert!(said.contains("vault"), "{said}");
 }
 
+// The highest level of a pane (docs/SPEC.md, "Höchste Stufe je Pane").
+
+/// The owner tells the workspace the levels of panes as the gate says them,
+/// with every level switched on.
+fn gate_says_levels(
+    setup: &mut Setup,
+    levels: &[(u64, mimir_proto::control::Level)],
+    seals: Option<mimir_core::seal::SealState>,
+) {
+    let state = mimir_ui::ai_page::AiState {
+        levels: mimir_proto::control::Levels {
+            read: true,
+            navigate: true,
+            write: true,
+            run: true,
+        },
+        pane_levels: levels.iter().copied().collect(),
+        seals,
+        ..access_on()
+    };
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_ai_state(state, 1_766_160_000_000, cx)
+    });
+    setup.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_pane_with_a_lower_level_is_marked_in_the_header_and_the_sidebar(cx: &mut TestAppContext) {
+    use mimir_proto::control::Level;
+    let mut setup = open_two(cx);
+    // Wide enough for the tags of a header.
+    setup.cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+    redraw(&mut setup);
+    let before = row_tags(&mut setup, 2);
+
+    gate_says_levels(&mut setup, &[(2, Level::Navigate)], None);
+
+    let word = "AI up to 2 navigate".to_owned();
+    assert_eq!(row_tags(&mut setup, 2)[0], word);
+    assert_eq!(header_words(&mut setup, 2)[0], word);
+    assert!(!row_tags(&mut setup, 1).contains(&word));
+
+    // Behind "isolated", where no AI comes at all, a level says nothing.
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    assert_eq!(isolated(&mut setup), [2]);
+    assert!(!row_tags(&mut setup, 2).contains(&word));
+    assert!(!header_words(&mut setup, 2).contains(&word));
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+
+    // It goes when the gate takes the level away.
+    gate_says_levels(&mut setup, &[], None);
+    assert_eq!(row_tags(&mut setup, 2), before);
+}
+
+#[gpui::test]
+fn a_level_chosen_on_the_page_is_the_gates_to_set_and_raising_one_needs_the_open_vault(
+    cx: &mut TestAppContext,
+) {
+    use mimir_core::seal::SealState;
+    use mimir_proto::control::Level;
+    use mimir_ui::ai_page::AiPageEvent;
+    let mut setup = open_two(cx);
+    gate_says_levels(&mut setup, &[(2, Level::Navigate)], Some(SealState::Locked));
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+    let events = told(&mut setup);
+
+    // Lowering never waits for the vault.
+    press(&mut setup, "ai-pane-2-level-1");
+    assert_eq!(
+        *events.borrow(),
+        [WorkspaceEvent::Ai(AiPageEvent::PaneLevelChosen(
+            2,
+            Level::Read
+        ))]
+    );
+    // Raising does: the window says so and asks nothing.
+    press(&mut setup, "ai-pane-2-level-3");
+    assert_eq!(events.borrow().len(), 1, "the gate would refuse it");
+    let said = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| {
+            workspace.notice().map(str::to_owned)
+        })
+        .expect("the window says why");
+    assert!(said.contains("vault"), "{said}");
+}
+
+/// The gate keeps the level of a pane by the name of its session: it is told
+/// the name as soon as the window knows it, before it hears anything else of
+/// the session.
+#[gpui::test]
+fn the_session_of_a_pane_is_named_before_the_host_is_asked_about_it(cx: &mut TestAppContext) {
+    let mut setup = open_with_sessions(cx, &["pane-1"], false);
+    setup.announce(1);
+    let events = told(&mut setup);
+
+    setup.cx.dispatch_action(SplitRight);
+    setup.cx.run_until_parked();
+    let pane = setup.core.panes_opened.get();
+    setup.announce(pane);
+
+    let named = events.borrow().iter().position(|event| {
+        matches!(event, WorkspaceEvent::SessionNamed { pane: named, profile: None, .. }
+            if named.0 == pane)
+    });
+    let shown = events
+        .borrow()
+        .iter()
+        .position(|event| matches!(event, WorkspaceEvent::SessionShown { .. }));
+    assert!(named.is_some() && named < shown, "{:?}", events.borrow());
+}
+
 #[gpui::test]
 fn the_window_says_which_session_a_pane_shows_and_when_it_left_it(cx: &mut TestAppContext) {
     let mut setup = open_with_sessions(cx, &["pane-1"], false);

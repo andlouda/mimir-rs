@@ -1225,12 +1225,18 @@ pub struct PaneInfo {
 }
 
 /// What a client may do in one pane, as `Tool::ListPaneRights` tells it:
-/// numbers and a switch, no text. The levels hold for every pane alike and
-/// are told by `Tool::CurrentAccess`.
+/// numbers and a switch, no text. The switches of the levels hold for every
+/// pane and are told by `Tool::CurrentAccess`; a pane can have less.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PaneRights {
     pub pane: u64,
+    /// The highest level a client may use in this pane, where the user gave
+    /// it a lower one than 4 of its own (`docs/SPEC.md`, "Höchste Stufe je
+    /// Pane"). A level that is switched off for all panes is off here too.
+    /// Left out where the pane has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highest: Option<Level>,
     /// Simple commands of `Tool::RunCommand` run there without a question,
     /// as in [`PaneInfo::simple_commands_unasked`].
     pub simple_commands_unasked: bool,

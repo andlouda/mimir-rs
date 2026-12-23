@@ -2268,12 +2268,27 @@ fn the_rights_in_the_panes_are_numbers_and_a_switch_and_take_no_argument() {
             id: 6,
             panes: vec![PaneRights {
                 pane: 2,
+                highest: None,
                 simple_commands_unasked: true,
                 permissions: 3,
             }],
             isolated: 1,
         },
         r#"{"type":"pane_rights","id":6,"panes":[{"pane":2,"simple_commands_unasked":true,"permissions":3}],"isolated":1}"#,
+    );
+    // The highest level of a pane, where it has a lower one of its own.
+    pinned(
+        &ServerMessage::PaneRights {
+            id: 7,
+            panes: vec![PaneRights {
+                pane: 4,
+                highest: Some(Level::Read),
+                simple_commands_unasked: false,
+                permissions: 0,
+            }],
+            isolated: 0,
+        },
+        r#"{"type":"pane_rights","id":7,"panes":[{"pane":4,"highest":1,"simple_commands_unasked":false,"permissions":0}],"isolated":0}"#,
     );
     // It names no pane, asks for no rule and switches nothing.
     refused::<Tool>(r#"{"type":"list_pane_rights","pane":1}"#);

@@ -9,7 +9,9 @@
 //! menu of the pane do.
 
 use gpui::Context;
+use mimir_proto::control::Level;
 use mimir_proto::PaneId;
+use rust_i18n::t;
 
 use super::Workspace;
 use crate::ai_page::{AiPageEvent, PaneReach, PaneRow};
@@ -50,6 +52,11 @@ impl Workspace {
                     .get(&pane.0)
                     .cloned()
                     .unwrap_or_default(),
+                highest: state
+                    .pane_levels
+                    .get(&pane.0)
+                    .copied()
+                    .unwrap_or(Level::Run),
             })
             .collect()
     }
@@ -83,6 +90,27 @@ impl Workspace {
             AiPageEvent::PaneSimpleToggled(pane) => {
                 self.toggle_simple_commands_of(PaneId(*pane), cx);
                 true
+            }
+            // Raising a level gives a right: the gate refuses it while the
+            // vault is there and not open, and the window says why instead
+            // of asking. Everything else is the gate's to decide.
+            AiPageEvent::PaneLevelChosen(pane, highest) => {
+                let now = self
+                    .ai_state
+                    .pane_levels
+                    .get(pane)
+                    .copied()
+                    .unwrap_or(Level::Run);
+                let waits = self
+                    .ai_state
+                    .seals
+                    .is_some_and(mimir_core::seal::SealState::waits_for_vault);
+                let refused = waits && *highest > now;
+                if refused {
+                    self.note = Some(t!("notice.level_needs_vault", pane = *pane).into_owned());
+                    cx.notify();
+                }
+                refused
             }
             _ => false,
         }

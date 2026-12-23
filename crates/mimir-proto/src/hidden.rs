@@ -47,6 +47,39 @@ pub fn is_hidden(character: char) -> bool {
         )
 }
 
+/// Whether a character is written as its code where the user decides about
+/// a text: in the question before a call of a client, and in the list of
+/// entries to confirm. Beside what [`is_hidden`] names (finding P15 of the
+/// fifth review):
+///
+/// - blanks that are not the plain one: they show as a blank and are
+///   another character to a shell, or push what follows out of sight;
+/// - letters written from right to left (Hebrew, Arabic, Syriac, Thaana,
+///   N'Ko and the other scripts of the blocks Unicode sets aside for that
+///   direction): the text around them is laid out in another order than it
+///   is run.
+///
+/// Only for such a place. These characters are not hidden: a file or a
+/// pane may well be named with them, and a place that refuses or drops
+/// what does not show ([`is_hidden`]) must neither refuse nor drop them.
+pub fn misleads(character: char) -> bool {
+    is_hidden(character)
+        || matches!(
+            u32::from(character),
+            // No-break space, Ogham space mark, the spaces of fixed width,
+            // narrow no-break space, mathematical space, blank Braille
+            // pattern, ideographic space.
+            0x00A0 | 0x1680 | 0x2000..=0x200A | 0x202F | 0x205F | 0x2800 | 0x3000
+            // From Hebrew to the second block of Arabic letters.
+            | 0x0590..=0x08FF
+            // The presentation forms of Hebrew and Arabic.
+            | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE
+            // Old scripts written from right to left, and those of today
+            // beyond the first plane (Adlam, Arabic mathematics).
+            | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF
+        )
+}
+
 /// Whether a character only chooses between the picture and the plain form
 /// of the emoji before it (U+FE0E, U+FE0F). [`is_hidden`] holds for both.
 /// Agents write them all the time: a place that marks every hidden character

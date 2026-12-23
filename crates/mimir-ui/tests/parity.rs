@@ -750,6 +750,7 @@ fn the_switches_at_a_pane_on_the_page_ai_are_the_users_alone() {
     for event in [
         AiPageEvent::PaneSimpleToggled(1),
         AiPageEvent::PanePermissionsTaken(1),
+        AiPageEvent::PaneLevelChosen(1, mimir_proto::control::Level::Read),
     ] {
         assert!(matches!(
             parity(triggers::ai_page_event(&event)),

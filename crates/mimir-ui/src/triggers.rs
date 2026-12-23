@@ -954,6 +954,7 @@ const ALL: &[Trigger] = &[
     ),
     entry("event:AiPageEvent.PaneSimpleToggled", RIGHTS),
     entry("event:AiPageEvent.PanePermissionsTaken", RIGHTS),
+    entry("event:AiPageEvent.PaneLevelChosen", RIGHTS),
     entry("event:AiPageEvent.DeveloperChanged", RIGHTS),
     // Seals over rights entries: confirming one grants a right, so no
     // client may (docs/SPEC.md, "Siegel über Einträge").
@@ -1407,6 +1408,7 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
             on_list!("event:AiPageEvent.PaneIsolationToggled")
         }
         AiPageEvent::PaneSimpleToggled(_) => on_list!("event:AiPageEvent.PaneSimpleToggled"),
+        AiPageEvent::PaneLevelChosen(_, _) => on_list!("event:AiPageEvent.PaneLevelChosen"),
         AiPageEvent::PanePermissionsTaken(_) => {
             on_list!("event:AiPageEvent.PanePermissionsTaken")
         }
