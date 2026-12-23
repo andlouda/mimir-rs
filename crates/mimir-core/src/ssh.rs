@@ -17,7 +17,6 @@
 //! terminal goes to `ssh` and nowhere else.
 
 use std::ffi::OsString;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -716,9 +715,13 @@ fn broken() -> HostError {
 pub struct SshHost {
     profile: SshProfile,
     client: SshClient,
-    /// The socket of the first shared connection; those of the others are
-    /// named after it.
+    /// The socket of the first shared connection; those of the others have
+    /// their number and an end of their own ([`numbered`]).
     socket: String,
+    /// What the names of the sockets are made from: the way of the profile
+    /// and the random part of this run ([`way_digest`]). Never written or
+    /// shown: whoever has it knows the names that come.
+    how: [u8; 32],
     /// How many sessions that stay each shared connection carries, and
     /// how many one may carry.
     carriers: Arc<std::sync::Mutex<Carriers>>,
@@ -903,33 +906,41 @@ impl SshHost {
         };
         // The name of the socket says which profile it belongs to and how
         // that profile connects: a profile that was changed does not find
-        // the connection that was made before the change.
-        let mut how = std::collections::hash_map::DefaultHasher::new();
-        (
-            &profile.id,
-            &profile.host,
-            profile.port,
-            &profile.user,
-            format!("{:?}", profile.auth),
-            &profile.key_path,
-            // The way there belongs to how: another jump host, another
-            // connection.
-            &jump,
-        )
-            .hash(&mut how);
-        // So does a key of Mimir's: a connection made with another key, or
-        // without one, is not this profile's. Only hashed where there is
-        // one, so that the connections of every other profile keep the
-        // names they had.
-        if !profile.login.is_default() {
-            format!("{:?}", profile.login).hash(&mut how);
-        }
+        // the connection that was made before the change. The random part of
+        // this run is in it, so that nobody can know a name before its
+        // connection stands: a connection that stands is used without a
+        // question (finding Q10 of the sixth review).
+        let Some(run) = run_part() else {
+            return Err(invalid(
+                "the system gives no random bytes for the name of the connection",
+            ));
+        };
+        let how = way_digest(
+            run,
+            // As `Debug` writes it: every text quoted, so that no two ways
+            // read alike.
+            &format!(
+                "{:?}",
+                (
+                    &profile.id,
+                    &profile.host,
+                    profile.port,
+                    &profile.user,
+                    &profile.auth,
+                    &profile.key_path,
+                    // The way there belongs to how: another jump host,
+                    // another connection. So does a key of Mimir's.
+                    &jump,
+                    &profile.login,
+                )
+            ),
+        );
         // Short, because `ssh` takes only a short path: the start of the id
         // for whoever looks into the directory, then the number that
         // tells the connections of one host apart, the rest is in the
         // hash. The name is as long for every connection.
         let start: String = profile.id.chars().take(14).collect();
-        let name = format!("{start}00-{:016x}", how.finish());
+        let name = format!("{start}{}", numbered(&how, 0));
         let socket = option_path(&client.control_directory.join(name))?;
         if socket.len() > MAX_SOCKET_PATH {
             return Err(invalid(format!(
@@ -948,6 +959,7 @@ impl SshHost {
             profile,
             client,
             socket,
+            how,
             carriers: Arc::new(std::sync::Mutex::new(Carriers {
                 taken: Vec::new(),
                 limit: PANES_PER_CONNECTION,
@@ -1373,14 +1385,15 @@ impl SshHost {
         &self.socket
     }
 
-    /// The socket of one of the shared connections of this host: the
-    /// name of the first with the number of this one in it.
+    /// The socket of one of the shared connections of this host: named as
+    /// the first is, with the number of this one and an end of its own.
+    /// Whoever sees the socket of one does not know that of the next.
     fn socket_of(&self, carrier: usize) -> String {
-        // The two digits stand before the dash and the sixteen of the hash.
-        let digits = self.socket.len().saturating_sub(19);
-        let (before, rest) = self.socket.split_at(digits);
-        match rest.get(2..) {
-            Some(after) if carrier < MAX_CONNECTIONS => format!("{before}{carrier:02}{after}"),
+        let end = self.socket.len().saturating_sub(NUMBERED_LENGTH);
+        match self.socket.get(..end) {
+            Some(before) if carrier < MAX_CONNECTIONS => {
+                format!("{before}{}", numbered(&self.how, carrier))
+            }
             _ => self.socket.clone(),
         }
     }
@@ -3447,6 +3460,55 @@ impl AcceptedRecord {
     }
 }
 
+/// The random part of this run in the names of the sockets of shared
+/// connections, kept in memory alone and the same for every host of the
+/// process: a profile that is changed and changed back finds its connection
+/// (`crate::retired_hosts`). `None` if the system gives no random bytes;
+/// nothing predictable takes their place.
+fn run_part() -> Option<&'static [u8; 32]> {
+    use std::io::Read as _;
+    static RUN: std::sync::OnceLock<Option<[u8; 32]>> = std::sync::OnceLock::new();
+    RUN.get_or_init(|| {
+        let mut bytes = [0_u8; 32];
+        let mut random = std::fs::File::open("/dev/urandom").ok()?;
+        random.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    })
+    .as_ref()
+}
+
+/// What the names of the sockets of one way to a host are made from in one
+/// run.
+fn way_digest(run: &[u8; 32], way: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::new()
+        .chain_update(run)
+        .chain_update(way.as_bytes())
+        .finalize()
+        .into()
+}
+
+/// How many bytes [`numbered`] has.
+const NUMBERED_LENGTH: usize = 2 + 1 + 16;
+
+/// The end of the name of the socket of one shared connection: its number in
+/// two digits, a dash and sixteen digits that follow from the way and the
+/// number.
+fn numbered(how: &[u8; 32], carrier: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let number = format!("{carrier:02}");
+    let digest = Sha256::new()
+        .chain_update(how)
+        .chain_update(number.as_bytes())
+        .finalize();
+    let end: String = digest
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{number}-{end}")
+}
+
 fn invalid(message: impl Into<String>) -> HostError {
     HostError::Invalid(message.into())
 }
@@ -4690,17 +4752,51 @@ mod tests {
         });
         let (first, second, last) = (host.socket_of(0), host.socket_of(1), host.socket_of(99));
         assert_eq!(first, host.socket);
-        assert!(
-            first.ends_with(&format!("00-{}", &first[first.len() - 16..])),
-            "{first}"
-        );
-        assert_eq!(second, first.replacen("00-", "01-", 1));
-        assert_eq!(last, first.replacen("00-", "99-", 1));
         assert_eq!(first.len(), second.len());
         assert_eq!(first.len(), last.len());
         // The start of the id is still there for whoever looks into the
-        // directory.
-        assert!(first.contains("/0123456789abcd00-"), "{first}");
+        // directory, with the number behind it.
+        for (socket, number) in [(&first, "00-"), (&second, "01-"), (&last, "99-")] {
+            let start = format!("/0123456789abcd{number}");
+            assert!(socket.contains(&start), "{socket}");
+        }
+        // The name of one does not say the name of the next.
+        let end = |socket: &str| socket[socket.len() - 16..].to_owned();
+        assert_ne!(end(&first), end(&second));
+        assert_ne!(end(&first), end(&last));
+    }
+
+    /// Finding Q10 of the sixth review: a connection that stands is used
+    /// without a question, so nobody may know its name before it stands. The
+    /// name follows from the profile and from what this run drew by lot;
+    /// within a run the same way has the same name.
+    ///
+    /// On the old code the name followed from the profile alone, which any
+    /// process of the user can read, so that an `ssh -M -S <name>` to another
+    /// host got the next pane of the profile.
+    #[test]
+    fn the_name_of_a_connection_cannot_be_known_from_its_profile() {
+        let jump = |host: &str| SshJump {
+            host: host.to_owned(),
+            port: 22,
+            user: String::new(),
+            auth: SshAuth::Agent,
+            key_path: String::new(),
+        };
+        let host = behind_a_jump_host(jump("bastion.invalid"));
+        let again = behind_a_jump_host(jump("bastion.invalid"));
+        assert_eq!(host.connection_name(), again.connection_name());
+        let other = behind_a_jump_host(jump("other.invalid"));
+        assert_ne!(host.connection_name(), other.connection_name());
+
+        // Another run, the same way: another name.
+        let (one, two) = (way_digest(&[1; 32], "way"), way_digest(&[2; 32], "way"));
+        assert_ne!(numbered(&one, 0), numbered(&two, 0));
+        assert_eq!(numbered(&one, 0).len(), NUMBERED_LENGTH);
+        // And this run did draw one.
+        let run = run_part().expect("random bytes");
+        assert_ne!(run, &[0; 32]);
+        assert_eq!(run_part(), Some(run));
     }
 
     #[test]
