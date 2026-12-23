@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use mimir_core::known_hosts::{import_file, merge, ImportError, Report, MAX_FILE_BYTES};
+use mimir_core::known_hosts::{
+    import_file, merge, merge_against, ImportError, Report, MAX_FILE_BYTES,
+};
 use mimir_core::ssh::SshClient;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::{ErrorCode, Request, Response};
@@ -276,6 +278,24 @@ fn a_name_hashed_by_ssh_keygen_is_found_by_its_plain_name() {
 
     assert_eq!(added, Vec::<String>::new());
     assert_eq!(report.conflicts, names(&["[10.0.0.6]:2222"]));
+
+    // The same line in the user's own file, which `ssh` hashes with
+    // `HashKnownHosts yes`: the plain name of the old file is found in it.
+    // With another key, a conflict.
+    let old = format!("[10.0.0.6]:2222 ssh-ed25519 {}\n", ed25519(2));
+    let (added, report) = merge_against("", &[&hashed_by_openssh], &old);
+    assert_eq!(added, Vec::<String>::new());
+    assert_eq!(report.conflicts, names(&["[10.0.0.6]:2222"]));
+    // With this key, known and not written again; no false conflict.
+    let old = format!("[10.0.0.6]:2222 ssh-ed25519 {}\n", ed25519(1));
+    let (added, report) = merge_against("", &[&hashed_by_openssh], &old);
+    assert_eq!(added, Vec::<String>::new());
+    assert_eq!(report.known, 1, "{report:?}");
+    assert!(report.conflicts.is_empty(), "{report:?}");
+    // The same host on port 22 is another name for `ssh`: taken.
+    let old = format!("10.0.0.6 ssh-ed25519 {}\n", ed25519(2));
+    let (added, report) = merge_against("", &[&hashed_by_openssh], &old);
+    assert_eq!(added.len(), 1, "{report:?}");
 }
 
 /// The file of the old Mimir and the place of Mimir's own file, in a

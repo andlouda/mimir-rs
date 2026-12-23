@@ -34,7 +34,10 @@
 //!   whose names and key are all there already is counted as known.
 //!   Hashed names are compared by computing the hash of the plain names
 //!   (HMAC-SHA1, as OpenSSH does; `docs/BLOCKED.md`, "Gehashte Einträge in
-//!   `known_hosts` importieren?").
+//!   `known_hosts` importieren?"), so a user with `HashKnownHosts yes`
+//!   sees a conflict only where there is one. A hashed name in those files
+//!   that Mimir cannot read is a conflict for every host, unless the files
+//!   have this very key for it (decision of 23 December 2026).
 
 use std::collections::BTreeSet;
 use std::fs::{DirBuilder, File, OpenOptions};
@@ -412,6 +415,15 @@ fn hmac_sha1(key: &[u8], message: &[u8]) -> [u8; 20] {
     outer.digest().bytes()
 }
 
+/// Whether the hashed name `salt`, `hash` is the plain name `name`. The
+/// one place where a plain name is compared with a hashed one: `name` is
+/// hashed byte for byte as it is given, in the form `ssh` looks it up
+/// (small letters, `[host]:port` for a port other than 22; see
+/// [`says_of_name`]). Tested against RFC 2202 and a line `ssh` wrote.
+fn hashes_to(salt: &[u8], hash: &[u8; 20], name: &str) -> bool {
+    hmac_sha1(salt, name.as_bytes()) == *hash
+}
+
 /// What two entries have in common by their names.
 enum Overlap {
     None,
@@ -425,7 +437,7 @@ enum Overlap {
 fn hashed_names(salt: &[u8], hash: &[u8; 20], names: &[String]) -> Overlap {
     let found: Vec<String> = names
         .iter()
-        .filter(|name| hmac_sha1(salt, name.as_bytes()) == *hash)
+        .filter(|name| hashes_to(salt, hash, name))
         .cloned()
         .collect();
     if found.is_empty() {
@@ -487,9 +499,15 @@ pub fn merge(own: &str, old: &str) -> (Vec<String>, Report) {
 enum Word {
     /// A hashed name (`|1|salt|hash`).
     Hashed { salt: Vec<u8>, hash: [u8; 20] },
-    /// A field that starts with `|` and that OpenSSH cannot read as a
-    /// hashed name either: it matches no host, for `ssh` as here.
-    NoHost,
+    /// A field that starts with `|` and that Mimir cannot read as a
+    /// hashed name: bad Base64, Base64 that is not canonical, a salt or a
+    /// hash that is not 20 bytes, a magic other than `|1|`. OpenSSH skips
+    /// such a line as invalid (`hostkeys_foreach_file`, "bad host hash"),
+    /// but Mimir cannot tell what the user meant by it, so it says
+    /// [`Says::CannotTell`] of every host: no key is trusted because a
+    /// line could not be read (`docs/SPEC.md`, finding M3; decision of
+    /// 23 December 2026).
+    Unreadable,
     /// A name or a pattern (`*`, `?`) in small letters; `negated` after
     /// a `!`. A plain name is a pattern without a wildcard.
     Pattern { pattern: String, negated: bool },
@@ -513,7 +531,7 @@ fn read_words(field: &str) -> Vec<Word> {
     if field.starts_with('|') {
         return vec![match hashed_name(field) {
             Some((salt, hash)) => Word::Hashed { salt, hash },
-            None => Word::NoHost,
+            None => Word::Unreadable,
         }];
     }
     field
@@ -611,18 +629,27 @@ enum Says {
     /// The line names this host after a `!`: it is not for it.
     Excludes,
     /// Mimir cannot tell whether the line is for this host: a pattern or
-    /// another salt against a hashed name of the old file. Never read as
+    /// another salt against a hashed name of the old file, or a hashed
+    /// name Mimir cannot read ([`Word::Unreadable`]). Never read as
     /// [`Says::Nothing`].
     CannotTell,
 }
 
 /// What the words of a line say of the plain name `name`.
+///
+/// `name` is in small letters and in the form `ssh` looks a host up in a
+/// file of known hosts (`host` for port 22, `[host]:port` otherwise;
+/// [`read_name`]). A hashed word matches if the HMAC-SHA1 of exactly
+/// those bytes under its salt is its hash: that is what `ssh` writes with
+/// `HashKnownHosts yes` and what `ssh-keygen -H` makes of a plain name
+/// (OpenSSH `host_hash` over the name `put_host_port` gives; `ssh` lowers
+/// the host name before it looks it up).
 fn says_of_name(words: &[Word], name: &str) -> Says {
-    let (mut matched, mut excluded) = (false, false);
+    let (mut matched, mut excluded, mut unsure) = (false, false, false);
     for word in words {
         match word {
-            Word::Hashed { salt, hash } => matched |= hmac_sha1(salt, name.as_bytes()) == *hash,
-            Word::NoHost => {}
+            Word::Hashed { salt, hash } => matched |= hashes_to(salt, hash, name),
+            Word::Unreadable => unsure = true,
             Word::Pattern { pattern, negated } => {
                 if pattern_matches(pattern.as_bytes(), name.as_bytes()) {
                     if *negated {
@@ -636,6 +663,8 @@ fn says_of_name(words: &[Word], name: &str) -> Says {
     }
     if excluded {
         Says::Excludes
+    } else if unsure {
+        Says::CannotTell
     } else if matched {
         Says::Matches
     } else {
@@ -661,11 +690,11 @@ fn says_of_hashed(words: &[Word], salt: &[u8], hash: &[u8; 20]) -> (Says, Option
                     unsure = true;
                 }
             }
-            Word::NoHost => {}
+            Word::Unreadable => unsure = true,
             Word::Pattern { pattern, negated } => {
                 if pattern.contains(['*', '?']) {
                     unsure = true;
-                } else if hmac_sha1(salt, pattern.as_bytes()) == *hash {
+                } else if hashes_to(salt, hash, pattern) {
                     plain = Some(pattern.clone());
                     if *negated {
                         excluded = true;
@@ -1349,6 +1378,230 @@ mod tests {
         let (added, report) = merge_against("", &[&users], &old);
         assert!(added.is_empty());
         assert_eq!(report.known, 1, "{report:?}");
+    }
+
+    /// Bytes from hex digits, for the published vectors below.
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn hmac_sha1_gives_the_digests_of_rfc_2202() {
+        // RFC 2202, section 3, test cases 1, 2, 3, 6 and 7 (the same
+        // vectors stand in PyCryptodome, `SelfTest/Hash/test_HMAC.py`).
+        // Cases 6 and 7 have a key longer than a block, which is hashed
+        // first. Every other test of hashed names here makes its hashes
+        // with this same function; these anchor it to the standard.
+        let long_key = [0xaa; 80];
+        let cases: [(&[u8], &[u8], &str); 5] = [
+            (
+                &[0x0b; 20],
+                b"Hi There",
+                "b617318655057264e28bc0b6fb378c8ef146be00",
+            ),
+            (
+                b"Jefe",
+                b"what do ya want for nothing?",
+                "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79",
+            ),
+            (
+                &[0xaa; 20],
+                &[0xdd; 50],
+                "125d7342b9ac11cd91a39af48aa17b4f63f175d3",
+            ),
+            (
+                &long_key,
+                b"Test Using Larger Than Block-Size Key - Hash Key First",
+                "aa4ae5e15272d00e95705637ce8a3b55ed402112",
+            ),
+            (
+                &long_key,
+                b"Test Using Larger Than Block-Size Key and Larger Than One Block-Size Data",
+                "e8e99d0f45237d786d6bbaa7965c7808bbff1a91",
+            ),
+        ];
+        for (key, data, digest) in cases {
+            assert_eq!(hmac_sha1(key, data).to_vec(), hex(digest), "{digest}");
+        }
+    }
+
+    /// `example.com` (port 22) hashed as `ssh` writes it with
+    /// `HashKnownHosts yes`, and the key it stands with: a line from the
+    /// tests of russh 0.66.2 (`src/keys/known_hosts.rs`,
+    /// `test_check_known_hosts`, which checks it with HMAC-SHA1 under its
+    /// default feature `hash-sha1`). Published test data, nobody's host.
+    const HASHED_EXAMPLE_COM: &str = "|1|O33ESRMWPVkMYIwJ1Uw+n877jTo=|nuuC5vEqXlEZ/8BXQR7m619W6Ak=";
+    const EXAMPLE_COM_KEY: &str =
+        "AAAAC3NzaC1lZDI1NTE5AAAAILIG2T/B0l0gaqj3puu510tu9N1OkQ4znY3LYuEm5zCF"; // gitleaks:allow (test dummy, not a key)
+
+    /// `[example.com]:2222` hashed as `ssh-keygen -H` hashes it.
+    /// Made by the lead with `ssh-keygen -H` (OpenSSH 9.2p1, Debian 12) from
+    /// a file holding `[example.com]:2222 ssh-ed25519 AAAA…` with the key
+    /// above, 23 December 2026: the first field of the line it wrote. No
+    /// published vector for a name with a port was found offline.
+    const HASHED_EXAMPLE_COM_2222: &str =
+        "|1|FDJepJiarO1aRCDvcMYPGEZrXZc=|cHOrKF/AKYZ9Mo0HIwAq7usLlZM=";
+
+    #[test]
+    fn a_name_hashed_by_ssh_is_that_name_in_small_letters_and_nothing_else() {
+        let (salt, hash) = hashed_name(HASHED_EXAMPLE_COM).expect("a hashed name OpenSSH reads");
+        assert!(hashes_to(&salt, &hash, "example.com"));
+        // `ssh` looks up small letters and `[host]:port` for another port.
+        for other in [
+            "Example.com",
+            "example.com.",
+            "[example.com]:22",
+            "[example.com]:2222",
+        ] {
+            assert!(!hashes_to(&salt, &hash, other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_users_file_of_only_hashed_lines_is_compared_by_its_hashes() {
+        // `HashKnownHosts yes` (Debian sets it for every user): the user's
+        // file has no plain name at all.
+        let users = format!("{HASHED_EXAMPLE_COM} ssh-ed25519 {EXAMPLE_COM_KEY}\n");
+        // The key the user's file has for the host: known, not written
+        // again, no conflict. Capitals in the old file are the same host.
+        for name in ["example.com", "Example.COM"] {
+            let old = format!("{name} ssh-ed25519 {EXAMPLE_COM_KEY}\n");
+            let (added, report) = merge_against("", &[&users], &old);
+            assert!(added.is_empty(), "{added:?}");
+            assert_eq!(report.known, 1, "{name}: {report:?}");
+            assert!(report.conflicts.is_empty(), "{name}: {report:?}");
+        }
+        // Another key for the host, of the same kind or another: a
+        // conflict, not taken.
+        for key in [
+            format!("ssh-ed25519 {}", ed25519(40)),
+            format!("ecdsa-sha2-nistp256 {}", ecdsa(41)),
+        ] {
+            let old = format!("example.com {key}\n");
+            let (added, report) = merge_against("", &[&users], &old);
+            assert!(added.is_empty(), "{added:?}");
+            assert_eq!(
+                report.conflicts,
+                BTreeSet::from(["example.com".to_owned()]),
+                "{key}"
+            );
+        }
+        // Another host, and the same host on another port: the hashed line
+        // says nothing of them.
+        let old = format!(
+            "other.example ssh-ed25519 {}\n[example.com]:2222 ssh-ed25519 {}\n",
+            ed25519(42),
+            ed25519(43)
+        );
+        let (added, report) = merge_against("", &[&users], &old);
+        assert_eq!(added.len(), 2, "{report:?}");
+        assert!(report.conflicts.is_empty(), "{report:?}");
+        // The same hashed line in the old file is known; with a plain line
+        // of another key in the user's file it is a conflict named by it.
+        let old = format!("{HASHED_EXAMPLE_COM} ssh-ed25519 {EXAMPLE_COM_KEY}\n");
+        let (added, report) = merge_against("", &[&users], &old);
+        assert!(added.is_empty());
+        assert_eq!(report.known, 1, "{report:?}");
+        let plain = format!("example.com ssh-ed25519 {}\n", ed25519(44));
+        let (added, report) = merge_against("", &[&plain], &old);
+        assert!(added.is_empty());
+        assert_eq!(report.conflicts, BTreeSet::from(["example.com".to_owned()]));
+    }
+
+    #[test]
+    fn a_hashed_line_for_a_host_and_port_is_that_name_only() {
+        // Made with the function RFC 2202 anchors, over the name as `ssh`
+        // looks it up for port 2222.
+        let users = format!(
+            "{} ssh-ed25519 {}\n",
+            hashed("[build.example]:2222", 45),
+            ed25519(46)
+        );
+        let old = format!("[build.example]:2222 ssh-ed25519 {}\n", ed25519(47));
+        let (added, report) = merge_against("", &[&users], &old);
+        assert!(added.is_empty());
+        assert_eq!(
+            report.conflicts,
+            BTreeSet::from(["[build.example]:2222".to_owned()])
+        );
+        let old = format!("[build.example]:2222 ssh-ed25519 {}\n", ed25519(46));
+        let (_, report) = merge_against("", &[&users], &old);
+        assert_eq!(report.known, 1, "{report:?}");
+        // Port 22 and another port are other names.
+        let old = format!(
+            "build.example ssh-ed25519 {}\n[build.example]:2200 ssh-ed25519 {}\n",
+            ed25519(47),
+            ed25519(48)
+        );
+        let (added, report) = merge_against("", &[&users], &old);
+        assert_eq!(added.len(), 2, "{report:?}");
+    }
+
+    #[test]
+    fn a_name_with_a_port_hashed_by_ssh_keygen_is_that_name_and_port() {
+        let (salt, hash) =
+            hashed_name(HASHED_EXAMPLE_COM_2222).expect("a hashed name as ssh-keygen writes it");
+        assert!(hashes_to(&salt, &hash, "[example.com]:2222"));
+        for other in ["example.com", "example.com:2222", "[example.com]:22"] {
+            assert!(!hashes_to(&salt, &hash, other), "{other}");
+        }
+        let users = format!("{HASHED_EXAMPLE_COM_2222} ssh-ed25519 {EXAMPLE_COM_KEY}\n");
+        let old = format!("[example.com]:2222 ssh-ed25519 {}\n", ed25519(49));
+        let (added, report) = merge_against("", &[&users], &old);
+        assert!(added.is_empty());
+        assert_eq!(
+            report.conflicts,
+            BTreeSet::from(["[example.com]:2222".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_hashed_name_mimir_cannot_read_in_the_users_file_is_a_conflict() {
+        // Before, such a line named no host (as `ssh`, which skips it as a
+        // bad host hash), and the old key was taken beside it, although
+        // Mimir could not tell for which host the user had written it.
+        let old = format!("build.example ssh-ed25519 {}\n", ed25519(50));
+        let salt = STANDARD.encode([51u8; 20]);
+        let hash = STANDARD.encode([52u8; 20]);
+        let short = STANDARD.encode([53u8; 19]);
+        let unpadded = salt.trim_end_matches('=').to_owned();
+        let unreadable = [
+            format!("|1|{short}|{hash}"),
+            format!("|1|{salt}|{short}"),
+            format!("|1|not*base64|{hash}"),
+            format!("|1|{unpadded}|{hash}"),
+            format!("|2|{salt}|{hash}"),
+            format!("|1|{salt}"),
+        ];
+        for names in &unreadable {
+            let users = format!("{names} ssh-ed25519 {}\n", ed25519(54));
+            conflicts_with(&users, &old);
+        }
+        // A hashed line of the old file against it, likewise.
+        let old_hashed = format!(
+            "{} ssh-ed25519 {}\n",
+            hashed("build.example", 55),
+            ed25519(50)
+        );
+        let users = format!("{} ssh-ed25519 {}\n", unreadable[0], ed25519(54));
+        let (added, report) = merge_against("", &[&users], &old_hashed);
+        assert!(added.is_empty());
+        assert_eq!(report.conflicts_hashed, 1, "{report:?}");
+        // With this very key for the host in the files, the line is known:
+        // a broken line hides no key that is there.
+        let users = format!(
+            "{} ssh-ed25519 {}\nbuild.example ssh-ed25519 {}\n",
+            unreadable[0],
+            ed25519(54),
+            ed25519(50)
+        );
+        let (added, report) = merge_against("", &[&users], &old);
+        assert!(added.is_empty());
+        assert_eq!(report.known, 1, "{report:?}");
+        assert!(report.conflicts.is_empty(), "{report:?}");
     }
 
     #[test]
