@@ -348,3 +348,36 @@ async fn a_core_without_a_keyring_says_so_and_keeps_nothing_of_a_profile_that_na
     assert!(!in_vault(&place, &b));
     core.stop().await;
 }
+
+/// A profile whose seal cannot be checked is read restrictively, and names
+/// no source for sure (finding N1 of the fourth review). Deleting it still
+/// takes its secret along, wherever that is. Seen failing by mutation: with
+/// only the source of the restricted reading, the keyring kept the secret.
+#[tokio::test]
+async fn a_profile_deleted_while_the_vault_is_locked_leaves_no_secret_in_the_keyring() {
+    let directory = tempfile::tempdir().unwrap();
+    let (data, place) = (
+        directory.path().join("data"),
+        directory.path().join("vault"),
+    );
+    let stand_in = StandIn::new();
+    let core = start(&data, &place, Some(stand_in.clone()));
+    let set_up = Request::SetUpVault {
+        master: SecretText::new(MASTER.to_owned()),
+    };
+    assert_eq!(ask(&core, set_up).await, Response::Done);
+    let kept = saved(&core, Some("keyring")).await;
+    assert_eq!(
+        ask(&core, store(&kept, IN_THE_KEYRING)).await,
+        Response::Done
+    );
+    assert!(stand_in.holds(&login_of(&kept)).is_some());
+
+    assert_eq!(ask(&core, Request::LockVault {}).await, Response::Done);
+    let delete = Request::DeleteProfile {
+        id: kept.id.clone(),
+    };
+    assert_eq!(ask(&core, delete).await, Response::Done);
+    assert_eq!(stand_in.holds(&login_of(&kept)), None);
+    core.stop().await;
+}

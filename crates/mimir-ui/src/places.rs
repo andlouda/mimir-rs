@@ -233,6 +233,10 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
         PlaceKind::DeveloperMode,
         kept(mimir_core::access::DEVELOPER_KIND),
     );
+    place(
+        PlaceKind::AwaitsConfirmation,
+        kept(mimir_core::seal::HELD_KIND),
+    );
     place(PlaceKind::RecordLevel, kept(mimir_core::record::LEVEL_KIND));
     place(PlaceKind::Device, kept("device"));
     place(

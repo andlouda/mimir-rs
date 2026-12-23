@@ -288,7 +288,9 @@ enum Envelope {
     /// A profile was read from the disk for a pane on its host; the core
     /// goes on with it where it left the request.
     OpenOnHost {
-        profile: Box<SshProfile>,
+        /// The profile as the use takes it: restricted where its seal does
+        /// not count (`crate::profiles::ProfileUse`).
+        profile: Box<crate::profiles::ProfileUse>,
         /// A session of the profile that the pane takes up, and whether the
         /// core remembers it: one it remembers is made anew if the host
         /// has lost it, any other has to be there.
@@ -715,6 +717,9 @@ impl Core {
             .map_or_else(crate::seal::Seals::none, |vault| {
                 crate::seal::Seals::of_vault_seen(vault, vault_seen.clone())
             });
+        if let Some(store) = &store {
+            seals.load_held(store);
+        }
         if vault.is_some() {
             crate::seal::use_for_process(seals.clone());
         }
@@ -756,6 +761,7 @@ impl Core {
             key,
             back: envelopes.downgrade(),
             ssh_hosts: HashMap::new(),
+            profile_vouches: HashMap::new(),
             retired: Vec::new(),
             pane_hosts: HashMap::new(),
             profiles: Profiles::open(options.data.as_deref()).sealed_by(seals.clone()),
@@ -1003,7 +1009,8 @@ fn markers_after_opening(markers: &crate::vault_marker::VaultMarkers, vault: Opt
 /// The user said in the window that the missing vault is gone (finding
 /// H5): only while it is missing. The markers go first; if one cannot be
 /// removed, nothing else changes and the core says so. Then the vault ends
-/// as when the user deletes it in the window: entries count as stored, the
+/// as when the user deletes it in the window, but every rights entry of now
+/// waits for the user's confirmation (`Seals::hold`); the
 /// record is plain again and what was sealed with the vault goes (no key
 /// opens it now). Written into the log of hooks (`vault_gone_confirmed`,
 /// nothing beside it). No tool of the control interface asks for this.
@@ -1014,9 +1021,34 @@ fn confirm_vault_gone(
     seals: &crate::seal::Seals,
     record: Option<&RecordStore>,
     log: Option<&AuditLog>,
+    store: Option<&Arc<crate::store::Store>>,
 ) -> Response {
     if !vault_missing(vault, seen) {
         return error(ErrorCode::Invalid, "no vault is missing");
+    }
+    // In the log first, or it does not happen.
+    let logged = log.is_some_and(|log| {
+        log.record(&crate::vault_lock::vault_entry(VAULT_GONE))
+            .is_ok()
+    });
+    if !logged {
+        return error(
+            ErrorCode::Unavailable,
+            "the log could not be written, so nothing was changed",
+        );
+    }
+    // What stands in the store now counted for nothing without its vault,
+    // and may have been planted for this moment: it waits for the user's
+    // confirmation on the page "AI" (finding N6 of the fourth review).
+    let waiting = store.map(|store| (store, seals.not_counting(store)));
+    let held = waiting
+        .is_none_or(|(store, entries)| entries.is_some_and(|entries| seals.hold(store, entries)));
+    if !held {
+        return error(
+            ErrorCode::Unavailable,
+            "the stored entries could not be put aside for your confirmation, so nothing was \
+             changed",
+        );
     }
     if let Err(failure) = markers.remove() {
         return error(
@@ -1033,9 +1065,6 @@ fn confirm_vault_gone(
     seen.ended();
     if let Some(record) = record {
         let _ = record.vault_ended();
-    }
-    if let Some(log) = log {
-        let _ = log.record(&crate::vault_lock::vault_entry(VAULT_GONE));
     }
     Response::Done
 }
@@ -1069,6 +1098,10 @@ struct State {
     /// The hosts that panes were opened on, by the id of their profile,
     /// each with the profile it was made from.
     ssh_hosts: HashMap<String, (SshProfile, Arc<SshHost>)>,
+    /// What vouches, by profile, for the profile a host of `ssh_hosts` was
+    /// last opened with, when a stored secret or key is handed out for its
+    /// login (`crate::profiles::Vouch`).
+    profile_vouches: HashMap<String, crate::profiles::Vouch>,
     /// Hosts whose profile has changed since. Their connections are ended
     /// with the others.
     retired: Vec<Arc<SshHost>>,
@@ -1952,15 +1985,34 @@ impl State {
                 }
                 let profiles = self.profiles.clone();
                 tokio::spawn(async move {
-                    let saved = tokio::task::spawn_blocking(move || profiles.save(&profile))
-                        .await
-                        .unwrap_or_else(|_| {
-                            error(
-                                ErrorCode::Unavailable,
-                                "the work on the stored data did not finish",
-                            )
-                        });
-                    if let (Response::ProfileSaved { profile }, Some(host)) = (&saved, host) {
+                    // The host that is connected gets what a use of the
+                    // profile reads, never the entry as it was saved: a
+                    // save beside a change by hand is not sealed, and what
+                    // it carries counts for nothing here either.
+                    let (saved, used) = tokio::task::spawn_blocking(move || {
+                        let saved = profiles.save(&profile);
+                        let used = match &saved {
+                            Response::ProfileSaved { profile } => Some(
+                                profiles
+                                    .get(&profile.id)
+                                    .map(crate::profiles::ProfileUse::into_profile)
+                                    .unwrap_or_else(|_| {
+                                        crate::profiles::restricted((**profile).clone())
+                                    }),
+                            ),
+                            _ => None,
+                        };
+                        (saved, used)
+                    })
+                    .await
+                    .unwrap_or_else(|_| {
+                        let failed = error(
+                            ErrorCode::Unavailable,
+                            "the work on the stored data did not finish",
+                        );
+                        (failed, None)
+                    });
+                    if let (Some(profile), Some(host)) = (used, host) {
                         // Whether the hooks also check is what the next
                         // plan writes and what the window is told.
                         host.switch_check(profile.hooks_check);
@@ -1991,17 +2043,17 @@ impl State {
                 let profiles = self.profiles.clone();
                 let sources = self.sources.clone();
                 answer_later(reply, move || {
-                    // The source of its secrets, read while it is there.
-                    let named = profiles.get(&id).ok().and_then(|gone| gone.secret_source);
+                    // The sources of its secrets, read while it is there.
+                    let named = sources_to_clear(&profiles, &sources, &id);
                     let deleted = profiles.delete(&id);
                     // A profile that goes takes its secrets along: nothing
                     // of it is left to be found later.
-                    if let (Response::Done, Ok(source)) =
-                        (&deleted, sources.named(named.as_deref()))
-                    {
-                        for slot in [SecretSlot::Login, SecretSlot::Jump] {
-                            if let Some(name) = secret_of(&id, slot) {
-                                let _ = source.delete(&name);
+                    if matches!(deleted, Response::Done) {
+                        for source in named.into_iter().flatten() {
+                            for slot in [SecretSlot::Login, SecretSlot::Jump] {
+                                if let Some(name) = secret_of(&id, slot) {
+                                    let _ = source.delete(&name);
+                                }
                             }
                         }
                     }
@@ -2140,10 +2192,8 @@ impl State {
                         .map(|()| {
                             // The user's word in the window: it holds for
                             // this run, sealed now or at the next opening.
-                            let setting = crate::vault_lock::AutoLockSetting {
-                                chosen: choice,
-                                sealed: true,
-                            };
+                            let setting =
+                                crate::vault_lock::AutoLockSetting::chosen_in_window(choice);
                             *auto_lock
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = setting;
@@ -2166,7 +2216,7 @@ impl State {
                         // goes to the source it names and to no other.
                         let found = profiles.get(&profile).map_err(|_| NoSuchProfile)?;
                         let name = secret_of(&profile, slot).ok_or(NoSuchProfile)?;
-                        let source = sources.named(found.secret_source.as_deref())?;
+                        let source = sources.named(found.profile().secret_source.as_deref())?;
                         Ok(source.put(&name, &secret(&typed))?)
                     })
                 });
@@ -2180,9 +2230,18 @@ impl State {
                         let name = secret_of(&profile, slot).ok_or(NoSuchProfile)?;
                         // The source the profile names; that of a profile
                         // that is gone is the local one.
-                        let named = profiles.get(&profile).ok().and_then(|p| p.secret_source);
-                        sources.named(named.as_deref())?.delete(&name)?;
-                        Ok(())
+                        // Of one whose seal does not count, every source is
+                        // cleared, and any that fails is said.
+                        let mut failed = None;
+                        for source in sources_to_clear(&profiles, &sources, &profile) {
+                            if let Err(failure) = source.and_then(|source| source.delete(&name)) {
+                                failed.get_or_insert(failure);
+                            }
+                        }
+                        match failed {
+                            Some(failure) => Err(failure.into()),
+                            None => Ok(()),
+                        }
                     })
                 });
                 return;
@@ -2315,8 +2374,22 @@ impl State {
                 let seals = self.profiles.seals().clone();
                 let record = self.record_store.clone();
                 let markers = self.vault_markers.clone();
+                let store = self.data_store.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
+                    // What counts for nothing under its seals now goes on
+                    // waiting for the user's confirmation without the
+                    // vault (the class of finding N6 of the fourth review).
+                    // Locked, that is every entry.
+                    let waiting = store
+                        .as_ref()
+                        .and_then(|store| Some((store.clone(), seals.not_counting(store)?)));
+                    if store.is_some() && waiting.is_none() {
+                        return error(
+                            ErrorCode::Unavailable,
+                            "the stored entries could not be read, so nothing was changed",
+                        );
+                    }
                     let done = delete_vault(vault, key, &proof, &name);
                     // The user ended the vault: from now on there is none,
                     // and entries count as stored, as at a start without
@@ -2330,6 +2403,9 @@ impl State {
                         // cannot be removed makes the next start ask; the
                         // user answers it there.
                         let _ = markers.remove();
+                        if let Some((store, entries)) = waiting {
+                            let _ = seals.hold(&store, entries);
+                        }
                         seals.vault_ended();
                         if let Some(record) = record.as_deref() {
                             let _ = record.vault_ended();
@@ -2344,6 +2420,7 @@ impl State {
                 let (seen, markers) = (self.vault_seen.clone(), self.vault_markers.clone());
                 let (seals, record) = (self.profiles.seals().clone(), self.record_store.clone());
                 let log = self.hook_log.clone();
+                let store = self.data_store.clone();
                 answer_later(reply, move || {
                     confirm_vault_gone(
                         vault.as_deref(),
@@ -2352,6 +2429,7 @@ impl State {
                         &seals,
                         record.as_deref(),
                         log.as_deref(),
+                        store.as_ref(),
                     )
                 });
                 return;
@@ -2737,12 +2815,20 @@ impl State {
                         let connected = host.connected().await;
                         let state = host.hooks_state();
                         let switched_on = host.hooks_wanted() && host.check_wanted();
+                        // A `timeout` that fails as the shell around the
+                        // checker runs it makes every checked call ask:
+                        // that is not "checking on" (finding N11 of the
+                        // fourth review).
                         let reaches = connected
                             && state.forward == HostHooksForward::Up
                             && state.socket.is_some()
-                            && state.checker.is_some();
+                            && state.checker.is_some()
+                            && !state.deadline_refused;
                         let problem = match state.forward {
                             HostHooksForward::Failed { problem } => Some(problem),
+                            _ if state.deadline_refused && state.checker.is_some() => {
+                                Some(mimir_proto::HostHooksProblem::DeadlineRefused)
+                            }
                             _ => None,
                         };
                         listed.push(HostChecking {
@@ -3981,11 +4067,13 @@ impl State {
             .secret_source
             .as_deref()
             .is_none_or(|source| source == SecretSource::name(&*vault));
+        let vouch = self.profile_vouches.get(&profile.id).cloned();
         local.then(|| LoginPlan {
             server,
             vault,
             profile: profile.id.clone(),
             home: self.options.home.clone(),
+            vouch,
         })
     }
 
@@ -4006,6 +4094,7 @@ impl State {
                 .askpass
                 .as_ref()
                 .map_or(crate::askpass::UNLOCK_PATIENCE, |server| server.patience()),
+            vouch: self.profile_vouches.get(&profile.id).cloned(),
         };
         KeyLogin::new(&profile.id, pane, &profile.login, places)
     }
@@ -4196,13 +4285,14 @@ impl State {
                 // this profile. Whether the session is to be made anew if
                 // the host has lost it: only if the core itself remembers
                 // it.
+                let id = profile.profile().id.clone();
                 match &wanted {
-                    Some(name) if !host_sessions::belongs(&profile.id, name) => Err(error(
+                    Some(name) if !host_sessions::belongs(&id, name) => Err(error(
                         ErrorCode::Invalid,
                         "this is no session of this profile",
                     )),
                     Some(name) => {
-                        let known = remembered.knows(&profile.id, name);
+                        let known = remembered.knows(&id, name);
                         Ok((profile, known))
                     }
                     None => Ok((profile, false)),
@@ -4247,12 +4337,40 @@ impl State {
     /// stands already (`Response::ConnectionStands`).
     fn open_on_host(
         &mut self,
-        profile: SshProfile,
+        used: crate::profiles::ProfileUse,
         taken_up: Option<(String, bool)>,
         size: PtySize,
         test: bool,
         once: Option<mimir_proto::ssh::OtherKeysAnswer>,
     ) -> Response {
+        let opened = self.open_on_host_with(used.clone(), taken_up, size, test, once);
+        // The pane says that its profile was read restrictively, and why.
+        if let (Response::PaneOpened { pane }, Some(why)) = (&opened, used.unverified()) {
+            let (pane, events) = (*pane, self.events.clone());
+            tokio::spawn(async move {
+                let why = why.told();
+                let _ = events
+                    .send(Event::PaneProfileRestricted { pane, why })
+                    .await;
+            });
+        }
+        opened
+    }
+
+    /// [`State::open_on_host`] without the word to the window.
+    fn open_on_host_with(
+        &mut self,
+        used: crate::profiles::ProfileUse,
+        taken_up: Option<(String, bool)>,
+        size: PtySize,
+        test: bool,
+        once: Option<mimir_proto::ssh::OtherKeysAnswer>,
+    ) -> Response {
+        // What vouches for the profile when a stored secret is handed out
+        // for a login of this host.
+        let vouch = used.vouch();
+        let profile = used.into_profile();
+        self.profile_vouches.insert(profile.id.clone(), vouch);
         let Some(client) = self.options.ssh.clone() else {
             return error(
                 ErrorCode::Unavailable,
@@ -4512,9 +4630,10 @@ async fn carry_out(
     if on {
         let profiles = profiles.clone();
         let wanted = id.clone();
-        let server =
-            tokio::task::spawn_blocking(move || profiles.get(&wanted).map(|kept| kept.is_server()))
-                .await;
+        let server = tokio::task::spawn_blocking(move || {
+            profiles.get(&wanted).map(|kept| kept.profile().is_server())
+        })
+        .await;
         if !matches!(server, Ok(Ok(false))) {
             return error(
                 ErrorCode::Invalid,
@@ -4572,15 +4691,12 @@ async fn carry_out(
     // The switch of the profile: on after a setup, off after a removal.
     let profiles = profiles.clone();
     let switched = tokio::task::spawn_blocking(move || {
-        let mut stored = match profiles.get(&id) {
-            Ok(stored) => stored,
-            Err(refused) => return refused,
-        };
-        stored.hooks = on;
-        if on {
-            stored.hooks_declined = false;
-        }
-        profiles.save(&stored)
+        profiles.update(&id, |stored| {
+            stored.hooks = on;
+            if on {
+                stored.hooks_declined = false;
+            }
+        })
     })
     .await
     .unwrap_or_else(|_| {
@@ -4732,6 +4848,28 @@ async fn fail(pane: &mpsc::Sender<PtyEvent>, failure: &HostError) {
     let line = format!("{failure}\r\n").into_bytes();
     let _ = pane.send(PtyEvent::Output(line)).await;
     let _ = pane.send(PtyEvent::Exited(Exit::Lost)).await;
+}
+
+/// The sources a secret of this profile is deleted from: the one the
+/// profile names, the local one if it is gone. Where its seal does not
+/// count, the source it names is not known for sure, and to delete is safe
+/// in any of them: then every source of this run.
+fn sources_to_clear(
+    profiles: &Profiles,
+    sources: &Sources,
+    id: &str,
+) -> Vec<Result<Arc<dyn SecretSource>, SecretError>> {
+    let named = match profiles.get(id) {
+        Ok(used) if used.unverified().is_none() => vec![used.into_profile().secret_source],
+        Err(Response::Error { message, .. }) if message != crate::profiles::CHANGED_OUTSIDE => {
+            vec![None]
+        }
+        _ => sources.names().into_iter().map(Some).collect(),
+    };
+    named
+        .into_iter()
+        .map(|source| sources.named(source.as_deref()))
+        .collect()
 }
 
 /// The name under which a secret of a profile is kept. `None` if this
@@ -5849,6 +5987,9 @@ struct LoginPlan {
     server: Arc<AskpassServer>,
     vault: Arc<Vault>,
     profile: String,
+    /// What vouches for the profile when a secret is handed out; without
+    /// one nothing is.
+    vouch: Option<crate::profiles::Vouch>,
     /// The home of the user: a key path of the profile that starts with
     /// `~/` is below it.
     home: Option<PathBuf>,
@@ -5885,7 +6026,10 @@ impl LoginPlan {
             return (None, found.withheld);
         }
         (
-            self.server.issue(&self.profile, pane, found.hops),
+            self.server.issue(&self.profile, pane, found.hops, {
+                let vouch = self.vouch.clone();
+                Arc::new(move || vouch.as_ref().is_some_and(crate::profiles::Vouch::holds))
+            }),
             found.withheld,
         )
     }

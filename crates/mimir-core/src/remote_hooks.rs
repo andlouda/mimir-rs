@@ -206,7 +206,9 @@ const EXEC_SHELL: &str = r#"exec "$@""#;
 /// The checking hook in Python (`docs/SPEC.md`, "Hooks prüfen
 /// (PreToolUse)"), started isolated (`-I`) behind
 /// [`crate::guard::CHECK_SHELL`], with what the agents of the host are as
-/// its one argument (`personal` or `autonomous`, "Wenn Mimir fehlt"). It
+/// its first argument (`personal` or `autonomous`, "Wenn Mimir fehlt") and
+/// the directory of Mimir's sockets on the host as its second
+/// ([`check_command`]). It
 /// reads the event of Claude Code (at most 8 MiB), takes the tool and only
 /// its judged fields (`crate::guard::judged_fields`), sends them with the
 /// mark of the pane to the socket in `MIMIR_HOOK_SOCKET`, waits at most 2.5
@@ -216,7 +218,9 @@ const EXEC_SHELL: &str = r#"exec "$@""#;
 /// `ask`. Mimir is away only where nothing listens: the socket is not
 /// there (`ENOENT`) or refuses (`ECONNREFUSED`). Then its tiny rule denies
 /// SSH files and Mimir's directories as the core reads them (quotes,
-/// backslashes, escapes, variables, braces and globs; `docs/SPEC.md`,
+/// backslashes and backslash-newlines, escapes, `$'…'`, variables, braces
+/// and brace ranges, globs with classes and POSIX classes, extended globs;
+/// `docs/SPEC.md`,
 /// "Wenn Mimir fehlt"; `tests/data/guard_cases.json` and
 /// `tests/data/ssh_file_forms.json` hold it to the core both ways), asks
 /// where it cannot decide (`$`, a backtick), and otherwise asks on a
@@ -225,15 +229,24 @@ const EXEC_SHELL: &str = r#"exec "$@""#;
 /// taken and closed without an answer, no answer in time, a broken
 /// connection, any other failed connect) is never "away": the tiny rule
 /// denies, otherwise it asks, on every host (finding H1 of the review of
-/// 22 December 2026). Without the socket in its environment (a session
-/// outside a pane of Mimir) the tiny rule alone decides. It never says `allow` and ends after
+/// 22 December 2026). What the tiny rule denies is denied whatever the
+/// socket answers, `none` included: a socket an agent put in Mimir's place
+/// cannot switch it off (finding N2 of the fourth review). Without the
+/// socket in its environment (a session outside a pane of Mimir, or an
+/// agent that emptied the variable for the agent it starts) it looks in the
+/// directory of its second argument, which the environment cannot change:
+/// where a socket of Mimir's there takes a connection, Mimir is there and
+/// the call merely lacks the way, which is never "away" (finding N3);
+/// otherwise Mimir is away. Input it cannot read and any other exception
+/// end as a failure too, so the tiny rule's deny stands there as well. It
+/// never says `allow` and ends after
 /// three seconds at the latest, counted from its very first statement: the
 /// alarm is armed before any module is loaded (`_signal` is built into the
 /// interpreter; `signal` would load `enum` first). An alarm before its
 /// handler is installed ends it without output, which the shell around it
 /// turns into "ask". No single quote and no exclamation mark:
 /// one word in single quotes for any shell.
-const CHECK_PYTHON: &str = r#"import _signal; _signal.alarm(3); import errno, json, os, re, signal, socket, sys; R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s)."}; A = sys.argv[1:2] == ["autonomous"]; c = None; K = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"); P = ("ssh-keygen", "ssh-add", "ssh-agent", "ssh-keyscan", "ssh-copy-id"); U = ("share", "state", "config", ".config", "cache", ".cache", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"); S = ("ssh", "scp", "sftp", "sshfs", "autossh", "mosh"); gp = lambda t: re.findall("\\[[^]/]*\\]|.", t, re.S); cl = lambda x: len(x) > 1; rx = lambda q: "".join(".*" if x == "*" else "." if x == "?" or cl(x) else re.escape(x) for x in q); gl = lambda t: re.search("[*?[]", t) is not None; pl = lambda q: sum(not (x in "*?" or cl(x)) for x in q); IS = lambda q, s: re.fullmatch(rx(q), s, re.S) is not None; BG = lambda q, s, n=0: not s or (bool(q) and (n >= 3 if q[0] == "*" else (q[0] == "?" or cl(q[0]) or q[0] == s[0]) and BG(q[1:], s[1:], n + (not (q[0] == "?" or cl(q[0])))))); BW = lambda q, s: BG(q, s); EW = lambda q, s: BG(q[::-1], s[::-1]); G = lambda t, n, *s: gl(t) and pl(gp(t)) >= n and any(IS(gp(t), x) for x in s); sd = lambda t: t == ".ssh" or G(t, 2, ".ssh"); own = lambda t: t in ("mimir-rs", "mimir-rs-record") or G(t, 4, "mimir-rs", "mimir-rs-record"); key = lambda t: (lambda l, q: l.endswith((".pem", ".ppk")) or t in P or (t.startswith("ssh_host_") and (t.endswith("_key") or "_key." in t)) or any(t == k or (t.startswith(k) and t[len(k)] in "._-") for k in K) or (gl(l) and pl(q) >= 3 and (EW(q, ".pem") or EW(q, ".ppk") or BW(q, "ssh_host_") or any(IS(q, k) or any(BW(q, k + n) for n in "._-") for k in K))))(t.lower(), gp(t.lower())); wd = lambda w: (lambda C: any(sd(x) or sd(re.split("[=:,~]", x)[-1]) or x in (".mimir-rs", "mimir-rs-record") for x in C) or any((a.endswith("etc") or G(a, 0, "etc")) and (b == "ssh" or G(b, 2, "ssh")) for a, b in zip(C, C[1:])) or any((a.strip("${}") in U or a.isdigit()) and own(b) for a, b in zip(C, C[1:])) or any(key(y) for x in C for y in re.split("[=:,@]", x)))(w.split("/")); BR = re.compile("\\{([^{}]*,[^{}]*)\\}"); br = lambda w: (lambda o, d: [None for s in iter(lambda: o.pop() if o and len(o) + len(d) <= 64 else None, None) for m in [BR.search(s)] for _ in [o.extend(s[:m.start()] + a + s[m.end():] for a in m.group(1).split(",")) if m else d.append(s)]] and None or (d if not o else None))([w], []); dc = lambda s: re.sub("\\\\(?:[xX]([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3}))", lambda m: (lambda n: chr(n) if n < 1114112 else m.group(0))(int(m.group(4), 8) if m.group(4) else int(m.group(1) or m.group(2) or m.group(3), 16)), s); nv = lambda s: re.sub("\\$(\\{[^}]*\\}|[A-Za-z0-9_]+)", "", s); dq = lambda s: re.sub("[\\x27\\x22\\\\]", "", s); W = lambda u: [w for w in re.split("[\\s;|&<>()`]+", u) if w]; si = lambda ws: any(re.match("-[0-9A-Za-z]*i", x) and any(re.split("[=/]", y)[-1] in S for y in ws[:j]) for j, x in enumerate(ws)); vk = lambda v: (lambda X: "deny" if any(wd(e) for es in X if es for e in es) else "ask" if any(es is None for es in X) else None)([br(w) for s in {v, dc(v), nv(v), nv(dc(v))} for w in W(dq(s))]); vd = lambda v: "ask" if len(v) > 16384 else "deny" if re.search("(?i)identityfile|certificatefile", v) or any(si(W(dq(s))) for s in {v, dc(v), nv(v), nv(dc(v))}) else vk(v); off = lambda n: (lambda r: "deny" if "deny" in r else "ask" if "ask" in r or (n == "Bash" and re.search("[$`]", c.get("command", ""))) else None)([vd(v) for v in c.values()]); o = 0; out = lambda x: (sys.stdout.write(x + "\n"), sys.stdout.flush(), os._exit(0)); none = lambda: out("none"); say = lambda d, r: out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d] % r}})); fail = lambda r: say("deny", "ssh_files") if o == "deny" else say("ask", r); away = lambda r: none() if A and o is None else fail(r); sys.excepthook = lambda k, v, b: fail("mimir_late") if issubclass(k, socket.timeout) else fail("mimir_unreadable") if issubclass(k, ConnectionError) else say("ask", "check_failed"); signal.signal(signal.SIGALRM, lambda n, f: fail("mimir_late")); p = os.environ.get("MIMIR_HOOK_SOCKET", ""); F = {"Bash": ["command"], "Read": ["file_path"], "Edit": ["file_path"], "Write": ["file_path"], "MultiEdit": ["file_path"], "NotebookEdit": ["notebook_path"], "Glob": ["pattern", "path"], "Grep": ["path", "glob"]}; d = sys.stdin.buffer.read(8388609); len(d) <= 8388608 or say("ask", "too_long"); e = json.loads(d); type(e) is dict or say("ask", "check_failed"); t = e.get("tool_name"); type(t) is str or say("ask", "check_failed"); t in F or none(); i = e.get("tool_input"); type(i) is dict or say("ask", "check_failed"); c = {k: i[k] for k in F[t] if type(i.get(k)) is str}; o = off(t); p or (say("deny", "ssh_files") if o == "deny" else none()); l = (json.dumps({"v": 1, "mark": os.environ.get("MIMIR_PANE_MARK", ""), "check": {"tool_name": t, "tool_input": c}}) + "\n").encode(); len(l) <= 65537 or say("ask", "too_long"); s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(2.5); x = s.connect_ex(p); x == 0 or (away if x in (errno.ENOENT, errno.ECONNREFUSED) else fail)("mimir_unreachable"); s.sendall(l); s.shutdown(socket.SHUT_WR); a = s.makefile("rb").readline(64); a or fail("mimir_unreadable"); a == b"none\n" and none(); w = a.decode("ascii", "replace").rstrip("\n").split(" "); (a.endswith(b"\n") and len(w) == 2 and w[0] in R and 0 < len(w[1]) <= 32 and all(c in "abcdefghijklmnopqrstuvwxyz_" for c in w[1])) or say("ask", "mimir_unreadable"); say(w[0], w[1])"#;
+const CHECK_PYTHON: &str = r#"import _signal; _signal.alarm(3); import errno, json, os, re, signal, socket, sys; R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s)."}; A = sys.argv[1:2] == ["autonomous"]; c = None; K = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"); P = ("ssh-keygen", "ssh-add", "ssh-agent", "ssh-keyscan", "ssh-copy-id"); U = ("share", "state", "config", ".config", "cache", ".cache", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"); S = ("ssh", "scp", "sftp", "sshfs", "autossh", "mosh"); CP = "\\[:[^]/]*:\\]|\\[=[^]/]*=\\]|\\[\\.[^]/]*\\.\\]"; M = "(?:" + CP + "|[^]/])"; GP = re.compile("\\[(?:[\\x21^]\\]" + M + "*|[\\x21^]" + M + "+|\\]" + M + "*|(?:" + CP + "|[^]/\\x21^])" + M + "*)\\]|.", re.S); gp = lambda t: GP.findall(t); cl = lambda x: len(x) > 1; rx = lambda q: "".join(".*" if x == "*" else "." if x == "?" or cl(x) else re.escape(x) for x in q); gl = lambda t: re.search("[*?[]", t) is not None; pl = lambda q: sum(not (x in "*?" or cl(x)) for x in q); IS = lambda q, s: re.fullmatch(rx(q), s, re.S) is not None; BG = lambda q, s, n=0: not s or (bool(q) and (n >= 3 if q[0] == "*" else (q[0] == "?" or cl(q[0]) or q[0] == s[0]) and BG(q[1:], s[1:], n + (not (q[0] == "?" or cl(q[0])))))); BW = lambda q, s: BG(q, s); EW = lambda q, s: BG(q[::-1], s[::-1]); G = lambda t, n, *s: gl(t) and pl(gp(t)) >= n and any(IS(gp(t), x) for x in s); sd = lambda t: t == ".ssh" or G(t, 2, ".ssh"); own = lambda t: t in ("mimir-rs", "mimir-rs-record") or G(t, 4, "mimir-rs", "mimir-rs-record"); key = lambda t: (lambda l, q: l.endswith((".pem", ".ppk")) or t in P or (t.startswith("ssh_host_") and (t.endswith("_key") or "_key." in t)) or any(t == k or (t.startswith(k) and t[len(k)] in "._-") for k in K) or (gl(l) and pl(q) >= 3 and (EW(q, ".pem") or EW(q, ".ppk") or BW(q, "ssh_host_") or any(IS(q, k) or any(BW(q, k + n) for n in "._-") for k in K))))(t.lower(), gp(t.lower())); wd = lambda w: (lambda C: any(sd(x) or sd(re.split("[=:,~]", x)[-1]) or x in (".mimir-rs", "mimir-rs-record") for x in C) or any((a.endswith("etc") or G(a, 0, "etc")) and (b == "ssh" or G(b, 2, "ssh")) for a, b in zip(C, C[1:])) or any((a.strip("${}") in U or a.isdigit()) and own(b) for a, b in zip(C, C[1:])) or any(key(y) for x in C for y in re.split("[=:,@]", x)))(w.split("/")); RG = re.compile("\\{[^{},]*\\.\\.[^{},]*\\}"); BR = re.compile("\\{([^{}]*,[^{}]*)\\}"); br = lambda w: (lambda o, d: [None for s in iter(lambda: o.pop() if o and len(o) + len(d) <= 64 else None, None) for m in [BR.search(s)] for _ in [o.extend(s[:m.start()] + a + s[m.end():] for a in m.group(1).split(",")) if m else d.append(s)]] and None or (d if not o else None))([RG.sub("*", w)], []); dc = lambda s: re.sub("\\\\(?:[xX]([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3}))", lambda m: (lambda n: chr(n) if n < 1114112 else m.group(0))(int(m.group(4), 8) if m.group(4) else int(m.group(1) or m.group(2) or m.group(3), 16)), s); nv = lambda s: re.sub("\\$(\\{[^}]*\\}|[A-Za-z0-9_]+|(?=[\\x27\\x22]))", "", s); dq = lambda s: re.sub("[\\x27\\x22\\\\]", "", s); jn = lambda s: re.sub("\\\\\\n", "", s); EG = re.compile("([?*+@\\x21])\\(([^()]*)\\)"); eo = lambda s: EG.sub(lambda m: (lambda k, a: ((a[0] if len(a) < 2 else "{" + ",".join(a) + "}") if k == "@" else "{," + ",".join(a) + "}" if k == "?" else "*"))(m.group(1), m.group(2).split("|")), s); eg = lambda s, n=0: s if n > 7 or eo(s) == s else eg(eo(s), n + 1); FM = lambda v: {z for u in {v, jn(v)} for y in (u, dc(u), nv(u), nv(dc(u))) for z in (y, eg(y))}; W = lambda u: [w for w in re.split("[\\s;|&<>()`]+", u) if w]; si = lambda ws: any(re.match("-[0-9A-Za-z]*i", x) and any(re.split("[=/]", y)[-1] in S for y in ws[:j]) for j, x in enumerate(ws)); vk = lambda v: (lambda X: "deny" if any(wd(e) for es in X if es for e in es) else "ask" if any(es is None for es in X) else None)([br(w) for s in FM(v) for w in W(dq(s))]); vd = lambda v: "ask" if len(v) > 16384 else "deny" if any(re.search("(?i)identityfile|certificatefile", dq(s)) or si(W(dq(s))) for s in FM(v)) else vk(v); off = lambda n: (lambda r: "deny" if "deny" in r else "ask" if "ask" in r or (n == "Bash" and re.search("[$`]", c.get("command", ""))) else None)([vd(v) for v in c.values()]); o = 0; out = lambda x: (sys.stdout.write(x + "\n"), sys.stdout.flush(), os._exit(0)); none = lambda: out("none"); say = lambda d, r: out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d] % r}})); fail = lambda r: say("deny", "ssh_files") if o == "deny" else say("ask", r); away = lambda r: none() if A and o is None else fail(r); sys.excepthook = lambda k, v, b: fail("mimir_late") if issubclass(k, socket.timeout) else fail("mimir_unreadable") if issubclass(k, ConnectionError) else fail("check_failed"); signal.signal(signal.SIGALRM, lambda n, f: fail("mimir_late")); p = os.environ.get("MIMIR_HOOK_SOCKET", ""); D = (sys.argv[2:3] or [""])[0]; cx = lambda q: (lambda k: (k.settimeout(0.5), k.connect_ex(q), k.close())[1])(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)); hs = lambda: any(cx(os.path.join(D, n)) not in (errno.ENOENT, errno.ECONNREFUSED) for n in (os.listdir(D) if D and os.path.isdir(D) else []) if n.startswith("hook-") and n.endswith(".sock")); F = {"Bash": ["command"], "Read": ["file_path"], "Edit": ["file_path"], "Write": ["file_path"], "MultiEdit": ["file_path"], "NotebookEdit": ["notebook_path"], "Glob": ["pattern", "path"], "Grep": ["path", "glob"]}; d = sys.stdin.buffer.read(8388609); len(d) <= 8388608 or say("ask", "too_long"); e = json.loads(d); type(e) is dict or say("ask", "check_failed"); t = e.get("tool_name"); type(t) is str or say("ask", "check_failed"); t in F or none(); i = e.get("tool_input"); type(i) is dict or say("ask", "check_failed"); c = {k: i[k] for k in F[t] if type(i.get(k)) is str}; o = off(t); p or (fail if hs() else away)("mimir_unreachable"); l =(json.dumps({"v": 1, "mark": os.environ.get("MIMIR_PANE_MARK", ""), "check": {"tool_name": t, "tool_input": c}}) + "\n").encode(); len(l) <= 65537 or say("ask", "too_long"); s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(2.5); x = s.connect_ex(p); x == 0 or (away if x in (errno.ENOENT, errno.ECONNREFUSED) else fail)("mimir_unreachable"); s.sendall(l); s.shutdown(socket.SHUT_WR); a = s.makefile("rb").readline(64); o == "deny" and say("deny", "ssh_files"); a or fail("mimir_unreadable"); a == b"none\n" and none(); w = a.decode("ascii", "replace").rstrip("\n").split(" "); (a.endswith(b"\n") and len(w) == 2 and w[0] in R and 0 < len(w[1]) <= 32 and all(c in "abcdefghijklmnopqrstuvwxyz_" for c in w[1])) or say("ask", "mimir_unreadable"); say(w[0], w[1])"#;
 
 /// The same in perl, which needs its core modules `IO::Socket::UNIX` and
 /// `JSON::PP` (Debian keeps the latter out of `perl-base`; without it perl
@@ -241,7 +254,7 @@ const CHECK_PYTHON: &str = r#"import _signal; _signal.alarm(3); import errno, js
 /// loads what it `use`s while it compiles, so its alarm is armed in a
 /// `BEGIN` block in front of them; an alarm before `$SIG{ALRM}` is set ends
 /// it without output, which the shell turns into "ask".
-const CHECK_PERL: &str = r#"BEGIN { alarm 3 } use Errno qw(ENOENT ECONNREFUSED); use IO::Socket::UNIX; use JSON::PP; $SIG{PIPE} = q{IGNORE}; my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).}); my $A = (($ARGV[0] // q{}) eq q{autonomous}); my $c; my $o = 0; sub out_ { print STDOUT $_[0] . qq{\n}; exit 0; } sub say_ { my ($d, $r) = @_; out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{$d}, $r)}})); } my @K = qw(id_rsa id_dsa id_ecdsa id_ed25519); my %P = map { $_ => 1 } qw(ssh-keygen ssh-add ssh-agent ssh-keyscan ssh-copy-id); my %U = map { $_ => 1 } qw(share state config .config cache .cache XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR); my %S = map { $_ => 1 } qw(ssh scp sftp sshfs autossh mosh); sub gp_ { return ($_[0] =~ m{(\[[^]/]*\]|.)}gs); } sub cl_ { return length($_[0]) > 1; } sub wc_ { return ($_[0] eq q{*} or $_[0] eq q{?} or cl_($_[0])); } sub rx_ { return join q{}, map { $_ eq q{*} ? q{.*} : wc_($_) ? q{.} : quotemeta($_) } @_; } sub gl_ { return $_[0] =~ /[*?\[]/; } sub pl_ { return scalar grep { not wc_($_) } @_; } sub is_ { my ($s, @q) = @_; my $r = rx_(@q); return $s =~ /\A(?:$r)\z/s; } sub bg_ { my ($s, $n, @q) = @_; return 1 unless length $s; return 0 unless @q; my $x = shift @q; return $n >= 3 if $x eq q{*}; return 0 unless wc_($x) or $x eq substr($s, 0, 1); return bg_(substr($s, 1), $n + (wc_($x) ? 0 : 1), @q); } sub ew_ { my ($s, @q) = @_; return bg_(scalar reverse($s), 0, reverse @q); } sub g_ { my ($t, $n, @s) = @_; return 0 unless gl_($t); my @q = gp_($t); return 0 unless pl_(@q) >= $n; for my $x (@s) { return 1 if is_($x, @q); } return 0; } sub sd_ { return ($_[0] eq q{.ssh} or g_($_[0], 2, q{.ssh})); } sub own_ { return ($_[0] eq q{mimir-rs} or $_[0] eq q{mimir-rs-record} or g_($_[0], 4, q{mimir-rs}, q{mimir-rs-record})); } sub key_ { my ($t) = @_; my $l = lc $t; return 1 if $l =~ /\.(?:pem|ppk)\z/ or $P{$t} or ($t =~ /\Assh_host_/ and ($t =~ /_key\z/ or index($t, q{_key.}) >= 0)); for my $k (@K) { return 1 if $t eq $k or (index($t, $k) == 0 and length($t) > length($k) and index(q{._-}, substr($t, length($k), 1)) >= 0); } return 0 unless gl_($l); my @q = gp_($l); return 0 unless pl_(@q) >= 3; return 1 if ew_(q{.pem}, @q) or ew_(q{.ppk}, @q) or bg_(q{ssh_host_}, 0, @q); for my $k (@K) { return 1 if is_($k, @q); for my $n (q{.}, q{-}, q{_}) { return 1 if bg_($k . $n, 0, @q); } } return 0; } sub wd_ { my @C = split m{/}, $_[0], -1; for my $x (@C) { my @p = split /[=:,~]/, $x, -1; return 1 if sd_($x) or sd_($p[-1] // q{}) or $x eq q{.mimir-rs} or $x eq q{mimir-rs-record}; for my $y (split /[=:,\@]/, $x, -1) { return 1 if key_($y); } } for my $i (0 .. $#C - 1) { my ($u, $v) = @C[$i, $i + 1]; return 1 if (($u =~ /etc\z/ or g_($u, 0, q{etc})) and ($v eq q{ssh} or g_($v, 2, q{ssh}))); (my $z = $u) =~ s/\A[\$\{\}]+|[\$\{\}]+\z//g; return 1 if ($U{$z} or $u =~ /\A[0-9]+\z/) and own_($v); } return 0; } sub br_ { my @o = ($_[0]); my @d; while (@o) { return undef if @o + @d > 64; my $s = pop @o; if ($s =~ /\{([^{}]*,[^{}]*)\}/) { my ($x, $y, $m) = ($-[0], $+[0], $1); push @o, map { substr($s, 0, $x) . $_ . substr($s, $y) } split /,/, $m, -1; } else { push @d, $s; } } return \@d; } sub dc_ { my ($s) = @_; $s =~ s{\\(?:[xX]([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3}))}{my $n = defined($4) ? oct($4) : hex($1 // $2 // $3); $n < 1114112 ? chr($n) : $&}ge; return $s; } sub nv_ { my ($s) = @_; $s =~ s/\$(?:\{[^}]*\}|[A-Za-z0-9_]+)//g; return $s; } sub dq_ { my ($s) = @_; $s =~ s/[\x27\x22\\]//g; return $s; } sub ws_ { return grep { length } split /[\s;|&<>()`]+/, $_[0]; } sub si_ { my $seen = 0; for my $x (@_) { return 1 if $seen and $x =~ /\A-[0-9A-Za-z]*i/; my @p = split m{[=/]}, $x, -1; $seen = 1 if $S{$p[-1] // q{}}; } return 0; } sub vd_ { my ($v) = @_; return q{ask} if length($v) > 16384; return q{deny} if $v =~ /identityfile|certificatefile/i; my %vs = map { $_ => 1 } ($v, dc_($v), nv_($v), nv_(dc_($v))); my $open = 0; for my $s (keys %vs) { my @w = ws_(dq_($s)); return q{deny} if si_(@w); for my $w (@w) { my $e = br_($w); unless ($e) { $open = 1; next; } for my $x (@$e) { return q{deny} if wd_($x); } } } return $open ? q{ask} : undef; } sub off_ { my ($n) = @_; my @r = map { vd_($_) // q{} } values %$c; return q{deny} if grep { $_ eq q{deny} } @r; return q{ask} if grep { $_ eq q{ask} } @r or ($n eq q{Bash} and ($c->{command} // q{}) =~ /[\$`]/); return undef; } sub fail_ { my ($r) = @_; say_(q{deny}, q{ssh_files}) if $o eq q{deny}; say_(q{ask}, $r); } sub away_ { my ($r) = @_; out_(q{none}) if $A and not defined $o; fail_($r); } $SIG{ALRM} = sub { fail_(q{mimir_late}) }; my $p = $ENV{MIMIR_HOOK_SOCKET} // q{}; my %F = (Bash => [q{command}], Read => [q{file_path}], Edit => [q{file_path}], Write => [q{file_path}], MultiEdit => [q{file_path}], NotebookEdit => [q{notebook_path}], Glob => [q{pattern}, q{path}], Grep => [q{path}, q{glob}]); eval { binmode STDIN; my $in = q{}; while (length($in) <= 8388608) { my $n = read(STDIN, $in, 65536, length $in); last unless $n; } say_(q{ask}, q{too_long}) if length($in) > 8388608; my $e = JSON::PP->new->utf8->allow_nonref->decode($in); say_(q{ask}, q{check_failed}) unless ref($e) eq q{HASH}; my $t = $e->{tool_name}; say_(q{ask}, q{check_failed}) unless defined $t and not ref $t; out_(q{none}) unless exists $F{$t}; my $i = $e->{tool_input}; say_(q{ask}, q{check_failed}) unless ref($i) eq q{HASH}; my %c; for my $k (@{$F{$t}}) { my $v = $i->{$k}; $c{$k} = $v if defined $v and not ref $v; } $c = \%c; $o = off_($t); unless (length $p) { say_(q{deny}, q{ssh_files}) if defined $o and $o eq q{deny}; out_(q{none}); } my $l = JSON::PP->new->ascii->canonical->encode({v => 1, mark => $ENV{MIMIR_PANE_MARK} // q{}, check => {tool_name => $t, tool_input => \%c}}) . qq{\n}; say_(q{ask}, q{too_long}) if length($l) > 65537; my $s = IO::Socket::UNIX->new(Peer => $p, Timeout => 2); unless ($s) { my $o = 0 + $^E; away_(q{mimir_unreachable}) if $o == ENOENT or $o == ECONNREFUSED; fail_(q{mimir_unreachable}); } print {$s} $l; shutdown($s, 1); my $x = <$s>; fail_(q{mimir_unreadable}) unless defined $x and length $x; out_(q{none}) if $x eq qq{none\n}; say_(q{ask}, q{mimir_unreadable}) unless $x =~ /\A(deny|ask) ([a-z_]{1,32})\n\z/; say_($1, $2); 1; } or say_(q{ask}, q{check_failed});"#;
+const CHECK_PERL: &str = r#"BEGIN { alarm 3 } use Errno qw(ENOENT ECONNREFUSED); use IO::Socket::UNIX; use JSON::PP; $SIG{PIPE} = q{IGNORE}; my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).}); my $A = (($ARGV[0] // q{}) eq q{autonomous}); my $c; my $o = 0; sub out_ { print STDOUT $_[0] . qq{\n}; exit 0; } sub say_ { my ($d, $r) = @_; out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{$d}, $r)}})); } my @K = qw(id_rsa id_dsa id_ecdsa id_ed25519); my %P = map { $_ => 1 } qw(ssh-keygen ssh-add ssh-agent ssh-keyscan ssh-copy-id); my %U = map { $_ => 1 } qw(share state config .config cache .cache XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR); my %S = map { $_ => 1 } qw(ssh scp sftp sshfs autossh mosh); my $CP = q{\[:[^]/]*:\]|\[=[^]/]*=\]|\[\.[^]/]*\.\]}; my $M = qq{(?:$CP|[^]/])}; sub gp_ { return ($_[0] =~ m{(\[(?:[\x21^]\]$M*|[\x21^]$M+|\]$M*|(?:$CP|[^]/\x21^])$M*)\]|.)}gs); } sub cl_ { return length($_[0]) > 1; } sub wc_ { return ($_[0] eq q{*} or $_[0] eq q{?} or cl_($_[0])); } sub rx_ { return join q{}, map { $_ eq q{*} ? q{.*} : wc_($_) ? q{.} : quotemeta($_) } @_; } sub gl_ { return $_[0] =~ /[*?\[]/; } sub pl_ { return scalar grep { not wc_($_) } @_; } sub is_ { my ($s, @q) = @_; my $r = rx_(@q); return $s =~ /\A(?:$r)\z/s; } sub bg_ { my ($s, $n, @q) = @_; return 1 unless length $s; return 0 unless @q; my $x = shift @q; return $n >= 3 if $x eq q{*}; return 0 unless wc_($x) or $x eq substr($s, 0, 1); return bg_(substr($s, 1), $n + (wc_($x) ? 0 : 1), @q); } sub ew_ { my ($s, @q) = @_; return bg_(scalar reverse($s), 0, reverse @q); } sub g_ { my ($t, $n, @s) = @_; return 0 unless gl_($t); my @q = gp_($t); return 0 unless pl_(@q) >= $n; for my $x (@s) { return 1 if is_($x, @q); } return 0; } sub sd_ { return ($_[0] eq q{.ssh} or g_($_[0], 2, q{.ssh})); } sub own_ { return ($_[0] eq q{mimir-rs} or $_[0] eq q{mimir-rs-record} or g_($_[0], 4, q{mimir-rs}, q{mimir-rs-record})); } sub key_ { my ($t) = @_; my $l = lc $t; return 1 if $l =~ /\.(?:pem|ppk)\z/ or $P{$t} or ($t =~ /\Assh_host_/ and ($t =~ /_key\z/ or index($t, q{_key.}) >= 0)); for my $k (@K) { return 1 if $t eq $k or (index($t, $k) == 0 and length($t) > length($k) and index(q{._-}, substr($t, length($k), 1)) >= 0); } return 0 unless gl_($l); my @q = gp_($l); return 0 unless pl_(@q) >= 3; return 1 if ew_(q{.pem}, @q) or ew_(q{.ppk}, @q) or bg_(q{ssh_host_}, 0, @q); for my $k (@K) { return 1 if is_($k, @q); for my $n (q{.}, q{-}, q{_}) { return 1 if bg_($k . $n, 0, @q); } } return 0; } sub wd_ { my @C = split m{/}, $_[0], -1; for my $x (@C) { my @p = split /[=:,~]/, $x, -1; return 1 if sd_($x) or sd_($p[-1] // q{}) or $x eq q{.mimir-rs} or $x eq q{mimir-rs-record}; for my $y (split /[=:,\@]/, $x, -1) { return 1 if key_($y); } } for my $i (0 .. $#C - 1) { my ($u, $v) = @C[$i, $i + 1]; return 1 if (($u =~ /etc\z/ or g_($u, 0, q{etc})) and ($v eq q{ssh} or g_($v, 2, q{ssh}))); (my $z = $u) =~ s/\A[\$\{\}]+|[\$\{\}]+\z//g; return 1 if ($U{$z} or $u =~ /\A[0-9]+\z/) and own_($v); } return 0; } sub br_ { (my $w = $_[0]) =~ s/\{[^{},]*\.\.[^{},]*\}/*/g; my @o = ($w); my @d; while (@o) { return undef if @o + @d > 64; my $s = pop @o; if ($s =~ /\{([^{}]*,[^{}]*)\}/) { my ($x, $y, $m) = ($-[0], $+[0], $1); push @o, map { substr($s, 0, $x) . $_ . substr($s, $y) } split /,/, $m, -1; } else { push @d, $s; } } return \@d; } sub dc_ { my ($s) = @_; $s =~ s{\\(?:[xX]([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3}))}{my $n = defined($4) ? oct($4) : hex($1 // $2 // $3); $n < 1114112 ? chr($n) : $&}ge; return $s; } sub nv_ { my ($s) = @_; $s =~ s/\$(?:\{[^}]*\}|[A-Za-z0-9_]+|(?=[\x27\x22]))//g; return $s; } sub dq_ { my ($s) = @_; $s =~ s/[\x27\x22\\]//g; return $s; } sub jn_ { my ($s) = @_; $s =~ s/\\\n//g; return $s; } sub eo_ { my ($k, $x) = @_; my @a = split /\|/, $x, -1; @a = (q{}) unless @a; return $k eq q{@} ? (@a < 2 ? $a[0] : chr(123) . join(q{,}, @a) . chr(125)) : $k eq q{?} ? chr(123) . q{,} . join(q{,}, @a) . chr(125) : q{*}; } sub eg_ { my ($s) = @_; for (1 .. 8) { last unless $s =~ s/([?*+\@\x21])\(([^()]*)\)/eo_($1, $2)/ge; } return $s; } sub fm_ { my ($v) = @_; my %f; for my $u ($v, jn_($v)) { for my $y ($u, dc_($u), nv_($u), nv_(dc_($u))) { $f{$y} = 1; $f{eg_($y)} = 1; } } return keys %f; } sub ws_ { return grep { length } split /[\s;|&<>()`]+/, $_[0]; } sub si_ { my $seen = 0; for my $x (@_) { return 1 if $seen and $x =~ /\A-[0-9A-Za-z]*i/; my @p = split m{[=/]}, $x, -1; $seen = 1 if $S{$p[-1] // q{}}; } return 0; } sub vd_ { my ($v) = @_; return q{ask} if length($v) > 16384; my $open = 0; for my $s (fm_($v)) { my $q = dq_($s); return q{deny} if $q =~ /identityfile|certificatefile/i; my @w = ws_($q); return q{deny} if si_(@w); for my $w (@w) { my $e = br_($w); unless ($e) { $open = 1; next; } for my $x (@$e) { return q{deny} if wd_($x); } } } return $open ? q{ask} : undef; } sub off_ { my ($n) = @_; my @r = map { vd_($_) // q{} } values %$c; return q{deny} if grep { $_ eq q{deny} } @r; return q{ask} if grep { $_ eq q{ask} } @r or ($n eq q{Bash} and ($c->{command} // q{}) =~ /[\$`]/); return undef; } sub fail_ { my ($r) = @_; say_(q{deny}, q{ssh_files}) if $o eq q{deny}; say_(q{ask}, $r); } sub away_ { my ($r) = @_; out_(q{none}) if $A and not defined $o; fail_($r); } $SIG{ALRM} = sub { fail_(q{mimir_late}) }; my $p = $ENV{MIMIR_HOOK_SOCKET} // q{}; my $D = $ARGV[1] // q{}; sub hs_ { return 0 unless length $D and -d $D; opendir(my $h, $D) or return 1; for my $n (readdir $h) { next unless $n =~ /\Ahook-.*\.sock\z/s; my $k = IO::Socket::UNIX->new(Peer => qq{$D/$n}, Timeout => 1); if ($k) { close $k; return 1; } my $r = 0 + $^E; return 1 unless $r == ENOENT or $r == ECONNREFUSED; } return 0; } my %F = (Bash => [q{command}], Read => [q{file_path}], Edit => [q{file_path}], Write => [q{file_path}], MultiEdit => [q{file_path}], NotebookEdit => [q{notebook_path}], Glob => [q{pattern}, q{path}], Grep => [q{path}, q{glob}]); eval { binmode STDIN; my $in = q{}; while (length($in) <= 8388608) { my $n = read(STDIN, $in, 65536, length $in); last unless $n; } say_(q{ask}, q{too_long}) if length($in) > 8388608; my $e = JSON::PP->new->utf8->allow_nonref->decode($in); say_(q{ask}, q{check_failed}) unless ref($e) eq q{HASH}; my $t = $e->{tool_name}; say_(q{ask}, q{check_failed}) unless defined $t and not ref $t; out_(q{none}) unless exists $F{$t}; my $i = $e->{tool_input}; say_(q{ask}, q{check_failed}) unless ref($i) eq q{HASH}; my %c; for my $k (@{$F{$t}}) { my $v = $i->{$k}; $c{$k} = $v if defined $v and not ref $v; } $c = \%c; $o = off_($t); unless (length $p) { fail_(q{mimir_unreachable}) if hs_(); away_(q{mimir_unreachable}); } my $l = JSON::PP->new->ascii->canonical->encode({v => 1, mark => $ENV{MIMIR_PANE_MARK} // q{}, check => {tool_name => $t, tool_input => \%c}}) . qq{\n}; say_(q{ask}, q{too_long}) if length($l) > 65537; my $s = IO::Socket::UNIX->new(Peer => $p, Timeout => 2); unless ($s) { my $o = 0 + $^E; away_(q{mimir_unreachable}) if $o == ENOENT or $o == ECONNREFUSED; fail_(q{mimir_unreachable}); } print {$s} $l; shutdown($s, 1); my $x = <$s>; say_(q{deny}, q{ssh_files}) if defined $o and $o eq q{deny}; fail_(q{mimir_unreadable}) unless defined $x and length $x; out_(q{none}) if $x eq qq{none\n}; say_(q{ask}, q{mimir_unreadable}) unless $x =~ /\A(deny|ask) ([a-z_]{1,32})\n\z/; say_($1, $2); 1; } or fail_(q{check_failed});"#;
 
 /// The name `$0` of the shell of the checking hook on a host.
 const CHECK_NAME: &str = "mimir-check";
@@ -269,11 +282,32 @@ pub fn previous_check_prefix() -> String {
     crate::guard::previous_check_prefix(CHECK_NAME)
 }
 
+/// The directory of Mimir's sockets on a host with this home, as the
+/// checking hook names it ([`check_command`]).
+pub fn socket_directory(home: &str) -> String {
+    join(home, &[REMOTE_DIRECTORY])
+}
+
 /// The command of the checking hook on a host with this checker (perl
-/// with `JSON::PP`, or python3) for agents of this kind. `None` for a
-/// checker whose path is not plain.
-pub fn check_command(checker: &HookSender, agents: HostAgents) -> Option<String> {
+/// with `JSON::PP`, or python3) for agents of this kind, with the
+/// directory of Mimir's sockets on the host ([`socket_directory`]) as a
+/// word of its own. The directory stands in the entry, not in the
+/// environment, so that an agent that empties `MIMIR_HOOK_SOCKET` for the
+/// agent it starts cannot make the hook believe Mimir is away while Mimir's
+/// socket is there (finding N3 of the fourth review). It is the same for
+/// every profile and device of the host's user, so the one file on the
+/// host serves them all. `None` for a checker whose path is not plain, and
+/// for a directory that is not absolute, holds a blank, a control
+/// character, `:`, a quote or an exclamation mark, or is longer than a
+/// checker's path may be.
+pub fn check_command(checker: &HookSender, agents: HostAgents, directory: &str) -> Option<String> {
     if !plain_program_path(&checker.path) {
+        return None;
+    }
+    let directory_fits = usable_in_forward(directory)
+        && directory.len() <= MAX_SENDER_PATH
+        && !directory.contains(['\'', '"', '!', '\\']);
+    if !directory_fits {
         return None;
     }
     let run = match checker.kind {
@@ -282,7 +316,12 @@ pub fn check_command(checker: &HookSender, agents: HostAgents) -> Option<String>
             format!("{} -I -c {}", checker.path, shell_word(CHECK_PYTHON))
         }
     };
-    Some(format!("{}{run} {}", check_prefix(), agents.word()))
+    Some(format!(
+        "{}{run} {} {}",
+        check_prefix(),
+        agents.word(),
+        shell_word(directory)
+    ))
 }
 
 /// Whether a handler is Mimir's checking hook on a host, whatever checker
@@ -299,12 +338,16 @@ pub fn is_mimirs_check(handler: &Value) -> bool {
 
 /// Whether Mimir's checking hook is in the hooks of a host, in a group of
 /// `PreToolUse` with the matcher of [`crate::guard::MATCHER`]: with this
-/// checker and kind of agents exactly, or with any of today's form without
-/// one, and with a timeout that gives the shell around the checker time to
-/// answer ([`claude_hooks::gives_the_checker_time`]). An entry of an older
-/// form ([`old_check_prefix`], [`previous_check_prefix`]) is not.
-pub fn is_checking_on(hooks: &Value, checker: Option<(&HookSender, HostAgents)>) -> bool {
-    let expected = checker.and_then(|(checker, agents)| check_command(checker, agents));
+/// checker, kind of agents and directory of sockets exactly, or with any of
+/// today's form without one, and with a timeout that gives the shell around
+/// the checker time to answer ([`claude_hooks::gives_the_checker_time`]).
+/// An entry of an older form ([`old_check_prefix`], [`previous_check_prefix`])
+/// is not; nor, given a checker, is an entry of an earlier script (one
+/// without the directory, finding N3 of the fourth review): a setup
+/// replaces it.
+pub fn is_checking_on(hooks: &Value, checker: Option<(&HookSender, HostAgents, &str)>) -> bool {
+    let expected =
+        checker.and_then(|(checker, agents, directory)| check_command(checker, agents, directory));
     let prefix = check_prefix();
     hooks
         .get("PreToolUse")
@@ -332,15 +375,17 @@ pub fn is_checking_on(hooks: &Value, checker: Option<(&HookSender, HostAgents)>)
         })
 }
 
-/// The hooks with Mimir's checking hook for this checker and kind of
-/// agents, once, in a group of its own at the end of `PreToolUse`; any
-/// other checking hook of Mimir's goes first. Nothing else changes.
+/// The hooks with Mimir's checking hook for this checker, kind of agents
+/// and directory of sockets, once, in a group of its own at the end of
+/// `PreToolUse`; any other checking hook of Mimir's goes first. Nothing
+/// else changes.
 pub fn add_checking(
     hooks: &Value,
     checker: &HookSender,
     agents: HostAgents,
+    directory: &str,
 ) -> Result<Value, EditError> {
-    let command = check_command(checker, agents).ok_or(EditError::TargetEmpty)?;
+    let command = check_command(checker, agents, directory).ok_or(EditError::TargetEmpty)?;
     let mut new = remove_checking(hooks);
     if new.is_null() {
         new = Value::Object(Map::new());
@@ -882,6 +927,8 @@ pub enum PlanError {
     NotEditable,
     #[error("Mimir does not understand the file well enough to change only its hooks")]
     Ambiguous,
+    #[error("the home directory on the host holds a blank, a quote or another character a shell reads: the checking hook cannot name the directory of Mimir's sockets in it; switch \"check as well\" off in the profile to report only")]
+    HomeUnusable,
 }
 
 /// A plan with what it writes: the bytes it was made from (to be found on
@@ -1023,8 +1070,16 @@ pub fn plan_recorded(
                     without_rules(&before_permissions),
                 ),
                 Checking::With(checker, agents) => (
-                    add_checking(&reporting, checker, agents)
-                        .map_err(|_| PlanError::NotEditable)?,
+                    {
+                        let directory = socket_directory(&settings.home);
+                        if check_command(checker, agents, &directory).is_none()
+                            && plain_program_path(&checker.path)
+                        {
+                            return Err(PlanError::HomeUnusable);
+                        }
+                        add_checking(&reporting, checker, agents, &directory)
+                            .map_err(|_| PlanError::NotEditable)?
+                    },
                     crate::guard::add_deny_rules(&before_permissions)
                         .map_err(|_| PlanError::NotEditable)?,
                 ),
@@ -1120,7 +1175,7 @@ pub fn plan_recorded(
             token: token.to_owned(),
             change,
             path: settings.path(),
-            socket_directory: join(&settings.home, &[REMOTE_DIRECTORY]),
+            socket_directory: socket_directory(&settings.home),
             hooks_before: shown(&before_hooks),
             hooks_after: shown(&after_hooks),
             file_after,
@@ -1460,6 +1515,9 @@ async fn take(line: &[u8], shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The directory of the sockets below the home of [`settings`].
+    const DIRECTORY: &str = "/home/dev/.mimir-rs";
 
     fn perl() -> HookSender {
         HookSender {
@@ -1911,7 +1969,7 @@ mod tests {
     #[test]
     fn the_checking_command_is_fixed_words_with_the_bounds_and_never_allow() {
         for (checker, run) in [(python(), " -I -c '"), (perl(), " -e '")] {
-            let command = check_command(&checker, HostAgents::Personal).unwrap();
+            let command = check_command(&checker, HostAgents::Personal, DIRECTORY).unwrap();
             assert!(command.starts_with(&check_prefix()), "{command}");
             assert!(
                 command.starts_with(&format!("{}{}{run}", check_prefix(), checker.path)),
@@ -2037,13 +2095,105 @@ mod tests {
             kind: HookSenderKind::Python3,
             path: "/usr/bin/python3; rm -rf ~".to_owned(),
         };
-        assert_eq!(check_command(&odd, HostAgents::Personal), None);
+        assert_eq!(check_command(&odd, HostAgents::Personal, DIRECTORY), None);
+    }
+
+    // Finding N3 of the fourth review: the directory of the sockets stands
+    // in the entry, where the environment cannot take it away.
+
+    #[test]
+    fn the_checking_command_names_the_directory_of_the_sockets_as_its_last_word() {
+        for agents in HostAgents::ALL {
+            let command = check_command(&python(), agents, DIRECTORY).unwrap();
+            assert!(
+                command.ends_with(&format!(" {} {DIRECTORY}", agents.word())),
+                "{command}"
+            );
+        }
+        // A directory the shell would read otherwise gets no command.
+        for odd in [
+            "",
+            "relative/.mimir-rs",
+            "/home/a b/.mimir-rs",
+            "/home/a'b/.mimir-rs",
+            "/home/a\"b/.mimir-rs",
+            "/home/a!b/.mimir-rs",
+            "/home/a\\b/.mimir-rs",
+            "/home/a:b/.mimir-rs",
+            "/home/a\nb/.mimir-rs",
+        ] {
+            assert_eq!(
+                check_command(&python(), HostAgents::Personal, odd),
+                None,
+                "{odd:?}"
+            );
+        }
+        // A setup writes it from the home the host told.
+        let at = settings(HostFile::Missing, HostFile::Missing);
+        let set_up = checked_plan(HostHooksChange::SetUp, &at);
+        let written: Value = serde_json::from_slice(set_up.after.as_deref().unwrap()).unwrap();
+        assert!(is_checking_on(
+            &written["hooks"],
+            Some((&python(), HostAgents::Personal, DIRECTORY))
+        ));
+        assert!(!is_checking_on(
+            &written["hooks"],
+            Some((&python(), HostAgents::Personal, "/home/other/.mimir-rs"))
+        ));
+        // A home the entry cannot name: no plan that checks, and it says
+        // why.
+        let mut odd_home = settings(HostFile::Missing, HostFile::Missing);
+        odd_home.home = "/home/a b".to_owned();
+        assert_eq!(
+            plan_checked(
+                "p",
+                "t",
+                HostHooksChange::SetUp,
+                &odd_home,
+                Some(&perl()),
+                Checking::With(&python(), HostAgents::Personal)
+            ),
+            Err(PlanError::HomeUnusable)
+        );
+    }
+
+    #[test]
+    fn an_entry_of_the_script_before_the_directory_is_mimirs_but_not_checking_and_a_setup_replaces_it(
+    ) {
+        let today = check_command(&python(), HostAgents::Personal, DIRECTORY).unwrap();
+        let before = today
+            .strip_suffix(&format!(" {DIRECTORY}"))
+            .unwrap()
+            .to_owned();
+        let handler = json!({"type": "command", "command": before, "timeout": 15});
+        assert!(is_mimirs_check(&handler));
+        let hooks = json!({"PreToolUse": [{
+            "matcher": crate::guard::MATCHER,
+            "hooks": [handler],
+        }]});
+        assert!(!is_checking_on(
+            &hooks,
+            Some((&python(), HostAgents::Personal, DIRECTORY))
+        ));
+        let text = serde_json::to_vec(&json!({ "hooks": hooks })).unwrap();
+        let at = settings(HostFile::Regular(text), HostFile::Missing);
+        let set_up = checked_plan(HostHooksChange::SetUp, &at);
+        let written: Value = serde_json::from_slice(set_up.after.as_deref().unwrap()).unwrap();
+        let checking: Vec<&Value> = written["hooks"]["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|group| group["hooks"].as_array().unwrap())
+            .filter(|handler| is_mimirs_check(handler))
+            .collect();
+        assert_eq!(checking.len(), 1, "{written}");
+        assert_eq!(checking[0]["command"], today.as_str());
     }
 
     #[test]
     fn an_entry_without_the_deadline_or_with_a_short_timeout_is_mimirs_but_not_checking_and_a_setup_replaces_it(
     ) {
-        let today = check_command(&python(), HostAgents::Personal).unwrap();
+        let today = check_command(&python(), HostAgents::Personal, DIRECTORY).unwrap();
         let rest = today.strip_prefix(&check_prefix()).unwrap();
         let previous = format!("{}{rest}", previous_check_prefix());
         for (command, timeout) in [
@@ -2065,7 +2215,7 @@ mod tests {
             assert!(!is_checking_on(&hooks, None), "{timeout}");
             assert!(!is_checking_on(
                 &hooks,
-                Some((&python(), HostAgents::Personal))
+                Some((&python(), HostAgents::Personal, DIRECTORY))
             ));
             let text = serde_json::to_vec(&json!({ "hooks": hooks })).unwrap();
             let at = settings(HostFile::Regular(text), HostFile::Missing);
@@ -2073,7 +2223,7 @@ mod tests {
             let written: Value = serde_json::from_slice(set_up.after.as_deref().unwrap()).unwrap();
             assert!(is_checking_on(
                 &written["hooks"],
-                Some((&python(), HostAgents::Personal))
+                Some((&python(), HostAgents::Personal, DIRECTORY))
             ));
             // Exactly one checking entry: today's, with the long timeout.
             let checking: Vec<&Value> = written["hooks"]["PreToolUse"]
@@ -2125,11 +2275,11 @@ mod tests {
                 serde_json::from_str(set_up.plan.hooks_after.as_deref().unwrap()).unwrap();
             assert!(is_checking_on(
                 &hooks,
-                Some((&python(), HostAgents::Personal))
+                Some((&python(), HostAgents::Personal, DIRECTORY))
             ));
             assert!(!is_checking_on(
                 &hooks,
-                Some((&perl(), HostAgents::Personal))
+                Some((&perl(), HostAgents::Personal, DIRECTORY))
             ));
             assert!(is_checking_on(&hooks, None));
             let permissions: Value =

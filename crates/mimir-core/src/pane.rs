@@ -19,6 +19,10 @@ use crate::tmux::{PasteError, Tmux};
 /// Why text that may only go in as pasted text was not sent.
 const NOT_BRACKETED: &str =
     "the program in the pane does not take pasted text now; nothing was sent";
+/// Why text that may only go in as pasted text was not sent to a program
+/// on the alternate screen.
+const ON_ALTERNATE_SCREEN: &str =
+    "the program in the pane is on the alternate screen now; nothing was sent";
 
 /// Commands waiting for a pane.
 const COMMAND_QUEUE: usize = 64;
@@ -677,12 +681,21 @@ impl Pane {
     /// asked for them: the text a client writes where the gate let it
     /// through because the program takes pasted text as text. Without the
     /// marks nothing is sent, never the text as keys: the program may have
-    /// left the mode since the gate looked.
+    /// left the mode since the gate looked. Nor while the program is on the
+    /// alternate screen: the gate lets no text through as a paste there
+    /// (finding N8 of the fourth review), and a program may have switched
+    /// to it since the gate looked.
     fn paste_marked(&mut self, text: &str) -> Response {
         if !self.terminal.bracketed_paste() {
             return Response::Error {
                 code: ErrorCode::Invalid,
                 message: NOT_BRACKETED.to_owned(),
+            };
+        }
+        if self.terminal.alternate_screen() {
+            return Response::Error {
+                code: ErrorCode::Invalid,
+                message: ON_ALTERNATE_SCREEN.to_owned(),
             };
         }
         // Asked for and bracketed: the paste rules send it between the

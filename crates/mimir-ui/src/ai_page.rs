@@ -231,7 +231,8 @@ pub struct AiState {
     /// said it; the page then shows nothing about seals.
     pub seals: Option<SealState>,
     /// The entries without a valid seal, for the user to confirm or take
-    /// away (`Gate::unconfirmed`). Empty unless the vault is open.
+    /// away (`Gate::unconfirmed`). Empty unless the vault is open, or
+    /// entries wait since one ended.
     pub unconfirmed: Vec<Unconfirmed>,
     /// The panes a seal keeps from AI clients right now
     /// (`Gate::withheld_panes`): the window marks them as locked until the
@@ -2151,7 +2152,14 @@ impl AiPage {
             );
             self.push(blocks, bare_block().mt(m(PAD)).flex().child(action));
         }
-        if !matches!(seals, SealState::Open { .. }) {
+        // Without a vault the entries that wait since one ended
+        // (`Reading::Held`): said why, then listed like the others.
+        if seals == SealState::NoVault && !listed.is_empty() {
+            let waiting = prose(t!("ai.seals_held", count = listed.len()).into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "ai-seals-held".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(waiting));
+        } else if !matches!(seals, SealState::Open { .. }) {
             return;
         }
         if listed.is_empty() {
@@ -2700,6 +2708,27 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
 /// host, and what its agents are. `None` for the other kinds, whose line
 /// says all of it. Every part came from a file: data.
 pub fn unconfirmed_details(entry: &Unconfirmed) -> Option<String> {
+    // The seal of a session covers the profile it belongs to as well
+    // (finding N15 of the fourth review): its id, as the entry says it.
+    if matches!(entry.kind, SealedKind::Session | SealedKind::SessionRemoved) {
+        return match entry.content().get("profile") {
+            Some(serde_json::Value::String(profile)) => {
+                Some(t!("ai.seal_session_profile", profile = as_data(profile)).into_owned())
+            }
+            Some(serde_json::Value::Null) => Some(t!("ai.seal_session_local").into_owned()),
+            Some(other) => Some(
+                t!(
+                    "ai.seal_session_profile",
+                    profile = as_data(&other.to_string())
+                )
+                .into_owned(),
+            ),
+            // An entry that is gone, or a session of this machine whose
+            // entry names no profile.
+            None if entry.content().is_null() => None,
+            None => Some(t!("ai.seal_session_local").into_owned()),
+        };
+    }
     let shown = entry.profile.as_ref()?;
     let purpose = match shown.purpose.as_deref() {
         None => t!("ai.seal_shown_no_purpose").into_owned(),
@@ -2745,6 +2774,7 @@ pub fn danger_name(danger: &Danger) -> String {
         Danger::Pattern(Pattern::PipeToShell) => t!("danger.pipe_to_shell"),
         Danger::Pattern(Pattern::ForcePush) => t!("danger.force_push"),
         Danger::Pattern(Pattern::Sudo) => t!("danger.sudo"),
+        Danger::Pattern(Pattern::MimirVariables) => t!("danger.mimir_variables"),
         Danger::Own(words) => t!("danger.own", words = as_data(&words.join(" "))),
     }
     .into_owned()

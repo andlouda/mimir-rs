@@ -55,6 +55,7 @@ pub(crate) struct KeyLogin {
     log: Option<Arc<AuditLog>>,
     events: mpsc::Sender<Event>,
     patience: Duration,
+    vouch: Option<crate::profiles::Vouch>,
     /// Why the last preparation did not go, for the window.
     failure: Mutex<Option<KeyLoginProblem>>,
 }
@@ -67,6 +68,9 @@ pub(crate) struct KeyPlaces {
     pub(crate) log: Option<Arc<AuditLog>>,
     pub(crate) events: mpsc::Sender<Event>,
     pub(crate) patience: Duration,
+    /// What vouches for the profile when its key is to be handed out;
+    /// without one the key is not.
+    pub(crate) vouch: Option<crate::profiles::Vouch>,
 }
 
 /// What the `ssh` of one login holds on to. Everything of it goes when
@@ -119,6 +123,7 @@ impl KeyLogin {
             log: places.log,
             events: places.events,
             patience: places.patience,
+            vouch: places.vouch,
             failure: Mutex::new(None),
         })
     }
@@ -176,6 +181,18 @@ impl KeyLogin {
             .ok_or_else(|| self.fail(KeyLoginProblem::NotRecorded))?;
         let hardware = matches!(self.login, SshLogin::HardwareKey { .. });
         let material = self.material(&key, hardware, &store, &vault).await?;
+        // The vault is open now: the profile vouches for the key as it
+        // stands, or the key is not used.
+        let vouch = self.vouch.clone();
+        let holds = tokio::task::spawn_blocking(move || {
+            vouch.as_ref().is_some_and(crate::profiles::Vouch::holds)
+        })
+        .await
+        .unwrap_or(false);
+        if !holds {
+            drop(material);
+            return Err(self.fail(KeyLoginProblem::ProfileUnconfirmed));
+        }
         let held = match material {
             Material::Handle(handle) => HandleFile::write(&runtime, &handle).map(KeyHeld::Handle),
             Material::Signing(signing) => {

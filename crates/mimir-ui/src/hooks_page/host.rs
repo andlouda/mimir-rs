@@ -152,6 +152,18 @@ pub fn host_checking_text(checking: &HostChecking) -> (&'static str, String) {
     match checking.state {
         CheckState::On => (ON_MARK, t!("hooks.host_checking_on").into_owned()),
         CheckState::Off => (MISSING_MARK, t!("hooks.host_checking_off").into_owned()),
+        CheckState::Unreachable
+            if checking.connected
+                && checking.problem == Some(HostHooksProblem::DeadlineRefused) =>
+        {
+            // Every checked call asks, on every host: not what "Without
+            // Mimir" says.
+            let why = problem_text(HostHooksProblem::DeadlineRefused);
+            (
+                FAILED_MARK,
+                t!("hooks.host_checking_deadline_refused", why = why).into_owned(),
+            )
+        }
         CheckState::Unreachable => {
             let why = if !checking.connected {
                 t!("hooks.host_off_not_connected").into_owned()
@@ -285,6 +297,7 @@ pub fn problem_text(problem: HostHooksProblem) -> String {
         HostHooksProblem::NotConnected => "hooks.host_problem_not_connected",
         HostHooksProblem::HostFailed => "hooks.host_problem_host_failed",
         HostHooksProblem::SocketGone => "hooks.host_problem_socket_gone",
+        HostHooksProblem::DeadlineRefused => "hooks.host_problem_deadline_refused",
     };
     t!(key).into_owned()
 }

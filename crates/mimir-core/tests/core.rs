@@ -429,6 +429,36 @@ async fn text_that_may_only_be_pasted_goes_in_brackets_or_not_at_all() {
     assert_eq!(received, "xyz", "only the typed text arrived");
 }
 
+/// Finding N8 of the fourth review: a program on the alternate screen
+/// (an editor, a full-screen dialog) that asked for the marks gets no text
+/// that may only be pasted either. The gate lets none through there; the
+/// core refuses as well where the program switched since the gate looked.
+/// Before, the text went in between the marks.
+#[tokio::test]
+async fn text_that_may_only_be_pasted_is_refused_on_the_alternate_screen() {
+    let (core, mut events) = start();
+    let script = r"stty -echo raw; printf '\033[?1049h\033[?2004hready'; head -c 3 | od -An -c";
+    let pane = open(&core, script).await;
+    output_until(&mut events, pane, "ready").await;
+    let refused = core
+        .request(Request::PasteAsText {
+            pane,
+            text: "1".into(),
+        })
+        .await;
+    assert!(is_error(&refused, ErrorCode::Invalid), "{refused:?}");
+    let typed = core
+        .request(Request::Input {
+            pane,
+            bytes: b"xyz".to_vec(),
+        })
+        .await;
+    assert_eq!(typed, Response::Done);
+    let (output, _) = output_until_exit(&mut events, pane).await;
+    let received: String = output.split_whitespace().collect();
+    assert_eq!(received, "xyz", "only the typed text arrived");
+}
+
 #[tokio::test]
 async fn pasted_lines_wait_for_a_yes_when_the_program_has_no_brackets() {
     let (core, mut events) = start();
@@ -824,21 +854,47 @@ async fn shell_waits_becomes(core: &Core, pane: PaneId, expected: Option<bool>) 
     panic!("the core did not say {expected:?} about the shell: {last:?}");
 }
 
-#[tokio::test]
-async fn the_core_says_whether_the_shell_of_a_pane_waits_at_its_prompt() {
-    let (core, mut events) = start();
-    // An interactive shell in the terminal of the pane.
+/// Opens a pane with bash in it, interactive, with readline and none of
+/// the user's settings, and writing no history: `exec` keeps the number of
+/// the first process, so the pane's first process is bash itself.
+async fn open_bash(core: &Core, options: &str) -> PaneId {
+    let script = format!("HISTFILE= INPUTRC=/dev/null exec bash --norc --noprofile {options} -i");
     let request = Request::OpenPane {
-        command: Some(vec!["/bin/sh".into(), "-i".into()]),
+        command: Some(vec!["/bin/sh".into(), "-c".into(), script]),
         directory: None,
         session: None,
         columns: 80,
         rows: 24,
     };
-    let pane = match core.request(request).await {
+    match core.request(request).await {
         Response::PaneOpened { pane } => pane,
         other => panic!("the pane did not open: {other:?}"),
-    };
+    }
+}
+
+/// What the core says about the shell of a pane, once.
+async fn shell_waits_now(core: &Core, pane: PaneId) -> Option<bool> {
+    match core.request(Request::ShellWaits { pane }).await {
+        Response::ShellWaits { waits } => waits,
+        other => panic!("no answer about the shell: {other:?}"),
+    }
+}
+
+/// The core says no about the shell of a pane, and keeps saying it for a
+/// while: not a moment between two commands.
+async fn shell_waits_not(core: &Core, pane: PaneId) {
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for _ in 0..5 {
+        assert_eq!(shell_waits_now(core, pane).await, Some(false));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_core_says_whether_the_shell_of_a_pane_waits_at_its_prompt() {
+    let (core, mut events) = start();
+    // An interactive shell with a line editor in the terminal of the pane.
+    let pane = open_bash(&core, "").await;
     shell_waits_becomes(&core, pane, Some(true)).await;
 
     // A program it started holds the terminal.
@@ -858,6 +914,71 @@ async fn the_core_says_whether_the_shell_of_a_pane_waits_at_its_prompt() {
         .request(Request::ShellWaits { pane: PaneId(9999) })
         .await;
     assert!(is_error(&unknown, ErrorCode::UnknownPane), "{unknown:?}");
+    drop(events.try_recv());
+    core.stop().await;
+}
+
+/// Finding N7 of the fourth review: the shell itself reads keys with its
+/// builtin `read` (the y/n question of a script, a function or a sourced
+/// file). It is the foreground process, with no child, as at its prompt;
+/// before, the core said that it waits, and a "y" from a client went in
+/// unasked. The terminal reads lines then, as no line editor at its prompt
+/// leaves it.
+#[tokio::test]
+async fn a_shell_that_asks_with_its_builtin_read_does_not_wait_at_its_prompt() {
+    let (core, mut events) = start();
+    for script in [
+        // sh, and bash, with a question of their own.
+        "printf 'Continue? [y/n] '; read answer; echo \"answer-$answer\"; exec sleep 30",
+        "exec bash --norc --noprofile -c 'printf \"Continue? [y/n] \"; read -r answer; \
+         echo \"answer-$answer\"; exec sleep 30'",
+    ] {
+        let pane = open(&core, script).await;
+        output_until(&mut events, pane, "Continue? [y/n]").await;
+        shell_waits_not(&core, pane).await;
+    }
+    // bash without a line editor reads its commands as lines: what stands
+    // at its prompt cannot be told from a `read`.
+    let plain = open_bash(&core, "--noediting").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell_waits_not(&core, plain).await;
+    drop(events.try_recv());
+    core.stop().await;
+}
+
+/// Finding N7 of the fourth review: a process in the foreground group of
+/// the terminal that is no child of the shell reads the terminal as well:
+/// here one left behind by a subshell of a shell without job control.
+/// Before, only the children of the shell were looked at.
+#[tokio::test]
+async fn a_process_left_in_the_foreground_group_holds_the_terminal_though_no_child() {
+    let (core, mut events) = start();
+    let pane = open_bash(&core, "").await;
+    shell_waits_becomes(&core, pane, Some(true)).await;
+    let place = tempfile::tempdir().unwrap();
+    let number = place.path().join("reader.pid");
+    let typed = format!(
+        "set +m; (cat </dev/tty >/dev/null & echo $! >'{}'); echo left-$((40 + 2))\n",
+        number.display()
+    );
+    let input = Request::Input {
+        pane,
+        bytes: typed.into_bytes(),
+    };
+    assert_eq!(core.request(input).await, Response::Done);
+    output_until(&mut events, pane, "left-42").await;
+
+    shell_waits_not(&core, pane).await;
+
+    // Once it is gone, the shell waits again.
+    let reader = std::fs::read_to_string(&number).expect("the reader's number");
+    let ended = std::process::Command::new("kill")
+        .arg("--")
+        .arg(reader.trim())
+        .status()
+        .expect("kill runs");
+    assert!(ended.success());
+    shell_waits_becomes(&core, pane, Some(true)).await;
     drop(events.try_recv());
     core.stop().await;
 }

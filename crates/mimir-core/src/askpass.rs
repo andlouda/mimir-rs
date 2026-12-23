@@ -296,6 +296,10 @@ struct Login {
     profile: String,
     pane: PaneId,
     hops: Vec<Hop>,
+    /// Asked once a secret is out of the vault, before it leaves: whether
+    /// the profile still carries its valid seal and says what the login
+    /// was started with ([`Vouching`]).
+    vouch: Vouching,
     /// The `ssh` the token was given to. Only what descends from it is
     /// answered.
     ssh: OnceLock<u32>,
@@ -318,6 +322,14 @@ impl Login {
         }
     }
 }
+
+/// Whether the profile of a login vouches for a secret to be handed out
+/// now: its entry, read at this moment, carries its valid seal and says
+/// what the login was started with (`docs/SPEC.md`, "Dein eigenes
+/// Verbinden mit einem Profil ohne gültiges Siegel"). Asked once the
+/// secret is out of the vault, so the vault is open and the seals can be
+/// checked. It may read the disk.
+pub type Vouching = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// The token of one login, for the environment of its `ssh`. The login is
 /// over when this is dropped: the token is good for nothing after.
@@ -527,12 +539,20 @@ impl AskpassServer {
     }
 
     /// A token for one login of `profile` in `pane`, with the hops that may
-    /// get a secret. `None` without the random source of the system.
-    pub fn issue(&self, profile: &str, pane: PaneId, hops: Vec<Hop>) -> Option<Ticket> {
+    /// get a secret and what vouches for the profile when one is handed out;
+    /// `None` without the random source of the system.
+    pub fn issue(
+        &self,
+        profile: &str,
+        pane: PaneId,
+        hops: Vec<Hop>,
+        vouch: Vouching,
+    ) -> Option<Ticket> {
         let token = new_token()?;
         let login = Arc::new(Login {
             profile: profile.to_owned(),
             pane,
+            vouch,
             tried: Mutex::new(vec![false; hops.len()]),
             hops,
             ssh: OnceLock::new(),
@@ -769,6 +789,14 @@ async fn decide(
         && !secret.iter().any(|byte| matches!(byte, b'\n' | b'\r' | 0));
     if !whole {
         return withhold(RefusalCode::Invalid).await;
+    }
+    // The profile vouches for it as it stands now, or the secret stays.
+    let vouch = Arc::clone(&login.vouch);
+    if !tokio::task::spawn_blocking(move || vouch())
+        .await
+        .unwrap_or(false)
+    {
+        return withhold(RefusalCode::NotConfirmed).await;
     }
     // In the log before it leaves, or it does not leave.
     if !record(&shared.log, Some(&*login), None).await {

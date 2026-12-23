@@ -11,7 +11,11 @@ use mimir_proto::ssh::{SshProfile, SshPurpose};
 use mimir_proto::{ErrorCode, KeptSecret, Request, Response, SecretSlot, SecretText, VaultStatus};
 use tokio::time::timeout;
 
-const PATIENCE: Duration = Duration::from_secs(30);
+/// Long: the two dozen tests here each make keys from master passwords
+/// (Argon2id, seconds of work and much memory) at the same time, and on a
+/// Pi that is busy beside them half a minute was not enough (23 December
+/// 2026, load 7). It bounds a hang, it measures nothing.
+const PATIENCE: Duration = Duration::from_secs(120);
 const MASTER: &str = "not-a-real-master-password";
 const PASSWORD: &str = "not-a-real-password";
 

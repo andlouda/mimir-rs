@@ -4011,3 +4011,39 @@ fn every_pane_of_a_held_session_is_held_not_only_the_first(cx: &mut TestAppConte
         [(4, HELD_ENTRY.to_owned()), (5, HELD_ENTRY.to_owned())]
     );
 }
+
+/// Finding N1 of the fourth review: a pane on a host opened with its
+/// profile read restrictively says so, with the reason and what it means
+/// (`docs/SPEC.md`, "Dein eigenes Verbinden mit einem Profil ohne gültiges
+/// Siegel"). A new event; on the old code there was nothing to say.
+#[gpui::test]
+fn a_pane_whose_profile_was_read_restrictively_says_why_and_what_that_means(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    for (why, word) in [
+        (
+            mimir_proto::ProfileRestriction::VaultLocked,
+            "vault is locked",
+        ),
+        (
+            mimir_proto::ProfileRestriction::SealsUnreadable,
+            "seals of the vault do not read",
+        ),
+        (
+            mimir_proto::ProfileRestriction::NotConfirmed,
+            "no valid seal",
+        ),
+    ] {
+        setup.event(Event::PaneProfileRestricted {
+            pane: PaneId(3),
+            why,
+        });
+        let said = notice_of(&mut setup).expect("the user is told");
+        assert!(said.contains("Pane 3"), "{said}");
+        assert!(said.contains(word), "{said}");
+        assert!(said.contains("no clipboard for the host"), "{said}");
+        assert!(said.contains("the checking hook on"), "{said}");
+    }
+}

@@ -284,6 +284,23 @@ const HOOK_SENDER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PAT
 /// alarm with it before anything else), looked for as the sender is. One line, `perl
 /// <path>` or `python3 <path>`, or nothing.
 const HOOK_CHECKER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MIO::Socket::UNIX -MJSON::PP -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import _signal, json, socket; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; exit 0"#;
+/// Whether the deadline of the shell around the checking hook
+/// (`crate::guard::CHECK_SHELL`) works on the host: the same `timeout` at
+/// the same two places, never from `PATH`, run as the shell runs it with
+/// `true` (finding N11 of the fourth review: an old busybox `timeout`
+/// without `-k` made every checked call ask without a word). One line:
+/// `works`, `refused` (it is there and fails) or `missing` (none there:
+/// the shell runs the checker without it).
+pub(crate) const HOOK_DEADLINE: &str = r#"T=/usr/bin/timeout; [ -x "$T" ] || T=/bin/timeout; if [ -x "$T" ]; then if "$T" -k 2 5 true >/dev/null 2>&1; then echo works; else echo refused; fi; else echo missing; fi; exit 0"#;
+
+/// Whether what [`HOOK_DEADLINE`] printed says that the host's `timeout`
+/// fails as the shell around the checker runs it. Anything but the one
+/// word `refused` is not: a host that says something else has not shown
+/// that it fails, and the page does not claim it.
+pub(crate) fn deadline_refused(told: &[u8]) -> bool {
+    told == b"refused\n"
+}
+
 /// The index of a level of the record in `RecordLevel::ALL`, as a host
 /// keeps it.
 fn level_index(level: RecordLevel) -> u8 {
@@ -360,11 +377,43 @@ const FIRST_PROCESS: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null
 /// The processes of the host: number, parent and command line of each,
 /// with the same columns and signs whatever language the host speaks.
 const PROCESSES: &str = r#"LC_ALL=C; export LC_ALL; exec ps -eo pid=,ppid=,args="#;
-/// What the system of the host says of the process `$1` and its children,
-/// in the form `crate::host::shell_waits_in` reads: its `stat` line, then
-/// `children` with their numbers (or `children?` where the host cannot list
-/// them), then the `stat` line of each child. Nothing if it is gone.
-const SHELL_WAITS: &str = r#"cat -- "/proc/$1/stat" 2>/dev/null || exit 0; if children=$(cat -- "/proc/$1/task/$1/children" 2>/dev/null); then printf 'children %s\n' "$children"; for child in $children; do cat -- "/proc/$child/stat" 2>/dev/null; done; else echo 'children?'; fi"#;
+/// What the system of the host says of the process `$1`, in the form
+/// `crate::host::shell_waits_in` reads: its `stat` line; `front`, then the
+/// `stat` line of every process whose group is the foreground group of its
+/// terminal, whoever its parent is (`front?` if that group is not known);
+/// then `termios` with the words of `stty -a` for that terminal, a pseudo
+/// terminal found by the device number in the `stat` line (`termios?` if
+/// it cannot be read). Nothing if the process is gone. The fields of a
+/// `stat` line are read after its last `) `, so that a name cannot stand
+/// in for them; a name with a line break in it leaves a line that is no
+/// process, which reads as no. `stty` is the one on the host's `PATH`, else
+/// `/bin/stty`; globbing is off wherever words are split.
+const SHELL_WAITS: &str = r#"p=$1
+stat=$(cat -- "/proc/$p/stat" 2>/dev/null) || exit 0
+[ -n "$stat" ] || exit 0
+printf '%s\n' "$stat"
+set -f
+set -- ${stat##*') '}
+tty=$5 front=$6
+case $tty in ''|*[!0-9]*) tty= ;; esac
+case $front in ''|*[!0-9]*) printf 'front?\ntermios?\n'; exit 0 ;; esac
+echo front
+set +f
+cat /proc/[0-9]*/stat 2>/dev/null | {
+  set -f
+  while IFS= read -r line || [ -n "$line" ]; do
+    set -- ${line##*') '}
+    [ "$3" = "$front" ] && printf '%s\n' "$line"
+  done
+}
+set -f
+modes=
+if [ -n "$tty" ] && [ $(( (tty >> 8) & 4095 )) -eq 136 ]; then
+  pts=/dev/pts/$(( (tty & 255) | ((tty >> 12) & 1048320) ))
+  stty=$(command -v stty) || stty=/bin/stty
+  [ -c "$pts" ] && modes=$(LC_ALL=C "$stty" -a <"$pts" 2>/dev/null) || modes=
+fi
+if [ -n "$modes" ]; then printf 'termios'; printf ' %s' $modes; printf '\n'; else echo 'termios?'; fi"#;
 /// Where the process `$1` works, as the system of the host says it.
 const WORKING_DIRECTORY: &str = r#"exec readlink -- "/proc/$1/cwd""#;
 /// The remote `origin` of the repository in the directory `$1`, which is an
@@ -731,6 +780,9 @@ struct Forwarding {
     sender: Option<HookSender>,
     /// The checker of the host, once asked.
     checker: Option<HookSender>,
+    /// The host's `timeout` fails as the shell around the checker runs it
+    /// ([`HOOK_DEADLINE`]), as asked on the last forward.
+    deadline_refused: bool,
     /// When the host was last asked whether the forwarded socket is still
     /// there; `None` since it was forwarded.
     checked: Option<Instant>,
@@ -1198,7 +1250,19 @@ impl SshHost {
             Ok(told) => parse_sender(&told),
             Err(_) => None,
         };
-        self.forwarding().checker = checker;
+        // Where there is a checker, whether the deadline of the shell
+        // around it works there: if not, every checked call asks, and the
+        // page Hooks says why.
+        let refused = checker.is_some()
+            && matches!(
+                self.side_on(carrier, HOOK_DEADLINE, &[], None).await,
+                Ok(told) if deadline_refused(&told)
+            );
+        {
+            let mut forwarding = self.forwarding();
+            forwarding.checker = checker;
+            forwarding.deadline_refused = refused;
+        }
         // A socket of this device's own: another Mimir with the same
         // profile has another one, and neither removes the other's.
         let name = socket_name(&self.profile.id, &serving.device);
@@ -2797,6 +2861,7 @@ impl Host for SshHost {
             socket,
             dropped,
             checker: forwarding.checker.clone(),
+            deadline_refused: forwarding.deadline_refused,
         }
     }
 
@@ -3853,6 +3918,47 @@ mod tests {
         assert!(code.contains(".transport_withholds(self.client.withheld());"));
     }
 
+    /// Finding N11 of the fourth review: the probe of the deadline runs the
+    /// `timeout` the shell around the checker runs, from the same places and
+    /// with the same bounds, and only the word `refused` counts as failing.
+    #[test]
+    fn the_probe_of_the_deadline_runs_the_timeout_of_the_shell_as_it_does() {
+        let shell = crate::guard::CHECK_SHELL;
+        let places = "T=/usr/bin/timeout; [ -x \"$T\" ] || T=/bin/timeout; if [ -x \"$T\" ]; then ";
+        assert!(shell.starts_with(places));
+        assert!(HOOK_DEADLINE.starts_with(places));
+        let bounds = format!(
+            "\"$T\" -k {} {} ",
+            crate::guard::CHECK_KILL_AFTER_SECONDS,
+            crate::guard::CHECK_DEADLINE_SECONDS
+        );
+        assert!(shell.contains(&bounds));
+        assert!(HOOK_DEADLINE.contains(&format!("{bounds}true ")));
+        assert!(deadline_refused(b"refused\n"));
+        for told in [
+            &b"works\n"[..],
+            b"missing\n",
+            b"",
+            b"refused",
+            b"refused\nworks\n",
+        ] {
+            assert!(!deadline_refused(told), "{told:?}");
+        }
+        // On this machine (coreutils) it works; a `timeout` that does not
+        // take `-k` is what it finds out, without one it says so.
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(HOOK_DEADLINE)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let told = String::from_utf8(output.stdout).unwrap();
+        let has_timeout = ["/usr/bin/timeout", "/bin/timeout"]
+            .iter()
+            .any(|place| Path::new(place).exists());
+        assert_eq!(told, if has_timeout { "works\n" } else { "missing\n" });
+    }
+
     #[test]
     fn an_ssh_without_the_agent_gets_none_of_its_variables() {
         let client = SshClient {
@@ -4757,6 +4863,7 @@ mod tests {
             HOOKED_START,
             HOOKED_SHELL,
             HOOK_SENDER,
+            HOOK_DEADLINE,
             PREPARE_HOOK_SOCKET,
             REMOVE_HOOK_SOCKET,
             CHECK_HOOK_SOCKET,

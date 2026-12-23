@@ -593,6 +593,11 @@ pub enum KeyLoginProblem {
     /// The host refused the login with the key: its line is not in
     /// `~/.ssh/authorized_keys` there, or the hardware key did not sign.
     Refused,
+    /// The profile did not carry its valid seal when the key was to be
+    /// handed out, or no longer said what the pane was opened with: the key
+    /// was not used (`docs/SPEC.md`, "Dein eigenes Verbinden mit einem
+    /// Profil ohne gültiges Siegel").
+    ProfileUnconfirmed,
 }
 
 /// A way to log in that a host names when it refuses a login.

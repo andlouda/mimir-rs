@@ -2657,6 +2657,24 @@ impl Workspace {
                 }
                 cx.notify();
             }
+            // A pane on a host was opened with its profile read
+            // restrictively: the user is told why and what that means. Said
+            // even before the pane is known here: the word may come first.
+            Event::PaneProfileRestricted { pane, why } => {
+                let said = match why {
+                    mimir_proto::ProfileRestriction::VaultLocked => {
+                        t!("notice.profile_restricted_vault_locked", pane = pane.0)
+                    }
+                    mimir_proto::ProfileRestriction::SealsUnreadable => {
+                        t!("notice.profile_restricted_seals_unreadable", pane = pane.0)
+                    }
+                    mimir_proto::ProfileRestriction::NotConfirmed => {
+                        t!("notice.profile_restricted_not_confirmed", pane = pane.0)
+                    }
+                };
+                self.note = Some(said.into_owned());
+                cx.notify();
+            }
             // `ssh-keygen` for a key on the hardware key has ended.
             Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, window, cx),
             // The vault was locked (`docs/SPEC.md`, "Selbstsperre des

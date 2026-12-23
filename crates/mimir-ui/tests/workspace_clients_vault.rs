@@ -3947,3 +3947,54 @@ fn a_session_its_seal_keeps_isolated_is_kept_from_clients_and_its_pane_isolated(
     setup.announce(4);
     assert!(isolated(&mut setup).contains(&4));
 }
+
+/// What the window answers the gate about the alternate screen of a pane.
+fn alternate(setup: &mut Setup, pane: u64) -> Option<bool> {
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(
+                Ask::AlternateScreen {
+                    pane,
+                    answer: reply,
+                },
+                window,
+                cx,
+            )
+        });
+    setup.cx.run_until_parked();
+    answer.try_recv().expect("answered")
+}
+
+/// Finding N8 of the fourth review: pasted text is no proof for a program
+/// on the alternate screen, so the gate asks the window whether a pane's
+/// program is there, as the terminal of the pane saw it. An isolated pane
+/// is told nothing.
+#[gpui::test]
+fn the_window_says_whether_the_program_of_a_pane_is_on_the_alternate_screen(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    setup.event(Event::Output {
+        pane: PaneId(1),
+        bytes: b"\x1b[?1049h".to_vec(),
+    });
+    assert_eq!(alternate(&mut setup, 1), Some(true));
+    assert_eq!(alternate(&mut setup, 2), Some(false));
+    assert_eq!(alternate(&mut setup, 9), None);
+    setup.event(Event::Output {
+        pane: PaneId(1),
+        bytes: b"\x1b[?1049l".to_vec(),
+    });
+    assert_eq!(alternate(&mut setup, 1), Some(false));
+
+    // Pane 2 has the keyboard; the user isolates it.
+    setup.cx.dispatch_action(ToggleIsolation);
+    let active = setup.active().unwrap().0;
+    setup.event(Event::Output {
+        pane: PaneId(active),
+        bytes: b"\x1b[?1049h".to_vec(),
+    });
+    assert_eq!(alternate(&mut setup, active), None);
+}

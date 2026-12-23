@@ -54,7 +54,10 @@
 //!   if the ways of the head read under the lock ask for that very key;
 //!   otherwise the turn starts again (`Vault::after_deriving`). Waiting for
 //!   the lock is a blocking `flock` with a bound (`LOCK_WAIT`), after which
-//!   the turn ends with `SecretError::Busy` and changes nothing.
+//!   the turn ends with `SecretError::Busy` and changes nothing. The thread
+//!   left in `flock` then is taken on by the next turn, which waits for it
+//!   at most `LEFT_WAIT`: one such thread per directory, never one more
+//!   per turn (finding N12 of the fourth review).
 //!
 //! # Managing the vault
 //!
@@ -142,7 +145,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::keyring::{Keyring, KEYRING};
@@ -227,7 +230,8 @@ const LOCK_WAIT: Duration = Duration::from_secs(120);
 /// a pause, and an error says so instead of working on without end.
 const DERIVE_ROUNDS: usize = 5;
 /// The secrets Mimir keeps in the vault for itself and relies on: the key
-/// and the index of the seals over rights entries (`crate::seal`), and the
+/// and the index of the seals over rights entries and what it keeps that
+/// only makes Mimir stricter (`crate::seal`), and the
 /// private key of the record of the agents (`crate::record_seal`) and the
 /// marks of isolation of that record (`crate::record::ISOLATION_MARKS`,
 /// the third review of 22 December 2026, M6). Mimir
@@ -236,9 +240,10 @@ const DERIVE_ROUNDS: usize = 5;
 /// So in a vault of format 3 a note of a deletion counts for nothing for
 /// them, and one that the sealed index lists and whose file is gone is
 /// damaged, never absent (`handed_out`).
-pub const OWN_SECRETS: [&str; 4] = [
+pub const OWN_SECRETS: [&str; 5] = [
     crate::seal::KEY_NAME,
     crate::seal::INDEX_NAME,
+    crate::seal::STRICT_NAME,
     crate::record_seal::RECORD_KEY,
     crate::record::ISOLATION_MARKS,
 ];
@@ -1193,36 +1198,164 @@ fn check_vault_directory(directory: &Path) -> Result<(), SecretError> {
 /// locked; [`SecretError::Busy`] if the bound is over first.
 ///
 /// A caller that gave up leaves the thread blocked in `flock` until the
-/// other run lets go. The word goes over a channel without room
-/// (`sync_channel(0)`): it is handed over only to a caller that still
-/// waits, so a thread that gets the lock after its caller is gone finds
-/// nobody to take it, and the handle goes with the thread, and the lock
-/// with the handle. Nothing holds the vault for a caller that is gone.
-/// Such a thread costs a handle while it waits; it is there only while
-/// another Mimir holds the vault longer than [`LOCK_WAIT`].
+/// other run lets go. The lock is handed over only to a caller that still
+/// waits ([`LockWaiter`]), so a thread that gets the lock after its caller
+/// is gone finds nobody to take it, and the handle goes with the thread,
+/// and the lock with the handle. Nothing holds the vault for a caller that
+/// is gone.
+///
+/// Nothing piles up (finding N12 of the fourth review): a thread whose
+/// caller gave up is taken on by the next call on the same directory
+/// (device and inode), which waits for it instead of starting one more
+/// thread with one more handle, and waits at most [`LEFT_WAIT`]: such a
+/// thread still waits only while another program has held the lock longer
+/// than the whole bound without a break. Before, every turn waited the
+/// whole bound again under the turn of this run, and left one more thread
+/// and handle behind, without end. So there are never more threads in
+/// `flock` on a directory than calls that wait on it right now, and at
+/// most one more.
 fn lock_within(handle: File, wait: Duration) -> Result<File, SecretError> {
-    let (word, waiting) = std::sync::mpsc::sync_channel::<io::Result<File>>(0);
-    std::thread::Builder::new()
-        .name("vault-lock".to_owned())
-        .spawn(move || {
-            let locked = loop {
-                match handle.lock() {
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    result => break result,
+    let metadata = handle.metadata()?;
+    let place = (metadata.dev(), metadata.ino());
+    let (waiter, wait) = {
+        let mut waiters = lock_waiters();
+        let left = waiters
+            .iter()
+            .find(|waiter| waiter.place == place && waiter.left())
+            .cloned();
+        match left {
+            Some(waiter) => {
+                // Taken on: this call's own handle is not needed.
+                waiter.state().wanted = true;
+                drop(handle);
+                (waiter, wait.min(LEFT_WAIT))
+            }
+            None => {
+                let waiter = Arc::new(LockWaiter {
+                    place,
+                    state: Mutex::new(WaiterState {
+                        wanted: true,
+                        result: None,
+                        over: false,
+                    }),
+                    done: Condvar::new(),
+                });
+                waiters.push(Arc::clone(&waiter));
+                let for_thread = Arc::clone(&waiter);
+                let started = std::thread::Builder::new()
+                    .name("vault-lock".to_owned())
+                    .spawn(move || wait_in_flock(handle, for_thread));
+                if let Err(error) = started {
+                    waiters.retain(|known| !Arc::ptr_eq(known, &waiter));
+                    return Err(error.into());
                 }
-            };
-            // Nobody waits any more: the handle (and the lock) is dropped
-            // with what could not be handed over.
-            let _ = word.send(locked.map(|()| handle));
-        })?;
-    match waiting.recv_timeout(wait) {
-        Ok(Ok(handle)) => Ok(handle),
-        Ok(Err(error)) => Err(error.into()),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(SecretError::Busy),
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            Err(SecretError::Io("BrokenPipe".to_owned()))
+                (waiter, wait)
+            }
         }
+    };
+    let state = waiter.state();
+    let (mut state, _) = waiter
+        .done
+        .wait_timeout_while(state, wait, |state| state.result.is_none() && !state.over)
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(result) = state.result.take() {
+        return result.map_err(SecretError::from);
     }
+    // Given up: the thread stays in `flock`, for the next call to take on.
+    state.wanted = false;
+    if state.over {
+        // Cannot be while this call was the one that waited; said as the
+        // wait that ends without the lock.
+        return Err(SecretError::Io("BrokenPipe".to_owned()));
+    }
+    Err(SecretError::Busy)
+}
+
+/// How long a call waits at most for a thread in `flock` that an earlier
+/// call gave up on ([`lock_within`]): that thread waits only while another
+/// program has held the lock for longer than the whole bound without a
+/// break, so the turns of this run are refused after a short wait each,
+/// and not after the whole bound each, while it hangs.
+const LEFT_WAIT: Duration = Duration::from_secs(10);
+
+/// One thread blocked in `flock` on a directory, and the one call that
+/// waits for it, if any.
+struct LockWaiter {
+    /// Device and inode of the directory.
+    place: (u64, u64),
+    state: Mutex<WaiterState>,
+    done: Condvar,
+}
+
+struct WaiterState {
+    /// A call waits for the lock right now. At most one: a call takes on
+    /// only a thread nobody waits for.
+    wanted: bool,
+    /// What `flock` gave, for the call that waits; set only while one
+    /// does, and taken by it.
+    result: Option<io::Result<File>>,
+    /// `flock` returned: the thread is gone or going.
+    over: bool,
+}
+
+impl LockWaiter {
+    fn state(&self) -> MutexGuard<'_, WaiterState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Still in `flock`, with nobody waiting for it.
+    fn left(&self) -> bool {
+        let state = self.state();
+        !state.wanted && !state.over
+    }
+}
+
+/// The threads in `flock` of this process, every directory together. The
+/// lock of this list is always taken before the lock of a waiter's state.
+static LOCK_WAITERS: Mutex<Vec<Arc<LockWaiter>>> = Mutex::new(Vec::new());
+
+fn lock_waiters() -> MutexGuard<'static, Vec<Arc<LockWaiter>>> {
+    LOCK_WAITERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The thread of [`lock_within`]: a blocking `flock(LOCK_EX)`, then the
+/// handle to the call that waits for it, or dropped (and the lock with it)
+/// if none does.
+fn wait_in_flock(handle: File, waiter: Arc<LockWaiter>) {
+    let locked = loop {
+        match handle.lock() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            result => break result,
+        }
+    };
+    let mut waiters = lock_waiters();
+    waiters.retain(|known| !Arc::ptr_eq(known, &waiter));
+    let mut state = waiter.state();
+    state.over = true;
+    if state.wanted {
+        state.result = Some(locked.map(|()| handle));
+    }
+    drop(state);
+    drop(waiters);
+    waiter.done.notify_all();
+    // Nobody waited: the handle, and the lock with it, goes here.
+}
+
+/// How many threads of [`lock_within`] are in `flock` on this directory
+/// right now, and how many of them nobody waits for; for the tests.
+#[cfg(test)]
+fn waiting_in_flock_on(directory: &Path) -> (usize, usize) {
+    let Ok(metadata) = fs::metadata(directory) else {
+        return (0, 0);
+    };
+    let place = (metadata.dev(), metadata.ino());
+    let waiters = lock_waiters();
+    let here: Vec<&Arc<LockWaiter>> = waiters
+        .iter()
+        .filter(|waiter| waiter.place == place)
+        .collect();
+    let left = here.iter().filter(|waiter| waiter.left()).count();
+    (here.len(), left)
 }
 
 /// The directory itself, open for the lock on it: no link is followed, and

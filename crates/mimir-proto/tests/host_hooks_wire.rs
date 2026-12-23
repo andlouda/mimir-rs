@@ -96,6 +96,7 @@ fn what_the_core_says_about_the_hooks_of_a_host_has_exactly_this_form() {
         (HostHooksProblem::NotConnected, "not_connected"),
         (HostHooksProblem::HostFailed, "host_failed"),
         (HostHooksProblem::SocketGone, "socket_gone"),
+        (HostHooksProblem::DeadlineRefused, "deadline_refused"),
     ] {
         let forward = HostHooksForward::Failed { problem };
         let form = json!({"state": "failed", "problem": word});

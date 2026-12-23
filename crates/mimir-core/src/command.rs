@@ -85,11 +85,16 @@ pub enum Pattern {
     ForcePush,
     /// Running as another user: `sudo`, `su`, `doas`, `pkexec`, `run0`.
     Sudo,
+    /// Naming Mimir's variables (`MIMIR_HOOK_SOCKET`, `MIMIR_PANE_MARK`,
+    /// any `MIMIR_…`) or starting a program without the environment (`env
+    /// -i`, `env -`, `exec -c`): the way of the checking hook to Mimir
+    /// stands in them (finding N3 of the fourth review).
+    MimirVariables,
 }
 
 impl Pattern {
     /// Every fixed pattern, in the order the page "AI" lists them.
-    pub const ALL: [Pattern; 9] = [
+    pub const ALL: [Pattern; 10] = [
         Pattern::RecursiveRoot,
         Pattern::Delete,
         Pattern::Disk,
@@ -99,6 +104,7 @@ impl Pattern {
         Pattern::PipeToShell,
         Pattern::ForcePush,
         Pattern::Sudo,
+        Pattern::MimirVariables,
     ];
 
     /// The pattern as one fixed word, for the page and the translations.
@@ -113,6 +119,7 @@ impl Pattern {
             Pattern::PipeToShell => "pipe_to_shell",
             Pattern::ForcePush => "force_push",
             Pattern::Sudo => "sudo",
+            Pattern::MimirVariables => "mimir_variables",
         }
     }
 }
@@ -207,6 +214,9 @@ pub fn judge(command: &str, own: &[Vec<String>]) -> Judgment {
         judge_segment(segment, own, 0, &mut found);
     }
     found.refused |= names_ssh_file(command);
+    if names_mimir_variables(command) {
+        found.dangers.push(Danger::Pattern(Pattern::MimirVariables));
+    }
     if has_fork_bomb(command) {
         found.dangers.push(Danger::Pattern(Pattern::ForkBomb));
     }
@@ -270,8 +280,18 @@ pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
 /// Whether a text names SSH files or the programs that handle keys: the
 /// check for text that `write_text` puts into a pane.
 pub fn names_ssh_file(text: &str) -> bool {
+    // Also with every extended glob (`@(ssh|x)`, `+(s)`) read as the names
+    // it can stand for: the readings cut the line at its parentheses, a
+    // shell with `extglob` (bash) or `kshglob` (zsh) does not.
+    let globbed = extglob_as_braces(text);
+    names_ssh_file_once(text) || (globbed != text && names_ssh_file_once(&globbed))
+}
+
+/// [`names_ssh_file`] for a text with its extended globs as they stand.
+fn names_ssh_file_once(text: &str) -> bool {
     // Also as a shell would have it once it has dropped its variables
-    // (`.ss${u}h`) and decoded its escapes (fish: `.\x73sh`).
+    // (`.ss${u}h`) and decoded its escapes (fish: `.\x73sh`, bash:
+    // `$'\x73'`).
     let decoded = decode_escapes(text);
     let bare = without_variables(text);
     let both = without_variables(&decoded);
@@ -281,8 +301,94 @@ pub fn names_ssh_file(text: &str) -> bool {
         || (both != decoded && both != bare && as_written_names_ssh_file(&both))
 }
 
+/// What every variable of Mimir's starts with (`MIMIR_HOOK_SOCKET`,
+/// `MIMIR_PANE_MARK`).
+const MIMIR_VARIABLES: &str = "MIMIR";
+
+/// Whether a text names Mimir's variables in any reading: as it stands,
+/// with escapes decoded, without other variables (`MIM${x}IR_…`), and in
+/// every word as the shell splits it, quotes taken off and braces written
+/// out (`MIM""IR_…`, `MIMI{R_HOOK_SOCKET,}`). Reading them counts too: a
+/// command that only shows them is asked about with the rest. Generous by
+/// design; what reaches the names without spelling them (`${!M*}`, a list
+/// of all variables) is not found, and the checking hook does not rely on
+/// it (`remote_hooks`, finding N3 of the fourth review).
+fn names_mimir_variables(text: &str) -> bool {
+    let decoded = decode_escapes(text);
+    let bare = without_variables(text);
+    let both = without_variables(&decoded);
+    for form in [text, decoded.as_str(), bare.as_str(), both.as_str()] {
+        if form.contains(MIMIR_VARIABLES) {
+            return true;
+        }
+        let strict = lex(form);
+        let flat = flatten(form);
+        let named = strict
+            .segments
+            .iter()
+            .chain(flat.iter())
+            .flat_map(|segment| segment.words.iter().chain(segment.targets.iter()))
+            .flat_map(|word| expand_braces(word))
+            .any(|word| word.contains(MIMIR_VARIABLES));
+        if named {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a program with these arguments starts what it runs without the
+/// environment it was given: `env -i`, `env -`, `env --ignore-environment`
+/// (also in a cluster, after other options and assignments), `exec -c`.
+/// The variables that lead the checking hook to Mimir go with it.
+fn clears_environment(program: &str, arguments: &[String]) -> bool {
+    match program {
+        "env" => {
+            let mut index = 0;
+            while let Some(word) = arguments.get(index) {
+                if word == "-" || word == "--ignore-environment" {
+                    return true;
+                }
+                if is_short_cluster(word) {
+                    let cluster = &word[1..];
+                    for (position, option) in cluster.char_indices() {
+                        if option == 'i' {
+                            return true;
+                        }
+                        // `-u`, `-C` and `-S` take a value, in the word or
+                        // as the next one.
+                        if matches!(option, 'u' | 'C' | 'S') {
+                            if cluster[position + option.len_utf8()..].is_empty() {
+                                index += 1;
+                            }
+                            break;
+                        }
+                    }
+                } else if word.starts_with("--") {
+                    // Their values as the next word.
+                    index += usize::from(matches!(
+                        word.as_str(),
+                        "--unset" | "--chdir" | "--split-string"
+                    ));
+                } else if !is_assignment(word) {
+                    // The program env runs: no option of env after it.
+                    return false;
+                }
+                index += 1;
+            }
+            false
+        }
+        "exec" => arguments
+            .iter()
+            .take_while(|word| word.starts_with('-'))
+            .any(|word| is_short_cluster(word) && word[1..].contains('c')),
+        _ => false,
+    }
+}
+
 /// A text with every `$name`, `${…}` and `$(…)`-less variable taken out, as
-/// if each were empty.
+/// if each were empty, and the `$` of `$'…'` and `$"…"` dropped, so that
+/// what bash decodes inside `$'…'` stands in plain quotes.
 fn without_variables(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -307,6 +413,7 @@ fn without_variables(text: &str) -> String {
                     chars.next();
                 }
             }
+            Some('\'' | '"') => {}
             _ => out.push('$'),
         }
     }
@@ -975,6 +1082,9 @@ fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut 
     if AS_ANOTHER_USER.contains(&program) {
         found.dangers.push(Danger::Pattern(Pattern::Sudo));
     }
+    if clears_environment(program, arguments) {
+        found.dangers.push(Danger::Pattern(Pattern::MimirVariables));
+    }
     if program == "su" || SHELLS.contains(&program) {
         // `bash -c '…'`, `su -c '…'`: the script is a command line of its
         // own.
@@ -1318,11 +1428,98 @@ fn names_key_option(value: &str) -> bool {
 /// Whether a word names an SSH directory, a private key or a key program,
 /// written out or by a pattern the shell would write out: braces are
 /// expanded first (`~/.{ssh,aws}`), and a glob in the place of a name
-/// counts as the name it can stand for (`~/.s*h`, `id_*`, `*.p?m`).
+/// counts as the name it can stand for (`~/.s*h`, `id_*`, `*.p?m`). An
+/// extended glob counts as the names it can stand for (`.@(ssh|x)`,
+/// `.+(s)h`), and a brace range (`{s..s}`, `{1..9}`) as `*`: it stands for
+/// any run of characters it can be written out to.
 fn word_names_ssh_file(word: &str) -> bool {
-    expand_braces(word)
+    expand_braces(&ranges_as_wildcards(&extglob_as_braces(word)))
         .iter()
         .any(|written| written_names_ssh_file(written))
+}
+
+/// A text with each brace range of a shell (`{a..z}`, `{1..20}`,
+/// `{1..20..2}`: braces with `..` and no comma or brace inside) replaced
+/// by `*`. Read generously: braces with `..` that a shell would leave as
+/// they are become `*` too, which can only make the judgment stricter.
+fn ranges_as_wildcards(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        match after.find(['{', '}', ',']) {
+            Some(end) if after[end..].starts_with('}') && after[..end].contains("..") => {
+                out.push_str(&rest[..open]);
+                out.push('*');
+                rest = &after[end + 1..];
+            }
+            _ => {
+                out.push_str(&rest[..=open]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// How often extended globs inside each other are written out.
+const MAX_EXTGLOB_DEPTH: usize = 8;
+
+/// A text with each extended glob of bash (`extglob`) and zsh (`kshglob`)
+/// written as what it can stand for, innermost first: `@(a|b)` as `{a,b}`
+/// (one choice as itself), `?(a|b)` as `{,a,b}`, and `*(…)`, `+(…)` and
+/// `!(…)`, which stand for runs of any length or for anything but their
+/// choices, as `*`.
+fn extglob_as_braces(text: &str) -> String {
+    let mut current = text.to_owned();
+    for _ in 0..MAX_EXTGLOB_DEPTH {
+        let next = extglob_once(&current);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+/// One pass of [`extglob_as_braces`]: each extended glob whose choices
+/// hold no parenthesis, from the left.
+fn extglob_once(text: &str) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < characters.len() {
+        let kind = characters[index];
+        if matches!(kind, '?' | '*' | '+' | '@' | '!') && characters.get(index + 1) == Some(&'(') {
+            let inside = &characters[index + 2..];
+            let closing = inside
+                .iter()
+                .position(|c| matches!(c, '(' | ')'))
+                .filter(|&close| inside[close] == ')');
+            if let Some(close) = closing {
+                let choices: String = inside[..close].iter().collect();
+                out.push_str(&extglob_choices(kind, &choices));
+                index += 3 + close;
+                continue;
+            }
+        }
+        out.push(kind);
+        index += 1;
+    }
+    out
+}
+
+/// What one extended glob of this kind with these choices (`a|b`) is
+/// written as ([`extglob_as_braces`]).
+fn extglob_choices(kind: char, choices: &str) -> String {
+    let each: Vec<&str> = choices.split('|').collect();
+    match kind {
+        '@' if each.len() < 2 => choices.to_owned(),
+        '@' => format!("{{{}}}", each.join(",")),
+        '?' => format!("{{,{}}}", each.join(",")),
+        _ => "*".to_owned(),
+    }
 }
 
 /// [`word_names_ssh_file`] for one word without braces.
@@ -1545,20 +1742,14 @@ impl Glob {
                     pieces.push(Piece::One);
                 }
                 '[' => {
-                    // A class up to its `]`; `]` right after `[` or `[!`
-                    // is a member. Without an end it is a plain `[`.
-                    let rest: String = chars.clone().collect();
-                    let skip = usize::from(rest.starts_with(['!', '^']));
-                    let end = rest
-                        .char_indices()
-                        .skip(skip + 1)
-                        .find(|(_, member)| *member == ']')
-                        .map(|(at, _)| at);
-                    match end {
+                    // A class up to its `]` ([`class_end`]). Without an end
+                    // it is a plain `[`.
+                    let rest: Vec<char> = chars.clone().collect();
+                    match class_end(&rest) {
                         Some(end) => {
                             wild = true;
                             pieces.push(Piece::One);
-                            for _ in 0..rest[..=end].chars().count() {
+                            for _ in 0..=end {
                                 chars.next();
                             }
                         }
@@ -1594,6 +1785,43 @@ impl Glob {
     fn can_end_with(&self, end: &str) -> bool {
         begins(self.0.iter().rev().copied(), end.chars().rev())
     }
+}
+
+/// Where the `]` that ends a class stands in what follows its `[`, as a
+/// shell reads it: after an optional `!` or `^`, a `]` is a member, not
+/// the end (`[]s]`, `[!]x]`); a character class `[:alpha:]`, an
+/// equivalence class `[=a=]` and a collating symbol `[.a.]` inside are
+/// members as a whole, up to their own `:]`, `=]` or `.]` before any other
+/// `]` (`[[:alpha:]]`). `None` without an end. The scripts of the checking
+/// hook on a host read a class the same way (`remote_hooks`, `gp`).
+fn class_end(rest: &[char]) -> Option<usize> {
+    let mut at = usize::from(matches!(rest.first(), Some('!' | '^')));
+    if rest.get(at) == Some(&']') {
+        at += 1;
+    }
+    while let Some(&member) = rest.get(at) {
+        match member {
+            ']' => return Some(at),
+            '[' if matches!(rest.get(at + 1), Some(':' | '=' | '.')) => {
+                let kind = rest[at + 1];
+                let mut close = None;
+                let mut inner = at + 2;
+                while let Some(&character) = rest.get(inner) {
+                    if character == ']' {
+                        break;
+                    }
+                    if character == kind && rest.get(inner + 1) == Some(&']') {
+                        close = Some(inner + 1);
+                        break;
+                    }
+                    inner += 1;
+                }
+                at = close.map_or(at + 1, |close| close + 1);
+            }
+            _ => at += 1,
+        }
+    }
+    None
 }
 
 /// Whether the pieces can stand for exactly these characters.

@@ -89,10 +89,13 @@
 //! single character can answer the question of a program that reads single
 //! keys, such as the permission dialog of another agent. Proven is, for
 //! text, that the program has asked for pasted text to be marked
-//! ([`Executor::bracketed_paste`]): the text then goes in as pasted text
-//! and in no other way ([`Executor::write_as_paste`]); and for text and
-//! keys alike, that the shell of the pane waits at its prompt
-//! ([`Executor::shell_waits`]). What cannot be told is not proven. The
+//! ([`Executor::bracketed_paste`]) while it is not on the alternate screen
+//! ([`Executor::alternate_screen`]) and no agent was found in the pane: the
+//! text then goes in as pasted text and in no other way
+//! ([`Executor::write_as_paste`]); and for text and keys alike, that the
+//! shell of the pane waits at its prompt ([`Executor::shell_waits`]: the
+//! shell alone in the foreground group of its terminal, which is in the
+//! state of a line editor). What cannot be told is not proven. The
 //! audit entry of a call let through so names why ([`BRACKETED_PASTE`],
 //! [`SHELL_PROMPT`]). No rule, permission or mode covers the question.
 //!
@@ -754,7 +757,7 @@ pub struct PatternReading {
 /// seals.
 pub fn read_patterns(store: &Store, seals: &Seals) -> PatternReading {
     let reading = seals.reading();
-    let sealed = !matches!(reading, Reading::Unsealed);
+    let sealed = !matches!(reading, Reading::Unsealed | Reading::Held(_));
     let mut doubtful = false;
     let mut patterns: Vec<OwnPattern> = Vec::new();
     match store.list::<PatternValue>(DANGER_KIND) {
@@ -776,7 +779,7 @@ pub fn read_patterns(store: &Store, seals: &Seals) -> PatternReading {
             doubtful |= opened.broken(DANGER_KIND);
             Some(opened.kept(DANGER_KIND))
         }
-        Reading::Unsealed => Some(Vec::new()),
+        Reading::Unsealed | Reading::Held(_) => Some(Vec::new()),
         Reading::Withheld(state) => {
             // The key or the index of the seals does not read, or is gone
             // although the vault lists it: what it held cannot be told, also
@@ -1178,6 +1181,15 @@ pub trait Executor: Send + Sync + 'static {
         Box::pin(async { None })
     }
 
+    /// Whether the program in the pane has switched to the alternate
+    /// screen, as full-screen programs do (an editor, an agent's own
+    /// screen), as the terminal of the pane saw it. `None` if nobody can
+    /// tell; the gate then takes it as on: pasted text is no proof there
+    /// (finding N8 of the fourth review). The default cannot tell.
+    fn alternate_screen(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        Box::pin(async { None })
+    }
+
     /// Writes the text of a `Tool::WriteText` into the pane as pasted text
     /// and in no other way: between the paste marks while the program asks
     /// for them, else not at all (`mimir_proto::Request::PasteAsText`).
@@ -1259,6 +1271,9 @@ struct State {
 struct Agents {
     agents: Vec<PaneAgent>,
     remote: BTreeSet<u64>,
+    /// The window has told the agents at least once. Before, it cannot be
+    /// said that a pane has none.
+    told: bool,
 }
 
 /// Decides about every call of every client. See the description of this
@@ -1324,7 +1339,11 @@ impl Gate {
     /// and which panes are on an SSH host. Only the window calls this,
     /// every time they change; every wait looks again.
     pub fn set_agents(&self, agents: Vec<PaneAgent>, remote: BTreeSet<u64>) {
-        self.agents.send_replace(Agents { agents, remote });
+        self.agents.send_replace(Agents {
+            agents,
+            remote,
+            told: true,
+        });
     }
 
     /// How many waits (`wait_for`) run right now.
@@ -1689,16 +1708,16 @@ impl Gate {
             return mode;
         }
         let off = DeveloperMode { on: false, ..mode };
-        let opened = match seals.reading() {
+        let reading = match seals.reading() {
             Reading::Unsealed => return mode,
             Reading::Withheld(_) => return off,
-            Reading::Open(opened) => opened,
+            reading @ (Reading::Open(_) | Reading::Held(_)) => reading,
         };
         let Some(store) = store else {
             return off;
         };
         // One read of its entry: the seal is checked over what is compared.
-        match read_developer(&store, &Reading::Open(opened)) {
+        match read_developer(&store, &reading) {
             Some((read, stored)) if stored == mode && read.counts() => mode,
             _ => off,
         }
@@ -1830,6 +1849,8 @@ impl Gate {
         match seals.reading() {
             Reading::Unsealed => true,
             Reading::Withheld(_) => false,
+            // Written whole by the user now: it waits no longer.
+            Reading::Held(_) => seals.unseal(kind, id),
             Reading::Open(_) => serde_json::to_value(written)
                 .is_ok_and(|content| seals.seal_written(kind, id, &content)),
         }
@@ -2073,16 +2094,17 @@ impl Gate {
     /// isolated, and the user's patterns that are not sealed or whose
     /// removal was not the user's. Each with everything its seal would
     /// vouch for, from one read of its entry ([`Unconfirmed::content`]).
-    /// Only while the vault is open: otherwise nothing can be told, and the
-    /// list is empty ([`Gate::seal_state`] says why).
+    /// While the vault is open, and without one the entries that wait since
+    /// a missing vault was said to be gone ([`Reading::Held`]): otherwise
+    /// nothing can be told, and the list is empty ([`Gate::seal_state`] says why).
     pub fn unconfirmed(&self) -> Vec<Unconfirmed> {
         let Some(store) = self.store() else {
             return Vec::new();
         };
         let reading = self.seals().reading();
-        let Reading::Open(opened) = &reading else {
+        if !matches!(reading, Reading::Open(_) | Reading::Held(_)) {
             return Vec::new();
-        };
+        }
         let mut found = Vec::new();
         for (rule, read) in stored_rules(&store, &reading) {
             if !read.counts() {
@@ -2119,7 +2141,9 @@ impl Gate {
                 .filter(|entry| !removed.iter().any(|gone| gone.id == entry.id)),
         );
         found.extend(removed.into_iter().map(RemovedSession::listed));
-        found.extend(unconfirmed_patterns(&store, opened));
+        if let Reading::Open(opened) = &reading {
+            found.extend(unconfirmed_patterns(&store, opened));
+        }
         found
     }
 
@@ -3160,29 +3184,54 @@ impl Gate {
     /// Why text or a key of level 3 may go into its pane without a
     /// question, as far as the executor proves it in time; `None` for every
     /// other call, and where nothing is proven (the user is asked then).
-    /// Text goes as pasted text where the program asked for that, before
-    /// anything else: then it cannot be taken for keys, whatever the
-    /// program is. A key has only the shell's prompt.
+    /// Text goes as pasted text where that is proven to be text
+    /// ([`Gate::paste_is_text`]), before anything else. A key has only the
+    /// shell's prompt.
     async fn unasked(&self, tool: &Tool) -> Option<Unasked> {
         if !types_into_pane(tool) {
             return None;
         }
         let pane = tool.pane()?;
         let patience = self.state().remotes_patience;
-        if matches!(tool, Tool::WriteText { .. }) {
-            let bracketed = timeout(patience, self.executor.bracketed_paste(pane))
-                .await
-                .ok()
-                .flatten();
-            if bracketed == Some(true) {
-                return Some(Unasked::Paste);
-            }
+        if matches!(tool, Tool::WriteText { .. }) && self.paste_is_text(pane, patience).await {
+            return Some(Unasked::Paste);
         }
         let waits = timeout(patience, self.executor.shell_waits(pane))
             .await
             .ok()
             .flatten();
         (waits == Some(true)).then_some(Unasked::Prompt)
+    }
+
+    /// Whether text pasted into the pane is taken as text, as far as it
+    /// can be proven: the program asked for pasted text to be marked
+    /// (bracketed paste), it is not on the alternate screen, and no agent
+    /// was found in the pane (finding N8 of the fourth review). The mode is
+    /// a bit any program can set, and no proof of what it does with a
+    /// paste: vim in normal mode inserts one, and an agent keeps the mode
+    /// on while its permission dialog takes "1" or "y" from a paste as
+    /// from a key. What the executor does not tell in time, and agents the
+    /// window has not told yet, count against it.
+    async fn paste_is_text(&self, pane: u64, patience: Duration) -> bool {
+        let agent = {
+            let agents = self.agents.borrow();
+            !agents.told || agents.agents.iter().any(|agent| agent.pane.0 == pane)
+        };
+        if agent {
+            return false;
+        }
+        let bracketed = timeout(patience, self.executor.bracketed_paste(pane))
+            .await
+            .ok()
+            .flatten();
+        if bracketed != Some(true) {
+            return false;
+        }
+        let alternate = timeout(patience, self.executor.alternate_screen(pane))
+            .await
+            .ok()
+            .flatten();
+        alternate == Some(false)
     }
 
     /// The line at the cursor of a pane as the executor tells it now, or
@@ -3747,7 +3796,7 @@ fn session_released(reading: &Reading, store: Option<&Store>, entry: &str) -> bo
     match reading {
         Reading::Unsealed => return true,
         Reading::Withheld(_) => return false,
-        Reading::Open(_) => {}
+        Reading::Open(_) | Reading::Held(_) => {}
     }
     let Some(store) = store else {
         return false;
@@ -3985,9 +4034,10 @@ fn unconfirmed_profiles(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
         .into_iter()
         .filter_map(|read| {
             let value = read.value();
-            // A server grants nothing a seal would have to vouch for.
-            let server = value.get("purpose").and_then(serde_json::Value::as_str) == Some("server");
-            if server || read.counts() {
+            // A server too: the user's own connect takes its login, its
+            // clipboard and its shell settings only with its seal (finding
+            // N1 of the fourth review).
+            if read.counts() {
                 return None;
             }
             // Sealed over the fewer fields of before: it waits because the
@@ -4170,7 +4220,7 @@ impl IsolatedBySeal {
 /// index in this run, and [`IsolatedBySeal::Unknown`] if nothing was.
 pub fn isolated_by_seal(seals: &Seals, store: &Store) -> IsolatedBySeal {
     match seals.reading() {
-        Reading::Unsealed => IsolatedBySeal::default(),
+        Reading::Unsealed | Reading::Held(_) => IsolatedBySeal::default(),
         Reading::Open(_) => {
             let _ = seals.keep_contents(store, seal::SESSION_KIND);
             match seals.reading() {

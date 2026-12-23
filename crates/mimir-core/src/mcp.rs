@@ -1852,8 +1852,9 @@ fn description(tool: &Tool) -> String {
     let more = match tool {
         Tool::WriteText { .. } => format!(
             " Where the shell of the pane does not wait at its prompt, the user confirms it in \
-             Mimir's window, unless the program there takes pasted text: then it goes in as \
-             pasted text and in no other way. Text with a line break or another control \
+             Mimir's window, unless the program there asked for pasted text, is not on the \
+             alternate screen and is no agent Mimir found: then it goes in as pasted text and \
+             in no other way. Text with a line break or another control \
              character needs {}, because the program takes it as a key press.{beyond} \
              {RUN_POINTER}",
             level_words(Level::Run)

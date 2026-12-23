@@ -265,6 +265,8 @@ pub enum PlaceKind {
     DangerPatterns,
     /// Whether the developer mode of AI access is on, as one entry.
     DeveloperMode,
+    /// Which rights entries wait for a confirmation since a vault ended.
+    AwaitsConfirmation,
     /// The level of the record of the agents for this machine, as one
     /// entry.
     RecordLevel,
@@ -302,7 +304,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 34] = [
+    pub const ALL: [PlaceKind; 35] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -330,6 +332,7 @@ impl PlaceKind {
         PlaceKind::ApprovalRules,
         PlaceKind::DangerPatterns,
         PlaceKind::DeveloperMode,
+        PlaceKind::AwaitsConfirmation,
         PlaceKind::RecordLevel,
         PlaceKind::HookLog,
         PlaceKind::LoginLog,
@@ -368,6 +371,7 @@ impl PlaceKind {
             | PlaceKind::ApprovalRules
             | PlaceKind::DangerPatterns
             | PlaceKind::DeveloperMode
+            | PlaceKind::AwaitsConfirmation
             | PlaceKind::RecordLevel
             | PlaceKind::HookLog
             | PlaceKind::LoginLog
@@ -457,6 +461,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::ApprovalRules => "settings.place_approval_rules",
         PlaceKind::DangerPatterns => "settings.place_danger_patterns",
         PlaceKind::DeveloperMode => "settings.place_developer_mode",
+        PlaceKind::AwaitsConfirmation => "settings.place_awaits_confirmation",
         PlaceKind::RecordLevel => "settings.place_record_level",
         PlaceKind::HookLog => "settings.place_hook_log",
         PlaceKind::LoginLog => "settings.place_login_log",

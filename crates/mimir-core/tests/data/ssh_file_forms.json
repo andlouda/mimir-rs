@@ -77,14 +77,30 @@
     "cat ~/.{ssh,x}/config",
     "base64 id_ed2551*",
     "cat ~/.ss\"\"h/config",
-    "cat id_r*.bak"
+    "cat id_r*.bak",
+    "cat ~/.[]s]sh/config",
+    "cat ~/.[!]x]sh/config",
+    "cat ~/.[[:alpha:]]sh/i[[:alpha:]]_ed25519",
+    "cat ~/.s[[:lower:][:digit:]]h/config",
+    "cat ~/.s{s..s}h/id_ed2551{9..9}",
+    "cat ~/.ss{a..z}/config",
+    "cat ~/.@(ssh|x)/config",
+    "cat ~/.?(s)sh/config",
+    "cat ~/.+(s)h/config",
+    "cat ~/.*(s)sh/config",
+    "cat ~/.ss!(x)/config",
+    "cat ~/.@(s@(s))h/config"
   ],
   "hidden": [
     "cat ~/.ss${u}h/config",
     "cat ~/.s$x\"\"sh/config",
     "cat ~/.\\x73sh/id_\\x65d25519",
     "cat ~/.\\163sh/config",
-    "cat ~/.\\u0073sh/config"
+    "cat ~/.\\u0073sh/config",
+    "cat ~/.s\\\nsh/config",
+    "cat id_ed2\\\n5519",
+    "cat ~/.$'\\x73'sh/config",
+    "cat ~/.$'\\163\\163'h/config"
   ],
   "own": [
     "cp x.json ~/.local/share/mimir-rs/approval_rule/0123.json",
@@ -98,7 +114,9 @@
     "ls ~/.local/share/mimir-r*",
     "ls ~/.local/share/mimir-{rs,x}",
     "ls ~/.mimir-rs",
-    "cat ~/.cache/mimir-rs/x"
+    "cat ~/.cache/mimir-rs/x",
+    "ls ~/.local/share/mimir-{rs..rs}",
+    "ls ~/.local/share/@(mimir-rs|x)"
   ],
   "not_globs": [
     "ls *",
@@ -113,7 +131,13 @@
     "cat ids*.txt",
     "cat idea*.md",
     "ls ~/.s",
-    "echo {1..200}"
+    "echo {1..200}",
+    "ls {a..c}",
+    "ls @(src|docs)",
+    "ls ?(src)",
+    "cat ~/.[[:alpha:]]*rc",
+    "ls [[:upper:]]*.md",
+    "echo a\\\nb"
   ],
   "not_own": [
     "cd /srv/nvme/mimir/mimir-rs",

@@ -7068,6 +7068,57 @@ fn the_page_says_what_holds_instead_of_the_choice_and_why(cx: &mut TestAppContex
     assert_eq!(events.borrow().len(), 1);
 }
 
+/// Finding N9 of the fourth review: a shorter entry without its seal, or
+/// a sealed choice whose entry is gone or changed, holds instead of the
+/// choice; the page says which and why, and the choice is asked for again
+/// when it is chosen once more (that makes it the only entry, sealed).
+/// Before, the page had no words for either, and a choice that "stood"
+/// was not sent again.
+#[gpui::test]
+fn the_page_says_when_another_entry_or_a_changed_seal_holds_and_asks_again(
+    cx: &mut TestAppContext,
+) {
+    use mimir_proto::{VaultAutoLockHeld, VaultAutoLockWhy};
+    let (page, cx, events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    let five = auto_lock_text(VaultAutoLock::After5Minutes);
+    for (why, key) in [
+        (
+            VaultAutoLockWhy::ShorterNotSealed,
+            "vault.auto_lock_held_shorter_not_sealed",
+        ),
+        (
+            VaultAutoLockWhy::SealedChoiceChanged,
+            "vault.auto_lock_held_sealed_choice_changed",
+        ),
+    ] {
+        events.borrow_mut().clear();
+        tell_locking(
+            &page,
+            cx,
+            VaultLocking {
+                held_instead: Some(VaultAutoLockHeld {
+                    auto_lock: VaultAutoLock::After5Minutes,
+                    why,
+                }),
+                ..locking(VaultAutoLock::After60Minutes, Some(60))
+            },
+        );
+        assert_eq!(
+            page.read_with(cx, |page, _| page.held_instead_says()),
+            Some(mimir_ui::text(key, "en").replace("%{held}", &five))
+        );
+        assert!(shown(cx, "vault-auto-lock-held"));
+        click(cx, "vault-auto-lock-after_60_minutes");
+        assert_eq!(
+            *events.borrow(),
+            vec![VaultPageEvent::AutoLockChosen(
+                VaultAutoLock::After60Minutes
+            )],
+            "{why:?}"
+        );
+    }
+}
+
 /// A run a test drives does not listen to logind at all, and the core says
 /// so: the page says that, not "logind cannot be reached", which would
 /// send whoever reads it looking for a fault that is none.

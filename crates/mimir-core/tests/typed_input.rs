@@ -4,10 +4,13 @@
 //! user once or no, every time, unless the gate proves that the pane waits
 //! for them. Proven is, for text, that the program takes pasted text
 //! (bracketed paste: the text then goes as pasted text and in no other
-//! way), and for text and keys, that the shell waits at its prompt. What
-//! cannot be told is not proven. The window behind the gate is a small one
-//! that remembers what it was asked.
+//! way), and for text and keys, that the shell waits at its prompt. Pasted
+//! text is no proof where an agent was found in the pane or the program is
+//! on the alternate screen (finding N8 of the fourth review). What cannot
+//! be told is not proven. The window behind the gate is a small one that
+//! remembers what it was asked.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,6 +20,7 @@ use mimir_core::access::{
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_proto::control::{Change, Levels, NamedKey, PaneInfo, RefusalCode, ServerMessage, Tool};
+use mimir_proto::{AgentKind, AgentState, PaneAgent, PaneId};
 
 const ID: u64 = 7;
 
@@ -31,10 +35,12 @@ impl AuditSink for Log {
 
 /// A window with the panes 1, 2 and 3. Whether their shells wait and
 /// whether their programs take pasted text is what a test says; at first
-/// nobody can tell either.
+/// nobody can tell either. Their programs are on the main screen unless a
+/// test says otherwise.
 struct Window {
     waits: Mutex<Option<bool>>,
     bracketed: Mutex<Option<bool>>,
+    alternate: Mutex<Option<bool>>,
     answer: Mutex<Verdict>,
     questions: Mutex<Vec<Confirmation>>,
     offers: Mutex<Vec<Offer>>,
@@ -49,6 +55,7 @@ impl Window {
         Self {
             waits: Mutex::new(None),
             bracketed: Mutex::new(None),
+            alternate: Mutex::new(Some(false)),
             answer: Mutex::new(Verdict::Once),
             questions: Mutex::new(Vec::new()),
             offers: Mutex::new(Vec::new()),
@@ -109,6 +116,11 @@ impl Executor for Window {
         Box::pin(async move { bracketed })
     }
 
+    fn alternate_screen(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        let alternate = *self.alternate.lock().unwrap();
+        Box::pin(async move { alternate })
+    }
+
     fn write_as_paste(&self, pane: u64, text: String) -> Reply<'_, Result<Carried, Refusal>> {
         let bytes = text.len() as u64;
         self.pasted.lock().unwrap().push((pane, text));
@@ -136,6 +148,8 @@ fn setup() -> Setup {
         },
     });
     gate.set_remotes_patience(Duration::from_millis(300));
+    // The window has told the agents: there are none.
+    gate.set_agents(Vec::new(), BTreeSet::new());
     Setup {
         gate: Arc::new(gate),
         window,
@@ -215,6 +229,24 @@ fn takes_pasted_text(setup: &Setup, bracketed: Option<bool>) {
 
 fn user_answers(setup: &Setup, verdict: Verdict) {
     *setup.window.answer.lock().unwrap() = verdict;
+}
+
+fn on_alternate_screen(setup: &Setup, alternate: Option<bool>) {
+    *setup.window.alternate.lock().unwrap() = alternate;
+}
+
+/// Claude Code in a pane, as the window tells the agents.
+fn agent_in(pane: u64) -> PaneAgent {
+    PaneAgent {
+        pane: PaneId(pane),
+        kind: AgentKind::ClaudeCode,
+        directory: None,
+        state: AgentState::Unknown,
+        running: None,
+        from_hooks: false,
+        subagents: 0,
+        waits_for: None,
+    }
 }
 
 #[tokio::test]
@@ -379,12 +411,17 @@ impl Executor for CannotPaste {
     fn bracketed_paste(&self, _pane: u64) -> Reply<'_, Option<bool>> {
         Box::pin(async { Some(true) })
     }
+
+    fn alternate_screen(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        Box::pin(async { Some(false) })
+    }
 }
 
 #[tokio::test]
 async fn text_that_may_only_go_as_pasted_text_is_not_written_where_it_cannot_be_pasted_so() {
     let log = Arc::new(Log(Mutex::new(Vec::new())));
     let gate = Gate::with_clock(Arc::new(CannotPaste), log.clone(), || 1_000_000);
+    gate.set_agents(Vec::new(), BTreeSet::new());
     gate.set_settings(AccessSettings {
         enabled: true,
         levels: Levels {
@@ -400,4 +437,82 @@ async fn text_that_may_only_go_as_pasted_text_is_not_written_where_it_cannot_be_
         log.0.lock().unwrap().last().unwrap().outcome,
         AuditOutcome::Refused(RefusalCode::Busy)
     );
+}
+
+/// Finding N8 of the fourth review: that the program asked for pasted text
+/// to be marked is a bit any program can set, no proof of what it does with
+/// a paste. vim in normal mode inserts one; an agent keeps the mode on while
+/// its permission dialog takes "1" or "y" from a paste as from a key. So
+/// the text is asked where an agent was found in the pane, where the
+/// program is on the alternate screen, and wherever either cannot be told.
+/// Before, every one of these went in unasked as pasted text.
+#[tokio::test]
+async fn pasted_text_is_no_proof_where_an_agent_runs_or_the_program_has_the_alternate_screen() {
+    let setup = setup();
+    shell_waits(&setup, Some(false));
+    takes_pasted_text(&setup, Some(true));
+    user_answers(&setup, Verdict::Refuse);
+
+    // A full-screen program, and one of which nobody can tell.
+    for alternate in [Some(true), None] {
+        on_alternate_screen(&setup, alternate);
+        let before = asked(&setup);
+        let answer = call(&setup, text(1, "1")).await;
+        assert_eq!(code_of(&answer), RefusalCode::NotConfirmed, "{alternate:?}");
+        assert_eq!(asked(&setup), before + 1, "{alternate:?}");
+    }
+    // An agent in the pane, on the main screen.
+    on_alternate_screen(&setup, Some(false));
+    setup.gate.set_agents(vec![agent_in(2)], BTreeSet::new());
+    let before = asked(&setup);
+    let answer = call(&setup, text(2, "y")).await;
+    assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
+    assert_eq!(asked(&setup), before + 1);
+    // Once or no, and nothing went in, as a paste or otherwise.
+    assert!(offers(&setup).iter().all(|offer| *offer == Offer::Once));
+    assert!(pasted(&setup).is_empty() && carried(&setup).is_empty());
+
+    // The agent of another pane changes nothing for this one: here it is
+    // proven, and the text goes as pasted text unasked.
+    let before = asked(&setup);
+    assert!(is_done(&call(&setup, text(3, "fix the test")).await));
+    assert_eq!(asked(&setup), before);
+    assert_eq!(pasted(&setup), [(3, "fix the test".to_owned())]);
+    assert_eq!(last_allowed_by(&setup).as_deref(), Some(BRACKETED_PASTE));
+}
+
+/// Before the window has told the gate the agents, it cannot be said that
+/// a pane has none: pasted text is asked.
+#[tokio::test]
+async fn pasted_text_is_asked_while_the_agents_of_the_panes_are_not_known() {
+    let window = Arc::new(Window::new());
+    let log = Arc::new(Log(Mutex::new(Vec::new())));
+    let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
+    gate.set_settings(AccessSettings {
+        enabled: true,
+        levels: Levels {
+            read: true,
+            navigate: true,
+            write: true,
+            run: false,
+        },
+    });
+    gate.set_remotes_patience(Duration::from_millis(300));
+    let setup = Setup {
+        gate: Arc::new(gate),
+        window,
+        log,
+    };
+    shell_waits(&setup, Some(false));
+    takes_pasted_text(&setup, Some(true));
+    user_answers(&setup, Verdict::Refuse);
+    let answer = call(&setup, text(1, "y")).await;
+    assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
+    assert_eq!(asked(&setup), 1);
+    assert!(pasted(&setup).is_empty());
+
+    setup.gate.set_agents(Vec::new(), BTreeSet::new());
+    assert!(is_done(&call(&setup, text(1, "y")).await));
+    assert_eq!(asked(&setup), 1);
+    assert_eq!(pasted(&setup), [(1, "y".to_owned())]);
 }

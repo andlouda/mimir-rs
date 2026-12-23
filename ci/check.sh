@@ -27,6 +27,14 @@ esac
 # debug directory above its limit is built anew (ci/tidy-target.sh).
 ci/tidy-target.sh
 
+# A test that needs one of these passes without having run where it is not
+# installed: said here, because the test itself cannot say it.
+for program in tmux git ssh ssh-keygen sshd python3 perl; do
+  if ! command -v "$program" >/dev/null 2>&1 && [ ! -x "/usr/sbin/$program" ]; then
+    echo "check: $program is not installed; the tests that need it do not run"
+  fi
+done
+
 cargo fmt --all --check
 nice -n 10 cargo clippy --workspace --all-targets --jobs "$JOBS" -- -D warnings
 # The summary lines of all test programs, and every failure: a failed test,
@@ -39,8 +47,14 @@ nice -n 10 cargo test --workspace --jobs "$JOBS" --no-fail-fast 2>&1 \
       /^test result:/ { passed += $4; failed += $6; ignored += $8 }
       /^test .* FAILED$/ || /panicked at/ || /^error/ { print }
       /did not exit successfully|didn.t exit successfully|signal: [0-9]|memory allocation of|stack overflow|fatal runtime error/ { print }
+      /^running [0-9]+ tests?$/ { started += 1 }
+      /^test result:/ { ended += 1 }
       END {
-        printf "tests: %d passed, %d failed, %d ignored\n", passed, failed, ignored
-        exit failed > 0
+        printf "tests: %d passed, %d failed, %d ignored", passed, failed, ignored
+        # A program that crashed gave no result: its tests are in none of
+        # the three numbers.
+        if (started != ended) printf ", and %d test programs ended without a result", started - ended
+        printf "\n"
+        exit failed > 0 || started != ended
       }'
 echo "check: ok"

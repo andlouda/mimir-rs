@@ -417,9 +417,11 @@ pub trait Host: Send + Sync + 'static {
 
     /// Whether a shell waits at its prompt in the terminal of the process:
     /// the process is a shell, its terminal has the group of the process in
-    /// the foreground, and no child of it is in that group. `None` if the
-    /// process is gone. `Some(false)` wherever the host cannot say it for
-    /// certain: a host that cannot tell refuses, it never guesses yes.
+    /// the foreground, no other process is in that group (a child or not),
+    /// and the terminal is in the state a line editor sets while it waits
+    /// for keys ([`shell_waits_in`]). `None` if the process is gone.
+    /// `Some(false)` wherever the host cannot say it for certain: a host
+    /// that cannot tell refuses, it never guesses yes.
     fn shell_waits(&self, _process: u32) -> Answer<'_, Result<Option<bool>, HostError>> {
         Box::pin(async { Err(HostError::NotSupported("say whether a shell waits")) })
     }
@@ -547,6 +549,9 @@ pub struct HooksState {
     pub dropped: u64,
     /// The checker of the host, once it was asked for.
     pub checker: Option<HookSender>,
+    /// The host's `timeout` fails as the shell around the checker runs it
+    /// (an old busybox without `-k`): every checked call asks.
+    pub deadline_refused: bool,
 }
 
 impl Default for HooksState {
@@ -557,6 +562,7 @@ impl Default for HooksState {
             socket: None,
             dropped: 0,
             checker: None,
+            deadline_refused: false,
         }
     }
 }
@@ -966,8 +972,9 @@ impl Host for LocalHost {
         })
     }
 
-    /// Read from `/proc` of this machine: the process, the list of its
-    /// children, and each child.
+    /// Read from `/proc` of this machine: the process, every process in
+    /// the foreground group of its terminal, and the state of that
+    /// terminal ([`shell_listing`]).
     fn shell_waits(&self, process: u32) -> Answer<'_, Result<Option<bool>, HostError>> {
         Box::pin(async move {
             let told = on_disk(move || Ok(shell_listing(process))).await?;
@@ -1261,48 +1268,165 @@ pub(crate) fn directory_text(told: &[u8]) -> Option<String> {
 /// The most bytes of what a host tells about a shell and its children.
 pub(crate) const MAX_SHELL_LISTING: usize = 64 << 10;
 
+/// The major number of the devices of pseudo terminals (`/dev/pts/<n>`
+/// has major 136 and minor `n`).
+const PTS_MAJOR: u32 = 136;
+
 /// What [`Host::shell_waits`] reads, in the form a host hands it over:
-/// the line of `/proc/<process>/stat`, then `children` with the numbers of
-/// the children (or `children?` if the host cannot list them), then the
-/// `stat` line of each child. Nothing if the process is gone.
+///
+/// - the line of `/proc/<process>/stat`;
+/// - `front`, then the `stat` line of every process whose group is the
+///   foreground group of the process's terminal, whoever its parent is
+///   (`front?` if the host cannot list its processes);
+/// - `termios` with the words `stty -a` says of that terminal (here only
+///   `icanon` and `echo`, each with `-` where it is off), or `termios?`
+///   where the terminal cannot be read.
+///
+/// Nothing if the process is gone. A listing that grows past
+/// [`MAX_SHELL_LISTING`] is handed over as far as it got, without its
+/// `termios` line: it reads as no.
 fn shell_listing(process: u32) -> Vec<u8> {
     let Ok(stat) = std::fs::read(format!("/proc/{process}/stat")) else {
         return Vec::new();
     };
+    let terminal = stat_fields(&stat).map(|fields| (fields.terminal_group, fields.terminal));
     let mut told = stat;
-    if !told.ends_with(b"\n") {
-        told.push(b'\n');
-    }
-    match std::fs::read_to_string(format!("/proc/{process}/task/{process}/children")) {
-        Ok(children) => {
-            told.extend_from_slice(b"children ");
-            told.extend_from_slice(children.trim().as_bytes());
-            told.push(b'\n');
-            for child in children.split_whitespace() {
-                if !child.bytes().all(|byte| byte.is_ascii_digit()) {
-                    continue;
-                }
-                if let Ok(stat) = std::fs::read(format!("/proc/{child}/stat")) {
-                    told.extend_from_slice(&stat);
-                    if !told.ends_with(b"\n") {
-                        told.push(b'\n');
-                    }
-                }
-                if told.len() > MAX_SHELL_LISTING {
-                    break;
-                }
-            }
+    end_line(&mut told);
+    let Some((front, terminal)) = terminal.filter(|(front, _)| *front > 0) else {
+        told.extend_from_slice(b"front?\ntermios?\n");
+        return told;
+    };
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        told.extend_from_slice(b"front?\ntermios?\n");
+        return told;
+    };
+    told.extend_from_slice(b"front\n");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
         }
-        Err(_) => told.extend_from_slice(b"children?\n"),
+        // A process that ended since the directory was listed is gone.
+        let Ok(stat) = std::fs::read(format!("/proc/{name}/stat")) else {
+            continue;
+        };
+        // A line that cannot be read is handed over as it is: it reads as
+        // no, rather than a process being left out unseen.
+        if stat_fields(&stat).is_none_or(|fields| fields.group == front) {
+            told.extend_from_slice(&stat);
+            end_line(&mut told);
+        }
+        if told.len() > MAX_SHELL_LISTING {
+            return told;
+        }
+    }
+    match terminal_modes(terminal) {
+        Some((canonical, echo)) => {
+            let sign = |on: bool| if on { "" } else { "-" };
+            told.extend_from_slice(
+                format!("termios {}icanon {}echo\n", sign(canonical), sign(echo)).as_bytes(),
+            );
+        }
+        None => told.extend_from_slice(b"termios?\n"),
     }
     told
 }
 
+/// Ends what was told with a line break, if it has none at its end.
+fn end_line(told: &mut Vec<u8>) {
+    if !told.ends_with(b"\n") {
+        told.push(b'\n');
+    }
+}
+
+/// The number `n` of the pseudo terminal `/dev/pts/<n>` that a `stat`
+/// line names by its device number (`tty_nr`); `None` for every other
+/// terminal and for none.
+fn pts_number(terminal: i64) -> Option<u32> {
+    let raw = u64::try_from(terminal).ok()?;
+    let major = (raw >> 8) & 0xfff;
+    let minor = (raw & 0xff) | ((raw >> 12) & 0xf_ff00);
+    if major != u64::from(PTS_MAJOR) {
+        return None;
+    }
+    u32::try_from(minor).ok()
+}
+
+/// Whether the terminal of a `stat` line reads lines itself (`ICANON`)
+/// and shows what is typed (`ECHO`), as the system says it now. `None` if
+/// it is no pseudo terminal or cannot be read. The terminal is opened only
+/// to be asked: never as the controlling terminal of this process, never
+/// waiting, and it has to be the very device the number names.
+fn terminal_modes(terminal: i64) -> Option<(bool, bool)> {
+    use rustix::fs::{FileType, Mode, OFlags};
+    use rustix::termios::LocalModes;
+
+    let number = pts_number(terminal)?;
+    let opened = rustix::fs::open(
+        format!("/dev/pts/{number}").as_str(),
+        OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let seen = rustix::fs::fstat(&opened).ok()?;
+    let same = FileType::from_raw_mode(seen.st_mode) == FileType::CharacterDevice
+        && rustix::fs::major(seen.st_rdev) == PTS_MAJOR
+        && rustix::fs::minor(seen.st_rdev) == number;
+    if !same {
+        return None;
+    }
+    let modes = rustix::termios::tcgetattr(&opened).ok()?;
+    Some((
+        modes.local_modes.contains(LocalModes::ICANON),
+        modes.local_modes.contains(LocalModes::ECHO),
+    ))
+}
+
+/// The numbers of a `stat` line that do not depend on its name being
+/// text: the fields after the last closing bracket.
+struct StatFields {
+    group: i64,
+    terminal: i64,
+    terminal_group: i64,
+}
+
+/// Reads [`StatFields`] from the bytes of a `stat` line; `None` if they do
+/// not read so.
+fn stat_fields(stat: &[u8]) -> Option<StatFields> {
+    let close = stat.iter().rposition(|byte| *byte == b')')?;
+    let rest = std::str::from_utf8(&stat[close + 1..]).ok()?;
+    // state, parent, group, session, terminal, foreground group.
+    let fields: Vec<&str> = rest.split_whitespace().take(6).collect();
+    if fields.len() < 6 {
+        return None;
+    }
+    Some(StatFields {
+        group: fields[2].parse().ok()?,
+        terminal: fields[4].parse().ok()?,
+        terminal_group: fields[5].parse().ok()?,
+    })
+}
+
 /// Reads what a host told about a shell (see [`shell_listing`]). `None`
-/// if the process is gone; `Some(true)` only if the process is a shell,
-/// has a terminal whose foreground group is its own, and no child of it
-/// stands in that group. Everything a host tells that does not read so is
-/// `Some(false)`.
+/// if the process is gone. `Some(true)` only if all of this holds:
+///
+/// - the process is a shell, and its terminal has the group of the shell
+///   in the foreground;
+/// - no other process stands in that group, whoever its parent is (a
+///   grandchild left there reads the terminal as well as a child), except
+///   one that has ended and waits to be reaped; the shell itself is listed
+///   there once;
+/// - the terminal is in the state of a line editor waiting for keys
+///   (readline, zle, fish): it does not read lines itself (`-icanon`) and
+///   does not show what is typed (`-echo`). A shell that reads with its
+///   builtin `read` (a y/n question of a script, a function or a sourced
+///   file) leaves the terminal reading lines and is told apart so.
+///
+/// Everything a host tells that does not read so is `Some(false)`: a host
+/// that cannot say it for certain says no, and the gate asks.
 pub(crate) fn shell_waits_in(told: &[u8]) -> Option<bool> {
     if told.is_empty() {
         return None;
@@ -1317,10 +1441,7 @@ pub(crate) fn shell_waits_in(told: &[u8]) -> Option<bool> {
     let Some(shell) = lines.next().and_then(ProcessStat::read) else {
         return Some(false);
     };
-    let Some(children) = lines.next().and_then(|line| line.strip_prefix("children")) else {
-        return Some(false);
-    };
-    if children.starts_with('?') {
+    if lines.next() != Some("front") {
         return Some(false);
     }
     let is_shell = crate::command::SHELLS.contains(&shell.name);
@@ -1328,22 +1449,49 @@ pub(crate) fn shell_waits_in(told: &[u8]) -> Option<bool> {
     if !(is_shell && foreground) {
         return Some(false);
     }
-    for line in lines.filter(|line| !line.is_empty()) {
+    let mut shell_listed = 0;
+    let mut modes = None;
+    for line in lines.by_ref() {
+        if let Some(words) = line.strip_prefix("termios") {
+            modes = Some(words);
+            break;
+        }
         match ProcessStat::read(line) {
-            Some(child) if child.group != shell.terminal_group => {}
-            // A child that has ended and was not reaped yet runs nothing
+            // Only processes of the foreground group were asked for.
+            Some(other) if other.group != shell.terminal_group => return Some(false),
+            Some(other) if other.process == shell.process => shell_listed += 1,
+            // A process that has ended and was not reaped yet runs nothing
             // and reads nothing: bash leaves the one that fed it its own
             // settings (`--rcfile <(...)`) so for as long as it lives.
-            Some(child) if child.ended() => {}
-            // A child in the foreground, or a line that is no process.
+            Some(other) if other.ended() => {}
+            // Another process in the foreground, or a line that is no
+            // process (also a name with a line break in it).
             _ => return Some(false),
         }
     }
-    Some(true)
+    // The shell once: a name made to look like its line is no second one.
+    if shell_listed != 1 || !lines.all(str::is_empty) {
+        return Some(false);
+    }
+    Some(modes.is_some_and(line_editor_waits))
+}
+
+/// Whether the words of `stty -a` (after `termios`) say what a line editor
+/// sets while it waits for keys: `-icanon` and `-echo`, each once and not
+/// contradicted. `termios?` (the terminal could not be read) is no.
+fn line_editor_waits(words: &str) -> bool {
+    if !words.starts_with(' ') {
+        return false;
+    }
+    let words: Vec<&str> = words.split_whitespace().collect();
+    let only_off = |on: &str, off: &str| words.contains(&off) && !words.contains(&on);
+    only_off("icanon", "-icanon") && only_off("echo", "-echo")
 }
 
 /// What one line of `/proc/<process>/stat` says that is needed here.
 struct ProcessStat<'a> {
+    /// The number of the process.
+    process: i64,
     /// The name of the program, as the system keeps it (at most 15 bytes).
     name: &'a str,
     /// The state letter of the process (`R`, `S`, `Z` ...).
@@ -1369,6 +1517,10 @@ impl<'a> ProcessStat<'a> {
         if close <= open {
             return None;
         }
+        let process = line[..open].trim_end();
+        if process.is_empty() || !process.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
         let name = &line[open + 1..close];
         // state, parent, group, session, terminal, foreground group.
         let fields: Vec<&str> = line[close + 1..].split_whitespace().take(6).collect();
@@ -1376,6 +1528,7 @@ impl<'a> ProcessStat<'a> {
             return None;
         }
         Some(Self {
+            process: process.parse().ok()?,
             name,
             state: fields[0],
             group: fields[2].parse().ok()?,
@@ -1558,76 +1711,184 @@ mod tests {
         format!("{process} ({name}) S 1 {group} {group} 34816 {foreground} 4194560 0 0 0\n")
     }
 
+    /// What the terminal says while a line editor waits for keys.
+    const EDITOR: &str = "termios -icanon -echo\n";
+
+    /// What a host tells of a shell: its line, the processes of the
+    /// foreground group (the shell's own line among them where it is in
+    /// front), and the state of the terminal.
+    fn told(shell: &str, front: &[&str], termios: &str) -> String {
+        format!("{shell}front\n{}{termios}", front.concat())
+    }
+
     #[test]
     fn a_shell_waits_only_with_its_own_group_in_front_and_no_child_there() {
-        let waits = format!("{}children \n", stat(40, "bash", 40, 40));
+        let bash_line = stat(40, "bash", 40, 40);
+        let bash = bash_line.as_str();
+        let waits = told(bash, &[bash], EDITOR);
         assert_eq!(shell_waits_in(waits.as_bytes()), Some(true));
         for shell in ["sh", "dash", "zsh", "fish", "ksh"] {
-            let told = format!("{}children \n", stat(40, shell, 40, 40));
-            assert_eq!(shell_waits_in(told.as_bytes()), Some(true), "{shell}");
+            let line = stat(40, shell, 40, 40);
+            let at_prompt = told(&line, &[line.as_str()], EDITOR);
+            assert_eq!(shell_waits_in(at_prompt.as_bytes()), Some(true), "{shell}");
         }
-        // A job of its own in the background does not hold the terminal.
-        let background = format!(
-            "{}children 41\n{}",
-            stat(40, "bash", 40, 40),
-            stat(41, "sleep", 41, 40)
-        );
+        // A job of its own in the background does not hold the terminal:
+        // it is not in the foreground group, and so not listed there.
+        let background = told(bash, &[bash], EDITOR);
         assert_eq!(shell_waits_in(background.as_bytes()), Some(true));
+        // A host that lists a process of another group under `front` told
+        // something that was not asked.
+        let sleeping = stat(41, "sleep", 41, 40);
+        let other_group = told(bash, &[bash, sleeping.as_str()], EDITOR);
+        assert_eq!(shell_waits_in(other_group.as_bytes()), Some(false));
 
         // Something else holds the terminal.
-        let job = format!(
-            "{}children 41\n{}",
-            stat(40, "bash", 40, 41),
-            stat(41, "vim", 41, 41)
-        );
+        let vim = stat(41, "vim", 41, 41);
+        let job = told(&stat(40, "bash", 40, 41), &[vim.as_str()], EDITOR);
         assert_eq!(shell_waits_in(job.as_bytes()), Some(false));
-        // A child that has ended and waits to be reaped holds nothing.
-        let zombie = format!(
-            "{}children 41\n41 (bash) Z 40 40 40 34816 40 4194560 0\n",
-            stat(40, "bash", 40, 40)
+        // A process that has ended and waits to be reaped holds nothing.
+        let zombie = told(
+            bash,
+            &[bash, "41 (bash) Z 40 40 40 34816 40 4194560 0\n"],
+            EDITOR,
         );
         assert_eq!(shell_waits_in(zombie.as_bytes()), Some(true));
-        // A child that runs in the foreground group holds it, whatever its
-        // state letter.
-        let reading = format!(
-            "{}children 41\n41 (cat) D 40 40 40 34816 40 4194560 0\n",
-            stat(40, "bash", 40, 40)
+        // A process that runs in the foreground group holds it, whatever
+        // its state letter.
+        let reading = told(
+            bash,
+            &[bash, "41 (cat) D 40 40 40 34816 40 4194560 0\n"],
+            EDITOR,
         );
         assert_eq!(shell_waits_in(reading.as_bytes()), Some(false));
         // A shell without job control runs its child in its own group.
-        let script = format!(
-            "{}children 41\n{}",
-            stat(40, "sh", 40, 40),
-            stat(41, "sleep", 40, 40)
-        );
+        let sh = stat(40, "sh", 40, 40);
+        let child = stat(41, "sleep", 40, 40);
+        let script = told(&sh, &[sh.as_str(), child.as_str()], EDITOR);
         assert_eq!(shell_waits_in(script.as_bytes()), Some(false));
         // No shell.
-        let ssh = format!("{}children \n", stat(40, "ssh", 40, 40));
-        assert_eq!(shell_waits_in(ssh.as_bytes()), Some(false));
+        let ssh = stat(40, "ssh", 40, 40);
+        assert_eq!(
+            shell_waits_in(told(&ssh, &[ssh.as_str()], EDITOR).as_bytes()),
+            Some(false)
+        );
         // No terminal.
-        let none = format!("{}children \n", stat(40, "bash", 40, -1));
-        assert_eq!(shell_waits_in(none.as_bytes()), Some(false));
-        // Children that cannot be listed: cannot be told.
-        let unlisted = format!("{}children?\n", stat(40, "bash", 40, 40));
+        let none = stat(40, "bash", 40, -1);
+        assert_eq!(
+            shell_waits_in(told(&none, &[], EDITOR).as_bytes()),
+            Some(false)
+        );
+        // Processes that cannot be listed: cannot be told.
+        let unlisted = format!("{bash}front?\ntermios?\n");
         assert_eq!(shell_waits_in(unlisted.as_bytes()), Some(false));
         // The process is gone.
         assert_eq!(shell_waits_in(b""), None);
     }
 
+    /// Finding N7 of the fourth review: a process in the foreground group
+    /// that is no child of the shell (a grandchild whose parent ended, a
+    /// process of a subshell) reads the terminal as well as a child does.
+    /// Before, only the children of the shell were looked at.
+    #[test]
+    fn any_process_in_the_foreground_group_holds_the_terminal_whoever_its_parent_is() {
+        let bash_line = stat(40, "bash", 40, 40);
+        let bash = bash_line.as_str();
+        // Its parent is 1: it was left behind by a subshell.
+        let grandchild = "57 (cat) S 1 40 40 34816 40 4194560 0\n";
+        let held = told(bash, &[bash, grandchild], EDITOR);
+        assert_eq!(shell_waits_in(held.as_bytes()), Some(false));
+        // The shell has to be among them, once: a listing without it, or a
+        // second line in its name (a name with a line break in it made to
+        // look like the shell's), is no.
+        let without = told(bash, &[], EDITOR);
+        assert_eq!(shell_waits_in(without.as_bytes()), Some(false));
+        let twice = told(bash, &[bash, bash], EDITOR);
+        assert_eq!(shell_waits_in(twice.as_bytes()), Some(false));
+        // A name broken by a line break leaves a line that is no process.
+        let broken = told(
+            bash,
+            &[bash, "57 (a\n", "b) S 1 40 40 34816 40 4194560 0\n"],
+            EDITOR,
+        );
+        assert_eq!(shell_waits_in(broken.as_bytes()), Some(false));
+    }
+
+    /// Finding N7 of the fourth review: a shell that reads with its
+    /// builtin `read` (`read answer` of a y/n question, `read -n1`, `read
+    /// -s`) is the foreground process as much as at its prompt. Only the
+    /// state of the terminal tells them apart: a line editor that waits
+    /// for keys has it neither read lines (`-icanon`) nor show what is
+    /// typed (`-echo`). Every other state, and one that cannot be read, is
+    /// no.
+    #[test]
+    fn a_shell_waits_only_while_its_terminal_is_in_the_state_of_a_line_editor() {
+        let bash_line = stat(40, "bash", 40, 40);
+        let bash = bash_line.as_str();
+        let with = |termios: &str| shell_waits_in(told(bash, &[bash], termios).as_bytes());
+        assert_eq!(with(EDITOR), Some(true));
+        // The words of `stty -a` as they come, around the two.
+        let stty = "termios speed 38400 baud; rows 24; columns 80; line = 0; \
+                    intr = ^C; quit = ^\\; isig -icanon iexten -echo echoe echok\n";
+        assert_eq!(with(stty), Some(true));
+        for termios in [
+            // `read answer`, and a shell without a line editor (dash).
+            "termios icanon echo\n",
+            // `read -n1`: single keys, shown.
+            "termios -icanon echo\n",
+            // `read -s`: lines, not shown.
+            "termios icanon -echo\n",
+            // A terminal that cannot be read.
+            "termios?\n",
+            // Words that contradict themselves, or none.
+            "termios -icanon icanon -echo\n",
+            "termios -icanon -echo echo\n",
+            "termios\n",
+            "termios-icanon -echo\n",
+        ] {
+            assert_eq!(with(termios), Some(false), "{termios:?}");
+        }
+        // Without a line about the terminal (a listing cut short), and
+        // with anything after it.
+        let cut = format!("{bash}front\n{bash}");
+        assert_eq!(shell_waits_in(cut.as_bytes()), Some(false));
+        let more = format!("{}nonsense\n", told(bash, &[bash], EDITOR));
+        assert_eq!(shell_waits_in(more.as_bytes()), Some(false));
+    }
+
+    /// The device number a `stat` line gives its terminal, as `/dev/pts`
+    /// numbers it; no other terminal is read.
+    #[test]
+    fn the_terminal_of_a_stat_line_is_a_pseudo_terminal_by_its_number_or_none() {
+        // 136 << 8 is /dev/pts/0. Minor 300 keeps its high bits above the
+        // major (bit 20 on).
+        assert_eq!(pts_number(34816), Some(0));
+        assert_eq!(pts_number(34816 + 3), Some(3));
+        assert_eq!(pts_number(34816 + 44 + (1 << 20)), Some(300));
+        // /dev/tty1 (4, 1), none, and nonsense.
+        assert_eq!(pts_number(1025), None);
+        assert_eq!(pts_number(0), None);
+        assert_eq!(pts_number(-1), None);
+    }
+
     #[test]
     fn what_a_host_tells_about_a_shell_that_does_not_read_so_is_no() {
+        let bash = stat(40, "bash", 40, 40);
         for told in [
             "garbage\n".to_owned(),
-            "40 (bash S 1 40 40 0 40\nchildren \n".to_owned(),
-            "40 (bash) S 1 x 40 0 40 0\nchildren \n".to_owned(),
-            stat(40, "bash", 40, 40),
-            format!("{}children 41\nnot a stat line\n", stat(40, "bash", 40, 40)),
-            format!("{}nonsense\n", stat(40, "bash", 40, 40)),
+            "40 (bash S 1 40 40 0 40\nfront\n".to_owned(),
+            "40 (bash) S 1 x 40 0 40 0\nfront\n".to_owned(),
+            "x (bash) S 1 40 40 34816 40 0\nfront\n".to_owned(),
+            bash.clone(),
+            format!("{bash}front\nnot a stat line\n{EDITOR}"),
+            format!("{bash}nonsense\n"),
+            // The form of before (children only) is no more.
+            format!("{bash}children \n"),
         ] {
             assert_eq!(shell_waits_in(told.as_bytes()), Some(false), "{told:?}");
         }
         // A name with brackets and blanks runs to the last bracket.
-        let odd = format!("{}children \n", stat(40, "a) (b", 40, 40));
+        let odd_line = stat(40, "a) (b", 40, 40);
+        let odd = told(&odd_line, &[odd_line.as_str()], EDITOR);
         assert_eq!(shell_waits_in(odd.as_bytes()), Some(false));
         // Bytes that are no text, and more than a host may tell.
         assert_eq!(shell_waits_in(&[0xff, 0xfe, b'\n']), Some(false));

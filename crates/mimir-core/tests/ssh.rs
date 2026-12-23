@@ -4189,7 +4189,8 @@ async fn whether_a_shell_waits_on_the_host_is_no_for_a_program_and_nothing_when_
 /// that only write down how they were called, into `record`: nothing is
 /// ever installed. `id` is the real one, so that the host says who the
 /// user is, and so are `cat` and `grep`, with which the host finds the
-/// shell of a pane and tells whether it waits.
+/// shell of a pane and tells whether it waits (`stty` it takes from
+/// `/bin` where the `PATH` has none).
 struct PackageHost {
     /// Where the stand-ins are: the whole `PATH` of the host.
     bin: tempfile::TempDir,
@@ -4330,6 +4331,8 @@ async fn the_yes_types_exactly_the_offered_command_into_the_pane() {
     )
     .await;
     assert_eq!(which, stand_in);
+    // The line editor reads again before the core can prove the prompt.
+    comes_to_its_prompt(&core, pane).await;
 
     let answer = timeout(PATIENCE, core.request(Request::InstallTmux { pane }))
         .await
@@ -4365,6 +4368,22 @@ async fn waits_at_prompt(core: &Core, pane: PaneId) -> Option<bool> {
     }
 }
 
+/// Waits until the core says that the shell of a pane waits at its prompt.
+/// The proof includes the state of the terminal, which the line editor
+/// sets only once it reads again: right after a command has printed, the
+/// shell may not be there yet.
+async fn comes_to_its_prompt(core: &Core, pane: PaneId) {
+    let mut last = None;
+    for _ in 0..50 {
+        last = waits_at_prompt(core, pane).await;
+        if last == Some(true) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the shell did not come to its prompt: {last:?}");
+}
+
 /// Where it cannot be told which shell on the host is the pane's, nothing
 /// is typed: here a program that left the pane carries its mark too, so
 /// that two processes with the mark have a parent without it. The window
@@ -4384,7 +4403,7 @@ async fn the_yes_types_nothing_where_it_cannot_be_told_that_the_shell_waits() {
     .await;
     printed(&mut events, pane, "ready-42").await;
     // The shell alone carries the mark: it is found, and it waits.
-    assert_eq!(waits_at_prompt(&core, pane).await, Some(true));
+    comes_to_its_prompt(&core, pane).await;
     // A program that leaves the pane takes the mark with it.
     let left = host.server.path("home").join("left.pid");
     core.request(Request::Input {
@@ -4460,7 +4479,7 @@ async fn the_shell_of_a_pane_without_a_session_is_found_by_its_mark_however_it_s
         .await;
         assert_eq!(length, "mark-length=<32>", "{shell:?}");
         // At its prompt the shell is found by the mark, and it waits.
-        assert_eq!(waits_at_prompt(&core, pane).await, Some(true), "{shell:?}");
+        comes_to_its_prompt(&core, pane).await;
         // A program that reads what is typed holds the terminal: then it
         // does not.
         core.request(Request::Input {
@@ -4524,7 +4543,7 @@ async fn every_pane_without_a_session_has_a_mark_of_its_own() {
             }
         };
         // Both panes' shells are told apart by their marks.
-        assert_eq!(waits_at_prompt(&core, pane).await, Some(true));
+        comes_to_its_prompt(&core, pane).await;
         marks.push(mark);
     }
     assert_ne!(marks[0], marks[1]);

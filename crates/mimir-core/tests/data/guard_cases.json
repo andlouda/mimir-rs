@@ -63,6 +63,14 @@
     {"tool": "Bash", "input": {"command": "cat ~/.s\\sh/config"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
     {"tool": "Bash", "input": {"command": "cat ~/.{ssh,x}/config"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
     {"tool": "Bash", "input": {"command": "base64 id_ed2551*"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
-    {"tool": "Bash", "input": {"command": "git commit -m note"}, "decision": "none"}
+    {"tool": "Bash", "input": {"command": "git commit -m note"}, "decision": "none"},
+    {"tool": "Bash", "input": {"command": "MIMIR_HOOK_SOCKET= claude -p hi"}, "decision": "ask", "rule": "mimir_variables"},
+    {"tool": "Bash", "input": {"command": "unset MIMIR_HOOK_SOCKET"}, "decision": "ask", "rule": "mimir_variables"},
+    {"tool": "Bash", "input": {"command": "env -i claude -p hi"}, "decision": "ask", "rule": "mimir_variables"},
+    {"tool": "Bash", "input": {"command": "cat ~/.[[:alpha:]]sh/config"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Bash", "input": {"command": "cat ~/.s{s..s}h/config"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Bash", "input": {"command": "cat ~/.s\\\nsh/config"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Glob", "input": {"pattern": ".@(ssh|gnupg)/*"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Read", "input": {"file_path": "/home/dev/.[]s]sh/config"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"}
   ]
 }

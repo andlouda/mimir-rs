@@ -86,6 +86,11 @@ use crate::vault_seen::VaultSeen;
 pub const KEY_NAME: &str = "mimir-seal-key";
 /// The name of the index of the seals in the vault.
 pub const INDEX_NAME: &str = "mimir-seal-index";
+/// The name, in the vault, of what the index keeps that only makes Mimir
+/// stricter (the user's patterns, the sessions kept isolated), beside it:
+/// [`Seals::start_anew`] reads it where this run never read an index that
+/// fits (finding N5 of the fourth review). It grants nothing.
+pub const STRICT_NAME: &str = "mimir-seal-strict";
 /// The kind of the entries of the remembered sessions (written by the
 /// window, `mimir_ui::session_list`).
 pub const SESSION_KIND: &str = "open_session";
@@ -180,11 +185,15 @@ fn sealed_fields(kind: &str) -> Option<&'static [&'static str]> {
 
 /// Whether the seals of this kind keep the content they were made over:
 /// the user's patterns, so that a removal outside the window can be told
-/// and undone, and the remembered sessions, so that a session whose entry
-/// is gone or says something else is still known by its name and stays
-/// isolated where its seal says so (the third review, M6).
+/// and undone, the remembered sessions, so that a session whose entry is
+/// gone or says something else is still known by its name and stays
+/// isolated where its seal says so (the third review, M6), and the
+/// settings, of which only the time without use of the vault is sealed,
+/// so that a sealed choice whose entry is gone or changed is still known
+/// and the strictest of what is known holds (`crate::vault_lock`; finding
+/// N9 of the fourth review).
 fn keeps_content(kind: &str) -> bool {
-    kind == PATTERN_KIND || kind == SESSION_KIND
+    kind == PATTERN_KIND || kind == SESSION_KIND || kind == crate::vault_lock::SETTING_KIND
 }
 /// The version of the index as it is written. Another is not read.
 const INDEX_VERSION: u32 = 1;
@@ -648,6 +657,12 @@ impl Opened {
 pub enum Reading {
     /// No vault: entries count as stored.
     Unsealed,
+    /// No vault any more, by the user's word (it was deleted in the window,
+    /// or a missing one was said to be gone): entries count as stored, but
+    /// for those that counted for nothing at that moment; they wait for the
+    /// user's confirmation since
+    /// ([`Seals::hold`]; finding N6 of the fourth review).
+    Held(Arc<HeldEntries>),
     /// The restrictive reading: nothing counts as sealed, for this reason.
     Withheld(SealState),
     /// The vault is open: what carries its seal counts.
@@ -661,6 +676,7 @@ impl Reading {
     fn counts(&self, kind: &str, id: &str, value: &Value) -> bool {
         match self {
             Reading::Unsealed => true,
+            Reading::Held(held) => !held.has(kind, id),
             Reading::Withheld(_) => false,
             Reading::Open(opened) => opened.holds(kind, id, value),
         }
@@ -860,7 +876,47 @@ struct Inner {
     /// What the window wrote while the vault was locked, for the next
     /// opening in this run. In memory only.
     pending: Mutex<Vec<Pending>>,
+    /// The entries that wait for the user's confirmation since a missing
+    /// vault was said to be gone. They count for nothing without a vault;
+    /// with a new one its seals decide.
+    held: Mutex<Arc<HeldEntries>>,
 }
+
+/// The rights entries that wait for the user's confirmation without a vault
+/// ([`Reading::Held`]), each with its note in the store
+/// ([`HELD_KIND`]), so that a restart does not release them.
+#[derive(Debug, Default, Clone)]
+pub struct HeldEntries {
+    /// Kind and id of each, and the id of its note.
+    notes: BTreeMap<(String, String), String>,
+    store: Option<Arc<Store>>,
+}
+
+impl HeldEntries {
+    /// Whether this entry waits.
+    pub fn has(&self, kind: &str, id: &str) -> bool {
+        self.notes.contains_key(&(kind.to_owned(), id.to_owned()))
+    }
+}
+
+/// The kind of the notes of [`HeldEntries`], one entry each.
+pub const HELD_KIND: &str = "awaits_confirmation";
+
+/// The value of a note: which entry waits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct HeldNote {
+    kind: String,
+    entry: String,
+}
+
+/// The kinds whose entries give a right as they are stored. The user's
+/// patterns are not among them: they only make the gate stricter.
+const GRANTING_KINDS: &[&str] = &[
+    crate::access::RULE_KIND,
+    crate::access::DEVELOPER_KIND,
+    PROFILE_KIND,
+    SESSION_KIND,
+];
 
 impl HeldCopy for Inner {
     /// A lock wipes the key and the index from memory. Quick, and without
@@ -897,6 +953,7 @@ impl Seals {
             seen,
             remembered: Mutex::new(None),
             pending: Mutex::new(Vec::new()),
+            held: Mutex::default(),
         });
         let listener: Arc<dyn HeldCopy> = inner.clone();
         inner.vault.tell_on_lock(Arc::downgrade(&listener));
@@ -921,7 +978,7 @@ impl Seals {
     /// What can be said of the seals right now.
     pub fn state(&self) -> SealState {
         match self.reading() {
-            Reading::Unsealed => SealState::NoVault,
+            Reading::Unsealed | Reading::Held(_) => SealState::NoVault,
             Reading::Withheld(state) => state,
             Reading::Open(_) => SealState::Open {
                 rollback_checked: self
@@ -948,7 +1005,12 @@ impl Seals {
                 if counts {
                     Reading::Withheld(SealState::Gone)
                 } else {
-                    Reading::Unsealed
+                    let held = lock(&inner.held).clone();
+                    if held.notes.is_empty() {
+                        Reading::Unsealed
+                    } else {
+                        Reading::Held(held)
+                    }
                 }
             }
             VaultState::Locked => {
@@ -1048,7 +1110,13 @@ impl Seals {
         let Some(key) = random_key() else {
             return false;
         };
-        let remembered = lock(&inner.remembered).clone().unwrap_or_default();
+        // What this run read, else what the vault keeps beside the index: an
+        // index damaged before the start was never read (finding N5 of the
+        // fourth review).
+        let remembered = lock(&inner.remembered)
+            .clone()
+            .or_else(|| read_strict(inner.vault.as_ref()))
+            .unwrap_or_default();
         let index = carried_over(&key, &remembered);
         lock(&inner.pending).clear();
         inner.end();
@@ -1069,6 +1137,92 @@ impl Seals {
         let opened = Arc::new(opened);
         *lock(&inner.remembered) = Some(remember(&opened));
         keep_while_open(inner, opened)
+    }
+
+    /// Reads which entries wait for a confirmation without a vault, at the
+    /// start of the core.
+    pub fn load_held(&self, store: &Arc<Store>) {
+        let Some(inner) = self.inner.as_ref() else {
+            return;
+        };
+        let Ok(listing) = store.list::<HeldNote>(HELD_KIND) else {
+            return;
+        };
+        let notes = listing
+            .live()
+            .filter_map(|entry| {
+                let note = entry.value.clone()?;
+                Some(((note.kind, note.entry), entry.id.clone()))
+            })
+            .collect();
+        *lock(&inner.held) = Arc::new(HeldEntries {
+            notes,
+            store: Some(Arc::clone(store)),
+        });
+    }
+
+    /// The entries that give a right as they stand in the store and do not
+    /// count under the seals right now: while a vault is locked or missing
+    /// every one of them. `None` if they cannot be listed. For
+    /// [`Seals::hold`], asked before a vault ends.
+    pub fn not_counting(&self, store: &Store) -> Option<Vec<(String, String)>> {
+        let reading = self.reading();
+        let mut found = Vec::new();
+        for kind in GRANTING_KINDS {
+            for read in reading.entries(store, kind).ok()? {
+                if !read.counts() {
+                    found.push(((*kind).to_owned(), read.id().to_owned()));
+                }
+            }
+        }
+        Some(found)
+    }
+
+    /// These entries (kind and id) wait for the user's confirmation once
+    /// there is no vault: they counted for nothing while there was one, and
+    /// its end is no word of the user's for them. They wait in this run in
+    /// any case; `false` if a note for the next one could not be kept.
+    pub fn hold(&self, store: &Arc<Store>, entries: Vec<(String, String)>) -> bool {
+        let Some(inner) = self.inner.as_ref() else {
+            return true;
+        };
+        let mut held = lock(&inner.held);
+        let mut more = HeldEntries::clone(&held);
+        more.store = Some(Arc::clone(store));
+        let mut kept = true;
+        for (kind, entry) in entries {
+            if more.has(&kind, &entry) {
+                continue;
+            }
+            let note = HeldNote { kind, entry };
+            let id = Store::new_id().unwrap_or_default();
+            kept &= store.put(HELD_KIND, &id, &note).is_ok();
+            more.notes.insert((note.kind, note.entry), id);
+        }
+        *held = Arc::new(more);
+        kept
+    }
+
+    /// The user confirmed this entry in the window, or it is gone by the
+    /// user's hand: it waits no longer. `false` if its note stays.
+    fn release_held(&self, kind: &str, id: &str) -> bool {
+        let Some(inner) = self.inner.as_ref() else {
+            return true;
+        };
+        let mut held = lock(&inner.held);
+        let place = (kind.to_owned(), id.to_owned());
+        let Some(note) = held.notes.get(&place).cloned() else {
+            return true;
+        };
+        if let Some(store) = held.store.as_ref().filter(|_| !note.is_empty()) {
+            if store.delete(HELD_KIND, &note).is_err() {
+                return false;
+            }
+        }
+        let mut fewer = HeldEntries::clone(&held);
+        fewer.notes.remove(&place);
+        *held = Arc::new(fewer);
+        true
     }
 
     /// The user ended the vault in the window: from now on there is no
@@ -1156,7 +1310,9 @@ impl Seals {
     /// opening: whoever calls this while the vault is locked refuses the
     /// change instead (`docs/SPEC.md`).
     pub fn seal_written(&self, kind: &str, id: &str, content: &Value) -> bool {
-        self.seal(kind, id, content, true)
+        // With a vault the seal is the user's word; a note of a time
+        // without one that still waits goes with it.
+        self.seal(kind, id, content, true) && self.release_held(kind, id)
     }
 
     /// Seals this content of the entry `id` of `kind`.
@@ -1164,9 +1320,12 @@ impl Seals {
         let Some(inner) = self.inner.as_ref() else {
             return false;
         };
-        let Reading::Open(_) = self.reading() else {
-            return false;
-        };
+        match self.reading() {
+            Reading::Open(_) => {}
+            // Without a vault nothing is sealed; what waited is released.
+            Reading::Held(_) => return self.release_held(kind, id),
+            Reading::Unsealed | Reading::Withheld(_) => return false,
+        }
         self.change(inner, |opened| {
             let content = sealed_content(kind, content);
             let record = SealRecord {
@@ -1194,6 +1353,7 @@ impl Seals {
         };
         match self.reading() {
             Reading::Unsealed => true,
+            Reading::Held(_) => self.release_held(kind, id),
             Reading::Withheld(_) => false,
             Reading::Open(opened) => {
                 if !opened.has_seal(kind, id) {
@@ -1265,7 +1425,9 @@ impl Seals {
             return;
         }
         match self.reading() {
-            Reading::Unsealed => {}
+            // An entry that waits goes on waiting: a write of the window is
+            // no word for all it says.
+            Reading::Unsealed | Reading::Held(_) => {}
             Reading::Open(opened) => match decide(&opened, kind, id, before, grants, user_edit) {
                 Decision::Seal { lineage } => {
                     let _ = self.seal(kind, id, content, lineage);
@@ -1469,9 +1631,69 @@ fn remember(opened: &Opened) -> Remembered {
 }
 
 fn write_index(vault: &dyn SealVault, index: &Index) -> bool {
-    index
+    let written = index
         .write()
-        .is_some_and(|bytes| vault.put(INDEX_NAME, &bytes).is_ok())
+        .is_some_and(|bytes| vault.put(INDEX_NAME, &bytes).is_ok());
+    // The index decides; what is kept beside it only helps to begin anew,
+    // and one that cannot be written undoes nothing.
+    if written {
+        write_strict(vault, index);
+    }
+    written
+}
+
+/// What [`STRICT_NAME`] holds.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Strict {
+    v: u32,
+    /// Id and words of every sealed pattern.
+    patterns: Vec<(String, Value)>,
+    /// Id and sealed fields of every session a seal keeps isolated.
+    sessions: Vec<(String, Value)>,
+}
+
+/// Writes [`STRICT_NAME`] where it says something else than the index, or
+/// is not there and there is something to keep.
+fn write_strict(vault: &dyn SealVault, index: &Index) {
+    let of = |wanted: &str| -> Vec<(String, Value)> {
+        index
+            .seals
+            .iter()
+            .filter(|((kind, _), _)| kind == wanted)
+            .filter_map(|((_, id), record)| Some((id.clone(), record.kept.clone()?)))
+            .collect()
+    };
+    let mut strict = Strict {
+        v: INDEX_VERSION,
+        patterns: of(PATTERN_KIND),
+        sessions: of(SESSION_KIND),
+    };
+    strict
+        .sessions
+        .retain(|(_, kept)| kept.get("isolated") == Some(&Value::Bool(true)));
+    let Ok(bytes) = serde_json::to_vec(&strict) else {
+        return;
+    };
+    let same = match vault.get(STRICT_NAME) {
+        Ok(Some(before)) => before.as_slice() == bytes.as_slice(),
+        Ok(None) => strict.patterns.is_empty() && strict.sessions.is_empty(),
+        Err(VaultUnreadable) => false,
+    };
+    if !same {
+        let _ = vault.put(STRICT_NAME, &bytes);
+    }
+}
+
+/// What [`STRICT_NAME`] keeps; `None` if it is not there or does not read.
+fn read_strict(vault: &dyn SealVault) -> Option<Remembered> {
+    let bytes = vault.get(STRICT_NAME).ok()??;
+    let strict: Strict = serde_json::from_slice(bytes.as_slice()).ok()?;
+    (strict.v == INDEX_VERSION).then(|| {
+        BTreeMap::from([
+            (PATTERN_KIND, strict.patterns),
+            (SESSION_KIND, strict.sessions),
+        ])
+    })
 }
 
 /// The seals of the core of this process, for the checking hook of agents,
@@ -1986,6 +2208,91 @@ mod tests {
         assert_eq!(opened.kept(PATTERN_KIND), vec![("p1".to_owned(), pattern)]);
         assert!(!opened.has_seal("approval_rule", "aa"));
         assert!(!opened.holds("approval_rule", "aa", &rule));
+    }
+
+    /// Finding N5 of the fourth review: the index was damaged before this run
+    /// ever read it. What makes Mimir stricter still comes over, from what
+    /// the vault keeps beside the index; what grants does not. On the old
+    /// code nothing came over, and a pattern deleted from outside was gone
+    /// without a word.
+    #[test]
+    fn starting_anew_in_a_run_that_never_read_the_index_keeps_what_is_strict() {
+        let place = MemorySeals::open();
+        let seals = Seals::new(place.clone());
+        let pattern = serde_json::json!({"words": ["rm", "-rf"]});
+        let isolated = serde_json::json!({"isolated": true, "profile": null, "session": "a"});
+        let released = serde_json::json!({"isolated": false, "profile": null, "session": "b"});
+        assert!(seals.seal(PATTERN_KIND, "p1", &pattern, true));
+        assert!(seals.seal(SESSION_KIND, "s1", &isolated, true));
+        assert!(seals.seal(SESSION_KIND, "s2", &released, true));
+        drop(seals);
+        place.put_raw(INDEX_NAME, b"{not an index");
+
+        let next_run = Seals::new(place.clone());
+        assert_eq!(next_run.state(), SealState::Unreadable);
+        assert!(next_run.start_anew());
+        let Reading::Open(opened) = next_run.reading() else {
+            panic!("open");
+        };
+        assert_eq!(opened.kept(PATTERN_KIND), vec![("p1".to_owned(), pattern)]);
+        assert_eq!(opened.kept(SESSION_KIND), vec![("s1".to_owned(), isolated)]);
+        assert!(!opened.has_seal(SESSION_KIND, "s2"));
+
+        // A pattern the user removes goes from there as well.
+        assert!(next_run.unseal(PATTERN_KIND, "p1"));
+        let kept = read_strict(place.as_ref()).expect("it reads");
+        assert!(kept[PATTERN_KIND].is_empty());
+    }
+
+    /// Finding N6 of the fourth review, and its class: entries that counted
+    /// for nothing when a vault ended go on waiting without it, also in the
+    /// next run, until the user confirms each; one written after that
+    /// counts as stored. A new API; on the old code every entry counted at
+    /// once.
+    #[test]
+    fn what_did_not_count_when_the_vault_ended_waits_for_the_users_word() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(directory.path()).unwrap());
+        let place = MemorySeals::open();
+        let seals = Seals::new(place.clone());
+        let rule = serde_json::json!({"tool": "focus_pane"});
+        for id in [
+            "aa11aa11aa11aa11aa11aa11aa11aa11",
+            "bb11bb11bb11bb11bb11bb11bb11bb11",
+        ] {
+            store.put(crate::access::RULE_KIND, id, &rule).unwrap();
+        }
+        let (sealed, planted) = (
+            "aa11aa11aa11aa11aa11aa11aa11aa11",
+            "bb11bb11bb11bb11bb11bb11bb11bb11",
+        );
+        assert!(seals.seal_written(crate::access::RULE_KIND, sealed, &rule));
+        let waiting = seals.not_counting(&store).expect("listed");
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        assert!(seals.hold(&store, waiting));
+        place.remove();
+        seals.vault_ended();
+
+        let counts = |seals: &Seals, id: &str| {
+            let read = seals
+                .reading()
+                .entry(&store, crate::access::RULE_KIND, id)
+                .unwrap()
+                .expect("there");
+            read.counts()
+        };
+        assert_eq!(seals.state(), SealState::NoVault);
+        assert!(counts(&seals, sealed));
+        assert!(!counts(&seals, planted));
+        // The next run reads the note.
+        let next = Seals::new(MemorySeals::not_set_up());
+        next.load_held(&store);
+        assert!(!counts(&next, planted));
+        // Confirmed in the window: it counts, and the note is gone.
+        assert!(next.seal_written(crate::access::RULE_KIND, planted, &rule));
+        assert!(counts(&next, planted));
+        assert!(matches!(next.reading(), Reading::Unsealed));
+        assert_eq!(store.list::<Value>(HELD_KIND).unwrap().live().count(), 0);
     }
 
     /// A remembered session whose seal kept that it is isolated stays so

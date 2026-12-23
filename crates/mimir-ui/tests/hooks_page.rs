@@ -1956,3 +1956,39 @@ fn the_notes_under_the_content_are_no_wider_than_prose(cx: &mut TestAppContext) 
         );
     }
 }
+
+/// Finding N11 of the fourth review: a host whose `timeout` does not take
+/// `-k` makes every checked call ask. The page says so in its own sentence,
+/// not as "does not reach Mimir" with what "Without Mimir" says (which on
+/// an autonomous host would be no question at all).
+#[test]
+fn a_timeout_without_its_kill_option_on_the_host_is_named_on_the_page() {
+    let checking = mimir_proto::HostChecking {
+        profile: "p".into(),
+        state: mimir_proto::CheckState::Unreachable,
+        problem: Some(HostHooksProblem::DeadlineRefused),
+        connected: true,
+        checker: Some(HookSenderKind::Perl),
+        agents: mimir_proto::ssh::HostAgents::Autonomous,
+    };
+    let (mark, said) = hooks_page::host_checking_text(&checking);
+    assert_ne!(mark, ON_MARK);
+    assert!(said.contains("-k"), "{said}");
+    assert!(
+        said.contains(&problem_text(HostHooksProblem::DeadlineRefused)),
+        "{said}"
+    );
+    for key in [
+        "hooks.host_problem_deadline_refused",
+        "hooks.host_checking_deadline_refused",
+    ] {
+        for locale in ["de", "en"] {
+            let text = mimir_ui::text(key, locale);
+            assert!(
+                text != key && !text.is_empty(),
+                "{key} is missing in {locale}"
+            );
+        }
+    }
+    assert!(mimir_ui::text("hooks.host_problem_deadline_refused", "de").contains("-k"));
+}

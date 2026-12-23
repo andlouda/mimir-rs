@@ -26,10 +26,9 @@
 //!
 //! An entry of the kind of the settings of the window ([`SETTING_KIND`],
 //! the same form: a key and a value), with the key [`AUTO_LOCK_KEY`] and
-//! the word of a [`VaultAutoLock`] as its value. Of two entries the one
-//! changed last counts. No entry, `null`, or a value that is no such word
-//! is the default of 30 minutes: what cannot be read never keeps the vault
-//! open longer. The setting is no secret.
+//! the word of a [`VaultAutoLock`] as its value. No entry, `null`, or a
+//! value that is no such word is the default of 30 minutes: what cannot be
+//! read never keeps the vault open longer. The setting is no secret.
 //!
 //! It decides how long the vault stays open, so it counts as it is only
 //! with its seal ([`crate::seal`]; finding M7 of the third review): the
@@ -41,6 +40,26 @@
 //! lock sooner. "Only on screen lock and suspend" holds only while this
 //! run hears a screen lock; otherwise the default holds ([`in_force`]).
 //! The page says which holds and why.
+//!
+//! # Of several entries, the sealed one (finding N9 of the fourth review)
+//!
+//! Before, of several entries the one changed last counted, sealed or not:
+//! an entry without its seal written later, or the sealed one deleted,
+//! turned a sealed choice of 5 minutes into the default of 30. Now:
+//!
+//! - An entry that carries its seal counts (of several, the one changed
+//!   last). An entry without its seal beside it may only shorten what
+//!   holds, never lengthen it ([`AutoLockSetting::unsealed_shortest`]).
+//! - The seal of the choice keeps its word in the index of the seals, as
+//!   the seals of the user's patterns do (`crate::seal`, `keeps_content`).
+//!   A sealed choice whose entry is gone, or says something else than its
+//!   seal keeps, is therefore known ([`AutoLockSetting::sealed_changed`]):
+//!   then the strictest of what is known holds, the shorter of that choice
+//!   and the default, and an entry without its seal may only shorten that
+//!   further. The page says so.
+//! - The user's choice in the window is written into one entry and sealed,
+//!   and every other entry of the setting is deleted with its seal
+//!   ([`save_auto_lock`]), so that nothing old or planted counts beside it.
 
 use std::io::Read;
 use std::time::{Duration, Instant};
@@ -108,46 +127,80 @@ pub fn auto_lock_in(store: &Store) -> VaultAutoLock {
     }
 }
 
-/// The setting as it stands: the choice in the store, and whether it is
-/// the user's word.
+/// The setting as it stands: the choice in the store, whether it is the
+/// user's word, and what else the store says that may make it stricter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AutoLockSetting {
+    /// The sealed choice; where none counts, the strictest sealed choice
+    /// whose entry is gone or changed; else the entry changed last.
     pub chosen: VaultAutoLock,
-    /// The entry carries its seal, there is no vault, or the user chose it
-    /// in the window in this run.
+    /// The choice is a seal's (or there is no vault, or the user chose it
+    /// in the window in this run).
     pub sealed: bool,
+    /// The strictest choice an entry without its seal names: it holds
+    /// where it is shorter than what would hold without it, and only then.
+    pub unsealed_shortest: Option<VaultAutoLock>,
+    /// The strictest choice the index keeps for a sealed entry that is gone
+    /// or says something else now: the shorter of it and the default holds
+    /// at most.
+    pub sealed_changed: Option<VaultAutoLock>,
+}
+
+impl AutoLockSetting {
+    /// The user's choice in the window in this run: it holds as it is,
+    /// and every other entry of the setting is gone ([`save_auto_lock`]).
+    pub fn chosen_in_window(chosen: VaultAutoLock) -> Self {
+        Self {
+            chosen,
+            sealed: true,
+            unsealed_shortest: None,
+            sealed_changed: None,
+        }
+    }
+
+    /// Nothing can be read: the default, as without the seal.
+    fn unread() -> Self {
+        Self {
+            sealed: false,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for AutoLockSetting {
     /// Nothing chosen: the default, which needs no seal.
     fn default() -> Self {
-        Self {
-            chosen: VaultAutoLock::default(),
-            sealed: true,
-        }
+        Self::chosen_in_window(VaultAutoLock::default())
     }
 }
 
 /// The setting as the store says it, with whether its entry carries its
 /// seal: without a vault every entry counts as stored; with one only an
 /// entry the open vault's seals vouch for, and none while they cannot be
-/// read (the vault locked, or the seals unreadable).
+/// read (the vault locked, or the seals unreadable). See the head of this
+/// module for which entry counts.
 ///
 /// Each entry is read once, and the choice is parsed from the very value
 /// its seal was checked over ([`crate::seal::Verified`]; finding M1 of the
 /// third review): a file changed between a check and a read cannot lend
 /// its seal to another choice.
 pub fn setting_in(store: &Store, seals: &Seals) -> AutoLockSetting {
-    let Ok(entries) = seals.reading().entries(store, SETTING_KIND) else {
-        // Nothing can be read: the default, as without the seal.
-        return AutoLockSetting {
-            chosen: VaultAutoLock::default(),
-            sealed: false,
-        };
+    if matches!(seals.reading(), Reading::Open(_)) {
+        // A seal made before it kept its word gets the word of its entry,
+        // where the entry still carries that very seal; nothing is sealed
+        // by it.
+        let _ = seals.keep_contents(store, SETTING_KIND);
+    }
+    let reading = seals.reading();
+    let Ok(entries) = reading.entries(store, SETTING_KIND) else {
+        return AutoLockSetting::unread();
     };
-    // The entry of the setting that counts: the one changed last, as in
-    // [`current`].
-    let mut found: Option<(u64, String, AutoLockSetting)> = None;
+    // The entry changed last of those that count, and of those that do
+    // not; the strictest of those that do not; the ids of those that count.
+    let mut counting: Option<(u64, String, VaultAutoLock)> = None;
+    let mut not_counting: Option<(u64, String, VaultAutoLock)> = None;
+    let mut unsealed_shortest: Option<VaultAutoLock> = None;
+    let mut counted: Vec<String> = Vec::new();
     for read in &entries {
         let Some(setting) = read.parse::<SettingValue>() else {
             continue;
@@ -155,22 +208,56 @@ pub fn setting_in(store: &Store, seals: &Seals) -> AutoLockSetting {
         if setting.key != AUTO_LOCK_KEY {
             continue;
         }
-        let newer = found.as_ref().is_none_or(|(modified, id, _)| {
+        let choice = chosen_of(&setting.value);
+        let newest = if read.counts() {
+            counted.push(read.id().to_owned());
+            &mut counting
+        } else {
+            unsealed_shortest =
+                Some(unsealed_shortest.map_or(choice, |shortest| strictest(shortest, choice)));
+            &mut not_counting
+        };
+        let newer = newest.as_ref().is_none_or(|(modified, id, _)| {
             (read.modified(), read.id()) > (*modified, id.as_str())
         });
         if newer {
-            found = Some((
-                read.modified(),
-                read.id().to_owned(),
-                AutoLockSetting {
-                    chosen: chosen_of(&setting.value),
-                    sealed: read.counts(),
-                },
-            ));
+            *newest = Some((read.modified(), read.id().to_owned(), choice));
         }
     }
-    // Nothing kept: the default holds, which needs no seal.
-    found.map(|(_, _, setting)| setting).unwrap_or_default()
+    // What the index keeps for sealed entries that are gone or changed.
+    let sealed_changed = match &reading {
+        Reading::Open(opened) => opened
+            .kept(SETTING_KIND)
+            .into_iter()
+            .filter(|(id, _)| !counted.contains(id))
+            .filter_map(|(_, kept)| serde_json::from_value::<SettingValue>(kept).ok())
+            .filter(|setting| setting.key == AUTO_LOCK_KEY)
+            .map(|setting| chosen_of(&setting.value))
+            .reduce(strictest),
+        _ => None,
+    };
+    match (counting, sealed_changed, not_counting) {
+        (Some((_, _, chosen)), _, _) => AutoLockSetting {
+            chosen,
+            sealed: true,
+            unsealed_shortest,
+            sealed_changed,
+        },
+        (None, Some(kept), _) => AutoLockSetting {
+            chosen: kept,
+            sealed: true,
+            unsealed_shortest,
+            sealed_changed,
+        },
+        (None, None, Some((_, _, chosen))) => AutoLockSetting {
+            chosen,
+            sealed: false,
+            unsealed_shortest,
+            sealed_changed: None,
+        },
+        // Nothing kept: the default holds, which needs no seal.
+        (None, None, None) => AutoLockSetting::default(),
+    }
 }
 
 /// The choice a value of the setting names; the default for anything that
@@ -192,31 +279,56 @@ fn longer(a: VaultAutoLock, b: VaultAutoLock) -> bool {
     }
 }
 
+/// The one of two choices that locks the vault sooner.
+fn strictest(a: VaultAutoLock, b: VaultAutoLock) -> VaultAutoLock {
+    if longer(a, b) {
+        b
+    } else {
+        a
+    }
+}
+
 /// The time without use that holds now, and why it is not the one chosen
 /// where it is not (see the head of this module): a choice longer than
-/// the default without its seal holds as the default, and so does "only
-/// on screen lock and suspend" while this run does not hear a screen lock.
+/// the default without its seal holds as the default; a sealed choice
+/// whose entry is gone or changed holds at most as the default; "only on
+/// screen lock and suspend" holds only while this run hears a screen lock;
+/// and an entry without its seal that names a shorter time than all that
+/// leaves makes it shorter. Each step only ever makes it stricter.
 pub fn in_force(
     setting: AutoLockSetting,
     screen_lock_heard: bool,
 ) -> (VaultAutoLock, Option<VaultAutoLockHeld>) {
     let default = VaultAutoLock::default();
-    let instead = |why| {
-        (
-            default,
-            Some(VaultAutoLockHeld {
-                auto_lock: default,
-                why,
-            }),
-        )
-    };
-    if !setting.sealed && longer(setting.chosen, default) {
-        return instead(VaultAutoLockWhy::NotSealed);
+    let mut held = setting.chosen;
+    let mut why = None;
+    if !setting.sealed && longer(held, default) {
+        held = default;
+        why = Some(VaultAutoLockWhy::NotSealed);
     }
-    if setting.chosen.minutes().is_none() && !screen_lock_heard {
-        return instead(VaultAutoLockWhy::ScreenLockNotHeard);
+    if let Some(kept) = setting.sealed_changed {
+        // Said also where the time is the same: the entry is not as the
+        // user left it.
+        held = strictest(strictest(held, default), kept);
+        why = Some(VaultAutoLockWhy::SealedChoiceChanged);
     }
-    (setting.chosen, None)
+    if held.minutes().is_none() && !screen_lock_heard {
+        held = default;
+        why = Some(VaultAutoLockWhy::ScreenLockNotHeard);
+    }
+    if let Some(shorter) = setting.unsealed_shortest {
+        if longer(held, shorter) {
+            held = shorter;
+            why = Some(VaultAutoLockWhy::ShorterNotSealed);
+        }
+    }
+    (
+        held,
+        why.map(|why| VaultAutoLockHeld {
+            auto_lock: held,
+            why,
+        }),
+    )
 }
 
 /// Keeps the user's choice: in the entry of the setting, or in a new one,
@@ -224,6 +336,12 @@ pub fn in_force(
 /// its next opening in this run. A seal that cannot be made does not undo
 /// the choice: the choice holds for this run, and after a restart only as
 /// far as [`in_force`] lets an entry without its seal.
+///
+/// Every other entry of the setting goes, its seal first (now, or at the
+/// next opening in this run), then the entry, with a mark of its deletion:
+/// the user's word is the one choice (finding N9 of the fourth review). A
+/// deletion that fails leaves an entry without its seal, which may only
+/// shorten the time.
 pub fn save_auto_lock(
     store: &Arc<Store>,
     seals: &Seals,
@@ -238,6 +356,24 @@ pub fn save_auto_lock(
         value: Value::from(choice.word()),
     };
     store.put(SETTING_KIND, &id, &written)?;
+    // The others: every live entry of the setting, and every entry the
+    // index holds a seal for (also one deleted already, whose seal would
+    // else keep telling of a sealed choice that is gone). The time without
+    // use is the only setting that is sealed.
+    // Not to be listed: the choice is kept all the same, and what is left
+    // beside it may only shorten the time.
+    let mut others = others_of(store, &id).unwrap_or_default();
+    if let Reading::Open(opened) = seals.reading() {
+        for sealed in opened.sealed_ids(SETTING_KIND) {
+            if sealed != id && !others.contains(&sealed) {
+                others.push(sealed);
+            }
+        }
+    }
+    for other in others {
+        seals.dropped(SETTING_KIND, &other);
+        let _ = store.delete(SETTING_KIND, &other);
+    }
     // Sealed over what was written, never over what the store holds a
     // moment later (finding M2 of the third review). The entry is the
     // choice and nothing else, and the user made it whole now: so it is
@@ -246,7 +382,7 @@ pub fn save_auto_lock(
         return Ok(());
     };
     match seals.reading() {
-        Reading::Unsealed => {}
+        Reading::Unsealed | Reading::Held(_) => {}
         Reading::Open(_) => {
             if !seals.seal_written(SETTING_KIND, &id, &content) {
                 // A lock or an unwritable index in between: at the next
@@ -259,6 +395,23 @@ pub fn save_auto_lock(
         }
     }
     Ok(())
+}
+
+/// The ids of the live entries of the setting of the time without use
+/// other than `id`, however they read.
+fn others_of(store: &Store, id: &str) -> Result<Vec<String>, StoreError> {
+    let listing = store.list::<SettingValue>(SETTING_KIND)?;
+    Ok(listing
+        .live()
+        .filter(|entry| {
+            entry.id != id
+                && entry
+                    .value
+                    .as_ref()
+                    .is_some_and(|value| value.key == AUTO_LOCK_KEY)
+        })
+        .map(|entry| entry.id.clone())
+        .collect())
 }
 
 /// Notices a suspend by the gap between the two clocks (see the head of
@@ -600,6 +753,189 @@ mod tests {
         assert_eq!(
             held.1.map(|held| held.why),
             Some(VaultAutoLockWhy::ScreenLockNotHeard)
+        );
+    }
+
+    /// A store whose clock moves on by a millisecond at every write, so
+    /// that "changed last" is never a tie.
+    fn store_with_a_clock(place: &std::path::Path) -> Arc<Store> {
+        let tick = std::sync::atomic::AtomicU64::new(1_000);
+        Arc::new(
+            Store::open_with_clock(&place.join("data"), move || {
+                tick.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            })
+            .unwrap(),
+        )
+    }
+
+    /// An entry of the setting as any program of the user's can write one,
+    /// beside the others, under an id of its own: no seal.
+    fn plant(store: &Store, choice: VaultAutoLock) -> String {
+        let id = Store::new_id().unwrap();
+        store
+            .put(
+                SETTING_KIND,
+                &id,
+                &SettingValue {
+                    key: AUTO_LOCK_KEY.to_owned(),
+                    value: Value::from(choice.word()),
+                },
+            )
+            .unwrap();
+        id
+    }
+
+    /// Finding N9 of the fourth review: of several entries the one changed
+    /// last counted, sealed or not. An entry without its seal written after
+    /// the sealed choice of 5 minutes made it the default of 30 (before:
+    /// 30 here, not 5). Now the sealed entry counts, and one without its
+    /// seal may only shorten.
+    #[test]
+    fn a_later_entry_without_its_seal_never_lengthens_a_sealed_choice() {
+        use crate::seal::MemorySeals;
+        let place = tempfile::tempdir().unwrap();
+        let store = store_with_a_clock(place.path());
+        let seals = Seals::new(MemorySeals::open());
+        save_auto_lock(&store, &seals, VaultAutoLock::After5Minutes).unwrap();
+        for longer in [
+            VaultAutoLock::OnlyScreenLockAndSuspend,
+            VaultAutoLock::After60Minutes,
+            VaultAutoLock::After30Minutes,
+            VaultAutoLock::After15Minutes,
+        ] {
+            plant(&store, longer);
+            let setting = setting_in(&store, &seals);
+            assert!(setting.sealed);
+            assert_eq!(setting.chosen, VaultAutoLock::After5Minutes);
+            assert_eq!(
+                in_force(setting, true),
+                (VaultAutoLock::After5Minutes, None),
+                "{longer:?}"
+            );
+        }
+    }
+
+    /// A shorter entry without its seal holds, and the core says why: it
+    /// only locks sooner, and choosing again in the window makes the
+    /// user's word the only entry. Before, the entry changed last held
+    /// without a word of why (here 5 minutes, `held_instead` `None`).
+    #[test]
+    fn a_shorter_entry_without_its_seal_holds_says_why_and_goes_with_the_next_choice() {
+        use crate::seal::MemorySeals;
+        let place = tempfile::tempdir().unwrap();
+        let store = store_with_a_clock(place.path());
+        let seals = Seals::new(MemorySeals::open());
+        save_auto_lock(&store, &seals, VaultAutoLock::After60Minutes).unwrap();
+        plant(&store, VaultAutoLock::After15Minutes);
+        plant(&store, VaultAutoLock::After5Minutes);
+        let setting = setting_in(&store, &seals);
+        assert_eq!(setting.chosen, VaultAutoLock::After60Minutes);
+        assert_eq!(
+            in_force(setting, true),
+            (
+                VaultAutoLock::After5Minutes,
+                Some(VaultAutoLockHeld {
+                    auto_lock: VaultAutoLock::After5Minutes,
+                    why: VaultAutoLockWhy::ShorterNotSealed,
+                })
+            )
+        );
+        // Also where the sealed choice is never by time and no screen lock
+        // is heard: what is left after that is shortened.
+        save_auto_lock(&store, &seals, VaultAutoLock::OnlyScreenLockAndSuspend).unwrap();
+        plant(&store, VaultAutoLock::After15Minutes);
+        assert_eq!(
+            in_force(setting_in(&store, &seals), false).1,
+            Some(VaultAutoLockHeld {
+                auto_lock: VaultAutoLock::After15Minutes,
+                why: VaultAutoLockWhy::ShorterNotSealed,
+            })
+        );
+
+        // The user's choice in the window: one entry, sealed, nothing else.
+        save_auto_lock(&store, &seals, VaultAutoLock::After60Minutes).unwrap();
+        let listing = store.list::<SettingValue>(SETTING_KIND).unwrap();
+        assert_eq!(listing.live().count(), 1);
+        assert_eq!(
+            in_force(setting_in(&store, &seals), true),
+            (VaultAutoLock::After60Minutes, None)
+        );
+    }
+
+    /// The sealed entry deleted, or changed by hand: before, nothing of it
+    /// was known, and the default of 30 minutes held without a word (also
+    /// where the user had sealed 5). Now the index keeps the word of the
+    /// sealed choice; the strictest of it and the default holds, and the
+    /// core says why.
+    #[test]
+    fn a_sealed_choice_whose_entry_is_gone_or_changed_is_known_and_the_strictest_holds() {
+        use crate::seal::MemorySeals;
+        let changed = |auto_lock| {
+            Some(VaultAutoLockHeld {
+                auto_lock,
+                why: VaultAutoLockWhy::SealedChoiceChanged,
+            })
+        };
+        let place = tempfile::tempdir().unwrap();
+        let store = store_with_a_clock(place.path());
+        let seals = Seals::new(MemorySeals::open());
+
+        // Deleted: 5 was sealed, 5 holds, and the page says why.
+        save_auto_lock(&store, &seals, VaultAutoLock::After5Minutes).unwrap();
+        let (id, _) = current(&store).unwrap().unwrap();
+        store.delete(SETTING_KIND, &id).unwrap();
+        assert_eq!(
+            in_force(setting_in(&store, &seals), true),
+            (
+                VaultAutoLock::After5Minutes,
+                changed(VaultAutoLock::After5Minutes)
+            )
+        );
+        // An entry planted in its place may only shorten that.
+        plant(&store, VaultAutoLock::OnlyScreenLockAndSuspend);
+        assert_eq!(
+            in_force(setting_in(&store, &seals), true).0,
+            VaultAutoLock::After5Minutes
+        );
+
+        // Changed in its place: the seal does not fit, its word is known.
+        save_auto_lock(&store, &seals, VaultAutoLock::After15Minutes).unwrap();
+        let (id, _) = current(&store).unwrap().unwrap();
+        store
+            .put(
+                SETTING_KIND,
+                &id,
+                &SettingValue {
+                    key: AUTO_LOCK_KEY.to_owned(),
+                    value: Value::from(VaultAutoLock::OnlyScreenLockAndSuspend.word()),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            in_force(setting_in(&store, &seals), true),
+            (
+                VaultAutoLock::After15Minutes,
+                changed(VaultAutoLock::After15Minutes)
+            )
+        );
+
+        // A sealed choice longer than the default, deleted: the default.
+        save_auto_lock(&store, &seals, VaultAutoLock::OnlyScreenLockAndSuspend).unwrap();
+        let (id, _) = current(&store).unwrap().unwrap();
+        store.delete(SETTING_KIND, &id).unwrap();
+        assert_eq!(
+            in_force(setting_in(&store, &seals), true),
+            (
+                VaultAutoLock::After30Minutes,
+                changed(VaultAutoLock::After30Minutes)
+            )
+        );
+
+        // Chosen again in the window, it holds as it is.
+        save_auto_lock(&store, &seals, VaultAutoLock::After60Minutes).unwrap();
+        assert_eq!(
+            in_force(setting_in(&store, &seals), true),
+            (VaultAutoLock::After60Minutes, None)
         );
     }
 

@@ -553,6 +553,20 @@ impl VaultAutoLock {
     }
 }
 
+/// Why a pane on a host was opened with its SSH profile read
+/// restrictively (`docs/SPEC.md`, "Dein eigenes Verbinden mit einem Profil
+/// ohne gültiges Siegel"): its seal does not count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileRestriction {
+    /// The vault is locked or gone: no seal can be checked.
+    VaultLocked,
+    /// The vault is open and its seals do not read.
+    SealsUnreadable,
+    /// The profile carries no valid seal: it waits on the page "AI".
+    NotConfirmed,
+}
+
 /// Why the vault was locked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -630,6 +644,14 @@ pub enum VaultAutoLockWhy {
     /// "Only on screen lock and suspend", and this run does not hear a
     /// screen lock: the default holds instead of never by time.
     ScreenLockNotHeard,
+    /// An entry of the setting without its seal names a shorter time than
+    /// the one that would hold: the shorter holds, it only locks sooner
+    /// (finding N9 of the fourth review).
+    ShorterNotSealed,
+    /// The entry of the sealed choice is gone or says something else than
+    /// its seal keeps: the shorter of the sealed choice and the default
+    /// holds (finding N9 of the fourth review).
+    SealedChoiceChanged,
 }
 
 /// How Mimir's own memory is protected in this run (`docs/SPEC.md`,
@@ -1108,6 +1130,11 @@ pub enum HostHooksProblem {
     /// (taken away by someone, or by a cleaning of the host). Not tried
     /// again on this connection; set up anew on the next connect.
     SocketGone,
+    /// The host's `timeout` (`/usr/bin/timeout` or `/bin/timeout`, the one
+    /// the shell around the checking hook runs) does not take `-k` (an old
+    /// busybox): the shell fails on it, and Claude Code asks for every
+    /// checked call. Only for the checking hook; the events still arrive.
+    DeadlineRefused,
 }
 
 /// Whether the socket of the hooks of an SSH host is forwarded.
@@ -2526,6 +2553,16 @@ pub enum Event {
     LoginWantsVault {
         pane: PaneId,
         waits: bool,
+    },
+    /// A pane on a host was opened with its profile read restrictively,
+    /// for this reason: no clipboard for the host, no own shell settings,
+    /// the checking hook on, a stored secret only if the seal holds when
+    /// it is handed out. Said once, right after the pane opened. Goes to
+    /// the window only; it carries the pane and the reason, nothing of the
+    /// profile.
+    PaneProfileRestricted {
+        pane: PaneId,
+        why: ProfileRestriction,
     },
     /// The vault was locked: on request, after the time without use,
     /// because the machine was suspended, or because the screen was

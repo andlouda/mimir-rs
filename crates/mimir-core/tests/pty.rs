@@ -306,3 +306,51 @@ fn process_exists(pid: u32) -> bool {
     // event the entry is gone.
     std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
+
+/// A program in one terminal never holds the owner's end of another one:
+/// it could read and write there past every rule of Mimir's, and closing
+/// that other terminal would not hang its program up. Panes are opened at
+/// the same moment here, from several threads.
+///
+/// Seen failing on the old code (`Pty::spawn` without a turn): the crate
+/// that opens the terminal marks its end "closed on exec" a moment after
+/// opening it, and a program started in that moment took it along.
+#[test]
+fn programs_started_at_the_same_moment_do_not_hold_each_others_terminals() {
+    let holds = |process: u32| -> Vec<String> {
+        std::fs::read_dir(format!("/proc/{process}/fd"))
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .map(|to| to.to_string_lossy().into_owned())
+            .filter(|to| to.contains("ptmx"))
+            .collect()
+    };
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async {
+                    let mut held = Vec::new();
+                    for _ in 0..40 {
+                        let (pty, _events) =
+                            Pty::spawn(PtyCommand::new("/bin/sleep").arg("600"), SIZE).unwrap();
+                        // The program runs: its own descriptors are those
+                        // it was started with.
+                        held.extend(holds(pty.process_id().expect("it runs")));
+                        pty.close();
+                    }
+                    held
+                })
+            })
+        })
+        .collect();
+    let held: Vec<String> = threads
+        .into_iter()
+        .flat_map(|thread| thread.join().unwrap())
+        .collect();
+    assert!(held.is_empty(), "{} ends held by others", held.len());
+}

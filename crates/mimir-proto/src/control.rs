@@ -961,7 +961,8 @@ impl Tool {
     /// carried out: every call of `Level::Run`, `OpenLink`, which asks for
     /// a host that is not known, and `WriteText` and `SendKey`, which ask
     /// wherever the pane does not wait for text as Mimir can prove it (its
-    /// shell at its prompt, or for text a program that takes pasted text).
+    /// shell at its prompt, or for text a program that asked for pasted
+    /// text, is not on the alternate screen and is no agent Mimir found).
     /// Whether a permission, a rule or a mode of the user lets a call
     /// through without a question is not said here: no tool tells those.
     pub fn may_ask(&self) -> bool {

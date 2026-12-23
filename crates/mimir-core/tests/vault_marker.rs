@@ -284,11 +284,19 @@ async fn the_users_word_that_the_vault_is_gone_removes_the_markers_and_is_logged
     assert_eq!(status(&core).await, VaultStatus::NotSetUp);
     let window = gate(&core, &places);
     assert_eq!(window.seal_state(), SealState::NoVault);
-    assert_eq!(
-        window.rules().len(),
-        1,
-        "without a vault entries count as stored"
-    );
+    // What lay there when the word was given counted for nothing without
+    // its vault and may have been planted: it waits for a confirmation
+    // (finding N6 of the fourth review; before, it all counted at once).
+    assert_eq!(window.rules().len(), 0, "the planted rule does not count");
+    assert!(!window.developer().on, "nor does the planted mode");
+    let waiting = window.unconfirmed();
+    assert_eq!(waiting.len(), 2, "{waiting:?}");
+    let rule = waiting
+        .iter()
+        .find(|entry| entry.kind == mimir_core::access::SealedKind::Rule)
+        .expect("the rule is listed");
+    assert!(window.confirm(rule));
+    assert_eq!(window.rules().len(), 1, "confirmed, it counts as stored");
     // The entries about the vault stand in the log of hooks, beside the
     // one of the control interface.
     let log = AuditLog::open(&places.audit.join(mimir_core::hook_server::LOG_DIRECTORY)).unwrap();

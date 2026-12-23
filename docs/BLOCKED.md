@@ -1799,6 +1799,100 @@ Beide Fenster (zwischen Prüfung und `wait`, zwischen `fork` und `exec`) sind in
 
 **Geänderte bestehende Tests:** Alle Stellen, die `TmuxCommand::new` aufrufen, geben eine Sperre mit (`crates/mimir-core/src/tmux.rs` über die Hilfe `alone`, `crates/mimir-core/tests/tmux.rs` über `ServerGate::local`); `every_process_of_this_module_is_started_through_the_helpers` in `ssh.rs` erwartet die neue Zeile.
 
+### Vierte Prüfung, N2, N3, N4, N10, N11: der prüfende Hook auf Hosts (23. Dezember 2026)
+
+**N2:** Sagt die kleine Regel des Skripts "ablehnen", gilt das, was auch immer an Mimirs Stelle auf dem Socket antwortet. Auch ein Absturz des Skripts lässt die Ablehnung stehen.
+
+**N3. Frage:** Wie erkennt der Hook, dass ein Agent die Variable geleert hat (`MIMIR_HOOK_SOCKET= claude -p …`)? **Entscheidung:** Der Eintrag trägt als letztes Wort das Verzeichnis der Sockets (`<Home>/.mimir-rs`, Home aus der Antwort des Hosts, nicht aus der Umgebung). Fehlt die Variable und nimmt ein `hook-*.sock` darin eine Verbindung an, ist Mimir da: kleine Regel, sonst fragen, auf jedem Host. Sonst gilt "Mimir fehlt" (persönlich: fragen, autonom: keine Entscheidung). Nicht der Pfad eines Sockets: Die eine Datei `~/.claude/settings.json` gilt für alle Profile und Geräte des Nutzers. Dazu fragt der Kern mit Warnung (Muster `mimir_variables`) bei Befehlen, die `MIMIR…` nennen oder ohne Umgebung starten (`env -i`, `env -`, `exec -c`). Ein Home mit Leerzeichen, Anführungszeichen, `!`, `\` oder `:` bekommt kein Prüfen (`PlanError::HomeUnusable`). Einträge von vorher gelten als "prüft nicht", bis die Hooks neu eingerichtet werden.
+
+**Preis, für den Eigentümer zu wissen:** Ein Claude Code außerhalb eines Panes von Mimir (eigene SSH-Sitzung) fragt auf einem persönlichen Host bei jedem geprüften Aufruf, auf einem autonomen, solange Mimir verbunden ist.
+
+**N4.** Grundsatz: Kann ein Wort eine geschützte Datei nennen, gilt es als möglicher Treffer. Kern und beide Skripte lesen jede Form gleich; jede steht in `tests/data/ssh_file_forms.json`.
+
+| Form | Beispiel | Entscheidung |
+| --- | --- | --- |
+| Backslash-Zeilenumbruch | `cat ~/.s\<Umbruch>sh/config` | zusammengefügt gelesen, abgelehnt |
+| `]` als erstes Mitglied | `[]s]`, `[!]x]` | eine Klasse, abgelehnt |
+| POSIX-Klassen | `[[:alpha:]]`, `[=a=]`, `[.a.]` | ein Mitglied innerhalb der Klasse, abgelehnt |
+| Klammerbereiche | `{s..s}`, `{a..z}`, `{1..9..2}` | stehen für `*`; `echo {1..200}` bleibt frei |
+| extglob | `@(ssh\|x)`, `?(s)`, `+(s)`, `*(s)`, `!(x)` | ausgeschrieben, `*`, `+`, `!` als `*`; höchstens 8 Ebenen |
+| `$'…'`, `$"…"` | `cat ~/.$'\x73'sh/config` | Escapes dekodiert, abgelehnt |
+| `**` | `cat ~/**/config` | wie `*`, kein bestimmter Name; versteckte Verzeichnisse nur mit `dotglob` (bekannte Lücke wie bei `ls *`) |
+| `~+`, `~-` | `cat ~+/config` | wie ein relativer Pfad; `cd ~/.ssh` wird abgelehnt |
+| `~user` | `cat ~root/.ssh/id_rsa` | keine neue Regel nötig: `.ssh` und Schlüsselnamen werden erkannt |
+
+**N10:** SPEC sagt überall 15 Sekunden. **N11:** Beim Weiterleiten probiert Mimir `timeout -k 2 5 true` an den Orten der Hülle; scheitert es, sagt die Seite Hooks, dass das Prüfen dort nicht nutzbar ist, und nennt coreutils oder ein neueres busybox. Nicht getestet: der ganze Weg gegen einen Host mit altem busybox.
+
+Geänderte bestehende Tests, alle strenger (`guard_hook.rs`): `without_the_socket_of_a_pane_the_hook_decides_nothing` heißt jetzt `without_the_socket_of_a_pane_a_personal_host_asks_and_an_autonomous_one_decides_nothing`; `with_mimir_away_…` und `what_the_tiny_rule_cannot_decide_is_asked_while_mimir_is_away` verlangen ohne Socket auf einem persönlichen Host "fragen". Jeder Aufruf von `check_command` und `is_checking_on` nennt jetzt ein Verzeichnis.
+
+**Offen (Frage an den Eigentümer):** `cat ~/.*/config` liest sicher `~/.ssh/config`, wird aber nicht abgelehnt, weil `.*` bewusst als "kein bestimmter Name" gilt (`ls .*` soll frei bleiben). **Offen:** dieselbe Fehlerart wie N3 auf diesem Rechner: `mimir-hook check` entscheidet ohne `MIMIR_HOOK_SOCKET` nichts.
+
+### Vierte Prüfung, N7, N8, N9, N12, N13, N14 (23. Dezember 2026)
+
+Grundlage: `target/m2/review-findings-4.md`. Geschrieben von zwei Schreibern, gebaut, geprüft und übernommen vom Lead.
+
+**N7, N8 (D5, wann getippt wird, ohne zu fragen):**
+
+1. **"Am Prompt" heißt jetzt drei Beweise zugleich:** die Shell vorn; kein anderer Prozess in der Vordergrundgruppe, gleich wessen Kind (nur Zombies zählen nicht); und das Terminal steht auf `-icanon -echo`, wie ein Zeileneditor es setzt, während er auf Tasten wartet. Lokal gelesen mit `tcgetattr` (`O_NOCTTY`, Gerät per `fstat` geprüft), auf dem Host mit `stty -a` am `/dev/pts/<n>` aus `tty_nr`. Alles Unlesbare heißt nein.
+2. **OSC 133 ist kein Beweis:** Jedes Programm, das ins Terminal schreibt, auch ein Hintergrundprozess oder ein Agent auf dem Host, kann die Marken senden.
+3. **Folge:** Eine Shell ohne Zeileneditor (dash, `bash --noediting`) ist nie am Prompt bewiesen. Text und Tasten der Stufe 3 fragen, `run_command` lehnt ab, "tmux installieren" tippt nicht.
+4. **Nicht unterschieden (in SPEC genannt):** `read -e`, `select`, `read -s -n1`, `vared`, die Rückfragen von zsh (`rm *`, Rechtschreibkorrektur), Prozesse anderer Nutzer bei `hidepid`, ein Prozess, der nach der Prüfung dazukommt, und eine Antwort, die ein Programm auf dem Host fälscht.
+5. **Bracketed Paste beweist nur einen Schalter:** Die Ausnahme gilt nicht mehr, wo im Pane ein Agent erkannt ist, wo das Programm den alternativen Bildschirm benutzt, und wo eines davon nicht feststeht. `PasteAsText` lehnt auch im Kern auf dem alternativen Bildschirm ab. Rest: Ein nicht erkanntes Programm auf dem normalen Bildschirm mit Modus 2004 bekommt Text weiter ohne Frage als Einfügung.
+6. **Geprüft mit einem Stellvertreter-Dialog** (`typed_input_pty.rs`, Shell-Skript), nicht mit echtem Claude Code oder vim.
+
+Geänderte bestehende Tests: `host.rs` (zwei Einheitentests auf das neue Format, jeder Fall behalten); `core.rs::the_core_says_whether_the_shell_of_a_pane_waits_at_its_prompt` nimmt bash statt `/bin/sh` (Folge aus 3); `ssh.rs`: drei sofortige Prüfungen auf "am Prompt" warten jetzt bis zu 5 s (`comes_to_its_prompt`), und vor `InstallTmux` wird gewartet, weil readline das Terminal erst beim nächsten Lesen umstellt; `typed_input.rs`: das Fenster beantwortet den alternativen Bildschirm, Agenten werden gemeldet; `kept_places.rs`: ein Arm für die neue Frage.
+
+**N9 (Selbstsperre):**
+
+1. Ist der versiegelte Eintrag gelöscht oder geändert, gilt das Kürzere von der versiegelten Wahl und den 30 Minuten ab Werk, nie die längere versiegelte Wahl. Ein Eintrag ohne Siegel darf nur verkürzen: Ein fremdes Programm kann damit stören (früheres Sperren), nie eine Lücke öffnen. Eine neue Wahl im Fenster löscht alle anderen Einträge der Einstellung samt Siegel. Beim Neuanlegen der Siegel wird die Wahl nicht übernommen.
+2. Wählt der Nutzer bei gesperrtem Tresor und öffnet ihn in diesem Lauf nicht mehr, meldet der nächste Start "versiegelte Wahl geändert", und es gilt das Strengere; die Seite nennt diesen Fall. Nicht getestet: das Nachtragen des Wortes in ein Siegel von vorher (derselbe Weg wie bei Sitzungen).
+
+**N12:** Ein Zugriff, der einen nach Ablauf der 120 Sekunden zurückgelassenen Faden im `flock` übernimmt, wartet höchstens 10 Sekunden; je Verzeichnis höchstens ein solcher Faden.
+
+**N13, N14:** nur Text in SPEC.
+
+### Gefunden: Ein Programm konnte das Terminal eines anderen Panes halten (23. Dezember 2026)
+
+Gefunden beim Nachgehen eines roten Laufs: `core::closing_a_pane_ends_its_program_and_forgets_the_pane` endete mit Signal 9 statt 1. Die Ursache dafür war der Start des Laufs mit `nohup`: Ein Programm erbt "Auflegen ignorieren" und wird deshalb erst nach zwei Sekunden hart beendet. `ci/check.sh` also nie mit `nohup` starten. (Dasselbe gälte für ein so gestartetes Mimir; nicht geändert.) Der Blick auf denselben Weg zeigte aber einen echten Fehler: `pty-process` 0.5.4 öffnet Mimirs Ende eines Terminals und setzt "beim Start eines Programms schließen" (`FD_CLOEXEC`) erst einen Schritt später. Startet genau dazwischen ein anderer Faden ein Programm, erbt dieses das Ende für seine ganze Laufzeit. Folgen im Programm: Es könnte im Terminal eines fremden, auch eines isolierten Panes lesen und schreiben, und das Schließen dieses Panes löst kein Auflegen aus (nach zwei Sekunden wird hart beendet).
+
+Behoben in `Pty::spawn`: Öffnen und Starten geschehen je Prozess nacheinander (`SPAWN_TURN`). Neuer Test `pty::programs_started_at_the_same_moment_do_not_hold_each_others_terminals`; auf dem alten Code gesehen: 4 von 320 Terminals wurden von fremden Programmen gehalten.
+
+Rest: Kurze Helfer (`git`, `ps`, `tmux`, `ssh`), die nicht über `Pty::spawn` starten, können den Augenblick weiter treffen; sie enden von selbst. Ein `tmux`-Helfer, der dabei den Server startet, wäre die Ausnahme; nicht beobachtet. Ganz schließen ließe es sich nur mit `O_CLOEXEC` beim Öffnen, also mit einer Änderung an `pty-process` oder mit `unsafe`, das hier verboten ist.
+### Vierte Prüfung, N5 und N6: Siegel neu anlegen, Ende eines Tresors (23. Dezember 2026)
+
+Grundlage: `target/m2/review-findings-4.md`. SPEC: "Siegel neu anlegen" ("Was mitkommt") und "Zweiter Zeuge: die Tresor-Marke" ("Endet ein Tresor, wird nichts still gültig").
+
+1. **N5, drittes eigenes Geheimnis `mimir-seal-strict`** statt nur eines Satzes: Es schützt gegen ein beschädigtes Verzeichnis oder einen beschädigten Schlüssel, bevor ein Lauf sie las. Gegen jemanden, der alle drei Dateien löscht, hilft es nicht; das sagen Formular und Seite. Lässt es sich nicht schreiben, bleibt die Änderung des Verzeichnisses trotzdem bestehen.
+2. **N6, warten statt löschen:** Rechte-Einträge werden beim Ende des Tresors nicht gelöscht oder umgeschrieben, sondern warten auf Bestätigung, mit derselben Liste wie bei offenem Tresor. Der Entwicklermodus ist damit aus.
+3. **Dieselbe Fehlerart beim Löschen des Tresors im Fenster** (`DeleteVault`): Auch dort galt ein abgelegter Eintrag ohne Siegel sofort. Jetzt wartet er. Preis: Wer bei gesperrtem Tresor löscht, bestätigt danach alles einzeln.
+4. **Das Log zuerst:** `vault_gone_confirmed` wird vor jeder Änderung geschrieben; scheitert es, geschieht nichts. Scheitert danach etwas anderes, steht der Versuch trotzdem im Log.
+
+Geänderter bestehender Test: `vault_marker::the_users_word_that_the_vault_is_gone_removes_the_markers_and_is_logged` verlangte, dass die abgelegte Regel sofort gilt (genau der Befund); jetzt verlangt er, dass sie wartet, gelistet ist und nach dem Bestätigen gilt. `settings_page` führt den neuen Ort.
+
+### Vierte Prüfung, N1: Dein eigenes Verbinden liest jedes Profil über die Siegel (23. Dezember 2026, Abend)
+
+Grundlage: `target/m2/review-findings-4.md`, N1 (ersetzt den M10-Teil des Auftrags). Regel in `docs/SPEC.md`, "Dein eigenes Verbinden mit einem Profil ohne gültiges Siegel". Ursache: `Profiles::get` gab den gespeicherten Eintrag ohne Blick auf sein Siegel heraus, und jede Benutzung (Pane, Test der Anmeldung, wohin ein Geheimnis geht, Hooks einrichten) nahm ihn so.
+
+Struktur: `Profiles::get` gibt nur noch `ProfileUse` heraus (das zu benutzende Profil, eingeschränkt, wo das Siegel nicht zählt, dazu Grund und `Vouch`); der rohe Eintrag wird nur noch in `profiles.rs` gelesen (`stored`, privat, nur für `Profiles::update`, das ihn zurückschreibt). Der Test `no_code_outside_this_module_reads_a_stored_profile` sucht im Quelltext des Kerns nach jedem anderen Lesen (erlaubt: `seal.rs` und die Bestätigungsliste in `access.rs`, die nur zeigt). `AskpassServer::issue` verlangt jetzt eine Bürgschaft (`askpass::Vouching`); ohne sie gibt es kein Ticket.
+
+Selbst entschieden (Sicherheit zuerst):
+
+1. **Bei gesperrtem Tresor wird eingeschränkt verbunden, nicht verweigert.** Verweigern hätte jedes SSH-Verbinden an den offenen Tresor gebunden (Lokal zuerst). Preis: Wer bei gesperrtem Tresor das Ziel ändert, lenkt das Verbinden um; die Prüfung des Host-Schlüssels und das Zurückhalten jedes Geheimnisses bleiben. In SPEC als Grenze genannt.
+2. **Verweigert wird nur, wo die Änderung sicher ist:** Tresor offen, der Eintrag hatte ein Siegel, und weder das jetzige noch das von vorher passt. Ein nie bestätigtes Profil (übernommen, nach "Siegel neu anlegen") wird eingeschränkt verbunden.
+3. **Gespeicherte Geheimnisse und Schlüssel werden beim Herausgeben geprüft** (`profiles::Vouch`, in `askpass::decide` nach dem Lesen aus dem Tresor und in `KeyLogin::prepare` nach dem Material): So bleibt der gewohnte Weg "verbinden, Tresor öffnen, Passwort kommt" für versiegelte Profile, und ein nach dem Öffnen des Panes geändertes Profil bekommt nichts. Neues `KeyLoginProblem::ProfileUnconfirmed` mit Text in beiden Sprachen.
+4. **`key_path` und `auth` bleiben wie gespeichert:** Sie wählen nur, welchen Schlüssel des Nutzers `ssh` anbietet. Einschränken hätte jedes Profil mit Schlüsseldatei bei gesperrtem Tresor unbenutzbar gemacht.
+5. **Server-Profile ohne gültiges Siegel stehen jetzt auf der Seite "KI" unter "Bestätigen".**
+6. **Im Pane gesagt:** neues Ereignis `PaneProfileRestricted { pane, why }` (nur an das Fenster), das Fenster zeigt einen Satz mit Grund und Folgen.
+
+7. **Auch der verbundene Host bekommt nach einem Speichern nur die geprüfte Lesart.** Beim Durchsehen gefunden, dieselbe Fehlerart: Nach `SaveProfile` gingen `hooks_check`, `agents` und `hooks_record` so an den laufenden Host, wie sie gespeichert wurden, auch wenn das Speichern wegen einer Änderung von Hand kein Siegel bekam. Jetzt liest der Kern das Profil nach dem Speichern über `Profiles::get`; wird es verweigert, gilt die eingeschränkte Fassung. Kein eigener Test (er brauchte einen verbundenen Host mit Tresor).
+8. **Löschen und Vergessen räumen alle Quellen auf, wenn das Siegel nicht zählt.** Sonst bliebe das Geheimnis eines Profils mit Schlüsselbund als Quelle dort liegen, wenn es bei gesperrtem Tresor gelöscht wird. Test: `secret_sources::a_profile_deleted_while_the_vault_is_locked_leaves_no_secret_in_the_keyring` (per Mutation gesehen).
+
+Was der Compiler hält und was nicht: Aus `profiles.rs` kommt der rohe Eintrag nicht heraus (Typ `ProfileUse`, `stored` privat). Der Speicher selbst (`Store::get`, `Store::list`) ist für jeden Typ offen; ein Lesen daran vorbei hält erst der Quelltext-Test auf, nicht der Compiler.
+
+Geänderter bestehender Test: `profiles::tests::a_pane_for_a_client_takes_only_the_profile_whose_seal_was_checked` prüfte am Ende genau das alte Verhalten ("Das eigene Pane nimmt es"); jetzt prüft er, dass das eigene Pane das von außen geänderte Profil ablehnt (`CHANGED_OUTSIDE`). `tests/askpass.rs`: `issue` bekommt die Bürgschaft (Hilfsfunktion `Setup::vouching`, bürgt ab Werk), Prüfungen unverändert.
+
+Neue Tests, wie gesehen scheiternd: `the_users_own_connect_reads_a_profile_without_its_seal_restrictively` und `a_profile_vouches_for_a_secret_only_with_its_seal_and_as_it_was_read` (per Mutation: `restricted` ohne Wirkung, `Vouch::holds` ohne Siegelprüfung), `askpass::a_secret_leaves_only_while_its_profile_vouches_for_it` (per Mutation: Frage an die Bürgschaft entfernt), `workspace_hosts::a_pane_whose_profile_was_read_restrictively_says_why_and_what_that_means` (neues Ereignis). Nicht eigens getestet: die Bürgschaft in `KeyLogin::prepare` (gleicher Aufruf wie im Passwort-Helfer) und das Senden des Ereignisses aus `open_on_host`.
+
 ### Erledigt: Das Testprogramm `workspace.rs` an der Grenze von 4 GB, Ursache und Teilung (23. Dezember 2026, Abend)
 
 Gemessen mit einem eigenen `LD_PRELOAD`-Zähler für Speicherblöcke ab 512 KB (am Ende des Programms noch belegte Blöcke mit Aufrufstapel; Skript nicht im Repository), alle 502 Tests mit einem Test-Thread, unter der Grenze von 4 GB:

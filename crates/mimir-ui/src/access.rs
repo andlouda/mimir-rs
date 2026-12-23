@@ -194,6 +194,22 @@ impl Executor for WindowExecutor {
         })
     }
 
+    fn alternate_screen(&self, pane: u64) -> Reply<'_, Option<bool>> {
+        Box::pin(async move {
+            let (reply, answer) = oneshot::channel();
+            self.ask(
+                Ask::AlternateScreen {
+                    pane,
+                    answer: reply,
+                },
+                answer,
+            )
+            .await
+            .ok()
+            .flatten()
+        })
+    }
+
     fn write_as_paste(&self, pane: u64, text: String) -> Reply<'_, Result<Carried, Refusal>> {
         Box::pin(async move {
             let (reply, answer) = oneshot::channel();

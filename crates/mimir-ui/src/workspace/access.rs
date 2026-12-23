@@ -138,6 +138,12 @@ pub enum Ask {
         pane: u64,
         answer: oneshot::Sender<Option<bool>>,
     },
+    /// Whether the program in the pane has switched to the alternate
+    /// screen, as the terminal of the pane saw it.
+    AlternateScreen {
+        pane: u64,
+        answer: oneshot::Sender<Option<bool>>,
+    },
     /// Write the text of a client into the pane as pasted text and in no
     /// other way (`Request::PasteAsText`): the gate let it through because
     /// the program takes pasted text.
@@ -345,6 +351,18 @@ impl Workspace {
                         .map(|held| held.view.read(cx).terminal().bracketed_paste())
                 };
                 let _ = answer.send(bracketed);
+            }
+            Ask::AlternateScreen { pane, answer } => {
+                // Only of a pane a client may reach.
+                let id = PaneId(pane);
+                let alternate = if self.isolated.contains(&id) {
+                    None
+                } else {
+                    self.panes
+                        .get(&id)
+                        .map(|held| held.view.read(cx).terminal().alternate_screen())
+                };
+                let _ = answer.send(alternate);
             }
             Ask::WriteAsPaste { pane, text, reply } => {
                 self.write_as_paste(pane, text, reply, window, cx)

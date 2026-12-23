@@ -97,6 +97,11 @@ fn run_hook(checker: &HookSender, socket: Option<&Path>, input: &[u8]) -> (Outpu
     run_hook_for(checker, HostAgents::Personal, socket, input)
 }
 
+/// The directory of Mimir's sockets the hooks of these tests name: one
+/// that is not there, so that a hook without a socket in its environment
+/// finds no Mimir in it.
+const NO_DIRECTORY: &str = "/nonexistent/mimir-test/.mimir-rs";
+
 /// [`run_hook`] for agents of this kind.
 fn run_hook_for(
     checker: &HookSender,
@@ -104,7 +109,19 @@ fn run_hook_for(
     socket: Option<&Path>,
     input: &[u8],
 ) -> (Output, Duration) {
-    let command = remote_hooks::check_command(checker, agents).expect("a command for the checker");
+    run_hook_in(checker, agents, NO_DIRECTORY, socket, input)
+}
+
+/// [`run_hook_for`] with this directory of Mimir's sockets in the entry.
+fn run_hook_in(
+    checker: &HookSender,
+    agents: HostAgents,
+    directory: &str,
+    socket: Option<&Path>,
+    input: &[u8],
+) -> (Output, Duration) {
+    let command =
+        remote_hooks::check_command(checker, agents, directory).expect("a command for the checker");
     run_command("/bin/sh", &command, &[], socket, input)
 }
 
@@ -319,15 +336,100 @@ async fn every_case_comes_out_of_the_script_as_the_core_judged_it() {
     }
 }
 
+/// Without the socket in its environment and with no socket of Mimir's in
+/// the directory its entry names, Mimir is away: a personal host asks, an
+/// autonomous one decides nothing (finding N3 of the fourth review; until
+/// then no host asked).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn without_the_socket_of_a_pane_the_hook_decides_nothing() {
+async fn without_the_socket_of_a_pane_a_personal_host_asks_and_an_autonomous_one_decides_nothing() {
     for checker in checkers() {
-        let input = event("Bash", &json!({"command": "rm -rf x"}));
-        let (output, took) = tokio::task::spawn_blocking(move || run_hook(&checker, None, &input))
-            .await
-            .unwrap();
-        assert_eq!(told(&output), None);
-        assert!(took < BOUND);
+        for (agents, wanted) in [
+            (HostAgents::Personal, Some("ask")),
+            (HostAgents::Autonomous, None),
+        ] {
+            let input = event("Bash", &json!({"command": "rm -rf x"}));
+            let running = checker.clone();
+            let (output, took) =
+                tokio::task::spawn_blocking(move || run_hook_for(&running, agents, None, &input))
+                    .await
+                    .unwrap();
+            let said = told(&output);
+            assert_eq!(
+                said.as_ref().map(|(decision, _)| decision.as_str()),
+                wanted,
+                "{:?} {agents:?}",
+                checker.kind
+            );
+            if let Some((_, reason)) = said {
+                assert!(reason.contains("mimir_unreachable"), "{reason}");
+            }
+            assert!(took < BOUND);
+        }
+    }
+}
+
+/// A socket of Mimir's that takes connections in the directory of the
+/// entry, while the call has no socket in its environment (an agent that
+/// emptied `MIMIR_HOOK_SOCKET` for the agent it starts, or one started by
+/// `env -i` or in a new tmux session): Mimir is there, and that is never
+/// "away" on any host. The tiny rule still denies; everything else asks.
+/// A socket file nobody listens at, or none at all, is away (finding N3 of
+/// the fourth review).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_emptied_socket_variable_while_mimir_is_there_never_reads_as_away() {
+    for checker in checkers() {
+        // The directory as Mimir makes it on a host, with a socket that
+        // takes connections and never judges: the hook must not use it for
+        // the call, only see that it is there.
+        let place = tempfile::tempdir().unwrap();
+        let directory = place.path().join(".mimir-rs");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let listening = directory.join("hook-0123456789abcdef-c41d8e0f6a2b4937.sock");
+        let listener = UnixListener::bind(&listening).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                drop(stream);
+            }
+        });
+        let directory_text = directory.to_str().unwrap().to_owned();
+        for agents in HostAgents::ALL {
+            for (command, wanted, rule) in [
+                ("rm -rf x", "ask", "mimir_unreachable"),
+                ("ls", "ask", "mimir_unreachable"),
+                ("cat ~/.ssh/id_ed25519", "deny", "ssh_files"),
+            ] {
+                let input = event("Bash", &json!({ "command": command }));
+                let (running, at) = (checker.clone(), directory_text.clone());
+                let (output, took) = tokio::task::spawn_blocking(move || {
+                    run_hook_in(&running, agents, &at, None, &input)
+                })
+                .await
+                .unwrap();
+                assert!(took < BOUND, "{took:?}");
+                let (decision, reason) = told(&output).unwrap_or_else(|| {
+                    panic!("{:?} {agents:?} {command}: no decision", checker.kind)
+                });
+                assert_eq!(decision, wanted, "{:?} {agents:?} {command}", checker.kind);
+                assert!(reason.contains(rule), "{reason}");
+            }
+        }
+        // Only a socket file left behind: away again, as on an autonomous
+        // host with no Mimir.
+        let stale = tempfile::tempdir().unwrap();
+        let left = stale
+            .path()
+            .join("hook-0123456789abcdef-c41d8e0f6a2b4937.sock");
+        drop(UnixListener::bind(&left).unwrap());
+        let at = stale.path().to_str().unwrap().to_owned();
+        let input = event("Bash", &json!({"command": "ls"}));
+        let running = checker.clone();
+        let (output, _) = tokio::task::spawn_blocking(move || {
+            run_hook_in(&running, HostAgents::Autonomous, &at, None, &input)
+        })
+        .await
+        .unwrap();
+        assert_eq!(told(&output), None, "{:?}", checker.kind);
     }
 }
 
@@ -469,6 +571,58 @@ async fn the_hook_sends_only_the_judged_fields_and_takes_the_verdict_as_it_is() 
         let (decision, reason) = told(&output).expect("a decision");
         assert_eq!(decision, "deny");
         assert!(reason.contains("ssh_files"));
+    }
+}
+
+/// A socket an agent put in Mimir's place (it removed the forwarded one and
+/// listens there itself) answers `none` or a mere question to everything:
+/// what the tiny rule denies stays denied, on every host (finding N2 of the
+/// fourth review: `none` switched the tiny rule off).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_socket_in_mimirs_place_cannot_switch_the_tiny_rule_off() {
+    fn says_none(mut stream: UnixStream) {
+        let _ = read_line(&stream);
+        let _ = stream.write_all(b"none\n");
+    }
+    fn says_ask(mut stream: UnixStream) {
+        let _ = read_line(&stream);
+        let _ = stream.write_all(b"ask rm\n");
+    }
+    for checker in checkers() {
+        for serve in [says_none as fn(UnixStream), says_ask] {
+            for agents in HostAgents::ALL {
+                for (tool, input) in [
+                    ("Bash", json!({"command": "cat ~/.ssh/id_ed25519"})),
+                    ("Bash", json!({"command": "cat ~/.s*h/config"})),
+                    ("Read", json!({"file_path": "/home/dev/.ssh/id_rsa"})),
+                ] {
+                    let (_place, socket) = fake_mimir(serve);
+                    let input = event(tool, &input);
+                    let running = checker.clone();
+                    let (output, took) = tokio::task::spawn_blocking(move || {
+                        run_hook_for(&running, agents, Some(&socket), &input)
+                    })
+                    .await
+                    .unwrap();
+                    assert!(took < BOUND, "{took:?}");
+                    let (decision, reason) = told(&output).unwrap_or_else(|| {
+                        panic!("{:?} {agents:?} {tool}: no decision", checker.kind)
+                    });
+                    assert_eq!(decision, "deny", "{:?} {agents:?} {tool}", checker.kind);
+                    assert!(reason.contains("ssh_files"), "{reason}");
+                }
+            }
+        }
+        // What the tiny rule does not deny is the socket's to decide.
+        let (_place, socket) = fake_mimir(says_none);
+        let input = event("Bash", &json!({"command": "ls"}));
+        let running = checker.clone();
+        let (output, _) = tokio::task::spawn_blocking(move || {
+            run_hook_for(&running, HostAgents::Personal, Some(&socket), &input)
+        })
+        .await
+        .unwrap();
+        assert_eq!(told(&output), None, "{:?}", checker.kind);
     }
 }
 
@@ -617,7 +771,7 @@ fn a_checker_missing_from_the_path_or_its_modules_makes_claude_code_ask() {
             path: "/nonexistent/bin/interpreter".to_owned(),
         };
         for agents in HostAgents::ALL {
-            let command = remote_hooks::check_command(&gone, agents).unwrap();
+            let command = remote_hooks::check_command(&gone, agents, NO_DIRECTORY).unwrap();
             for shell in ["/bin/sh", "/bin/bash"] {
                 let (output, _) =
                     run_command(shell, &command, &[("PATH", "/nonexistent")], None, &input);
@@ -630,7 +784,8 @@ fn a_checker_missing_from_the_path_or_its_modules_makes_claude_code_ask() {
         if checker.kind != HookSenderKind::Perl {
             continue;
         }
-        let command = remote_hooks::check_command(&checker, HostAgents::Autonomous).unwrap();
+        let command =
+            remote_hooks::check_command(&checker, HostAgents::Autonomous, NO_DIRECTORY).unwrap();
         let (output, _) = run_command(
             "/bin/sh",
             &command,
@@ -675,7 +830,8 @@ fn a_checker_killed_while_it_waits_for_mimir_makes_claude_code_ask() {
         let place = tempfile::tempdir().unwrap();
         let socket = place.path().join("hook.sock");
         let listener = UnixListener::bind(&socket).unwrap();
-        let command = remote_hooks::check_command(&checker, HostAgents::Autonomous).unwrap();
+        let command =
+            remote_hooks::check_command(&checker, HostAgents::Autonomous, NO_DIRECTORY).unwrap();
         let run = run_mark();
         let mut hook = Command::new("/bin/sh")
             .process_group(0)
@@ -1173,7 +1329,9 @@ async fn with_mimir_away_a_personal_host_asks_an_autonomous_one_leaves_it_to_cla
             let gone = place.path().join("gone.sock");
             for agents in HostAgents::ALL {
                 // Mimir away (no socket that answers), and a session
-                // outside a pane of Mimir (no socket in the environment).
+                // outside a pane of Mimir (no socket in the environment, and
+                // none of Mimir's in the directory of the entry): away as
+                // well since finding N3 of the fourth review.
                 for socket in [Some(gone.clone()), None] {
                     let away = socket.is_some();
                     let (running, input) = (checker.clone(), input.clone());
@@ -1186,7 +1344,7 @@ async fn with_mimir_away_a_personal_host_asks_an_autonomous_one_leaves_it_to_cla
                     let said = told(&output);
                     let wanted = match (offline, agents, away) {
                         (Some(_), _, _) => Some("deny"),
-                        (None, HostAgents::Personal, true) => Some("ask"),
+                        (None, HostAgents::Personal, _) => Some("ask"),
                         (None, _, _) => None,
                     };
                     assert_eq!(
@@ -1447,8 +1605,8 @@ async fn every_form_the_core_refuses_is_denied_offline_and_no_other() {
 
 /// What the tiny rule cannot decide it does not pass while Mimir is away:
 /// a variable or a command substitution in a command, or braces with too
-/// many words, are asked on an autonomous host too; outside a pane of
-/// Mimir only what it denies counts.
+/// many words, are asked on an autonomous host too, also outside a pane of
+/// Mimir (since finding N3 of the fourth review the same as away).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_the_tiny_rule_cannot_decide_is_asked_while_mimir_is_away() {
     let place = tempfile::tempdir().unwrap();
@@ -1460,7 +1618,7 @@ async fn what_the_tiny_rule_cannot_decide_is_asked_while_mimir_is_away() {
             "cat `cat where`",
             "echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}",
         ] {
-            for (socket, wanted) in [(Some(gone.clone()), Some("ask")), (None, None)] {
+            for (socket, wanted) in [(Some(gone.clone()), Some("ask")), (None, Some("ask"))] {
                 let running = checker.clone();
                 let input = event("Bash", &json!({ "command": command }));
                 let (output, _) = tokio::task::spawn_blocking(move || {

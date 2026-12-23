@@ -622,14 +622,20 @@ fn deleting_a_profile_releases_none_of_its_panes() {
     assert!(!setup.gate.isolated_by_user(2));
 }
 
+/// A server gives AI clients nothing, but the user's own connect takes its
+/// login, clipboard and shell settings from it, and only with its seal
+/// (finding N1 of the fourth review): so it is listed as any other profile
+/// without one. Before, it was not, and nothing said why it was read
+/// restrictively.
 #[test]
-fn a_server_needs_no_seal_and_is_not_listed() {
+fn a_server_without_its_seal_is_listed_until_the_user_confirms_it() {
     let setup = setup();
     let server = SshProfile {
         purpose: Some(SshPurpose::Server),
         ..agent_host()
     };
     setup.store.put(PROFILE_KIND, PROFILE, &server).unwrap();
+    assert!(confirm_listed(&setup.gate, SealedKind::Profile, PROFILE));
     assert!(setup.gate.unconfirmed().is_empty());
 }
 

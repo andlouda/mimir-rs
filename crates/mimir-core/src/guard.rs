@@ -155,7 +155,7 @@ pub fn previous_check_prefix(name: &str) -> String {
 /// Every word a verdict may name as its rule. The first stand for the
 /// classes of [`command::judge`]; the others say why a call could not be
 /// judged.
-pub const RULES: [&str; 23] = [
+pub const RULES: [&str; 24] = [
     // Refused: SSH files.
     "ssh_files",
     // The dangers.
@@ -170,6 +170,7 @@ pub const RULES: [&str; 23] = [
     "pipe_to_shell",
     "force_push",
     "sudo",
+    "mimir_variables",
     "own",
     // Why a call was not judged, in the core and in the hook.
     "unreadable",

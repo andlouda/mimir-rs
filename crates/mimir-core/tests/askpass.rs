@@ -198,6 +198,9 @@ struct Setup {
     vault: Arc<Vault>,
     server: AskpassServer,
     events: mpsc::Receiver<Event>,
+    /// Whether the profile vouches for its secret when it is handed out;
+    /// it does unless a test says otherwise.
+    vouches: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Setup {
@@ -212,9 +215,18 @@ impl Setup {
     /// A ticket for the test profile in pane 4, given to this process as
     /// if it were the `ssh` of the login.
     fn ticket(&self, hops: Vec<Hop>) -> Ticket {
-        let ticket = self.server.issue(PROFILE, PANE, hops).expect("a ticket");
+        let ticket = self
+            .server
+            .issue(PROFILE, PANE, hops, self.vouching())
+            .expect("a ticket");
         ticket.bind(std::process::id());
         ticket
+    }
+
+    /// What vouches for the test profile: [`Setup::vouches`].
+    fn vouching(&self) -> askpass::Vouching {
+        let vouches = Arc::clone(&self.vouches);
+        Arc::new(move || vouches.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// What the log of the logins holds, the oldest first.
@@ -267,6 +279,7 @@ fn setup_with(open: bool, patience: Duration, password: &[u8]) -> Setup {
         vault,
         server,
         events: receiver,
+        vouches: Arc::new(std::sync::atomic::AtomicBool::new(true)),
     }
 }
 
@@ -335,6 +348,27 @@ async fn the_password_question_gets_the_secret_once_and_a_second_one_goes_to_the
     let second = ask(&setup, ticket.token(), DEV_ASKED).await;
     assert_eq!(secret_of(&second), None);
     assert_eq!(summary(&setup.logged()), [given(), withheld("barred")]);
+}
+
+/// Finding N1 of the fourth review: a secret out of the vault leaves only
+/// if the profile vouches for it at that moment (its entry carries its
+/// valid seal and says what the pane was opened with). Otherwise nothing
+/// is given, `ssh` asks in the pane, and the log says why.
+///
+/// A new API (the vouch of `issue`); seen failing by mutation: without the
+/// question to the vouch in `decide`, the secret is given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_leaves_only_while_its_profile_vouches_for_it() {
+    let setup = setup(true, PATIENCE);
+    setup
+        .vouches
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let ticket = setup.ticket(vec![password_hop()]);
+    assert_eq!(
+        secret_of(&ask(&setup, ticket.token(), DEV_ASKED).await),
+        None
+    );
+    assert_eq!(summary(&setup.logged()), [withheld("not_confirmed")]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -423,7 +457,7 @@ async fn a_stolen_token_gets_nothing_in_a_process_that_does_not_descend_from_its
     let setup = setup(true, PATIENCE);
     let ticket = setup
         .server
-        .issue(PROFILE, PANE, vec![password_hop()])
+        .issue(PROFILE, PANE, vec![password_hop()], setup.vouching())
         .unwrap();
 
     // The ssh of the login is not known yet: nobody descends from it.

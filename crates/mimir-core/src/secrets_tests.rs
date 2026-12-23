@@ -1765,6 +1765,105 @@ fn a_wait_for_the_lock_ends_when_it_is_let_go_and_at_its_bound_with_a_clear_erro
     ));
 }
 
+/// The threads of this process named as the waits for the lock are
+/// (`/proc/self/task/*/comm`).
+fn threads_waiting_for_a_lock() -> usize {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+        .filter(|name| name.trim_end() == "vault-lock")
+        .count()
+}
+
+/// Finding N12 of the fourth review: another program of the user's holds
+/// the lock on the directory and never lets go. Every wait that gave up
+/// left one more thread blocked in `flock`, with a handle, without end.
+/// Now the next wait takes on the thread that is left, and there is one.
+/// Runs against the code of before as well: there the count of the
+/// threads grows by one per wait (twenty here).
+#[test]
+fn waits_for_a_lock_held_for_good_leave_no_more_threads_behind() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().to_owned();
+    let held = VaultLock::take(&directory)
+        .unwrap()
+        .expect("a directory to lock");
+    let before = threads_waiting_for_a_lock();
+    for _ in 0..20 {
+        assert!(matches!(
+            VaultLock::take_within(&directory, Duration::from_millis(50)),
+            Err(SecretError::Busy)
+        ));
+    }
+    // Other tests of this program wait for locks of their own for a
+    // moment; twenty left behind is what the code of before did.
+    let after = threads_waiting_for_a_lock();
+    assert!(after < before + 5, "{before} threads before, {after} after");
+
+    // Let go: the lock is to be had again, and nothing waits any more.
+    drop(held);
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        match VaultLock::take_within(&directory, Duration::from_millis(500)) {
+            Ok(Some(_)) => break,
+            _ if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            other => panic!(
+                "the lock was not to be had again: {:?}",
+                other.map(|lock| lock.is_some())
+            ),
+        }
+    }
+}
+
+/// The same, by Mimir's own count: one thread in `flock` on the directory,
+/// whatever the number of waits that gave up, and none once the holder
+/// lets go; a wait that takes the thread on gets the lock the moment it is
+/// let go.
+#[test]
+fn one_thread_at_most_waits_in_flock_on_a_directory_whose_lock_is_held() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().to_owned();
+    let held = VaultLock::take(&directory)
+        .unwrap()
+        .expect("a directory to lock");
+    assert_eq!(waiting_in_flock_on(&directory), (0, 0));
+    for _ in 0..5 {
+        assert!(matches!(
+            VaultLock::take_within(&directory, Duration::from_millis(50)),
+            Err(SecretError::Busy)
+        ));
+        // One thread, and nobody waits for it.
+        assert_eq!(waiting_in_flock_on(&directory), (1, 1));
+    }
+    // A wait that takes it on is counted as waiting for it.
+    let (taken, when) = std::sync::mpsc::channel();
+    let waiter = {
+        let directory = directory.clone();
+        std::thread::spawn(move || {
+            let lock = VaultLock::take_within(&directory, Duration::from_secs(30));
+            let _ = taken.send(Instant::now());
+            lock.map(|lock| lock.is_some())
+        })
+    };
+    let until = Instant::now() + Duration::from_secs(10);
+    while waiting_in_flock_on(&directory) != (1, 0) {
+        assert!(
+            Instant::now() < until,
+            "{:?}",
+            waiting_in_flock_on(&directory)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let let_go = Instant::now();
+    drop(held);
+    let got = when
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the waiter got the lock");
+    assert!(got.duration_since(let_go) < Duration::from_secs(1));
+    assert_eq!(waiter.join().unwrap(), Ok(true));
+    assert_eq!(waiting_in_flock_on(&directory), (0, 0));
+}
+
 /// A vault in its own directory with the secrets of the tests, locked; and
 /// the count of the rounds of [`Vault::after_deriving`], in which `between`
 /// is called in the first round, after the keys are made and before the

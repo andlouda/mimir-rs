@@ -213,6 +213,13 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
                 t!("connect_failure.key_refused", locale = locale),
                 t!("connect_failure.todo_key_refused", locale = locale),
             ),
+            KeyLoginProblem::ProfileUnconfirmed => (
+                t!("connect_failure.key_profile_unconfirmed", locale = locale),
+                t!(
+                    "connect_failure.todo_key_profile_unconfirmed",
+                    locale = locale
+                ),
+            ),
         },
         ConnectFailure::OtherKeys { .. } => (
             t!("connect_failure.other_keys", locale = locale),

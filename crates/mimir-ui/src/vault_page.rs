@@ -1873,6 +1873,12 @@ impl VaultPage {
             VaultAutoLockWhy::ScreenLockNotHeard => {
                 t!("vault.auto_lock_held_no_screen_lock", held = words).into_owned()
             }
+            VaultAutoLockWhy::ShorterNotSealed => {
+                t!("vault.auto_lock_held_shorter_not_sealed", held = words).into_owned()
+            }
+            VaultAutoLockWhy::SealedChoiceChanged => {
+                t!("vault.auto_lock_held_sealed_choice_changed", held = words).into_owned()
+            }
         })
     }
 
@@ -3536,13 +3542,18 @@ impl VaultPage {
             // The choice is marked once the owner says it is kept; one that
             // stands already is not asked for again.
             Act::AutoLock(choice) => {
-                // The choice that stands is not asked for again, unless it
-                // does not hold for want of its seal: choosing it again in
-                // the window makes it the user's word.
+                // The choice that stands is not asked for again, unless
+                // something of the store keeps it from holding (no seal,
+                // another entry without one, the sealed entry gone or
+                // changed; finding N9 of the fourth review): choosing it
+                // again in the window makes it the user's word, alone.
+                // Only a screen lock that is not heard is no matter of the
+                // store, and choosing again changes nothing of it.
                 let stands = self.locking.is_some_and(|locking| {
                     locking.auto_lock == choice
-                        && locking.held_instead.map(|held| held.why)
-                            != Some(VaultAutoLockWhy::NotSealed)
+                        && locking
+                            .held_instead
+                            .is_none_or(|held| held.why == VaultAutoLockWhy::ScreenLockNotHeard)
                 });
                 if self.lists() && !stands {
                     cx.emit(VaultPageEvent::AutoLockChosen(choice));

@@ -6,7 +6,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 pub use mimir_proto::Exit;
@@ -135,6 +135,15 @@ const DRAIN_IDLE: Duration = Duration::from_millis(50);
 const DRAIN_LIMIT: usize = 1 << 20;
 /// How long a program gets to end after the hangup before it is killed.
 const HANGUP_GRACE: Duration = Duration::from_secs(2);
+/// One terminal is opened and its program started at a time. The crate that
+/// opens it (`pty-process` 0.5.4) marks Mimir's end as closed on exec only
+/// after opening it. A program of another pane started between the two took
+/// that end along for as long as it ran: it could read and write in the
+/// terminal of a pane it has nothing to do with, an isolated one too, and
+/// closing that pane hung nothing up. Every program that runs for long is
+/// started here; the helpers started elsewhere (`git`, `ps`, `tmux`, `ssh`)
+/// may still meet the moment, and end by themselves shortly after.
+static SPAWN_TURN: Mutex<()> = Mutex::new(());
 /// What stands where the number of a program stood once the program has
 /// ended. No process ever has this number.
 const NO_PROCESS: u32 = 0;
@@ -170,6 +179,8 @@ impl Pty {
         command: PtyCommand,
         size: PtySize,
     ) -> Result<(Self, mpsc::Receiver<PtyEvent>), PtyError> {
+        // Held until the program runs ([`SPAWN_TURN`]).
+        let turn = SPAWN_TURN.lock().unwrap_or_else(PoisonError::into_inner);
         let (pty, pts) = pty_process::open().map_err(PtyError::Open)?;
         pty.resize(size.into()).map_err(PtyError::Open)?;
         // A new terminal erases single bytes; Mimir only speaks UTF-8.
@@ -197,6 +208,7 @@ impl Pty {
             program: command.program.to_string_lossy().into_owned(),
             source,
         })?;
+        drop(turn);
         // Known from the start and forgotten at the end: the system gives
         // the number of a program that has ended to another process.
         let process = Arc::new(AtomicU32::new(child.id().unwrap_or(NO_PROCESS)));

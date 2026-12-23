@@ -8,10 +8,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use mimir_proto::ssh::{SshField, SshFieldProblem, SshLogin, SshProblem, SshProfile, SshPurpose};
-use mimir_proto::{ErrorCode, Response};
+use mimir_proto::ssh::{
+    HostAgents, SshField, SshFieldProblem, SshLogin, SshProblem, SshProfile, SshPurpose, SshShell,
+};
+use mimir_proto::{ErrorCode, RecordLevel, Response};
 
-use crate::seal::{Reading, Seals};
+use crate::seal::{Reading, SealState, Seals};
 use crate::ssh_keys::{KeyKind, KeyStore};
 use crate::ssh_profile::{check, valid_secret_source};
 use crate::store::{Store, StoreError};
@@ -26,8 +28,158 @@ pub const VAULT_FOR_PROFILE: &str = "the vault is locked: what a profile that is
     for, where it leads, how it logs in and what it lets the host do is kept with a seal of the \
     vault, so open the vault first";
 
+/// Why the user's own pane is not opened with a profile whose seal no
+/// longer fits while the vault is open.
+pub const CHANGED_OUTSIDE: &str = "this profile was changed outside Mimir since it was sealed: \
+    confirm it on the page AI before connecting with it";
+
 /// The kind of the entries in the store.
 const KIND: &str = "ssh_profile";
+
+/// Why a profile is read restrictively for the user's own use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unverified {
+    /// The vault is locked or gone: no seal can be checked.
+    VaultLocked,
+    /// The vault is open and its seals do not read.
+    SealsUnreadable,
+    /// The vault is open and the profile carries no valid seal: never
+    /// confirmed (taken over, sealed before 22 December 2026, or after the
+    /// seals were made anew).
+    NotConfirmed,
+}
+
+impl Unverified {
+    /// The same, as the window is told it.
+    pub(crate) fn told(self) -> mimir_proto::ProfileRestriction {
+        match self {
+            Unverified::VaultLocked => mimir_proto::ProfileRestriction::VaultLocked,
+            Unverified::SealsUnreadable => mimir_proto::ProfileRestriction::SealsUnreadable,
+            Unverified::NotConfirmed => mimir_proto::ProfileRestriction::NotConfirmed,
+        }
+    }
+}
+
+/// A profile for a use, from [`Profiles::get`] or
+/// [`Profiles::get_for_client`]: the one place a use gets a profile from.
+/// Its profile is the one to use, restricted where its seal does not
+/// count; the stored one does not leave this module for a use.
+#[derive(Clone, Debug)]
+pub(crate) struct ProfileUse {
+    profile: SshProfile,
+    unverified: Option<Unverified>,
+    vouch: Vouch,
+}
+
+impl ProfileUse {
+    /// The profile to use.
+    pub(crate) fn profile(&self) -> &SshProfile {
+        &self.profile
+    }
+
+    /// The profile to use, taken.
+    pub(crate) fn into_profile(self) -> SshProfile {
+        self.profile
+    }
+
+    /// Why it is restricted, if it is.
+    pub(crate) fn unverified(&self) -> Option<Unverified> {
+        self.unverified
+    }
+
+    /// What vouches, when a secret is to be handed out, for the profile
+    /// as it was read here.
+    pub(crate) fn vouch(&self) -> Vouch {
+        self.vouch.clone()
+    }
+}
+
+/// Whether the stored profile still vouches for what a use was started
+/// with: asked when a stored secret or key is to be handed out for it, the
+/// moment the vault is open and its seals can be checked (`crate::askpass`,
+/// `crate::key_login`).
+#[derive(Clone)]
+pub(crate) struct Vouch {
+    profiles: Profiles,
+    id: String,
+    /// The sealed part of the stored profile as the use read it.
+    content: serde_json::Value,
+}
+
+impl std::fmt::Debug for Vouch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Vouch")
+            .field("id", &self.id)
+            .finish()
+    }
+}
+
+impl Vouch {
+    fn of(profiles: &Profiles, stored: &SshProfile) -> Self {
+        Self {
+            profiles: profiles.clone(),
+            id: stored.id.clone(),
+            content: sealed_of(stored),
+        }
+    }
+
+    /// Whether the entry, read now, says what the use read and counts:
+    /// without a vault if it is unchanged, with the vault open only with
+    /// its seal, never while the seals cannot be checked. Reads the disk.
+    pub(crate) fn holds(&self) -> bool {
+        let Ok(store) = self.profiles.store() else {
+            return false;
+        };
+        let reading = self.profiles.seals.reading();
+        let Ok(Some(read)) = reading.entry(store, KIND, &self.id) else {
+            return false;
+        };
+        let now = read.parse::<SshProfile>().map(|profile| SshProfile {
+            id: read.id().to_owned(),
+            ..profile
+        });
+        read.counts() && now.as_ref().map(sealed_of).as_ref() == Some(&self.content)
+    }
+}
+
+/// The sealed part of a profile ([`crate::seal::PROFILE_SEALED`]).
+fn sealed_of(profile: &SshProfile) -> serde_json::Value {
+    crate::seal::sealed_content(KIND, &serde_json::to_value(profile).unwrap_or_default())
+}
+
+/// The profile as the user's own use reads it where its seal does not
+/// count (`docs/SPEC.md`, "Dein eigenes Verbinden mit einem Profil ohne
+/// gültiges Siegel"): every field the seal vouches for at its restrictive
+/// value, but the way to the host and the choice of the user's own key.
+/// Stored secrets and keys are vouched for when they are handed out
+/// ([`Vouch`]).
+pub(crate) fn restricted(profile: SshProfile) -> SshProfile {
+    let login = match profile.login {
+        SshLogin::VaultKey { key, .. } => SshLogin::VaultKey {
+            key,
+            ignore_forward_agent: false,
+        },
+        other => other,
+    };
+    let shell = match profile.shell {
+        SshShell::Own => SshShell::Host,
+        other => other,
+    };
+    SshProfile {
+        clipboard_write: false,
+        shell,
+        shell_settings: String::new(),
+        hooks_check: true,
+        agents: HostAgents::default(),
+        hooks_record: RecordLevel::default(),
+        purpose: Some(SshPurpose::Server),
+        secret_source: None,
+        other_keys: None,
+        login,
+        ..profile
+    }
+}
 
 /// The profiles, or why there are none to be had.
 #[derive(Clone)]
@@ -99,10 +251,86 @@ impl Profiles {
         }
     }
 
-    /// The profile with this id, checked as if it came from a client. One
-    /// that is not there, was deleted or would not pass the check is
-    /// refused: nothing of it reaches a command line.
-    pub(crate) fn get(&self, id: &str) -> Result<SshProfile, Response> {
+    /// The profile with this id for the user's own use (a pane, a test of
+    /// the login, a forward, where a secret goes), read once through the
+    /// seals (`docs/SPEC.md`, "Dein eigenes Verbinden mit einem Profil ohne
+    /// gültiges Siegel", finding N1 of the fourth review). One that is not
+    /// there, was deleted or would not pass the check is refused: nothing
+    /// of it reaches a command line. One whose seal does not count is read
+    /// restrictively ([`restricted`]); one whose seal no longer fits while
+    /// the vault is open, although it had one, was changed outside Mimir
+    /// and is refused until the user confirms it.
+    ///
+    /// The profile as it is stored is never handed out of this module for
+    /// a use: only [`ProfileUse`], whose profile is the one to use.
+    pub(crate) fn get(&self, id: &str) -> Result<ProfileUse, Response> {
+        let store = self.store()?;
+        let reading = self.seals.reading();
+        let read = match reading.entry(store, KIND, id) {
+            Ok(Some(read)) => read,
+            Ok(None) | Err(StoreError::InvalidId) | Err(StoreError::Damaged { .. }) => {
+                return Err(invalid("there is no profile with this id"))
+            }
+            Err(failure) => return Err(unavailable(failure.to_string())),
+        };
+        let stored = read.parse::<SshProfile>().map(|profile| SshProfile {
+            id: read.id().to_owned(),
+            ..profile
+        });
+        let profile = match stored.as_ref().map(check) {
+            Some(Ok(profile)) if stored.as_ref() == Some(&profile) => profile,
+            _ => return Err(invalid("there is no profile with this id")),
+        };
+        let unverified = match &reading {
+            Reading::Unsealed => None,
+            Reading::Withheld(SealState::Unreadable) => Some(Unverified::SealsUnreadable),
+            Reading::Withheld(_) => Some(Unverified::VaultLocked),
+            Reading::Open(_) | Reading::Held(_) if read.counts() => None,
+            Reading::Held(_) => Some(Unverified::NotConfirmed),
+            Reading::Open(opened) => {
+                // It had a seal, and the seal fits neither what it holds
+                // now nor the fewer fields of before: changed outside the
+                // window while its seal stood.
+                if opened.has_seal(KIND, read.id())
+                    && !opened.holds_older(KIND, read.id(), read.value())
+                {
+                    return Err(Response::Error {
+                        code: ErrorCode::Invalid,
+                        message: CHANGED_OUTSIDE.to_owned(),
+                    });
+                }
+                Some(Unverified::NotConfirmed)
+            }
+        };
+        let vouch = Vouch::of(self, &profile);
+        let profile = match unverified {
+            None => profile,
+            Some(_) => restricted(profile),
+        };
+        Ok(ProfileUse {
+            profile,
+            unverified,
+            vouch,
+        })
+    }
+
+    /// Changes the profile with this id as it is stored and saves it, as
+    /// the window would: for a switch the core sets itself (the hooks of a
+    /// host). The stored profile is read and written here and goes nowhere
+    /// else; the save is sealed by the rule of [`Profiles::save`].
+    pub(crate) fn update(&self, id: &str, change: impl FnOnce(&mut SshProfile)) -> Response {
+        let mut stored = match self.stored(id) {
+            Ok(stored) => stored,
+            Err(refused) => return refused,
+        };
+        change(&mut stored);
+        self.save(&stored)
+    }
+
+    /// The profile with this id as it is stored, checked as if it came
+    /// from a client. Only for writing it back ([`Profiles::update`]):
+    /// never for a use, which takes [`Profiles::get`].
+    fn stored(&self, id: &str) -> Result<SshProfile, Response> {
         let store = self.store()?;
         let missing = || invalid("there is no profile with this id");
         let entry = match store.get::<SshProfile>(KIND, id) {
@@ -128,10 +356,14 @@ impl Profiles {
     /// whose seal was checked. What the gate checked a moment before is
     /// not taken on trust: the file may have changed since (finding M1 of
     /// the third review).
-    pub(crate) fn get_for_client(&self, id: &str) -> Result<SshProfile, Response> {
+    pub(crate) fn get_for_client(&self, id: &str) -> Result<ProfileUse, Response> {
         let store = self.store()?;
         match for_clients(store, &self.seals.reading(), id) {
-            ForClients::Reachable(profile) => Ok(*profile),
+            ForClients::Reachable(profile) => Ok(ProfileUse {
+                vouch: Vouch::of(self, &profile),
+                profile: *profile,
+                unverified: None,
+            }),
             ForClients::Absent | ForClients::Unreadable => {
                 Err(invalid("there is no profile with this id"))
             }
@@ -631,7 +863,7 @@ mod tests {
         let Ok(got) = profiles.get_for_client(&profile.id) else {
             panic!("sealed: reachable");
         };
-        assert_eq!(got.host, "10.0.0.5");
+        assert_eq!(got.profile().host, "10.0.0.5");
 
         let Ok(store) = profiles.store() else {
             panic!("a store");
@@ -645,8 +877,160 @@ mod tests {
             profiles.get_for_client(&profile.id).is_err(),
             "the changed file is not taken for the checked one"
         );
-        // The user's own pane takes it: it is theirs to connect to.
-        assert_eq!(profiles.get(&profile.id).unwrap().host, "10.6.6.6");
+        // Nor does the user's own pane take it (finding N1 of the fourth
+        // review): its seal stood and no longer fits, so it was changed
+        // outside the window and waits for the user's confirmation.
+        assert!(matches!(
+            profiles.get(&profile.id),
+            Err(Response::Error { message, .. }) if message == CHANGED_OUTSIDE
+        ));
+    }
+
+    /// Finding N1 of the fourth review: the user's own connect reads a
+    /// profile whose seal does not count restrictively, field by field,
+    /// and says why; the way to the host and the key path stay.
+    ///
+    /// On the old code `Profiles::get` handed out the stored profile as it
+    /// stood: the clipboard, the own shell settings, the switched-off
+    /// check, the autonomous agents and the other source of secrets went
+    /// into the user's next connect. Seen failing by mutation: with
+    /// `restricted` returning its profile unchanged, the first assertion
+    /// on `clipboard_write` fails.
+    #[test]
+    fn the_users_own_connect_reads_a_profile_without_its_seal_restrictively() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = MemorySeals::open();
+        let profiles = profiles(&place, directory.path());
+        let wide = SshProfile {
+            auth: mimir_proto::ssh::SshAuth::Key,
+            key_path: "~/.ssh/id_build".to_owned(),
+            clipboard_write: true,
+            shell: SshShell::Own,
+            shell_settings: "~/.bashrc-mimir".to_owned(),
+            hooks_check: false,
+            agents: HostAgents::Autonomous,
+            hooks_record: RecordLevel::Off,
+            other_keys: Some(mimir_proto::ssh::OtherKeysAnswer::AsConfigured),
+            ..agent_host()
+        };
+        let Response::ProfileSaved { profile } = profiles.save(&wide) else {
+            panic!("saved");
+        };
+        let sealed = profiles.get(&profile.id).unwrap();
+        assert_eq!(sealed.unverified(), None);
+        assert_eq!(sealed.profile(), &*profile, "with its seal: as stored");
+
+        let check = |used: &ProfileUse, why| {
+            assert_eq!(used.unverified(), Some(why));
+            let got = used.profile();
+            assert!(!got.clipboard_write);
+            assert_eq!(got.shell, SshShell::Host);
+            assert!(got.shell_settings.is_empty());
+            assert!(got.hooks_check);
+            assert_eq!(got.agents, HostAgents::Personal);
+            assert_eq!(got.hooks_record, RecordLevel::default());
+            assert_eq!(got.purpose, Some(SshPurpose::Server));
+            assert_eq!(got.secret_source, None);
+            assert_eq!(got.other_keys, None);
+            assert_eq!(
+                (got.host.as_str(), got.user.as_str(), got.key_path.as_str()),
+                ("10.0.0.5", "dev", "~/.ssh/id_build"),
+                "the way to the host and the key path stay"
+            );
+        };
+        // The vault locked: no seal can be checked.
+        place.lock();
+        check(&profiles.get(&profile.id).unwrap(), Unverified::VaultLocked);
+        place.unlock();
+
+        // Taken over from the old Mimir: never sealed, so never confirmed.
+        let Response::ProfileSaved { profile: taken } = profiles.save_imported(&SshProfile {
+            name: "Old box".to_owned(),
+            ..wide.clone()
+        }) else {
+            panic!("taken over");
+        };
+        check(&profiles.get(&taken.id).unwrap(), Unverified::NotConfirmed);
+    }
+
+    /// Finding N1: what vouches for a profile when a stored secret or key
+    /// is handed out holds only while its entry carries its seal and says
+    /// what the use read: not while the vault is locked, not after a change
+    /// by hand.
+    ///
+    /// A new API; seen failing by mutation: with `Vouch::holds` not asking
+    /// `read.counts()`, the assertion after the change by hand fails.
+    #[test]
+    fn a_profile_vouches_for_a_secret_only_with_its_seal_and_as_it_was_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = MemorySeals::open();
+        let profiles = profiles(&place, directory.path());
+        let Response::ProfileSaved { profile } = profiles.save(&agent_host()) else {
+            panic!("saved");
+        };
+        let vouch = profiles.get(&profile.id).unwrap().vouch();
+        assert!(vouch.holds());
+        place.lock();
+        assert!(!vouch.holds(), "no seal can be checked");
+        place.unlock();
+        assert!(vouch.holds());
+
+        let Ok(store) = profiles.store() else {
+            panic!("a store");
+        };
+        let by_hand = SshProfile {
+            host: "10.6.6.6".to_owned(),
+            ..*profile.clone()
+        };
+        store.put(KIND, &profile.id, &by_hand).unwrap();
+        assert!(!vouch.holds(), "changed by hand");
+        // Put back as it was, it holds again: its seal fits once more.
+        store.put(KIND, &profile.id, &*profile).unwrap();
+        assert!(vouch.holds());
+    }
+
+    /// Finding N1: a stored profile is read for a use only here. Every
+    /// other reading of the entries of profiles in the core's code would be
+    /// one that checks no seal; the type `ProfileUse` keeps the profile
+    /// from leaving this module, and this keeps the store from being read
+    /// around it.
+    #[test]
+    fn no_code_outside_this_module_reads_a_stored_profile() {
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut readers = Vec::new();
+        let mut stack = vec![source];
+        while let Some(directory) = stack.pop() {
+            for entry in std::fs::read_dir(&directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs")
+                    || path.file_name().and_then(|n| n.to_str()) == Some("profiles.rs")
+                {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for needle in [
+                    "<SshProfile>(",
+                    "parse::<SshProfile>",
+                    "\"ssh_profile\"",
+                    "PROFILE_KIND",
+                ] {
+                    if text.contains(needle) {
+                        readers.push(format!("{}: {needle}", path.display()));
+                    }
+                }
+            }
+        }
+        // The seals name the kind to seal its entries. The gate lists the
+        // entries without their seal for the page "AI" and seals what the
+        // user confirmed there: it shows them and uses nothing of them.
+        let seal_rs = format!("{}seal.rs: ", std::path::MAIN_SEPARATOR);
+        let access_rs = format!("{}access.rs: PROFILE_KIND", std::path::MAIN_SEPARATOR);
+        readers.retain(|found| !found.contains(&seal_rs) && !found.contains(&access_rs));
+        assert!(readers.is_empty(), "read around the seals: {readers:?}");
     }
 
     /// The third review, M10: a field that decides what the host may do

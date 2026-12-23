@@ -621,6 +621,9 @@ fn window(core: Core, local: PaneId, mut asks: mpsc::Receiver<Ask>) {
                 Ask::BracketedPaste { answer, .. } => {
                     let _ = answer.send(None);
                 }
+                Ask::AlternateScreen { answer, .. } => {
+                    let _ = answer.send(None);
+                }
                 Ask::WriteAsPaste { reply, .. } => {
                     let _ = reply.send(Err(mimir_core::access::Refusal {
                         code: mimir_proto::control::RefusalCode::Busy,
@@ -1253,8 +1256,10 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     assert!(!logins.holds(Path::new("/r/mimir-rs/ssh/agent.sock")));
     // The kinds say what they reach; every kind has a reach. Four came
     // with the known hosts and the SSH keys of 22 December 2026, one with
-    // the marker that a vault existed (finding H5 of the third review).
-    assert_eq!(PlaceKind::ALL.len(), 34);
+    // the marker that a vault existed (finding H5 of the third review), one
+    // with the entries that wait for a confirmation (finding N6 of the
+    // fourth).
+    assert_eq!(PlaceKind::ALL.len(), 35);
 }
 
 #[test]

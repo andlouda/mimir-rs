@@ -786,3 +786,58 @@ fn a_command_that_names_mimirs_own_directories_is_refused() {
         assert!(!judge(command, &[]).refused, "{command}");
     }
 }
+
+/// The way of the checking hook to Mimir stands in Mimir's variables: a
+/// command that names them, in any form, or that starts a program without
+/// its environment, asks with a warning (finding N3 of the fourth review:
+/// `MIMIR_HOOK_SOCKET= claude -p …` started an agent nobody asked for).
+#[test]
+fn a_command_that_names_mimirs_variables_or_drops_the_environment_asks_with_a_warning() {
+    let wanted = Danger::Pattern(Pattern::MimirVariables);
+    for command in [
+        "MIMIR_HOOK_SOCKET= claude -p hi",
+        "MIMIR_HOOK_SOCKET=/tmp/x.sock claude",
+        "unset MIMIR_HOOK_SOCKET",
+        "unset MIMIR_PANE_MARK; claude",
+        "export -n MIMIR_HOOK_SOCKET",
+        "env -u MIMIR_HOOK_SOCKET claude",
+        "env --unset=MIMIR_PANE_MARK claude",
+        "unset MIM\"\"IR_HOOK_SOCKET",
+        "unset MIM${x}IR_HOOK_SOCKET",
+        "unset MIMI{R_HOOK_SOCKET,}",
+        "unset $'\\x4dIMIR_HOOK_SOCKET'",
+        "echo $MIMIR_PANE_MARK",
+        "env -i claude -p hi",
+        "env -i PATH=/usr/bin claude",
+        "env - claude",
+        "env --ignore-environment claude",
+        "env -u HOME -i claude",
+        "env FOO=1 -iv claude",
+        "nice env -i claude",
+        "sudo -u me env -i claude",
+        "bash -c 'env -i claude'",
+        "exec -c claude",
+        "exec -lc claude",
+    ] {
+        let judgment = judge(command, &[]);
+        assert!(judgment.dangers.contains(&wanted), "{command}");
+        assert!(!judgment.may_be_ruled(), "{command}");
+    }
+    // Other variables and an `env` that keeps the environment are not
+    // this danger.
+    for command in [
+        "env FOO=1 make",
+        "env -u HOME make",
+        "env -C /tmp ls",
+        "unset FOO",
+        "export PATH=/usr/bin",
+        "cd /srv/nvme/mimir/mimir-rs",
+        "exec bash",
+        "ls -i",
+    ] {
+        assert!(!judge(command, &[]).dangers.contains(&wanted), "{command}");
+    }
+    assert_eq!(Pattern::MimirVariables.word(), "mimir_variables");
+    assert!(Pattern::ALL.contains(&Pattern::MimirVariables));
+    assert!(mimir_core::guard::RULES.contains(&"mimir_variables"));
+}

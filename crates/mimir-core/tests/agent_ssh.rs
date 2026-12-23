@@ -402,7 +402,7 @@ async fn a_host_whose_profile_does_not_ask_for_it_is_not_asked_about_agents() {
     let data = tempfile::tempdir().unwrap();
     let (core, mut events) = core_for(&server, data.path());
     let (pane, _directory) = pane_with_an_agent(&server, &core, &mut events, false).await;
-    let before = server.calls();
+    let before = settled(&server).await;
 
     // The agent runs in the pane, and the question about all panes does
     // not find it, because it does not look: no command went to the host
@@ -424,6 +424,22 @@ async fn a_host_whose_profile_does_not_ask_for_it_is_not_asked_about_agents() {
     assert!(server.calls() > before, "the host was asked for the panel");
     assert_eq!(server.logins(), 1);
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+/// How often the host was asked, once what opening the panes still asks it
+/// is through: read when the count has stood still for half a second. A
+/// count read at once meets the end of the opening on a busy machine.
+async fn settled(server: &Server) -> usize {
+    let mut before = server.calls();
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let now = server.calls();
+        if now == before {
+            break;
+        }
+        before = now;
+    }
+    before
 }
 
 /// Opens a pane on the host of a stored profile and waits until it is in
@@ -466,17 +482,7 @@ async fn the_load_of_a_host_is_told_for_its_panes_over_the_connection_that_stand
     let profile = stored(&core, &server, true).await;
     let first = pane_on_host(&core, &mut events, &profile).await;
     let second = pane_on_host(&core, &mut events, &profile).await;
-    // What opening the panes still asks the host goes first: the count is
-    // read once it has stood still for half a second.
-    let mut before = server.calls();
-    for _ in 0..40 {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let now = server.calls();
-        if now == before {
-            break;
-        }
-        before = now;
-    }
+    let before = settled(&server).await;
 
     let loads = loads_of(&core).await;
 
@@ -506,7 +512,7 @@ async fn a_host_whose_profile_does_not_ask_for_agents_is_not_asked_for_its_load(
     let (core, mut events) = core_for(&server, data.path());
     let profile = stored(&core, &server, false).await;
     let _pane = pane_on_host(&core, &mut events, &profile).await;
-    let before = server.calls();
+    let before = settled(&server).await;
 
     // The question is asked all the time: on a host only by the user's
     // wish, as the question about the agents. Nothing went to the host.

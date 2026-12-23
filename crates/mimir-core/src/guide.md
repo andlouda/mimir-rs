@@ -33,7 +33,7 @@ each on its own: a higher level does not include a lower one.
   and do not ask the user to end an isolation.
 - Text is written without Enter. `send_enter` is separate, and the user confirms
   it in Mimir's window each time; `write_text` and `send_key` too unless the
-  shell waits at its prompt or the program takes a paste. For commands use
+  shell waits at its prompt or a paste is proven to be text. For commands use
   `run_command`: Mimir judges it; SSH files are refused, rm, ssh, chains ask.
 - `connect_profile` and `open_host_session` open a pane on another machine; what
   `ssh` asks there is the user's to answer, never yours. A profile whose
