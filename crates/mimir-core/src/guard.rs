@@ -114,14 +114,29 @@ const _: () = assert!(CHECK_DEADLINE_SECONDS + CHECK_KILL_AFTER_SECONDS + 5 <= H
 /// Mimir's two variables, each only if it is set, and the three variables
 /// of the dynamic linker are gone before `env` itself starts. `env` is
 /// taken from its two fixed places; without it the checker does not run,
-/// which asks. What the variables do to this shell before its first word
-/// (`LD_PRELOAD`, and `BASH_ENV` where `/bin/sh` or the shell Claude Code
-/// runs it with reads it) it cannot undo: commands that set them ask
-/// ([`crate::command::Pattern::MimirVariables`]).
+/// which asks.
+///
+/// Where `/bin/sh` is bash it also takes functions from the environment
+/// (`BASH_FUNC_printf%%`), and one of the name of a word used here would
+/// be called in its place (finding Q3 of the sixth review). So the first
+/// word takes them away: `unset` is a special builtin, which a shell called
+/// `sh` never looks up among functions, and so are `set` and `exit`.
+///
+/// What the variables do to this shell before its first word it cannot
+/// undo: `LD_PRELOAD`, `SHELLOPTS=noexec` with bash, and `BASH_ENV` where
+/// `/bin/sh` or the shell Claude Code runs it with reads it. Commands that
+/// set them ask ([`crate::command::Pattern::MimirVariables`]).
 ///
 /// No single quote and no exclamation mark: one word in single quotes for
 /// any shell.
-pub const CHECK_SHELL: &str = r#"T=/usr/bin/timeout; [ -x "$T" ] || T=/bin/timeout; if [ -x "$T" ]; then set -- "$T" -k 2 5 "$@"; fi; E=/usr/bin/env; [ -x "$E" ] || E=/bin/env; unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT; o=$("$E" -i PATH=/usr/bin:/bin ${MIMIR_HOOK_SOCKET+"MIMIR_HOOK_SOCKET=$MIMIR_HOOK_SOCKET"} ${MIMIR_PANE_MARK+"MIMIR_PANE_MARK=$MIMIR_PANE_MARK"} "$@" 2>/dev/null); c=$?; case "$c:$o" in "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
+pub const CHECK_SHELL: &str = r#"unset -f printf [ 2>/dev/null; T=/usr/bin/timeout; [ -x "$T" ] || T=/bin/timeout; if [ -x "$T" ]; then set -- "$T" -k 2 5 "$@"; fi; E=/usr/bin/env; [ -x "$E" ] || E=/bin/env; unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT; o=$("$E" -i PATH=/usr/bin:/bin ${MIMIR_HOOK_SOCKET+"MIMIR_HOOK_SOCKET=$MIMIR_HOOK_SOCKET"} ${MIMIR_PANE_MARK+"MIMIR_PANE_MARK=$MIMIR_PANE_MARK"} "$@" 2>/dev/null); c=$?; case "$c:$o" in "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
+
+/// The shell around the checking hook on 23 December 2026, which took its
+/// own words for the shell's: where `/bin/sh` is bash, a function `printf`
+/// in the environment of the agent silenced it, a denial too. An entry with
+/// it is still Mimir's (a removal takes it, a setup replaces it), never
+/// "checking on".
+pub const TRUSTING_CHECK_SHELL: &str = r#"T=/usr/bin/timeout; [ -x "$T" ] || T=/bin/timeout; if [ -x "$T" ]; then set -- "$T" -k 2 5 "$@"; fi; E=/usr/bin/env; [ -x "$E" ] || E=/bin/env; unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT; o=$("$E" -i PATH=/usr/bin:/bin ${MIMIR_HOOK_SOCKET+"MIMIR_HOOK_SOCKET=$MIMIR_HOOK_SOCKET"} ${MIMIR_PANE_MARK+"MIMIR_PANE_MARK=$MIMIR_PANE_MARK"} "$@" 2>/dev/null); c=$?; case "$c:$o" in "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
 
 /// The shell around the checking hook until 23 December 2026, which handed
 /// the checker the environment of the agent. An entry with it is still
@@ -157,8 +172,12 @@ pub fn previous_check_prefix(name: &str) -> String {
 /// What a checking hook started with behind each shell of before, the
 /// newest first: such an entry is Mimir's (a removal takes it, a setup
 /// replaces it), and never counts as checking.
-pub fn former_check_prefixes(name: &str) -> [String; 2] {
+pub fn former_check_prefixes(name: &str) -> [String; 3] {
     [
+        format!(
+            "/bin/sh -c {} {name} ",
+            crate::claude_hooks::shell_word(TRUSTING_CHECK_SHELL)
+        ),
         format!(
             "/bin/sh -c {} {name} ",
             crate::claude_hooks::shell_word(INHERITING_CHECK_SHELL)

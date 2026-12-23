@@ -1011,6 +1011,15 @@ fn a_command_that_names_mimirs_variables_or_drops_the_environment_asks_with_a_wa
         "bash -c 'claude --settings /tmp/s.json'",
         "HOME=/tmp/h claude -p hi",
         "env HOME=/tmp/h claude -p hi",
+        // What changes bash before its first word, the shell around the
+        // checking hook too (finding Q3 of the sixth review).
+        "SHELLOPTS=noexec claude -p hi",
+        "env SHELLOPTS=noexec claude -p hi",
+        "BASHOPTS=extdebug claude -p hi",
+        "printf() { :; }; export -f printf; claude -p hi",
+        "printf() { :; }; declare -fx printf; claude",
+        "printf() { :; }; typeset -x -f printf; claude",
+        "env 'BASH_FUNC_printf%%=() { :; }' claude -p hi",
     ] {
         let judgment = judge(command, &[]);
         assert!(judgment.dangers.contains(&wanted), "{command}");
@@ -1036,6 +1045,10 @@ fn a_command_that_names_mimirs_variables_or_drops_the_environment_asks_with_a_wa
         "HOME=/tmp/h make",
         "git clone --bare https://example.org/claude",
         "code --settings x",
+        "export FOO=1",
+        "declare -x FOO=1",
+        "declare -f printf",
+        "echo $SHELLOPTS",
     ] {
         assert!(!judge(command, &[]).dangers.contains(&wanted), "{command}");
     }
