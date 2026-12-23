@@ -2256,6 +2256,11 @@ fn tab_walks_the_list_in_the_order_in_which_it_is_read(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("tab tab tab enter");
     assert_eq!(*events.borrow(), [SshPageEvent::ImportRequested]);
     assert_eq!(view(&page, cx), SshView::List);
+    // Last, the way to the page "Known hosts" (owner's decision D12).
+    events.borrow_mut().clear();
+    cx.simulate_keystrokes("tab enter");
+    assert_eq!(*events.borrow(), [SshPageEvent::KnownHostsRequested]);
+    assert_eq!(view(&page, cx), SshView::List);
     // And round the end to the band: New profile.
     cx.simulate_keystrokes("tab enter");
     assert_eq!(view(&page, cx), SshView::Editor);
@@ -2275,7 +2280,7 @@ fn every_action_is_found_by_its_name(cx: &mut TestAppContext) {
 
     // The list: the band, the import under the rows, and the three actions
     // of every row.
-    for action in ["ssh-new", "ssh-back", "ssh-import"] {
+    for action in ["ssh-new", "ssh-back", "ssh-import", "ssh-known-hosts"] {
         assert!(shown(cx, action), "{action}");
     }
     for row in 0..2 {

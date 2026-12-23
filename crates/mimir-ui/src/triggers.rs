@@ -33,6 +33,7 @@ use crate::ai_page::AiPageEvent;
 use crate::audit_page::AuditPageEvent;
 use crate::hooks_page::HooksPageEvent;
 use crate::inbox::InboxEvent;
+use crate::known_hosts_page::KnownHostsEvent;
 use crate::markdown::MarkdownEvent;
 use crate::overview_page::{OverviewPageEvent, OverviewView};
 use crate::record_page::RecordPageEvent;
@@ -95,6 +96,8 @@ pub enum Reason {
     ClientRights,
     /// Making, changing, deleting and taking over SSH profiles.
     Profiles,
+    /// The known hosts, and what is done about a host key that changed.
+    HostKeys,
     /// The user's SSH keys.
     SshFiles,
     /// What the agent of a pane said.
@@ -124,7 +127,7 @@ const PARITY_DECISIONS: &str =
 
 impl Reason {
     /// Every reason.
-    pub const ALL: [Reason; 18] = [
+    pub const ALL: [Reason; 19] = [
         Reason::Vault,
         Reason::SshKeys,
         Reason::Hooks,
@@ -133,6 +136,7 @@ impl Reason {
         Reason::ClientQuestion,
         Reason::ClientRights,
         Reason::Profiles,
+        Reason::HostKeys,
         Reason::SshFiles,
         Reason::AgentWords,
         Reason::PageStaysWithUser,
@@ -192,6 +196,12 @@ impl Reason {
                  could set a target of its choice and have itself connected there; one \
                  that could take over known hosts could have a host of its choice \
                  trusted."
+            }
+            Reason::HostKeys => {
+                "Comparing the fingerprint of a host is all that keeps somebody from \
+                 posing as it. No tool reads the known hosts, removes an old entry or \
+                 accepts a host key: a client that could would take that guard away, \
+                 and the files say which machines the user knows."
             }
             Reason::SshFiles => {
                 "Choosing a key lists the user's SSH files; no client may reach them."
@@ -273,6 +283,11 @@ impl Reason {
             Reason::Profiles => {
                 "docs/BLOCKED.md, \"Entschieden am 20. Dezember 2026\" (Welche \
                  SSH-Funktionen bekommen ein Werkzeug?); docs/SPEC.md, \"Werkzeuge für SSH\""
+            }
+            Reason::HostKeys => {
+                "docs/SPEC.md, \"Ausnahmen von der Werkzeugregel\" and \"Seite 'Bekannte \
+                 Hosts' und ein geänderter Host-Schlüssel\" (decision D12 of the owner of 22 \
+                 December 2026)"
             }
             Reason::SshFiles => "docs/SPEC.md, \"Kein Zugriff auf SSH-Dateien\"",
             Reason::AgentWords => {
@@ -356,6 +371,11 @@ const CLIENT_ONLY: &[ClientOnly] = &[
         reason: "The page AI shows the user what clients may do; a client asks for \
                  what it may do itself.",
     },
+    ClientOnly {
+        tool: "list_pane_rights",
+        reason: "Reads for the panes a client may see what the page AI shows the user at \
+                 each pane, without which permissions were given; it switches nothing.",
+    },
 ];
 
 /// Namespaces of actions that GPUI registers by itself, with the reason
@@ -376,6 +396,7 @@ const RECORD: Parity = Parity::Exception(Reason::Record);
 const READ_RECORD: Parity = tools(&["read_record"]);
 const RIGHTS: Parity = Parity::Exception(Reason::ClientRights);
 const PROFILES: Parity = Parity::Exception(Reason::Profiles);
+const HOST_KEYS: Parity = Parity::Exception(Reason::HostKeys);
 const AGENT_WORDS: Parity = Parity::Exception(Reason::AgentWords);
 const LEAVE_PAGE: Parity = Parity::Exception(Reason::PageStaysWithUser);
 const HAND: Parity = Parity::Exception(Reason::WayOfTheHand);
@@ -809,6 +830,28 @@ const ALL: &[Trigger] = &[
     // Taking over from the old Mimir: its profiles and its known hosts.
     entry("event:SshPageEvent.ImportRequested", PROFILES),
     entry("event:SshPageEvent.HooksSetUpRequested", HOOKS),
+    // The page Known hosts, from the page SSH and from the line in a pane
+    // whose host sent another key (docs/SPEC.md, "Seite 'Bekannte Hosts'").
+    entry("event:SshPageEvent.KnownHostsRequested", HOST_KEYS),
+    entry("click:pane-unreached.known-hosts", HOST_KEYS),
+    entry("known_hosts_page::Close", LEAVE_PAGE),
+    entry("known_hosts_page::FocusNext", HAND),
+    entry("known_hosts_page::FocusPrevious", HAND),
+    entry("known_hosts_page::Press", HAND),
+    entry("known_hosts_page::ScrollUp", HAND),
+    entry("known_hosts_page::ScrollDown", HAND),
+    entry("known_hosts_page::PageUp", HAND),
+    entry("known_hosts_page::PageDown", HAND),
+    entry("event:KnownHostsEvent.Closed", LEAVE_PAGE),
+    entry("event:KnownHostsEvent.RefreshRequested", HOST_KEYS),
+    entry("event:KnownHostsEvent.RemoveRequested", HOST_KEYS),
+    entry("event:KnownHostsEvent.CommandCopied", CLIPBOARD),
+    // "Connect again": the login of the profile in a new pane, where `ssh`
+    // asks the user about the new key.
+    entry(
+        "event:KnownHostsEvent.ConnectRequested",
+        tools(&["connect_profile"]),
+    ),
     // "Test connection" (docs/SPEC.md, "Verbindung testen"): the login of
     // a profile in a pane the user sees, which is what connect_profile
     // does (level 4, asked every time, never for a server). A tool of its
@@ -896,6 +939,14 @@ const ALL: &[Trigger] = &[
     entry("event:AiPageEvent.StateRequested", NOT_USER),
     entry("event:AiPageEvent.CommandCopied", CLIPBOARD),
     entry("event:AiPageEvent.RuleRemoved", RIGHTS),
+    // At each pane of the page: isolated, simple commands unasked, and
+    // taking away what was allowed for it.
+    entry(
+        "event:AiPageEvent.PaneIsolationToggled",
+        Parity::Exception(Reason::Isolation),
+    ),
+    entry("event:AiPageEvent.PaneSimpleToggled", RIGHTS),
+    entry("event:AiPageEvent.PanePermissionsTaken", RIGHTS),
     entry("event:AiPageEvent.DeveloperChanged", RIGHTS),
     // Seals over rights entries: confirming one grants a right, so no
     // client may (docs/SPEC.md, "Siegel über Einträge").
@@ -1239,6 +1290,28 @@ pub fn ssh_page_event(event: &SshPageEvent) -> &'static str {
             on_list!("event:SshPageEvent.EndForwardRequested")
         }
         SshPageEvent::TestRequested { .. } => on_list!("event:SshPageEvent.TestRequested"),
+        SshPageEvent::KnownHostsRequested => on_list!("event:SshPageEvent.KnownHostsRequested"),
+    }
+}
+
+/// The entry of "See the old entry" in the line of a pane whose host sent
+/// another key than the known one.
+pub fn unreached_known_hosts() -> &'static str {
+    on_list!("click:pane-unreached.known-hosts")
+}
+
+/// The entry of what the page Known hosts asks of the window.
+pub fn known_hosts_event(event: &KnownHostsEvent) -> &'static str {
+    match event {
+        KnownHostsEvent::Closed => on_list!("event:KnownHostsEvent.Closed"),
+        KnownHostsEvent::RefreshRequested => on_list!("event:KnownHostsEvent.RefreshRequested"),
+        KnownHostsEvent::RemoveRequested { .. } => {
+            on_list!("event:KnownHostsEvent.RemoveRequested")
+        }
+        KnownHostsEvent::CommandCopied(_) => on_list!("event:KnownHostsEvent.CommandCopied"),
+        KnownHostsEvent::ConnectRequested(_) => {
+            on_list!("event:KnownHostsEvent.ConnectRequested")
+        }
     }
 }
 
@@ -1314,6 +1387,13 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
         AiPageEvent::StateRequested => on_list!("event:AiPageEvent.StateRequested"),
         AiPageEvent::CommandCopied => on_list!("event:AiPageEvent.CommandCopied"),
         AiPageEvent::RuleRemoved(_) => on_list!("event:AiPageEvent.RuleRemoved"),
+        AiPageEvent::PaneIsolationToggled(_) => {
+            on_list!("event:AiPageEvent.PaneIsolationToggled")
+        }
+        AiPageEvent::PaneSimpleToggled(_) => on_list!("event:AiPageEvent.PaneSimpleToggled"),
+        AiPageEvent::PanePermissionsTaken(_) => {
+            on_list!("event:AiPageEvent.PanePermissionsTaken")
+        }
         AiPageEvent::DeveloperChanged(_) => on_list!("event:AiPageEvent.DeveloperChanged"),
         AiPageEvent::SealConfirmed(..) => on_list!("event:AiPageEvent.SealConfirmed"),
         AiPageEvent::SealDiscarded(..) => on_list!("event:AiPageEvent.SealDiscarded"),

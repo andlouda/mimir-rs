@@ -27,33 +27,9 @@ pub enum NameRefusal {
 /// Whether a name may not hold this character: a control character, a
 /// character without width (that hides what is there), or one that turns
 /// the direction of writing (that shows something else than is there). A
-/// line or paragraph separator is a control character here too.
-pub fn is_refused(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            u32::from(character),
-            // Soft hyphen, combining grapheme joiner, Arabic letter mark.
-            0x00AD | 0x034F | 0x061C
-            // Hangul fillers, which show as nothing.
-            | 0x115F | 0x1160 | 0x3164 | 0xFFA0
-            // Khmer vowels without form, Mongolian selectors and separator.
-            | 0x17B4 | 0x17B5 | 0x180B..=0x180F
-            // Zero width space, joiners, marks of direction.
-            | 0x200B..=0x200F
-            // Line and paragraph separator, embeddings and overrides.
-            | 0x2028..=0x202E
-            // Word joiner, invisible operators, isolates, old controls.
-            | 0x2060..=0x206F
-            // Variation selectors.
-            | 0xFE00..=0xFE0F
-            // Byte order mark, interlinear annotation.
-            | 0xFEFF | 0xFFF9..=0xFFFB
-            // Musical formatting without width.
-            | 0x1D173..=0x1D17A
-            // Tags and the supplement of variation selectors.
-            | 0xE0000..=0xE007F | 0xE0100..=0xE01EF
-        )
-}
+/// line or paragraph separator is a control character here too. The one list
+/// of the program says which these are.
+pub use mimir_proto::hidden::is_hidden as is_refused;
 
 /// What the field keeps of what was typed or pasted into it: every
 /// character the rule refuses is dropped, and no more than

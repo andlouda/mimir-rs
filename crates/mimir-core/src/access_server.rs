@@ -216,8 +216,9 @@ pub struct Connected {
 /// equal in everything else.
 #[derive(Default)]
 struct Roll {
-    /// The number of the next connection that is admitted. Never reused.
-    next: u64,
+    /// The number of the connection that was admitted last. Never reused
+    /// and never zero: the gate knows a client by it.
+    last: u64,
     entries: Vec<(u64, Connected)>,
 }
 
@@ -277,8 +278,8 @@ impl<'a> Listed<'a> {
     fn enter(shared: &'a Shared, client: ClientInfo) -> Self {
         let since = shared.now();
         let mut roll = shared.roll();
-        let connection = roll.next;
-        roll.next = roll.next.wrapping_add(1);
+        roll.last = roll.last.wrapping_add(1).max(1);
+        let connection = roll.last;
         let entry = Connected {
             client: client.clone(),
             since,
@@ -300,6 +301,9 @@ impl Drop for Listed<'_> {
         roll.entries
             .retain(|(connection, _)| *connection != self.connection);
         self.shared.publish(&roll);
+        drop(roll);
+        // What the gate gave to this connection ends with it.
+        self.shared.service.left(self.connection);
     }
 }
 
@@ -562,7 +566,9 @@ async fn serve(stream: UnixStream, shared: &Shared) {
 
         let answer = tokio::select! {
             biased;
-            answer = shared.service.call(&listed.client, id, tool) => answer,
+            answer = shared
+                .service
+                .call_from(listed.connection, &listed.client, id, tool) => answer,
             // Returning drops the future of the call.
             () = gone(stream.get_ref()) => return,
         };
@@ -798,6 +804,7 @@ fn id_of(message: &ServerMessage) -> Option<u64> {
         | ServerMessage::Waited { id, .. }
         | ServerMessage::Record { id, .. }
         | ServerMessage::Access { id, .. }
+        | ServerMessage::PaneRights { id, .. }
         | ServerMessage::Forwards { id, .. } => Some(*id),
         ServerMessage::Refused { id, .. } => *id,
     }

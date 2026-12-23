@@ -234,6 +234,10 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
         kept(mimir_core::access::DEVELOPER_KIND),
     );
     place(
+        PlaceKind::PaneSwitches,
+        kept(mimir_core::access::SWITCH_KIND),
+    );
+    place(
         PlaceKind::AwaitsConfirmation,
         kept(mimir_core::seal::HELD_KIND),
     );

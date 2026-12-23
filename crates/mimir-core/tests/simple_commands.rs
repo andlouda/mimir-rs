@@ -245,8 +245,9 @@ async fn every_pane_asks_until_the_user_switches_it() {
         assert!(!setup.gate.simple_commands_unasked(pane), "{pane}");
         asks(&setup, run(pane, "git status")).await;
     }
-    // Nothing is kept: a new gate on the same data starts with every pane
-    // asking, also after the user switched one in an earlier run.
+    // Nothing is kept for a pane whose session is not known: every pane of
+    // a new run asks, also after the user switched one in an earlier run.
+    // What is kept for a known session is in `tests/pane_switch.rs`.
     assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
     let again = self::setup();
     assert!(again.gate.simple_commands_panes().is_empty());

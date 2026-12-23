@@ -97,7 +97,8 @@ use gpui::{
     ScrollHandle, Stateful, Window,
 };
 use mimir_core::access::{
-    Allows, DeveloperMode, IsolatedBySeal, OwnPattern, Rule, SealedKind, Unconfirmed,
+    Allows, DeveloperMode, IsolatedBySeal, OwnPattern, PanePermission, Rule, SealedKind,
+    Unconfirmed,
 };
 use mimir_core::command::{Danger, Pattern};
 use mimir_core::seal::SealState;
@@ -256,6 +257,73 @@ pub struct AiState {
     /// question, as the gate says (`Gate::simple_commands_panes`). The
     /// window marks them; it does not decide it.
     pub simple_commands_unasked: std::collections::BTreeSet<u64>,
+    /// What the user allowed for each pane alone, as the gate says
+    /// (`Gate::pane_permissions`).
+    pub pane_permissions: std::collections::BTreeMap<u64, Vec<PanePermission>>,
+}
+
+/// An open pane as the page lists it, with what an AI may do in it now
+/// (`docs/SPEC.md`, "Was die KI in jedem Pane darf").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneRow {
+    pub pane: u64,
+    /// What the header of the pane calls it. A program may have set it:
+    /// data.
+    pub name: String,
+    /// The host it runs on.
+    pub host: String,
+    pub reach: PaneReach,
+    /// Simple commands run unasked there.
+    pub simple: bool,
+    pub permissions: Vec<PanePermission>,
+}
+
+/// Whether an AI reaches a pane at all, and if not, why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneReach {
+    /// It does, as far as the levels go.
+    Reached,
+    /// The user isolated the pane.
+    Isolated,
+    /// A seal that is missing or cannot be checked keeps it back.
+    Withheld,
+    /// It is on the host of a server.
+    Server,
+}
+
+impl PaneRow {
+    /// What holds in the pane now, in one sentence.
+    pub fn words(&self) -> String {
+        match self.reach {
+            PaneReach::Isolated => t!("ai.pane_isolated"),
+            PaneReach::Withheld => t!("ai.pane_withheld"),
+            PaneReach::Server => t!("ai.pane_server"),
+            PaneReach::Reached if self.simple => t!("ai.pane_simple"),
+            PaneReach::Reached => t!("ai.pane_asks"),
+        }
+        .into_owned()
+    }
+
+    /// What the user allowed for this pane alone, in one sentence; `None`
+    /// where that is nothing. The words of a command are data.
+    pub fn permission_words(&self) -> Option<String> {
+        let given: Vec<String> = self
+            .permissions
+            .iter()
+            .map(|permission| match permission {
+                PanePermission::Tool(name) => as_data(name),
+                PanePermission::Key(name) => {
+                    t!("ai.pane_permission_key", key = as_data(name)).into_owned()
+                }
+                PanePermission::Command(words) => {
+                    let words = as_data(&words.join(" "));
+                    t!("ai.pane_permission_command", words = words).into_owned()
+                }
+            })
+            .collect();
+        (!given.is_empty())
+            .then(|| t!("ai.pane_permissions", given = given.join(", ")).into_owned())
+    }
 }
 
 /// A client that is connected.
@@ -348,6 +416,14 @@ pub enum AiPageEvent {
     /// The user removed an approval rule, named by the id of its entry.
     /// The owner removes it and answers with a new state.
     RuleRemoved(String),
+    /// The user wants this pane isolated, or no longer: the window does
+    /// what its key for the active pane does.
+    PaneIsolationToggled(u64),
+    /// The user wants simple commands to run unasked in this pane, or asked
+    /// again: the window asks the gate, as from the menu of the pane.
+    PaneSimpleToggled(u64),
+    /// The user takes away what was allowed for this pane alone.
+    PanePermissionsTaken(u64),
     /// The user switched the developer mode or one of its switches: the
     /// whole mode as it is to be. The owner tells the gate.
     DeveloperChanged(DeveloperMode),
@@ -536,6 +612,8 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         },
         // What a client may do now: its own levels, read like the panes.
         Tool::CurrentAccess {},
+        // The same for each pane.
+        Tool::ListPaneRights {},
         Tool::FocusPane { pane: 0 },
         Tool::OpenPane {
             beside: None,
@@ -727,6 +805,7 @@ fn tool_words(name: &str) -> String {
         "read_record" => t!("ai.tool_read_record").into_owned(),
         "wait_for" => t!("ai.tool_wait_for").into_owned(),
         "current_access" => t!("ai.tool_current_access").into_owned(),
+        "list_pane_rights" => t!("ai.tool_list_pane_rights").into_owned(),
         "show_agent_panel" => t!("ai.tool_show_agent_panel").into_owned(),
         "hide_agent_panel" => t!("ai.tool_hide_agent_panel").into_owned(),
         "show_inbox" => t!("ai.tool_show_inbox").into_owned(),
@@ -788,7 +867,7 @@ pub fn as_data(text: &str) -> String {
     };
     let mut shown = String::with_capacity(head.len());
     for character in head.chars() {
-        if hides(character) {
+        if mimir_proto::hidden::is_hidden(character) {
             shown.extend(character.escape_unicode());
         } else {
             shown.push(character);
@@ -800,29 +879,6 @@ pub fn as_data(text: &str) -> String {
         shown.push_str(&t!("ai.data_more", count = count));
     }
     shown
-}
-
-/// Whether a character does not show or changes the direction or the lines
-/// of the text around it: control characters, characters without width,
-/// marks and overrides of the writing direction, and the invisible tags.
-fn hides(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            character,
-            '\u{ad}'
-                | '\u{61c}'
-                | '\u{115f}'
-                | '\u{1160}'
-                | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{3164}'
-                | '\u{feff}'
-                | '\u{ffa0}'
-                | '\u{fff9}'..='\u{fffb}'
-                | '\u{e0000}'..='\u{e007f}'
-        )
 }
 
 /// The day of a moment in UTC, as `YYYY-MM-DD`. `millis` counts from the
@@ -951,6 +1007,8 @@ enum Stop {
     SealsAnew,
     /// The action that removes the rule shown in this row.
     Rule(usize),
+    /// A switch or the action at this pane, by its number.
+    Pane(u64, PaneControl),
     /// A switch of the developer mode.
     Developer(DeveloperSwitch),
     /// An action on the entry without its seal in this row: confirm it
@@ -977,10 +1035,24 @@ enum Act {
     VaultGone,
     SealsAnew,
     RemoveRule(usize),
+    /// A switch or the action at this pane. By its number, which is given
+    /// only once: a click from an old frame reaches no other pane.
+    Pane(u64, PaneControl),
     ToggleDeveloper(DeveloperSwitch),
     /// Confirm (`true`) or take away the entry without its seal in this
     /// row.
     Seal(usize, bool),
+}
+
+/// What the page offers at a pane.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum PaneControl {
+    /// The switch "isolated".
+    Isolated,
+    /// The switch "simple commands without a question".
+    Simple,
+    /// The action that takes away what was allowed for the pane.
+    TakePermissions,
 }
 
 /// One of the switches of the developer mode.
@@ -1043,6 +1115,9 @@ struct Asked {
 
 pub struct AiPage {
     state: AiState,
+    /// Every open pane with what an AI may do in it now, as the window put
+    /// it together.
+    panes: Vec<PaneRow>,
     /// The moment durations are counted up to, once the owner has said it.
     now: Option<u64>,
     asked: Option<Asked>,
@@ -1077,6 +1152,7 @@ impl AiPage {
     pub fn new(state: AiState, cx: &mut Context<Self>) -> Self {
         Self {
             state,
+            panes: Vec::new(),
             now: None,
             asked: None,
             shown_rules: Vec::new(),
@@ -1108,6 +1184,20 @@ impl AiPage {
             self.asked = None;
         }
         cx.notify();
+    }
+
+    /// The rows of the panes as the page lists them.
+    pub fn panes(&self) -> &[PaneRow] {
+        &self.panes
+    }
+
+    /// Replaces the rows of the panes; the window sets them whenever its
+    /// panes or what the gate says of them change.
+    pub fn set_panes(&mut self, panes: Vec<PaneRow>, cx: &mut Context<Self>) {
+        if self.panes != panes {
+            self.panes = panes;
+            cx.notify();
+        }
     }
 
     /// The time "now" in milliseconds since the Unix epoch, for "connected
@@ -1350,6 +1440,16 @@ impl AiPage {
                     cx.emit(AiPageEvent::RuleRemoved(id));
                 }
             }
+            // Only while the pane is still listed; the owner decides.
+            Act::Pane(pane, control) => {
+                if self.switchable() && self.panes.iter().any(|row| row.pane == pane) {
+                    cx.emit(match control {
+                        PaneControl::Isolated => AiPageEvent::PaneIsolationToggled(pane),
+                        PaneControl::Simple => AiPageEvent::PaneSimpleToggled(pane),
+                        PaneControl::TakePermissions => AiPageEvent::PanePermissionsTaken(pane),
+                    });
+                }
+            }
             Act::ToggleDeveloper(switch) => {
                 if self.switchable() {
                     let mut mode = self.state.developer;
@@ -1462,6 +1562,7 @@ impl AiPage {
                     | Stop::Access
                     | Stop::Level(_)
                     | Stop::Rule(_)
+                    | Stop::Pane(..)
                     | Stop::Developer(_)
                     | Stop::Seal(..)
             )
@@ -1846,6 +1947,124 @@ impl AiPage {
         self.push(blocks, rules);
     }
 
+    /// Every open pane with what an AI may do in it now, and the switches
+    /// for it (`docs/SPEC.md`, "Was die KI in jedem Pane darf"). A pane
+    /// no AI reaches says why. Nothing where the owner named no pane.
+    fn pane_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panes.is_empty() {
+            return;
+        }
+        self.section(blocks, t!("ai.panes_title").into_owned());
+        self.push(
+            blocks,
+            block().child(prose(t!("ai.panes_what").into_owned())),
+        );
+        for row in self.panes.clone() {
+            let pane = row.pane;
+            // The number is Mimir's own word; the name and the host are
+            // data and step back behind it.
+            let title = div()
+                .flex()
+                .flex_wrap()
+                .gap_x(m(PAD))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(TEXT))
+                        .child(t!("ai.pane_number", pane = pane).into_owned()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_color(rgb(TEXT))
+                        .child(as_data(&row.name)),
+                )
+                .child(div().min_w_0().child(as_data(&row.host)));
+            let now = prose(row.words())
+                .debug_selector(move || format!("ai-pane-{pane}-now"))
+                .text_color(rgb(TEXT));
+            let mut controls = Vec::new();
+            // At a server nothing that could be switched would change
+            // anything: no AI reaches it.
+            if row.reach != PaneReach::Server {
+                let isolated = self.switch(
+                    Switch {
+                        stop: Stop::Pane(pane, PaneControl::Isolated),
+                        act: Act::Pane(pane, PaneControl::Isolated),
+                        selector: "ai-pane-isolated",
+                        label: t!("ai.pane_isolate").into_owned(),
+                        on: row.reach == PaneReach::Isolated,
+                    },
+                    window,
+                    cx,
+                );
+                controls.push(pane_control(pane, "isolated").child(isolated));
+            }
+            if row.reach == PaneReach::Reached {
+                let simple = self.switch(
+                    Switch {
+                        stop: Stop::Pane(pane, PaneControl::Simple),
+                        act: Act::Pane(pane, PaneControl::Simple),
+                        selector: "ai-pane-simple",
+                        label: t!("ai.pane_simple_switch").into_owned(),
+                        on: row.simple,
+                    },
+                    window,
+                    cx,
+                );
+                controls.push(pane_control(pane, "simple").child(simple));
+            }
+            let given = row.permission_words().map(|words| {
+                let take = self.button(
+                    Button {
+                        stop: Stop::Pane(pane, PaneControl::TakePermissions),
+                        act: Act::Pane(pane, PaneControl::TakePermissions),
+                        selector: "ai-pane-permissions-take",
+                        label: t!("ai.pane_permissions_take").into_owned(),
+                        tone: Tone::Quiet,
+                    },
+                    window,
+                    cx,
+                );
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .justify_between()
+                    .gap_x(m(PAD))
+                    .child(
+                        prose(words)
+                            .debug_selector(move || format!("ai-pane-{pane}-permissions"))
+                            .min_w_0(),
+                    )
+                    .child(pane_control(pane, "take").child(take))
+            });
+            let listed = block()
+                .mt(m(PAD))
+                .debug_selector(move || format!("ai-pane-{pane}"))
+                .flex()
+                .flex_col()
+                .child(title)
+                .child(now)
+                .children(given)
+                // The marks of the switches stand at the edge of the text.
+                .child(
+                    div()
+                        .ml(m(-PAD))
+                        .flex()
+                        .flex_wrap()
+                        .gap_x(m(PAD))
+                        .children(controls),
+                );
+            self.push(blocks, listed);
+        }
+    }
+
     /// The dangerous patterns: the fixed ones, which only grow, and the
     /// user's own, with where they are kept.
     fn danger_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
@@ -1953,11 +2172,19 @@ impl AiPage {
                 .debug_selector(|| "ai-developer-not-holding".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(note));
         }
-        // While the vault is locked a switch changes nothing: said, not
-        // hidden.
-        if self.state.seals.is_some_and(SealState::waits_for_vault) {
-            let note = prose(t!("ai.developer_waits_for_vault").into_owned())
-                .debug_selector(|| "ai-developer-waits".into());
+        // While the vault is locked, or its seals cannot be checked for
+        // another reason, a switch changes nothing: said, not hidden, and
+        // never "locked" of a vault that is open.
+        if let Some(seals) = self.state.seals.filter(|seals| seals.waits_for_vault()) {
+            let (said, selector) = if seals == SealState::Locked {
+                (t!("ai.developer_waits_for_vault"), "ai-developer-waits")
+            } else {
+                (
+                    t!("ai.developer_waits_for_seals"),
+                    "ai-developer-waits-seals",
+                )
+            };
+            let note = prose(said.into_owned()).debug_selector(move || selector.into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(note));
         }
         self.push(
@@ -2193,7 +2420,7 @@ impl AiPage {
                 SealedKind::PatternRemoved => t!("ai.seal_keep_pattern"),
                 SealedKind::Session => t!("ai.seal_isolate"),
                 SealedKind::SessionRemoved => t!("ai.seal_keep_isolated"),
-                SealedKind::Developer => t!("ai.seal_switch_off"),
+                SealedKind::Developer | SealedKind::PaneSwitch => t!("ai.seal_switch_off"),
                 _ => t!("ai.seal_delete"),
             };
             let discard = self.button(
@@ -2446,6 +2673,18 @@ impl AiPage {
     }
 }
 
+/// The place of a switch or an action at a pane, with a name of its own:
+/// the same control stands at every pane.
+fn pane_control(pane: u64, control: &'static str) -> Stateful<Div> {
+    div()
+        .id((control, pane as usize))
+        .debug_selector(move || format!("ai-pane-{pane}-{control}"))
+        .flex()
+        // Its words break in a window narrower than they are.
+        .min_w_0()
+        .max_w_full()
+}
+
 /// The look of this page's own actions: words in a row, with a frame of
 /// the given colour that turns to the colour of text where the keyboard is.
 fn own_look(action: Stateful<Div>, text: u32, frame: Hsla, focused: bool) -> Stateful<Div> {
@@ -2631,6 +2870,7 @@ impl Render for AiPage {
         self.access_block(&mut blocks, window, cx);
         self.level_blocks(&mut blocks, window, cx);
         self.rule_blocks(&mut blocks);
+        self.pane_blocks(&mut blocks, window, cx);
         self.permission_blocks(&mut blocks, window, cx);
         // Only where clients can connect: the seals are what the gate
         // of this run reads.
@@ -2693,6 +2933,7 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
         SealedKind::Rule => t!("ai.seal_rule", what = what),
         SealedKind::Developer if entry.what == "ssh" => t!("ai.seal_developer_ssh"),
         SealedKind::Developer => t!("ai.seal_developer"),
+        SealedKind::PaneSwitch => t!("ai.seal_switch", what = what),
         SealedKind::Profile => t!("ai.seal_profile", what = what),
         SealedKind::ProfileOlderSeal => t!("ai.seal_profile_older", what = what),
         SealedKind::Session => t!("ai.seal_session", what = what),
@@ -2710,7 +2951,11 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
 pub fn unconfirmed_details(entry: &Unconfirmed) -> Option<String> {
     // The seal of a session covers the profile it belongs to as well
     // (finding N15 of the fourth review): its id, as the entry says it.
-    if matches!(entry.kind, SealedKind::Session | SealedKind::SessionRemoved) {
+    // So does the seal of the switch of its pane.
+    if matches!(
+        entry.kind,
+        SealedKind::Session | SealedKind::SessionRemoved | SealedKind::PaneSwitch
+    ) {
         return match entry.content().get("profile") {
             Some(serde_json::Value::String(profile)) => {
                 Some(t!("ai.seal_session_profile", profile = as_data(profile)).into_owned())

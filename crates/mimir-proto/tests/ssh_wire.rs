@@ -553,6 +553,73 @@ fn a_connection_that_was_not_made_travels_as_fixed_words_and_a_checked_fingerpri
     );
 }
 
+// The known hosts and a host key that changed (`docs/SPEC.md`, "Seite
+// 'Bekannte Hosts' und ein geänderter Host-Schlüssel").
+
+#[test]
+fn removing_an_old_host_key_names_the_pane_both_keys_and_what_was_typed() {
+    use mimir_proto::ssh::{HostKeyFingerprint, KnownHostKey};
+    use mimir_proto::{PaneId, Request, Response};
+    let sent = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
+    let old = "SHA256:OEaftQOTYgiiV5C8cxFx/Fzjgx0qqRsd3x9irWGayPY";
+    let print = |text: &str| HostKeyFingerprint::parse(text).unwrap();
+    let wish = Request::RemoveHostKey {
+        pane: PaneId(3),
+        line: 7,
+        old: print(old),
+        sent: print(sent),
+        typed: "Cvj3tD2s".into(),
+    };
+    let wire = json!({"type": "remove_host_key", "pane": 3, "line": 7, "old": old, "sent": sent,
+                      "typed": "Cvj3tD2s"});
+    assert_eq!(as_json(&wish), wire);
+    assert_eq!(serde_json::from_value::<Request>(wire).unwrap(), wish);
+    assert_eq!(wish.pane(), Some(PaneId(3)));
+    assert_eq!(
+        Request::ChangedHostKey { pane: PaneId(3) }.pane(),
+        Some(PaneId(3))
+    );
+    assert_eq!(
+        as_json(&Request::KnownHosts {}),
+        json!({"type": "known_hosts"})
+    );
+
+    let told = Response::ChangedHostKey {
+        host: "[10.0.0.5]:2222".into(),
+        sent: print(sent),
+        old: vec![KnownHostKey {
+            file: "/k/known_hosts".into(),
+            own: true,
+            line: 7,
+            names: Vec::new(),
+            host: None,
+            kind: "ssh-ed25519".into(),
+            fingerprint: print(old),
+        }],
+        complete: true,
+    };
+    assert_eq!(
+        as_json(&told),
+        json!({"type": "changed_host_key", "host": "[10.0.0.5]:2222", "sent": sent,
+               "old": [{"file": "/k/known_hosts", "own": true, "line": 7,
+                        "kind": "ssh-ed25519", "fingerprint": old}],
+               "complete": true})
+    );
+}
+
+#[test]
+fn only_the_end_of_a_fingerprint_confirms_it() {
+    use mimir_proto::ssh::HostKeyFingerprint;
+    let text = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
+    let print = HostKeyFingerprint::parse(text).unwrap();
+    for right in ["Cvj3tD2s", "  Cvj3tD2s ", "zCvj3tD2s", text] {
+        assert!(print.is_confirmed_by(right), "{right:?}");
+    }
+    for wrong in ["", "vj3tD2s", "cvj3td2s", "SHA256:uNiVztks", "Cvj3tD2s."] {
+        assert!(!print.is_confirmed_by(wrong), "{wrong:?}");
+    }
+}
+
 // What a profile is for (`docs/SPEC.md`, "SSH und Persistenz", "Wofür ein
 // Profil ist").
 

@@ -42,6 +42,7 @@ use crate::desktop_notice::{DesktopNotifier, SilentNotifier};
 use crate::distinct::{self, Facts};
 use crate::hooks_page::{self, HooksPage, HooksPageEvent, HooksSetup};
 use crate::inbox::{self, Inbox};
+use crate::known_hosts_page::{self, KnownHostsPage};
 use crate::layout::{self, Layout};
 use crate::overview_page::{self, OverviewPage, OverviewView};
 use crate::pane_folders::{Folder, PaneFolders};
@@ -75,7 +76,9 @@ mod connection_test;
 mod host_clipboard;
 mod host_hooks;
 mod hosts_without_pane;
+mod known_hosts;
 mod overview;
+mod pane_rights;
 mod record;
 mod restarted;
 mod shell_tag;
@@ -89,7 +92,7 @@ pub use agent::{
     agent_width, held_agent_width, AGENTS_EVERY, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH,
 };
 
-pub use access::{time_left_text, Ask, QUESTION_LINES, QUESTION_SHARE};
+pub use access::{time_left_text, Ask, ANSWER_REST, QUESTION_LINES, QUESTION_SHARE};
 pub use branch::BRANCHES_EVERY;
 pub use hosts_without_pane::HOSTS_WITHOUT_PANE_EVERY;
 pub use ssh_keys::{switch_offer_words, switched_words};
@@ -247,6 +250,7 @@ pub fn init(cx: &mut App) {
     ai_page::init(cx);
     audit_page::init(cx);
     record_page::init(cx);
+    known_hosts_page::init(cx);
     hooks_page::init(cx);
     overview_page::init(cx);
     ssh_page::init(cx);
@@ -408,6 +412,24 @@ pub enum WorkspaceEvent {
     /// A pane on a host, with the id of its profile: whoever lets AI
     /// clients in keeps it from them while the profile counts as a server.
     PaneProfile { pane: PaneId, profile: String },
+    /// The window knows now which tmux session a pane shows, on the host of
+    /// this profile or on this machine: whoever keeps the switches of panes
+    /// asks the core when that session was made (`Request::SessionMade`)
+    /// and tells the gate (`Gate::set_pane_session`).
+    SessionShown {
+        pane: PaneId,
+        profile: Option<String>,
+        session: String,
+    },
+    /// The pane that showed this session was closed, let go or lost for
+    /// good, and no other pane shows it: what the user switched for the
+    /// pane ends (`Gate::end_switch`), whether the session runs on or not.
+    /// Never said when Mimir itself ends.
+    SessionLeft {
+        pane: PaneId,
+        profile: Option<String>,
+        session: String,
+    },
     /// The vault was opened or locked: what its seals let through is to be
     /// read anew (`docs/SPEC.md`, "Siegel über Einträge").
     VaultChanged,
@@ -755,6 +777,10 @@ pub struct Workspace {
     /// The page "Verlauf" with the record of the agents of a pane or a
     /// host, while it stands in the place of the panes.
     record: Option<(Entity<RecordPage>, Subscription)>,
+    /// The page "Known hosts", while it stands in the place of the panes,
+    /// and the pane whose host sent another key, if it is about one.
+    known_hosts: Option<(Entity<KnownHostsPage>, Subscription)>,
+    changed_key_of: Option<PaneId>,
     /// How many times the vault was locked while this window ran. A read
     /// of something sealed with the vault that was asked for before a lock
     /// and is answered after it is dropped (finding M9 of the third review).
@@ -884,6 +910,9 @@ pub struct Workspace {
     /// How many of the offered words the user kept for "commands that
     /// begin so", for the question that stands (by its id).
     question_words: Option<(u64, usize)>,
+    /// The question the bar was drawn with last, by its id: the one the
+    /// keys answer.
+    question_drawn: std::cell::Cell<Option<u64>>,
     /// What the window offers for hosts that keep no session although the
     /// profile of a pane asks for one, the oldest first. Nothing of it is
     /// kept beyond the run.
@@ -1018,6 +1047,12 @@ impl Workspace {
         };
         let sidebar = cx.new(Sidebar::new);
         let sidebar_events = cx.subscribe_in(&sidebar, window, Self::handle_sidebar_event);
+        // The user comes to the window: a question that waited for that is
+        // seen from now on.
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.mark_front_shown(window, cx);
+        })
+        .detach();
         let agent_panel = cx.new(AgentPanel::new);
         let agent_panel_events =
             cx.subscribe_in(&agent_panel, window, Self::handle_agent_panel_event);
@@ -1079,6 +1114,8 @@ impl Workspace {
             audit: None,
             audit_shown: false,
             record: None,
+            known_hosts: None,
+            changed_key_of: None,
             vault_locks: 0,
             vault_clipboard: None,
             record_local: mimir_proto::RecordLevel::default(),
@@ -1121,6 +1158,7 @@ impl Workspace {
             questions: VecDeque::new(),
             question_clock: None,
             question_words: None,
+            question_drawn: std::cell::Cell::new(None),
             tmux_offers: Vec::new(),
             key_picker: None,
             ssh_key_list: Vec::new(),
@@ -1492,8 +1530,10 @@ impl Workspace {
         }
         self.ai_now = Some(now);
         if let Some((page, _)) = &self.ai {
+            let rows = self.pane_rows();
             page.update(cx, |page, cx| {
                 page.set_state(state, cx);
+                page.set_panes(rows, cx);
                 page.set_now(now, cx);
             });
         }
@@ -1943,6 +1983,14 @@ impl Workspace {
         let Some(key) = self.name_key(pane) else {
             return;
         };
+        // Nothing is asked of the host of a server: no AI reaches it.
+        if !self.is_server_pane(pane) {
+            cx.emit(WorkspaceEvent::SessionShown {
+                pane,
+                profile: key.profile.clone(),
+                session: key.session.clone(),
+            });
+        }
         let new = key.profile.is_none() && self.new_sessions.remove(&key.session);
         self.folder_session_known(pane, &key, new, cx);
         let Some(store) = &self.pane_names else {
@@ -3165,13 +3213,22 @@ impl Workspace {
         // of the same name is not to inherit it. A session that went over
         // to another pane took its name along, and a session whose pane was
         // let go keeps it: it runs on and comes back.
-        if let Some(key) = self.name_key(id).filter(|_| !detached) {
+        if let Some(key) = self.name_key(id) {
             let shown_elsewhere = self
                 .panes
                 .keys()
                 .any(|other| self.name_key(*other).as_ref() == Some(&key));
             if !shown_elsewhere {
-                self.forget_name(&key);
+                if !detached {
+                    self.forget_name(&key);
+                }
+                // The switch of the pane goes with it in either case: it
+                // holds while both the pane and its session are there.
+                cx.emit(WorkspaceEvent::SessionLeft {
+                    pane: id,
+                    profile: key.profile,
+                    session: key.session,
+                });
             }
         }
         self.names.remove(&id);
@@ -3267,6 +3324,7 @@ impl Workspace {
             self.hooks = None;
             self.overview = None;
             self.record = None;
+            self.known_hosts = None;
             // The user chose a pane: an overview or a page a client asked
             // for while a page was open does not come any more.
             self.overview_pending = None;
@@ -3288,6 +3346,7 @@ impl Workspace {
     /// Shows the page with the settings in the place of the panes. Their
     /// programs run on behind it.
     fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.known_hosts = None;
         self.ai = None;
         self.vault = None;
         self.hooks = None;
@@ -3327,6 +3386,7 @@ impl Workspace {
 
     /// Shows the page about AI in the place of the panes.
     fn show_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.known_hosts = None;
         self.settings = None;
         self.vault = None;
         self.hooks = None;
@@ -3336,9 +3396,11 @@ impl Workspace {
         self.audit_shown = false;
         if self.ai.is_none() {
             let state = self.ai_state.clone();
+            let rows = self.pane_rows();
             let now = self.ai_now;
             let page = cx.new(|cx| {
                 let mut page = AiPage::new(state, cx);
+                page.set_panes(rows, cx);
                 if let Some(now) = now {
                     page.set_now(now, cx);
                 }
@@ -3371,6 +3433,8 @@ impl Workspace {
                                 cx.write_to_clipboard(ClipboardItem::new_string(command));
                             }
                         }
+                        // What the keys and the menu of a pane do as well.
+                        pane if this.pane_switched_on_page(pane, cx) => {}
                         // The switches decide nothing here: whoever owns
                         // the gate hears of them and says what is true
                         // afterwards.
@@ -3406,7 +3470,12 @@ impl Workspace {
         let record = self.record.take().is_some();
         let settings = self.settings.take().is_some();
         let ai = self.ai.take().is_some();
-        if !settings && !ai && !ssh && !audit && !vault && !hooks && !overview && !record {
+        let known = self.known_hosts.take().is_some();
+        if ![
+            settings, ai, ssh, audit, vault, hooks, overview, record, known,
+        ]
+        .contains(&true)
+        {
             return;
         }
         match self.active {
@@ -3441,7 +3510,8 @@ impl Workspace {
             Some(PageKind::Hooks)
         } else if self.overview.is_some() {
             Some(PageKind::Overview)
-        } else if self.ssh_shown {
+        } else if self.ssh_shown || self.known_hosts.is_some() {
+            // The page "Known hosts" belongs to the page "SSH".
             Some(PageKind::Ssh)
         } else if self.audit_shown {
             Some(PageKind::Audit)
@@ -3471,6 +3541,7 @@ impl Workspace {
     /// Shows the page with the hooks of Claude Code in the place of the
     /// panes. It reads the files as they are now.
     fn show_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.known_hosts = None;
         self.settings = None;
         self.ai = None;
         self.vault = None;
@@ -3532,6 +3603,7 @@ impl Workspace {
     /// Shows the page with the vault in the place of the panes and asks
     /// the core how the vault stands: that is the core's to say.
     fn show_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.known_hosts = None;
         self.settings = None;
         self.ai = None;
         self.hooks = None;
@@ -3918,6 +3990,7 @@ impl Workspace {
     /// Shows the page with the log in the place of the panes and asks its
     /// owner to read the log.
     fn show_audit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.known_hosts = None;
         self.settings = None;
         self.ai = None;
         self.vault = None;
@@ -3960,6 +4033,7 @@ impl Workspace {
     /// Shows the page with the SSH profiles in the place of the panes and
     /// asks the core for them: the list is the core's.
     fn show_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.known_hosts = None;
         self.settings = None;
         self.ai = None;
         self.vault = None;
@@ -4130,6 +4204,7 @@ impl Workspace {
         match event {
             SshPageEvent::Closed => self.close_settings(window, cx),
             SshPageEvent::ImportRequested => self.import_profiles(window, cx),
+            SshPageEvent::KnownHostsRequested => self.show_known_hosts(None, window, cx),
             // The page "Hooks" shows the core's plan; nothing is written
             // before the user says yes there.
             SshPageEvent::HooksSetUpRequested { id } => {
@@ -4448,6 +4523,7 @@ impl Workspace {
                             this.activate(pane, window, cx);
                         } else {
                             this.ssh_shown = false;
+                            this.known_hosts = None;
                         }
                         this.update_sidebar(cx);
                     }
@@ -5316,6 +5392,8 @@ impl Workspace {
         self.tell_open_page(cx);
         // The overview shows the same panes.
         self.update_overview(cx);
+        // So does the page "AI", with what an AI may do in each.
+        self.tell_pane_rows(cx);
         // The hosts the panes are on, with their hooks.
         self.tell_host_hooks(cx);
         // What runs in the sessions without a pane, and since when.
@@ -6433,6 +6511,7 @@ impl Workspace {
             || self.hooks.is_some()
             || self.overview.is_some()
             || self.record.is_some()
+            || self.known_hosts.is_some()
             || self.ssh_shown
             || self.audit_shown
     }
@@ -7540,6 +7619,8 @@ impl Render for Workspace {
         } else if let Some((page, _)) = &self.overview {
             Some(page.clone().into_any_element())
         } else if let Some((page, _)) = &self.record {
+            Some(page.clone().into_any_element())
+        } else if let Some((page, _)) = &self.known_hosts {
             Some(page.clone().into_any_element())
         } else if self.ssh_shown {
             kept(&self.ssh)

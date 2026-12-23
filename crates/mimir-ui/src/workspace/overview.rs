@@ -95,6 +95,7 @@ impl Workspace {
         self.ai = None;
         self.vault = None;
         self.hooks = None;
+        self.known_hosts = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         self.overview_pending = None;

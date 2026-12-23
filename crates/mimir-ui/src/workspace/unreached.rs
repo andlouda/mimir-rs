@@ -5,10 +5,12 @@
 //! The core says why ([`mimir_proto::Event::PaneUnreached`]) right before
 //! the pane ends; the pane stays, and a line between its header and its
 //! terminal says what happened and what to do. `ssh`'s own words stay in
-//! the terminal below, as they were. The line offers nothing to click:
-//! refusing a changed host key is the only built-in action. Nothing of it
-//! goes into the terminal, so a client that reads the pane reads what it
-//! read before.
+//! the terminal below, as they were. Nothing in the line accepts anything:
+//! refusing a changed host key is all that happens by itself. Where `ssh`
+//! named the fingerprint of the new key, the line leads to the page "Known
+//! hosts", which shows the old entry and what can be done
+//! (`super::known_hosts`). Nothing of the line goes into the terminal, so a
+//! client that reads the pane reads what it read before.
 
 use gpui::{
     div, prelude::*, relative, rgb, App, Context, Div, FontWeight, MouseButton, Stateful, Window,
@@ -19,7 +21,7 @@ use rust_i18n::t;
 
 use super::Workspace;
 use crate::connect_failure::{words, ConnectFailureWords};
-use crate::theme;
+use crate::{page, theme};
 
 impl Workspace {
     /// The words for a pane whose connection was not made, in the language
@@ -55,6 +57,25 @@ impl Workspace {
                 .font_family(theme::MONO_FONT)
                 .child(fingerprint)
         });
+        let old_entry = self.leads_to_known_hosts(pane).then(|| {
+            let weak = self.weak.clone();
+            let look = div()
+                .id(("pane-host-key", pane.0 as usize))
+                .debug_selector(move || format!("pane-host-key-{pane}"))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    let _ = crate::triggers::unreached_known_hosts();
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    let _ = weak.update(cx, |this, cx| {
+                        this.show_known_hosts(Some(pane), window, cx);
+                    });
+                });
+            div().my(theme::m(theme::PAD_SMALL)).flex().child(
+                page::button_look(look, page::Tone::Plain, false)
+                    .text_color(rgb(theme::TEXT))
+                    .child(t!("known_hosts.see_old").into_owned()),
+            )
+        });
         Some(
             div()
                 .id(("pane-unreached", pane.0 as usize))
@@ -79,6 +100,7 @@ impl Workspace {
                 .children(said.allowed.map(|allowed| div().child(allowed)))
                 .children(fingerprint)
                 .child(div().child(said.todo))
+                .children(old_entry)
                 .child(div().text_color(rgb(theme::TEXT_MUTED)).child(said.below)),
         )
     }

@@ -15,8 +15,8 @@ use std::time::Duration;
 use mimir_core::mcp::{serve, socket_path, Connection, SocketConnection};
 use mimir_proto::control::{
     AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, Level, Levels, NamedKey, PaneInfo,
-    ReadWhat, RefusalCode, ServerMessage, Side, Tool, ToolAccess, WaitUntil, WaitingInfo, MAX_LINE,
-    MAX_READ_LINES, PROTOCOL,
+    PaneRights, ReadWhat, RefusalCode, ServerMessage, Side, Tool, ToolAccess, WaitUntil,
+    WaitingInfo, MAX_LINE, MAX_READ_LINES, PROTOCOL,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor};
 use serde_json::{json, Map, Value};
@@ -327,6 +327,15 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             agent: panes()[0].agent.clone(),
         },
         Tool::CurrentAccess {} => access(id),
+        Tool::ListPaneRights {} => ServerMessage::PaneRights {
+            id,
+            panes: vec![PaneRights {
+                pane: 1,
+                simple_commands_unasked: true,
+                permissions: 2,
+            }],
+            isolated: 1,
+        },
         Tool::ReadRecord { pane, .. } => ServerMessage::Record {
             id,
             pane: *pane,
@@ -930,6 +939,7 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
                 side: mimir_proto::control::PaneSide::Below,
             },
         ),
+        ("list_pane_rights", json!({}), Tool::ListPaneRights {}),
     ]
 }
 
@@ -1404,6 +1414,7 @@ fn every_tool_is_described_for_a_client_and_for_a_model() {
                 | "list_folders"
                 | "wait_for"
                 | "current_access"
+                | "list_pane_rights"
                 | "read_record"
                 | "list_forwards"
         );
@@ -1879,6 +1890,17 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
                 );
                 let note = structured["note"].as_str().expect("a note");
                 assert!(note.contains("permissions or rules"), "{note}");
+                assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
+            }
+            "list_pane_rights" => {
+                assert_eq!(
+                    structured["panes"],
+                    json!([{"pane": 1, "simple_commands_unasked": true, "permissions": 2}])
+                );
+                assert_eq!(structured["isolated"], 1);
+                let note = structured["note"].as_str().expect("a note");
+                assert!(note.contains("Isolated panes are not listed"), "{note}");
+                assert!(note.contains("only the user can change it"), "{note}");
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
             }
             "read_record" => {

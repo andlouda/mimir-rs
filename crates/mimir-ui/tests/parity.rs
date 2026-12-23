@@ -20,6 +20,7 @@ use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::audit_page::AuditPageEvent;
 use mimir_ui::hooks_page::HooksPageEvent;
 use mimir_ui::inbox::InboxEvent;
+use mimir_ui::known_hosts_page::KnownHostsEvent;
 use mimir_ui::markdown::MarkdownEvent;
 use mimir_ui::overview_page::{OverviewPageEvent, OverviewView};
 use mimir_ui::record_page::{RecordFor, RecordPageEvent};
@@ -694,6 +695,69 @@ fn a_client_reads_the_record_of_a_pane_and_does_nothing_else_with_it() {
             "{id} must never be given a tool"
         );
     }
+}
+
+#[test]
+fn no_client_touches_the_known_hosts_or_a_changed_host_key() {
+    // docs/SPEC.md, "Seite 'Bekannte Hosts' und ein geänderter
+    // Host-Schlüssel" (owner's decision D12).
+    let print = mimir_proto::ssh::HostKeyFingerprint::parse(
+        "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s",
+    )
+    .expect("its form");
+    let host_keys = [
+        triggers::ssh_page_event(&SshPageEvent::KnownHostsRequested),
+        triggers::unreached_known_hosts(),
+        triggers::known_hosts_event(&KnownHostsEvent::RefreshRequested),
+        triggers::known_hosts_event(&KnownHostsEvent::RemoveRequested {
+            pane: PaneId(1),
+            line: 1,
+            old: print.clone(),
+            sent: print,
+            typed: String::new(),
+        }),
+    ];
+    for id in host_keys {
+        assert!(
+            matches!(parity(id), Parity::Exception(Reason::HostKeys)),
+            "{id} must never be given a tool"
+        );
+    }
+    // Connecting again is what connect_profile does, asked every time.
+    assert!(names(triggers::known_hosts_event(
+        &KnownHostsEvent::ConnectRequested(PaneId(1))
+    ))
+    .contains(&"connect_profile"));
+    for name in Tool::NAMES {
+        assert!(
+            !name.contains("host_key") && !name.contains("known"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_switches_at_a_pane_on_the_page_ai_are_the_users_alone() {
+    // docs/SPEC.md, "Was die KI in jedem Pane darf" (owner's decision D7):
+    // a client reads its part with list_pane_rights and switches nothing.
+    assert!(matches!(
+        parity(triggers::ai_page_event(&AiPageEvent::PaneIsolationToggled(
+            1
+        ))),
+        Parity::Exception(Reason::Isolation)
+    ));
+    for event in [
+        AiPageEvent::PaneSimpleToggled(1),
+        AiPageEvent::PanePermissionsTaken(1),
+    ] {
+        assert!(matches!(
+            parity(triggers::ai_page_event(&event)),
+            Parity::Exception(Reason::ClientRights)
+        ));
+    }
+    assert!(triggers::client_only()
+        .iter()
+        .any(|only| only.tool == "list_pane_rights"));
 }
 
 /// The ids in the list of "Ausnahmen von der Werkzeugregel" in

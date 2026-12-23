@@ -272,6 +272,9 @@ pub enum SshPageEvent {
     /// does that, tells the user what came of it and hands over the new
     /// list.
     ImportRequested,
+    /// The user wants to see the known hosts: the page "Known hosts", in
+    /// the place of this one.
+    KnownHostsRequested,
     /// The user wants Mimir's hooks set up on the host of this saved
     /// profile. The owner shows on the page "Hooks" exactly what would be
     /// written where; nothing is written before the user says yes there.
@@ -871,6 +874,8 @@ enum Stop {
     New,
     /// The action that takes over the profiles of the old Mimir.
     Import,
+    /// The way to the page "Known hosts".
+    KnownHosts,
     Input(Input),
     Choice(Choice),
     /// The action that asks for the keys on this machine.
@@ -952,6 +957,7 @@ enum Act {
     AskDelete(String),
     New,
     Import,
+    KnownHosts,
     Pick(Pick),
     Toggle(Switch),
     Choose {
@@ -2801,6 +2807,7 @@ impl SshPage {
             }
             Act::New => self.new_profile(window, cx),
             Act::Import => cx.emit(SshPageEvent::ImportRequested),
+            Act::KnownHosts => cx.emit(SshPageEvent::KnownHostsRequested),
             Act::Pick(pick) => self.pick(pick, cx),
             // Going ahead although the user's settings forward the agent
             // is set only after the warning, which is the question.
@@ -3217,6 +3224,22 @@ impl SshPage {
         )
     }
 
+    /// The way to the page "Known hosts": which keys the connections to the
+    /// hosts of the profiles trust, and where they stand.
+    fn known_hosts_button(&mut self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.button(
+            Button {
+                stop: Some(Stop::KnownHosts),
+                act: Act::KnownHosts,
+                selector: "ssh-known-hosts".into(),
+                label: t!("known_hosts.title").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        )
+    }
+
     /// The action for a new profile. It is the next step only where there
     /// is no profile yet: in a list with profiles that is "Connect".
     fn new_button(&mut self, tone: Tone, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -3436,13 +3459,15 @@ impl SshPage {
             let new = self.new_button(Tone::Primary, window, cx);
             // Whoever comes from the old Mimir has profiles already.
             let import = self.import_button(window, cx);
+            let known = self.known_hosts_button(window, cx);
             let actions = div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap(m(PAD))
                 .child(new)
-                .child(import);
+                .child(import)
+                .child(known);
             let invitation = block()
                 .debug_selector(|| "ssh-empty".into())
                 .flex()
@@ -3480,6 +3505,8 @@ impl SshPage {
                 .child(import)
                 .child(prose(t!("ssh.import_note").into_owned()));
             self.push(blocks, offer);
+            let known = self.known_hosts_button(window, cx);
+            self.push(blocks, block().mt(m(PAD)).flex().child(known));
             // Every port Mimir listens on for a host, whichever profile.
             self.forward_list_blocks(blocks, window, cx);
             // This note also says what a profile is. An empty list says

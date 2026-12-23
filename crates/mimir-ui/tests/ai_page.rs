@@ -20,7 +20,7 @@ use mimir_proto::control::{Level, Levels, RefusalCode, Tool};
 use mimir_ui::ai_page::{
     self, as_data, damaged_text, disconnect_question, isolated_text, level_tools, log_keys,
     outcome_text, role_text, span_text, summary_text, utc_day, utc_time, AiPage, AiPageEvent,
-    AiState, ClientLine, ClientRow, LogOutcome,
+    AiState, ClientLine, ClientRow, LogOutcome, PaneReach, PaneRow,
 };
 use mimir_ui::theme::{ROW_HEIGHT, TEXT};
 
@@ -361,6 +361,8 @@ fn each_level_names_the_tools_it_covers() {
             "read_record",
             "wait_for",
             "current_access",
+            // The same for each pane (23 December 2026).
+            "list_pane_rights",
             "list_folders",
             "list_profiles",
             "list_host_sessions",
@@ -805,6 +807,7 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         simple_commands_unasked: Default::default(),
         developer_withheld: false,
         seals: None,
+        pane_permissions: Default::default(),
         unconfirmed: Vec::new(),
         withheld_panes: Default::default(),
         // Session names and ids of entries, no entry of the log.
@@ -2385,6 +2388,146 @@ fn with_the_vault_open_an_entry_without_its_seal_can_be_confirmed_or_taken_away(
     );
 }
 
+// What an AI may do in each pane (docs/SPEC.md, "Was die KI in jedem Pane
+// darf"; owner's decision D7).
+
+fn pane_row(pane: u64, reach: PaneReach) -> PaneRow {
+    PaneRow {
+        pane,
+        name: "main".to_owned(),
+        host: "build-box".to_owned(),
+        reach,
+        simple: false,
+        permissions: Vec::new(),
+    }
+}
+
+/// Every pane is listed with what holds there, in a narrow and a wide
+/// window; a pane no AI reaches offers no switch that would do nothing.
+#[gpui::test]
+fn every_pane_says_what_an_ai_may_do_there_and_offers_its_switches(cx: &mut TestAppContext) {
+    use mimir_core::access::PanePermission;
+    let (page, cx, events) = open(cx, ready());
+    assert!(!shown(cx, "ai-pane-1"), "no pane, no part for it");
+    let rows = vec![
+        PaneRow {
+            simple: true,
+            permissions: vec![
+                PanePermission::Tool("close_pane".to_owned()),
+                PanePermission::Command(vec!["cargo".to_owned(), "test".to_owned()]),
+            ],
+            ..pane_row(1, PaneReach::Reached)
+        },
+        pane_row(2, PaneReach::Isolated),
+        pane_row(3, PaneReach::Withheld),
+        pane_row(4, PaneReach::Server),
+    ];
+    page.update(cx, |page, cx| page.set_panes(rows, cx));
+
+    for width in [NARROW, WIDE] {
+        cx.simulate_resize(size(px(width), px(30000.)));
+        for pane in 1..=4 {
+            let row = bounds(cx, &format!("ai-pane-{pane}"));
+            assert!(f32::from(row.right()) <= width, "pane {pane} at {width}");
+            let now = bounds(cx, &format!("ai-pane-{pane}-now"));
+            assert!(inside(now, row), "pane {pane} at {width}");
+        }
+        for (pane, control, offered) in [
+            (1, "isolated", true),
+            (1, "simple", true),
+            (1, "take", true),
+            (2, "isolated", true),
+            (2, "simple", false),
+            (2, "take", false),
+            (3, "isolated", true),
+            (3, "simple", false),
+            (4, "isolated", false),
+            (4, "simple", false),
+        ] {
+            let name = format!("ai-pane-{pane}-{control}");
+            let place = bounds_if_any(cx, &name);
+            assert_eq!(place.is_some(), offered, "{name} at {width}");
+            if let Some(place) = place {
+                assert!(f32::from(place.right()) <= width, "{name} at {width}");
+            }
+        }
+        assert!(shown(cx, "ai-pane-1-permissions"), "at {width}");
+    }
+
+    // A click says what the user wants at which pane; nothing moves here.
+    cx.simulate_resize(size(px(USUAL), px(10000.)));
+    click(cx, "ai-pane-1-simple");
+    click(cx, "ai-pane-2-isolated");
+    click(cx, "ai-pane-1-take");
+    assert_eq!(
+        *events.borrow(),
+        [
+            AiPageEvent::PaneSimpleToggled(1),
+            AiPageEvent::PaneIsolationToggled(2),
+            AiPageEvent::PanePermissionsTaken(1),
+        ]
+    );
+}
+
+#[test]
+fn what_holds_in_a_pane_is_said_in_words_and_what_was_allowed_there_is_named() {
+    use mimir_core::access::PanePermission;
+    let words: Vec<String> = [
+        PaneReach::Reached,
+        PaneReach::Isolated,
+        PaneReach::Withheld,
+        PaneReach::Server,
+    ]
+    .into_iter()
+    .map(|reach| pane_row(1, reach).words())
+    .collect();
+    let different: BTreeSet<&String> = words.iter().collect();
+    assert_eq!(different.len(), words.len(), "{words:?}");
+    for reached_by_none in &words[1..] {
+        assert!(reached_by_none.contains("No AI reaches"), "{words:?}");
+    }
+    let simple = PaneRow {
+        simple: true,
+        ..pane_row(1, PaneReach::Reached)
+    };
+    assert!(simple.words().contains("unasked"));
+    // The switch says nothing where no AI comes.
+    let isolated = PaneRow {
+        simple: true,
+        ..pane_row(1, PaneReach::Isolated)
+    };
+    assert!(!isolated.words().contains("unasked"));
+
+    assert_eq!(simple.permission_words(), None);
+    let allowed = PaneRow {
+        permissions: vec![
+            PanePermission::Tool("close_pane".to_owned()),
+            PanePermission::Command(vec!["git".to_owned(), "a\u{202e}b".to_owned()]),
+        ],
+        ..simple
+    };
+    let said = allowed.permission_words().expect("two permissions");
+    assert!(said.contains("close_pane"), "{said}");
+    assert!(said.contains("git a"), "{said}");
+    assert!(!said.contains('\u{202e}'), "data is shown as data: {said}");
+}
+
+/// A kept switch without its seal is listed like every other right, with
+/// the session it is for and where that runs.
+#[test]
+fn a_switch_without_its_seal_is_said_in_plain_words() {
+    use mimir_core::access::{SealedKind, Unconfirmed};
+    let entry = Unconfirmed::new(
+        SealedKind::PaneSwitch,
+        "0123456789abcdef0123456789abcdef".to_owned(),
+        "pane-3".to_owned(),
+    );
+    let words = ai_page::unconfirmed_text(&entry);
+    assert!(words.contains("pane-3") && words.contains("off"), "{words}");
+    let german = mimir_ui::text("ai.seal_switch", "de");
+    assert!(german.contains("aus, bis du"), "{german}");
+}
+
 /// A profile without its seal as the page lists it for the user to confirm.
 fn unsealed_profile() -> mimir_core::access::Unconfirmed {
     use mimir_core::access::{ProfileShown, SealedKind, Unconfirmed};
@@ -2520,4 +2663,23 @@ fn without_access_the_part_about_seals_is_not_shown(cx: &mut TestAppContext) {
     };
     let (_page, cx, _events) = open(cx, state);
     assert!(!shown(cx, "ai-seals-now"));
+}
+
+/// Seen in the built program on 23 December 2026: with the vault open and
+/// its seals unreadable, the switch of the developer mode said "the vault is
+/// locked". Only a locked vault is called so.
+#[gpui::test]
+fn the_developer_switch_calls_the_vault_locked_only_when_it_is(cx: &mut TestAppContext) {
+    use mimir_core::seal::SealState;
+    let (page, cx, _events) = open(cx, with_seals(SealState::Locked));
+    cx.focus(&page);
+    cx.simulate_resize(size(px(USUAL), px(6000.)));
+    assert!(shown(cx, "ai-developer-waits"));
+    assert!(!shown(cx, "ai-developer-waits-seals"));
+    for seals in [SealState::Unreadable, SealState::Gone] {
+        page.update(cx, |page, cx| page.set_state(with_seals(seals), cx));
+        cx.run_until_parked();
+        assert!(shown(cx, "ai-developer-waits-seals"), "{seals:?}");
+        assert!(!shown(cx, "ai-developer-waits"), "{seals:?}");
+    }
 }

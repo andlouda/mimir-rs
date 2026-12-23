@@ -95,6 +95,7 @@ use gpui::{
 };
 use mimir_core::forge;
 use mimir_proto::control::ReferenceKind;
+use mimir_proto::hidden::is_emoji_style;
 use mimir_proto::WaitsFor;
 use mimir_term::links::{hides, MAX_ADDRESS_BYTES};
 use mimir_term::{references, Reference, ReferenceSign};
@@ -267,7 +268,9 @@ pub enum AgentPanelEvent {
 /// and a tab stays a tab: code is copied with it. Every other character
 /// that does not show, or that turns the writing around, becomes
 /// [`REPLACEMENT`], so that nothing reaches the screen or the clipboard
-/// that the user could not see.
+/// that the user could not see. The two characters that only choose the
+/// form of an emoji are left out without a mark: agents write them all the
+/// time, and the emoji shows without them.
 pub fn cleaned(text: &str) -> String {
     let mut clean = String::with_capacity(text.len());
     let mut characters = text.chars().peekable();
@@ -275,6 +278,7 @@ pub fn cleaned(text: &str) -> String {
         match character {
             '\n' | '\t' => clean.push(character),
             '\r' if characters.peek() == Some(&'\n') => {}
+            character if is_emoji_style(character) => {}
             character if hides(character) => clean.push(REPLACEMENT),
             character => clean.push(character),
         }

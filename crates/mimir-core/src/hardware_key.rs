@@ -478,7 +478,7 @@ fn one_line(words: &str) -> String {
     let line: String = words
         .chars()
         .take_while(|character| !breaks_line(*character))
-        .filter(|character| !character.is_control() && !turns_or_hides(*character))
+        .filter(|character| !mimir_proto::hidden::is_hidden(*character))
         .take(MAX_WORDS)
         .collect();
     line.trim().to_owned()
@@ -489,21 +489,5 @@ fn breaks_line(character: char) -> bool {
     matches!(
         character,
         '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
-    )
-}
-
-/// The direction overrides and isolates (U+202A to U+202E, U+2066 to
-/// U+2069), the direction marks, and the characters without width. In a
-/// line shown to the user they could reorder or hide what stands around
-/// them.
-fn turns_or_hides(character: char) -> bool {
-    matches!(
-        character,
-        '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{061C}'
-            | '\u{2060}'
-            | '\u{FEFF}'
     )
 }

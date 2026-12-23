@@ -284,6 +284,21 @@ pub fn reference_address(
     }
 }
 
+/// Whether an address is, to the byte, one that [`reference_address`] makes
+/// from this remote: the page of one merge request, pull request or issue of
+/// the project, and nothing after its number. Any other address on the same
+/// host holds words of whoever wrote it.
+pub fn is_own_address(remote: &str, url: &str) -> bool {
+    let number = url
+        .rsplit_once('/')
+        .and_then(|(_, last)| last.parse::<u64>().ok());
+    number.is_some_and(|number| {
+        ReferenceKind::ALL
+            .into_iter()
+            .any(|kind| reference_address(remote, kind, number).is_ok_and(|own| own == url))
+    })
+}
+
 /// The host of an address that may be opened, in lower case, with `:port`
 /// if it has one. `None` if the address is not one that may be opened, so
 /// that no host is ever read out of something the rule refuses.

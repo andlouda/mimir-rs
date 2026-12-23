@@ -1,0 +1,90 @@
+//! What an AI may do in each pane, for the page "AI" (docs/SPEC.md, "Was
+//! die KI in jedem Pane darf"; owner's decision D7).
+//!
+//! The window knows its panes, what they are called and which of them are
+//! isolated or on a server; the gate says which a seal keeps back, where
+//! simple commands run unasked and what the user allowed for a pane. The
+//! rows are put together here from both, anew whenever either changes, and
+//! nothing of them is kept. The switches at a row do what the keys and the
+//! menu of the pane do.
+
+use gpui::Context;
+use mimir_proto::PaneId;
+
+use super::Workspace;
+use crate::ai_page::{AiPageEvent, PaneReach, PaneRow};
+
+impl Workspace {
+    /// A row for every open pane, in the order of their numbers, with what
+    /// the gate said last. None where AI clients cannot connect in this
+    /// run at all.
+    pub(super) fn pane_rows(&self) -> Vec<PaneRow> {
+        let state = &self.ai_state;
+        if state.unavailable.is_some() {
+            return Vec::new();
+        }
+        let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        panes.sort_unstable();
+        panes
+            .into_iter()
+            .map(|pane| PaneRow {
+                pane: pane.0,
+                name: self.sidebar_label(pane).unwrap_or_default(),
+                host: self
+                    .pane_hosts
+                    .get(&pane)
+                    .cloned()
+                    .unwrap_or_else(|| self.host.clone()),
+                reach: if self.is_server_pane(pane) && !self.is_withheld(pane) {
+                    PaneReach::Server
+                } else if self.isolated.contains(&pane) {
+                    PaneReach::Isolated
+                } else if self.is_withheld(pane) {
+                    PaneReach::Withheld
+                } else {
+                    PaneReach::Reached
+                },
+                simple: state.simple_commands_unasked.contains(&pane.0),
+                permissions: state
+                    .pane_permissions
+                    .get(&pane.0)
+                    .cloned()
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    /// Tells the page "AI", while it is shown, what holds in the panes now:
+    /// one was opened, closed, named or isolated, or the gate said more.
+    pub(super) fn tell_pane_rows(&self, cx: &mut Context<Self>) {
+        if let Some((page, _)) = &self.ai {
+            let rows = self.pane_rows();
+            page.update(cx, |page, cx| page.set_panes(rows, cx));
+        }
+    }
+
+    /// A switch at a pane on the page "AI". `true` if this window does it;
+    /// everything else on that page goes to whoever owns the gate.
+    pub(super) fn pane_switched_on_page(
+        &mut self,
+        event: &AiPageEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match event {
+            AiPageEvent::PaneIsolationToggled(pane) => {
+                let pane = PaneId(*pane);
+                if self.panes.contains_key(&pane) {
+                    // What the user decides is no longer provisional.
+                    self.unclaimed.remove(&pane);
+                    self.set_isolated(pane, !self.isolated.contains(&pane), cx);
+                }
+                true
+            }
+            AiPageEvent::PaneSimpleToggled(pane) => {
+                self.toggle_simple_commands_of(PaneId(*pane), cx);
+                true
+            }
+            _ => false,
+        }
+    }
+}

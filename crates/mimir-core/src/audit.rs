@@ -164,6 +164,12 @@ pub const HOOK_ACTIONS: [&str; 6] = [
 /// entry names the profile of the host.
 pub const HOST_HOOK_ACTIONS: [&str; 2] =
     ["hooks_host_recommended_on", "hooks_host_recommended_off"];
+/// The word of the entry the core writes before the user removes an old host
+/// key from Mimir's own file of known hosts (`crate::known_hosts`;
+/// `docs/SPEC.md`, "Seite 'Bekannte Hosts'"). It belongs to the role
+/// [`USER`] alone, and the entry names the profile of the host: never the
+/// host, never a key.
+pub const HOST_KEY_ACTIONS: [&str; 1] = ["host_key_removed"];
 /// The words of the entries the window writes when the user set up or
 /// removed the checking hook of Mimir (`PreToolUse`, with the rules of
 /// `permissions.deny`) in a settings file of this machine
@@ -919,6 +925,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
             || (PANE_ACTIONS.contains(&tool) && entry.pane.is_some())
             || HOOK_ACTIONS.contains(&tool)
             || HOST_HOOK_ACTIONS.contains(&tool)
+            || (HOST_KEY_ACTIONS.contains(&tool) && entry.profile.is_some())
             || CHECK_ACTIONS.contains(&tool)
             || RECORD_ACTIONS.contains(&tool)
             || VAULT_ACTIONS.contains(&tool)

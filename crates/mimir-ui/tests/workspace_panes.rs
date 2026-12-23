@@ -1655,15 +1655,18 @@ fn the_user_refuses_with_a_click_or_with_the_key_for_it(cx: &mut TestAppContext)
     let mut setup = open_two(cx);
 
     let mut by_click = ask_the_user(&mut setup, 1, Tool::ClosePane { pane: 2 });
+    let_the_question_be_read(&mut setup);
     press(&mut setup, "ai-question-refuse");
     assert_eq!(answered(&mut by_click), Some(false));
     assert_eq!(question(&mut setup), None);
 
     let mut by_key = ask_the_user(&mut setup, 2, Tool::ClosePane { pane: 2 });
+    let_the_question_be_read(&mut setup);
     setup.cx.simulate_keystrokes("ctrl-shift-n");
     assert_eq!(answered(&mut by_key), Some(false));
 
     let mut allowed = ask_the_user(&mut setup, 3, Tool::ClosePane { pane: 2 });
+    let_the_question_be_read(&mut setup);
     setup.cx.simulate_keystrokes("ctrl-shift-y");
     assert_eq!(answered(&mut allowed), Some(true));
     assert_eq!(
@@ -2061,10 +2064,16 @@ fn a_simple_command_is_asked_with_its_beginning_which_the_user_can_shorten(
             .read_with(setup.cx, |workspace, _| workspace.question_word_count())
     };
     assert_eq!(count(&mut setup), 2);
+    let_the_question_be_read(&mut setup);
     press(&mut setup, "ai-question-shorten");
     assert_eq!(count(&mut setup), 1);
     // One word is the least: nothing left to shorten.
     assert!(setup.cx.debug_bounds("ai-question-shorten").is_none());
+    // The buttons moved and the answer would allow something else now: a
+    // second click right after the first is no answer.
+    press(&mut setup, "ai-question-always");
+    assert!(verdict.try_recv().is_err(), "too soon");
+    let_the_question_be_read(&mut setup);
     press(&mut setup, "ai-question-always");
     assert_eq!(verdict.try_recv().ok(), Some(Answer::CommandAlways(1)));
     assert_eq!(setup.core.take(), [], "the window only answers");
@@ -2096,6 +2105,7 @@ fn a_dangerous_command_is_asked_with_a_warning_and_nothing_lasting(cx: &mut Test
     assert!(setup.cx.debug_bounds("ai-question-pane").is_none());
     assert!(setup.cx.debug_bounds("ai-question-always").is_none());
     assert!(setup.cx.debug_bounds("ai-question-shorten").is_none());
+    let_the_question_be_read(&mut setup);
     press(&mut setup, "ai-question-allow");
     assert_eq!(verdict.try_recv().ok(), Some(Answer::Once));
 }

@@ -10,6 +10,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 pub mod control;
+pub mod hidden;
 pub mod ssh;
 
 /// Names a pane for as long as the core runs. Never reused.
@@ -77,6 +78,9 @@ impl Request {
             | Request::ReadPane { pane, .. }
             | Request::Agent { pane, .. }
             | Request::PaneRemote { pane }
+            | Request::SessionMade { pane }
+            | Request::ChangedHostKey { pane }
+            | Request::RemoveHostKey { pane, .. }
             | Request::ShellWaits { pane }
             | Request::TmuxOffer { pane }
             | Request::InstallTmux { pane }
@@ -117,6 +121,7 @@ impl Request {
             | Request::ListKeys {}
             | Request::ImportGoProfiles {}
             | Request::ImportGoKnownHosts {}
+            | Request::KnownHosts {}
             | Request::Vault {}
             | Request::SetUpVault { .. }
             | Request::UnlockVault { .. }
@@ -1612,6 +1617,13 @@ pub enum Request {
     /// `Response::SessionDirectories`. No tool of the control interface
     /// leads here.
     SessionDirectories {},
+    /// Which tmux session the pane shows and when tmux made it, as its host
+    /// says: what tells the session apart from a later one of the same name
+    /// (`docs/SPEC.md`, "Einfache Befehle ohne Frage, je Pane"). A session
+    /// that is still being made is waited for, for a few seconds. The
+    /// answer is `Response::SessionMade`. No tool of the control interface
+    /// leads here.
+    SessionMade { pane: PaneId },
     /// Ends the program of the pane and forgets the pane.
     ClosePane { pane: PaneId },
     /// Lets the pane go while its session runs on: the pane is closed, its
@@ -1787,6 +1799,31 @@ pub enum Request {
     /// version is only read, and nothing of the user's `~/.ssh` is read or
     /// written. The answer is `Response::KnownHostsImported`.
     ImportGoKnownHosts {},
+    /// The known hosts Mimir's connections use: every key of Mimir's own
+    /// file, and what the files of the user and the system, which are only
+    /// read, have for the hosts of the profiles. Read anew each time;
+    /// nothing is connected to. The answer is `Response::KnownHosts`. No
+    /// tool of the control interface leads here, nor to the next two.
+    KnownHosts {},
+    /// What is known of the host of this pane whose key has changed: the
+    /// key it sent at the last attempt and every entry that names another
+    /// for it. The answer is `Response::ChangedHostKey`.
+    ChangedHostKey { pane: PaneId },
+    /// Removes one old key from Mimir's own file of known hosts, on the
+    /// user's word in the window: the entry in `line` that holds the key
+    /// `old` for the host of the pane. `sent` is the new fingerprint the
+    /// user was shown and `typed` its end as the user read it at the host
+    /// itself. Refused, with nothing changed, if the host sent another key
+    /// at the last attempt, `typed` does not fit, or the line holds another
+    /// key by now. The entry of the log comes first. The new key is not
+    /// accepted by this: `ssh` asks about it at the next connection.
+    RemoveHostKey {
+        pane: PaneId,
+        line: u32,
+        old: crate::ssh::HostKeyFingerprint,
+        sent: crate::ssh::HostKeyFingerprint,
+        typed: String,
+    },
     /// Whether the vault of secrets can be used, and which secrets of
     /// profiles are kept in it.
     Vault {},
@@ -2177,6 +2214,16 @@ pub enum Response {
     SessionDirectories {
         directories: Vec<SessionDirectory>,
     },
+    /// The answer to `Request::SessionMade`: the name of the session the
+    /// pane shows, and when tmux made it, in seconds since 1970 by the
+    /// clock of its host. Neither for a pane without a session; no time
+    /// where the host does not say it.
+    SessionMade {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created: Option<u64>,
+    },
     Done,
     /// Nothing was sent: the text has line breaks and the program cannot
     /// tell pasted text from typed text. Ask the user, then repeat the
@@ -2364,6 +2411,35 @@ pub enum Response {
         /// of a kind OpenSSH no longer takes or does not know, a pattern
         /// in the place of a name.
         skipped: u32,
+    },
+    /// The answer to `Request::KnownHosts`.
+    KnownHosts {
+        /// Where Mimir's own file is or would be; missing if this run has
+        /// none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own_file: Option<String>,
+        /// Every key in it, in the order of the file.
+        own: Vec<crate::ssh::KnownHostKey>,
+        /// How many of its lines say something Mimir reads no key from.
+        other_lines: u32,
+        /// What the files of the user and the system have for the hosts of
+        /// the profiles.
+        others: Vec<crate::ssh::KnownHostKey>,
+        /// The hosts for which it could not be said which files `ssh`
+        /// reads, and the files that could not be read.
+        unread: Vec<String>,
+    },
+    /// The answer to `Request::ChangedHostKey`.
+    ChangedHostKey {
+        /// The host as `ssh` looks it up.
+        host: String,
+        /// The key it sent at the last attempt.
+        sent: crate::ssh::HostKeyFingerprint,
+        /// Every entry that names another key for it.
+        old: Vec<crate::ssh::KnownHostKey>,
+        /// False if a file `ssh` reads could not be named or read: there
+        /// may be more entries.
+        complete: bool,
     },
     /// A connection of the profile to be tested stands already: nothing
     /// was opened and nobody logged in.

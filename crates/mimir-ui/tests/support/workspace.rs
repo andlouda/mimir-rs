@@ -123,6 +123,11 @@ struct FakeCore {
     /// What the core says about the known hosts of the old Mimir; without
     /// a word it says nothing that is an answer.
     old_known_hosts: RefCell<Option<Response>>,
+    /// What the core says of the known hosts, of a host whose key changed,
+    /// and to the wish to remove an old key.
+    known_hosts: RefCell<Option<Response>>,
+    changed_key: RefCell<Option<Response>>,
+    removed_key: RefCell<Option<Response>>,
     /// Whether a connection of the profile to be tested stands already.
     connection_stands: Cell<bool>,
     /// The agent the core finds in a pane, by the number of the pane.
@@ -344,6 +349,13 @@ impl CoreClient for FakeCore {
                 .borrow()
                 .clone()
                 .unwrap_or(Response::Done),
+            Request::KnownHosts {} => self.known_hosts.borrow().clone().unwrap_or(Response::Done),
+            Request::ChangedHostKey { .. } => {
+                self.changed_key.borrow().clone().unwrap_or(Response::Done)
+            }
+            Request::RemoveHostKey { .. } => {
+                self.removed_key.borrow().clone().unwrap_or(Response::Done)
+            }
             // A key on a hardware key is made in a pane of its own; a test
             // of a connection has one too.
             Request::OpenPane { .. }
@@ -1904,6 +1916,18 @@ fn ask_the_user(setup: &mut Setup, id: u64, tool: Tool) -> Verdict {
         });
     setup.cx.run_until_parked();
     verdict
+}
+
+/// Lets the question that stands be seen for as long as it takes no answer:
+/// in the active window, by the window's clock.
+fn let_the_question_be_read(setup: &mut Setup) {
+    setup.cx.update(|window, _| window.activate_window());
+    setup.cx.run_until_parked();
+    setup
+        .cx
+        .executor()
+        .advance_clock(mimir_ui::workspace::ANSWER_REST);
+    setup.cx.run_until_parked();
 }
 
 /// What the window asks right now, in words.

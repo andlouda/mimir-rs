@@ -1968,6 +1968,29 @@ fn an_agent_says_how_many_subagents_it_runs_and_what_it_waits_for() {
 }
 
 #[test]
+fn when_a_session_was_made_is_asked_by_its_pane_and_told_only_where_known() {
+    let asked = request(json!({"type": "session_made", "pane": 3}));
+    assert_eq!(asked, Request::SessionMade { pane: PaneId(3) });
+    // Whoever lets requests in from outside the window refuses it for an
+    // isolated pane.
+    assert_eq!(asked.pane(), Some(PaneId(3)));
+    assert_eq!(
+        as_json(&Response::SessionMade {
+            session: Some("pane-3".into()),
+            created: Some(1_766_000_000),
+        }),
+        json!({"type": "session_made", "session": "pane-3", "created": 1_766_000_000u64})
+    );
+    assert_eq!(
+        as_json(&Response::SessionMade {
+            session: None,
+            created: None,
+        }),
+        json!({"type": "session_made"})
+    );
+}
+
+#[test]
 fn the_sessions_on_a_host_are_described_for_the_window_alone() {
     use mimir_proto::SessionOnHost;
     const PROFILE: &str = "0123456789abcdef0123456789abcdef";

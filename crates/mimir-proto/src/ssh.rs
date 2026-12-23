@@ -665,6 +665,43 @@ impl HostKeyFingerprint {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// How many characters of the end the user types to say that the
+    /// fingerprint is the one read at the host itself.
+    pub const CHECKED: usize = 8;
+
+    /// Whether what the user typed is the end of this fingerprint, at
+    /// least its last [`Self::CHECKED`] characters. Blanks around it fall
+    /// away; capital and small letters are different.
+    pub fn is_confirmed_by(&self, typed: &str) -> bool {
+        let typed = typed.trim();
+        typed.len() >= Self::CHECKED && self.0.ends_with(typed)
+    }
+}
+
+/// A host key in a file of known hosts, as the page "Known hosts" lists it
+/// (`docs/SPEC.md`, "Seite 'Bekannte Hosts' und ein geänderter
+/// Host-Schlüssel"). Everything in it but the fingerprint is text from a
+/// file: data. For the window alone; no tool of the control interface is
+/// told any of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KnownHostKey {
+    pub file: String,
+    /// The file is Mimir's own; every other one Mimir only reads.
+    pub own: bool,
+    /// The line in the file, counted from 1.
+    pub line: u32,
+    /// The names as the line has them; empty for a hashed one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// The host the line was found for, as `ssh` looks it up (`host`, or
+    /// `[host]:port`); missing where the whole file is listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// The kind of the key, as the line has it (`ssh-ed25519`).
+    pub kind: String,
+    pub fingerprint: HostKeyFingerprint,
 }
 
 impl TryFrom<String> for HostKeyFingerprint {

@@ -10,9 +10,10 @@
 //! overview, and a line at the bottom of the window when it changes.
 //!
 //! The window does not ask where the gate would refuse anyway: for an
-//! isolated pane, and for a pane on an SSH host while the developer mode
-//! with its switch SSH is off. It says why instead. The gate checks both
-//! itself all the same.
+//! isolated pane, while the vault is there and not open (the switch is an
+//! entry with a seal, owner's decision D7), and for a pane on an SSH host
+//! while the developer mode with its switch SSH is off. It says why
+//! instead. The gate checks all of it itself all the same.
 
 use gpui::Context;
 use mimir_core::access::PaneSite;
@@ -49,6 +50,17 @@ impl Workspace {
         let on = !self.simple_commands_unasked(pane);
         if on && self.isolated.contains(&pane) {
             self.note = Some(t!("notice.simple_isolated", pane = pane.0).into_owned());
+            cx.notify();
+            return;
+        }
+        // The switch counts only with its seal: without the open vault it
+        // could not get one.
+        let waits = self
+            .ai_state
+            .seals
+            .is_some_and(mimir_core::seal::SealState::waits_for_vault);
+        if on && waits {
+            self.note = Some(t!("notice.simple_needs_vault", pane = pane.0).into_owned());
             cx.notify();
             return;
         }

@@ -13,10 +13,12 @@ use std::time::Duration;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use mimir_core::known_hosts::{
-    import_file, merge, merge_against, ImportError, Report, MAX_FILE_BYTES,
+    every_key, import_file, keys_for, lookup_name, merge, merge_against, remove_key, without_key,
+    ImportError, RemoveError, Report, MAX_FILE_BYTES,
 };
 use mimir_core::ssh::SshClient;
 use mimir_core::{Core, CoreOptions};
+use mimir_proto::ssh::{HostKeyFingerprint, SshProfile};
 use mimir_proto::{ErrorCode, Request, Response};
 use tokio::time::timeout;
 
@@ -465,6 +467,256 @@ async fn the_core_takes_over_the_known_hosts_into_its_own_file_and_says_what_it_
             .count(),
         2
     );
+    timeout(PATIENCE, core.stop()).await.unwrap();
+}
+
+// Looking at the known hosts, and removing one old key from Mimir's own
+// file (docs/SPEC.md, "Seite 'Bekannte Hosts' und ein geänderter
+// Host-Schlüssel"; owner's decision D12).
+
+/// The fingerprint of a key of these tests, as the listing gives it.
+fn print_of(key: &str) -> HostKeyFingerprint {
+    let (keys, _) = every_key(&format!("h ssh-ed25519 {key}\n"));
+    keys[0].fingerprint.clone()
+}
+
+#[test]
+fn a_fingerprint_is_the_one_ssh_keygen_gives() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("key.pub");
+    std::fs::write(&file, format!("ssh-ed25519 {}\n", ed25519(9))).unwrap();
+    let Ok(listed) = std::process::Command::new("ssh-keygen")
+        .args(["-E", "sha256", "-lf"])
+        .arg(&file)
+        .output()
+    else {
+        return;
+    };
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert!(listed.contains(print_of(&ed25519(9)).as_str()), "{listed}");
+}
+
+#[test]
+fn every_key_is_listed_with_its_line_and_what_is_none_is_counted() {
+    let text = format!(
+        "# a comment\n\
+         \n\
+         a.example,[b.example]:2222 ssh-ed25519 {} a comment\n\
+         {} ecdsa-sha2-nistp256 {}\n\
+         @cert-authority *.example ssh-ed25519 {}\n\
+         broken ssh-ed25519 AAAA=\n",
+        ed25519(1),
+        hashed("c.example", 7),
+        ecdsa(2),
+        ed25519(3),
+    );
+
+    let (keys, others) = every_key(&text);
+
+    assert_eq!(others, 2, "the authority and the broken line");
+    let told: Vec<(u32, Vec<String>, &str)> = keys
+        .iter()
+        .map(|key| (key.line, key.names.clone(), key.kind.as_str()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (
+                3,
+                vec!["a.example".to_owned(), "[b.example]:2222".to_owned()],
+                "ssh-ed25519"
+            ),
+            (4, Vec::new(), "ecdsa-sha2-nistp256"),
+        ]
+    );
+    // For one host: by its name, by its hash, by a pattern, and never for
+    // another port.
+    let lines =
+        |name: &str| -> Vec<u32> { keys_for(&text, name).iter().map(|key| key.line).collect() };
+    assert_eq!(lines("[b.example]:2222"), [3]);
+    assert_eq!(lines("b.example"), Vec::<u32>::new());
+    assert_eq!(lines("c.example"), [4]);
+}
+
+#[test]
+fn the_name_ssh_looks_a_host_up_by_comes_from_its_own_settings() {
+    let dump = |more: &str| format!("user dev\nhostname Build.Example\nport 22\n{more}");
+    assert_eq!(lookup_name(&dump("")).as_deref(), Some("build.example"));
+    assert_eq!(
+        lookup_name("hostname 10.0.0.5\nport 2222\n").as_deref(),
+        Some("[10.0.0.5]:2222")
+    );
+    assert_eq!(
+        lookup_name(&dump("hostkeyalias vm\n")).as_deref(),
+        Some("vm")
+    );
+    assert_eq!(
+        lookup_name(&dump("hostkeyalias none\n")).as_deref(),
+        Some("build.example")
+    );
+    // What is no name of a host is none.
+    assert_eq!(lookup_name("hostname a,b\nport 22\n"), None);
+    assert_eq!(lookup_name("hostname a\n"), None);
+}
+
+#[test]
+fn one_name_of_one_line_goes_and_every_other_byte_stays() {
+    let (old, other) = (ed25519(1), ed25519(2));
+    let text = format!(
+        "# mine\r\n  a.example,B.example\tssh-ed25519 {old} note\r\na.example ssh-ed25519 {other}\n\
+         {} ssh-ed25519 {old}",
+        hashed("a.example", 4)
+    );
+
+    // Its line names another host too: only the name goes, whatever its
+    // capitals.
+    assert_eq!(
+        without_key(&text, "b.example", 2, &print_of(&old)).unwrap(),
+        text.replacen("a.example,B.example", "a.example", 1)
+    );
+    // The only name of its line: the line goes, and no other of the host.
+    let left = without_key(&text, "a.example", 3, &print_of(&other)).unwrap();
+    assert_eq!(
+        left,
+        text.replacen(&format!("a.example ssh-ed25519 {other}\n"), "", 1)
+    );
+    // A hashed line has one name; the last line has no line break.
+    let left = without_key(&text, "a.example", 4, &print_of(&old)).unwrap();
+    assert!(text.starts_with(&left) && !left.contains("|1|"), "{left}");
+}
+
+#[test]
+fn a_line_that_is_not_as_shown_is_not_touched() {
+    let (old, other) = (ed25519(1), ed25519(2));
+    let text = format!(
+        "a.example ssh-ed25519 {old}\n*.example ssh-ed25519 {old}\n\
+         a.example,!b.example ssh-ed25519 {old}\n@revoked a.example ssh-ed25519 {old}\n"
+    );
+    let shown = print_of(&old);
+    let refused = |name: &str, line: u32, shown: &HostKeyFingerprint| {
+        without_key(&text, name, line, shown).unwrap_err()
+    };
+    // Another key than shown, another host, another line, no line.
+    assert_eq!(
+        refused("a.example", 1, &print_of(&other)),
+        RemoveError::NotAsShown
+    );
+    assert_eq!(refused("b.other", 1, &shown), RemoveError::NotAsShown);
+    assert_eq!(refused("a.example", 4, &shown), RemoveError::NotAsShown);
+    assert_eq!(refused("a.example", 9, &shown), RemoveError::NotAsShown);
+    assert_eq!(refused("a.example", 0, &shown), RemoveError::NotAsShown);
+    // Patterns and exclusions were written by hand and mean more hosts.
+    assert_eq!(refused("a.example", 2, &shown), RemoveError::Pattern);
+    assert_eq!(refused("a.example", 3, &shown), RemoveError::Pattern);
+}
+
+#[test]
+fn a_removal_is_logged_first_and_leaves_a_file_for_the_user_alone() {
+    let files = Files::new(b"");
+    let own = files.own();
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    let text = format!(
+        "a.example ssh-ed25519 {}\nb.example ssh-ed25519 {}\n",
+        ed25519(1),
+        ed25519(2)
+    );
+    std::fs::write(&own, &text).unwrap();
+    let shown = print_of(&ed25519(1));
+
+    // Without its entry in the log nothing goes.
+    assert_eq!(
+        remove_key(&own, "a.example", 1, &shown, || false),
+        Err(RemoveError::NotLogged)
+    );
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), text);
+    // One that is refused is not logged.
+    let refused = remove_key(&own, "a.example", 2, &shown, || panic!("not logged"));
+    assert_eq!(refused, Err(RemoveError::NotAsShown));
+
+    // When the entry is written, the file is still as it was.
+    let before = || std::fs::read_to_string(&own).unwrap() == text;
+    assert_eq!(remove_key(&own, "a.example", 1, &shown, before), Ok(()));
+    assert_eq!(
+        std::fs::read_to_string(&own).unwrap(),
+        format!("b.example ssh-ed25519 {}\n", ed25519(2))
+    );
+    let mode = std::fs::metadata(&own).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // A second time there is nothing of the kind.
+    assert_eq!(
+        remove_key(&own, "a.example", 1, &shown, || true),
+        Err(RemoveError::NotAsShown)
+    );
+    let missing = files.directory.path().join("nothing");
+    assert_eq!(
+        remove_key(&missing, "a.example", 1, &shown, || true),
+        Err(RemoveError::NotAsShown)
+    );
+    assert!(!missing.exists());
+}
+
+#[tokio::test]
+async fn the_core_lists_its_own_file_and_what_the_others_say_for_the_hosts_of_the_profiles() {
+    let files = Files::new(b"");
+    let data = files.directory.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let own = files.own();
+    let own_text = format!("old.example ssh-ed25519 {}\n", ed25519(1));
+    std::fs::write(&own, &own_text).unwrap();
+    // The file of the user in these tests (`core_with`).
+    let users = data.with_file_name("users_known_hosts");
+    let users_text = format!(
+        "[build.example]:2222 ssh-ed25519 {}\nelsewhere.example ssh-ed25519 {}\n",
+        ed25519(2),
+        ed25519(3)
+    );
+    std::fs::write(&users, &users_text).unwrap();
+    let core = core_with(&data, None, Some(&own));
+    let profile = Box::new(SshProfile {
+        host: "build.example".to_owned(),
+        port: 2222,
+        user: "dev".to_owned(),
+        purpose: Some(mimir_proto::ssh::SshPurpose::AgentHost),
+        ..SshProfile::default()
+    });
+    let saved = core.request(Request::SaveProfile { profile }).await;
+    assert!(matches!(saved, Response::ProfileSaved { .. }), "{saved:?}");
+
+    let answer = timeout(PATIENCE, core.request(Request::KnownHosts {}))
+        .await
+        .unwrap();
+
+    let Response::KnownHosts {
+        own_file,
+        own: own_keys,
+        others,
+        unread,
+        ..
+    } = answer
+    else {
+        panic!("no known hosts: {answer:?}");
+    };
+    assert_eq!(own_file.as_deref(), own.to_str());
+    assert_eq!(own_keys.len(), 1);
+    assert!(own_keys[0].own && own_keys[0].names == ["old.example"]);
+    // Of the other file only what it says for the host of the profile, and
+    // named as not Mimir's.
+    assert_eq!(others.len(), 1, "{others:?}");
+    assert!(!others[0].own);
+    assert_eq!(others[0].file, users.to_string_lossy());
+    assert_eq!(others[0].host.as_deref(), Some("[build.example]:2222"));
+    assert_eq!(others[0].fingerprint, print_of(&ed25519(2)));
+    assert_eq!(unread, Vec::<String>::new());
+    // Looking changes nothing.
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), own_text);
+    assert_eq!(std::fs::read_to_string(&users).unwrap(), users_text);
+    // Without a pane whose host sent another key there is none to tell of.
+    let none = core
+        .request(Request::ChangedHostKey {
+            pane: mimir_proto::PaneId(1),
+        })
+        .await;
+    assert!(matches!(none, Response::Error { .. }), "{none:?}");
     timeout(PATIENCE, core.stop()).await.unwrap();
 }
 

@@ -1044,6 +1044,7 @@ fn the_question_for_a_name_shows_the_pane_the_old_and_the_new_name_and_two_answe
     assert!(setup.cx.debug_bounds("ai-question-refuse").is_some());
     assert!(setup.cx.debug_bounds("ai-question-pane").is_none());
     assert!(setup.cx.debug_bounds("ai-question-always").is_none());
+    let_the_question_be_read(&mut setup);
     press(&mut setup, "ai-question-allow");
     assert_eq!(verdict.try_recv().ok(), Some(Answer::Once));
 
@@ -1084,21 +1085,152 @@ fn what_the_user_types_while_a_question_stands_is_no_answer(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn a_long_text_is_cut_and_the_question_says_how_much_there_is(cx: &mut TestAppContext) {
+fn a_long_text_stands_whole_in_the_question_which_says_how_much_there_is(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     let tool = Tool::WriteText {
         pane: 1,
-        text: format!("{}\n", "x".repeat(5000)),
+        text: format!("echo hello\n{}\nrm -rf notes\n", "x".repeat(5000)),
     };
 
     let _verdict = ask_the_user(&mut setup, 1, tool);
 
     let asked = question(&mut setup).expect("the window asks");
-    assert!(asked.chars().count() < 800, "{}", asked.chars().count());
+    // What stands far behind the beginning runs as well.
+    let whole = format!("echo hello⏎{}⏎rm -rf notes⏎", "x".repeat(5000));
+    assert!(asked.contains(&whole), "{asked}");
     assert!(
-        asked.contains("5001"),
-        "it says how many characters: {asked}"
+        asked.contains("5025 characters in 3 lines"),
+        "it says how long it is: {asked}"
     );
+}
+
+#[gpui::test]
+fn a_command_is_shown_last_with_what_hides_in_it_written_out(cx: &mut TestAppContext) {
+    use mimir_core::access::{Check, Offer};
+    use mimir_core::command::Danger;
+    let mut setup = open_two(cx);
+    let check = Check {
+        dangers: vec![Danger::Remove],
+        ..Check::default()
+    };
+    let command = "echo \u{202e}olleh\u{200b}\u{e0041}\u{ad} Refuse?";
+    let _verdict = ask_with_check(
+        &mut setup,
+        1,
+        Tool::RunCommand {
+            pane: 1,
+            command: command.to_owned(),
+        },
+        check,
+        Offer::Once,
+    );
+    let _other = ask_the_user(&mut setup, 2, Tool::ClosePane { pane: 2 });
+
+    let asked = question(&mut setup).expect("the window asks");
+    let shown = "echo \\u{202e}olleh\\u{200b}\\u{e0041}\\u{ad} Refuse?";
+    // Nothing of Mimir's follows what the client wrote: neither the
+    // warning nor how many wait could be pushed out of sight or imitated.
+    assert!(asked.ends_with(shown), "{asked}");
+    assert!(asked.contains("Warning"), "{asked}");
+    assert!(asked.contains("1 more wait"), "{asked}");
+    assert!(asked.contains("characters in one line"), "{asked}");
+    assert!(
+        !asked.chars().any(mimir_proto::hidden::is_hidden),
+        "{asked:?}"
+    );
+}
+
+#[gpui::test]
+fn a_question_that_has_just_come_up_takes_neither_a_click_nor_a_key(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let mut first = ask_the_user(&mut setup, 1, Tool::SendEnter { pane: 1 });
+    let mut second = ask_the_user(&mut setup, 2, Tool::ClosePane { pane: 2 });
+
+    // Not seen yet: the window is not the active one.
+    press(&mut setup, "ai-question-allow");
+    assert_eq!(answered(&mut first), None);
+
+    // Seen, but only just.
+    setup.cx.update(|window, _| window.activate_window());
+    setup.cx.run_until_parked();
+    press(&mut setup, "ai-question-allow");
+    setup.cx.simulate_keystrokes("ctrl-shift-y");
+    setup.cx.simulate_keystrokes("ctrl-shift-n");
+    let almost = mimir_ui::workspace::ANSWER_REST - std::time::Duration::from_millis(1);
+    setup.cx.executor().advance_clock(almost);
+    setup.cx.run_until_parked();
+    press(&mut setup, "ai-question-allow");
+    assert_eq!(answered(&mut first), None);
+
+    // Read: it takes the answer. The second click of a double click, and a
+    // key pressed twice, fall on the next question, which takes none yet.
+    setup
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(1));
+    setup.cx.run_until_parked();
+    press(&mut setup, "ai-question-allow");
+    assert_eq!(answered(&mut first), Some(true));
+    press(&mut setup, "ai-question-allow");
+    setup.cx.simulate_keystrokes("ctrl-shift-y");
+    assert_eq!(answered(&mut second), None);
+    assert!(question(&mut setup).is_some(), "the second still stands");
+
+    let_the_question_be_read(&mut setup);
+    setup.cx.simulate_keystrokes("ctrl-shift-y");
+    assert_eq!(answered(&mut second), Some(true));
+}
+
+#[gpui::test]
+fn an_answer_to_a_question_that_is_gone_does_not_answer_the_next(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let _first = ask_the_user(&mut setup, 1, Tool::SendEnter { pane: 1 });
+    let mut second = ask_the_user(&mut setup, 2, Tool::ClosePane { pane: 2 });
+    let_the_question_be_read(&mut setup);
+    let place = setup
+        .cx
+        .debug_bounds("ai-question-allow")
+        .expect("the first question is drawn");
+
+    // The gate takes the first back, and the second comes to the front, all
+    // before the window is drawn again: the user still sees the first.
+    let workspace = setup.workspace.clone();
+    setup.cx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.handle_ask(Ask::Withdraw { id: 1 }, window, cx)
+        });
+        window.dispatch_event(
+            PlatformInput::MouseDown(gpui::MouseDownEvent {
+                button: MouseButton::Left,
+                position: place.center(),
+                modifiers: Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+    });
+    setup.cx.run_until_parked();
+
+    assert_eq!(answered(&mut second), None);
+    let asked = question(&mut setup).expect("the second question stands");
+    assert!(asked.contains("close pane 2"), "{asked}");
+
+    // It is the number of the question that decides, not only the pause:
+    // the second takes answers by now, and still none meant for the first.
+    let_the_question_be_read(&mut setup);
+    let answer = |setup: &mut Setup, id: u64| {
+        setup
+            .workspace
+            .update_in(setup.cx, |workspace, window, cx| {
+                workspace.answer_question(id, mimir_core::access::Verdict::Once, window, cx)
+            });
+        setup.cx.run_until_parked();
+    };
+    answer(&mut setup, 1);
+    assert_eq!(answered(&mut second), None);
+    answer(&mut setup, 2);
+    assert_eq!(answered(&mut second), Some(true));
 }
 
 #[gpui::test]
@@ -1137,12 +1269,14 @@ fn questions_wait_in_line_and_each_gets_its_own_answer(cx: &mut TestAppContext) 
     // One question at a time; the count says that more wait.
     let asked = question(&mut setup).expect("the window asks");
     assert!(asked.contains("Enter"), "{asked}");
+    let_the_question_be_read(&mut setup);
     press(&mut setup, "ai-question-refuse");
 
     assert_eq!(answered(&mut first), Some(false));
     assert_eq!(answered(&mut second), None);
     let asked = question(&mut setup).expect("the second question");
     assert!(!asked.contains("Enter"), "{asked}");
+    let_the_question_be_read(&mut setup);
     press(&mut setup, "ai-question-allow");
     assert_eq!(answered(&mut second), Some(true));
     assert_eq!(question(&mut setup), None);
@@ -4197,4 +4331,145 @@ fn the_question_about_other_keys_is_answered_in_the_pane_and_the_test_names_the_
         said.contains(&mimir_ui::connect_failure::accepted_words(&key, "en")),
         "{said}"
     );
+}
+
+// What an AI may do in each pane (docs/SPEC.md, "Was die KI in jedem Pane
+// darf"), and how long the switch of a pane is kept (owner's decision D7).
+
+fn pane_rows_of(setup: &mut Setup) -> Vec<(u64, mimir_ui::ai_page::PaneReach, bool)> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.ai_page().map_or_else(Vec::new, |page| {
+            page.read(cx)
+                .panes()
+                .iter()
+                .map(|row| (row.pane, row.reach, row.simple))
+                .collect()
+        })
+    })
+}
+
+#[gpui::test]
+fn the_page_about_ai_lists_the_panes_and_its_switches_do_what_the_keys_do(cx: &mut TestAppContext) {
+    use mimir_core::access::{DeveloperMode, PaneSite};
+    use mimir_ui::ai_page::PaneReach;
+    let mut setup = open_two(cx);
+    gate_says(&mut setup, &[2], DeveloperMode::default());
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    // The page is long; the window is made tall enough for all of it.
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+    assert_eq!(
+        pane_rows_of(&mut setup),
+        [
+            (1, PaneReach::Reached, false),
+            (2, PaneReach::Reached, true)
+        ]
+    );
+    let events = told(&mut setup);
+
+    // The window isolates it itself and tells the gate; the row follows.
+    press(&mut setup, "ai-pane-1-isolated");
+    assert_eq!(isolated(&mut setup), [1]);
+    assert_eq!(pane_rows_of(&mut setup)[0].1, PaneReach::Isolated);
+    // The other switch only asks the gate, as the key does.
+    press(&mut setup, "ai-pane-2-simple");
+    assert_eq!(
+        *events.borrow(),
+        [
+            WorkspaceEvent::Isolated {
+                pane: PaneId(1),
+                isolated: true,
+            },
+            simple_commands_asked(2, false, PaneSite::Local),
+        ]
+    );
+    assert!(pane_rows_of(&mut setup)[1].2, "until the gate says it");
+    gate_says(&mut setup, &[], DeveloperMode::default());
+    assert!(!pane_rows_of(&mut setup)[1].2);
+
+    // A pane that is gone is listed no longer.
+    setup.event(Event::PaneClosed { pane: PaneId(1) });
+    assert_eq!(pane_rows_of(&mut setup).len(), 1);
+}
+
+#[gpui::test]
+fn a_locked_vault_is_said_where_simple_commands_would_be_switched_on(cx: &mut TestAppContext) {
+    use mimir_ui::workspace::ToggleSimpleCommands;
+    let mut setup = open_two(cx);
+    let locked = mimir_ui::ai_page::AiState {
+        seals: Some(mimir_core::seal::SealState::Locked),
+        ..access_on()
+    };
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_ai_state(locked, 1_766_160_000_000, cx)
+    });
+    let events = told(&mut setup);
+
+    setup.cx.dispatch_action(ToggleSimpleCommands);
+
+    assert_eq!(*events.borrow(), [], "the gate would refuse it");
+    let said = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| {
+            workspace.notice().map(str::to_owned)
+        })
+        .expect("the window says why");
+    assert!(said.contains("vault"), "{said}");
+}
+
+#[gpui::test]
+fn the_window_says_which_session_a_pane_shows_and_when_it_left_it(cx: &mut TestAppContext) {
+    let mut setup = open_with_sessions(cx, &["pane-1"], false);
+    setup.announce(1);
+    let events = told(&mut setup);
+
+    setup.cx.dispatch_action(SplitRight);
+    setup.cx.run_until_parked();
+    let pane = setup.core.panes_opened.get();
+    setup.announce(pane);
+
+    let shown: Vec<WorkspaceEvent> = events
+        .borrow()
+        .iter()
+        .filter(|event| matches!(event, WorkspaceEvent::SessionShown { .. }))
+        .cloned()
+        .collect();
+    let [WorkspaceEvent::SessionShown {
+        pane: PaneId(told_pane),
+        profile: None,
+        session,
+    }] = shown.as_slice()
+    else {
+        panic!("one session is told: {shown:?}");
+    };
+    assert_eq!(*told_pane, pane);
+    assert_ne!(session, "pane-1");
+
+    // The pane is closed for good: what was switched for it ends.
+    setup.event(Event::PaneClosed { pane: PaneId(pane) });
+    assert!(events.borrow().contains(&WorkspaceEvent::SessionLeft {
+        pane: PaneId(pane),
+        profile: None,
+        session: session.clone(),
+    }));
+}
+
+/// Seen in the built program on 23 December 2026, under an X server without
+/// a window manager: no window is ever called the active one there, and the
+/// question took no answer at all until its time was over. A key or a click
+/// in the window shows that the user is there: the first starts the time,
+/// and after it the question takes an answer.
+#[gpui::test]
+fn a_question_is_answered_where_no_window_is_ever_called_active(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let mut asked = ask_the_user(&mut setup, 1, Tool::SendEnter { pane: 1 });
+    setup.cx.simulate_keystrokes("ctrl-shift-y");
+    assert_eq!(answered(&mut asked), None, "the first try only starts it");
+    setup
+        .cx
+        .executor()
+        .advance_clock(mimir_ui::workspace::ANSWER_REST);
+    setup.cx.run_until_parked();
+    assert_eq!(answered(&mut asked), None, "nothing answers by itself");
+    setup.cx.simulate_keystrokes("ctrl-shift-y");
+    assert_eq!(answered(&mut asked), Some(true));
 }

@@ -3504,6 +3504,7 @@ dependencies = [
 name = "mimir-agents"
 version = "0.1.0"
 dependencies = [
+ "mimir-proto",
  "serde",
  "serde_json",
  "tempfile",
@@ -3561,6 +3562,7 @@ name = "mimir-term"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "mimir-proto",
 ]
 
 [[package]]

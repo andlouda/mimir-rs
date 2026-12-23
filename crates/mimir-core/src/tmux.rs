@@ -1606,7 +1606,7 @@ fn keep(text: &mut Vec<u8>, bytes: &[u8]) {
 /// What tmux said, as one line that is safe to show.
 fn one_line(text: &[u8]) -> String {
     String::from_utf8_lossy(text)
-        .split(char::is_control)
+        .split(mimir_proto::hidden::is_hidden)
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()

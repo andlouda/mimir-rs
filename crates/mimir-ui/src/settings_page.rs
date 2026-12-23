@@ -265,6 +265,9 @@ pub enum PlaceKind {
     DangerPatterns,
     /// Whether the developer mode of AI access is on, as one entry.
     DeveloperMode,
+    /// The switches "simple commands without a question" of panes, one
+    /// entry for each session that has it on.
+    PaneSwitches,
     /// Which rights entries wait for a confirmation since a vault ended.
     AwaitsConfirmation,
     /// The level of the record of the agents for this machine, as one
@@ -304,7 +307,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 35] = [
+    pub const ALL: [PlaceKind; 36] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -332,6 +335,7 @@ impl PlaceKind {
         PlaceKind::ApprovalRules,
         PlaceKind::DangerPatterns,
         PlaceKind::DeveloperMode,
+        PlaceKind::PaneSwitches,
         PlaceKind::AwaitsConfirmation,
         PlaceKind::RecordLevel,
         PlaceKind::HookLog,
@@ -371,6 +375,7 @@ impl PlaceKind {
             | PlaceKind::ApprovalRules
             | PlaceKind::DangerPatterns
             | PlaceKind::DeveloperMode
+            | PlaceKind::PaneSwitches
             | PlaceKind::AwaitsConfirmation
             | PlaceKind::RecordLevel
             | PlaceKind::HookLog
@@ -461,6 +466,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::ApprovalRules => "settings.place_approval_rules",
         PlaceKind::DangerPatterns => "settings.place_danger_patterns",
         PlaceKind::DeveloperMode => "settings.place_developer_mode",
+        PlaceKind::PaneSwitches => "settings.place_pane_switches",
         PlaceKind::AwaitsConfirmation => "settings.place_awaits_confirmation",
         PlaceKind::RecordLevel => "settings.place_record_level",
         PlaceKind::HookLog => "settings.place_hook_log",

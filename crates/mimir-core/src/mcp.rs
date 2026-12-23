@@ -254,6 +254,11 @@ const ACCESS_NOTE: &str = "The levels as the user has switched them now; they ma
     commands of run_command run without a question; only the user can switch it. write_text with a line break and send_key with escape, ctrl_c or \
     ctrl_d need level 4.";
 
+const PANE_RIGHTS_NOTE: &str = "As the user has switched it now; it may change at any moment, and \
+    only the user can change it. Which permissions the user gave is not told. Isolated panes are \
+    not listed and no agent can reach them. The levels hold for every pane: current_access says \
+    them.";
+
 /// What `changed` of a tool that has nothing to return can say, as
 /// `Change` names it on the wire.
 const CHANGE_WORDS: [&str; 33] = [
@@ -1087,7 +1092,9 @@ where
                 let sentence = match code {
                     RefusalCode::Disabled => SWITCHED_OFF,
                     RefusalCode::Protocol => OTHER_VERSION,
-                    RefusalCode::Busy => "Mimir serves as many agents as it takes at the moment.",
+                    RefusalCode::Busy | RefusalCode::RateLimited => {
+                        "Mimir serves as many agents as it takes at the moment."
+                    }
                     _ => "Mimir does not admit this agent.",
                 };
                 Err(with_message(sentence, &message))
@@ -1139,6 +1146,7 @@ where
             | ServerMessage::Waited { id: answered, .. }
             | ServerMessage::Record { id: answered, .. }
             | ServerMessage::Access { id: answered, .. }
+            | ServerMessage::PaneRights { id: answered, .. }
             | ServerMessage::Forwards { id: answered, .. } => *answered == id,
             ServerMessage::Refused { id: answered, .. } => {
                 answered.is_none_or(|answered| answered == id)
@@ -1335,7 +1343,7 @@ fn new_pane_name() -> Value {
 /// One call of every tool, in the order of `Tool::NAMES`; the arguments do
 /// not matter. What is said about a tool is said by matching on it, so a
 /// new tool does not compile until it is described.
-fn samples() -> [Tool; 48] {
+fn samples() -> [Tool; 49] {
     [
         Tool::ListPanes {},
         Tool::ReadPane {
@@ -1469,6 +1477,7 @@ fn samples() -> [Tool; 48] {
             beside: 1,
             side: PaneSide::Right,
         },
+        Tool::ListPaneRights {},
     ]
 }
 
@@ -1560,6 +1569,7 @@ fn title(tool: &Tool) -> &'static str {
         Tool::ResizeSplit { .. } => "Move the border of a pane",
         Tool::SetWidth { .. } => "Set the width of the sidebar or the agent panel",
         Tool::MovePane { .. } => "Move a pane beside another one",
+        Tool::ListPaneRights {} => "Tell what a client may do in each pane",
     }
 }
 
@@ -1670,9 +1680,10 @@ fn description(tool: &Tool) -> String {
         }
         Tool::OpenLink { .. } => {
             "Opens an address (http or https, plain form, at most 2048 bytes) in the user's \
-             browser, which is logged in. On a host that is not known the user is asked in \
-             Mimir's window, who may allow it once, always for that host, or refuse; the \
-             address is then shown to them whole. At most five addresses a minute are opened \
+             browser, which is logged in. The user is asked in Mimir's window and may allow it \
+             once, always for that host, or refuse; the address is then shown to them whole. \
+             Nobody is asked where the user allowed the host always, or for the page of a \
+             merge request, pull request or issue of a pane's project. At most five addresses a minute are opened \
              for you, and each one is in the audit log"
         }
         Tool::RunCommand { .. } => {
@@ -1845,6 +1856,13 @@ fn description(tool: &Tool) -> String {
             "Moves a pane to the left of, the right of, above or below another pane, as \
              dragging its header does; both stay open and nothing runs or ends"
         }
+        Tool::ListPaneRights {} => {
+            "Says for each pane whether the user lets simple commands of run_command run there \
+             without a question, and how many permissions the user gave for that pane alone; \
+             which ones is not told. Isolated panes are not listed, only counted, as in \
+             list_panes. The levels hold for every pane alike: current_access says them. It \
+             switches nothing: only the user does, in Mimir's window"
+        }
     };
     let confirmed = " The user confirms each such action in Mimir's window.";
     let beyond = " What the program in the pane then does, on this machine or on another, is \
@@ -1897,6 +1915,7 @@ fn hints(tool: &Tool) -> (bool, bool, bool) {
         | Tool::WaitFor { .. }
         | Tool::ReadRecord { .. }
         | Tool::CurrentAccess {}
+        | Tool::ListPaneRights {}
         | Tool::ListForwards {} => (true, false, true),
         // Showing what is shown already changes nothing.
         Tool::ShowInbox {}
@@ -2119,6 +2138,7 @@ fn input_schema(tool: &Tool) -> Value {
         | Tool::ShowTerminalOverview {}
         | Tool::ShowAgentOverview {}
         | Tool::CurrentAccess {}
+        | Tool::ListPaneRights {}
         | Tool::ListForwards {}
         | Tool::ShowSidebar {}
         | Tool::HideSidebar {} => object_schema(json!({}), &[]),
@@ -2595,6 +2615,37 @@ fn output_schema(tool: &Tool) -> Value {
                 &["levels", "tools", "note"],
             )
         }
+        Tool::ListPaneRights {} => {
+            let each = object_schema(
+                json!({
+                    "pane": pane,
+                    "simple_commands_unasked": {
+                        "type": "boolean",
+                        "description": "Simple commands of run_command run there without a \
+                            question. Only the user switches it.",
+                    },
+                    "permissions": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "How many permissions the user gave for this pane \
+                            alone. Which is not told.",
+                    },
+                }),
+                &["pane", "simple_commands_unasked", "permissions"],
+            );
+            object_schema(
+                json!({
+                    "panes": {"type": "array", "items": each},
+                    "isolated": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "How many further panes are isolated.",
+                    },
+                    "note": text,
+                }),
+                &["panes", "isolated", "note"],
+            )
+        }
         Tool::ListFolders {} => {
             let info = object_schema(
                 json!({
@@ -2934,6 +2985,17 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
             if let Some(agent) = agent {
                 structured["agent"] = json!(agent);
             }
+            let text = structured.to_string();
+            Some((structured, text))
+        }
+        (
+            Tool::ListPaneRights {},
+            ServerMessage::PaneRights {
+                panes, isolated, ..
+            },
+        ) => {
+            let structured =
+                json!({"panes": panes, "isolated": isolated, "note": PANE_RIGHTS_NOTE});
             let text = structured.to_string();
             Some((structured, text))
         }

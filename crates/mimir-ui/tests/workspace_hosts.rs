@@ -799,11 +799,164 @@ fn a_host_key_that_changed_is_said_with_the_fingerprint_and_nothing_to_accept_it
         .cx
         .debug_bounds("pane-unreached-fingerprint-3")
         .is_some());
-    // Refusing is all there is: no button in the line, nothing sent, and
-    // nothing put into the clipboard.
+    // Refusing is all that happens by itself: no button in the line that
+    // accepts anything, nothing sent, and nothing put into the clipboard.
+    // What the line leads to is the test below.
     assert!(setup.cx.debug_bounds("pane-unreached-button-3").is_none());
     assert_eq!(setup.core.take(), []);
     assert_eq!(setup.cx.read_from_clipboard(), None);
+}
+
+/// The page "Known hosts" from the line of a pane whose host sent another
+/// key (owner's decision D12): the window asks the core, hands on the
+/// user's word with the end of the new fingerprint, reads again whatever
+/// came of it, and connects again only once no old entry is left.
+#[gpui::test]
+fn a_changed_host_key_leads_to_its_old_entry_and_on_to_a_new_connection(cx: &mut TestAppContext) {
+    let print = |text: &str| HostKeyFingerprint::parse(text).expect("its form");
+    let sent = print("SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s");
+    let old = print("SHA256:OEaftQOTYgiiV5C8cxFx/Fzjgx0qqRsd3x9irWGayPY");
+    let changed = |old: Vec<mimir_proto::ssh::KnownHostKey>| Response::ChangedHostKey {
+        host: "10.0.0.5".to_owned(),
+        sent: sent.clone(),
+        old,
+        complete: true,
+    };
+    let entry = mimir_proto::ssh::KnownHostKey {
+        file: "/home/dev/.local/share/mimir-rs/known_hosts".to_owned(),
+        own: true,
+        line: 4,
+        names: vec!["10.0.0.5".to_owned()],
+        host: Some("10.0.0.5".to_owned()),
+        kind: "ssh-ed25519".to_owned(),
+        fingerprint: old.clone(),
+    };
+    let mut setup = open_two(cx);
+    not_reached(
+        &mut setup,
+        b"Host key verification failed.\r\n",
+        ConnectFailure::HostKeyChanged {
+            fingerprint: Some(sent.clone()),
+        },
+    );
+    *setup.core.changed_key.borrow_mut() = Some(changed(vec![entry]));
+    // Tall enough for the whole page.
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(3000.)));
+    setup.core.take();
+
+    press(&mut setup, "pane-host-key-3");
+
+    assert_eq!(
+        setup.core.take(),
+        [
+            Request::KnownHosts {},
+            Request::ChangedHostKey { pane: PaneId(3) }
+        ]
+    );
+    assert!(painted(&mut setup, "known-hosts-old-0"));
+    assert!(
+        !painted(&mut setup, "known-hosts-connect"),
+        "not while an old entry stands"
+    );
+
+    // Something else typed: nothing goes to the core.
+    press(&mut setup, "known-hosts-typed");
+    setup.cx.simulate_input("xxxxxxxx");
+    press(&mut setup, "known-hosts-remove-0");
+    assert_eq!(setup.core.take(), []);
+    assert!(painted(&mut setup, "known-hosts-mismatch"));
+
+    // The end of the new fingerprint: the core is asked for that one entry.
+    // It refuses, which is said, and the files are read again.
+    press(&mut setup, "known-hosts-typed");
+    setup.cx.dispatch_action(mimir_ui::text_field::SelectAll);
+    setup.cx.simulate_input("Cvj3tD2s");
+    *setup.core.removed_key.borrow_mut() = Some(Response::Error {
+        code: ErrorCode::Invalid,
+        message: "the line does not hold the key".into(),
+    });
+    press(&mut setup, "known-hosts-remove-0");
+    let remove = Request::RemoveHostKey {
+        pane: PaneId(3),
+        line: 4,
+        old,
+        sent: sent.clone(),
+        typed: "Cvj3tD2s".to_owned(),
+    };
+    let reads = [
+        Request::KnownHosts {},
+        Request::ChangedHostKey { pane: PaneId(3) },
+    ];
+    let mut asked = vec![remove.clone()];
+    asked.extend(reads.clone());
+    assert_eq!(setup.core.take(), asked);
+    assert!(painted(&mut setup, "known-hosts-problem"));
+
+    // Done this time: no old entry is left, and the way on is a new
+    // connection, where `ssh` asks about the new key.
+    *setup.core.removed_key.borrow_mut() = Some(Response::Done);
+    *setup.core.changed_key.borrow_mut() = Some(changed(Vec::new()));
+    press(&mut setup, "known-hosts-remove-0");
+    assert_eq!(setup.core.take(), asked);
+    assert!(!painted(&mut setup, "known-hosts-problem"));
+    press(&mut setup, "known-hosts-connect");
+    let asked = setup.core.take();
+    assert!(
+        asked.iter().any(|request| matches!(
+            request,
+            Request::OpenSshPane { profile, session: None, .. } if *profile == build_box().id
+        )),
+        "{asked:?}"
+    );
+    assert!(asked.contains(&Request::ClosePane { pane: PaneId(3) }));
+}
+
+/// Without a fingerprint there is nothing to compare, and no way to the
+/// removal; a connection that failed for another reason has none either.
+#[gpui::test]
+fn only_a_changed_key_with_its_fingerprint_leads_to_the_old_entry(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    not_reached(
+        &mut setup,
+        b"Host key verification failed.\r\n",
+        ConnectFailure::HostKeyChanged { fingerprint: None },
+    );
+    assert!(painted(&mut setup, "pane-unreached-3"));
+    assert!(!painted(&mut setup, "pane-host-key-3"));
+
+    setup.event(Event::PaneUnreached {
+        pane: PaneId(3),
+        failure: ConnectFailure::PortClosed,
+    });
+    assert!(!painted(&mut setup, "pane-host-key-3"));
+}
+
+/// From the page "SSH" the page is about no host whose key changed, and
+/// Escape leads back to the panes.
+#[gpui::test]
+fn the_page_ssh_leads_to_the_known_hosts(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    setup.core.take();
+    *setup.core.known_hosts.borrow_mut() = Some(Response::KnownHosts {
+        own_file: Some("/home/dev/.local/share/mimir-rs/known_hosts".to_owned()),
+        own: Vec::new(),
+        other_lines: 0,
+        others: Vec::new(),
+        unread: Vec::new(),
+    });
+
+    press(&mut setup, "ssh-known-hosts");
+
+    assert_eq!(setup.core.take(), [Request::KnownHosts {}]);
+    assert!(painted(&mut setup, "known-hosts-page"));
+    assert!(painted(&mut setup, "known-hosts-own-none"));
+    assert!(!painted(&mut setup, "known-hosts-changed"));
+    assert!(!ssh_shown(&mut setup));
+
+    setup.cx.simulate_keystrokes("escape");
+    assert!(!painted(&mut setup, "known-hosts-page"));
+    assert!(setup.active().is_some());
 }
 
 /// In a small pane the words take at most half of it, so that what ssh
@@ -2010,6 +2163,7 @@ fn the_question_about_a_connection_shows_the_name_the_new_pane_will_get(cx: &mut
     assert!(asked.contains("new pane"), "{asked}");
 
     // Without a name the question says nothing of one.
+    let_the_question_be_read(&mut setup);
     setup.cx.dispatch_action(mimir_ui::workspace::RefuseAi);
     setup.cx.run_until_parked();
     let _verdict = ask_the_user(
@@ -2063,6 +2217,7 @@ fn the_questions_about_a_session_name_the_session_and_the_profile(cx: &mut TestA
     );
 
     let mut setup = setup;
+    let_the_question_be_read(&mut setup);
     setup.cx.dispatch_action(mimir_ui::workspace::RefuseAi);
     setup.cx.run_until_parked();
     let _end = ask_the_user(

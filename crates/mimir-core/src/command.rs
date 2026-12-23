@@ -529,8 +529,9 @@ pub fn covers(rule: &[String], words: &[String]) -> bool {
 /// a line `-----BEGIN … PRIVATE KEY-----` (or the first line of a PuTTY key
 /// file) to its end line becomes [`KEY_HIDDEN`]. A block without its end
 /// line is hidden up to the end of the text; an end line without its
-/// beginning hides everything before it, up to the last such end line.
-/// Returns the text and whether anything was hidden.
+/// beginning hides everything before it, up to the last such end line. A
+/// key without either is known by how its body begins
+/// ([`mark_private_keys`]). Returns the text and whether anything was hidden.
 ///
 /// This sees only the text it is given. A piece of a pane that lies wholly
 /// inside a key shows neither beginning nor end, so whoever cuts a piece
@@ -575,7 +576,50 @@ pub enum KeyMark {
 /// break. A text that starts inside a key (an end line without its
 /// beginning) has everything up to the last such end line hidden, as one
 /// block that starts at the first line.
+///
+/// A key without its begin line (cut off above, or taken out with `sed` or
+/// `tail`) is known by its own beginning: a line with [`OPENSSH_BODY`]
+/// hides itself and the lines of Base64 after it, and a line with
+/// [`AGE_KEY`] hides itself.
 pub fn mark_private_keys<S: AsRef<str>>(lines: &[S]) -> Vec<KeyMark> {
+    let mut marks = mark_key_blocks(lines);
+    let mut in_body = false;
+    for (index, line) in lines.iter().enumerate() {
+        let line = line.as_ref();
+        let starts = line.contains(OPENSSH_BODY);
+        let part = starts || line.contains(AGE_KEY) || (in_body && is_base64(line));
+        in_body = starts || (in_body && part);
+        if part && marks[index] == KeyMark::Shown {
+            // Lines of one body that follow each other are one block.
+            let goes_on = !starts && in_body && index > 0 && marks[index - 1] != KeyMark::Shown;
+            marks[index] = if goes_on {
+                KeyMark::Inside
+            } else {
+                KeyMark::First
+            };
+        }
+    }
+    marks
+}
+
+/// How the body of every private key of OpenSSH begins: `openssh-key-v1` in
+/// Base64.
+const OPENSSH_BODY: &str = "b3BlbnNzaC1rZXktdjE";
+/// How every secret key of `age` begins.
+const AGE_KEY: &str = "AGE-SECRET-KEY-1";
+
+/// Whether a line is nothing but Base64, as a further line of the body of a
+/// key is.
+fn is_base64(line: &str) -> bool {
+    let line = line.trim();
+    !line.is_empty()
+        && line
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+}
+
+/// The blocks of [`mark_private_keys`] that have a begin or an end line.
+fn mark_key_blocks<S: AsRef<str>>(lines: &[S]) -> Vec<KeyMark> {
     let mut marks = vec![KeyMark::Shown; lines.len()];
     // The last end line whose beginning is not in the text.
     let mut orphan = None;

@@ -3,7 +3,11 @@
 //!
 //! The file is in the format of OpenSSH and `ssh` reads it beside the
 //! user's own files, as one of its global files, which it never writes
-//! (`crate::ssh::SshClient::own_known_hosts`). Only this import writes it.
+//! (`crate::ssh::SshClient::own_known_hosts`). Only this import writes it,
+//! and the user who removes an old key on the page "Known hosts"
+//! ([`remove_key`]; `docs/SPEC.md`, "Seite 'Bekannte Hosts' und ein
+//! geänderter Host-Schlüssel"): one name of one line, checked under the
+//! same lock that the line still holds the key the user was shown.
 //! Nothing of the user's `~/.ssh` is written here. The import reads the
 //! user's own files of known hosts, those `ssh -G` names, to compare with
 //! them ([`import_file_checked`]; finding M8).
@@ -46,9 +50,11 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::Mutex;
 
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use base64::Engine as _;
+use mimir_proto::ssh::HostKeyFingerprint;
 use mimir_proto::Response;
+use sha2::{Digest, Sha256};
 
 /// The most bytes of a file of known hosts that are read.
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;
@@ -75,7 +81,7 @@ pub const MAX_ASKED_HOSTS: usize = 512;
 /// The fewest bytes of the modulus of an RSA key that is taken (2048 bits).
 const MIN_RSA_BYTES: usize = 256;
 
-/// One import at a time reads and writes Mimir's file.
+/// One import or removal at a time reads and writes Mimir's file.
 static WRITING: Mutex<()> = Mutex::new(());
 
 /// What an import did, counted by lines of the file of the Go version.
@@ -881,6 +887,221 @@ pub fn merge_against(own: &str, users: &[&str], old: &str) -> (Vec<String>, Repo
         taken_now.push(entry);
     }
     (added, report)
+}
+
+/// One key a line of a file of known hosts names, as the page "Known hosts"
+/// lists it (`docs/SPEC.md`, "Seite 'Bekannte Hosts' und ein geänderter
+/// Host-Schlüssel"). Read from a file: data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedKey {
+    /// The line it stands in, counted from 1 as `ssh` counts.
+    pub line: u32,
+    /// The names as the line has them; empty for a hashed one, which says
+    /// none.
+    pub names: Vec<String>,
+    pub kind: String,
+    pub fingerprint: HostKeyFingerprint,
+}
+
+/// The fingerprint of a key in the Base64 of a line, as `ssh` prints it.
+fn fingerprint_of(key: &str) -> Option<HostKeyFingerprint> {
+    let digest = Sha256::digest(canonical(key)?);
+    HostKeyFingerprint::parse(&format!("SHA256:{}", STANDARD_NO_PAD.encode(digest)))
+}
+
+/// The key of the line at `index` (from 0) with the words of its names.
+/// `None` for a line that is empty, a comment, one with a marker, or one
+/// whose key cannot be read.
+fn listed(index: usize, line: &str) -> Option<(Vec<Word>, ListedKey)> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with(['#', '@']) {
+        return None;
+    }
+    let mut parts = line.split_ascii_whitespace();
+    let (names, kind, key) = (parts.next()?, parts.next()?, parts.next()?);
+    let fingerprint = fingerprint_of(key)?;
+    let shown = if names.starts_with('|') {
+        Vec::new()
+    } else {
+        names
+            .split(',')
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    Some((
+        read_words(names),
+        ListedKey {
+            line: u32::try_from(index + 1).ok()?,
+            names: shown,
+            kind: kind.to_owned(),
+            fingerprint,
+        },
+    ))
+}
+
+/// Whether a line holds something at all.
+fn says_something(line: &str) -> bool {
+    let line = line.trim();
+    !line.is_empty() && !line.starts_with('#')
+}
+
+/// Every key in a file of known hosts, in its order, and how many lines
+/// say something Mimir reads no key from.
+pub fn every_key(text: &str) -> (Vec<ListedKey>, u32) {
+    let mut keys = Vec::new();
+    let mut others = 0u32;
+    for (index, line) in text.lines().enumerate() {
+        match listed(index, line) {
+            Some((_, key)) => keys.push(key),
+            None if says_something(line) => others = others.saturating_add(1),
+            None => {}
+        }
+    }
+    (keys, others)
+}
+
+/// The keys a file of known hosts has for the host `ssh` looks up as
+/// `name` ([`lookup_name`]), in the order of the file.
+pub fn keys_for(text: &str, name: &str) -> Vec<ListedKey> {
+    text.lines()
+        .enumerate()
+        .filter_map(|(index, line)| listed(index, line))
+        .filter(|(words, _)| says_of_name(words, name) == Says::Matches)
+        .map(|(_, key)| key)
+        .collect()
+}
+
+/// `name` in the form `ssh` looks a host up in a file of known hosts, if it
+/// can be one: `host` for port 22, else `[host]:port`, in small letters.
+pub fn known_name(name: &str) -> Option<String> {
+    read_name(name)
+}
+
+/// The name `ssh` looks a host up by, from what `ssh -G` prints for it: the
+/// `HostKeyAlias` of the user's settings if there is one, else the host and
+/// the port it connects to. `None` if the dump does not say it.
+pub fn lookup_name(dump: &str) -> Option<String> {
+    let value = |wanted: &str| {
+        dump.lines()
+            .filter_map(|line| line.split_once(' '))
+            .find(|(key, _)| *key == wanted)
+            .map(|(_, value)| value.trim())
+    };
+    if let Some(alias) = value("hostkeyalias").filter(|alias| !matches!(*alias, "" | "none")) {
+        return read_name(alias);
+    }
+    let (host, port) = (value("hostname")?, value("port")?);
+    if port == "22" {
+        read_name(host)
+    } else {
+        read_name(&format!("[{host}]:{port}"))
+    }
+}
+
+/// Why an old key was not removed from Mimir's file. Nothing in the file
+/// has changed then.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum RemoveError {
+    #[error("Mimir's own file of known hosts could not be read or written")]
+    OwnFile,
+    #[error("the line does not hold the key that was shown any more; nothing was removed")]
+    NotAsShown,
+    #[error("the line is for hosts by a pattern; Mimir does not change it")]
+    Pattern,
+    #[error("the log cannot be written, so nothing was removed")]
+    NotLogged,
+}
+
+/// The text of a file of known hosts without the host `name` in the line
+/// `line`, which has to hold the key `shown` for that host now. Of that
+/// line only the name goes; the line goes if it names no other host. Every
+/// other byte stays as it is.
+pub fn without_key(
+    text: &str,
+    name: &str,
+    line: u32,
+    shown: &HostKeyFingerprint,
+) -> Result<String, RemoveError> {
+    let mut left = String::with_capacity(text.len());
+    let mut found = false;
+    for (index, raw) in text.split_inclusive('\n').enumerate() {
+        if u32::try_from(index + 1) != Ok(line) {
+            left.push_str(raw);
+            continue;
+        }
+        let (words, key) = listed(index, raw).ok_or(RemoveError::NotAsShown)?;
+        if says_of_name(&words, name) != Says::Matches || key.fingerprint != *shown {
+            return Err(RemoveError::NotAsShown);
+        }
+        // Mimir writes neither patterns nor exclusions; a line with one was
+        // written by hand and means more hosts than this one.
+        let plain = words.iter().all(|word| match word {
+            Word::Hashed { .. } => true,
+            Word::Unreadable => false,
+            Word::Pattern { pattern, negated } => !negated && !pattern.contains(['*', '?']),
+        });
+        if !plain {
+            return Err(RemoveError::Pattern);
+        }
+        found = true;
+        if let Some(rest) = without_name(raw, name) {
+            left.push_str(&rest);
+        }
+    }
+    if found {
+        Ok(left)
+    } else {
+        Err(RemoveError::NotAsShown)
+    }
+}
+
+/// A line without one of its names; `None` if it has no other.
+fn without_name(raw: &str, name: &str) -> Option<String> {
+    let start = raw.len() - raw.trim_start().len();
+    let end = start + raw[start..].find(|c: char| c.is_ascii_whitespace())?;
+    let field = &raw[start..end];
+    if field.starts_with('|') {
+        return None;
+    }
+    let others: Vec<&str> = field
+        .split(',')
+        .filter(|other| !other.is_empty() && !other.eq_ignore_ascii_case(name))
+        .collect();
+    (!others.is_empty()).then(|| format!("{}{}{}", &raw[..start], others.join(","), &raw[end..]))
+}
+
+/// Removes the key `shown` of the host `name` in the line `line` from
+/// Mimir's own file `own`, and nothing else ([`without_key`]). The file is
+/// read, checked and written whole in its place under the one lock of its
+/// writers. `log` writes the entry of the log right before the change;
+/// where it says no, nothing is removed.
+pub fn remove_key(
+    own: &Path,
+    name: &str,
+    line: u32,
+    shown: &HostKeyFingerprint,
+    log: impl FnOnce() -> bool,
+) -> Result<(), RemoveError> {
+    let _writing = WRITING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let text = match read_text(own) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Err(RemoveError::NotAsShown),
+        Err(_) => return Err(RemoveError::OwnFile),
+    };
+    let left = without_key(&text, name, line, shown)?;
+    if !log() {
+        return Err(RemoveError::NotLogged);
+    }
+    write_whole(own, left.as_bytes()).map_err(|_| RemoveError::OwnFile)
+}
+
+/// The text of a file of known hosts, for looking at it: `Ok(None)` if
+/// there is no file, `Err` if it cannot be read whole as text.
+pub(crate) fn text_of(file: &Path) -> Result<Option<String>, ()> {
+    read_text(file).map_err(|_| ())
 }
 
 /// Reads at most [`MAX_FILE_BYTES`] of a file as text. `Ok(None)` if there

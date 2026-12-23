@@ -12,7 +12,7 @@
 
 use std::os::unix::net::UnixListener;
 
-use mimir_core::connect_failure::{agent_missing, classify, without_agent, MAX_READ};
+use mimir_core::connect_failure::{agent_missing, changed_key, classify, without_agent, MAX_READ};
 use mimir_proto::ssh::{AuthMethod, ConnectFailure, HostKeyFingerprint, KeyFileProblem, SshAuth};
 use mimir_proto::Exit;
 
@@ -426,6 +426,36 @@ fn what_the_host_says_before_the_login_never_decides_and_never_comes_through() {
             "{what}"
         );
     }
+}
+
+/// Which host sent which key (docs/SPEC.md, "Seite 'Bekannte Hosts' und
+/// ein geänderter Host-Schlüssel"): from the last block alone, as `ssh`
+/// looks the host up, and nothing where either is not in its exact form.
+#[test]
+fn a_changed_key_names_the_host_and_the_key_of_the_last_block() {
+    let told = changed_key(changed_block(&format!("{PRINT}.")).as_bytes()).expect("both");
+    assert_eq!(told.name, "[10.0.0.5]:2222");
+    assert_eq!(Some(told.fingerprint), print(PRINT));
+
+    // A block a host made up in its greeting stands before the real one.
+    let made_up = changed_block(&format!("{FAKE_PRINT}.")).replace("10.0.0.5", "bank.example");
+    let output = format!("{made_up}{}", changed_block(&format!("{PRINT}.")));
+    let told = changed_key(output.as_bytes()).expect("both");
+    assert_eq!(told.name, "[10.0.0.5]:2222");
+    assert_eq!(Some(told.fingerprint), print(PRINT));
+
+    // Older versions name the kind of the key first.
+    let older = changed_block(&format!("{PRINT}."))
+        .replace("Host key for [10.0.0.5]:2222", "ED25519 host key for vm");
+    assert_eq!(changed_key(older.as_bytes()).expect("both").name, "vm");
+
+    // No fingerprint, no name, a name that is none, no block.
+    assert_eq!(changed_key(changed_block("nothing").as_bytes()), None);
+    let nameless = changed_block(&format!("{PRINT}.")).replace("Host key for", "Key of");
+    assert_eq!(changed_key(nameless.as_bytes()), None);
+    let odd = changed_block(&format!("{PRINT}.")).replace("for [10.0.0.5]:2222", "for a;b");
+    assert_eq!(changed_key(odd.as_bytes()), None);
+    assert_eq!(changed_key(b"Host key verification failed.\r\n"), None);
 }
 
 #[test]

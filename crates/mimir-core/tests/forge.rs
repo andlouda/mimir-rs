@@ -2,7 +2,7 @@
 //! an issue. Pure text: no repository, no network, no program is started.
 
 use mimir_core::forge::{
-    address_host, forge_of, parse_remote, reference_address, Forge, ReferenceError,
+    address_host, forge_of, is_own_address, parse_remote, reference_address, Forge, ReferenceError,
     MAX_REFERENCE_NUMBER, MAX_REMOTE_BYTES,
 };
 use mimir_proto::control::ReferenceKind;
@@ -369,5 +369,50 @@ fn the_host_of_an_address_is_read_only_from_one_that_may_be_opened() {
         "https:///a",
     ] {
         assert_eq!(address_host(url), None, "{url:?}");
+    }
+}
+
+#[test]
+fn only_the_page_of_one_reference_is_an_address_of_mimirs_own() {
+    let gitlab = "git@gitlab.example.org:group/sub/project.git";
+    let github = "https://user:s3cr3t-token@github.com/owner/repo.git";
+    for (remote, url) in [
+        (
+            gitlab,
+            "https://gitlab.example.org/group/sub/project/-/merge_requests/482",
+        ),
+        (
+            gitlab,
+            "https://gitlab.example.org/group/sub/project/-/issues/1",
+        ),
+        (github, "https://github.com/owner/repo/pull/482"),
+        (github, "https://github.com/owner/repo/issues/17"),
+    ] {
+        assert!(is_own_address(remote, url), "{url}");
+    }
+    for (remote, url) in [
+        // The project, a page beside it, something behind the number.
+        (github, "https://github.com/owner/repo"),
+        (github, "https://github.com/owner/repo/issues"),
+        (github, "https://github.com/owner/repo/issues/17?x=1"),
+        (github, "https://github.com/owner/repo/issues/17#x"),
+        (github, "https://github.com/owner/repo/issues/17/"),
+        // The same number written otherwise.
+        (github, "https://github.com/owner/repo/issues/017"),
+        (github, "https://github.com/owner/repo/issues/+17"),
+        (github, "https://github.com/owner/repo/issues/0"),
+        // Another project, another host, another kind of forge.
+        (github, "https://github.com/owner/other/issues/17"),
+        (github, "https://gitlab.example.org/owner/repo/-/issues/17"),
+        (github, "https://github.com/owner/repo/-/issues/17"),
+        // A remote Mimir makes no address from.
+        (
+            "https://code.example.org/a/b",
+            "https://code.example.org/a/b/issues/17",
+        ),
+        ("/home/u/repo", "/home/u/repo/issues/17"),
+        ("", ""),
+    ] {
+        assert!(!is_own_address(remote, url), "{url}");
     }
 }

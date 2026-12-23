@@ -156,7 +156,11 @@ fn plant(places: &Places) {
     let store = Store::open(&places.data).unwrap();
     let rule = Store::new_id().unwrap();
     store
-        .put(RULE_KIND, &rule, &serde_json::json!({ "tool": "send_key" }))
+        .put(
+            RULE_KIND,
+            &rule,
+            &serde_json::json!({ "tool": "close_pane" }),
+        )
         .unwrap();
     let developer = Store::new_id().unwrap();
     store

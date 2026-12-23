@@ -423,18 +423,17 @@ async fn a_pane_isolated_while_its_host_is_asked_gets_nothing_opened() {
     assert!(carried(&setup).is_empty());
 }
 
-// A link to a host that is known.
+// A link that Mimir would make itself.
 
 #[tokio::test]
-async fn a_link_to_the_host_of_the_remote_of_a_pane_opens_without_a_question() {
+async fn a_link_that_mimir_makes_itself_from_the_remote_of_a_pane_opens_without_a_question() {
     let setup = setup();
 
     for url in [
         "https://gitlab.example.org/group/project/-/merge_requests/482",
-        "https://gitlab.example.org/anything?x=1#y",
-        // The name is read in lower case.
-        "https://GitLab.Example.ORG/x",
+        "https://gitlab.example.org/group/project/-/issues/17",
         "https://github.com/owner/repo/pull/1",
+        "https://github.com/owner/repo/issues/999999999",
     ] {
         let answer = call(&setup, link(url)).await;
         assert!(is_done(&answer), "{url}: {answer:?}");
@@ -442,6 +441,39 @@ async fn a_link_to_the_host_of_the_remote_of_a_pane_opens_without_a_question() {
     }
 
     assert_eq!(questions(&setup), 0);
+}
+
+/// Findings C3 and G6: that a pane has a remote on the host let every
+/// address there through, and its path and query are the client's words.
+#[tokio::test]
+async fn any_other_address_on_the_host_of_a_remote_asks() {
+    let setup = setup();
+    says(&setup, Verdict::Refuse);
+    let addresses = [
+        "https://gitlab.example.org/anything?x=c2VjcmV0#y",
+        "https://gitlab.example.org/search?search=c2VjcmV0",
+        "https://GitLab.Example.ORG/group/project/-/issues/17",
+        "https://gitlab.example.org/group/project",
+        "https://gitlab.example.org/group/project/-/issues/17?note=c2VjcmV0",
+        "https://gitlab.example.org/group/project/-/issues/17#c2VjcmV0",
+        "https://gitlab.example.org/group/project/-/issues/17/",
+        "https://gitlab.example.org/group/project/-/issues/0017",
+        "https://gitlab.example.org/group/project/-/issues/+17",
+        "https://gitlab.example.org/group/project/-/issues/new",
+        "https://gitlab.example.org/group/other/-/issues/17",
+        "https://gitlab.example.org/group/project/-/pull/17",
+        "http://gitlab.example.org/group/project/-/issues/17",
+        "https://github.com/someone/else/issues/new?body=c2VjcmV0",
+        "https://github.com/owner/repo/issues/9999999999",
+    ];
+    for (number, url) in addresses.into_iter().enumerate() {
+        // At most five of a client a minute.
+        let name = format!("claude-code-{}", number / MAX_OPENED_PER_MINUTE);
+        let answer = call_as(&setup, &name, link(url)).await;
+        assert_eq!(code_of(&answer), RefusalCode::NotConfirmed, "{url}");
+    }
+    assert_eq!(questions(&setup), addresses.len());
+    assert!(carried(&setup).is_empty());
 }
 
 #[tokio::test]
@@ -480,11 +512,13 @@ async fn the_remote_of_an_isolated_pane_makes_its_host_known_to_nobody() {
         .remotes
         .lock()
         .unwrap()
-        .insert(3, "https://code.secret.example/team/app.git".to_owned());
+        .insert(3, "https://gitlab.secret.example/team/app.git".to_owned());
     setup.gate.set_isolated(3, true);
     *setup.window.answer.lock().unwrap() = Verdict::Refuse;
 
-    let answer = call(&setup, link("https://code.secret.example/team/app")).await;
+    // An address Mimir would make itself, were the pane not isolated.
+    let issue = "https://gitlab.secret.example/team/app/-/issues/1";
+    let answer = call(&setup, link(issue)).await;
 
     assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
     // The window was never asked for the remote of the isolated pane.
@@ -500,9 +534,10 @@ async fn a_host_that_does_not_answer_in_time_makes_nothing_known() {
     *setup.window.slow.lock().unwrap() = Some(Duration::from_secs(60));
     *setup.window.answer.lock().unwrap() = Verdict::Refuse;
 
-    let answer = call(&setup, link("https://gitlab.example.org/x")).await;
+    let issue = "https://gitlab.example.org/group/project/-/issues/17";
+    let answer = call(&setup, link(issue)).await;
 
-    // The user is asked, as for any host that is not known.
+    // The user is asked, as for any address of the client's own.
     assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
     assert_eq!(questions(&setup), 1);
     assert!(carried(&setup).is_empty());
@@ -942,8 +977,9 @@ fn no_tool_of_the_control_interface_reads_or_changes_the_allowed_hosts() {
     }
     // Every name there is parses to a tool that is not one of these.
     let value: Value = serde_json::json!(Tool::NAMES.to_vec());
-    // 48 since the tools for arranging the window (21 December 2026).
-    assert_eq!(value.as_array().unwrap().len(), 48);
+    // 48 since the tools for arranging the window (21 December 2026), 49
+    // since what a client may do in each pane (23 December 2026).
+    assert_eq!(value.as_array().unwrap().len(), 49);
 }
 
 #[tokio::test]
@@ -983,12 +1019,19 @@ fn enter(pane: u64) -> Tool {
     Tool::SendEnter { pane }
 }
 
-/// A call of level 4 that may be allowed for good: Escape.
+/// A call of level 4 that may be allowed for good: closing a pane. (Until
+/// 23 December 2026 this was Escape; no rule covers a key any more.)
 fn lasting(pane: u64) -> Tool {
-    Tool::SendKey {
-        pane,
-        key: NamedKey::Escape,
-    }
+    Tool::ClosePane { pane }
+}
+
+/// Another tool of level 4 that asks.
+fn escape(pane: u64) -> Tool {
+    key_on(pane, NamedKey::Escape)
+}
+
+fn key_on(pane: u64, key: NamedKey) -> Tool {
+    Tool::SendKey { pane, key }
 }
 
 fn says(setup: &Setup, verdict: Verdict) {
@@ -1042,7 +1085,7 @@ async fn for_this_pane_holds_for_this_tool_in_this_pane_and_for_nothing_else() {
     assert!(is_done(&call(&setup, lasting(1)).await));
     assert_eq!(questions(&setup), 1);
     // Another pane, and another tool in the same pane, ask.
-    for tool in [lasting(2), Tool::ClosePane { pane: 1 }] {
+    for tool in [lasting(2), escape(1)] {
         let answer = call(&setup, tool.clone()).await;
         assert_eq!(code_of(&answer), RefusalCode::NotConfirmed, "{tool:?}");
     }
@@ -1116,13 +1159,13 @@ async fn always_is_a_rule_for_every_pane_that_is_not_isolated_and_it_stays() {
 
     let rules = setup.gate.rules();
     assert_eq!(rules.len(), 1);
-    assert_eq!(rules[0].allows, Allows::Tool("send_key".to_owned()));
+    assert_eq!(rules[0].allows, Allows::Tool("close_pane".to_owned()));
     // Another pane: no question.
     assert!(is_done(&call(&setup, lasting(2)).await));
     assert_eq!(questions(&setup), 1);
     // Not another tool.
-    let other = call(&setup, Tool::ClosePane { pane: 2 }).await;
-    assert_eq!(code_of(&other), RefusalCode::NotConfirmed);
+    let answer = call(&setup, escape(2)).await;
+    assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
     // Not an isolated pane: no rule reaches it, and nobody is asked.
     setup.gate.set_isolated(3, true);
     let isolated = call(&setup, lasting(3)).await;
@@ -1146,7 +1189,7 @@ async fn always_is_a_rule_for_every_pane_that_is_not_isolated_and_it_stays() {
     assert_eq!(listing.entries[0].device, store.device());
     assert_eq!(
         listing.entries[0].value,
-        Some(serde_json::json!({"tool": "send_key"}))
+        Some(serde_json::json!({"tool": "close_pane"}))
     );
     let id = rules[0].id.clone();
     assert!(setup.gate.remove_rule(&id));
@@ -1170,7 +1213,7 @@ async fn a_call_let_through_says_by_what_in_its_log_entries() {
 
     call(&setup, lasting(1)).await; // by the pane
     call(&setup, lasting(3)).await; // by the rule
-    call(&setup, Tool::ClosePane { pane: 3 }).await; // refused
+    call(&setup, escape(3)).await; // refused
 
     let entries = entries(&setup);
     // Asked and allowed once, for the pane, or always: nothing is named.
@@ -1453,11 +1496,11 @@ async fn access_or_level_switched_off_while_the_remotes_are_looked_up_opens_noth
         let setup = setup();
         *setup.window.slow.lock().unwrap() = Some(Duration::from_millis(100));
 
-        let (answer, ()) =
-            tokio::join!(call(&setup, link("https://gitlab.example.org/a")), async {
-                tokio::time::sleep(Duration::from_millis(30)).await;
-                setup.gate.set_settings(after);
-            });
+        let issue = "https://gitlab.example.org/group/project/-/issues/17";
+        let (answer, ()) = tokio::join!(call(&setup, link(issue)), async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            setup.gate.set_settings(after);
+        });
 
         assert_eq!(code_of(&answer), code);
         assert!(carried(&setup).is_empty());

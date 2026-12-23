@@ -20,6 +20,7 @@
 //! as one line with an absolute path ([`top_in`]), held to the rules of
 //! any directory a host tells.
 
+use mimir_proto::hidden::is_hidden;
 use mimir_proto::{GitAt, GitHead, MAX_GIT_NAME_BYTES};
 
 /// The most bytes a host may tell: two lines, each a word and a name.
@@ -88,37 +89,7 @@ pub fn top_in(told: &[u8]) -> Option<String> {
 /// [`MAX_GIT_NAME_BYTES`], and no character that is not to be seen.
 fn git_name(name: &str) -> Option<String> {
     let fits = !name.is_empty() && name.len() <= MAX_GIT_NAME_BYTES && name.trim() == name;
-    (fits && !name.chars().any(unseen)).then(|| name.to_owned())
-}
-
-/// Whether a character steers a terminal, breaks a line, has no width (and
-/// so hides what is there) or turns the direction of writing (and so shows
-/// something else than is there).
-fn unseen(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            u32::from(character),
-            // Soft hyphen, combining grapheme joiner, Arabic letter mark.
-            0x00AD | 0x034F | 0x061C
-            // Hangul fillers, which show as nothing.
-            | 0x115F | 0x1160 | 0x3164 | 0xFFA0
-            // Khmer vowels without form, Mongolian selectors and separator.
-            | 0x17B4 | 0x17B5 | 0x180B..=0x180F
-            // Zero width space, joiners, marks of direction.
-            | 0x200B..=0x200F
-            // Line and paragraph separator, embeddings and overrides.
-            | 0x2028..=0x202E
-            // Word joiner, invisible operators, isolates, old controls.
-            | 0x2060..=0x206F
-            // Variation selectors.
-            | 0xFE00..=0xFE0F
-            // Byte order mark, interlinear annotation.
-            | 0xFEFF | 0xFFF9..=0xFFFB
-            // Musical formatting without width.
-            | 0x1D173..=0x1D17A
-            // Tags and the supplement of variation selectors.
-            | 0xE0000..=0xE007F | 0xE0100..=0xE01EF
-        )
+    (fits && !name.chars().any(is_hidden)).then(|| name.to_owned())
 }
 
 #[cfg(test)]

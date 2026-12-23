@@ -837,6 +837,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::ApprovalRules,
         PlaceKind::DangerPatterns,
         PlaceKind::DeveloperMode,
+        PlaceKind::PaneSwitches,
         PlaceKind::AwaitsConfirmation,
         PlaceKind::RecordLevel,
         PlaceKind::HookLog,

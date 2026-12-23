@@ -6,9 +6,9 @@ use std::fmt::Debug;
 
 use mimir_proto::control::{
     AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, Level, Levels, NamedKey, Page,
-    PaneInfo, PaneSide, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side, Tool,
-    ToolAccess, WaitUntil, WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_LINE, MAX_PART_WIDTH,
-    MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
+    PaneInfo, PaneRights, PaneSide, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side,
+    Tool, ToolAccess, WaitUntil, WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_LINE,
+    MAX_PART_WIDTH, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor};
 use serde::de::DeserializeOwned;
@@ -83,6 +83,7 @@ fn place(tool: &Tool) -> usize {
         Tool::ResizeSplit { .. } => 45,
         Tool::SetWidth { .. } => 46,
         Tool::MovePane { .. } => 47,
+        Tool::ListPaneRights {} => 48,
     }
 }
 
@@ -334,6 +335,7 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
             },
             r#"{"type":"move_pane","pane":3,"beside":1,"side":"above"}"#,
         ),
+        (Tool::ListPaneRights {}, r#"{"type":"list_pane_rights"}"#),
     ]
 }
 
@@ -748,6 +750,8 @@ fn the_level_of_every_tool() {
         ),
         // What the client itself may do is read like the list of panes.
         (Tool::CurrentAccess {}, Level::Read),
+        // And so is what holds in the panes a client may see.
+        (Tool::ListPaneRights {}, Level::Read),
         (
             Tool::ReadRecord {
                 pane: 3,
@@ -874,6 +878,8 @@ fn the_pane_a_tool_touches() {
             | Tool::ShowAgentOverview {}
             // What a client may do is its own, not a pane's.
             | Tool::CurrentAccess {}
+            // It tells of every pane at once and names none.
+            | Tool::ListPaneRights {}
             // A forward belongs to a profile, not to a pane.
             | Tool::ListForwards {}
             | Tool::AddForward { .. }
@@ -2255,6 +2261,26 @@ fn the_answer_of_current_access_has_its_form() {
 }
 
 #[test]
+fn the_rights_in_the_panes_are_numbers_and_a_switch_and_take_no_argument() {
+    pinned(
+        &ServerMessage::PaneRights {
+            id: 6,
+            panes: vec![PaneRights {
+                pane: 2,
+                simple_commands_unasked: true,
+                permissions: 3,
+            }],
+            isolated: 1,
+        },
+        r#"{"type":"pane_rights","id":6,"panes":[{"pane":2,"simple_commands_unasked":true,"permissions":3}],"isolated":1}"#,
+    );
+    // It names no pane, asks for no rule and switches nothing.
+    refused::<Tool>(r#"{"type":"list_pane_rights","pane":1}"#);
+    refused::<Tool>(r#"{"type":"list_pane_rights","rules":true}"#);
+    refused::<Tool>(r#"{"type":"list_pane_rights","simple_commands_unasked":true}"#);
+}
+
+#[test]
 fn every_tool_has_its_plain_form_and_says_whether_it_may_ask() {
     for name in Tool::NAMES {
         let plain = Tool::plain(name).unwrap_or_else(|| panic!("{name}"));
@@ -2278,6 +2304,7 @@ fn every_tool_has_its_plain_form_and_says_whether_it_may_ask() {
         ("send_key", true),
         ("focus_pane", false),
         ("current_access", false),
+        ("list_pane_rights", false),
         ("list_forwards", false),
         ("add_forward", true),
         ("remove_forward", false),

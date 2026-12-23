@@ -1,5 +1,7 @@
 //! One plain line out of text that came from a session file.
 
+use mimir_proto::hidden::is_hidden;
+
 /// `text` as one line of at most `limit` characters, for a place where a
 /// name or a short note is shown as it is and not as Markdown.
 ///
@@ -20,7 +22,9 @@ pub(crate) fn one_line(text: &str, limit: usize) -> String {
             gap = kept > 0;
             continue;
         }
-        if character.is_control() || is_hidden(character) {
+        // The separators of lines and paragraphs are white space and became
+        // a space above.
+        if is_hidden(character) {
             continue;
         }
         let needed = if gap { 2 } else { 1 };
@@ -36,27 +40,4 @@ pub(crate) fn one_line(text: &str, limit: usize) -> String {
         kept += needed;
     }
     line
-}
-
-/// The marks and overrides of the writing direction, the characters without
-/// width, the fillers that show as nothing, and the invisible tags. The
-/// separators of lines and paragraphs (U+2028, U+2029) are not here: they
-/// are white space and become a space.
-fn is_hidden(character: char) -> bool {
-    matches!(
-        character,
-        '\u{00AD}'
-            | '\u{061C}'
-            | '\u{115F}'
-            | '\u{1160}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{3164}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
 }

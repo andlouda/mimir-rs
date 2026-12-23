@@ -36,19 +36,24 @@
 //!    only if it belongs to the call (`Change::belongs_to`).
 //! 8. A second audit entry says what became of the call.
 //!
-//! Between steps 4 and 5 a call that opens an address or waits may be
-//! refused for its rate (`RefusalCode::RateLimited`), and a command or text
+//! Between steps 4 and 5 a call that opens an address, waits, opens a pane
+//! or asks again what was just refused may be refused for its rate
+//! (`RefusalCode::RateLimited`; see "Limits" below), and a command or text
 //! for what it names (`RefusalCode::Barred`). `RefusalCode::Busy` is left
 //! for what failed: the audit log, the window, a host.
 //!
 //! # Permissions that stay
 //!
 //! A call of level 4 is confirmed by the user. The question has up to four
-//! answers ([`Verdict`]): once, for this pane (this tool in this pane, in
-//! memory only, until the pane is closed or the gate ends), always (a
+//! answers ([`Verdict`]): once, for this pane (this tool in this pane for
+//! the client that asked, in memory only, until the pane is closed or
+//! isolated, the client's connection or the gate ends), always (a
 //! stored [`Rule`] for this tool in every pane that is not isolated) and
-//! no. Which are offered ([`Offer`]) is decided in one place,
-//! [`offer_for`], next to the levels: a tool that reaches another machine
+//! no. A key of `send_key` that triggers something is allowed for a pane by
+//! itself, never with another key, and never always. A permission is kept
+//! only after the checks that follow the answer, and not at all if the pane
+//! was isolated while the question stood ([`Gate::keep`]). Which are
+//! offered ([`Offer`]) is decided in one place, [`offer_for`], next to the levels: a tool that reaches another machine
 //! (`connect_profile`, `open_host_session`, `end_host_session`) offers
 //! once and no, and no rule or pane permission ever applies to it, whatever
 //! a file says. So do `name_pane` and `rename_folder`: a name decides which
@@ -105,8 +110,14 @@
 //! not compound) run without a question in a pane
 //! ([`Gate::set_simple_commands`]; `docs/SPEC.md`, "Einfache Befehle ohne
 //! Frage, je Pane"). Only the window sets it, as the user; no tool and no
-//! answer to a question does. Nothing of it is stored: every pane asks
-//! after every start. A pane on an SSH host takes it only while the
+//! answer to a question does. It is kept as an entry of its own
+//! ([`SWITCH_KIND`]) for the tmux session of the pane, as long as both the
+//! pane and that session exist (owner's decision D7): the entry names the
+//! session by its profile, its name and when tmux made it
+//! ([`PaneSession`]), and counts for no other session. It grants a right,
+//! so it counts only with its seal, and while the vault is locked no
+//! switch holds. A pane whose session is not known has it in memory only,
+//! for this run. A pane on an SSH host takes it only while the
 //! developer mode with its switch SSH is on, and loses it when either goes
 //! off; every pane loses it when it is isolated or closed. It changes
 //! nothing else: dangers ask, compound commands ask, SSH files are refused,
@@ -131,9 +142,11 @@
 //!   ([`Executor::remotes`]); the client names no address. A link has to
 //!   pass `mimir_term::links::is_web_link`, else it is refused before
 //!   anybody is asked;
-//! - a link to a host that is not known is confirmed by the user (once,
-//!   always for this host, or no). A host is known if a rule allows it or
-//!   it is the host of the remote of a pane that is not isolated;
+//! - a link is confirmed by the user (once, always for this host, or no)
+//!   unless a rule allows its host, or it is to the byte an address Mimir
+//!   makes itself from the remote of a pane that is not isolated
+//!   ([`forge::is_own_address`]). That a pane has a remote on the host is
+//!   not enough: the rest of the address is the client's own words;
 //! - the audit entries of the call carry the address.
 //!
 //! The executor is only ever handed `Tool::OpenLink`, with an address that
@@ -230,6 +243,12 @@
 //! commands run unasked, and neither permissions, rules nor the developer
 //! mode: no tool reads those.
 //!
+//! `list_pane_rights` (level 1) tells for each pane a client may see
+//! whether simple commands run unasked there and how many permissions the
+//! user gave for it, never which. The panes that are kept from clients
+//! (isolated, held back by a seal, on a server) are only counted, together,
+//! as in the answer to `list_panes`.
+//!
 //! # Seals
 //!
 //! Where there is a vault, what grants rights counts only with its seal
@@ -250,6 +269,26 @@
 //! [`Gate::remove_own_pattern`]) and what the user confirms on the page
 //! "AI" ([`Gate::confirm`]); no tool seals or confirms, and none ever may.
 //!
+//! # Limits
+//!
+//! For every client on a connection ([`Service::call_from`];
+//! `docs/SPEC.md`, "Grenzen je Client"): so many calls at once and then so
+//! many a second ([`CALLS_OF_A_CLIENT`], [`CALLS_OF_ALL_CLIENTS`]), looked
+//! at before anything else, with one entry a minute in the log for the
+//! refused ones; so many panes it opened that are open still
+//! ([`MAX_PANES_PER_CLIENT`], [`MAX_PANES_ALL_CLIENTS`]) and so many opened
+//! in a while ([`PANES_OPENED`]); and a question the user refused or did not
+//! answer is not put again for [`REFUSED_REST_MS`], whoever asks it. Hellos
+//! are held to [`HELLOS`].
+//!
+//! # Who a client is
+//!
+//! Any process of the user can say hello and choose its role and name. The
+//! gate takes no client for a part of Mimir: the roles of those are refused
+//! and their names are not kept ([`Role::is_for_clients`], `clean_name`).
+//! What a client may do beyond one call hangs on its connection and not on
+//! its name.
+//!
 //! # What is kept out of logs
 //!
 //! The audit entries hold fixed words, numbers and the cleaned name of the
@@ -260,16 +299,18 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
+use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, PaneInfo, ProfileInfo, ReadWhat,
-    RecordInfo, RefusalCode, ServerMessage, Tool, ToolAccess, WaitUntil, WaitingInfo,
+    AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, PaneInfo, PaneRights, ProfileInfo,
+    ReadWhat, RecordInfo, RefusalCode, ServerMessage, Tool, ToolAccess, WaitUntil, WaitingInfo,
     MAX_AGENT_DIRECTORY, MAX_PART_WIDTH, MAX_READ_LINES, MAX_RECORD_ENTRIES, MAX_RESIZE_PERCENT,
     MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
+use mimir_proto::hidden::is_hidden;
 use mimir_proto::{forward_problem, AgentState, PaneAgent, PortForward, FORWARD_DEFAULT_HOST};
 use mimir_term::links::{is_web_link, MAX_ADDRESS_BYTES};
 use serde::{Deserialize, Serialize};
@@ -280,6 +321,7 @@ use crate::audit::{is_profile_id, AuditEntry, AuditOutcome, AuditSink};
 use crate::command::{self, Danger};
 use crate::forge;
 use crate::host_sessions;
+use crate::pace::{Limit, Pace};
 use crate::pane_name;
 use crate::profiles::ForClients;
 use crate::seal::{self, Reading, SealState, Seals, Verified};
@@ -380,6 +422,9 @@ pub const RULE_KIND: &str = "approval_rule";
 pub const DANGER_KIND: &str = "danger_pattern";
 /// The kind of the entry that keeps the developer mode in the store.
 pub const DEVELOPER_KIND: &str = "developer_mode";
+/// The kind of the entries that keep the switch "simple commands without a
+/// question" of a pane, one for each tmux session that has it on.
+pub const SWITCH_KIND: &str = "pane_switch";
 /// What the audit entry says of a call that the developer mode with its
 /// switch SSH let through.
 pub const DEVELOPER_SSH: &str = "developer_ssh";
@@ -394,8 +439,47 @@ pub const SIMPLE_OFF: &str = "simple_commands_off";
 /// developer mode, and the name it writes for itself.
 pub const USER_ROLE: &str = "user";
 pub const WINDOW: &str = "window";
-/// The most characters of the line at the cursor a question shows.
-pub const MAX_SHOWN_LINE: usize = 300;
+/// The most characters of the line at the cursor a question shows: far
+/// more than any line somebody types, so that the user sees all of what
+/// Enter would run. Only a longer line is shown with a gap that says how
+/// much is left out.
+pub const MAX_SHOWN_LINE: usize = 16 << 10;
+
+/// The calls one client may make ([`Service::call_from`]): so many at once,
+/// then two a second. Every call writes into the audit log; a client in a
+/// loop must not push older entries out of it.
+pub const CALLS_OF_A_CLIENT: Limit = Limit {
+    at_once: 120,
+    every_ms: 500,
+};
+/// The calls all clients together may make. A client that gives itself a
+/// new name for every connection is held by this.
+pub const CALLS_OF_ALL_CLIENTS: Limit = Limit {
+    at_once: 240,
+    every_ms: 250,
+};
+/// The hellos all clients together may say: each writes into the log too.
+pub const HELLOS: Limit = Limit {
+    at_once: 60,
+    every_ms: 1_000,
+};
+/// The panes all clients together may open in a while. Without it a client
+/// could detach each pane and open the next, without an end.
+pub const PANES_OPENED: Limit = Limit {
+    at_once: 16,
+    every_ms: 10_000,
+};
+/// The most panes that one client opened and that are open still.
+pub const MAX_PANES_PER_CLIENT: usize = 8;
+/// The most panes that clients opened, all together, and that are open.
+pub const MAX_PANES_ALL_CLIENTS: usize = 16;
+/// For how long a question the user refused, or did not answer, is not put
+/// again, whoever asks it.
+pub const REFUSED_REST_MS: u64 = 30_000;
+/// How many refused questions the gate remembers.
+const REFUSED_KEPT: usize = 256;
+/// A client over its limit gets one entry in the log in this time.
+const LIMITED_NOTED_MS: u64 = 60_000;
 
 /// The most characters that are kept of the name a client gives itself.
 const MAX_NAME: usize = 64;
@@ -433,7 +517,14 @@ const HELLO_NOT_RECORDED: &str = "The client cannot be recorded, so it is not ad
 const WRONG_ANSWER: &str = "Mimir could not answer this call.";
 const NO_REASON: &str = "Mimir could not carry out this call.";
 const WRONG_PROTOCOL: &str = "The client speaks another version of the control interface.";
-const WRONG_ROLE: &str = "The role is not one of mcp, built_in, voice and test.";
+const WRONG_ROLE: &str = "The role is not one a client may have (mcp or test).";
+const TOO_MANY_CALLS: &str =
+    "Too many calls in a short time; make fewer, and wait before the next.";
+const TOO_MANY_HELLOS: &str = "Too many clients connected in a short time; try again later.";
+const TOO_MANY_PANES: &str = "Clients opened as many panes as Mimir lets them; close one that is \
+     no longer needed, or try again later.";
+const JUST_REFUSED: &str = "The user did not confirm this very action a moment ago, so it is not \
+     asked again now.";
 const EMPTY_TEXT: &str = "The text is empty.";
 const LONG_TEXT: &str = "The text is longer than 64 KiB.";
 const BAD_NUMBER: &str = "A reference number is a whole number from 1 to 999999999.";
@@ -501,6 +592,9 @@ pub enum Offer {
     Host,
     /// Once, for this pane, always for this tool, and no.
     Tool,
+    /// Once, for this pane, and no: a key that triggers something. The
+    /// permission is for that key alone, and no rule covers a key.
+    Pane,
     /// Once, commands that begin so in this pane, commands that begin so
     /// always, and no: a simple command with no danger.
     Command,
@@ -519,6 +613,7 @@ impl Offer {
             (Offer::Once, _) => false,
             (Offer::Host, Verdict::Always) => true,
             (Offer::Host, Verdict::ForPane) => false,
+            (Offer::Pane, verdict) => verdict == Verdict::ForPane,
             (Offer::Tool, _) => true,
         }
     }
@@ -531,6 +626,8 @@ pub fn offer_for(tool: &Tool) -> Offer {
         Offer::Once
     } else if matches!(tool, Tool::OpenLink { .. }) {
         Offer::Host
+    } else if matches!(tool, Tool::SendKey { .. }) {
+        Offer::Pane
     } else {
         Offer::Tool
     }
@@ -594,6 +691,14 @@ pub fn reaches_machine(tool: &Tool) -> bool {
             | Tool::OpenHostSession { .. }
             | Tool::EndHostSession { .. }
             | Tool::AddForward { .. }
+    )
+}
+
+/// Whether a tool opens a pane, on this machine or on a host.
+fn opens_pane(tool: &Tool) -> bool {
+    matches!(
+        tool,
+        Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. }
     )
 }
 
@@ -671,7 +776,9 @@ impl RuleValue {
 /// Whether a tool of this name may be allowed by a rule: a tool there is,
 /// that is neither one that reaches another machine, nor one that triggers
 /// the input of a pane (Enter, text with a control character), nor one that
-/// never asks about a tool (the links have their own rule, by host).
+/// never asks about a tool (the links have their own rule, by host), nor
+/// `send_key`: a rule by the name of the tool would cover Ctrl+C and Ctrl+D
+/// where the user allowed Escape.
 fn is_ruleable(name: &str) -> bool {
     Tool::NAMES.contains(&name)
         && !matches!(
@@ -682,6 +789,7 @@ fn is_ruleable(name: &str) -> bool {
                 | "open_link"
                 | "open_reference"
                 | "send_enter"
+                | "send_key"
                 | "write_text"
                 | "run_command"
                 | "name_pane"
@@ -722,6 +830,85 @@ pub enum PaneSite {
     /// On an SSH host. Simple commands run unasked there only while the
     /// developer mode with its switch SSH is on.
     Ssh,
+}
+
+/// The tmux session a pane shows, told apart from every other one, also
+/// from a later one of the same name: what the switch of a pane is kept
+/// for ([`Gate::set_pane_session`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneSession {
+    /// The id of the SSH profile of its host; `None` on this machine.
+    pub profile: Option<String>,
+    /// Its name on Mimir's own tmux server there.
+    pub session: String,
+    /// When tmux made it, in seconds since 1970 by the clock of its host
+    /// (`#{session_created}`).
+    pub created: u64,
+}
+
+impl PaneSession {
+    /// Where a pane that shows it runs.
+    fn site(&self) -> PaneSite {
+        match self.profile {
+            Some(_) => PaneSite::Ssh,
+            None => PaneSite::Local,
+        }
+    }
+}
+
+/// What an entry of kind [`SWITCH_KIND`] holds. No secret. A field more or
+/// less makes the entry one that is not used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwitchValue {
+    /// `null` for a session on this machine.
+    profile: Option<String>,
+    session: String,
+    created: u64,
+    simple_commands: bool,
+}
+
+impl SwitchValue {
+    /// The switch of this session, on.
+    fn on(session: &PaneSession) -> Self {
+        Self {
+            profile: session.profile.clone(),
+            session: session.session.clone(),
+            created: session.created,
+            simple_commands: true,
+        }
+    }
+
+    /// Whether it is one Mimir could have written, and on.
+    fn is_sound(&self) -> bool {
+        self.simple_commands
+            && self.created > 0
+            && self.profile.as_deref().is_none_or(is_profile_id)
+            && crate::tmux::check_session(&self.session).is_ok()
+    }
+
+    /// Whether it is for a session of this name on this host, whichever
+    /// of that name.
+    fn names(&self, profile: Option<&str>, session: &str) -> bool {
+        self.profile.as_deref() == profile && self.session == session
+    }
+
+    /// Whether it is for this very session.
+    fn is_for(&self, session: &PaneSession) -> bool {
+        self.names(session.profile.as_deref(), &session.session) && self.created == session.created
+    }
+}
+
+/// A permission the user gave for one pane ("for this pane"), as the page
+/// "AI" lists it. Not stored: it ends with the pane or the run.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PanePermission {
+    /// This tool, by its name.
+    Tool(String),
+    /// This one key, by its name.
+    Key(String),
+    /// Simple commands that begin with these words.
+    Command(Vec<String>),
 }
 
 /// What an entry of kind [`DANGER_KIND`] holds. No secret.
@@ -828,8 +1015,8 @@ pub struct Check {
     /// Why it always asks; the question warns. Empty if it does not.
     pub dangers: Vec<Danger>,
     /// The line at the cursor as the screen shows it (before `send_enter`),
-    /// one line, cleaned and cut to [`MAX_SHOWN_LINE`] characters. It came
-    /// from a terminal: data.
+    /// one line, with what does not show written as its code, whole up to
+    /// [`MAX_SHOWN_LINE`] characters. It came from a terminal: data.
     pub shown: Option<String>,
     /// The beginning a permission or a rule may be given for: the words
     /// [`Offer::Command`] offers. Empty where it offers none.
@@ -886,6 +1073,17 @@ impl Role {
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|role| role.name() == name)
     }
+
+    /// Whether a client that says hello may have this role. The built-in AI
+    /// and the voice control are parts of Mimir: any process of the user
+    /// can say hello, so none of them is believed to be one. They will come
+    /// to the gate inside the program.
+    fn is_for_clients(self) -> bool {
+        match self {
+            Role::Mcp | Role::Test => true,
+            Role::BuiltIn | Role::Voice => false,
+        }
+    }
 }
 
 /// A client as the gate knows it after its `Hello`.
@@ -893,7 +1091,8 @@ impl Role {
 pub struct ClientInfo {
     pub role: Role,
     /// What the client calls itself: one line of at most 64 characters
-    /// without control characters. It is the client's word, not a fact.
+    /// without control characters, hidden characters or quotes, and not a
+    /// name of Mimir's own. It is the client's word, not a fact.
     pub name: String,
 }
 
@@ -909,7 +1108,30 @@ pub trait Service: Send + Sync + 'static {
     ) -> Result<(ClientInfo, ServerMessage), ServerMessage>;
 
     /// Answers a call with exactly one message that carries `id`.
+    ///
+    /// The call belongs to no connection, and the limits for clients do not
+    /// hold for it: only Mimir itself and tests call this.
     fn call<'a>(&'a self, client: &'a ClientInfo, id: u64, tool: Tool) -> Reply<'a, ServerMessage>;
+
+    /// As `call`, for a client on a connection. The server calls this one
+    /// for every client. `connection` is not zero, and no other connection
+    /// ever has the same number: it, and not the name the client chose,
+    /// says whose call it is.
+    fn call_from<'a>(
+        &'a self,
+        connection: u64,
+        client: &'a ClientInfo,
+        id: u64,
+        tool: Tool,
+    ) -> Reply<'a, ServerMessage> {
+        let _ = connection;
+        self.call(client, id, tool)
+    }
+
+    /// The connection has ended: nothing that was given to it holds on.
+    fn left(&self, connection: u64) {
+        let _ = connection;
+    }
 }
 
 /// Whether clients are admitted at all, and which levels are switched on.
@@ -1110,8 +1332,8 @@ pub trait Executor: Send + Sync + 'static {
     fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>>;
 
     /// Carries out a tool that passed every check. Never called with
-    /// `Tool::ListPanes`, `Tool::WaitFor` or `Tool::CurrentAccess`: the
-    /// gate answers those.
+    /// `Tool::ListPanes`, `Tool::WaitFor`, `Tool::CurrentAccess` or
+    /// `Tool::ListPaneRights`: the gate answers those.
     ///
     /// A tool that has nothing to return is answered with
     /// `Carried::Changed`, saying what changed or `Change::Nothing` where
@@ -1229,11 +1451,11 @@ struct State {
     remotes_patience: Duration,
     /// Where the rules are kept, and where that is.
     hosts: Option<(Arc<Store>, std::path::PathBuf)>,
-    /// What the user allowed for a pane: this tool in this pane.
-    pane_allowed: BTreeSet<(u64, &'static str)>,
-    /// What the user allowed for a pane: commands that begin with these
-    /// words in this pane.
-    pane_commands: BTreeSet<(u64, Vec<String>)>,
+    /// What the user allowed for a pane, and to whom.
+    pane_allowed: BTreeSet<Permitted>,
+    /// How often each pane was isolated: a permission is not kept if this
+    /// changed while its question stood.
+    isolations: BTreeMap<u64, u64>,
     /// The developer mode as the user left it. Where there is a vault it
     /// holds only while its entry carries its seal ([`Gate::developer`]).
     developer: DeveloperMode,
@@ -1251,17 +1473,79 @@ struct State {
     /// isolated one, also where only its missing seal makes it one, and
     /// where its entry is gone ([`ProfileStanding::keeps_from_clients`]).
     pane_profiles: BTreeMap<u64, String>,
-    /// The panes in which the user lets simple commands run unasked, and
-    /// where each runs. In memory only.
+    /// The panes without a known session in which the user lets simple
+    /// commands run unasked, and where each runs. In memory only: the
+    /// switch of a pane whose session is known is an entry of the store
+    /// ([`SWITCH_KIND`]).
     simple: BTreeMap<u64, PaneSite>,
+    /// The session each pane shows, where the window could say it
+    /// ([`Gate::set_pane_session`]).
+    sessions: BTreeMap<u64, PaneSession>,
+    /// The ids of entries of [`SWITCH_KIND`] that ended in this run and
+    /// could not be deleted: they count for nothing all the same.
+    ended_switches: BTreeSet<String>,
     /// When each client had an address opened, within the last minute.
     opened: HashMap<(&'static str, String), VecDeque<u64>>,
     opened_all: VecDeque<u64>,
+    /// How much each client used up of [`CALLS_OF_A_CLIENT`], and all
+    /// together of [`CALLS_OF_ALL_CLIENTS`].
+    calls: HashMap<(&'static str, String), Pace>,
+    calls_all: Pace,
+    hellos: Pace,
+    /// When the log last got an entry for a call and for a hello over the
+    /// limit.
+    calls_noted: Option<u64>,
+    hellos_noted: Option<u64>,
+    /// The panes clients opened that are open still, and who opened each.
+    client_panes: BTreeMap<u64, (&'static str, String)>,
+    panes_opened: Pace,
+    /// The questions the user refused or did not answer lately, oldest
+    /// first: when, and what was asked ([`Gate::question_key`]).
+    refused: VecDeque<(u64, u64)>,
     /// How many waits each client has right now, and all together.
     waits: HashMap<(&'static str, String), usize>,
     waits_all: usize,
     /// The panes that were closed, the newest [`CLOSED_KEPT`].
     closed: BTreeSet<u64>,
+}
+
+/// A permission for a pane: what the user allowed there, and to whom. It
+/// lasts until the pane is closed or isolated or the connection ends.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Permitted {
+    pane: u64,
+    to: Caller,
+    allows: InPane,
+}
+
+/// Who makes a call. The connection tells two clients of one name apart;
+/// it is zero for a call that came over none.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Caller {
+    connection: u64,
+    role: &'static str,
+    name: String,
+}
+
+/// What a permission for a pane covers.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum InPane {
+    /// This tool.
+    Tool(&'static str),
+    /// `send_key` with this key and no other.
+    Key(&'static str),
+    /// Commands that begin with these words.
+    Command(Vec<String>),
+}
+
+impl InPane {
+    /// What "for this pane" allows for a call of this tool.
+    fn of(tool: &Tool) -> Self {
+        match tool {
+            Tool::SendKey { key, .. } => InPane::Key(key.name()),
+            other => InPane::Tool(other.name()),
+        }
+    }
 }
 
 /// The agents of the panes as the window pushed them last, with their
@@ -1290,8 +1574,14 @@ pub struct Gate {
     /// Milliseconds since the Unix epoch.
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
     state: Mutex<State>,
+    /// One change of the switches of panes at a time, so that an isolation
+    /// or an end of the developer mode finds the entry a switching has just
+    /// written. Taken before `state`, never while it is held.
+    switching: Mutex<()>,
     /// The agents, and the bell every wait listens to.
     agents: watch::Sender<Agents>,
+    /// Makes the keys of refused questions, so that no text is kept.
+    hasher: RandomState,
 }
 
 impl Gate {
@@ -1319,19 +1609,31 @@ impl Gate {
                 remotes_patience: REMOTES_PATIENCE,
                 hosts: None,
                 pane_allowed: BTreeSet::new(),
-                pane_commands: BTreeSet::new(),
+                isolations: BTreeMap::new(),
                 developer: DeveloperMode::default(),
                 seals: Seals::none(),
                 held: BTreeMap::new(),
                 pane_profiles: BTreeMap::new(),
                 simple: BTreeMap::new(),
+                sessions: BTreeMap::new(),
+                ended_switches: BTreeSet::new(),
                 opened: HashMap::new(),
                 opened_all: VecDeque::new(),
+                calls: HashMap::new(),
+                calls_all: Pace::default(),
+                hellos: Pace::default(),
+                calls_noted: None,
+                hellos_noted: None,
+                client_panes: BTreeMap::new(),
+                panes_opened: Pace::default(),
+                refused: VecDeque::new(),
                 waits: HashMap::new(),
                 waits_all: 0,
                 closed: BTreeSet::new(),
             }),
+            switching: Mutex::new(()),
             agents: watch::Sender::new(Agents::default()),
+            hasher: RandomState::new(),
         }
     }
 
@@ -1375,19 +1677,22 @@ impl Gate {
     /// ordinary pane.
     pub fn set_isolated(&self, pane: u64, isolated: bool) {
         let mut state = self.state();
-        let mut dropped = false;
         if isolated {
             // Nothing that was allowed for it stays.
-            state.pane_allowed.retain(|(allowed, _)| *allowed != pane);
-            state.pane_commands.retain(|(allowed, _)| *allowed != pane);
-            dropped = state.simple.remove(&pane).is_some();
+            state.pane_allowed.retain(|allowed| allowed.pane != pane);
+            // Nor what the user is being asked right now.
+            *state.isolations.entry(pane).or_default() += 1;
             state.isolated.insert(pane);
         } else {
             state.isolated.remove(&pane);
         }
         drop(state);
-        if dropped {
-            self.note_simple(pane, false);
+        // The isolation holds already; the switch goes with its entry.
+        if isolated {
+            let _turn = self.switching();
+            if self.take_switch(pane) {
+                self.note_simple(pane, false);
+            }
         }
         self.ring();
     }
@@ -1502,14 +1807,20 @@ impl Gate {
             .collect()
     }
 
-    /// A pane was closed: nothing about it is kept.
+    /// A pane was closed: nothing about it is kept in memory. The entry of
+    /// its switch is not touched here: the core says "closed" of every pane
+    /// also when Mimir itself ends, and then the pane comes back with its
+    /// session. That a pane ended for good only the window can say
+    /// ([`Gate::end_switch`]).
     pub fn forget_pane(&self, pane: u64) {
         let mut state = self.state();
+        state.sessions.remove(&pane);
         state.isolated.remove(&pane);
         state.held.remove(&pane);
         state.pane_profiles.remove(&pane);
-        state.pane_allowed.retain(|(allowed, _)| *allowed != pane);
-        state.pane_commands.retain(|(allowed, _)| *allowed != pane);
+        state.pane_allowed.retain(|allowed| allowed.pane != pane);
+        state.isolations.remove(&pane);
+        state.client_panes.remove(&pane);
         let dropped = state.simple.remove(&pane).is_some();
         // A wait on it ends; one that begins just now does not start.
         state.closed.insert(pane);
@@ -1532,79 +1843,356 @@ impl Gate {
     /// and for a pane on an SSH host only while the developer mode with its
     /// switch SSH is on; and only if the audit log takes the entry for it.
     /// Switching off always holds. Every change is in the audit log, as the
-    /// user's in the window. Nothing is kept beyond this run. Only the
-    /// window calls this: there is no tool for it, and there must never be
-    /// one.
+    /// user's in the window. Only the window calls this: there is no tool
+    /// for it, and there must never be one.
+    ///
+    /// Where the session of the pane is known ([`Gate::set_pane_session`])
+    /// the switch is an entry for that session, sealed at once where there
+    /// is a vault; else it lives for this run only. While the vault cannot
+    /// be opened for seals ([`Gate::rights_wait_for_vault`]) no switch
+    /// holds and none can be switched on: nothing is written or logged.
     pub fn set_simple_commands(&self, pane: u64, site: PaneSite, on: bool) -> bool {
+        let _turn = self.switching();
+        if !on {
+            if self.take_switch(pane) {
+                self.note_simple(pane, false);
+            }
+            return false;
+        }
+        if self.rights_wait_for_vault() {
+            return false;
+        }
+        let was = self.simple_commands_unasked(pane);
         // Whether the developer mode holds is read from its seal, before
         // the state is looked at: never with the state locked.
         let ssh_free = self.developer().ssh_free();
         // As the seals say, read before the state is looked at.
         let withheld = self.withheld_panes();
-        // Checked, logged and set under one look at the state, so that an
-        // isolation or a change of the developer mode cannot slip in
-        // between.
-        let mut state = self.state();
-        let was = state.simple.contains_key(&pane);
-        if on {
+        let (session, store) = {
+            // Checked, logged and set under one look at the state, so that
+            // an isolation or a change of the developer mode cannot slip in
+            // between.
+            let mut state = self.state();
+            let session = state.sessions.get(&pane).cloned();
+            // A session that is known says itself where it runs.
+            let site = session.as_ref().map_or(site, PaneSession::site);
             let may = !state.isolated.contains(&pane)
                 && !withheld.contains(&pane)
                 && !state.closed.contains(&pane)
                 && (site == PaneSite::Local || ssh_free);
             if !may {
-                return was && Self::unasked_in(&state, pane, ssh_free, &withheld);
+                return false;
             }
-            if !was {
-                // No switch without its entry.
-                if self.audit.record(&self.simple_entry(pane, true)).is_err() {
-                    return false;
+            // No switch without its entry in the log.
+            if !was && self.audit.record(&self.simple_entry(pane, true)).is_err() {
+                return false;
+            }
+            let store = state.hosts.as_ref().map(|(store, _)| store.clone());
+            match (session, store) {
+                (Some(session), Some(store)) => (session, store),
+                _ => {
+                    state.simple.insert(pane, site);
+                    return true;
                 }
             }
-            state.simple.insert(pane, site);
-            true
-        } else {
-            state.simple.remove(&pane);
-            drop(state);
-            if was {
+        };
+        // An isolation or an end of the developer mode that comes now waits
+        // for its turn and takes the entry away again; what counts is
+        // looked up below.
+        let kept = self.keep_switch(&store, &session);
+        if kept {
+            self.state().simple.remove(&pane);
+        }
+        let on = self.simple_commands_unasked(pane);
+        if !on && !kept {
+            self.note_simple(pane, false);
+        }
+        on
+    }
+
+    /// The turn at the switches of panes, see the field of that name.
+    fn switching(&self) -> MutexGuard<'_, ()> {
+        self.switching
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes the switch of a session as on, and seals it where there is a
+    /// vault. `true` if the entry counts now; else none is left. Called
+    /// with the turn at the switches.
+    fn keep_switch(&self, store: &Store, session: &PaneSession) -> bool {
+        let value = SwitchValue::on(session);
+        let there = stored_switches(store, &Reading::Unsealed)
+            .into_iter()
+            .find(|(kept, _)| kept.is_for(session))
+            .map(|(_, read)| read.id().to_owned());
+        let id = match there.map_or_else(Store::new_id, Ok) {
+            Ok(id) => id,
+            Err(_) => return false,
+        };
+        if store.put(SWITCH_KIND, &id, &value).is_ok() && self.sealed_now(SWITCH_KIND, &id, &value)
+        {
+            self.state().ended_switches.remove(&id);
+            return true;
+        }
+        self.end_entry(store, &id);
+        false
+    }
+
+    /// Takes the switch of a pane away, from memory and with its entry.
+    /// `true` if there was one, whether it held or not. Called with the
+    /// turn at the switches.
+    fn take_switch(&self, pane: u64) -> bool {
+        let (was, session, store) = {
+            let mut state = self.state();
+            (
+                state.simple.remove(&pane).is_some(),
+                state.sessions.get(&pane).cloned(),
+                state.hosts.as_ref().map(|(store, _)| store.clone()),
+            )
+        };
+        let ended = match (session, store) {
+            (Some(session), Some(store)) => self.end_switches(&store, |kept| {
+                kept.names(session.profile.as_deref(), &session.session)
+            }),
+            _ => false,
+        };
+        was || ended
+    }
+
+    /// Ends every kept switch `ends` names, sealed or not: its seal goes,
+    /// now or at the next opening of the vault in this run, and its entry
+    /// leaves a deletion mark. `true` if there was one. Called with the
+    /// turn at the switches.
+    fn end_switches(&self, store: &Store, ends: impl Fn(&SwitchValue) -> bool) -> bool {
+        let mut any = false;
+        for (kept, read) in stored_switches(store, &Reading::Unsealed) {
+            if ends(&kept) {
+                any = true;
+                self.end_entry(store, read.id());
+            }
+        }
+        any
+    }
+
+    /// Ends one entry of [`SWITCH_KIND`]. One whose file cannot be deleted
+    /// counts for nothing in this run all the same.
+    fn end_entry(&self, store: &Store, id: &str) {
+        self.seals().dropped(SWITCH_KIND, id);
+        if store.delete(SWITCH_KIND, id).is_err() {
+            self.state().ended_switches.insert(id.to_owned());
+        }
+    }
+
+    /// Notes which session a pane shows and when tmux made that session, as
+    /// the core found it on the host. From now on the switch kept for this
+    /// very session is the pane's. One kept for an earlier session of the
+    /// same name ends here: a switch never moves to another session. If the
+    /// pane is isolated, the switch of its session ends as well.
+    ///
+    /// Only the window calls this, once it knows the session of a pane.
+    pub fn set_pane_session(&self, pane: u64, session: PaneSession) {
+        let _turn = self.switching();
+        let (isolated, early, store) = {
+            let mut state = self.state();
+            if state.closed.contains(&pane) {
+                return;
+            }
+            state.sessions.insert(pane, session.clone());
+            (
+                state.isolated.contains(&pane),
+                state.simple.contains_key(&pane),
+                state.hosts.as_ref().map(|(store, _)| store.clone()),
+            )
+        };
+        if let Some(store) = store {
+            let ended = self.end_switches(&store, |kept| {
+                kept.names(session.profile.as_deref(), &session.session)
+                    && (isolated || !kept.is_for(&session))
+            });
+            if ended {
                 self.note_simple(pane, false);
             }
-            false
+            // The user switched it on before the session was known: it is
+            // kept from now on, if it can be.
+            if early
+                && !isolated
+                && !self.rights_wait_for_vault()
+                && self.keep_switch(&store, &session)
+            {
+                self.state().simple.remove(&pane);
+            }
         }
+        self.ring();
+    }
+
+    /// The pane that showed this session is gone for good, or the session
+    /// is: its switch ends. Only the window calls this; it knows whether a
+    /// pane was closed or Mimir itself ends, and whether another pane shows
+    /// the session.
+    pub fn end_switch(&self, pane: u64, profile: Option<&str>, session: &str) {
+        let Some(store) = self.store() else {
+            return;
+        };
+        let _turn = self.switching();
+        if self.end_switches(&store, |kept| kept.names(profile, session)) {
+            self.note_simple(pane, false);
+        }
+    }
+
+    /// Ends the switches of sessions that are gone, at the start: `local`
+    /// is every session on this machine, `hosts` every session (profile and
+    /// name) on hosts that Mimir keeps; `None` where that list is not known
+    /// to be complete, and then nothing of that side ends.
+    pub fn end_gone_switches(&self, local: Option<&[String]>, hosts: Option<&[(String, String)]>) {
+        let Some(store) = self.store() else {
+            return;
+        };
+        let _turn = self.switching();
+        self.end_switches(&store, |kept| match &kept.profile {
+            None => local.is_some_and(|local| !local.contains(&kept.session)),
+            Some(profile) => hosts.is_some_and(|hosts| {
+                !hosts
+                    .iter()
+                    .any(|(host, session)| host == profile && *session == kept.session)
+            }),
+        });
+    }
+
+    /// Ends the switches of every pane and session on SSH hosts: the
+    /// developer mode with its switch SSH went off, and they stay off when
+    /// it comes back.
+    fn end_ssh_switches(&self) {
+        let _turn = self.switching();
+        let (mut dropped, sessions, store) = {
+            let mut state = self.state();
+            let mut dropped = Vec::new();
+            state.simple.retain(|pane, site| {
+                let keep = *site == PaneSite::Local;
+                if !keep {
+                    dropped.push(*pane);
+                }
+                keep
+            });
+            (
+                dropped,
+                state.sessions.clone(),
+                state.hosts.as_ref().map(|(store, _)| store.clone()),
+            )
+        };
+        if let Some(store) = store {
+            let kept = stored_switches(&store, &Reading::Unsealed);
+            dropped.extend(
+                sessions
+                    .into_iter()
+                    .filter(|(_, session)| session.profile.is_some())
+                    .filter(|(_, session)| kept.iter().any(|(kept, _)| kept.is_for(session)))
+                    .map(|(pane, _)| pane),
+            );
+            self.end_switches(&store, |kept| kept.profile.is_some());
+        }
+        for pane in dropped {
+            self.note_simple(pane, false);
+        }
+    }
+
+    /// The panes whose switch is on, and where each runs: those of this run
+    /// without a known session, and those whose session has an entry that
+    /// counts under the seals. None while the vault is locked or its seals
+    /// cannot be checked. Whether the pane may have it now is
+    /// [`Gate::unasked_in`]'s to say.
+    fn switched_on(&self) -> BTreeMap<u64, PaneSite> {
+        let (mut on, sessions, ended, store) = {
+            let state = self.state();
+            (
+                state.simple.clone(),
+                state.sessions.clone(),
+                state.ended_switches.clone(),
+                state.hosts.as_ref().map(|(store, _)| store.clone()),
+            )
+        };
+        let reading = self.seals().reading();
+        if matches!(reading, Reading::Withheld(_)) {
+            return BTreeMap::new();
+        }
+        let (false, Some(store)) = (sessions.is_empty(), store) else {
+            return on;
+        };
+        let counting: Vec<SwitchValue> = stored_switches(&store, &reading)
+            .into_iter()
+            .filter(|(_, read)| read.counts() && !ended.contains(read.id()))
+            .map(|(kept, _)| kept)
+            .collect();
+        for (pane, session) in sessions {
+            if counting.iter().any(|kept| kept.is_for(&session)) {
+                on.insert(pane, session.site());
+            }
+        }
+        on
     }
 
     /// Whether simple commands run unasked in this pane right now.
     pub fn simple_commands_unasked(&self, pane: u64) -> bool {
-        let ssh_free = self.developer().ssh_free();
-        let withheld = self.withheld_panes();
-        let state = self.state();
-        Self::unasked_in(&state, pane, ssh_free, &withheld)
+        self.simple_commands_panes().contains(&pane)
     }
 
     /// The panes in which simple commands run unasked right now; never an
     /// isolated one.
     pub fn simple_commands_panes(&self) -> BTreeSet<u64> {
+        let switched = self.switched_on();
+        if switched.is_empty() {
+            return BTreeSet::new();
+        }
         let ssh_free = self.developer().ssh_free();
         let withheld = self.withheld_panes();
         let state = self.state();
-        state
-            .simple
-            .keys()
-            .copied()
-            .filter(|pane| Self::unasked_in(&state, *pane, ssh_free, &withheld))
+        switched
+            .into_iter()
+            .filter(|(pane, site)| Self::unasked_in(&state, *pane, *site, ssh_free, &withheld))
+            .map(|(pane, _)| pane)
             .collect()
     }
 
-    /// Whether the switch of a pane counts in this state: it is on, the
+    /// What the user allowed for each pane ("for this pane"), sorted, for
+    /// the page "AI". No tool is told which.
+    pub fn pane_permissions(&self) -> BTreeMap<u64, Vec<PanePermission>> {
+        let state = self.state();
+        let mut given: BTreeMap<u64, Vec<PanePermission>> = BTreeMap::new();
+        for allowed in &state.pane_allowed {
+            let permission = match &allowed.allows {
+                InPane::Tool(name) => PanePermission::Tool((*name).to_owned()),
+                InPane::Key(name) => PanePermission::Key((*name).to_owned()),
+                InPane::Command(words) => PanePermission::Command(words.clone()),
+            };
+            let listed = given.entry(allowed.pane).or_default();
+            // Two clients may have been allowed the same.
+            if !listed.contains(&permission) {
+                listed.push(permission);
+            }
+        }
+        given
+    }
+
+    /// Takes away what the user allowed for a pane, as the user chose on
+    /// the page "AI". Holds from the next call on. Only the window.
+    pub fn drop_pane_permissions(&self, pane: u64) {
+        let mut state = self.state();
+        state.pane_allowed.retain(|allowed| allowed.pane != pane);
+    }
+
+    /// Whether the switch of a pane that is on counts in this state: the
     /// pane is neither isolated nor kept back by a seal (`withheld`), and a
     /// pane on an SSH host has the developer mode with its switch SSH
     /// (`ssh_free`, as [`Gate::developer`] says it holds). Looked at again
     /// on every call, although isolating and the developer mode drop it
     /// already.
-    fn unasked_in(state: &State, pane: u64, ssh_free: bool, withheld: &BTreeSet<u64>) -> bool {
-        let site = match state.simple.get(&pane) {
-            Some(site) => *site,
-            None => return false,
-        };
+    fn unasked_in(
+        state: &State,
+        pane: u64,
+        site: PaneSite,
+        ssh_free: bool,
+        withheld: &BTreeSet<u64>,
+    ) -> bool {
         !state.isolated.contains(&pane)
             && !withheld.contains(&pane)
             && (site == PaneSite::Local || ssh_free)
@@ -1658,6 +2246,11 @@ impl Gate {
     /// the user wants it off after every start.
     pub fn use_store(&self, store: Arc<Store>, directory: std::path::PathBuf) {
         let stored = stored_developer(&store);
+        // A mode the user wants off after every start went off with the last
+        // run, and the switches of panes on hosts with it.
+        let went_off = stored
+            .as_ref()
+            .is_some_and(|(_, mode)| mode.on && mode.off_at_start);
         let mut state = self.state();
         state.hosts = Some((store, directory));
         state.developer = match stored {
@@ -1665,6 +2258,10 @@ impl Gate {
             Some((_, mode)) => mode,
             None => DeveloperMode::default(),
         };
+        drop(state);
+        if went_off {
+            self.end_ssh_switches();
+        }
     }
 
     /// Gives the gate the seals of the run: where what grants rights is
@@ -1753,30 +2350,17 @@ impl Gate {
         if self.rights_wait_for_vault() {
             return false;
         }
-        let (before, store, dropped) = {
+        let (before, store) = {
             let mut state = self.state();
             let before = state.developer;
             state.developer = mode;
-            // Panes on an SSH host ask again, and stay so when the mode
-            // comes back: the user switches them on once more.
-            let mut dropped = Vec::new();
-            if !mode.ssh_free() {
-                state.simple.retain(|pane, site| {
-                    let keep = *site == PaneSite::Local;
-                    if !keep {
-                        dropped.push(*pane);
-                    }
-                    keep
-                });
-            }
-            (
-                before,
-                state.hosts.as_ref().map(|(store, _)| store.clone()),
-                dropped,
-            )
+            (before, state.hosts.as_ref().map(|(store, _)| store.clone()))
         };
-        for pane in dropped {
-            self.note_simple(pane, false);
+        // Panes on an SSH host ask again, and stay so when the mode comes
+        // back: the user switches them on once more. Also where it comes
+        // on: no switch from before it counts then.
+        if !(before.ssh_free() && mode.ssh_free()) {
+            self.end_ssh_switches();
         }
         let mut kept = true;
         let switches = [
@@ -2132,6 +2716,20 @@ impl Gate {
                 ));
             }
         }
+        let ended = self.state().ended_switches.clone();
+        found.extend(
+            stored_switches(&store, &reading)
+                .into_iter()
+                .filter(|(_, read)| !read.counts() && !ended.contains(read.id()))
+                .map(|(kept, read)| {
+                    Unconfirmed::of(
+                        SealedKind::PaneSwitch,
+                        read.id().to_owned(),
+                        kept.session,
+                        read.value(),
+                    )
+                }),
+        );
         found.extend(unconfirmed_profiles(&store, &reading));
         let removed = removed_sessions(&store, &reading);
         found.extend(
@@ -2210,6 +2808,7 @@ impl Gate {
         let done = match now.kind {
             SealedKind::Rule => seals.seal_written(RULE_KIND, id, &now.content),
             SealedKind::Developer => seals.seal_written(DEVELOPER_KIND, id, &now.content),
+            SealedKind::PaneSwitch => seals.seal_written(SWITCH_KIND, id, &now.content),
             SealedKind::Profile | SealedKind::ProfileOlderSeal => {
                 seals.seal_written(seal::PROFILE_KIND, id, &now.content)
             }
@@ -2267,10 +2866,12 @@ impl Gate {
                     ..self.developer_switches()
                 };
                 self.state().developer = off;
+                self.end_ssh_switches();
                 store.put(DEVELOPER_KIND, id, &off).is_ok()
                     && serde_json::to_value(off)
                         .is_ok_and(|content| seals.seal_written(DEVELOPER_KIND, id, &content))
             }
+            SealedKind::PaneSwitch => self.delete_with_seal(&store, SWITCH_KIND, id),
             SealedKind::Profile | SealedKind::ProfileOlderSeal => {
                 self.delete_with_seal(&store, seal::PROFILE_KIND, id)
             }
@@ -2432,11 +3033,15 @@ impl Gate {
     /// The whole way of a call, steps 1 to 8.
     async fn decide(
         &self,
+        connection: u64,
         client: &ClientInfo,
         id: u64,
         tool: Tool,
     ) -> Result<ServerMessage, Refusal> {
-        let mut record = Record::of(client, &tool);
+        let mut record = Record::of(connection, client, &tool);
+        // Before anything else, also before the log: a client in a loop
+        // must cost next to nothing.
+        self.count_call(&record)?;
 
         // Steps 1 to 4.
         let checked = self.check(&tool).await.and_then(|()| valid(&tool));
@@ -2496,7 +3101,7 @@ impl Gate {
         // A rule or a permission for the pane that lets the call through
         // without a question is named in its entries, and so is what let
         // text or a key through.
-        let permission = self.permission_for(&tool, judged.as_ref());
+        let permission = self.permission_for(&record, &tool, judged.as_ref());
         record.allowed_by = permission
             .clone()
             .or_else(|| unasked.map(|unasked| unasked.word().to_owned()))
@@ -2505,6 +3110,25 @@ impl Gate {
                     .as_ref()
                     .and_then(|opening| opening.allowed_by.clone())
             });
+
+        // Whether the user is asked: a call of level 4 that nothing covers,
+        // an address on a host that is not allowed, and text or a key of
+        // level 3 where the pane is not proven to wait for it.
+        let asks = (tool.level() == Level::Run && permission.is_none())
+            || opening.as_ref().is_some_and(|opening| opening.ask)
+            || (types_into_pane(&tool) && unasked.is_none());
+        let line = judged.as_ref().and_then(|judged| judged.line.as_deref());
+        let question = asks.then(|| self.question_key(&tool, line));
+
+        // Step 4d: the limits for a client that would open a pane or ask
+        // what the user has just refused.
+        if let Err(refusal) = self.within_limits(&record, &tool, question) {
+            // A pane isolated meanwhile is refused like one that is not
+            // there.
+            let refusal = self.check(&tool).await.err().unwrap_or(refusal);
+            self.note(&record, AuditOutcome::Refused(refusal.code));
+            return Err(refusal);
+        }
 
         // Step 5. Nothing is asked of the user and nothing is carried out
         // without this entry.
@@ -2517,15 +3141,7 @@ impl Gate {
 
         // Steps 6 and 7.
         let outcome = self
-            .perform(
-                &record,
-                id,
-                tool,
-                opening,
-                judged,
-                permission.is_some(),
-                unasked,
-            )
+            .perform(&record, id, tool, opening, judged, question, unasked)
             .await;
 
         // Step 8.
@@ -2678,7 +3294,9 @@ impl Gate {
     }
 
     /// Steps 6 and 7: the user's yes where it is needed, then the tool.
-    /// `unasked` says why text or a key of level 3 needs none.
+    /// `question` is the key of the question ([`Gate::question_key`]) if the
+    /// user has to be asked; `unasked` says why text or a key of level 3
+    /// needs no question.
     #[allow(clippy::too_many_arguments)]
     async fn perform(
         &self,
@@ -2687,19 +3305,16 @@ impl Gate {
         tool: Tool,
         opening: Option<Opening>,
         judged: Option<Judged>,
-        covered: bool,
+        question: Option<u64>,
         unasked: Option<Unasked>,
     ) -> Result<ServerMessage, Refusal> {
         let client = &record.client;
-        let asks_for_host = opening.as_ref().is_some_and(|opening| opening.ask);
-        // Text or a key of level 3 where the pane is not proven to wait
-        // for it.
-        let asks_for_input = types_into_pane(&tool) && unasked.is_none();
         // The line the question is about, as it was judged.
         let line_asked = judged.as_ref().and_then(|judged| judged.line.clone());
-        let mut asked_user = false;
-        if (tool.level() == Level::Run && !covered) || asks_for_host || asks_for_input {
-            asked_user = true;
+        // What the user said yes to and for how long.
+        let mut answered = None;
+        if let Some(question_key) = question {
+            let isolations = self.isolations(&tool);
             // A simple command with no danger may be allowed by its
             // beginning; everything else of Enter once or no.
             let offer = match &judged {
@@ -2727,6 +3342,10 @@ impl Gate {
             };
             let verdict = self.ask_user(question, offer).await;
             unanswered.armed = false;
+            if verdict == Verdict::Refuse {
+                // A no and no answer alike: neither is asked again at once.
+                self.remember_refused(question_key);
+            }
             // An answer the question did not offer is no.
             let fits = match verdict {
                 Verdict::CommandForPane(count) | Verdict::CommandAlways(count) => {
@@ -2742,37 +3361,20 @@ impl Gate {
             if verdict == Verdict::Refuse {
                 return Err(fixed(RefusalCode::NotConfirmed, NOT_CONFIRMED));
             }
-            // While the question stood the user may have switched access or
-            // the level off, isolated the pane or closed it.
-            match (verdict, tool.pane(), &opening) {
-                (Verdict::CommandForPane(count), Some(pane), _) => {
-                    let beginning = words[..count].to_vec();
-                    self.state().pane_commands.insert((pane, beginning));
-                }
-                (Verdict::CommandAlways(count), _, _) => {
-                    let _ = self.add_rule(&Allows::Command(words[..count].to_vec()));
-                }
-                (Verdict::ForPane, Some(pane), _) => {
-                    self.state().pane_allowed.insert((pane, tool.name()));
-                }
-                // If it cannot be kept the call is still carried out, as
-                // the user said yes; the page shows what is kept.
-                (Verdict::Always, _, Some(opening)) if asks_for_host => {
-                    let _ = self.add_rule(&Allows::Host(opening.host.clone()));
-                }
-                (Verdict::Always, _, _) => {
-                    let _ = self.add_rule(&Allows::Tool(tool.name().to_owned()));
-                }
-                _ => {}
-            }
+            answered = Some((verdict, words, isolations));
         }
         // Right before the call is carried out, on every path: access, the
         // level and the pane are looked at once more. The user may have
         // switched them off, isolated the pane or closed it while a
         // question stood or the remotes were looked up.
         self.check(&tool).await?;
-        // And what the user said yes to: the line, or the waiting shell.
-        if asked_user {
+        if let Some((verdict, words, isolations)) = answered {
+            // Only now is a permission kept: one for a pane that was
+            // isolated while the question stood would outlast the isolation.
+            let opening = opening.as_ref();
+            self.keep(record, &tool, opening, verdict, &words, isolations);
+            // And what the user said yes to: the line, or the waiting
+            // shell.
             self.still_as_asked(&tool, line_asked.as_deref()).await?;
         }
         let tool = if let Some(opening) = opening {
@@ -2794,6 +3396,7 @@ impl Gate {
                     .await;
             }
             Tool::CurrentAccess {} => return Ok(self.current_access(id)),
+            Tool::ListPaneRights {} => return self.pane_rights(id).await,
             Tool::ReadPane { pane, .. } => Expected::Content(*pane),
             Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
                 Expected::Opened
@@ -2852,6 +3455,9 @@ impl Gate {
             (tool, _) => self.executor.carry_out(tool).await,
         }
         .map_err(from_executor)?;
+        if let (Expected::Opened, Carried::Opened { pane }) = (&expected, &carried) {
+            self.count_pane(record, *pane);
+        }
         match (expected, carried) {
             (Expected::Done, Carried::Done) => Ok(ServerMessage::Done { id, changed: None }),
             (Expected::Done, Carried::Changed(change))
@@ -3026,11 +3632,167 @@ impl Gate {
         }
     }
 
+    /// Counts a call of a client on a connection, or refuses it if the
+    /// client or all clients together made too many lately. Such a refusal
+    /// is in the log at most once in [`LIMITED_NOTED_MS`].
+    fn count_call(&self, record: &Record) -> Result<(), Refusal> {
+        if record.connection == 0 {
+            return Ok(());
+        }
+        let now = (self.clock)();
+        let mut state = self.state();
+        state
+            .calls
+            .retain(|_, pace| !pace.is_rested(now, CALLS_OF_A_CLIENT));
+        let key = record.client_key();
+        let mut mine = state.calls.get(&key).copied().unwrap_or_default();
+        if mine.has_room(now, CALLS_OF_A_CLIENT)
+            && state.calls_all.has_room(now, CALLS_OF_ALL_CLIENTS)
+        {
+            mine.count(now, CALLS_OF_A_CLIENT);
+            state.calls.insert(key, mine);
+            state.calls_all.count(now, CALLS_OF_ALL_CLIENTS);
+            return Ok(());
+        }
+        let noted = is_due(&mut state.calls_noted, now);
+        drop(state);
+        if noted {
+            self.note(record, AuditOutcome::Refused(RefusalCode::RateLimited));
+        }
+        Err(fixed(RefusalCode::RateLimited, TOO_MANY_CALLS))
+    }
+
+    /// Whether a client on a connection may make this call by the limits
+    /// for opening panes and for asking again what was just refused.
+    /// `question` is the key of what the user would be asked.
+    ///
+    /// The panes are counted when they stand. A client has one call at a
+    /// time, so two clients at the limit can pass it by one pane each.
+    fn within_limits(
+        &self,
+        record: &Record,
+        tool: &Tool,
+        question: Option<u64>,
+    ) -> Result<(), Refusal> {
+        if record.connection == 0 {
+            return Ok(());
+        }
+        let now = (self.clock)();
+        let mut state = self.state();
+        // A time after now is from a clock that was set back since.
+        state
+            .refused
+            .retain(|(time, _)| *time <= now && now - *time < REFUSED_REST_MS);
+        if question.is_some_and(|key| state.refused.iter().any(|(_, refused)| *refused == key)) {
+            return Err(fixed(RefusalCode::RateLimited, JUST_REFUSED));
+        }
+        if opens_pane(tool) {
+            let key = record.client_key();
+            let mine = state.client_panes.values().filter(|by| **by == key).count();
+            if mine >= MAX_PANES_PER_CLIENT
+                || state.client_panes.len() >= MAX_PANES_ALL_CLIENTS
+                || !state.panes_opened.has_room(now, PANES_OPENED)
+            {
+                return Err(fixed(RefusalCode::RateLimited, TOO_MANY_PANES));
+            }
+            state.panes_opened.count(now, PANES_OPENED);
+        }
+        Ok(())
+    }
+
+    /// Remembers who opened a pane, until it is closed.
+    fn count_pane(&self, record: &Record, pane: u64) {
+        let mut state = self.state();
+        if record.connection != 0 && !state.closed.contains(&pane) {
+            state.client_panes.insert(pane, record.client_key());
+        }
+    }
+
+    /// What a question is about, as a number: the call as it would be
+    /// carried out and the line at the cursor the question shows. The same
+    /// from every client, so that another name does not ask anew.
+    fn question_key(&self, tool: &Tool, line: Option<&str>) -> u64 {
+        let call = serde_json::to_string(tool).unwrap_or_default();
+        self.hasher.hash_one((tool.name(), call, line))
+    }
+
+    /// Remembers that the user did not say yes to this question.
+    fn remember_refused(&self, question: u64) {
+        let now = (self.clock)();
+        let mut state = self.state();
+        state.refused.push_back((now, question));
+        while state.refused.len() > REFUSED_KEPT {
+            state.refused.pop_front();
+        }
+    }
+
+    /// How often the pane of this call was isolated until now.
+    fn isolations(&self, tool: &Tool) -> u64 {
+        tool.pane()
+            .and_then(|pane| self.state().isolations.get(&pane).copied())
+            .unwrap_or(0)
+    }
+
+    /// Keeps what the user allowed beyond this one call, after everything
+    /// was checked once more. Nothing is kept if the pane was isolated since
+    /// the question was put (`isolations` is what [`Gate::isolations`] said
+    /// then), also if it is not isolated any more.
+    fn keep(
+        &self,
+        record: &Record,
+        tool: &Tool,
+        opening: Option<&Opening>,
+        verdict: Verdict,
+        words: &[String],
+        isolations: u64,
+    ) {
+        if self.isolations(tool) != isolations {
+            return;
+        }
+        // If a rule cannot be kept the call is still carried out, as the
+        // user said yes; the page shows what is kept.
+        let allows = match verdict {
+            Verdict::Once | Verdict::Refuse => return,
+            Verdict::CommandAlways(count) => {
+                let _ = self.add_rule(&Allows::Command(words[..count].to_vec()));
+                return;
+            }
+            Verdict::Always => {
+                let _ = self.add_rule(&match opening {
+                    Some(opening) => Allows::Host(opening.host.clone()),
+                    None => Allows::Tool(tool.name().to_owned()),
+                });
+                return;
+            }
+            Verdict::CommandForPane(count) => InPane::Command(words[..count].to_vec()),
+            Verdict::ForPane => InPane::of(tool),
+        };
+        let Some(pane) = tool.pane() else {
+            return;
+        };
+        let mut state = self.state();
+        // Looked at again under the lock that isolating takes as well.
+        let now = state.isolations.get(&pane).copied().unwrap_or(0);
+        if now == isolations && !state.isolated.contains(&pane) {
+            state.pane_allowed.insert(Permitted {
+                pane,
+                to: record.caller(),
+                allows,
+            });
+        }
+    }
+
     /// What lets a call of level 4 through without a question: `"pane"` if
-    /// the user allowed this tool for the pane, or the id of a rule for the
-    /// tool. Never for a tool that reaches another machine. The pane is not
-    /// isolated: step 3 saw to that.
-    fn permission_for(&self, tool: &Tool, judged: Option<&Judged>) -> Option<String> {
+    /// the user allowed this client this tool (or this key, or commands that
+    /// begin so) for the pane, or the id of a rule for the tool. Never for a
+    /// tool that reaches another machine. The pane is not isolated: step 3
+    /// saw to that.
+    fn permission_for(
+        &self,
+        record: &Record,
+        tool: &Tool,
+        judged: Option<&Judged>,
+    ) -> Option<String> {
         let developer = self.developer();
         // The developer mode with its switch SSH: a pane on another
         // machine, and a simple command that only reaches one. Not
@@ -3054,13 +3816,13 @@ impl Gate {
             if !judged.may_rule {
                 return None;
             }
-            let in_pane = self
-                .state()
-                .pane_commands
-                .iter()
-                .any(|(allowed, beginning)| {
-                    allowed == pane && command::covers(beginning, &judged.words)
-                });
+            let caller = record.caller();
+            let in_pane = self.state().pane_allowed.iter().any(|allowed| {
+                allowed.pane == *pane
+                    && allowed.to == caller
+                    && matches!(&allowed.allows, InPane::Command(beginning)
+                        if command::covers(beginning, &judged.words))
+            });
             if in_pane {
                 return Some(PANE_PERMISSION.to_owned());
             }
@@ -3084,7 +3846,12 @@ impl Gate {
             return None;
         }
         if let Some(pane) = tool.pane() {
-            if self.state().pane_allowed.contains(&(pane, tool.name())) {
+            let permission = Permitted {
+                pane,
+                to: record.caller(),
+                allows: InPane::of(tool),
+            };
+            if self.state().pane_allowed.contains(&permission) {
                 return Some(PANE_PERMISSION.to_owned());
             }
         }
@@ -3121,6 +3888,13 @@ impl Gate {
                     self.check(tool).await?;
                     return Err(fixed(RefusalCode::Invalid, NOT_AT_PROMPT));
                 }
+                // What does not show in a command can make it read as another
+                // than it is: the user looks at every such command, where
+                // the question names the character.
+                let doubtful = doubtful
+                    || command
+                        .chars()
+                        .any(|character| is_hidden(character) && !breaks_line(character));
                 let may_rule = judgment.may_be_ruled() && !doubtful;
                 let words = if may_rule {
                     judgment.words[..command::suggested_words(&judgment.words)].to_vec()
@@ -3315,14 +4089,17 @@ impl Gate {
                 // what passes it only.
                 let host = forge::address_host(url)
                     .ok_or_else(|| fixed(RefusalCode::Invalid, NOT_A_LINK))?;
-                // A rule lets it through and is named; the host of a pane's
-                // remote lets it through without a mark.
+                // A rule lets it through and is named; an address Mimir
+                // would make itself goes through without a mark. That a pane
+                // has a remote on the host is not enough: the path and the
+                // query of any other address there are the client's own words
+                // and can carry data out.
                 let rule = self
                     .open_hosts()
                     .into_iter()
                     .find(|rule| matches!(&rule.allows, Allows::Host(known) if *known == host))
                     .map(|rule| rule.id);
-                let ask = rule.is_none() && !self.is_known_host(&host).await;
+                let ask = rule.is_none() && !self.is_own_address(url).await;
                 Ok(Some(Opening {
                     url: url.clone(),
                     host,
@@ -3365,11 +4142,11 @@ impl Gate {
         }
     }
 
-    /// Whether a host (lower case, with `:port` if the address has one) is
-    /// one an address may be opened on without a question: an allowed host,
-    /// or the host of the remote of a pane that is not isolated. A host
-    /// that does not answer makes nothing known.
-    async fn is_known_host(&self, host: &str) -> bool {
+    /// Whether an address is, to the byte, one Mimir makes itself from the
+    /// remote of a pane that is not isolated ([`forge::is_own_address`]).
+    /// Such a one says no more than `Tool::OpenReference` could, which asks
+    /// nobody either. A host that does not answer vouches for nothing.
+    async fn is_own_address(&self, url: &str) -> bool {
         let Ok(panes) = self.executor.panes().await else {
             return false;
         };
@@ -3381,9 +4158,10 @@ impl Gate {
         if open.is_empty() {
             return false;
         }
-        self.remotes_of(&open).await.iter().any(|(_, remote)| {
-            forge::parse_remote(remote).is_some_and(|remote| remote.host() == host)
-        })
+        self.remotes_of(&open)
+            .await
+            .iter()
+            .any(|(_, remote)| forge::is_own_address(remote, url))
     }
 
     /// The remotes of these panes, as far as the hosts say them in time.
@@ -3524,6 +4302,37 @@ impl Gate {
         }
     }
 
+    /// `Tool::ListPaneRights`: for each pane a client may see, whether
+    /// simple commands run unasked there and how many permissions the user
+    /// gave for it, and how many panes are kept from clients. The same
+    /// panes, and the same number, as [`Gate::list`] tells.
+    async fn pane_rights(&self, id: u64) -> Result<ServerMessage, Refusal> {
+        let all = self.executor.panes().await.map_err(from_executor)?;
+        // Looked up after the executor has answered, as for the list.
+        let hidden = self.isolated();
+        let unasked = self.simple_commands_panes();
+        let given = self.pane_permissions();
+        let total = all.len();
+        let panes: Vec<PaneRights> = all
+            .into_iter()
+            .map(|info| info.pane)
+            .filter(|pane| !hidden.contains(pane))
+            .map(|pane| PaneRights {
+                pane,
+                simple_commands_unasked: unasked.contains(&pane),
+                permissions: given
+                    .get(&pane)
+                    .map_or(0, |given| u32::try_from(given.len()).unwrap_or(u32::MAX)),
+            })
+            .collect();
+        let isolated = u32::try_from(total - panes.len()).unwrap_or(u32::MAX);
+        Ok(ServerMessage::PaneRights {
+            id,
+            panes,
+            isolated,
+        })
+    }
+
     /// `Tool::ListPanes`: the panes without the isolated ones, and how many
     /// of those there are. A folder that is not named by an id of the
     /// store's form is left out of a pane: nothing else reaches a client
@@ -3568,9 +4377,21 @@ impl Service for Gate {
         name: &str,
     ) -> Result<(ClientInfo, ServerMessage), ServerMessage> {
         let name = clean_name(name);
-        let known = Role::from_name(role);
+        let known = Role::from_name(role).filter(|role| role.is_for_clients());
+        // Every hello is an entry in the log: they have a limit too.
+        let (room, noted) = {
+            let now = (self.clock)();
+            let mut state = self.state();
+            let room = state.hellos.has_room(now, HELLOS);
+            if room {
+                state.hellos.count(now, HELLOS);
+            }
+            (room, room || is_due(&mut state.hellos_noted, now))
+        };
         let settings = self.settings();
-        let admitted = if !settings.enabled {
+        let admitted = if !room {
+            Err(fixed(RefusalCode::RateLimited, TOO_MANY_HELLOS))
+        } else if !settings.enabled {
             Err(fixed(RefusalCode::Disabled, DISABLED))
         } else if protocol != PROTOCOL {
             Err(fixed(RefusalCode::Protocol, WRONG_PROTOCOL))
@@ -3597,10 +4418,13 @@ impl Service for Gate {
         };
         match admitted {
             Err(refusal) => {
-                // Refused either way; the entry is written if it can be.
-                let _ = self
-                    .audit
-                    .record(&entry(AuditOutcome::Refused(refusal.code)));
+                // Refused either way; the entry is written if it can be. Of
+                // those over the limit only one in a while.
+                if noted {
+                    let _ = self
+                        .audit
+                        .record(&entry(AuditOutcome::Refused(refusal.code)));
+                }
                 Err(refused(None, refusal))
             }
             Ok(role) => {
@@ -3621,11 +4445,27 @@ impl Service for Gate {
     }
 
     fn call<'a>(&'a self, client: &'a ClientInfo, id: u64, tool: Tool) -> Reply<'a, ServerMessage> {
+        self.call_from(0, client, id, tool)
+    }
+
+    fn left(&self, connection: u64) {
+        self.state()
+            .pane_allowed
+            .retain(|allowed| allowed.to.connection != connection);
+    }
+
+    fn call_from<'a>(
+        &'a self,
+        connection: u64,
+        client: &'a ClientInfo,
+        id: u64,
+        tool: Tool,
+    ) -> Reply<'a, ServerMessage> {
         Box::pin(async move {
             // A refusal for the level names the level the call needs; that
             // is the call's own, and tells nothing of a pane.
             let needs = tool.level();
-            self.decide(client, id, tool)
+            self.decide(connection, client, id, tool)
                 .await
                 .unwrap_or_else(|refusal| {
                     let level = (refusal.code == RefusalCode::Level).then_some(needs);
@@ -3700,6 +4540,8 @@ pub fn told_agents<'a>(
 /// call before anything happens to it, and the client with its name cleaned
 /// once more, in case a server built a `ClientInfo` by hand.
 struct Record {
+    /// The connection the call came over, zero for none. Not in the log.
+    connection: u64,
     client: ClientInfo,
     tool: &'static str,
     level: u8,
@@ -3810,6 +4652,22 @@ fn session_released(reading: &Reading, store: Option<&Store>, entry: &str) -> bo
     }
 }
 
+/// The switches of panes in the store, sealed or not, each from one read of
+/// its entry with whether it counts under this reading ([`Verified`]). An
+/// entry Mimir could not have written, or that says "off", is left out: no
+/// entry means that every command asks.
+fn stored_switches(store: &Store, reading: &Reading) -> Vec<(SwitchValue, Verified)> {
+    reading
+        .entries(store, SWITCH_KIND)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|read| {
+            let kept = read.parse::<SwitchValue>().filter(SwitchValue::is_sound)?;
+            Some((kept, read))
+        })
+        .collect()
+}
+
 /// The developer mode kept in the store, with the id of its entry: the
 /// newest live entry that reads as one.
 fn stored_developer(store: &Store) -> Option<(String, DeveloperMode)> {
@@ -3843,6 +4701,9 @@ pub enum SealedKind {
     Rule,
     /// The developer mode, on without its seal: it is off.
     Developer,
+    /// The switch "simple commands without a question" of the pane that
+    /// shows a session, on without its seal: every command there asks.
+    PaneSwitch,
     /// An SSH profile without its seal: it counts as a server.
     Profile,
     /// An SSH profile whose seal is of the form of before 22 December 2026
@@ -3906,6 +4767,7 @@ impl Unconfirmed {
         let sealed_kind = match kind {
             SealedKind::Rule => RULE_KIND,
             SealedKind::Developer => DEVELOPER_KIND,
+            SealedKind::PaneSwitch => SWITCH_KIND,
             SealedKind::Profile | SealedKind::ProfileOlderSeal => seal::PROFILE_KIND,
             SealedKind::Session | SealedKind::SessionRemoved => seal::SESSION_KIND,
             SealedKind::Pattern | SealedKind::PatternRemoved => DANGER_KIND,
@@ -4413,7 +5275,7 @@ fn clean_address(address: &str) -> Option<String> {
     for character in address
         .chars()
         .take_while(|character| !breaks_line(*character))
-        .filter(|character| !character.is_control() && !is_hidden(*character))
+        .filter(|character| !is_hidden(*character))
     {
         if clean.len() + character.len_utf8() > MAX_ADDRESS_BYTES {
             break;
@@ -4423,9 +5285,37 @@ fn clean_address(address: &str) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
+/// Whether an entry that is written only once in [`LIMITED_NOTED_MS`] is
+/// due now; if so, now counts as the time of the last one.
+fn is_due(last: &mut Option<u64>, now: u64) -> bool {
+    // A time after now is from a clock that was set back since.
+    let due = last.is_none_or(|last| last > now || now - last >= LIMITED_NOTED_MS);
+    if due {
+        *last = Some(now);
+    }
+    due
+}
+
 impl Record {
-    fn of(client: &ClientInfo, tool: &Tool) -> Self {
+    /// By what the limits count a client: its role and its name. A client
+    /// that connects anew is the same one; one that takes another name is
+    /// held by the limits for all together.
+    fn client_key(&self) -> (&'static str, String) {
+        (self.client.role.name(), self.client.name.clone())
+    }
+
+    /// Whom a permission for a pane is given to.
+    fn caller(&self) -> Caller {
+        Caller {
+            connection: self.connection,
+            role: self.client.role.name(),
+            name: self.client.name.clone(),
+        }
+    }
+
+    fn of(connection: u64, client: &ClientInfo, tool: &Tool) -> Self {
         Self {
+            connection,
             client: ClientInfo {
                 role: client.role,
                 name: clean_name(&client.name),
@@ -4866,8 +5756,8 @@ pub fn names_at_creation(tool: &Tool) -> bool {
 /// where nothing is known, no agent is named, and a directory is one line
 /// of no more than `MAX_AGENT_DIRECTORY` bytes without a character that
 /// must not reach a client as part of data. Cutting and cleaning is the
-/// work of whoever makes the answer, with the list of characters it shows
-/// by; this is a second look with the shorter list of the gate.
+/// work of whoever makes the answer; this is a second look with the same
+/// list of characters.
 fn agent_fits(known: bool, agent: Option<&AgentInfo>) -> bool {
     let Some(agent) = agent else {
         return true;
@@ -4883,9 +5773,7 @@ fn agent_fits(known: bool, agent: Option<&AgentInfo>) -> bool {
 /// part of it: line breaks and other control characters, and characters
 /// that turn the direction of writing or take no room.
 fn is_plain(line: &str) -> bool {
-    !line
-        .chars()
-        .any(|character| breaks_line(character) || character.is_control() || is_hidden(character))
+    !line.chars().any(is_hidden)
 }
 
 /// A refusal of the executor as a client gets it. The code stays. The
@@ -4911,14 +5799,54 @@ fn from_executor(refusal: Refusal) -> Refusal {
     }
 }
 
-/// The name a client gives itself is data: its first line, cleaned and cut.
+/// The name a client gives itself is data: its first line, cleaned and cut,
+/// without quotes, so that it cannot close the ones the window puts around
+/// it. A name of Mimir's own is not the client's to take.
 fn clean_name(name: &str) -> String {
-    let name = one_line(name, MAX_NAME);
-    if name.is_empty() {
+    let kept: String = one_line(name, MAX_NAME)
+        .chars()
+        .filter(|character| !is_quote(*character))
+        .collect();
+    let name = kept.trim();
+    if name.is_empty() || is_own_name(name) {
         UNNAMED.to_owned()
     } else {
-        name
+        name.to_owned()
     }
+}
+
+/// Quotation marks of any kind, and what looks like one.
+fn is_quote(character: char) -> bool {
+    matches!(
+        character,
+        '"' | '\'' | '`' | '\u{B4}' | '\u{AB}' | '\u{BB}'
+            // Curly, low and angled ones, and primes.
+            | '\u{2018}'..='\u{201F}'
+            | '\u{2032}'..='\u{2037}'
+            | '\u{2039}'
+            | '\u{203A}'
+            // Ornaments, the brackets of Chinese and Japanese, wide forms.
+            | '\u{275B}'..='\u{275E}'
+            | '\u{300C}'..='\u{300F}'
+            | '\u{301D}'..='\u{301F}'
+            | '\u{FF02}'
+            | '\u{FF07}'
+    )
+}
+
+/// Whether a name reads as one of Mimir's own: whatever begins with the
+/// name of the program, and the words the audit log uses for the window, the
+/// user, the hooks and the logins. Case and everything but letters and
+/// digits is passed over. Letters of another script that only look alike are
+/// not found; the window says of every name that the client chose it.
+fn is_own_name(name: &str) -> bool {
+    let plain: String = name
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    plain.starts_with("mimir")
+        || [WINDOW, USER_ROLE, crate::audit::HOOK, crate::audit::LOGIN].contains(&plain.as_str())
 }
 
 /// The first line of `text` without control characters, without characters
@@ -4928,32 +5856,31 @@ fn one_line(text: &str, limit: usize) -> String {
     let line: String = text
         .chars()
         .take_while(|character| !breaks_line(*character))
-        .filter(|character| !character.is_control() && !is_hidden(*character))
+        .filter(|character| !is_hidden(*character))
         .skip_while(|character| character.is_whitespace())
         .take(limit)
         .collect();
     line.trim_end().to_owned()
 }
 
-/// The most characters of a line that are read for a question: far more
-/// than a pane is wide, so that the end of a long line is seen.
-const MAX_READ_LINE: usize = 16 << 10;
 /// How many characters of the end of a line too long to show are kept.
-const SHOWN_END: usize = 100;
+const SHOWN_END: usize = 4 << 10;
 
-/// The line at the cursor as a question shows it: one line, cleaned, every
-/// run of blanks one blank, at most [`MAX_SHOWN_LINE`] characters. A line
-/// longer than that is shown by its beginning and its end with a mark
-/// between that says how much is left out: what stands at the end runs
-/// too, and blanks must not push it out of sight.
+/// The line at the cursor as a question shows it: one line, every run of
+/// blanks one blank, and what does not show written as its code, whole up
+/// to [`MAX_SHOWN_LINE`] characters. A line longer than that is shown by its
+/// beginning and its end with a mark between that says how much is left
+/// out: what stands at the end runs too, and blanks must not push it out of
+/// sight.
 fn shown_line(line: &str) -> String {
-    let clean = one_line(line, MAX_READ_LINE);
-    let mut packed = String::with_capacity(clean.len());
-    for character in clean.chars() {
-        if character.is_whitespace() {
+    let mut packed = String::with_capacity(line.len());
+    for character in line.trim().chars() {
+        if character.is_whitespace() && !breaks_line(character) {
             if !packed.ends_with(' ') {
                 packed.push(' ');
             }
+        } else if is_hidden(character) {
+            packed.extend(character.escape_unicode());
         } else {
             packed.push(character);
         }
@@ -4975,22 +5902,6 @@ fn breaks_line(character: char) -> bool {
     matches!(
         character,
         '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
-    )
-}
-
-/// The direction overrides and isolates (U+202A to U+202E, U+2066 to
-/// U+2069), the direction marks, and the characters without width. In a
-/// name shown to the user they could reorder or hide what stands around
-/// them.
-fn is_hidden(character: char) -> bool {
-    matches!(
-        character,
-        '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{061C}'
-            | '\u{2060}'
-            | '\u{FEFF}'
     )
 }
 

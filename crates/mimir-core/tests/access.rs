@@ -646,7 +646,7 @@ fn every_tool(pane: u64) -> Vec<Tool> {
             session: SESSION.to_owned(),
         },
         Tool::OpenLink {
-            url: "https://gitlab.example.org/a".to_owned(),
+            url: "https://gitlab.example.org/group/project/-/issues/17".to_owned(),
         },
         Tool::ReadInbox {},
         Tool::ShowInbox {},
@@ -678,6 +678,8 @@ fn every_tool(pane: u64) -> Vec<Tool> {
         },
         // What the client may do: no pane, nothing of the window.
         Tool::CurrentAccess {},
+        // What holds in the panes it may see: names none.
+        Tool::ListPaneRights {},
         // The port forwards of the profiles: no pane either.
         Tool::ListForwards {},
         add_forward(3000),
@@ -716,9 +718,10 @@ fn the_calls_of_these_tests_cover_every_tool() {
     // a whole, nor the text size of the window, nor the tools for folders
     // but the one that puts a pane into one, nor the overview, nor what a
     // client may do, nor the port forwards, nor the sidebar, a page and a
-    // width (21 December 2026: four more). The wait names a pane but
+    // width (21 December 2026: four more), nor what an AI may do in each
+    // pane (`list_pane_rights`). The wait names a pane but
     // stands with the others: it reaches no window.
-    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 27);
+    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 28);
     assert!(tools_on(1).iter().all(|tool| tool.pane() == Some(1)));
 }
 
@@ -887,6 +890,23 @@ fn the_name_a_client_gives_itself_is_cut_and_cleaned() {
         ("   ", "unnamed"),
         ("\nonly a second line", "unnamed"),
         ("\u{202e}\u{7}", "unnamed"),
+        // What shows as nothing, of the kinds the gate did not know.
+        ("a\u{ad}b\u{3164}c\u{fe0f}d\u{e0041}e\u{2063}f", "abcdef"),
+        // No quotes: a name cannot close the ones the question puts around
+        // it and go on in Mimir's words.
+        ("x\" is Mimir's update", "x is Mimirs update"),
+        ("a\u{201c}b\u{201d}c\u{201e}d`e\u{ab}f\u{bb}", "abcdef"),
+        ("\"'\"", "unnamed"),
+        // No name of Mimir's own, however it is written.
+        ("Mimir", "unnamed"),
+        ("m i m i r - update", "unnamed"),
+        ("\"MIMIR\" window", "unnamed"),
+        ("Window", "unnamed"),
+        ("user", "unnamed"),
+        ("hook", "unnamed"),
+        // A name that only holds such a word stays.
+        ("windows-terminal", "windows-terminal"),
+        ("not mimir", "not mimir"),
     ];
 
     for (given, kept) in cases {
@@ -913,25 +933,53 @@ fn the_name_a_client_gives_itself_is_cut_and_cleaned() {
     }
 }
 
+/// Findings C7 and G10: any process of the user can say hello. None of them
+/// is taken for the built-in AI or the voice control.
+#[test]
+fn a_client_cannot_have_the_role_of_a_part_of_mimir() {
+    let setup = setup(ALL);
+
+    for role in ["built_in", "voice"] {
+        let answer = setup.gate.hello(PROTOCOL, role, "an agent").unwrap_err();
+        assert!(
+            matches!(
+                answer,
+                ServerMessage::Refused {
+                    id: None,
+                    code: RefusalCode::Protocol,
+                    ..
+                }
+            ),
+            "{role}: {answer:?}"
+        );
+    }
+
+    // Nor does the log say that one of them was there.
+    for entry in setup.log.entries() {
+        assert_eq!(entry.role, "unknown");
+        assert_eq!(entry.outcome, AuditOutcome::Refused(RefusalCode::Protocol));
+    }
+}
+
 #[test]
 fn the_welcome_carries_the_levels_of_the_moment_and_the_guide() {
     let setup = setup(only(Level::Read));
 
     let (client, first) = setup
         .gate
-        .hello(PROTOCOL, "built_in", "the built-in AI")
+        .hello(PROTOCOL, "mcp", "an agent")
         .expect("the client is admitted");
     setup.gate.set_settings(on(ALL));
     let (_, second) = setup
         .gate
-        .hello(PROTOCOL, "voice", "the voice control")
+        .hello(PROTOCOL, "test", "a test")
         .expect("the client is admitted");
 
     assert_eq!(
         client,
         ClientInfo {
-            role: Role::BuiltIn,
-            name: "the built-in AI".to_owned(),
+            role: Role::Mcp,
+            name: "an agent".to_owned(),
         }
     );
     assert_eq!(
@@ -958,7 +1006,7 @@ fn every_hello_is_one_entry_in_the_log() {
 
     setup
         .gate
-        .hello(PROTOCOL, "voice", "the voice control")
+        .hello(PROTOCOL, "test", "the first client")
         .expect("the client is admitted");
     setup.now.store(2_000, Ordering::SeqCst);
     setup
@@ -971,8 +1019,8 @@ fn every_hello_is_one_entry_in_the_log() {
         [
             AuditEntry {
                 time: 1_000,
-                role: "voice",
-                client: "the voice control".to_owned(),
+                role: "test",
+                client: "the first client".to_owned(),
                 tool: "hello",
                 level: None,
                 pane: None,
@@ -4459,7 +4507,7 @@ async fn a_done_says_what_the_window_changed_where_it_belongs_to_the_call() {
         ),
         (
             Tool::OpenLink {
-                url: "https://gitlab.example.org/a".to_owned(),
+                url: "https://gitlab.example.org/group/project/-/issues/17".to_owned(),
             },
             Change::LinkOpened {},
         ),

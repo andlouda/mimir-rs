@@ -1344,6 +1344,7 @@ fn a_call_of_the_highest_level_is_asked_in_the_window_and_waits_for_the_user(
     assert_eq!(answered(&mut verdict), None);
     assert_eq!(setup.core.take(), [], "nothing was sent to a program");
 
+    let_the_question_be_read(&mut setup);
     press(&mut setup, "ai-question-allow");
 
     assert_eq!(answered(&mut verdict), Some(true));
@@ -2432,6 +2433,7 @@ fn a_session_that_has_a_name_keeps_it_when_a_client_opens_it_under_another(
     assert!(asked.contains("“nightly”"), "{asked}");
     assert!(asked.contains("“prod”"), "{asked}");
     assert!(asked.contains("keeps that name"), "{asked}");
+    let_the_question_be_read(&mut setup);
     setup.cx.dispatch_action(mimir_ui::workspace::RefuseAi);
     setup.cx.run_until_parked();
 

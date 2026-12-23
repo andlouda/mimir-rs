@@ -718,7 +718,7 @@ impl MarkdownView {
         let language: String = language
             .unwrap_or_default()
             .chars()
-            .filter(|character| !character.is_control())
+            .filter(|character| !mimir_proto::hidden::is_hidden(*character))
             .collect();
         let count = self.names.first_code + code;
         let copy_name = format!("{}{count}", self.names.copy);

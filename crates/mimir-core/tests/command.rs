@@ -516,6 +516,57 @@ fn the_marks_of_key_lines_say_where_each_block_begins() {
     assert_eq!(mark_private_keys::<&str>(&[]), Vec::<KeyMark>::new());
 }
 
+/// Finding G14: `sed 1d`, `tail` or a file kept without its begin line show
+/// a key by its body alone.
+#[test]
+fn a_key_without_its_begin_line_is_known_by_its_body() {
+    let body = format!("b3BlbnNzaC1rZXktdjEAAAAA{FAKE_BODY}");
+    for text in [
+        format!("$ sed 1d k | head -3\n{body}\n{FAKE_BODY}+/2\n{FAKE_BODY}==\n$ ls\n"),
+        format!("$ sed 1d k | head -3\n  \"{body}\n{FAKE_BODY}\n$ ls\n"),
+        format!("$ sed 1d k | head -3\n{body}\n$ ls\n"),
+    ] {
+        let (shown, hidden) = hide_private_keys(&text);
+        assert!(hidden, "{text}");
+        assert_eq!(
+            shown,
+            format!("$ sed 1d k | head -3\n{KEY_HIDDEN}\n$ ls\n"),
+            "{text}"
+        );
+    }
+    // A key of age is one line, wherever in the line it stands.
+    let age = format!("# public key: age1xyz\nAGE-SECRET-KEY-1{FAKE_BODY}\nafter\n");
+    let (shown, hidden) = hide_private_keys(&age);
+    assert!(hidden);
+    assert_eq!(
+        shown,
+        format!("# public key: age1xyz\n{KEY_HIDDEN}\nafter\n")
+    );
+    let (shown, _) = hide_private_keys(&format!("key=AGE-SECRET-KEY-1{FAKE_BODY}"));
+    assert_eq!(shown, KEY_HIDDEN);
+
+    // Two keys one after the other are two hints, and a whole block is one
+    // as before.
+    use KeyMark::{First, Inside, Shown};
+    assert_eq!(
+        mark_private_keys(&[body.as_str(), FAKE_BODY, body.as_str(), "a b"]),
+        [First, Inside, First, Shown]
+    );
+    // Written in two parts, so that no scan of this repository takes the
+    // made-up lines for a key.
+    let edge = |word: &str| format!("-----{word} OPENSSH PRIVATE KEY-----");
+    assert_eq!(
+        mark_private_keys(&[
+            edge("BEGIN").as_str(),
+            body.as_str(),
+            FAKE_BODY,
+            edge("END").as_str(),
+            FAKE_BODY,
+        ]),
+        [First, Inside, Inside, Inside, Shown]
+    );
+}
+
 #[test]
 fn text_without_a_private_key_is_left_as_it_is() {
     for text in [

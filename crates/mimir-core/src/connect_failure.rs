@@ -127,7 +127,7 @@ fn lines(output: &[u8]) -> Vec<String> {
                 _ => {}
             },
             '\t' => line.push(' '),
-            character if character.is_control() => {}
+            character if mimir_proto::hidden::is_hidden(character) => {}
             character => line.push(character),
         }
     }
@@ -212,20 +212,60 @@ fn key_file(line: &str) -> Option<KeyFileProblem> {
 /// A host key that was refused: changed, with the fingerprint of the last
 /// block that says so, or else something Mimir has no words for.
 fn host_key(before: &[String]) -> ConnectFailure {
-    let Some(block) = before
+    match changed_block(before) {
+        Some(block) => ConnectFailure::HostKeyChanged {
+            fingerprint: sent_fingerprint(block),
+        },
+        None => ConnectFailure::Other,
+    }
+}
+
+/// The last block that says that a host key has changed, from its first
+/// line on.
+fn changed_block(lines: &[String]) -> Option<&[String]> {
+    let start = lines
         .iter()
-        .rposition(|line| line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED"))
-    else {
-        return ConnectFailure::Other;
-    };
-    let after = &before[block..];
-    let fingerprint = after
+        .rposition(|line| line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED"))?;
+    Some(&lines[start..])
+}
+
+/// The fingerprint such a block names in its exact form.
+fn sent_fingerprint(block: &[String]) -> Option<HostKeyFingerprint> {
+    let at = block
         .iter()
-        .position(|line| line.ends_with(" key sent by the remote host is"))
-        .and_then(|at| after.get(at + 1))
-        .and_then(|line| {
-            let line = line.trim();
-            HostKeyFingerprint::parse(line.strip_suffix('.').unwrap_or(line))
-        });
-    ConnectFailure::HostKeyChanged { fingerprint }
+        .position(|line| line.ends_with(" key sent by the remote host is"))?;
+    let line = block.get(at + 1)?.trim();
+    HostKeyFingerprint::parse(line.strip_suffix('.').unwrap_or(line))
+}
+
+/// The key a host sent in the place of the known one, and which host that
+/// was: what the core holds the user's word on the page "Known hosts"
+/// against (`docs/SPEC.md`, "Seite 'Bekannte Hosts' und ein geänderter
+/// Host-Schlüssel").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedKey {
+    /// The host as `ssh` looks it up in the files of known hosts
+    /// (`crate::known_hosts::known_name`).
+    pub name: String,
+    pub fingerprint: HostKeyFingerprint,
+}
+
+/// Which host sent which key, from the output [`classify`] reads as a
+/// changed host key. `None` where the last block names either not in the
+/// exact form.
+pub fn changed_key(output: &[u8]) -> Option<ChangedKey> {
+    const CHANGED: &str = " has changed and you have requested strict checking.";
+    let lines = lines(output);
+    let block = changed_block(&lines)?;
+    let fingerprint = sent_fingerprint(block)?;
+    // Older versions name the kind of the key first ("RSA host key for").
+    let name = block.iter().rev().find_map(|line| {
+        let said = line.strip_suffix(CHANGED)?;
+        said.strip_prefix("Host key for ")
+            .or_else(|| said.split_once(" host key for ").map(|(_, name)| name))
+    })?;
+    Some(ChangedKey {
+        name: crate::known_hosts::known_name(name)?,
+        fingerprint,
+    })
 }

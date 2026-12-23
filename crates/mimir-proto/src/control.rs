@@ -514,8 +514,9 @@ pub enum Tool {
         number: u64,
     },
     /// Opens a written-out address in the user's browser. Without a
-    /// question only if its host is known; otherwise the user is asked,
-    /// with the whole address.
+    /// question only if the user allowed its host for good, or if it is
+    /// exactly what `OpenReference` would open for a pane; otherwise the
+    /// user is asked, with the whole address.
     OpenLink { url: String },
     /// Writes a command into a pane whose shell waits at its prompt and
     /// sends Enter, in one step, so that Mimir knows what runs and judges
@@ -672,6 +673,11 @@ pub enum Tool {
         beside: u64,
         side: PaneSide,
     },
+    /// Returns for each pane that is not kept from clients whether simple
+    /// commands run unasked there and how many permissions the user gave
+    /// for it, never which: no tool reads those. It switches nothing. The
+    /// answer is `ServerMessage::PaneRights`.
+    ListPaneRights {},
 }
 
 /// The text sizes `Tool::SetTextSize` takes, in pixels, from the smallest:
@@ -681,7 +687,7 @@ pub const TEXT_SIZES: [u32; 5] = [12, 14, 16, 18, 20];
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 48] = [
+    pub const NAMES: [&'static str; 49] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -730,6 +736,7 @@ impl Tool {
         "resize_split",
         "set_width",
         "move_pane",
+        "list_pane_rights",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -783,6 +790,7 @@ impl Tool {
             Tool::ResizeSplit { .. } => "resize_split",
             Tool::SetWidth { .. } => "set_width",
             Tool::MovePane { .. } => "move_pane",
+            Tool::ListPaneRights {} => "list_pane_rights",
         }
     }
 
@@ -819,7 +827,8 @@ impl Tool {
     /// `WaitFor` reads the state of an agent as `ListPanes` does; it only
     /// waits first: `Level::Read`. So does `CurrentAccess`: it reads what
     /// the client itself may do, as `ClientMessage::Hello` tells it the
-    /// levels.
+    /// levels. And so does `ListPaneRights`, for the panes `ListPanes`
+    /// tells.
     ///
     /// The folders are read like the list of panes. Making, ordering and
     /// removing them, and putting a pane into one, only arranges the
@@ -847,6 +856,7 @@ impl Tool {
             | Tool::WaitFor { .. }
             | Tool::CurrentAccess {}
             | Tool::ReadRecord { .. }
+            | Tool::ListPaneRights {}
             | Tool::ListForwards {} => Level::Read,
             Tool::FocusPane { .. }
             | Tool::OpenPane { .. }
@@ -915,6 +925,7 @@ impl Tool {
             | Tool::ShowTerminalOverview {}
             | Tool::ShowAgentOverview {}
             | Tool::CurrentAccess {}
+            | Tool::ListPaneRights {}
             | Tool::ListForwards {}
             | Tool::AddForward { .. }
             | Tool::RemoveForward { .. }
@@ -959,7 +970,7 @@ impl Tool {
 
     /// Whether Mimir may put a call of this tool to the user before it is
     /// carried out: every call of `Level::Run`, `OpenLink`, which asks for
-    /// a host that is not known, and `WriteText` and `SendKey`, which ask
+    /// an address of the client's own, and `WriteText` and `SendKey`, which ask
     /// wherever the pane does not wait for text as Mimir can prove it (its
     /// shell at its prompt, or for text a program that asked for pasted
     /// text, is not on the alternate screen and is no agent Mimir found).
@@ -1067,6 +1078,7 @@ impl Tool {
                 timeout_ms: 1,
             },
             "current_access" => Tool::CurrentAccess {},
+            "list_pane_rights" => Tool::ListPaneRights {},
             "read_record" => Tool::ReadRecord {
                 pane: 0,
                 limit: None,
@@ -1131,8 +1143,10 @@ fn acts_as_keys(text: &str) -> bool {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientMessage {
     /// The first line of a client. `protocol` is the version it speaks.
-    /// `role` says what it is, for the audit log: "mcp", "built_in",
-    /// "voice" or "test". `name` is what the client calls itself.
+    /// `role` says what it is, for the audit log: "mcp" or "test".
+    /// "built_in" and "voice" are parts of Mimir and refused here: any
+    /// process of the user can say hello. `name` is what the client calls
+    /// itself; the gate cleans it and takes no name of Mimir's own.
     Hello {
         protocol: u32,
         role: String,
@@ -1185,6 +1199,21 @@ pub struct PaneInfo {
     /// Left out when it is off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub simple_commands_unasked: bool,
+}
+
+/// What a client may do in one pane, as `Tool::ListPaneRights` tells it:
+/// numbers and a switch, no text. The levels hold for every pane alike and
+/// are told by `Tool::CurrentAccess`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneRights {
+    pub pane: u64,
+    /// Simple commands of `Tool::RunCommand` run there without a question,
+    /// as in [`PaneInfo::simple_commands_unasked`].
+    pub simple_commands_unasked: bool,
+    /// How many permissions the user gave for this pane alone. Which is
+    /// not told.
+    pub permissions: u32,
 }
 
 /// The agent of a pane and what it does, as `Tool::ListPanes` tells it:
@@ -1378,8 +1407,9 @@ pub enum RefusalCode {
     Busy,
     /// The client, or all clients together, made as many calls of this
     /// kind as Mimir takes in a while: addresses opened in a minute
-    /// (`OpenLink`, `OpenReference`) or waits at once (`WaitFor`). Later
-    /// the same call may pass.
+    /// (`OpenLink`, `OpenReference`), waits at once (`WaitFor`), panes that
+    /// clients opened, or calls of any kind. Also a call the user has just
+    /// not confirmed, made again. Later the same call may pass.
     RateLimited,
     /// The client does not keep to this protocol or speaks another version.
     Protocol,
@@ -1793,6 +1823,14 @@ pub enum ServerMessage {
         /// isolated one. Left out where there is none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         simple_commands_unasked: Vec<u64>,
+    },
+    /// The answer to `Tool::ListPaneRights`. `isolated` says how many panes
+    /// exist that this client is not told about, as in `Panes`; why each
+    /// of them is kept from it is not said.
+    PaneRights {
+        id: u64,
+        panes: Vec<PaneRights>,
+        isolated: u32,
     },
     /// The answer to `Tool::ListForwards`: the forwards that stand, by
     /// profile and port.

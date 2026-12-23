@@ -13,7 +13,7 @@ use gpui::{
     WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
-use mimir_core::access::{AccessSettings, SealedKind};
+use mimir_core::access::{AccessSettings, PaneSession, SealedKind};
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
 use mimir_core::control::{ControlServer, Handler};
@@ -1011,6 +1011,18 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         });
         let _ = names.forget_gone(local_sessions.as_deref(), host_sessions.as_deref());
     }
+    // The same for the switches of panes: one never passes to a later
+    // session.
+    if let Some(access) = &access {
+        let host_sessions: Option<Vec<(String, String)>> = (!left.is_empty()).then(|| {
+            left.iter()
+                .map(|kept| (kept.profile.clone(), kept.session.clone()))
+                .collect()
+        });
+        access
+            .gate
+            .end_gone_switches(local_sessions.as_deref(), host_sessions.as_deref());
+    }
     // The same for which folder the pane of a session was in. The folders
     // themselves stay.
     if let Some(folders) = &pane_folders {
@@ -1293,6 +1305,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 AiPageEvent::RuleRemoved(id) => {
                                     access.gate.remove_rule(id);
                                 }
+                                // What the user allowed for one pane, taken
+                                // away there: the next call asks again.
+                                AiPageEvent::PanePermissionsTaken(pane) => {
+                                    access.gate.drop_pane_permissions(*pane);
+                                }
                                 // Kept and logged by the gate; it holds
                                 // from the next check on.
                                 AiPageEvent::DeveloperChanged(mode) => {
@@ -1346,6 +1363,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // is old: it is told what is true below.
                                 // The others are the window's own.
                                 AiPageEvent::StateRequested
+                                | AiPageEvent::PaneIsolationToggled(_)
+                                | AiPageEvent::PaneSimpleToggled(_)
                                 | AiPageEvent::LogRequested
                                 | AiPageEvent::HooksRequested
                                 | AiPageEvent::VaultRequested
@@ -1367,6 +1386,50 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     WorkspaceEvent::PaneProfile { pane, profile } => {
                         if let Some(access) = &access {
                             access.gate.set_pane_profile(pane.0, profile.clone());
+                        }
+                    }
+                    // The switch of a pane is kept for its very session:
+                    // the host says when that was made, and the page and
+                    // the marks follow once the gate knows it.
+                    WorkspaceEvent::SessionShown {
+                        pane,
+                        profile,
+                        session,
+                    } => {
+                        if let Some(access) = &access {
+                            let made = sealer.send(Request::SessionMade { pane: *pane });
+                            let (gate, refresh) = (access.gate.clone(), refresh.clone());
+                            let (pane, profile, shown) = (pane.0, profile.clone(), session.clone());
+                            cx.spawn(async move |_: &mut AsyncApp| {
+                                if let Response::SessionMade {
+                                    session: Some(session),
+                                    created: Some(created),
+                                } = made.await
+                                {
+                                    if session == shown {
+                                        gate.set_pane_session(
+                                            pane,
+                                            PaneSession {
+                                                profile,
+                                                session,
+                                                created,
+                                            },
+                                        );
+                                        let _ = refresh.try_send(());
+                                    }
+                                }
+                            })
+                            .detach();
+                        }
+                        return;
+                    }
+                    WorkspaceEvent::SessionLeft {
+                        pane,
+                        profile,
+                        session,
+                    } => {
+                        if let Some(access) = &access {
+                            access.gate.end_switch(pane.0, profile.as_deref(), session);
                         }
                     }
                     // The vault opened or locked: what the seals let

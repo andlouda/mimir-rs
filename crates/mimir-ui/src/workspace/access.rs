@@ -26,6 +26,7 @@ use mimir_proto::control::{
     AgentInfo, Change, FolderInfo, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side,
     Tool, MAX_AGENT_DIRECTORY, THIS_MACHINE,
 };
+use mimir_proto::hidden::{is_emoji_style, is_hidden};
 use mimir_proto::{AgentReport, ErrorCode, PaneId, ReadScope, Request, Response};
 use mimir_term::{encode_key, KeyModifiers};
 use rust_i18n::t;
@@ -169,6 +170,20 @@ pub(super) struct Question {
     /// When the question came to the front of the bar while the window
     /// was the active one, by the window's clock. Its time runs from then.
     since: Option<Instant>,
+    /// Since when it stands as it does now: from `since`, or from when the
+    /// user last changed what it offers. Answers count [`ANSWER_REST`]
+    /// after that.
+    unchanged: Option<Instant>,
+}
+
+impl Question {
+    /// Whether an answer counts at `now`: the question has stood before the
+    /// user, as it is, for [`ANSWER_REST`]. One the user could not see yet
+    /// takes none.
+    fn takes_answers(&self, now: Instant) -> bool {
+        self.unchanged
+            .is_some_and(|since| now.saturating_duration_since(since) >= ANSWER_REST)
+    }
 }
 
 /// Where the user's answer goes, and which answers are offered.
@@ -208,8 +223,10 @@ impl Responder {
     }
 }
 
-/// The most characters of a client's text the question shows.
-const SHOWN_KEYS: usize = 300;
+/// For how long a question that has just come up takes no answer: a click
+/// or a key press meant for the question before it, or for a program, must
+/// not answer a question nobody has read.
+pub const ANSWER_REST: Duration = Duration::from_millis(700);
 
 /// The most of the window's height the bar with a question takes.
 pub const QUESTION_SHARE: f32 = 0.9;
@@ -226,12 +243,12 @@ pub fn time_left_text(left: Duration) -> String {
 /// How often the bar is drawn anew while a question stands.
 const QUESTION_TICK: Duration = Duration::from_secs(1);
 
-/// The text a client wants to send, with every key in it named, so that
-/// no line break and no escape sequence reaches the screen as itself.
-/// Returns what is shown and how many characters there are in all.
-fn visible_keys(text: &str) -> (String, usize) {
-    let mut shown = String::new();
-    for character in text.chars().take(SHOWN_KEYS) {
+/// The whole text a client wants to send, with every key in it named and
+/// every character that does not show written as its code: no line break,
+/// no escape sequence and nothing that hides reaches the screen as itself.
+fn visible_keys(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for character in text.chars() {
         match character {
             '\n' | '\r' => shown.push('⏎'),
             '\t' => shown.push('⇥'),
@@ -240,34 +257,40 @@ fn visible_keys(text: &str) -> (String, usize) {
                 shown.push('^');
                 shown.push(char::from(control as u8 + 0x40));
             }
-            other if other.is_control() || matches!(other, '\u{2028}' | '\u{2029}') => {
-                shown.push_str(&format!("\\u{{{:x}}}", other as u32));
-            }
+            hidden if is_hidden(hidden) => shown.extend(hidden.escape_unicode()),
             other => shown.push(other),
         }
     }
-    (shown, text.chars().count())
+    shown
 }
 
-/// What the gate found, in words for the question: the warning with every
-/// danger named, and the line at the cursor marked as shown on the screen.
-fn check_words(check: &Check) -> String {
-    let mut text = String::new();
-    if !check.dangers.is_empty() {
-        let named: Vec<String> = check
-            .dangers
-            .iter()
-            .map(crate::ai_page::danger_name)
-            .collect();
-        text.push(' ');
-        text.push_str(&t!("question.danger", dangers = named.join(", ")));
+/// How long a text of a client is, in words: its characters and its lines.
+/// A line break at the end starts no further line, and the two characters
+/// of one break count as one.
+fn size_words(text: &str) -> String {
+    let count = text.chars().count();
+    let one_break = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines = one_break.lines().count();
+    let words = if lines > 1 {
+        t!("question.size", count = count, lines = lines)
+    } else {
+        t!("question.size_one_line", count = count)
+    };
+    words.into_owned()
+}
+
+/// The warning of what the gate found, with every danger named; empty if
+/// it found none.
+fn danger_words(check: &Check) -> String {
+    if check.dangers.is_empty() {
+        return String::new();
     }
-    if let Some(shown) = &check.shown {
-        let (line, _) = visible_keys(shown);
-        text.push(' ');
-        text.push_str(&t!("question.shown", line = line));
-    }
-    text
+    let named: Vec<String> = check
+        .dangers
+        .iter()
+        .map(crate::ai_page::danger_name)
+        .collect();
+    t!("question.danger", dangers = named.join(", ")).into_owned()
 }
 
 /// The one answer for a pane a client may not reach, whether it is
@@ -312,6 +335,10 @@ fn agent_info(report: AgentReport) -> AgentInfo {
 /// has. The core hands on no other; here it holds whatever handed it on.
 /// A directory that does not fit is not told changed, but not at all.
 fn told_directory(directory: &str) -> Option<String> {
+    // These two would fall away without a mark.
+    if directory.chars().any(is_emoji_style) {
+        return None;
+    }
     let clean = cleaned(directory);
     let fits =
         !clean.is_empty() && clean.len() <= MAX_AGENT_DIRECTORY && !clean.contains(['\n', '\t']);
@@ -434,6 +461,7 @@ impl Workspace {
                 answer,
                 shown,
                 since: None,
+                unchanged: None,
             });
             self.show_front(window, cx);
         } else {
@@ -445,17 +473,34 @@ impl Workspace {
     /// Starts the time of the question at the front of the bar, if the
     /// user can see it: the window is the active one. Only then is the gate
     /// told, and only once.
-    fn mark_front_shown(&mut self, window: &Window, cx: &App) {
-        if !window.is_window_active() {
-            return;
+    pub(super) fn mark_front_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_window_active() {
+            self.begin_front(window, cx);
         }
+    }
+
+    /// The question at the front stands before the user from now on, if it
+    /// did not before.
+    fn begin_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         if let Some(first) = self.questions.front_mut() {
             if first.since.is_none() {
                 first.since = Some(now);
+                first.unchanged = Some(now);
                 first.shown.now();
+                self.draw_when_answers_count(window, cx);
             }
         }
+    }
+
+    /// Draws the bar anew once the question takes answers: until then its
+    /// buttons are pale.
+    fn draw_when_answers_count(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(ANSWER_REST).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 
     /// After the questions changed: shows the one at the front, and keeps
@@ -587,15 +632,24 @@ impl Workspace {
         }
     }
 
-    /// Takes one word off the beginning the standing question offers; at
-    /// least one stays.
-    pub fn shorten_question_words(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.questions.front().map(|first| first.id) else {
+    /// Takes one word off the beginning the question `id` offers; at least
+    /// one stays. Nothing happens if another question stands, or if this
+    /// one has only just come up. What an answer would allow is another
+    /// thing after it, and the buttons move: answers wait again.
+    fn shorten_question_words(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let count = self.question_word_count();
+        let Some(first) = self.questions.front_mut() else {
             return;
         };
-        let count = self.question_word_count();
-        if count > 1 {
+        // From `since`, not `unchanged`: word after word can go quickly.
+        let seen = first
+            .since
+            .is_some_and(|since| now.saturating_duration_since(since) >= ANSWER_REST);
+        if first.id == id && seen && count > 1 {
+            first.unchanged = Some(now);
             self.question_words = Some((id, count - 1));
+            self.draw_when_answers_count(window, cx);
             cx.notify();
         }
     }
@@ -622,7 +676,8 @@ impl Workspace {
     /// asks nothing.
     pub fn question(&self) -> Option<String> {
         let first = self.questions.front()?;
-        let name = first.question.client.name.as_str();
+        // The client chose its name: data, however the gate cleaned it.
+        let name = as_data(&first.question.client.name);
         let client = match first.question.client.role {
             Role::Mcp => t!("question.client_mcp", name = name),
             Role::BuiltIn => t!("question.client_built_in", name = name),
@@ -790,28 +845,22 @@ impl Workspace {
                 // hides or breaks the line.
                 t!("question.open_link", client = client, url = url).into_owned()
             }
-            Tool::RunCommand { command, .. } => {
-                let (shown, count) = visible_keys(command);
-                t!(
-                    "question.run",
-                    client = client,
-                    pane = pane,
-                    command = shown,
-                    count = count
-                )
-                .into_owned()
-            }
-            Tool::WriteText { text, .. } => {
-                let (keys, count) = visible_keys(text);
-                t!(
-                    "question.keys",
-                    client = client,
-                    pane = pane,
-                    keys = keys,
-                    count = count
-                )
-                .into_owned()
-            }
+            // The command and the text themselves stand at the end of the
+            // question (below).
+            Tool::RunCommand { command, .. } => t!(
+                "question.run",
+                client = client,
+                pane = pane,
+                size = size_words(command)
+            )
+            .into_owned(),
+            Tool::WriteText { text, .. } => t!(
+                "question.keys",
+                client = client,
+                pane = pane,
+                size = size_words(text)
+            )
+            .into_owned(),
             other => t!(
                 "question.other",
                 client = client,
@@ -820,8 +869,10 @@ impl Workspace {
             )
             .into_owned(),
         };
-        if let Some(check) = &first.question.check {
-            text.push_str(&check_words(check));
+        let warning = first.question.check.as_ref().map(danger_words);
+        if let Some(warning) = warning.filter(|warning| !warning.is_empty()) {
+            text.push(' ');
+            text.push_str(&warning);
         }
         // Text or a key of level 3 is asked only where the pane is not
         // proven to wait for it: the question says why it asks at all.
@@ -838,22 +889,73 @@ impl Workspace {
             text.push_str(&t!("question.beginning", words = beginning.as_str()));
         }
         // Said where the answer is offered: what "for this pane" is.
-        if matches!(first.answer.offer(), Offer::Tool | Offer::Command) {
+        let offer = first.answer.offer();
+        if matches!(offer, Offer::Tool | Offer::Pane | Offer::Command) {
             text.push(' ');
             text.push_str(&t!("question.pane_note"));
+        }
+        if let (Offer::Pane, Tool::SendKey { key, .. }) = (offer, tool) {
+            text.push(' ');
+            text.push_str(&t!("question.key_note", key = key.name()));
         }
         let waiting = self.questions.len() - 1;
         if waiting > 0 {
             text.push(' ');
             text.push_str(&t!("question.more", count = waiting));
         }
+        // Last, and whole: the line at the cursor, then what the client
+        // wants to run or type. Both can be long and say anything. In front,
+        // they would push Mimir's own words out of sight; behind them
+        // nothing follows that they could imitate.
+        let shown = first.question.check.as_ref();
+        if let Some(shown) = shown.and_then(|check| check.shown.as_deref()) {
+            text.push(' ');
+            text.push_str(&t!("question.shown", line = visible_keys(shown)));
+        }
+        let whole = match tool {
+            Tool::RunCommand { command, .. } => Some(t!(
+                "question.whole_command",
+                command = visible_keys(command)
+            )),
+            Tool::WriteText { text, .. } => {
+                Some(t!("question.whole_text", text = visible_keys(text)))
+            }
+            _ => None,
+        };
+        if let Some(whole) = whole {
+            text.push(' ');
+            text.push_str(&whole);
+        }
         Some(text)
     }
 
-    /// Answers the question that stands. Only a click on one of its two
-    /// answers or the key for one of them gets here: the question never
-    /// takes the keyboard, so nothing typed for a program can answer it.
-    fn answer_question(&mut self, verdict: Verdict, window: &mut Window, cx: &mut Context<Self>) {
+    /// Answers the question `id`. Only a click on one of its answers or the
+    /// key for one of them gets here: the question never takes the keyboard,
+    /// so nothing typed for a program can answer it.
+    ///
+    /// The answer is for the question the user saw. If that one is gone, or
+    /// another stands at the front, nothing happens; and neither if it has
+    /// stood for less than [`ANSWER_REST`].
+    pub fn answer_question(
+        &mut self,
+        id: u64,
+        verdict: Verdict,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A key or a click got here: the user is at this window, whatever
+        // the desktop says of it. Where it never says that the window is
+        // the active one, the first try starts the time, and the question
+        // can be answered after it.
+        self.begin_front(window, cx);
+        let now = cx.background_executor().now();
+        let counts = self
+            .questions
+            .front()
+            .is_some_and(|first| first.id == id && first.takes_answers(now));
+        if !counts {
+            return;
+        }
         self.question_words = None;
         if let Some(question) = self.questions.pop_front() {
             question.answer.send(verdict);
@@ -863,12 +965,18 @@ impl Workspace {
         }
     }
 
+    /// The keys answer the question that was drawn last: the one the user
+    /// can have read.
     pub(super) fn allow_ai(&mut self, _: &AllowAi, window: &mut Window, cx: &mut Context<Self>) {
-        self.answer_question(Verdict::Once, window, cx);
+        if let Some(id) = self.question_drawn.get() {
+            self.answer_question(id, Verdict::Once, window, cx);
+        }
     }
 
     pub(super) fn refuse_ai(&mut self, _: &RefuseAi, window: &mut Window, cx: &mut Context<Self>) {
-        self.answer_question(Verdict::Refuse, window, cx);
+        if let Some(id) = self.question_drawn.get() {
+            self.answer_question(id, Verdict::Refuse, window, cx);
+        }
     }
 
     /// The bar with the question and its answers.
@@ -882,10 +990,18 @@ impl Workspace {
     /// that. The buttons carry fixed words only: what a client brings into
     /// the question is in the text.
     pub(super) fn question_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        self.question_drawn
+            .set(self.questions.front().map(|first| first.id));
         let text = self.question()?;
         let first = self.questions.front()?;
         let id = first.id;
         let left = self.question_left(cx);
+        // Pale until an answer counts.
+        let color = if first.takes_answers(cx.background_executor().now()) {
+            theme::TEXT
+        } else {
+            theme::TEXT_FAINT
+        };
         let answer = |name: &'static str, label: String| {
             div()
                 .id(name)
@@ -895,18 +1011,21 @@ impl Workspace {
                 .px(theme::m(theme::PAD))
                 .border_1()
                 .border_color(rgb(theme::LINE))
-                .text_color(rgb(theme::TEXT))
+                .text_color(rgb(color))
                 .hover(|style| style.bg(rgb(theme::SURFACE_RAISED)))
                 .child(label)
         };
         // Only the answers the question offers have a button. The
         // question never takes the keyboard: a click or Ctrl+Shift+Y (once)
-        // and Ctrl+Shift+N (no) answer it.
+        // and Ctrl+Shift+N (no) answer it. Each button is for the question
+        // it was drawn for and no other.
         let offer = first.answer.offer();
         let button = |name: &'static str, label: String, verdict: Verdict| {
             answer(name, label).on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, window, cx| this.answer_question(verdict, window, cx)),
+                cx.listener(move |this, _, window, cx| {
+                    this.answer_question(id, verdict, window, cx)
+                }),
             )
         };
         let refuse = button(
@@ -952,7 +1071,7 @@ impl Workspace {
         let shorten = (offer == Offer::Command && words > 1).then(|| {
             answer("ai-question-shorten", t!("question.shorten").into_owned()).on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.shorten_question_words(cx)),
+                cx.listener(move |this, _, window, cx| this.shorten_question_words(id, window, cx)),
             )
         });
         let always = (offer.offers(Verdict::Always) && rules_kept).then(|| {
@@ -1219,6 +1338,14 @@ impl Workspace {
                 let _ = reply.send(Err(refusal(
                     RefusalCode::Invalid,
                     "What a client may do is not for the window to carry out.",
+                )));
+            }
+            // The gate keeps the switches and permissions itself, and knows
+            // which panes are kept from clients.
+            Tool::ListPaneRights {} => {
+                let _ = reply.send(Err(refusal(
+                    RefusalCode::Invalid,
+                    "What a client may do in a pane is not for the window to carry out.",
                 )));
             }
             Tool::FocusPane { pane: number } => {

@@ -23,6 +23,7 @@ use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE
 use crate::hook_server::HookListener;
 use crate::hooks::{self, HookEvent, HookEventName, HookState};
 use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
+use crate::host_keys;
 use crate::host_sessions::{self, HostSessions};
 use crate::key_login::{KeyLogin, KeyPlaces};
 use crate::keyring::{Keyring, KeyringBackend};
@@ -1664,6 +1665,31 @@ impl State {
                 });
                 return;
             }
+            Request::SessionMade { pane } => {
+                // The session and its host are known now; the host is asked
+                // away from the core.
+                if !self.panes.contains_key(&pane) {
+                    let _ = reply.send(unknown(pane));
+                    return;
+                }
+                let session = self
+                    .sessions
+                    .get(&pane)
+                    .or_else(|| self.remote_sessions.get(&pane))
+                    .cloned();
+                let host: Arc<dyn Host> = match self.pane_hosts.get(&pane) {
+                    Some(host) => host.clone(),
+                    None => Arc::clone(&self.host),
+                };
+                tokio::spawn(async move {
+                    let created = match &session {
+                        Some(session) => session_made(host.as_ref(), session).await,
+                        None => None,
+                    };
+                    let _ = reply.send(Response::SessionMade { session, created });
+                });
+                return;
+            }
             Request::EndSession { session } => {
                 // Only a session of Mimir's making, never one of the user's
                 // on the same server, and never one that a pane shows: that
@@ -2488,6 +2514,69 @@ impl State {
                 let home = self.options.home.clone();
                 answer_later(reply, move || {
                     import_go_known_hosts(old.as_deref(), client.as_ref(), home.as_deref())
+                });
+                return;
+            }
+            // The known hosts, and a host key that has changed
+            // (`crate::host_keys`): for the window alone, no tool leads
+            // here.
+            Request::KnownHosts {} => {
+                let profiles = self.profiles.clone();
+                let client = self.options.ssh.clone();
+                let home = self.options.home.clone();
+                answer_later(reply, move || {
+                    let places: Vec<host_keys::Place> = match profiles.list() {
+                        Response::Profiles { profiles, .. } => {
+                            profiles.iter().flat_map(host_keys::places_of).collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    host_keys::view(client.as_ref(), home.as_deref(), places)
+                });
+                return;
+            }
+            Request::ChangedHostKey { pane } => {
+                let Some(host) = self.pane_hosts.get(&pane).cloned() else {
+                    let _ = reply.send(unknown(pane));
+                    return;
+                };
+                let client = self.options.ssh.clone();
+                let home = self.options.home.clone();
+                answer_later(reply, move || match (client, host.changed_key()) {
+                    (Some(client), Some(changed)) => {
+                        host_keys::changed(&client, home.as_deref(), &host.places(), &changed)
+                    }
+                    _ => no_changed_key(),
+                });
+                return;
+            }
+            Request::RemoveHostKey {
+                pane,
+                line,
+                old,
+                sent,
+                typed,
+            } => {
+                let Some(host) = self.pane_hosts.get(&pane).cloned() else {
+                    let _ = reply.send(unknown(pane));
+                    return;
+                };
+                let client = self.options.ssh.clone();
+                let Some(log) = self.key_log() else {
+                    let _ = reply.send(no_key_log());
+                    return;
+                };
+                answer_later(reply, move || match (client, host.changed_key()) {
+                    (Some(client), Some(changed)) => {
+                        let removal = host_keys::Removal {
+                            line,
+                            old,
+                            sent,
+                            typed,
+                        };
+                        host_keys::remove(&client, &changed, &removal, host.profile_id(), &log)
+                    }
+                    _ => no_changed_key(),
                 });
                 return;
             }
@@ -5927,6 +6016,15 @@ fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Re
     }
 }
 
+/// The answer where the last attempt of a pane did not end with a changed
+/// host key `ssh` named in its exact form.
+fn no_changed_key() -> Response {
+    error(
+        ErrorCode::Unavailable,
+        "the last connection of this pane did not end with a changed host key ssh named",
+    )
+}
+
 /// Takes over the known hosts of the Go version from its file into Mimir's
 /// own file of known hosts (`crate::known_hosts`). The file of the Go
 /// version is read, and the user's own files of known hosts that `ssh -G`
@@ -6403,6 +6501,36 @@ async fn session_directories(
     };
     let _ = tokio::time::timeout(BRANCH_PATIENCE, round).await;
     found
+}
+
+/// How long is waited before each further question for a session that its
+/// host does not list yet: a pane is there a moment before its session.
+const SESSION_MADE_WAITS: [std::time::Duration; 4] = [
+    std::time::Duration::from_millis(250),
+    std::time::Duration::from_millis(750),
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(4),
+];
+
+/// When tmux made this session on the host, by the clock of the host.
+/// `None` if the host does not say it, or does not list the session after
+/// a few seconds.
+async fn session_made(host: &dyn Host, session: &str) -> Option<u64> {
+    let mut waits = SESSION_MADE_WAITS.into_iter();
+    loop {
+        let details = tokio::time::timeout(BRANCH_PATIENCE, host.session_details())
+            .await
+            .ok()?
+            .ok()?;
+        if let Some(detail) = details
+            .sessions
+            .into_iter()
+            .find(|detail| detail.name == session)
+        {
+            return detail.created;
+        }
+        tokio::time::sleep(waits.next()?).await;
+    }
 }
 
 /// Answers a request with work that reads or writes files, off the core's

@@ -504,6 +504,7 @@ pub fn tool_text(entry: &LogRow) -> String {
         "hooks_mimir_recommended_off" => "audit.tool_hooks_mimir_recommended_off",
         "hooks_host_recommended_on" => "audit.tool_hooks_host_recommended_on",
         "hooks_host_recommended_off" => "audit.tool_hooks_host_recommended_off",
+        "host_key_removed" => "audit.tool_host_key_removed",
         "simple_commands_on" => "audit.tool_simple_commands_on",
         "simple_commands_off" => "audit.tool_simple_commands_off",
         "record_deleted" => "audit.tool_record_deleted",

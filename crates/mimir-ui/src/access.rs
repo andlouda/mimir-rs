@@ -462,6 +462,7 @@ pub fn ai_state(
         own_patterns: access.gate.own_patterns(),
         patterns_place: access.gate.patterns_place(),
         simple_commands_unasked: access.gate.simple_commands_panes(),
+        pane_permissions: access.gate.pane_permissions(),
     }
 }
 

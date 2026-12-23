@@ -76,30 +76,9 @@ pub const REPLACEMENT: char = '\u{fffd}';
 const LEAST_CONTRAST: u8 = 0x30;
 
 /// Whether a character does not show or changes the direction or the lines
-/// of the text around it: control characters, characters without width,
-/// marks and overrides of the writing direction, and the invisible tags.
-/// No address holds one, and the agent panel puts [`REPLACEMENT`] in the
-/// place of each. (The page "AI" of the interface judges the names of
-/// clients by the same list.)
-pub fn hides(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            character,
-            '\u{ad}'
-                | '\u{61c}'
-                | '\u{115f}'
-                | '\u{1160}'
-                | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{3164}'
-                | '\u{feff}'
-                | '\u{ffa0}'
-                | '\u{fff9}'..='\u{fffb}'
-                | '\u{e0000}'..='\u{e007f}'
-        )
-}
+/// of the text around it, by the one list of the program. No address holds
+/// one, and the agent panel puts [`REPLACEMENT`] in the place of each.
+pub use mimir_proto::hidden::is_hidden as hides;
 
 /// Whether an address may be handed to the system as a link. Only
 /// addresses on the web may, and only in their plainest form; everything

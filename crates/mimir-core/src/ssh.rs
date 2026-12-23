@@ -742,6 +742,8 @@ pub struct SshHost {
     /// were made. Held across the question to `ssh`, so that forwards are
     /// made and ended one at a time.
     port_forwards: Mutex<Vec<OpenForward>>,
+    /// See [`SshHost::changed_key`].
+    changed_key: std::sync::Mutex<Option<crate::connect_failure::ChangedKey>>,
 }
 
 /// A port forward over one of the shared connections.
@@ -945,6 +947,7 @@ impl SshHost {
             forwarding: std::sync::Mutex::new(Forwarding::default()),
             gate,
             port_forwards: Mutex::new(Vec::new()),
+            changed_key: std::sync::Mutex::new(None),
         })
     }
 
@@ -1979,6 +1982,21 @@ impl SshHost {
             .await
     }
 
+    /// The hosts whose keys `ssh` checks on the way: this one and its jump
+    /// host.
+    pub(crate) fn places(&self) -> Vec<crate::host_keys::Place> {
+        crate::host_keys::places_of(&self.profile)
+    }
+
+    /// The key this host (or its jump host) sent at the last attempt in the
+    /// place of the known one, if that is how the attempt ended.
+    pub(crate) fn changed_key(&self) -> Option<crate::connect_failure::ChangedKey> {
+        self.changed_key
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Why a connection was not made, in Mimir's words: from what the
     /// `ssh` of [`SshHost::connect_for`] printed and how it ended, and
     /// nothing else (`crate::connect_failure`). `None` if it was made.
@@ -1988,6 +2006,15 @@ impl SshHost {
     /// only looked at: nothing connects to the agent for it.
     pub fn connect_failure(&self, output: &[u8], exit: Exit) -> Option<ConnectFailure> {
         let failure = crate::connect_failure::classify(output, exit, self.profile.auth)?;
+        // What the last attempt found counts: another end of it says
+        // nothing of a changed key any more.
+        *self
+            .changed_key
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = match &failure {
+            ConnectFailure::HostKeyChanged { .. } => crate::connect_failure::changed_key(output),
+            _ => None,
+        };
         // A profile with a key of Mimir's has no agent of the user in its
         // login: a refused login means that the host does not take that
         // key.

@@ -2454,6 +2454,35 @@ fn an_entry_of_a_hook_on_an_ssh_host_names_the_profile_of_the_host() {
     assert_eq!(setup.log.recent(10).unwrap().entries.len(), 3);
 }
 
+/// An old host key the user removed from Mimir's own file (`docs/SPEC.md`,
+/// "Seite 'Bekannte Hosts'"): the user's word alone, always with the
+/// profile, and never with anything else.
+#[test]
+fn a_removed_host_key_is_the_users_entry_and_names_its_profile() {
+    let setup = setup();
+    let removed = AuditEntry {
+        role: "user",
+        client: "window".to_owned(),
+        tool: mimir_core::audit::HOST_KEY_ACTIONS[0],
+        level: None,
+        pane: None,
+        profile: Some("0123456789abcdef0123456789abcdef".to_owned()),
+        ..done(START)
+    };
+    setup.log.record(&removed).unwrap();
+    assert_eq!(setup.log.recent(10).unwrap().entries.len(), 1);
+    let nameless = AuditEntry {
+        profile: None,
+        ..removed.clone()
+    };
+    assert!(setup.log.record(&nameless).is_err());
+    let by_client = AuditEntry {
+        role: "mcp",
+        ..removed
+    };
+    assert!(setup.log.record(&by_client).is_err());
+}
+
 // A name given to a pane when it is opened (`docs/SPEC.md`, "Werkzeug für
 // Pane-Namen"): the log says that one was given, never which.
 

@@ -53,6 +53,7 @@ impl Workspace {
         self.vault = None;
         self.hooks = None;
         self.overview = None;
+        self.known_hosts = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         let state = RecordState::empty(of);

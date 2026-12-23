@@ -1611,3 +1611,84 @@ async fn the_adapter_of_an_agent_reaches_the_gate() {
         .expect("closes in time");
     assert!(!path.exists());
 }
+
+/// A gate that notes on which connection each call came and which ended.
+#[derive(Default)]
+struct Numbers {
+    calls: Mutex<Vec<u64>>,
+    left: Mutex<Vec<u64>>,
+}
+
+impl Service for Numbers {
+    fn hello(
+        &self,
+        _protocol: u32,
+        role: &str,
+        name: &str,
+    ) -> Result<(ClientInfo, ServerMessage), ServerMessage> {
+        Ok((admitted(role, name), welcome()))
+    }
+
+    fn call<'a>(&'a self, client: &'a ClientInfo, id: u64, tool: Tool) -> Reply<'a, ServerMessage> {
+        // No client of the server comes without its connection.
+        self.call_from(0, client, id, tool)
+    }
+
+    fn call_from<'a>(
+        &'a self,
+        connection: u64,
+        _client: &'a ClientInfo,
+        id: u64,
+        _tool: Tool,
+    ) -> Reply<'a, ServerMessage> {
+        self.calls.lock().unwrap().push(connection);
+        Box::pin(async move { ServerMessage::Done { id, changed: None } })
+    }
+
+    fn left(&self, connection: u64) {
+        self.left.lock().unwrap().push(connection);
+    }
+}
+
+/// Two clients say the same of themselves. The gate tells them apart by
+/// their connections, and hears of the end of each.
+#[tokio::test]
+async fn the_gate_is_told_the_connection_of_each_call_and_when_it_ends() {
+    let directory = private_directory();
+    let path = directory.path().join("control.sock");
+    let gate = Arc::new(Numbers::default());
+    let server = AccessServer::bind(&path, gate.clone()).expect("the server starts");
+    let mut watch = server.watch_clients();
+
+    let list = r#"{"type":"list_panes"}"#;
+    let mut first = Client::admitted(&path).await;
+    let mut second = Client::admitted(&path).await;
+    assert_eq!(first.ask(&call(1, list)).await, done(1));
+    assert_eq!(second.ask(&call(1, list)).await, done(1));
+    assert_eq!(first.ask(&call(2, list)).await, done(2));
+    let calls = gate.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0], calls[2]);
+    assert_ne!(calls[0], calls[1]);
+    assert!(!calls.contains(&0), "zero is no connection: {calls:?}");
+    assert!(gate.left.lock().unwrap().is_empty());
+
+    drop(first);
+    list_becomes(&mut watch, |list| list.len() == 1).await;
+    // A new one never gets the number of one that ended.
+    let mut third = Client::admitted(&path).await;
+    assert_eq!(third.ask(&call(1, list)).await, done(1));
+    let third_is = *gate.calls.lock().unwrap().last().unwrap();
+    assert!(!calls.contains(&third_is), "{third_is}: {calls:?}");
+
+    drop(second);
+    drop(third);
+    timeout(PATIENCE, server.close())
+        .await
+        .expect("closes in time");
+    let mut left = gate.left.lock().unwrap().clone();
+    left.sort_unstable();
+    let mut all = vec![calls[0], calls[1], third_is];
+    all.sort_unstable();
+    assert_eq!(left, all);
+}

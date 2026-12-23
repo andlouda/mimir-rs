@@ -1799,6 +1799,37 @@ Beide Fenster (zwischen Prüfung und `wait`, zwischen `fork` und `exec`) sind in
 
 **Geänderte bestehende Tests:** Alle Stellen, die `TmuxCommand::new` aufrufen, geben eine Sperre mit (`crates/mimir-core/src/tmux.rs` über die Hilfe `alone`, `crates/mimir-core/tests/tmux.rs` über `ServerGate::local`); `every_process_of_this_module_is_started_through_the_helpers` in `ssh.rs` erwartet die neue Zeile.
 
+### Frageleiste, Grenzen für KI-Clients, Rechte je Pane, bekannte Hosts (23. Dezember 2026)
+
+Grundlage: `target/m2/review-findings.md` (C1, C3, C6, C7, C10, G3, G6, G8, G10, G12, G13, G14; D7, D12). Geschrieben von zwei Schreibern, zusammengeführt, gebaut und geprüft vom Lead.
+
+**Frage und Schranke:**
+
+1. Tasten der Stufe 4 (Escape, Strg+C, Strg+D) lassen sich nur je Pane und je Taste erlauben, nie für immer. Eine früher gespeicherte Regel für `send_key` erlaubt nichts mehr und steht nicht mehr in der Liste.
+2. `open_link` fragt auch auf dem Host eines Git-Remotes, außer die Adresse ist genau die eines Merge Requests, Pull Requests oder Issues, wie Mimir sie selbst bildet. Wer das Remote eines Panes ändern kann, könnte sonst im Pfad Daten hinaustragen.
+3. Eine Erlaubnis für ein Pane gehört der Verbindung, nicht dem Namen des Clients, und endet mit ihr.
+4. Die Rollen `built_in` und `voice` werden am Socket abgelehnt. `test` bleibt zugelassen.
+5. Grenzen: 120 Aufrufe auf einmal, dann zwei je Sekunde je Client (alle: 240 und vier). Acht offene Panes je Client, sechzehn für alle. Eine abgelehnte oder nicht beantwortete Frage ruht 30 Sekunden für alle Clients.
+6. Die 700 Millisekunden gelten auch für Nein und beginnen neu, wenn "Ein Wort weniger" die Frage ändert.
+   Am gebauten Programm gefunden (X-Server ohne Fensterverwalter): Dort nennt der Desktop nie ein Fenster "aktiv", und die Frage nahm gar keine Antwort an. Jetzt beginnt auch die erste Taste oder der erste Klick auf eine Antwort die Zeit; die zweite zählt (`workspace_pages::a_question_is_answered_where_no_window_is_ever_called_active`).
+7. Im Agent-Panel fallen die Variantenwähler U+FE0E und U+FE0F ohne Zeichen weg.
+8. Offen: Endet die Verbindung eines Clients, während das Fenster den Aufruf ausführt, fehlt im Audit-Log der Eintrag, was daraus wurde (Rest von G13). Namen in ähnlichen Buchstaben anderer Schriften werden nicht erkannt.
+
+**Schalter je Pane (D7):**
+
+1. Eine Sitzung erkennt Mimir an Profil, Name und `session_created`, weil nach einem Neustart des Rechners derselbe Name wieder vergeben wird. Ist der Zeitpunkt nicht bekannt, gilt der Schalter nur für diesen Lauf.
+2. Bei gesperrtem Tresor gilt kein Schalter. Ein getrenntes Pane verliert ihn; ein verlorenes, das zu seiner Sitzung zurückkommt, behält ihn.
+3. `list_pane_rights` nennt nur die Zahl der Erlaubnisse, weil kein Werkzeug Erlaubnisse liest.
+4. **Offene Frage an den Eigentümer:** Die Stufen 1 bis 4 gelten weiter für alle Panes zusammen. Meint "welches Level welches Pane hat" eigene Stufen je Pane?
+
+**Bekannte Hosts (D12):**
+
+1. Den neuen Schlüssel nimmt nicht Mimir an, sondern `ssh` fragt beim nächsten Verbinden. Kein `ssh-keyscan`.
+2. Zum Entfernen tippt der Nutzer die letzten acht Zeichen des neuen Fingerabdrucks. Ohne Fingerabdruck von `ssh` gibt es kein Entfernen, ohne Log der Anmeldungen auch nicht.
+3. Zeilen mit Mustern oder Ausschlüssen ändert Mimir auch in der eigenen Datei nicht. Dateien des Nutzers nie; dort nennt die Seite den Befehl.
+
+Geänderte bestehende Tests: `workspace_pages::a_long_text_is_cut_…` ersetzt (verlangte das Kürzen der Frage auf 300 Zeichen, also den Befund); alle UI-Tests, die eine Frage beantworten, warten jetzt die 700 ms ab (`let_the_question_be_read`); `open_links.rs`, `access.rs`, `run_command.rs`, `vault_marker.rs`: andere Regel oder Adresse, wo die alte jetzt nichts mehr erlaubt; `the_question_shows_the_end_of_a_line_…` erwartet die ganze Zeile; Zahl der Werkzeuge 48 → 49; Listen der Werkzeuge und Orte ergänzt; `ssh_page.rs` hat einen Halt mehr in der Tab-Folge.
+
 ### Vierte Prüfung, N2, N3, N4, N10, N11: der prüfende Hook auf Hosts (23. Dezember 2026)
 
 **N2:** Sagt die kleine Regel des Skripts "ablehnen", gilt das, was auch immer an Mimirs Stelle auf dem Socket antwortet. Auch ein Absturz des Skripts lässt die Ablehnung stehen.

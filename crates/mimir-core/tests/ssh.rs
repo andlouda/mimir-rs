@@ -6173,6 +6173,157 @@ async fn a_host_whose_key_the_old_mimir_knew_otherwise_is_refused() {
     assert_eq!(server.logins(), 0);
 }
 
+/// The guided way out of a changed host key (docs/SPEC.md, "Seite
+/// 'Bekannte Hosts' und ein geänderter Host-Schlüssel"; owner's decision
+/// D12), against a real server: the old entry is found with its line, only
+/// the user's word with the end of the fingerprint the host really sent
+/// removes it, and nothing else in the file changes. The new key is not
+/// accepted by it: the next connection asks.
+#[tokio::test]
+async fn an_old_host_key_in_mimirs_file_is_removed_on_the_users_word_alone() {
+    use std::os::unix::fs::DirBuilderExt;
+    let Some(server) = Server::start_unknown() else {
+        return;
+    };
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "someone-else", "-f"])
+        .arg(server.path("other_key"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let public = std::fs::read_to_string(server.path("other_key.pub")).unwrap();
+    let mut key = public.split_whitespace();
+    let (kind, key) = (key.next().unwrap(), key.next().unwrap());
+    let name = format!("[127.0.0.1]:{}", server.port);
+    let own = server.path("mimir").join("known_hosts");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    // The old key stands in a line with another host, between lines that
+    // are none of this host's.
+    let before = format!("# mine\n{name},other.example {kind} {key}\nlast.example {kind} {key}\n");
+    std::fs::write(&own, &before).unwrap();
+    let client = SshClient {
+        own_known_hosts: Some(own.clone()),
+        ..server.client()
+    };
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(server.path("run"))
+        .unwrap();
+    let listener = mimir_core::askpass::AskpassListener::bind(
+        &server.path("run").join("askpass.sock"),
+        &server.path("audit"),
+        Path::new("/bin/false"),
+    )
+    .expect("the socket of the helper is bound");
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = Core::start(CoreOptions {
+        shell: "/bin/sh".into(),
+        data: Some(data.path().to_owned()),
+        ssh: Some(client),
+        askpass: Some(listener),
+        ..CoreOptions::default()
+    });
+    let profile = stored_profile(&core, &server).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let (output, _, _) = to_the_end_of(&mut events, pane).await;
+    assert!(output.contains("HAS CHANGED"), "{output}");
+
+    let sent = HostKeyFingerprint::parse(&fingerprint_of(&server.path("host_key.pub"))).unwrap();
+    let old = HostKeyFingerprint::parse(&fingerprint_of(&server.path("other_key.pub"))).unwrap();
+    let Response::ChangedHostKey {
+        host,
+        sent: told,
+        old: entries,
+        complete,
+    } = core.request(Request::ChangedHostKey { pane }).await
+    else {
+        panic!("the changed key is not told");
+    };
+    assert_eq!(
+        (host.as_str(), &told, complete),
+        (name.as_str(), &sent, true)
+    );
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(entries[0].own);
+    assert_eq!((entries[0].line, &entries[0].fingerprint), (2, &old));
+
+    let end = sent.as_str()[sent.as_str().len() - 8..].to_owned();
+    let wish = |line, old: &HostKeyFingerprint, sent: &HostKeyFingerprint, typed: &str| {
+        Request::RemoveHostKey {
+            pane,
+            line,
+            old: old.clone(),
+            sent: sent.clone(),
+            typed: typed.to_owned(),
+        }
+    };
+    // Another new key than the host sent, the wrong end, another line,
+    // another old key: refused, and the file is as it was.
+    for wrong in [
+        wish(2, &old, &old, &old.as_str()[old.as_str().len() - 8..]),
+        wish(2, &old, &sent, "xxxxxxxx"),
+        wish(2, &old, &sent, ""),
+        wish(3, &old, &sent, &end),
+        wish(9, &old, &sent, &end),
+        wish(2, &sent, &sent, &end),
+    ] {
+        let shown = format!("{wrong:?}");
+        let answer = core.request(wrong).await;
+        assert!(
+            matches!(
+                answer,
+                Response::Error {
+                    code: ErrorCode::Invalid,
+                    ..
+                }
+            ),
+            "{shown}: {answer:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), before, "{shown}");
+    }
+
+    assert_eq!(
+        core.request(wish(2, &old, &sent, &end)).await,
+        Response::Done
+    );
+    assert_eq!(
+        std::fs::read_to_string(&own).unwrap(),
+        format!("# mine\nother.example {kind} {key}\nlast.example {kind} {key}\n")
+    );
+    // In the log once: the profile, never the host or a key.
+    let log = mimir_core::audit::AuditLog::open(&server.path("audit").join("logins")).unwrap();
+    let entries: Vec<_> = log
+        .recent(50)
+        .unwrap()
+        .entries
+        .into_iter()
+        .filter(|entry| entry.tool == "host_key_removed")
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].role, "user");
+    assert_eq!(entries[0].profile.as_deref(), Some(profile.id.as_str()));
+
+    // Nothing was accepted: ssh asks about the key it does not know now.
+    assert!(!server.path("known_hosts").exists());
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let mut asked = String::new();
+    while !asked.contains("(yes/no") {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::Output { pane: from, bytes })) if from == pane => {
+                asked.push_str(&String::from_utf8_lossy(&bytes));
+            }
+            Ok(Some(_)) => {}
+            other => panic!("ssh never asked: {other:?}, {asked}"),
+        }
+    }
+    assert!(asked.contains(sent.as_str()), "{asked}");
+    assert_eq!(server.logins(), 0);
+}
+
 // "Verbindung testen" (docs/SPEC.md): the first step of a pane and nothing
 // else.
 

@@ -4,8 +4,9 @@
 //!
 //! The entries of the store are files of the user's: any process of the
 //! user can write one. An entry of a kind that grants rights (a rule, the
-//! developer mode, what a profile is for, where it leads, how it logs in
-//! and what it lets the host do) or hides something (the isolated mark of a
+//! developer mode, the switch of a pane, what a profile is for, where it
+//! leads, how it logs in and what it lets the host do) or hides something
+//! (the isolated mark of a
 //! remembered session) therefore counts only with a seal while there is a
 //! vault, and only Mimir's window seals, for what the user does there,
 //! while the vault is open.
@@ -916,6 +917,7 @@ const GRANTING_KINDS: &[&str] = &[
     crate::access::DEVELOPER_KIND,
     PROFILE_KIND,
     SESSION_KIND,
+    crate::access::SWITCH_KIND,
 ];
 
 impl HeldCopy for Inner {

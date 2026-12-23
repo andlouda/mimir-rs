@@ -586,6 +586,13 @@ fn a_character_that_does_not_show_never_reaches_the_text() {
     for text in ["\u{0}", "\u{8}", "\u{7f}", "\u{9b}", "\u{feff}", "\r"] {
         assert_eq!(cleaned(text), REPLACEMENT.to_string(), "{text:?}");
     }
+    // Of the kinds the list did not have: a selector that shows nothing,
+    // a filler, music, the supplement of selectors.
+    for text in ["\u{fe00}", "\u{34f}", "\u{1d173}", "\u{e0100}"] {
+        assert_eq!(cleaned(text), REPLACEMENT.to_string(), "{text:?}");
+    }
+    // What only chooses the form of an emoji goes without a mark.
+    assert_eq!(cleaned("\u{26a0}\u{fe0f} careful"), "\u{26a0} careful");
     // Line breaks and tabs are what code is made of: they stay.
     assert_eq!(cleaned("fn a() {\n\tb();\n}\n"), "fn a() {\n\tb();\n}\n");
     // Two characters that mean one line break are one line break.
