@@ -1877,10 +1877,10 @@ fn description(tool: &Tool) -> String {
         beyond what the hints of this tool can say.";
     let more = match tool {
         Tool::WriteText { .. } => format!(
-            " Where the shell of the pane does not wait at its prompt, the user confirms it in \
-             Mimir's window, unless the program there asked for pasted text, is not on the \
-             alternate screen and is no agent Mimir found: then it goes in as pasted text and \
-             in no other way. Text with a line break, a tab or another control \
+            " The user confirms it in Mimir's window each time, unless Mimir can prove that the \
+             shell of the pane waits at its prompt and takes pasted text, with no agent in the \
+             pane: then it goes in as pasted text and in no other way. A program that asked for \
+             pasted text is no such proof. Text with a line break, a tab or another control \
              character needs {}, because the program takes it as a key press.{beyond} \
              {RUN_POINTER}",
             level_words(Level::Run)
@@ -1893,8 +1893,8 @@ fn description(tool: &Tool) -> String {
         }
         Tool::SendKey { .. } => format!(
             " Where the shell of the pane does not wait at its prompt, the user confirms the key \
-             in Mimir's window, and tab and shift_tab everywhere. The keys escape, ctrl_c and ctrl_d need {} instead, because \
-             they trigger, abort or end something.{confirmed}{beyond}",
+             in Mimir's window, and tab and shift_tab everywhere. The keys escape, ctrl_c and \
+             ctrl_d need {} instead, because they trigger, abort or end something.{confirmed}{beyond}",
             level_words(Level::Run)
         ),
         Tool::ClosePane { .. }

@@ -1489,6 +1489,16 @@ fn every_tool_is_described_for_a_client_and_for_a_model() {
         write.contains("level 3") && write.contains("level 4"),
         "{write}"
     );
+    // The one thing that spares the question is the shell at its prompt. A
+    // program that asked for pasted text spares nothing (finding P3 of the
+    // fifth review); the description went on saying that it did (finding Q13
+    // of the sixth).
+    assert!(
+        write.contains("confirms it in Mimir's window each time, unless Mimir can prove"),
+        "{write}"
+    );
+    assert!(write.contains("is no such proof"), "{write}");
+    assert!(!write.contains("unless the program"), "{write}");
 }
 
 #[test]
