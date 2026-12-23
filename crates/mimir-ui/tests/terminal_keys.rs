@@ -184,6 +184,7 @@ fn the_question_about_the_way_names_both_hosts_and_starts_on_cancel(cx: &mut Tes
         jump,
         why: mimir_proto::ProfileRestriction::VaultLocked,
         known_hosts,
+        last: None,
     };
     let (view, cx, events) = open(cx);
     let ask = |way: UnconfirmedWay, cx: &mut VisualTestContext| {
@@ -227,4 +228,81 @@ fn the_question_about_the_way_names_both_hosts_and_starts_on_cancel(cx: &mut Tes
         said(&events),
         [TerminalViewEvent::WayAnswered { connect: true }]
     );
+}
+
+/// Finding Q7 of the sixth review: with the vault locked every profile asks,
+/// and the one that was changed must not look like the others. The question
+/// says whether the way is the one of the last time, and shows the old one
+/// where it is not.
+///
+/// Before, the question said nothing of the last time.
+#[gpui::test]
+fn the_question_about_the_way_says_whether_it_is_the_way_of_the_last_time(cx: &mut TestAppContext) {
+    use mimir_proto::ssh::{KnownHostsCheck, LastWay, UnconfirmedWay, WayHop};
+    let hop = |host: &str| WayHop {
+        user: "dev".to_owned(),
+        host: host.to_owned(),
+        port: 22,
+    };
+    let way = |last: Option<LastWay>| UnconfirmedWay {
+        host: hop("build.example"),
+        jump: None,
+        why: mimir_proto::ProfileRestriction::VaultLocked,
+        known_hosts: KnownHostsCheck::NotChecked,
+        last,
+    };
+    let last = |host: &str, jump, same_known_hosts| LastWay {
+        host: hop(host),
+        jump,
+        same_known_hosts,
+    };
+    let (view, cx, _events) = open(cx);
+    // What was, whether it differs, and whether the list of known hosts has
+    // a line of its own.
+    for (last, differs, known_hosts) in [
+        (None, false, false),
+        (Some(last("build.example", None, None)), false, false),
+        (Some(last("build.example", None, Some(true))), false, true),
+        (Some(last("build.example", None, Some(false))), false, true),
+        (Some(last("evil.example", None, Some(true))), true, true),
+        (
+            Some(last("build.example", Some(hop("jump.example")), None)),
+            true,
+            false,
+        ),
+    ] {
+        view.update(cx, |view, cx| view.ask_about_way(way(last.clone()), cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("way-last-differs").is_some(),
+            differs,
+            "{last:?}"
+        );
+        assert_eq!(cx.debug_bounds("way-last").is_some(), !differs, "{last:?}");
+        assert_eq!(
+            cx.debug_bounds("way-last-known-hosts").is_some(),
+            known_hosts,
+            "{last:?}"
+        );
+        // It changes nothing about how the question is answered.
+        assert_eq!(
+            view.read_with(cx, |view, _| view.way_question()),
+            Some(false)
+        );
+    }
+    for locale in ["en", "de"] {
+        let said = [
+            "unconfirmed_way.last_same",
+            "unconfirmed_way.last_differs",
+            "unconfirmed_way.last_differs_jump",
+            "unconfirmed_way.last_not_known",
+            "unconfirmed_way.last_known_hosts_same",
+            "unconfirmed_way.last_known_hosts_differ",
+        ]
+        .map(|key| mimir_ui::text(key, locale));
+        for words in &said {
+            assert!(!words.starts_with("unconfirmed_way."), "{locale}: {words}");
+        }
+        assert!(said[1].contains("%{host}") && said[2].contains("%{jump}"));
+    }
 }

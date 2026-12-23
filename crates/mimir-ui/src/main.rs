@@ -237,6 +237,7 @@ fn main() -> ExitCode {
     // What the core keeps lives with the data of the user's programs, and
     // the keys it offers for a profile are looked for where ssh has them.
     core_options.data = paths.data.clone();
+    core_options.last_ways = paths.last_ways.clone();
     core_options.home = variable("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute());

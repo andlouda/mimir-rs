@@ -234,6 +234,7 @@ fn core_for(
         data: Some(server.path("data")),
         vault: Some(server.path("vault")),
         ssh: Some(server.client(ssh)),
+        last_ways: Some(server.path("state").join(mimir_core::last_ways::FILE)),
         askpass: Some(listener),
         ssh_keys: Some(server.runtime()),
         ssh_keygen: keygen.to_owned(),
@@ -780,6 +781,79 @@ async fn a_way_no_seal_vouches_for_is_shown_and_needs_a_yes_before_ssh_starts() 
         rows: 30,
     };
     assert!(matches!(ask(&core, stray).await, Response::Error { .. }));
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+/// Finding Q7 of the sixth review: with the vault locked every profile asks
+/// at its first connection of a run, so the question says whether the way is
+/// the one of the last time. The note never answers it: a way that is the
+/// same is asked about like any other, and so is one without a note.
+///
+/// On the old code the question was the same whether somebody had changed
+/// the host or not.
+#[tokio::test]
+async fn the_question_about_a_way_says_whether_it_led_there_the_last_time() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let ssh = script(&server.path("no-ssh"), "#!/bin/sh\nexit 255\n");
+    let (core, mut events) = core_for(
+        &server,
+        &ssh,
+        Path::new("ssh-keygen"),
+        Duration::from_secs(1),
+    );
+    set_up_vault(&core).await;
+    let profile = saved(&core, server.profile(SshLogin::Configured)).await;
+    let notes = server.path("state").join(mimir_core::last_ways::FILE);
+    // Opened under its valid seal: where it leads is noted.
+    let pane = open_on_host(&core, &profile.id).await;
+    let (_, failure, _, _) = until_there(&mut events, pane).await;
+    assert!(
+        !matches!(failure, Some(ConnectFailure::UnconfirmedWay { .. })),
+        "{failure:?}"
+    );
+    let noted = || std::fs::read_to_string(&notes).unwrap_or_default();
+    let started = std::time::Instant::now();
+    while !noted().contains(&profile.id) {
+        assert!(started.elapsed() < PATIENCE, "nothing was noted");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(ask(&core, Request::LockVault {}).await, Response::Done);
+
+    let asking = open_on_host(&core, &profile.id).await;
+    let (_, failure, _, _) = until_there(&mut events, asking).await;
+    let Some(ConnectFailure::UnconfirmedWay { way }) = failure else {
+        panic!("the note answered the question: {failure:?}");
+    };
+    assert_eq!(way.as_last_time(), Some(true), "{way:?}");
+    assert_eq!(way.last.unwrap().same_known_hosts, Some(true));
+
+    let store = mimir_core::store::Store::open(&server.path("data")).unwrap();
+    let elsewhere = SshProfile {
+        host: "evil.example".to_owned(),
+        ..profile.clone()
+    };
+    store.put("ssh_profile", &profile.id, &elsewhere).unwrap();
+    // Asked twice: a question alone notes nothing.
+    for _ in 0..2 {
+        let asking = open_on_host(&core, &profile.id).await;
+        let (_, failure, _, _) = until_there(&mut events, asking).await;
+        let Some(ConnectFailure::UnconfirmedWay { way }) = failure else {
+            panic!("nothing was asked: {failure:?}");
+        };
+        assert_eq!(way.as_last_time(), Some(false), "{way:?}");
+        assert_eq!(way.last.unwrap().host.host, profile.host);
+    }
+
+    // A note that does not read is not known, and asked is all the same.
+    std::fs::write(&notes, "nonsense").unwrap();
+    let asking = open_on_host(&core, &profile.id).await;
+    let (_, failure, _, _) = until_there(&mut events, asking).await;
+    let Some(ConnectFailure::UnconfirmedWay { way }) = failure else {
+        panic!("nothing was asked: {failure:?}");
+    };
+    assert_eq!(way.last, None);
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 

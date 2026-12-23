@@ -321,6 +321,10 @@ pub enum PlaceKind {
     /// The empty file whose lock says which of two Mimir keeps the window
     /// (`mimir_core::run_lock`).
     RunLock,
+    /// Where each SSH profile led the last time a pane was opened on it,
+    /// for the question about a way no seal vouches for
+    /// (`mimir_core::last_ways`).
+    LastWays,
 }
 
 /// What of the disk a place stands for. The settings page shows the path;
@@ -344,7 +348,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 40] = [
+    pub const ALL: [PlaceKind; 41] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -385,6 +389,7 @@ impl PlaceKind {
         PlaceKind::SshKeyLogins,
         PlaceKind::Installation,
         PlaceKind::RunLock,
+        PlaceKind::LastWays,
     ];
 
     /// What of the disk a place of this kind stands for.
@@ -401,6 +406,7 @@ impl PlaceKind {
             | PlaceKind::ClaudeSettings
             | PlaceKind::Device
             | PlaceKind::RunLock
+            | PlaceKind::LastWays
             | PlaceKind::VaultMarker
             | PlaceKind::VaultEnded
             | PlaceKind::TakenOver
@@ -510,6 +516,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::TakenOver => "settings.place_taken_over",
         PlaceKind::Device => "settings.place_device",
         PlaceKind::RunLock => "settings.place_run_lock",
+        PlaceKind::LastWays => "settings.place_last_ways",
         PlaceKind::VaultMarker => "settings.place_vault_marker",
         PlaceKind::VaultEnded => "settings.place_vault_ended",
         PlaceKind::ApprovalRules => "settings.place_approval_rules",

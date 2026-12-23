@@ -1513,9 +1513,10 @@ impl TerminalView {
 
     /// The question about where a profile without a seal that counts leads,
     /// laid over the pane like the question about other keys: why it is
-    /// asked, the host and the jump host, what is wrong with Mimir's own
-    /// file of known hosts if something is, and the two answers. Both hosts
-    /// came from a file: data.
+    /// asked, the host and the jump host, whether that is where the profile
+    /// led the last time (with the old way if not), what is wrong with
+    /// Mimir's own file of known hosts if something is, and the two answers.
+    /// All of these hosts came from a file: data.
     fn way_question_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let question = self.way_question.as_ref()?;
         let way = &question.way;
@@ -1563,6 +1564,35 @@ impl TerminalView {
             KnownHostsCheck::NotSealed => Some(t!("unconfirmed_way.known_hosts_not_sealed")),
             KnownHostsCheck::NotChecked => Some(t!("unconfirmed_way.known_hosts_not_checked")),
         };
+        // The note of the last time, a second witness and no proof: the
+        // change that happens once must not look like every other question.
+        let differs = way.as_last_time() == Some(false);
+        let last = match &way.last {
+            None => t!("unconfirmed_way.last_not_known"),
+            Some(_) if !differs => t!("unconfirmed_way.last_same"),
+            Some(last) => {
+                let host = crate::ai_page::as_data(&last.host.to_string());
+                match &last.jump {
+                    Some(jump) => t!(
+                        "unconfirmed_way.last_differs_jump",
+                        host = host,
+                        jump = crate::ai_page::as_data(&jump.to_string())
+                    ),
+                    None => t!("unconfirmed_way.last_differs", host = host),
+                }
+            }
+        };
+        let last_known_hosts = way
+            .last
+            .as_ref()
+            .and_then(|last| last.same_known_hosts)
+            .map(|same| {
+                if same {
+                    t!("unconfirmed_way.last_known_hosts_same")
+                } else {
+                    t!("unconfirmed_way.last_known_hosts_differ")
+                }
+            });
         // In a small pane the question scrolls rather than being cut.
         let mut bar = div()
             .id("way-question")
@@ -1602,12 +1632,31 @@ impl TerminalView {
                     ),
             );
         }
+        bar = bar.child(
+            div()
+                .debug_selector(move || {
+                    if differs {
+                        "way-last-differs".into()
+                    } else {
+                        "way-last".into()
+                    }
+                })
+                .when(differs, |line| line.font_weight(FontWeight::BOLD))
+                .child(last.into_owned()),
+        );
         bar = bar.child(why.into_owned());
         if let Some(known_hosts) = known_hosts {
             bar = bar.child(
                 div()
                     .debug_selector(|| "way-known-hosts".into())
                     .child(known_hosts.into_owned()),
+            );
+        }
+        if let Some(last_known_hosts) = last_known_hosts {
+            bar = bar.child(
+                div()
+                    .debug_selector(|| "way-last-known-hosts".into())
+                    .child(last_known_hosts.into_owned()),
             );
         }
         Some(

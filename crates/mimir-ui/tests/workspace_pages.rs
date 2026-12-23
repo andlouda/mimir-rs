@@ -4337,6 +4337,7 @@ fn asks_about_its_way(setup: &mut Setup) {
                 jump: None,
                 why: mimir_proto::ProfileRestriction::VaultLocked,
                 known_hosts: KnownHostsCheck::NotChecked,
+                last: None,
             }),
         },
     });

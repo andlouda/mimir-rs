@@ -31,6 +31,7 @@ mod key_login;
 #[cfg(feature = "system-keyring")]
 pub mod keyring_system;
 pub mod known_hosts;
+pub mod last_ways;
 mod lineage;
 pub mod mcp;
 pub mod other_keys;
