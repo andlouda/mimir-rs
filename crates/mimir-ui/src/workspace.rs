@@ -7411,6 +7411,9 @@ impl Workspace {
             // The offer to set up the hooks of its host: a line in the
             // pane, never over it.
             .children(self.hooks_offer_line(id))
+            // That the host is given the user's SSH agent, where agents
+            // run: a line in the pane too.
+            .children(self.agent_forward_line(id))
             // Why the connection was not made, in Mimir's words: a line in
             // the pane above what ssh said, never over it.
             .children(self.unreached_line(id, cx))

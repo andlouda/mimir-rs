@@ -3159,17 +3159,22 @@ impl State {
                 return;
             }
             Request::ListHostHooks {} => {
-                let mut hosts: Vec<(String, bool, Arc<SshHost>)> = self
+                let mut hosts: Vec<(String, bool, bool, Arc<SshHost>)> = self
                     .ssh_hosts
                     .iter()
                     .map(|(id, (profile, host))| {
-                        (id.clone(), profile.hooks_declined, Arc::clone(host))
+                        (
+                            id.clone(),
+                            profile.hooks_declined,
+                            profile.looks_for_agents(),
+                            Arc::clone(host),
+                        )
                     })
                     .collect();
                 hosts.sort_by(|one, other| one.0.cmp(&other.0));
                 tokio::spawn(async move {
                     let mut listed = Vec::with_capacity(hosts.len());
-                    for (profile, declined, host) in hosts {
+                    for (profile, declined, agents, host) in hosts {
                         let connected = host.connected().await;
                         let switched_on = host.hooks_wanted();
                         // Whether the forwarded socket is still there, now
@@ -3187,6 +3192,7 @@ impl State {
                             forward: state.forward,
                             sender: state.sender.map(|sender| sender.kind),
                             dropped: state.dropped,
+                            forwards_agent: agents && host.forwards_agent().await,
                         });
                     }
                     let _ = reply.send(Response::HostHooksList { hosts: listed });

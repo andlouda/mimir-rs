@@ -3092,6 +3092,7 @@ fn build_box_hooks(switched_on: bool, active: bool) -> HostHooks {
         },
         sender: Some(HookSenderKind::Perl),
         dropped: 0,
+        forwards_agent: false,
     }
 }
 

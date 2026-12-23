@@ -3027,6 +3027,37 @@ fn the_header_shows_the_load_of_the_host_quietly_and_warns_above_the_threshold(
     assert!(setup.cx.debug_bounds("pane-tag-1-0").is_none());
 }
 
+/// The council's warning: a host agents run on that is given the user's SSH
+/// agent says so in its pane, until the user has read it, and on the page
+/// Hooks.
+#[gpui::test]
+fn a_host_that_is_given_the_users_ssh_agent_says_so_in_its_pane_and_on_the_page(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    *setup.core.host_hooks.borrow_mut() = vec![HostHooks {
+        forwards_agent: true,
+        ..build_box_hooks(true, true)
+    }];
+    connect_to(
+        &mut setup,
+        SshProfile {
+            hooks: true,
+            ..build_box()
+        },
+    );
+    assert!(painted(&mut setup, "agent-forward-3"));
+    let views = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.host_hooks_views());
+    assert!(views.iter().any(|view| view.hooks.forwards_agent));
+
+    press(&mut setup, "agent-forward-read");
+    assert!(!painted(&mut setup, "agent-forward-3"));
+    a_round(&mut setup);
+    assert!(!painted(&mut setup, "agent-forward-3"));
+}
+
 #[gpui::test]
 fn claude_code_on_a_host_without_mimirs_hooks_is_offered_them_once_in_its_pane(
     cx: &mut TestAppContext,

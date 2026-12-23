@@ -1190,6 +1190,11 @@ pub struct HostHooks {
     /// Lines of this host dropped by the limits (rate, connections) since
     /// the socket was forwarded.
     pub dropped: u64,
+    /// The user's own SSH settings forward their agent to this host, where
+    /// agents run: every program there can log in elsewhere with the
+    /// user's keys. Said only of a host agents run on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forwards_agent: bool,
 }
 
 /// What the user asks of the hooks of a host.

@@ -564,6 +564,18 @@ impl HooksPage {
                 value_row(title, div().child(value).debug_selector(move || selector)),
             );
         }
+        if hooks.forwards_agent {
+            let selector = name("agent-forward");
+            let text = t!("hooks.host_agent_forward").into_owned();
+            stops.push(
+                blocks,
+                false,
+                value_row(
+                    t!("hooks.host_agent").into_owned(),
+                    marked(MISSING_MARK, text).debug_selector(move || selector),
+                ),
+            );
+        }
         if let Some(checking) = &host.checking {
             let (mark, state) = host_checking_text(checking);
             let selector = name("checking");

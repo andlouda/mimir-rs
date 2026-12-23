@@ -69,6 +69,8 @@ const ALIVE_COUNT: &str = "2";
 /// Seconds the shared connection stays after its last user left. Short, so
 /// that a connection nobody uses does not stay open behind the user's back.
 const PERSIST: &str = "60";
+/// How long an answer about the forwarding of the user's agent holds.
+const FORWARD_INTERVAL: Duration = Duration::from_secs(300);
 /// How long a question about the shared connection may take.
 const CHECK_PATIENCE: Duration = Duration::from_secs(5);
 /// How long a command or a file over the side channel may take.
@@ -766,6 +768,9 @@ pub struct SshHost {
     /// What a socket for the hooks of this host needs on this machine;
     /// without it no hook of the host reaches Mimir.
     serving: Option<HookServing>,
+    /// Whether the user's SSH settings forward their agent to this host,
+    /// and when that was asked ([`SshHost::forwards_agent`]).
+    agent_forward: Mutex<Option<(Instant, bool)>>,
     /// Held while the forwarding of the hooks is set up or ended.
     hook_turn: Mutex<()>,
     /// The forwarding of the socket of the hooks.
@@ -991,6 +996,7 @@ impl SshHost {
             agents_autonomous,
             record_on,
             serving: None,
+            agent_forward: Mutex::new(None),
             hook_turn: Mutex::new(()),
             forwarding: std::sync::Mutex::new(Forwarding::default()),
             gate,
@@ -1704,6 +1710,27 @@ impl SshHost {
             timeout(CHECK_PATIENCE, spawn::status(&mut ssh)).await,
             Ok(Ok(status)) if status.success()
         )
+    }
+
+    /// Whether the session of a pane on this host asks for the forwarding of
+    /// the user's agent, as `ssh -G` says with the words such a session is
+    /// started with: then every program there can log in elsewhere with the
+    /// user's keys while the pane is open. Asked anew every
+    /// [`FORWARD_INTERVAL`]; reads the settings and connects to nothing.
+    /// `false` where `ssh -G` could not be asked: this is a warning about
+    /// what is known.
+    pub(crate) async fn forwards_agent(&self) -> bool {
+        let mut asked = self.agent_forward.lock().await;
+        if let Some((at, forwards)) = *asked {
+            if at.elapsed() < FORWARD_INTERVAL {
+                return forwards;
+            }
+        }
+        let forwards = dump_by(self.client.process(), self.riding(0), &self.profile.host)
+            .await
+            .is_some_and(|dump| crate::ssh_keys::config_forwards_agent(&dump));
+        *asked = Some((Instant::now(), forwards));
+        forwards
     }
 
     /// Whether the first shared connection stands.
@@ -4896,6 +4923,44 @@ mod tests {
         // What the script prints when it is ready is what Mimir waits for.
         assert!(OWN_SHELL.contains(r#"printf "\033]mimir;settings\007""#));
         assert_eq!(SETTINGS_READY, b"\x1b]mimir;settings\x07");
+    }
+
+    /// `ForwardAgent yes` for every host, as many settings have it: told of
+    /// a pane that asks for it, and not where Mimir switches it off.
+    #[tokio::test]
+    async fn settings_that_forward_the_agent_are_told_by_what_a_session_starts_with() {
+        let place = tempfile::tempdir().unwrap();
+        let config = place.path().join("ssh_config");
+        let host = |login| {
+            let profile = SshProfile {
+                id: "0123456789abcdef0123456789abcdef".to_owned(),
+                host: "target.invalid".to_owned(),
+                user: "dev".to_owned(),
+                login,
+                ..SshProfile::default()
+            };
+            let client = SshClient {
+                program: "ssh".into(),
+                config: Some(config.clone()),
+                known_hosts: Some("/k/known_hosts".into()),
+                own_known_hosts: None,
+                agent: false,
+                control_directory: "/nonexistent/control".into(),
+            };
+            SshHost::new(profile, client).unwrap()
+        };
+        std::fs::write(&config, "Host *\n  ForwardAgent yes\n").unwrap();
+        let listed = host(SshLogin::Configured);
+        assert!(listed.forwards_agent().await);
+        let vault = SshLogin::VaultKey {
+            key: "k".to_owned(),
+            ignore_forward_agent: true,
+        };
+        assert!(!host(vault).forwards_agent().await);
+        std::fs::write(&config, "Host other\n  ForwardAgent yes\n").unwrap();
+        assert!(!host(SshLogin::Configured).forwards_agent().await);
+        // The answer holds for a while.
+        assert!(listed.forwards_agent().await);
     }
 
     #[test]
