@@ -523,6 +523,17 @@ pub struct SshKey {
     pub kind: String,
 }
 
+/// Where the fingerprint of a key a host sent comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyToldBy {
+    /// Mimir computed it from the key `ssh` handed over.
+    Handed,
+    /// It was read from what stands on the terminal.
+    #[default]
+    Terminal,
+}
+
 /// Why a pane did not get its connection to the host, in Mimir's own words
 /// (`docs/SPEC.md`, "SSH und Persistenz", "Wenn die Verbindung nicht
 /// zustande kommt").
@@ -555,9 +566,12 @@ pub enum ConnectFailure {
     NoAgent,
     /// The host sent another key than the one known for this host and
     /// port; `ssh` refused to go on. The fingerprint of the key it sent,
-    /// where `ssh` named it in its exact form.
+    /// where one is known that nobody on the way could have made up, and
+    /// where it comes from.
     HostKeyChanged {
         fingerprint: Option<HostKeyFingerprint>,
+        #[serde(default)]
+        told_by: KeyToldBy,
     },
     /// The login with a key of Mimir's did not start, or the host refused
     /// that key.

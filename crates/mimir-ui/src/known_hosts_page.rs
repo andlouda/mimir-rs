@@ -40,7 +40,7 @@ use gpui::{
     FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle,
     SharedString, Stateful, Subscription, Window,
 };
-use mimir_proto::ssh::{HostKeyFingerprint, KnownHostKey, KnownHostsCheck};
+use mimir_proto::ssh::{HostKeyFingerprint, KeyToldBy, KnownHostKey, KnownHostsCheck};
 use mimir_proto::PaneId;
 use rust_i18n::t;
 
@@ -130,6 +130,8 @@ pub struct Changed {
     pub host: String,
     /// The key it sent.
     pub sent: HostKeyFingerprint,
+    /// Where that fingerprint comes from.
+    pub told_by: KeyToldBy,
     /// Every entry that names another key for it.
     pub old: Vec<KnownHostKey>,
     /// Every file `ssh` reads was read.
@@ -611,6 +613,14 @@ impl KnownHostsPage {
         )
         .debug_selector(|| "known-hosts-sent".into());
         self.push(blocks, block().mt(m(PAD)).child(sent));
+        let told_by = match changed.told_by {
+            KeyToldBy::Handed => said(t!("known_hosts.sent_handed").into_owned())
+                .debug_selector(|| "known-hosts-sent-handed".into()),
+            KeyToldBy::Terminal => said(t!("known_hosts.sent_by_terminal").into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "known-hosts-sent-by-terminal".into()),
+        };
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(told_by));
 
         // The field stands once, under the new fingerprint, and only where
         // there is something of Mimir's to remove.

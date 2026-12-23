@@ -5021,6 +5021,8 @@ async fn a_host_key_that_changed_is_said_in_mimirs_words_with_the_fingerprint_it
         said,
         Some(ConnectFailure::HostKeyChanged {
             fingerprint: Some(HostKeyFingerprint::parse(&sent).expect("its form")),
+            // This core serves no socket for ssh to hand the key to.
+            told_by: mimir_proto::ssh::KeyToldBy::Terminal,
         })
     );
     assert_ne!(exit, Exit::Code(0));
@@ -6333,6 +6335,7 @@ async fn an_old_host_key_in_mimirs_file_is_removed_on_the_users_word_alone() {
     let Response::ChangedHostKey {
         host,
         sent: told,
+        told_by,
         old: entries,
         complete,
     } = core.request(Request::ChangedHostKey { pane }).await
@@ -6343,6 +6346,9 @@ async fn an_old_host_key_in_mimirs_file_is_removed_on_the_users_word_alone() {
         (host.as_str(), &told, complete),
         (name.as_str(), &sent, true)
     );
+    // The program of the helper hands over nothing here (`/bin/false`): the
+    // login went on all the same, and the words on the terminal are marked.
+    assert_eq!(told_by, mimir_proto::ssh::KeyToldBy::Terminal);
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert!(entries[0].own);
     assert_eq!((entries[0].line, &entries[0].fingerprint), (2, &old));

@@ -28,7 +28,8 @@ impl Workspace {
         matches!(
             self.unreached.get(&pane),
             Some(ConnectFailure::HostKeyChanged {
-                fingerprint: Some(_)
+                fingerprint: Some(_),
+                ..
             })
         )
     }
@@ -80,6 +81,7 @@ impl Workspace {
                     Response::ChangedHostKey {
                         host,
                         sent,
+                        told_by,
                         old,
                         complete,
                     } => page.set_changed(
@@ -87,6 +89,7 @@ impl Workspace {
                             pane,
                             host,
                             sent,
+                            told_by,
                             old,
                             complete,
                         }),

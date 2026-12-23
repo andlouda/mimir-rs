@@ -85,6 +85,13 @@ fn main() -> ExitCode {
     // "Mimirs eigener Speicher"): no other process of the user reads this
     // one's memory, and it leaves no core file.
     let hardened = mimir_core::harden::harden();
+    // Started by `ssh` to hand over the key the host sent: that and nothing
+    // else. It always ends well, or `ssh` would end the connection. Before
+    // the password helper: a login may have the token of both in its
+    // environment, and this is no question.
+    if mimir_core::handed_key::helper_if_asked() {
+        return ExitCode::SUCCESS;
+    }
     // Started by `ssh` as its password helper (the token of a login is in
     // the environment): that and nothing else, before anything is read or
     // opened. Where the hardening did not hold, the helper gives nothing.

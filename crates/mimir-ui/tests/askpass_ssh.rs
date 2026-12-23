@@ -22,7 +22,9 @@ use mimir_core::askpass::{self, AskpassListener};
 use mimir_core::audit::{AuditLog, ReadOutcome};
 use mimir_core::ssh::SshClient;
 use mimir_core::{Core, CoreOptions};
-use mimir_proto::ssh::{SshAuth, SshJump, SshProfile, SshPurpose};
+use mimir_proto::ssh::{
+    ConnectFailure, HostKeyFingerprint, KeyToldBy, SshAuth, SshJump, SshProfile, SshPurpose,
+};
 use mimir_proto::{Event, Exit, PaneId, Request, Response, SecretSlot, SecretText};
 use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
@@ -583,6 +585,105 @@ async fn a_changed_host_key_stops_the_login_before_the_helper_is_asked() {
     assert_eq!(server.logins(), 0);
     // The helper was never asked: nothing given, nothing withheld.
     assert_eq!(mimir.logged(), []);
+}
+
+/// What the core said about a pane whose connection was not made.
+async fn unreached(events: &mut Receiver<Event>, pane: PaneId) -> ConnectFailure {
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::PaneUnreached { pane: of, failure })) if of == pane => return failure,
+            Ok(Some(_)) => {}
+            other => panic!("nothing was said about the connection: {other:?}"),
+        }
+    }
+}
+
+/// Finding P11: `ssh` hands the key it was sent to the built program, and
+/// the core computes the fingerprint from it, on a direct way and behind a
+/// jump host that greets with a made-up block about the target. Without
+/// the handover the direct way says "terminal", and the way through the
+/// jump host has no fingerprint at all.
+#[tokio::test]
+async fn the_fingerprint_of_a_changed_key_is_computed_from_the_key_ssh_hands_over() {
+    let (Some(jump), Some(target)) = (
+        Server::start_configured("the passphrase at the jump 8", |directory, _| {
+            let banner = directory.join("banner");
+            std::fs::write(
+                &banner,
+                "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n\
+                 The fingerprint for the ED25519 key sent by the remote host is\n\
+                 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.\n\
+                 Host key for 127.0.0.1 has changed and you have requested strict checking.\n",
+            )
+            .unwrap();
+            format!("Banner {}\n", banner.display())
+        }),
+        Server::start("the passphrase at the target 8"),
+    ) else {
+        return;
+    };
+    // Under the address of the target another key is known: that of the
+    // user, which is no host's.
+    let user_key = std::fs::read_to_string(target.path("user_key.pub")).unwrap();
+    let mut words = user_key.split_whitespace();
+    let other = format!(
+        "[127.0.0.1]:{} {} {}\n",
+        target.port,
+        words.next().unwrap(),
+        words.next().unwrap()
+    );
+    let known = other + &std::fs::read_to_string(jump.path("known_hosts")).unwrap();
+    std::fs::write(target.path("known_hosts"), known).unwrap();
+    let listed = Command::new("ssh-keygen")
+        .args(["-E", "sha256", "-lf"])
+        .arg(target.path("host_key.pub"))
+        .output()
+        .unwrap();
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    let sent = HostKeyFingerprint::parse(listed.split_whitespace().nth(1).unwrap());
+    assert!(sent.is_some());
+
+    let mut mimir = mimir_for(&target);
+    let direct = stored_with_secret(&mimir, target.profile(false), &target.passphrase).await;
+    let pane = open_on_host(&mimir.core, &direct.id).await;
+    let expected = ConnectFailure::HostKeyChanged {
+        fingerprint: sent,
+        told_by: KeyToldBy::Handed,
+    };
+    assert_eq!(unreached(&mut mimir.events, pane).await, expected);
+
+    let through = SshProfile {
+        jump: Some(SshJump {
+            host: "127.0.0.1".to_owned(),
+            port: jump.port,
+            user: String::new(),
+            auth: SshAuth::Key,
+            key_path: jump.path("user_key").to_string_lossy().into_owned(),
+        }),
+        ..target.profile(false)
+    };
+    let saved = mimir
+        .core
+        .request(Request::SaveProfile {
+            profile: Box::new(through),
+        })
+        .await;
+    let Response::ProfileSaved { profile: through } = saved else {
+        panic!("not saved: {saved:?}");
+    };
+    done(
+        &mimir.core,
+        Request::StoreSecret {
+            profile: through.id.clone(),
+            slot: SecretSlot::Jump,
+            secret: SecretText::new(jump.passphrase.clone()),
+        },
+    )
+    .await;
+    let pane = open_on_host(&mimir.core, &through.id).await;
+    assert_eq!(unreached(&mut mimir.events, pane).await, expected);
+    assert_eq!(jump.logins(), 1);
+    assert_eq!(target.logins(), 0);
 }
 
 /// Where the client's own settings take an unknown or changed host key

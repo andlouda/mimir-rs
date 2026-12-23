@@ -12,7 +12,7 @@ use std::rc::Rc;
 use gpui::{
     px, size, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualContext, VisualTestContext,
 };
-use mimir_proto::ssh::{HostKeyFingerprint, KnownHostKey, KnownHostsCheck};
+use mimir_proto::ssh::{HostKeyFingerprint, KeyToldBy, KnownHostKey, KnownHostsCheck};
 use mimir_proto::PaneId;
 use mimir_ui::known_hosts_page::{
     self, names_text, place_text, removal_command, Changed, Known, KnownHostsEvent, KnownHostsPage,
@@ -53,6 +53,7 @@ fn changed(old: Vec<KnownHostKey>) -> Changed {
         pane: PaneId(3),
         host: HOST.to_owned(),
         sent: print(SENT),
+        told_by: KeyToldBy::Handed,
         old,
         complete: true,
     }
@@ -156,6 +157,27 @@ fn another_new_key_empties_what_was_typed_for_the_one_before(cx: &mut TestAppCon
 
     assert!(page.read_with(cx, |page, _| page.says_mismatch()));
     assert_eq!(*events.borrow(), []);
+}
+
+/// Finding P11: a fingerprint that only stands on the terminal is not shown
+/// as one Mimir computed.
+#[gpui::test]
+fn the_page_says_where_the_new_fingerprint_comes_from(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    set_changed(&page, cx, changed(vec![key(true, 7, &[HOST])]));
+    assert!(shown(cx, "known-hosts-sent-handed"));
+    assert!(!shown(cx, "known-hosts-sent-by-terminal"));
+
+    set_changed(
+        &page,
+        cx,
+        Changed {
+            told_by: KeyToldBy::Terminal,
+            ..changed(vec![key(true, 7, &[HOST])])
+        },
+    );
+    assert!(shown(cx, "known-hosts-sent-by-terminal"));
+    assert!(!shown(cx, "known-hosts-sent-handed"));
 }
 
 #[gpui::test]
