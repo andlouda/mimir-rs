@@ -45,7 +45,9 @@
 //! tool is one of `HOOK_EVENTS`, they name at most the pane the event was
 //! taken for and, for a hook on an SSH host, the profile of that host, and
 //! have none of the other fields; no session, no tool of the agent and
-//! nothing it said. Entries with the role `login` and the client `ssh` say
+//! nothing it said. An entry of a hook on an SSH host with `count` stands for
+//! that many more lines refused for the same reason in the minute before
+//! ([`AuditLog::first_refused`]). Entries with the role `login` and the client `ssh` say
 //! that Mimir, as the password helper of `ssh`, gave a stored secret for the
 //! login of a profile in a pane or withheld it (`crate::askpass`): their
 //! tool is one of `LOGIN_EVENTS`, they name the profile and the pane (or
@@ -102,6 +104,7 @@
 //! 0600). A link, a directory or anything else that is no regular file in
 //! the place of a log file is refused and not followed.
 
+use std::collections::HashMap;
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -488,6 +491,10 @@ pub struct ReadEntry {
     pub host_key: Option<HostKeyDetails>,
     /// Which way the user said yes to ([`WAY_CONFIRMED`] only).
     pub way: Option<WayDetails>,
+    /// How many more lines of a host were refused for the same reason in
+    /// the minute before this entry ([`AuditLog::record_refused_more`]
+    /// only).
+    pub count: Option<u64>,
 }
 
 /// The way of a profile without a seal that counts, as the user saw it and
@@ -627,6 +634,74 @@ impl AuditLog {
     }
 }
 
+/// Finding M9 of the council: a host that sends lines Mimir refuses fills
+/// the log, and with it pushes out what was in there before, the entries of
+/// every other host among them. So of the refused lines of one host only
+/// the first of each kind in a minute is an entry of its own; the others are
+/// one entry with their number.
+impl AuditLog {
+    /// Whether this refused line is the first of its kind in this minute,
+    /// and gets an entry. Any other is counted. Whoever hears `true` asks
+    /// [`AuditLog::take_refused`] when the minute is over.
+    pub fn first_refused(&self, key: &RefusedKey) -> bool {
+        let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        match refused.get_mut(key) {
+            Some(more) => {
+                *more = more.saturating_add(1);
+                false
+            }
+            None => {
+                refused.insert(key.clone(), 0);
+                true
+            }
+        }
+    }
+
+    /// Ends the minute of a kind of refused lines: how many came after the
+    /// first. The next one is a first one again.
+    pub fn take_refused(&self, key: &RefusedKey) -> u64 {
+        self.refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(key)
+            .unwrap_or(0)
+    }
+
+    /// Writes the one entry for `count` more refused lines of this kind and
+    /// brings it to the disk. Checks stand under `hook_invalid`: the entry
+    /// of a check has the words of one verdict. Fails, and writes nothing,
+    /// if a part does not have its form.
+    pub fn record_refused_more(
+        &self,
+        time: u64,
+        key: &RefusedKey,
+        count: u64,
+    ) -> Result<(), AuditError> {
+        let line = encode_refused_more(time, key, count).ok_or(AuditError)?;
+        let mut state = self.state();
+        self.append(&mut state, line.as_bytes())
+            .map_err(|_| AuditError)
+    }
+}
+
+/// The line of a number of refused lines, or nothing if it holds what the
+/// log does not take.
+fn encode_refused_more(time: u64, key: &RefusedKey, count: u64) -> Option<String> {
+    let tool = if key.tool == HOOK_CHECK {
+        crate::hooks::INVALID_WORD
+    } else {
+        key.tool
+    };
+    if count == 0 || !HOOK_EVENTS.contains(&tool) || !is_profile_id(&key.profile) {
+        return None;
+    }
+    let (outcome, code) = outcome_words(AuditOutcome::Refused(key.code))?;
+    let profile = &key.profile;
+    Some(format!(
+        "{{\"time\":{time},\"role\":\"{HOOK}\",\"client\":\"{HOOK_CLIENT}\",\"tool\":\"{tool}\",\"profile\":\"{profile}\",\"count\":{count},\"outcome\":\"{outcome}\"{code}}}\n"
+    ))
+}
+
 /// The line of a yes to a way, or nothing if it holds what the log does not
 /// take.
 fn encode_way(time: u64, profile: &str, way: &WayDetails) -> Option<String> {
@@ -738,6 +813,21 @@ pub struct AuditLog {
     directory: PathBuf,
     limits: Limits,
     state: Mutex<State>,
+    /// The refused lines of hosts whose entry of this minute is written
+    /// already, and how many more of the same came since
+    /// ([`AuditLog::first_refused`]).
+    refused: Mutex<HashMap<RefusedKey, u64>>,
+}
+
+/// Which refused lines of the hooks of a host count as the same: the
+/// profile of the host, the word of the entry and the reason.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RefusedKey {
+    /// The id of an SSH profile, in the form of one.
+    pub profile: String,
+    /// One of [`HOOK_EVENTS`], or [`HOOK_CHECK`].
+    pub tool: &'static str,
+    pub code: RefusalCode,
 }
 
 /// What one writer or reader at a time has in its hands.
@@ -836,6 +926,7 @@ impl AuditLog {
                 handle,
                 current: None,
             }),
+            refused: Mutex::new(HashMap::new()),
             directory,
         };
         log.look()?;
@@ -1378,6 +1469,15 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         }
         _ => return None,
     };
+    // The number of refused lines stands beside the refusal of a hook of a
+    // host and nowhere else.
+    let count = match fields.remove("count") {
+        Some(count) if role == HOOK && !is_check && profile.is_some() && pane.is_none() => {
+            Some(count.as_u64().filter(|count| *count > 0)?)
+        }
+        Some(_) => return None,
+        None => None,
+    };
     // The way stands beside its word of the user's alone, and always there.
     let is_way = role == USER && tool == WAY_CONFIRMED;
     let way = match fields.remove("way") {
@@ -1402,6 +1502,9 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         ("unknown", None) => ReadOutcome::Unknown,
         _ => return None,
     };
+    if count.is_some() && !matches!(outcome, ReadOutcome::Refused(_)) {
+        return None;
+    }
     Some(ReadEntry {
         time,
         role,
@@ -1422,6 +1525,7 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         check,
         host_key,
         way,
+        count,
     })
 }
 
