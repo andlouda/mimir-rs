@@ -4,5 +4,11 @@
 # machine has no memory cgroups and no out-of-memory helper, and such a test
 # froze it once (docs/PROGRESS.md). Build scripts and the compiler are not
 # affected.
+#
+# They also never learn the user's SSH agent: a test once started an `ssh`
+# that inherited `SSH_AUTH_SOCK` and talked to the user's real agent. With
+# the variables gone, nothing a test starts can reach it, whatever the test
+# forgets (`crates/mimir-core/tests/ssh_environment.rs`). A test that needs
+# an agent starts a throwaway one and names its socket itself.
 [target.'cfg(unix)']
-runner = ["sh", "-c", "ulimit -v 4194304 && exec \"$0\" \"$@\""]
+runner = ["sh", "-c", "ulimit -v 4194304 && unset SSH_AUTH_SOCK SSH_AGENT_PID && exec \"$0\" \"$@\""]

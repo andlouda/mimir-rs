@@ -159,6 +159,9 @@ pub struct TmuxCommand {
     /// follows them there as one line for a shell. With it the session is
     /// on that machine.
     transport: Option<Vec<OsString>>,
+    /// Variables the transport does not get from this process's
+    /// environment.
+    transport_withheld: Vec<&'static str>,
 }
 
 impl TmuxCommand {
@@ -179,6 +182,7 @@ impl TmuxCommand {
             env: Vec::new(),
             history_limit: 10_000,
             transport: None,
+            transport_withheld: Vec::new(),
         }
     }
 
@@ -190,6 +194,14 @@ impl TmuxCommand {
     /// another environment.
     pub fn via(mut self, transport: Vec<OsString>) -> Self {
         self.transport = Some(transport);
+        self
+    }
+
+    /// Starts the transport without these variables of this process's
+    /// environment, such as those that name the user's SSH agent for an
+    /// `ssh` that may not ask it (`crate::ssh::AGENT_VARIABLES`).
+    pub fn transport_withholds(mut self, names: &[&'static str]) -> Self {
+        self.transport_withheld.extend_from_slice(names);
         self
     }
 
@@ -442,6 +454,9 @@ impl TmuxCommand {
             .unwrap_or_else(|_| "exit 126".to_owned());
         let mut command = Command::new(transport.first().cloned().unwrap_or_default());
         command.args(transport.iter().skip(1)).arg(line);
+        for name in &self.transport_withheld {
+            command.env_remove(name);
+        }
         command
     }
 }

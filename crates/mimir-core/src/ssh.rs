@@ -423,7 +423,65 @@ pub struct SshClient {
     pub control_directory: PathBuf,
 }
 
+/// The variables through which a program finds the user's SSH agent.
+pub const AGENT_VARIABLES: [&str; 2] = ["SSH_AUTH_SOCK", "SSH_AGENT_PID"];
+
+/// An `ssh` of this program, started the one way every `ssh` of Mimir is
+/// started: for a client that may not ask an agent, without the variables
+/// that name the user's agent ([`AGENT_VARIABLES`]). `IdentityAgent=none`
+/// keeps that `ssh` itself away from the agent, but not what it starts: a
+/// `ProxyCommand` or `KnownHostsCommand` of the configuration runs with
+/// its environment and would reach the user's agent through
+/// `SSH_AUTH_SOCK` (`docs/SPEC.md`, "Kein Agent ohne Erlaubnis").
+fn ssh_process(program: impl AsRef<std::ffi::OsStr>, agent: bool) -> tokio::process::Command {
+    let mut ssh = tokio::process::Command::new(program);
+    if !agent {
+        for name in AGENT_VARIABLES {
+            ssh.env_remove(name);
+        }
+    }
+    ssh
+}
+
 impl SshClient {
+    /// The `ssh` of this client as a process to start, with the
+    /// environment this client allows it ([`ssh_process`]).
+    fn process(&self) -> tokio::process::Command {
+        ssh_process(&self.program, self.agent)
+    }
+
+    /// The same, for a thread that may block.
+    fn blocking_process(&self) -> std::process::Command {
+        let mut ssh = std::process::Command::new(&self.program);
+        if !self.agent {
+            for name in AGENT_VARIABLES {
+                ssh.env_remove(name);
+            }
+        }
+        ssh
+    }
+
+    /// The same, as what a terminal starts: `start` is the `ssh` of this
+    /// client or a shell that becomes it.
+    fn terminal_process(&self, start: PtyCommand) -> PtyCommand {
+        if self.agent {
+            return start;
+        }
+        AGENT_VARIABLES
+            .into_iter()
+            .fold(start, |command, name| command.env_remove(name))
+    }
+
+    /// The variables an `ssh` of this client must not get from Mimir's
+    /// environment.
+    fn withheld(&self) -> &'static [&'static str] {
+        if self.agent {
+            &[]
+        } else {
+            &AGENT_VARIABLES
+        }
+    }
+
     /// The system's `ssh` with the user's own files.
     pub fn for_user(control_directory: PathBuf) -> Self {
         Self {
@@ -451,7 +509,7 @@ impl SshClient {
     /// not text, or takes longer than a question about a connection may.
     pub(crate) fn known_hosts_dump(&self, host: &str, port: u16) -> Option<String> {
         check_word("host", host, 253, host_byte).ok()?;
-        let mut ssh = std::process::Command::new(&self.program);
+        let mut ssh = self.blocking_process();
         if let Some(config) = &self.config {
             ssh.arg("-F").arg(config);
         }
@@ -928,7 +986,7 @@ impl SshHost {
     /// the command line; nothing else of a configuration matters to such a
     /// request (`docs/BLOCKED.md`, "Port-Weiterleitung", item 14).
     fn forward_request(&self, carrier: usize) -> tokio::process::Command {
-        let mut ssh = tokio::process::Command::new(&self.client.program);
+        let mut ssh = self.client.process();
         ssh.args(["-F", "/dev/null", "-o"])
             .arg(format!("ControlPath={}", self.socket_of(carrier)));
         ssh
@@ -1076,7 +1134,7 @@ impl SshHost {
     /// says itself (`ssh -O check`: "Master running (pid=…)"); `None` if
     /// there is none.
     async fn master(&self, carrier: usize) -> Option<u32> {
-        let mut ssh = tokio::process::Command::new(&self.client.program);
+        let mut ssh = self.client.process();
         if let Some(config) = &self.client.config {
             ssh.arg("-F").arg(config);
         }
@@ -1386,6 +1444,7 @@ impl SshHost {
         } else {
             PtyCommand::new(&self.client.program)
         };
+        let start = self.client.terminal_process(start);
         let command = first
             .iter()
             .cloned()
@@ -1429,7 +1488,8 @@ impl SshHost {
             .env("COLORTERM", "truecolor")
             .env("TERM_PROGRAM", "mimir")
             .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))
-            .via(transport);
+            .via(transport)
+            .transport_withholds(self.client.withheld());
         if let Some((mark, socket)) = hooks {
             tmux = tmux
                 .env(crate::pane_mark::VARIABLE, mark.as_str())
@@ -1453,7 +1513,7 @@ impl SshHost {
     /// A question to one of the shared connections (`ssh -O`), answered
     /// by its exit code.
     async fn control(&self, carrier: usize, what: &str) -> bool {
-        let mut ssh = tokio::process::Command::new(&self.client.program);
+        let mut ssh = self.client.process();
         if let Some(config) = &self.client.config {
             ssh.arg("-F").arg(config);
         }
@@ -1779,7 +1839,7 @@ impl SshHost {
         let Ok(remote) = remote_command(HOLD, &[]) else {
             return 0;
         };
-        let mut ssh = tokio::process::Command::new(&self.client.program);
+        let mut ssh = self.client.process();
         ssh.args(self.riding(carrier))
             .args(["-T", "--"])
             .arg(&self.profile.host)
@@ -1892,7 +1952,7 @@ impl SshHost {
     /// `ssh -G` could not be asked. Reads the configuration and connects to
     /// nothing.
     async fn configured_for_login(&self, carrier: usize) -> Option<String> {
-        let mut ssh = tokio::process::Command::new(&self.client.program);
+        let mut ssh = self.client.process();
         ssh.args(self.options_with(carrier, false))
             .args(self.making())
             .args([
@@ -1927,7 +1987,7 @@ impl SshHost {
         let runtime = runtime.ok_or(OnlyChosenBlocked::NoPlace)?;
         let config =
             PrivateConfig::write(runtime, &text).map_err(|_| OnlyChosenBlocked::NoPlace)?;
-        let mut ssh = tokio::process::Command::new(&self.client.program);
+        let mut ssh = self.client.process();
         ssh.arg("-F")
             .arg(config.path())
             .args(without_config(self.options_with(carrier, false)))
@@ -1964,7 +2024,7 @@ impl SshHost {
         };
         let (program, options) = words.split_first()?;
         let options = options.iter().map(OsString::from).collect();
-        let dump = dump_by(Path::new(program), options, &jump.host).await?;
+        let dump = dump_by(ssh_process(program, self.client.agent), options, &jump.host).await?;
         Some(crate::ssh_keys::config_forwards_agent(&dump))
     }
 
@@ -1990,7 +2050,7 @@ impl SshHost {
             if let Some(asks) = asks_of(profile.auth, &profile.key_path, home) {
                 let mut words = self.options_on(place.carrier);
                 words.extend(self.making());
-                let configured = configured_by(&self.client.program, words, &profile.host).await;
+                let configured = configured_by(self.client.process(), words, &profile.host).await;
                 if let Some(configured) = found.checked(configured, false) {
                     found.hops.push(Hop {
                         slot: mimir_proto::SecretSlot::Login,
@@ -2011,7 +2071,12 @@ impl SshHost {
             let asks = asks_of(to_jump.auth, &to_jump.key_path, home);
             if let (Some(asks), Some((program, options))) = (asks, words.split_first()) {
                 let options = options.iter().map(OsString::from).collect();
-                let configured = configured_by(Path::new(program), options, &to_jump.host).await;
+                let configured = configured_by(
+                    ssh_process(program, self.client.agent),
+                    options,
+                    &to_jump.host,
+                )
+                .await;
                 if let Some(configured) = found.checked(configured, true) {
                     found.hops.push(Hop {
                         slot: mimir_proto::SecretSlot::Jump,
@@ -2467,7 +2532,7 @@ impl SshHost {
         most: Most,
     ) -> Result<Vec<u8>, HostError> {
         let remote = remote_command(script, arguments)?;
-        let mut ssh = tokio::process::Command::new(&self.client.program);
+        let mut ssh = self.client.process();
         // Never the one that makes a connection, never a question, and if
         // the shared connection is not there, no way around it: the other
         // way to the host is a program that fails.
@@ -3082,15 +3147,23 @@ fn listed_file(line: &str) -> Option<FileInfo> {
 /// What `ssh` with these options makes of its configuration for `host`,
 /// asked with `ssh -G`, which reads the configuration and connects to
 /// nothing. `None` if it does not answer in time or not in full.
-async fn configured_by(program: &Path, options: Vec<OsString>, host: &str) -> Option<Configured> {
-    read_configured(dump_by(program, options, host).await?.as_bytes())
+async fn configured_by(
+    ssh: tokio::process::Command,
+    options: Vec<OsString>,
+    host: &str,
+) -> Option<Configured> {
+    read_configured(dump_by(ssh, options, host).await?.as_bytes())
 }
 
 /// What `ssh -G` prints with these options for this host, whole. It reads
 /// the configuration and connects to nothing. `None` if it does not answer
-/// in time, fails, or prints what is not text.
-async fn dump_by(program: &Path, options: Vec<OsString>, host: &str) -> Option<String> {
-    let mut ssh = tokio::process::Command::new(program);
+/// in time, fails, or prints what is not text. `ssh` is made by
+/// [`ssh_process`].
+async fn dump_by(
+    mut ssh: tokio::process::Command,
+    options: Vec<OsString>,
+    host: &str,
+) -> Option<String> {
     ssh.args(options)
         .args(["-G", "--"])
         .arg(host)
@@ -3668,6 +3741,55 @@ pub(crate) fn quoted(word: &str) -> Result<String, HostError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every process this module starts is made in one of these places,
+    /// which give an `ssh` the environment its client allows
+    /// ([`ssh_process`]). A new `Command::new` elsewhere fails here, so that
+    /// no `ssh` can again start with the user's agent in `SSH_AUTH_SOCK`
+    /// where the client may not ask it.
+    #[test]
+    fn every_process_of_this_module_is_started_through_the_helpers() {
+        let source = include_str!("ssh.rs");
+        let code = &source[..source.find("#[cfg(test)]\nmod tests").expect("the tests")];
+        let mut made: Vec<&str> = code
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("//") && line.contains("Command::new("))
+            .collect();
+        made.sort_unstable();
+        assert_eq!(
+            made,
+            [
+                "PtyCommand::new(\"/bin/sh\")",
+                "PtyCommand::new(&self.client.program)",
+                "let mut ssh = std::process::Command::new(&self.program);",
+                "let mut ssh = tokio::process::Command::new(program);",
+                "let mut tmux = TmuxCommand::new(session)",
+            ]
+        );
+        // Both terminal starts go through the helper before anything else.
+        assert!(code.contains("let start = self.client.terminal_process(start);"));
+        assert!(code.contains(".transport_withholds(self.client.withheld());"));
+    }
+
+    #[test]
+    fn an_ssh_without_the_agent_gets_none_of_its_variables() {
+        let client = SshClient {
+            agent: false,
+            ..SshClient::for_user(PathBuf::from("/nonexistent"))
+        };
+        let removed: Vec<_> = client
+            .blocking_process()
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_owned())
+            .collect();
+        assert_eq!(removed, ["SSH_AGENT_PID", "SSH_AUTH_SOCK"]);
+        let allowed = SshClient::for_user(PathBuf::from("/nonexistent"));
+        assert_eq!(allowed.blocking_process().get_envs().count(), 0);
+        assert!(allowed.withheld().is_empty());
+        assert_eq!(client.withheld(), AGENT_VARIABLES);
+    }
 
     // What the password helper learns from `ssh -G` (`crate::askpass`).
 
