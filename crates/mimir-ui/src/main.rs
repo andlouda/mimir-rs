@@ -34,6 +34,7 @@ use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending;
 use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
+use mimir_ui::link_opener::SystemLinkOpener;
 use mimir_ui::only_run::OnlyRun;
 use mimir_ui::pane_folders::PaneFolders;
 use mimir_ui::pane_names::{PaneNames, SessionKey};
@@ -345,6 +346,10 @@ fn main() -> ExitCode {
         }
     }
 
+    // A browser the user opens a link with is started like a program of a
+    // pane, not with what was set for this window.
+    let link_opener = SystemLinkOpener::new(core_options.environment.clone());
+
     // The core has threads of its own; the interface keeps the main thread.
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -650,6 +655,7 @@ fn main() -> ExitCode {
         pane_names,
         hooks_setup,
         pane_folders,
+        link_opener,
     };
 
     application().run(move |cx: &mut App| {
@@ -742,6 +748,8 @@ struct Start {
     hooks_setup: HooksSetup,
     /// Where the folders of the sidebar are kept, if anywhere.
     pane_folders: Option<PaneFolders>,
+    /// Opens the addresses the user chooses.
+    link_opener: SystemLinkOpener,
 }
 
 /// What this run keeps of the window (the list of sessions and the
@@ -1026,6 +1034,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         pane_names,
         hooks_setup,
         pane_folders,
+        link_opener,
     } = start;
     // Drawn in software, the panes leave their black background to the
     // cleared window: that halves the work for every key press.
@@ -1226,6 +1235,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 if !test_interface {
                     workspace.set_notifier(Rc::new(SystemNotifier::new()));
                 }
+                workspace.set_link_opener(Rc::new(link_opener));
                 workspace.set_host(&host, cx);
                 // The text size applies before the first frame, and the
                 // settings page keeps a new choice where it came from: as

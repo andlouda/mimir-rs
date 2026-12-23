@@ -44,6 +44,7 @@ use crate::hooks_page::{self, HooksPage, HooksPageEvent, HooksSetup};
 use crate::inbox::{self, Inbox};
 use crate::known_hosts_page::{self, KnownHostsPage};
 use crate::layout::{self, Layout};
+use crate::link_opener::{LinkOpener, NoLinkOpener};
 use crate::overview_page::{self, OverviewPage, OverviewView};
 use crate::pane_folders::{Folder, PaneFolders};
 use crate::pane_names::{self, PaneNames, SessionKey};
@@ -767,6 +768,9 @@ pub struct Workspace {
     /// its pane is not in front. Silent until the program sets the real
     /// one ([`Workspace::set_notifier`]).
     notifier: Rc<dyn DesktopNotifier>,
+    /// Opens the addresses the user chooses. Opens nothing until the
+    /// program sets the real one ([`Workspace::set_link_opener`]).
+    link_opener: Rc<dyn LinkOpener>,
     /// The page with the settings, while it is shown in the place of the
     /// panes, and what tells the workspace that the user wants back.
     settings: Option<(Entity<SettingsPage>, Subscription)>,
@@ -1149,6 +1153,7 @@ impl Workspace {
             inbox_calls: HashMap::new(),
             inbox_asking: HashSet::new(),
             notifier: Rc::new(SilentNotifier),
+            link_opener: Rc::new(NoLinkOpener),
             settings: None,
             settings_info: SettingsInfo::default(),
             text_size: TextSize::DEFAULT,
@@ -3729,7 +3734,7 @@ impl Workspace {
                     // A page of the documentation the user chose: the
                     // system opens it with the program it has for the web.
                     // Mimir connects to nothing itself.
-                    HooksPageEvent::LinkChosen(url) => cx.open_url(url),
+                    HooksPageEvent::LinkChosen(url) => this.link_opener.open(url),
                     HooksPageEvent::HostsReadRequested => this.read_all_hosts(cx),
                     HooksPageEvent::HostReadRequested { profile } => {
                         this.ask_host_file(profile.clone(), cx);
@@ -6486,7 +6491,7 @@ impl Workspace {
             // addresses on the web through, and the address is the text
             // the user clicked on. The system opens it with the program
             // the user set for the web; Mimir connects to nothing itself.
-            TerminalViewEvent::LinkChosen(url) => cx.open_url(url),
+            TerminalViewEvent::LinkChosen(url) => self.link_opener.open(url),
             TerminalViewEvent::RemoteWanted => self.ask_remote(pane, cx),
             TerminalViewEvent::RenameRequested => self.start_naming(pane, window, cx),
             // The user answered the question in the pane: the program ends.

@@ -106,6 +106,7 @@ use crate::agent_panel::{
 use crate::desktop_notice::{notice_for, notices, DesktopNotice, DesktopNotifier, NoticeState};
 use crate::inbox::{Inbox, InboxCall, InboxEntry, InboxEvent};
 use crate::layout::PanelPlace;
+use crate::link_opener::LinkOpener;
 use crate::sidebar::{Manager, ToolCall};
 use crate::theme;
 
@@ -171,6 +172,13 @@ impl Workspace {
     /// do, and the window has a silent one until then.
     pub fn set_notifier(&mut self, notifier: Rc<dyn DesktopNotifier>) {
         self.notifier = notifier;
+    }
+
+    /// Who opens an address the user chooses from now on. The program sets
+    /// the one that starts the user's browser; the window has one that
+    /// opens nothing until then.
+    pub fn set_link_opener(&mut self, opener: Rc<dyn LinkOpener>) {
+        self.link_opener = opener;
     }
 
     /// What is to be kept of the panel between runs: whether it is out, and
@@ -392,7 +400,7 @@ impl Workspace {
             // it has shown where this one leads. The system opens it with
             // the program the user set for the web; Mimir connects to
             // nothing itself.
-            AgentPanelEvent::LinkChosen(url) => cx.open_url(url),
+            AgentPanelEvent::LinkChosen(url) => self.link_opener.open(url),
             // The record of what the agent of the active pane did.
             AgentPanelEvent::RecordRequested => {
                 if let Some(pane) = self.active {

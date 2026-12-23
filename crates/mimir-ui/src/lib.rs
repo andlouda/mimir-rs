@@ -14,6 +14,7 @@ pub mod import_words;
 pub mod inbox;
 pub mod known_hosts_page;
 pub mod layout;
+pub mod link_opener;
 pub mod markdown;
 pub mod only_run;
 pub mod overview_page;
