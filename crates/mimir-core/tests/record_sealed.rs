@@ -37,6 +37,8 @@ struct Keys {
     open: AtomicBool,
     hidden: AtomicBool,
     key: Mutex<Option<Vec<u8>>>,
+    /// The marks of isolation the vault keeps (`record::ISOLATION_MARKS`).
+    marks: Mutex<Option<Vec<u8>>>,
 }
 
 impl Keys {
@@ -46,6 +48,7 @@ impl Keys {
             open: AtomicBool::new(true),
             hidden: AtomicBool::new(false),
             key: Mutex::new(None),
+            marks: Mutex::new(None),
         })
     }
 
@@ -81,6 +84,17 @@ impl RecordVault for Keys {
     fn keep_record_key(&self, key: &Secret) -> Result<(), SecretError> {
         self.opened()?;
         *self.key.lock().unwrap() = Some(key.expose().to_vec());
+        Ok(())
+    }
+
+    fn isolation_marks(&self) -> Result<Option<Secret>, SecretError> {
+        self.opened()?;
+        Ok(self.marks.lock().unwrap().clone().map(Secret::new))
+    }
+
+    fn keep_isolation_marks(&self, marks: &Secret) -> Result<(), SecretError> {
+        self.opened()?;
+        *self.marks.lock().unwrap() = Some(marks.expose().to_vec());
         Ok(())
     }
 }
@@ -1033,6 +1047,72 @@ fn a_sealed_pane_isolated_later_takes_its_earlier_record_out_of_reach_for_good()
         .unwrap()
         .entries
         .is_empty());
+}
+
+/// The third review of 22 December 2026, M6: deleting the files of
+/// isolation does not give a client the record of the time a pane was
+/// isolated. The vault keeps what they said.
+///
+/// On the old code only the files counted: with them gone, `sealed_through`
+/// was 0 and the client read "during".
+#[test]
+fn deleting_the_files_of_isolation_gives_clients_nothing_they_kept_back() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(6, NOW, "before"), NOW).unwrap();
+    store.seal(6, true, NOW + 1).unwrap();
+    store.append(&entry(6, NOW + 2, "during"), NOW + 2).unwrap();
+    store.seal(6, false, NOW + 3).unwrap();
+    store.append(&entry(6, NOW + 4, "after"), NOW + 4).unwrap();
+    assert!(keys.marks.lock().unwrap().is_some(), "kept in the vault");
+
+    std::fs::remove_dir_all(root(place.path()).join("isolation")).unwrap();
+
+    assert_eq!(store.sealed_through(6), NOW + 3);
+    let told = store.read_for_client(6, NOW + 5, 50).unwrap();
+    assert_eq!(subjects(&told.entries), ["after"]);
+    // A new run on the same files and the same vault says the same.
+    drop(store);
+    let again = store_with(place.path(), &keys);
+    assert_eq!(again.sealed_through(6), NOW + 3);
+}
+
+/// A pane isolated while the vault is locked: the mark reaches the vault
+/// at the opening, and the pane stays isolated for clients after its file
+/// is gone. Marks the vault keeps that do not read isolate every pane.
+#[test]
+fn a_mark_written_while_locked_reaches_the_vault_at_the_opening() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    keys.lock();
+    store.seal(4, true, NOW).unwrap();
+    keys.unlock();
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Fine);
+    std::fs::remove_dir_all(root(place.path()).join("isolation")).unwrap();
+    drop(store);
+    let again = store_with(place.path(), &keys);
+    assert_eq!(again.sealed_through(4), u64::MAX);
+
+    *keys.marks.lock().unwrap() = Some(b"{not marks".to_vec());
+    assert_eq!(again.sealed_through(5), u64::MAX);
+}
+
+/// Where the vault keeps no marks yet (a vault of before), what the files
+/// say is kept in it at the first opening.
+#[test]
+fn the_files_of_isolation_of_before_are_kept_in_the_vault_at_the_first_opening() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.seal(2, true, NOW).unwrap();
+    store.seal(2, false, NOW + 1).unwrap();
+    // As a vault of before the marks: it keeps none.
+    *keys.marks.lock().unwrap() = None;
+    drop(store);
+    let again = store_with(place.path(), &keys);
+    again.unlocked().unwrap();
+    assert!(keys.marks.lock().unwrap().is_some());
+    std::fs::remove_dir_all(root(place.path()).join("isolation")).unwrap();
+    assert_eq!(again.sealed_through(2), NOW + 1);
 }
 
 // What is recorded, and how it is shown.

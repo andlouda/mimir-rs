@@ -417,6 +417,8 @@ pub fn ai_state(
         seals: Some(access.gate.seal_state()),
         unconfirmed: access.gate.unconfirmed(),
         withheld_panes: access.gate.withheld_panes(),
+        isolated_by_seal: access.gate.isolated_by_seal(),
+        released_sessions: access.gate.released_sessions(),
         own_patterns: access.gate.own_patterns(),
         patterns_place: access.gate.patterns_place(),
         simple_commands_unasked: access.gate.simple_commands_panes(),

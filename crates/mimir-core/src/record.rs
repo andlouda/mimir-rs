@@ -36,6 +36,14 @@
 //! <record>/isolation/<32 hex>.rec     when panes were isolated and lifted
 //! ```
 //!
+//! The vault keeps what those files say of each pane besides
+//! ([`ISOLATION_MARKS`], one of Mimir's own secrets): up to when its
+//! record is kept from clients, and whether it was isolated last. Whoever
+//! deletes the files of isolation does not give clients the record of
+//! the time a pane was isolated: what the vault keeps counts as well (the
+//! third review of 22 December 2026, M6). Marks of a run in which the
+//! vault was never opened reach it at the next opening of that run only.
+//!
 //! Every line of a file is sealed on its own and bound to the id of its
 //! file (its name) and its number in it; the first line says whose the
 //! file is (a pane, by its number and its host). The names are random, so
@@ -109,7 +117,7 @@
 //! recording, so isolated panes are recorded and their record is kept from
 //! every client, also once the isolation is lifted.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -118,6 +126,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use mimir_proto::{RecordEntry, RecordLevel, RecordScope};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
@@ -703,6 +712,125 @@ pub trait RecordVault: Send + Sync {
     fn record_key(&self) -> Result<Option<Secret>, SecretError>;
     /// Keeps a new private key of the record in the vault.
     fn keep_record_key(&self, key: &Secret) -> Result<(), SecretError>;
+    /// The marks of isolation the vault keeps ([`ISOLATION_MARKS`]),
+    /// `None` if it keeps none yet. Never counts as a use of the vault.
+    fn isolation_marks(&self) -> Result<Option<Secret>, SecretError>;
+    /// Keeps the marks of isolation in the vault, in the place of those
+    /// there.
+    fn keep_isolation_marks(&self, marks: &Secret) -> Result<(), SecretError>;
+}
+
+/// The name of the marks of isolation in the vault: one of Mimir's own
+/// secrets (`crate::secrets::OWN_SECRETS`), so that one deleted is
+/// damaged, never "none yet".
+pub const ISOLATION_MARKS: &str = "record/isolation";
+/// The most panes the marks keep one by one. Beyond, the pane whose last
+/// mark is oldest and lifted goes, and its mark becomes the floor for all
+/// ([`Marks::bound`]): kept from clients longer, never shorter.
+pub const MAX_MARKED_PANES: usize = 512;
+/// The version of the marks as they are written. Another is not read.
+const MARKS_VERSION: u32 = 1;
+
+/// What the vault keeps of the isolation of the panes: for each, the
+/// fold of every mark ever written for it, as [`RecordStore::sealed_through`]
+/// folds the files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Marks {
+    version: u32,
+    /// Up to when the record of every pane is kept from clients: the
+    /// marks of panes that had to go ([`MAX_MARKED_PANES`]).
+    floor: u64,
+    panes: BTreeMap<u64, Mark>,
+}
+
+/// The fold of the marks of one pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mark {
+    /// The latest time its isolation was lifted: what came before is kept
+    /// from clients.
+    through: u64,
+    /// When the latest mark was written, and whether it isolated.
+    last: u64,
+    isolated: bool,
+}
+
+impl Marks {
+    fn new() -> Self {
+        Self {
+            version: MARKS_VERSION,
+            ..Self::default()
+        }
+    }
+
+    /// The marks as the vault keeps them; `None` for what is no marks of
+    /// this version.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        let marks: Self = serde_json::from_slice(bytes).ok()?;
+        (marks.version == MARKS_VERSION).then_some(marks)
+    }
+
+    /// Adds one mark: the pane was isolated (or lifted) at `time`.
+    fn note(&mut self, pane: u64, isolated: bool, time: u64) {
+        let mark = self.panes.entry(pane).or_insert(Mark {
+            through: 0,
+            last: time,
+            isolated,
+        });
+        if !isolated {
+            mark.through = mark.through.max(time);
+        }
+        // On a tie the isolation wins: the reading that keeps more back.
+        if time > mark.last || (time == mark.last && isolated) {
+            mark.last = time;
+            mark.isolated = isolated;
+        }
+    }
+
+    /// What these marks say of a pane, added to what the files say: the
+    /// later of the two last marks (the isolation on a tie), and the later
+    /// of the two times up to which its record is kept back.
+    fn apply(&self, pane: u64, last: &mut Option<(u64, bool)>, through: &mut u64) {
+        *through = (*through).max(self.floor);
+        let Some(mark) = self.panes.get(&pane) else {
+            return;
+        };
+        *through = (*through).max(mark.through);
+        let later = match *last {
+            None => true,
+            Some((at, isolated)) => {
+                mark.last > at || (mark.last == at && mark.isolated && !isolated)
+            }
+        };
+        if later {
+            *last = Some((mark.last, mark.isolated));
+        }
+    }
+
+    /// At most [`MAX_MARKED_PANES`] panes: the lifted pane whose last mark
+    /// is oldest goes first, and the floor takes its time. A pane isolated
+    /// now never goes.
+    fn bound(&mut self) {
+        while self.panes.len() > MAX_MARKED_PANES {
+            let oldest = self
+                .panes
+                .iter()
+                .filter(|(_, mark)| !mark.isolated)
+                .min_by_key(|(pane, mark)| (mark.last, **pane))
+                .map(|(pane, _)| *pane);
+            let Some(pane) = oldest else {
+                break;
+            };
+            if let Some(gone) = self.panes.remove(&pane) {
+                self.floor = self.floor.max(gone.through).max(gone.last);
+            }
+        }
+    }
+}
+
+fn isolation_marks_id() -> Result<SecretId, SecretError> {
+    SecretId::new(ISOLATION_MARKS).ok_or(SecretError::Damaged)
 }
 
 /// The name of the key of the record in the vault.
@@ -723,6 +851,16 @@ impl RecordVault for Vault {
         // Never a use of the vault: the key is made when the record is
         // first written, which an agent sets off.
         self.put_quietly(&record_key_id()?, key)
+    }
+
+    fn isolation_marks(&self) -> Result<Option<Secret>, SecretError> {
+        self.get_quietly(&isolation_marks_id()?)
+    }
+
+    fn keep_isolation_marks(&self, marks: &Secret) -> Result<(), SecretError> {
+        // Never a use of the vault: a pane isolated or lifted (which a
+        // client can set off) writes them (finding M8 of the third review).
+        self.put_quietly(&isolation_marks_id()?, marks)
     }
 }
 
@@ -948,6 +1086,9 @@ struct Turn {
     /// A swapped or orphaned key found and not yet written into the audit
     /// log ([`RecordStore::take_key_finding`]).
     finding: Option<KeyCheck>,
+    /// The marks of isolation of this run not yet kept in the vault
+    /// (pane, isolated, time): they count beside it until they are.
+    marks_waiting: Vec<(u64, bool, u64)>,
 }
 
 impl Turn {
@@ -1197,7 +1338,14 @@ impl RecordStore {
         let mut turn = self.turn();
         if self.is_sealed() {
             let plain = plain_line(&seal_value(pane, isolated, now_ms))?;
-            self.put(&mut turn, Stream::Isolation, plain, now_ms)
+            turn.marks_waiting.push((pane, isolated, now_ms));
+            let put = self.put(&mut turn, Stream::Isolation, plain, now_ms);
+            // Into the vault at once where the vault vouched for the key in
+            // this run and is open; else at the next opening.
+            if turn.public.is_some() {
+                self.keep_marks(&mut turn, None);
+            }
+            put
         } else {
             self.seal_plainly(pane, isolated, now_ms)
         }
@@ -1349,7 +1497,63 @@ impl RecordStore {
                 return Err(error);
             }
         }
+        self.keep_marks(turn, Some(&private));
         Ok(private)
+    }
+
+    /// Keeps the marks of isolation of this run in the vault, beside those
+    /// it keeps; where it keeps none yet, first what the files of
+    /// isolation say (which needs `private`). Marks that do not read are
+    /// never written over, and nothing is lost by a write that fails: the
+    /// marks wait in memory and count there.
+    fn keep_marks(&self, turn: &mut Turn, private: Option<&PrivateKey>) {
+        let Some(vault) = self.sealed_vault() else {
+            return;
+        };
+        let (mut marks, first) = match vault.isolation_marks() {
+            Ok(Some(secret)) => match Marks::read(secret.expose()) {
+                Some(marks) => (marks, false),
+                None => return,
+            },
+            Ok(None) => match private.and_then(|private| self.marks_of_files(private)) {
+                Some(marks) => (marks, true),
+                None => return,
+            },
+            Err(_) => return,
+        };
+        if turn.marks_waiting.is_empty() && !first {
+            return;
+        }
+        for (pane, isolated, time) in &turn.marks_waiting {
+            marks.note(*pane, *isolated, *time);
+        }
+        marks.bound();
+        let Ok(bytes) = serde_json::to_vec(&marks) else {
+            return;
+        };
+        if vault.keep_isolation_marks(&Secret::new(bytes)).is_ok() {
+            turn.marks_waiting.clear();
+        }
+    }
+
+    /// What the files of isolation say of every pane, for the vault that
+    /// keeps no marks yet; `None` if one of them does not read.
+    fn marks_of_files(&self, private: &PrivateKey) -> Option<Marks> {
+        let mut marks = Marks::new();
+        for path in sealed_files(&self.directory.join(ISOLATION)) {
+            if header_of(private, &path) != Some(Stream::Isolation) {
+                return None;
+            }
+            let (lines, damaged) = lines_of(private, &path);
+            if damaged > 0 {
+                return None;
+            }
+            for plain in lines {
+                let (pane, isolated, time) = seal_from(&plain)?;
+                marks.note(pane, isolated, time);
+            }
+        }
+        Some(marks)
     }
 
     fn key_of(
@@ -1432,6 +1636,9 @@ impl RecordStore {
         turn.writing.clear();
         turn.check = None;
         turn.finding = None;
+        // The marks went with the vault; the plain seals written below say
+        // what waited.
+        turn.marks_waiting.clear();
         let waiting = std::mem::take(&mut turn.waiting);
         turn.waiting_bytes = 0;
         let (seals, entries): (Vec<Waiting>, Vec<Waiting>) = waiting
@@ -1648,12 +1855,12 @@ impl RecordStore {
         let (read, sealed) = if self.is_sealed() {
             let mut turn = self.turn();
             let private = self.key(&mut turn)?;
-            let sealed = self.sealed_through_with(Some(&private), pane);
+            let sealed = self.sealed_through_with(Some(&private), &turn.marks_waiting, pane);
             (self.gather_sealed(&private, &want, now_ms), sealed)
         } else {
             (
                 self.gather_plain(&want, now_ms)?,
-                self.sealed_through_with(None, pane),
+                self.sealed_through_with(None, &[], pane),
             )
         };
         if sealed == u64::MAX {
@@ -1702,11 +1909,11 @@ impl RecordStore {
         if self.is_sealed() {
             let mut turn = self.turn();
             match self.key(&mut turn) {
-                Ok(private) => self.sealed_through_with(Some(&private), pane),
+                Ok(private) => self.sealed_through_with(Some(&private), &turn.marks_waiting, pane),
                 Err(_) => u64::MAX,
             }
         } else {
-            self.sealed_through_with(None, pane)
+            self.sealed_through_with(None, &[], pane)
         }
     }
 
@@ -1715,7 +1922,18 @@ impl RecordStore {
     /// deciding whether it is isolated now. A file or a line of sealed
     /// seals that does not open, or sealed seals and no key, could be the
     /// seal of any pane: then every pane counts as isolated.
-    fn sealed_through_with(&self, private: Option<&PrivateKey>, pane: u64) -> u64 {
+    ///
+    /// With the key (the record is sealed) the marks the vault keeps count
+    /// as well, and those of this run that wait for it (`waiting`): files
+    /// of isolation that are gone give clients nothing they kept back.
+    /// Marks in the vault that do not read count as an isolation of every
+    /// pane.
+    fn sealed_through_with(
+        &self,
+        private: Option<&PrivateKey>,
+        waiting: &[(u64, bool, u64)],
+        pane: u64,
+    ) -> u64 {
         let mut last: Option<(u64, bool)> = None;
         let mut through = 0;
         match self.read_seal(pane) {
@@ -1755,6 +1973,21 @@ impl RecordStore {
                     }
                 }
             }
+        }
+        if private.is_some() {
+            match self.sealed_vault().map(|vault| vault.isolation_marks()) {
+                Some(Ok(Some(secret))) => match Marks::read(secret.expose()) {
+                    Some(marks) => marks.apply(pane, &mut last, &mut through),
+                    None => return u64::MAX,
+                },
+                Some(Ok(None)) | None => {}
+                Some(Err(_)) => return u64::MAX,
+            }
+            let mut this_run = Marks::new();
+            for (of, isolated, time) in waiting {
+                this_run.note(*of, *isolated, *time);
+            }
+            this_run.apply(pane, &mut last, &mut through);
         }
         match last {
             Some((_, true)) => u64::MAX,

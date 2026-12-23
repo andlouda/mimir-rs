@@ -4,10 +4,11 @@
 //!
 //! The entries of the store are files of the user's: any process of the
 //! user can write one. An entry of a kind that grants rights (a rule, the
-//! developer mode, what a profile is for and where it leads) or hides
-//! something (the isolated mark of a remembered session) therefore counts
-//! only with a seal while there is a vault, and only Mimir's window seals,
-//! for what the user does there, while the vault is open.
+//! developer mode, what a profile is for, where it leads, how it logs in
+//! and what it lets the host do) or hides something (the isolated mark of a
+//! remembered session) therefore counts only with a seal while there is a
+//! vault, and only Mimir's window seals, for what the user does there,
+//! while the vault is open.
 //!
 //! - **A seal** is HMAC-SHA-256 ([`crate::secrets::hmac_sha256`], tested
 //!   against RFC 4231) under the seal key over a message in a fixed form
@@ -93,6 +94,96 @@ pub const PROFILE_KIND: &str = "ssh_profile";
 pub const PATTERN_KIND: &str = "danger_pattern";
 /// What every seal is bound to, first in its message.
 const BOUND_TO: &[u8] = b"mimir entry seal 1";
+
+/// The fields of a remembered session its seal is made over: what it is
+/// and whether it is isolated. The one list [`sealed_content`] reads; every
+/// other field of the entry is in [`SESSION_NOT_SEALED`], with why (a test
+/// holds every field of the entry to one of the two lists).
+pub const SESSION_SEALED: &[&str] = &["isolated", "profile", "session"];
+/// The fields of a remembered session outside its seal, each with why it
+/// grants and hides nothing.
+pub const SESSION_NOT_SEALED: &[(&str, &str)] = &[(
+    "directory",
+    "where the shell of a session on this machine works: it is reached as \
+     its pane is, and the path grants nothing",
+)];
+/// The fields of an SSH profile its seal is made over (`docs/SPEC.md`,
+/// "Siegel über Einträge, die Rechte geben oder etwas verbergen"; the third
+/// review of 22 December 2026, M10): what it is for, where it leads, how
+/// it logs in and with which key and secret, what it lets the host do (the
+/// clipboard, a local file carried as the shell's settings), and what its
+/// hooks check and record. The one list [`sealed_content`] reads; every
+/// other field is in [`PROFILE_NOT_SEALED`], with why.
+pub const PROFILE_SEALED: &[&str] = &[
+    "agent_host",
+    "agents",
+    "auth",
+    "clipboard_write",
+    "hooks_check",
+    "hooks_record",
+    "host",
+    "jump",
+    "key_path",
+    "login",
+    "other_keys",
+    "port",
+    "purpose",
+    "secret_source",
+    "shell",
+    "shell_settings",
+    "user",
+];
+/// The fields of an SSH profile outside its seal, each with why it grants
+/// nothing: the window changes them on its own (an offer declined, the
+/// hooks reported once they are set up) without the profile losing its
+/// seal.
+pub const PROFILE_NOT_SEALED: &[(&str, &str)] = &[
+    ("id", "the id is part of the message of every seal already"),
+    ("name", "what the user calls the profile: a label"),
+    (
+        "tmux",
+        "whether the sessions are kept in tmux on the host: where they live, \
+         not who reaches them",
+    ),
+    (
+        "layout_on_host",
+        "whether the names of the panes are kept on the host: what the host \
+         keeps for the user, no right of anybody's",
+    ),
+    (
+        "hooks",
+        "whether the hooks of the host report to Mimir: what they report is \
+         data, and the switch opens no way to a secret or a right",
+    ),
+    (
+        "hooks_declined",
+        "whether the pane offers the hooks again: an offer, no right",
+    ),
+];
+/// The fields a profile's seal was made over until 22 December 2026. A
+/// seal of that form never holds now; it only lets the page "AI" say that
+/// the profile waits for a confirmation because the seal covers more
+/// since, and not because somebody changed it ([`Opened::holds_older`]).
+const PROFILE_SEALED_BEFORE: &[&str] = &["agents", "host", "jump", "port", "purpose", "user"];
+
+/// The fields of an entry of this kind its seal is made over; `None`: the
+/// whole value.
+fn sealed_fields(kind: &str) -> Option<&'static [&'static str]> {
+    match kind {
+        SESSION_KIND => Some(SESSION_SEALED),
+        PROFILE_KIND => Some(PROFILE_SEALED),
+        _ => None,
+    }
+}
+
+/// Whether the seals of this kind keep the content they were made over:
+/// the user's patterns, so that a removal outside the window can be told
+/// and undone, and the remembered sessions, so that a session whose entry
+/// is gone or says something else is still known by its name and stays
+/// isolated where its seal says so (the third review, M6).
+fn keeps_content(kind: &str) -> bool {
+    kind == PATTERN_KIND || kind == SESSION_KIND
+}
 /// The version of the index as it is written. Another is not read.
 const INDEX_VERSION: u32 = 1;
 const KEY_LENGTH: usize = 32;
@@ -393,8 +484,9 @@ struct SealRecord {
     /// that grants nothing and came after a content without a valid seal.
     #[serde(default = "yes")]
     lineage: bool,
-    /// For the user's dangerous patterns: the content the seal was made
-    /// over, so that a removal outside the window can be told and undone.
+    /// For the user's dangerous patterns and the remembered sessions
+    /// ([`keeps_content`]): the content the seal was made over, so that a
+    /// removal or a change outside the window can be told, and undone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kept: Option<Value>,
 }
@@ -475,6 +567,24 @@ impl Opened {
         bool::from(made.as_slice().ct_eq(kept.as_slice()))
     }
 
+    /// Whether this content of the entry `id` of `kind` carries a seal of
+    /// the form of before 22 December 2026, over fewer fields
+    /// ([`PROFILE_SEALED_BEFORE`]). Such a seal grants nothing: it only
+    /// tells the page "AI" why a profile waits for a confirmation.
+    pub fn holds_older(&self, kind: &str, id: &str, content: &Value) -> bool {
+        if kind != PROFILE_KIND {
+            return false;
+        }
+        let Some(record) = self.index.seals.get(&(kind.to_owned(), id.to_owned())) else {
+            return false;
+        };
+        let Some(kept) = decode_mac(&record.mac) else {
+            return false;
+        };
+        let made = mac(&self.key, kind, id, &picked(PROFILE_SEALED_BEFORE, content));
+        bool::from(made.as_slice().ct_eq(kept.as_slice()))
+    }
+
     /// Whether the index holds a seal for this entry at all.
     pub fn has_seal(&self, kind: &str, id: &str) -> bool {
         self.index
@@ -502,8 +612,9 @@ impl Opened {
     }
 
     /// The content kept with each seal of one kind whose seal fits it: the
-    /// words of the user's patterns. A record whose seal does not fit its
-    /// content is left out here and named by [`Opened::broken`].
+    /// words of the user's patterns, the name and isolation of a remembered
+    /// session. A record whose seal does not fit its content is left out
+    /// here and named by [`Opened::broken`].
     pub fn kept(&self, kind: &str) -> Vec<(String, Value)> {
         self.index
             .seals
@@ -668,6 +779,7 @@ enum Pending {
         store: Arc<Store>,
         kind: String,
         id: String,
+        /// What the seal is made over now ([`sealed_content`]).
         content: Value,
         /// The sealed part of what the entry held before the write.
         before: Option<Value>,
@@ -676,6 +788,45 @@ enum Pending {
     },
     /// Drop the seal of the entry.
     Drop { kind: String, id: String },
+}
+
+/// What the rule of the window's writes does with the seal of an entry
+/// ([`decide`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    /// Seal the content written now, with this lineage.
+    Seal { lineage: bool },
+    /// Drop the seal of the entry: what grants is not sealed on the way.
+    Drop,
+    /// Leave the seal as it is: one of the form of before
+    /// ([`Opened::holds_older`]), which never holds now and only tells the
+    /// page "AI" why the entry waits.
+    Keep,
+}
+
+/// The one rule of the window's writes (`docs/SPEC.md`), for a write while
+/// the vault is open and for one that waited for its opening alike: what
+/// grants is sealed only if the entry is new, or the content before
+/// carried its seal and either the user chose the change now or that seal
+/// was the user's word ([`may_follow`]; finding M3 of the third review).
+/// What grants nothing is sealed always.
+fn decide(
+    opened: &Opened,
+    kind: &str,
+    id: &str,
+    before: Option<&Value>,
+    grants: bool,
+    user_edit: bool,
+) -> Decision {
+    let lineage = may_follow(opened, kind, id, before, user_edit);
+    if !grants || lineage {
+        return Decision::Seal { lineage };
+    }
+    if before.is_some_and(|before| opened.holds_older(kind, id, before)) {
+        Decision::Keep
+    } else {
+        Decision::Drop
+    }
 }
 
 /// The seals of a run. Cheap to clone; every clone is the same seals.
@@ -699,10 +850,11 @@ struct Inner {
     /// taken for "no vault" ([`SealState::Gone`]). Shared with the record
     /// of the run ([`VaultSeen`]).
     seen: VaultSeen,
-    /// What was kept with the seals of the user's patterns at the last
-    /// read in this run: they hold while the vault is locked. `None` until
-    /// the index was read once.
-    remembered: Mutex<Option<Vec<(String, Value)>>>,
+    /// What was kept with the seals of each kind that keeps its content
+    /// ([`keeps_content`]) at the last read in this run: the user's
+    /// patterns hold while the vault is locked, and a session isolated by
+    /// its seal stays so. `None` until the index was read once.
+    remembered: Mutex<Option<Remembered>>,
     /// What the window wrote while the vault was locked, for the next
     /// opening in this run. In memory only.
     pending: Mutex<Vec<Pending>>,
@@ -833,7 +985,7 @@ impl Seals {
             }
         }
         let opened = Arc::new(opened);
-        *lock(&inner.remembered) = Some(opened.kept(PATTERN_KIND));
+        *lock(&inner.remembered) = Some(remember(&opened));
         keep_while_open(inner, opened.clone()).then_some(opened)
     }
 
@@ -863,8 +1015,62 @@ impl Seals {
     /// of the index in this run, whose seals fit. `None` if it was never
     /// read.
     pub fn remembered(&self) -> Option<Vec<(String, Value)>> {
+        self.remembered_of(PATTERN_KIND)
+    }
+
+    /// What was kept with the seals of `kind` at the last read of the index
+    /// in this run, whose seals fit: for the patterns and the remembered
+    /// sessions ([`keeps_content`]). `None` if it was never read, and for
+    /// every other kind.
+    pub fn remembered_of(&self, kind: &str) -> Option<Vec<(String, Value)>> {
         let inner = self.inner.as_ref()?;
-        lock(&inner.remembered).clone()
+        let remembered = lock(&inner.remembered);
+        remembered.as_ref()?.get(kind).cloned()
+    }
+
+    /// Gives every seal of `kind` that keeps no content yet
+    /// ([`keeps_content`]; a seal made before the kind kept it) the content
+    /// of its entry, where the entry as it stands carries that very seal.
+    /// No seal is made or changed by it: only what it was made over is
+    /// written beside it. `false` if the vault is not open or the index
+    /// cannot be written.
+    pub fn keep_contents(&self, store: &Store, kind: &str) -> bool {
+        let Some(inner) = self.inner.as_ref() else {
+            return false;
+        };
+        if !keeps_content(kind) {
+            return true;
+        }
+        let Reading::Open(opened) = self.reading() else {
+            return false;
+        };
+        let missing: Vec<(String, Value)> = opened
+            .index
+            .seals
+            .iter()
+            .filter(|((known, _), record)| known == kind && record.kept.is_none())
+            .filter_map(|((_, id), _)| {
+                let value = store.get::<Value>(kind, id).ok()??.value?;
+                opened
+                    .holds(kind, id, &value)
+                    .then(|| (id.clone(), sealed_content(kind, &value)))
+            })
+            .collect();
+        if missing.is_empty() {
+            return true;
+        }
+        self.change(inner, |opened| {
+            for (id, content) in &missing {
+                // Only where the seal still fits what is kept beside it.
+                if !opened.holds(kind, id, content) {
+                    continue;
+                }
+                if let Some(record) = opened.index.seals.get_mut(&(kind.to_owned(), id.clone())) {
+                    record.kept = Some(content.clone());
+                }
+            }
+            true
+        })
     }
 
     /// Seals `content` as the entry `id` of `kind`, as the user's word in
@@ -898,7 +1104,7 @@ impl Seals {
                 id: id.to_owned(),
                 mac: hex(mac(&opened.key, kind, id, &content).as_slice()),
                 lineage,
-                kept: (kind == PATTERN_KIND).then(|| content.clone()),
+                kept: keeps_content(kind).then(|| content.clone()),
             };
             let place = (kind.to_owned(), id.to_owned());
             if !opened.index.seals.contains_key(&place) && opened.index.seals.len() >= MAX_SEALS {
@@ -960,7 +1166,9 @@ impl Seals {
     /// older version that granted cannot be put back. A write that leaves
     /// the sealed part as it was changes nothing. With the vault locked the
     /// same is decided at its next opening in this run, under the index as
-    /// it reads then.
+    /// it reads then ([`decide`]). A seal of the form of before that does
+    /// not hold now is left as it is where the rule would drop it, so that
+    /// the page "AI" can say why the entry waits ([`Opened::holds_older`]).
     #[allow(clippy::too_many_arguments)]
     pub fn after_write(
         &self,
@@ -988,14 +1196,15 @@ impl Seals {
         }
         match self.reading() {
             Reading::Unsealed => {}
-            Reading::Open(opened) => {
-                let lineage = may_follow(&opened, kind, id, before, user_edit);
-                if grants && !lineage {
-                    let _ = self.unseal(kind, id);
-                } else {
+            Reading::Open(opened) => match decide(&opened, kind, id, before, grants, user_edit) {
+                Decision::Seal { lineage } => {
                     let _ = self.seal(kind, id, content, lineage);
                 }
-            }
+                Decision::Drop => {
+                    let _ = self.unseal(kind, id);
+                }
+                Decision::Keep => {}
+            },
             Reading::Withheld(_) => {
                 // Whether the content before carried its seal cannot be
                 // told now: decided at the opening, from what is known now.
@@ -1047,7 +1256,7 @@ impl Seals {
             return false;
         }
         let opened = Arc::new(opened);
-        *lock(&inner.remembered) = Some(opened.kept(PATTERN_KIND));
+        *lock(&inner.remembered) = Some(remember(&opened));
         keep_while_open(inner, opened);
         true
     }
@@ -1089,11 +1298,14 @@ fn apply(opened: &mut Opened, item: &Pending) {
             user_edit,
         } => {
             let place = (kind.clone(), id.clone());
-            let lineage = may_follow(opened, kind, id, before.as_ref(), *user_edit);
-            if *grants && !lineage {
-                opened.index.seals.remove(&place);
-                return;
-            }
+            let lineage = match decide(opened, kind, id, before.as_ref(), *grants, *user_edit) {
+                Decision::Seal { lineage } => lineage,
+                Decision::Drop => {
+                    opened.index.seals.remove(&place);
+                    return;
+                }
+                Decision::Keep => return,
+            };
             // Only what the store still holds as it was written: a file
             // changed meanwhile is not sealed, and loses the seal it had.
             let same = matches!(
@@ -1112,7 +1324,7 @@ fn apply(opened: &mut Opened, item: &Pending) {
                 id: id.clone(),
                 mac: hex(mac(&opened.key, kind, id, content).as_slice()),
                 lineage,
-                kept: (kind == PATTERN_KIND).then(|| content.clone()),
+                kept: keeps_content(kind).then(|| content.clone()),
             };
             opened.index.seals.insert(place, record);
         }
@@ -1136,6 +1348,19 @@ fn may_follow(
         None => true,
         Some(before) => opened.holds(kind, id, before) && (user_edit || opened.lineage(kind, id)),
     }
+}
+
+/// What is kept with the seals of every kind that keeps its content, whose
+/// seals fit: what holds of them while the vault is locked.
+/// What the last opening read under valid seals, by kind: each entry's id
+/// and content.
+type Remembered = BTreeMap<&'static str, Vec<(String, Value)>>;
+
+fn remember(opened: &Opened) -> Remembered {
+    [PATTERN_KIND, SESSION_KIND]
+        .into_iter()
+        .map(|kind| (kind, opened.kept(kind)))
+        .collect()
 }
 
 fn write_index(vault: &dyn SealVault, index: &Index) -> bool {
@@ -1267,19 +1492,24 @@ fn random_key() -> Option<SealKey> {
 
 /// What of an entry a seal is made over:
 ///
-/// - for a remembered session its profile, its session and whether it is
-///   isolated (where its shell works grants nothing);
-/// - for an SSH profile what it is for, where it leads and what its agents
-///   are: its purpose, host, port, user, jump host and `agents`. Settings
-///   the window keeps beside them (hooks, answers, the clipboard, its name)
-///   can change without the profile losing its seal;
+/// - for a remembered session the fields of [`SESSION_SEALED`]: its
+///   profile, its session and whether it is isolated (where its shell
+///   works grants nothing);
+/// - for an SSH profile the fields of [`PROFILE_SEALED`]: what it is for,
+///   where it leads, how it logs in, what it lets the host do and what its
+///   hooks check and record. What [`PROFILE_NOT_SEALED`] names (its name,
+///   tmux, the hooks reporting, an offer declined) can change without the
+///   profile losing its seal;
 /// - for every other kind the whole value.
 pub fn sealed_content(kind: &str, value: &Value) -> Value {
-    let fields: &[&str] = match kind {
-        SESSION_KIND => &["isolated", "profile", "session"],
-        PROFILE_KIND => &["agents", "host", "jump", "port", "purpose", "user"],
-        _ => return value.clone(),
-    };
+    match sealed_fields(kind) {
+        Some(fields) => picked(fields, value),
+        None => value.clone(),
+    }
+}
+
+/// These fields of a value, each as it is or null where it is missing.
+fn picked(fields: &[&str], value: &Value) -> Value {
     let mut picked = serde_json::Map::new();
     for name in fields {
         let field = value.get(*name).cloned().unwrap_or(Value::Null);

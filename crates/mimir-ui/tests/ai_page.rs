@@ -807,6 +807,9 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         seals: None,
         unconfirmed: Vec::new(),
         withheld_panes: Default::default(),
+        // Session names and ids of entries, no entry of the log.
+        isolated_by_seal: Default::default(),
+        released_sessions: Default::default(),
     };
     assert_eq!(state, busy());
 }
@@ -2320,7 +2323,7 @@ fn with_the_vault_open_an_entry_without_its_seal_can_be_confirmed_or_taken_away(
     assert_eq!(
         *events.borrow(),
         [
-            AiPageEvent::SealConfirmed(entry),
+            AiPageEvent::SealConfirmed(Box::new(entry)),
             AiPageEvent::SealDiscarded(SealedKind::Rule, id),
         ]
     );
@@ -2339,8 +2342,33 @@ fn unsealed_profile() -> mimir_core::access::Unconfirmed {
         target: "dev@10.6.6.6:2222".to_owned(),
         jump: Some("hop@10.0.0.1:22".to_owned()),
         agents: Some("autonomous".to_owned()),
+        also: Vec::new(),
     });
     entry
+}
+
+/// Findings M2 and M10 of the third review: what else a confirmation of a
+/// profile seals (here a key and the host's write to the clipboard) is on
+/// the line the user confirms, from the entry as it was read. Before, the
+/// seal covered these fields and the page did not show them: a key path
+/// changed by hand was sealed unseen.
+#[test]
+fn the_details_of_a_profile_to_confirm_name_what_else_is_sealed() {
+    let mut entry = unsealed_profile();
+    if let Some(shown) = entry.profile.as_mut() {
+        shown.also = vec![
+            ("key_path".to_owned(), "~/.ssh/other".to_owned()),
+            ("clipboard_write".to_owned(), "true".to_owned()),
+        ];
+    }
+    let line = ai_page::unconfirmed_details(&entry).expect("a profile has details");
+    for part in [
+        "also sealed",
+        "key_path: ~/.ssh/other",
+        "clipboard_write: true",
+    ] {
+        assert!(line.contains(part), "{part} in {line}");
+    }
 }
 
 /// Finding M2 of the third review of 22 December 2026: a profile without
@@ -2380,7 +2408,10 @@ fn a_profile_to_confirm_shows_where_it_leads(cx: &mut TestAppContext) {
     }
     cx.simulate_resize(size(px(USUAL), px(6000.)));
     click(cx, "ai-seal-confirm");
-    assert_eq!(*events.borrow(), [AiPageEvent::SealConfirmed(entry)]);
+    assert_eq!(
+        *events.borrow(),
+        [AiPageEvent::SealConfirmed(Box::new(entry))]
+    );
 }
 
 /// Every part of a profile to confirm came from a file: a host that tries

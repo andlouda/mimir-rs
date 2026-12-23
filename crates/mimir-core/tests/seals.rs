@@ -8,21 +8,26 @@
 //! written while locked. That the control interface cannot tell a pane a
 //! seal keeps back from a missing one is in `tests/access.rs`.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use mimir_core::access::{
-    AccessSettings, Allows, Carried, ClientInfo, Confirmation, DeveloperMode, Executor, Gate,
-    Refusal, Reply, Role, SealedKind, Service, DANGER_KIND, DEVELOPER_KIND, RULE_KIND,
-    SEAL_CONFIRMED, SEAL_DISCARDED,
+    isolated_by_seal, AccessSettings, Allows, Carried, ClientInfo, Confirmation, DeveloperMode,
+    Executor, Gate, IsolatedBySeal, Refusal, Reply, Role, SealedKind, Service, DANGER_KIND,
+    DEVELOPER_KIND, RULE_KIND, SEAL_CONFIRMED, SEAL_DISCARDED,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::seal::{
-    MemorySeals, SealState, Seals, INDEX_NAME, KEY_NAME, PROFILE_KIND, SESSION_KIND,
+    MemorySeals, SealState, Seals, INDEX_NAME, KEY_NAME, PROFILE_KIND, PROFILE_NOT_SEALED,
+    PROFILE_SEALED, SESSION_KIND,
 };
 use mimir_core::secrets::{Secret, Vault};
 use mimir_core::store::Store;
 use mimir_proto::control::{Levels, PaneInfo, ProfileInfo, RefusalCode, ServerMessage, Tool};
-use mimir_proto::ssh::{SshProfile, SshPurpose};
+use mimir_proto::ssh::{
+    HostAgents, OtherKeysAnswer, SshAuth, SshJump, SshLogin, SshProfile, SshPurpose, SshShell,
+};
+use mimir_proto::RecordLevel;
 
 const PROFILE: &str = "0123456789abcdef0123456789abcdef";
 
@@ -1337,4 +1342,409 @@ fn a_rule_whose_seal_cannot_be_dropped_is_not_deleted() {
     assert!(setup.gate.rules().is_empty());
     setup.store.put(RULE_KIND, &rule.id, &copy).unwrap();
     assert!(setup.gate.rules().is_empty(), "the copy put back counts");
+}
+
+// The third review of 22 December 2026: an entry that is gone releases
+// nothing (M6), and what decides the rights of a profile is under its seal
+// (M10).
+
+/// The names of sessions as a set, for what the gate says.
+fn names(list: &[&str]) -> IsolatedBySeal {
+    IsolatedBySeal::Known(list.iter().map(|name| (*name).to_owned()).collect())
+}
+
+/// M6: deleting the entry of an isolated session, or writing it as not
+/// isolated, does not lift its isolation: its seal keeps that it is, the
+/// gate says so by its name, and the page lists it once.
+///
+/// On the old code a seal of a session kept nothing but its MAC: with the
+/// entry gone nothing named the session, and the window let clients reach
+/// it (a session without an entry counted as reachable).
+#[test]
+fn an_isolated_session_whose_entry_is_gone_stays_isolated_by_its_seal() {
+    let setup = setup();
+    let entry = Store::new_id().unwrap();
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(true))
+        .unwrap();
+    setup.seals.after_write(
+        &setup.store,
+        SESSION_KIND,
+        &entry,
+        None,
+        Some(&session(true)),
+        false,
+        false,
+    );
+    assert_eq!(
+        setup.gate.isolated_by_seal(),
+        names(&[]),
+        "its entry says so itself"
+    );
+
+    assert!(setup.store.delete(SESSION_KIND, &entry).unwrap());
+    assert_eq!(setup.gate.isolated_by_seal(), names(&["work"]));
+    let listed = setup.gate.unconfirmed();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].kind, SealedKind::SessionRemoved);
+    assert_eq!(listed[0].id, entry);
+    assert_eq!(listed[0].what, "work");
+
+    // Written back as not isolated by hand: still isolated, listed once.
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(false))
+        .unwrap();
+    assert_eq!(setup.gate.isolated_by_seal(), names(&["work"]));
+    let listed = setup.gate.unconfirmed();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].kind, SealedKind::SessionRemoved);
+
+    // Locked: what was read in this run still holds.
+    setup.place.lock();
+    assert!(setup.gate.isolated_by_seal().isolates("work"));
+    // A run that never read the seals cannot tell which session a seal
+    // keeps isolated.
+    let fresh = Seals::new(setup.place.clone());
+    assert_eq!(
+        isolated_by_seal(&fresh, &setup.store),
+        IsolatedBySeal::Unknown
+    );
+    assert!(IsolatedBySeal::Unknown.keeps_from_clients("anything"));
+    assert!(!IsolatedBySeal::Unknown.isolates("anything"));
+}
+
+/// M6: on the page the user keeps such a session isolated (the entry is
+/// written back, sealed) or confirms the change (its seal goes).
+#[test]
+fn a_session_removed_outside_the_window_is_kept_isolated_or_let_go_on_the_page() {
+    let setup = setup();
+    let entry = Store::new_id().unwrap();
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(true))
+        .unwrap();
+    setup.seals.after_write(
+        &setup.store,
+        SESSION_KIND,
+        &entry,
+        None,
+        Some(&session(true)),
+        false,
+        false,
+    );
+    assert!(setup.store.delete(SESSION_KIND, &entry).unwrap());
+
+    assert!(setup.gate.discard(SealedKind::SessionRemoved, &entry));
+    let stored = setup
+        .store
+        .get::<serde_json::Value>(SESSION_KIND, &entry)
+        .unwrap()
+        .unwrap()
+        .value
+        .unwrap();
+    assert_eq!(stored, session(true));
+    assert_eq!(setup.gate.isolated_by_seal(), names(&[]));
+    assert!(setup.gate.unconfirmed().is_empty());
+
+    assert!(setup.store.delete(SESSION_KIND, &entry).unwrap());
+    assert!(confirm_listed(
+        &setup.gate,
+        SealedKind::SessionRemoved,
+        &entry
+    ));
+    assert_eq!(setup.gate.isolated_by_seal(), names(&[]));
+    assert!(setup.gate.unconfirmed().is_empty());
+    let log = setup.log.0.lock().unwrap();
+    assert!(log.iter().any(|entry| entry.tool == SEAL_CONFIRMED));
+    assert!(log.iter().any(|entry| entry.tool == SEAL_DISCARDED));
+}
+
+/// M6: a seal of a session made before seals kept their content gets the
+/// content of its entry at the first look with the vault open, without a
+/// new seal; then a deletion is told as above.
+#[test]
+fn a_session_sealed_before_seals_kept_content_is_known_by_name_after_the_first_look() {
+    let place = MemorySeals::open();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let entry = Store::new_id().unwrap();
+    store.put(SESSION_KIND, &entry, &session(true)).unwrap();
+    let first = Seals::new(place.clone());
+    assert!(first.seal_written(SESSION_KIND, &entry, &session(true)));
+    // As an index of before: no content beside the seal.
+    let raw = place.get_raw(INDEX_NAME).unwrap();
+    let mut index: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    for seal in index["seals"].as_array_mut().unwrap() {
+        seal.as_object_mut().unwrap().remove("kept");
+    }
+    place.put_raw(INDEX_NAME, &serde_json::to_vec(&index).unwrap());
+
+    let seals = Seals::new(place.clone());
+    assert_eq!(isolated_by_seal(&seals, &store), names(&[]));
+    assert!(store.delete(SESSION_KIND, &entry).unwrap());
+    assert_eq!(isolated_by_seal(&seals, &store), names(&["work"]));
+}
+
+/// M10: every field of a profile is either under its seal or named as
+/// outside it, with why. A field added to the profile without a word here
+/// does not compile (the literal has no `..`), and one added to neither
+/// list fails.
+#[test]
+fn every_field_of_a_profile_is_sealed_or_named_with_why_not() {
+    let full = SshProfile {
+        id: PROFILE.to_owned(),
+        name: "Build box".to_owned(),
+        host: "10.0.0.5".to_owned(),
+        port: 2222,
+        user: "dev".to_owned(),
+        auth: SshAuth::Key,
+        key_path: "~/.ssh/build".to_owned(),
+        jump: Some(SshJump::default()),
+        tmux: true,
+        agent_host: true,
+        layout_on_host: true,
+        shell: SshShell::Own,
+        shell_settings: "~/.bashrc".to_owned(),
+        clipboard_write: true,
+        secret_source: Some("vault".to_owned()),
+        hooks: true,
+        hooks_declined: true,
+        hooks_check: true,
+        purpose: Some(SshPurpose::AgentHost),
+        hooks_record: RecordLevel::Prompts,
+        agents: HostAgents::Autonomous,
+        login: SshLogin::HardwareKey {
+            key: PROFILE.to_owned(),
+        },
+        other_keys: Some(OtherKeysAnswer::OnlyChosen),
+    };
+    let value = serde_json::to_value(&full).unwrap();
+    let fields: BTreeSet<String> = value.as_object().unwrap().keys().cloned().collect();
+    let sealed: BTreeSet<String> = PROFILE_SEALED
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    let outside: BTreeSet<String> = PROFILE_NOT_SEALED
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
+    assert!(sealed.is_disjoint(&outside));
+    assert_eq!(fields, sealed.union(&outside).cloned().collect());
+    assert!(PROFILE_NOT_SEALED.iter().all(|(_, why)| !why.is_empty()));
+}
+
+/// M10: a change by hand of how a profile logs in, which key or secret it
+/// uses, what the host may do or what its hooks check and record takes its
+/// seal away: its panes are kept from clients until the user confirms it.
+///
+/// On the old code these fields were outside the seal: each change kept
+/// the pane reachable.
+#[test]
+fn a_change_by_hand_of_what_a_profile_grants_takes_its_seal_away() {
+    let setup = setup();
+    setup
+        .store
+        .put(PROFILE_KIND, PROFILE, &agent_host())
+        .unwrap();
+    assert!(confirm_listed(&setup.gate, SealedKind::Profile, PROFILE));
+    setup.gate.set_pane_profile(2, PROFILE.to_owned());
+    assert!(!setup.gate.is_isolated(2));
+
+    let changes = [
+        SshProfile {
+            clipboard_write: true,
+            ..agent_host()
+        },
+        SshProfile {
+            hooks_check: true,
+            ..agent_host()
+        },
+        SshProfile {
+            hooks_record: RecordLevel::Off,
+            ..agent_host()
+        },
+        SshProfile {
+            login: SshLogin::HardwareKey {
+                key: PROFILE.to_owned(),
+            },
+            ..agent_host()
+        },
+        SshProfile {
+            auth: SshAuth::Password,
+            ..agent_host()
+        },
+        SshProfile {
+            auth: SshAuth::Key,
+            key_path: "~/.ssh/other".to_owned(),
+            ..agent_host()
+        },
+        SshProfile {
+            secret_source: Some("elsewhere".to_owned()),
+            ..agent_host()
+        },
+        SshProfile {
+            auth: SshAuth::Key,
+            key_path: "~/.ssh/build".to_owned(),
+            other_keys: Some(OtherKeysAnswer::AsConfigured),
+            ..agent_host()
+        },
+        SshProfile {
+            shell: SshShell::Own,
+            shell_settings: "~/.ssh/id_ed25519".to_owned(),
+            ..agent_host()
+        },
+    ];
+    for changed in changes {
+        setup.store.put(PROFILE_KIND, PROFILE, &changed).unwrap();
+        assert!(setup.gate.is_isolated(2), "{changed:?}");
+        // Kept back by its seal, not as a profile that does not read.
+        assert!(setup.gate.withheld_panes().contains(&2), "{changed:?}");
+        setup
+            .store
+            .put(PROFILE_KIND, PROFILE, &agent_host())
+            .unwrap();
+        assert!(!setup.gate.is_isolated(2), "as sealed again");
+    }
+    // What is outside the seal changes freely.
+    let renamed = SshProfile {
+        name: "Builds".to_owned(),
+        hooks: true,
+        hooks_declined: true,
+        tmux: false,
+        ..agent_host()
+    };
+    setup.store.put(PROFILE_KIND, PROFILE, &renamed).unwrap();
+    assert!(!setup.gate.is_isolated(2));
+}
+
+/// M2 with M10: a confirmation seals every field of [`PROFILE_SEALED`],
+/// so the page lists those the entry sets beyond where it leads, from the
+/// same read as what is sealed. A key path changed by hand is seen before
+/// the user confirms it.
+///
+/// Before, the page showed purpose, target, jump host and agents only:
+/// the user confirmed a key and a clipboard they never saw.
+#[test]
+fn a_profile_to_confirm_names_how_it_logs_in_and_what_the_host_may_do() {
+    let setup = setup();
+    let changed = SshProfile {
+        auth: SshAuth::Key,
+        key_path: "~/.ssh/other".to_owned(),
+        clipboard_write: true,
+        ..agent_host()
+    };
+    setup.store.put(PROFILE_KIND, PROFILE, &changed).unwrap();
+    let listed = setup.gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == SealedKind::Profile)
+        .and_then(|entry| entry.profile.clone())
+        .expect("listed with what its seal would vouch for");
+    for (name, value) in [
+        ("auth", "key"),
+        ("key_path", "~/.ssh/other"),
+        ("clipboard_write", "true"),
+    ] {
+        assert!(
+            shown
+                .also
+                .iter()
+                .any(|(shown, said)| shown == name && said == value),
+            "{name} in {:?}",
+            shown.also
+        );
+    }
+    // What is shown on its own is not named twice; an empty field not at
+    // all.
+    assert!(shown.also.iter().all(|(name, _)| name != "host"));
+    assert!(shown.also.iter().all(|(name, _)| name != "shell_settings"));
+}
+
+/// HMAC-SHA-256 (RFC 2104), to make a seal of the form of before in a test.
+fn hmac(key: &[u8], message: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut block = [0u8; 64];
+    block[..key.len()].copy_from_slice(key);
+    let mut inner = Sha256::new();
+    inner.update(block.map(|byte| byte ^ 0x36));
+    inner.update(message);
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(block.map(|byte| byte ^ 0x5c));
+    outer.update(inner);
+    let mut made = [0u8; 32];
+    made.copy_from_slice(&outer.finalize());
+    made
+}
+
+/// M10, the owner's decision: a profile sealed before the seal covered
+/// more counts as a server until the user confirms it once, and the page
+/// says why, apart from a profile somebody changed. No seal is made anew
+/// on its own.
+///
+/// On the old code the seal of before held: the pane was reachable, and
+/// what the seal does not cover now could have been changed unseen.
+#[test]
+fn a_profile_sealed_in_the_form_of_before_waits_for_one_confirmation() {
+    let place = MemorySeals::open();
+    // The key and an empty index, as the first opening makes them.
+    assert!(matches!(
+        Seals::new(place.clone()).state(),
+        SealState::Open { .. }
+    ));
+    let key = place.get_raw(KEY_NAME).unwrap();
+    let whole = serde_json::to_value(agent_host()).unwrap();
+    let mut before = serde_json::Map::new();
+    for name in ["agents", "host", "jump", "port", "purpose", "user"] {
+        before.insert(
+            name.to_owned(),
+            whole.get(name).cloned().unwrap_or(serde_json::Value::Null),
+        );
+    }
+    let made = hmac(
+        &key,
+        &mimir_core::seal::message(PROFILE_KIND, PROFILE, &serde_json::Value::Object(before)),
+    );
+    let mac: String = made.iter().map(|byte| format!("{byte:02x}")).collect();
+    let index = serde_json::json!({
+        "version": 1,
+        "seals": [{"kind": PROFILE_KIND, "id": PROFILE, "mac": mac, "lineage": true}],
+    });
+    place.put_raw(INDEX_NAME, &serde_json::to_vec(&index).unwrap());
+
+    let setup = setup_with(place);
+    setup
+        .store
+        .put(PROFILE_KIND, PROFILE, &agent_host())
+        .unwrap();
+    setup.gate.set_pane_profile(2, PROFILE.to_owned());
+    assert!(
+        setup.gate.is_isolated(2),
+        "the seal of before holds nothing now"
+    );
+    let listed = setup.gate.unconfirmed();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].kind, SealedKind::ProfileOlderSeal);
+
+    // Changed in a field the seal of before covered: listed as changed.
+    let moved = SshProfile {
+        host: "10.0.0.9".to_owned(),
+        ..agent_host()
+    };
+    setup.store.put(PROFILE_KIND, PROFILE, &moved).unwrap();
+    assert_eq!(setup.gate.unconfirmed()[0].kind, SealedKind::Profile);
+    setup
+        .store
+        .put(PROFILE_KIND, PROFILE, &agent_host())
+        .unwrap();
+
+    assert!(confirm_listed(
+        &setup.gate,
+        SealedKind::ProfileOlderSeal,
+        PROFILE
+    ));
+    assert!(!setup.gate.is_isolated(2));
+    assert!(setup.gate.unconfirmed().is_empty());
 }

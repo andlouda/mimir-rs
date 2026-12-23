@@ -982,6 +982,10 @@ pub struct Workspace {
     /// The panes held so, with the id of their entry: a pane that takes the
     /// place of one is held as well.
     held_panes: HashMap<PaneId, String>,
+    /// The sessions a seal keeps isolated (`Gate::isolated_by_seal`) whose
+    /// panes this window isolated for it, once each in a run: the user may
+    /// lift that isolation again, as any of the user's own.
+    sealed_isolation_applied: HashSet<String>,
     /// The hooks of the SSH hosts: what the core said, what was read on a
     /// host, plans and the offer in a pane.
     host_hooks: host_hooks::HostHooksState,
@@ -1146,6 +1150,7 @@ impl Workspace {
             isolated_without_pane: HashSet::new(),
             held_sessions: HashMap::new(),
             held_panes: HashMap::new(),
+            sealed_isolation_applied: HashSet::new(),
             ai: None,
             ai_state: AiState::default(),
             ai_now: None,
@@ -1466,6 +1471,11 @@ impl Workspace {
         // the vault takes them away without a restart.
         let withheld_changed = self.ai_state.withheld_panes != state.withheld_panes;
         let before = std::mem::replace(&mut self.ai_state, state.clone());
+        // A pane that shows a session a seal keeps isolated is isolated as
+        // soon as the gate can tell (the vault opened), once in the run.
+        if before.isolated_by_seal != state.isolated_by_seal {
+            self.isolate_sealed_sessions(cx);
+        }
         if withheld_changed {
             self.update_sidebar(cx);
             cx.notify();
@@ -2237,19 +2247,77 @@ impl Workspace {
 
     /// The remembered sessions whose entry says they were not isolated,
     /// with the ids of those entries (`session_list::not_isolated_entries`).
-    /// A pane that shows one of them again is held to the seal of its
-    /// entry from the moment it is known (`Gate::hold_pane`); it is not
-    /// isolated as the user's isolation, and nothing about it is written.
+    /// Every pane that shows one of them again, in the whole run, is held
+    /// to the seal of its entry from the moment it is known
+    /// (`Gate::hold_pane`), and the gate releases it when that seal reads;
+    /// it is not isolated as the user's isolation, and nothing about it is
+    /// written.
     pub fn hold_sessions(&mut self, held: HashMap<String, String>) {
         self.held_sessions = held;
     }
 
+    /// What the seals say of the remembered sessions beyond their entries
+    /// at the start, before the gate is first asked
+    /// (`mimir_core::access::isolated_by_seal`): until the first state of
+    /// AI access comes, it is what keeps a session from clients.
+    pub fn set_isolated_by_seal(&mut self, isolated: mimir_core::access::IsolatedBySeal) {
+        self.ai_state.isolated_by_seal = isolated;
+    }
+
     /// Holds a pane that shows a remembered session again to the seal of
-    /// its entry, once: the session's next pane is a pane of this run.
+    /// its entry. Every pane of it, not only the first: a session held is
+    /// held until its entry carries its seal, which the gate checks on
+    /// every look (the third review of 22 December 2026, M5: the session's
+    /// second pane in a run went free).
     fn hold_if_remembered(&mut self, pane: PaneId, name: &str, cx: &mut Context<Self>) {
-        if let Some(entry) = self.held_sessions.remove(name) {
+        if let Some(entry) = self.held_sessions.get(name).cloned() {
             self.held_panes.insert(pane, entry.clone());
             cx.emit(WorkspaceEvent::Held { pane, entry });
+        }
+    }
+
+    /// What the window does as soon as a pane shows a session, before
+    /// anybody can ask for it: holds it to the seal of its entry, and
+    /// isolates it where a seal keeps the session isolated while its entry
+    /// is gone or says otherwise (M6).
+    fn session_shown(&mut self, pane: PaneId, name: &str, cx: &mut Context<Self>) {
+        self.hold_if_remembered(pane, name, cx);
+        if self.ai_state.isolated_by_seal.isolates(name) {
+            self.sealed_isolation_applied.insert(name.to_owned());
+            self.set_isolated(pane, true, cx);
+        }
+    }
+
+    /// Isolates the panes of every session a seal keeps isolated that this
+    /// window did not isolate for it yet in this run.
+    fn isolate_sealed_sessions(&mut self, cx: &mut Context<Self>) {
+        let due: Vec<(PaneId, String)> = self
+            .sessions
+            .iter()
+            .filter(|(_, name)| {
+                self.ai_state.isolated_by_seal.isolates(name)
+                    && !self.sealed_isolation_applied.contains(*name)
+            })
+            .map(|(pane, name)| (*pane, name.clone()))
+            .collect();
+        for (pane, name) in due {
+            self.sealed_isolation_applied.insert(name);
+            self.set_isolated(pane, true, cx);
+        }
+    }
+
+    /// Isolates every pane that shows this session, as the user's own
+    /// isolation: the user kept it isolated on the page "AI".
+    pub fn isolate_session(&mut self, name: &str, cx: &mut Context<Self>) {
+        let panes: Vec<PaneId> = self
+            .sessions
+            .iter()
+            .filter(|(_, shown)| shown.as_str() == name)
+            .map(|(pane, _)| *pane)
+            .collect();
+        for pane in panes {
+            self.unclaimed.remove(&pane);
+            self.set_isolated(pane, true, cx);
         }
     }
 
@@ -2453,7 +2521,9 @@ impl Workspace {
                     self.shell_started(pane);
                 }
                 // The layout names a pane by its session: with the name the
-                // next run finds the place of this one.
+                // next run finds the place of this one. One that shows a
+                // remembered session is held or isolated as every other.
+                self.session_shown(pane, &name, cx);
                 self.sessions.insert(pane, name);
                 self.session_known(pane, cx);
                 // The connection stands now: the host can say which other
@@ -2829,8 +2899,9 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|saved| saved.isolated.contains(&name));
         // One the list says was not isolated waits for the seal of its
-        // entry, before anybody can ask for it.
-        self.hold_if_remembered(pane, &name, cx);
+        // entry, and one a seal keeps isolated is isolated, before anybody
+        // can ask for it.
+        self.session_shown(pane, &name, cx);
         self.sessions.insert(pane, name);
         if was_isolated {
             self.set_isolated(pane, true, cx);
@@ -4461,7 +4532,7 @@ impl Workspace {
                         this.ask_host_hooks(cx);
                         this.wants_session.insert(pane);
                         this.taken_up.insert(pane);
-                        this.hold_if_remembered(pane, &name, cx);
+                        this.session_shown(pane, &name, cx);
                         this.sessions.insert(pane, name);
                         if was_isolated {
                             this.set_isolated(pane, true, cx);
@@ -5484,15 +5555,24 @@ impl Workspace {
     /// reached as a pane, with the rules of panes, or not at all if the
     /// pane is isolated. A session whose pane was isolated in the last
     /// run is kept from clients as well.
+    ///
+    /// Entries are files anybody of the user's can write: an entry that is
+    /// gone releases nothing (the third review of 22 December 2026, M5 and
+    /// M6). A session whose entry says it is not isolated is kept from
+    /// clients while there is a vault until that entry carries its seal; a
+    /// session a seal keeps isolated is kept from them whatever its entry
+    /// says or whether there is one; and while the seals of a vault were
+    /// not read in this run every session without a pane is.
     fn client_may_reach(&self, session: &str) -> bool {
+        let held = self.held_sessions.get(session).is_some_and(|entry| {
+            self.ai_state.seals != Some(mimir_core::seal::SealState::NoVault)
+                && !self.ai_state.released_sessions.contains(entry)
+        });
         !self.sessions.values().any(|shown| shown == session)
             && !self.opening.contains(session)
             && !self.isolated_without_pane.contains(session)
-            // One the list says was not isolated, without a pane yet, while
-            // there is a vault: its seal is checked only once a pane shows
-            // it, so until then it is kept from clients.
-            && !(self.held_sessions.contains_key(session)
-                && self.ai_state.seals != Some(mimir_core::seal::SealState::NoVault))
+            && !held
+            && !self.ai_state.isolated_by_seal.keeps_from_clients(session)
             && !self
                 .saved
                 .as_ref()

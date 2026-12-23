@@ -96,7 +96,9 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, MouseDownEvent,
     ScrollHandle, Stateful, Window,
 };
-use mimir_core::access::{Allows, DeveloperMode, OwnPattern, Rule, SealedKind, Unconfirmed};
+use mimir_core::access::{
+    Allows, DeveloperMode, IsolatedBySeal, OwnPattern, Rule, SealedKind, Unconfirmed,
+};
 use mimir_core::command::{Danger, Pattern};
 use mimir_core::seal::SealState;
 use mimir_proto::control::{Level, Levels, NamedKey, ReadWhat, ReferenceKind, Tool};
@@ -235,6 +237,16 @@ pub struct AiState {
     /// (`Gate::withheld_panes`): the window marks them as locked until the
     /// vault is open, apart from the panes the user isolated.
     pub withheld_panes: std::collections::BTreeSet<u64>,
+    /// The remembered sessions, by name, a seal keeps isolated while their
+    /// entry is gone or says otherwise, or that nothing can be told of
+    /// them yet (`Gate::isolated_by_seal`). The window isolates a pane that
+    /// shows one and keeps one without a pane from clients.
+    pub isolated_by_seal: IsolatedBySeal,
+    /// The ids of the entries of remembered sessions that may reach
+    /// clients right now (`Gate::released_sessions`): a session the window
+    /// holds to the seal of its entry is kept from clients until its entry
+    /// is among them.
+    pub released_sessions: std::collections::BTreeSet<String>,
     /// The user's own dangerous patterns, beside the fixed ones.
     pub own_patterns: Vec<OwnPattern>,
     /// Where the own patterns are kept on disk, if they are kept.
@@ -342,7 +354,7 @@ pub enum AiPageEvent {
     /// the owner has the gate seal exactly that, as the user's, and answers
     /// with a new state. If the entry says something else by now, the gate
     /// seals nothing.
-    SealConfirmed(Unconfirmed),
+    SealConfirmed(Box<Unconfirmed>),
     /// The user took such an entry away (for a pattern removed outside the
     /// window: kept it).
     SealDiscarded(SealedKind, String),
@@ -1337,7 +1349,7 @@ impl AiPage {
                 if let (true, Some(entry)) = (self.switchable(), self.shown_seals.get(row).cloned())
                 {
                     cx.emit(if confirm {
-                        AiPageEvent::SealConfirmed(entry)
+                        AiPageEvent::SealConfirmed(Box::new(entry))
                     } else {
                         AiPageEvent::SealDiscarded(entry.kind, entry.id)
                     });
@@ -2110,7 +2122,10 @@ impl AiPage {
         }
         for (row, entry) in listed.iter().enumerate() {
             let words = unconfirmed_text(entry);
-            let removed = entry.kind == SealedKind::PatternRemoved;
+            let removed = matches!(
+                entry.kind,
+                SealedKind::PatternRemoved | SealedKind::SessionRemoved
+            );
             let confirm = self.button(
                 Button {
                     stop: Stop::Seal(row, true),
@@ -2129,6 +2144,7 @@ impl AiPage {
             let discard_label = match entry.kind {
                 SealedKind::PatternRemoved => t!("ai.seal_keep_pattern"),
                 SealedKind::Session => t!("ai.seal_isolate"),
+                SealedKind::SessionRemoved => t!("ai.seal_keep_isolated"),
                 SealedKind::Developer => t!("ai.seal_switch_off"),
                 _ => t!("ai.seal_delete"),
             };
@@ -2630,7 +2646,9 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
         SealedKind::Developer if entry.what == "ssh" => t!("ai.seal_developer_ssh"),
         SealedKind::Developer => t!("ai.seal_developer"),
         SealedKind::Profile => t!("ai.seal_profile", what = what),
+        SealedKind::ProfileOlderSeal => t!("ai.seal_profile_older", what = what),
         SealedKind::Session => t!("ai.seal_session", what = what),
+        SealedKind::SessionRemoved => t!("ai.seal_session_removed", what = what),
         SealedKind::Pattern => t!("ai.seal_pattern", what = what),
         SealedKind::PatternRemoved => t!("ai.seal_pattern_removed", what = what),
     }
@@ -2659,6 +2677,17 @@ pub fn unconfirmed_details(entry: &Unconfirmed) -> Option<String> {
         Some(other) => as_data(other),
     };
     parts.push(t!("ai.seal_shown_agents", agents = agents).into_owned());
+    // What else the confirmation seals (how it logs in, what the host may
+    // do, what its hooks check), by the names and values in the entry.
+    if !shown.also.is_empty() {
+        let also = shown
+            .also
+            .iter()
+            .map(|(name, value)| format!("{}: {}", as_data(name), as_data(value)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        parts.push(t!("ai.seal_shown_also", also = also).into_owned());
+    }
     Some(parts.join(" · "))
 }
 

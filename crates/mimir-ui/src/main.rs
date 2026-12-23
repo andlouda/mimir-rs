@@ -429,6 +429,11 @@ fn main() -> ExitCode {
     // The sessions whose entry says they were not isolated, with the ids of
     // those entries (filled below where sessions are kept as entries).
     let mut held_sessions = std::collections::HashMap::new();
+    // What the seals say of the remembered sessions beyond their entries:
+    // one a seal keeps isolated stays so where its entry is gone (the
+    // third review of 22 December 2026, M6). Read at the start, before
+    // the gate is first asked.
+    let mut isolated_by_seal = mimir_core::access::IsolatedBySeal::default();
     let (keep_at, (kept, refused)) = match (&geometry_file, &entry_store, &entry_data) {
         (Some(geometry), Some(store), Some(data)) => {
             // Which session is on which host is the core's to know; it is
@@ -480,6 +485,7 @@ fn main() -> ExitCode {
                     // pane from clients until its entry's seal reads
                     // (`Gate::hold_pane`, through the workspace).
                     held_sessions = session_list::not_isolated_entries(store.as_ref());
+                    isolated_by_seal = mimir_core::access::isolated_by_seal(&seals, store.as_ref());
                     (Some(at), session_list::load(geometry, Some(store.as_ref())))
                 }
             }
@@ -565,6 +571,7 @@ fn main() -> ExitCode {
         // would not write: it is written anew at the first look.
         written: refused.is_none().then(|| kept.clone()),
         held_sessions,
+        isolated_by_seal,
         kept,
         pane_names,
         hooks_setup,
@@ -634,6 +641,9 @@ struct Start {
     /// The remembered sessions whose entry says they were not isolated:
     /// name to the id of that entry. Their panes wait for its seal.
     held_sessions: std::collections::HashMap<String, String>,
+    /// The remembered sessions a seal keeps isolated while their entry is
+    /// gone or says otherwise, or that nothing can be told of them yet.
+    isolated_by_seal: mimir_core::access::IsolatedBySeal,
     /// Where the names of panes are kept, if anywhere.
     pane_names: Option<PaneNames>,
     /// What the page "Hooks" works with.
@@ -871,6 +881,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         kept,
         written,
         held_sessions,
+        isolated_by_seal,
         pane_names,
         hooks_setup,
         pane_folders,
@@ -1070,6 +1081,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 // sessions are held to their seals from the moment they are
                 // known.
                 workspace.hold_sessions(held_sessions);
+                workspace.set_isolated_by_seal(isolated_by_seal);
                 if let Some(layout) = restored {
                     workspace.restore_layout(layout, cx);
                 }
@@ -1294,12 +1306,32 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // as the user's own isolation.
                                 AiPageEvent::SealDiscarded(kind, id) => {
                                     let panes = access.gate.panes_of_entry(id);
+                                    // A session kept isolated is named by
+                                    // what the page listed: its panes are
+                                    // found by the name of the session.
+                                    let session = (*kind == SealedKind::SessionRemoved)
+                                        .then(|| {
+                                            access
+                                                .gate
+                                                .unconfirmed()
+                                                .into_iter()
+                                                .find(|entry| {
+                                                    entry.kind == *kind && entry.id == *id
+                                                })
+                                                .map(|entry| entry.what)
+                                        })
+                                        .flatten();
                                     let done = access.gate.discard(*kind, id);
                                     if done && *kind == SealedKind::Session {
                                         emitter.update(cx, |workspace, cx| {
                                             for pane in panes {
                                                 workspace.isolate_pane(PaneId(pane), cx);
                                             }
+                                        });
+                                    }
+                                    if let (true, Some(session)) = (done, session) {
+                                        emitter.update(cx, |workspace, cx| {
+                                            workspace.isolate_session(&session, cx)
                                         });
                                     }
                                 }

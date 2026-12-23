@@ -2030,9 +2030,48 @@ impl Gate {
             }
         }
         found.extend(unconfirmed_profiles(&store, &reading));
-        found.extend(unconfirmed_sessions(&store, &reading));
+        let removed = removed_sessions(&store, &reading);
+        found.extend(
+            unconfirmed_sessions(&store, &reading)
+                .into_iter()
+                // One whose seal says isolated is named once, as removed.
+                .filter(|entry| !removed.iter().any(|gone| gone.id == entry.id)),
+        );
+        found.extend(removed.into_iter().map(RemovedSession::listed));
         found.extend(unconfirmed_patterns(&store, opened));
         found
+    }
+
+    /// The names of the remembered sessions whose seal says they are
+    /// isolated while their entry is gone or says something else
+    /// ([`isolated_by_seal`]): the window isolates a pane that shows one,
+    /// and keeps one without a pane from clients.
+    pub fn isolated_by_seal(&self) -> IsolatedBySeal {
+        match self.store() {
+            Some(store) => isolated_by_seal(&self.seals(), &store),
+            None => IsolatedBySeal::default(),
+        }
+    }
+
+    /// The ids of the remembered sessions whose entry says they are not
+    /// isolated and may reach clients right now: without a vault every one
+    /// (as before seals), with the vault open those whose entry carries
+    /// its seal, else none. The window keeps a session it holds
+    /// (`hold_pane`) from clients until its entry is among them (the third
+    /// review, M5).
+    pub fn released_sessions(&self) -> BTreeSet<String> {
+        let Some(store) = self.store() else {
+            return BTreeSet::new();
+        };
+        let reading = self.seals().reading();
+        let Ok(listing) = store.list::<serde_json::Value>(seal::SESSION_KIND) else {
+            return BTreeSet::new();
+        };
+        listing
+            .live()
+            .filter(|entry| session_released(&reading, Some(store.as_ref()), &entry.id))
+            .map(|entry| entry.id.clone())
+            .collect()
     }
 
     /// Seals an entry the page "AI" lists, as the user confirmed it there:
@@ -2066,8 +2105,22 @@ impl Gate {
         let done = match now.kind {
             SealedKind::Rule => seals.seal_written(RULE_KIND, id, &now.content),
             SealedKind::Developer => seals.seal_written(DEVELOPER_KIND, id, &now.content),
-            SealedKind::Profile => seals.seal_written(seal::PROFILE_KIND, id, &now.content),
+            SealedKind::Profile | SealedKind::ProfileOlderSeal => {
+                seals.seal_written(seal::PROFILE_KIND, id, &now.content)
+            }
             SealedKind::Session => seals.seal_written(seal::SESSION_KIND, id, &now.content),
+            // The user says the change was theirs: an entry that is there
+            // is sealed as the page showed it (one that is not isolated is
+            // listed as such afterwards if it needs more), one that is gone
+            // (shown without a content) loses its seal, and with it the
+            // isolation its seal held.
+            SealedKind::SessionRemoved => {
+                if now.content.is_null() {
+                    seals.unseal(seal::SESSION_KIND, id)
+                } else {
+                    seals.seal_written(seal::SESSION_KIND, id, &now.content)
+                }
+            }
             SealedKind::Pattern => seals.seal_written(DANGER_KIND, id, &now.content),
             // The user says the removal was theirs: the seal goes, and with
             // it the words that held.
@@ -2113,7 +2166,39 @@ impl Gate {
                     && serde_json::to_value(off)
                         .is_ok_and(|content| seals.seal_written(DEVELOPER_KIND, id, &content))
             }
-            SealedKind::Profile => self.delete_with_seal(&store, seal::PROFILE_KIND, id),
+            SealedKind::Profile | SealedKind::ProfileOlderSeal => {
+                self.delete_with_seal(&store, seal::PROFILE_KIND, id)
+            }
+            // Kept isolated: the entry is written back as its seal keeps
+            // it (with what else the entry that is there says), and that
+            // very value is sealed as the user's word.
+            SealedKind::SessionRemoved => {
+                let kept = match seals.reading() {
+                    Reading::Open(opened) => opened
+                        .kept(seal::SESSION_KIND)
+                        .into_iter()
+                        .find(|(known, _)| known == id)
+                        .map(|(_, value)| value),
+                    _ => None,
+                };
+                match kept {
+                    Some(serde_json::Value::Object(kept)) => {
+                        let mut fields = match live_value(&store, seal::SESSION_KIND, id) {
+                            Some(serde_json::Value::Object(fields)) => fields,
+                            _ => serde_json::Map::new(),
+                        };
+                        // The sealed fields as the seal keeps them; a
+                        // field beside them (where the shell worked) as
+                        // the entry that is there says.
+                        fields.extend(kept);
+                        fields.insert("isolated".to_owned(), serde_json::Value::Bool(true));
+                        let written = serde_json::Value::Object(fields);
+                        store.put(seal::SESSION_KIND, id, &written).is_ok()
+                            && seals.seal_written(seal::SESSION_KIND, id, &written)
+                    }
+                    _ => false,
+                }
+            }
             // Not deleted: the window would write a pane that is still open
             // anew. Isolated instead, which grants nothing.
             SealedKind::Session => match store.get::<serde_json::Value>(seal::SESSION_KIND, id) {
@@ -3593,9 +3678,19 @@ pub enum SealedKind {
     Developer,
     /// An SSH profile without its seal: it counts as a server.
     Profile,
+    /// An SSH profile whose seal is of the form of before 22 December 2026
+    /// and holds over the fields it covered then: since then the seal also
+    /// covers how it logs in, what it lets the host do and what its hooks
+    /// check and record (the third review, M10). It counts as a server
+    /// until the user confirms it once; nobody has to have changed it.
+    ProfileOlderSeal,
     /// A remembered session that is not isolated, without its seal: it
     /// comes back isolated.
     Session,
+    /// A remembered session whose seal says it is isolated, while its
+    /// entry is gone or says something else: changed or removed outside
+    /// the window. It stays isolated (the third review, M6).
+    SessionRemoved,
     /// One of the user's patterns that nobody sealed. It holds all the
     /// same.
     Pattern,
@@ -3644,12 +3739,13 @@ impl Unconfirmed {
         let sealed_kind = match kind {
             SealedKind::Rule => RULE_KIND,
             SealedKind::Developer => DEVELOPER_KIND,
-            SealedKind::Profile => seal::PROFILE_KIND,
-            SealedKind::Session => seal::SESSION_KIND,
+            SealedKind::Profile | SealedKind::ProfileOlderSeal => seal::PROFILE_KIND,
+            SealedKind::Session | SealedKind::SessionRemoved => seal::SESSION_KIND,
             SealedKind::Pattern | SealedKind::PatternRemoved => DANGER_KIND,
         };
         let content = seal::sealed_content(sealed_kind, value);
-        let profile = (kind == SealedKind::Profile).then(|| ProfileShown::of(&content));
+        let profile = matches!(kind, SealedKind::Profile | SealedKind::ProfileOlderSeal)
+            .then(|| ProfileShown::of(&content));
         Self {
             kind,
             id,
@@ -3682,7 +3778,19 @@ pub struct ProfileShown {
     /// The word of what its agents are (`personal`, `autonomous`); `None`
     /// where the entry leaves it out (personal).
     pub agents: Option<String>,
+    /// Every other field the seal is made over that the entry sets (how it
+    /// logs in, with which key and secret, what the host may do, what its
+    /// hooks check and record: [`seal::PROFILE_SEALED`]), by its name in
+    /// the entry and its value as written there, in the order of that
+    /// list. A confirmation seals these as well, so the page shows them:
+    /// a key path or a file of shell settings changed by hand is seen
+    /// before it is sealed (findings M2 and M10 of the third review).
+    pub also: Vec<(String, String)>,
 }
+
+/// The fields of a profile's seal [`ProfileShown`] names on their own;
+/// every other one is in [`ProfileShown::also`].
+const SHOWN_ON_THEIR_OWN: [&str; 6] = ["agents", "host", "jump", "port", "purpose", "user"];
 
 impl ProfileShown {
     /// From the part of a profile its seal is made over.
@@ -3702,11 +3810,20 @@ impl ProfileShown {
                 None => format!("{host}:{port}"),
             }
         }
+        let also = seal::PROFILE_SEALED
+            .iter()
+            .filter(|name| !SHOWN_ON_THEIR_OWN.contains(name))
+            .filter_map(|name| {
+                let value = text(content.get(*name)).filter(|value| !value.is_empty())?;
+                Some(((*name).to_owned(), value))
+            })
+            .collect();
         Self {
             purpose: text(content.get("purpose")),
             target: at(content),
             jump: content.get("jump").filter(|jump| !jump.is_null()).map(at),
             agents: text(content.get("agents")),
+            also,
         }
     }
 }
@@ -3755,6 +3872,17 @@ fn unconfirmed_profiles(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
             if server || read.counts() {
                 return None;
             }
+            // Sealed over the fewer fields of before: it waits because the
+            // seal covers more now, and the page says so.
+            let older = matches!(
+                reading,
+                Reading::Open(opened) if opened.holds_older(seal::PROFILE_KIND, read.id(), value)
+            );
+            let kind = if older {
+                SealedKind::ProfileOlderSeal
+            } else {
+                SealedKind::Profile
+            };
             let name = value
                 .get("name")
                 .and_then(serde_json::Value::as_str)
@@ -3762,7 +3890,7 @@ fn unconfirmed_profiles(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
                 .or_else(|| value.get("host").and_then(serde_json::Value::as_str))
                 .unwrap_or_default();
             Some(Unconfirmed::of(
-                SealedKind::Profile,
+                kind,
                 read.id().to_owned(),
                 name.to_owned(),
                 value,
@@ -3799,6 +3927,158 @@ fn unconfirmed_sessions(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
             ))
         })
         .collect()
+}
+
+/// The live value of an entry, if it has one.
+fn live_value(store: &Store, kind: &str, id: &str) -> Option<serde_json::Value> {
+    match store.get::<serde_json::Value>(kind, id) {
+        Ok(Some(entry)) if entry.deleted.is_none() => entry.value,
+        _ => None,
+    }
+}
+
+/// A remembered session whose seal keeps that it is isolated while its
+/// entry is gone, deleted or says something else ([`removed_sessions`]).
+struct RemovedSession {
+    /// The id of the seal (and of the entry, where there is one).
+    id: String,
+    /// The name of the session, as the seal keeps it.
+    name: String,
+    /// The entry as it stands now, from the one read the decision was made
+    /// on; `None` if it is gone.
+    now: Option<serde_json::Value>,
+}
+
+impl RemovedSession {
+    /// The session as the page "AI" lists it: with the entry as it stands
+    /// now as what a confirmation seals, or without a content where it is
+    /// gone, which a confirmation takes as "drop the seal"
+    /// ([`Gate::confirm`]).
+    fn listed(self) -> Unconfirmed {
+        match &self.now {
+            Some(value) => Unconfirmed::of(SealedKind::SessionRemoved, self.id, self.name, value),
+            None => Unconfirmed {
+                kind: SealedKind::SessionRemoved,
+                id: self.id,
+                what: self.name,
+                profile: None,
+                content: serde_json::Value::Null,
+            },
+        }
+    }
+}
+
+/// The remembered sessions whose seal keeps that they are isolated while
+/// their entry is gone, deleted or says something else; not where a live
+/// entry of the same name carries a seal of its own, the user's newer word
+/// for it. An entry that is gone releases nothing (the third review, M6).
+/// Every entry is read once, and whether it carries its seal is checked
+/// over that very read ([`Verified`]; finding M1). Nothing while the vault
+/// is not open.
+fn removed_sessions(store: &Store, reading: &Reading) -> Vec<RemovedSession> {
+    let Reading::Open(opened) = reading else {
+        return Vec::new();
+    };
+    let live = reading
+        .entries(store, seal::SESSION_KIND)
+        .unwrap_or_default();
+    let vouched: BTreeSet<&str> = live
+        .iter()
+        .filter(|read| read.counts())
+        .filter_map(|read| read.value().get("session")?.as_str())
+        .collect();
+    opened
+        .kept(seal::SESSION_KIND)
+        .into_iter()
+        .filter_map(|(id, kept)| {
+            if kept.get("isolated") != Some(&serde_json::Value::Bool(true)) {
+                return None;
+            }
+            let name = kept.get("session")?.as_str()?.to_owned();
+            let standing = live.iter().find(|read| read.id() == id);
+            if standing.is_some_and(Verified::counts) || vouched.contains(name.as_str()) {
+                return None;
+            }
+            let now = standing.map(|read| read.value().clone());
+            Some(RemovedSession { id, name, now })
+        })
+        .collect()
+}
+
+/// What the seals say of the remembered sessions beyond their entries
+/// ([`Gate::isolated_by_seal`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IsolatedBySeal {
+    /// These sessions, by name, are isolated by their seal: their entry is
+    /// gone or says something else. Empty without a vault.
+    Known(BTreeSet<String>),
+    /// There is a vault and its seals were not read in this run (it was
+    /// locked since the start, or they do not read): which session a seal
+    /// keeps isolated cannot be told, so every session without a pane is
+    /// kept from clients until they read.
+    Unknown,
+}
+
+impl Default for IsolatedBySeal {
+    /// Nothing known to be isolated by a seal: what a run without a vault
+    /// says.
+    fn default() -> Self {
+        Self::Known(BTreeSet::new())
+    }
+}
+
+impl IsolatedBySeal {
+    /// Whether a session without a pane may not be named to clients for
+    /// it: it is isolated by its seal, or nothing can be told.
+    pub fn keeps_from_clients(&self, session: &str) -> bool {
+        match self {
+            Self::Known(names) => names.contains(session),
+            Self::Unknown => true,
+        }
+    }
+
+    /// Whether a pane that shows this session is to be isolated: only for
+    /// a seal that says so, never for what cannot be told.
+    pub fn isolates(&self, session: &str) -> bool {
+        matches!(self, Self::Known(names) if names.contains(session))
+    }
+}
+
+/// [`Gate::isolated_by_seal`] from the seals and the store, for the window
+/// at its start, before the gate is asked: without a vault nothing; with
+/// the vault open from the index (giving a seal made before sessions kept
+/// their content the content of its entry first,
+/// [`Seals::keep_contents`]); while it is locked from what was read of the
+/// index in this run, and [`IsolatedBySeal::Unknown`] if nothing was.
+pub fn isolated_by_seal(seals: &Seals, store: &Store) -> IsolatedBySeal {
+    match seals.reading() {
+        Reading::Unsealed => IsolatedBySeal::default(),
+        Reading::Open(_) => {
+            let _ = seals.keep_contents(store, seal::SESSION_KIND);
+            match seals.reading() {
+                reading @ Reading::Open(_) => IsolatedBySeal::Known(
+                    removed_sessions(store, &reading)
+                        .into_iter()
+                        .map(|gone| gone.name)
+                        .collect(),
+                ),
+                _ => IsolatedBySeal::Unknown,
+            }
+        }
+        // Without the index nothing tells whether an entry carries its
+        // seal: every name the last read kept as isolated stays so.
+        Reading::Withheld(_) => match seals.remembered_of(seal::SESSION_KIND) {
+            Some(kept) => IsolatedBySeal::Known(
+                kept.into_iter()
+                    .filter(|(_, kept)| {
+                        kept.get("isolated") == Some(&serde_json::Value::Bool(true))
+                    })
+                    .filter_map(|(_, kept)| Some(kept.get("session")?.as_str()?.to_owned()))
+                    .collect(),
+            ),
+            None => IsolatedBySeal::Unknown,
+        },
+    }
 }
 
 /// The user's patterns that nobody sealed, and those whose seal stands

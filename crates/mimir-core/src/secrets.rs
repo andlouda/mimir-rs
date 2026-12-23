@@ -228,16 +228,19 @@ const LOCK_WAIT: Duration = Duration::from_secs(120);
 const DERIVE_ROUNDS: usize = 5;
 /// The secrets Mimir keeps in the vault for itself and relies on: the key
 /// and the index of the seals over rights entries (`crate::seal`), and the
-/// private key of the record of the agents (`crate::record_seal`). Mimir
+/// private key of the record of the agents (`crate::record_seal`) and the
+/// marks of isolation of that record (`crate::record::ISOLATION_MARKS`,
+/// the third review of 22 December 2026, M6). Mimir
 /// never deletes one of them while the vault is locked, and whoever finds
 /// one gone would make it anew and lose what it protected without a word.
 /// So in a vault of format 3 a note of a deletion counts for nothing for
 /// them, and one that the sealed index lists and whose file is gone is
 /// damaged, never absent (`handed_out`).
-pub const OWN_SECRETS: [&str; 3] = [
+pub const OWN_SECRETS: [&str; 4] = [
     crate::seal::KEY_NAME,
     crate::seal::INDEX_NAME,
     crate::record_seal::RECORD_KEY,
+    crate::record::ISOLATION_MARKS,
 ];
 
 /// Whether this is one of [`OWN_SECRETS`].

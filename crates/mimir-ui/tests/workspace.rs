@@ -18864,3 +18864,182 @@ fn a_lock_of_the_vault_empties_the_record_page_and_what_it_put_on_the_clipboard(
     let left = setup.cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(left.as_deref(), Some("mine"));
 }
+
+// The third review of 22 December 2026: a remembered session is held until
+// its entry carries its seal, with every pane of it (M5), and a session a
+// seal keeps isolated stays so where its entry is gone (M6).
+
+/// The id of the entry that says the session without a pane was not
+/// isolated.
+const HELD_ENTRY: &str = "0123456789abcdef0123456789abcdef";
+
+fn held_events(events: &Rc<RefCell<Vec<WorkspaceEvent>>>) -> Vec<(u64, String)> {
+    events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            WorkspaceEvent::Held { pane, entry } => Some((pane.0, entry.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn the_vault_open(released: &[&str]) -> mimir_ui::ai_page::AiState {
+    mimir_ui::ai_page::AiState {
+        seals: Some(mimir_core::seal::SealState::Open {
+            rollback_checked: true,
+        }),
+        released_sessions: released.iter().map(|id| (*id).to_owned()).collect(),
+        ..access_on()
+    }
+}
+
+/// M5: the second pane of a held session in a run is held as the first
+/// was.
+///
+/// On the old code the window let go of the session at its first pane: a
+/// pane that showed it again after that one was closed reached clients
+/// without its entry's seal.
+#[gpui::test]
+fn every_pane_of_a_held_session_is_held_not_only_the_first(cx: &mut TestAppContext) {
+    let mut setup = with_a_session_without_a_pane(cx);
+    setup.workspace.update(setup.cx, |workspace, _| {
+        workspace.hold_sessions(
+            [(WITHOUT_PANE.to_owned(), HELD_ENTRY.to_owned())]
+                .into_iter()
+                .collect(),
+        )
+    });
+    let events = told(&mut setup);
+    let chosen = SidebarEvent::SessionOpenRequested {
+        profile: build_box().id,
+        session: WITHOUT_PANE.to_owned(),
+    };
+
+    choose_in_sidebar(&mut setup, chosen.clone());
+    setup.announce(4);
+    setup.event(Event::PaneClosed { pane: PaneId(4) });
+    choose_in_sidebar(&mut setup, chosen);
+    setup.announce(5);
+
+    assert_eq!(
+        held_events(&events),
+        [(4, HELD_ENTRY.to_owned()), (5, HELD_ENTRY.to_owned())]
+    );
+}
+
+/// M5: a held session without a pane is kept from clients while its entry
+/// does not carry its seal, and reaches them the moment it does.
+///
+/// On the old code a held session without a pane stayed kept from clients
+/// for the whole run while there was a vault, its seal or not.
+#[gpui::test]
+fn a_held_session_without_a_pane_reaches_clients_once_its_entry_carries_its_seal(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = with_a_session_without_a_pane(cx);
+    setup.workspace.update(setup.cx, |workspace, _| {
+        workspace.hold_sessions(
+            [(WITHOUT_PANE.to_owned(), HELD_ENTRY.to_owned())]
+                .into_iter()
+                .collect(),
+        )
+    });
+    let list = Tool::ListHostSessions {
+        profile: build_box().id,
+    };
+
+    setup.workspace.update_in(setup.cx, |workspace, _, cx| {
+        workspace.set_ai_state(the_vault_open(&[]), 1_766_160_000_000, cx)
+    });
+    assert_eq!(
+        carry(&mut setup, list.clone()),
+        Ok(Carried::HostSessions {
+            connected: true,
+            sessions: Vec::new(),
+        })
+    );
+
+    setup.workspace.update_in(setup.cx, |workspace, _, cx| {
+        workspace.set_ai_state(the_vault_open(&[HELD_ENTRY]), 1_766_160_001_000, cx)
+    });
+    assert_eq!(
+        carry(&mut setup, list),
+        Ok(Carried::HostSessions {
+            connected: true,
+            sessions: vec![WITHOUT_PANE.to_owned()],
+        })
+    );
+}
+
+/// M6: a session a seal keeps isolated while its entry is gone is kept
+/// from clients, and a pane that shows it is isolated; while the seals
+/// were not read in this run, no session without a pane reaches clients.
+///
+/// On the old code a session without an entry and without a mark of the
+/// layout counted as reachable: deleting the entry lifted its isolation.
+#[gpui::test]
+fn a_session_its_seal_keeps_isolated_is_kept_from_clients_and_its_pane_isolated(
+    cx: &mut TestAppContext,
+) {
+    use mimir_core::access::IsolatedBySeal;
+    let mut setup = with_a_session_without_a_pane(cx);
+    let list = Tool::ListHostSessions {
+        profile: build_box().id,
+    };
+    let none = Ok(Carried::HostSessions {
+        connected: true,
+        sessions: Vec::new(),
+    });
+
+    // Nothing kept by a seal: the session reaches clients. Without this
+    // the checks below could pass for any other reason.
+    setup.workspace.update_in(setup.cx, |workspace, _, cx| {
+        workspace.set_ai_state(the_vault_open(&[]), 1_766_159_999_000, cx)
+    });
+    assert_eq!(
+        carry(&mut setup, list.clone()),
+        Ok(Carried::HostSessions {
+            connected: true,
+            sessions: vec![WITHOUT_PANE.to_owned()],
+        })
+    );
+
+    let sealed = mimir_ui::ai_page::AiState {
+        isolated_by_seal: IsolatedBySeal::Known([WITHOUT_PANE.to_owned()].into_iter().collect()),
+        ..the_vault_open(&[])
+    };
+    setup.workspace.update_in(setup.cx, |workspace, _, cx| {
+        workspace.set_ai_state(sealed, 1_766_160_000_000, cx)
+    });
+    assert_eq!(carry(&mut setup, list.clone()), none);
+
+    // Locked since the start: which session a seal keeps cannot be told.
+    let unknown = mimir_ui::ai_page::AiState {
+        seals: Some(mimir_core::seal::SealState::Locked),
+        isolated_by_seal: IsolatedBySeal::Unknown,
+        ..access_on()
+    };
+    setup.workspace.update_in(setup.cx, |workspace, _, cx| {
+        workspace.set_ai_state(unknown, 1_766_160_001_000, cx)
+    });
+    assert_eq!(carry(&mut setup, list), none);
+
+    // The vault opens: a pane the user opens for it is isolated.
+    let sealed = mimir_ui::ai_page::AiState {
+        isolated_by_seal: IsolatedBySeal::Known([WITHOUT_PANE.to_owned()].into_iter().collect()),
+        ..the_vault_open(&[])
+    };
+    setup.workspace.update_in(setup.cx, |workspace, _, cx| {
+        workspace.set_ai_state(sealed, 1_766_160_002_000, cx)
+    });
+    choose_in_sidebar(
+        &mut setup,
+        SidebarEvent::SessionOpenRequested {
+            profile: build_box().id,
+            session: WITHOUT_PANE.to_owned(),
+        },
+    );
+    setup.announce(4);
+    assert!(isolated(&mut setup).contains(&4));
+}

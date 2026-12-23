@@ -23,7 +23,8 @@ pub const NOT_FOR_CLIENTS: &str = "this profile is a server, or what it is for a
 
 /// Why a profile that reaches more is not saved while the vault is locked.
 pub const VAULT_FOR_PROFILE: &str = "the vault is locked: what a profile that is no server is \
-    for and where it leads is kept with a seal of the vault, so open the vault first";
+    for, where it leads, how it logs in and what it lets the host do is kept with a seal of the \
+    vault, so open the vault first";
 
 /// The kind of the entries in the store.
 const KIND: &str = "ssh_profile";
@@ -217,10 +218,11 @@ impl Profiles {
             }
         };
         let profile = SshProfile { id, ..checked };
-        // What the profile was before, and whether this save changes what
-        // it is for, where it leads or what its agents are: the part the
-        // seal is made over (`docs/SPEC.md`, "Siegel über Einträge, die
-        // Rechte geben oder etwas verbergen").
+        // What the profile was before, and whether this save changes the
+        // part the seal is made over (`crate::seal::PROFILE_SEALED`; what it
+        // is for, where it leads, how it logs in, what it lets the host do,
+        // what its hooks check and record: `docs/SPEC.md`, "Siegel über
+        // Einträge, die Rechte geben oder etwas verbergen").
         let before = store
             .get::<serde_json::Value>(KIND, &profile.id)
             .ok()
@@ -232,16 +234,12 @@ impl Profiles {
             .as_ref()
             .map(|before| crate::seal::sealed_content(KIND, before))
             != Some(crate::seal::sealed_content(KIND, &after));
-        let grants = profile.purpose != Some(SshPurpose::Server);
-        // The user typed or chose this part now. Over an entry that does
-        // not carry its seal that is no word for the rest of it: the seal
-        // is withheld then, and the page "AI" lists the profile with all
-        // it says (`crate::seal::Seals::after_write`, finding M3).
-        let user_edit = changed;
-        // While the vault cannot be opened for seals, a save that makes a
-        // profile reach more is refused, with what to do: it would count
-        // as a server until the vault opens, unlike what the user chose.
-        if needs_kind && grants && changed && self.seals.state().waits_for_vault() {
+        let reaches_clients = profile.purpose != Some(SshPurpose::Server);
+        // While the vault cannot be opened for seals, a save that changes
+        // the sealed part of a profile that is no server is refused, with
+        // what to do: it would count as a server until the vault opens,
+        // unlike what the user chose.
+        if needs_kind && reaches_clients && changed && self.seals.state().waits_for_vault() {
             return Response::Error {
                 code: ErrorCode::Locked,
                 message: VAULT_FOR_PROFILE.to_owned(),
@@ -253,6 +251,14 @@ impl Profiles {
                 // of `Seals::after_write`. An import is not: the old file is
                 // not the user's word in the window, so it waits for the
                 // user to confirm it on the page "AI".
+                //
+                // Every profile grants something its seal vouches for (a
+                // login, a key, the clipboard), a server too: so a save is
+                // sealed only where the profile is new or what it was
+                // before carried its seal. A save is never taken as the
+                // user's word for the whole sealed part: the window saves
+                // what it read, with whatever was changed by hand beside
+                // the one switch the user moved (the third review, M10).
                 if let (true, Ok(shared)) = (needs_kind, self.store.as_ref()) {
                     self.seals.after_write(
                         shared,
@@ -260,8 +266,8 @@ impl Profiles {
                         &profile.id,
                         before.as_ref(),
                         Some(&after),
-                        grants,
-                        user_edit,
+                        true,
+                        false,
                     );
                 }
                 Response::ProfileSaved {
@@ -641,5 +647,80 @@ mod tests {
         );
         // The user's own pane takes it: it is theirs to connect to.
         assert_eq!(profiles.get(&profile.id).unwrap().host, "10.6.6.6");
+    }
+
+    /// The third review, M10: a field that decides what the host may do
+    /// (here the clipboard) changed by hand takes the seal away, and a save
+    /// of the window that moves another sealed switch does not carry the
+    /// change by hand into a new seal.
+    ///
+    /// On the old code the clipboard was outside the seal: the profile kept
+    /// its seal after the change by hand. And a save that changed the
+    /// sealed part counted as the user's word for all of it.
+    #[test]
+    fn a_change_by_hand_of_what_the_host_may_do_is_not_sealed_by_a_save_beside_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = MemorySeals::open();
+        let profiles = profiles(&place, directory.path());
+        let Response::ProfileSaved { profile } = profiles.save(&agent_host()) else {
+            panic!("saved");
+        };
+        assert!(sealed(&profiles, &profile.id));
+        let Ok(store) = profiles.store() else {
+            panic!("a store");
+        };
+        let by_hand = SshProfile {
+            clipboard_write: true,
+            ..*profile.clone()
+        };
+        store.put(KIND, &profile.id, &by_hand).unwrap();
+        assert!(!sealed(&profiles, &profile.id), "the change by hand shows");
+
+        // The window moves the record level, a sealed switch, and saves
+        // what it read.
+        let switched = SshProfile {
+            hooks_record: mimir_proto::RecordLevel::Prompts,
+            ..by_hand
+        };
+        assert!(matches!(
+            profiles.save(&switched),
+            Response::ProfileSaved { .. }
+        ));
+        assert!(!sealed(&profiles, &profile.id));
+    }
+
+    /// A save while the vault is locked waits for the opening and is
+    /// decided then by the same rule: a server whose seal held keeps one.
+    ///
+    /// A guard more than a finding: on the old code this held only because
+    /// every save that changed the sealed part counted as the user's word,
+    /// the hole the test above closes. Without the decision at the opening
+    /// (`seal::decide`), closing it would drop the seal of every profile
+    /// saved while the vault was locked.
+    #[test]
+    fn a_server_saved_while_locked_keeps_its_seal_if_it_had_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = MemorySeals::open();
+        let profiles = profiles(&place, directory.path());
+        let server = SshProfile {
+            purpose: Some(SshPurpose::Server),
+            agent_host: false,
+            ..agent_host()
+        };
+        let Response::ProfileSaved { profile } = profiles.save(&server) else {
+            panic!("saved");
+        };
+        assert!(sealed(&profiles, &profile.id));
+        place.lock();
+        let moved = SshProfile {
+            port: 2222,
+            ..*profile.clone()
+        };
+        assert!(matches!(
+            profiles.save(&moved),
+            Response::ProfileSaved { .. }
+        ));
+        place.unlock();
+        assert!(sealed(&profiles, &profile.id));
     }
 }
