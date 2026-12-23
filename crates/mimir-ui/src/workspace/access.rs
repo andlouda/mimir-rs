@@ -139,7 +139,8 @@ pub enum Ask {
         answer: oneshot::Sender<Option<String>>,
     },
     /// Whether the program in the pane has asked for pasted text to be
-    /// marked (bracketed paste), as the terminal of the pane saw it.
+    /// marked (bracketed paste), as the terminal of the pane saw it, and
+    /// takes it as text: no Escape was typed in its line.
     BracketedPaste {
         pane: u64,
         answer: oneshot::Sender<Option<bool>>,
@@ -488,6 +489,7 @@ impl Workspace {
                     self.panes
                         .get(&id)
                         .map(|held| held.view.read(cx).terminal().bracketed_paste())
+                        .map(|marked| marked && !self.escaped.contains(&id))
                 };
                 let _ = answer.send(bracketed);
             }
@@ -1983,6 +1985,15 @@ impl Workspace {
                 };
                 self.send_for(request, Change::KeySent { pane, key }, reply, window, cx);
             }
+            Tool::RunCommand { pane, .. } if self.escaped.contains(&PaneId(pane)) => {
+                // A shell with the keys of vi would run the characters of
+                // the command one by one as commands of its line editor.
+                let _ = reply.send(Err(refusal(
+                    RefusalCode::Busy,
+                    "Escape was pressed in the input line of this pane, so its shell may read \
+                     keys as commands. Nothing was sent. Enter or Ctrl+C in the pane ends that.",
+                )));
+            }
             Tool::RunCommand { pane, command } => {
                 // The gate has judged the command and the user or a rule of
                 // theirs allowed it. The input line is emptied first (end of
@@ -2046,6 +2057,27 @@ impl Workspace {
         );
     }
 
+    /// Takes note of what goes into a pane as keys: an Escape that is no
+    /// beginning of a sequence for a key (alone, or before a character as
+    /// Alt sends it) until the line ends. A shell with the keys of vi
+    /// (`set -o vi`) leaves its insert mode with it, and from then on takes
+    /// pasted text as commands, although it waits at its prompt and asked
+    /// for the paste marks (finding Q4 of the sixth review).
+    pub(super) fn note_keys(&mut self, pane: PaneId, bytes: &[u8]) {
+        for (at, byte) in bytes.iter().enumerate() {
+            match byte {
+                0x1b if !matches!(bytes.get(at + 1), Some(b'[' | b'O')) => {
+                    self.escaped.insert(pane);
+                }
+                // Enter, and Ctrl+C, begin a new line in insert mode.
+                b'\r' | b'\n' | 0x03 => {
+                    self.escaped.remove(&pane);
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn send_for(
         &mut self,
         request: Request,
@@ -2054,6 +2086,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Request::Input { pane, bytes } = &request {
+            self.note_keys(*pane, bytes);
+        }
         let response = self.client.send(request);
         cx.spawn_in(window, async move |_, _| {
             let answer = match response.await {

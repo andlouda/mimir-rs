@@ -2111,7 +2111,7 @@ mod tests {
         // timeout.
         let shell = crate::guard::CHECK_SHELL;
         assert!(shell.starts_with(
-            "T=/usr/bin/timeout; [ -x \"$T\" ] || T=/bin/timeout; if [ -x \"$T\" ]; then "
+            "unset -f printf [ 2>/dev/null; T=/usr/bin/timeout; [ -x \"$T\" ] || T=/bin/timeout; if [ -x \"$T\" ]; then "
         ));
         assert!(shell.contains(&format!(
             "if [ -x \"$T\" ]; then set -- \"$T\" -k {} {} \"$@\"; fi; ",

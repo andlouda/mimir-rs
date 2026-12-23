@@ -900,6 +900,10 @@ pub struct Workspace {
     /// here in the window, and the profile of a server, whose panes begin
     /// isolated.
     isolated: HashSet<PaneId>,
+    /// The panes in whose line an Escape was typed since the last Enter: a
+    /// shell with the keys of vi reads what follows as commands
+    /// ([`Workspace::note_keys`]).
+    escaped: HashSet<PaneId>,
     /// How many panes of servers are on their way: while one is, a pane
     /// the core announces before the window knows whose it is begins
     /// isolated (`docs/SPEC.md`, "Wofür ein Profil ist").
@@ -1164,6 +1168,7 @@ impl Workspace {
             not_kept: HashSet::new(),
             ended: HashMap::new(),
             isolated: HashSet::new(),
+            escaped: HashSet::new(),
             server_opening: 0,
             unclaimed: HashSet::new(),
             answered: HashSet::new(),
@@ -3296,6 +3301,7 @@ impl Workspace {
         self.reopened.remove(&id);
         self.ended.remove(&id);
         self.isolated.remove(&id);
+        self.escaped.remove(&id);
         self.held_panes.remove(&id);
         self.uploads.remove(&id);
         self.wait_order.remove(&id);
@@ -6270,6 +6276,7 @@ impl Workspace {
                 self.come_back(pane, window, cx);
             }
             TerminalViewEvent::Input(bytes) => {
+                self.note_keys(pane, bytes);
                 drop(self.client.send(Request::Input {
                     pane,
                     bytes: bytes.clone(),
