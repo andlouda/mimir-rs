@@ -433,7 +433,8 @@ struct KeysQuestion {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WayQuestion {
     way: UnconfirmedWay,
-    /// The keyboard stands on "Connect", not on "Cancel".
+    /// The keyboard stands on "Connect", not on "Cancel": the key before
+    /// was the letter of "Connect".
     connect: bool,
 }
 
@@ -448,19 +449,15 @@ impl KeysQuestion {
         choices
     }
 
-    /// Moves the keyboard by `step` answers; `wrap` goes round at the ends.
-    fn step(&mut self, step: isize, wrap: bool) {
+    /// Moves the keyboard by `step` answers, and stops at the ends.
+    fn step(&mut self, step: isize) {
         let choices = self.choices();
         let count = choices.len() as isize;
         let at = choices
             .iter()
             .position(|choice| *choice == self.choice)
             .unwrap_or(choices.len() - 1) as isize;
-        let next = if wrap {
-            (at + step).rem_euclid(count)
-        } else {
-            (at + step).clamp(0, count - 1)
-        };
+        let next = (at + step).clamp(0, count - 1);
         self.choice = choices[next as usize];
     }
 }
@@ -1121,16 +1118,26 @@ impl TerminalView {
             }
         }
         if let Some(question) = &mut self.way_question {
-            // Two answers: every arrow and Tab go to the other one. Enter
-            // takes the one the keyboard stands on, Escape cancels.
+            // The question comes on its own, also over typing that is under
+            // way, and Up or Tab and then Enter is what is typed most into
+            // a shell. So only a letter of its own (with Shift) goes to
+            // "Connect", and only the Enter right after it connects: every
+            // other key leads back to "Cancel" (finding Q9 of the sixth
+            // review).
+            let modifiers = keystroke.modifiers;
+            let to_connect = modifiers.shift
+                && !modifiers.control
+                && !modifiers.alt
+                && keystroke
+                    .key
+                    .eq_ignore_ascii_case(&t!("unconfirmed_way.connect_letter"));
             let answer = match keystroke.key.as_str() {
                 "enter" => Some(question.connect),
                 "escape" => Some(false),
-                "left" | "up" | "right" | "down" | "tab" => {
-                    question.connect = !question.connect;
+                _ => {
+                    question.connect = to_connect;
                     None
                 }
-                _ => None,
             };
             if let Some(connect) = answer {
                 self.answer_way(connect, cx);
@@ -1141,8 +1148,9 @@ impl TerminalView {
         }
         if let Some(mut question) = self.keys_question.clone() {
             // Enter takes the answer the keyboard stands on; Space ticks
-            // "always for this profile"; Escape cancels.
-            let shift = keystroke.modifiers.shift;
+            // "always for this profile"; Escape cancels. Only the arrows to
+            // the sides move it: Up, Down and Tab are typed into a shell
+            // right before Enter, and the question comes on its own.
             let answer = match keystroke.key.as_str() {
                 "enter" => Some(question.choice),
                 "escape" => Some(KeysChoice::Cancel),
@@ -1150,20 +1158,12 @@ impl TerminalView {
                     question.always = !question.always;
                     None
                 }
-                "left" | "up" => {
-                    question.step(-1, false);
+                "left" => {
+                    question.step(-1);
                     None
                 }
-                "right" | "down" => {
-                    question.step(1, false);
-                    None
-                }
-                "tab" if shift => {
-                    question.step(-1, true);
-                    None
-                }
-                "tab" => {
-                    question.step(1, true);
+                "right" => {
+                    question.step(1);
                     None
                 }
                 _ => None,
@@ -1178,16 +1178,17 @@ impl TerminalView {
         }
         if let Some(mut question) = self.close_question {
             // Enter takes the answer the keyboard stands on, which is
-            // "Cancel" until the user moved: Enter alone never closes.
+            // "Cancel" until the user moved: Enter alone never closes, nor
+            // does Up and Enter, the command before typed once more.
             let shift = keystroke.modifiers.shift;
             let answer = match keystroke.key.as_str() {
                 "enter" => Some(question.choice),
                 "escape" => Some(CloseChoice::Cancel),
-                "left" | "up" => {
+                "left" => {
                     question.step(-1, false);
                     None
                 }
-                "right" | "down" => {
+                "right" => {
                     question.step(1, false);
                     None
                 }

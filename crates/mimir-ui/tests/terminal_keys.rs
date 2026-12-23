@@ -214,7 +214,7 @@ fn the_question_about_the_way_names_both_hosts_and_starts_on_cancel(cx: &mut Tes
     ask(way(Some(hop("jump.example")), KnownHostsCheck::Differs), cx);
     assert!(cx.debug_bounds("way-jump").is_some());
     assert!(cx.debug_bounds("way-known-hosts").is_some());
-    cx.simulate_keystrokes("left enter");
+    cx.simulate_keystrokes("shift-c enter");
     assert_eq!(
         said(&events),
         [TerminalViewEvent::WayAnswered { connect: true }]
@@ -228,6 +228,91 @@ fn the_question_about_the_way_names_both_hosts_and_starts_on_cancel(cx: &mut Tes
         said(&events),
         [TerminalViewEvent::WayAnswered { connect: true }]
     );
+}
+
+/// Finding Q9 of the sixth review: the question comes over typing that is
+/// under way, and Up and then Enter is what is typed most into a shell.
+/// Nothing that is typed there connects: only the letter of "Connect" with
+/// Enter right after it.
+///
+/// On the old code every arrow and Tab went to "Connect", and Enter took it.
+#[gpui::test]
+fn nothing_typed_into_a_shell_says_yes_to_the_way(cx: &mut TestAppContext) {
+    use mimir_proto::ssh::{KnownHostsCheck, UnconfirmedWay, WayHop};
+    let way = UnconfirmedWay {
+        host: WayHop {
+            user: "dev".to_owned(),
+            host: "build.example".to_owned(),
+            port: 22,
+        },
+        jump: None,
+        why: mimir_proto::ProfileRestriction::VaultLocked,
+        known_hosts: KnownHostsCheck::NotChecked,
+        last: None,
+    };
+    let (view, cx, events) = open(cx);
+    for (typed, connect) in [
+        ("up enter", false),
+        ("down enter", false),
+        ("up up up enter", false),
+        ("c d tab enter", false),
+        ("shift-tab enter", false),
+        ("left enter", false),
+        ("right enter", false),
+        ("g c c enter", false),
+        ("ctrl-c enter", false),
+        ("shift-c d enter", false),
+        ("shift-c up enter", false),
+        ("shift-c escape", false),
+        ("shift-c enter", true),
+        ("x shift-c enter", true),
+    ] {
+        view.update(cx, |view, cx| view.ask_about_way(way.clone(), cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(typed);
+        assert_eq!(
+            said(&events),
+            [TerminalViewEvent::WayAnswered { connect }],
+            "{typed}"
+        );
+        events.borrow_mut().clear();
+    }
+    // Each language names its letter in the line about the keys.
+    for locale in ["en", "de"] {
+        let letter = mimir_ui::text("unconfirmed_way.connect_letter", locale);
+        assert_eq!(letter.chars().count(), 1, "{locale}: {letter}");
+        let keys = mimir_ui::text("unconfirmed_way.keys", locale);
+        assert!(keys.contains(&format!("+{letter}")), "{locale}: {keys}");
+    }
+}
+
+/// The same for the question about other keys, which comes on its own too:
+/// Up, Down and Tab move nothing, so that Enter after them takes the answer
+/// the question started on, never the one that lets other keys in.
+///
+/// On the old code Up and Enter let them in where the chosen key alone could
+/// not be done, and Tab and Enter wherever it was asked.
+#[gpui::test]
+fn nothing_typed_into_a_shell_lets_other_keys_in(cx: &mut TestAppContext) {
+    let (view, cx, events) = open(cx);
+    for typed in ["up enter", "down enter", "tab enter", "shift-tab enter"] {
+        for (blocked, answer) in [
+            (Some(OnlyChosenBlocked::JumpInSettings), None),
+            (None, Some(OtherKeysAnswer::OnlyChosen)),
+        ] {
+            ask(&view, cx, blocked);
+            cx.simulate_keystrokes(typed);
+            assert_eq!(
+                said(&events),
+                [TerminalViewEvent::KeysAnswered {
+                    answer,
+                    always: false
+                }],
+                "{typed} {blocked:?}"
+            );
+            events.borrow_mut().clear();
+        }
+    }
 }
 
 /// Finding Q7 of the sixth review: with the vault locked every profile asks,

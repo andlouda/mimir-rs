@@ -116,6 +116,23 @@ fn close_is_chosen_only_after_the_keyboard_was_moved_to_it(cx: &mut TestAppConte
     assert_eq!(choice(&view, cx), None);
 }
 
+/// Finding Q9 of the sixth review: Up and then Enter runs the last command
+/// once more in a shell; typed while the question comes, it closes nothing.
+///
+/// On the old code Up moved from "Cancel" to the answer before it.
+#[gpui::test]
+fn up_and_enter_close_nothing(cx: &mut TestAppContext) {
+    let (view, cx, events) = open(cx);
+    for detach in [true, false] {
+        ask(&view, cx, detach);
+        cx.simulate_keystrokes("up down up");
+        assert_eq!(choice(&view, cx), Some(CloseChoice::Cancel));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(said(&events), []);
+        assert_eq!(choice(&view, cx), None);
+    }
+}
+
 #[gpui::test]
 fn tab_goes_round_the_answers(cx: &mut TestAppContext) {
     let (view, cx, _events) = open(cx);
