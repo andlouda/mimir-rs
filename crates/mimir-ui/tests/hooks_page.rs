@@ -1975,6 +1975,7 @@ fn a_timeout_without_its_kill_option_on_the_host_is_named_on_the_page() {
         connected: true,
         checker: Some(HookSenderKind::Perl),
         agents: mimir_proto::ssh::HostAgents::Autonomous,
+        mode: Default::default(),
     };
     let (mark, said) = hooks_page::host_checking_text(&checking);
     assert_ne!(mark, ON_MARK);

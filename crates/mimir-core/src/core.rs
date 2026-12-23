@@ -2360,6 +2360,7 @@ impl State {
                         // plan writes and what the window is told.
                         host.switch_check(profile.hooks_check);
                         host.switch_agents(profile.agents);
+                        host.switch_mode(profile.hooks_mode, profile.bar_set.clone());
                         host.switch_record(profile.records());
                         if profile.hooks && !host.hooks_wanted() {
                             host.switch_hooks(true);
@@ -3303,6 +3304,7 @@ impl State {
                             connected,
                             checker: state.checker.map(|checker| checker.kind),
                             agents: host.agents(),
+                            mode: host.hook_mode(),
                         });
                     }
                     let _ = reply.send(Response::Checks {
@@ -4987,6 +4989,7 @@ impl State {
                 }
                 host.switch_check(profile.hooks_check);
                 host.switch_agents(profile.agents);
+                host.switch_mode(profile.hooks_mode, profile.bar_set.clone());
                 host.switch_record(profile.records());
                 if let Some((known, _)) = self.ssh_hosts.get_mut(&profile.id) {
                     *known = profile;
@@ -5167,9 +5170,15 @@ async fn make_plan(
     } else {
         None
     };
+    // Whether the hook decides nothing but a bar list, which then goes into
+    // the entry ("Was der prüfende Hook auf einem Host tut").
+    let bar = host.bar_list().await;
     let checking = match &checker {
         None => remote_hooks::Checking::Off,
-        Some(Some(checker)) => remote_hooks::Checking::With(checker, host.agents()),
+        Some(Some(checker)) => match &bar {
+            Some(bar) => remote_hooks::Checking::OnlyBar(checker, host.agents(), bar),
+            None => remote_hooks::Checking::With(checker, host.agents()),
+        },
         Some(None) => remote_hooks::Checking::NoChecker,
     };
     // The record of the agents comes with the setup at the level of the
@@ -5353,6 +5362,9 @@ fn same_way(known: &SshProfile, profile: &SshProfile) -> bool {
         hooks_record: Default::default(),
         agents: Default::default(),
         other_keys: None,
+        approval_sets: Vec::new(),
+        hooks_mode: Default::default(),
+        bar_set: None,
         ..profile.clone()
     };
     plain(known) == plain(profile)

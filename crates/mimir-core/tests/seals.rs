@@ -25,7 +25,8 @@ use mimir_core::secrets::{Secret, Vault};
 use mimir_core::store::Store;
 use mimir_proto::control::{Levels, PaneInfo, ProfileInfo, RefusalCode, ServerMessage, Tool};
 use mimir_proto::ssh::{
-    HostAgents, OtherKeysAnswer, SshAuth, SshJump, SshLogin, SshProfile, SshPurpose, SshShell,
+    HookMode, HostAgents, OtherKeysAnswer, SshAuth, SshJump, SshLogin, SshProfile, SshPurpose,
+    SshShell,
 };
 use mimir_proto::RecordLevel;
 
@@ -1634,6 +1635,9 @@ fn every_field_of_a_profile_is_sealed_or_named_with_why_not() {
             key: PROFILE.to_owned(),
         },
         other_keys: Some(OtherKeysAnswer::OnlyChosen),
+        approval_sets: vec!["review_read_only".to_owned()],
+        hooks_mode: HookMode::OnlyBar,
+        bar_set: Some(PROFILE.to_owned()),
     };
     let value = serde_json::to_value(&full).unwrap();
     let fields: BTreeSet<String> = value.as_object().unwrap().keys().cloned().collect();

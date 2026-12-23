@@ -1269,8 +1269,14 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // fourth), one with the kept switches of panes and one with their
     // highest levels (owner's decision D7). One came with the installation
     // per user of 23 December 2026, and one with the lock of a run
-    // (finding S1).
-    assert_eq!(PlaceKind::ALL.len(), 40);
+    // (finding S1). Two came with the sets of approvals: the sets, and which
+    // are on in a pane.
+    assert_eq!(PlaceKind::ALL.len(), 43);
+    let sets = place(PlaceKind::ApprovalSets, "/d/mimir-rs/approval_set");
+    assert!(sets.holds(Path::new("/d/mimir-rs/approval_set/ab.json")));
+    let chosen = place(PlaceKind::PaneSets, "/d/mimir-rs/pane_sets");
+    assert!(chosen.holds(Path::new("/d/mimir-rs/pane_sets/ab.json")));
+    assert!(!chosen.holds(Path::new("/d/mimir-rs/pane_switch/ab.json")));
     let levels = place(PlaceKind::PaneLevels, "/d/mimir-rs/pane_level");
     assert!(levels.holds(Path::new("/d/mimir-rs/pane_level/ab.json")));
     assert!(!levels.holds(Path::new("/d/mimir-rs/pane_switch/ab.json")));

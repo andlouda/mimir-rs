@@ -1,7 +1,9 @@
 BEGIN { alarm 3 } use Errno qw(ENOENT ECONNREFUSED); use IO::Socket::UNIX; use JSON::PP;
 $SIG{PIPE} = q{IGNORE};
-my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).});
+my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).}, bar => q{Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.}, may => q{Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user.});
 my $A = (($ARGV[0] // q{}) eq q{autonomous});
+my $H = $ARGV[2] // q{};
+my $B = $H =~ s/\Abar=// ? [map { [split /:/, $_, -1] } split /,/, $H, -1] : undef;
 my $c;
 my $o = q{undecided};
 my $O = q{mimir-rs};
@@ -12,17 +14,20 @@ my %S = map { $_ => 1 } qw(ssh scp sftp sshfs autossh mosh);
 sub out_ { alarm(0); print STDOUT $_[0] . qq{\n}; exit 0; }
 sub say_ {
     my ($d, $r) = @_;
-    out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{$d}, $r)}}));
+    out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{($d eq q{ask} or $r eq q{ssh_files}) ? $d : $r eq q{bar} ? $r : q{may}}, $r)}}));
 }
 sub fail_ {
     my ($r) = @_;
     my $is = $o // q{};
     say_(q{deny}, q{ssh_files}) if $is eq q{deny};
+    say_(q{deny}, q{bar}) if $is eq q{bar};
+    say_(q{deny}, $is) if $B and $A and ($is eq q{hidden_glob} or $is eq q{own_directory});
     say_(q{ask}, $is eq q{hidden_glob} ? $is : $r);
 }
 sub away_ {
     my ($r) = @_;
     out_(q{none}) if $A and not defined $o;
+    out_(q{none}) if $B and (($o // q{variables}) eq q{variables} or ($A and $o eq q{undecided}));
     fail_($r);
 }
 $SIG{ALRM} = sub { fail_(q{mimir_late}) };
@@ -330,7 +335,7 @@ sub vd_ {
         return q{deny} if $q =~ /identityfile|certificatefile/i;
         my @w = ws_($q);
         return q{deny} if si_(@w);
-        $g ||= q{undecided} if rl_(@w);
+        $g ||= q{own_directory} if rl_(@w);
         for my $w (@w) {
             my $e = br_($w);
             unless ($e) {
@@ -347,11 +352,114 @@ sub vd_ {
     }
     return $g;
 }
+my %Q = map { $_ => 1 } qw(sudo doas pkexec run0 env nice ionice nohup timeout command builtin exec time xargs watch stdbuf setsid flock chroot strace ltrace unbuffer systemd-run nsenter unshare busybox noglob nocorrect chrt taskset setpriv setarch script parallel fakeroot runuser dbus-run-session xvfb-run sg su eval ssh slogin autossh mosh);
+my %E = map { $_ => 1 } qw(sh bash zsh dash ksh mksh ash fish tcsh);
+my %KW = map { $_ => 1 } (chr(123), chr(125), chr(33), qw(if then else elif do while until time coproc));
+my %GV = map { $_ => 1 } qw(-C -c --git-dir --work-tree --namespace --super-prefix --config-env);
+sub bn_ { my @p = split m{/}, $_[0], -1; return $p[-1] // q{}; }
+sub wr_ {
+    my ($p, @a) = @_;
+    return 1 if $Q{$p};
+    return 0 unless $E{$p};
+    for my $x (@a) { return 1 if $x =~ /\A-[A-Za-z0-9]*c/; }
+    return 0;
+}
+sub ps_ {
+    my ($w) = @_;
+    my $i = 0;
+    $i++ while $i < @$w and ($KW{$w->[$i]} or $w->[$i] =~ /\A[A-Za-z_][A-Za-z0-9_]*=/);
+    return () if $i >= @$w;
+    my @f = ($i);
+    my $p = bn_($w->[$i]);
+    if (wr_($p, @{$w}[$i + 1 .. $#$w])) {
+        for my $j ($i + 1 .. $#$w) { push @f, $j unless $w->[$j] =~ /\A-/; }
+    }
+    if ($p eq q{find}) {
+        for my $j ($i + 1 .. $#$w - 1) {
+            next unless $w->[$j] =~ /\A-(?:exec|execdir|ok|okdir)\z/;
+            push @f, $j + 1;
+            push @f, ($j + 2 .. $#$w) if wr_(bn_($w->[$j + 1]), @{$w}[$j + 2 .. $#$w]);
+        }
+    }
+    return @f;
+}
+sub ha_ {
+    my ($n, @a) = @_;
+    my $k = length $n;
+    for my $x (@a) {
+        return 1 if $x eq $n;
+        if (substr($n, -1) eq q{*}) {
+            return 1 if index($x, substr($n, 0, $k - 1)) == 0;
+        } elsif ($k == 2 and $n =~ /\A-[^-]/) {
+            return 1 if $x =~ /\A-(?:[^-]|\z)/ and index($x, substr($n, 1)) >= 0;
+        } elsif ($n =~ /\A--/ and $x =~ /\A--/ and length($x) > 3) {
+            return 1 if index($n, $x) == 0 or index($x, $n . q{=}) == 0;
+        }
+    }
+    return 0;
+}
+sub nb_ {
+    my ($r, $w, $j) = @_;
+    my ($q, @n) = @$r;
+    my $p = bn_($w->[$j]);
+    if (substr($q, -1) eq q{*}) {
+        return 0 unless index($p, substr($q, 0, length($q) - 1)) == 0;
+    } else {
+        return 0 unless $p eq $q;
+    }
+    return 1 unless @n;
+    my @a = @{$w}[$j + 1 .. $#$w];
+    if ($p eq q{git}) {
+        my $i = 0;
+        $i += $GV{$a[$i]} ? 2 : 1 while $i < @a and $a[$i] =~ /\A-/;
+        return 0 unless $i < @a and $a[$i] eq $n[0];
+        splice(@a, 0, $i + 1);
+        shift @n;
+    }
+    for my $n (@n) { return 0 unless ha_($n, @a); }
+    return 1;
+}
+sub rs_ {
+    my ($w) = @_;
+    for my $j (ps_($w)) {
+        my $p = bn_($w->[$j]);
+        return 1 if $p eq q{source} or $p eq q{.};
+        return 1 if $E{$p} and not wr_($p, @{$w}[$j + 1 .. $#$w]);
+    }
+    return 0;
+}
+sub lb_ {
+    my ($v) = @_;
+    my %f;
+    for my $u ($v, jn_($v)) { $f{$_} = 1 for $u, dc_($u), nv_($u), nv_(dc_($u)); }
+    for my $z (keys %f) {
+        next unless index($z, chr(123)) >= 0;
+        $z =~ tr/,/ /;
+        $f{$z} = 1;
+    }
+    my $m = grep { $_->[0] eq qq{\x40pipe_to_shell} } @$B;
+    for my $s (map { dq_($_) } keys %f) {
+        my $h = ($m and (index($s, q{<(}) >= 0 or index($s, q{<<}) >= 0));
+        $s =~ s/\|\|/;/g;
+        while ($s =~ /(\|&?)?([^;|&<>()`\x24\x7b\x7d\x21\n\r]+)/g) {
+            my ($k, $t) = ($1, $2);
+            my @w = split q{ }, $t;
+            next unless @w;
+            return 1 if $m and ($k or $h) and rs_(\@w);
+            my @j = ps_(\@w);
+            for my $r (@$B) {
+                for my $j (@j) { return 1 if nb_($r, \@w, $j); }
+            }
+        }
+    }
+    return 0;
+}
 sub off_ {
     my ($n) = @_;
     my %r;
     for my $v (values %$c) { $r{vd_($v)} = 1; }
-    for my $k (qw(deny hidden_glob undecided)) { return $k if $r{$k}; }
+    return $r{deny} ? q{deny} : q{bar} if $B and $n eq q{Bash} and lb_($c->{command} // q{});
+    for my $k (qw(deny hidden_glob own_directory undecided)) { return $k if $r{$k}; }
     return q{variables} if $n eq q{Bash} and ($c->{command} // q{}) =~ /[\$`]/;
     return undef;
 }
@@ -409,9 +517,10 @@ eval {
     shutdown($s, 1);
     my $x = <$s>;
     say_(q{deny}, q{ssh_files}) if ($o // q{}) eq q{deny};
+    say_(q{deny}, q{bar}) if ($o // q{}) eq q{bar};
     fail_(q{mimir_unreadable}) unless defined $x and length $x;
     if ($x eq qq{none\n}) {
-        out_(q{none}) if ($o // q{variables}) eq q{variables};
+        out_(q{none}) if ($o // q{variables}) eq q{variables} or ($B and $A and $o eq q{undecided});
         fail_(q{undecided});
     }
     say_(q{ask}, q{mimir_unreadable}) unless $x =~ /\A(deny|ask) ([a-z_]{1,32})\n\z/;

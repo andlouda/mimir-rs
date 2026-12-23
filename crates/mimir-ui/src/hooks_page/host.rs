@@ -195,6 +195,15 @@ pub fn agents_text(agents: mimir_proto::ssh::HostAgents) -> String {
     }
 }
 
+/// What the checking hook of a host does ("Was der prüfende Hook auf einem
+/// Host tut").
+pub fn mode_text(mode: mimir_proto::ssh::HookMode) -> String {
+    match mode {
+        mimir_proto::ssh::HookMode::AskAtDangers => t!("hooks.mode_ask").into_owned(),
+        mimir_proto::ssh::HookMode::OnlyBar => t!("hooks.mode_only_bar").into_owned(),
+    }
+}
+
 /// The short word for what the agents of a host are, for the tag of the
 /// overview.
 pub fn agents_word(agents: mimir_proto::ssh::HostAgents) -> String {
@@ -585,6 +594,18 @@ impl HooksPage {
                 value_row(
                     t!("hooks.checking").into_owned(),
                     marked(mark, state).debug_selector(move || selector),
+                ),
+            );
+            // What the hook does at all.
+            let selector = name("mode");
+            stops.push(
+                blocks,
+                false,
+                value_row(
+                    t!("hooks.mode").into_owned(),
+                    div()
+                        .child(mode_text(checking.mode))
+                        .debug_selector(move || selector),
                 ),
             );
             // What the hook does while Mimir cannot be reached.

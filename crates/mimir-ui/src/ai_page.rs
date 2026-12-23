@@ -93,15 +93,16 @@ use std::path::PathBuf;
 
 use gpui::{
     actions, div, point, prelude::*, px, rgb, transparent_black, AnyElement, App, Context, Div,
-    EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, MouseDownEvent,
+    Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, MouseDownEvent,
     ScrollHandle, Stateful, Window,
 };
 use mimir_core::access::{
-    Allows, DeveloperMode, IsolatedBySeal, OwnPattern, PanePermission, Rule, SealedBefore,
-    SealedKind, Unconfirmed,
+    Allows, DeveloperMode, IsolatedBySeal, ListedSet, OwnPattern, PanePermission, PaneSets, Rule,
+    SealedBefore, SealedKind, Unconfirmed,
 };
 use mimir_core::command::{Danger, Pattern};
 use mimir_core::seal::SealState;
+use mimir_core::sets::SetValue;
 use mimir_proto::control::{Level, Levels, NamedKey, ReadWhat, ReferenceKind, Tool};
 use rust_i18n::t;
 
@@ -113,6 +114,12 @@ use crate::theme::{
     PROSE_SIZE, RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED,
     TEXT_SIZE, TEXT_SMALL,
 };
+use crate::text_field::{self, TextField, TextFieldEvent};
+
+mod sets;
+
+use sets::SetControl;
+pub use sets::{rule_text, set_name};
 
 actions!(
     ai_page,
@@ -177,6 +184,9 @@ const ASKED_SHOWN: usize = 4096;
 /// Registers the key bindings of the page. They only apply while the page
 /// has the keyboard, so Escape in a pane stays input for its program.
 pub fn init(cx: &mut App) {
+    // The part about sets has two fields. Bound before the keys of the page,
+    // as on the other pages with fields.
+    text_field::init(cx);
     cx.bind_keys([
         KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
         KeyBinding::new("tab", FocusNext, Some(KEY_CONTEXT)),
@@ -266,6 +276,13 @@ pub struct AiState {
     /// The panes with a highest level of their own that is lower than 4, as
     /// the gate says (`Gate::pane_levels`).
     pub pane_levels: std::collections::BTreeMap<u64, Level>,
+    /// The sets of approvals there are, the one that comes with Mimir first
+    /// (`Gate::sets`). Empty until the owner said them; the page then shows
+    /// nothing about sets.
+    pub sets: Vec<ListedSet>,
+    /// The sets that are on in each pane, as the gate says
+    /// (`Gate::pane_sets`).
+    pub pane_sets: std::collections::BTreeMap<u64, PaneSets>,
 }
 
 impl AiState {
@@ -467,6 +484,21 @@ pub enum AiPageEvent {
     PaneLevelChosen(u64, Level),
     /// The user takes away what was allowed for this pane alone.
     PanePermissionsTaken(u64),
+    /// The user switches a set of approvals on or off in this pane. The gate
+    /// decides, keeps and logs it.
+    PaneSetToggled { pane: u64, set: String, on: bool },
+    /// The user makes a set of this name, without a rule.
+    SetAdded(String),
+    /// The user wants a set from this file: it comes unconfirmed.
+    SetImportRequested(PathBuf),
+    /// The user wants this set written into this new file.
+    SetExportRequested(String, PathBuf),
+    /// The user confirmed a set from a file, as the page showed it.
+    SetConfirmed(String, Box<SetValue>),
+    /// The user removed a set.
+    SetRemoved(String),
+    /// The user took a rule out of a set.
+    SetRuleRemoved { set: String, rule: String },
     /// The user switched the developer mode or one of its switches: the
     /// whole mode as it is to be. The owner tells the gate.
     DeveloperChanged(DeveloperMode),
@@ -1089,6 +1121,17 @@ enum Stop {
     /// An action on the entry without its seal in this row: confirm it
     /// (`true`) or take it away.
     Seal(usize, bool),
+    /// An action at the set in this row.
+    Set(usize, SetControl),
+    /// The action that takes this rule out of the set in this row.
+    SetRule(usize, usize),
+    /// The field for the name of a new set, and the action that makes it.
+    SetName,
+    SetAdd,
+    /// The field for the path of a file, and the action that takes a set
+    /// from it.
+    SetPath,
+    SetImport,
 }
 
 /// What a switch or an action does. A click comes from a listener as old
@@ -1117,6 +1160,10 @@ enum Act {
     /// Confirm (`true`) or take away the entry without its seal in this
     /// row.
     Seal(usize, bool),
+    Set(usize, SetControl),
+    RemoveSetRule(usize, usize),
+    AddSet,
+    ImportSet,
 }
 
 /// What the page offers at a pane.
@@ -1130,6 +1177,8 @@ enum PaneControl {
     TakePermissions,
     /// The choice of this highest level.
     Level(Level),
+    /// The switch of the set in this row of the list of sets.
+    Set(usize),
 }
 
 /// One of the switches of the developer mode.
@@ -1205,6 +1254,11 @@ pub struct AiPage {
     /// them, with what they say, for the same reason: a confirmation seals
     /// what the user saw in that row and nothing else.
     shown_seals: Vec<Unconfirmed>,
+    /// The sets as the frame that is shown lists them, for the same reason.
+    shown_sets: Vec<ListedSet>,
+    /// The name of a new set, and the path of a file with one.
+    set_name: Entity<TextField>,
+    set_path: Entity<TextField>,
     /// The focus handles of the stops.
     handles: HashMap<Stop, FocusHandle>,
     /// The stops of the frame that is shown, in the order of reading.
@@ -1227,6 +1281,21 @@ impl EventEmitter<AiPageEvent> for AiPage {}
 
 impl AiPage {
     pub fn new(state: AiState, cx: &mut Context<Self>) -> Self {
+        let set_name = cx.new(TextField::new);
+        let set_path = cx.new(TextField::new);
+        for (field, act) in [(&set_name, Act::AddSet), (&set_path, Act::ImportSet)] {
+            cx.subscribe(field, move |this: &mut Self, _, event: &TextFieldEvent, cx| {
+                if *event == TextFieldEvent::Submitted {
+                    this.act_on_sets(act, cx);
+                }
+            })
+            .detach();
+        }
+        // The fields hold their own focus; the page walks them like a stop.
+        let handles = HashMap::from([
+            (Stop::SetName, set_name.focus_handle(cx)),
+            (Stop::SetPath, set_path.focus_handle(cx)),
+        ]);
         Self {
             state,
             panes: Vec::new(),
@@ -1234,7 +1303,10 @@ impl AiPage {
             asked: None,
             shown_rules: Vec::new(),
             shown_seals: Vec::new(),
-            handles: HashMap::new(),
+            shown_sets: Vec::new(),
+            set_name,
+            set_path,
+            handles,
             order: Vec::new(),
             place: HashMap::new(),
             placed: 0,
@@ -1518,6 +1590,14 @@ impl AiPage {
                 }
             }
             // Only while the pane is still listed; the owner decides.
+            Act::Pane(pane, PaneControl::Set(row)) => {
+                if self.panes.iter().any(|row| row.pane == pane) {
+                    self.toggle_pane_set(pane, row, cx);
+                }
+            }
+            Act::Set(..) | Act::RemoveSetRule(..) | Act::AddSet | Act::ImportSet => {
+                self.act_on_sets(act, cx);
+            }
             Act::Pane(pane, control) => {
                 if self.switchable() && self.panes.iter().any(|row| row.pane == pane) {
                     cx.emit(match control {
@@ -1525,6 +1605,8 @@ impl AiPage {
                         PaneControl::Simple => AiPageEvent::PaneSimpleToggled(pane),
                         PaneControl::TakePermissions => AiPageEvent::PanePermissionsTaken(pane),
                         PaneControl::Level(level) => AiPageEvent::PaneLevelChosen(pane, level),
+                        // Above.
+                        PaneControl::Set(_) => return,
                     });
                 }
             }
@@ -1557,6 +1639,19 @@ impl AiPage {
 
     fn close(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
         self.escape(window, cx);
+    }
+
+    /// Escape in one of the fields: out of the field, not off the page.
+    fn field_cancelled(
+        &mut self,
+        _: &text_field::Cancel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        if let Some(home) = self.home() {
+            self.focus_stop(home, window, cx);
+        }
     }
 
     fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
@@ -1643,6 +1738,12 @@ impl AiPage {
                     | Stop::Pane(..)
                     | Stop::Developer(_)
                     | Stop::Seal(..)
+                    | Stop::Set(..)
+                    | Stop::SetRule(..)
+                    | Stop::SetName
+                    | Stop::SetAdd
+                    | Stop::SetPath
+                    | Stop::SetImport
             )
         });
         if let Some(stop) = lasting {
@@ -2102,6 +2203,9 @@ impl AiPage {
                 );
                 controls.push(pane_control(pane, "simple").child(simple));
             }
+            let sets = (row.reach == PaneReach::Reached && row.highest == Level::Run)
+                .then(|| self.pane_set_switches(&row, window, cx))
+                .flatten();
             let given = row.permission_words().map(|words| {
                 let take = self.button(
                     Button {
@@ -2144,7 +2248,8 @@ impl AiPage {
                         .flex_wrap()
                         .gap_x(m(PAD))
                         .children(controls),
-                );
+                )
+                .children(sets);
             self.push(blocks, listed);
         }
     }
@@ -2572,7 +2677,9 @@ impl AiPage {
                 SealedKind::Session => t!("ai.seal_isolate"),
                 SealedKind::SessionRemoved => t!("ai.seal_keep_isolated"),
                 SealedKind::PaneLevelRemoved => t!("ai.seal_keep_level"),
-                SealedKind::Developer | SealedKind::PaneSwitch => t!("ai.seal_switch_off"),
+                SealedKind::Developer | SealedKind::PaneSwitch | SealedKind::PaneSets => {
+                    t!("ai.seal_switch_off")
+                }
                 _ => t!("ai.seal_delete"),
             };
             let discard = self.button(
@@ -3024,6 +3131,7 @@ impl Render for AiPage {
         self.order.clear();
         self.place.clear();
         self.placed = 0;
+        self.shown_sets = self.state.sets.clone();
 
         let mut blocks = Vec::new();
         self.head(&mut blocks, window, cx);
@@ -3033,6 +3141,7 @@ impl Render for AiPage {
         self.rule_blocks(&mut blocks);
         self.pane_blocks(&mut blocks, window, cx);
         self.permission_blocks(&mut blocks, window, cx);
+        self.set_blocks(&mut blocks, window, cx);
         // Only where clients can connect: the seals are what the gate
         // of this run reads.
         if self.state.unavailable.is_none() {
@@ -3061,6 +3170,7 @@ impl Render for AiPage {
             .track_scroll(&self.scroll)
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
+            .capture_action(cx.listener(Self::field_cancelled))
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
@@ -3112,6 +3222,8 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
         SealedKind::PatternRemoved => t!("ai.seal_pattern_removed", what = what),
         SealedKind::PaneLevel => t!("ai.seal_level", what = what, level = level()),
         SealedKind::PaneLevelRemoved => t!("ai.seal_level_removed", what = what),
+        SealedKind::ApprovalSet => t!("ai.seal_set", what = what),
+        SealedKind::PaneSets => t!("ai.seal_pane_sets", what = what),
     }
     .into_owned()
 }
@@ -3173,6 +3285,7 @@ pub fn unconfirmed_details(entry: &Unconfirmed) -> Option<String> {
             | SealedKind::PaneSwitch
             | SealedKind::PaneLevel
             | SealedKind::PaneLevelRemoved
+            | SealedKind::PaneSets
     ) {
         return match entry.content().get("profile") {
             Some(serde_json::Value::String(profile)) => {

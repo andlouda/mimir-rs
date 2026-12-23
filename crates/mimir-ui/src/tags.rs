@@ -162,6 +162,19 @@ pub fn level_tag(highest: Level) -> Option<Tag> {
     Some(Tag::quiet(text.into_owned()))
 }
 
+/// The tag of a pane with sets of approvals switched on (`docs/SPEC.md`,
+/// "Freigabe-Sets"): how many, for their names would take the room of the
+/// name of the pane. None where there is none. Quiet like the tag of the
+/// level: the commands of a set are named one by one, unlike the switch for
+/// every simple command, which has a look of its own.
+pub fn sets_tag(on: usize) -> Option<Tag> {
+    match on {
+        0 => None,
+        1 => Some(Tag::quiet(t!("tag.sets_one").into_owned())),
+        count => Some(Tag::quiet(t!("tag.sets", count = count).into_owned())),
+    }
+}
+
 /// The quiet tag of a pane whose shell started with the profile's own
 /// settings or as a clean shell (`docs/SPEC.md`, "Eigene
 /// Shell-Einstellungen am Pane"); none for the host's own start.

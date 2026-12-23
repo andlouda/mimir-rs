@@ -1014,6 +1014,9 @@ fn bare() -> SshProfile {
         agents: Default::default(),
         login: Default::default(),
         other_keys: None,
+        approval_sets: Vec::new(),
+        hooks_mode: Default::default(),
+        bar_set: None,
     }
 }
 

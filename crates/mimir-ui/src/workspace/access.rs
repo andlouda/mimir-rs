@@ -1286,6 +1286,31 @@ impl Workspace {
                 Verdict::CommandAlways(words),
             )
         });
+        // Into a set of approvals that is on in this pane, one action each
+        // (`docs/SPEC.md`, "Freigabe-Sets"). The gate names none while no
+        // right can be kept.
+        let into_sets: Vec<_> = first
+            .question
+            .check
+            .iter()
+            .filter(|_| offer == Offer::Command && words > 0 && rules_kept)
+            .flat_map(|check| check.sets.iter().enumerate())
+            .map(|(set, offered)| {
+                // The user chose the name once: data all the same.
+                let label = t!("question.allow_command_set", set = as_asked(&offered.name));
+                let into = button(
+                    "ai-question-set",
+                    label.into_owned(),
+                    Verdict::CommandIntoSet { words, set },
+                );
+                // An id of its own for each: they stand side by side.
+                div()
+                    .id(("ai-question-into-set", set))
+                    .flex_none()
+                    .max_w_full()
+                    .child(into)
+            })
+            .collect();
         let shorten = (offer == Offer::Command && words > 1).then(|| {
             answer(
                 "ai-question-shorten",
@@ -1378,6 +1403,7 @@ impl Workspace {
             .children(for_pane)
             .children(shorten)
             .children(command_always)
+            .children(into_sets)
             .children(command_pane)
             .child(allow);
         Some(

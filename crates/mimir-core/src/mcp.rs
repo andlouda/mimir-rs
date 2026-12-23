@@ -1866,8 +1866,9 @@ fn description(tool: &Tool) -> String {
         Tool::ListPaneRights {} => {
             "Says for each pane whether the user lets simple commands of run_command run there \
              without a question, the highest level agents may use there if the user gave the \
-             pane a lower one of its own, and how many permissions the user gave for that pane \
-             alone; which ones is not told. Isolated panes are not listed, only counted, as in \
+             pane a lower one of its own, how many permissions the user gave for that pane \
+             alone, and which of the user's sets of approvals are on there, by name; what they \
+             allow is not told. Isolated panes are not listed, only counted, as in \
              list_panes. The switches of the levels hold for every pane: current_access says \
              them. It switches nothing: only the user does, in Mimir's window"
         }
@@ -2645,6 +2646,13 @@ fn output_schema(tool: &Tool) -> Value {
                         "description": "How many permissions the user gave for this pane \
                             alone. Which is not told.",
                     },
+                    "approval_sets": {
+                        "type": "array",
+                        "items": text,
+                        "description": "The names of the user's sets of approvals that are on \
+                            in this pane: some simple commands run there without a question. \
+                            Which is not told. Left out where there is none.",
+                    },
                 }),
                 &["pane", "simple_commands_unasked", "permissions"],
             );
@@ -2655,6 +2663,18 @@ fn output_schema(tool: &Tool) -> Value {
                         "type": "integer",
                         "minimum": 0,
                         "description": "How many further panes are isolated.",
+                    },
+                    "approval_sets": {
+                        "type": "array",
+                        "items": object_schema(
+                            json!({
+                                "name": text,
+                                "rules": {"type": "integer", "minimum": 0},
+                            }),
+                            &["name", "rules"],
+                        ),
+                        "description": "The user's sets of approvals that exist, with how many \
+                            rules each has. Only the user makes, changes and switches them.",
                     },
                     "note": text,
                 }),
@@ -3006,11 +3026,17 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
         (
             Tool::ListPaneRights {},
             ServerMessage::PaneRights {
-                panes, isolated, ..
+                panes,
+                isolated,
+                approval_sets,
+                ..
             },
         ) => {
-            let structured =
+            let mut structured =
                 json!({"panes": panes, "isolated": isolated, "note": PANE_RIGHTS_NOTE});
+            if !approval_sets.is_empty() {
+                structured["approval_sets"] = json!(approval_sets);
+            }
             let text = structured.to_string();
             Some((structured, text))
         }

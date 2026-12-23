@@ -523,6 +523,8 @@ pub fn ai_state(
         simple_commands_unasked: access.gate.simple_commands_panes(),
         pane_permissions: access.gate.pane_permissions(),
         pane_levels: access.gate.pane_levels(),
+        sets: access.gate.sets(),
+        pane_sets: access.gate.pane_sets(),
     }
 }
 

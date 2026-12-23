@@ -5,6 +5,7 @@ pub mod access_server;
 mod agent;
 pub mod askpass;
 pub mod audit;
+pub mod bar_sets;
 pub mod claude_hooks;
 pub mod connect_failure;
 pub mod control;
@@ -51,6 +52,7 @@ pub mod run_lock;
 pub mod screen_lock;
 pub mod seal;
 pub mod secrets;
+pub mod sets;
 mod sessions_on_host;
 mod spawn;
 

@@ -728,6 +728,9 @@ pub struct SshHost {
     /// (`true`) or personal. It goes into the checking entry the next plan
     /// writes ("Wenn Mimir fehlt").
     agents_autonomous: AtomicBool,
+    /// What the checking hook of this host does, and the id of its bar list
+    /// if it is not the one of Mimir, as the profile says.
+    mode: std::sync::Mutex<(mimir_proto::ssh::HookMode, Option<String>)>,
     /// The level of the record of the agents of this host, as the profile
     /// says (`RecordLevel` as its index in `RecordLevel::ALL`).
     record_on: AtomicU8,
@@ -942,6 +945,7 @@ impl SshHost {
         let check_on = AtomicBool::new(profile.hooks_check);
         let agents_autonomous =
             AtomicBool::new(profile.agents == mimir_proto::ssh::HostAgents::Autonomous);
+        let mode = std::sync::Mutex::new((profile.hooks_mode, profile.bar_set.clone()));
         let record_on = AtomicU8::new(level_index(profile.records()));
         let gate = ServerGate::on_host(&profile.user, &profile.host, profile.port);
         Ok(Self {
@@ -960,6 +964,7 @@ impl SshHost {
             hooks_on,
             check_on,
             agents_autonomous,
+            mode,
             record_on,
             serving: None,
             agent_forward: Mutex::new(None),
@@ -1015,6 +1020,41 @@ impl SshHost {
         } else {
             mimir_proto::ssh::HostAgents::Personal
         }
+    }
+
+    /// Sets what the checking hook of this host does and by which bar list,
+    /// as the profile now says: what the next plan writes.
+    pub(crate) fn switch_mode(&self, mode: mimir_proto::ssh::HookMode, bar_set: Option<String>) {
+        *self.mode.lock().unwrap_or_else(PoisonError::into_inner) = (mode, bar_set);
+    }
+
+    /// What the checking hook of this host does, as the profile says.
+    pub(crate) fn hook_mode(&self) -> mimir_proto::ssh::HookMode {
+        self.mode.lock().unwrap_or_else(PoisonError::into_inner).0
+    }
+
+    /// The bar list for the hook entry on the host, where the hook decides
+    /// nothing else; read now, away from the runtime. Without a store the one
+    /// that comes with Mimir.
+    pub(crate) async fn bar_list(&self) -> Option<Vec<Vec<String>>> {
+        let (mode, set) = self
+            .mode
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if mode != mimir_proto::ssh::HookMode::OnlyBar {
+            return None;
+        }
+        let Some(store) = self.serving.as_ref().and_then(|serving| serving.store.clone()) else {
+            return Some(mimir_judge::bar::destructive());
+        };
+        let read = tokio::task::spawn_blocking(move || {
+            crate::bar_sets::read_bar(&store, &crate::seal::for_process(), set.as_deref())
+        });
+        Some(
+            read.await
+                .unwrap_or_else(|_| mimir_judge::bar::destructive()),
+        )
     }
 
     /// Sets the level of the record of the agents of this host, as the

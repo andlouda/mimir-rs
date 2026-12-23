@@ -6,7 +6,7 @@ use std::fmt::Debug;
 
 use mimir_proto::control::{
     AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, Level, Levels, NamedKey, Page,
-    PaneInfo, PaneRights, PaneSide, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side,
+    PaneInfo, PaneRights, PaneSide, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, SetInfo, Side,
     Tool, ToolAccess, WaitUntil, WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_LINE,
     MAX_PART_WIDTH, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
@@ -2271,8 +2271,10 @@ fn the_rights_in_the_panes_are_numbers_and_a_switch_and_take_no_argument() {
                 highest: None,
                 simple_commands_unasked: true,
                 permissions: 3,
+                approval_sets: Vec::new(),
             }],
             isolated: 1,
+            approval_sets: Vec::new(),
         },
         r#"{"type":"pane_rights","id":6,"panes":[{"pane":2,"simple_commands_unasked":true,"permissions":3}],"isolated":1}"#,
     );
@@ -2285,14 +2287,36 @@ fn the_rights_in_the_panes_are_numbers_and_a_switch_and_take_no_argument() {
                 highest: Some(Level::Read),
                 simple_commands_unasked: false,
                 permissions: 0,
+                approval_sets: Vec::new(),
             }],
             isolated: 0,
+            approval_sets: Vec::new(),
         },
         r#"{"type":"pane_rights","id":7,"panes":[{"pane":4,"highest":1,"simple_commands_unasked":false,"permissions":0}],"isolated":0}"#,
+    );
+    // Sets of approvals by their names and how many rules they have.
+    pinned(
+        &ServerMessage::PaneRights {
+            id: 8,
+            panes: vec![PaneRights {
+                pane: 4,
+                highest: None,
+                simple_commands_unasked: false,
+                permissions: 0,
+                approval_sets: vec!["MR review".to_owned()],
+            }],
+            isolated: 0,
+            approval_sets: vec![SetInfo {
+                name: "MR review".to_owned(),
+                rules: 2,
+            }],
+        },
+        r#"{"type":"pane_rights","id":8,"panes":[{"pane":4,"simple_commands_unasked":false,"permissions":0,"approval_sets":["MR review"]}],"isolated":0,"approval_sets":[{"name":"MR review","rules":2}]}"#,
     );
     // It names no pane, asks for no rule and switches nothing.
     refused::<Tool>(r#"{"type":"list_pane_rights","pane":1}"#);
     refused::<Tool>(r#"{"type":"list_pane_rights","rules":true}"#);
+    refused::<Tool>(r#"{"type":"list_pane_rights","approval_sets":["MR review"]}"#);
     refused::<Tool>(r#"{"type":"list_pane_rights","simple_commands_unasked":true}"#);
 }
 

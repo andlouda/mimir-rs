@@ -136,14 +136,27 @@ pub const USER_ACTIONS: [&str; 6] = [
 /// (`crate::access::Gate::set_simple_commands`), and when the user gives a
 /// pane a highest level or takes it away
 /// (`crate::access::Gate::set_pane_level`). They belong to the role
-/// [`USER`] alone, and the entry names the pane.
-pub const PANE_ACTIONS: [&str; 6] = [
+/// [`USER`] alone, and the entry names the pane. The last two are for a set
+/// of approvals switched on or off in the pane; `allowed_by` says which.
+pub const PANE_ACTIONS: [&str; 8] = [
     "simple_commands_on",
     "simple_commands_off",
     "pane_level_read",
     "pane_level_navigate",
     "pane_level_write",
     "pane_level_all",
+    "approval_set_on",
+    "approval_set_off",
+];
+/// The words of the entries the gate writes when the user makes or changes a
+/// set of approvals, removes one, takes one from a file or confirms that one
+/// (`crate::access::Gate::add_set` and its like). They belong to the role
+/// [`USER`] alone; `allowed_by` says which set, by its id.
+pub const SET_ACTIONS: [&str; 4] = [
+    "approval_set_saved",
+    "approval_set_removed",
+    "approval_set_imported",
+    "approval_set_confirmed",
 ];
 /// The role of an entry the core writes for a message of a hook of a coding
 /// agent, the only client such an entry may name, and the only words it may
@@ -383,9 +396,11 @@ pub struct AuditEntry {
     pub address: Option<String>,
     /// What let a call of level 4 through without a question: `"pane"` (the
     /// user allowed the tool for that pane), `"developer_ssh"`,
-    /// `"pane_simple"` (the pane lets simple commands run unasked) or the id
-    /// of the rule, in the form of an id. Anything else and the entry is
-    /// not written.
+    /// `"pane_simple"` (the pane lets simple commands run unasked), the set
+    /// of approvals and its rule (`set:<id>:<rule>`) or the id of the rule,
+    /// in the form of an id. Beside the words of [`SET_ACTIONS`] and those of
+    /// a set in [`PANE_ACTIONS`] it says which set (`set:<id>`). Anything
+    /// else and the entry is not written.
     pub allowed_by: Option<String>,
     /// The call gives the pane it opens a name (`open_pane`,
     /// `connect_profile` or `open_host_session` with a name that is left
@@ -1204,6 +1219,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
     } else if by_user {
         USER_ACTIONS.contains(&tool)
             || (PANE_ACTIONS.contains(&tool) && entry.pane.is_some())
+            || SET_ACTIONS.contains(&tool)
             || HOOK_ACTIONS.contains(&tool)
             || HOST_HOOK_ACTIONS.contains(&tool)
             || (HOST_KEY_ACTIONS.contains(&tool) && entry.profile.is_some())
@@ -1606,13 +1622,15 @@ pub(crate) fn is_profile_id(text: &str) -> bool {
 /// for the developer mode with its switch SSH, the word for a pane that
 /// lets simple commands run unasked, the words for text or a key of level 3
 /// that went in unasked at the shell's prompt or as pasted text
-/// (`crate::access::SHELL_PROMPT`, `crate::access::BRACKETED_PASTE`), or
-/// the id of a rule.
+/// (`crate::access::SHELL_PROMPT`, `crate::access::BRACKETED_PASTE`), a set
+/// of approvals with its rule (`set:<id>:<rule>`; `set:<id>` where the user
+/// switched or changed it, `crate::sets`), or the id of a rule.
 fn is_allowed_by(by: &str) -> bool {
     matches!(
         by,
         "pane" | "developer_ssh" | "pane_simple" | "shell_prompt" | "bracketed_paste"
     ) || is_profile_id(by)
+        || crate::sets::read_allowed_by(by).is_some()
 }
 
 /// What the address of an entry may be: 1 to [`MAX_ADDRESS_BYTES`] bytes

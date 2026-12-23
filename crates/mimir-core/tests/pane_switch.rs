@@ -19,7 +19,7 @@ use mimir_core::access::{
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::seal::{MemorySeals, SealState, Seals, PROFILE_KIND, SESSION_KIND};
 use mimir_core::store::Store;
-use mimir_proto::control::{Levels, PaneInfo, PaneRights, RefusalCode, ServerMessage, Tool};
+use mimir_proto::control::{Levels, PaneInfo, PaneRights, RefusalCode, ServerMessage, SetInfo, Tool};
 use mimir_proto::ssh::{SshProfile, SshPurpose};
 use serde_json::{json, Value};
 
@@ -587,8 +587,14 @@ async fn the_rights_in_the_panes_are_told_without_the_panes_kept_from_clients() 
                 highest: None,
                 simple_commands_unasked: true,
                 permissions: 1,
+                approval_sets: Vec::new(),
             }],
             isolated: 3,
+            // The one that comes with Mimir: it is there and on nowhere.
+            approval_sets: vec![SetInfo {
+                name: "Review, read only".to_owned(),
+                rules: 9,
+            }],
         }
     );
     let ServerMessage::Panes {

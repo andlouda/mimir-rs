@@ -603,6 +603,8 @@ pub struct OverviewPage {
     /// What the agents of each SSH host whose hooks check are, by the
     /// name of the host ("Wenn Mimir fehlt").
     host_agents: std::collections::BTreeMap<String, mimir_proto::ssh::HostAgents>,
+    /// The hosts whose checking hook decides nothing but its bar list.
+    only_bar: std::collections::BTreeSet<String>,
     /// What the checking hook decided for the agent of each pane: said in
     /// the column "waits for" beside what the agent waits for.
     checks: std::collections::HashMap<PaneId, PaneChecks>,
@@ -621,6 +623,7 @@ impl OverviewPage {
             switch_focus: cx.focus_handle(),
             host_hooks: Vec::new(),
             host_agents: std::collections::BTreeMap::new(),
+            only_bar: std::collections::BTreeSet::new(),
             checks: std::collections::HashMap::new(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -699,6 +702,18 @@ impl OverviewPage {
 
     /// Tells the page what the agents of each host whose hooks check are;
     /// its tag says it beside how the hooks stand.
+    /// The hosts whose checking hook only bars, by their names.
+    pub fn set_only_bar(
+        &mut self,
+        hosts: std::collections::BTreeSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.only_bar != hosts {
+            self.only_bar = hosts;
+            cx.notify();
+        }
+    }
+
     pub fn set_host_agents(
         &mut self,
         agents: std::collections::BTreeMap<String, mimir_proto::ssh::HostAgents>,
@@ -740,6 +755,7 @@ impl OverviewPage {
             .enumerate()
             .map(|(place, (host, hooks))| {
                 let agents = self.host_agents.get(host).copied();
+                let only_bar = self.only_bar.contains(host);
                 let host = as_data(host);
                 let state = match agents {
                     Some(agents) => t!(
@@ -749,6 +765,11 @@ impl OverviewPage {
                     )
                     .into_owned(),
                     None => hooks.text(),
+                };
+                let state = if only_bar {
+                    t!("overview.host_hooks_only_bar", state = state).into_owned()
+                } else {
+                    state
                 };
                 let tag = crate::tags::Tag {
                     text: t!("overview.host_hooks", host = host, state = state).into_owned(),

@@ -1,6 +1,8 @@
 import _signal; _signal.alarm(3); import errno, json, os, re, signal, socket, sys
-R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s)."}
+R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s).", "bar": "Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.", "may": "Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user."}
 A = sys.argv[1:2] == ["autonomous"]
+H = (sys.argv[3:4] or [""])[0]
+B = [x.split(":") for x in H[4:].split(",")] if H[:4] == "bar=" else None
 c = None
 o = "undecided"
 O = "mimir-rs"
@@ -16,13 +18,17 @@ def out(x):
 def none():
     out("none")
 def say(d, r):
-    out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d] % r}}))
+    out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d if d == "ask" or r == "ssh_files" else "bar" if r == "bar" else "may"] % r}}))
 def fail(r):
     if o == "deny":
         say("deny", "ssh_files")
+    if o == "bar":
+        say("deny", "bar")
+    if B is not None and A and o in ("hidden_glob", "own_directory"):
+        say("deny", o)
     say("ask", "hidden_glob" if o == "hidden_glob" else r)
 def away(r):
-    if A and o is None:
+    if A and o is None or B is not None and (o in (None, "variables") or A and o == "undecided"):
         none()
     fail(r)
 def hook(k, v, b):
@@ -263,7 +269,7 @@ def vd(v):
         if re.search("(?i)identityfile|certificatefile", s) or si(w):
             return "deny"
         if rl(w):
-            g = g or "undecided"
+            g = g or "own_directory"
         for x in w:
             b = br(x)
             if b is None:
@@ -277,9 +283,93 @@ def vd(v):
             if n == 1:
                 g = "hidden_glob"
     return g
+Q = ("sudo", "doas", "pkexec", "run0", "env", "nice", "ionice", "nohup", "timeout", "command", "builtin", "exec", "time", "xargs", "watch", "stdbuf", "setsid", "flock", "chroot", "strace", "ltrace", "unbuffer", "systemd-run", "nsenter", "unshare", "busybox", "noglob", "nocorrect", "chrt", "taskset", "setpriv", "setarch", "script", "parallel", "fakeroot", "runuser", "dbus-run-session", "xvfb-run", "sg", "su", "eval", "ssh", "slogin", "autossh", "mosh")
+E = ("sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "tcsh")
+KW = ("{", "}", "\x21", "if", "then", "else", "elif", "do", "while", "until", "time", "coproc")
+GV = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env")
+def bn(x):
+    return x.split("/")[-1]
+def fp(w):
+    for i, x in enumerate(w):
+        if x not in KW and not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", x):
+            return i
+    return len(w)
+def wr(p, a):
+    return p in Q or (p in E and any(re.match("-[A-Za-z0-9]*c", x) for x in a))
+def ps(w):
+    i = fp(w)
+    if i == len(w):
+        return
+    yield w, i
+    p = bn(w[i])
+    if wr(p, w[i + 1:]):
+        for j in range(i + 1, len(w)):
+            if not w[j][:1] == "-":
+                yield w, j
+    if p == "find":
+        for j in range(i + 1, len(w) - 1):
+            if w[j] in ("-exec", "-execdir", "-ok", "-okdir"):
+                yield w, j + 1
+                if wr(bn(w[j + 1]), w[j + 2:]):
+                    for k in range(j + 2, len(w)):
+                        yield w, k
+def ha(n, a):
+    for x in a:
+        if x == n:
+            return True
+        if n[-1:] == "*":
+            if x.startswith(n[:-1]):
+                return True
+        elif len(n) == 2 and n[0] == "-" and n[1] not in "-":
+            if x[:1] == "-" and not x[:2] == "--" and n[1] in x:
+                return True
+        elif n[:2] == "--" and x[:2] == "--" and len(x) > 3 and (n.startswith(x) or x.startswith(n + "=")):
+            return True
+    return False
+def nb(r, w, j):
+    p = bn(w[j])
+    if not (p.startswith(r[0][:-1]) if r[0][-1:] == "*" else p == r[0]):
+        return False
+    a = w[j + 1:] if len(r) > 1 else []
+    r = r[1:]
+    if p == "git" and r:
+        i = 0
+        while i < len(a) and a[i][:1] == "-":
+            i += 2 if a[i] in GV else 1
+        if i >= len(a) or not a[i] == r[0]:
+            return False
+        a = a[i + 1:]
+        r = r[1:]
+    return all(ha(n, a) for n in r)
+def rs(w):
+    for u, j in ps(w):
+        p = bn(u[j])
+        if p in ("source", ".") or (p in E and not any(re.match(r"-[A-Za-z0-9]*c", x) for x in u[j + 1:])):
+            return True
+    return False
+def lb(v):
+    f = set()
+    for u in (v, jn(v)):
+        f.update((u, dc(u), nv(u), nv(dc(u))))
+    f |= {z.replace(",", " ") for z in f if "{" in z}
+    for s in f:
+        s = dq(s)
+        m = ["@pipe_to_shell"] in B
+        h = m and ("<(" in s or "<<" in s)
+        for g in re.finditer(r"(\|&?)?([^;|&<>()`$\x7b\x7d\x21\n\r]+)", s.replace("||", ";")):
+            w = g.group(2).split()
+            if not w:
+                continue
+            if m and (g.group(1) or h) and rs(w):
+                return True
+            if any(nb(r, u, j) for u, j in ps(w) for r in B):
+                return True
+    return False
 def off(t):
+    if B is not None and t == "Bash" and lb(c.get("command", "")):
+        return "deny" if "deny" in [vd(v) for v in c.values()] else "bar"
     r = [vd(v) for v in c.values()]
-    for k in ("deny", "hidden_glob", "undecided"):
+    for k in ("deny", "hidden_glob", "own_directory", "undecided"):
         if k in r:
             return k
     return "variables" if t == "Bash" and re.search("[$`]", c.get("command", "")) else None
@@ -318,9 +408,10 @@ s.sendall(l)
 s.shutdown(socket.SHUT_WR)
 a = s.makefile("rb").readline(64)
 o == "deny" and say("deny", "ssh_files")
+o == "bar" and say("deny", "bar")
 a or fail("mimir_unreadable")
 if a == b"none\n":
-    none() if o in (None, "variables") else fail("undecided")
+    none() if o in (None, "variables") or B is not None and A and o == "undecided" else fail("undecided")
 w = a.decode("ascii", "replace").rstrip("\n").split(" ")
-(a.endswith(b"\n") and len(w) == 2 and w[0] in R and 0 < len(w[1]) <= 32 and all(x in "abcdefghijklmnopqrstuvwxyz_" for x in w[1])) or say("ask", "mimir_unreadable")
+(a.endswith(b"\n") and len(w) == 2 and w[0] in ("deny", "ask") and 0 < len(w[1]) <= 32 and all(x in "abcdefghijklmnopqrstuvwxyz_" for x in w[1])) or say("ask", "mimir_unreadable")
 say(w[0], w[1])

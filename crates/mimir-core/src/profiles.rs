@@ -9,7 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mimir_proto::ssh::{
-    HostAgents, SshField, SshFieldProblem, SshLogin, SshProblem, SshProfile, SshPurpose, SshShell,
+    HookMode, HostAgents, SshField, SshFieldProblem, SshLogin, SshProblem, SshProfile, SshPurpose,
+    SshShell,
 };
 use mimir_proto::{ErrorCode, RecordLevel, Response};
 
@@ -189,6 +190,9 @@ pub(crate) fn restricted(profile: SshProfile) -> SshProfile {
         secret_source: None,
         other_keys: None,
         login,
+        approval_sets: Vec::new(),
+        hooks_mode: HookMode::default(),
+        bar_set: None,
         ..profile
     }
 }
@@ -224,6 +228,25 @@ enum Origin {
     Elsewhere,
 }
 
+/// A profile as its entry says it, for the parts of the core that ask what it
+/// lets agents do (which sets of approvals are on, how its hook decides).
+/// Not a way to connect: for that there is [`ProfileUse`].
+pub(crate) struct ProfileUnderSeal {
+    pub(crate) profile: SshProfile,
+    /// Its seal covers all of it right now; without this nothing the
+    /// profile grants may be used.
+    pub(crate) counts: bool,
+}
+
+/// Reads one profile under this reading of the seals. `None` if it is not
+/// there or does not read.
+pub(crate) fn under_seal(store: &Store, reading: &Reading, id: &str) -> Option<ProfileUnderSeal> {
+    let read = reading.entry(store, KIND, id).ok().flatten()?;
+    let counts = read.counts() && !read.covered_in_part();
+    let profile = read.shown_as::<SshProfile>()?;
+    Some(ProfileUnderSeal { profile, counts })
+}
+
 /// Copies of the profiles in the entries of another instance of Mimir, and
 /// how many there could not be read. Only for
 /// [`Profiles::save_to_be_confirmed`]: no seal of that instance says
@@ -250,6 +273,9 @@ pub(crate) fn copies_from(data: &Path) -> Result<(Vec<SshProfile>, usize), Store
             hooks_declined: false,
             hooks_check: false,
             hooks_record: profile.hooks_record.min(RecordLevel::default()),
+            // Named by ids of the other instance.
+            approval_sets: Vec::new(),
+            bar_set: None,
             ..profile
         })
         .collect();
