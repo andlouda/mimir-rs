@@ -1262,6 +1262,7 @@ hooks.host_problem_forward_refused: "the SSH server refused the forwarding (for 
 hooks.host_problem_not_connected: "no connection to the host"
 hooks.host_problem_host_failed: "the host did not answer as expected"
 hooks.host_problem_socket_gone: "the socket on the host has gone; Mimir sets it up anew on the next connect"
+hooks.host_problem_socket_replaced: "another socket that Mimir did not make stood in the place of the one on the host; a program of your user on the host replaced it. Mimir took it away and sets up a new one on the next connect"
 hooks.host_problem_deadline_refused: "the host's timeout does not take -k (an old busybox), so Claude Code asks for every checked call; install coreutils or a newer busybox on the host"
 hooks.host_sender: "Sender"
 hooks.host_sender_unknown: "not known yet"

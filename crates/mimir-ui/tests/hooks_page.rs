@@ -1160,6 +1160,10 @@ fn a_switched_on_host_without_events_says_why_and_that_the_session_files_are_rea
             vm_hooks(failed(HostHooksProblem::SocketGone)),
             "the socket on the host has gone; Mimir sets it up anew on the next connect",
         ),
+        (
+            vm_hooks(failed(HostHooksProblem::SocketReplaced)),
+            "another socket that Mimir did not make",
+        ),
         (lost, "no connection to the host"),
     ];
     for (hooks, why) in cases {

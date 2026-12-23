@@ -1142,6 +1142,10 @@ pub enum HostHooksProblem {
     /// (taken away by someone, or by a cleaning of the host). Not tried
     /// again on this connection; set up anew on the next connect.
     SocketGone,
+    /// At the place of the forwarded socket stands another one that Mimir
+    /// did not put there. Mimir took it away; not tried again on this
+    /// connection, set up anew on the next connect.
+    SocketReplaced,
     /// The host's `timeout` (`/usr/bin/timeout` or `/bin/timeout`, the one
     /// the shell around the checking hook runs) does not take `-k` (an old
     /// busybox): the shell fails on it, and Claude Code asks for every

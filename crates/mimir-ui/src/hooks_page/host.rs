@@ -301,6 +301,7 @@ pub fn problem_text(problem: HostHooksProblem) -> String {
         HostHooksProblem::NotConnected => "hooks.host_problem_not_connected",
         HostHooksProblem::HostFailed => "hooks.host_problem_host_failed",
         HostHooksProblem::SocketGone => "hooks.host_problem_socket_gone",
+        HostHooksProblem::SocketReplaced => "hooks.host_problem_socket_replaced",
         HostHooksProblem::DeadlineRefused => "hooks.host_problem_deadline_refused",
     };
     t!(key, directory = own_directory()).into_owned()

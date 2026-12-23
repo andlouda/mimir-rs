@@ -1007,6 +1007,51 @@ async fn a_socket_that_went_while_connected_is_found_and_set_up_on_the_next_conn
     mimir.stop().await;
 }
 
+/// Finding M7 of the council: a program on the host puts a socket of its
+/// own in the place of the forwarded one and would get every event and
+/// answer every check. The next question finds it, the host says so, and
+/// the foreign socket is gone.
+#[tokio::test]
+async fn a_socket_that_was_replaced_while_connected_is_found_and_taken_away() {
+    if !has_sender() {
+        eprintln!("skipped: neither perl nor python3 is installed");
+        return;
+    }
+    let Some(server) = Server::start(false, "", "home") else {
+        return;
+    };
+    let logging = server.logging_ssh();
+    let mut mimir = Mimir::start(&server, "one", Some(logging));
+    let profile = mimir.store("vm", false).await;
+    let _first = mimir.open(&profile).await;
+    mimir.check_home(&profile).await;
+    let profile = mimir.switch_on(&profile).await;
+    let pane = mimir.open(&profile).await;
+    let socket = mimir.socket_of(&profile);
+    let (_, said) = mimir.environment_of(pane).await;
+    assert_eq!(said, socket.display().to_string());
+
+    // Made beside and renamed into place: another file for certain.
+    let beside = socket.with_file_name("other");
+    let foreign = std::os::unix::net::UnixListener::bind(&beside).unwrap();
+    std::fs::rename(&beside, &socket).unwrap();
+    assert!(is_socket(&socket));
+    let hooks = mimir.hooks_of(&profile).await;
+    assert_eq!(
+        hooks.forward,
+        failed(HostHooksProblem::SocketReplaced),
+        "{hooks:?}"
+    );
+    assert!(!hooks.active, "{hooks:?}");
+    assert!(!socket.exists(), "the foreign socket stayed");
+    let later = mimir.open(&profile).await;
+    let (_, said) = mimir.environment_of(later).await;
+    assert_eq!(said, "none");
+    assert_eq!(server.forwards_asked(), 1);
+    drop(foreign);
+    mimir.stop().await;
+}
+
 /// A home on the host so long that the path of the socket would not do
 /// for a Unix socket: the host says so, and nothing is forwarded.
 #[tokio::test]

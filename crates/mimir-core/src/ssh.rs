@@ -323,9 +323,11 @@ const PREPARE_HOOK_SOCKET: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; ex
 /// device keeps it. Nothing else is touched, and a link is not followed.
 const REMOVE_HOOK_SOCKET: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; d=./$1; if [ -L "$d" ]; then exit 0; fi; for n in "$2" "$4"; do [ -n "$n" ] || continue; s=$d/$n; if [ -L "$s" ]; then :; elif [ -S "$s" ]; then rm -f -- "$s"; fi; done; case $3 in dir) rmdir -- "$d" 2>/dev/null;; esac; exit 0"#;
 /// Whether the absolute path `$1` on the host is a socket (and no link to
-/// one): 0 if it is, [`NOT_THERE`] if not.
-const CHECK_HOOK_SOCKET: &str =
-    r#"if [ -L "$1" ]; then exit 44; fi; if [ -S "$1" ]; then exit 0; fi; exit 44"#;
+/// one): 0 if it is, [`NOT_THERE`] if not. Prints which one it is: device,
+/// number and the time of its last change, or its number alone where `stat`
+/// takes no format; nothing where the host can say neither. The number
+/// alone may be given to the next file at once.
+const CHECK_HOOK_SOCKET: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; if [ -L "$1" ]; then exit 44; fi; [ -S "$1" ] || exit 44; TZ=UTC0 LC_ALL=C stat -c "%d %i %z" -- "$1" 2>/dev/null || ls -di -- "$1" 2>/dev/null || :"#;
 /// What `crate::remote_hooks::parse_settings` reads: the home, whether
 /// Claude Code is there, then the file `$1/$2` below the home and its
 /// backup, each as `<file|backup> <kind> <length>` and its bytes. Only a
@@ -870,6 +872,9 @@ fn forward_of(forwarding: &Forwarding) -> HostHooksForward {
 struct Forwarded {
     /// The path on the host.
     remote: String,
+    /// Which socket stands there, as the host said right after it was
+    /// forwarded ([`CHECK_HOOK_SOCKET`]); empty if it did not say.
+    which: Vec<u8>,
     /// The socket here, served as long as this is kept.
     server: RemoteHookServer,
 }
@@ -1196,12 +1201,16 @@ impl SshHost {
         forward_of(&forwarding)
     }
 
-    /// Asks the host whether the forwarded socket of the hooks is still a
-    /// socket: at the first question after it was forwarded, then at most
+    /// Asks the host whether the forwarded socket of the hooks is still
+    /// there, and still the same one: at the first question after it was forwarded, then at most
     /// once every [`SOCKET_CHECK_INTERVAL`]. One that went (taken away by
     /// someone, or by a cleaning of the host) is noted as
     /// [`HostHooksProblem::SocketGone`] and its forward ends; nothing is
     /// tried again on this connection, the next connect sets it up anew.
+    /// Another socket in its place is somebody else's, who gets what the
+    /// hooks send and answers their checks: noted as
+    /// [`HostHooksProblem::SocketReplaced`], and taken away, so that a
+    /// checked call asks the user again.
     /// While the forward is set up or ended, or the connection is not the
     /// one it was made on, nothing is asked.
     pub(crate) async fn check_hooks_socket(&self) {
@@ -1211,8 +1220,8 @@ impl SshHost {
         let now = Instant::now();
         let asked = {
             let mut forwarding = self.forwarding();
-            let remote = match &forwarding.state {
-                Some(Ok(forwarded)) => forwarded.remote.clone(),
+            let (remote, which) = match &forwarding.state {
+                Some(Ok(forwarded)) => (forwarded.remote.clone(), forwarded.which.clone()),
                 _ => return,
             };
             if !socket_check_due(forwarding.checked, now) {
@@ -1222,31 +1231,42 @@ impl SshHost {
             forwarding
                 .carrier
                 .zip(forwarding.master)
-                .map(|(carrier, master)| (carrier, master, remote))
+                .map(|(carrier, master)| (carrier, master, remote, which))
         };
-        let Some((carrier, master, remote)) = asked else {
+        let Some((carrier, master, remote, which)) = asked else {
             return;
         };
         if self.master(carrier).await != Some(master) {
             return;
         }
-        // Only a clear "no socket there" counts; a host that did not answer
-        // leaves the state as it was.
+        // Only a clear "no socket there" or "another one" counts; a host
+        // that did not answer leaves the state as it was.
         let words = [remote.as_str()];
-        match self.side_on(carrier, CHECK_HOOK_SOCKET, &words, None).await {
-            Err(HostError::Failed(NOT_THERE)) => {}
+        let problem = match self.side_on(carrier, CHECK_HOOK_SOCKET, &words, None).await {
+            Err(HostError::Failed(NOT_THERE)) => HostHooksProblem::SocketGone,
+            Ok(now) if !which.is_empty() && !now.is_empty() && now != which => {
+                HostHooksProblem::SocketReplaced
+            }
             _ => return,
-        }
+        };
         let gone = {
             let mut forwarding = self.forwarding();
             if forwarding.master != Some(master) {
                 return;
             }
-            forwarding.state.replace(Err(HostHooksProblem::SocketGone))
+            forwarding.state.replace(Err(problem))
         };
         if let Some(Ok(forwarded)) = gone {
             let (remote, local) = (&forwarded.remote, forwarded.server.path());
             let _ = self.forward_control(carrier, "cancel", remote, local).await;
+            if problem == HostHooksProblem::SocketReplaced {
+                let directory = remote_hooks::remote_directory();
+                let name = remote.rsplit('/').next().unwrap_or_default();
+                let words = [directory.as_str(), name, "socket", ""];
+                let _ = self
+                    .side_on(carrier, REMOVE_HOOK_SOCKET, &words, None)
+                    .await;
+            }
             // The socket here goes with it.
             drop(forwarded);
         }
@@ -1342,7 +1362,16 @@ impl SshHost {
             // The socket here goes with `server`.
             return Err(HostHooksProblem::ForwardRefused);
         }
-        Ok(Forwarded { remote, server })
+        // Which one it is: another one at its place later is not Mimir's.
+        let which = self
+            .side_on(carrier, CHECK_HOOK_SOCKET, &[remote.as_str()], None)
+            .await
+            .unwrap_or_default();
+        Ok(Forwarded {
+            remote,
+            which,
+            server,
+        })
     }
 
     /// Ends the forwarding of the socket of the hooks (see
