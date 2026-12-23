@@ -5461,7 +5461,9 @@ fn import_go_known_hosts(
         let mut files = Vec::new();
         for (host, port) in std::iter::once(&any).chain(hosts) {
             let dump = client.known_hosts_dump(host, *port)?;
-            files.extend(crate::known_hosts::files_named(&dump, home));
+            // A file word that cannot be named as a file: nothing is
+            // compared, so nothing is taken over (finding M3).
+            files.extend(crate::known_hosts::files_named(&dump, home)?);
         }
         Some(files)
     };

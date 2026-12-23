@@ -23,13 +23,18 @@
 //!   certificate authority trusts every host it signs, and a revocation
 //!   that is not taken over would be worse than none only if Mimir took
 //!   the authority, which it does not. They are counted and said.
-//! - A line that names a host for which Mimir's file has another key of
-//!   the same kind is not taken and is said as a conflict: nothing that is
-//!   there is overwritten, and no second key for a host is trusted
-//!   unasked. A line whose names and key are all there already is counted
-//!   as known. Hashed names are compared by computing the hash of the
-//!   plain names (HMAC-SHA1, as OpenSSH does; `docs/BLOCKED.md`, "Gehashte
-//!   Einträge in `known_hosts` importieren?").
+//! - A line that names a host which Mimir's file or the user's files know,
+//!   but not with this key (another key of any kind, a certificate
+//!   authority, a line that excludes the host), is not taken and is said
+//!   as a conflict: nothing that is there is overwritten, and no second
+//!   key for a host is trusted unasked (findings M2, M8). Where Mimir
+//!   cannot tell whether a line of those files is for a host, that is a
+//!   conflict as well (finding M3); every line there that could name a
+//!   host is read for this, not only those the import would take. A line
+//!   whose names and key are all there already is counted as known.
+//!   Hashed names are compared by computing the hash of the plain names
+//!   (HMAC-SHA1, as OpenSSH does; `docs/BLOCKED.md`, "Gehashte Einträge in
+//!   `known_hosts` importieren?").
 
 use std::collections::BTreeSet;
 use std::fs::{DirBuilder, File, OpenOptions};
@@ -79,7 +84,8 @@ pub struct Report {
     pub taken_hashed: u32,
     /// How many lines Mimir's file knew already.
     pub known: u32,
-    /// The names for which Mimir's file has another key of the same kind.
+    /// The names for which Mimir's file or the user's files have another
+    /// key, or for which Mimir cannot tell what they have.
     pub conflicts: BTreeSet<String>,
     /// How many hashed lines were not taken for the same reason.
     pub conflicts_hashed: u32,
@@ -122,34 +128,75 @@ pub enum ImportError {
     UsersFiles,
 }
 
+/// What one word of `userknownhostsfile` or `globalknownhostsfile` names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FileWord {
+    /// `/dev/null` or `none`: no file.
+    NoFile,
+    /// This file.
+    File(std::path::PathBuf),
+    /// A word Mimir cannot turn into the file `ssh` reads: a token `ssh`
+    /// would still replace (`%`, `${VAR}`), the home of another user
+    /// (`~user/`), `~/` without a known home, a quote, or a path that is
+    /// not absolute. What `ssh` reads there cannot be compared.
+    Unresolved,
+}
+
+fn file_word(word: &str, home: Option<&Path>) -> FileWord {
+    if matches!(word, "/dev/null" | "none") {
+        return FileWord::NoFile;
+    }
+    if word.contains(['%', '$', '"', '\'', '\\']) {
+        return FileWord::Unresolved;
+    }
+    let path = match (word.strip_prefix("~/"), home) {
+        (Some(below), Some(home)) => home.join(below),
+        (Some(_), None) => return FileWord::Unresolved,
+        // `~`, `~user/…`: not this user's home, or not a file.
+        (None, _) if word.starts_with('~') => return FileWord::Unresolved,
+        (None, _) => std::path::PathBuf::from(word),
+    };
+    if path.is_absolute() {
+        FileWord::File(path)
+    } else {
+        FileWord::Unresolved
+    }
+}
+
 /// Which files of known hosts `ssh -G` names in its dump: the words of
 /// `userknownhostsfile` and `globalknownhostsfile`, `~/` below `home`.
-/// `/dev/null` and `none` name no file; a path that is not absolute then,
-/// or holds a token `ssh` would still replace (`%`), is left out.
-pub fn files_named(dump: &str, home: Option<&Path>) -> Vec<std::path::PathBuf> {
+/// `/dev/null` and `none` name no file.
+///
+/// `None` if the dump does not name both settings, or if one word cannot
+/// be turned into the file `ssh` reads ([`FileWord::Unresolved`]): what is
+/// not read cannot be compared, and a comparison that leaves out a file
+/// could trust a key the user has replaced there (finding M3). The import
+/// then takes nothing over.
+pub fn files_named(dump: &str, home: Option<&Path>) -> Option<Vec<std::path::PathBuf>> {
     let mut files = Vec::new();
+    let (mut user_named, mut global_named) = (false, false);
     for line in dump.lines() {
         let Some((key, value)) = line.split_once(' ') else {
             continue;
         };
-        if key != "userknownhostsfile" && key != "globalknownhostsfile" {
-            continue;
+        match key {
+            "userknownhostsfile" => user_named = true,
+            "globalknownhostsfile" => global_named = true,
+            _ => continue,
         }
         for word in value.split_ascii_whitespace() {
-            if matches!(word, "/dev/null" | "none") || word.contains('%') {
-                continue;
-            }
-            let path = match (word.strip_prefix("~/"), home) {
-                (Some(below), Some(home)) => home.join(below),
-                (Some(_), None) => continue,
-                (None, _) => std::path::PathBuf::from(word),
-            };
-            if path.is_absolute() && !files.contains(&path) {
-                files.push(path);
+            match file_word(word, home) {
+                FileWord::NoFile => {}
+                FileWord::File(path) => {
+                    if !files.contains(&path) {
+                        files.push(path);
+                    }
+                }
+                FileWord::Unresolved => return None,
             }
         }
     }
-    files
+    (user_named && global_named).then_some(files)
 }
 
 /// The names of an entry.
@@ -230,13 +277,8 @@ fn read_line(line: &str) -> Line {
 /// The names of a line, if every one of them is plainly a host or the
 /// line has one hashed name.
 fn read_names(field: &str) -> Option<Names> {
-    if let Some(rest) = field.strip_prefix("|1|") {
-        let (salt, hash) = rest.split_once('|')?;
-        let salt = canonical(salt)?;
-        let hash: [u8; 20] = canonical(hash)?.try_into().ok()?;
-        if salt.len() != 20 {
-            return None;
-        }
+    if field.starts_with('|') {
+        let (salt, hash) = hashed_name(field)?;
         return Some(Names::Hashed {
             salt,
             hash,
@@ -246,6 +288,16 @@ fn read_names(field: &str) -> Option<Names> {
     let names: Option<Vec<String>> = field.split(',').map(read_name).collect();
     let names = names?;
     (!names.is_empty()).then_some(Names::Plain(names))
+}
+
+/// The salt and the hash of one hashed name (`|1|salt|hash`, 20 bytes
+/// each), as OpenSSH reads it; `None` where OpenSSH cannot read it either.
+fn hashed_name(field: &str) -> Option<(Vec<u8>, [u8; 20])> {
+    let rest = field.strip_prefix("|1|")?;
+    let (salt, hash) = rest.split_once('|')?;
+    let salt = canonical(salt)?;
+    let hash: [u8; 20] = canonical(hash)?.try_into().ok()?;
+    (salt.len() == 20).then_some((salt, hash))
 }
 
 /// One plain name: `host` or `[host]:port`, in small letters.
@@ -429,44 +481,287 @@ pub fn merge(own: &str, old: &str) -> (Vec<String>, Report) {
     merge_against(own, &[], old)
 }
 
-/// The entries of a file of known hosts, and the keys it revokes
-/// (`@revoked`, whatever names they stand with).
-fn entries_and_revoked(text: &str) -> (Vec<Entry>, BTreeSet<(String, String)>) {
-    let mut entries = Vec::new();
+/// One word of the names of a line in a file that is compared with
+/// (Mimir's own or one of the user's), as `ssh` matches it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Word {
+    /// A hashed name (`|1|salt|hash`).
+    Hashed { salt: Vec<u8>, hash: [u8; 20] },
+    /// A field that starts with `|` and that OpenSSH cannot read as a
+    /// hashed name either: it matches no host, for `ssh` as here.
+    NoHost,
+    /// A name or a pattern (`*`, `?`) in small letters; `negated` after
+    /// a `!`. A plain name is a pattern without a wildcard.
+    Pattern { pattern: String, negated: bool },
+}
+
+/// A line of a file that is compared with, read as `ssh` reads it: every
+/// word of its names is kept, whatever its key is. Nothing that could
+/// name a host is skipped (finding M3).
+#[derive(Debug, Clone)]
+struct Compared {
+    words: Vec<Word>,
+    /// The kind and the key, as written; `None` for a line with a marker
+    /// (`@cert-authority`: a host it names is trusted by another key than
+    /// any of the old file) or without a key.
+    key: Option<(String, String)>,
+}
+
+/// The names field of a compared line, word by word. A field that starts
+/// with `|` is one hashed name, as OpenSSH reads it.
+fn read_words(field: &str) -> Vec<Word> {
+    if field.starts_with('|') {
+        return vec![match hashed_name(field) {
+            Some((salt, hash)) => Word::Hashed { salt, hash },
+            None => Word::NoHost,
+        }];
+    }
+    field
+        .split(',')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let (negated, pattern) = match word.strip_prefix('!') {
+                Some(rest) => (true, rest),
+                None => (false, word),
+            };
+            Word::Pattern {
+                pattern: pattern.to_ascii_lowercase(),
+                negated,
+            }
+        })
+        .collect()
+}
+
+/// Every line of a file that is compared with, and the keys it revokes
+/// (`@revoked`, whatever names they stand with). Unlike [`read_line`],
+/// which takes only what is plainly an entry, this keeps every line that
+/// has names: a key of a kind Mimir does not take (`ssh-dss`, short RSA,
+/// a certificate), a pattern, a negation or a long line still tells that
+/// the file knows a host.
+fn read_compared(text: &str) -> (Vec<Compared>, BTreeSet<(String, String)>) {
+    let mut lines = Vec::new();
     let mut revoked = BTreeSet::new();
     for line in text.lines() {
-        if let Some(rest) = line.trim().strip_prefix("@revoked") {
-            let mut words = rest.split_ascii_whitespace();
-            if let (Some(_names), Some(kind), Some(key)) =
-                (words.next(), words.next(), words.next())
-            {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut words = line.split_ascii_whitespace();
+        let marker = if line.starts_with('@') {
+            words.next()
+        } else {
+            None
+        };
+        let (names, kind, key) = (words.next(), words.next(), words.next());
+        if marker == Some("@revoked") {
+            if let (Some(kind), Some(key)) = (kind, key) {
                 revoked.insert((kind.to_owned(), key.to_owned()));
             }
             continue;
         }
-        if let Line::Entry(entry) = read_line(line) {
-            entries.push(entry);
+        let Some(names) = names else {
+            // A marker alone names no host.
+            continue;
+        };
+        let key = match (marker, kind, key) {
+            (None, Some(kind), Some(key)) => Some((kind.to_owned(), key.to_owned())),
+            _ => None,
+        };
+        lines.push(Compared {
+            words: read_words(names),
+            key,
+        });
+    }
+    (lines, revoked)
+}
+
+/// Whether `text` matches `pattern` as OpenSSH matches a host pattern:
+/// `*` any run of bytes, `?` one byte. Both in small letters. Linear in
+/// steps per byte of `text` times bytes of `pattern` at most, however
+/// many wildcards the pattern has.
+fn pattern_matches(pattern: &[u8], text: &[u8]) -> bool {
+    let (mut p, mut t) = (0, 0);
+    // Where the last `*` was, and where in `text` it is tried to end.
+    let mut star: Option<(usize, usize)> = None;
+    while t < text.len() {
+        if p < pattern.len() && (pattern[p] == b'?' || pattern[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pattern.len() && pattern[p] == b'*' {
+            star = Some((p, t));
+            p += 1;
+        } else if let Some((star_p, star_t)) = star {
+            p = star_p + 1;
+            t = star_t + 1;
+            star = Some((star_p, star_t + 1));
+        } else {
+            return false;
         }
     }
-    (entries, revoked)
+    pattern[p..].iter().all(|byte| *byte == b'*')
+}
+
+/// What one compared line says of one host of the old file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Says {
+    /// The line is not for this host.
+    Nothing,
+    /// The line is for this host.
+    Matches,
+    /// The line names this host after a `!`: it is not for it.
+    Excludes,
+    /// Mimir cannot tell whether the line is for this host: a pattern or
+    /// another salt against a hashed name of the old file. Never read as
+    /// [`Says::Nothing`].
+    CannotTell,
+}
+
+/// What the words of a line say of the plain name `name`.
+fn says_of_name(words: &[Word], name: &str) -> Says {
+    let (mut matched, mut excluded) = (false, false);
+    for word in words {
+        match word {
+            Word::Hashed { salt, hash } => matched |= hmac_sha1(salt, name.as_bytes()) == *hash,
+            Word::NoHost => {}
+            Word::Pattern { pattern, negated } => {
+                if pattern_matches(pattern.as_bytes(), name.as_bytes()) {
+                    if *negated {
+                        excluded = true;
+                    } else {
+                        matched = true;
+                    }
+                }
+            }
+        }
+    }
+    if excluded {
+        Says::Excludes
+    } else if matched {
+        Says::Matches
+    } else {
+        Says::Nothing
+    }
+}
+
+/// What the words of a line say of the hashed name `salt`, `hash` of the
+/// old file, and the plain name of it, if a word says it.
+fn says_of_hashed(words: &[Word], salt: &[u8], hash: &[u8; 20]) -> (Says, Option<String>) {
+    let (mut matched, mut excluded, mut unsure) = (false, false, false);
+    let mut plain = None;
+    for word in words {
+        match word {
+            Word::Hashed {
+                salt: theirs,
+                hash: their_hash,
+            } => {
+                if theirs.as_slice() == salt {
+                    matched |= their_hash == hash;
+                } else {
+                    // Another salt: the same host or another, no telling.
+                    unsure = true;
+                }
+            }
+            Word::NoHost => {}
+            Word::Pattern { pattern, negated } => {
+                if pattern.contains(['*', '?']) {
+                    unsure = true;
+                } else if hmac_sha1(salt, pattern.as_bytes()) == *hash {
+                    plain = Some(pattern.clone());
+                    if *negated {
+                        excluded = true;
+                    } else {
+                        matched = true;
+                    }
+                }
+            }
+        }
+    }
+    let says = if excluded {
+        Says::Excludes
+    } else if unsure {
+        Says::CannotTell
+    } else if matched {
+        Says::Matches
+    } else {
+        Says::Nothing
+    };
+    (says, plain)
+}
+
+/// What the compared files say of one host of the old file with one key.
+#[derive(Debug, Default)]
+struct Verdict {
+    /// A line for the host has this key.
+    has_key: bool,
+    /// A line for the host has another key of the same kind, or a line
+    /// that excludes the host has this key.
+    clash: bool,
+    /// A line for the host has a key of another kind (or one Mimir cannot
+    /// read), excludes it, or may be for it: the files know the host
+    /// otherwise than with this key, or Mimir cannot tell.
+    unsure: bool,
+    /// Plain names that stand for the host (for a hashed one).
+    names: BTreeSet<String>,
+}
+
+impl Verdict {
+    /// Whether the line of the old file is a conflict: what the files say
+    /// of the host does not plainly agree with its key (findings M2, M3).
+    fn conflict(&self) -> bool {
+        self.clash || (self.unsure && !self.has_key)
+    }
+}
+
+fn verdict(
+    there: &[Compared],
+    this: &(String, String),
+    says: impl Fn(&[Word]) -> (Says, Option<String>),
+) -> Verdict {
+    let mut verdict = Verdict::default();
+    for line in there {
+        let (said, name) = says(&line.words);
+        if said == Says::Nothing {
+            continue;
+        }
+        let same_key = line.key.as_ref() == Some(this);
+        let same_kind = line.key.as_ref().is_some_and(|(kind, _)| *kind == this.0);
+        match said {
+            Says::Nothing => {}
+            Says::Excludes if same_key => verdict.clash = true,
+            Says::Excludes | Says::CannotTell => verdict.unsure = true,
+            Says::Matches if same_key => verdict.has_key = true,
+            Says::Matches if same_kind => verdict.clash = true,
+            Says::Matches => verdict.unsure = true,
+        }
+        verdict.names.extend(name);
+    }
+    verdict
 }
 
 /// [`merge`], and against the user's own files of known hosts as well
 /// (`users`, their texts; finding M8): a line the user's files know with
-/// the same key is counted as known, one for which they have another key
-/// of the same kind, or whose key they revoke, is a conflict and is not
-/// taken. Only Mimir's file gets lines; the user's are only read.
+/// the same key is counted as known, one whose key they revoke is a
+/// conflict and is not taken. Only Mimir's file gets lines; the user's
+/// are only read.
 ///
-/// What cannot be compared: names the user's files keep as patterns
-/// (`*.example`) or under another port, and a hashed line of the Go
-/// version against a hashed line of the user's with another salt.
+/// Against what is there before the import (Mimir's file and the user's),
+/// a line is a conflict unless every one of its hosts is either unknown
+/// there or known with this key (finding M2: a host known only with a key
+/// of another kind may have been set up anew, and its old key would be
+/// trusted again). Every line there that could name a host is compared
+/// ([`read_compared`]); where Mimir cannot tell whether a line is for a
+/// host (a pattern against a hashed name, two hashed names with other
+/// salts), that is a conflict too (finding M3). Among the lines of the old
+/// file itself, only another key of the same kind is a conflict: a host
+/// has keys of several kinds.
 pub fn merge_against(own: &str, users: &[&str], old: &str) -> (Vec<String>, Report) {
-    let (mut there, mut revoked) = entries_and_revoked(own);
+    let (mut there, mut revoked) = read_compared(own);
     for text in users {
-        let (entries, keys) = entries_and_revoked(text);
-        there.extend(entries);
+        let (lines, keys) = read_compared(text);
+        there.extend(lines);
         revoked.extend(keys);
     }
+    let mut taken_now: Vec<Entry> = Vec::new();
     let mut added = Vec::new();
     let mut report = Report::default();
     for line in old.lines() {
@@ -482,18 +777,44 @@ pub fn merge_against(own: &str, users: &[&str], old: &str) -> (Vec<String>, Repo
             }
             Line::Entry(entry) => entry,
         };
+        let this = (entry.kind.clone(), entry.key.clone());
         let mut covered = BTreeSet::new();
         let mut covered_hidden = false;
         let mut conflicting = BTreeSet::new();
         let mut conflict_hidden = false;
         // A key the user's files revoke is never trusted again here.
-        if revoked.contains(&(entry.kind.clone(), entry.key.clone())) {
+        if revoked.contains(&this) {
             match &entry.names {
                 Names::Plain(names) => conflicting.extend(names.iter().cloned()),
                 Names::Hashed { .. } => conflict_hidden = true,
             }
         }
-        for known in there.iter().filter(|known| known.kind == entry.kind) {
+        match &entry.names {
+            Names::Plain(names) => {
+                for name in names {
+                    let said = verdict(&there, &this, |words| (says_of_name(words, name), None));
+                    if said.conflict() {
+                        conflicting.insert(name.clone());
+                    } else if said.has_key {
+                        covered.insert(name.clone());
+                    }
+                }
+            }
+            Names::Hashed { salt, hash, .. } => {
+                let said = verdict(&there, &this, |words| says_of_hashed(words, salt, hash));
+                if said.conflict() {
+                    if said.names.is_empty() {
+                        conflict_hidden = true;
+                    } else {
+                        conflicting.extend(said.names);
+                    }
+                } else if said.has_key {
+                    covered_hidden = true;
+                }
+            }
+        }
+        // The lines taken from the old file in this import.
+        for known in taken_now.iter().filter(|known| known.kind == entry.kind) {
             let same = known.key == entry.key;
             match overlap(&entry, known) {
                 Overlap::None => {}
@@ -528,7 +849,7 @@ pub fn merge_against(own: &str, users: &[&str], old: &str) -> (Vec<String>, Repo
             Names::Hashed { .. } => report.taken_hashed += 1,
         }
         added.push(entry.line());
-        there.push(entry);
+        taken_now.push(entry);
     }
     (added, report)
 }
@@ -600,8 +921,9 @@ pub fn hosts_in(old: &str) -> Vec<(String, u16)> {
 /// well (finding M8): `users_files` is told the hosts of the old file
 /// ([`hosts_in`]) and names the files `ssh` reads for them
 /// (`userknownhostsfile`, `globalknownhostsfile` of `ssh -G`); `None` if
-/// that could not be found out. Those files are only read. If they cannot
-/// be named, or one that is there cannot be read whole, nothing is taken
+/// that could not be found out, or if one of them cannot be named as a
+/// file ([`files_named`]). Those files are only read. If they cannot be
+/// named, or one that is there cannot be read whole, nothing is taken
 /// over: a line Mimir could not compare could trust a key the user has
 /// replaced.
 pub fn import_file_checked(
@@ -745,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_of_another_kind_or_another_host_in_the_users_file_is_no_conflict() {
+    fn a_key_for_another_host_or_port_in_the_users_file_is_no_conflict() {
         let old = format!(
             "build.example ssh-ed25519 {}\n[build.example]:2222 ssh-ed25519 {}\n",
             ed25519(5),
@@ -778,21 +1100,273 @@ mod tests {
     #[test]
     fn the_files_ssh_g_names_are_read_and_dev_null_is_none() {
         let dump = "user dev\n\
-                    userknownhostsfile ~/.ssh/known_hosts /srv/k/%h /dev/null\n\
-                    globalknownhostsfile /etc/ssh/ssh_known_hosts none relative/file\n";
+                    userknownhostsfile ~/.ssh/known_hosts /dev/null\n\
+                    globalknownhostsfile /etc/ssh/ssh_known_hosts none\n";
         let home = Path::new("/home/dev");
         assert_eq!(
             files_named(dump, Some(home)),
-            [
+            Some(vec![
                 std::path::PathBuf::from("/home/dev/.ssh/known_hosts"),
                 std::path::PathBuf::from("/etc/ssh/ssh_known_hosts"),
-            ]
+            ])
         );
-        // Without a home a path below it is not known.
+        // Without a home the file below it cannot be named: nothing is
+        // compared (it was left out before, and the rest compared).
+        assert_eq!(files_named(dump, None), None);
+    }
+
+    #[test]
+    fn a_file_word_that_cannot_be_named_as_a_file_names_no_files_at_all() {
+        // Before finding M3 each of these words was left out and the other
+        // files were returned, as if `ssh` read nothing there; the import
+        // then compared with too few files and took the old key.
+        let home = Path::new("/home/dev");
+        for word in [
+            "/srv/k/%h",
+            "%d/.ssh/known_hosts",
+            "${HOME}/.ssh/known_hosts",
+            "$HOME/.ssh/known_hosts",
+            "~other/.ssh/known_hosts",
+            "~",
+            "relative/known_hosts",
+            "\"/srv/k/with space\"",
+        ] {
+            let dump = format!(
+                "userknownhostsfile ~/.ssh/known_hosts {word}\n\
+                 globalknownhostsfile /etc/ssh/ssh_known_hosts\n"
+            );
+            assert_eq!(files_named(&dump, Some(home)), None, "{word}");
+        }
+        // A dump that does not name both settings does not say what `ssh`
+        // reads.
         assert_eq!(
-            files_named(dump, None),
-            [std::path::PathBuf::from("/etc/ssh/ssh_known_hosts")]
+            files_named("userknownhostsfile ~/.ssh/known_hosts\n", Some(home)),
+            None
         );
+        assert_eq!(
+            files_named(
+                "globalknownhostsfile /etc/ssh/ssh_known_hosts\n",
+                Some(home)
+            ),
+            None
+        );
+        // Settings that name no file at all name no file, and that is known.
+        assert_eq!(
+            files_named(
+                "userknownhostsfile /dev/null\nglobalknownhostsfile none\n",
+                Some(home)
+            ),
+            Some(Vec::new())
+        );
+    }
+
+    /// An ECDSA host key on nistp256 made of `byte` (no key of anybody's).
+    fn ecdsa(byte: u8) -> String {
+        let mut point = vec![4u8];
+        point.extend_from_slice(&[byte; 64]);
+        let mut blob = Vec::new();
+        let parts: [&[u8]; 3] = [b"ecdsa-sha2-nistp256", b"nistp256", point.as_slice()];
+        for part in parts {
+            blob.extend_from_slice(&u32::try_from(part.len()).unwrap().to_be_bytes());
+            blob.extend_from_slice(part);
+        }
+        STANDARD.encode(blob)
+    }
+
+    /// A key blob of a kind Mimir does not take: DSA, or RSA with 1024
+    /// bits (no key of anybody's).
+    fn untaken(kind: &str) -> String {
+        let parts: Vec<Vec<u8>> = match kind {
+            "ssh-dss" => vec![
+                b"ssh-dss".to_vec(),
+                vec![0x81; 129],
+                vec![0x82; 21],
+                vec![0x83; 129],
+                vec![0x84; 129],
+            ],
+            _ => vec![b"ssh-rsa".to_vec(), vec![1, 0, 1], vec![0xc5; 128]],
+        };
+        let mut blob = Vec::new();
+        for part in parts {
+            blob.extend_from_slice(&u32::try_from(part.len()).unwrap().to_be_bytes());
+            blob.extend_from_slice(&part);
+        }
+        STANDARD.encode(blob)
+    }
+
+    /// A name hashed as `ssh-keygen -H` does, under a salt of `salt`.
+    fn hashed(name: &str, salt: u8) -> String {
+        let salt = [salt; 20];
+        format!(
+            "|1|{}|{}",
+            STANDARD.encode(salt),
+            STANDARD.encode(hmac_sha1(&salt, name.as_bytes()))
+        )
+    }
+
+    /// Asserts that the old line is a conflict for `build.example` against
+    /// these users' files and is not taken.
+    fn conflicts_with(users: &str, old: &str) {
+        let (added, report) = merge_against("", &[users], old);
+        assert!(added.is_empty(), "{users}\n{added:?}");
+        assert_eq!(
+            report.conflicts,
+            BTreeSet::from(["build.example".to_owned()]),
+            "{users}"
+        );
+    }
+
+    #[test]
+    fn a_host_the_users_file_knows_only_with_a_key_of_another_kind_is_a_conflict() {
+        // Finding M2: the host was set up anew with an Ed25519 key and the
+        // user's file has only that; the Go version still knew its old
+        // ECDSA key. Before, only keys of the same kind were compared, so
+        // the old ECDSA key was taken and `ssh` trusted it again.
+        let old = format!("build.example ecdsa-sha2-nistp256 {}\n", ecdsa(20));
+        let users = format!("build.example ssh-ed25519 {}\n", ed25519(21));
+        conflicts_with(&users, &old);
+        // The same in Mimir's own file.
+        let (added, report) = merge(&users, &old);
+        assert!(added.is_empty());
+        assert_eq!(report.conflicts.len(), 1);
+    }
+
+    #[test]
+    fn a_host_the_users_file_knows_with_this_key_and_others_is_known() {
+        // Keys of other kinds beside this one are no conflict: a host has
+        // several. (Passes on the old code too; it guards against the M2
+        // fix taking too much away.)
+        let users = format!(
+            "build.example ssh-ed25519 {}\nbuild.example ecdsa-sha2-nistp256 {}\n",
+            ed25519(22),
+            ecdsa(23)
+        );
+        let old = format!("build.example ssh-ed25519 {}\n", ed25519(22));
+        let (added, report) = merge_against("", &[&users], &old);
+        assert!(added.is_empty());
+        assert_eq!(report.known, 1);
+        assert!(report.conflicts.is_empty());
+        // A host new to every file comes with all its kinds.
+        let old = format!(
+            "new.example ssh-ed25519 {}\nnew.example ecdsa-sha2-nistp256 {}\n",
+            ed25519(24),
+            ecdsa(25)
+        );
+        let (added, report) = merge_against("", &[&users], &old);
+        assert_eq!(added.len(), 2, "{report:?}");
+    }
+
+    #[test]
+    fn a_line_mixing_a_plain_name_with_a_pattern_is_compared_by_its_names() {
+        // Finding M3: the whole line was skipped because one word is a
+        // pattern, so the user's new key for `build.example` was not seen.
+        let old = format!("build.example ssh-ed25519 {}\n", ed25519(26));
+        let users = format!("build.example,*.other ssh-ed25519 {}\n", ed25519(27));
+        conflicts_with(&users, &old);
+    }
+
+    #[test]
+    fn a_pattern_line_for_the_host_with_another_key_is_a_conflict() {
+        // Finding M3: a pattern line was skipped, so a key the user trusts
+        // for `*.example` was never compared.
+        let old = format!("build.example ssh-ed25519 {}\n", ed25519(28));
+        let users = format!("*.example ssh-ed25519 {}\n", ed25519(29));
+        conflicts_with(&users, &old);
+        let users = format!("build.exampl? ssh-ed25519 {}\n", ed25519(29));
+        conflicts_with(&users, &old);
+        // A pattern that is not for this host says nothing of it.
+        let users = format!("*.other ssh-ed25519 {}\n", ed25519(29));
+        let (added, report) = merge_against("", &[&users], &old);
+        assert_eq!(added.len(), 1, "{report:?}");
+    }
+
+    #[test]
+    fn a_line_that_excludes_the_host_is_a_conflict() {
+        // The user's file says this key is not for `build.example`. Before,
+        // the line was skipped (`!`) and the key taken for that very host.
+        let old = format!("build.example ssh-ed25519 {}\n", ed25519(30));
+        let users = format!("*.example,!build.example ssh-ed25519 {}\n", ed25519(30));
+        conflicts_with(&users, &old);
+        // Excluded from a line with another key: the user keeps the host
+        // apart, and Mimir cannot tell why.
+        let users = format!("*.example,!build.example ssh-ed25519 {}\n", ed25519(31));
+        conflicts_with(&users, &old);
+    }
+
+    #[test]
+    fn a_line_with_a_key_mimir_does_not_take_still_knows_the_host() {
+        // Finding M3: a line of the user's with a DSA or a short RSA key
+        // was skipped as unusable, as if the user's file did not know the
+        // host at all.
+        let old = format!("build.example ssh-ed25519 {}\n", ed25519(32));
+        for kind in ["ssh-dss", "ssh-rsa"] {
+            let users = format!("build.example {kind} {}\n", untaken(kind));
+            conflicts_with(&users, &old);
+        }
+        // A line longer than the import reads of the old file.
+        let users = format!(
+            "build.example ssh-ed25519 {} {}\n",
+            ed25519(33),
+            "c".repeat(MAX_LINE)
+        );
+        conflicts_with(&users, &old);
+        // A certificate authority for the host.
+        let users = format!("@cert-authority *.example ssh-ed25519 {}\n", ed25519(34));
+        conflicts_with(&users, &old);
+    }
+
+    #[test]
+    fn a_hashed_line_mimir_cannot_compare_is_a_conflict() {
+        // A hashed line of the old file against a hashed line of the
+        // user's with another salt: the same host or not, Mimir cannot
+        // tell. Before, it was taken.
+        let old = format!(
+            "{} ssh-ed25519 {}\n",
+            hashed("build.example", 35),
+            ed25519(36)
+        );
+        let users = format!(
+            "{} ssh-ed25519 {}\n",
+            hashed("build.example", 37),
+            ed25519(38)
+        );
+        let (added, report) = merge_against("", &[&users], &old);
+        assert!(added.is_empty());
+        assert_eq!(report.conflicts_hashed, 1);
+        // Against a pattern, likewise.
+        let users = format!("*.example ssh-ed25519 {}\n", ed25519(38));
+        let (added, report) = merge_against("", &[&users], &old);
+        assert!(added.is_empty());
+        assert_eq!(report.conflicts_hashed, 1);
+        // With this very line there as well, it is known: taking over
+        // again stays harmless.
+        let users = format!(
+            "{} ssh-ed25519 {}\n{}",
+            hashed("build.example", 35),
+            ed25519(36),
+            users
+        );
+        let (added, report) = merge_against("", &[&users], &old);
+        assert!(added.is_empty());
+        assert_eq!(report.known, 1, "{report:?}");
+    }
+
+    #[test]
+    fn patterns_match_as_openssh_matches_them() {
+        let matches =
+            |pattern: &str, text: &str| pattern_matches(pattern.as_bytes(), text.as_bytes());
+        assert!(matches("*", "build.example"));
+        assert!(matches("*.example", "build.example"));
+        assert!(matches("b?ild.*", "build.example"));
+        assert!(matches("[build.example]:*", "[build.example]:2222"));
+        assert!(matches("build.example", "build.example"));
+        assert!(!matches("build.example", "build.example.org"));
+        assert!(!matches("*.example", "build.example.org"));
+        assert!(!matches("?", ""));
+        assert!(matches("**", ""));
+        // Many wildcards do not take long.
+        let pattern = "*a".repeat(2000);
+        assert!(!matches(&pattern, &"b".repeat(253)));
     }
 
     #[test]

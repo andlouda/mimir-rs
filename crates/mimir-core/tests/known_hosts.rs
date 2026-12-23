@@ -178,16 +178,18 @@ fn a_line_with_another_key_for_a_known_host_is_a_conflict_and_nothing_is_overwri
     let (added, report) = merge(&own, &old);
 
     // The same name with another key of the same kind: not taken, said.
+    // Since finding M2 a key of another kind for a host Mimir's file knows
+    // only with another key is not taken either: the host may have been
+    // set up anew, and its old key would be trusted again.
     assert_eq!(report.conflicts, names(&["build.example.org"]));
     assert_eq!(report.conflicts_hashed, 0);
-    // Another kind of key for the same host is no clash, and another port
-    // is another host.
+    // Another port is another host.
     assert_eq!(
         added,
-        [
-            format!("build.example.org ecdsa-sha2-nistp256 {}", ecdsa(3)),
-            format!("[build.example.org]:2222 ssh-ed25519 {}", ed25519(2)),
-        ]
+        [format!(
+            "[build.example.org]:2222 ssh-ed25519 {}",
+            ed25519(2)
+        )]
     );
     // The same name in other letters with the same key is there already.
     assert_eq!(report.known, 1);
