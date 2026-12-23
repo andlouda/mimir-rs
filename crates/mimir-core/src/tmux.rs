@@ -41,6 +41,7 @@ use std::process::Stdio;
 use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
 
+use mimir_term::{PICTURE_BEGINS, PICTURE_ENDS};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot, watch, OwnedMutexGuard};
@@ -2230,6 +2231,7 @@ impl Stream {
                 if self.pane_state.is_none() {
                     self.failure = Some("tmux did not tell the state of the pane".to_owned());
                 }
+                out.extend_from_slice(PICTURE_BEGINS);
             }
             (Some(Reply::Everything | Reply::AlternateScreen), true) => {}
             (Some(Reply::History), true) => {
@@ -2251,6 +2253,7 @@ impl Stream {
                     if done {
                         restore_modes(&block.text, out);
                     }
+                    out.extend_from_slice(PICTURE_ENDS);
                     // The pane gives output from here on, unless tmux
                     // paused it before these commands and nothing in them
                     // continued it.
@@ -2336,12 +2339,50 @@ mod tests {
         TmuxCommand::new(session, ServerGate::with_patience(START_PATIENCE))
     }
 
-    fn fed(stream: &mut Stream, transcript: &[u8], step: usize) -> Vec<u8> {
+    fn fed_with_marks(stream: &mut Stream, transcript: &[u8], step: usize) -> Vec<u8> {
         let mut out = Vec::new();
         for piece in transcript.chunks(step) {
             stream.feed(piece, &mut out);
         }
         out
+    }
+
+    /// The same without the marks around a picture, which no terminal
+    /// shows; `the_picture_of_a_pane_stands_between_its_marks` looks at
+    /// those.
+    fn fed(stream: &mut Stream, transcript: &[u8], step: usize) -> Vec<u8> {
+        let mut out = fed_with_marks(stream, transcript, step);
+        for mark in [PICTURE_BEGINS, PICTURE_ENDS] {
+            while let Some(at) = out.windows(mark.len()).position(|bytes| bytes == mark) {
+                out.drain(at..at + mark.len());
+            }
+        }
+        out
+    }
+
+    /// Finding C4 of the council: a rebuilt picture is the history of
+    /// tmux, not new output, and the terminal has to know which is which.
+    #[test]
+    fn the_picture_of_a_pane_stands_between_its_marks() {
+        let mut stream = flowing();
+        let mut out = fed_with_marks(&mut stream, PAUSED, PAUSED.len());
+        assert!(stream.resume());
+        for reply in SEED_REPLIES {
+            stream.expect(reply);
+        }
+        out.extend(fed_with_marks(&mut stream, CONTINUED, CONTINUED.len()));
+        let expected = [
+            &b"seen\x1bc"[..],
+            PICTURE_BEGINS,
+            b"old\r\nscreen\r\n\x1b[0m\x1b[2;3H",
+            PICTURE_ENDS,
+            b"new",
+        ]
+        .concat();
+        assert_eq!(
+            String::from_utf8_lossy(&out),
+            String::from_utf8_lossy(&expected)
+        );
     }
 
     /// The output for the consumer, which must not depend on where the

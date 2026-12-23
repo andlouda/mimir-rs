@@ -83,7 +83,7 @@ enum Scan {
     /// Inside a control sequence (`ESC [`), with the parameter so far.
     Sequence(Parameter),
     /// Inside a control string (`ESC ]`) of this length.
-    String(usize),
+    String(usize, Picture),
 }
 
 /// The parameter of a control sequence, as far as it matters here.
@@ -95,6 +95,38 @@ enum Parameter {
     Other,
 }
 
+/// Stands in the output of a pane right before and right after what
+/// rebuilds its picture from the history of tmux: that output is not new,
+/// and what was closed to clients stays closed ([`Terminal::close_to_clients`]).
+/// A control string no program sends and every terminal ignores; a program
+/// that sends one can only close more of its pane.
+pub const PICTURE_BEGINS: &[u8] = b"\x1b]mimir;picture;begins\x07";
+pub const PICTURE_ENDS: &[u8] = b"\x1b]mimir;picture;ends\x07";
+
+/// How far a control string agrees with [`PICTURE_BEGINS`] or
+/// [`PICTURE_ENDS`] so far.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Picture {
+    begins: bool,
+    ends: bool,
+}
+
+impl Picture {
+    /// Behind `ESC ]` everything is possible.
+    const OPEN: Self = Self {
+        begins: true,
+        ends: true,
+    };
+
+    /// With this byte at this place behind `ESC ]`.
+    fn with(self, at: usize, byte: u8) -> Self {
+        Self {
+            begins: self.begins && PICTURE_BEGINS.get(at + 2) == Some(&byte),
+            ends: self.ends && PICTURE_ENDS.get(at + 2) == Some(&byte),
+        }
+    }
+}
+
 /// What a byte means for the terminal beyond what the parser does with it.
 enum Step {
     Nothing,
@@ -104,22 +136,37 @@ enum Step {
     ScreenErased,
     /// With this byte the scrollback is gone (`CSI 3 J` or a full reset).
     ScrollbackErased,
+    /// This byte ends [`PICTURE_BEGINS`].
+    PictureBegins,
+    /// This byte ends [`PICTURE_ENDS`].
+    PictureEnds,
 }
 
 impl Scan {
     fn step(&mut self, byte: u8) -> Step {
         match (&mut *self, byte) {
             // The bytes that end a control string in the parser.
-            (Scan::String(_), 0x07 | 0x18 | 0x1A) => *self = Scan::Text,
+            (Scan::String(length, picture), 0x07) => {
+                let picture = picture.with(*length, byte);
+                *self = Scan::Text;
+                if picture.begins {
+                    return Step::PictureBegins;
+                }
+                if picture.ends {
+                    return Step::PictureEnds;
+                }
+            }
+            (Scan::String(..), 0x18 | 0x1A) => *self = Scan::Text,
             // An escape starts over from anywhere.
             (_, 0x1B) => *self = Scan::Escape,
-            (Scan::String(length), _) => {
+            (Scan::String(length, picture), _) => {
                 if *length >= MAX_CONTROL_STRING {
                     return Step::Drop;
                 }
+                *picture = picture.with(*length, byte);
                 *length += 1;
             }
-            (Scan::Escape, b']') => *self = Scan::String(0),
+            (Scan::Escape, b']') => *self = Scan::String(0, Picture::OPEN),
             (Scan::Escape, b'[') => *self = Scan::Sequence(Parameter::None),
             (Scan::Escape, b'c') => {
                 *self = Scan::Text;
@@ -325,6 +372,23 @@ pub struct Terminal {
     settled_history: usize,
     /// Where the output of the last commands starts, oldest first.
     commands: VecDeque<Command>,
+    /// What is kept from clients; `None` for a terminal that never was.
+    closed: Option<Closed>,
+    /// The picture of the pane is being rebuilt ([`PICTURE_BEGINS`]).
+    picture: bool,
+}
+
+/// What of a terminal is kept from clients ([`Terminal::close_to_clients`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Closed {
+    /// The lasting number of the first row a client may read.
+    before: u64,
+    /// The alternate screen was shown then: it stays closed until the
+    /// program leaves it.
+    alternate: bool,
+    /// The rows of the main screen could not be followed while the
+    /// alternate one was shown: all of them are closed on the way back.
+    on_return: bool,
 }
 
 impl Terminal {
@@ -363,6 +427,72 @@ impl Terminal {
             numbering: 0,
             settled_history: 0,
             commands: VecDeque::new(),
+            closed: None,
+            picture: false,
+        }
+    }
+
+    /// Keeps everything the terminal holds now from clients, for as long as
+    /// it holds it (`docs/SPEC.md`, "Der Verlauf aus der Zeit einer
+    /// Isolation"): called when the isolation of its pane is lifted. The
+    /// user's own view is not changed.
+    pub fn close_to_clients(&mut self) {
+        if self.alternate_screen_active() {
+            let before = self.closed.map_or(0, |closed| closed.before);
+            self.closed = Some(Closed {
+                before,
+                alternate: true,
+                on_return: true,
+            });
+            return;
+        }
+        // Down to the last row with anything on it, and the cursor's row if
+        // something stands there.
+        let bottom = self.screen_lines() as i32 - 1;
+        let top = -(self.history_size() as i32);
+        let empty = |line: i32| self.row_text(line).trim().is_empty();
+        let last = (top..=bottom).rev().find(|line| !empty(*line));
+        let cursor = self.term.grid().cursor.point.line.0;
+        let first = last.map_or(top, |line| line + 1).max(cursor);
+        let before = self
+            .row_number(first)
+            .max(self.closed.map_or(0, |closed| closed.before));
+        self.closed = Some(Closed {
+            before,
+            alternate: false,
+            on_return: false,
+        });
+    }
+
+    /// The lasting number of the first row a client may read; `None` if it
+    /// may read nothing right now: the picture of the pane is being
+    /// rebuilt, or the alternate screen is one it must not see.
+    pub fn open_to_clients(&self) -> Option<u64> {
+        let Some(closed) = self.closed else {
+            return Some(0);
+        };
+        if self.picture || (closed.alternate && self.alternate_screen_active()) {
+            return None;
+        }
+        // The rows of the alternate screen have no lasting numbers; one
+        // that was entered later is open.
+        if self.alternate_screen_active() {
+            return Some(0);
+        }
+        (!closed.on_return).then_some(closed.before)
+    }
+
+    /// Closes the rows again whose numbers are lost, with everything that
+    /// is there now: what is closed cannot be told from what is not.
+    fn close_again(&mut self) {
+        let Some(closed) = &mut self.closed else {
+            return;
+        };
+        closed.before = 0;
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            closed.on_return = true;
+        } else {
+            self.close_to_clients();
         }
     }
 
@@ -567,6 +697,19 @@ impl Terminal {
                     start = index + 1;
                     self.scrollback_erased(was_running);
                 }
+                Step::PictureBegins => {
+                    self.parse(start, index + 1, bytes);
+                    start = index + 1;
+                    self.picture = true;
+                }
+                Step::PictureEnds => {
+                    self.parse(start, index + 1, bytes);
+                    start = index + 1;
+                    self.picture = false;
+                    if self.closed.is_some() {
+                        self.close_to_clients();
+                    }
+                }
             }
         }
         self.parse(start, bytes.len(), bytes);
@@ -596,6 +739,7 @@ impl Terminal {
     /// a running command writes next starts at the cursor.
     fn scrollback_erased(&mut self, was_running: bool) {
         self.renumbered();
+        self.close_again();
         if self.alternate_screen_active() {
             return;
         }
@@ -640,17 +784,22 @@ impl Terminal {
         if self.alternate_screen_active() {
             return;
         }
+        if self.closed.is_some_and(|closed| closed.on_return) {
+            self.close_again();
+        }
         let limit = self.scrollback;
         let history = self.term.history_size();
         if history < self.settled_history {
             // The program cleared the scrollback: the rows have new numbers.
             self.commands.clear();
             self.renumbered();
+            self.close_again();
         }
         if history >= limit + HISTORY_SLACK {
             // The grid was full and dropped rows itself; how many is unknown.
             self.commands.clear();
             self.renumbered();
+            self.close_again();
         }
         if history > limit {
             let grid = self.term.grid_mut();
@@ -781,6 +930,19 @@ impl Terminal {
     /// command, up to the next command line. `None` if there is no such
     /// command or while the alternate screen is shown.
     pub fn last_command_output(&self) -> Option<CommandOutput> {
+        self.command_output_from(0)
+    }
+
+    /// The same for a client: `None` if the command, or a part of what it
+    /// wrote, is from a time that is closed to clients
+    /// ([`Terminal::close_to_clients`]).
+    pub fn last_command_output_for_clients(&self) -> Option<CommandOutput> {
+        self.command_output_from(self.open_to_clients()?)
+    }
+
+    /// [`Terminal::last_command_output`] of the commands from the row with
+    /// the number `first` on.
+    fn command_output_from(&self, first: u64) -> Option<CommandOutput> {
         if self.alternate_screen_active() {
             return None;
         }
@@ -789,6 +951,9 @@ impl Terminal {
         // next prompt or a line the program is still writing.
         let mut end = self.line_start(self.row_number(self.term.grid().cursor.point.line.0));
         for &command in self.commands.iter().rev() {
+            if command.row() < first {
+                break;
+            }
             let complete = command.row() >= self.evicted;
             let mut start = command.row().max(self.evicted);
             if !complete || matches!(command, Command::Sent(_)) {
@@ -885,6 +1050,9 @@ impl Terminal {
             // The main screen is rearranged out of sight; its rows cannot be
             // followed from here.
             self.commands.clear();
+            if let Some(closed) = &mut self.closed {
+                closed.on_return = true;
+            }
             self.term.resize(size);
             return;
         }
@@ -892,9 +1060,21 @@ impl Terminal {
         // by the number of lines above them. Nothing may fall out of the
         // scrollback while the grid does that.
         let lines_above = self.lines_above_commands();
+        let closed_lines = self.closed.map(|closed| {
+            // A closed line that went on into an open row stays closed as
+            // a whole.
+            let goes_on = closed.before > 0 && self.number_wraps(closed.before - 1);
+            self.lines_above(closed.before) + usize::from(goes_on)
+        });
         self.term.grid_mut().update_history(usize::MAX / 4);
         self.term.resize(size);
         self.commands = self.commands_after_lines(&lines_above);
+        if let Some(lines) = closed_lines {
+            let before = self.row_after_lines(lines);
+            if let Some(closed) = &mut self.closed {
+                closed.before = before;
+            }
+        }
 
         let limit = self.scrollback;
         let history = self.term.history_size();
@@ -906,6 +1086,30 @@ impl Terminal {
         grid.update_history(limit + HISTORY_SLACK);
         self.settled_history = history.min(limit);
         self.forget_evicted_commands();
+    }
+
+    /// How many lines end above the row with this number.
+    fn lines_above(&self, number: u64) -> usize {
+        let end = self.row_number(self.screen_lines() as i32 - 1) + 1;
+        (self.evicted..number.min(end))
+            .filter(|row| !self.number_wraps(*row))
+            .count()
+    }
+
+    /// The number of the first row that has this many lines above it; the
+    /// one after the last row if there are not as many.
+    fn row_after_lines(&self, lines: usize) -> u64 {
+        let end = self.row_number(self.screen_lines() as i32 - 1) + 1;
+        let mut above = 0;
+        for row in self.evicted..end {
+            if above == lines {
+                return row;
+            }
+            if !self.number_wraps(row) {
+                above += 1;
+            }
+        }
+        end
     }
 
     /// For every command still in the grid: how many lines end above it.

@@ -2346,6 +2346,14 @@ impl Workspace {
             self.isolated.remove(&pane)
         };
         if changed {
+            // What the pane showed until now stays the user's: the core is
+            // told by the owner (`Request::SealRecord`), and the view knows
+            // what the last command wrote.
+            if !isolated {
+                if let Some(held) = self.panes.get(&pane) {
+                    held.view.update(cx, |view, _| view.close_to_clients());
+                }
+            }
             // An isolated pane's entry in the inbox shows no more than
             // that its agent waits.
             self.update_inbox(cx);

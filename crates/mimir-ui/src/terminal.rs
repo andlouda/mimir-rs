@@ -578,6 +578,12 @@ impl TerminalView {
         &self.terminal
     }
 
+    /// Keeps what the pane holds now from clients: its isolation was
+    /// lifted ([`Terminal::close_to_clients`]).
+    pub fn close_to_clients(&mut self) {
+        self.terminal.close_to_clients();
+    }
+
     /// Says that the owner tells the pane the Git remote of its directory
     /// when it asks ([`TerminalViewEvent::RemoteWanted`]).
     pub fn watch_remote(&mut self) {

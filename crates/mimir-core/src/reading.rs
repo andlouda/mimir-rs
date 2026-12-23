@@ -62,6 +62,8 @@ pub fn marker_at(numbering: u32, row: u64) -> u64 {
 }
 
 /// Reads the part `scope` of a terminal, cut by `lines` and `since`.
+/// Nothing of a time the pane was isolated, nor of before it
+/// ([`Terminal::close_to_clients`]): the piece is not complete then.
 pub fn read(
     terminal: &Terminal,
     scope: ReadScope,
@@ -80,13 +82,27 @@ pub fn read(
             (&screen[..], terminal.screen_line_start())
         }
     };
+    let Some(open) = terminal.open_to_clients() else {
+        return Piece {
+            text: String::new(),
+            complete: false,
+            marker: None,
+        };
+    };
+    // Only lines that are open from their first row on.
+    let first = part.partition_point(|line| line.row < open);
     let rows = Rows {
         kept: &kept,
-        part,
-        start,
+        part: &part[first..],
+        start: start.max(open),
         marker,
     };
-    cut(&rows, lines, since)
+    let mut piece = cut(&rows, lines, since);
+    // A read from a marker behind the closed rows misses none of them.
+    if since.is_none() && open > start {
+        piece.complete = false;
+    }
+    piece
 }
 
 /// Cuts a piece out of `rows.part`: what comes after the marker `since`,

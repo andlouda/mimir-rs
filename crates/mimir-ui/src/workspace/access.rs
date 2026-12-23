@@ -2130,7 +2130,12 @@ impl Workspace {
                 let output = self
                     .panes
                     .get(&PaneId(pane))
-                    .and_then(|held| held.view.read(cx).terminal().last_command_output());
+                    .and_then(|held| {
+                        held.view
+                            .read(cx)
+                            .terminal()
+                            .last_command_output_for_clients()
+                    });
                 let _ = reply.send(match output {
                     Some(output) => {
                         let (text, whole) = reading::last_lines(&output.text, lines);
