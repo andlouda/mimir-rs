@@ -315,6 +315,12 @@ sub fm_ {
     }
     return keys %f;
 }
+sub gd_ {
+    my ($x) = @_;
+    return 1 if $x =~ /(?:\A|=)GLOBIGNORE\+*(?:=|\z)/;
+    $x =~ tr/_//d;
+    return $x =~ /\A(?:[-+][a-z]*|(?:no)?)(?:dotglob|globdots)\z/i;
+}
 sub vd_ {
     my ($v) = @_;
     return q{undecided} if length($v) > 16384;
@@ -332,6 +338,7 @@ sub vd_ {
                 next;
             }
             for my $x (@$e) {
+                $g ||= q{undecided} if gd_($x);
                 my $n = wd_($x);
                 return q{deny} if $n == 2;
                 $g = q{hidden_glob} if $n;

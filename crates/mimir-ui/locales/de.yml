@@ -998,6 +998,7 @@ danger.hidden_glob: "ein Platzhalter direkt hinter einem Punkt, der auch für .s
 danger.undecided: "so viele Wörter aus geschweiften Klammern, dass Mimir nicht alle ansieht ({a,b}{a,b}… mit mehr als 64)"
 danger.own_directory: "eines von Mimirs eigenen Verzeichnissen in zwei Schritten (erst cd ~/.local/share, dann Mimirs Verzeichnis darin); ein Projekt gleichen Namens kann auch gemeint sein"
 danger.variables: "ein Pfad, der erst aus einer Variablen oder Ersetzung entsteht (~/$a$b/x); was er nennt, steht nicht da"
+danger.dot_globs: "lässt einen Platzhalter auch für Namen mit einem Punkt davor stehen (shopt -s dotglob, setopt globdots, GLOBIGNORE=…); danach kann ein einfaches * auch .ssh sein"
 danger.own: "dein eigenes Muster „%{words}“"
 ai.tool_run_command: "schreibt einen Befehl samt Eingabetaste in ein Pane, dessen Shell am Prompt wartet; Mimir prüft den Befehl vorher: SSH-Dateien werden abgelehnt, rm, ssh, Verkettungen und die Muster unten fragen immer, ein einfacher Befehl lässt sich über seinen Anfang erlauben oder je Pane ohne Frage laufen lassen (Strg+Umschalt+X im Pane)"
 ai.permission_command: "Befehle, die mit %{words} anfangen, in jedem Pane, das nicht isoliert ist"

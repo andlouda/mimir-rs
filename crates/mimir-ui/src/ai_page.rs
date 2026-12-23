@@ -3242,6 +3242,7 @@ pub fn danger_name(danger: &Danger) -> String {
         Danger::Pattern(Pattern::ManyBraces) => t!("danger.undecided"),
         Danger::Pattern(Pattern::OwnDirectory) => t!("danger.own_directory"),
         Danger::Pattern(Pattern::VariableInPath) => t!("danger.variables"),
+        Danger::Pattern(Pattern::DotGlobs) => t!("danger.dot_globs"),
         Danger::Own(words) => t!("danger.own", words = as_data(&words.join(" "))),
     }
     .into_owned()

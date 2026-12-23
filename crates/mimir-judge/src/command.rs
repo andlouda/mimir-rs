@@ -116,11 +116,16 @@ pub enum Pattern {
     /// review). A path below a variable that stands for a whole directory
     /// (`$HOME/notes`, `"$dir"/x`) is an everyday one and does not ask.
     VariableInPath,
+    /// Telling the shell that a wildcard also stands for names that begin
+    /// with a dot (`shopt -s dotglob`, `setopt globdots`, `GLOBIGNORE=x`):
+    /// from then on a plain `*` can be `.ssh`, and no rule reads it so
+    /// (finding Q12 of the sixth review).
+    DotGlobs,
 }
 
 impl Pattern {
     /// Every fixed pattern, in the order the page "AI" lists them.
-    pub const ALL: [Pattern; 14] = [
+    pub const ALL: [Pattern; 15] = [
         Pattern::RecursiveRoot,
         Pattern::Delete,
         Pattern::Disk,
@@ -135,6 +140,7 @@ impl Pattern {
         Pattern::ManyBraces,
         Pattern::OwnDirectory,
         Pattern::VariableInPath,
+        Pattern::DotGlobs,
     ];
 
     /// The pattern as one fixed word, for the page and the translations.
@@ -155,6 +161,7 @@ impl Pattern {
             Pattern::ManyBraces => "undecided",
             Pattern::OwnDirectory => "own_directory",
             Pattern::VariableInPath => "variables",
+            Pattern::DotGlobs => "dot_globs",
         }
     }
 }
@@ -257,6 +264,9 @@ pub fn judge(command: &str, own: &[Vec<String>]) -> Judgment {
     }
     if builds_a_path(command) {
         found.dangers.push(Danger::Pattern(Pattern::VariableInPath));
+    }
+    if lets_globs_take_dots(command) {
+        found.dangers.push(Danger::Pattern(Pattern::DotGlobs));
     }
     if has_fork_bomb(command) {
         found.dangers.push(Danger::Pattern(Pattern::ForkBomb));
@@ -2007,6 +2017,54 @@ fn has_variable(text: &str) -> bool {
                 next.is_ascii_alphanumeric() || matches!(next, '_' | '{' | '(')
             })
         })
+}
+
+/// Whether a command tells a shell that a wildcard also stands for names
+/// that begin with a dot ([`Pattern::DotGlobs`]), in any of its readings.
+/// The scripts of the checking hook on a host look the same way. Switching
+/// it off again is not told apart: that asks too, and does no harm.
+fn lets_globs_take_dots(command: &str) -> bool {
+    let decoded = decode_escapes(command);
+    let bare = without_variables(command);
+    let both = without_variables(&decoded);
+    for form in [command, decoded.as_str(), bare.as_str(), both.as_str()] {
+        let segments = lex(form).segments;
+        let flat = flatten(form);
+        let mut words = segments
+            .iter()
+            .chain(&flat)
+            .flat_map(|segment| segment.words.iter().chain(&segment.targets));
+        let switches = words.any(|word| match expand_braces(word) {
+            Some(written) => written.iter().any(|word| is_dot_glob_switch(word)),
+            None => is_dot_glob_switch(word),
+        });
+        if switches {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a word is the option by which `*` stands for dotted names too:
+/// `dotglob` (bash, and zsh knows it as well), `globdots` (zsh, which reads
+/// `GLOB_DOTS` and `noglobdots` as the same option), alone or in one word
+/// with its flag (`-oglobdots`). Or the variable that switches it on in bash
+/// (`GLOBIGNORE=x`, `--setenv=GLOBIGNORE=x`).
+fn is_dot_glob_switch(word: &str) -> bool {
+    if word
+        .split('=')
+        .any(|name| name.trim_end_matches('+') == "GLOBIGNORE")
+    {
+        return true;
+    }
+    let name = word.replace('_', "").to_ascii_lowercase();
+    ["dotglob", "globdots"].iter().any(|option| {
+        name.strip_suffix(option)
+            .is_some_and(|before| match before.strip_prefix(['-', '+']) {
+                Some(flags) => flags.bytes().all(|byte| byte.is_ascii_alphabetic()),
+                None => matches!(before, "" | "no"),
+            })
+    })
 }
 
 /// Whether a command names a directory of Mimir's in two steps

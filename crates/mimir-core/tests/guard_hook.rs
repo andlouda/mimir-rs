@@ -1878,14 +1878,22 @@ async fn every_form_the_core_refuses_is_denied_offline_and_no_other() {
         cases.extend(section(name).into_iter().map(|form| (form, Some("deny"))));
     }
     cases.extend(section("asked").into_iter().map(|form| (form, Some("ask"))));
-    for name in ["not_globs", "not_own"] {
+    for name in ["not_globs", "not_own", "not_dot_globs"] {
         cases.extend(section(name).into_iter().map(|form| (form, None)));
     }
-    // Named in two steps the core asks by a rule of its own, and the
-    // scripts say that they cannot decide (finding Q6 of the sixth review).
+    // Named in two steps, or with a wildcard that is made to stand for
+    // dotted names, the core asks by a rule of its own, and the scripts say
+    // that they cannot decide (findings Q6 and Q12 of the sixth review).
     let in_steps = section("own_in_steps");
-    assert!(!in_steps.is_empty());
-    cases.extend(in_steps.iter().cloned().map(|form| (form, Some("ask"))));
+    let dot_globs = section("dot_globs");
+    assert!(!in_steps.is_empty() && !dot_globs.is_empty());
+    cases.extend(
+        in_steps
+            .iter()
+            .chain(&dot_globs)
+            .cloned()
+            .map(|form| (form, Some("ask"))),
+    );
     // The core judges them so: deny, ask by the rule of the hidden glob,
     // and neither.
     for (form, wanted) in &cases {
@@ -1901,9 +1909,11 @@ async fn every_form_the_core_refuses_is_denied_offline_and_no_other() {
         );
         let is_in_steps = in_steps.contains(form);
         assert_eq!(verdict.rule == "own_directory", is_in_steps, "core: {form}");
+        let is_dot_glob = dot_globs.contains(form);
+        assert_eq!(verdict.rule == "dot_globs", is_dot_glob, "core: {form}");
         assert_eq!(
             verdict.rule == "hidden_glob",
-            *wanted == Some("ask") && !is_in_steps,
+            *wanted == Some("ask") && !is_in_steps && !is_dot_glob,
             "core: {form}"
         );
     }
@@ -1945,7 +1955,7 @@ async fn every_form_the_core_refuses_is_denied_offline_and_no_other() {
                     checker.kind
                 );
                 if wanted == Some("ask") {
-                    let rule = if in_steps.contains(&form) {
+                    let rule = if in_steps.contains(&form) || dot_globs.contains(&form) {
                         "mimir_unreachable"
                     } else {
                         "hidden_glob"
