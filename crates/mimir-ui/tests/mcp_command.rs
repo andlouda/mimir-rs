@@ -163,3 +163,33 @@ fn a_client_of_an_older_revision_is_served_too() {
     // since what a client may do in each pane (23 December 2026).
     assert_eq!(tools.len(), 49);
 }
+
+/// Finding Q14 of the sixth review: a name in the environment that is none
+/// of an instance is refused in the language of the user, with the rule for
+/// names. Before, the English words of the core's own error reached them.
+#[test]
+fn a_name_that_is_no_instance_is_refused_in_the_language_of_the_user() {
+    let runtime = tempfile::tempdir().unwrap();
+    for (language, locale) in [("de_DE.UTF-8", "de"), ("en_US.UTF-8", "en")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_mimir"))
+            .arg("mcp")
+            .env_clear()
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .env("LANG", language)
+            .env(mimir_core::instance::VARIABLE, "../x")
+            .stdin(Stdio::null())
+            .output()
+            .expect("the program starts");
+        assert_eq!(output.status.code(), Some(2), "{locale}");
+        let said = String::from_utf8(output.stderr).unwrap();
+        let wanted = mimir_ui::text("cli.not_an_instance_name", locale)
+            .replace("%{variable}", mimir_core::instance::VARIABLE)
+            .replace("%{most}", &mimir_core::instance::MAX_NAME.to_string());
+        assert!(!wanted.contains("%{") && wanted.len() > 40, "{wanted}");
+        assert_eq!(said.trim_end(), format!("mimir: {wanted}"), "{locale}");
+    }
+    // The other reason, which no command line can bring about.
+    let words = |locale| mimir_ui::text("cli.instance_already_fixed", locale);
+    assert!(words("en").contains("another instance"));
+    assert_ne!(words("de"), words("en"));
+}

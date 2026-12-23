@@ -42,8 +42,8 @@ use mimir_ui::session_list::{self, Hosts, KeepAt, TakeOver};
 use mimir_ui::settings_entries::{self, SettingsEntries};
 use mimir_ui::settings_page::SettingsInfo;
 use mimir_ui::startup::{
-    choose_render_path, parse_arguments, tmux_socket, Command, Graphics, Persistence, RenderPath,
-    Settings,
+    self, choose_render_path, parse_arguments, tmux_socket, Command, Graphics, Persistence,
+    RenderPath, Settings,
 };
 use mimir_ui::terminal;
 use mimir_ui::test_interface::answer;
@@ -114,10 +114,8 @@ fn main() -> ExitCode {
     // Which Mimir this is, before anything asks for a path: everything it
     // keeps, binds and starts carries the name from here on.
     if let Err(error) = instance::use_instance(options.instance.clone()) {
-        eprintln!(
-            "mimir: {}",
-            t!("cli.cannot_start", reason = error.to_string())
-        );
+        let reason = startup::instance_already_fixed(&error);
+        eprintln!("mimir: {}", t!("cli.cannot_start", reason = reason));
         return ExitCode::FAILURE;
     }
 
@@ -817,11 +815,13 @@ fn serve_agent(named: Option<Instance>) -> ExitCode {
     let instance = match named.map_or_else(|| Instance::of_pane(variable), Ok) {
         Ok(instance) => instance,
         Err(error) => {
-            eprintln!("mimir: {}: {error}", instance::VARIABLE);
+            eprintln!("mimir: {}", startup::not_an_instance_name(&error));
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    if instance::use_instance(instance).is_err() {
+    if let Err(error) = instance::use_instance(instance) {
+        let reason = startup::instance_already_fixed(&error);
+        eprintln!("mimir: {}", t!("cli.cannot_start", reason = reason));
         return ExitCode::FAILURE;
     }
     let connect = || match mimir_core::mcp::socket_path(|name| std::env::var(name).ok()) {

@@ -30,6 +30,8 @@ cli.help: "Usage: mimir [options]\n       mimir mcp [--instance NAME]\n\n  --ins
 cli.wrong_argument: "wrong argument: %{argument}"
 cli.no_software_driver: "software rendering was asked for, but its driver is missing (Debian package mesa-vulkan-drivers)"
 cli.cannot_start: "cannot start: %{reason}"
+cli.not_an_instance_name: "%{variable} names no instance: the name has 1 to %{most} characters of a-z, 0-9 and single dashes, begins with a letter, does not end with a dash and has none of the parts record, vault and install."
+cli.instance_already_fixed: "This process already works as another instance."
 cli.no_window: "cannot open a window: %{reason}"
 notice.faulty_gpu: "This GPU draws wrongly while scrolling, and the software driver is missing (Debian package mesa-vulkan-drivers)."
 notice.settings_invalid: "The settings file was not used: %{reason}"
