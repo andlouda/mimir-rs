@@ -11,7 +11,7 @@ use std::time::Duration;
 use mimir_core::instance::Instance;
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 use mimir_proto::ssh::{SshLogin, SshProfile, SshPurpose};
-use mimir_proto::{ErrorCode, Request, Response, SecretText, VaultStatus};
+use mimir_proto::{ErrorCode, RecordLevel, Request, Response, SecretText, VaultStatus};
 use mimir_ui::places::{listen_for_hooks, listen_for_logins, places, Paths, Running};
 use tokio::time::timeout;
 
@@ -275,6 +275,7 @@ async fn copied_profiles_wait_for_the_user_and_their_source_stays_as_it_is() {
         clipboard_write: true,
         hooks: true,
         hooks_check: true,
+        hooks_record: RecordLevel::Prompts,
         secret_source: Some("keyring".to_owned()),
         ..SshProfile::default()
     };
@@ -300,6 +301,20 @@ async fn copied_profiles_wait_for_the_user_and_their_source_stays_as_it_is() {
         ),
         "{refused:?}"
     );
+    // A second one, which records nothing.
+    let quiet = SshProfile {
+        name: "Quiet box".to_owned(),
+        host: "10.0.0.6".to_owned(),
+        user: "dev".to_owned(),
+        purpose: Some(SshPurpose::AgentHost),
+        hooks_record: RecordLevel::Off,
+        ..SshProfile::default()
+    };
+    let quiet = Request::SaveProfile {
+        profile: Box::new(quiet),
+    };
+    let quiet = ask(&own, quiet).await;
+    assert!(matches!(quiet, Response::ProfileSaved { .. }), "{quiet:?}");
     let before = user.everything(is_productions);
 
     let other = user.start(&dev);
@@ -307,7 +322,7 @@ async fn copied_profiles_wait_for_the_user_and_their_source_stays_as_it_is() {
     assert_eq!(
         copied,
         Response::ProfilesImported {
-            added: 1,
+            added: 2,
             known: 0,
             skipped: 0
         }
@@ -315,7 +330,8 @@ async fn copied_profiles_wait_for_the_user_and_their_source_stays_as_it_is() {
     let Response::Profiles { profiles, .. } = ask(&other, Request::ListProfiles {}).await else {
         panic!("no list");
     };
-    let [copy] = profiles.as_slice() else {
+    // In the order of what they are called.
+    let [copy, quiet] = profiles.as_slice() else {
         panic!("{profiles:?}");
     };
     // The way to the host came along; nothing that leads to a secret or
@@ -328,22 +344,33 @@ async fn copied_profiles_wait_for_the_user_and_their_source_stays_as_it_is() {
     assert_eq!(copy.secret_source, None);
     assert_eq!(copy.login, SshLogin::Configured);
     assert!(!copy.hooks);
+    // Nor what the other instance set up on the host: "checking on" was
+    // copied, and would have been confirmed for one that set up nothing
+    // (finding Q15 of the sixth review). Nothing recorded stays nothing.
+    assert!(!copy.hooks_check);
+    assert_eq!(copy.hooks_record, RecordLevel::Actions);
+    assert_eq!(quiet.hooks_record, RecordLevel::Off);
     // Without a vault an entry counts as it is stored, except one that
     // waits: this one does, and says so on the disk for the next start.
     let waiting = user.everything(|path| {
         path.parent()
             .is_some_and(|parent| parent.ends_with("mimir-rs-dev/awaits_confirmation"))
     });
-    assert_eq!(waiting.len(), 1);
-    let note = String::from_utf8_lossy(&waiting.values().next().unwrap().0).into_owned();
-    assert!(note.contains(&copy.id), "{note}");
+    assert_eq!(waiting.len(), 2);
+    let notes: Vec<String> = waiting
+        .values()
+        .map(|(content, ..)| String::from_utf8_lossy(content).into_owned())
+        .collect();
+    for id in [&copy.id, &quiet.id] {
+        assert!(notes.iter().any(|note| note.contains(id)), "{notes:?}");
+    }
 
     // Asked again nothing is doubled, and the source was only read.
     assert_eq!(
         ask(&other, Request::CopyProductionProfiles {}).await,
         Response::ProfilesImported {
             added: 0,
-            known: 1,
+            known: 2,
             skipped: 0
         }
     );
