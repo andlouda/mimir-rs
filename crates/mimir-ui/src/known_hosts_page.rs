@@ -40,7 +40,7 @@ use gpui::{
     FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle,
     SharedString, Stateful, Subscription, Window,
 };
-use mimir_proto::ssh::{HostKeyFingerprint, KnownHostKey};
+use mimir_proto::ssh::{HostKeyFingerprint, KnownHostKey, KnownHostsCheck};
 use mimir_proto::PaneId;
 use rust_i18n::t;
 
@@ -108,6 +108,10 @@ pub fn init(cx: &mut App) {
 pub struct Known {
     /// Where Mimir's own file is or would be.
     pub own_file: Option<String>,
+    /// Whether it is as Mimir left it.
+    pub own_check: KnownHostsCheck,
+    /// The digest of what was read, for the user's word that it is right.
+    pub own_digest: Option<String>,
     pub own: Vec<KnownHostKey>,
     /// Lines of it Mimir reads no key from.
     pub other_lines: u32,
@@ -148,6 +152,9 @@ pub enum KnownHostsEvent {
         sent: HostKeyFingerprint,
         typed: String,
     },
+    /// The user looked at Mimir's own file and says that it is right as
+    /// the page shows it: the digest of what was shown.
+    ConfirmRequested(String),
     /// The user wants this command in the clipboard.
     CommandCopied(String),
     /// No old entry is left: the user wants the host of this pane connected
@@ -200,6 +207,8 @@ enum Stop {
     /// The action at the old entry in this row.
     Old(usize),
     Connect,
+    /// "Right as it stands" at Mimir's own file.
+    Confirm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +219,7 @@ enum Act {
     Remove(usize),
     Copy(usize),
     Connect,
+    Confirm,
 }
 
 /// The page "Known hosts". See the module documentation.
@@ -392,6 +402,17 @@ impl KnownHostsPage {
                 });
                 if let Some(command) = command {
                     cx.emit(KnownHostsEvent::CommandCopied(command));
+                }
+            }
+            Act::Confirm => {
+                self.focus_stop(Stop::Again, window, cx);
+                self.problem = None;
+                let digest = self
+                    .known
+                    .as_ref()
+                    .and_then(|known| known.own_digest.clone());
+                if let Some(digest) = digest {
+                    cx.emit(KnownHostsEvent::ConfirmRequested(digest));
                 }
             }
             Act::Connect => {
@@ -715,7 +736,12 @@ impl KnownHostsPage {
 
     /// The keys of Mimir's own file, and apart from them what the other
     /// files say.
-    fn known_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
+    fn known_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(known) = self.known.clone() else {
             let reading = said(t!("known_hosts.reading").into_owned())
                 .debug_selector(|| "known-hosts-reading".into());
@@ -745,6 +771,31 @@ impl KnownHostsPage {
             let lines = said(t!("known_hosts.other_lines", count = known.other_lines).into_owned())
                 .debug_selector(|| "known-hosts-other-lines".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(lines));
+        }
+        // What is not as Mimir left it, below the keys it is about: the
+        // user reads them, then says whether they are right.
+        let differs = match known.own_check {
+            KnownHostsCheck::AsSealed => None,
+            KnownHostsCheck::Differs => Some((t!("known_hosts.own_differs"), true)),
+            KnownHostsCheck::NotSealed => Some((t!("known_hosts.own_not_sealed"), true)),
+            KnownHostsCheck::NotChecked => Some((t!("known_hosts.own_not_checked"), false)),
+        };
+        if let Some((words, can_confirm)) = differs {
+            let words = said(words.into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "known-hosts-own-differs".into());
+            self.push(blocks, block().mt(m(PAD)).child(words));
+            if can_confirm && known.own_digest.is_some() {
+                let confirm = self.button(
+                    (Stop::Confirm, Act::Confirm),
+                    "known-hosts-own-confirm".into(),
+                    t!("known_hosts.own_confirm").into_owned(),
+                    Tone::Plain,
+                    window,
+                    cx,
+                );
+                self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(confirm));
+            }
         }
 
         let section = page::section(t!("known_hosts.others_title").into_owned());
@@ -847,7 +898,7 @@ impl Render for KnownHostsPage {
             self.push(&mut blocks, block().mb(m(PAD)).child(problem));
         }
         self.changed_blocks(&mut blocks, window, cx);
-        self.known_blocks(&mut blocks);
+        self.known_blocks(&mut blocks, window, cx);
         let note = said(t!("known_hosts.no_ai").into_owned());
         self.push(&mut blocks, block().mt(m(2. * PAD)).child(note));
         self.settle_keyboard(window, cx);

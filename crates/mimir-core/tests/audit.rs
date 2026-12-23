@@ -109,6 +109,7 @@ fn read_done(time: u64) -> ReadEntry {
         allowed_by: None,
         named: false,
         check: None,
+        host_key: None,
         local_port: None,
         remote_port: None,
         ssh_key: None,
@@ -504,6 +505,7 @@ fn what_is_read_back_is_what_was_written() {
                     allowed_by: None,
                     named: false,
                     check: None,
+                    host_key: None,
                     local_port: None,
                     remote_port: None,
                     ssh_key: None,
@@ -523,6 +525,7 @@ fn what_is_read_back_is_what_was_written() {
                     allowed_by: None,
                     named: false,
                     check: None,
+                    host_key: None,
                     local_port: None,
                     remote_port: None,
                     ssh_key: None,
@@ -542,6 +545,7 @@ fn what_is_read_back_is_what_was_written() {
                     allowed_by: None,
                     named: false,
                     check: None,
+                    host_key: None,
                     local_port: None,
                     remote_port: None,
                     ssh_key: None,
@@ -2481,6 +2485,67 @@ fn a_removed_host_key_is_the_users_entry_and_names_its_profile() {
         ..removed
     };
     assert!(setup.log.record(&by_client).is_err());
+}
+
+/// Finding P11 of the fifth review: the entry of a removed host key says
+/// which host, which line and both fingerprints, and an entry of before,
+/// with the profile alone, still reads. Nothing that has not its one form is
+/// written.
+///
+/// Before, the log said that some key of some host of a profile went.
+#[test]
+fn a_removed_host_key_names_the_host_the_line_and_both_fingerprints() {
+    use mimir_core::audit::HostKeyDetails;
+    let setup = setup();
+    let profile = "0123456789abcdef0123456789abcdef";
+    let key = HostKeyDetails {
+        host: "[build.example]:2222".to_owned(),
+        line: 7,
+        old: format!("SHA256:{}", "a".repeat(43)),
+        sent: format!("SHA256:{}", "b".repeat(43)),
+    };
+    setup
+        .log
+        .record_host_key(START, profile, &key, AuditOutcome::Allowed)
+        .unwrap();
+    setup
+        .log
+        .record_host_key(START + 1, profile, &key, AuditOutcome::Done)
+        .unwrap();
+    let recent = setup.log.recent(10).unwrap();
+    assert_eq!(recent.damaged, 0);
+    assert_eq!(recent.entries.len(), 2);
+    for entry in &recent.entries {
+        assert_eq!(entry.role, "user");
+        assert_eq!(entry.tool, "host_key_removed");
+        assert_eq!(entry.profile.as_deref(), Some(profile));
+        assert_eq!(entry.host_key.as_ref(), Some(&key));
+    }
+    assert_eq!(recent.entries[0].outcome, ReadOutcome::Allowed);
+    assert_eq!(recent.entries[1].outcome, ReadOutcome::Done);
+
+    let odd = |change: fn(&mut HostKeyDetails)| {
+        let mut odd = key.clone();
+        change(&mut odd);
+        odd
+    };
+    for wrong in [
+        odd(|key| key.host = "a;b".to_owned()),
+        odd(|key| key.host = String::new()),
+        odd(|key| key.line = 0),
+        odd(|key| key.old = "SHA256:short".to_owned()),
+        odd(|key| key.sent = "x\ny".to_owned()),
+    ] {
+        let written = setup
+            .log
+            .record_host_key(START, profile, &wrong, AuditOutcome::Done);
+        assert!(written.is_err(), "{wrong:?}");
+    }
+    let nameless = setup
+        .log
+        .record_host_key(START, "no id", &key, AuditOutcome::Done);
+    assert!(nameless.is_err());
+    assert_eq!(setup.log.recent(10).unwrap().entries.len(), 2);
 }
 
 // A name given to a pane when it is opened (`docs/SPEC.md`, "Werkzeug für

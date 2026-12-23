@@ -522,6 +522,13 @@ pub enum ConnectFailure {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocked: Option<OnlyChosenBlocked>,
     },
+    /// The profile of the pane carries no seal that counts, so nobody can
+    /// say that it still leads where the user left it (`docs/SPEC.md`,
+    /// "Dein eigenes Verbinden mit einem Profil ohne gültiges Siegel"). A
+    /// question to the user in the pane, not an end: nothing was started,
+    /// and nothing is before the user has seen `way` and said yes
+    /// (`Request::ConnectUnconfirmed`).
+    UnconfirmedWay { way: Box<UnconfirmedWay> },
     /// Mimir did not give the password or passphrase the vault keeps for
     /// this login to `ssh` (`docs/SPEC.md`, "Gespeichertes Passwort oder
     /// Passphrase", "Host-Schlüssel"): the user's own SSH settings do not
@@ -534,6 +541,67 @@ pub enum ConnectFailure {
     },
     /// Something else: `ssh`'s own words in the pane are all there is.
     Other,
+}
+
+/// Where a profile without a seal that counts leads, for the question
+/// before its login ([`ConnectFailure::UnconfirmedWay`]). Read from a file
+/// anybody of the user's could have written: data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnconfirmedWay {
+    pub host: WayHop,
+    /// The jump host on the way there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<WayHop>,
+    /// Why the seal does not count.
+    pub why: crate::ProfileRestriction,
+    /// Whether Mimir's own file of known hosts, which `ssh` reads for this
+    /// login, is as Mimir left it: a key planted there keeps `ssh` from
+    /// asking about a host nobody knows.
+    pub known_hosts: KnownHostsCheck,
+}
+
+/// One host on a way: who logs in where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WayHop {
+    /// Empty where the profile names nobody.
+    pub user: String,
+    pub host: String,
+    pub port: u16,
+}
+
+impl std::fmt::Display for WayHop {
+    /// `user@host:port`, the port always.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.user.is_empty() {
+            write!(formatter, "{}@", self.user)?;
+        }
+        if self.host.contains(':') {
+            write!(formatter, "[{}]:{}", self.host, self.port)
+        } else {
+            write!(formatter, "{}:{}", self.host, self.port)
+        }
+    }
+}
+
+/// Mimir's own file of known hosts against the digest the vault keeps of it
+/// under a seal (`docs/SPEC.md`, "Seite 'Bekannte Hosts' und ein geänderter
+/// Host-Schlüssel").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnownHostsCheck {
+    /// As Mimir last wrote it or the user last confirmed it; also without
+    /// a vault, where nothing is sealed, and where there is no file and
+    /// never was one.
+    #[default]
+    AsSealed,
+    /// It says something else than what was sealed.
+    Differs,
+    /// It is there and was never sealed.
+    NotSealed,
+    /// The vault was not open in this run, or its seals do not read.
+    NotChecked,
 }
 
 /// What in the user's own SSH settings, as `ssh -G` prints them, keeps the

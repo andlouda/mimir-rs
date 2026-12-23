@@ -225,6 +225,10 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
             t!("connect_failure.other_keys", locale = locale),
             t!("connect_failure.todo_other_keys", locale = locale),
         ),
+        ConnectFailure::UnconfirmedWay { .. } => (
+            t!("connect_failure.unconfirmed_way", locale = locale),
+            t!("connect_failure.todo_unconfirmed_way", locale = locale),
+        ),
         ConnectFailure::SecretWithheld { jump, weakness } => (
             if *jump {
                 t!("connect_failure.secret_withheld_jump", locale = locale)

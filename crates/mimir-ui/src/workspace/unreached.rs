@@ -23,6 +23,38 @@ use super::Workspace;
 use crate::connect_failure::{words, ConnectFailureWords};
 use crate::{page, theme};
 
+/// The user's answer to what a pane asked before its login: a new pane logs
+/// in with it, or tests the login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoginAnswer {
+    /// Which keys the login may offer.
+    Keys(OtherKeysAnswer),
+    /// Yes to where the profile leads.
+    Way,
+}
+
+impl LoginAnswer {
+    /// What the core is told: `pane` is the one that asked.
+    pub(super) fn request(self, pane: PaneId, test: bool) -> Request {
+        let (columns, rows) = (super::FIRST_COLUMNS, super::FIRST_ROWS);
+        match self {
+            LoginAnswer::Keys(answer) => Request::AnswerOtherKeys {
+                pane,
+                answer,
+                test,
+                columns,
+                rows,
+            },
+            LoginAnswer::Way => Request::ConnectUnconfirmed {
+                pane,
+                test,
+                columns,
+                rows,
+            },
+        }
+    }
+}
+
 impl Workspace {
     /// The words for a pane whose connection was not made, in the language
     /// of the interface.
@@ -38,13 +70,14 @@ impl Workspace {
     }
 
     /// The line in the pane, if its connection was not made. Not while
-    /// the pane asks about the other keys of the SSH settings: the
-    /// question says it all, and the line comes when it was cancelled.
+    /// the pane asks about its way or about the other keys of the SSH
+    /// settings: the question says it all, and the line comes when it was
+    /// cancelled.
     pub(super) fn unreached_line(&self, pane: PaneId, cx: &App) -> Option<Stateful<Div>> {
         let asking = self
             .panes
             .get(&pane)
-            .is_some_and(|shown| shown.view.read(cx).keys_question().is_some());
+            .is_some_and(|shown| shown.view.read(cx).asks_before_login());
         if asking {
             return None;
         }
@@ -197,7 +230,37 @@ impl Workspace {
                 .detach();
             }
         }
-        if self.keys_tests.remove(&pane) || self.connection_tests.remove(&pane).is_some() {
+        self.log_in_answered(id, pane, LoginAnswer::Keys(answer), window, cx);
+    }
+
+    /// The user's answer in a pane to the question where its profile, whose
+    /// seal does not count, leads. "Cancel" leaves the pane as it is, with
+    /// Mimir's line; a yes opens a new pane of the same kind that connects
+    /// there.
+    pub(super) fn answer_way(
+        &mut self,
+        pane: PaneId,
+        connect: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.pane_profiles.get(&pane).cloned();
+        match id.filter(|_| connect) {
+            Some(id) => self.log_in_answered(id, pane, LoginAnswer::Way, window, cx),
+            None => cx.notify(),
+        }
+    }
+
+    /// A new pane of the kind that asked, with this answer.
+    fn log_in_answered(
+        &mut self,
+        id: String,
+        pane: PaneId,
+        answer: LoginAnswer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.login_tests.remove(&pane) || self.connection_tests.remove(&pane).is_some() {
             self.test_answered(id, Some((pane, answer)), window, cx);
         } else {
             self.connect_answered(id, None, Some((pane, answer)), window, cx);

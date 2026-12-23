@@ -164,11 +164,16 @@ pub const HOOK_ACTIONS: [&str; 6] = [
 /// entry names the profile of the host.
 pub const HOST_HOOK_ACTIONS: [&str; 2] =
     ["hooks_host_recommended_on", "hooks_host_recommended_off"];
-/// The word of the entry the core writes before the user removes an old host
-/// key from Mimir's own file of known hosts (`crate::known_hosts`;
-/// `docs/SPEC.md`, "Seite 'Bekannte Hosts'"). It belongs to the role
-/// [`USER`] alone, and the entry names the profile of the host: never the
-/// host, never a key.
+/// The word of the entries the core writes when the user removes an old
+/// host key from Mimir's own file of known hosts (`crate::known_hosts`;
+/// `docs/SPEC.md`, "Seite 'Bekannte Hosts'"): one before the write
+/// (`allowed`), one after it that says what came of it (`done`, or
+/// `refused` where the file could not be written). It belongs to the role
+/// [`USER`] alone. Since 23 December 2026 the entry names the host, the
+/// line and both fingerprints beside the profile
+/// ([`AuditLog::record_host_key`]; finding P11 of the fifth review): which
+/// key somebody stopped trusting is what the log is asked for. An entry of
+/// before has the profile alone.
 pub const HOST_KEY_ACTIONS: [&str; 1] = ["host_key_removed"];
 /// The words of the entries the window writes when the user set up or
 /// removed the checking hook of Mimir (`PreToolUse`, with the rules of
@@ -443,6 +448,33 @@ pub struct ReadEntry {
     pub outcome: ReadOutcome,
     /// What a check of the checking hook decided ([`HOOK_CHECK`] only).
     pub check: Option<ReadCheck>,
+    /// Which host key was removed ([`HOST_KEY_ACTIONS`] only).
+    pub host_key: Option<HostKeyDetails>,
+}
+
+/// Which old host key the user removed from Mimir's own file of known
+/// hosts, and for which new one. A host key is public; its fingerprint is
+/// what the user compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostKeyDetails {
+    /// The host as `ssh` looks it up (`crate::known_hosts::known_name`).
+    pub host: String,
+    /// The line of the file, counted from 1.
+    pub line: u32,
+    /// The fingerprint of the key that went, computed from the file.
+    pub old: String,
+    /// The fingerprint of the key the host sent.
+    pub sent: String,
+}
+
+impl HostKeyDetails {
+    /// Whether every part has its one form.
+    fn fit(&self) -> bool {
+        crate::known_hosts::known_name(&self.host).as_ref() == Some(&self.host)
+            && self.line > 0
+            && crate::other_keys::is_fingerprint(&self.old)
+            && crate::other_keys::is_fingerprint(&self.sent)
+    }
 }
 
 /// What a check decided, as read back: the tool, the decision and the
@@ -492,6 +524,61 @@ impl AuditLog {
         self.append(&mut state, line.as_bytes())
             .map_err(|_| AuditError)
     }
+}
+
+impl AuditLog {
+    /// Writes an entry about the removal of a host key
+    /// ([`HOST_KEY_ACTIONS`]) and brings it to the disk. Fails, and writes
+    /// nothing, if a part does not have its form.
+    pub fn record_host_key(
+        &self,
+        time: u64,
+        profile: &str,
+        key: &HostKeyDetails,
+        outcome: AuditOutcome,
+    ) -> Result<(), AuditError> {
+        let line = encode_host_key(time, profile, key, outcome).ok_or(AuditError)?;
+        let mut state = self.state();
+        self.append(&mut state, line.as_bytes())
+            .map_err(|_| AuditError)
+    }
+}
+
+/// The line of a removed host key, or nothing if it holds what the log does
+/// not take.
+fn encode_host_key(
+    time: u64,
+    profile: &str,
+    key: &HostKeyDetails,
+    outcome: AuditOutcome,
+) -> Option<String> {
+    if !is_profile_id(profile) || !key.fit() {
+        return None;
+    }
+    let host = serde_json::to_string(&key.host).ok()?;
+    let (outcome, code) = outcome_words(outcome)?;
+    let line = format!(
+        "{{\"time\":{time},\"role\":\"{USER}\",\"client\":\"{}\",\"tool\":\"{}\",\"profile\":\"{profile}\",\"host\":{host},\"line\":{},\"old\":\"{}\",\"sent\":\"{}\",\"outcome\":\"{outcome}\"{code}}}\n",
+        crate::access::WINDOW,
+        HOST_KEY_ACTIONS[0],
+        key.line,
+        key.old,
+        key.sent
+    );
+    (line.len() <= MAX_LINE_BYTES).then_some(line)
+}
+
+/// How an outcome stands in a line: its word, and the code of a refusal
+/// with its name.
+fn outcome_words(outcome: AuditOutcome) -> Option<(&'static str, String)> {
+    Some(match outcome {
+        AuditOutcome::Allowed => ("allowed", String::new()),
+        AuditOutcome::Done => ("done", String::new()),
+        AuditOutcome::Refused(code) => {
+            let word = wire_word(code)?;
+            ("refused", format!(r#","code":"{word}""#))
+        }
+    })
 }
 
 /// The line of a check, or nothing if it holds what the log does not take.
@@ -1033,14 +1120,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         None => String::new(),
     };
     let named = if entry.named { r#","named":true"# } else { "" };
-    let (outcome, code) = match entry.outcome {
-        AuditOutcome::Allowed => ("allowed", String::new()),
-        AuditOutcome::Done => ("done", String::new()),
-        AuditOutcome::Refused(code) => {
-            let word = wire_word(code)?;
-            ("refused", format!(r#","code":"{word}""#))
-        }
-    };
+    let (outcome, code) = outcome_words(entry.outcome)?;
     let mut line = format!(
         r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile}{key}{size}{local_port}{remote_port}{ssh_key}{address}{allowed_by}{named},"outcome":"{outcome}"{code}}}"#
     );
@@ -1169,6 +1249,32 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         }
         _ => return None,
     };
+    // The four parts of a removed host key stand beside that word of the
+    // user's alone, all of them or, in an entry of before, none.
+    let host_key = match (
+        fields.remove("host"),
+        fields.remove("line"),
+        fields.remove("old"),
+        fields.remove("sent"),
+    ) {
+        (None, None, None, None) => None,
+        (
+            Some(Value::String(host)),
+            Some(line),
+            Some(Value::String(old)),
+            Some(Value::String(sent)),
+        ) if role == USER && HOST_KEY_ACTIONS.contains(&tool.as_str()) => {
+            let line = u32::try_from(line.as_u64()?).ok()?;
+            let details = HostKeyDetails {
+                host,
+                line,
+                old,
+                sent,
+            };
+            Some(details).filter(HostKeyDetails::fit).map(Some)?
+        }
+        _ => return None,
+    };
     let outcome = fields.remove("outcome")?;
     let code = fields.remove("code");
     if !fields.is_empty() {
@@ -1198,6 +1304,7 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         named,
         outcome,
         check,
+        host_key,
     })
 }
 

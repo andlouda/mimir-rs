@@ -52,6 +52,7 @@ use crate::remote_hooks::{
     MAX_SOCKET_PATH as MAX_HOOK_SOCKET_PATH, SETTINGS_FILE,
 };
 use crate::sessions_on_host::parse_session_details;
+use crate::spawn;
 use crate::ssh_keys::RuntimeDir;
 use crate::tmux::{check_session, ServerGate, Tmux, TmuxCommand, TmuxError};
 use mimir_proto::ssh::{
@@ -420,13 +421,26 @@ fi
 if [ -n "$modes" ]; then printf 'termios'; printf ' %s' $modes; printf '\n'; else echo 'termios?'; fi"#;
 /// Where the process `$1` works, as the system of the host says it.
 const WORKING_DIRECTORY: &str = r#"exec readlink -- "/proc/$1/cwd""#;
+/// What every script begins with that asks Git on a host: without Git it
+/// says that the host lacks it (45), and `g` is Git with everything off
+/// that the configuration of a repository could start, as on this machine
+/// (`crate::host::git_in` says what and why). No option a very old Git
+/// would refuse: those are variables, which it does not read.
+macro_rules! git_on_host {
+    () => {
+        "command -v git >/dev/null 2>&1 || exit 45; GIT_TERMINAL_PROMPT=0; GIT_OPTIONAL_LOCKS=0; GIT_NO_LAZY_FETCH=1; GIT_ALLOW_PROTOCOL=none; LC_ALL=C; export GIT_TERMINAL_PROMPT GIT_OPTIONAL_LOCKS GIT_NO_LAZY_FETCH GIT_ALLOW_PROTOCOL LC_ALL; unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; g() { git --no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null \"$@\"; }; "
+    };
+}
 /// The remote `origin` of the repository in the directory `$1`, which is an
 /// absolute path that was checked to be plain text: Git is given it as the
 /// value of `-C`, never as part of a script. Without Git the script says
 /// that the host lacks it (45); Git itself says no (2, 128) for a
 /// directory without that remote or outside a repository. It never asks a
 /// question.
-const REMOTE_ORIGIN: &str = r##"command -v git >/dev/null 2>&1 || exit 45; GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT; unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; exec git -C "$1" remote get-url origin 2>/dev/null"##;
+const REMOTE_ORIGIN: &str = concat!(
+    git_on_host!(),
+    r##"g -C "$1" remote get-url origin 2>/dev/null"##
+);
 /// Where in Git the directory `$1` is, in the lines `crate::git_head::head_in`
 /// reads: `main` or `worktree <name>`, then `branch <name>` or
 /// `detached <commit>`. The directory is an absolute path that was checked
@@ -436,7 +450,10 @@ const REMOTE_ORIGIN: &str = r##"command -v git >/dev/null 2>&1 || exit 45; GIT_T
 /// printed for a directory outside a repository or without a commit to
 /// stand on, and both lines only once both are known. Without Git the
 /// script says that the host lacks it (45). It never asks a question.
-const GIT_HEAD: &str = r##"command -v git >/dev/null 2>&1 || exit 45; GIT_TERMINAL_PROMPT=0; LC_ALL=C; export GIT_TERMINAL_PROMPT LC_ALL; unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; data=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || exit 0; if head=$(git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null); then at="branch $head"; elif head=$(git -C "$1" rev-parse -q --verify --short HEAD 2>/dev/null); then at="detached $head"; else exit 0; fi; if [ -f "$data/commondir" ]; then printf 'worktree %s\n' "${data##*/}"; else echo main; fi; printf '%s\n' "$at""##;
+const GIT_HEAD: &str = concat!(
+    git_on_host!(),
+    r##"data=$(g -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || exit 0; if head=$(g -C "$1" symbolic-ref -q --short HEAD 2>/dev/null); then at="branch $head"; elif head=$(g -C "$1" rev-parse -q --verify --short HEAD 2>/dev/null); then at="detached $head"; else exit 0; fi; if [ -f "$data/commondir" ]; then printf 'worktree %s\n' "${data##*/}"; else echo main; fi; printf '%s\n' "$at""##
+);
 /// The top of the worktree the directory `$1` is in, as `git rev-parse
 /// --show-toplevel` prints it: one line with an absolute path, read by
 /// `crate::git_head::top_in`. The directory is an absolute path that was
@@ -444,7 +461,10 @@ const GIT_HEAD: &str = r##"command -v git >/dev/null 2>&1 || exit 45; GIT_TERMIN
 /// part of a script. Git says no (128) for a directory in no worktree.
 /// Without Git the script says that the host lacks it (45). It never asks
 /// a question.
-const GIT_TOP: &str = r##"command -v git >/dev/null 2>&1 || exit 45; GIT_TERMINAL_PROMPT=0; LC_ALL=C; export GIT_TERMINAL_PROMPT LC_ALL; unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; exec git -C "$1" rev-parse --show-toplevel 2>/dev/null"##;
+const GIT_TOP: &str = concat!(
+    git_on_host!(),
+    r##"g -C "$1" rev-parse --show-toplevel 2>/dev/null"##
+);
 /// Lists the regular files of a directory below the home. The words are
 /// the names of the path, one below the other. Each of them is looked at
 /// before it is entered: a name that is a link, or no directory, leads
@@ -597,7 +617,7 @@ impl SshClient {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut child = ssh.spawn().ok()?;
+        let mut child = spawn::start_blocking(&mut ssh).ok()?;
         let until = Instant::now() + CHECK_PATIENCE;
         let status = loop {
             match child.try_wait() {
@@ -1100,7 +1120,7 @@ impl SshHost {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         matches!(
-            timeout(CHECK_PATIENCE, ssh.status()).await,
+            timeout(CHECK_PATIENCE, spawn::status(&mut ssh)).await,
             Ok(Ok(status)) if status.success()
         )
     }
@@ -1229,7 +1249,10 @@ impl SshHost {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let output = timeout(CHECK_PATIENCE, ssh.output()).await.ok()?.ok()?;
+        let output = timeout(CHECK_PATIENCE, spawn::output(&mut ssh))
+            .await
+            .ok()?
+            .ok()?;
         if !output.status.success() {
             return None;
         }
@@ -1623,7 +1646,7 @@ impl SshHost {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         matches!(
-            timeout(CHECK_PATIENCE, ssh.status()).await,
+            timeout(CHECK_PATIENCE, spawn::status(&mut ssh)).await,
             Ok(Ok(status)) if status.success()
         )
     }
@@ -1950,7 +1973,7 @@ impl SshHost {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let Ok(mut holder) = ssh.spawn() else {
+        let Ok(mut holder) = spawn::start(&mut ssh) else {
             return 0;
         };
         let Some(mut stdout) = holder.stdout.take() else {
@@ -2093,7 +2116,10 @@ impl SshHost {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let printed = timeout(CHECK_PATIENCE, ssh.output()).await.ok()?.ok()?;
+        let printed = timeout(CHECK_PATIENCE, spawn::output(&mut ssh))
+            .await
+            .ok()?
+            .ok()?;
         if !printed.status.success() {
             return None;
         }
@@ -2130,7 +2156,7 @@ impl SshHost {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let read_back = match timeout(CHECK_PATIENCE, ssh.output()).await {
+        let read_back = match timeout(CHECK_PATIENCE, spawn::output(&mut ssh)).await {
             Ok(Ok(printed)) if printed.status.success() => String::from_utf8(printed.stdout).ok(),
             _ => None,
         };
@@ -2465,7 +2491,7 @@ impl SshHost {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         matches!(
-            timeout(CHECK_PATIENCE, ssh.status()).await,
+            timeout(CHECK_PATIENCE, spawn::status(&mut ssh)).await,
             Ok(Ok(status)) if status.success()
         )
     }
@@ -2674,8 +2700,7 @@ impl SshHost {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let mut child = ssh
-            .spawn()
+        let mut child = spawn::start(&mut ssh)
             .map_err(|failure| HostError::Spawn(format!("cannot start ssh: {failure}")))?;
         let stdin = child.stdin.take();
         let mut stdout = child.stdout.take().expect("stdout is a pipe");
@@ -3302,7 +3327,10 @@ async fn dump_by(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let printed = timeout(CHECK_PATIENCE, ssh.output()).await.ok()?.ok()?;
+    let printed = timeout(CHECK_PATIENCE, spawn::output(&mut ssh))
+        .await
+        .ok()?
+        .ok()?;
     if !printed.status.success() {
         return None;
     }
@@ -4860,6 +4888,27 @@ mod tests {
             READ_END,
         ] {
             assert!(!script.contains(['\n', '!']), "{script}");
+        }
+    }
+
+    /// Finding P10, for a host: every script that asks Git asks it with the
+    /// programs of a repository's configuration off, and no other way.
+    #[test]
+    fn git_on_a_host_is_asked_with_everything_off_that_a_repository_could_start() {
+        for script in [REMOTE_ORIGIN, GIT_HEAD, GIT_TOP] {
+            let asked = script.strip_prefix(git_on_host!()).expect(script);
+            assert!(asked.contains("g -C \"$1\""), "{script}");
+            assert!(!asked.contains("git -C"), "{script}");
+        }
+        for off in [
+            "--no-pager",
+            "-c core.fsmonitor=false",
+            "-c core.hooksPath=/dev/null",
+            "GIT_NO_LAZY_FETCH=1",
+            "GIT_ALLOW_PROTOCOL=none",
+            "GIT_OPTIONAL_LOCKS=0",
+        ] {
+            assert!(git_on_host!().contains(off), "{off}");
         }
     }
 

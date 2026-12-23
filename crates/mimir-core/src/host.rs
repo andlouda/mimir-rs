@@ -41,6 +41,7 @@ use crate::pane::{Backend, Closing};
 use crate::pane_mark::PaneMark;
 use crate::pty::{ProcessNumber, Pty, PtyCommand, PtyError, PtyEvent, PtySize};
 use crate::remote_hooks::{HookSender, HostSettings};
+use crate::spawn;
 use crate::tmux::{check_session, ServerGate, Tmux, TmuxCommand, TmuxError};
 
 /// How long tmux gets to answer a question about its sessions.
@@ -785,7 +786,7 @@ impl Host for LocalHost {
                 .stderr(Stdio::null())
                 .kill_on_drop(true);
             let resume = matches!(
-                timeout(TMUX_PATIENCE, tmux.status()).await,
+                timeout(TMUX_PATIENCE, spawn::status(&mut tmux)).await,
                 Ok(Ok(status)) if status.success()
             );
             Capabilities {
@@ -817,7 +818,7 @@ impl Host for LocalHost {
     fn sessions(&self) -> Answer<'_, Vec<String>> {
         Box::pin(async move {
             let mut tmux = self.tmux(&["list-sessions", "-F", "#{session_name}"]);
-            let output = match timeout(TMUX_PATIENCE, tmux.output()).await {
+            let output = match timeout(TMUX_PATIENCE, spawn::output(&mut tmux)).await {
                 Ok(Ok(output)) if output.status.success() => output,
                 // No server, no tmux: no sessions.
                 _ => return Vec::new(),
@@ -845,7 +846,7 @@ impl Host for LocalHost {
             tmux.stdout(Stdio::null());
             // tmux says no when the session or the server is not there:
             // then it is gone already, which is what was asked for.
-            match timeout(TMUX_PATIENCE, tmux.status()).await {
+            match timeout(TMUX_PATIENCE, spawn::status(&mut tmux)).await {
                 Ok(_) => Ok(()),
                 Err(_) => Err(HostError::Spawn("tmux did not answer in time".to_owned())),
             }
@@ -862,7 +863,7 @@ impl Host for LocalHost {
             // like it. Of its panes the first one is the one Mimir made.
             let target = format!("={session}:");
             let mut tmux = self.tmux(&["list-panes", "-s", "-t", &target, "-F", "#{pane_pid}"]);
-            match timeout(TMUX_PATIENCE, tmux.output()).await {
+            match timeout(TMUX_PATIENCE, spawn::output(&mut tmux)).await {
                 Ok(Ok(output)) if output.status.success() => Ok(process_number(&output.stdout)),
                 // tmux says no when the session or the server is not
                 // there, and without tmux there is neither.
@@ -883,8 +884,7 @@ impl Host for LocalHost {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .kill_on_drop(true);
-            let mut child = ps
-                .spawn()
+            let mut child = spawn::start(&mut ps)
                 .map_err(|failure| HostError::Spawn(format!("cannot start ps: {failure}")))?;
             let Some(mut stdout) = child.stdout.take() else {
                 return Err(HostError::Spawn("ps has no output to read".to_owned()));
@@ -957,7 +957,7 @@ impl Host for LocalHost {
                 "-F",
                 "#{session_name}|#{session_created}|#{pane_pid}|#{session_attached}",
             ]);
-            let output = match timeout(TMUX_PATIENCE, tmux.output()).await {
+            let output = match timeout(TMUX_PATIENCE, spawn::output(&mut tmux)).await {
                 Ok(Ok(output)) => output,
                 Ok(Err(_)) => return Err(HostError::NotSupported("say more about its sessions")),
                 Err(_) => return Err(HostError::Spawn("tmux did not answer in time".to_owned())),
@@ -1007,62 +1007,11 @@ impl Host for LocalHost {
             let Some(directory) = directory_text(directory.as_bytes()) else {
                 return Ok(None);
             };
-            let mut git = tokio::process::Command::new("git");
-            git.arg("-C")
-                .arg(&directory)
-                .args(["remote", "get-url", "origin"])
-                // The same words whatever language the user reads, and no
-                // question on a terminal that is not there.
-                .env("LC_ALL", "C")
-                .env("GIT_TERMINAL_PROMPT", "0")
-                // Where Git looks is the directory, not what Mimir's own
-                // environment says.
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .env_remove("GIT_COMMON_DIR")
-                .env_remove("GIT_INDEX_FILE")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .kill_on_drop(true);
-            let mut child = match git.spawn() {
-                Ok(child) => child,
-                // Without Git there is no remote to tell.
-                Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(failure) => {
-                    return Err(HostError::Spawn(format!("cannot start git: {failure}")))
-                }
-            };
-            let Some(mut stdout) = child.stdout.take() else {
-                return Err(HostError::Spawn("git has no output to read".to_owned()));
-            };
-            let reading = async {
-                let mut told = Vec::new();
-                // One byte more than a remote has says that there is more.
-                let limit = crate::forge::MAX_REMOTE_BYTES as u64 + 2;
-                let _ = (&mut stdout).take(limit).read_to_end(&mut told).await;
-                let ended = if told.len() > crate::forge::MAX_REMOTE_BYTES + 1 {
-                    None
-                } else {
-                    Some(child.wait().await)
-                };
-                (told, ended)
-            };
-            let Ok((told, ended)) = timeout(REMOTE_PATIENCE, reading).await else {
-                // It is not left running behind the answer.
-                let _ = child.kill().await;
-                return Err(HostError::Spawn("git did not answer in time".to_owned()));
-            };
-            match ended {
-                // More than a remote: it is none.
-                None => {
-                    let _ = child.kill().await;
-                    Ok(None)
-                }
-                // No repository, no such remote: no remote.
-                Some(Ok(status)) if status.success() => Ok(remote_text(&told)),
-                Some(_) => Ok(None),
-            }
+            // A remote and the line break after it; more is no remote.
+            let most = crate::forge::MAX_REMOTE_BYTES + 1;
+            let told = git_said_within(&directory, &["remote", "get-url", "origin"], most).await?;
+            // No Git, no repository, no such remote: no remote.
+            Ok(told.as_deref().and_then(remote_text))
         })
     }
 
@@ -1166,18 +1115,47 @@ async fn git_said(directory: &str, arguments: &[&str]) -> Result<Option<Vec<u8>>
     git_said_within(directory, arguments, crate::git_head::MAX_HEAD_BYTES).await
 }
 
-/// [`git_said`], taking up to `most` bytes of what Git prints.
-async fn git_said_within(
-    directory: &str,
-    arguments: &[&str],
-    most: usize,
-) -> Result<Option<Vec<u8>>, HostError> {
+/// Git, asked about a directory: the one way Mimir starts it on this
+/// machine (`docs/SPEC.md`, "Wie Mimir Programme startet"; the scripts for
+/// a host say the same, `crate::ssh`).
+///
+/// The directory may hold a repository of somebody else's, whose own
+/// configuration can name programs. None of them may start for a question
+/// of Mimir's:
+///
+/// - `core.fsmonitor` (a program asked for changed files), `core.hooksPath`
+///   and the pager are switched off on the command line, which wins over
+///   the configuration of the repository.
+/// - Nothing is fetched: in a partial clone Git asks the remote for an
+///   object that is missing, and the remote of a repository can name a
+///   program (`remote.<name>.uploadpack`, `core.sshCommand`, `ext::`).
+///   `GIT_NO_LAZY_FETCH` says so to a Git from 2.45 on; for an older one
+///   `GIT_ALLOW_PROTOCOL` names no protocol there is, which wins over
+///   every `protocol.*.allow` of a configuration.
+/// - Nothing is written (`GIT_OPTIONAL_LOCKS`, as `--no-optional-locks`,
+///   which a Git before 2.15 would not take as an option), and nothing is
+///   asked.
+///
+/// The questions themselves are `remote get-url`, `rev-parse` and
+/// `symbolic-ref`: they read the configuration and the references. None
+/// of them reads the index, filters or shows a file, signs, or merges, so
+/// no `filter.*`, `diff.*`, `gpg.*` or `merge.*` of a repository is used,
+/// and an alias never stands in the place of a command Git has.
+fn git_in(directory: &str, arguments: &[&str]) -> tokio::process::Command {
     let mut git = tokio::process::Command::new("git");
-    git.arg("-C")
+    git.args(["--no-pager", "-c", "core.fsmonitor=false"])
+        .args(["-c", "core.hooksPath=/dev/null", "-C"])
         .arg(directory)
         .args(arguments)
+        // The same words whatever language the user reads, and no question
+        // on a terminal that is not there.
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "none")
+        // Where Git looks is the directory, not what Mimir's own
+        // environment says.
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
@@ -1186,7 +1164,17 @@ async fn git_said_within(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let mut child = match git.spawn() {
+    git
+}
+
+/// [`git_said`], taking up to `most` bytes of what Git prints.
+async fn git_said_within(
+    directory: &str,
+    arguments: &[&str],
+    most: usize,
+) -> Result<Option<Vec<u8>>, HostError> {
+    let mut git = git_in(directory, arguments);
+    let mut child = match spawn::start(&mut git) {
         Ok(child) => child,
         Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(failure) => return Err(HostError::Spawn(format!("cannot start git: {failure}"))),
@@ -1710,6 +1698,47 @@ fn read_end_below(home: &Path, names: &[String], most: u64) -> Result<Option<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Finding P10: a repository's own configuration starts no program for
+    /// a question of Mimir's. Every question goes through [`git_in`].
+    ///
+    /// Fails on the old code, whose Git took the configuration of the
+    /// repository as it stood; and by mutation without any one of them.
+    #[test]
+    fn git_is_asked_with_everything_off_that_a_repository_could_start() {
+        let git = git_in("/srv/project", &["rev-parse", "--show-toplevel"]);
+        let git = git.as_std();
+        let words: Vec<&str> = git.get_args().filter_map(|word| word.to_str()).collect();
+        assert_eq!(
+            words,
+            [
+                "--no-pager",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-C",
+                "/srv/project",
+                "rev-parse",
+                "--show-toplevel",
+            ]
+        );
+        for (name, value) in [
+            ("GIT_OPTIONAL_LOCKS", "0"),
+            ("GIT_NO_LAZY_FETCH", "1"),
+            ("GIT_ALLOW_PROTOCOL", "none"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+        ] {
+            assert!(
+                git.get_envs()
+                    .any(|(set, to)| set == name && to == Some(std::ffi::OsStr::new(value))),
+                "{name}"
+            );
+        }
+        let source = include_str!("host.rs");
+        let code = &source[..source.find("#[cfg(test)]\nmod tests").expect("the tests")];
+        assert_eq!(code.matches("Command::new(\"git\")").count(), 1);
+    }
 
     /// A line of `/proc/<process>/stat` with name, group and foreground
     /// group of the terminal.

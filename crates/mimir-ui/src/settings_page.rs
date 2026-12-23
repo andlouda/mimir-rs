@@ -270,6 +270,9 @@ pub enum PlaceKind {
     /// one lies beside the record, in its place): no secret, the second
     /// witness of `mimir_core::vault_marker`.
     VaultMarker,
+    /// The note that a vault ended here, beside the entries (a second one
+    /// lies beside the record, in its place): no secret.
+    VaultEnded,
     /// The approval rules of AI access, one entry each.
     ApprovalRules,
     /// The user's own dangerous patterns of the checking hook, one entry
@@ -319,7 +322,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 36] = [
+    pub const ALL: [PlaceKind; 37] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -344,6 +347,7 @@ impl PlaceKind {
         PlaceKind::TakenOver,
         PlaceKind::Device,
         PlaceKind::VaultMarker,
+        PlaceKind::VaultEnded,
         PlaceKind::ApprovalRules,
         PlaceKind::DangerPatterns,
         PlaceKind::DeveloperMode,
@@ -372,6 +376,7 @@ impl PlaceKind {
             | PlaceKind::ClaudeSettings
             | PlaceKind::Device
             | PlaceKind::VaultMarker
+            | PlaceKind::VaultEnded
             | PlaceKind::TakenOver
             | PlaceKind::NotTakenOver => Reach::File,
             PlaceKind::Profiles
@@ -475,6 +480,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::TakenOver => "settings.place_taken_over",
         PlaceKind::Device => "settings.place_device",
         PlaceKind::VaultMarker => "settings.place_vault_marker",
+        PlaceKind::VaultEnded => "settings.place_vault_ended",
         PlaceKind::ApprovalRules => "settings.place_approval_rules",
         PlaceKind::DangerPatterns => "settings.place_danger_patterns",
         PlaceKind::DeveloperMode => "settings.place_developer_mode",

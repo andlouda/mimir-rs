@@ -716,6 +716,7 @@ fn no_client_touches_the_known_hosts_or_a_changed_host_key() {
             sent: print,
             typed: String::new(),
         }),
+        triggers::known_hosts_event(&KnownHostsEvent::ConfirmRequested(String::new())),
     ];
     for id in host_keys {
         assert!(

@@ -54,6 +54,7 @@ fn entry(
     outcome: LogOutcome,
 ) -> LogRow {
     LogRow {
+        host_key: None,
         time,
         role: "mcp".to_owned(),
         client: client.to_owned(),

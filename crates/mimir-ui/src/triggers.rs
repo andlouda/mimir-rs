@@ -589,6 +589,10 @@ const ALL: &[Trigger] = &[
     // user's alone (docs/SPEC.md, "Nur der gewählte Schlüssel"); no AI
     // client chooses which keys a login may offer.
     entry("event:TerminalViewEvent.KeysAnswered", SSH_KEYS),
+    // The yes to where a profile without a seal that counts leads: the
+    // user's alone (docs/SPEC.md, "Dein eigenes Verbinden mit einem Profil
+    // ohne gültiges Siegel").
+    entry("event:TerminalViewEvent.WayAnswered", RIGHTS),
     // "Understood" under the line that names the key that got in.
     entry("click:logged-in.dismiss", HAND),
     entry("event:SshPageEvent.MakeVaultKeyRequested", SSH_KEYS),
@@ -847,6 +851,7 @@ const ALL: &[Trigger] = &[
     entry("event:KnownHostsEvent.Closed", LEAVE_PAGE),
     entry("event:KnownHostsEvent.RefreshRequested", HOST_KEYS),
     entry("event:KnownHostsEvent.RemoveRequested", HOST_KEYS),
+    entry("event:KnownHostsEvent.ConfirmRequested", HOST_KEYS),
     entry("event:KnownHostsEvent.CommandCopied", CLIPBOARD),
     // "Connect again": the login of the profile in a new pane, where `ssh`
     // asks the user about the new key.
@@ -1205,6 +1210,9 @@ pub fn terminal_event(event: &TerminalViewEvent) -> &'static str {
         TerminalViewEvent::KeysAnswered { .. } => {
             on_list!("event:TerminalViewEvent.KeysAnswered")
         }
+        TerminalViewEvent::WayAnswered { .. } => {
+            on_list!("event:TerminalViewEvent.WayAnswered")
+        }
         TerminalViewEvent::Resize { .. } => on_list!("event:TerminalViewEvent.Resize"),
     }
 }
@@ -1312,6 +1320,9 @@ pub fn known_hosts_event(event: &KnownHostsEvent) -> &'static str {
         KnownHostsEvent::RefreshRequested => on_list!("event:KnownHostsEvent.RefreshRequested"),
         KnownHostsEvent::RemoveRequested { .. } => {
             on_list!("event:KnownHostsEvent.RemoveRequested")
+        }
+        KnownHostsEvent::ConfirmRequested(_) => {
+            on_list!("event:KnownHostsEvent.ConfirmRequested")
         }
         KnownHostsEvent::CommandCopied(_) => on_list!("event:KnownHostsEvent.CommandCopied"),
         KnownHostsEvent::ConnectRequested(_) => {

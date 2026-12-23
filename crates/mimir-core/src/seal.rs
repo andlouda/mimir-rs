@@ -97,9 +97,21 @@ pub const STRICT_NAME: &str = "mimir-seal-strict";
 pub const SESSION_KIND: &str = "open_session";
 /// The kind of the entries of the SSH profiles (`crate::profiles`).
 pub const PROFILE_KIND: &str = "ssh_profile";
+/// Whether the sealed part of a profile says that its hooks are to check:
+/// if they do not report then, that is worth showing, as it is what a
+/// planted "off" looks like (finding P12 of the fifth review).
+pub(crate) fn checks_without_reporting(content: &Value) -> bool {
+    content.get("hooks_check") == Some(&Value::Bool(true))
+}
+
 /// The kind of the user's own dangerous patterns (`crate::access`), whose
 /// seals keep their words so that a removal can be told from the user's.
 pub const PATTERN_KIND: &str = "danger_pattern";
+/// The kind of the seal over Mimir's own file of known hosts
+/// (`crate::host_keys`): there is no entry of it in the store, the seal
+/// keeps the digest of the file as Mimir last wrote it or the user last
+/// confirmed it (finding P8 of the fifth review).
+pub const KNOWN_HOSTS_KIND: &str = "known_hosts_file";
 /// What every seal is bound to, first in its message.
 const BOUND_TO: &[u8] = b"mimir entry seal 1";
 
@@ -121,8 +133,67 @@ pub const SESSION_NOT_SEALED: &[(&str, &str)] = &[(
 /// it logs in and with which key and secret, what it lets the host do (the
 /// clipboard, a local file carried as the shell's settings), and what its
 /// hooks check and record. The one list [`sealed_content`] reads; every
-/// other field is in [`PROFILE_NOT_SEALED`], with why.
+/// other field is in [`PROFILE_NOT_SEALED`], with why. Since 23 December
+/// 2026 (finding P12 of the fifth review) also the name, by which the user
+/// tells one host from another before connecting, and whether the hooks of
+/// the host report: a planted "off" takes Mimir away from the hook that
+/// checks there. A seal over the fields of before still counts for them
+/// ([`PROFILE_SEALED_EARLIER`], [`Cover`]).
 pub const PROFILE_SEALED: &[&str] = &[
+    "agent_host",
+    "agents",
+    "auth",
+    "clipboard_write",
+    "hooks",
+    "hooks_check",
+    "hooks_record",
+    "host",
+    "jump",
+    "key_path",
+    "login",
+    "name",
+    "other_keys",
+    "port",
+    "purpose",
+    "secret_source",
+    "shell",
+    "shell_settings",
+    "user",
+];
+/// The fields of an SSH profile outside its seal, each with why it grants
+/// nothing: the window changes them on its own (an offer declined) without
+/// the profile losing its seal.
+pub const PROFILE_NOT_SEALED: &[(&str, &str)] = &[
+    ("id", "the id is part of the message of every seal already"),
+    (
+        "tmux",
+        "whether the sessions are kept in tmux on the host: where they live, \
+         not who reaches them. The user sees which it is in the pane, and \
+         the next pane is as the switch says",
+    ),
+    (
+        "layout_on_host",
+        "whether the names of the panes are kept on the host: a wish nothing \
+         acts on yet. Whoever builds it seals it first, as it tells the \
+         host what the panes are called",
+    ),
+    (
+        "hooks_declined",
+        "whether the pane offers the hooks again: an offer, no right",
+    ),
+];
+/// The fields a profile's seal was made over until 22 December 2026. A
+/// seal of that form never holds now; it only lets the page "AI" say that
+/// the profile waits for a confirmation because the seal covers more
+/// since, and not because somebody changed it ([`Opened::holds_older`]).
+const PROFILE_SEALED_BEFORE: &[&str] = &["agents", "host", "jump", "port", "purpose", "user"];
+
+/// The fields a profile's seal was made over from 22 December 2026 until
+/// the name and `hooks` came to them the day after. Such a seal goes on
+/// counting for what it covers ([`Cover::Earlier`]); what it does not cover
+/// is read restrictively where a use needs it (`crate::profiles`), until
+/// the user saves the sealed part of the profile or confirms it.
+const PROFILE_SEALED_EARLIER: &[&str] = &[
     "agent_host",
     "agents",
     "auth",
@@ -141,38 +212,16 @@ pub const PROFILE_SEALED: &[&str] = &[
     "shell_settings",
     "user",
 ];
-/// The fields of an SSH profile outside its seal, each with why it grants
-/// nothing: the window changes them on its own (an offer declined, the
-/// hooks reported once they are set up) without the profile losing its
-/// seal.
-pub const PROFILE_NOT_SEALED: &[(&str, &str)] = &[
-    ("id", "the id is part of the message of every seal already"),
-    ("name", "what the user calls the profile: a label"),
-    (
-        "tmux",
-        "whether the sessions are kept in tmux on the host: where they live, \
-         not who reaches them",
-    ),
-    (
-        "layout_on_host",
-        "whether the names of the panes are kept on the host: what the host \
-         keeps for the user, no right of anybody's",
-    ),
-    (
-        "hooks",
-        "whether the hooks of the host report to Mimir: what they report is \
-         data, and the switch opens no way to a secret or a right",
-    ),
-    (
-        "hooks_declined",
-        "whether the pane offers the hooks again: an offer, no right",
-    ),
-];
-/// The fields a profile's seal was made over until 22 December 2026. A
-/// seal of that form never holds now; it only lets the page "AI" say that
-/// the profile waits for a confirmation because the seal covers more
-/// since, and not because somebody changed it ([`Opened::holds_older`]).
-const PROFILE_SEALED_BEFORE: &[&str] = &["agents", "host", "jump", "port", "purpose", "user"];
+
+/// How much of what a seal covers today the seal of an entry was made over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cover {
+    /// All of it.
+    Whole,
+    /// A profile sealed before its name and the switch of its hooks were
+    /// part of the seal: everything but those two.
+    Earlier,
+}
 
 /// The fields of an entry of this kind its seal is made over; `None`: the
 /// whole value.
@@ -192,9 +241,16 @@ fn sealed_fields(kind: &str) -> Option<&'static [&'static str]> {
 /// settings, of which only the time without use of the vault is sealed,
 /// so that a sealed choice whose entry is gone or changed is still known
 /// and the strictest of what is known holds (`crate::vault_lock`; finding
-/// N9 of the fourth review).
+/// N9 of the fourth review), and the digest of Mimir's file of known
+/// hosts, which is kept nowhere else.
 fn keeps_content(kind: &str) -> bool {
-    kind == PATTERN_KIND || kind == SESSION_KIND || kind == crate::vault_lock::SETTING_KIND
+    [
+        PATTERN_KIND,
+        SESSION_KIND,
+        crate::vault_lock::SETTING_KIND,
+        KNOWN_HOSTS_KIND,
+    ]
+    .contains(&kind)
 }
 /// The version of the index as it is written. Another is not read.
 const INDEX_VERSION: u32 = 1;
@@ -212,6 +268,11 @@ pub enum SealState {
     /// entries are not protected against changes from outside.
     #[default]
     NoVault,
+    /// There is no vault any more, or what waits for the user's word since
+    /// one ended cannot be read: an entry that gives a right counts only
+    /// for this run, once the user wrote or confirmed it in it. Every start
+    /// asks again (finding P9 of the fifth review).
+    AfterVault,
     /// The vault is locked: no seal can be checked, and nothing counts as
     /// sealed until it is opened.
     Locked,
@@ -237,9 +298,9 @@ impl SealState {
         matches!(self, Self::Locked | Self::Gone | Self::Unreadable)
     }
 
-    /// Whether stored entries count as they are, without a seal.
+    /// Whether there is no vault, so that no entry carries a seal.
     pub fn unsealed(self) -> bool {
-        self == Self::NoVault
+        matches!(self, Self::NoVault | Self::AfterVault)
     }
 }
 
@@ -567,15 +628,36 @@ impl fmt::Debug for Opened {
 
 impl Opened {
     /// Whether this content of the entry `id` of `kind` carries the seal
-    /// the index holds for it, compared in constant time.
+    /// the index holds for it.
     pub fn holds(&self, kind: &str, id: &str, content: &Value) -> bool {
+        self.cover(kind, id, content).is_some()
+    }
+
+    /// How much of this content the seal the index holds for the entry
+    /// covers; `None` if it does not fit, or there is none. Compared in
+    /// constant time.
+    pub fn cover(&self, kind: &str, id: &str, content: &Value) -> Option<Cover> {
+        if self.fits(kind, id, &sealed_content(kind, content)) {
+            Some(Cover::Whole)
+        } else if kind == PROFILE_KIND
+            && self.fits(kind, id, &picked(PROFILE_SEALED_EARLIER, content))
+        {
+            Some(Cover::Earlier)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the seal the index holds for the entry was made over exactly
+    /// this.
+    fn fits(&self, kind: &str, id: &str, sealed: &Value) -> bool {
         let Some(record) = self.index.seals.get(&(kind.to_owned(), id.to_owned())) else {
             return false;
         };
         let Some(kept) = decode_mac(&record.mac) else {
             return false;
         };
-        let made = mac(&self.key, kind, id, &sealed_content(kind, content));
+        let made = mac(&self.key, kind, id, sealed);
         bool::from(made.as_slice().ct_eq(kept.as_slice()))
     }
 
@@ -584,17 +666,7 @@ impl Opened {
     /// ([`PROFILE_SEALED_BEFORE`]). Such a seal grants nothing: it only
     /// tells the page "AI" why a profile waits for a confirmation.
     pub fn holds_older(&self, kind: &str, id: &str, content: &Value) -> bool {
-        if kind != PROFILE_KIND {
-            return false;
-        }
-        let Some(record) = self.index.seals.get(&(kind.to_owned(), id.to_owned())) else {
-            return false;
-        };
-        let Some(kept) = decode_mac(&record.mac) else {
-            return false;
-        };
-        let made = mac(&self.key, kind, id, &picked(PROFILE_SEALED_BEFORE, content));
-        bool::from(made.as_slice().ct_eq(kept.as_slice()))
+        kind == PROFILE_KIND && self.fits(kind, id, &picked(PROFILE_SEALED_BEFORE, content))
     }
 
     /// Whether the index holds a seal for this entry at all.
@@ -658,11 +730,11 @@ impl Opened {
 pub enum Reading {
     /// No vault: entries count as stored.
     Unsealed,
-    /// No vault any more, by the user's word (it was deleted in the window,
-    /// or a missing one was said to be gone): entries count as stored, but
-    /// for those that counted for nothing at that moment; they wait for the
-    /// user's confirmation since
-    /// ([`Seals::hold`]; finding N6 of the fourth review).
+    /// No vault, and entries wait for the user's confirmation: those with a
+    /// note of their own ([`Seals::hold`]; finding N6 of the fourth review),
+    /// and, once a vault ended here or the notes do not read, every one
+    /// that gives a right until the user's word in this run
+    /// ([`HeldEntries`]; finding P9 of the fifth review).
     Held(Arc<HeldEntries>),
     /// The restrictive reading: nothing counts as sealed, for this reason.
     Withheld(SealState),
@@ -674,12 +746,13 @@ impl Reading {
     /// Whether this value of the entry `id` of `kind` counts under this
     /// reading: without a vault always, while the seals cannot be checked
     /// never, with the vault open only if it carries its seal.
-    fn counts(&self, kind: &str, id: &str, value: &Value) -> bool {
+    /// With how much of it the seal vouches for.
+    fn cover(&self, kind: &str, id: &str, value: &Value) -> Option<Cover> {
         match self {
-            Reading::Unsealed => true,
-            Reading::Held(held) => !held.has(kind, id),
-            Reading::Withheld(_) => false,
-            Reading::Open(opened) => opened.holds(kind, id, value),
+            Reading::Unsealed => Some(Cover::Whole),
+            Reading::Held(held) => held.counts(kind, id, value).then_some(Cover::Whole),
+            Reading::Withheld(_) => None,
+            Reading::Open(opened) => opened.cover(kind, id, value),
         }
     }
 
@@ -699,14 +772,14 @@ impl Reading {
         let Some(value) = entry.value else {
             return Ok(None);
         };
-        let counts = self.counts(kind, &entry.id, &value);
+        let cover = self.cover(kind, &entry.id, &value);
         Ok(Some(Verified {
             kind: kind.to_owned(),
             id: entry.id,
             modified: entry.modified,
             device: entry.device,
             value,
-            counts,
+            cover,
         }))
     }
 
@@ -720,14 +793,14 @@ impl Reading {
             .into_iter()
             .filter_map(|entry| {
                 let value = entry.value?;
-                let counts = self.counts(kind, &entry.id, &value);
+                let cover = self.cover(kind, &entry.id, &value);
                 Some(Verified {
                     kind: kind.to_owned(),
                     id: entry.id,
                     modified: entry.modified,
                     device: entry.device,
                     value,
-                    counts,
+                    cover,
                 })
             })
             .collect())
@@ -736,10 +809,15 @@ impl Reading {
 
 /// One entry of the store as it was read once, and whether it counts under
 /// the reading of the seals it was read with: its seal was checked over
-/// exactly [`Verified::value`], and everything used of the entry is parsed
-/// from that value ([`Verified::parse`]). Only [`Reading::entry`] and
-/// [`Reading::entries`] make one, so that a check and a use can never read
-/// the disk twice (finding M1 of the third review of 22 December 2026).
+/// exactly the value in it, and everything used of the entry is parsed from
+/// that value. Only [`Reading::entry`] and [`Reading::entries`] make one, so
+/// that a check and a use can never read the disk twice (finding M1 of the
+/// third review of 22 December 2026).
+///
+/// The value leaves it by two doors, and which one a reader took stands in
+/// its code (finding P13 of the fifth review): [`Verified::counted`] gives
+/// it only where it counts, for a use; [`Verified::shown_only`] always, to
+/// show it to the user, compare it, or read it restrictively.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Verified {
     kind: String,
@@ -747,7 +825,7 @@ pub struct Verified {
     modified: u64,
     device: String,
     value: Value,
-    counts: bool,
+    cover: Option<Cover>,
 }
 
 impl Verified {
@@ -771,19 +849,38 @@ impl Verified {
         &self.device
     }
 
-    /// The value as it was read: data, from a file anybody of the user's
-    /// could have written.
-    pub fn value(&self) -> &Value {
+    /// Whether it counts: no vault, or its seal fits what was read.
+    pub fn counts(&self) -> bool {
+        self.cover.is_some()
+    }
+
+    /// Whether its seal covers only the fields of before
+    /// ([`Cover::Earlier`]).
+    pub fn covered_in_part(&self) -> bool {
+        self.cover == Some(Cover::Earlier)
+    }
+
+    /// The value for a use: `None` where it does not count.
+    pub fn counted(&self) -> Option<&Value> {
+        self.counts().then_some(&self.value)
+    }
+
+    /// The value for a use as a `T`: `None` where it does not count or is
+    /// none.
+    pub fn counted_as<T: DeserializeOwned>(&self) -> Option<T> {
+        serde_json::from_value(self.counted()?.clone()).ok()
+    }
+
+    /// The value whether it counts or not, for what grants nothing by it:
+    /// to show it to the user, to compare it, to read it restrictively.
+    /// Data from a file anybody of the user's could have written. Never for
+    /// a right: that is [`Verified::counted`].
+    pub fn shown_only(&self) -> &Value {
         &self.value
     }
 
-    /// Whether it counts: no vault, or its seal fits [`Verified::value`].
-    pub fn counts(&self) -> bool {
-        self.counts
-    }
-
-    /// The value as a `T`; `None` if it is none.
-    pub fn parse<T: DeserializeOwned>(&self) -> Option<T> {
+    /// [`Verified::shown_only`] as a `T`; `None` if it is none.
+    pub fn shown_as<T: DeserializeOwned>(&self) -> Option<T> {
         serde_json::from_value(self.value.clone()).ok()
     }
 }
@@ -884,24 +981,70 @@ struct Inner {
 }
 
 /// The rights entries that wait for the user's confirmation without a vault
-/// ([`Reading::Held`]), each with its note in the store
-/// ([`HELD_KIND`]), so that a restart does not release them.
+/// ([`Reading::Held`]).
+///
+/// Two things make an entry wait:
+///
+/// - **A note in the store** ([`HELD_KIND`]), for an entry copied from
+///   another instance of Mimir and for one that counted for nothing when a
+///   vault ended, so that a restart does not release it.
+/// - **A vault that ended** ([`HeldEntries::run`]). Notes are files of the
+///   user's like the entries they speak of: whoever plants an entry can
+///   remove its note. So once a vault ended here, no entry that gives a
+///   right counts at a start; each counts for the run in which the user
+///   wrote or confirmed it, with the content it had then, which is kept in
+///   memory alone. The same holds where the notes do not read: what waits
+///   is not known then, so everything does (finding P9 of the fifth
+///   review). Who never had a vault keeps every entry as it is stored.
 #[derive(Debug, Default, Clone)]
 pub struct HeldEntries {
     /// Kind and id of each, and the id of its note.
     notes: BTreeMap<(String, String), String>,
     store: Option<Arc<Store>>,
+    /// Set once a vault ended: what the user said yes to in this run, by
+    /// kind and id, with the part a seal would be made over.
+    run: Option<BTreeMap<(String, String), Value>>,
 }
 
 impl HeldEntries {
-    /// Whether this entry waits.
+    /// Whether nothing waits, whatever is stored.
+    fn is_empty(&self) -> bool {
+        self.notes.is_empty() && self.run.is_none()
+    }
+
+    /// Whether this entry waits by a note of its own.
     pub fn has(&self, kind: &str, id: &str) -> bool {
         self.notes.contains_key(&(kind.to_owned(), id.to_owned()))
+    }
+
+    /// Whether this value of the entry counts without a vault.
+    fn counts(&self, kind: &str, id: &str, value: &Value) -> bool {
+        match &self.run {
+            Some(said) if GRANTING_KINDS.contains(&kind) => {
+                said.get(&(kind.to_owned(), id.to_owned())) == Some(&sealed_content(kind, value))
+            }
+            _ => !self.has(kind, id),
+        }
     }
 }
 
 /// The kind of the notes of [`HeldEntries`], one entry each.
 pub const HELD_KIND: &str = "awaits_confirmation";
+
+/// The one note that is about no entry: a vault ended here
+/// ([`HeldEntries::run`]). Its second witness lies beside the markers of the
+/// vault (`crate::vault_marker::VaultMarkers::leave_ended`).
+const ENDED_NOTE: (&str, &str) = ("vault", "ended");
+
+/// What of the stored entries counted, and what did not, right before a
+/// vault ends ([`Seals::before_end`]).
+#[derive(Debug, Default)]
+pub struct BeforeEnd {
+    /// Kind and id of the entries that counted for nothing.
+    waiting: Vec<(String, String)>,
+    /// Kind, id and sealed part of those that counted.
+    counting: Vec<(String, String, Value)>,
+}
 
 /// The value of a note: which entry waits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -980,7 +1123,9 @@ impl Seals {
     /// What can be said of the seals right now.
     pub fn state(&self) -> SealState {
         match self.reading() {
-            Reading::Unsealed | Reading::Held(_) => SealState::NoVault,
+            Reading::Unsealed => SealState::NoVault,
+            Reading::Held(held) if held.run.is_none() => SealState::NoVault,
+            Reading::Held(_) => SealState::AfterVault,
             Reading::Withheld(state) => state,
             Reading::Open(_) => SealState::Open {
                 rollback_checked: self
@@ -1008,7 +1153,7 @@ impl Seals {
                     Reading::Withheld(SealState::Gone)
                 } else {
                     let held = lock(&inner.held).clone();
-                    if held.notes.is_empty() {
+                    if held.is_empty() {
                         Reading::Unsealed
                     } else {
                         Reading::Held(held)
@@ -1142,42 +1287,100 @@ impl Seals {
     }
 
     /// Reads which entries wait for a confirmation without a vault, at the
-    /// start of the core.
-    pub fn load_held(&self, store: &Arc<Store>) {
+    /// start of the core. `ended`: the second witness says that a vault
+    /// ended here (`crate::vault_marker::VaultMarkers::ended`).
+    ///
+    /// Notes that cannot be listed, or one that does not read, leave it
+    /// open what waits: then nothing that gives a right counts until the
+    /// user confirms it, never everything (finding P9 of the fifth review).
+    pub fn load_held(&self, store: &Arc<Store>, ended: bool) {
         let Some(inner) = self.inner.as_ref() else {
             return;
         };
-        let Ok(listing) = store.list::<HeldNote>(HELD_KIND) else {
-            return;
+        let (mut notes, unread) = match store.list::<HeldNote>(HELD_KIND) {
+            Ok(listing) => {
+                let notes: BTreeMap<(String, String), String> = listing
+                    .live()
+                    .filter_map(|entry| {
+                        let note = entry.value.clone()?;
+                        Some(((note.kind, note.entry), entry.id.clone()))
+                    })
+                    .collect();
+                (notes, !listing.damaged.is_empty())
+            }
+            Err(_) => (BTreeMap::new(), true),
         };
-        let notes = listing
-            .live()
-            .filter_map(|entry| {
-                let note = entry.value.clone()?;
-                Some(((note.kind, note.entry), entry.id.clone()))
-            })
-            .collect();
+        let (kind, entry) = ENDED_NOTE;
+        let noted = notes.remove(&(kind.to_owned(), entry.to_owned())).is_some();
         *lock(&inner.held) = Arc::new(HeldEntries {
             notes,
             store: Some(Arc::clone(store)),
+            run: (noted || unread || ended).then(BTreeMap::new),
         });
     }
 
-    /// The entries that give a right as they stand in the store and do not
-    /// count under the seals right now: while a vault is locked or missing
-    /// every one of them. `None` if they cannot be listed. For
-    /// [`Seals::hold`], asked before a vault ends.
-    pub fn not_counting(&self, store: &Store) -> Option<Vec<(String, String)>> {
+    /// What counts of the entries that give a right, and what does not,
+    /// asked right before a vault ends: while it is locked or missing none
+    /// counts. `None` if they cannot be listed.
+    pub fn before_end(&self, store: &Store) -> Option<BeforeEnd> {
         let reading = self.reading();
-        let mut found = Vec::new();
+        let mut found = BeforeEnd::default();
         for kind in GRANTING_KINDS {
             for read in reading.entries(store, kind).ok()? {
-                if !read.counts() {
-                    found.push(((*kind).to_owned(), read.id().to_owned()));
+                let (kind, id) = ((*kind).to_owned(), read.id().to_owned());
+                match read.counted() {
+                    Some(value) => {
+                        let content = sealed_content(&kind, value);
+                        found.counting.push((kind, id, content));
+                    }
+                    None => found.waiting.push((kind, id)),
                 }
             }
         }
         Some(found)
+    }
+
+    /// Notes that a vault ends here: from the next start on, no entry that
+    /// gives a right counts before the user's word in that run. Written
+    /// before the vault goes; while there is one, the note says nothing.
+    /// `false` if it could not be kept.
+    pub fn note_end(&self, store: &Arc<Store>) -> bool {
+        if self.inner.is_none() {
+            return true;
+        }
+        let (kind, entry) = ENDED_NOTE;
+        let note = HeldNote {
+            kind: kind.to_owned(),
+            entry: entry.to_owned(),
+        };
+        let there = store.list::<HeldNote>(HELD_KIND).is_ok_and(|listing| {
+            listing
+                .entries
+                .iter()
+                .any(|kept| kept.deleted.is_none() && kept.value.as_ref() == Some(&note))
+        });
+        there || Store::new_id().is_ok_and(|id| store.put(HELD_KIND, &id, &note).is_ok())
+    }
+
+    /// The vault ends: what counted until now goes on counting in this run,
+    /// as it stood, and everything else waits for the user's confirmation.
+    /// `false` if a note for the next run could not be kept.
+    pub fn end_with(&self, store: &Arc<Store>, before: BeforeEnd) -> bool {
+        let Some(inner) = self.inner.as_ref() else {
+            return true;
+        };
+        let kept = self.hold(store, before.waiting);
+        let mut held = lock(&inner.held);
+        let mut after = HeldEntries::clone(&held);
+        after.run = Some(
+            before
+                .counting
+                .into_iter()
+                .map(|(kind, id, content)| ((kind, id), content))
+                .collect(),
+        );
+        *held = Arc::new(after);
+        kept
     }
 
     /// Whether an entry can be made to wait ([`Seals::hold`]): there is a
@@ -1199,6 +1402,11 @@ impl Seals {
         more.store = Some(Arc::clone(store));
         let mut kept = true;
         for (kind, entry) in entries {
+            // What the user said yes to in this run is not said of what
+            // comes under the same id now.
+            if let Some(said) = more.run.as_mut() {
+                said.remove(&(kind.clone(), entry.clone()));
+            }
             if more.has(&kind, &entry) {
                 continue;
             }
@@ -1211,25 +1419,37 @@ impl Seals {
         kept
     }
 
-    /// The user confirmed this entry in the window, or it is gone by the
-    /// user's hand: it waits no longer. `false` if its note stays.
-    fn release_held(&self, kind: &str, id: &str) -> bool {
+    /// The user confirmed or wrote this content of the entry in the window,
+    /// or (`None`) the entry is gone by the user's hand: it waits no longer.
+    /// `false` if its note stays.
+    fn release_held(&self, kind: &str, id: &str, content: Option<&Value>) -> bool {
         let Some(inner) = self.inner.as_ref() else {
             return true;
         };
         let mut held = lock(&inner.held);
         let place = (kind.to_owned(), id.to_owned());
-        let Some(note) = held.notes.get(&place).cloned() else {
+        let note = held.notes.get(&place).cloned();
+        if note.is_none() && held.run.is_none() {
             return true;
-        };
-        if let Some(store) = held.store.as_ref().filter(|_| !note.is_empty()) {
-            if store.delete(HELD_KIND, &note).is_err() {
+        }
+        if let Some((store, note)) = held
+            .store
+            .as_ref()
+            .zip(note.as_ref().filter(|note| !note.is_empty()))
+        {
+            if store.delete(HELD_KIND, note).is_err() {
                 return false;
             }
         }
-        let mut fewer = HeldEntries::clone(&held);
-        fewer.notes.remove(&place);
-        *held = Arc::new(fewer);
+        let mut after = HeldEntries::clone(&held);
+        after.notes.remove(&place);
+        if let Some(said) = after.run.as_mut() {
+            match content {
+                Some(content) => said.insert(place, sealed_content(kind, content)),
+                None => said.remove(&place),
+            };
+        }
+        *held = Arc::new(after);
         true
     }
 
@@ -1320,7 +1540,7 @@ impl Seals {
     pub fn seal_written(&self, kind: &str, id: &str, content: &Value) -> bool {
         // With a vault the seal is the user's word; a note of a time
         // without one that still waits goes with it.
-        self.seal(kind, id, content, true) && self.release_held(kind, id)
+        self.seal(kind, id, content, true) && self.release_held(kind, id, Some(content))
     }
 
     /// Seals this content of the entry `id` of `kind`.
@@ -1331,7 +1551,7 @@ impl Seals {
         match self.reading() {
             Reading::Open(_) => {}
             // Without a vault nothing is sealed; what waited is released.
-            Reading::Held(_) => return self.release_held(kind, id),
+            Reading::Held(_) => return self.release_held(kind, id, Some(content)),
             Reading::Unsealed | Reading::Withheld(_) => return false,
         }
         self.change(inner, |opened| {
@@ -1361,7 +1581,7 @@ impl Seals {
         };
         match self.reading() {
             Reading::Unsealed => true,
-            Reading::Held(_) => self.release_held(kind, id),
+            Reading::Held(_) => self.release_held(kind, id, None),
             Reading::Withheld(_) => false,
             Reading::Open(opened) => {
                 if !opened.has_seal(kind, id) {
@@ -1433,9 +1653,17 @@ impl Seals {
             return;
         }
         match self.reading() {
+            Reading::Unsealed => {}
             // An entry that waits goes on waiting: a write of the window is
-            // no word for all it says.
-            Reading::Unsealed | Reading::Held(_) => {}
+            // no word for all it says. Once a vault ended, a new entry and
+            // one that counted before the write count for this run, by the
+            // same rule as with a vault ([`decide`]).
+            Reading::Held(held) => {
+                let follows = !grants || before.is_none_or(|before| held.counts(kind, id, before));
+                if held.run.is_some() && follows {
+                    let _ = self.release_held(kind, id, Some(content));
+                }
+            }
             Reading::Open(opened) => match decide(&opened, kind, id, before, grants, user_edit) {
                 Decision::Seal { lineage } => {
                     let _ = self.seal(kind, id, content, lineage);
@@ -1632,7 +1860,7 @@ fn carried_over(key: &SealKey, remembered: &Remembered) -> Index {
 type Remembered = BTreeMap<&'static str, Vec<(String, Value)>>;
 
 fn remember(opened: &Opened) -> Remembered {
-    [PATTERN_KIND, SESSION_KIND]
+    [PATTERN_KIND, SESSION_KIND, KNOWN_HOSTS_KIND]
         .into_iter()
         .map(|kind| (kind, opened.kept(kind)))
         .collect()
@@ -1831,10 +2059,10 @@ fn random_key() -> Option<SealKey> {
 ///   profile, its session and whether it is isolated (where its shell
 ///   works grants nothing);
 /// - for an SSH profile the fields of [`PROFILE_SEALED`]: what it is for,
-///   where it leads, how it logs in, what it lets the host do and what its
-///   hooks check and record. What [`PROFILE_NOT_SEALED`] names (its name,
-///   tmux, the hooks reporting, an offer declined) can change without the
-///   profile losing its seal;
+///   what it is called, where it leads, how it logs in, what it lets the
+///   host do and what its hooks report, check and record. What
+///   [`PROFILE_NOT_SEALED`] names (tmux, an offer declined) can change
+///   without the profile losing its seal;
 /// - for every other kind the whole value.
 pub fn sealed_content(kind: &str, value: &Value) -> Value {
     match sealed_fields(kind) {
@@ -2275,9 +2503,10 @@ mod tests {
             "bb11bb11bb11bb11bb11bb11bb11bb11",
         );
         assert!(seals.seal_written(crate::access::RULE_KIND, sealed, &rule));
-        let waiting = seals.not_counting(&store).expect("listed");
-        assert_eq!(waiting.len(), 1, "{waiting:?}");
-        assert!(seals.hold(&store, waiting));
+        let before = seals.before_end(&store).expect("listed");
+        assert_eq!(before.waiting.len(), 1, "{before:?}");
+        assert!(seals.note_end(&store));
+        assert!(seals.end_with(&store, before));
         place.remove();
         seals.vault_ended();
 
@@ -2289,18 +2518,206 @@ mod tests {
                 .expect("there");
             read.counts()
         };
-        assert_eq!(seals.state(), SealState::NoVault);
-        assert!(counts(&seals, sealed));
+        assert_eq!(seals.state(), SealState::AfterVault);
+        assert!(counts(&seals, sealed), "for the rest of this run");
         assert!(!counts(&seals, planted));
-        // The next run reads the note.
+        // The next run reads the notes: nothing counts before the user's
+        // word (finding P9 of the fifth review; before, what had counted
+        // under the vault counted at every start).
         let next = Seals::new(MemorySeals::not_set_up());
-        next.load_held(&store);
+        next.load_held(&store, false);
         assert!(!counts(&next, planted));
-        // Confirmed in the window: it counts, and the note is gone.
+        assert!(!counts(&next, sealed));
+        // Confirmed in the window: it counts, and its own note is gone.
         assert!(next.seal_written(crate::access::RULE_KIND, planted, &rule));
         assert!(counts(&next, planted));
+        assert_eq!(store.list::<Value>(HELD_KIND).unwrap().live().count(), 1);
+        // Only as it was confirmed: changed by hand, it waits again.
+        let wider = serde_json::json!({"tool": "write_text"});
+        store
+            .put(crate::access::RULE_KIND, planted, &wider)
+            .unwrap();
+        assert!(!counts(&next, planted));
+    }
+
+    /// Finding P9 of the fifth review: whoever plants an entry can remove
+    /// the note that it waits, or make the notes unreadable. Neither
+    /// releases anything once a vault ended here; without the note of the
+    /// end its second witness says the same.
+    ///
+    /// On the old code each of the three let the planted rule count: a
+    /// note that is gone is no note, a damaged one was left out, and a
+    /// listing that failed was taken for "nothing waits".
+    #[test]
+    fn notes_that_are_gone_or_do_not_read_release_nothing() {
+        let rule = serde_json::json!({"tool": "focus_pane"});
+        let planted = "bb11bb11bb11bb11bb11bb11bb11bb11";
+        let held = |spoil: &dyn Fn(&std::path::Path), ended: bool| {
+            let directory = tempfile::tempdir().unwrap();
+            let store = Arc::new(Store::open(directory.path()).unwrap());
+            store.put(crate::access::RULE_KIND, planted, &rule).unwrap();
+            let seals = Seals::new(MemorySeals::open());
+            let before = seals.before_end(&store).unwrap();
+            assert!(seals.note_end(&store) && seals.end_with(&store, before));
+            spoil(&directory.path().join(HELD_KIND));
+            let next = Seals::new(MemorySeals::not_set_up());
+            next.load_held(&store, ended);
+            let read = next
+                .reading()
+                .entry(&store, crate::access::RULE_KIND, planted)
+                .unwrap()
+                .expect("there");
+            (next.state(), read.counts())
+        };
+        let files = |notes: &std::path::Path| -> Vec<std::path::PathBuf> {
+            std::fs::read_dir(notes)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect()
+        };
+        let expected = (SealState::AfterVault, false);
+        // Every note is damaged.
+        let damage = |notes: &std::path::Path| {
+            for file in files(notes) {
+                std::fs::write(file, b"{").unwrap();
+            }
+        };
+        assert_eq!(held(&damage, false), expected);
+        // The directory of the notes cannot be listed: a file stands there.
+        let replace = |notes: &std::path::Path| {
+            std::fs::remove_dir_all(notes).unwrap();
+            std::fs::write(notes, b"").unwrap();
+        };
+        assert_eq!(held(&replace, false), expected);
+        // Every note is gone; the second witness is there.
+        let remove = |notes: &std::path::Path| std::fs::remove_dir_all(notes).unwrap();
+        assert_eq!(held(&remove, true), expected);
+    }
+
+    /// Who never had a vault keeps today's behaviour: every entry counts as
+    /// it is stored, at every start, and only a copied one waits.
+    #[test]
+    fn without_a_vault_there_ever_was_entries_count_as_stored_at_every_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(directory.path()).unwrap());
+        let rule = serde_json::json!({"tool": "focus_pane"});
+        let (own, copied) = (
+            "aa11aa11aa11aa11aa11aa11aa11aa11",
+            "bb11bb11bb11bb11bb11bb11bb11bb11",
+        );
+        for id in [own, copied] {
+            store.put(crate::access::RULE_KIND, id, &rule).unwrap();
+        }
+        let counts = |seals: &Seals, id: &str| {
+            let reading = seals.reading();
+            let read = reading.entry(&store, crate::access::RULE_KIND, id);
+            read.unwrap().expect("there").counts()
+        };
+        let seals = Seals::new(MemorySeals::not_set_up());
+        seals.load_held(&store, false);
+        assert!(matches!(seals.reading(), Reading::Unsealed));
+        assert!(counts(&seals, own) && counts(&seals, copied));
+        let waits = vec![(crate::access::RULE_KIND.to_owned(), copied.to_owned())];
+        assert!(seals.hold(&store, waits));
+        let next = Seals::new(MemorySeals::not_set_up());
+        next.load_held(&store, false);
+        assert_eq!(next.state(), SealState::NoVault);
+        assert!(counts(&next, own) && !counts(&next, copied));
+        assert!(next.seal_written(crate::access::RULE_KIND, copied, &rule));
         assert!(matches!(next.reading(), Reading::Unsealed));
-        assert_eq!(store.list::<Value>(HELD_KIND).unwrap().live().count(), 0);
+    }
+
+    /// Once a vault ended, what the window writes counts for the run it was
+    /// written in: a new entry, and a change over one that counted. A
+    /// change over one that waits is no word for the rest of it.
+    #[test]
+    fn after_a_vault_ended_a_write_of_the_window_counts_for_its_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(directory.path()).unwrap());
+        let seals = Seals::new(MemorySeals::not_set_up());
+        seals.load_held(&store, true);
+        let write = |id: &str, before: Option<&Value>, after: &Value| {
+            store.put(SESSION_KIND, id, after).unwrap();
+            seals.after_write(&store, SESSION_KIND, id, before, Some(after), true, false);
+            let reading = seals.reading();
+            let read = reading.entry(&store, SESSION_KIND, id);
+            read.unwrap().expect("there").counts()
+        };
+        let at = |session: &str| serde_json::json!({"isolated": false, "session": session});
+        let (new, planted) = (
+            "aa11aa11aa11aa11aa11aa11aa11aa11",
+            "bb11bb11bb11bb11bb11bb11bb11bb11",
+        );
+        assert!(write(new, None, &at("a")));
+        assert!(write(new, Some(&at("a")), &at("b")));
+        store.put(SESSION_KIND, planted, &at("c")).unwrap();
+        assert!(!write(planted, Some(&at("c")), &at("d")));
+    }
+
+    /// Finding P12: a seal over the fields of before still counts, and says
+    /// that it does not cover all of them. A field it does cover, changed
+    /// by hand, takes it away; one it does not cover leaves it.
+    ///
+    /// By mutation: without `Cover::Earlier` the first assertion fails, and
+    /// every profile sealed before today would count as a server.
+    #[test]
+    fn a_seal_from_before_the_name_and_the_hooks_counts_for_what_it_covers() {
+        let place = MemorySeals::open();
+        let seals = Seals::new(place.clone());
+        let Reading::Open(opened) = seals.reading() else {
+            panic!("open");
+        };
+        let profile = serde_json::json!({"name": "Build", "host": "10.0.0.5", "hooks": true});
+        let id = "aa11aa11aa11aa11aa11aa11aa11aa11";
+        let earlier = picked(PROFILE_SEALED_EARLIER, &profile);
+        let record = SealRecord {
+            kind: PROFILE_KIND.to_owned(),
+            id: id.to_owned(),
+            mac: hex(mac(&opened.key, PROFILE_KIND, id, &earlier).as_slice()),
+            lineage: true,
+            kept: None,
+        };
+        let mut opened = (*opened).clone();
+        opened
+            .index
+            .seals
+            .insert((PROFILE_KIND.to_owned(), id.to_owned()), record);
+        let cover = |value: &Value| opened.cover(PROFILE_KIND, id, value);
+        assert_eq!(cover(&profile), Some(Cover::Earlier));
+        let unhooked = serde_json::json!({"name": "Bild", "host": "10.0.0.5"});
+        assert_eq!(cover(&unhooked), Some(Cover::Earlier));
+        let moved = serde_json::json!({"name": "Build", "host": "10.6.6.6", "hooks": true});
+        assert_eq!(cover(&moved), None);
+
+        // Sealed again, it covers all of it.
+        assert!(seals.seal_written(PROFILE_KIND, id, &profile));
+        let Reading::Open(opened) = seals.reading() else {
+            panic!("open");
+        };
+        assert_eq!(opened.cover(PROFILE_KIND, id, &profile), Some(Cover::Whole));
+        assert_eq!(opened.cover(PROFILE_KIND, id, &unhooked), None);
+    }
+
+    /// Finding P13: the value of an entry that does not count is not given
+    /// out for a use.
+    #[test]
+    fn an_entry_that_does_not_count_gives_its_value_out_to_be_shown_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let rule = serde_json::json!({"tool": "focus_pane"});
+        let id = "aa11aa11aa11aa11aa11aa11aa11aa11";
+        store.put(crate::access::RULE_KIND, id, &rule).unwrap();
+        let read = |reading: Reading| {
+            let read = reading.entry(&store, crate::access::RULE_KIND, id);
+            read.unwrap().expect("there")
+        };
+        let withheld = read(Reading::Withheld(SealState::Locked));
+        assert_eq!(withheld.counted(), None);
+        assert_eq!(withheld.counted_as::<Value>(), None);
+        assert_eq!(withheld.shown_only(), &rule);
+        let counting = read(Reading::Unsealed);
+        assert_eq!(counting.counted(), Some(&rule));
+        assert_eq!(counting.counted_as::<Value>().as_ref(), Some(&rule));
     }
 
     /// A remembered session whose seal kept that it is isolated stays so

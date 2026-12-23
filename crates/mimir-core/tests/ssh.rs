@@ -6292,7 +6292,10 @@ async fn an_old_host_key_in_mimirs_file_is_removed_on_the_users_word_alone() {
         std::fs::read_to_string(&own).unwrap(),
         format!("# mine\nother.example {kind} {key}\nlast.example {kind} {key}\n")
     );
-    // In the log once: the profile, never the host or a key.
+    // In the log before the write and after it, with the profile, the
+    // host, the line and both fingerprints (finding P11 of the fifth
+    // review; before, once and with the profile alone). What was refused
+    // above is not in it.
     let log = mimir_core::audit::AuditLog::open(&server.path("audit").join("logins")).unwrap();
     let entries: Vec<_> = log
         .recent(50)
@@ -6301,9 +6304,19 @@ async fn an_old_host_key_in_mimirs_file_is_removed_on_the_users_word_alone() {
         .into_iter()
         .filter(|entry| entry.tool == "host_key_removed")
         .collect();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].role, "user");
-    assert_eq!(entries[0].profile.as_deref(), Some(profile.id.as_str()));
+    assert_eq!(entries.len(), 2);
+    for entry in &entries {
+        assert_eq!(entry.role, "user");
+        assert_eq!(entry.profile.as_deref(), Some(profile.id.as_str()));
+        let key = entry.host_key.as_ref().expect("which key it was");
+        assert_eq!((key.host.as_str(), key.line), (name.as_str(), 2));
+        assert_eq!(
+            (key.old.as_str(), key.sent.as_str()),
+            (old.as_str(), sent.as_str())
+        );
+    }
+    assert_eq!(entries[0].outcome, mimir_core::audit::ReadOutcome::Allowed);
+    assert_eq!(entries[1].outcome, mimir_core::audit::ReadOutcome::Done);
 
     // Nothing was accepted: ssh asks about the key it does not know now.
     assert!(!server.path("known_hosts").exists());

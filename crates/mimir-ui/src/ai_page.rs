@@ -368,6 +368,8 @@ pub struct LogRow {
     /// The call gave the pane it opened a name. The name itself is not in
     /// the log.
     pub named: bool,
+    /// Which old host key the user removed, and for which new one.
+    pub host_key: Option<mimir_core::audit::HostKeyDetails>,
     pub outcome: LogOutcome,
     /// The port on this machine of a port forward the call opened or
     /// ended.
@@ -2297,6 +2299,8 @@ impl AiPage {
         // is read.
         let (now, way) = match seals {
             SealState::NoVault => (t!("ai.seals_no_vault"), Some(t!("ai.seals_make_vault"))),
+            // One ended here: what gives a right holds for the run.
+            SealState::AfterVault => (t!("ai.seals_after_vault"), Some(t!("ai.seals_make_vault"))),
             SealState::Locked => (t!("ai.seals_locked"), Some(t!("ai.seals_open_vault"))),
             // A vault existed and is not found: the user is asked to put
             // it back or say that it is gone (finding H5).
@@ -2381,8 +2385,13 @@ impl AiPage {
         }
         // Without a vault the entries that wait since one ended
         // (`Reading::Held`): said why, then listed like the others.
-        if seals == SealState::NoVault && !listed.is_empty() {
-            let waiting = prose(t!("ai.seals_held", count = listed.len()).into_owned())
+        if seals.unsealed() && !listed.is_empty() {
+            let waiting = if seals == SealState::NoVault {
+                t!("ai.seals_held", count = listed.len())
+            } else {
+                t!("ai.seals_held_each_start", count = listed.len())
+            };
+            let waiting = prose(waiting.into_owned())
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-seals-held".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(waiting));
@@ -2936,6 +2945,7 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
         SealedKind::PaneSwitch => t!("ai.seal_switch", what = what),
         SealedKind::Profile => t!("ai.seal_profile", what = what),
         SealedKind::ProfileOlderSeal => t!("ai.seal_profile_older", what = what),
+        SealedKind::ProfilePartSeal => t!("ai.seal_profile_part", what = what),
         SealedKind::Session => t!("ai.seal_session", what = what),
         SealedKind::SessionRemoved => t!("ai.seal_session_removed", what = what),
         SealedKind::Pattern => t!("ai.seal_pattern", what = what),

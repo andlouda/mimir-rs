@@ -46,6 +46,7 @@ pub mod screen_lock;
 pub mod seal;
 pub mod secrets;
 mod sessions_on_host;
+mod spawn;
 pub mod ssh;
 pub mod ssh_agent;
 pub mod ssh_keys;

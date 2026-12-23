@@ -490,7 +490,22 @@ async fn with_the_vault_locked_the_window_is_asked_and_nothing_is_sent_until_it_
     let profile = stored_with_secret(&mimir, server.profile(false), &server.passphrase).await;
     done(&mimir.core, Request::LockVault {}).await;
 
-    let pane = open_on_host(&mimir.core, &profile.id).await;
+    // No seal can be checked now: the pane asks about the way first
+    // (`docs/SPEC.md`, "Dein eigenes Verbinden mit einem Profil ohne
+    // gültiges Siegel"), and the user says yes.
+    let asking = open_on_host(&mimir.core, &profile.id).await;
+    let (_, ended) = until_there(&mut mimir.events, asking).await;
+    assert!(ended.is_some(), "nothing connects before the yes");
+    let yes = Request::ConnectUnconfirmed {
+        pane: asking,
+        test: false,
+        columns: 100,
+        rows: 30,
+    };
+    let answered = timeout(PATIENCE, mimir.core.request(yes)).await;
+    let Ok(Response::PaneOpened { pane }) = answered else {
+        panic!("no pane for the yes: {answered:?}");
+    };
     loop {
         match timeout(PATIENCE, mimir.events.recv()).await {
             Ok(Some(Event::LoginWantsVault { pane: of, waits })) if of == pane => {

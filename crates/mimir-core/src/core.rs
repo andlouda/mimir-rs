@@ -30,7 +30,7 @@ use crate::keyring::{Keyring, KeyringBackend};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
 use crate::pane_mark::PaneMark;
 use crate::pane_numbers::PaneNumbers;
-use crate::profiles::Profiles;
+use crate::profiles::{Profiles, Unverified};
 use crate::pty::{Kept, ProcessNumber, PtyEvent, PtySize};
 use crate::record::{self, AgentRecord, RecordRate, RecordSite, RecordStore};
 use crate::remote_hooks::{self, HookSender, HookServing, HostSettings, Planned};
@@ -290,6 +290,40 @@ enum Way {
     ForClient,
 }
 
+/// Mimir's own file of known hosts at one look: whether it is as sealed,
+/// and its digest if it is there (`crate::host_keys::own_file`).
+type KnownHostsSeen = (mimir_proto::ssh::KnownHostsCheck, Option<String>);
+
+/// A way to a host as the user is asked about it, where the seal of its
+/// profile does not count: what a yes is a yes to, and nothing else.
+#[derive(Debug, Clone, PartialEq)]
+struct WayAsked {
+    /// The sealed part of the profile, as its entry said it
+    /// (`crate::profiles::Vouch::content`).
+    profile: serde_json::Value,
+    /// Mimir's own file of known hosts, which `ssh` reads on that way.
+    known_hosts: KnownHostsSeen,
+}
+
+/// The question a pane asks about its way, kept until its answer.
+struct WayQuestion {
+    /// The id of the profile.
+    profile: String,
+    asked: WayAsked,
+    /// The session the pane was to take up.
+    session: Option<String>,
+}
+
+/// What the user said, or has yet to say, before the login of a pane.
+#[derive(Default)]
+struct LoginWord {
+    /// The answer to the question about other keys, for this one login.
+    once: Option<mimir_proto::ssh::OtherKeysAnswer>,
+    /// The question about the way, if it has to be asked: nothing starts
+    /// then.
+    unconfirmed: Option<mimir_proto::ssh::ConnectFailure>,
+}
+
 enum Envelope {
     Request(Request, oneshot::Sender<Response>),
     /// A profile was read from the disk for a pane on its host; the core
@@ -309,6 +343,9 @@ enum Envelope {
         /// The user's answer to the question about other keys, for this
         /// one login (`Request::AnswerOtherKeys`).
         once: Option<mimir_proto::ssh::OtherKeysAnswer>,
+        /// Mimir's own file of known hosts as it stood when the profile was
+        /// read; only looked at for a profile whose seal does not count.
+        known_hosts: KnownHostsSeen,
         reply: oneshot::Sender<Response>,
     },
     /// The host has said whether a session of this machine that is to be
@@ -725,7 +762,7 @@ impl Core {
                 crate::seal::Seals::of_vault_seen(vault, vault_seen.clone())
             });
         if let Some(store) = &store {
-            seals.load_held(store);
+            seals.load_held(store, vault_markers.ended());
         }
         if vault.is_some() {
             crate::seal::use_for_process(seals.clone());
@@ -769,6 +806,8 @@ impl Core {
             back: envelopes.downgrade(),
             ssh_hosts: HashMap::new(),
             profile_vouches: HashMap::new(),
+            way_questions: HashMap::new(),
+            confirmed_ways: HashMap::new(),
             retired: Vec::new(),
             pane_hosts: HashMap::new(),
             profiles: Profiles::open(options.data.as_deref()).sealed_by(seals.clone()),
@@ -1047,9 +1086,14 @@ fn confirm_vault_gone(
     // What stands in the store now counted for nothing without its vault,
     // and may have been planted for this moment: it waits for the user's
     // confirmation on the page "AI" (finding N6 of the fourth review).
-    let waiting = store.map(|store| (store, seals.not_counting(store)));
-    let held = waiting
-        .is_none_or(|(store, entries)| entries.is_some_and(|entries| seals.hold(store, entries)));
+    // From the next start on none of them counts before the user's word in
+    // that run, noted in the store and beside the markers (finding P9 of
+    // the fifth review).
+    let held = markers.leave_ended().is_ok()
+        && store.is_none_or(|store| {
+            let before = seals.before_end(store);
+            seals.note_end(store) && before.is_some_and(|before| seals.end_with(store, before))
+        });
     if !held {
         return error(
             ErrorCode::Unavailable,
@@ -1109,6 +1153,14 @@ struct State {
     /// last opened with, when a stored secret or key is handed out for its
     /// login (`crate::profiles::Vouch`).
     profile_vouches: HashMap<String, crate::profiles::Vouch>,
+    /// The questions about their way that panes ask, by pane
+    /// (`docs/SPEC.md`, "Dein eigenes Verbinden mit einem Profil ohne
+    /// gültiges Siegel").
+    way_questions: HashMap<PaneId, WayQuestion>,
+    /// The way of each profile the user said yes to in this run, by the id
+    /// of the profile. In memory alone: another way of the same profile is
+    /// asked about, and so is every one after a restart.
+    confirmed_ways: HashMap<String, WayAsked>,
     /// Hosts whose profile has changed since. Their connections are ended
     /// with the others.
     retired: Vec<Arc<SshHost>>,
@@ -1356,9 +1408,11 @@ async fn run(
                 size,
                 test,
                 once,
+                known_hosts,
                 reply,
             }) => {
-                let _ = reply.send(state.open_on_host(*profile, session, size, test, once));
+                let said = (once, known_hosts);
+                let _ = reply.send(state.open_on_host(*profile, session, size, test, said));
             }
             Some(Envelope::Reopen {
                 session,
@@ -1989,6 +2043,32 @@ impl State {
                 self.open_ssh_pane(profile, None, columns, rows, way, Some(answer), reply);
                 return;
             }
+            // The user's yes in the window to the way a pane asked about:
+            // to that way alone. The profile is read again, and another
+            // way, or another file of known hosts, is asked about anew.
+            Request::ConnectUnconfirmed {
+                pane,
+                test,
+                columns,
+                rows,
+            } => {
+                let Some(question) = self.way_questions.remove(&pane) else {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "this pane asked nothing about where its profile leads",
+                    ));
+                    return;
+                };
+                let WayQuestion {
+                    profile,
+                    asked,
+                    session,
+                } = question;
+                self.confirmed_ways.insert(profile.clone(), asked);
+                let way = if test { Way::Test } else { Way::Pane };
+                self.open_ssh_pane(profile, session, columns, rows, way, None, reply);
+                return;
+            }
             Request::ListProfiles {} => {
                 let profiles = self.profiles.clone();
                 answer_later(reply, move || profiles.list());
@@ -2415,11 +2495,23 @@ impl State {
                     // Locked, that is every entry.
                     let waiting = store
                         .as_ref()
-                        .and_then(|store| Some((store.clone(), seals.not_counting(store)?)));
+                        .and_then(|store| Some((store.clone(), seals.before_end(store)?)));
                     if store.is_some() && waiting.is_none() {
                         return error(
                             ErrorCode::Unavailable,
                             "the stored entries could not be read, so nothing was changed",
+                        );
+                    }
+                    // From the next start on no entry that gives a right
+                    // counts before the user's word in that run. Noted
+                    // before the vault goes; while it is there the notes
+                    // say nothing (finding P9 of the fifth review).
+                    let noted = markers.leave_ended().is_ok()
+                        && store.as_ref().is_none_or(|store| seals.note_end(store));
+                    if !noted {
+                        return error(
+                            ErrorCode::Unavailable,
+                            "that the vault ends could not be noted, so nothing was changed",
                         );
                     }
                     let done = delete_vault(vault, key, &proof, &name);
@@ -2435,8 +2527,8 @@ impl State {
                         // cannot be removed makes the next start ask; the
                         // user answers it there.
                         let _ = markers.remove();
-                        if let Some((store, entries)) = waiting {
-                            let _ = seals.hold(&store, entries);
+                        if let Some((store, before)) = waiting {
+                            let _ = seals.end_with(&store, before);
                         }
                         seals.vault_ended();
                         if let Some(record) = record.as_deref() {
@@ -2526,8 +2618,9 @@ impl State {
                 let old = self.options.go_known_hosts.clone();
                 let client = self.options.ssh.clone();
                 let home = self.options.home.clone();
+                let seals = self.profiles.seals().clone();
                 answer_later(reply, move || {
-                    import_go_known_hosts(old.as_deref(), client.as_ref(), home.as_deref())
+                    import_go_known_hosts(old.as_deref(), client.as_ref(), home.as_deref(), &seals)
                 });
                 return;
             }
@@ -2545,7 +2638,19 @@ impl State {
                         }
                         _ => Vec::new(),
                     };
-                    host_keys::view(client.as_ref(), home.as_deref(), places)
+                    host_keys::view(client.as_ref(), home.as_deref(), places, profiles.seals())
+                });
+                return;
+            }
+            Request::ConfirmKnownHosts { digest } => {
+                let client = self.options.ssh.clone();
+                let seals = self.profiles.seals().clone();
+                let Some(log) = self.key_log() else {
+                    let _ = reply.send(no_key_log());
+                    return;
+                };
+                answer_later(reply, move || {
+                    host_keys::confirm(client.as_ref(), &seals, &digest, &log)
                 });
                 return;
             }
@@ -2576,6 +2681,7 @@ impl State {
                     return;
                 };
                 let client = self.options.ssh.clone();
+                let seals = self.profiles.seals().clone();
                 let Some(log) = self.key_log() else {
                     let _ = reply.send(no_key_log());
                     return;
@@ -2588,7 +2694,14 @@ impl State {
                             sent,
                             typed,
                         };
-                        host_keys::remove(&client, &changed, &removal, host.profile_id(), &log)
+                        host_keys::remove(
+                            &client,
+                            &host.places(),
+                            &changed,
+                            &removal,
+                            host.profile_id(),
+                            (&log, &seals),
+                        )
                     }
                     _ => no_changed_key(),
                 });
@@ -2983,6 +3096,7 @@ impl State {
     fn forget_pane(&mut self, pane: PaneId) -> Option<PaneHandle> {
         self.sessions.remove(&pane);
         self.remote_sessions.remove(&pane);
+        self.way_questions.remove(&pane);
         self.pane_marks.remove(&pane);
         self.local_marks.remove(&pane);
         self.adopted_marks.remove(&pane);
@@ -4377,12 +4491,24 @@ impl State {
         let profiles = self.profiles.clone();
         let remembered = self.host_sessions.clone();
         let back = self.back.clone();
+        let client = self.options.ssh.clone();
         tokio::spawn(async move {
             let wanted = session.clone();
             let read = tokio::task::spawn_blocking(move || {
                 let profile = match way {
                     Way::ForClient => profiles.get_for_client(&profile)?,
                     Way::Pane | Way::Test => profiles.get(&profile)?,
+                };
+                // The vault is open and its seals are damaged or gone: that
+                // does not happen by itself, and nobody can say where the
+                // profile led. Nothing connects until the user has made the
+                // seals anew and confirmed it.
+                if profile.unverified() == Some(Unverified::SealsUnreadable) {
+                    return Err(error(ErrorCode::Invalid, crate::profiles::SEALS_UNREADABLE));
+                }
+                let known_hosts = match profile.unverified() {
+                    None => KnownHostsSeen::default(),
+                    Some(_) => host_keys::own_file(client.as_ref(), profiles.seals()),
                 };
                 // A name is a way into a session only if it can be one of
                 // this profile. Whether the session is to be made anew if
@@ -4396,13 +4522,13 @@ impl State {
                     )),
                     Some(name) => {
                         let known = remembered.knows(&id, name);
-                        Ok((profile, known))
+                        Ok((profile, known, known_hosts))
                     }
-                    None => Ok((profile, false)),
+                    None => Ok((profile, false, known_hosts)),
                 }
             });
-            let (profile, known) = match read.await {
-                Ok(Ok((profile, known))) => (Box::new(profile), known),
+            let (profile, known, known_hosts) = match read.await {
+                Ok(Ok((profile, known, seen))) => (Box::new(profile), known, seen),
                 Ok(Err(response)) => {
                     let _ = reply.send(response);
                     return;
@@ -4426,6 +4552,7 @@ impl State {
                         size,
                         test: way == Way::Test,
                         once,
+                        known_hosts,
                         reply,
                     })
                     .await;
@@ -4444,9 +4571,17 @@ impl State {
         taken_up: Option<(String, bool)>,
         size: PtySize,
         test: bool,
-        once: Option<mimir_proto::ssh::OtherKeysAnswer>,
+        (once, known_hosts): (Option<mimir_proto::ssh::OtherKeysAnswer>, KnownHostsSeen),
     ) -> Response {
-        let opened = self.open_on_host_with(used.clone(), taken_up, size, test, once);
+        let (unconfirmed, question) = match self.way_question(&used, known_hosts, &taken_up) {
+            Some((said, question)) => (Some(said), Some(question)),
+            None => (None, None),
+        };
+        let word = LoginWord { once, unconfirmed };
+        let opened = self.open_on_host_with(used.clone(), taken_up, size, test, word);
+        if let (Response::PaneOpened { pane }, Some(question)) = (&opened, question) {
+            self.way_questions.insert(*pane, question);
+        }
         // The pane says that its profile was read restrictively, and why.
         if let (Response::PaneOpened { pane }, Some(why)) = (&opened, used.unverified()) {
             let (pane, events) = (*pane, self.events.clone());
@@ -4460,6 +4595,56 @@ impl State {
         opened
     }
 
+    /// What the pane has to ask before anything connects, where the seal of
+    /// its profile does not count: the way as it was read, for the user to
+    /// see. `None` where the seal counts, and where the user said yes to
+    /// exactly this way in this run.
+    fn way_question(
+        &self,
+        used: &crate::profiles::ProfileUse,
+        known_hosts: KnownHostsSeen,
+        taken_up: &Option<(String, bool)>,
+    ) -> Option<(mimir_proto::ssh::ConnectFailure, WayQuestion)> {
+        use mimir_proto::ssh::{ConnectFailure, UnconfirmedWay, WayHop};
+
+        let why = used.unverified()?.told();
+        let profile = used.profile();
+        let check = known_hosts.0;
+        let asked = WayAsked {
+            profile: used.vouch().content().clone(),
+            known_hosts,
+        };
+        if self.confirmed_ways.get(&profile.id) == Some(&asked) {
+            return None;
+        }
+        let way = UnconfirmedWay {
+            host: WayHop {
+                user: profile.user.clone(),
+                host: profile.host.clone(),
+                port: profile.port,
+            },
+            // A jump host without a user is reached as the user of the host.
+            jump: profile.jump.as_ref().map(|jump| WayHop {
+                user: if jump.user.is_empty() {
+                    profile.user.clone()
+                } else {
+                    jump.user.clone()
+                },
+                host: jump.host.clone(),
+                port: jump.port,
+            }),
+            why,
+            known_hosts: check,
+        };
+        let way = Box::new(way);
+        let question = WayQuestion {
+            profile: profile.id.clone(),
+            asked,
+            session: taken_up.as_ref().map(|(name, _)| name.clone()),
+        };
+        Some((ConnectFailure::UnconfirmedWay { way }, question))
+    }
+
     /// [`State::open_on_host`] without the word to the window.
     fn open_on_host_with(
         &mut self,
@@ -4467,7 +4652,7 @@ impl State {
         taken_up: Option<(String, bool)>,
         size: PtySize,
         test: bool,
-        once: Option<mimir_proto::ssh::OtherKeysAnswer>,
+        LoginWord { once, unconfirmed }: LoginWord,
     ) -> Response {
         // What vouches for the profile when a stored secret is handed out
         // for a login of this host.
@@ -4602,6 +4787,7 @@ impl State {
                 login: self.login_plan(&host),
                 key: self.key_plan(&host, pane),
                 keys: self.keys_way(&host, pane, once),
+                unconfirmed,
                 own_settings: own_settings.clone(),
                 wants_session: true,
                 session,
@@ -4632,6 +4818,7 @@ impl State {
             login: self.login_plan(&host),
             key: self.key_plan(&host, pane),
             keys: self.keys_way(&host, pane, once),
+            unconfirmed,
             own_settings,
             wants_session: false,
             session: String::new(),
@@ -4743,6 +4930,19 @@ async fn carry_out(
                 "this profile is a server, or cannot be read: Mimir sets up no hooks for it; \
                  nothing was written",
             );
+        }
+    }
+    // The switch of the profile is sealed: where it could not be moved
+    // afterwards, the host is not touched either.
+    let (asked, wanted) = (profiles.clone(), id.clone());
+    match tokio::task::spawn_blocking(move || asked.can_switch_hooks(&wanted, on)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(refused)) => return refused,
+        Err(_) => {
+            return error(
+                ErrorCode::Unavailable,
+                "the work on the stored data did not finish",
+            )
         }
     }
     if !host.connected().await {
@@ -6085,6 +6285,7 @@ fn import_go_known_hosts(
     old: Option<&std::path::Path>,
     client: Option<&SshClient>,
     home: Option<&std::path::Path>,
+    seals: &crate::seal::Seals,
 ) -> Response {
     let own = client.and_then(|client| client.own_known_hosts.as_deref());
     let Some(old) = old else {
@@ -6116,7 +6317,7 @@ fn import_go_known_hosts(
         }
         Some(files)
     };
-    match crate::known_hosts::import_file_checked(old, own, users_files) {
+    match host_keys::import(old, own, users_files, seals) {
         Ok(report) => report.response(),
         Err(refused) => {
             let code = match refused {
@@ -6205,6 +6406,11 @@ struct Plan {
     /// What a login with a chosen key does where the user's settings
     /// would offer other keys too.
     keys: crate::ssh::KeysWay,
+    /// The question about the way of a profile whose seal does not count:
+    /// where it stands, the pane asks it instead of connecting. A
+    /// connection that stands is used without it: it leads where it was
+    /// made to.
+    unconfirmed: Option<mimir_proto::ssh::ConnectFailure>,
     /// The local file with the user's own shell settings, if the profile
     /// asks for them: the shell of a new session starts with them.
     own_settings: Option<PathBuf>,
@@ -6258,6 +6464,13 @@ async fn run_stages(
     let key = plan.key.take();
     // A connection that stands is used as it is, without a word.
     if !host.stands(&place).await {
+        // The way nobody vouches for: the user sees it and says yes, or
+        // nothing starts, and nothing of the vault is touched for it.
+        if let Some(asked) = plan.unconfirmed.take() {
+            let failure = HostError::Unreached(asked.clone());
+            let _ = pane.send(PtyEvent::Unreached(asked)).await;
+            return fail(&pane, &failure).await;
+        }
         // A token for the password helper, if the vault holds a secret of
         // the profile: good for this step alone, and gone with it.
         let (ticket, withheld) = match &login {
@@ -6343,6 +6556,7 @@ async fn run_stages(
         login: _,
         key: _,
         keys: _,
+        unconfirmed: _,
         own_settings,
         wants_session,
         session,

@@ -946,7 +946,7 @@ pub struct Workspace {
     logged_in: HashMap<PaneId, mimir_proto::ssh::AcceptedKey>,
     /// The panes of connection tests that ask about the other keys of the
     /// SSH settings: their answer starts a test again, not a pane.
-    keys_tests: HashSet<PaneId>,
+    login_tests: HashSet<PaneId>,
     /// The names the user gave panes. The user's text, never an
     /// instruction. AI clients are told them by `list_panes`, as data; no
     /// tool sets one.
@@ -1169,7 +1169,7 @@ impl Workspace {
             test_offer: None,
             unreached: HashMap::new(),
             logged_in: HashMap::new(),
-            keys_tests: HashSet::new(),
+            login_tests: HashSet::new(),
             names: HashMap::new(),
             pane_names: None,
             new_sessions: HashSet::new(),
@@ -2622,11 +2622,22 @@ impl Workspace {
                     {
                         let (offered, blocked) = (offered.clone(), *blocked);
                         if self.connection_tests.contains_key(&pane) {
-                            self.keys_tests.insert(pane);
+                            self.login_tests.insert(pane);
                         }
                         shown
                             .view
                             .update(cx, |view, cx| view.ask_about_keys(offered, blocked, cx));
+                    }
+                    // A profile without a seal that counts: where it leads,
+                    // asked before anything connects.
+                    if let mimir_proto::ssh::ConnectFailure::UnconfirmedWay { way } = &failure {
+                        let way = (**way).clone();
+                        if self.connection_tests.contains_key(&pane) {
+                            self.login_tests.insert(pane);
+                        }
+                        shown
+                            .view
+                            .update(cx, |view, cx| view.ask_about_way(way, cx));
                     }
                     self.unreached.insert(pane, failure);
                     cx.notify();
@@ -3160,7 +3171,7 @@ impl Workspace {
         let back_to_ssh = self.panes.contains_key(&id) && self.keygen_pane_gone(id);
         self.unreached.remove(&id);
         self.logged_in.remove(&id);
-        self.keys_tests.remove(&id);
+        self.login_tests.remove(&id);
         self.branches.remove(&id);
         self.loads.remove(&id);
         self.git_tops.remove(&id);
@@ -4401,14 +4412,14 @@ impl Workspace {
         self.connect_answered(id, asked, None, window, cx);
     }
 
-    /// The same, where `answered` is the user's answer in a pane to the
-    /// question about other keys of the SSH settings
-    /// (`Request::AnswerOtherKeys`): the new pane logs in that way.
+    /// The same, where `answered` is the user's answer in a pane to what it
+    /// asked before its login (`unreached::LoginAnswer`): the new pane logs
+    /// in that way.
     pub(super) fn connect_answered(
         &mut self,
         id: String,
         asked: Option<access::Answer>,
-        answered: Option<(PaneId, mimir_proto::ssh::OtherKeysAnswer)>,
+        answered: Option<(PaneId, unreached::LoginAnswer)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -4458,13 +4469,7 @@ impl Workspace {
             page.update(cx, |page, cx| page.set_connecting(&id, true, cx));
         }
         let response = self.client.send(match answered {
-            Some((pane, answer)) => Request::AnswerOtherKeys {
-                pane,
-                answer,
-                test: false,
-                columns: FIRST_COLUMNS,
-                rows: FIRST_ROWS,
-            },
+            Some((pane, answer)) => answer.request(pane, false),
             // For a client the core opens the pane only with the profile
             // as it reaches clients when it reads it, from that one read.
             None => Request::OpenSshPane {
@@ -6274,6 +6279,9 @@ impl Workspace {
             TerminalViewEvent::DetachRequested => self.detach(pane, None, window, cx),
             TerminalViewEvent::KeysAnswered { answer, always } => {
                 self.answer_other_keys(pane, *answer, *always, window, cx);
+            }
+            TerminalViewEvent::WayAnswered { connect } => {
+                self.answer_way(pane, *connect, window, cx);
             }
             TerminalViewEvent::SimpleCommandsRequested => self.toggle_simple_commands_of(pane, cx),
             TerminalViewEvent::PublicKeyRequested => self.open_key_picker(pane, cx),

@@ -16,6 +16,30 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
 
+## Fünfte Prüfung, Kern (P8 bis P13): Entscheidungen beim Bau (23. Dezember 2026)
+
+Grundlage: `target/m2/review-findings-5.md`. SPEC: "Wie Mimir Programme startet", "Seite 'Bekannte Hosts' und ein geänderter Host-Schlüssel", "Siegel über Einträge, die Rechte geben oder etwas verbergen", "Zweiter Zeuge: die Tresor-Marke".
+
+1. **P10, Sperre statt Markierung.** Das Terminal von Anfang an mit "beim Start schließen" zu öffnen geht mit `pty-process` 0.5.4 nur über `unsafe` (`Pty::from_fd`). Mimir verbietet `unsafe`, also teilen sich alle Starts des Kerns eine Sperre. Offen: Was GPUI startet (`xdg-open`), nimmt sie nicht. Sauber wäre eine Änderung in `pty-process` selbst (`OpenptFlags::CLOEXEC` unter Linux); das wäre ein Beitrag nach außen und braucht dein Ja.
+2. **P10, Git.** Zu den genannten Schaltern kam das Nachladen in Teilklonen dazu (`GIT_NO_LAZY_FETCH`, `GIT_ALLOW_PROTOCOL=none`). Schalter, die ein altes Git ablehnt, stehen als Variablen, damit Branch und Remote auf alten Hosts nicht verschwinden.
+3. **P8, wann gefragt wird.** Immer, wenn das Siegel nicht zählt, also auch bei offenem Tresor für ein nie bestätigtes Profil: Die Ursache ist dieselbe. Ein Ja gilt bis zum Ende von Mimir für genau das Gezeigte. Je Verbindung zu fragen hieße, dass man ohne Lesen zustimmt.
+4. **P8, Mimirs Datei bekannter Hosts wird auch bei Abweichung weiter benutzt.** Sie wegzulassen machte aus einem geänderten Schlüssel (`ssh` verweigert) einen unbekannten (`ssh` fragt). Die Abweichung steht in der Frage und auf der Seite. Eine Datei von vor dieser Änderung hat keine Prüfsumme und steht einmal zur Bestätigung.
+5. **P9, Rechte nach einem Tresor gelten nur für den Lauf.** Nicht für Nutzer, die nie einen Tresor hatten: Für sie bleibt alles wie bisher. Wer seinen Tresor löscht, bestätigt danach nach jedem Start; der Ausweg ist ein neuer Tresor, und die Seite sagt es. Wer schon vor dieser Änderung einen Tresor beendet hat, hat keinen Vermerk darüber und behält das bisherige Verhalten (nur die einzeln vermerkten Einträge warten).
+6. **P11, der neue Fingerabdruck** kommt weiter aus der Ausgabe von `ssh`, denn der neue Schlüssel steht nirgends. Der Schutz ist, dass du ihn am Host liest. Ein Sprung-Host nur aus `~/.ssh/config` gehört nicht zu den Orten des Panes; dort bleibt der Weg von Hand.
+7. **P11, das Log nennt jetzt Host und Fingerabdrücke.** Bisher galt "nie der Host, nie ein Schlüssel". Ein Host-Schlüssel ist öffentlich, und ohne ihn sagt der Eintrag nicht, wem nicht mehr vertraut wird.
+8. **P12, `tmux` und `layout_on_host` bleiben außerhalb.** `tmux` gibt niemandem ein Recht. `layout_on_host` wertet noch nichts aus; wer es baut, muss es zuerst versiegeln (steht im Code).
+9. **P12, ältere Siegel.** Ein Speichern, das den versiegelten Teil ändert, versiegelt auch Name und `hooks`, wie sie im Eintrag stehen. Eines, das nur Unversiegeltes ändert, tut es nicht.
+10. **P13, nicht gebaut:** `Store::get` und `Store::list` nur im Kern sichtbar zu machen. Das Fenster liest damit eigene Einträge (Namen, Ordner, Einstellungen, Sitzungen), und die Tests unter `crates/mimir-core/tests` sind eigene Crates. Nötig wären getippte Leser je Art und ein Zugang für Tests. Der Quelltexttest für Profile bleibt.
+
+**Geänderte Tests** (das Verhalten ist jetzt anders festgelegt):
+
+- `profiles.rs`, `a_profile_the_user_saves_with_the_vault_open_carries_its_seal`: zeigt die Änderung außerhalb des Siegels jetzt mit tmux statt mit dem Namen.
+- `tests/seals.rs`, `a_change_by_hand_of_what_a_profile_grants_takes_its_seal_away`: Name und `hooks` nehmen das Siegel weg.
+- `seal.rs`, `what_did_not_count_when_the_vault_ended_waits_for_the_users_word`: Beim nächsten Start wartet auch, was unter dem Tresor zählte.
+- `tests/vault_marker.rs`, `the_users_word_that_the_vault_is_gone_…`: `AfterVault` statt `NoVault`.
+- `tests/ssh.rs`, `an_old_host_key_in_mimirs_file_…`: zwei Einträge im Log, mit Host, Zeile und Fingerabdrücken.
+- `tests/ssh_key_login.rs` (zwei Tests bei gesperrtem Tresor) und `mimir-ui/tests/askpass_ssh.rs` (einer): Vor der Anmeldung kommt die Frage nach dem Weg.
+
 ## Fünfte Prüfung, P1 und P3: Was am Prompt ohne Frage hineingeht (23. Dezember 2026, Nacht)
 
 Grundlage: `target/m2/review-findings-5.md`. SPEC: "Stufe 3 fragt, wo das Pane nicht nachweislich Text erwartet".

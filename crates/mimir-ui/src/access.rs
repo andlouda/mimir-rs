@@ -562,6 +562,7 @@ fn rows_of(
                     named: entry.named,
                     local_port: entry.local_port,
                     remote_port: entry.remote_port,
+                    host_key: entry.host_key,
                     outcome: match entry.outcome {
                         ReadOutcome::Allowed => LogOutcome::Allowed,
                         ReadOutcome::Done => LogOutcome::Done,

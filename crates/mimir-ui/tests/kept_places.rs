@@ -1260,7 +1260,7 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // with the entries that wait for a confirmation (finding N6 of the
     // fourth) and one with the kept switches of panes (owner's decision
     // D7).
-    assert_eq!(PlaceKind::ALL.len(), 36);
+    assert_eq!(PlaceKind::ALL.len(), 37);
     let switches = place(PlaceKind::PaneSwitches, "/d/mimir-rs/pane_switch");
     assert!(switches.holds(Path::new("/d/mimir-rs/pane_switch/ab.json")));
     assert!(!switches.holds(Path::new("/d/mimir-rs/pane_name/ab.json")));

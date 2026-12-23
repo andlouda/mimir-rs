@@ -1386,7 +1386,7 @@ fn a_verified_entry_is_the_value_its_seal_was_checked_over() {
         .store
         .put(RULE_KIND, &id, &rule_value("close_pane"))
         .unwrap();
-    assert_eq!(read.value(), &rule_value("focus_pane"));
+    assert_eq!(read.counted(), Some(&rule_value("focus_pane")));
     assert!(read.counts(), "what was read and checked stays as it was");
     let now = reading
         .entry(&setup.store, RULE_KIND, &id)
@@ -1676,6 +1676,16 @@ fn a_change_by_hand_of_what_a_profile_grants_takes_its_seal_away() {
             hooks_check: true,
             ..agent_host()
         },
+        // Since 23 December 2026 (finding P12 of the fifth review) also its
+        // name and whether its hooks report.
+        SshProfile {
+            name: "Builds".to_owned(),
+            ..agent_host()
+        },
+        SshProfile {
+            hooks: !agent_host().hooks,
+            ..agent_host()
+        },
         SshProfile {
             hooks_record: RecordLevel::Off,
             ..agent_host()
@@ -1724,8 +1734,6 @@ fn a_change_by_hand_of_what_a_profile_grants_takes_its_seal_away() {
     }
     // What is outside the seal changes freely.
     let renamed = SshProfile {
-        name: "Builds".to_owned(),
-        hooks: true,
         hooks_declined: true,
         tmux: false,
         ..agent_host()

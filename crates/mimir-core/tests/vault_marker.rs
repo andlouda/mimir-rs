@@ -287,7 +287,13 @@ async fn the_users_word_that_the_vault_is_gone_removes_the_markers_and_is_logged
     }
     assert_eq!(status(&core).await, VaultStatus::NotSetUp);
     let window = gate(&core, &places);
-    assert_eq!(window.seal_state(), SealState::NoVault);
+    // Not "no vault" as on a machine that never had one: what gives a right
+    // counts only for the run of the user's word (finding P9 of the fifth
+    // review).
+    assert_eq!(window.seal_state(), SealState::AfterVault);
+    for place in [&places.data, &places.record] {
+        assert!(place.join(mimir_core::vault_marker::ENDED_FILE).is_file());
+    }
     // What lay there when the word was given counted for nothing without
     // its vault and may have been planted: it waits for a confirmation
     // (finding N6 of the fourth review; before, it all counted at once).

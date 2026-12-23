@@ -12,7 +12,7 @@ use std::rc::Rc;
 use gpui::{
     px, size, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualContext, VisualTestContext,
 };
-use mimir_proto::ssh::{HostKeyFingerprint, KnownHostKey};
+use mimir_proto::ssh::{HostKeyFingerprint, KnownHostKey, KnownHostsCheck};
 use mimir_proto::PaneId;
 use mimir_ui::known_hosts_page::{
     self, names_text, place_text, removal_command, Changed, Known, KnownHostsEvent, KnownHostsPage,
@@ -216,6 +216,8 @@ fn everything_fits_in_a_narrow_and_a_wide_window(cx: &mut TestAppContext) {
         page.set_known(
             Known {
                 own_file: Some(OWN.to_owned()),
+                own_check: KnownHostsCheck::Differs,
+                own_digest: Some("ab".repeat(32)),
                 own: vec![key(true, 7, &[HOST, "build.example"])],
                 other_lines: 2,
                 others: vec![key(false, 12, &[])],
@@ -238,6 +240,8 @@ fn everything_fits_in_a_narrow_and_a_wide_window(cx: &mut TestAppContext) {
                 "known-hosts-copy-1",
                 "known-hosts-own-0",
                 "known-hosts-other-lines",
+                "known-hosts-own-differs",
+                "known-hosts-own-confirm",
                 "known-hosts-other-0",
                 "known-hosts-unread",
             ] {
@@ -261,6 +265,38 @@ fn everything_fits_in_a_narrow_and_a_wide_window(cx: &mut TestAppContext) {
             assert!(tops.windows(2).all(|two| two[0] < two[1]), "{tops:?}");
         }
     }
+}
+
+/// Finding P8 of the fifth review: a file of Mimir's that is not as it was
+/// sealed is said to be, and the user's word is one for what was shown.
+/// Where the vault cannot tell there is nothing to confirm, and where all
+/// is as sealed there is no word at all.
+#[gpui::test]
+fn mimirs_file_that_differs_is_said_and_confirmed_as_shown(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx);
+    let known = |own_check| Known {
+        own_file: Some(OWN.to_owned()),
+        own_check,
+        own_digest: Some("ab".repeat(32)),
+        own: vec![key(true, 7, &[HOST])],
+        ..Known::default()
+    };
+    for (check, said, confirms) in [
+        (KnownHostsCheck::AsSealed, false, false),
+        (KnownHostsCheck::NotChecked, true, false),
+        (KnownHostsCheck::NotSealed, true, true),
+        (KnownHostsCheck::Differs, true, true),
+    ] {
+        page.update(cx, |page, cx| page.set_known(known(check), cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx, "known-hosts-own-differs"), said, "{check:?}");
+        assert_eq!(shown(cx, "known-hosts-own-confirm"), confirms, "{check:?}");
+    }
+    click(cx, "known-hosts-own-confirm");
+    assert_eq!(
+        *events.borrow(),
+        [KnownHostsEvent::ConfirmRequested("ab".repeat(32))]
+    );
 }
 
 #[gpui::test]

@@ -44,7 +44,7 @@
 use crate::agent_panel::{names_another_address, reference_address};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme;
-use mimir_proto::ssh::{OnlyChosenBlocked, OtherKeysAnswer};
+use mimir_proto::ssh::{KnownHostsCheck, OnlyChosenBlocked, OtherKeysAnswer, UnconfirmedWay};
 use std::time::{Duration, Instant};
 
 use std::path::PathBuf;
@@ -151,6 +151,10 @@ pub enum TerminalViewEvent {
         answer: Option<OtherKeysAnswer>,
         always: bool,
     },
+    /// The user answered the question about where a profile without a seal
+    /// that counts leads ([`TerminalView::ask_about_way`]): `connect` is
+    /// `false` for "Cancel". The user's own act alone: no tool leads here.
+    WayAnswered { connect: bool },
     /// The user chose "Record of the agents" in the context menu: the
     /// owner shows the page "Verlauf" for this pane (docs/SPEC.md,
     /// "Aufzeichnung der Agenten", "Im Fenster").
@@ -423,6 +427,16 @@ struct KeysQuestion {
     always: bool,
 }
 
+/// The question a pane on a host asks before anything connects where the
+/// seal of its profile does not count (`docs/SPEC.md`, "Dein eigenes
+/// Verbinden mit einem Profil ohne gültiges Siegel").
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WayQuestion {
+    way: UnconfirmedWay,
+    /// The keyboard stands on "Connect", not on "Cancel".
+    connect: bool,
+}
+
 impl KeysQuestion {
     /// The answers in the order they stand, from left to right.
     fn choices(&self) -> Vec<KeysChoice> {
@@ -482,6 +496,7 @@ pub struct TerminalView {
     /// The question about the other keys of the SSH settings, while it
     /// waits for an answer.
     keys_question: Option<KeysQuestion>,
+    way_question: Option<WayQuestion>,
     /// Whether the pane is held in a session that outlives it, as its
     /// owner said: only then are "Detach" and the entry of the context
     /// menu offered.
@@ -544,6 +559,7 @@ impl TerminalView {
             held_back_paste: None,
             close_question: None,
             keys_question: None,
+            way_question: None,
             detachable: false,
             simple_commands_unasked: false,
             menu: None,
@@ -673,6 +689,37 @@ impl TerminalView {
             always: false,
         });
         cx.notify();
+    }
+
+    /// Asks the user, in the pane, whether to connect to where a profile
+    /// whose seal does not count leads. The keyboard starts on "Cancel":
+    /// typing that was under way never connects.
+    pub fn ask_about_way(&mut self, way: UnconfirmedWay, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.way_question = Some(WayQuestion {
+            way,
+            connect: false,
+        });
+        cx.notify();
+    }
+
+    /// Whether the keyboard stands on "Connect" in the question about the
+    /// way; `None` while no such question is asked.
+    pub fn way_question(&self) -> Option<bool> {
+        self.way_question.as_ref().map(|question| question.connect)
+    }
+
+    /// Whether the pane asks something before its login.
+    pub fn asks_before_login(&self) -> bool {
+        self.keys_question.is_some() || self.way_question.is_some()
+    }
+
+    /// Carries out an answer to the question about the way.
+    fn answer_way(&mut self, connect: bool, cx: &mut Context<Self>) {
+        if self.way_question.take().is_some() {
+            cx.emit(TerminalViewEvent::WayAnswered { connect });
+            cx.notify();
+        }
     }
 
     /// The answer the keyboard stands on in the question about other keys,
@@ -1073,6 +1120,25 @@ impl TerminalView {
                 return;
             }
         }
+        if let Some(question) = &mut self.way_question {
+            // Two answers: every arrow and Tab go to the other one. Enter
+            // takes the one the keyboard stands on, Escape cancels.
+            let answer = match keystroke.key.as_str() {
+                "enter" => Some(question.connect),
+                "escape" => Some(false),
+                "left" | "up" | "right" | "down" | "tab" => {
+                    question.connect = !question.connect;
+                    None
+                }
+                _ => None,
+            };
+            if let Some(connect) = answer {
+                self.answer_way(connect, cx);
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if let Some(mut question) = self.keys_question.clone() {
             // Enter takes the answer the keyboard stands on; Space ticks
             // "always for this profile"; Escape cancels.
@@ -1445,6 +1511,111 @@ impl TerminalView {
         )
     }
 
+    /// The question about where a profile without a seal that counts leads,
+    /// laid over the pane like the question about other keys: why it is
+    /// asked, the host and the jump host, what is wrong with Mimir's own
+    /// file of known hosts if something is, and the two answers. Both hosts
+    /// came from a file: data.
+    fn way_question_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let question = self.way_question.as_ref()?;
+        let way = &question.way;
+        let mut answers = div().flex().flex_wrap().gap_2();
+        for (connect, selector, label) in [
+            (true, "way-answer-connect", t!("unconfirmed_way.connect")),
+            (false, "way-answer-cancel", t!("unconfirmed_way.cancel")),
+        ] {
+            let chosen = connect == question.connect;
+            answers = answers.child(
+                div()
+                    .debug_selector(move || selector.into())
+                    .max_w_full()
+                    .px_2()
+                    .border_1()
+                    .border_color(rgb(if chosen { FOREGROUND } else { QUESTION_BORDER }))
+                    .when(chosen, |answer| answer.font_weight(FontWeight::BOLD))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.answer_way(connect, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(label.into_owned()),
+            );
+        }
+        let why = match way.why {
+            mimir_proto::ProfileRestriction::VaultLocked => t!("unconfirmed_way.why_locked"),
+            mimir_proto::ProfileRestriction::SealsUnreadable => {
+                t!("unconfirmed_way.why_unreadable")
+            }
+            mimir_proto::ProfileRestriction::NotConfirmed => {
+                t!("unconfirmed_way.why_not_confirmed")
+            }
+        };
+        let hosts = std::iter::once(("way-host", t!("unconfirmed_way.host"), &way.host)).chain(
+            way.jump
+                .as_ref()
+                .map(|jump| ("way-jump", t!("unconfirmed_way.jump"), jump)),
+        );
+        let known_hosts = match way.known_hosts {
+            KnownHostsCheck::AsSealed => None,
+            KnownHostsCheck::Differs => Some(t!("unconfirmed_way.known_hosts_differ")),
+            KnownHostsCheck::NotSealed => Some(t!("unconfirmed_way.known_hosts_not_sealed")),
+            KnownHostsCheck::NotChecked => Some(t!("unconfirmed_way.known_hosts_not_checked")),
+        };
+        // In a small pane the question scrolls rather than being cut.
+        let mut bar = div()
+            .id("way-question")
+            .debug_selector(|| "way-question".into())
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .max_h(relative(1.))
+            .overflow_y_scroll()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .occlude()
+            .bg(rgb(QUESTION_BACKGROUND))
+            .border_t_1()
+            .border_color(rgb(QUESTION_BORDER))
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .child(t!("unconfirmed_way.question").into_owned()),
+            );
+        for (selector, label, hop) in hosts {
+            bar = bar.child(
+                div()
+                    .debug_selector(move || selector.into())
+                    .pl_2()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(label.into_owned())
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .child(crate::ai_page::as_data(&hop.to_string())),
+                    ),
+            );
+        }
+        bar = bar.child(why.into_owned());
+        if let Some(known_hosts) = known_hosts {
+            bar = bar.child(
+                div()
+                    .debug_selector(|| "way-known-hosts".into())
+                    .child(known_hosts.into_owned()),
+            );
+        }
+        Some(
+            bar.child(answers)
+                .child(t!("unconfirmed_way.keys").into_owned()),
+        )
+    }
+
     fn scroll_page_up(&mut self, _: &ScrollPageUp, _window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.terminal.screen_lines() as i32;
         self.scroll_display(rows, cx);
@@ -1505,7 +1676,7 @@ impl TerminalView {
         !modifiers.shift
             && self.held_back_paste.is_none()
             && self.close_question.is_none()
-            && self.keys_question.is_none()
+            && !self.asks_before_login()
             && self.terminal.display_offset() == 0
             && self.program_has_mouse()
     }
@@ -1785,7 +1956,7 @@ impl TerminalView {
         !modifiers.shift
             && self.held_back_paste.is_none()
             && self.close_question.is_none()
-            && self.keys_question.is_none()
+            && !self.asks_before_login()
             && self.terminal.alternate_screen()
             && self.terminal.alternate_scroll()
     }
@@ -2398,6 +2569,7 @@ impl Render for TerminalView {
             .children(self.paste_question())
             .children(self.close_question_bar(cx))
             .children(self.keys_question_bar(cx))
+            .children(self.way_question_bar(cx))
             .children(self.context_menu(scale, window.viewport_size().width, cx))
             .children(self.search_bar(cx))
     }

@@ -34,6 +34,15 @@
 //!   What the content says changes nothing about whether a marker counts:
 //!   any file of that name, also a damaged one or a link, counts.
 //!
+//! Where the marker is removed, `vault-ended` is left in its place: from
+//! then on an entry that gives a right counts only for the run in which the
+//! user wrote or confirmed it (finding P9 of the fifth review;
+//! [`crate::seal::HeldEntries`]). It is the second witness of the note in the
+//! store that says the same: whoever removes the notes to release what they
+//! planted has to know of both places here as well. Anything under that name
+//! counts, as for the marker. It stays when a new vault is set up, and says
+//! nothing while there is one.
+//!
 //! What it cannot do: the markers live beside the data, in places the same
 //! attacker can write. Whoever removes the vault and every marker (and the
 //! record's key and sealed files) before a start leaves nothing a run could
@@ -50,6 +59,9 @@ use serde::{Deserialize, Serialize};
 
 /// The name of the marker in each of its places.
 pub const MARKER_FILE: &str = "vault-existed";
+/// The name of what is left in each place once a vault ended here by the
+/// user's word ([`VaultMarkers::leave_ended`]).
+pub const ENDED_FILE: &str = "vault-ended";
 /// The version of the marker as it is written.
 const VERSION: u32 = 1;
 /// More than any marker this program writes.
@@ -152,7 +164,32 @@ impl VaultMarkers {
             if read_in(place).as_ref() == Some(&marker) {
                 continue;
             }
-            if let Err(error) = write_whole(place, &text) {
+            if let Err(error) = write_whole(place, MARKER_FILE, &text) {
+                failed.get_or_insert(error);
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Whether a vault ended here: anything stands under the name of
+    /// [`ENDED_FILE`] in any place.
+    pub fn ended(&self) -> bool {
+        self.places
+            .iter()
+            .any(|place| fs::symlink_metadata(place.join(ENDED_FILE)).is_ok())
+    }
+
+    /// Leaves in every place that a vault ended here. Written before the
+    /// vault goes and its markers are removed; while there is a vault it
+    /// says nothing. The first failure is answered, after every place was
+    /// tried.
+    pub fn leave_ended(&self) -> io::Result<()> {
+        let mut failed = None;
+        for place in &self.places {
+            if fs::symlink_metadata(place.join(ENDED_FILE)).is_ok() {
+                continue;
+            }
+            if let Err(error) = write_whole(place, ENDED_FILE, "{\"v\":1}") {
                 failed.get_or_insert(error);
             }
         }
@@ -202,10 +239,10 @@ fn now_ms() -> u64 {
         })
 }
 
-/// Writes the marker into `directory` (made 0700 if it is not there):
-/// beside its place first, 0600, then over it, then the directory is told
-/// to keep the name.
-fn write_whole(directory: &Path, text: &str) -> io::Result<()> {
+/// Writes a file of this name into `directory` (made 0700 if it is not
+/// there): beside its place first, 0600, then over it, then the directory
+/// is told to keep the name.
+fn write_whole(directory: &Path, name: &str, text: &str) -> io::Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -213,7 +250,7 @@ fn write_whole(directory: &Path, text: &str) -> io::Result<()> {
     let mut random = [0u8; 8];
     File::open("/dev/urandom")?.read_exact(&mut random)?;
     let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-    let beside = directory.join(format!("{MARKER_FILE}.{suffix}.new"));
+    let beside = directory.join(format!("{name}.{suffix}.new"));
     let written = (|| {
         let mut made = OpenOptions::new()
             .write(true)
@@ -222,7 +259,7 @@ fn write_whole(directory: &Path, text: &str) -> io::Result<()> {
             .open(&beside)?;
         made.write_all(text.as_bytes())?;
         made.sync_all()?;
-        fs::rename(&beside, directory.join(MARKER_FILE))
+        fs::rename(&beside, directory.join(name))
     })();
     if written.is_err() {
         let _ = fs::remove_file(&beside);

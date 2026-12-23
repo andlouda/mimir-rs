@@ -33,7 +33,9 @@ use mimir_proto::ssh::{
     AcceptedKey, ConnectFailure, KeyLoginProblem, OnlyChosenBlocked, OtherKeysAnswer, SshAuth,
     SshKeyInfo, SshKeyKind, SshLogin, SshProfile, SshPurpose,
 };
-use mimir_proto::{Event, Exit, PaneId, Request, Response, SecretText, SshKeygenOutcome};
+use mimir_proto::{
+    Event, Exit, PaneId, ProfileRestriction, Request, Response, SecretText, SshKeygenOutcome,
+};
 use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
 
@@ -292,6 +294,36 @@ async fn open_on_host(core: &Core, profile: &str) -> PaneId {
     match ask(core, request).await {
         Response::PaneOpened { pane } => pane,
         other => panic!("no pane: {other:?}"),
+    }
+}
+
+/// Opens a pane on the host of a profile whose seal does not count now (the
+/// vault is locked), sees the question about the way and says yes, as the
+/// window does: the pane of the answer (`docs/SPEC.md`, "Dein eigenes
+/// Verbinden mit einem Profil ohne gültiges Siegel").
+async fn open_and_confirm(core: &Core, events: &mut Receiver<Event>, of: &SshProfile) -> PaneId {
+    let asking = open_on_host(core, &of.id).await;
+    let (said, failure, exit, _) = until_there(events, asking).await;
+    let Some(ConnectFailure::UnconfirmedWay { way }) = failure else {
+        panic!("the pane asked nothing: {failure:?}, {said}");
+    };
+    assert_eq!((&way.host.host, way.host.port), (&of.host, of.port));
+    assert_eq!(way.why, ProfileRestriction::VaultLocked);
+    assert_eq!(exit, Some(Exit::Lost), "nothing was started");
+    confirm_way(core, asking).await
+}
+
+/// The user's yes to the way this pane asked about.
+async fn confirm_way(core: &Core, asking: PaneId) -> PaneId {
+    let yes = Request::ConnectUnconfirmed {
+        pane: asking,
+        test: false,
+        columns: 100,
+        rows: 30,
+    };
+    match ask(core, yes).await {
+        Response::PaneOpened { pane } => pane,
+        other => panic!("no pane for the yes: {other:?}"),
     }
 }
 
@@ -635,7 +667,7 @@ async fn a_locked_vault_is_asked_for_and_nothing_connects_without_it() {
     .await;
     assert_eq!(ask(&core, Request::LockVault {}).await, Response::Done);
 
-    let pane = open_on_host(&core, &profile.id).await;
+    let pane = open_and_confirm(&core, &mut events, &profile).await;
     let (said, failure, exit, others) = until_there(&mut events, pane).await;
     // The window was asked to have the vault opened, and told when the
     // login waited no longer.
@@ -657,6 +689,96 @@ async fn a_locked_vault_is_asked_for_and_nothing_connects_without_it() {
     assert_eq!(exit, Some(Exit::Lost));
     assert_eq!(server.logins(), 0, "nothing connected, nothing fell back");
     assert!(is_empty(&server.runtime()));
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+/// Finding P8 of the fifth review: with the vault locked nobody can say
+/// that a profile still leads where the user left it. Whoever can write the
+/// user's files sends it elsewhere and waits. The pane shows the way as the
+/// file says it now and starts no `ssh` before the yes; a yes is one to the
+/// way that was shown, so a change after it is asked about again; and the
+/// same way is not asked about twice in a run.
+///
+/// On the old code the pane connected at once, to whatever host stood in
+/// the file: the stand-in for `ssh` was called, and nothing was asked.
+#[tokio::test]
+async fn a_way_no_seal_vouches_for_is_shown_and_needs_a_yes_before_ssh_starts() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // An `ssh` that writes down each login it is asked to make and makes
+    // none (every other call, `-G` and `-O`, fails and is not noted).
+    let calls = server.path("calls");
+    let ssh = script(
+        &server.path("noting-ssh"),
+        &format!(
+            "#!/bin/sh\nfor word; do [ \"$word\" = -N ] && echo \"$*\" >>'{}'; done; exit 255",
+            calls.display()
+        ),
+    );
+    let noted = || std::fs::read_to_string(&calls).unwrap_or_default();
+    let (core, mut events) = core_for(
+        &server,
+        &ssh,
+        Path::new("ssh-keygen"),
+        Duration::from_secs(1),
+    );
+    set_up_vault(&core).await;
+    let profile = saved(&core, server.profile(SshLogin::Configured)).await;
+    assert_eq!(ask(&core, Request::LockVault {}).await, Response::Done);
+    let moved = |host: &str| {
+        let store = mimir_core::store::Store::open(&server.path("data")).unwrap();
+        let elsewhere = SshProfile {
+            host: host.to_owned(),
+            ..profile.clone()
+        };
+        store.put("ssh_profile", &profile.id, &elsewhere).unwrap();
+    };
+
+    moved("evil.example");
+    let asking = open_on_host(&core, &profile.id).await;
+    let (_, failure, _, _) = until_there(&mut events, asking).await;
+    let Some(ConnectFailure::UnconfirmedWay { way }) = failure else {
+        panic!("nothing was asked: {failure:?}");
+    };
+    let shown = format!("{}@evil.example:{}", profile.user, profile.port);
+    assert_eq!(way.host.to_string(), shown);
+    assert_eq!(noted(), "", "no login before the yes");
+
+    // Changed again between the question and the yes: the new pane asks.
+    moved("worse.example");
+    let again = confirm_way(&core, asking).await;
+    let (_, failure, _, _) = until_there(&mut events, again).await;
+    let Some(ConnectFailure::UnconfirmedWay { way }) = failure else {
+        panic!("the yes was taken for another way: {failure:?}");
+    };
+    assert_eq!(way.host.host, "worse.example");
+    assert_eq!(noted(), "");
+
+    // The yes to what stands there now: the login starts, there.
+    let pane = confirm_way(&core, again).await;
+    let (_, failure, _, _) = until_there(&mut events, pane).await;
+    assert!(
+        !matches!(failure, Some(ConnectFailure::UnconfirmedWay { .. })),
+        "{failure:?}"
+    );
+    assert!(noted().contains("worse.example"), "{}", noted());
+    assert!(!noted().contains("evil.example"), "{}", noted());
+    // The same way once more in this run is not asked about.
+    let pane = open_on_host(&core, &profile.id).await;
+    let (_, failure, _, _) = until_there(&mut events, pane).await;
+    assert!(
+        !matches!(failure, Some(ConnectFailure::UnconfirmedWay { .. })),
+        "{failure:?}"
+    );
+    // A yes for a pane that asked nothing is none.
+    let stray = Request::ConnectUnconfirmed {
+        pane,
+        test: false,
+        columns: 100,
+        rows: 30,
+    };
+    assert!(matches!(ask(&core, stray).await, Response::Error { .. }));
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
@@ -684,7 +806,7 @@ async fn a_vault_opened_while_the_login_waits_lets_it_go_on() {
     .await;
     assert_eq!(ask(&core, Request::LockVault {}).await, Response::Done);
 
-    let pane = open_on_host(&core, &profile.id).await;
+    let pane = open_and_confirm(&core, &mut events, &profile).await;
     loop {
         match timeout(PATIENCE, events.recv()).await {
             Ok(Some(Event::LoginWantsVault {

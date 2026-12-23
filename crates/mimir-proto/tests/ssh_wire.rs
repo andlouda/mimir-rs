@@ -607,6 +607,60 @@ fn removing_an_old_host_key_names_the_pane_both_keys_and_what_was_typed() {
     );
 }
 
+/// The question about where a profile without a seal that counts leads, the
+/// user's yes, and the word that Mimir's file of known hosts is right.
+#[test]
+fn an_unconfirmed_way_and_its_answers_have_one_form() {
+    use mimir_proto::ssh::{ConnectFailure, KnownHostsCheck, UnconfirmedWay, WayHop};
+    use mimir_proto::{PaneId, ProfileRestriction, Request};
+    let hop = |user: &str, host: &str, port| WayHop {
+        user: user.into(),
+        host: host.into(),
+        port,
+    };
+    let asked = ConnectFailure::UnconfirmedWay {
+        way: Box::new(UnconfirmedWay {
+            host: hop("dev", "build.example", 2222),
+            jump: Some(hop("", "::1", 22)),
+            why: ProfileRestriction::VaultLocked,
+            known_hosts: KnownHostsCheck::Differs,
+        }),
+    };
+    let wire = json!({"kind": "unconfirmed_way", "way": {
+        "host": {"user": "dev", "host": "build.example", "port": 2222},
+        "jump": {"user": "", "host": "::1", "port": 22},
+        "why": "vault_locked", "known_hosts": "differs"}});
+    assert_eq!(serde_json::to_value(&asked).unwrap(), wire);
+    assert_eq!(
+        serde_json::from_value::<ConnectFailure>(wire).unwrap(),
+        asked
+    );
+    assert_eq!(hop("dev", "h", 22).to_string(), "dev@h:22");
+    assert_eq!(hop("", "::1", 22).to_string(), "[::1]:22");
+
+    let yes = Request::ConnectUnconfirmed {
+        pane: PaneId(3),
+        test: true,
+        columns: 80,
+        rows: 24,
+    };
+    assert_eq!(
+        serde_json::to_value(&yes).unwrap(),
+        json!({"type": "connect_unconfirmed", "pane": 3, "test": true,
+               "columns": 80, "rows": 24})
+    );
+    // An isolated pane keeps it from whoever may not see the pane.
+    assert_eq!(yes.pane(), Some(PaneId(3)));
+    let right = Request::ConfirmKnownHosts {
+        digest: "ab".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(&right).unwrap(),
+        json!({"type": "confirm_known_hosts", "digest": "ab"})
+    );
+    assert_eq!(right.pane(), None);
+}
+
 #[test]
 fn only_the_end_of_a_fingerprint_confirms_it() {
     use mimir_proto::ssh::HostKeyFingerprint;

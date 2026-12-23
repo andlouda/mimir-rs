@@ -69,6 +69,7 @@ impl Request {
         match self {
             Request::ClosePane { pane }
             | Request::AnswerOtherKeys { pane, .. }
+            | Request::ConnectUnconfirmed { pane, .. }
             | Request::DetachPane { pane }
             | Request::UploadToPane { pane, .. }
             | Request::Input { pane, .. }
@@ -123,6 +124,7 @@ impl Request {
             | Request::CopyProductionProfiles {}
             | Request::ImportGoKnownHosts {}
             | Request::KnownHosts {}
+            | Request::ConfirmKnownHosts { .. }
             | Request::Vault {}
             | Request::SetUpVault { .. }
             | Request::UnlockVault { .. }
@@ -1813,6 +1815,12 @@ pub enum Request {
     /// nothing is connected to. The answer is `Response::KnownHosts`. No
     /// tool of the control interface leads here, nor to the next two.
     KnownHosts {},
+    /// The user's word in the window that Mimir's own file of known hosts is
+    /// right as it stands: its digest is sealed with the open vault.
+    /// `digest` is the one of `Response::KnownHosts` the user was shown;
+    /// refused if the file says something else by now. No tool of the
+    /// control interface leads here.
+    ConfirmKnownHosts { digest: String },
     /// What is known of the host of this pane whose key has changed: the
     /// key it sent at the last attempt and every entry that names another
     /// for it. The answer is `Response::ChangedHostKey`.
@@ -2023,6 +2031,21 @@ pub enum Request {
     AnswerOtherKeys {
         pane: PaneId,
         answer: ssh::OtherKeysAnswer,
+        #[serde(default)]
+        test: bool,
+        columns: u16,
+        rows: u16,
+    },
+    /// The user's yes, in the window, to the question a pane on a host asked
+    /// because its profile carries no seal that counts
+    /// (`ssh::ConnectFailure::UnconfirmedWay`): a new pane connects to
+    /// exactly the way that was shown; with `test` it only tests the login.
+    /// If the profile or Mimir's file of known hosts has changed since, the
+    /// new pane asks again. The yes holds for that way until Mimir ends and
+    /// is kept nowhere. Not a tool of the control interface: no AI client
+    /// answers this.
+    ConnectUnconfirmed {
+        pane: PaneId,
         #[serde(default)]
         test: bool,
         columns: u16,
@@ -2425,7 +2448,14 @@ pub enum Response {
         /// Where Mimir's own file is or would be; missing if this run has
         /// none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        own_file: Option<String>,
+        own_file: Option<Box<str>>,
+        /// Whether it is as Mimir left it.
+        #[serde(default)]
+        own_check: crate::ssh::KnownHostsCheck,
+        /// The digest of the file as it was read for this answer, for
+        /// `Request::ConfirmKnownHosts`; missing where there is no file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own_digest: Option<Box<str>>,
         /// Every key in it, in the order of the file.
         own: Vec<crate::ssh::KnownHostKey>,
         /// How many of its lines say something Mimir reads no key from.

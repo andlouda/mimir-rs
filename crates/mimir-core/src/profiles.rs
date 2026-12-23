@@ -25,13 +25,19 @@ pub const NOT_FOR_CLIENTS: &str = "this profile is a server, or what it is for a
 
 /// Why a profile that reaches more is not saved while the vault is locked.
 pub const VAULT_FOR_PROFILE: &str = "the vault is locked: what a profile that is no server is \
-    for, where it leads, how it logs in and what it lets the host do is kept with a seal of the \
-    vault, so open the vault first";
+    called and is for, where it leads, how it logs in, what it lets the host do and whether its \
+    hooks report is kept with a seal of the vault, so open the vault first";
 
 /// Why the user's own pane is not opened with a profile whose seal no
 /// longer fits while the vault is open.
 pub const CHANGED_OUTSIDE: &str = "this profile was changed outside Mimir since it was sealed: \
     confirm it on the page AI before connecting with it";
+
+/// Why the user's own pane is not opened while the open vault cannot say
+/// which profile is as the user left it.
+pub const SEALS_UNREADABLE: &str = "the seals of the vault do not read, so nobody can say where \
+    this profile led: make the seals anew on the page AI and confirm the profile there before \
+    connecting with it";
 
 /// The kind of the entries in the store.
 const KIND: &str = "ssh_profile";
@@ -124,6 +130,12 @@ impl Vouch {
         }
     }
 
+    /// The sealed part of the stored profile as the use read it: what a yes
+    /// of the user's to a profile without its seal is a yes to.
+    pub(crate) fn content(&self) -> &serde_json::Value {
+        &self.content
+    }
+
     /// Whether the entry, read now, says what the use read and counts:
     /// without a vault if it is unchanged, with the vault open only with
     /// its seal, never while the seals cannot be checked. Reads the disk.
@@ -135,11 +147,11 @@ impl Vouch {
         let Ok(Some(read)) = reading.entry(store, KIND, &self.id) else {
             return false;
         };
-        let now = read.parse::<SshProfile>().map(|profile| SshProfile {
+        let now = read.counted_as::<SshProfile>().map(|profile| SshProfile {
             id: read.id().to_owned(),
             ..profile
         });
-        read.counts() && now.as_ref().map(sealed_of).as_ref() == Some(&self.content)
+        now.as_ref().map(sealed_of).as_ref() == Some(&self.content)
     }
 }
 
@@ -177,6 +189,26 @@ pub(crate) fn restricted(profile: SshProfile) -> SshProfile {
         secret_source: None,
         other_keys: None,
         login,
+        ..profile
+    }
+}
+
+/// The profile as a use reads it where its seal is of the form that does
+/// not cover its name and the switch of its hooks
+/// ([`crate::seal::Cover::Earlier`]; finding P12 of the fifth review). The
+/// seal vouches for everything else. Of the two:
+///
+/// - The hooks count as reporting where the seal says that they check:
+///   somebody may have written the "off", and a hook that checks and does
+///   not reach Mimir decides as if Mimir were away. Forwarding their socket
+///   grants nothing. The user's own "off" in the window seals the profile
+///   in the form of today, and then counts.
+/// - The name is no part of a use: it is left out, and where one is shown
+///   the profile is called by where it leads.
+fn covered_in_part(profile: SshProfile) -> SshProfile {
+    SshProfile {
+        name: String::new(),
+        hooks: profile.hooks || profile.hooks_check,
         ..profile
     }
 }
@@ -310,7 +342,9 @@ impl Profiles {
             }
             Err(failure) => return Err(unavailable(failure.to_string())),
         };
-        let stored = read.parse::<SshProfile>().map(|profile| SshProfile {
+        // Read whether it counts or not: where it does not, it is refused
+        // or restricted below.
+        let stored = read.shown_as::<SshProfile>().map(|profile| SshProfile {
             id: read.id().to_owned(),
             ..profile
         });
@@ -329,7 +363,7 @@ impl Profiles {
                 // now nor the fewer fields of before: changed outside the
                 // window while its seal stood.
                 if opened.has_seal(KIND, read.id())
-                    && !opened.holds_older(KIND, read.id(), read.value())
+                    && !opened.holds_older(KIND, read.id(), read.shown_only())
                 {
                     return Err(Response::Error {
                         code: ErrorCode::Invalid,
@@ -341,6 +375,7 @@ impl Profiles {
         };
         let vouch = Vouch::of(self, &profile);
         let profile = match unverified {
+            None if read.covered_in_part() => covered_in_part(profile),
             None => profile,
             Some(_) => restricted(profile),
         };
@@ -362,6 +397,20 @@ impl Profiles {
         };
         change(&mut stored);
         self.save(&stored)
+    }
+
+    /// Whether [`Profiles::update`] can switch the hooks of this profile to
+    /// `on` now: asked before anything is written on its host, so that the
+    /// host and the profile do not say different things. The switch is part
+    /// of the seal (finding P12 of the fifth review), and what is sealed of
+    /// a profile that is no server changes only with the open vault.
+    pub(crate) fn can_switch_hooks(&self, id: &str, on: bool) -> Result<(), Response> {
+        let stored = self.stored(id)?;
+        let sealed = stored.purpose != Some(SshPurpose::Server) && stored.hooks != on;
+        if sealed && self.seals.state().waits_for_vault() {
+            return Err(vault_needed());
+        }
+        Ok(())
     }
 
     /// The profile with this id as it is stored, checked as if it came
@@ -396,9 +445,13 @@ impl Profiles {
     pub(crate) fn get_for_client(&self, id: &str) -> Result<ProfileUse, Response> {
         let store = self.store()?;
         match for_clients(store, &self.seals.reading(), id) {
-            ForClients::Reachable(profile) => Ok(ProfileUse {
+            ForClients::Reachable(profile, in_part) => Ok(ProfileUse {
                 vouch: Vouch::of(self, &profile),
-                profile: *profile,
+                profile: if in_part {
+                    covered_in_part(*profile)
+                } else {
+                    *profile
+                },
                 unverified: None,
             }),
             ForClients::Absent | ForClients::Unreadable => {
@@ -520,10 +573,7 @@ impl Profiles {
         // what to do: it would count as a server until the vault opens,
         // unlike what the user chose.
         if needs_kind && reaches_clients && changed && self.seals.state().waits_for_vault() {
-            return Response::Error {
-                code: ErrorCode::Locked,
-                message: VAULT_FOR_PROFILE.to_owned(),
-            };
+            return vault_needed();
         }
         // The note before the entry: a run that ends between the two leaves
         // a note about nothing, never a profile that counts.
@@ -634,8 +684,9 @@ pub(crate) enum ForClients {
     WithoutSeal,
     /// It says it is no server and counts: this is the profile as it was
     /// read and checked, and the only one a pane for a client is opened
-    /// with.
-    Reachable(Box<SshProfile>),
+    /// with. With whether its seal covers it only in part: a use reads it
+    /// as [`covered_in_part`] says then.
+    Reachable(Box<SshProfile>, bool),
 }
 
 /// How the stored profile with this id stands for AI clients under this
@@ -652,7 +703,8 @@ pub(crate) fn for_clients(store: &Store, reading: &Reading, id: &str) -> ForClie
         Ok(Some(read)) => read,
         Err(_) => return ForClients::Unreadable,
     };
-    let stored = read.parse::<SshProfile>().map(|profile| SshProfile {
+    // Read whether it counts or not: only one that counts is handed out.
+    let stored = read.shown_as::<SshProfile>().map(|profile| SshProfile {
         id: read.id().to_owned(),
         ..profile
     });
@@ -663,9 +715,17 @@ pub(crate) fn for_clients(store: &Store, reading: &Reading, id: &str) -> ForClie
     if profile.purpose == Some(SshPurpose::Server) {
         ForClients::Server
     } else if read.counts() {
-        ForClients::Reachable(Box::new(profile))
+        ForClients::Reachable(Box::new(profile), read.covered_in_part())
     } else {
         ForClients::WithoutSeal
+    }
+}
+
+/// The answer where a save has to wait for the vault.
+fn vault_needed() -> Response {
+    Response::Error {
+        code: ErrorCode::Locked,
+        message: VAULT_FOR_PROFILE.to_owned(),
     }
 }
 
@@ -764,11 +824,12 @@ mod tests {
             panic!("saved");
         };
         assert!(sealed(&profiles, &profile.id));
-        // Its name changes: the seal stays, nothing was written into the
-        // vault for it.
+        // Something outside the seal changes: the seal stays, nothing was
+        // written into the vault for it. (Until 23 December 2026 this was
+        // shown with the name, which the seal covers since.)
         let writes = place.writes();
         let renamed = SshProfile {
-            name: "Builds".to_owned(),
+            tmux: !profile.tmux,
             ..*profile.clone()
         };
         assert!(matches!(
@@ -777,6 +838,87 @@ mod tests {
         ));
         assert!(sealed(&profiles, &profile.id));
         assert_eq!(place.writes(), writes);
+    }
+
+    /// Finding P12: the switch of the hooks and the name are the user's
+    /// alone. A "hooks: off" written into a sealed profile from outside no
+    /// longer takes Mimir away from the hook that checks on the host: the
+    /// profile is refused until the user confirms it. The user's own switch
+    /// in the window counts, and so does a new name.
+    ///
+    /// On the old code both were outside the seal: the planted "off" was
+    /// read as the user's, and the forwarding ended.
+    #[test]
+    fn hooks_and_name_change_only_by_the_users_hand() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = MemorySeals::open();
+        let profiles = profiles(&place, directory.path());
+        let checking = SshProfile {
+            hooks: true,
+            hooks_check: true,
+            ..agent_host()
+        };
+        let Response::ProfileSaved { profile } = profiles.save(&checking) else {
+            panic!("saved");
+        };
+        let Ok(store) = profiles.store() else {
+            panic!("a store");
+        };
+        for planted in [
+            SshProfile {
+                hooks: false,
+                ..*profile.clone()
+            },
+            SshProfile {
+                name: "Another box".to_owned(),
+                ..*profile.clone()
+            },
+        ] {
+            store.put(KIND, &profile.id, &planted).unwrap();
+            assert!(matches!(
+                profiles.get(&profile.id),
+                Err(Response::Error { message, .. }) if message == CHANGED_OUTSIDE
+            ));
+            store.put(KIND, &profile.id, &*profile).unwrap();
+        }
+        let own = profiles.update(&profile.id, |stored| {
+            stored.hooks = false;
+            stored.name = "Builds".to_owned();
+        });
+        assert!(matches!(own, Response::ProfileSaved { .. }), "{own:?}");
+        let used = profiles.get(&profile.id).unwrap();
+        assert_eq!(used.unverified(), None);
+        assert!(!used.profile().hooks);
+        assert_eq!(used.profile().name, "Builds");
+    }
+
+    /// Finding P12: what a seal of the form of before does not cover is
+    /// read restrictively, and everything it covers as stored.
+    #[test]
+    fn hooks_that_check_report_under_a_seal_that_does_not_cover_the_switch() {
+        let off = SshProfile {
+            hooks: false,
+            hooks_check: true,
+            clipboard_write: true,
+            ..agent_host()
+        };
+        let read = covered_in_part(off.clone());
+        assert!(read.hooks);
+        assert!(read.name.is_empty());
+        let same_but = SshProfile {
+            hooks: off.hooks,
+            name: off.name.clone(),
+            ..read
+        };
+        assert_eq!(same_but, off);
+        // Without a checking hook nothing is forwarded that the user did
+        // not set up.
+        let plain = SshProfile {
+            hooks: false,
+            hooks_check: false,
+            ..agent_host()
+        };
+        assert!(!covered_in_part(plain).hooks);
     }
 
     #[test]
@@ -1103,7 +1245,8 @@ mod tests {
                 let text = std::fs::read_to_string(&path).unwrap();
                 for needle in [
                     "<SshProfile>(",
-                    "parse::<SshProfile>",
+                    "shown_as::<SshProfile>",
+                    "counted_as::<SshProfile>",
                     "\"ssh_profile\"",
                     "PROFILE_KIND",
                 ] {

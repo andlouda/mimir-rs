@@ -880,7 +880,7 @@ impl Client {
                 _ => TmuxError::Spawn { program, source },
             }
         };
-        let mut child = command.client(start, size).spawn().map_err(&failed)?;
+        let mut child = crate::spawn::start(&mut command.client(start, size)).map_err(&failed)?;
         match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
             (Some(stdin), Some(stdout), Some(stderr)) => Ok(Self {
                 child,

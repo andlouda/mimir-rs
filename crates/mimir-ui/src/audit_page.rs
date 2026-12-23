@@ -571,7 +571,22 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                         mimir_proto::FORWARD_BIND
                     ),
                 },
-                (None, None, None) => tool_text(entry),
+                (None, None, None) => match &entry.host_key {
+                    // Which host key went, and for which new one: the host
+                    // and the fingerprints are data.
+                    Some(key) => format!(
+                        "{} {}",
+                        tool_text(entry),
+                        t!(
+                            "audit.host_key",
+                            host = as_data(&key.host),
+                            line = key.line,
+                            old = as_data(&key.old),
+                            sent = as_data(&key.sent)
+                        )
+                    ),
+                    None => tool_text(entry),
+                },
             };
             if entry.named {
                 format!("{tool} {}", t!("audit.named"))

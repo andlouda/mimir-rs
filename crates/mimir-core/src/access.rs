@@ -2704,7 +2704,7 @@ impl Gate {
                     SealedKind::Rule,
                     rule.id,
                     what,
-                    read.value(),
+                    read.shown_only(),
                 ));
             }
         }
@@ -2715,7 +2715,7 @@ impl Gate {
                     SealedKind::Developer,
                     read.id().to_owned(),
                     what.to_owned(),
-                    read.value(),
+                    read.shown_only(),
                 ));
             }
         }
@@ -2729,7 +2729,7 @@ impl Gate {
                         SealedKind::PaneSwitch,
                         read.id().to_owned(),
                         kept.session,
-                        read.value(),
+                        read.shown_only(),
                     )
                 }),
         );
@@ -2812,7 +2812,7 @@ impl Gate {
             SealedKind::Rule => seals.seal_written(RULE_KIND, id, &now.content),
             SealedKind::Developer => seals.seal_written(DEVELOPER_KIND, id, &now.content),
             SealedKind::PaneSwitch => seals.seal_written(SWITCH_KIND, id, &now.content),
-            SealedKind::Profile | SealedKind::ProfileOlderSeal => {
+            SealedKind::Profile | SealedKind::ProfileOlderSeal | SealedKind::ProfilePartSeal => {
                 seals.seal_written(seal::PROFILE_KIND, id, &now.content)
             }
             SealedKind::Session => seals.seal_written(seal::SESSION_KIND, id, &now.content),
@@ -2875,7 +2875,7 @@ impl Gate {
                         .is_ok_and(|content| seals.seal_written(DEVELOPER_KIND, id, &content))
             }
             SealedKind::PaneSwitch => self.delete_with_seal(&store, SWITCH_KIND, id),
-            SealedKind::Profile | SealedKind::ProfileOlderSeal => {
+            SealedKind::Profile | SealedKind::ProfileOlderSeal | SealedKind::ProfilePartSeal => {
                 self.delete_with_seal(&store, seal::PROFILE_KIND, id)
             }
             // Kept isolated: the entry is written back as its seal keeps
@@ -3256,7 +3256,7 @@ impl Gate {
             ForClients::Server | ForClients::Unreadable => ProfileStanding::Server,
             ForClients::Absent => ProfileStanding::Absent,
             ForClients::WithoutSeal => ProfileStanding::WithoutSeal,
-            ForClients::Reachable(_) => ProfileStanding::Reachable,
+            ForClients::Reachable(..) => ProfileStanding::Reachable,
         }
     }
 
@@ -3275,7 +3275,7 @@ impl Gate {
             .map(|info| {
                 let stands = crate::profiles::for_clients(&store, &reading, &info.profile);
                 let purpose = match stands {
-                    ForClients::Reachable(profile) => profile.purpose,
+                    ForClients::Reachable(profile, _) => profile.purpose,
                     _ => Some(mimir_proto::ssh::SshPurpose::Server),
                 };
                 ProfileInfo { purpose, ..info }
@@ -4656,9 +4656,9 @@ fn session_released(reading: &Reading, store: Option<&Store>, entry: &str) -> bo
     };
     // One read: the mark and the seal of the same value.
     match reading.entry(store, seal::SESSION_KIND, entry) {
-        Ok(Some(read)) => {
-            read.value().get("isolated") == Some(&serde_json::Value::Bool(false)) && read.counts()
-        }
+        Ok(Some(read)) => read
+            .counted()
+            .is_some_and(|value| value.get("isolated") == Some(&serde_json::Value::Bool(false))),
         _ => false,
     }
 }
@@ -4673,7 +4673,9 @@ fn stored_switches(store: &Store, reading: &Reading) -> Vec<(SwitchValue, Verifi
         .unwrap_or_default()
         .into_iter()
         .filter_map(|read| {
-            let kept = read.parse::<SwitchValue>().filter(SwitchValue::is_sound)?;
+            let kept = read
+                .shown_as::<SwitchValue>()
+                .filter(SwitchValue::is_sound)?;
             Some((kept, read))
         })
         .collect()
@@ -4694,7 +4696,7 @@ fn read_developer(store: &Store, reading: &Reading) -> Option<(Verified, Develop
         .ok()?
         .into_iter()
         .filter_map(|read| {
-            let mode = read.parse::<DeveloperMode>()?;
+            let mode = read.shown_as::<DeveloperMode>()?;
             Some((read, mode))
         })
         .max_by_key(|(read, _)| (read.modified(), read.id().to_owned()))
@@ -4723,6 +4725,11 @@ pub enum SealedKind {
     /// check and record (the third review, M10). It counts as a server
     /// until the user confirms it once; nobody has to have changed it.
     ProfileOlderSeal,
+    /// An SSH profile whose seal is of the form of 22 December 2026: it
+    /// holds and the profile counts, but its name and the switch of its
+    /// hooks are not covered ([`seal::Cover::Earlier`]). Confirming it
+    /// seals them as well.
+    ProfilePartSeal,
     /// A remembered session that is not isolated, without its seal: it
     /// comes back isolated.
     Session,
@@ -4779,13 +4786,14 @@ impl Unconfirmed {
             SealedKind::Rule => RULE_KIND,
             SealedKind::Developer => DEVELOPER_KIND,
             SealedKind::PaneSwitch => SWITCH_KIND,
-            SealedKind::Profile | SealedKind::ProfileOlderSeal => seal::PROFILE_KIND,
+            SealedKind::Profile | SealedKind::ProfileOlderSeal | SealedKind::ProfilePartSeal => {
+                seal::PROFILE_KIND
+            }
             SealedKind::Session | SealedKind::SessionRemoved => seal::SESSION_KIND,
             SealedKind::Pattern | SealedKind::PatternRemoved => DANGER_KIND,
         };
         let content = seal::sealed_content(sealed_kind, value);
-        let profile = matches!(kind, SealedKind::Profile | SealedKind::ProfileOlderSeal)
-            .then(|| ProfileShown::of(&content));
+        let profile = (sealed_kind == seal::PROFILE_KIND).then(|| ProfileShown::of(&content));
         Self {
             kind,
             id,
@@ -4830,7 +4838,7 @@ pub struct ProfileShown {
 
 /// The fields of a profile's seal [`ProfileShown`] names on their own;
 /// every other one is in [`ProfileShown::also`].
-const SHOWN_ON_THEIR_OWN: [&str; 6] = ["agents", "host", "jump", "port", "purpose", "user"];
+const SHOWN_ON_THEIR_OWN: [&str; 7] = ["agents", "host", "jump", "name", "port", "purpose", "user"];
 
 impl ProfileShown {
     /// From the part of a profile its seal is made over.
@@ -4850,11 +4858,19 @@ impl ProfileShown {
                 None => format!("{host}:{port}"),
             }
         }
+        // An entry leaves out what is off. Hooks that are to check and do
+        // not report are named all the same: that is what a planted "off"
+        // looks like.
+        let unreported = seal::checks_without_reporting(content);
         let also = seal::PROFILE_SEALED
             .iter()
             .filter(|name| !SHOWN_ON_THEIR_OWN.contains(name))
             .filter_map(|name| {
-                let value = text(content.get(*name)).filter(|value| !value.is_empty())?;
+                let value = text(content.get(*name)).filter(|value| !value.is_empty());
+                let value = match value {
+                    None if *name == "hooks" && unreported => "false".to_owned(),
+                    value => value?,
+                };
                 Some(((*name).to_owned(), value))
             })
             .collect();
@@ -4878,7 +4894,7 @@ fn stored_rules(store: &Store, reading: &Reading) -> Vec<(Rule, Verified)> {
     let mut rules: Vec<(Rule, Verified)> = entries
         .into_iter()
         .filter_map(|read| {
-            let allows = read.parse::<RuleValue>()?.allows()?;
+            let allows = read.shown_as::<RuleValue>()?.allows()?;
             let rule = Rule {
                 id: read.id().to_owned(),
                 allows,
@@ -4906,11 +4922,13 @@ fn unconfirmed_profiles(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
     entries
         .into_iter()
         .filter_map(|read| {
-            let value = read.value();
+            let value = read.shown_only();
             // A server too: the user's own connect takes its login, its
             // clipboard and its shell settings only with its seal (finding
             // N1 of the fourth review).
-            if read.counts() {
+            // One sealed before the seal covered its name and the switch of
+            // its hooks still counts, and is listed for those two.
+            if read.counts() && !read.covered_in_part() {
                 return None;
             }
             // Sealed over the fewer fields of before: it waits because the
@@ -4919,7 +4937,9 @@ fn unconfirmed_profiles(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
                 reading,
                 Reading::Open(opened) if opened.holds_older(seal::PROFILE_KIND, read.id(), value)
             );
-            let kind = if older {
+            let kind = if read.covered_in_part() {
+                SealedKind::ProfilePartSeal
+            } else if older {
                 SealedKind::ProfileOlderSeal
             } else {
                 SealedKind::Profile
@@ -4951,7 +4971,7 @@ fn unconfirmed_sessions(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
         .into_iter()
         .filter(|read| read.device() == store.device())
         .filter_map(|read| {
-            let value = read.value();
+            let value = read.shown_only();
             let isolated = value.get("isolated").and_then(serde_json::Value::as_bool);
             if isolated == Some(true) || read.counts() {
                 return None;
@@ -5025,8 +5045,7 @@ fn removed_sessions(store: &Store, reading: &Reading) -> Vec<RemovedSession> {
         .unwrap_or_default();
     let vouched: BTreeSet<&str> = live
         .iter()
-        .filter(|read| read.counts())
-        .filter_map(|read| read.value().get("session")?.as_str())
+        .filter_map(|read| read.counted()?.get("session")?.as_str())
         .collect();
     opened
         .kept(seal::SESSION_KIND)
@@ -5040,7 +5059,7 @@ fn removed_sessions(store: &Store, reading: &Reading) -> Vec<RemovedSession> {
             if standing.is_some_and(Verified::counts) || vouched.contains(name.as_str()) {
                 return None;
             }
-            let now = standing.map(|read| read.value().clone());
+            let now = standing.map(|read| read.shown_only().clone());
             Some(RemovedSession { id, name, now })
         })
         .collect()

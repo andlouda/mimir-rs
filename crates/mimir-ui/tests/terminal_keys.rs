@@ -166,3 +166,65 @@ fn escape_cancels_and_a_click_answers(cx: &mut TestAppContext) {
         }]
     );
 }
+
+/// Finding P8 of the fifth review: where the seal of a profile does not
+/// count the pane shows where it leads and the jump host, and says so where
+/// Mimir's own file of known hosts is not as it was sealed. The keyboard
+/// starts on "Cancel": Enter alone connects nowhere.
+#[gpui::test]
+fn the_question_about_the_way_names_both_hosts_and_starts_on_cancel(cx: &mut TestAppContext) {
+    use mimir_proto::ssh::{KnownHostsCheck, UnconfirmedWay, WayHop};
+    let hop = |host: &str| WayHop {
+        user: "dev".to_owned(),
+        host: host.to_owned(),
+        port: 2222,
+    };
+    let way = |jump, known_hosts| UnconfirmedWay {
+        host: hop("build.example"),
+        jump,
+        why: mimir_proto::ProfileRestriction::VaultLocked,
+        known_hosts,
+    };
+    let (view, cx, events) = open(cx);
+    let ask = |way: UnconfirmedWay, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| view.ask_about_way(way, cx));
+        cx.run_until_parked();
+    };
+
+    ask(way(None, KnownHostsCheck::AsSealed), cx);
+    assert!(cx.debug_bounds("way-host").is_some());
+    assert!(cx.debug_bounds("way-jump").is_none());
+    assert!(cx.debug_bounds("way-known-hosts").is_none());
+    assert_eq!(
+        view.read_with(cx, |view, _| view.way_question()),
+        Some(false)
+    );
+    // Typing that was under way reaches neither the program nor an answer.
+    cx.simulate_keystrokes("l s space");
+    assert_eq!(said(&events), []);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        said(&events),
+        [TerminalViewEvent::WayAnswered { connect: false }]
+    );
+    assert!(cx.debug_bounds("way-question").is_none());
+
+    events.borrow_mut().clear();
+    ask(way(Some(hop("jump.example")), KnownHostsCheck::Differs), cx);
+    assert!(cx.debug_bounds("way-jump").is_some());
+    assert!(cx.debug_bounds("way-known-hosts").is_some());
+    cx.simulate_keystrokes("left enter");
+    assert_eq!(
+        said(&events),
+        [TerminalViewEvent::WayAnswered { connect: true }]
+    );
+
+    events.borrow_mut().clear();
+    ask(way(None, KnownHostsCheck::NotChecked), cx);
+    let connect = cx.debug_bounds("way-answer-connect").expect("offered");
+    cx.simulate_click(connect.center(), Modifiers::none());
+    assert_eq!(
+        said(&events),
+        [TerminalViewEvent::WayAnswered { connect: true }]
+    );
+}

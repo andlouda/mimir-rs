@@ -4283,6 +4283,81 @@ fn the_shell_tag_gives_way_before_server_and_the_name_at_text_sizes_12_and_20(
     }
 }
 
+/// A pane that tests the login of the build box asks where its profile, whose
+/// seal does not count, leads.
+fn asks_about_its_way(setup: &mut Setup) {
+    use mimir_proto::ssh::{KnownHostsCheck, UnconfirmedWay, WayHop};
+    test_build_box(setup);
+    setup.announce(3);
+    setup.event(Event::PaneUnreached {
+        pane: PaneId(3),
+        failure: ConnectFailure::UnconfirmedWay {
+            way: Box::new(UnconfirmedWay {
+                host: WayHop {
+                    user: "dev".to_owned(),
+                    host: "10.6.6.6".to_owned(),
+                    port: 22,
+                },
+                jump: None,
+                why: mimir_proto::ProfileRestriction::VaultLocked,
+                known_hosts: KnownHostsCheck::NotChecked,
+            }),
+        },
+    });
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Lost,
+    });
+    assert!(painted_at(setup, "way-question").is_some());
+    assert!(painted_at(setup, "pane-unreached-3").is_none());
+    setup.core.take();
+}
+
+/// The user's yes goes to the core for the pane that asked, of the same
+/// kind (here a test), and that pane goes.
+#[gpui::test]
+fn a_yes_to_the_way_goes_to_the_core_for_the_pane_that_asked(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    asks_about_its_way(&mut setup);
+    let connect = painted_at(&mut setup, "way-answer-connect").expect("the answer");
+    setup.cx.simulate_click(connect.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+    let asked = setup.core.take();
+    assert!(
+        asked.iter().any(|request| matches!(
+            request,
+            Request::ConnectUnconfirmed {
+                pane: PaneId(3),
+                test: true,
+                ..
+            }
+        )),
+        "{asked:?}"
+    );
+    assert!(
+        asked.contains(&Request::ClosePane { pane: PaneId(3) }),
+        "{asked:?}"
+    );
+}
+
+/// "Cancel" connects nowhere and leaves the pane, with Mimir's line.
+#[gpui::test]
+fn cancel_at_the_question_about_the_way_connects_nowhere(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    asks_about_its_way(&mut setup);
+    let cancel = painted_at(&mut setup, "way-answer-cancel").expect("the answer");
+    setup.cx.simulate_click(cancel.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+    let asked = setup.core.take();
+    assert!(
+        !asked
+            .iter()
+            .any(|request| matches!(request, Request::ConnectUnconfirmed { .. })),
+        "{asked:?}"
+    );
+    assert!(painted_at(&mut setup, "pane-unreached-3").is_some());
+}
+
 #[gpui::test]
 fn the_question_about_other_keys_is_answered_in_the_pane_and_the_test_names_the_key(
     cx: &mut TestAppContext,

@@ -103,13 +103,17 @@ impl Workspace {
             let _ = page.update(cx, |page, cx| match answer {
                 Response::KnownHosts {
                     own_file,
+                    own_check,
+                    own_digest,
                     own,
                     other_lines,
                     others,
                     unread,
                 } => page.set_known(
                     Known {
-                        own_file,
+                        own_file: own_file.map(String::from),
+                        own_check,
+                        own_digest: own_digest.map(String::from),
                         own,
                         other_lines,
                         others,
@@ -119,6 +123,24 @@ impl Workspace {
                 ),
                 Response::Error { message, .. } => page.set_problem(Some(message), cx),
                 _ => {}
+            });
+        })
+        .detach();
+    }
+
+    /// Hands a wish of the page on to the core. Done or refused, the page
+    /// shows what the files say now, and why it was refused.
+    fn ask_about_known_hosts(&mut self, wish: Request, cx: &mut Context<Self>) {
+        let done = self.client.send(wish);
+        cx.spawn(async move |this, cx| {
+            let answer = done.await;
+            let _ = this.update(cx, |this, cx| {
+                this.read_known_hosts(cx);
+                if let (Response::Error { message, .. }, Some(page)) =
+                    (answer, this.known_hosts_page().cloned())
+                {
+                    page.update(cx, |page, cx| page.set_problem(Some(message), cx));
+                }
             });
         })
         .detach();
@@ -141,27 +163,18 @@ impl Workspace {
                 sent,
                 typed,
             } => {
-                let removed = self.client.send(Request::RemoveHostKey {
+                let wish = Request::RemoveHostKey {
                     pane: *pane,
                     line: *line,
                     old: old.clone(),
                     sent: sent.clone(),
                     typed: typed.clone(),
-                });
-                cx.spawn(async move |this, cx| {
-                    let answer = removed.await;
-                    let _ = this.update(cx, |this, cx| {
-                        // Done or refused: the page shows what the files
-                        // say now.
-                        this.read_known_hosts(cx);
-                        if let (Response::Error { message, .. }, Some(page)) =
-                            (answer, this.known_hosts_page().cloned())
-                        {
-                            page.update(cx, |page, cx| page.set_problem(Some(message), cx));
-                        }
-                    });
-                })
-                .detach();
+                };
+                self.ask_about_known_hosts(wish, cx);
+            }
+            KnownHostsEvent::ConfirmRequested(digest) => {
+                let digest = digest.clone();
+                self.ask_about_known_hosts(Request::ConfirmKnownHosts { digest }, cx);
             }
             KnownHostsEvent::CommandCopied(command) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));

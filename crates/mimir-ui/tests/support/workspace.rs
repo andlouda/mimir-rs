@@ -362,6 +362,7 @@ impl CoreClient for FakeCore {
             | Request::OpenSshPane { .. }
             | Request::TestSshProfile { .. }
             | Request::AnswerOtherKeys { .. }
+            | Request::ConnectUnconfirmed { .. }
             | Request::MakeHardwareSshKey { .. } => {
                 self.panes_opened.set(self.panes_opened.get() + 1);
                 Response::PaneOpened {
@@ -2038,6 +2039,7 @@ fn one_entry() -> mimir_ui::audit_page::AuditState {
     mimir_ui::audit_page::AuditState {
         directory: Some("/home/dev/.local/state/mimir-rs/audit".into()),
         entries: vec![mimir_ui::ai_page::LogRow {
+            host_key: None,
             time: 1_766_160_000_000,
             role: "mcp".into(),
             client: "claude-code".into(),

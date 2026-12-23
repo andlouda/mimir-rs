@@ -939,7 +939,9 @@ fn the_page_ssh_leads_to_the_known_hosts(cx: &mut TestAppContext) {
     choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
     setup.core.take();
     *setup.core.known_hosts.borrow_mut() = Some(Response::KnownHosts {
-        own_file: Some("/home/dev/.local/share/mimir-rs/known_hosts".to_owned()),
+        own_file: Some("/home/dev/.local/share/mimir-rs/known_hosts".into()),
+        own_check: Default::default(),
+        own_digest: None,
         own: Vec::new(),
         other_lines: 0,
         others: Vec::new(),
@@ -2050,6 +2052,7 @@ fn the_log_names_a_profile_by_what_the_user_calls_it(cx: &mut TestAppContext) {
     use mimir_ui::ai_page::{LogOutcome, LogRow};
     let mut setup = with_two_profiles(cx);
     let row = |profile: &str| LogRow {
+        host_key: None,
         time: 1_766_160_000_000,
         role: "mcp".into(),
         client: "claude-code".into(),

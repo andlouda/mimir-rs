@@ -202,7 +202,7 @@ pub fn setting_in(store: &Store, seals: &Seals) -> AutoLockSetting {
     let mut unsealed_shortest: Option<VaultAutoLock> = None;
     let mut counted: Vec<String> = Vec::new();
     for read in &entries {
-        let Some(setting) = read.parse::<SettingValue>() else {
+        let Some(setting) = read.shown_as::<SettingValue>() else {
             continue;
         };
         if setting.key != AUTO_LOCK_KEY {

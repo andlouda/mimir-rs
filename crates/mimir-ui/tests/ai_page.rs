@@ -2242,6 +2242,35 @@ fn without_a_vault_the_page_says_rights_are_unprotected_and_leads_to_the_vault(
     assert_eq!(*events.borrow(), [AiPageEvent::VaultRequested]);
 }
 
+/// Once a vault ended here (finding P9 of the fifth review): the page says
+/// that what gives a right holds for this run only, in other words than on
+/// a machine that never had one, lists what waits, and leads to a new vault.
+#[gpui::test]
+fn after_a_vault_ended_the_page_says_that_a_right_holds_for_the_run(cx: &mut TestAppContext) {
+    use mimir_core::access::{SealedKind, Unconfirmed};
+    let after = mimir_core::seal::SealState::AfterVault;
+    let state = AiState {
+        unconfirmed: vec![Unconfirmed::new(
+            SealedKind::Rule,
+            "aa11aa11aa11aa11aa11aa11aa11aa11".to_owned(),
+            "focus_pane".to_owned(),
+        )],
+        ..with_seals(after)
+    };
+    let (_page, cx, events) = open(cx, state);
+    assert!(shown(cx, "ai-seals-now"));
+    assert!(shown(cx, "ai-seals-held"));
+    assert!(shown(cx, "ai-seal-confirm"));
+    click(cx, "ai-seals-vault");
+    assert_eq!(*events.borrow(), [AiPageEvent::VaultRequested]);
+    for locale in ["en", "de"] {
+        assert_ne!(
+            mimir_ui::text("ai.seals_after_vault", locale),
+            mimir_ui::text("ai.seals_no_vault", locale)
+        );
+    }
+}
+
 /// Locked: what holds is said, with the way to open the vault, and no entry
 /// is offered to confirm; the developer switches say they wait.
 #[gpui::test]

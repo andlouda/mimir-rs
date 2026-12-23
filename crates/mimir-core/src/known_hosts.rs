@@ -1083,6 +1083,20 @@ pub fn remove_key(
     shown: &HostKeyFingerprint,
     log: impl FnOnce() -> bool,
 ) -> Result<(), RemoveError> {
+    remove_key_told(own, name, line, shown, log, |_, _| {})
+}
+
+/// [`remove_key`], which tells `written` what the file held before and what
+/// Mimir wrote into it: the very texts, never read a second time. Told
+/// while no other write of Mimir's can come between.
+pub(crate) fn remove_key_told(
+    own: &Path,
+    name: &str,
+    line: u32,
+    shown: &HostKeyFingerprint,
+    log: impl FnOnce() -> bool,
+    written: impl FnOnce(&str, &str),
+) -> Result<(), RemoveError> {
     let _writing = WRITING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1095,7 +1109,9 @@ pub fn remove_key(
     if !log() {
         return Err(RemoveError::NotLogged);
     }
-    write_whole(own, left.as_bytes()).map_err(|_| RemoveError::OwnFile)
+    write_whole(own, left.as_bytes()).map_err(|_| RemoveError::OwnFile)?;
+    written(&text, &left);
+    Ok(())
 }
 
 /// The text of a file of known hosts, for looking at it: `Ok(None)` if
@@ -1181,6 +1197,17 @@ pub fn import_file_checked(
     own: &Path,
     users_files: impl FnOnce(&[(String, u16)]) -> Option<Vec<std::path::PathBuf>>,
 ) -> Result<Report, ImportError> {
+    import_file_told(old, own, users_files, |_, _| {})
+}
+
+/// [`import_file_checked`], which tells `written` what Mimir's file held
+/// before and what was written into it, as [`remove_key_told`] does.
+pub(crate) fn import_file_told(
+    old: &Path,
+    own: &Path,
+    users_files: impl FnOnce(&[(String, u16)]) -> Option<Vec<std::path::PathBuf>>,
+    written: impl FnOnce(&str, &str),
+) -> Result<Report, ImportError> {
     let old_text = match read_text(old) {
         Ok(Some(text)) => text,
         Ok(None) | Err(ReadFailure::Unreadable) => return Err(ImportError::NoFile),
@@ -1213,7 +1240,7 @@ pub fn import_file_checked(
     if added.is_empty() {
         return Ok(report);
     }
-    let mut text = own_text;
+    let mut text = own_text.clone();
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
@@ -1222,6 +1249,7 @@ pub fn import_file_checked(
         text.push('\n');
     }
     write_whole(own, text.as_bytes()).map_err(|_| ImportError::OwnFile)?;
+    written(&own_text, &text);
     Ok(report)
 }
 

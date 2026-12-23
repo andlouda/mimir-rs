@@ -559,12 +559,14 @@ impl<'s> KeyStore<'s> {
         // non-resident key whose handle cannot be kept is lost (it takes
         // no place on the stick, so nothing else is).
         let keygen = HardwareKeygen::prepare(runtime, name, verify_required)?;
-        let output = Command::new(program)
-            .args(keygen.arguments())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()?;
+        let started = crate::spawn::start_blocking(
+            Command::new(program)
+                .args(keygen.arguments())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+        )?;
+        let output = started.wait_with_output()?;
         if !output.status.success() {
             return Err(keygen_failure(verify_required, &output.stderr));
         }

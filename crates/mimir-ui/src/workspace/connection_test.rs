@@ -21,6 +21,7 @@ use mimir_proto::{Exit, PaneId, Request, Response};
 use rust_i18n::t;
 
 use super::ssh_keys::{bar, bar_button};
+use super::unreached::LoginAnswer;
 use super::{Workspace, FIRST_COLUMNS, FIRST_ROWS};
 use crate::theme;
 use crate::triggers;
@@ -37,12 +38,12 @@ impl Workspace {
     }
 
     /// The same, where `answered` is the user's answer in the pane of a
-    /// test to the question about other keys of the SSH settings: the new
-    /// test logs in that way.
+    /// test to what it asked before the login (its way, other keys of the
+    /// SSH settings): the new test logs in that way.
     pub(super) fn test_answered(
         &mut self,
         id: String,
-        answered: Option<(PaneId, OtherKeysAnswer)>,
+        answered: Option<(PaneId, LoginAnswer)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -58,7 +59,7 @@ impl Workspace {
         let way = match answered {
             // As the settings say: which key got in is said when the core
             // knows it (`connection_test_logged_in`).
-            Some((_, OtherKeysAnswer::AsConfigured)) => {
+            Some((_, LoginAnswer::Keys(OtherKeysAnswer::AsConfigured))) => {
                 t!("other_keys.accepted_not_known").into_owned()
             }
             _ => crate::connect_failure::tested_way(
@@ -77,13 +78,7 @@ impl Workspace {
             page.update(cx, |page, cx| page.set_connecting(&id, true, cx));
         }
         let response = self.client.send(match answered {
-            Some((pane, answer)) => Request::AnswerOtherKeys {
-                pane,
-                answer,
-                test: true,
-                columns: FIRST_COLUMNS,
-                rows: FIRST_ROWS,
-            },
+            Some((pane, answer)) => answer.request(pane, true),
             None => Request::TestSshProfile {
                 profile: id.clone(),
                 columns: FIRST_COLUMNS,
@@ -156,6 +151,14 @@ impl Workspace {
             Some(mimir_proto::ssh::ConnectFailure::OtherKeys { .. })
         ) {
             self.note = Some(t!("other_keys.test_waits", profile = label).into_owned());
+            return;
+        }
+        // Nor has one that asks where its profile leads.
+        if matches!(
+            self.unreached.get(&pane),
+            Some(mimir_proto::ssh::ConnectFailure::UnconfirmedWay { .. })
+        ) {
+            self.note = Some(t!("unconfirmed_way.test_waits", profile = label).into_owned());
             return;
         }
         let what = self
