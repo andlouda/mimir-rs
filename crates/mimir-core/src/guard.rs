@@ -127,9 +127,13 @@ const _: () = assert!(CHECK_DEADLINE_SECONDS + CHECK_KILL_AFTER_SECONDS + 5 <= H
 /// `/bin/sh` or the shell Claude Code runs it with reads it. Commands that
 /// set them ask ([`crate::command::Pattern::MimirVariables`]).
 ///
+/// One line is a decision, two are none: Claude Code cannot read them as
+/// one JSON text and lets the call go on. So output with a line break in it
+/// asks, whatever its lines say (finding Q11 of the sixth review).
+///
 /// No single quote and no exclamation mark: one word in single quotes for
 /// any shell.
-pub const CHECK_SHELL: &str = r#"unset -f printf [ 2>/dev/null; T=/usr/bin/timeout; [ -x "$T" ] || T=/bin/timeout; if [ -x "$T" ]; then set -- "$T" -k 2 5 "$@"; fi; E=/usr/bin/env; [ -x "$E" ] || E=/bin/env; unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT; o=$("$E" -i PATH=/usr/bin:/bin ${MIMIR_HOOK_SOCKET+"MIMIR_HOOK_SOCKET=$MIMIR_HOOK_SOCKET"} ${MIMIR_PANE_MARK+"MIMIR_PANE_MARK=$MIMIR_PANE_MARK"} "$@" 2>/dev/null); c=$?; case "$c:$o" in "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
+pub const CHECK_SHELL: &str = r#"unset -f printf [ 2>/dev/null; T=/usr/bin/timeout; [ -x "$T" ] || T=/bin/timeout; if [ -x "$T" ]; then set -- "$T" -k 2 5 "$@"; fi; E=/usr/bin/env; [ -x "$E" ] || E=/bin/env; unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT; o=$("$E" -i PATH=/usr/bin:/bin ${MIMIR_HOOK_SOCKET+"MIMIR_HOOK_SOCKET=$MIMIR_HOOK_SOCKET"} ${MIMIR_PANE_MARK+"MIMIR_PANE_MARK=$MIMIR_PANE_MARK"} "$@" 2>/dev/null); c=$?; N=$(printf "\nx"); N=${N%x}; case "$c:$o" in *"$N"*) ;; "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
 
 /// The shell around the checking hook on 23 December 2026, which took its
 /// own words for the shell's: where `/bin/sh` is bash, a function `printf`

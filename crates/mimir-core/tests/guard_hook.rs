@@ -1316,6 +1316,23 @@ fn stand_ins() -> tempfile::TempDir {
                 mimir_core::claude_hooks::shell_word(DENY_LINE)
             ),
         ),
+        // Two answers, as from an alarm that goes off between the first and
+        // the end of the checker.
+        (
+            "says-deny-twice",
+            format!(
+                "printf \"%s\\n\" {0} {0}",
+                mimir_core::claude_hooks::shell_word(DENY_LINE)
+            ),
+        ),
+        (
+            "says-deny-then-none",
+            format!(
+                "printf \"%s\\n\" {} none",
+                mimir_core::claude_hooks::shell_word(DENY_LINE)
+            ),
+        ),
+        ("says-none-twice", "echo none; echo none".to_owned()),
         ("fails", "exit 1".to_owned()),
         // Reads all of Claude Code's input first.
         (
@@ -1533,6 +1550,49 @@ fn a_stand_in_that_ends_at_once_costs_well_under_a_second_more_with_or_without_t
                 }
             }
         }
+    }
+}
+
+/// Finding Q11 of the sixth review: Claude Code reads the output of a hook as
+/// one JSON text and lets the call go on where it is none. So two answers
+/// are never handed on: the shell asks.
+///
+/// On the old code whatever began like a decision went through as it was,
+/// with every line behind it.
+#[test]
+fn a_checker_that_prints_two_answers_makes_claude_code_ask() {
+    let input = event("Bash", &json!({"command": "ls"}));
+    let place = stand_ins();
+    let path = search_path(place.path());
+    let prefix = remote_hooks::check_prefix();
+    for (shell, words) in SHELLS {
+        if !Path::new(shell).exists() {
+            eprintln!("skipped: {shell} is not installed");
+            continue;
+        }
+        let run = |name: &str| {
+            let command = format!("{prefix}{}", stand_in(&place, name));
+            let (output, _, group, run) = run_in_group(
+                shell,
+                words,
+                &command,
+                &path,
+                &input,
+                Duration::from_secs(20),
+            );
+            assert!(left_in(group, &run).is_empty(), "{shell} {name}");
+            output
+        };
+        for name in ["says-deny-twice", "says-deny-then-none", "says-none-twice"] {
+            asks(&run(name), "checker_failed");
+        }
+        // One answer goes through as it is.
+        let output = run("says-deny");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim_end(),
+            DENY_LINE,
+            "{shell}"
+        );
     }
 }
 

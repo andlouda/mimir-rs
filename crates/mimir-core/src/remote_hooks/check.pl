@@ -9,7 +9,7 @@ my @K = qw(id_rsa id_dsa id_ecdsa id_ed25519);
 my %P = map { $_ => 1 } qw(ssh-keygen ssh-add ssh-agent ssh-keyscan ssh-copy-id);
 my %U = map { $_ => 1 } qw(share state config .config cache .cache XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR);
 my %S = map { $_ => 1 } qw(ssh scp sftp sshfs autossh mosh);
-sub out_ { print STDOUT $_[0] . qq{\n}; exit 0; }
+sub out_ { alarm(0); print STDOUT $_[0] . qq{\n}; exit 0; }
 sub say_ {
     my ($d, $r) = @_;
     out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{$d}, $r)}}));

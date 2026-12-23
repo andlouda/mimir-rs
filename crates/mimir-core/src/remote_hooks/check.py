@@ -9,6 +9,7 @@ P = ("ssh-keygen", "ssh-add", "ssh-agent", "ssh-keyscan", "ssh-copy-id")
 U = ("share", "state", "config", ".config", "cache", ".cache", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR")
 S = ("ssh", "scp", "sftp", "sshfs", "autossh", "mosh")
 def out(x):
+    signal.alarm(0)
     sys.stdout.write(x + "\n")
     sys.stdout.flush()
     os._exit(0)

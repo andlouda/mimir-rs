@@ -4055,7 +4055,8 @@ mod tests {
     fn the_probe_of_the_deadline_runs_the_timeout_of_the_shell_as_it_does() {
         let shell = crate::guard::CHECK_SHELL;
         let places = "T=/usr/bin/timeout; [ -x \"$T\" ] || T=/bin/timeout; if [ -x \"$T\" ]; then ";
-        assert!(shell.starts_with(places));
+        // Behind the word that takes functions of the environment away.
+        assert!(shell.starts_with(&format!("unset -f printf [ 2>/dev/null; {places}")));
         assert!(HOOK_DEADLINE.starts_with(places));
         let bounds = format!(
             "\"$T\" -k {} {} ",
