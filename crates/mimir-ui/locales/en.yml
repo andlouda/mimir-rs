@@ -266,7 +266,7 @@ ssh.shell_clean: "Clean shell (reads no settings files on the host and starts wi
 ssh.shell_own: "My own settings from a local file"
 ssh.shell_settings: "Settings file"
 ssh.shell_placeholder: "~/.bashrc"
-ssh.shell_own_help: "Mimir carries the file along when the shell of a new pane starts: bash only, at most 64 KiB. Nothing is written to the host, and the settings of the host are not read. For a moment the content can be seen in the list of processes on the host. A session that is there already keeps the shell it has."
+ssh.shell_own_help: "Mimir carries the file along when the shell of a new pane starts: bash only, at most 64 KiB. Nothing is written to the host, and the settings of the host are not read. The content is in no command line that other users of the host could see. A session that is there already keeps the shell it has."
 ssh.save: "Save profile"
 ssh.saving: "Saving…"
 ssh.cancel: "Cancel"
