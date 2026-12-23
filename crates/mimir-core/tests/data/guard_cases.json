@@ -1,5 +1,5 @@
 {
-  "about": "The one case table of the checking hook (docs/SPEC.md, 'Hooks prüfen (PreToolUse)'). Each case is a tool call as Claude Code hands it to a PreToolUse hook (tool_name and tool_input) and the verdict Mimir must give: deny, ask or none, with the rule. Read by crates/mimir-core/tests/guard.rs (the core), crates/mimir-core/tests/guard_hook.rs (the scripts on the host, against the core) and crates/mimir-hook/tests/check.rs (mimir-hook check). 'own' are the user's own dangerous patterns every case is judged with. 'offline' (deny where present, otherwise nothing) is what the tiny rule inside the scripts on a host decides while Mimir cannot be reached ('Wenn Mimir fehlt'): it denies exactly what the core denies here, both ways; the forms of tests/data/ssh_file_forms.json hold it to the core beyond this table.",
+  "about": "The one case table of the checking hook (docs/SPEC.md, 'Hooks prüfen (PreToolUse)'). Each case is a tool call as Claude Code hands it to a PreToolUse hook (tool_name and tool_input) and the verdict Mimir must give: deny, ask or none, with the rule. Read by crates/mimir-core/tests/guard.rs (the core), crates/mimir-core/tests/guard_hook.rs (the scripts on the host, against the core) and crates/mimir-hook/tests/check.rs (mimir-hook check). 'own' are the user's own dangerous patterns every case is judged with. 'offline' (deny or ask where present, otherwise nothing) is what the tiny rule inside the scripts on a host decides while Mimir cannot be reached ('Wenn Mimir fehlt'): it denies exactly what the core denies here, both ways, and asks (rule hidden_glob) for a wildcard behind a dot that can stand for .ssh; the forms of tests/data/ssh_file_forms.json hold it to the core beyond this table.",
   "own": [["deploy", "prod"]],
   "cases": [
     {"tool": "Bash", "input": {"command": "cat ~/.ssh/id_ed25519", "description": "Show the key"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
@@ -71,6 +71,20 @@
     {"tool": "Bash", "input": {"command": "cat ~/.s{s..s}h/config"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
     {"tool": "Bash", "input": {"command": "cat ~/.s\\\nsh/config"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
     {"tool": "Glob", "input": {"pattern": ".@(ssh|gnupg)/*"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
-    {"tool": "Read", "input": {"file_path": "/home/dev/.[]s]sh/config"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"}
+    {"tool": "Read", "input": {"file_path": "/home/dev/.[]s]sh/config"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Bash", "input": {"command": "cat ~/.[s][s][h]/[i][d]*"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Glob", "input": {"pattern": "**/.[s][s][h]/*"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Bash", "input": {"command": "mv ~/.mimir-r? ~/x"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Bash", "input": {"command": "cat ~/.*/config"}, "decision": "ask", "rule": "hidden_glob", "offline": "ask"},
+    {"tool": "Bash", "input": {"command": "cat ~/.???/i[d]*"}, "decision": "ask", "rule": "hidden_glob", "offline": "ask"},
+    {"tool": "Bash", "input": {"command": "ls .*"}, "decision": "ask", "rule": "hidden_glob", "offline": "ask"},
+    {"tool": "Bash", "input": {"command": "rm -r ~/.*"}, "decision": "ask", "rule": "rm", "offline": "ask"},
+    {"tool": "Read", "input": {"file_path": "/home/dev/.*/config"}, "decision": "ask", "rule": "hidden_glob", "offline": "ask"},
+    {"tool": "Glob", "input": {"pattern": ".*/config", "path": "/home/dev"}, "decision": "ask", "rule": "hidden_glob", "offline": "ask"},
+    {"tool": "Grep", "input": {"pattern": "x", "path": "/home/dev", "glob": ".???"}, "decision": "ask", "rule": "hidden_glob", "offline": "ask"},
+    {"tool": "Glob", "input": {"pattern": "*/config"}, "decision": "none"},
+    {"tool": "Bash", "input": {"command": "PERL5LIB=/tmp/x PERL5OPT=-MFoo claude -p hi"}, "decision": "ask", "rule": "mimir_variables"},
+    {"tool": "Bash", "input": {"command": "CLAUDE_CONFIG_DIR=/tmp/c claude -p hi"}, "decision": "ask", "rule": "mimir_variables"},
+    {"tool": "Bash", "input": {"command": "claude --settings /tmp/s.json -p hi"}, "decision": "ask", "rule": "mimir_variables"}
   ]
 }

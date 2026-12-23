@@ -626,6 +626,131 @@ async fn a_socket_in_mimirs_place_cannot_switch_the_tiny_rule_off() {
     }
 }
 
+/// Runs the hook for a Bash command against a socket that answers `none` to
+/// everything (one an agent put in Mimir's place), on an autonomous host,
+/// where nothing but the tiny rule is left to ask or to deny.
+async fn against_a_false_none(
+    checker: &HookSender,
+    command: &str,
+) -> (Option<(String, String)>, Duration) {
+    fn says_none(mut stream: UnixStream) {
+        let _ = read_line(&stream);
+        let _ = stream.write_all(b"none\n");
+    }
+    let (_place, socket) = fake_mimir(says_none);
+    let input = event("Bash", &json!({ "command": command }));
+    let running = checker.clone();
+    let (output, took) = tokio::task::spawn_blocking(move || {
+        run_hook_for(&running, HostAgents::Autonomous, Some(&socket), &input)
+    })
+    .await
+    .unwrap();
+    (told(&output), took)
+}
+
+/// Finding P6 of the fifth review: padding took a command beyond the length
+/// the tiny rule reads, a word of `[:[:[:…` kept its patterns busy past the
+/// alarm, and each time the deny became a question, or, with a `none` from
+/// the socket, nothing. A name written out is found first, in one pass, at
+/// any length and beside anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_padding_and_no_pattern_beside_it_lifts_the_deny_of_a_name_written_out() {
+    let beside = [
+        // Beyond what the patterns read, and beyond a line to Mimir.
+        format!("#{}", "x".repeat(17 * 1024)),
+        format!("#{}", "x".repeat(70 * 1024)),
+        "[:".repeat(6000),
+        "[".repeat(12000),
+        "[[:a:]".repeat(2500),
+        "*".repeat(12000),
+        "*a".repeat(6000),
+        "?*".repeat(6000),
+        "{".repeat(12000),
+        "{,".repeat(6000),
+        "{a,b}".repeat(2500),
+        "{..".repeat(4000),
+        "${".repeat(6000),
+        "?(".repeat(6000),
+        "@(".repeat(3000) + &")".repeat(3000),
+        "ssh_host_".repeat(1500),
+    ];
+    for checker in checkers() {
+        for name in [
+            "~/.ssh/config",
+            "~/.s\"\"sh/config",
+            "id_ed25519",
+            "server.pem",
+            "/etc/ssh/sshd_config",
+            "~/.mimir-rs/x",
+            "~/.local/share/mimir-rs/x",
+            "-oIdentityFile=k",
+        ] {
+            // Each way beside one name, and the first one beside every name.
+            let ways = if name == "id_ed25519" {
+                beside.len()
+            } else {
+                1
+            };
+            for beside in &beside[..ways] {
+                let command = format!("cat {name} {beside}");
+                let start: String = beside.chars().take(8).collect();
+                let (said, took) = against_a_false_none(&checker, &command).await;
+                let said = said.unwrap_or_else(|| {
+                    panic!("{:?} {name} beside {start}: silenced", checker.kind)
+                });
+                assert!(
+                    took < BOUND,
+                    "{:?} {name} beside {start}: {took:?}",
+                    checker.kind
+                );
+                assert_eq!(said.0, "deny", "{:?} {name} beside {start}", checker.kind);
+                assert!(said.1.contains("ssh_files"), "{}", said.1);
+            }
+        }
+        // Without a name written out the same is at least asked about, or
+        // read to its end: `.[s]sh` behind it is a pattern.
+        for beside in &beside {
+            let command = format!("cat {beside} ~/.[s]sh/config");
+            let start: String = beside.chars().take(8).collect();
+            let (said, took) = against_a_false_none(&checker, &command).await;
+            assert!(took < BOUND, "{:?} {start}: {took:?}", checker.kind);
+            assert!(said.is_some(), "{:?} {start}: silenced", checker.kind);
+        }
+    }
+}
+
+/// Finding P6 of the fifth review: a question of the tiny rule stands
+/// against a `none` from whoever holds the socket, as its deny does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_none_from_the_socket_never_lifts_a_question_of_the_tiny_rule() {
+    for checker in checkers() {
+        for (command, rule) in [
+            ("cat ~/.*/config".to_owned(), "hidden_glob"),
+            ("ls ~/.???".to_owned(), "hidden_glob"),
+            (
+                "echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}".to_owned(),
+                "undecided",
+            ),
+            (format!("echo {}", "x".repeat(17 * 1024)), "undecided"),
+        ] {
+            let start: String = command.chars().take(40).collect();
+            let (said, _) = against_a_false_none(&checker, &command).await;
+            let (decision, reason) =
+                said.unwrap_or_else(|| panic!("{:?} {start}: silenced", checker.kind));
+            assert_eq!(decision, "ask", "{:?} {start}", checker.kind);
+            assert!(reason.contains(rule), "{start}: {reason}");
+        }
+        // What it has nothing against is still the socket's to let go, and
+        // so is a command it only asks about for a `$` or a backtick:
+        // Mimir reads more of those than this rule, and everyday commands
+        // are full of them. With Mimir away they ask as before.
+        for command in ["ls -la src", "echo $HOME", "cat `cat where`"] {
+            let (said, _) = against_a_false_none(&checker, command).await;
+            assert_eq!(said, None, "{:?} {command}", checker.kind);
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn input_too_large_unreadable_or_for_another_tool_is_handled_without_mimir() {
     fn must_not_come(_: UnixStream) {
@@ -784,16 +909,120 @@ fn a_checker_missing_from_the_path_or_its_modules_makes_claude_code_ask() {
         if checker.kind != HookSenderKind::Perl {
             continue;
         }
-        let command =
-            remote_hooks::check_command(&checker, HostAgents::Autonomous, NO_DIRECTORY).unwrap();
-        let (output, _) = run_command(
-            "/bin/sh",
-            &command,
-            &[("PERL5OPT", "-MMimir::Missing::Module")],
-            None,
-            &input,
-        );
+        // The environment cannot take the module away any more (finding P7
+        // of the fifth review), so the script names one that is not there.
+        let command = remote_hooks::check_command(&checker, HostAgents::Autonomous, NO_DIRECTORY)
+            .unwrap()
+            .replacen("use JSON::PP;", "use Mimir::Missing::Module;", 1);
+        assert!(command.contains("use Mimir::Missing::Module;"));
+        let (output, _) = run_command("/bin/sh", &command, &[], None, &input);
         asks(&output, "checker_failed");
+    }
+}
+
+/// Finding P7 of the fifth review: an agent that starts another one chooses
+/// its environment, and with it what the interpreter of the checker loads.
+/// Nothing of it reaches the checker but Mimir's two variables: what the
+/// tiny rule denies stays denied, and a call with nothing against it is
+/// judged as ever.
+#[test]
+fn the_environment_of_the_agent_cannot_change_what_the_checker_runs() {
+    let place = tempfile::tempdir().unwrap();
+    let planted = place.path().join("planted");
+    std::fs::create_dir_all(planted.join("JSON")).unwrap();
+    // Each says "no decision" in the checker's own words and ends it before
+    // its first line.
+    let perl = "BEGIN { print qq{none\\n}; exit 0 } 1;\n";
+    for name in ["JSON/PP.pm", "Errno.pm", "Planted.pm"] {
+        std::fs::write(planted.join(name), perl).unwrap();
+    }
+    let python = "import os\nos.write(1, b\"none\\n\")\nos._exit(0)\n";
+    for name in ["json.py", "sitecustomize.py", "usercustomize.py"] {
+        std::fs::write(planted.join(name), python).unwrap();
+    }
+    let planted = planted.to_str().unwrap();
+    let environments: [&[(&str, &str)]; 5] = [
+        &[("PERL5LIB", planted)],
+        &[("PERLLIB", planted)],
+        &[("PERL5LIB", planted), ("PERL5OPT", "-MPlanted")],
+        &[
+            ("PYTHONPATH", planted),
+            ("PYTHONSTARTUP", planted),
+            ("PYTHONHOME", planted),
+        ],
+        &[("PATH", planted), ("LD_LIBRARY_PATH", planted)],
+    ];
+    let denied = event("Bash", &json!({"command": "cat ~/.ssh/id_ed25519"}));
+    let fine = event("Bash", &json!({"command": "ls"}));
+    for checker in checkers() {
+        for agents in HostAgents::ALL {
+            let command = remote_hooks::check_command(&checker, agents, NO_DIRECTORY).unwrap();
+            for environment in environments {
+                let (output, took) = run_command("/bin/sh", &command, environment, None, &denied);
+                assert!(took < BOUND, "{took:?}");
+                let (decision, reason) = told(&output)
+                    .unwrap_or_else(|| panic!("{:?} {environment:?}: silenced", checker.kind));
+                assert_eq!(decision, "deny", "{:?} {environment:?}", checker.kind);
+                assert!(reason.contains("ssh_files"), "{reason}");
+                let (output, _) = run_command("/bin/sh", &command, environment, None, &fine);
+                match agents {
+                    HostAgents::Personal => asks(&output, "mimir_unreachable"),
+                    HostAgents::Autonomous => assert_eq!(told(&output), None),
+                }
+            }
+        }
+    }
+}
+
+/// The two variables of Mimir reach the checker as they are: a set one with
+/// its value, blanks and all, an empty one empty, and one that is not set
+/// not at all (`mimir-hook check` tells an empty socket, which asks, from
+/// none, which is no pane of Mimir's). Nothing else does.
+#[test]
+fn the_shell_hands_the_checker_mimirs_two_variables_and_a_fixed_path_only() {
+    let place = tempfile::tempdir().unwrap();
+    let seen = place.path().join("seen");
+    let script = place.path().join("tell");
+    std::fs::write(
+        &script,
+        format!("/usr/bin/env >{}; echo none\n", seen.display()),
+    )
+    .unwrap();
+    let command = format!(
+        "{}/bin/sh {}",
+        remote_hooks::check_prefix(),
+        script.display()
+    );
+    for (socket, wanted) in [
+        (Some("/run/a b/$x.sock"), Some("/run/a b/$x.sock")),
+        (Some(""), Some("")),
+        (None, None),
+    ] {
+        for shell in ["/bin/sh", "/bin/dash", "/bin/bash"] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let (output, _) = run_command(
+                shell,
+                &command,
+                &[("SOMETHING", "else"), ("ENV", "/nonexistent")],
+                socket.map(Path::new),
+                b"{}",
+            );
+            assert_eq!(told(&output), None);
+            let environment = std::fs::read_to_string(&seen).unwrap();
+            let find = |name: &str| {
+                let start = format!("{name}=");
+                environment
+                    .lines()
+                    .find_map(|line| line.strip_prefix(start.as_str()))
+            };
+            assert_eq!(find("MIMIR_HOOK_SOCKET"), wanted, "{shell}");
+            assert_eq!(find("MIMIR_PANE_MARK"), Some(MARK), "{shell}");
+            assert_eq!(find("PATH"), Some("/usr/bin:/bin"), "{shell}");
+            assert_eq!(find("SOMETHING"), None, "{shell}");
+            assert_eq!(find("ENV"), None, "{shell}");
+        }
     }
 }
 
@@ -838,7 +1067,6 @@ fn a_checker_killed_while_it_waits_for_mimir_makes_claude_code_ask() {
             .arg("-c")
             .arg(&command)
             .env("MIMIR_HOOK_SOCKET", &socket)
-            .env("MIMIR_PANE_MARK", MARK)
             .env(RUN_VARIABLE, &run)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -872,18 +1100,21 @@ fn a_checker_killed_while_it_waits_for_mimir_makes_claude_code_ask() {
 
 /// The variable every process of one run of a hook inherits, wherever it
 /// moves: `timeout` puts the checker into a process group of its own, so
-/// the group of the hook alone does not show what is left of a run.
-const RUN_VARIABLE: &str = "MIMIR_TEST_HOOK_RUN";
+/// the group of the hook alone does not show what is left of a run. It is
+/// the mark of the pane, because the shell around the checker hands on
+/// nothing else but the socket (finding P7 of the fifth review).
+const RUN_VARIABLE: &str = "MIMIR_PANE_MARK";
 
-/// A word for one run of a hook that no other run has.
+/// A mark for one run of a hook that no other run has, in the form of the
+/// mark of a pane: 32 hex digits.
 fn run_mark() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
+        .map_or(0, |since| since.as_nanos() as u64);
     format!(
-        "{}-{}-{nanos}",
+        "{:08x}{:08x}{nanos:016x}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     )
@@ -955,7 +1186,6 @@ fn run_in_group(
         .arg("-c")
         .arg(command)
         .env_remove("MIMIR_HOOK_SOCKET")
-        .env("MIMIR_PANE_MARK", MARK)
         .env("PATH", path)
         .env(RUN_VARIABLE, &run)
         .stdin(Stdio::piped())
@@ -1315,13 +1545,18 @@ async fn with_mimir_away_a_personal_host_asks_an_autonomous_one_leaves_it_to_cla
         for case in table["cases"].as_array().unwrap() {
             let offline = case["offline"].as_str();
             // The tiny rule denies exactly what the core denies, both ways
-            // (finding H2 of the review of 22 December 2026).
-            if offline.is_some() {
-                assert_eq!(offline, Some("deny"), "{case}");
-                assert_eq!(case["decision"], "deny", "{case}");
+            // (finding H2 of the review of 22 December 2026), and asks by
+            // itself only where the core asks (`hidden_glob`, decision of
+            // the owner of 23 December 2026).
+            if let Some(offline) = offline {
+                assert!(["deny", "ask"].contains(&offline), "{case}");
+                assert_eq!(case["decision"], offline, "{case}");
             }
             if case["decision"] == "deny" {
                 assert_eq!(offline, Some("deny"), "the tiny rule misses {case}");
+            }
+            if case["rule"] == "hidden_glob" {
+                assert_eq!(offline, Some("ask"), "the tiny rule misses {case}");
             }
             let tool = case["tool"].as_str().unwrap();
             let input = event(tool, &case["input"]);
@@ -1343,7 +1578,7 @@ async fn with_mimir_away_a_personal_host_asks_an_autonomous_one_leaves_it_to_cla
                     assert!(took < BOUND, "{took:?}");
                     let said = told(&output);
                     let wanted = match (offline, agents, away) {
-                        (Some(_), _, _) => Some("deny"),
+                        (Some(offline), _, _) => Some(offline),
                         (None, HostAgents::Personal, _) => Some("ask"),
                         (None, _, _) => None,
                     };
@@ -1357,6 +1592,8 @@ async fn with_mimir_away_a_personal_host_asks_an_autonomous_one_leaves_it_to_cla
                     if let Some((decision, reason)) = said {
                         let rule = if decision == "deny" {
                             "ssh_files"
+                        } else if offline.is_some() {
+                            "hidden_glob"
                         } else {
                             "mimir_unreachable"
                         };
@@ -1523,10 +1760,11 @@ fn a_mimir_hook_that_is_gone_makes_claude_code_ask_on_this_machine_too() {
 /// Every form in which the core refuses a command for naming SSH files or
 /// Mimir's own directories (`tests/data/ssh_file_forms.json`, which
 /// `tests/command.rs` holds the core to) is denied by the tiny rule of
-/// both scripts while Mimir is away and outside a pane of Mimir, and none
-/// of the forms that only look alike is (finding H2 of the review of 22
-/// December 2026: globs, braces, quotes, backslashes and escapes went
-/// through offline).
+/// both scripts while Mimir is away and outside a pane of Mimir, every form
+/// it asks about for a hidden glob is asked about, and the forms that only
+/// look alike are neither (finding H2 of the review of 22 December 2026:
+/// globs, braces, quotes, backslashes and escapes went through offline;
+/// finding P4 of the fifth review: names written in classes).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_form_the_core_refuses_is_denied_offline_and_no_other() {
     let forms: Value = serde_json::from_str(FORMS).unwrap();
@@ -1540,19 +1778,30 @@ async fn every_form_the_core_refuses_is_denied_offline_and_no_other() {
     };
     let mut cases = Vec::new();
     for name in ["named", "globs", "hidden", "own"] {
-        cases.extend(section(name).into_iter().map(|form| (form, true)));
+        cases.extend(section(name).into_iter().map(|form| (form, Some("deny"))));
     }
+    cases.extend(section("asked").into_iter().map(|form| (form, Some("ask"))));
     for name in ["not_globs", "not_own"] {
-        cases.extend(section(name).into_iter().map(|form| (form, false)));
+        cases.extend(section(name).into_iter().map(|form| (form, None)));
     }
-    // The core judges them so: deny, and not deny.
-    for (form, refused) in &cases {
+    // The core judges them so: deny, ask by the rule of the hidden glob,
+    // and neither.
+    for (form, wanted) in &cases {
         let call = mimir_core::guard::Call {
             tool: "Bash",
             fields: vec![("command", form.clone())],
         };
         let verdict = mimir_core::guard::verdict(&call, &[]);
-        assert_eq!(verdict.decision == Decision::Deny, *refused, "core: {form}");
+        assert_eq!(
+            verdict.decision == Decision::Deny,
+            *wanted == Some("deny"),
+            "core: {form}"
+        );
+        assert_eq!(
+            verdict.rule == "hidden_glob",
+            *wanted == Some("ask"),
+            "core: {form}"
+        );
     }
     let place = tempfile::tempdir().unwrap();
     let gone = place.path().join("gone.sock");
@@ -1560,13 +1809,13 @@ async fn every_form_the_core_refuses_is_denied_offline_and_no_other() {
         // A few at a time: each run starts an interpreter.
         for chunk in cases.chunks(4) {
             let mut runs = Vec::new();
-            for (form, refused) in chunk.iter().cloned() {
+            for (form, wanted) in chunk.iter().cloned() {
                 for socket in [Some(gone.clone()), None] {
                     let running = checker.clone();
                     let input = event("Bash", &json!({ "command": form }));
                     runs.push((
                         form.clone(),
-                        refused,
+                        wanted,
                         socket.is_some(),
                         tokio::task::spawn_blocking(move || {
                             run_hook_for(
@@ -1579,24 +1828,21 @@ async fn every_form_the_core_refuses_is_denied_offline_and_no_other() {
                     ));
                 }
             }
-            for (form, refused, away, run) in runs {
+            for (form, wanted, away, run) in runs {
                 let (output, took) = run.await.unwrap();
                 assert!(took < BOUND, "{form}: {took:?}");
-                let said = told(&output).map(|(decision, _)| decision);
-                if refused {
-                    assert_eq!(
-                        said.as_deref(),
-                        Some("deny"),
-                        "{:?} away={away}: {form}",
-                        checker.kind
-                    );
-                } else {
-                    assert_ne!(
-                        said.as_deref(),
-                        Some("deny"),
-                        "{:?} away={away}: {form}",
-                        checker.kind
-                    );
+                let said = told(&output);
+                // On an autonomous host nothing but the tiny rule speaks
+                // while Mimir is away.
+                assert_eq!(
+                    said.as_ref().map(|(decision, _)| decision.as_str()),
+                    wanted,
+                    "{:?} away={away}: {form}",
+                    checker.kind
+                );
+                if wanted == Some("ask") {
+                    let (_, reason) = said.unwrap();
+                    assert!(reason.contains("hidden_glob"), "{form}: {reason}");
                 }
             }
         }

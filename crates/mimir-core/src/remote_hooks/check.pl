@@ -1,0 +1,394 @@
+BEGIN { alarm 3 } use Errno qw(ENOENT ECONNREFUSED); use IO::Socket::UNIX; use JSON::PP;
+$SIG{PIPE} = q{IGNORE};
+my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).});
+my $A = (($ARGV[0] // q{}) eq q{autonomous});
+my $c;
+my $o = q{undecided};
+my $O = q{mimir-rs};
+my @K = qw(id_rsa id_dsa id_ecdsa id_ed25519);
+my %P = map { $_ => 1 } qw(ssh-keygen ssh-add ssh-agent ssh-keyscan ssh-copy-id);
+my %U = map { $_ => 1 } qw(share state config .config cache .cache XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR);
+my %S = map { $_ => 1 } qw(ssh scp sftp sshfs autossh mosh);
+sub out_ { print STDOUT $_[0] . qq{\n}; exit 0; }
+sub say_ {
+    my ($d, $r) = @_;
+    out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{$d}, $r)}}));
+}
+sub fail_ {
+    my ($r) = @_;
+    my $is = $o // q{};
+    say_(q{deny}, q{ssh_files}) if $is eq q{deny};
+    say_(q{ask}, $is eq q{hidden_glob} ? $is : $r);
+}
+sub away_ {
+    my ($r) = @_;
+    out_(q{none}) if $A and not defined $o;
+    fail_($r);
+}
+$SIG{ALRM} = sub { fail_(q{mimir_late}) };
+my $V = q{\s;|&<>()`\x24\x7b\x7d\x21/};
+my $X = q{[} . $V . q{=:,~\x40]};
+my $Y = q{(?=} . $X . q{|\z)};
+my $T = q{(?=} . $X . q{|[*?\[-]|\z)};
+my $LT = join q{},
+    q{(?:\A|}, $X, q{)(?:\.ssh}, $Y,
+    q{|id_(?:rsa|dsa|ecdsa|ed25519)(?=}, $X, q{|[.*?\[_-]|\z)},
+    q{|ssh-(?:keygen|add|agent|keyscan|copy-id)}, $Y,
+    q{|ssh_host_[A-Za-z0-9_.-]{0,64}_key(?=}, $X, q{|\.|\z)},
+    q{|\.}, $O, $T,
+    q{|}, $O, q{-(?:[A-Za-z0-9_-]{0,64}-)?record}, $Y,
+    q{)|(?:\A|[}, $V, q{])(?:share|state|\.?config|\.?cache|XDG_(?:DATA|STATE|CONFIG)_HOME|XDG_RUNTIME_DIR|[0-9]{1,32})\x7d?/}, $O, $T,
+    q{|etc/ssh}, $Y,
+    q{|(?i:identityfile|certificatefile|\.p(?:em|pk)}, $Y, q{)};
+$LT = qr/$LT/;
+sub dq_ { my ($s) = @_; $s =~ s/[\x27\x22\\]//g; return $s; }
+sub jn_ { my ($s) = @_; $s =~ s/\\\n//g; return $s; }
+sub ws_ { return grep { length } split /[\s;|&<>()`]+/, $_[0]; }
+sub si_ {
+    my $seen = 0;
+    for my $x (@_) {
+        return 1 if $seen and $x =~ /\A-[0-9A-Za-z]*i/;
+        my @p = split m{[=/]}, $x, -1;
+        $seen = 1 if $S{$p[-1] // q{}};
+    }
+    return 0;
+}
+sub lt_ {
+    my $v = dq_($_[0]);
+    return 1 if $v =~ $LT;
+    return si_(ws_($v));
+}
+my $L = join q{}, (q{a} .. q{z});
+my $N = q{0123456789};
+my %KN = (alpha => $L, lower => $L, alnum => $L . $N, word => $L . $N . q{_}, digit => $N, xdigit => $N . q{abcdef}, punct => q{._-}, graph => $L . $N . q{._-}, print => $L . $N . q{._-}, ascii => $L . $N . q{._-});
+sub sy_ {
+    my ($t, $C, $i) = @_;
+    return () unless $t->[$i] eq q{[} and $i + 2 < @$t and $t->[$i + 1] =~ /[:=.]/;
+    my $z = $C->[$i + 2];
+    return () unless $z > $i + 2 and $t->[$z - 1] eq $t->[$i + 1];
+    return ($t->[$i + 1], join(q{}, @{$t}[$i + 2 .. $z - 2]), $z + 1);
+}
+sub mb_ {
+    my ($t, $C, $i) = @_;
+    my @y = sy_($t, $C, $i);
+    return ($t->[$i], $t->[$i], $i + 1) unless @y;
+    return ($KN{$y[1]} // q{}, undef, $y[2]) if $y[0] eq q{:};
+    return ($y[1], $y[1], $y[2]) if length($y[1]) == 1;
+    return (q{}, undef, $y[2]);
+}
+sub cs_ {
+    my ($t, $C, $i) = @_;
+    my $v = ($i < @$t and $t->[$i] =~ /[\x21^]/) ? 1 : 0;
+    $i += $v;
+    my $f = $i;
+    my %h;
+    while ($i < @$t) {
+        if ($t->[$i] eq q{]} and $i > $f) {
+            %h = () if $v;
+            return (\%h, $i + 1);
+        }
+        my ($m, $low, $next) = mb_($t, $C, $i);
+        $h{$_} = 1 for split //, $m;
+        $i = $next;
+        if (defined $low and $i + 1 < @$t and $t->[$i] eq q{-} and $t->[$i + 1] ne q{]}) {
+            my ($n, $high, $j) = mb_($t, $C, $i + 1);
+            if (defined $high) {
+                my $u = ord($high);
+                $u = 127 if $u > 127;
+                $h{chr($_)} = 1 for ord($low) .. $u;
+                $i = $j;
+            }
+        }
+    }
+    return ();
+}
+my %GM;
+sub gp_ {
+    my ($t) = @_;
+    $GM{$t} = $t =~ /[*?\[]/ ? pc_($t) : undef unless exists $GM{$t};
+    return $GM{$t};
+}
+sub pc_ {
+    my @t = split //, $_[0];
+    my @C;
+    my $z = -1;
+    for my $i (reverse 0 .. $#t) {
+        $z = $i if $t[$i] eq q{]};
+        $C[$i] = $z;
+    }
+    my @q;
+    my ($w, $u, $i) = (0, 0, 0);
+    while ($i < @t) {
+        my $x = $t[$i];
+        if ($x eq q{[}) {
+            my @y = sy_(\@t, \@C, $i);
+            if (@y or not $u) {
+                my ($h, $j) = cs_(\@t, \@C, $i + 1);
+                if (defined $h) {
+                    push @q, $h;
+                    $i = $j;
+                    $w = 1;
+                    next;
+                }
+                $u = 1;
+            }
+        }
+        $i++;
+        $w = 1 if $x eq q{*} or $x eq q{?};
+        next if $x eq q{*} and @q and $q[-1] eq q{*};
+        push @q, $x;
+    }
+    return $w ? \@q : undef;
+}
+sub ft_ {
+    my ($x, $a_) = @_;
+    return (exists $x->{$a_} ? 1 : 0) if ref $x;
+    return 0 if $x eq q{?};
+    return $x eq $a_ ? 1 : undef;
+}
+sub pl_ {
+    my $n = 0;
+    for my $x (@{$_[0]}) { $n++ unless ref $x or $x eq q{*} or $x eq q{?}; }
+    return $n;
+}
+sub nm_ {
+    my ($q, $s, $h) = @_;
+    my @s = split //, $s;
+    my $n = @s;
+    my @b = (0, (-1) x $n);
+    my $g = -1;
+    for my $x (@$q) {
+        if (not ref $x and $x eq q{*}) {
+            for my $i (1 .. $n) { $b[$i] = $b[$i - 1] if $b[$i - 1] > $b[$i]; }
+        } else {
+            for my $i (reverse 1 .. $n) {
+                my $f = $b[$i - 1] < 0 ? undef : ft_($x, $s[$i - 1]);
+                $b[$i] = defined $f ? $b[$i - 1] + $f : -1;
+            }
+            $b[0] = -1;
+        }
+        $g = $b[$n] if $b[$n] > $g;
+    }
+    return $h ? $g : $b[$n];
+}
+sub bg_ {
+    my ($s, @q) = @_;
+    my $n = 0;
+    for my $a_ (split //, $s) {
+        return -1 unless @q;
+        my $x = shift @q;
+        return ($n >= 3 ? $n : -1) if not ref $x and $x eq q{*};
+        my $f = ft_($x, $a_);
+        return -1 unless defined $f;
+        $n += $f;
+    }
+    return $n;
+}
+sub sd_ {
+    my ($t) = @_;
+    return 2 if $t eq q{.ssh};
+    my $q = gp_($t);
+    return 0 unless $q;
+    my $n = nm_($q, q{.ssh}, 0);
+    return 2 if $n >= 2;
+    return ($n >= 0 and $t =~ /\A\./) ? 1 : 0;
+}
+sub dn_ {
+    my ($t, $s) = @_;
+    return 1 if $t eq $s or index($t, $s . q{-}) == 0;
+    my $q = gp_($t);
+    return 0 unless $q;
+    return 1 if nm_($q, $s, 0) >= 4;
+    my $n = nm_($q, $s . q{-}, 1);
+    return ($n >= 4 or ($n >= 3 and pl_($q) >= 4)) ? 1 : 0;
+}
+sub hd_ {
+    my ($t) = @_;
+    return 1 if $t =~ /\A\./ and dn_($t, q{.} . $O);
+    return (index($t, $O . q{-}) == 0 and $t =~ /-record\z/) ? 1 : 0;
+}
+sub key_ {
+    my ($t) = @_;
+    my $l = lc $t;
+    return 1 if $l =~ /\.(?:pem|ppk)\z/ or $P{$t} or ($t =~ /\Assh_host_/ and ($t =~ /_key\z/ or index($t, q{_key.}) >= 0));
+    for my $k (@K) {
+        return 1 if $t eq $k or (index($t, $k) == 0 and length($t) > length($k) and index(q{._-}, substr($t, length($k), 1)) >= 0);
+    }
+    my $q = gp_($l);
+    return 0 unless $q;
+    my $p = pl_($q);
+    my @r = reverse @$q;
+    my @f = (bg_(q{mep.}, @r), bg_(q{kpp.}, @r), bg_(q{ssh_host_}, @$q));
+    for my $k (@K) {
+        push @f, nm_($q, $k, 0);
+        for my $n (q{.}, q{-}, q{_}) { push @f, bg_($k . $n, @$q); }
+    }
+    for my $n (@f) { return 1 if $n >= 3 or ($n >= 0 and $p >= 3); }
+    return 0;
+}
+sub nc_ {
+    my ($x) = @_;
+    my @s = split /[=:,~\x40]/, $x, -1;
+    return @s > 1 ? ($x, @s) : ($x);
+}
+sub wd_ {
+    my @C = split m{/}, $_[0], -1;
+    my $g = 0;
+    for my $i (0 .. $#C) {
+        my $x = $C[$i];
+        for my $y (nc_($x)) {
+            my $n = sd_($y);
+            return 2 if $n == 2 or hd_($y) or key_($y);
+            $g = $n if $n > $g;
+        }
+        last if $i == $#C;
+        my @Z = nc_($C[$i + 1]);
+        $#Z = 1 if @Z > 2;
+        my $q = gp_($x);
+        if ($x =~ /etc\z/ or ($q and nm_($q, q{etc}, 0) >= 0)) {
+            for my $y (@Z) {
+                my $e = gp_($y);
+                return 2 if $y eq q{ssh} or ($e and nm_($e, q{ssh}, 0) >= 2);
+            }
+        }
+        my $z = $x =~ /\A[\x24\x7b\x7d]*([.A-Za-z_]+)[\x24\x7b\x7d]*\z/ ? $1 : q{};
+        if ($U{$z} or $x =~ /\A[0-9]+\z/) {
+            for my $y (@Z) { return 2 if dn_($y, $O); }
+        }
+    }
+    return $g;
+}
+sub br_ {
+    my ($w) = @_;
+    $w =~ s/\{([^{},]*)\}/index($1, q{..}) >= 0 ? q{*} : chr(123) . $1 . chr(125)/ge;
+    my @o = ($w);
+    my @d;
+    while (@o) {
+        return undef if @o + @d > 64;
+        my $s = pop @o;
+        if ($s =~ /\{([^{},]*,[^{}]*)\}/) {
+            my ($x, $y, $m) = ($-[0], $+[0], $1);
+            my @m = split /,/, $m, -1;
+            return undef if @m > 64;
+            for my $k (@m) { push @o, substr($s, 0, $x) . $k . substr($s, $y); }
+        } else {
+            push @d, $s;
+        }
+    }
+    return \@d;
+}
+sub dc_ { my ($s) = @_; $s =~ s{\\(?:[xX]([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3}))}{my $n = defined($4) ? oct($4) : hex($1 // $2 // $3); $n < 1114112 ? chr($n) : $&}ge; return $s; }
+sub nv_ { my ($s) = @_; $s =~ s/\$(?:\{[^}]*(?:\}|\z)|[A-Za-z0-9_]+|(?=[\x27\x22]))//g; return $s; }
+sub eo_ {
+    my ($k, $x) = @_;
+    my @a = split /\|/, $x, -1;
+    @a = (q{}) unless @a;
+    return $a[0] if $k eq q{@} and @a < 2;
+    return chr(123) . join(q{,}, @a) . chr(125) if $k eq q{@};
+    return chr(123) . q{,} . join(q{,}, @a) . chr(125) if $k eq q{?};
+    return q{*};
+}
+sub eg_ { my ($s) = @_; for (1 .. 8) { last unless $s =~ s/([?*+\@\x21])\(([^()]*)\)/eo_($1, $2)/ge; } return $s; }
+sub fm_ {
+    my ($v) = @_;
+    my %f;
+    for my $u ($v, jn_($v)) {
+        for my $y ($u, dc_($u), nv_($u), nv_(dc_($u))) { $f{$y} = 1; $f{eg_($y)} = 1; }
+    }
+    return keys %f;
+}
+sub vd_ {
+    my ($v) = @_;
+    return q{undecided} if length($v) > 16384;
+    my $g = q{};
+    for my $s (fm_($v)) {
+        my $q = dq_($s);
+        return q{deny} if $q =~ /identityfile|certificatefile/i;
+        my @w = ws_($q);
+        return q{deny} if si_(@w);
+        for my $w (@w) {
+            my $e = br_($w);
+            unless ($e) {
+                $g ||= q{undecided};
+                next;
+            }
+            for my $x (@$e) {
+                my $n = wd_($x);
+                return q{deny} if $n == 2;
+                $g = q{hidden_glob} if $n;
+            }
+        }
+    }
+    return $g;
+}
+sub off_ {
+    my ($n) = @_;
+    my %r;
+    for my $v (values %$c) { $r{vd_($v)} = 1; }
+    for my $k (qw(deny hidden_glob undecided)) { return $k if $r{$k}; }
+    return q{variables} if $n eq q{Bash} and ($c->{command} // q{}) =~ /[\$`]/;
+    return undef;
+}
+my $p = $ENV{MIMIR_HOOK_SOCKET} // q{};
+my $D = $ARGV[1] // q{};
+sub hs_ {
+    return 0 unless length $D and -d $D;
+    opendir(my $h, $D) or return 1;
+    for my $n (readdir $h) {
+        next unless $n =~ /\Ahook-.*\.sock\z/s;
+        my $k = IO::Socket::UNIX->new(Peer => qq{$D/$n}, Timeout => 1);
+        if ($k) { close $k; return 1; }
+        my $r = 0 + $^E;
+        return 1 unless $r == ENOENT or $r == ECONNREFUSED;
+    }
+    return 0;
+}
+my %F = (Bash => [q{command}], Read => [q{file_path}], Edit => [q{file_path}], Write => [q{file_path}], MultiEdit => [q{file_path}], NotebookEdit => [q{notebook_path}], Glob => [q{pattern}, q{path}], Grep => [q{path}, q{glob}]);
+eval {
+    binmode STDIN;
+    my $in = q{};
+    while (length($in) <= 8388608) {
+        my $n = read(STDIN, $in, 65536, length $in);
+        last unless $n;
+    }
+    say_(q{ask}, q{too_long}) if length($in) > 8388608;
+    my $e = JSON::PP->new->utf8->allow_nonref->decode($in);
+    say_(q{ask}, q{check_failed}) unless ref($e) eq q{HASH};
+    my $t = $e->{tool_name};
+    say_(q{ask}, q{check_failed}) unless defined $t and not ref $t;
+    out_(q{none}) unless exists $F{$t};
+    my $i = $e->{tool_input};
+    say_(q{ask}, q{check_failed}) unless ref($i) eq q{HASH};
+    my %c;
+    for my $k (@{$F{$t}}) {
+        my $v = $i->{$k};
+        $c{$k} = $v if defined $v and not ref $v;
+    }
+    $c = \%c;
+    for my $v (values %c) { $o = q{deny} if lt_($v) or lt_(jn_($v)); }
+    $o = off_($t) unless $o eq q{deny};
+    unless (length $p) {
+        fail_(q{mimir_unreachable}) if hs_();
+        away_(q{mimir_unreachable});
+    }
+    my $l = JSON::PP->new->ascii->canonical->encode({v => 1, mark => $ENV{MIMIR_PANE_MARK} // q{}, check => {tool_name => $t, tool_input => \%c}}) . qq{\n};
+    fail_(q{too_long}) if length($l) > 65537;
+    my $s = IO::Socket::UNIX->new(Peer => $p, Timeout => 2);
+    unless ($s) {
+        my $r = 0 + $^E;
+        away_(q{mimir_unreachable}) if $r == ENOENT or $r == ECONNREFUSED;
+        fail_(q{mimir_unreachable});
+    }
+    print {$s} $l;
+    shutdown($s, 1);
+    my $x = <$s>;
+    say_(q{deny}, q{ssh_files}) if ($o // q{}) eq q{deny};
+    fail_(q{mimir_unreadable}) unless defined $x and length $x;
+    if ($x eq qq{none\n}) {
+        out_(q{none}) if ($o // q{variables}) eq q{variables};
+        fail_(q{undecided});
+    }
+    say_(q{ask}, q{mimir_unreadable}) unless $x =~ /\A(deny|ask) ([a-z_]{1,32})\n\z/;
+    say_($1, $2);
+    1;
+} or fail_(q{check_failed});

@@ -186,6 +186,28 @@ fn a_socket_that_is_not_there_or_open_to_others_makes_claude_code_ask() {
     assert_eq!(said, "ask");
 }
 
+/// This program has no rules of its own (`docs/SPEC.md`, "Wenn Mimir auf
+/// diesem Rechner fehlt"): while Mimir is away it asks about every checked
+/// call, an SSH file among them, and denies none by itself; outside a pane
+/// of Mimir it decides nothing, whatever the call names. An emptied variable
+/// is not a missing one.
+#[test]
+fn with_mimir_away_every_checked_call_is_asked_about_an_ssh_file_too() {
+    let (_place, socket) = private_place();
+    let key = event("Read", &json!({"file_path": "/home/dev/.ssh/id_ed25519"}));
+    for away in [socket.as_path(), Path::new("")] {
+        for input in [&key, &event("Bash", &json!({"command": "ls"}))] {
+            let (output, took) = check(Some(away), input);
+            let (said, reason) = told(&output).expect("a decision");
+            assert_eq!(said, "ask");
+            assert!(reason.contains("mimir_unreachable"), "{reason}");
+            assert!(took < BOUND, "{took:?}");
+        }
+    }
+    let (output, _) = check(None, &key);
+    assert_eq!(told(&output), None);
+}
+
 #[test]
 fn a_mimir_that_never_answers_makes_claude_code_ask_in_time() {
     let (_place, socket) = private_place();

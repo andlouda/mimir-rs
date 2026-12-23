@@ -40,6 +40,41 @@ Grundlage: `target/m2/review-findings-5.md`. SPEC: "Wie Mimir Programme startet"
 - `tests/ssh.rs`, `an_old_host_key_in_mimirs_file_…`: zwei Einträge im Log, mit Host, Zeile und Fingerabdrücken.
 - `tests/ssh_key_login.rs` (zwei Tests bei gesperrtem Tresor) und `mimir-ui/tests/askpass_ssh.rs` (einer): Vor der Anmeldung kommt die Frage nach dem Weg.
 
+## Prüfender Hook und Muster nach der fünften Prüfung (P4, P5, P6, P7, P14): Entscheidungen beim Bau (23. Dezember 2026)
+
+Die Regeln stehen in `docs/SPEC.md` ("Muster: genannt, möglich oder nichts", "Die Reihenfolge der kleinen Regel", "Wenn Mimir auf diesem Rechner fehlt", "Die Umgebung des Prüfers", "Prüfen an heißt der ganze Eintrag").
+
+**Braucht einen Blick des Eigentümers:**
+
+1. **`$` und Backtick: Mimirs `none` gilt.** Vorgabe der Prüfung war, dass jede Rückfrage der kleinen Regel das `none` vom Socket schlägt. Dann fragte jeder Befehl mit `$`, auch bei verbundenem Mimir, und autonome Agenten blieben stehen. Entschieden (Lead): Nur diese eine Rückfrage hebt `none` auf; mögliche Namen (`hidden_glob`), Überlänge, zu viele Klammern und ein Abbruch der Regel nicht. Willst du es strenger, sind es zwei Wörter in `check.py` und `check.pl`.
+2. **`.*` als eigener Teil fragt auch in regulären Ausdrücken** (`sed 's/.*//'`, `grep '(.*)'`): Kern und Skripte unterscheiden nicht, ob ein Muster in Anführungszeichen steht, sonst wäre `bash -c 'cat ~/.*/config'` der Weg vorbei. Der Eigentümer hat `ls .*` angenommen; dieser Preis ist größer.
+3. **`PYTHON…` fragt auch bei harmlosen Aufrufen** (`PYTHONPATH=src pytest`, `PYTHONUNBUFFERED=1 python3 x.py`). So vorgegeben. Seit der Prüfer mit leerer Umgebung startet, schützt die Frage nur noch als zweite Schicht.
+
+Selbst entschieden (nach "Sicherheit und Stabilität zuerst"):
+
+1. **Bereiche und Zeichenklassen zählen wie einzelne Zeichen:** `.[a-z]*` und `.[[:lower:]]*` enthalten das `s` und nennen damit zwei Zeichen, also abgelehnt, nicht gefragt. Das folgt der Vorgabe ("eine Klasse, die das Zeichen enthält, zählt als fest") ohne Ausnahme.
+2. **Eine Klasse ohne das gesuchte Zeichen bleibt großzügig gelesen** (kann für jedes stehen): `.[x]sh` war und bleibt abgelehnt. Kein Muster, das bisher abgelehnt wurde, soll jetzt durchgehen.
+3. **Namen zerfallen überall an denselben Zeichen** (`= : , ~ @`), und jeder Teil zählt. Beim Lesen gefunden: `docker run -v ~/.ssh:/keys` und `-v /etc/ssh:/keys` gingen in Kern und Skripten durch, weil bei Verzeichnissen nur der letzte Teil zählte. Nebenfolge: `id_rsa~` (Sicherung eines Editors) ist jetzt auch gesperrt.
+4. **Eine Lesart je Muster statt vier:** `Glob::names_of` sagt, wie viele Zeichen genannt sind; alle Schwellen hängen daran. Die alten rekursiven Funktionen (`fits`, `class_end` mit wiederholtem Suchen, `first_braces` mit einem Durchgang je Klammer) sind durch Fassungen mit einem Durchgang ersetzt, im Kern wie in den Skripten.
+5. **Die Skripte sind eigene Dateien** (`remote_hooks/check.py`, `check.pl`), mehrzeilig. Ein Wort in einfachen Anführungszeichen bleiben sie; Zeilenumbrüche darin stören `/bin/sh -c` nicht. Grund: Die Regel war als eine Zeile aus Lambdas nicht mehr zu lesen und damit nicht zu prüfen.
+6. **Zwei neue Regelwörter:** `hidden_glob` (Vorgabe) und `undecided` (die kleine Regel kann nicht entscheiden, und am Socket kam `none`). `mimir_unreachable` wäre dort falsch, denn es hat ja jemand geantwortet.
+7. **Mehr Namen als vorgegeben im Muster `mimir_variables`:** `PERLLIB` (gilt, wenn `PERL5LIB` fehlt), `LD_AUDIT`, `CLAUDE_CODE_SIMPLE`, `claude --bare` und `HOME=…` vor `claude` (verlegt `~/.claude`). `--bare` und `CLAUDE_CODE_SIMPLE` aus dem Gedächtnis, nicht nachgeschlagen (kein Netz); schlimmstenfalls eine Frage zu viel. Nicht dabei: `PYTHON` allein (`PYTHON=python3 make`).
+8. **Ein prüfender Eintrag mit weiteren Feldern zählt nicht als "Prüfen an"**, auf Hosts und auf diesem Rechner (`is_plain_checking_handler`): Ein Hook im Hintergrund (`async`) entscheidet nichts. Wer selbst `onFailure` ergänzt hat, sieht "aus" und bekommt mit der nächsten Einrichtung Mimirs Eintrag.
+9. **Meldende und aufzeichnende Hooks behalten die Umgebung:** Sie entscheiden nichts.
+
+**Geänderte bestehende Tests** (weil sich das festgelegte Verhalten geändert hat):
+
+- `tests/guard_hook.rs`: `offline` darf `ask` sein (`with_mimir_away_...`); `every_form_the_core_refuses_...` verlangt jetzt genau das erwartete Urteil (vorher bei den anderen Formen nur "nicht abgelehnt"); das fehlende Modul in `a_checker_missing_...` kommt aus dem Skript statt aus `PERL5OPT`, das den Prüfer nicht mehr erreicht; die Läufe werden an `MIMIR_PANE_MARK` erkannt statt an einer eigenen Variable, die die Hülle nicht mehr weiterreicht.
+- `tests/data/ssh_file_forms.json`: `ls .*` wechselt von `not_globs` nach `asked` (Entscheidung des Eigentümers).
+- `remote_hooks.rs`, `the_checking_command_is_fixed_words_...`: der Text der Hülle.
+- `tests/instance.rs`: zwei Ausnahmen entfallen, weil die Skripte keine `.rs`-Zeilen mehr sind.
+
+**Offen:**
+
+- Das Skript, das den Prüfer eines Hosts sucht (`HOOK_CHECKER` in `ssh.rs`), läuft mit der Umgebung der Anmeldung. Hat ein Host `JSON::PP` nur über `PERL5LIB` oder einen Interpreter, der `LD_LIBRARY_PATH` braucht, wird das Prüfen angeboten, und jeder Aufruf fragt (`checker_failed`). Sicher, aber verwirrend; das Skript sollte denselben `env -i` benutzen.
+- Ein Glob, der für `.mimir-rs` stehen kann, ohne es zu nennen (`mv ~/.m* ~/x`), läuft ohne Frage; `~/.*` fragt schon.
+- Mehr als 64 Wörter aus geschweiften Klammern liest der Kern wie bisher unausgeschrieben; nur die Skripte fragen dann.
+
 ## Fünfte Prüfung, P1 und P3: Was am Prompt ohne Frage hineingeht (23. Dezember 2026, Nacht)
 
 Grundlage: `target/m2/review-findings-5.md`. SPEC: "Stufe 3 fragt, wo das Pane nicht nachweislich Text erwartet".

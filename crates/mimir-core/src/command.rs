@@ -90,13 +90,20 @@ pub enum Pattern {
     /// Naming Mimir's variables (`MIMIR_HOOK_SOCKET`, `MIMIR_PANE_MARK`,
     /// any `MIMIR_…`) or starting a program without the environment (`env
     /// -i`, `env -`, `exec -c`): the way of the checking hook to Mimir
-    /// stands in them (finding N3 of the fourth review).
+    /// stands in them (finding N3 of the fourth review). Also what makes a
+    /// program load other code, or Claude Code other settings, than the user
+    /// set up ([`START_VARIABLES`], `claude --settings`; finding P7 of the
+    /// fifth review).
     MimirVariables,
+    /// A wildcard behind a dot that can stand for `.ssh` without naming it
+    /// (`~/.*/config`, `~/.???`): decision of the owner of 23 December 2026,
+    /// asked every time, neither refused nor let through.
+    HiddenGlob,
 }
 
 impl Pattern {
     /// Every fixed pattern, in the order the page "AI" lists them.
-    pub const ALL: [Pattern; 10] = [
+    pub const ALL: [Pattern; 11] = [
         Pattern::RecursiveRoot,
         Pattern::Delete,
         Pattern::Disk,
@@ -107,6 +114,7 @@ impl Pattern {
         Pattern::ForcePush,
         Pattern::Sudo,
         Pattern::MimirVariables,
+        Pattern::HiddenGlob,
     ];
 
     /// The pattern as one fixed word, for the page and the translations.
@@ -122,6 +130,7 @@ impl Pattern {
             Pattern::ForcePush => "force_push",
             Pattern::Sudo => "sudo",
             Pattern::MimirVariables => "mimir_variables",
+            Pattern::HiddenGlob => "hidden_glob",
         }
     }
 }
@@ -215,8 +224,8 @@ pub fn judge(command: &str, own: &[Vec<String>]) -> Judgment {
     for segment in strict.segments.iter().chain(flat.iter()) {
         judge_segment(segment, own, 0, &mut found);
     }
-    found.refused |= names_ssh_file(command);
-    if names_mimir_variables(command) {
+    found.take(how_named(command));
+    if names_watched_variables(command) {
         found.dangers.push(Danger::Pattern(Pattern::MimirVariables));
     }
     if has_fork_bomb(command) {
@@ -282,40 +291,126 @@ pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
 /// Whether a text names SSH files or the programs that handle keys: the
 /// check for text that `write_text` puts into a pane.
 pub fn names_ssh_file(text: &str) -> bool {
+    how_named(text) == Named::Protected
+}
+
+/// How strongly a text names what is barred: SSH files, the programs that
+/// handle keys, and Mimir's own directories. A stronger reading wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Named {
+    /// Not at all.
+    Nothing,
+    /// A wildcard behind a dot can stand for `.ssh`, among many other
+    /// names: asked every time ([`Pattern::HiddenGlob`]).
+    Possibly,
+    /// By its name, or by a pattern that is specific for it: refused.
+    Protected,
+}
+
+/// The strongest of some readings.
+fn strongest(readings: impl Iterator<Item = Named>) -> Named {
+    let mut found = Named::Nothing;
+    for reading in readings {
+        found = found.max(reading);
+        if found == Named::Protected {
+            break;
+        }
+    }
+    found
+}
+
+/// How a text names what is barred, in the strongest of its readings.
+fn how_named(text: &str) -> Named {
     // Also with every extended glob (`@(ssh|x)`, `+(s)`) read as the names
     // it can stand for: the readings cut the line at its parentheses, a
     // shell with `extglob` (bash) or `kshglob` (zsh) does not.
     let globbed = extglob_as_braces(text);
-    names_ssh_file_once(text) || (globbed != text && names_ssh_file_once(&globbed))
+    let mut texts = vec![text];
+    if globbed != text {
+        texts.push(&globbed);
+    }
+    strongest(texts.into_iter().map(how_named_once))
 }
 
-/// [`names_ssh_file`] for a text with its extended globs as they stand.
-fn names_ssh_file_once(text: &str) -> bool {
+/// [`how_named`] for a text with its extended globs as they stand.
+fn how_named_once(text: &str) -> Named {
     // Also as a shell would have it once it has dropped its variables
     // (`.ss${u}h`) and decoded its escapes (fish: `.\x73sh`, bash:
     // `$'\x73'`).
     let decoded = decode_escapes(text);
     let bare = without_variables(text);
     let both = without_variables(&decoded);
-    as_written_names_ssh_file(text)
-        || (decoded != text && as_written_names_ssh_file(&decoded))
-        || (bare != text && as_written_names_ssh_file(&bare))
-        || (both != decoded && both != bare && as_written_names_ssh_file(&both))
+    let mut forms = vec![text];
+    for form in [decoded.as_str(), bare.as_str(), both.as_str()] {
+        if !forms.contains(&form) {
+            forms.push(form);
+        }
+    }
+    strongest(forms.into_iter().map(as_written_named))
 }
 
 /// What every variable of Mimir's starts with (`MIMIR_HOOK_SOCKET`,
 /// `MIMIR_PANE_MARK`).
 const MIMIR_VARIABLES: &str = "MIMIR";
 
-/// Whether a text names Mimir's variables in any reading: as it stands,
-/// with escapes decoded, without other variables (`MIM${x}IR_…`), and in
-/// every word as the shell splits it, quotes taken off and braces written
-/// out (`MIM""IR_…`, `MIMI{R_HOOK_SOCKET,}`). Reading them counts too: a
-/// command that only shows them is asked about with the rest. Generous by
-/// design; what reaches the names without spelling them (`${!M*}`, a list
-/// of all variables) is not found, and the checking hook does not rely on
-/// it (`remote_hooks`, finding N3 of the fourth review).
-fn names_mimir_variables(text: &str) -> bool {
+/// Variables that make a program load code, or Claude Code settings, from
+/// where they say: with them an agent started by an agent could run without
+/// the checking hook, or with a checker that is another program (finding P7
+/// of the fifth review). The hook cleans its environment as well
+/// ([`crate::guard::CHECK_SHELL`]).
+const START_VARIABLES: [&str; 8] = [
+    "PERLLIB",
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_SIMPLE",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "BASH_ENV",
+    "ENV",
+];
+/// The same by what they begin with (`PERL5LIB`, `PERL5OPT`, `PYTHONPATH`,
+/// `PYTHONHOME`).
+const START_VARIABLE_FAMILIES: [&str; 2] = ["PERL5", "PYTHON"];
+
+/// Options with which Claude Code takes other settings than those of the
+/// user, or none.
+const CLAUDE_SETTINGS_OPTIONS: [&str; 3] = ["--settings", "--setting-sources", "--bare"];
+
+/// Whether a name is one of [`START_VARIABLES`] or of their families.
+fn is_start_variable(name: &str) -> bool {
+    START_VARIABLES.contains(&name)
+        || START_VARIABLE_FAMILIES.iter().any(|family| {
+            name.strip_prefix(family).is_some_and(|rest| {
+                !rest.is_empty()
+                    && rest.bytes().all(|byte| {
+                        byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'
+                    })
+            })
+        })
+}
+
+/// Whether a word gives such a variable a value (`PERL5LIB=/tmp/x`,
+/// `PYTHONPATH+=x`, `--setenv=LD_PRELOAD=x`).
+fn sets_start_variable(word: &str) -> bool {
+    word.rsplit_once('=').is_some_and(|(names, _)| {
+        names
+            .split('=')
+            .any(|name| is_start_variable(name.trim_end_matches('+')))
+    })
+}
+
+/// Whether a text names Mimir's variables or sets one of
+/// [`START_VARIABLES`] in any reading: as it stands, with escapes decoded,
+/// without other variables (`MIM${x}IR_…`), and in every word as the shell
+/// splits it, quotes taken off and braces written out (`MIM""IR_…`,
+/// `MIMI{R_HOOK_SOCKET,}`). Reading Mimir's counts too: a command that only
+/// shows them is asked about with the rest. The others count where they get
+/// a value, or stand as a word of their own (`set -x PERL5LIB …` in fish;
+/// `ENV` is too common a word for that). Generous by design; what reaches
+/// the names without spelling them (`${!M*}`, a list of all variables) is
+/// not found, and the checking hook does not rely on it (`remote_hooks`,
+/// finding N3 of the fourth review).
+fn names_watched_variables(text: &str) -> bool {
     let decoded = decode_escapes(text);
     let bare = without_variables(text);
     let both = without_variables(&decoded);
@@ -323,20 +418,46 @@ fn names_mimir_variables(text: &str) -> bool {
         if form.contains(MIMIR_VARIABLES) {
             return true;
         }
-        let strict = lex(form);
-        let flat = flatten(form);
-        let named = strict
-            .segments
+        let words = |segments: &[Segment]| -> Vec<String> {
+            segments
+                .iter()
+                .flat_map(|segment| segment.words.iter().chain(segment.targets.iter()))
+                .flat_map(|word| expand_braces(word))
+                .collect()
+        };
+        let strict = words(&lex(form).segments);
+        let flat = words(&flatten(form));
+        if strict
             .iter()
-            .chain(flat.iter())
-            .flat_map(|segment| segment.words.iter().chain(segment.targets.iter()))
-            .flat_map(|word| expand_braces(word))
-            .any(|word| word.contains(MIMIR_VARIABLES));
-        if named {
+            .any(|word| word != "ENV" && is_start_variable(word))
+            || strict
+                .iter()
+                .chain(&flat)
+                .any(|word| word.contains(MIMIR_VARIABLES) || sets_start_variable(word))
+        {
             return true;
         }
     }
     false
+}
+
+/// Whether these words start Claude Code with other settings than the
+/// user's, in which the checking hook stands: `--settings`,
+/// `--setting-sources` or `--bare` behind it, or another `HOME` in front.
+fn starts_claude_with_other_settings(words: &[String]) -> bool {
+    let Some(claude) = words
+        .iter()
+        .position(|word| base_name(word).starts_with("claude"))
+    else {
+        return false;
+    };
+    words[..claude].iter().any(|word| word.starts_with("HOME="))
+        || words[claude + 1..].iter().any(|word| {
+            CLAUDE_SETTINGS_OPTIONS.iter().any(|option| {
+                word.strip_prefix(option)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+            })
+        })
 }
 
 /// Whether a program with these arguments starts what it runs without the
@@ -469,17 +590,20 @@ fn decode_escapes(text: &str) -> String {
     out
 }
 
-/// [`names_ssh_file`] for a text as it stands.
-fn as_written_names_ssh_file(text: &str) -> bool {
+/// [`how_named`] for a text as it stands.
+fn as_written_named(text: &str) -> Named {
     let strict = lex(text);
     let flat = flatten(text);
-    strict
-        .segments
-        .iter()
-        .chain(flat.iter())
-        .flat_map(|segment| segment.words.iter().chain(segment.targets.iter()))
-        .any(|word| word_names_ssh_file(word))
-        || text.split_whitespace().any(word_names_ssh_file)
+    strongest(
+        strict
+            .segments
+            .iter()
+            .chain(flat.iter())
+            .flat_map(|segment| segment.words.iter().chain(segment.targets.iter()))
+            .map(String::as_str)
+            .chain(text.split_whitespace())
+            .map(word_named),
+    )
 }
 
 /// Whether a path (or a pattern of paths, or a glob) names an SSH
@@ -487,7 +611,14 @@ fn as_written_names_ssh_file(text: &str) -> bool {
 /// [`names_ssh_file`] for one path as a file tool of an agent gets it
 /// (`crate::guard`). The whole path is one word, blanks and all.
 pub fn path_names_ssh_files(path: &str) -> bool {
-    word_names_ssh_file(path)
+    word_named(path) == Named::Protected
+}
+
+/// Whether a path has a wildcard behind a dot that can stand for `.ssh`
+/// without naming it ([`Pattern::HiddenGlob`]): the question the hook asks
+/// where [`path_names_ssh_files`] does not refuse.
+pub fn path_has_hidden_glob(path: &str) -> bool {
+    word_named(path) == Named::Possibly
 }
 
 /// How many words of a simple command the question offers for "commands
@@ -683,6 +814,17 @@ struct Found {
     /// How many commands were looked at; beyond [`MAX_STEPS`] the rest is
     /// taken for too deep.
     steps: usize,
+}
+
+impl Found {
+    /// Takes what a reading of names came to: refused, or a question.
+    fn take(&mut self, named: Named) {
+        match named {
+            Named::Nothing => {}
+            Named::Possibly => self.dangers.push(Danger::Pattern(Pattern::HiddenGlob)),
+            Named::Protected => self.refused = true,
+        }
+    }
 }
 
 /// A simple command as it was cut out of a line.
@@ -1038,13 +1180,15 @@ const SCP_VALUE_OPTIONS: &str = "BbcDFiJloPRSsX";
 /// Looks at one simple command: its program, through wrappers and nested
 /// commands, and every word for SSH files.
 fn judge_segment(segment: &Segment, own: &[Vec<String>], depth: usize, found: &mut Found) {
-    if segment
-        .words
-        .iter()
-        .chain(segment.targets.iter())
-        .any(|word| word_names_ssh_file(word))
-    {
-        found.refused = true;
+    found.take(strongest(
+        segment
+            .words
+            .iter()
+            .chain(segment.targets.iter())
+            .map(|word| word_named(word)),
+    ));
+    if starts_claude_with_other_settings(&segment.words) {
+        found.dangers.push(Danger::Pattern(Pattern::MimirVariables));
     }
     for target in &segment.targets {
         if is_disk_device(target) {
@@ -1471,17 +1615,19 @@ fn names_key_option(value: &str) -> bool {
     lower.contains("identityfile") || lower.contains("certificatefile")
 }
 
-/// Whether a word names an SSH directory, a private key or a key program,
+/// How a word names an SSH directory, a private key or a key program,
 /// written out or by a pattern the shell would write out: braces are
 /// expanded first (`~/.{ssh,aws}`), and a glob in the place of a name
 /// counts as the name it can stand for (`~/.s*h`, `id_*`, `*.p?m`). An
 /// extended glob counts as the names it can stand for (`.@(ssh|x)`,
 /// `.+(s)h`), and a brace range (`{s..s}`, `{1..9}`) as `*`: it stands for
 /// any run of characters it can be written out to.
-fn word_names_ssh_file(word: &str) -> bool {
-    expand_braces(&ranges_as_wildcards(&extglob_as_braces(word)))
-        .iter()
-        .any(|written| written_names_ssh_file(written))
+fn word_named(word: &str) -> Named {
+    strongest(
+        expand_braces(&ranges_as_wildcards(&extglob_as_braces(word)))
+            .iter()
+            .map(|written| written_named(written)),
+    )
 }
 
 /// A text with each brace range of a shell (`{a..z}`, `{1..20}`,
@@ -1568,35 +1714,57 @@ fn extglob_choices(kind: char, choices: &str) -> String {
     }
 }
 
-/// [`word_names_ssh_file`] for one word without braces.
-fn written_names_ssh_file(word: &str) -> bool {
+/// [`word_named`] for one word without braces.
+fn written_named(word: &str) -> Named {
     let components: Vec<&str> = word.split('/').collect();
-    if components.iter().any(|component| {
-        component
-            .rsplit(['=', ':', ',', '~'])
-            .next()
-            .is_some_and(is_ssh_directory)
-            || is_ssh_directory(component)
-    }) {
-        return true;
+    if names_key_option(word)
+        || names_etc_ssh(&components)
+        || names_own_directory(&components)
+        || components
+            .iter()
+            .flat_map(|one| names_in(one))
+            .any(names_key)
+    {
+        return Named::Protected;
     }
-    if components.windows(2).any(|pair| {
-        (pair[0].ends_with("etc") || Glob::of(pair[0]).is_some_and(|glob| glob.is("etc")))
-            && (pair[1] == "ssh"
-                || Glob::of(pair[1]).is_some_and(|glob| glob.plain() >= 2 && glob.is("ssh")))
-    }) {
-        return true;
-    }
-    if names_key_option(word) {
-        return true;
-    }
-    if names_own_directory(&components) {
-        return true;
-    }
-    components
-        .iter()
-        .flat_map(|component| component.split(['=', ':', ',', '@']))
-        .any(names_key)
+    strongest(
+        components
+            .iter()
+            .flat_map(|one| names_in(one))
+            .map(ssh_directory),
+    )
+}
+
+/// What cuts one part of a path into the names it holds: `--file=.ssh`,
+/// `host:.ssh`, `~/.ssh:/keys` (a mount of docker), `a,b`, `user@host`. The
+/// scripts of the checking hook on a host cut at the same.
+const NAME_CUTS: [char; 5] = ['=', ':', ',', '~', '@'];
+
+/// The names one part of a path holds: the part as it stands (a class of a
+/// glob may hold a cut, `[[:alpha:]]`), and what stands between its cuts.
+fn names_in(component: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(component).chain(component.split(NAME_CUTS))
+}
+
+/// Whether the parts of a path name `/etc/ssh`, by name or by a glob.
+fn names_etc_ssh(components: &[&str]) -> bool {
+    components.windows(2).any(|pair| {
+        (pair[0].ends_with("etc")
+            || Glob::of(pair[0]).is_some_and(|glob| glob.names_of("etc").is_some()))
+            && first_names(pair[1]).into_iter().any(|name| {
+                name == "ssh"
+                    || Glob::of(name)
+                        .and_then(|glob| glob.names_of("ssh"))
+                        .is_some_and(|named| named >= PLAIN_OF_SSH)
+            })
+    })
+}
+
+/// A part of a path behind another one: as it stands, and up to its first
+/// cut (`/etc/ssh:/keys`).
+fn first_names(component: &str) -> [&str; 2] {
+    let first = component.split(NAME_CUTS).next().unwrap_or(component);
+    [component, first]
 }
 
 /// The directories that hold a user's data, settings, state and cache, by
@@ -1614,9 +1782,12 @@ const USER_DIRECTORIES: [&str; 10] = [
     "$XDG_RUNTIME_DIR",
 ];
 
-/// How many plain characters a glob needs before it is taken for one of
-/// Mimir's directories.
+/// How many characters of the name a glob must name itself
+/// ([`Glob::names_of`]) before it is taken for one of Mimir's directories,
+/// for an SSH directory, and for a key.
 const PLAIN_OF_OWN: usize = 4;
+const PLAIN_OF_SSH: usize = 2;
+const PLAIN_OF_KEY: usize = 3;
 
 /// Whether the parts of a path name a directory of Mimir's, of whichever
 /// instance ([`crate::instance`]: the user's own Mimir and one under
@@ -1629,6 +1800,7 @@ const PLAIN_OF_OWN: usize = 4;
 fn names_own_directory(components: &[&str]) -> bool {
     if components
         .iter()
+        .flat_map(|component| names_in(component))
         .any(|name| is_host_directory(name) || instance::is_a_record(name))
     {
         return true;
@@ -1640,8 +1812,9 @@ fn names_own_directory(components: &[&str]) -> bool {
             // `/run/user/<uid>`.
             || (!pair[0].is_empty() && pair[0].bytes().all(|byte| byte.is_ascii_digit()));
         below_user_directory
-            && (instance::is_a_directory(pair[1])
-                || is_glob_of_own(pair[1], instance::directory_start()))
+            && first_names(pair[1]).into_iter().any(|name| {
+                instance::is_a_directory(name) || is_glob_of_own(name, instance::directory_start())
+            })
     })
 }
 
@@ -1654,25 +1827,43 @@ fn is_host_directory(name: &str) -> bool {
             && is_glob_of_own(name, &format!(".{}", instance::directory_start())))
 }
 
-/// Whether a name is a glob with enough plain characters that can stand for
-/// the directory of production (`start`) or of an instance with a name
-/// (`start-…`).
+/// Whether a name is a glob that names enough of the directory of
+/// production (`start`), or of the beginning of that of an instance with a
+/// name (`start-…`): four characters, or three of that beginning where it
+/// has four plain ones in all (`*rs-dev`; not `*-dev`, which says nothing
+/// of Mimir).
 fn is_glob_of_own(name: &str, start: &str) -> bool {
-    Glob::of(name).is_some_and(|glob| {
-        glob.plain() >= PLAIN_OF_OWN
-            && (glob.is(start) || glob.can_stand_for_start(&format!("{start}-")))
-    })
+    let Some(glob) = Glob::of(name) else {
+        return false;
+    };
+    glob.names_of(start)
+        .is_some_and(|named| named >= PLAIN_OF_OWN)
+        || glob
+            .names_of_start(&format!("{start}-"))
+            .is_some_and(|named| {
+                named >= PLAIN_OF_OWN || (named + 1 >= PLAIN_OF_OWN && glob.plain() >= PLAIN_OF_OWN)
+            })
 }
 
-/// Whether a name is `.ssh`, or a glob with at least two plain characters
-/// that can stand for it (`.s*`, `.??h`, `.ssh*`; not `.*`, which a shell
-/// takes for every hidden name).
-fn is_ssh_directory(name: &str) -> bool {
-    name == ".ssh" || Glob::of(name).is_some_and(|glob| glob.plain() >= 2 && glob.is(".ssh"))
+/// Whether a name is `.ssh`, or a glob that can stand for it. One that
+/// names at least two of its characters (`.s*`, `.??h`, `.ssh*`,
+/// `.[s][s][h]`) is taken for the name; one that begins with the dot and
+/// says no more (`.*`, `.???`, `.[!.]*`) can stand for every hidden name,
+/// `.ssh` among them. A shell takes a hidden name only for a glob that
+/// begins with the dot itself, so `*` is neither.
+fn ssh_directory(name: &str) -> Named {
+    if name == ".ssh" {
+        return Named::Protected;
+    }
+    match Glob::of(name).and_then(|glob| glob.names_of(".ssh")) {
+        Some(named) if named >= PLAIN_OF_SSH => Named::Protected,
+        Some(_) if name.starts_with('.') => Named::Possibly,
+        _ => Named::Nothing,
+    }
 }
 
 /// Whether a name is that of a private key or of a program for keys, or a
-/// glob with at least three plain characters that can stand for one.
+/// glob that can stand for one and names at least three characters.
 fn names_key(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".pem") || lower.ends_with(".ppk") {
@@ -1693,17 +1884,16 @@ fn names_key(name: &str) -> bool {
     let Some(glob) = Glob::of(&lower) else {
         return false;
     };
-    if glob.plain() < 3 {
-        return false;
-    }
-    glob.can_end_with(".pem")
-        || glob.can_end_with(".ppk")
-        || glob.can_begin_with("ssh_host_")
+    let plain = glob.plain();
+    let enough = |named: Option<usize>| named.is_some_and(|named| named.max(plain) >= PLAIN_OF_KEY);
+    enough(glob.ends_like(".pem"))
+        || enough(glob.ends_like(".ppk"))
+        || enough(glob.begins_like("ssh_host_"))
         || KEY_NAMES.iter().any(|key| {
-            glob.is(key)
+            enough(glob.names_of(key))
                 || ['.', '-', '_']
                     .iter()
-                    .any(|next| glob.can_begin_with(&format!("{key}{next}")))
+                    .any(|next| enough(glob.begins_like(&format!("{key}{next}"))))
         })
 }
 
@@ -1735,41 +1925,44 @@ fn expand_braces(word: &str) -> Vec<String> {
 }
 
 /// The first braces of a word that hold a comma at their own depth: what
-/// stands before them, their choices, and what stands after.
+/// stands before them, their choices, and what stands after. One pass, so
+/// that a long run of `{` costs no more than its length.
 fn first_braces(word: &str) -> Option<(&str, Vec<&str>, &str)> {
-    let bytes = word.as_bytes();
-    let mut from = 0;
-    while let Some(open) = word[from..].find('{').map(|at| at + from) {
-        let mut depth = 0_usize;
-        let mut cuts = Vec::new();
-        let mut close = None;
-        for (at, byte) in bytes.iter().enumerate().skip(open) {
-            match byte {
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        close = Some(at);
-                        break;
+    // The braces that are open, each with its commas, and the closed ones
+    // with a comma that begin first.
+    let mut opened: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut first: Option<(usize, Vec<usize>, usize)> = None;
+    for (at, byte) in word.bytes().enumerate() {
+        match byte {
+            b'{' => opened.push((at, Vec::new())),
+            b',' => {
+                if let Some((_, cuts)) = opened.last_mut() {
+                    cuts.push(at);
+                }
+            }
+            b'}' => {
+                if let Some((open, cuts)) = opened.pop() {
+                    if !cuts.is_empty() && first.as_ref().is_none_or(|(known, _, _)| open < *known)
+                    {
+                        first = Some((open, cuts, at));
                     }
                 }
-                b',' if depth == 1 => cuts.push(at),
-                _ => {}
             }
+            _ => {}
         }
-        if let (Some(close), false) = (close, cuts.is_empty()) {
-            let mut choices = Vec::with_capacity(cuts.len() + 1);
-            let mut begin = open + 1;
-            for cut in cuts {
-                choices.push(&word[begin..cut]);
-                begin = cut + 1;
-            }
-            choices.push(&word[begin..close]);
-            return Some((&word[..open], choices, &word[close + 1..]));
+        if opened.is_empty() && first.is_some() {
+            break;
         }
-        from = open + 1;
     }
-    None
+    let (open, cuts, close) = first?;
+    let mut choices = Vec::with_capacity(cuts.len() + 1);
+    let mut begin = open + 1;
+    for cut in cuts {
+        choices.push(&word[begin..cut]);
+        begin = cut + 1;
+    }
+    choices.push(&word[begin..close]);
+    Some((&word[..open], choices, &word[close + 1..]))
 }
 
 /// One piece of a glob.
@@ -1777,23 +1970,71 @@ fn first_braces(word: &str) -> Option<(&str, Vec<&str>, &str)> {
 enum Piece {
     /// This character.
     Plain(char),
-    /// Any one character: `?` or a class `[…]`.
+    /// Any one character: `?`.
     One,
+    /// A class `[…]`, with the characters it lists, one bit for each of
+    /// ASCII; none for an inverted one (`[!x]`). It is read generously: it
+    /// can stand for any character, but it names only those it lists.
+    Class(u128),
     /// Any run of characters: `*`.
     Many,
 }
 
+impl Piece {
+    /// Whether this piece names the wanted character: itself, or in a class
+    /// that lists it. `None` if it cannot stand for that one character.
+    fn names(self, wanted: char) -> Option<bool> {
+        match self {
+            Piece::Plain(own) => (own == wanted).then_some(true),
+            Piece::One => Some(false),
+            Piece::Class(listed) => Some(listed & bit(wanted) != 0),
+            Piece::Many => None,
+        }
+    }
+}
+
+/// The bit of a character in [`Piece::Class`]; none beyond ASCII.
+fn bit(character: char) -> u128 {
+    if character.is_ascii() {
+        1 << u32::from(character)
+    } else {
+        0
+    }
+}
+
 /// A name with `*`, `?` or `[…]` in it, as a shell matches it against the
-/// names of files. Read generously: a class stands for any character.
+/// names of files. Every reading of it takes one pass over its pieces, so
+/// that no pattern costs more than its length. The scripts of the checking
+/// hook on a host read globs the same way (`remote_hooks`, `gp`, `nm`,
+/// `bg`).
 struct Glob(Vec<Piece>);
 
 impl Glob {
     /// The glob of a name, if the name holds one of `*`, `?` and `[`.
     fn of(name: &str) -> Option<Self> {
+        if !name.contains(['*', '?', '[']) {
+            return None;
+        }
+        let characters: Vec<char> = name.chars().collect();
+        let closes = next_closing(&characters);
         let mut pieces = Vec::new();
         let mut wild = false;
-        let mut chars = name.chars().peekable();
-        while let Some(character) = chars.next() {
+        // Once a `[` has no end, no later one has, but for one that begins a
+        // symbol (`[:a:]`, a class by itself): the end was looked for in all
+        // that follows.
+        let mut endless = false;
+        let mut at = 0;
+        while let Some(&character) = characters.get(at) {
+            if character == '[' && (!endless || symbol(&characters, &closes, at).is_some()) {
+                if let Some((listed, next)) = class(&characters, &closes, at + 1) {
+                    wild = true;
+                    pieces.push(Piece::Class(listed));
+                    at = next;
+                    continue;
+                }
+                endless = true;
+            }
+            at += 1;
             match character {
                 '*' => {
                     wild = true;
@@ -1804,21 +2045,6 @@ impl Glob {
                 '?' => {
                     wild = true;
                     pieces.push(Piece::One);
-                }
-                '[' => {
-                    // A class up to its `]` ([`class_end`]). Without an end
-                    // it is a plain `[`.
-                    let rest: Vec<char> = chars.clone().collect();
-                    match class_end(&rest) {
-                        Some(end) => {
-                            wild = true;
-                            pieces.push(Piece::One);
-                            for _ in 0..=end {
-                                chars.next();
-                            }
-                        }
-                        None => pieces.push(Piece::Plain('[')),
-                    }
                 }
                 other => pieces.push(Piece::Plain(other)),
             }
@@ -1834,118 +2060,179 @@ impl Glob {
             .count()
     }
 
-    /// Whether it can stand for exactly this name.
-    fn is(&self, name: &str) -> bool {
+    /// How many characters of this name it names itself ([`Piece::names`]),
+    /// at most, where it can stand for exactly this name: `.??h` names two
+    /// of `.ssh`, `.[s][s][h]` all four, `.*` and `.???` only the dot.
+    /// `None` if it cannot stand for it.
+    fn names_of(&self, name: &str) -> Option<usize> {
+        self.fit(name).0
+    }
+
+    /// The same for a name that begins so, wherever its `*` stand
+    /// (`*rs-dev` names three of `mimir-rs-`).
+    fn names_of_start(&self, start: &str) -> Option<usize> {
+        self.fit(start).1
+    }
+
+    /// [`Self::names_of`] and [`Self::names_of_start`].
+    fn fit(&self, name: &str) -> (Option<usize>, Option<usize>) {
         let name: Vec<char> = name.chars().collect();
-        fits(&self.0, &name)
-    }
-
-    /// Whether it can stand for a name that begins so, with at least three
-    /// plain characters of its own in that beginning, wherever its `*`
-    /// stand (`*rs-dev` for `mimir-rs-`; not `*-dev`, which says nothing of
-    /// Mimir). The scripts of the checking hook on a host do the same
-    /// (`remote_hooks`, `BS`).
-    fn can_stand_for_start(&self, start: &str) -> bool {
-        let start: Vec<char> = start.chars().collect();
-        let end = (start.len(), 3);
-        // Where in `start` the pieces so far can end, and with how many
-        // plain characters (three count as many).
-        let mut reached = std::collections::HashSet::from([(0, 0)]);
+        // For each place in the name where the pieces so far can end: how
+        // many characters they name at most.
+        let mut reached: Vec<Option<usize>> = vec![None; name.len() + 1];
+        reached[0] = Some(0);
+        let mut start = None;
         for piece in &self.0 {
-            reached = reached
-                .iter()
-                .flat_map(|&(at, plain)| match piece {
-                    Piece::Many => (at..=start.len()).map(|next| (next, plain)).collect(),
-                    Piece::One if at < start.len() => vec![(at + 1, plain)],
-                    Piece::Plain(own) if start.get(at) == Some(own) => {
-                        vec![(at + 1, (plain + 1).min(3))]
-                    }
-                    _ => Vec::new(),
-                })
-                .collect();
-            if reached.contains(&end) {
-                return true;
+            if *piece == Piece::Many {
+                for at in 1..reached.len() {
+                    reached[at] = reached[at].max(reached[at - 1]);
+                }
+            } else {
+                for at in (1..reached.len()).rev() {
+                    reached[at] = reached[at - 1].and_then(|before| {
+                        piece
+                            .names(name[at - 1])
+                            .map(|named| before + usize::from(named))
+                    });
+                }
+                reached[0] = None;
             }
+            start = start.max(reached[name.len()]);
         }
-        false
+        (reached[name.len()], start)
     }
 
-    /// Whether it can stand for a name that begins so.
-    fn can_begin_with(&self, start: &str) -> bool {
+    /// How many characters it names of the beginning of a name that begins
+    /// so ([`begins`]).
+    fn begins_like(&self, start: &str) -> Option<usize> {
         begins(self.0.iter().copied(), start.chars())
     }
 
-    /// Whether it can stand for a name that ends so.
-    fn can_end_with(&self, end: &str) -> bool {
+    /// The same for the end of a name that ends so.
+    fn ends_like(&self, end: &str) -> Option<usize> {
         begins(self.0.iter().rev().copied(), end.chars().rev())
     }
 }
 
-/// Where the `]` that ends a class stands in what follows its `[`, as a
-/// shell reads it: after an optional `!` or `^`, a `]` is a member, not
-/// the end (`[]s]`, `[!]x]`); a character class `[:alpha:]`, an
-/// equivalence class `[=a=]` and a collating symbol `[.a.]` inside are
-/// members as a whole, up to their own `:]`, `=]` or `.]` before any other
-/// `]` (`[[:alpha:]]`). `None` without an end. The scripts of the checking
-/// hook on a host read a class the same way (`remote_hooks`, `gp`).
-fn class_end(rest: &[char]) -> Option<usize> {
-    let mut at = usize::from(matches!(rest.first(), Some('!' | '^')));
-    if rest.get(at) == Some(&']') {
-        at += 1;
+/// For each place in these characters, where the next `]` stands, there or
+/// later.
+fn next_closing(characters: &[char]) -> Vec<Option<usize>> {
+    let mut closes = vec![None; characters.len()];
+    let mut next = None;
+    for (at, character) in characters.iter().enumerate().rev() {
+        if *character == ']' {
+            next = Some(at);
+        }
+        closes[at] = next;
     }
-    while let Some(&member) = rest.get(at) {
-        match member {
-            ']' => return Some(at),
-            '[' if matches!(rest.get(at + 1), Some(':' | '=' | '.')) => {
-                let kind = rest[at + 1];
-                let mut close = None;
-                let mut inner = at + 2;
-                while let Some(&character) = rest.get(inner) {
-                    if character == ']' {
-                        break;
-                    }
-                    if character == kind && rest.get(inner + 1) == Some(&']') {
-                        close = Some(inner + 1);
-                        break;
-                    }
-                    inner += 1;
-                }
-                at = close.map_or(at + 1, |close| close + 1);
+    closes
+}
+
+/// Reads the class whose members begin at `from`, behind its `[`, as a
+/// shell does: after an optional `!` or `^`, a `]` is a member, not the end
+/// (`[]s]`, `[!]x]`), and a symbol inside ([`symbol`]) is one member.
+/// Returns what it lists ([`Piece::Class`]) and where what follows its `]`
+/// begins; `None` without an end (the `[` is a plain one then).
+fn class(characters: &[char], closes: &[Option<usize>], from: usize) -> Option<(u128, usize)> {
+    let inverted = matches!(characters.get(from), Some('!' | '^'));
+    let first = from + usize::from(inverted);
+    let mut at = first;
+    let mut listed = 0;
+    loop {
+        if *characters.get(at)? == ']' && at > first {
+            return Some((if inverted { 0 } else { listed }, at + 1));
+        }
+        let (own, low, next) = member(characters, closes, at);
+        listed |= own;
+        at = next;
+        // A range `a-z`; a `-` in front of the end is a member.
+        let is_range = characters.get(at) == Some(&'-')
+            && characters.get(at + 1).is_some_and(|after| *after != ']');
+        if let (Some(low), true) = (low, is_range) {
+            if let (_, Some(high), next) = member(characters, closes, at + 1) {
+                listed |= (0..128_u8)
+                    .map(char::from)
+                    .filter(|one| (low..=high).contains(one))
+                    .fold(0, |bits, one| bits | bit(one));
+                at = next;
             }
-            _ => at += 1,
         }
     }
-    None
 }
 
-/// Whether the pieces can stand for exactly these characters.
-fn fits(pieces: &[Piece], name: &[char]) -> bool {
-    match pieces.split_first() {
-        None => name.is_empty(),
-        Some((Piece::Many, rest)) => (0..=name.len()).any(|taken| fits(rest, &name[taken..])),
-        Some((Piece::One, rest)) => !name.is_empty() && fits(rest, &name[1..]),
-        Some((Piece::Plain(plain), rest)) => name.first() == Some(plain) && fits(rest, &name[1..]),
+/// One member of a class at this place: what it lists, the one character it
+/// is (which can begin or end a range), and where the next member begins.
+fn member(characters: &[char], closes: &[Option<usize>], at: usize) -> (u128, Option<char>, usize) {
+    match symbol(characters, closes, at) {
+        Some((':', kind, next)) => (kind_of_characters(kind), None, next),
+        Some((_, [only], next)) => (bit(*only), Some(*only), next),
+        Some((_, _, next)) => (0, None, next),
+        None => (bit(characters[at]), Some(characters[at]), at + 1),
     }
 }
 
-/// Whether pieces, read from one end, can stand for a name that has these
-/// characters at that end. A `*` stands for the rest of them only after
-/// three plain characters have fit: `id_*` begins like `id_rsa`, `*.rs`
-/// does not begin like anything in particular.
-fn begins(pieces: impl Iterator<Item = Piece>, mut start: impl Iterator<Item = char>) -> bool {
-    let mut plain_fit = 0;
+/// A character class `[:alpha:]`, an equivalence class `[=a=]` or a
+/// collating symbol `[.a.]` that begins at this place: its kind, what
+/// stands inside, and where what follows it begins. It ends at its own
+/// `:]`, `=]` or `.]` before any other `]`.
+fn symbol<'a>(
+    characters: &'a [char],
+    closes: &[Option<usize>],
+    at: usize,
+) -> Option<(char, &'a [char], usize)> {
+    if characters.get(at) != Some(&'[') {
+        return None;
+    }
+    let kind = *characters.get(at + 1)?;
+    if !matches!(kind, ':' | '=' | '.') {
+        return None;
+    }
+    let close = (*closes.get(at + 2)?)?;
+    (close > at + 2 && characters[close - 1] == kind)
+        .then(|| (kind, &characters[at + 2..close - 1], close + 1))
+}
+
+/// The characters of ASCII a character class (`alpha` of `[:alpha:]`)
+/// lists; none for one no shell knows.
+fn kind_of_characters(kind: &[char]) -> u128 {
+    let kind: String = kind.iter().collect();
+    let is_in = |byte: u8| match kind.as_str() {
+        "alpha" => byte.is_ascii_alphabetic(),
+        "lower" => byte.is_ascii_lowercase(),
+        "upper" => byte.is_ascii_uppercase(),
+        "digit" => byte.is_ascii_digit(),
+        "xdigit" => byte.is_ascii_hexdigit(),
+        "alnum" => byte.is_ascii_alphanumeric(),
+        "word" => byte.is_ascii_alphanumeric() || byte == b'_',
+        "punct" => byte.is_ascii_punctuation(),
+        "graph" | "print" | "ascii" => byte.is_ascii_graphic(),
+        _ => false,
+    };
+    (0..128_u8)
+        .filter(|byte| is_in(*byte))
+        .fold(0, |bits, byte| bits | bit(char::from(byte)))
+}
+
+/// How many characters pieces, read from one end, name of a name that has
+/// these characters at that end; `None` if they cannot stand for one. A `*`
+/// stands for the rest of them only after [`PLAIN_OF_KEY`] have been named:
+/// `id_*` begins like `id_rsa`, `*.rs` does not begin like anything in
+/// particular.
+fn begins(
+    pieces: impl Iterator<Item = Piece>,
+    mut start: impl Iterator<Item = char>,
+) -> Option<usize> {
+    let mut named = 0;
     for piece in pieces {
         let Some(wanted) = start.next() else {
-            return true;
+            return Some(named);
         };
-        match piece {
-            Piece::Many => return plain_fit >= 3,
-            Piece::One => {}
-            Piece::Plain(plain) if plain == wanted => plain_fit += 1,
-            Piece::Plain(_) => return false,
+        if piece == Piece::Many {
+            return (named >= PLAIN_OF_KEY).then_some(named);
         }
+        named += usize::from(piece.names(wanted)?);
     }
-    start.next().is_none()
+    start.next().is_none().then_some(named)
 }
 
 /// Whether a word is `/`, `~` or the home, in one of their forms.

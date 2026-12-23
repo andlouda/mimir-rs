@@ -122,9 +122,26 @@ const _: () = assert!(CHECK_DEADLINE_SECONDS + CHECK_KILL_AFTER_SECONDS + 5 <= H
 /// is not held up. Without `timeout` the checker's own `alarm` is the only
 /// bound (`docs/SPEC.md`, "Wenn der Prüfer hängt").
 ///
+/// The environment: an agent can start another one with variables that
+/// make the interpreter of the checker load the agent's code (`PERL5LIB`,
+/// `PERL5OPT`, `LD_PRELOAD`; finding P7 of the fifth review). So `env -i`
+/// starts the checker (and `timeout`) with nothing but a fixed `PATH` and
+/// Mimir's two variables, each only if it is set, and the three variables
+/// of the dynamic linker are gone before `env` itself starts. `env` is
+/// taken from its two fixed places; without it the checker does not run,
+/// which asks. What the variables do to this shell before its first word
+/// (`LD_PRELOAD`, and `BASH_ENV` where `/bin/sh` or the shell Claude Code
+/// runs it with reads it) it cannot undo: commands that set them ask
+/// ([`crate::command::Pattern::MimirVariables`]).
+///
 /// No single quote and no exclamation mark: one word in single quotes for
 /// any shell.
-pub const CHECK_SHELL: &str = r#"T=/usr/bin/timeout; [ -x "$T" ] || T=/bin/timeout; if [ -x "$T" ]; then o=$("$T" -k 2 5 "$@" 2>/dev/null); else o=$("$@" 2>/dev/null); fi; c=$?; case "$c:$o" in "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
+pub const CHECK_SHELL: &str = r#"T=/usr/bin/timeout; [ -x "$T" ] || T=/bin/timeout; if [ -x "$T" ]; then set -- "$T" -k 2 5 "$@"; fi; E=/usr/bin/env; [ -x "$E" ] || E=/bin/env; unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT; o=$("$E" -i PATH=/usr/bin:/bin ${MIMIR_HOOK_SOCKET+"MIMIR_HOOK_SOCKET=$MIMIR_HOOK_SOCKET"} ${MIMIR_PANE_MARK+"MIMIR_PANE_MARK=$MIMIR_PANE_MARK"} "$@" 2>/dev/null); c=$?; case "$c:$o" in "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
+
+/// The shell around the checking hook until 23 December 2026, which handed
+/// the checker the environment of the agent. An entry with it is still
+/// Mimir's (a removal takes it, a setup replaces it), never "checking on".
+pub const INHERITING_CHECK_SHELL: &str = r#"T=/usr/bin/timeout; [ -x "$T" ] || T=/bin/timeout; if [ -x "$T" ]; then o=$("$T" -k 2 5 "$@" 2>/dev/null); else o=$("$@" 2>/dev/null); fi; c=$?; case "$c:$o" in "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
 
 /// The shell around the checking hook from the morning of 22 December 2026
 /// until the deadline came: without it, a checker that hung (an interpreter
@@ -152,10 +169,23 @@ pub fn previous_check_prefix(name: &str) -> String {
     )
 }
 
+/// What a checking hook started with behind each shell of before, the
+/// newest first: such an entry is Mimir's (a removal takes it, a setup
+/// replaces it), and never counts as checking.
+pub fn former_check_prefixes(name: &str) -> [String; 2] {
+    [
+        format!(
+            "/bin/sh -c {} {name} ",
+            crate::claude_hooks::shell_word(INHERITING_CHECK_SHELL)
+        ),
+        previous_check_prefix(name),
+    ]
+}
+
 /// Every word a verdict may name as its rule. The first stand for the
 /// classes of [`command::judge`]; the others say why a call could not be
 /// judged.
-pub const RULES: [&str; 24] = [
+pub const RULES: [&str; 26] = [
     // Refused: SSH files.
     "ssh_files",
     // The dangers.
@@ -171,6 +201,9 @@ pub const RULES: [&str; 24] = [
     "force_push",
     "sudo",
     "mimir_variables",
+    // A wildcard behind a dot that can stand for `.ssh`: also by the tiny
+    // rule of the scripts on a host, whether Mimir answers or not.
+    "hidden_glob",
     "own",
     // Why a call was not judged, in the core and in the hook.
     "unreadable",
@@ -184,6 +217,10 @@ pub const RULES: [&str; 24] = [
     "mimir_unreachable",
     "mimir_late",
     "mimir_unreadable",
+    // The tiny rule of the scripts on a host cannot decide a call (a
+    // variable, a substitution, too long), and whoever listens at the
+    // socket said "none": that does not lift the question.
+    "undecided",
     "check_failed",
     // The checker of the hook could not run or end as it must (missing,
     // killed, ended with a code other than 0, said nothing or something
@@ -512,6 +549,15 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
         .any(|(_, value)| command::path_names_ssh_files(value))
     {
         return Verdict::deny("ssh_files");
+    }
+    // A wildcard behind a dot that can stand for `.ssh` without naming it:
+    // asked about, as in a command.
+    if call
+        .fields
+        .iter()
+        .any(|(_, value)| command::path_has_hidden_glob(value))
+    {
+        return Verdict::ask(command::Pattern::HiddenGlob.word());
     }
     Verdict::NONE
 }

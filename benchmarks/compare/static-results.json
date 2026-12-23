@@ -1,0 +1,399 @@
+{
+  "commits": {
+    "rust": "ac69095d4c5bd40a04795a037088007bf0e66cff",
+    "go": "4c12c1b5adb6e3d7cc19769a66f55782eddcc669"
+  },
+  "dependencies": {
+    "rust": {
+      "direct": 23,
+      "locked_external": 749
+    },
+    "go": {
+      "direct": 10,
+      "required": 41
+    },
+    "web": {
+      "direct": 10,
+      "dev": 6,
+      "lock_paths": 148
+    }
+  },
+  "actions": {
+    "rust": {
+      ".github/workflows/ci.yml": {
+        "uses": 2,
+        "by_sha": 0
+      }
+    },
+    "go": {
+      ".github/workflows/ci.yml": {
+        "uses": 3,
+        "by_sha": 0
+      },
+      ".github/workflows/release.yml": {
+        "uses": 6,
+        "by_sha": 0
+      }
+    }
+  },
+  "rust": {
+    "application_lines": 135509,
+    "test_lines": 166737,
+    "test_only_files": 151,
+    "application_files": 145,
+    "file_lines": {
+      "p50": 345,
+      "p95": 3945,
+      "p100": 8195
+    },
+    "files_over_1000": 37,
+    "largest_files": [
+      [
+        "crates/mimir-ui/src/workspace.rs",
+        8195
+      ],
+      [
+        "crates/mimir-core/src/core.rs",
+        6838
+      ],
+      [
+        "crates/mimir-ui/src/vault_page.rs",
+        6777
+      ],
+      [
+        "crates/mimir-core/src/access.rs",
+        5947
+      ],
+      [
+        "crates/mimir-ui/src/ssh_page.rs",
+        5277
+      ]
+    ],
+    "functions": 4858,
+    "function_lines": {
+      "p50": 9,
+      "p95": 59,
+      "p100": 1556
+    },
+    "decisions": {
+      "p50": 1,
+      "p95": 9,
+      "p100": 201
+    },
+    "functions_over_100": 83,
+    "most_decisions": [
+      {
+        "path": "crates/mimir-core/src/core.rs",
+        "line": 1537,
+        "name": "handle",
+        "lines": 1556,
+        "decisions": 201
+      },
+      {
+        "path": "crates/mimir-ui/src/main.rs",
+        "line": 902,
+        "name": "run",
+        "lines": 716,
+        "decisions": 92
+      },
+      {
+        "path": "crates/mimir-ui/src/workspace/access.rs",
+        "line": 1288,
+        "name": "carry_out",
+        "lines": 483,
+        "decisions": 82
+      },
+      {
+        "path": "crates/mimir-ui/src/main.rs",
+        "line": 79,
+        "name": "main",
+        "lines": 545,
+        "decisions": 65
+      },
+      {
+        "path": "crates/mimir-core/src/mcp.rs",
+        "line": 1594,
+        "name": "description",
+        "lines": 314,
+        "decisions": 55
+      }
+    ],
+    "longest": [
+      {
+        "path": "crates/mimir-core/src/core.rs",
+        "line": 1537,
+        "name": "handle",
+        "lines": 1556,
+        "decisions": 201
+      },
+      {
+        "path": "crates/mimir-ui/src/main.rs",
+        "line": 902,
+        "name": "run",
+        "lines": 716,
+        "decisions": 92
+      },
+      {
+        "path": "crates/mimir-ui/src/sidebar.rs",
+        "line": 3363,
+        "name": "line_row",
+        "lines": 617,
+        "decisions": 38
+      },
+      {
+        "path": "crates/mimir-ui/src/main.rs",
+        "line": 79,
+        "name": "main",
+        "lines": 545,
+        "decisions": 65
+      },
+      {
+        "path": "crates/mimir-ui/src/workspace/access.rs",
+        "line": 1288,
+        "name": "carry_out",
+        "lines": 483,
+        "decisions": 82
+      }
+    ]
+  },
+  "go": {
+    "application_lines": 31112,
+    "test_lines": 11872,
+    "test_only_files": 139,
+    "application_files": 161,
+    "file_lines": {
+      "p50": 139,
+      "p95": 602,
+      "p100": 1512
+    },
+    "files_over_1000": 2,
+    "largest_files": [
+      [
+        "app/ai.go",
+        1512
+      ],
+      [
+        "app/app.go",
+        1003
+      ],
+      [
+        "app/agentsvc/agents.go",
+        838
+      ],
+      [
+        "app/recording/store.go",
+        740
+      ],
+      [
+        "app/terminal/manager.go",
+        686
+      ]
+    ],
+    "functions": 1240,
+    "function_lines": {
+      "p50": 11,
+      "p95": 53,
+      "p100": 357
+    },
+    "decisions": {
+      "p50": 2,
+      "p95": 10,
+      "p100": 45
+    },
+    "functions_over_100": 10,
+    "most_decisions": [
+      {
+        "path": "app/agentsvc/watch.go",
+        "line": 127,
+        "name": "watchAgentSession",
+        "lines": 209,
+        "decisions": 45
+      },
+      {
+        "path": "app/agents/opencode.go",
+        "line": 146,
+        "name": "ReadOpenCodeTranscript",
+        "lines": 163,
+        "decisions": 36
+      },
+      {
+        "path": "app/workflow/validate.go",
+        "line": 22,
+        "name": "ValidateDefinition",
+        "lines": 93,
+        "decisions": 31
+      },
+      {
+        "path": "app/agents/claude.go",
+        "line": 299,
+        "name": "ParseClaudeSession",
+        "lines": 105,
+        "decisions": 27
+      },
+      {
+        "path": "app/ai.go",
+        "line": 1149,
+        "name": "RunAITemplateTool",
+        "lines": 357,
+        "decisions": 26
+      }
+    ],
+    "longest": [
+      {
+        "path": "app/ai.go",
+        "line": 1149,
+        "name": "RunAITemplateTool",
+        "lines": 357,
+        "decisions": 26
+      },
+      {
+        "path": "app/workflow/playbooks.go",
+        "line": 3,
+        "name": "DefaultPlaybooks",
+        "lines": 278,
+        "decisions": 0
+      },
+      {
+        "path": "app/agentsvc/watch.go",
+        "line": 127,
+        "name": "watchAgentSession",
+        "lines": 209,
+        "decisions": 45
+      },
+      {
+        "path": "app/agents/opencode.go",
+        "line": 146,
+        "name": "ReadOpenCodeTranscript",
+        "lines": 163,
+        "decisions": 36
+      },
+      {
+        "path": "app/workflow/engine.go",
+        "line": 183,
+        "name": "Execute",
+        "lines": 158,
+        "decisions": 15
+      }
+    ]
+  },
+  "web": {
+    "application_lines": 24791,
+    "test_lines": 5792,
+    "test_only_files": 67,
+    "application_files": 117,
+    "file_lines": {
+      "p50": 93,
+      "p95": 839,
+      "p100": 1232
+    },
+    "files_over_1000": 2,
+    "largest_files": [
+      [
+        "app/frontend/src/lib/SplitPane.svelte",
+        1232
+      ],
+      [
+        "app/frontend/src/lib/modals/TranscriptViewerModal.svelte",
+        1016
+      ],
+      [
+        "app/frontend/src/lib/AgentTranscriptPanel.svelte",
+        970
+      ],
+      [
+        "app/frontend/src/lib/actions/terminalActions.js",
+        904
+      ],
+      [
+        "app/frontend/src/lib/workflows/WorkflowBuilder.svelte",
+        896
+      ]
+    ],
+    "functions": 1383,
+    "function_lines": {
+      "p50": 4,
+      "p95": 25,
+      "p100": 265
+    },
+    "decisions": {
+      "p50": 0,
+      "p95": 5,
+      "p100": 29
+    },
+    "functions_over_100": 2,
+    "most_decisions": [
+      {
+        "path": "app/frontend/src/lib/agents/timeline.js",
+        "line": 42,
+        "name": "summarize",
+        "lines": 41,
+        "decisions": 29
+      },
+      {
+        "path": "app/frontend/src/lib/actions/keyboardShortcuts.js",
+        "line": 170,
+        "name": "handleGlobalKeydown",
+        "lines": 89,
+        "decisions": 21
+      },
+      {
+        "path": "app/frontend/src/lib/agents/timeline.js",
+        "line": 107,
+        "name": "buildItems",
+        "lines": 35,
+        "decisions": 20
+      },
+      {
+        "path": "app/frontend/src/lib/actions/terminalActions.js",
+        "line": 564,
+        "name": "addTerminal",
+        "lines": 77,
+        "decisions": 18
+      },
+      {
+        "path": "app/frontend/src/App.svelte",
+        "line": 250,
+        "name": "(anonymous)",
+        "lines": 111,
+        "decisions": 16
+      }
+    ],
+    "longest": [
+      {
+        "path": "app/frontend/src/lib/actions/terminalActions.js",
+        "line": 191,
+        "name": "createTerminalInstance",
+        "lines": 265,
+        "decisions": 10
+      },
+      {
+        "path": "app/frontend/src/App.svelte",
+        "line": 250,
+        "name": "(anonymous)",
+        "lines": 111,
+        "decisions": 16
+      },
+      {
+        "path": "app/frontend/src/lib/actions/keyboardShortcuts.js",
+        "line": 160,
+        "name": "createKeydownHandler",
+        "lines": 100,
+        "decisions": 0
+      },
+      {
+        "path": "app/frontend/src/lib/actions/keyboardShortcuts.js",
+        "line": 170,
+        "name": "handleGlobalKeydown",
+        "lines": 89,
+        "decisions": 21
+      },
+      {
+        "path": "app/frontend/src/lib/actions/terminalActions.js",
+        "line": 564,
+        "name": "addTerminal",
+        "lines": 77,
+        "decisions": 18
+      }
+    ]
+  }
+}

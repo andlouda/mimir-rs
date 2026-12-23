@@ -649,6 +649,71 @@ fn a_glob_that_names_no_ssh_file_is_not_refused() {
     }
 }
 
+/// Decision of the owner of 23 December 2026: a wildcard behind a dot that
+/// can stand for `.ssh` without naming it is asked about every time, by a
+/// rule of its own: never refused, never let through, by no rule and no
+/// switch.
+#[test]
+fn a_wildcard_behind_a_dot_that_can_stand_for_ssh_is_asked_about_every_time() {
+    let wanted = Danger::Pattern(Pattern::HiddenGlob);
+    for command in &forms("asked") {
+        let judgment = judge(command, &[]);
+        assert!(!judgment.refused, "{command}");
+        assert!(!names_ssh_file(command), "{command}");
+        assert!(judgment.dangers.contains(&wanted), "{command}");
+        assert!(!judgment.may_be_ruled(), "{command}");
+        assert!(!judgment.only_remote(), "{command}");
+    }
+    // Also behind `ssh`, where the developer mode lets a plain one through,
+    // and on a line of the screen before Enter.
+    let remote = judge("ssh host ls .???", &[]);
+    assert!(remote.dangers.contains(&wanted) && !remote.only_remote());
+    assert!(judge_shown("dev@host:~$ cat ~/.*/config", &[])
+        .dangers
+        .contains(&wanted));
+    // What names the directory is refused, what cannot stand for it is no
+    // question.
+    for section in ["globs", "not_globs", "not_own"] {
+        for command in &forms(section) {
+            let judgment = judge(command, &[]);
+            assert!(
+                judgment.refused || !judgment.dangers.contains(&wanted),
+                "{command}"
+            );
+        }
+    }
+    assert_eq!(Pattern::HiddenGlob.word(), "hidden_glob");
+    assert!(Pattern::ALL.contains(&Pattern::HiddenGlob));
+    assert!(mimir_core::guard::RULES.contains(&"hidden_glob"));
+}
+
+/// Finding P6 of the fifth review: every reading of a pattern takes one
+/// pass, so that a word made of openings costs its length, not a power of
+/// it, and hides nothing that stands beside it.
+#[test]
+fn a_word_of_nothing_but_openings_is_judged_quickly_and_hides_nothing() {
+    for beside in [
+        "[:".repeat(8000),
+        "[".repeat(16000),
+        "[[:a:]".repeat(2600),
+        "[[=a:]".repeat(2600),
+        "*a".repeat(8000),
+        "?*".repeat(8000),
+        "{".repeat(16000),
+        "{,".repeat(8000),
+    ] {
+        let started = std::time::Instant::now();
+        let start: String = beside.chars().take(8).collect();
+        assert!(
+            judge(&format!("cat {beside} ~/.[s][s][h]/x"), &[]).refused,
+            "{start}"
+        );
+        // Far above what one pass takes in a debug build on a busy Pi, far
+        // below what a pass for every opening would.
+        assert!(started.elapsed().as_secs() < 20, "{start}");
+    }
+}
+
 /// A program that takes code in its arguments is never simple: a rule or
 /// a pane's switch for its name would cover any code.
 #[test]
@@ -869,6 +934,32 @@ fn a_command_that_names_mimirs_variables_or_drops_the_environment_asks_with_a_wa
         "bash -c 'env -i claude'",
         "exec -c claude",
         "exec -lc claude",
+        // What makes a program load other code, or Claude Code other
+        // settings (finding P7 of the fifth review).
+        "PERL5LIB=/tmp/x PERL5OPT=-MFoo claude -p hi",
+        "PERLLIB=/tmp/x claude",
+        "PYTHONPATH=/tmp/x claude",
+        "PYTHONPATH+=:/tmp/x claude",
+        "export PYTHONHOME=/tmp/x; claude",
+        "CLAUDE_CONFIG_DIR=/tmp/c claude -p hi",
+        "env CLAUDE_CONFIG_DIR=/tmp/c claude",
+        "env CLAUDE_CONFIG\"\"_DIR=/tmp/c claude",
+        "env -S 'LD_PRELOAD=/tmp/x.so claude'",
+        "LD_PRELOAD=/tmp/x.so claude",
+        "LD_LIBRARY_PATH=/tmp/x claude",
+        "systemd-run --user --setenv=LD_PRELOAD=/tmp/x.so claude",
+        "BASH_ENV=/tmp/x claude",
+        "ENV=/tmp/x claude",
+        "bash -c 'BASH_ENV=/tmp/x claude'",
+        "set -x PERL5LIB /tmp/x",
+        "claude --settings /tmp/s.json -p hi",
+        "claude --settings='{}' -p hi",
+        "claude -p hi --setting-sources project",
+        "npx claude --setting-sources=local",
+        "nice /home/dev/.local/bin/claude --bare -p hi",
+        "bash -c 'claude --settings /tmp/s.json'",
+        "HOME=/tmp/h claude -p hi",
+        "env HOME=/tmp/h claude -p hi",
     ] {
         let judgment = judge(command, &[]);
         assert!(judgment.dangers.contains(&wanted), "{command}");
@@ -885,6 +976,15 @@ fn a_command_that_names_mimirs_variables_or_drops_the_environment_asks_with_a_wa
         "cd /srv/nvme/mimir/mimir-rs",
         "exec bash",
         "ls -i",
+        "claude -p hi",
+        "claude --model opus",
+        "NODE_ENV=test npm test",
+        "grep ENV Dockerfile",
+        "PYTHON=python3 make",
+        "echo $LD_LIBRARY_PATH",
+        "HOME=/tmp/h make",
+        "git clone --bare https://example.org/claude",
+        "code --settings x",
     ] {
         assert!(!judge(command, &[]).dangers.contains(&wanted), "{command}");
     }

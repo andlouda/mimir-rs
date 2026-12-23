@@ -3030,6 +3030,7 @@ pub fn danger_name(danger: &Danger) -> String {
         Danger::Pattern(Pattern::ForcePush) => t!("danger.force_push"),
         Danger::Pattern(Pattern::Sudo) => t!("danger.sudo"),
         Danger::Pattern(Pattern::MimirVariables) => t!("danger.mimir_variables"),
+        Danger::Pattern(Pattern::HiddenGlob) => t!("danger.hidden_glob"),
         Danger::Own(words) => t!("danger.own", words = as_data(&words.join(" "))),
     }
     .into_owned()

@@ -14,7 +14,13 @@
 //! - Every failure is `ask`: no socket (or one others could reach), no
 //!   answer within 2.5 seconds, an answer that is not one of the fixed
 //!   lines, input that is no event or larger than 8 MiB, a call too large
-//!   for a line. Claude Code then asks its user.
+//!   for a line. Claude Code then asks its user. So while Mimir is away
+//!   every checked call asks, one that names SSH files too: unlike the
+//!   scripts on a host this program has no small rule of its own that could
+//!   deny it. An emptied `MIMIR_HOOK_SOCKET` is no socket, not a missing
+//!   variable.
+//! - It gets no more of the agent's environment than Mimir's two variables
+//!   (`mimir_core::guard::CHECK_SHELL`).
 //! - It ends with 0 and writes nothing to standard error, within three
 //!   seconds whatever happens.
 //!

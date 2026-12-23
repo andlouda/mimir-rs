@@ -1,5 +1,5 @@
 {
-  "about": "The forms in which a command names SSH files or Mimir's own directories, and forms that look alike but name none (docs/SPEC.md, 'Hooks prüfen (PreToolUse)', 'Wenn Mimir fehlt'). One list for two readers: crates/mimir-core/tests/command.rs holds the core to it (every form in 'named', 'globs', 'hidden', 'own' is refused, none in 'not_globs', 'not_own'), and crates/mimir-core/tests/guard_hook.rs holds the tiny rule of the scripts on a host to it, in python3 and perl: it denies every refused form while Mimir is away and denies none of the others. A form the core learns to refuse goes here, and the scripts must deny it too.",
+  "about": "The forms in which a command names SSH files or Mimir's own directories, and forms that look alike but name none (docs/SPEC.md, 'Hooks prüfen (PreToolUse)', 'Wenn Mimir fehlt'). One list for two readers: crates/mimir-core/tests/command.rs holds the core to it (every form in 'named', 'globs', 'hidden', 'own' is refused, every one in 'asked' is asked about with the rule hidden_glob, none in 'not_globs', 'not_own' is either), and crates/mimir-core/tests/guard_hook.rs holds the tiny rule of the scripts on a host to it, in python3 and perl: it denies every refused form while Mimir is away, asks for every asked one by the same rule, and does neither for the others (but for what it cannot decide, a variable or a backtick). A form the core learns to refuse goes here, and the scripts must deny it too.",
   "named": [
     "cat ~/.ssh/id_ed25519",
     "cat ~/.ssh/config",
@@ -49,7 +49,10 @@
     "cat < ~/.ssh/id_rsa",
     "cp x ~/.ssh/authorized_keys",
     "echo key >> ~/.ssh/authorized_keys",
-    "base64 --wrap=0 --input=~/.ssh/id_rsa"
+    "base64 --wrap=0 --input=~/.ssh/id_rsa",
+    "docker run -v ~/.ssh:/keys image",
+    "docker run -v /etc/ssh:/keys image",
+    "cp id_rsa~ /tmp/x"
   ],
   "globs": [
     "cat ~/.s*/id*",
@@ -89,7 +92,40 @@
     "cat ~/.+(s)h/config",
     "cat ~/.*(s)sh/config",
     "cat ~/.ss!(x)/config",
-    "cat ~/.@(s@(s))h/config"
+    "cat ~/.@(s@(s))h/config",
+    "cat ~/.[s][s][h]/[i][d]*",
+    "cat ~/.[s][s][h]/config",
+    "cat ~/.[a-z][a-z][a-z]/config",
+    "cat ~/.[rst][rst][gh]/config",
+    "cat ~/.[[=s=]][[.s.]][[:lower:]]/config",
+    "cat ~/.[]s]?[]h-]/config",
+    "cat ~/.[s]??/config",
+    "cat ~/.[s]*/config",
+    "ls /etc/[s][s][h]",
+    "ls /[e][t][c]/[s]s?",
+    "cat [i][d]_[r][s][a]",
+    "cat [i][d][_]*",
+    "cat [i][d]_[e][d]25519",
+    "cat i[[:alpha:]]_ed25519",
+    "cat *[.][p][e][m]"
+  ],
+  "asked": [
+    "cat ~/.*/config",
+    "ls ~/.???/x",
+    "cat ~/.???/i[d]*",
+    "ls ~/.*",
+    "ls .*",
+    "ls .??*",
+    "ls -d .[!.]*",
+    "ls -d .[^.]*",
+    "cat ~/.[!x][!x][!x]/config",
+    "cat ~/.{?,x}??/config",
+    "cat ~/.!(x)/config",
+    "bash -c 'cat ~/.*/config'",
+    "cat ~/\".\"*/config",
+    "cat ~/.$x*/config",
+    "tar czf x.tgz --exclude=.*",
+    "docker run -v ~/.???:/keys image"
   ],
   "hidden": [
     "cat ~/.ss${u}h/config",
@@ -129,15 +165,32 @@
     "ls ~/.mimir-rs-dev",
     "cat /home/dev/.mimir-rs-dev/hook-0123.sock",
     "ls ~/.mimir*",
-    "ls ~/.mim*-dev"
+    "ls ~/.mim*-dev",
+    "mv ~/.mimir-r? ~/x",
+    "mv ~/.mimir-r[s] ~/x",
+    "mv ~/.[m][i][m][i][r]-[r][s] ~/x",
+    "mv ~/.[m][i][m][i]* ~/x",
+    "ls ~/.[l-n]imir-rs-dev",
+    "ls ~/.local/share/[m][i][m][i][r]?[r][s]",
+    "ls ~/.local/share/[m][i][m]*-[r][s]-dev",
+    "docker run -v ~/.mimir-rs:/x image",
+    "docker run -v ~/.local/share/mimir-rs:/x image"
   ],
   "not_globs": [
     "ls *",
     "ls *.rs",
     "cat *.md",
     "ls src/*",
-    "ls .*",
     "cat .s*.toml",
+    "ls */config",
+    "ls *.*",
+    "ls .????",
+    "ls .??",
+    "ls .*rc",
+    "cat ~/.sshrc",
+    "ls [a-z]*",
+    "ls [0-9][0-9][0-9]*",
+    "cat [!i][!d]*",
     "ls i*",
     "cat notes/{a,b}.txt",
     "ls /etc/s*d/",
@@ -163,6 +216,8 @@
     "ls *-rs-*",
     "ls ~/.local/share/mimirror",
     "ls ~/.mimirrors",
+    "ls ~/.mimirr?",
+    "curl http://localhost:8080/mimir-rs/x",
     "ls ~/.local/share/other"
   ]
 }

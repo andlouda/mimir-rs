@@ -60,12 +60,12 @@ fn sources() -> Vec<PathBuf> {
 #[test]
 fn no_other_source_file_spells_a_name_that_belongs_to_an_instance() {
     // The scripts that run on a host, and the small hook program, which
-    // does not carry the core: they know every instance's directories.
+    // does not carry the core: they know every instance's directories. (The
+    // checkers are files of their own, `remote_hooks/check.py` and
+    // `check.pl`, which this does not read.)
     let allowed = [
         ("remote_hooks.rs", "const HOOK_SCRIPT: "),
         ("remote_hooks.rs", "const RECORD_SHELL: "),
-        ("remote_hooks.rs", "const CHECK_PYTHON: "),
-        ("remote_hooks.rs", "const CHECK_PERL: "),
         ("mimir-hook/src/main.rs", "const DIRECTORY: "),
     ];
     let mut strays = Vec::new();

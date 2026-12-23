@@ -243,7 +243,8 @@ const EXEC_SHELL: &str = r#"exec "$@""#;
 /// `tests/data/ssh_file_forms.json` hold it to the core both ways), asks
 /// where it cannot decide (`$`, a backtick), and otherwise asks on a
 /// personal host and says `none` on an autonomous one. The rule is worked
-/// out once, before Mimir is asked, so that no failure has to work it out. Everything else an agent on the host could cause (a connection
+/// out once, before Mimir is asked, so that no failure has to work it out.
+/// Everything else an agent on the host could cause (a connection
 /// taken and closed without an answer, no answer in time, a broken
 /// connection, any other failed connect) is never "away": the tiny rule
 /// denies, otherwise it asks, on every host (finding H1 of the review of
@@ -263,8 +264,21 @@ const EXEC_SHELL: &str = r#"exec "$@""#;
 /// interpreter; `signal` would load `enum` first). An alarm before its
 /// handler is installed ends it without output, which the shell around it
 /// turns into "ask". No single quote and no exclamation mark:
-/// one word in single quotes for any shell.
-const CHECK_PYTHON: &str = r#"import _signal; _signal.alarm(3); import errno, json, os, re, signal, socket, sys; R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s)."}; A = sys.argv[1:2] == ["autonomous"]; c = None; K = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"); P = ("ssh-keygen", "ssh-add", "ssh-agent", "ssh-keyscan", "ssh-copy-id"); U = ("share", "state", "config", ".config", "cache", ".cache", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"); S = ("ssh", "scp", "sftp", "sshfs", "autossh", "mosh"); CP = "\\[:[^]/]*:\\]|\\[=[^]/]*=\\]|\\[\\.[^]/]*\\.\\]"; M = "(?:" + CP + "|[^]/])"; GP = re.compile("\\[(?:[\\x21^]\\]" + M + "*|[\\x21^]" + M + "+|\\]" + M + "*|(?:" + CP + "|[^]/\\x21^])" + M + "*)\\]|.", re.S); gp = lambda t: GP.findall(t); cl = lambda x: len(x) > 1; rx = lambda q: "".join(".*" if x == "*" else "." if x == "?" or cl(x) else re.escape(x) for x in q); gl = lambda t: re.search("[*?[]", t) is not None; pl = lambda q: sum(not (x in "*?" or cl(x)) for x in q); IS = lambda q, s: re.fullmatch(rx(q), s, re.S) is not None; BG = lambda q, s, n=0: not s or (bool(q) and (n >= 3 if q[0] == "*" else (q[0] == "?" or cl(q[0]) or q[0] == s[0]) and BG(q[1:], s[1:], n + (not (q[0] == "?" or cl(q[0])))))); BW = lambda q, s: BG(q, s); EW = lambda q, s: BG(q[::-1], s[::-1]); G = lambda t, n, *s: gl(t) and pl(gp(t)) >= n and any(IS(gp(t), x) for x in s); sd = lambda t: t == ".ssh" or G(t, 2, ".ssh"); BS = lambda q, s: (lambda S: any([S.append({(j, n) for i, n in S[-1] for j in range(i, len(s) + 1)} if x == "*" else {(i + 1, min(3, n + (not (x == "?" or cl(x))))) for i, n in S[-1] if i < len(s) and (x == "?" or cl(x) or x == s[i])}) or (len(s), 3) in S[-1] for x in q]))([{(0, 0)}]); DN = lambda t, s: t == s or t.startswith(s + "-") or G(t, 4, s) or (gl(t) and pl(gp(t)) >= 4 and BS(gp(t), s + "-")); own = lambda t: DN(t, "mimir-rs"); hd = lambda t: (t[:1] == "." and DN(t, ".mimir-rs")) or (t.startswith("mimir-rs-") and t.endswith("-record")); key = lambda t: (lambda l, q: l.endswith((".pem", ".ppk")) or t in P or (t.startswith("ssh_host_") and (t.endswith("_key") or "_key." in t)) or any(t == k or (t.startswith(k) and t[len(k)] in "._-") for k in K) or (gl(l) and pl(q) >= 3 and (EW(q, ".pem") or EW(q, ".ppk") or BW(q, "ssh_host_") or any(IS(q, k) or any(BW(q, k + n) for n in "._-") for k in K))))(t.lower(), gp(t.lower())); wd = lambda w: (lambda C: any(sd(x) or sd(re.split("[=:,~]", x)[-1]) or hd(x) for x in C) or any((a.endswith("etc") or G(a, 0, "etc")) and (b == "ssh" or G(b, 2, "ssh")) for a, b in zip(C, C[1:])) or any((a.strip("${}") in U or a.isdigit()) and own(b) for a, b in zip(C, C[1:])) or any(key(y) for x in C for y in re.split("[=:,@]", x)))(w.split("/")); RG = re.compile("\\{[^{},]*\\.\\.[^{},]*\\}"); BR = re.compile("\\{([^{}]*,[^{}]*)\\}"); br = lambda w: (lambda o, d: [None for s in iter(lambda: o.pop() if o and len(o) + len(d) <= 64 else None, None) for m in [BR.search(s)] for _ in [o.extend(s[:m.start()] + a + s[m.end():] for a in m.group(1).split(",")) if m else d.append(s)]] and None or (d if not o else None))([RG.sub("*", w)], []); dc = lambda s: re.sub("\\\\(?:[xX]([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3}))", lambda m: (lambda n: chr(n) if n < 1114112 else m.group(0))(int(m.group(4), 8) if m.group(4) else int(m.group(1) or m.group(2) or m.group(3), 16)), s); nv = lambda s: re.sub("\\$(\\{[^}]*\\}|[A-Za-z0-9_]+|(?=[\\x27\\x22]))", "", s); dq = lambda s: re.sub("[\\x27\\x22\\\\]", "", s); jn = lambda s: re.sub("\\\\\\n", "", s); EG = re.compile("([?*+@\\x21])\\(([^()]*)\\)"); eo = lambda s: EG.sub(lambda m: (lambda k, a: ((a[0] if len(a) < 2 else "{" + ",".join(a) + "}") if k == "@" else "{," + ",".join(a) + "}" if k == "?" else "*"))(m.group(1), m.group(2).split("|")), s); eg = lambda s, n=0: s if n > 7 or eo(s) == s else eg(eo(s), n + 1); FM = lambda v: {z for u in {v, jn(v)} for y in (u, dc(u), nv(u), nv(dc(u))) for z in (y, eg(y))}; W = lambda u: [w for w in re.split("[\\s;|&<>()`]+", u) if w]; si = lambda ws: any(re.match("-[0-9A-Za-z]*i", x) and any(re.split("[=/]", y)[-1] in S for y in ws[:j]) for j, x in enumerate(ws)); vk = lambda v: (lambda X: "deny" if any(wd(e) for es in X if es for e in es) else "ask" if any(es is None for es in X) else None)([br(w) for s in FM(v) for w in W(dq(s))]); vd = lambda v: "ask" if len(v) > 16384 else "deny" if any(re.search("(?i)identityfile|certificatefile", dq(s)) or si(W(dq(s))) for s in FM(v)) else vk(v); off = lambda n: (lambda r: "deny" if "deny" in r else "ask" if "ask" in r or (n == "Bash" and re.search("[$`]", c.get("command", ""))) else None)([vd(v) for v in c.values()]); o = 0; out = lambda x: (sys.stdout.write(x + "\n"), sys.stdout.flush(), os._exit(0)); none = lambda: out("none"); say = lambda d, r: out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d] % r}})); fail = lambda r: say("deny", "ssh_files") if o == "deny" else say("ask", r); away = lambda r: none() if A and o is None else fail(r); sys.excepthook = lambda k, v, b: fail("mimir_late") if issubclass(k, socket.timeout) else fail("mimir_unreadable") if issubclass(k, ConnectionError) else fail("check_failed"); signal.signal(signal.SIGALRM, lambda n, f: fail("mimir_late")); p = os.environ.get("MIMIR_HOOK_SOCKET", ""); D = (sys.argv[2:3] or [""])[0]; cx = lambda q: (lambda k: (k.settimeout(0.5), k.connect_ex(q), k.close())[1])(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)); hs = lambda: any(cx(os.path.join(D, n)) not in (errno.ENOENT, errno.ECONNREFUSED) for n in (os.listdir(D) if D and os.path.isdir(D) else []) if n.startswith("hook-") and n.endswith(".sock")); F = {"Bash": ["command"], "Read": ["file_path"], "Edit": ["file_path"], "Write": ["file_path"], "MultiEdit": ["file_path"], "NotebookEdit": ["notebook_path"], "Glob": ["pattern", "path"], "Grep": ["path", "glob"]}; d = sys.stdin.buffer.read(8388609); len(d) <= 8388608 or say("ask", "too_long"); e = json.loads(d); type(e) is dict or say("ask", "check_failed"); t = e.get("tool_name"); type(t) is str or say("ask", "check_failed"); t in F or none(); i = e.get("tool_input"); type(i) is dict or say("ask", "check_failed"); c = {k: i[k] for k in F[t] if type(i.get(k)) is str}; o = off(t); p or (fail if hs() else away)("mimir_unreachable"); l =(json.dumps({"v": 1, "mark": os.environ.get("MIMIR_PANE_MARK", ""), "check": {"tool_name": t, "tool_input": c}}) + "\n").encode(); len(l) <= 65537 or say("ask", "too_long"); s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(2.5); x = s.connect_ex(p); x == 0 or (away if x in (errno.ENOENT, errno.ECONNREFUSED) else fail)("mimir_unreachable"); s.sendall(l); s.shutdown(socket.SHUT_WR); a = s.makefile("rb").readline(64); o == "deny" and say("deny", "ssh_files"); a or fail("mimir_unreadable"); a == b"none\n" and none(); w = a.decode("ascii", "replace").rstrip("\n").split(" "); (a.endswith(b"\n") and len(w) == 2 and w[0] in R and 0 < len(w[1]) <= 32 and all(c in "abcdefghijklmnopqrstuvwxyz_" for c in w[1])) or say("ask", "mimir_unreadable"); say(w[0], w[1])"#;
+/// one word in single quotes for any shell (its line breaks are part of the
+/// word).
+///
+/// The order of the tiny rule (finding P6 of the fifth review): `o` is what
+/// it says, and it begins as `undecided`, so that a rule that did not come
+/// to its end (an alarm, an exception) asks and never says `none`. First a
+/// scan for the names written out (`lt`: one pass, for a field of any
+/// length) sets `deny`; only then comes the length limit, then the patterns
+/// (`off`), each of whose readings takes one pass over a word (`pc`, `nm`,
+/// `bg`) with no recursion. A pattern that can stand for `.ssh` without
+/// naming it is `hidden_glob`, which asks by that rule. `None` alone means
+/// that the rule has nothing against the call: only then does a `none` from
+/// the socket, or of an autonomous host without Mimir, stand. Both scripts
+/// have the same functions by the same names (`gp` is `gp_` in perl).
+const CHECK_PYTHON: &str = include_str!("remote_hooks/check.py");
 
 /// The same in perl, which needs its core modules `IO::Socket::UNIX` and
 /// `JSON::PP` (Debian keeps the latter out of `perl-base`; without it perl
@@ -272,7 +286,7 @@ const CHECK_PYTHON: &str = r#"import _signal; _signal.alarm(3); import errno, js
 /// loads what it `use`s while it compiles, so its alarm is armed in a
 /// `BEGIN` block in front of them; an alarm before `$SIG{ALRM}` is set ends
 /// it without output, which the shell turns into "ask".
-const CHECK_PERL: &str = r#"BEGIN { alarm 3 } use Errno qw(ENOENT ECONNREFUSED); use IO::Socket::UNIX; use JSON::PP; $SIG{PIPE} = q{IGNORE}; my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).}); my $A = (($ARGV[0] // q{}) eq q{autonomous}); my $c; my $o = 0; sub out_ { print STDOUT $_[0] . qq{\n}; exit 0; } sub say_ { my ($d, $r) = @_; out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{$d}, $r)}})); } my @K = qw(id_rsa id_dsa id_ecdsa id_ed25519); my %P = map { $_ => 1 } qw(ssh-keygen ssh-add ssh-agent ssh-keyscan ssh-copy-id); my %U = map { $_ => 1 } qw(share state config .config cache .cache XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR); my %S = map { $_ => 1 } qw(ssh scp sftp sshfs autossh mosh); my $CP = q{\[:[^]/]*:\]|\[=[^]/]*=\]|\[\.[^]/]*\.\]}; my $M = qq{(?:$CP|[^]/])}; sub gp_ { return ($_[0] =~ m{(\[(?:[\x21^]\]$M*|[\x21^]$M+|\]$M*|(?:$CP|[^]/\x21^])$M*)\]|.)}gs); } sub cl_ { return length($_[0]) > 1; } sub wc_ { return ($_[0] eq q{*} or $_[0] eq q{?} or cl_($_[0])); } sub rx_ { return join q{}, map { $_ eq q{*} ? q{.*} : wc_($_) ? q{.} : quotemeta($_) } @_; } sub gl_ { return $_[0] =~ /[*?\[]/; } sub pl_ { return scalar grep { not wc_($_) } @_; } sub is_ { my ($s, @q) = @_; my $r = rx_(@q); return $s =~ /\A(?:$r)\z/s; } sub bg_ { my ($s, $n, @q) = @_; return 1 unless length $s; return 0 unless @q; my $x = shift @q; return $n >= 3 if $x eq q{*}; return 0 unless wc_($x) or $x eq substr($s, 0, 1); return bg_(substr($s, 1), $n + (wc_($x) ? 0 : 1), @q); } sub ew_ { my ($s, @q) = @_; return bg_(scalar reverse($s), 0, reverse @q); } sub g_ { my ($t, $n, @s) = @_; return 0 unless gl_($t); my @q = gp_($t); return 0 unless pl_(@q) >= $n; for my $x (@s) { return 1 if is_($x, @q); } return 0; } sub sd_ { return ($_[0] eq q{.ssh} or g_($_[0], 2, q{.ssh})); } sub bs_ { my ($s, @q) = @_; my %S = (q{0,0} => 1); for my $x (@q) { my %N; for my $k (keys %S) { my ($i, $n) = split /,/, $k; if ($x eq q{*}) { $N{qq{$_,$n}} = 1 for $i .. length($s); } elsif ($i < length($s) and (wc_($x) or $x eq substr($s, $i, 1))) { my $m = wc_($x) ? $n : $n + 1; $m = 3 if $m > 3; $N{($i + 1) . qq{,$m}} = 1; } } %S = %N; return 1 if $S{length($s) . q{,3}}; } return 0; } sub dn_ { my ($t, $s) = @_; return 1 if $t eq $s or index($t, qq{$s-}) == 0 or g_($t, 4, $s); return 0 unless gl_($t); my @q = gp_($t); return (pl_(@q) >= 4 and bs_(qq{$s-}, @q)); } sub own_ { return dn_($_[0], q{mimir-rs}); } sub hd_ { my ($t) = @_; return (($t =~ /\A\./ and dn_($t, q{.mimir-rs})) or $t =~ /\Amimir-rs(?:-.*)?-record\z/s) ? 1 : 0; } sub key_ { my ($t) = @_; my $l = lc $t; return 1 if $l =~ /\.(?:pem|ppk)\z/ or $P{$t} or ($t =~ /\Assh_host_/ and ($t =~ /_key\z/ or index($t, q{_key.}) >= 0)); for my $k (@K) { return 1 if $t eq $k or (index($t, $k) == 0 and length($t) > length($k) and index(q{._-}, substr($t, length($k), 1)) >= 0); } return 0 unless gl_($l); my @q = gp_($l); return 0 unless pl_(@q) >= 3; return 1 if ew_(q{.pem}, @q) or ew_(q{.ppk}, @q) or bg_(q{ssh_host_}, 0, @q); for my $k (@K) { return 1 if is_($k, @q); for my $n (q{.}, q{-}, q{_}) { return 1 if bg_($k . $n, 0, @q); } } return 0; } sub wd_ { my @C = split m{/}, $_[0], -1; for my $x (@C) { my @p = split /[=:,~]/, $x, -1; return 1 if sd_($x) or sd_($p[-1] // q{}) or hd_($x); for my $y (split /[=:,\@]/, $x, -1) { return 1 if key_($y); } } for my $i (0 .. $#C - 1) { my ($u, $v) = @C[$i, $i + 1]; return 1 if (($u =~ /etc\z/ or g_($u, 0, q{etc})) and ($v eq q{ssh} or g_($v, 2, q{ssh}))); (my $z = $u) =~ s/\A[\$\{\}]+|[\$\{\}]+\z//g; return 1 if ($U{$z} or $u =~ /\A[0-9]+\z/) and own_($v); } return 0; } sub br_ { (my $w = $_[0]) =~ s/\{[^{},]*\.\.[^{},]*\}/*/g; my @o = ($w); my @d; while (@o) { return undef if @o + @d > 64; my $s = pop @o; if ($s =~ /\{([^{}]*,[^{}]*)\}/) { my ($x, $y, $m) = ($-[0], $+[0], $1); push @o, map { substr($s, 0, $x) . $_ . substr($s, $y) } split /,/, $m, -1; } else { push @d, $s; } } return \@d; } sub dc_ { my ($s) = @_; $s =~ s{\\(?:[xX]([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3}))}{my $n = defined($4) ? oct($4) : hex($1 // $2 // $3); $n < 1114112 ? chr($n) : $&}ge; return $s; } sub nv_ { my ($s) = @_; $s =~ s/\$(?:\{[^}]*\}|[A-Za-z0-9_]+|(?=[\x27\x22]))//g; return $s; } sub dq_ { my ($s) = @_; $s =~ s/[\x27\x22\\]//g; return $s; } sub jn_ { my ($s) = @_; $s =~ s/\\\n//g; return $s; } sub eo_ { my ($k, $x) = @_; my @a = split /\|/, $x, -1; @a = (q{}) unless @a; return $k eq q{@} ? (@a < 2 ? $a[0] : chr(123) . join(q{,}, @a) . chr(125)) : $k eq q{?} ? chr(123) . q{,} . join(q{,}, @a) . chr(125) : q{*}; } sub eg_ { my ($s) = @_; for (1 .. 8) { last unless $s =~ s/([?*+\@\x21])\(([^()]*)\)/eo_($1, $2)/ge; } return $s; } sub fm_ { my ($v) = @_; my %f; for my $u ($v, jn_($v)) { for my $y ($u, dc_($u), nv_($u), nv_(dc_($u))) { $f{$y} = 1; $f{eg_($y)} = 1; } } return keys %f; } sub ws_ { return grep { length } split /[\s;|&<>()`]+/, $_[0]; } sub si_ { my $seen = 0; for my $x (@_) { return 1 if $seen and $x =~ /\A-[0-9A-Za-z]*i/; my @p = split m{[=/]}, $x, -1; $seen = 1 if $S{$p[-1] // q{}}; } return 0; } sub vd_ { my ($v) = @_; return q{ask} if length($v) > 16384; my $open = 0; for my $s (fm_($v)) { my $q = dq_($s); return q{deny} if $q =~ /identityfile|certificatefile/i; my @w = ws_($q); return q{deny} if si_(@w); for my $w (@w) { my $e = br_($w); unless ($e) { $open = 1; next; } for my $x (@$e) { return q{deny} if wd_($x); } } } return $open ? q{ask} : undef; } sub off_ { my ($n) = @_; my @r = map { vd_($_) // q{} } values %$c; return q{deny} if grep { $_ eq q{deny} } @r; return q{ask} if grep { $_ eq q{ask} } @r or ($n eq q{Bash} and ($c->{command} // q{}) =~ /[\$`]/); return undef; } sub fail_ { my ($r) = @_; say_(q{deny}, q{ssh_files}) if $o eq q{deny}; say_(q{ask}, $r); } sub away_ { my ($r) = @_; out_(q{none}) if $A and not defined $o; fail_($r); } $SIG{ALRM} = sub { fail_(q{mimir_late}) }; my $p = $ENV{MIMIR_HOOK_SOCKET} // q{}; my $D = $ARGV[1] // q{}; sub hs_ { return 0 unless length $D and -d $D; opendir(my $h, $D) or return 1; for my $n (readdir $h) { next unless $n =~ /\Ahook-.*\.sock\z/s; my $k = IO::Socket::UNIX->new(Peer => qq{$D/$n}, Timeout => 1); if ($k) { close $k; return 1; } my $r = 0 + $^E; return 1 unless $r == ENOENT or $r == ECONNREFUSED; } return 0; } my %F = (Bash => [q{command}], Read => [q{file_path}], Edit => [q{file_path}], Write => [q{file_path}], MultiEdit => [q{file_path}], NotebookEdit => [q{notebook_path}], Glob => [q{pattern}, q{path}], Grep => [q{path}, q{glob}]); eval { binmode STDIN; my $in = q{}; while (length($in) <= 8388608) { my $n = read(STDIN, $in, 65536, length $in); last unless $n; } say_(q{ask}, q{too_long}) if length($in) > 8388608; my $e = JSON::PP->new->utf8->allow_nonref->decode($in); say_(q{ask}, q{check_failed}) unless ref($e) eq q{HASH}; my $t = $e->{tool_name}; say_(q{ask}, q{check_failed}) unless defined $t and not ref $t; out_(q{none}) unless exists $F{$t}; my $i = $e->{tool_input}; say_(q{ask}, q{check_failed}) unless ref($i) eq q{HASH}; my %c; for my $k (@{$F{$t}}) { my $v = $i->{$k}; $c{$k} = $v if defined $v and not ref $v; } $c = \%c; $o = off_($t); unless (length $p) { fail_(q{mimir_unreachable}) if hs_(); away_(q{mimir_unreachable}); } my $l = JSON::PP->new->ascii->canonical->encode({v => 1, mark => $ENV{MIMIR_PANE_MARK} // q{}, check => {tool_name => $t, tool_input => \%c}}) . qq{\n}; say_(q{ask}, q{too_long}) if length($l) > 65537; my $s = IO::Socket::UNIX->new(Peer => $p, Timeout => 2); unless ($s) { my $o = 0 + $^E; away_(q{mimir_unreachable}) if $o == ENOENT or $o == ECONNREFUSED; fail_(q{mimir_unreachable}); } print {$s} $l; shutdown($s, 1); my $x = <$s>; say_(q{deny}, q{ssh_files}) if defined $o and $o eq q{deny}; fail_(q{mimir_unreadable}) unless defined $x and length $x; out_(q{none}) if $x eq qq{none\n}; say_(q{ask}, q{mimir_unreadable}) unless $x =~ /\A(deny|ask) ([a-z_]{1,32})\n\z/; say_($1, $2); 1; } or fail_(q{check_failed});"#;
+const CHECK_PERL: &str = include_str!("remote_hooks/check.pl");
 
 /// The name `$0` of the shell of the checking hook on a host. An instance
 /// with a name carries it here, as in the names of the other two hooks: by
@@ -348,9 +362,11 @@ pub fn check_command(checker: &HookSender, agents: HostAgents, directory: &str) 
 
 /// Whether a handler is Mimir's checking hook on a host, whatever checker
 /// and kind of agents it names, also in its forms before the shell around
-/// it and before its deadline.
+/// it, before its deadline and before its clean environment
+/// ([`crate::guard::former_check_prefixes`]).
 pub fn is_mimirs_check(handler: &Value) -> bool {
-    let starts = [check_prefix(), previous_check_prefix(), old_check_prefix()];
+    let [inheriting, previous] = crate::guard::former_check_prefixes(&check_name());
+    let starts = [check_prefix(), inheriting, previous, old_check_prefix()];
     handler.get("type").and_then(Value::as_str) == Some("command")
         && handler
             .get("command")
@@ -360,17 +376,22 @@ pub fn is_mimirs_check(handler: &Value) -> bool {
 
 /// Whether Mimir's checking hook is in the hooks of a host, in a group of
 /// `PreToolUse` with the matcher of [`crate::guard::MATCHER`]: with this
-/// checker, kind of agents and directory of sockets exactly, or with any of
-/// today's form without one, and with a timeout that gives the shell around
-/// the checker time to answer ([`claude_hooks::gives_the_checker_time`]).
-/// An entry of an older form ([`old_check_prefix`], [`previous_check_prefix`])
-/// is not; nor, given a checker, is an entry of an earlier script (one
-/// without the directory, finding N3 of the fourth review): a setup
-/// replaces it.
+/// checker, kind of agents and directory of sockets exactly, or without one
+/// with any checker, kind and directory, but otherwise word for word as
+/// [`check_command`] writes it today ([`is_whole_check`]; finding P14 of the
+/// fifth review: an entry that only began like it counted); with nothing
+/// beside it that could take its word away
+/// ([`claude_hooks::is_plain_checking_handler`]), and with a timeout that
+/// gives the shell around the checker time to answer
+/// ([`claude_hooks::gives_the_checker_time`]). An entry of an older form or
+/// of an earlier script is not: a setup replaces it.
 pub fn is_checking_on(hooks: &Value, checker: Option<(&HookSender, HostAgents, &str)>) -> bool {
-    let expected =
-        checker.and_then(|(checker, agents, directory)| check_command(checker, agents, directory));
-    let prefix = check_prefix();
+    let fits = |command: &str| match checker {
+        Some((checker, agents, directory)) => {
+            check_command(checker, agents, directory).as_deref() == Some(command)
+        }
+        None => is_whole_check(command),
+    };
     hooks
         .get("PreToolUse")
         .and_then(Value::as_array)
@@ -382,17 +403,44 @@ pub fn is_checking_on(hooks: &Value, checker: Option<(&HookSender, HostAgents, &
                         .and_then(Value::as_array)
                         .is_some_and(|handlers| {
                             handlers.iter().any(|handler| {
-                                let command = handler.get("command").and_then(Value::as_str);
-                                let fits = match &expected {
-                                    Some(expected) => command == Some(expected.as_str()),
-                                    None => {
-                                        is_mimirs_check(handler)
-                                            && command.is_some_and(|c| c.starts_with(&prefix))
-                                    }
-                                };
-                                fits && claude_hooks::gives_the_checker_time(handler)
+                                is_mimirs_check(handler)
+                                    && handler
+                                        .get("command")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(fits)
+                                    && claude_hooks::is_plain_checking_handler(handler)
+                                    && claude_hooks::gives_the_checker_time(handler)
                             })
                         })
+            })
+        })
+}
+
+/// Whether a command is one [`check_command`] writes today, for whichever
+/// checker, kind of agents and directory it names: those are read from its
+/// first word behind the shell and from its last one, and the command is
+/// then compared whole.
+fn is_whole_check(command: &str) -> bool {
+    let Some(run) = command.strip_prefix(&check_prefix()) else {
+        return false;
+    };
+    let (Some((path, _)), Some((_, last))) = (run.split_once(' '), run.rsplit_once(' ')) else {
+        return false;
+    };
+    // The directory is quoted where it has a character a shell knows.
+    let directory = last
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''))
+        .unwrap_or(last);
+    [HookSenderKind::Perl, HookSenderKind::Python3]
+        .into_iter()
+        .any(|kind| {
+            let checker = HookSender {
+                kind,
+                path: path.to_owned(),
+            };
+            HostAgents::ALL.into_iter().any(|agents| {
+                check_command(&checker, agents, directory).as_deref() == Some(command)
             })
         })
 }
@@ -2049,6 +2097,7 @@ mod tests {
         assert!(is_mimirs_check(&previous));
         for shell in [
             crate::guard::CHECK_SHELL,
+            crate::guard::INHERITING_CHECK_SHELL,
             crate::guard::PREVIOUS_CHECK_SHELL,
         ] {
             assert!(!shell.contains('\''));
@@ -2062,10 +2111,17 @@ mod tests {
             "T=/usr/bin/timeout; [ -x \"$T\" ] || T=/bin/timeout; if [ -x \"$T\" ]; then "
         ));
         assert!(shell.contains(&format!(
-            "o=$(\"$T\" -k {} {} \"$@\" 2>/dev/null); else o=$(\"$@\" 2>/dev/null); fi; c=$?; ",
+            "if [ -x \"$T\" ]; then set -- \"$T\" -k {} {} \"$@\"; fi; ",
             crate::guard::CHECK_KILL_AFTER_SECONDS,
             crate::guard::CHECK_DEADLINE_SECONDS
         )));
+        // The checker starts with nothing of the agent's environment but
+        // Mimir's two variables (finding P7 of the fifth review), by an
+        // `env` that is not looked up either.
+        assert!(shell.contains("E=/usr/bin/env; [ -x \"$E\" ] || E=/bin/env; "));
+        assert!(shell.contains("unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT; "));
+        assert!(shell.contains("o=$(\"$E\" -i PATH=/usr/bin:/bin "));
+        assert!(shell.contains(" \"$@\" 2>/dev/null); c=$?; "));
         assert_eq!(crate::guard::CHECK_DEADLINE_SECONDS, 5);
         assert_eq!(crate::guard::CHECK_KILL_AFTER_SECONDS, 2);
         assert_eq!(crate::guard::HOOK_TIMEOUT, 15);
@@ -2242,7 +2298,13 @@ mod tests {
         let today = check_command(&python(), HostAgents::Personal, DIRECTORY).unwrap();
         let rest = today.strip_prefix(&check_prefix()).unwrap();
         let previous = format!("{}{rest}", previous_check_prefix());
+        // Written before the environment of the checker was cleaned
+        // (finding P7 of the fifth review), with today's timeout.
+        let [inheriting, _] = crate::guard::former_check_prefixes(&check_name());
+        assert_ne!(inheriting, check_prefix());
+        let inheriting = format!("{inheriting}{rest}");
         for (command, timeout) in [
+            (inheriting, json!(15)),
             // Written before the deadline came, with the timeout of then.
             (previous.clone(), json!(10)),
             (previous, json!(15)),
@@ -2289,6 +2351,60 @@ mod tests {
             "hooks": [{"type": "command", "command": today}],
         }]});
         assert!(is_checking_on(&hooks, None));
+    }
+
+    /// Finding P14 of the fifth review: without a checker to compare with,
+    /// any entry that began like today's counted as checking.
+    #[test]
+    fn an_entry_that_only_begins_like_the_checking_one_is_mimirs_but_never_checking() {
+        let hooks = |handler: Value| {
+            json!({"PreToolUse": [{
+                "matcher": crate::guard::MATCHER,
+                "hooks": [handler],
+            }]})
+        };
+        for checker in [python(), perl()] {
+            for agents in HostAgents::ALL {
+                // The last directory needs quotes in a shell.
+                for directory in [DIRECTORY, "/home/other/.mimir-rs-dev", "/home/a(b)/.x"] {
+                    let command = check_command(&checker, agents, directory).unwrap();
+                    let whole = hooks(claude_hooks::checking_handler(&command));
+                    assert!(is_checking_on(&whole, None), "{directory}");
+                    assert!(is_checking_on(&whole, Some((&checker, agents, directory))));
+                }
+            }
+        }
+        let today = check_command(&python(), HostAgents::Personal, DIRECTORY).unwrap();
+        let prefix = check_prefix();
+        for command in [
+            // Another program behind the shell, or none.
+            format!("{prefix}/bin/echo none"),
+            prefix.clone(),
+            format!("{prefix}/usr/local/bin/python3 -I -c 'print(1)' personal {DIRECTORY}"),
+            // Today's with something more, or with less.
+            format!("{today} x"),
+            format!("{today}; true"),
+            format!("{today} "),
+            today.replace(" -I -c ", " -c "),
+            today.replace("personal", "whatever"),
+            today.strip_suffix(DIRECTORY).unwrap().to_owned(),
+            // A script that is not today's.
+            today.replacen("undecided", "none", 1),
+        ] {
+            let handler = claude_hooks::checking_handler(&command);
+            assert!(is_mimirs_check(&handler), "{command}");
+            assert!(!is_checking_on(&hooks(handler), None), "{command}");
+        }
+        // Whole, but with a member that takes its word away.
+        let mut background = claude_hooks::checking_handler(&today);
+        background["async"] = json!(true);
+        assert!(is_mimirs_check(&background));
+        let background = hooks(background);
+        assert!(!is_checking_on(&background, None));
+        assert!(!is_checking_on(
+            &background,
+            Some((&python(), HostAgents::Personal, DIRECTORY))
+        ));
     }
 
     fn checked_plan(change: HostHooksChange, at: &HostSettings) -> Planned {

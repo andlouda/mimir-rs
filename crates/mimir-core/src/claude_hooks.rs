@@ -1224,9 +1224,11 @@ pub fn is_checking_on(hooks: &Value, command: &str) -> bool {
                         .get(HOOKS)
                         .and_then(Value::as_array)
                         .is_some_and(|handlers| {
-                            handlers
-                                .iter()
-                                .any(|one| is_own(one, command) && gives_the_checker_time(one))
+                            handlers.iter().any(|one| {
+                                is_own(one, command)
+                                    && gives_the_checker_time(one)
+                                    && is_plain_checking_handler(one)
+                            })
                         })
             })
         })
@@ -1254,18 +1256,33 @@ pub fn add_checking(hooks: &Value, command: &str) -> Result<Value, EditError> {
 
 /// The hooks without Mimir's checking hook (every handler with exactly
 /// this command, and with the same command in its older forms: without
-/// the shell around it, and behind the shell without its deadline), by the
-/// rules of [`remove_recommended`].
+/// the shell around it, and behind each shell of before
+/// ([`crate::guard::former_check_prefixes`])), by the rules of
+/// [`remove_recommended`].
 pub fn remove_checking(hooks: &Value, command: &str) -> Value {
-    let old = command.strip_prefix(&crate::guard::check_prefix(CHECK_NAME));
-    let previous =
-        old.map(|old| format!("{}{old}", crate::guard::previous_check_prefix(CHECK_NAME)));
+    let mut forms = vec![command.to_owned()];
+    if let Some(bare) = command.strip_prefix(&crate::guard::check_prefix(CHECK_NAME)) {
+        forms.push(bare.to_owned());
+        forms.extend(
+            crate::guard::former_check_prefixes(CHECK_NAME)
+                .iter()
+                .map(|prefix| format!("{prefix}{bare}")),
+        );
+    }
     remove_handlers(hooks, |handler| {
-        is_own(handler, command)
-            || old.is_some_and(|old| is_own(handler, old))
-            || previous
-                .as_deref()
-                .is_some_and(|previous| is_own(handler, previous))
+        forms.iter().any(|form| is_own(handler, form))
+    })
+}
+
+/// Whether a checking handler has nothing but its type, its command and its
+/// timeout, as Mimir writes it ([`checking_handler`]). Another member can
+/// take its word away (a hook that runs in the background decides nothing),
+/// so such an entry does not count as checking; a setup writes it anew.
+pub fn is_plain_checking_handler(handler: &Value) -> bool {
+    handler.as_object().is_some_and(|members| {
+        members
+            .keys()
+            .all(|name| matches!(name.as_str(), "type" | "command" | "timeout"))
     })
 }
 
