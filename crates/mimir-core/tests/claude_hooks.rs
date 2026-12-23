@@ -574,6 +574,46 @@ fn saving_writes_only_the_hooks_keeps_a_backup_and_logs_one_entry() {
     assert_eq!(log.entries().len(), 1);
 }
 
+/// Finding M10 of the council, on this machine.
+#[test]
+fn the_backup_from_before_mimir_stays_when_a_file_with_its_entries_is_written() {
+    let (_outer, file) = place();
+    let original = "{ \"model\" : \"opus\" }\n";
+    put(&file, original);
+    let backup = backup_path(&file);
+    let log = Recorder::default();
+    let write = |hooks: &Value| {
+        let seen = load(&file).seen;
+        let saved = save(
+            &file,
+            &seen,
+            hooks,
+            request(Which::User, Change::Written),
+            &log,
+        );
+        assert_eq!(saved, Ok(Saved::Written));
+    };
+    let ours = add_recommended(&Value::Null, &hook_command(Path::new(HOOK))).unwrap();
+    write(&ours);
+    assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+    // A second write, over a file that has Mimir's entries.
+    let mut more = ours.clone();
+    more["Stop"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"hooks": [{"type": "command", "command": "mine"}]}));
+    write(&more);
+    assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+    // Without entries of Mimir's the file is the user's again, and the next
+    // write keeps that one.
+    let mine = json!({"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]});
+    write(&mine);
+    assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+    let users = fs::read_to_string(&file).unwrap();
+    write(&ours);
+    assert_eq!(fs::read_to_string(&backup).unwrap(), users);
+}
+
 /// A log during whose entry another program writes the file.
 struct Meanwhile(PathBuf);
 

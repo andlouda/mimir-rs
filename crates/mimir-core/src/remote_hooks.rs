@@ -1791,6 +1791,13 @@ mod tests {
         };
         let backup = match (planned.plan.file_after, before.file.bytes()) {
             (HostFileAfter::Unchanged, _) | (_, None) => before.backup.clone(),
+            // As the host is told: the backup from before Mimir stays.
+            (_, Some(old))
+                if claude_hooks::has_entries_of_mimir(old)
+                    && before.backup != HostFile::Missing =>
+            {
+                before.backup.clone()
+            }
             (_, Some(old)) => HostFile::Regular(old.to_vec()),
         };
         settings(file, backup)
@@ -1829,6 +1836,27 @@ mod tests {
         // An empty object.
         let (before, after) = round_trip(HostFile::Regular(b"{}\n".to_vec()));
         assert_eq!(after.file, before.file);
+    }
+
+    /// Finding M10 of the council: a second setup made a backup of the file
+    /// of the first, and the user's own form of the hooks was lost.
+    #[test]
+    fn a_removal_after_two_setups_still_gives_back_the_file_from_before_mimir() {
+        let start = b"{ \"hooks\" : { \"Stop\":[ {\"hooks\":[{\"command\":\"say\",  \"type\":\"command\"}]} ] } }\n";
+        let before = settings(HostFile::Regular(start.to_vec()), HostFile::Missing);
+        let first = plan("p", "t", HostHooksChange::SetUp, &before, Some(&perl())).unwrap();
+        let middle = carried(&before, &first);
+        // The host has another sender now: the entries are written anew.
+        let python = HookSender {
+            kind: HookSenderKind::Python3,
+            path: "/usr/bin/python3".to_owned(),
+        };
+        let second = plan("p", "t", HostHooksChange::SetUp, &middle, Some(&python)).unwrap();
+        assert_eq!(second.plan.file_after, HostFileAfter::Written);
+        let last = carried(&middle, &second);
+        let removal = plan("p", "t", HostHooksChange::Remove, &last, Some(&python)).unwrap();
+        assert_eq!(removal.plan.file_after, HostFileAfter::Restored);
+        assert_eq!(removal.after.as_deref(), Some(&start[..]));
     }
 
     #[test]

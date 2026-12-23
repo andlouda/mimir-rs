@@ -344,9 +344,11 @@ const READ_SETTINGS: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export P
 /// is the user's alone. Right before the renames the file is compared once
 /// more: what was written into it meanwhile is not lost (48). Then the old
 /// file becomes the backup `$2.mimir-backup` beside it (a link there is
-/// replaced, not followed) and the new one is renamed into place. Without
+/// replaced, not followed), unless `$5` is `keep` and there is a backup:
+/// the old file has entries of Mimir's then, and the backup is the file
+/// from before them. The new one is renamed into place. Without
 /// `cmp` or `mktemp` nothing is written (45).
-const WRITE_SETTINGS: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; umask 077; set -C; for c in cmp mktemp; do command -v "$c" >/dev/null 2>&1 || exit 45; done; d=./$1; f=$d/$2; b=$f.mimir-backup; if [ -L "$d" ]; then exit 46; fi; if [ -e "$d" ]; then [ -d "$d" ] || exit 47; else mkdir -- "$d" || exit 1; fi; [ -O "$d" ] || exit 49; l=$(LC_ALL=C ls -ldn -- "$d") || exit 1; case $l in d???????w*) exit 50;; d????w*) [ "$(id -un)" = "$(id -gn)" ] || exit 50; [ "$(id -g)" = "$(printf "%s\n" "$l" | tr -s " " | cut -d " " -f 4)" ] || exit 50;; d*) ;; *) exit 47;; esac; if [ -L "$f" ]; then exit 46; fi; case $3 in none) if [ -e "$f" ]; then exit 48; fi;; *) [ -f "$f" ] || exit 48; [ -O "$f" ] || exit 49;; esac; if [ -L "$b" ]; then rm -f -- "$b" || exit 1; elif [ -e "$b" ]; then [ -f "$b" ] || exit 47; fi; t=$(mktemp -d "$d/.$2.mimir-XXXXXXXXXX") || exit 1; [ -d "$t" ] || exit 1; trap "rm -f -- \"\$t/old\" \"\$t/new\"; rmdir -- \"\$t\"" EXIT; trap "exit 1" HUP INT TERM; case $3 in none) ;; *) head -c "$3" > "$t/old" || exit 1; [ "$(wc -c < "$t/old" | tr -d " ")" = "$3" ] || exit 1; cmp -s -- "$t/old" "$f" || exit 48;; esac; case $4 in delete) ;; *) case $3 in none) ;; *) cp -p -- "$f" "$t/new" || exit 1;; esac; head -c "$4" >| "$t/new" || exit 1; [ "$(wc -c < "$t/new" | tr -d " ")" = "$4" ] || exit 1;; esac; if [ -L "$d" ] || [ -L "$f" ]; then exit 46; fi; case $3 in none) if [ -e "$f" ]; then exit 48; fi;; *) cmp -s -- "$t/old" "$f" || exit 48; mv -f -- "$t/old" "$b" || exit 1;; esac; case $4 in delete) rm -f -- "$f" || exit 1;; *) mv -f -- "$t/new" "$f" || exit 1;; esac; exit 0"#;
+const WRITE_SETTINGS: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; umask 077; set -C; for c in cmp mktemp; do command -v "$c" >/dev/null 2>&1 || exit 45; done; d=./$1; f=$d/$2; b=$f.mimir-backup; if [ -L "$d" ]; then exit 46; fi; if [ -e "$d" ]; then [ -d "$d" ] || exit 47; else mkdir -- "$d" || exit 1; fi; [ -O "$d" ] || exit 49; l=$(LC_ALL=C ls -ldn -- "$d") || exit 1; case $l in d???????w*) exit 50;; d????w*) [ "$(id -un)" = "$(id -gn)" ] || exit 50; [ "$(id -g)" = "$(printf "%s\n" "$l" | tr -s " " | cut -d " " -f 4)" ] || exit 50;; d*) ;; *) exit 47;; esac; if [ -L "$f" ]; then exit 46; fi; case $3 in none) if [ -e "$f" ]; then exit 48; fi;; *) [ -f "$f" ] || exit 48; [ -O "$f" ] || exit 49;; esac; if [ -L "$b" ]; then rm -f -- "$b" || exit 1; elif [ -e "$b" ]; then [ -f "$b" ] || exit 47; fi; t=$(mktemp -d "$d/.$2.mimir-XXXXXXXXXX") || exit 1; [ -d "$t" ] || exit 1; trap "rm -f -- \"\$t/old\" \"\$t/new\"; rmdir -- \"\$t\"" EXIT; trap "exit 1" HUP INT TERM; case $3 in none) ;; *) head -c "$3" > "$t/old" || exit 1; [ "$(wc -c < "$t/old" | tr -d " ")" = "$3" ] || exit 1; cmp -s -- "$t/old" "$f" || exit 48;; esac; case $4 in delete) ;; *) case $3 in none) ;; *) cp -p -- "$f" "$t/new" || exit 1;; esac; head -c "$4" >| "$t/new" || exit 1; [ "$(wc -c < "$t/new" | tr -d " ")" = "$4" ] || exit 1;; esac; if [ -L "$d" ] || [ -L "$f" ]; then exit 46; fi; case $3 in none) if [ -e "$f" ]; then exit 48; fi;; *) cmp -s -- "$t/old" "$f" || exit 48; if [ "$5" = keep ] && [ -f "$b" ]; then :; else mv -f -- "$t/old" "$b" || exit 1; fi;; esac; case $4 in delete) rm -f -- "$f" || exit 1;; *) mv -f -- "$t/new" "$f" || exit 1;; esac; exit 0"#;
 /// The mark in the environment of the session `$1` on Mimir's tmux server
 /// on the host, as tmux prints it (`MIMIR_PANE_MARK=<mark>`).
 const SESSION_MARK: &str = r#"unset TMUX TMUX_PANE; exec tmux -L @SERVER@ -f /dev/null show-environment -t "=$1" MIMIR_PANE_MARK 2>/dev/null"#;
@@ -2883,7 +2885,17 @@ impl Host for SshHost {
             let mut input = Vec::new();
             input.extend_from_slice(before.unwrap_or_default());
             input.extend_from_slice(after.unwrap_or_default());
-            let words = [CLAUDE_DIRECTORY, SETTINGS_FILE, old.as_str(), new.as_str()];
+            // The backup is the file as it was before Mimir: a file that
+            // has entries of Mimir's never takes its place.
+            let ours = before.is_some_and(crate::claude_hooks::has_entries_of_mimir);
+            let backup = if ours { "keep" } else { "replace" };
+            let words = [
+                CLAUDE_DIRECTORY,
+                SETTINGS_FILE,
+                old.as_str(),
+                new.as_str(),
+                backup,
+            ];
             match self.side(WRITE_SETTINGS, &words, Some(input)).await {
                 Ok(_) => Ok(()),
                 Err(HostError::Failed(46)) => Err(invalid(
@@ -5094,7 +5106,13 @@ mod tests {
     /// Runs [`WRITE_SETTINGS`] as the host would, below a home made for the
     /// test, with `cp` as the body of a function in the place of that
     /// program. Gives back the exit code.
-    fn write_settings(home: &Path, old: Option<&[u8]>, new: &[u8], cp: Option<&str>) -> i32 {
+    fn write_settings_as(
+        home: &Path,
+        old: Option<&[u8]>,
+        new: &[u8],
+        cp: Option<&str>,
+        backup: &str,
+    ) -> i32 {
         use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
         // The script looks in the places of the system first; a function
@@ -5111,6 +5129,7 @@ mod tests {
             .args([".claude", "settings.json"])
             .arg(old.map_or_else(|| "none".to_owned(), |bytes| bytes.len().to_string()))
             .arg(new.len().to_string())
+            .arg(backup)
             .env("HOME", home)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -5122,6 +5141,34 @@ mod tests {
         // A script that refuses reads nothing.
         let _ = child.stdin.take().unwrap().write_all(&input);
         child.wait().unwrap().code().unwrap()
+    }
+
+    fn write_settings(home: &Path, old: Option<&[u8]>, new: &[u8], cp: Option<&str>) -> i32 {
+        write_settings_as(home, old, new, cp, "replace")
+    }
+
+    /// Finding M10 of the council: the second write put a file with
+    /// Mimir's entries in the place of the one from before Mimir.
+    #[test]
+    fn the_backup_from_before_mimir_stays_through_every_later_write() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let backup = home.join(".claude/settings.json.mimir-backup");
+        assert_eq!(write_settings(home, None, b"before", None), 0);
+        assert!(!backup.exists());
+        assert_eq!(write_settings(home, Some(b"before"), b"ours", None), 0);
+        assert_eq!(std::fs::read(&backup).unwrap(), b"before");
+        let keep = |old: &[u8], new: &[u8]| write_settings_as(home, Some(old), new, None, "keep");
+        assert_eq!(keep(b"ours", b"ours again"), 0);
+        assert_eq!(std::fs::read(&backup).unwrap(), b"before");
+        // Without one there is a copy of the old file at least.
+        std::fs::remove_file(&backup).unwrap();
+        assert_eq!(keep(b"ours again", b"after"), 0);
+        assert_eq!(std::fs::read(&backup).unwrap(), b"ours again");
+        assert_eq!(
+            names_in_claude(home),
+            ["settings.json", "settings.json.mimir-backup"]
+        );
     }
 
     /// The names in `~/.claude` below this home, sorted.
