@@ -971,9 +971,9 @@ impl Workspace {
 
     /// The agents of the panes as a client may be told them, by the one
     /// rule of the core ([`told_agents`]): a state from the hooks of a pane
-    /// on this machine is told; a state from a session file, or from hooks
-    /// on an SSH host, that could be that of the agent of an isolated pane
-    /// is told as unknown; isolated panes are left out.
+    /// on this machine is told; every other state, from a session file or
+    /// from hooks on an SSH host, is told as unknown, isolated panes or
+    /// not; isolated panes are left out.
     pub(super) fn told_agents(&self) -> BTreeMap<u64, AgentStatus> {
         told_agents(
             self.agents.values(),
@@ -1016,9 +1016,9 @@ impl Workspace {
     /// order of the inbox. Pane, agent and host; nothing of a session.
     ///
     /// Only the panes whose agent waits as [`Workspace::told_agents`] tells
-    /// it: a waiting read from a session file that the agent of an isolated
-    /// pane may have written is told as unknown there and left out here.
-    /// Isolated panes are left out themselves.
+    /// it: a waiting the hooks on this machine do not prove is told as
+    /// unknown there and left out here. Isolated panes are left out
+    /// themselves.
     pub(super) fn waiting_for_client(&self) -> Vec<WaitingInfo> {
         let told = self.told_agents();
         self.waiting_panes()

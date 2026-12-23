@@ -1414,6 +1414,25 @@ impl State {
                     Command::Paste {
                         text,
                         confirmed,
+                        marked_only: false,
+                        reply,
+                    },
+                )
+            }
+            Request::PasteAsText { pane, text } => {
+                if text.len() > MAX_PASTE {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        format!("pasted text is longer than {MAX_PASTE} bytes"),
+                    ));
+                    return;
+                }
+                (
+                    pane,
+                    Command::Paste {
+                        text,
+                        confirmed: false,
+                        marked_only: true,
                         reply,
                     },
                 )

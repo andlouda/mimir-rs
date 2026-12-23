@@ -1,0 +1,403 @@
+//! Text and keys of level 3 (`docs/SPEC.md`, "Stufe 3 fragt, wo das Pane
+//! nicht nachweislich Text erwartet"; owner's decision D5 of 22 December
+//! 2026, findings F3 and G9): `write_text` and `send_key` of level 3 ask the
+//! user once or no, every time, unless the gate proves that the pane waits
+//! for them. Proven is, for text, that the program takes pasted text
+//! (bracketed paste: the text then goes as pasted text and in no other
+//! way), and for text and keys, that the shell waits at its prompt. What
+//! cannot be told is not proven. The window behind the gate is a small one
+//! that remembers what it was asked.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use mimir_core::access::{
+    AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, Offer, Refusal, Reply, Role,
+    Service, Verdict, BRACKETED_PASTE, SHELL_PROMPT,
+};
+use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
+use mimir_proto::control::{Change, Levels, NamedKey, PaneInfo, RefusalCode, ServerMessage, Tool};
+
+const ID: u64 = 7;
+
+struct Log(Mutex<Vec<AuditEntry>>);
+
+impl AuditSink for Log {
+    fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
+        self.0.lock().unwrap().push(entry.clone());
+        Ok(())
+    }
+}
+
+/// A window with the panes 1, 2 and 3. Whether their shells wait and
+/// whether their programs take pasted text is what a test says; at first
+/// nobody can tell either.
+struct Window {
+    waits: Mutex<Option<bool>>,
+    bracketed: Mutex<Option<bool>>,
+    answer: Mutex<Verdict>,
+    questions: Mutex<Vec<Confirmation>>,
+    offers: Mutex<Vec<Offer>>,
+    /// The tools carried out the usual way.
+    carried: Mutex<Vec<Tool>>,
+    /// The texts written as pasted text and in no other way.
+    pasted: Mutex<Vec<(u64, String)>>,
+}
+
+impl Window {
+    fn new() -> Self {
+        Self {
+            waits: Mutex::new(None),
+            bracketed: Mutex::new(None),
+            answer: Mutex::new(Verdict::Once),
+            questions: Mutex::new(Vec::new()),
+            offers: Mutex::new(Vec::new()),
+            carried: Mutex::new(Vec::new()),
+            pasted: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+fn three_panes() -> Vec<PaneInfo> {
+    [1, 2, 3]
+        .into_iter()
+        .map(|pane| PaneInfo {
+            pane,
+            title: String::new(),
+            host: String::new(),
+            active: false,
+            minimized: false,
+            zoomed: false,
+            name: None,
+            agent: None,
+            tmux: false,
+            folder: None,
+            simple_commands_unasked: false,
+        })
+        .collect()
+}
+
+impl Executor for Window {
+    fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
+        Box::pin(async { Ok(three_panes()) })
+    }
+
+    fn carry_out(&self, tool: Tool) -> Reply<'_, Result<Carried, Refusal>> {
+        self.carried.lock().unwrap().push(tool);
+        Box::pin(async { Ok(Carried::Done) })
+    }
+
+    fn confirm(&self, question: Confirmation) -> Reply<'_, bool> {
+        self.questions.lock().unwrap().push(question);
+        Box::pin(async { false })
+    }
+
+    fn confirm_offer(&self, question: Confirmation, offer: Offer) -> Reply<'_, Verdict> {
+        self.questions.lock().unwrap().push(question);
+        self.offers.lock().unwrap().push(offer);
+        let answer = *self.answer.lock().unwrap();
+        Box::pin(async move { answer })
+    }
+
+    fn shell_waits(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        let waits = *self.waits.lock().unwrap();
+        Box::pin(async move { waits })
+    }
+
+    fn bracketed_paste(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        let bracketed = *self.bracketed.lock().unwrap();
+        Box::pin(async move { bracketed })
+    }
+
+    fn write_as_paste(&self, pane: u64, text: String) -> Reply<'_, Result<Carried, Refusal>> {
+        let bytes = text.len() as u64;
+        self.pasted.lock().unwrap().push((pane, text));
+        Box::pin(async move { Ok(Carried::Changed(Change::TextWritten { pane, bytes })) })
+    }
+}
+
+struct Setup {
+    gate: Arc<Gate>,
+    window: Arc<Window>,
+    log: Arc<Log>,
+}
+
+fn setup() -> Setup {
+    let window = Arc::new(Window::new());
+    let log = Arc::new(Log(Mutex::new(Vec::new())));
+    let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
+    gate.set_settings(AccessSettings {
+        enabled: true,
+        levels: Levels {
+            read: true,
+            navigate: true,
+            write: true,
+            run: false,
+        },
+    });
+    gate.set_remotes_patience(Duration::from_millis(300));
+    Setup {
+        gate: Arc::new(gate),
+        window,
+        log,
+    }
+}
+
+fn client() -> ClientInfo {
+    ClientInfo {
+        role: Role::Test,
+        name: "claude-code".to_owned(),
+    }
+}
+
+async fn call(setup: &Setup, tool: Tool) -> ServerMessage {
+    setup.gate.call(&client(), ID, tool).await
+}
+
+fn text(pane: u64, text: &str) -> Tool {
+    Tool::WriteText {
+        pane,
+        text: text.to_owned(),
+    }
+}
+
+fn key(pane: u64, key: NamedKey) -> Tool {
+    Tool::SendKey { pane, key }
+}
+
+fn is_done(answer: &ServerMessage) -> bool {
+    matches!(answer, ServerMessage::Done { id: ID, .. })
+}
+
+fn code_of(answer: &ServerMessage) -> RefusalCode {
+    match answer {
+        ServerMessage::Refused { code, .. } => *code,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn asked(setup: &Setup) -> usize {
+    setup.window.questions.lock().unwrap().len()
+}
+
+fn offers(setup: &Setup) -> Vec<Offer> {
+    setup.window.offers.lock().unwrap().clone()
+}
+
+fn carried(setup: &Setup) -> Vec<Tool> {
+    setup.window.carried.lock().unwrap().clone()
+}
+
+fn pasted(setup: &Setup) -> Vec<(u64, String)> {
+    setup.window.pasted.lock().unwrap().clone()
+}
+
+/// What let the last call through without a question, as its entries say.
+fn last_allowed_by(setup: &Setup) -> Option<String> {
+    setup
+        .log
+        .0
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .allowed_by
+        .clone()
+}
+
+fn shell_waits(setup: &Setup, waits: Option<bool>) {
+    *setup.window.waits.lock().unwrap() = waits;
+}
+
+fn takes_pasted_text(setup: &Setup, bracketed: Option<bool>) {
+    *setup.window.bracketed.lock().unwrap() = bracketed;
+}
+
+fn user_answers(setup: &Setup, verdict: Verdict) {
+    *setup.window.answer.lock().unwrap() = verdict;
+}
+
+#[tokio::test]
+async fn text_off_the_prompt_is_asked_once_or_no_and_written_only_after_a_yes() {
+    // A program that reads single keys (the permission dialog of another
+    // agent, a y/n question): nobody can tell, or the shell does not wait.
+    for waits in [None, Some(false)] {
+        let setup = setup();
+        shell_waits(&setup, waits);
+        for bracketed in [None, Some(false)] {
+            takes_pasted_text(&setup, bracketed);
+            let before = asked(&setup);
+            assert!(is_done(&call(&setup, text(1, "1")).await), "{waits:?}");
+            assert_eq!(asked(&setup), before + 1, "{waits:?} {bracketed:?}");
+        }
+        // Once or no, and nothing that lasts.
+        assert!(offers(&setup).iter().all(|offer| *offer == Offer::Once));
+        // Written the usual way after the yes, and nothing let it through
+        // but the user.
+        assert_eq!(carried(&setup), [text(1, "1"), text(1, "1")]);
+        assert!(pasted(&setup).is_empty());
+        assert_eq!(last_allowed_by(&setup), None);
+        // The question names the text.
+        let question = setup.window.questions.lock().unwrap()[0].clone();
+        assert_eq!(question.tool, text(1, "1"));
+    }
+
+    // A no writes nothing.
+    let setup = setup();
+    shell_waits(&setup, Some(false));
+    user_answers(&setup, Verdict::Refuse);
+    let answer = call(&setup, text(1, "2")).await;
+    assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
+    assert!(carried(&setup).is_empty() && pasted(&setup).is_empty());
+    assert_eq!(
+        setup.log.0.lock().unwrap().last().unwrap().outcome,
+        AuditOutcome::Refused(RefusalCode::NotConfirmed)
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_would_last_is_not_believed_and_the_next_text_is_asked_again() {
+    let setup = setup();
+    shell_waits(&setup, Some(false));
+    for verdict in [Verdict::ForPane, Verdict::Always] {
+        user_answers(&setup, verdict);
+        let answer = call(&setup, text(1, "y")).await;
+        assert_eq!(code_of(&answer), RefusalCode::NotConfirmed, "{verdict:?}");
+    }
+    assert!(carried(&setup).is_empty());
+    assert!(setup.gate.rules().is_empty());
+    user_answers(&setup, Verdict::Once);
+    assert!(is_done(&call(&setup, text(1, "y")).await));
+    assert!(is_done(&call(&setup, text(1, "y")).await));
+    assert_eq!(asked(&setup), 4);
+}
+
+#[tokio::test]
+async fn text_at_a_proven_prompt_is_written_unasked_and_the_log_says_why() {
+    let setup = setup();
+    shell_waits(&setup, Some(true));
+    takes_pasted_text(&setup, Some(false));
+
+    assert!(is_done(&call(&setup, text(2, "cargo test")).await));
+
+    assert_eq!(asked(&setup), 0);
+    assert_eq!(carried(&setup), [text(2, "cargo test")]);
+    assert_eq!(last_allowed_by(&setup).as_deref(), Some(SHELL_PROMPT));
+}
+
+#[tokio::test]
+async fn text_for_a_program_that_takes_pasted_text_goes_as_pasted_text_unasked() {
+    let setup = setup();
+    // Not at a shell's prompt, or nobody can tell: the program asked for
+    // pasted text to be marked.
+    for waits in [Some(false), None] {
+        shell_waits(&setup, waits);
+        takes_pasted_text(&setup, Some(true));
+        assert!(is_done(&call(&setup, text(3, "fix the test")).await));
+        assert_eq!(last_allowed_by(&setup).as_deref(), Some(BRACKETED_PASTE));
+    }
+    // No question, and never the way of keys: only as pasted text.
+    assert_eq!(asked(&setup), 0);
+    assert!(carried(&setup).is_empty());
+    assert_eq!(
+        pasted(&setup),
+        [
+            (3, "fix the test".to_owned()),
+            (3, "fix the test".to_owned())
+        ]
+    );
+    // Pasted text comes first also at a prompt: it cannot be taken for
+    // keys whatever runs there.
+    shell_waits(&setup, Some(true));
+    assert!(is_done(&call(&setup, text(3, "ls")).await));
+    assert_eq!(last_allowed_by(&setup).as_deref(), Some(BRACKETED_PASTE));
+    assert_eq!(pasted(&setup).len(), 3);
+}
+
+#[tokio::test]
+async fn a_key_off_the_prompt_is_asked_also_where_the_program_takes_pasted_text() {
+    let setup = setup();
+    // A key is never pasted text: only the prompt counts for it.
+    takes_pasted_text(&setup, Some(true));
+    for waits in [Some(false), None] {
+        shell_waits(&setup, waits);
+        let before = asked(&setup);
+        assert!(is_done(&call(&setup, key(1, NamedKey::Down)).await));
+        assert_eq!(asked(&setup), before + 1, "{waits:?}");
+        assert_eq!(last_allowed_by(&setup), None);
+    }
+    assert!(offers(&setup).iter().all(|offer| *offer == Offer::Once));
+    assert!(pasted(&setup).is_empty());
+    // A no sends nothing.
+    user_answers(&setup, Verdict::Refuse);
+    let answer = call(&setup, key(1, NamedKey::Tab)).await;
+    assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
+    assert_eq!(
+        carried(&setup),
+        [key(1, NamedKey::Down), key(1, NamedKey::Down)]
+    );
+
+    // At a proven prompt: unasked, and the log says why.
+    shell_waits(&setup, Some(true));
+    let before = asked(&setup);
+    assert!(is_done(&call(&setup, key(1, NamedKey::Up)).await));
+    assert_eq!(asked(&setup), before);
+    assert_eq!(last_allowed_by(&setup).as_deref(), Some(SHELL_PROMPT));
+}
+
+#[tokio::test]
+async fn an_isolated_pane_is_refused_before_anything_is_asked_of_it() {
+    let setup = setup();
+    setup.gate.set_isolated(2, true);
+    takes_pasted_text(&setup, Some(true));
+    for tool in [text(2, "y"), key(2, NamedKey::Up)] {
+        let answer = call(&setup, tool.clone()).await;
+        assert_eq!(code_of(&answer), RefusalCode::UnknownPane, "{tool:?}");
+    }
+    assert_eq!(asked(&setup), 0);
+    assert!(carried(&setup).is_empty() && pasted(&setup).is_empty());
+}
+
+/// A window that says the program takes pasted text but cannot write it
+/// so: the default of the executor refuses, and nothing is written in
+/// another way.
+struct CannotPaste;
+
+impl Executor for CannotPaste {
+    fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
+        Box::pin(async { Ok(three_panes()) })
+    }
+
+    fn carry_out(&self, _tool: Tool) -> Reply<'_, Result<Carried, Refusal>> {
+        panic!("text that may only go as pasted text went another way");
+    }
+
+    fn confirm(&self, _question: Confirmation) -> Reply<'_, bool> {
+        Box::pin(async { false })
+    }
+
+    fn bracketed_paste(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        Box::pin(async { Some(true) })
+    }
+}
+
+#[tokio::test]
+async fn text_that_may_only_go_as_pasted_text_is_not_written_where_it_cannot_be_pasted_so() {
+    let log = Arc::new(Log(Mutex::new(Vec::new())));
+    let gate = Gate::with_clock(Arc::new(CannotPaste), log.clone(), || 1_000_000);
+    gate.set_settings(AccessSettings {
+        enabled: true,
+        levels: Levels {
+            read: true,
+            navigate: true,
+            write: true,
+            run: false,
+        },
+    });
+    let answer = gate.call(&client(), ID, text(1, "y")).await;
+    assert_eq!(code_of(&answer), RefusalCode::Busy);
+    assert_eq!(
+        log.0.lock().unwrap().last().unwrap().outcome,
+        AuditOutcome::Refused(RefusalCode::Busy)
+    );
+}

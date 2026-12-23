@@ -617,6 +617,16 @@ fn window(core: Core, local: PaneId, mut asks: mpsc::Receiver<Ask>) {
                 Ask::CursorLine { answer, .. } => {
                     let _ = answer.send(None);
                 }
+                // Nobody can tell: the gate asks the user, who says yes.
+                Ask::BracketedPaste { answer, .. } => {
+                    let _ = answer.send(None);
+                }
+                Ask::WriteAsPaste { reply, .. } => {
+                    let _ = reply.send(Err(mimir_core::access::Refusal {
+                        code: mimir_proto::control::RefusalCode::Busy,
+                        message: "not here".to_owned(),
+                    }));
+                }
                 Ask::Remotes { answer, .. } => {
                     let _ = answer.send(Vec::new());
                 }

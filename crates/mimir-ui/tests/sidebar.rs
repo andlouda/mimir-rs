@@ -5769,7 +5769,7 @@ fn ssh_with_folders() -> Overview {
             .collect()
     };
     let manager = AgentRow {
-        tags: tags(&["CC · working", "3 sub", "tx"]),
+        tags: tags(&["CC · working", "3", "tx"]),
         ..agent(1, "manager", AgentState::Working)
     };
     let in_folder = AgentRow {

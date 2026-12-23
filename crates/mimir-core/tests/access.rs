@@ -10,6 +10,7 @@ use std::time::Duration;
 use mimir_core::access::{
     told_agents, AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, Refusal, Reply,
     Role, Service, CONFIRM_PATIENCE, MAX_TEXT, MAX_WAITS_ALL_CLIENTS, MAX_WAITS_PER_CLIENT,
+    SHELL_PROMPT,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::command::KEY_HIDDEN;
@@ -1426,7 +1427,7 @@ fn told_with_3_isolated(agents: &[PaneAgent]) -> Vec<(u64, AgentStatus)> {
         .collect()
 }
 
-/// The state of an agent that could be that of an isolated one.
+/// The state of an agent that no hooks on this machine prove.
 fn unknown_status() -> AgentStatus {
     AgentStatus {
         kind: AgentKind::ClaudeCode,
@@ -1437,13 +1438,35 @@ fn unknown_status() -> AgentStatus {
     }
 }
 
+/// A state that no hooks prove is told as unknown to every client, whether
+/// there are isolated panes or not (owner's decision D11 with finding
+/// G11): told as it is wherever no isolated agent could be behind it, the
+/// difference would say where one works.
 #[test]
-fn a_state_that_could_be_that_of_an_isolated_agent_is_told_as_unknown() {
+fn a_state_not_proven_by_hooks_is_always_told_as_unknown() {
     let unknown = unknown_status();
 
-    // "my.proj" and "my-proj" share a place among the sessions: the state
-    // of pane 1, read from a session file, could be that of the isolated
-    // agent. Pane 2 works elsewhere; the isolated pane is left out.
+    // No isolated pane at all: a state read from a session file is unknown
+    // all the same, wherever its agent works.
+    let agents = [
+        reported(1, Some("/home/u/my.proj"), false),
+        reported(2, Some("/home/u/other"), false),
+        reported(4, None, false),
+    ];
+    let told: Vec<(u64, AgentStatus)> = told_agents(&agents, |_| false, |_| true)
+        .into_iter()
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (1, unknown.clone()),
+            (2, unknown.clone()),
+            (4, unknown.clone())
+        ]
+    );
+
+    // With pane 3 isolated: the same answer for the panes that are not,
+    // wherever they work, so that it tells nothing of the isolated agent.
     let agents = [
         reported(1, Some("/home/u/my.proj"), false),
         reported(2, Some("/home/u/other"), false),
@@ -1451,56 +1474,33 @@ fn a_state_that_could_be_that_of_an_isolated_agent_is_told_as_unknown() {
     ];
     assert_eq!(
         told_with_3_isolated(&agents),
-        [(1, unknown.clone()), (2, status(false))]
+        [(1, unknown.clone()), (2, unknown.clone())]
     );
 
     // The hooks of a pane on this machine are proven for it: told,
-    // wherever it works.
+    // wherever it works, with or without an isolated pane.
     let agents = [
         reported(1, Some("/home/u/my.proj"), true),
         reported(2, None, true),
-        reported(3, Some("/home/u/my-proj"), false),
+        reported(3, Some("/home/u/my-proj"), true),
     ];
     assert_eq!(
         told_with_3_isolated(&agents),
         [(1, status(true)), (2, status(true))]
     );
-
-    // A directory that is not known could be any, on either side.
-    let agents = [
-        reported(1, None, false),
-        reported(2, Some("/home/u/other"), false),
-        reported(3, Some("/home/u/my-proj"), false),
-    ];
+    let told: Vec<(u64, AgentStatus)> = told_agents(&agents, |_| false, |_| true)
+        .into_iter()
+        .collect();
     assert_eq!(
-        told_with_3_isolated(&agents),
-        [(1, unknown.clone()), (2, status(false))]
-    );
-    let agents = [
-        reported(1, Some("/home/u/a"), false),
-        reported(2, Some("/home/u/other"), true),
-        reported(3, None, true),
-    ];
-    assert_eq!(
-        told_with_3_isolated(&agents),
-        [(1, unknown), (2, status(true))]
-    );
-
-    // Without an agent in an isolated pane everything is told as it is.
-    let agents = [
-        reported(1, None, false),
-        reported(2, Some("/home/u/my-proj"), false),
-    ];
-    assert_eq!(
-        told_with_3_isolated(&agents),
-        [(1, status(false)), (2, status(false))]
+        told,
+        [(1, status(true)), (2, status(true)), (3, status(true))]
     );
 }
 
 #[test]
-fn hooks_from_an_ssh_host_prove_nothing_and_count_as_a_session_file() {
+fn hooks_from_an_ssh_host_prove_nothing_and_are_told_as_unknown() {
     // Panes 1 and 2 are on a host; pane 4 on this machine; pane 3 is
-    // isolated and works where pane 1 does.
+    // isolated.
     let agents = [
         reported(1, Some("/home/u/my.proj"), true),
         reported(2, None, true),
@@ -1512,8 +1512,8 @@ fn hooks_from_an_ssh_host_prove_nothing_and_count_as_a_session_file() {
         .collect();
 
     // Any process of the user on the host could have sent the hooks of
-    // panes 1 and 2: not proven, so not told where the isolated agent
-    // could be behind them. The hooks of pane 4 are proven here.
+    // panes 1 and 2: not proven, so unknown. The hooks of pane 4 are
+    // proven here.
     assert_eq!(
         told,
         [
@@ -1522,12 +1522,12 @@ fn hooks_from_an_ssh_host_prove_nothing_and_count_as_a_session_file() {
             (4, status(true)),
         ]
     );
-    // With no isolated agent, the hooks of a host are told as they are.
+    // With no isolated agent the same: the hooks of a host prove nothing.
     let told: Vec<(u64, AgentStatus)> = told_agents(&agents, |_| false, |_| false)
         .into_iter()
         .filter(|(pane, _)| *pane == 1)
         .collect();
-    assert_eq!(told, [(1, status(true))]);
+    assert_eq!(told, [(1, unknown_status())]);
 }
 
 #[tokio::test]
@@ -1763,11 +1763,17 @@ async fn a_key_stands_in_the_log_by_its_name_with_the_tool_and_the_pane() {
     let allowed = AuditOutcome::Allowed;
     let done = AuditOutcome::Done;
     let entries = setup.log.entries();
+    // A key of level 3 went in unasked at the shell's prompt, and its
+    // entries say so (owner's decision D5).
+    let at_prompt = |entry: AuditEntry| AuditEntry {
+        allowed_by: Some(SHELL_PROMPT.to_owned()),
+        ..entry
+    };
     assert_eq!(
         entries[..5],
         [
-            entry(3, "shift_tab", allowed),
-            entry(3, "shift_tab", done),
+            at_prompt(entry(3, "shift_tab", allowed)),
+            at_prompt(entry(3, "shift_tab", done)),
             entry(4, "ctrl_c", allowed),
             entry(4, "ctrl_c", done),
             entry(4, "ctrl_d", AuditOutcome::Refused(RefusalCode::Level)),
@@ -2057,11 +2063,17 @@ async fn the_entries_of_one_call_stand_in_the_log_in_order() {
     );
     let allowed = AuditOutcome::Allowed;
     let done = AuditOutcome::Done;
+    // Text of level 3 went in unasked because the shell of its pane waits
+    // at its prompt, and its entries say so (owner's decision D5).
+    let at_prompt = |entry: AuditEntry| AuditEntry {
+        allowed_by: Some(SHELL_PROMPT.to_owned()),
+        ..entry
+    };
     assert_eq!(
         setup.log.entries(),
         [
-            entry(2_000, "write_text", 3, Some(3), allowed),
-            entry(2_000, "write_text", 3, Some(3), done),
+            at_prompt(entry(2_000, "write_text", 3, Some(3), allowed)),
+            at_prompt(entry(2_000, "write_text", 3, Some(3), done)),
             entry(3_000, "send_enter", 4, Some(3), allowed),
             entry(3_000, "send_enter", 4, Some(3), done),
             entry(4_000, "list_panes", 1, None, allowed),
@@ -2073,14 +2085,14 @@ async fn the_entries_of_one_call_stand_in_the_log_in_order() {
                 Some(1),
                 AuditOutcome::Refused(RefusalCode::Level)
             ),
-            entry(6_000, "write_text", 3, Some(2), allowed),
-            entry(
+            at_prompt(entry(6_000, "write_text", 3, Some(2), allowed)),
+            at_prompt(entry(
                 6_000,
                 "write_text",
                 3,
                 Some(2),
                 AuditOutcome::Refused(RefusalCode::Busy)
-            ),
+            )),
         ]
     );
 }
@@ -4557,7 +4569,9 @@ async fn current_access_tells_the_levels_and_each_tool_and_nothing_of_a_pane() {
     let find = |name: &str| tools.iter().find(|each| each.tool == name).unwrap().clone();
     assert!(find("list_panes").allowed && !find("list_panes").asks);
     assert!(!find("focus_pane").allowed);
-    assert!(find("write_text").allowed && !find("write_text").asks);
+    // Text of level 3 asks wherever the pane does not wait for text as
+    // Mimir can prove it (owner's decision D5, 22 December 2026).
+    assert!(find("write_text").allowed && find("write_text").asks);
     assert!(!find("send_enter").allowed && find("send_enter").asks);
     assert!(find("current_access").allowed);
 

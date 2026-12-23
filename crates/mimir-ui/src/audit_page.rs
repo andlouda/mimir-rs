@@ -611,6 +611,16 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                 outcome_text(&entry.outcome),
                 t!("audit.allowed_by_pane_simple")
             ),
+            Some("shell_prompt") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_shell_prompt")
+            ),
+            Some("bracketed_paste") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_bracketed_paste")
+            ),
             Some(rule) => format!(
                 "{} {}",
                 outcome_text(&entry.outcome),

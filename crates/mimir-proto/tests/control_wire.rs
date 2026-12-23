@@ -2264,7 +2264,9 @@ fn every_tool_has_its_plain_form_and_says_whether_it_may_ask() {
     // The plain forms are the lower levels of the two tools that have two.
     assert_eq!(Tool::plain("write_text").unwrap().level(), Level::Write);
     assert_eq!(Tool::plain("send_key").unwrap().level(), Level::Write);
-    // Level 4 may ask, and so may a link to a host not known.
+    // Level 4 may ask, and so may a link to a host not known, and since
+    // 23 December 2026 (owner's decision D5) text and keys of level 3
+    // where the pane does not wait for text as Mimir can prove it.
     for (name, asks) in [
         ("send_enter", true),
         ("run_command", true),
@@ -2272,7 +2274,8 @@ fn every_tool_has_its_plain_form_and_says_whether_it_may_ask() {
         ("connect_profile", true),
         ("open_link", true),
         ("open_reference", false),
-        ("write_text", false),
+        ("write_text", true),
+        ("send_key", true),
         ("focus_pane", false),
         ("current_access", false),
         ("list_forwards", false),

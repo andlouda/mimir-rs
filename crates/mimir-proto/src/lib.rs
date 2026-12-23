@@ -72,6 +72,7 @@ impl Request {
             | Request::UploadToPane { pane, .. }
             | Request::Input { pane, .. }
             | Request::Paste { pane, .. }
+            | Request::PasteAsText { pane, .. }
             | Request::Resize { pane, .. }
             | Request::ReadPane { pane, .. }
             | Request::Agent { pane, .. }
@@ -1557,6 +1558,15 @@ pub enum Request {
         #[serde(default)]
         confirmed: bool,
     },
+    /// Text that goes in as pasted text and in no other way: between the
+    /// paste marks, and only while the program in the pane has asked for
+    /// them (bracketed paste, as the terminal of the pane saw it). Otherwise
+    /// nothing is sent and the answer is an error (`ErrorCode::Invalid`):
+    /// never the text as keys. For the text a client writes where the gate
+    /// let it through without a question because the program takes pasted
+    /// text (`docs/SPEC.md`, "Stufe 3 fragt, wo das Pane nicht nachweislich
+    /// Text erwartet"). The text goes through the paste rules as `Paste`.
+    PasteAsText { pane: PaneId, text: String },
     /// The pane has a new size, in cells and, if known, pixels per cell.
     Resize {
         pane: PaneId,

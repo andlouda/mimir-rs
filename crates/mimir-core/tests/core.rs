@@ -384,6 +384,51 @@ async fn pasted_text_goes_in_brackets_when_the_program_asked_for_them() {
     assert_eq!(received, r"033[200~one\rtwo\r033[201~");
 }
 
+/// Text a client writes where the gate let it through because the program
+/// takes pasted text (owner's decision D5): between the marks, or not at
+/// all. A program that has not asked for the marks gets nothing, never the
+/// text as keys.
+#[tokio::test]
+async fn text_that_may_only_be_pasted_goes_in_brackets_or_not_at_all() {
+    let (core, mut events) = start();
+    let script = r"stty -echo raw; printf '\033[?2004hready'; head -c 15 | od -An -c";
+    let pane = open(&core, script).await;
+    output_until(&mut events, pane, "ready").await;
+    let response = core
+        .request(Request::PasteAsText {
+            pane,
+            text: "yes".into(),
+        })
+        .await;
+    assert_eq!(response, Response::Done);
+    let (output, _) = output_until_exit(&mut events, pane).await;
+    let received: String = output.split_whitespace().collect();
+    assert_eq!(received, r"033[200~yes033[201~");
+
+    // Without the marks asked for: refused, and nothing reaches the
+    // program but what is typed after.
+    let script = "stty -echo raw; printf ready; head -c 3 | od -An -c";
+    let pane = open(&core, script).await;
+    output_until(&mut events, pane, "ready").await;
+    let refused = core
+        .request(Request::PasteAsText {
+            pane,
+            text: "1".into(),
+        })
+        .await;
+    assert!(is_error(&refused, ErrorCode::Invalid), "{refused:?}");
+    let typed = core
+        .request(Request::Input {
+            pane,
+            bytes: b"xyz".to_vec(),
+        })
+        .await;
+    assert_eq!(typed, Response::Done);
+    let (output, _) = output_until_exit(&mut events, pane).await;
+    let received: String = output.split_whitespace().collect();
+    assert_eq!(received, "xyz", "only the typed text arrived");
+}
+
 #[tokio::test]
 async fn pasted_lines_wait_for_a_yes_when_the_program_has_no_brackets() {
     let (core, mut events) = start();

@@ -24,7 +24,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use mimir_proto::ssh::{ConnectFailure, HostKeyWeakness, SshAuth, SshJump, SshProfile, SshShell};
+use mimir_proto::ssh::{
+    ConnectFailure, HostKeyWeakness, SshAuth, SshJump, SshProfile, SshPurpose, SshShell,
+};
 use mimir_proto::{
     forward_problem, Exit, ForwardProblem, HostHooksForward, HostHooksProblem, PortForward,
     RecordLevel, FORWARD_BIND, MAX_FORWARDS_PER_PROFILE,
@@ -127,6 +129,21 @@ case "${shell##*/}" in
   fish) exec "$shell" --no-config -i ;;
   *) exec /bin/sh -i ;;
 esac"#;
+/// Puts the words after them into an environment in which the shell keeps
+/// its history in no file (`docs/SPEC.md`, "Kein gemeinsamer Verlauf der
+/// Shell"; owner's decision D6): bash, sh and zsh read and write none while
+/// `HISTFILE` is empty, and fish keeps its history in memory only while
+/// `fish_history` is empty. `env` sets them for whatever shell follows,
+/// also behind an environment made anew ([`afresh`]), where they stand
+/// inside it. For the shell of a pane that begins isolated: a shell that
+/// shares its history file with the user's other shells would give their
+/// commands to a client that presses the arrow key up in another pane.
+/// `env` by its path: the `PATH` of a host's shell may not name it (found
+/// by the lead: hosts with a `PATH` of their own lost every Server pane).
+const NO_HISTORY: [&str; 3] = ["/usr/bin/env", "HISTFILE=", "fish_history="];
+/// The user's shell on the host as a login shell, as `sshd` starts one:
+/// for a shell that has to start behind [`NO_HISTORY`].
+const LOGIN_SHELL: &str = r#"exec "${SHELL:-/bin/sh}" -l"#;
 /// The most a file with the user's own shell settings may hold.
 pub const MAX_SHELL_SETTINGS: usize = 64 << 10;
 /// The longest line `ssh` is given for the host. A whole command goes to
@@ -1647,6 +1664,13 @@ impl SshHost {
         })
     }
 
+    /// Whether the panes of this host begin isolated: the profile is a
+    /// server (`docs/SPEC.md`, "Wofür ein Profil ist"). Their shells keep
+    /// their history in no file ([`NO_HISTORY`]).
+    fn begins_isolated(&self) -> bool {
+        self.profile.purpose == Some(SshPurpose::Server)
+    }
+
     /// A program in a terminal on the host, at the place that was taken
     /// for it; the user's shell if none is named. The place is the
     /// caller's to keep until the session has ended.
@@ -1667,19 +1691,18 @@ impl SshHost {
     pub fn open_with_mark(
         &self,
         place: &Place,
-        spec: SessionSpec,
+        mut spec: SessionSpec,
         mark: Option<&PaneMark>,
     ) -> Result<Session, HostError> {
-        // The shell of the pane is started the way the profile says. A
-        // program that was named is started as it was named, and a
-        // session that is there already has its shell.
-        let spec = match (&spec.command, self.profile.shell) {
-            (None, SshShell::Clean) => SessionSpec {
-                command: Some(afresh(&["/bin/sh", "-c", CLEAN_SHELL, "mimir"])),
-                ..spec
-            },
-            _ => spec,
-        };
+        // The shell of the pane is started the way the profile says, and
+        // without a history file where the pane begins isolated. A program
+        // that was named is started as it was named, and a session that is
+        // there already has its shell.
+        spec.command = shell_program(
+            spec.command.take(),
+            self.profile.shell,
+            self.begins_isolated(),
+        );
         // Only a mark of the one form reaches the host, whoever made it. A
         // shell without one cannot be found again, which is no harm.
         let mark = mark.and_then(|mark| PaneMark::parse(mark.as_str()));
@@ -1781,9 +1804,8 @@ impl SshHost {
         // The bash that only starts the shell reads no settings either:
         // one that is run through `sshd` without a terminal of its own
         // would read `~/.bashrc` of the host otherwise.
-        let own = |script: &str, word: &str| {
-            afresh(&["bash", "--noprofile", "--norc", "-c", script, "mimir", word])
-        };
+        let isolated = self.begins_isolated();
+        let own = |script: &str, word: &str| own_program(script, word, isolated);
         let Some(session) = spec.session.clone() else {
             let command = own(OWN_SHELL, settings);
             // All of it is one word for the login shell on the host, after
@@ -3305,6 +3327,54 @@ fn option(options: &mut Vec<OsString>, name: &str, value: &str) {
     options.push(format!("{name}={value}").into());
 }
 
+/// What the shell of a pane on a host starts with: a program that was
+/// named as it was named; else the clean shell where the profile says so;
+/// else the host's own start (`None`). Where the pane begins `isolated`,
+/// the shell keeps its history in no file ([`NO_HISTORY`]): the clean
+/// shell behind it, and the host's own start as the login shell behind it.
+pub(crate) fn shell_program(
+    command: Option<Vec<String>>,
+    shell: SshShell,
+    isolated: bool,
+) -> Option<Vec<String>> {
+    let quiet: &[&str] = if isolated { &NO_HISTORY } else { &[] };
+    match (command, shell) {
+        (Some(command), _) => Some(command),
+        (None, SshShell::Clean) => {
+            let words: Vec<&str> = quiet
+                .iter()
+                .copied()
+                .chain(["/bin/sh", "-c", CLEAN_SHELL, "mimir"])
+                .collect();
+            Some(afresh(&words))
+        }
+        (None, _) if isolated => Some(
+            quiet
+                .iter()
+                .copied()
+                .chain(["/bin/sh", "-c", LOGIN_SHELL, "mimir"])
+                .map(str::to_owned)
+                .collect(),
+        ),
+        (None, _) => None,
+    }
+}
+
+/// The bash with the user's own settings, started by `script` with `word`
+/// in an environment made anew, and where the pane begins `isolated`
+/// without a history file ([`NO_HISTORY`]). The bash that only starts it
+/// reads no settings either: one that is run through `sshd` without a
+/// terminal of its own would read `~/.bashrc` of the host otherwise.
+fn own_program(script: &str, word: &str, isolated: bool) -> Vec<String> {
+    let quiet: &[&str] = if isolated { &NO_HISTORY } else { &[] };
+    let words: Vec<&str> = quiet
+        .iter()
+        .copied()
+        .chain(["bash", "--noprofile", "--norc", "-c", script, "mimir", word])
+        .collect();
+    afresh(&words)
+}
+
 /// The words of a program, started with an environment made anew.
 fn afresh(program: &[&str]) -> Vec<String> {
     ["/bin/sh", "-c", FRESH_ENVIRONMENT, "mimir"]
@@ -4755,5 +4825,68 @@ mod tests {
         ] {
             assert_eq!(master_process(said), None, "{said:?}");
         }
+    }
+
+    /// Where the words that keep the history in no file stand in a
+    /// program, if they do: `env` with both settings, right before what
+    /// it starts.
+    fn history_off_at(words: &[String]) -> Option<usize> {
+        words
+            .windows(NO_HISTORY.len())
+            .position(|window| window.iter().zip(NO_HISTORY).all(|(word, off)| word == off))
+    }
+
+    /// Owner's decision D6 (22 December 2026): the shell of a pane that
+    /// begins isolated (every pane of a server) keeps its history in no
+    /// file, whichever way the profile starts it; a normal pane's shell
+    /// starts as before.
+    #[test]
+    fn the_shell_of_a_pane_that_begins_isolated_keeps_its_history_in_no_file() {
+        // The host's own start: as the login shell, behind the settings.
+        let host = shell_program(None, SshShell::Host, true).expect("a program");
+        let at = history_off_at(&host).expect("no history file");
+        assert_eq!(at, 0, "{host:?}");
+        assert_eq!(
+            host[at + NO_HISTORY.len()..],
+            ["/bin/sh", "-c", LOGIN_SHELL, "mimir"]
+        );
+        // Normal: the host's own start, untouched.
+        assert_eq!(shell_program(None, SshShell::Host, false), None);
+
+        // The clean shell: the settings inside the environment made anew,
+        // where `env -i` cannot take them away again.
+        let clean = shell_program(None, SshShell::Clean, true).expect("a program");
+        let fresh = clean
+            .iter()
+            .position(|word| word == FRESH_ENVIRONMENT)
+            .expect("an environment made anew");
+        let at = history_off_at(&clean).expect("no history file");
+        assert!(at > fresh, "{clean:?}");
+        assert_eq!(
+            clean[at + NO_HISTORY.len()..],
+            ["/bin/sh", "-c", CLEAN_SHELL, "mimir"]
+        );
+        let normal = shell_program(None, SshShell::Clean, false).expect("a program");
+        assert_eq!(history_off_at(&normal), None, "{normal:?}");
+        assert_eq!(normal, afresh(&["/bin/sh", "-c", CLEAN_SHELL, "mimir"]));
+
+        // The user's own settings: the same, for the bash that reads them.
+        let own = own_program(OWN_SHELL, "settings", true);
+        let at = history_off_at(&own).expect("no history file");
+        assert_eq!(own[at + NO_HISTORY.len()], "bash", "{own:?}");
+        assert_eq!(
+            history_off_at(&own_program(OWN_SHELL, "settings", false)),
+            None
+        );
+
+        // A program that was named is started as it was named.
+        let named = vec!["htop".to_owned()];
+        assert_eq!(
+            shell_program(Some(named.clone()), SshShell::Clean, true),
+            Some(named)
+        );
+        // Every shell Mimir knows is held: bash, sh and zsh by HISTFILE,
+        // fish by fish_history, each set empty.
+        assert_eq!(NO_HISTORY, ["/usr/bin/env", "HISTFILE=", "fish_history="]);
     }
 }

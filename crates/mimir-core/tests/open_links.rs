@@ -1483,7 +1483,8 @@ async fn enter_and_text_with_a_control_character_offer_once_and_no_and_accept_no
         assert_eq!(mimir_core::access::offer_for(tool), Offer::Once, "{tool:?}");
         assert!(mimir_core::access::is_enter(tool));
     }
-    // Plain text is not asked about at all; a key that only moves neither.
+    // Plain text is no Enter: it is asked once or no only where its pane is
+    // not proven to wait for it (owner's decision D5), never as Enter.
     let plain = Tool::WriteText {
         pane: 1,
         text: "ls".to_owned(),

@@ -178,6 +178,30 @@ impl Executor for WindowExecutor {
         })
     }
 
+    fn bracketed_paste(&self, pane: u64) -> Reply<'_, Option<bool>> {
+        Box::pin(async move {
+            let (reply, answer) = oneshot::channel();
+            self.ask(
+                Ask::BracketedPaste {
+                    pane,
+                    answer: reply,
+                },
+                answer,
+            )
+            .await
+            .ok()
+            .flatten()
+        })
+    }
+
+    fn write_as_paste(&self, pane: u64, text: String) -> Reply<'_, Result<Carried, Refusal>> {
+        Box::pin(async move {
+            let (reply, answer) = oneshot::channel();
+            self.ask(Ask::WriteAsPaste { pane, text, reply }, answer)
+                .await?
+        })
+    }
+
     fn confirm(&self, question: Confirmation) -> Reply<'_, bool> {
         Box::pin(async move {
             let id = self.next_question.fetch_add(1, Ordering::Relaxed);

@@ -20,6 +20,8 @@
 //!    written the call is refused (`RefusalCode::Busy`): no tool without
 //!    its entry.
 //! 6. A call of `Level::Run` is confirmed by the user in Mimir's window,
+//!    and so is text or a key of level 3 where its pane is not proven to
+//!    wait for it (see "Text and keys of level 3" below),
 //!    within `CONFIRM_PATIENCE` from the moment the window shows the
 //!    question ([`Shown`]), which it has to do within `QUEUE_PATIENCE`;
 //!    otherwise refused
@@ -77,6 +79,22 @@
 //! looks once more ([`Gate::still_as_asked`]): the line has to be the one
 //! that was shown, and the shell of a command has to wait still, or
 //! nothing is sent.
+//!
+//! # Text and keys of level 3
+//!
+//! `write_text` of level 3 (plain text) and `send_key` of level 3 (a key
+//! that moves or edits) are asked once or no, every time, unless the gate
+//! can prove that the pane waits for them (`docs/SPEC.md`, "Stufe 3 fragt,
+//! wo das Pane nicht nachweislich Text erwartet"; owner's decision D5): a
+//! single character can answer the question of a program that reads single
+//! keys, such as the permission dialog of another agent. Proven is, for
+//! text, that the program has asked for pasted text to be marked
+//! ([`Executor::bracketed_paste`]): the text then goes in as pasted text
+//! and in no other way ([`Executor::write_as_paste`]); and for text and
+//! keys alike, that the shell of the pane waits at its prompt
+//! ([`Executor::shell_waits`]). What cannot be told is not proven. The
+//! audit entry of a call let through so names why ([`BRACKETED_PASTE`],
+//! [`SHELL_PROMPT`]). No rule, permission or mode covers the question.
 //!
 //! # Simple commands without a question, per pane
 //!
@@ -145,12 +163,12 @@
 //!
 //! `list_panes` tells for each pane the agent in it and what it does
 //! (`AgentStatus`), and `read_inbox` who waits. Both follow one rule,
-//! [`told_agents`]: a state from the hooks of an agent is proven for its
-//! pane; a state read from a session file may have been written by the
-//! agent of an isolated pane in the same directory, and is told as
-//! unknown wherever that can be. The window applies it; the gate leaves
-//! isolated panes out once more and keeps a folder only in the form of an
-//! id.
+//! [`told_agents`]: a state from the hooks of an agent on this machine is
+//! proven for its pane and told; every other state is told as unknown, to
+//! every client and whether there are isolated panes or not, so that no
+//! difference between two answers tells where an isolated agent works.
+//! The window applies it; the gate leaves isolated panes out once more and
+//! keeps a folder only in the form of an id.
 //!
 //! # Waiting for an agent
 //!
@@ -393,8 +411,19 @@ const UNKNOWN_ROLE: &str = "unknown";
 const HELLO: &str = "hello";
 
 const DISABLED: &str = "Access for clients is switched off.";
+/// What the audit entry says of text or a key of level 3 that went in
+/// without a question because the shell of the pane waits at its prompt.
+pub const SHELL_PROMPT: &str = "shell_prompt";
+/// What the audit entry says of text of level 3 that went in without a
+/// question as pasted text, because the program in the pane asked for
+/// pasted text to be marked.
+pub const BRACKETED_PASTE: &str = "bracketed_paste";
+
 /// For an isolated pane and for a pane that does not exist alike.
 const UNKNOWN_PANE: &str = "There is no such pane.";
+/// For text that may go in only as pasted text where the window cannot
+/// paste it so.
+const NO_PASTE: &str = "Mimir could not write the text as pasted text, so it wrote nothing.";
 const NOT_CONFIRMED: &str = "The user did not confirm the action.";
 const CALL_NOT_RECORDED: &str = "The call cannot be recorded, so it is not carried out.";
 const HELLO_NOT_RECORDED: &str = "The client cannot be recorded, so it is not admitted.";
@@ -530,12 +559,26 @@ pub fn names_folder(tool: &Tool) -> bool {
     matches!(tool, Tool::RenameFolder { .. })
 }
 
+/// Whether a tool puts text or a key of level 3 into the input of a pane:
+/// `write_text` without keys and `send_key` with a key that only moves or
+/// edits. Such a call is asked every time where the pane does not wait for
+/// it as the gate can prove (see the description of this module), and
+/// nothing lasting covers the question.
+pub fn types_into_pane(tool: &Tool) -> bool {
+    matches!(tool, Tool::WriteText { .. } | Tool::SendKey { .. }) && tool.level() == Level::Write
+}
+
 /// Whether the user is asked before every call of this tool, with once and
 /// no and nothing that lasts: a tool that reaches another machine, one
-/// that triggers the input of a pane, and one that names a pane or a
-/// folder. No rule, no permission for a pane and no mode covers it.
+/// that triggers the input of a pane, one that names a pane or a folder,
+/// and text or a key of level 3 where it is asked at all. No rule, no
+/// permission for a pane and no mode covers it.
 pub fn asks_every_time(tool: &Tool) -> bool {
-    reaches_machine(tool) || is_enter(tool) || names_pane(tool) || names_folder(tool)
+    reaches_machine(tool)
+        || is_enter(tool)
+        || names_pane(tool)
+        || names_folder(tool)
+        || types_into_pane(tool)
 }
 
 /// Whether a tool reaches another machine. The tools for sessions count
@@ -1125,6 +1168,44 @@ pub trait Executor: Send + Sync + 'static {
     /// default does not know it.
     fn cursor_line(&self, _pane: u64) -> Reply<'_, Option<String>> {
         Box::pin(async { None })
+    }
+
+    /// Whether the program in the pane has asked for pasted text to be
+    /// marked (bracketed paste), as the terminal of the pane saw it. `None`
+    /// if nobody can tell; the gate then takes it as not proven. The
+    /// default cannot tell.
+    fn bracketed_paste(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        Box::pin(async { None })
+    }
+
+    /// Writes the text of a `Tool::WriteText` into the pane as pasted text
+    /// and in no other way: between the paste marks while the program asks
+    /// for them, else not at all (`mimir_proto::Request::PasteAsText`).
+    /// Answered as `carry_out` answers that tool. The gate calls it in the
+    /// place of `carry_out` where it let the text through because the
+    /// program takes pasted text. The default writes nothing and refuses.
+    fn write_as_paste(&self, _pane: u64, _text: String) -> Reply<'_, Result<Carried, Refusal>> {
+        Box::pin(async { Err(fixed(RefusalCode::Busy, NO_PASTE)) })
+    }
+}
+
+/// Why text or a key of level 3 goes into a pane without a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unasked {
+    /// The program asked for pasted text to be marked: the text goes in
+    /// as pasted text, by [`Executor::write_as_paste`].
+    Paste,
+    /// The shell of the pane waits at its prompt.
+    Prompt,
+}
+
+impl Unasked {
+    /// What the audit entry says of it.
+    fn word(self) -> &'static str {
+        match self {
+            Unasked::Paste => BRACKETED_PASTE,
+            Unasked::Prompt => SHELL_PROMPT,
+        }
     }
 }
 
@@ -2375,14 +2456,31 @@ impl Gate {
             }
         };
 
+        // Text or a key of level 3 goes in unasked only where the pane is
+        // proven to wait for it.
+        let unasked = self.unasked(&tool).await;
+        if types_into_pane(&tool) && unasked.is_none() {
+            // A pane isolated or closed while that was asked is refused
+            // like one that is not there, before a question could tell the
+            // two apart.
+            if let Err(refusal) = self.check(&tool).await {
+                self.note(&record, AuditOutcome::Refused(refusal.code));
+                return Err(refusal);
+            }
+        }
+
         // A rule or a permission for the pane that lets the call through
-        // without a question is named in its entries.
+        // without a question is named in its entries, and so is what let
+        // text or a key through.
         let permission = self.permission_for(&tool, judged.as_ref());
-        record.allowed_by = permission.clone().or_else(|| {
-            opening
-                .as_ref()
-                .and_then(|opening| opening.allowed_by.clone())
-        });
+        record.allowed_by = permission
+            .clone()
+            .or_else(|| unasked.map(|unasked| unasked.word().to_owned()))
+            .or_else(|| {
+                opening
+                    .as_ref()
+                    .and_then(|opening| opening.allowed_by.clone())
+            });
 
         // Step 5. Nothing is asked of the user and nothing is carried out
         // without this entry.
@@ -2395,7 +2493,15 @@ impl Gate {
 
         // Steps 6 and 7.
         let outcome = self
-            .perform(&record, id, tool, opening, judged, permission.is_some())
+            .perform(
+                &record,
+                id,
+                tool,
+                opening,
+                judged,
+                permission.is_some(),
+                unasked,
+            )
             .await;
 
         // Step 8.
@@ -2548,6 +2654,8 @@ impl Gate {
     }
 
     /// Steps 6 and 7: the user's yes where it is needed, then the tool.
+    /// `unasked` says why text or a key of level 3 needs none.
+    #[allow(clippy::too_many_arguments)]
     async fn perform(
         &self,
         record: &Record,
@@ -2556,13 +2664,17 @@ impl Gate {
         opening: Option<Opening>,
         judged: Option<Judged>,
         covered: bool,
+        unasked: Option<Unasked>,
     ) -> Result<ServerMessage, Refusal> {
         let client = &record.client;
         let asks_for_host = opening.as_ref().is_some_and(|opening| opening.ask);
+        // Text or a key of level 3 where the pane is not proven to wait
+        // for it.
+        let asks_for_input = types_into_pane(&tool) && unasked.is_none();
         // The line the question is about, as it was judged.
         let line_asked = judged.as_ref().and_then(|judged| judged.line.clone());
         let mut asked_user = false;
-        if (tool.level() == Level::Run && !covered) || asks_for_host {
+        if (tool.level() == Level::Run && !covered) || asks_for_host || asks_for_input {
             asked_user = true;
             // A simple command with no danger may be allowed by its
             // beginning; everything else of Enter once or no.
@@ -2707,7 +2819,15 @@ impl Gate {
         // What the window says it changed is held against the call as the
         // window got it.
         let asked = matches!(expected, Expected::Done).then(|| tool.clone());
-        let carried = self.executor.carry_out(tool).await.map_err(from_executor)?;
+        let carried = match (tool, unasked) {
+            // Let through because the program takes pasted text: as pasted
+            // text or not at all, never as keys.
+            (Tool::WriteText { pane, text }, Some(Unasked::Paste)) => {
+                self.executor.write_as_paste(pane, text).await
+            }
+            (tool, _) => self.executor.carry_out(tool).await,
+        }
+        .map_err(from_executor)?;
         match (expected, carried) {
             (Expected::Done, Carried::Done) => Ok(ServerMessage::Done { id, changed: None }),
             (Expected::Done, Carried::Changed(change))
@@ -3035,6 +3155,34 @@ impl Gate {
             }
             _ => Ok(None),
         }
+    }
+
+    /// Why text or a key of level 3 may go into its pane without a
+    /// question, as far as the executor proves it in time; `None` for every
+    /// other call, and where nothing is proven (the user is asked then).
+    /// Text goes as pasted text where the program asked for that, before
+    /// anything else: then it cannot be taken for keys, whatever the
+    /// program is. A key has only the shell's prompt.
+    async fn unasked(&self, tool: &Tool) -> Option<Unasked> {
+        if !types_into_pane(tool) {
+            return None;
+        }
+        let pane = tool.pane()?;
+        let patience = self.state().remotes_patience;
+        if matches!(tool, Tool::WriteText { .. }) {
+            let bracketed = timeout(patience, self.executor.bracketed_paste(pane))
+                .await
+                .ok()
+                .flatten();
+            if bracketed == Some(true) {
+                return Some(Unasked::Paste);
+            }
+        }
+        let waits = timeout(patience, self.executor.shell_waits(pane))
+            .await
+            .ok()
+            .flatten();
+        (waits == Some(true)).then_some(Unasked::Prompt)
     }
 
     /// The line at the cursor of a pane as the executor tells it now, or
@@ -3455,48 +3603,29 @@ const GUIDE: &str = include_str!("guide.md");
 /// - The agent of an isolated pane is left out.
 /// - A state from the hooks of the agent in a pane on this machine is told
 ///   as it is: the core proves such hooks for their pane by the process
-///   that sent them (`docs/SPEC.md`, "Hooks als erste Quelle"). Hooks from
-///   an SSH host come without that proof (any process of the user there
-///   could send them), so for a pane on a host they count as a session
-///   file does.
-/// - A state read from a session file is told as `AgentState::Unknown`,
-///   without what it waits for and without subagents, if the session could
-///   be that of the agent of an isolated pane: the two work in the same
-///   place among the sessions ([`session_place`]), or either directory is
-///   not known (the core then looks through the sessions of all
-///   directories). This holds over all hosts, since two profiles may reach
-///   the same machine under two names.
+///   that sent them (`docs/SPEC.md`, "Hooks als erste Quelle").
+/// - Every other state is told as `AgentState::Unknown`, without what it
+///   waits for and without subagents: one read from a session file, which
+///   the agent of another pane, an isolated one included, may have
+///   written, and one from the hooks of an SSH host, which any process of
+///   the user there could send. Always, to every client, whether there are
+///   isolated panes or not (owner's decision D11 with finding G11): a
+///   state that is told as unknown only where an isolated agent could be
+///   behind it tells, by the difference, where one works.
+///
+/// The agent itself (its kind) is told for every pane that is not
+/// isolated: it comes from the processes of the pane.
 pub fn told_agents<'a>(
     agents: impl IntoIterator<Item = &'a PaneAgent>,
     is_isolated: impl Fn(u64) -> bool,
     is_local: impl Fn(u64) -> bool,
 ) -> BTreeMap<u64, AgentStatus> {
-    let agents: Vec<&PaneAgent> = agents.into_iter().collect();
-    let isolated_places: Vec<Option<String>> = agents
-        .iter()
-        .filter(|agent| is_isolated(agent.pane.0))
-        .map(|agent| agent.directory.as_deref().map(session_place))
-        .collect();
     agents
-        .iter()
+        .into_iter()
         .filter(|agent| !is_isolated(agent.pane.0))
         .map(|agent| {
-            let place = agent.directory.as_deref().map(session_place);
             let proven = agent.from_hooks && is_local(agent.pane.0);
-            let may_be_isolated = !proven
-                && isolated_places.iter().any(|other| match (&place, other) {
-                    (Some(mine), Some(theirs)) => mine == theirs,
-                    _ => true,
-                });
-            let status = if may_be_isolated {
-                AgentStatus {
-                    kind: agent.kind,
-                    state: AgentState::Unknown,
-                    waits_for: None,
-                    subagents: 0,
-                    from_hooks: false,
-                }
-            } else {
+            let status = if proven {
                 AgentStatus {
                     kind: agent.kind,
                     state: agent.state,
@@ -3504,29 +3633,18 @@ pub fn told_agents<'a>(
                     subagents: agent.subagents,
                     from_hooks: agent.from_hooks,
                 }
+            } else {
+                AgentStatus {
+                    kind: agent.kind,
+                    state: AgentState::Unknown,
+                    waits_for: None,
+                    subagents: 0,
+                    from_hooks: false,
+                }
             };
             (agent.pane.0, status)
         })
         .collect()
-}
-
-/// Where the sessions of an agent that works in this directory are looked
-/// for, as far as two directories can share it: Claude Code names the place
-/// by the path with every character that is no ASCII letter or digit
-/// turned into a dash. This is coarser still (a run of such characters is
-/// one dash, dashes at the ends go, case does not count), so that two
-/// directories that may share a place are never told apart; at worst a
-/// state too many is told as unknown.
-pub fn session_place(directory: &str) -> String {
-    let mut place = String::with_capacity(directory.len());
-    for character in directory.chars() {
-        if character.is_ascii_alphanumeric() {
-            place.push(character.to_ascii_lowercase());
-        } else if !place.ends_with('-') {
-            place.push('-');
-        }
-    }
-    place.trim_matches('-').to_owned()
 }
 
 /// What the log says about a call: fixed words and numbers, taken from the

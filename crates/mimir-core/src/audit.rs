@@ -1263,9 +1263,15 @@ pub(crate) fn is_profile_id(text: &str) -> bool {
 
 /// What `allowed_by` may be: the word for a permission for a pane, the word
 /// for the developer mode with its switch SSH, the word for a pane that
-/// lets simple commands run unasked, or the id of a rule.
+/// lets simple commands run unasked, the words for text or a key of level 3
+/// that went in unasked at the shell's prompt or as pasted text
+/// (`crate::access::SHELL_PROMPT`, `crate::access::BRACKETED_PASTE`), or
+/// the id of a rule.
 fn is_allowed_by(by: &str) -> bool {
-    by == "pane" || by == "developer_ssh" || by == "pane_simple" || is_profile_id(by)
+    matches!(
+        by,
+        "pane" | "developer_ssh" | "pane_simple" | "shell_prompt" | "bracketed_paste"
+    ) || is_profile_id(by)
 }
 
 /// What the address of an entry may be: 1 to [`MAX_ADDRESS_BYTES`] bytes

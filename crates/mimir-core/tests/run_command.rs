@@ -554,7 +554,8 @@ async fn text_that_names_ssh_files_is_not_written_and_text_with_keys_warns() {
         assert_eq!(code_of(&answer), RefusalCode::Barred, "{text}");
     }
     assert!(carried(&setup).is_empty());
-    // Plain text runs nothing: no question.
+    // Plain text runs nothing: no question where the shell waits at its
+    // prompt, as it does here (owner's decision D5).
     let plain = Tool::WriteText {
         pane: 1,
         text: "rm -rf build".to_owned(),
@@ -924,7 +925,7 @@ async fn text_with_keys_is_asked_with_the_line_it_acts_on_and_not_written_into_a
     let answer = call(&setup, keys()).await;
     assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
     assert!(carried(&setup).is_empty());
-    // Plain text is not asked about and reads no line.
+    // Plain text at the prompt is not asked about and reads no line.
     let setup = crate::setup();
     *setup.window.line_meanwhile.lock().unwrap() = Some(Some("x".to_owned()));
     let plain = Tool::WriteText {

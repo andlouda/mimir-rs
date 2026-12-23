@@ -22,14 +22,14 @@
 //! counted in cells of the terminal's type, so that no tag is ever cut in
 //! half.
 
-use gpui::{div, prelude::*, rgb, Div, FontWeight};
+use gpui::{div, prelude::*, rgb, AnyElement, Context, Div, FontWeight, Window};
 use mimir_proto::ssh::SshShell;
 use mimir_proto::{AgentKind, AgentState, HostLoad, PaneAgent, PaneChecks, WaitsFor};
 use rust_i18n::t;
 
 use crate::theme::{
-    m, INDENT, LINE, ON_LAMP, PAD_SMALL, RADIUS, TEXT_FAINT, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL,
-    WAITING,
+    m, INDENT, LINE, ON_LAMP, PAD_SMALL, RADIUS, SURFACE_RAISED, TEXT_FAINT, TEXT_MUTED, TEXT_SIZE,
+    TEXT_SMALL, WAITING,
 };
 
 /// How a tag looks.
@@ -99,9 +99,24 @@ pub fn isolated_tag() -> Tag {
     Tag::quiet(t!("tag.isolated").into_owned())
 }
 
-/// Whether a tag is the one of an isolated pane ([`isolated_tag`]).
+/// The tag of an isolated pane in a header too narrow for its word
+/// (`docs/SPEC.md`, "Kennzeichen \"isoliert\""; owner's decision D9): the
+/// sign alone, in the same hairline, with the word on hover
+/// ([`hover_words`]). It never gives way either.
+pub fn isolated_sign_tag() -> Tag {
+    Tag::quiet(t!("tag.isolated_sign").into_owned())
+}
+
+/// Whether a tag is the one of an isolated pane, as a word
+/// ([`isolated_tag`]) or as its sign ([`isolated_sign_tag`]).
 pub fn is_isolated(tag: &Tag) -> bool {
-    *tag == isolated_tag()
+    *tag == isolated_tag() || *tag == isolated_sign_tag()
+}
+
+/// The words a tag says on hover: the word of "isolated" where only its
+/// sign stands; `None` for a tag that says all in its own words.
+pub fn hover_words(tag: &Tag) -> Option<String> {
+    (*tag == isolated_sign_tag()).then(|| t!("tag.isolated").into_owned())
 }
 
 /// The tag of a pane a seal keeps from AI clients until the vault is open
@@ -330,6 +345,44 @@ pub fn fitting(tags: &[Tag], room: f32) -> Vec<Tag> {
         kept.push(tag.clone());
     }
     kept
+}
+
+/// A tag as it is drawn, with its words on hover where it has some
+/// ([`hover_words`]). `selector` names it for tests, and it is the id of a
+/// tag with words on hover.
+pub fn chip_with_hover(tag: &Tag, selector: String) -> AnyElement {
+    match hover_words(tag) {
+        Some(words) => chip(tag, selector.clone())
+            .id(selector)
+            .tooltip(move |_, cx| {
+                let words = words.clone();
+                cx.new(|_| HoverWords { words }).into()
+            })
+            .into_any_element(),
+        None => chip(tag, selector).into_any_element(),
+    }
+}
+
+/// The words of a tag on hover: small, in a hairline on the raised
+/// surface, like the tag they explain.
+struct HoverWords {
+    words: String,
+}
+
+impl Render for HoverWords {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "tag-hover".to_owned())
+            .px(m(PAD_SMALL))
+            .rounded(m(RADIUS))
+            .border_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(SURFACE_RAISED))
+            .text_size(m(TEXT_SMALL))
+            .text_color(rgb(TEXT_MUTED))
+            .whitespace_nowrap()
+            .child(self.words.clone())
+    }
 }
 
 /// A tag as it is drawn. `selector` names it for tests.

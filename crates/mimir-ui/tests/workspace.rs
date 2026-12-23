@@ -11148,6 +11148,95 @@ fn the_window_asks_the_core_whether_the_shell_waits_and_reads_the_cursor_line(
     assert_eq!(line.try_recv().ok(), Some(None));
 }
 
+/// What the window answers the gate about the paste marks of a pane.
+fn bracketed(setup: &mut Setup, pane: u64) -> Option<bool> {
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(
+                Ask::BracketedPaste {
+                    pane,
+                    answer: reply,
+                },
+                window,
+                cx,
+            )
+        });
+    setup.cx.run_until_parked();
+    answer.try_recv().expect("answered")
+}
+
+/// What the gate asks the window for text of level 3 (owner's decision
+/// D5): whether the program of a pane took the paste marks, as the
+/// terminal of the pane saw it, and the text as pasted text alone. An
+/// isolated pane is told nothing and gets nothing.
+#[gpui::test]
+fn the_window_says_whether_a_program_takes_pasted_text_and_writes_text_only_as_a_paste(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    setup.event(Event::Output {
+        pane: PaneId(1),
+        bytes: b"\x1b[?2004h".to_vec(),
+    });
+    assert_eq!(bracketed(&mut setup, 1), Some(true));
+    assert_eq!(bracketed(&mut setup, 2), Some(false));
+    assert_eq!(bracketed(&mut setup, 9), None);
+
+    setup.core.take();
+    let (reply, _answer) = tokio::sync::oneshot::channel();
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(
+                Ask::WriteAsPaste {
+                    pane: 1,
+                    text: "yes".to_owned(),
+                    reply,
+                },
+                window,
+                cx,
+            )
+        });
+    setup.cx.run_until_parked();
+    assert_eq!(
+        setup.core.take(),
+        [Request::PasteAsText {
+            pane: PaneId(1),
+            text: "yes".to_owned(),
+        }]
+    );
+
+    // Pane 2 has the keyboard; the user isolates it.
+    setup.cx.dispatch_action(ToggleIsolation);
+    let active = setup.active().unwrap().0;
+    setup.event(Event::Output {
+        pane: PaneId(active),
+        bytes: b"\x1b[?2004h".to_vec(),
+    });
+    assert_eq!(bracketed(&mut setup, active), None);
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(
+                Ask::WriteAsPaste {
+                    pane: active,
+                    text: "yes".to_owned(),
+                    reply,
+                },
+                window,
+                cx,
+            )
+        });
+    setup.cx.run_until_parked();
+    assert!(
+        matches!(answer.try_recv(), Ok(Err(refusal)) if refusal.code == RefusalCode::UnknownPane)
+    );
+    assert_eq!(setup.core.take(), []);
+}
+
 #[gpui::test]
 fn the_developer_mode_is_marked_at_the_top_of_the_window_while_it_is_on(cx: &mut TestAppContext) {
     use mimir_core::access::DeveloperMode;
@@ -11576,6 +11665,14 @@ fn working_in(pane: u64, directory: Option<&str>) -> PaneAgent {
     }
 }
 
+/// The same agent, its state proven by its hooks (a pane on this machine).
+fn hooked(agent: PaneAgent) -> PaneAgent {
+    PaneAgent {
+        from_hooks: true,
+        ..agent
+    }
+}
+
 /// The panes a client is told wait, in the order it is told them.
 fn waiting_for_a_client(setup: &mut Setup) -> Vec<u64> {
     match carry(setup, Tool::ReadInbox {}) {
@@ -11634,11 +11731,13 @@ fn the_gate_is_told_the_name_the_user_gave_a_pane_beside_its_title(cx: &mut Test
 #[gpui::test]
 fn a_client_is_told_who_waits_in_the_order_of_the_inbox_and_nothing_more(cx: &mut TestAppContext) {
     let mut setup = open_three(cx);
-    *setup.core.states.borrow_mut() = vec![waiting_in(3, Some("/home/u/a"))];
+    // Waiting proven by the hooks of panes on this machine: only such a
+    // waiting is told to a client (owner's decision D11).
+    *setup.core.states.borrow_mut() = vec![hooked(waiting_in(3, Some("/home/u/a")))];
     a_round(&mut setup);
     *setup.core.states.borrow_mut() = vec![
-        waiting_in(1, Some("/home/u/b")),
-        waiting_in(3, Some("/home/u/a")),
+        hooked(waiting_in(1, Some("/home/u/b"))),
+        hooked(waiting_in(3, Some("/home/u/a"))),
         pane_agent(2, AgentKind::OpenCode, AgentState::Working),
     ];
     a_round(&mut setup);
@@ -11669,65 +11768,62 @@ fn a_client_is_told_who_waits_in_the_order_of_the_inbox_and_nothing_more(cx: &mu
     assert_eq!(setup.core.take(), []);
 }
 
+/// A waiting that no hooks prove is told to no client, whether there are
+/// isolated panes or not (owner's decision D11 with finding G11): told
+/// only where an isolated agent could not be behind it, its absence would
+/// say where one works.
 #[gpui::test]
-fn a_pane_whose_waiting_could_be_that_of_an_isolated_agent_is_not_told(cx: &mut TestAppContext) {
+fn a_waiting_not_proven_by_hooks_is_told_to_no_client_with_or_without_isolated_panes(
+    cx: &mut TestAppContext,
+) {
     let mut setup = open_three(cx);
-    // Pane 3 has the keyboard; the user isolates it.
+    // Without an isolated pane: a waiting read from session files is told
+    // to nobody, wherever its agent works; one proven by hooks is told.
+    *setup.core.states.borrow_mut() = vec![
+        waiting_in(1, None),
+        waiting_in(2, Some("/home/u/other")),
+        hooked(waiting_in(3, Some("/home/u/my-proj"))),
+    ];
+    a_round(&mut setup);
+    assert_eq!(isolated(&mut setup), Vec::<u64>::new());
+    assert_eq!(waiting_for_a_client(&mut setup), [3]);
+
+    // Pane 3 has the keyboard; the user isolates it. Its agent works where
+    // Claude Code keeps the sessions of pane 1 as well ("my.proj" and
+    // "my-proj" share a place): the answer for panes 1 and 2 is the same
+    // as before, so it tells nothing of where the isolated agent works.
     setup.cx.dispatch_action(ToggleIsolation);
     assert_eq!(isolated(&mut setup), [3]);
-
-    // The agent of the isolated pane works where Claude Code keeps the
-    // sessions of pane 1 as well: "my.proj" and "my-proj" share a place.
     *setup.core.states.borrow_mut() = vec![
         waiting_in(1, Some("/home/u/my.proj")),
         waiting_in(2, Some("/home/u/other")),
         working_in(3, Some("/home/u/my-proj")),
     ];
     a_round(&mut setup);
-    assert_eq!(waiting_for_a_client(&mut setup), [2]);
-
-    // A directory that is not known could be any: not told while an agent
-    // works in an isolated pane.
-    *setup.core.states.borrow_mut() = vec![
-        waiting_in(1, None),
-        waiting_in(2, Some("/home/u/other")),
-        working_in(3, Some("/home/u/my-proj")),
-    ];
-    a_round(&mut setup);
-    assert_eq!(waiting_for_a_client(&mut setup), [2]);
-
-    // An isolated agent whose directory is not known could share any
-    // place: nobody is told.
-    *setup.core.states.borrow_mut() = vec![
-        waiting_in(1, Some("/home/u/b")),
-        waiting_in(2, Some("/home/u/other")),
-        working_in(3, None),
-    ];
-    a_round(&mut setup);
     assert_eq!(waiting_for_a_client(&mut setup), Vec::<u64>::new());
 
-    // Without an isolated pane everyone who waits is told, also one whose
-    // directory is not known.
-    setup.cx.dispatch_action(ToggleIsolation);
-    assert_eq!(isolated(&mut setup), Vec::<u64>::new());
+    // Proven by hooks: told, wherever the agent works and whatever works
+    // in the isolated pane.
     *setup.core.states.borrow_mut() = vec![
-        waiting_in(1, None),
-        waiting_in(2, Some("/home/u/other")),
-        waiting_in(3, Some("/home/u/other")),
+        hooked(waiting_in(1, Some("/home/u/my.proj"))),
+        hooked(waiting_in(2, None)),
+        hooked(working_in(3, Some("/home/u/my-proj"))),
     ];
     a_round(&mut setup);
-    assert_eq!(waiting_for_a_client(&mut setup), [1, 2, 3]);
+    assert_eq!(waiting_for_a_client(&mut setup), [1, 2]);
 
-    // An isolated pane that waits is not told itself, nor are the panes
-    // it could have made look as if they waited.
-    setup.cx.dispatch_action(ToggleIsolation);
-    assert_eq!(isolated(&mut setup), [3]);
-    assert_eq!(waiting_for_a_client(&mut setup), Vec::<u64>::new());
+    // An isolated pane that waits is not told itself.
+    *setup.core.states.borrow_mut() = vec![
+        hooked(waiting_in(1, Some("/home/u/a"))),
+        hooked(waiting_in(3, Some("/home/u/b"))),
+    ];
+    a_round(&mut setup);
+    assert_eq!(waiting_for_a_client(&mut setup), [1]);
     // The user still sees everyone in the inbox.
     let listed = setup.workspace.read_with(setup.cx, |workspace, cx| {
         workspace.inbox().read(cx).entries().len()
     });
-    assert_eq!(listed, 3);
+    assert_eq!(listed, 2);
 }
 
 /// What a client is told of the agent of each pane through list_panes.
@@ -11803,7 +11899,9 @@ fn list_panes_tells_each_agent_by_the_rule_of_read_inbox_and_the_hooks_of_this_m
     // read_inbox follows the same rule.
     assert_eq!(waiting_for_a_client(&mut setup), [1]);
 
-    // Without the isolation both are told as the core said.
+    // Without the isolation the same: a state no hooks prove is unknown
+    // to every client, isolated panes or not (owner's decision D11), so
+    // that the difference tells nothing.
     setup.cx.dispatch_action(ToggleIsolation);
     let told = agents_for_the_gate(&mut setup);
     let states: Vec<Option<AgentState>> = told.iter().map(|(_, agent)| told_state(agent)).collect();
@@ -11811,8 +11909,8 @@ fn list_panes_tells_each_agent_by_the_rule_of_read_inbox_and_the_hooks_of_this_m
         states,
         [
             Some(AgentState::Waiting),
-            Some(AgentState::Waiting),
-            Some(AgentState::Working)
+            Some(AgentState::Unknown),
+            Some(AgentState::Unknown)
         ]
     );
 }
@@ -13116,7 +13214,10 @@ fn an_agent_with_subagents_in_a_tmux_session_has_its_tags_and_a_plain_shell_none
     }];
     a_round(&mut setup);
 
-    assert_eq!(row_tags(&mut setup, 1), ["CC · working", "3 sub", "tx"]);
+    // The subagents are a number alone, no word beside it (owner's
+    // decision D10, 22 December 2026: "ich brauch nur eine Zahl kein Wort").
+    assert_eq!(row_tags(&mut setup, 1), ["CC · working", "3", "tx"]);
+    assert_eq!(header_words(&mut setup, 1)[1], "3");
     // The header shows the same tags; a pane of this machine names no
     // host there.
     assert!(setup.cx.debug_bounds("pane-tag-1-0").is_some());
@@ -15665,6 +15766,22 @@ fn agent_box() -> SshProfile {
 const SERVER_TAG: &str = "Server";
 /// The word the tag of an isolated pane says, in the language of the tests.
 const ISOLATED_TAG: &str = "isolated";
+/// The sign that stands for it in a header too narrow for the word
+/// (owner's decision D9), with the word on hover.
+const ISOLATED_SIGN: &str = "⊘";
+
+/// Whether a tag of a header is the mark of an isolated pane: the word, or
+/// the sign that says the word on hover.
+fn is_isolated_mark(text: &str) -> bool {
+    text == ISOLATED_TAG
+        || (text == ISOLATED_SIGN
+            && mimir_ui::tags::hover_words(&mimir_ui::tags::Tag {
+                text: text.to_owned(),
+                look: mimir_ui::tags::TagLook::Quiet,
+            })
+            .as_deref()
+                == Some(ISOLATED_TAG))
+}
 
 #[gpui::test]
 fn a_pane_of_a_server_opens_isolated_and_says_server_in_its_header_and_its_row(
@@ -17478,11 +17595,12 @@ fn an_isolated_pane_says_so_with_a_tag_that_never_gives_way_at_text_sizes_14_and
                 continue;
             }
             // First in the header, painted inside it, and the name is cut
-            // before it.
+            // before it. Where the header is too narrow for the word, its
+            // sign stands there, with the word on hover (owner's decision
+            // D9).
             let tags = header_words(&mut setup, 2);
-            assert_eq!(
-                tags.first().map(String::as_str),
-                Some(ISOLATED_TAG),
+            assert!(
+                tags.first().is_some_and(|first| is_isolated_mark(first)),
                 "{tags:?} at {at}"
             );
             let chip = painted_at(&mut setup, "pane-tag-2-0")
@@ -17518,6 +17636,75 @@ fn an_isolated_pane_says_so_with_a_tag_that_never_gives_way_at_text_sizes_14_and
     assert!(painted_at(&mut setup, "sidebar-isolated-2").is_none());
 }
 
+/// "isolated" never gives way at any width (owner's decision D9, 22
+/// December 2026: "finde deine Idee gut"): in a header too narrow for the
+/// word it stands as its sign, which says the word on hover, still first,
+/// inside the header, with the name cut before it; where there is room it
+/// is the word.
+#[gpui::test]
+fn in_a_very_narrow_header_isolated_is_a_sign_with_its_word_on_hover_and_never_gives_way(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    setup.event(Event::Title {
+        pane: PaneId(2),
+        title: Some("a very long title of a shell ".repeat(4).trim().to_owned()),
+    });
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    assert_eq!(isolated(&mut setup), [2]);
+    let (mut signs, mut words) = (0, 0);
+    for pixels in [14, 20] {
+        set_text_size_of(&mut setup, pixels);
+        let scale = pixels as f32 / 14.;
+        for width in (300..=1800).rev().step_by(50) {
+            setup.cx.simulate_resize(size(px(width as f32), px(700.)));
+            redraw(&mut setup);
+            let at = format!("{width} px, text size {pixels}");
+            let header = setup.header_bounds(2);
+            // Below the padding of the header and the sign in its hairline
+            // nothing fits at all.
+            if f32::from(header.size.width) < 48. * scale {
+                continue;
+            }
+            let tags = header_words(&mut setup, 2);
+            let first = tags.first().cloned().unwrap_or_default();
+            assert!(
+                is_isolated_mark(&first),
+                "the mark gave way at {at}: {tags:?}"
+            );
+            if first == ISOLATED_SIGN {
+                signs += 1;
+            } else {
+                words += 1;
+            }
+            let chip = painted_at(&mut setup, "pane-tag-2-0")
+                .unwrap_or_else(|| panic!("no mark in the header at {at}"));
+            let slack = px(0.5);
+            assert!(
+                chip.left() >= header.left() - slack && chip.right() <= header.right() + slack,
+                "{chip:?} in {header:?} at {at}"
+            );
+            let name = setup.workspace.read_with(setup.cx, |workspace, _| {
+                workspace.header_name_bounds(PaneId(2))
+            });
+            if let Some(name) = name {
+                assert!(name.right() <= chip.left() + px(1.), "{at}: over the name");
+            }
+        }
+        // Wide again: the word.
+        setup.cx.simulate_resize(size(px(1800.), px(700.)));
+        redraw(&mut setup);
+        assert_eq!(
+            header_words(&mut setup, 2).first().map(String::as_str),
+            Some(ISOLATED_TAG),
+            "text size {pixels}"
+        );
+    }
+    assert!(signs > 0, "no header was narrow enough for the sign");
+    assert!(words > 0, "no header was wide enough for the word");
+}
+
 #[gpui::test]
 fn a_pane_of_a_server_shows_server_and_isolated_in_its_header_and_row_at_sizes_14_and_20(
     cx: &mut TestAppContext,
@@ -17530,9 +17717,15 @@ fn a_pane_of_a_server_shows_server_and_isolated_in_its_header_and_row_at_sizes_1
             redraw(&mut setup);
             let at = format!("{width} px, text size {pixels}");
             let tags = header_words(&mut setup, 3);
+            // "isolated" may stand as its sign where the header is too
+            // narrow for the word (owner's decision D9).
             assert_eq!(
-                tags.get(..2),
-                Some(&[SERVER_TAG.to_owned(), ISOLATED_TAG.to_owned()][..]),
+                tags.first().map(String::as_str),
+                Some(SERVER_TAG),
+                "{tags:?} at {at}"
+            );
+            assert!(
+                tags.get(1).is_some_and(|second| is_isolated_mark(second)),
                 "{tags:?} at {at}"
             );
             let header = setup.header_bounds(3);
@@ -18261,17 +18454,29 @@ fn the_shell_tag_gives_way_before_server_and_the_name_at_text_sizes_12_and_20(
         for width in (lowest..=4000).rev().step_by(20) {
             setup.cx.simulate_resize(size(px(width as f32), px(700.)));
             redraw(&mut setup);
-            let shown = header_words(&mut setup, 3);
+            // "isolated" as its sign where the header is very narrow (D9)
+            // counts as the word.
+            let shown: Vec<String> = header_words(&mut setup, 3)
+                .into_iter()
+                .map(|tag| {
+                    if tag == "⊘" {
+                        ISOLATED_TAG.to_owned()
+                    } else {
+                        tag
+                    }
+                })
+                .collect();
             let at = format!("{width} px, text size {pixels}");
             // Whole tags from the front: the shell goes before "Server"
             // and every tag before it.
             assert!(wanted.starts_with(&shown), "{shown:?} at {at}");
             server_alone |= !shown.is_empty() && !shown.iter().any(|tag| tag == "own shell");
             // The header says "isolated" at every width, with the tag that
-            // never gives way, right after "Server".
-            assert_eq!(
-                shown.get(1).map(String::as_str),
-                Some(ISOLATED_TAG),
+            // never gives way, right after "Server": as the word, or where
+            // the name would have less than four cells as its sign with
+            // the word on hover (owner's decision D9, docs/BLOCKED.md).
+            assert!(
+                matches!(shown.get(1).map(String::as_str), Some(ISOLATED_TAG | "⊘")),
                 "{shown:?} at {at}"
             );
             // Drawn as counted, inside the header.

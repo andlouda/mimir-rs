@@ -67,6 +67,15 @@ fn the_other_requests() {
             confirmed: false,
         }
     );
+    // Text a client writes that may go in only as pasted text (owner's
+    // decision D5, 23 December 2026).
+    assert_eq!(
+        request(json!({"type": "paste_as_text", "pane": 3, "text": "yes"})),
+        Request::PasteAsText {
+            pane: PaneId(3),
+            text: "yes".into(),
+        }
+    );
     assert_eq!(
         request(json!({"type": "paste", "pane": 3, "text": "a\nb", "confirmed": true})),
         Request::Paste {
@@ -885,6 +894,10 @@ fn a_request_says_which_pane_it_touches() {
             pane,
             text: "x".into(),
             confirmed: false,
+        },
+        Request::PasteAsText {
+            pane,
+            text: "x".into(),
         },
         Request::Resize {
             pane,

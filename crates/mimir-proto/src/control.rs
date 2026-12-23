@@ -958,12 +958,18 @@ impl Tool {
     }
 
     /// Whether Mimir may put a call of this tool to the user before it is
-    /// carried out: every call of `Level::Run`, and `OpenLink`, which asks
-    /// for a host that is not known. Whether a permission, a rule or a mode
-    /// of the user lets a call through without a question is not said
-    /// here: no tool tells those.
+    /// carried out: every call of `Level::Run`, `OpenLink`, which asks for
+    /// a host that is not known, and `WriteText` and `SendKey`, which ask
+    /// wherever the pane does not wait for text as Mimir can prove it (its
+    /// shell at its prompt, or for text a program that takes pasted text).
+    /// Whether a permission, a rule or a mode of the user lets a call
+    /// through without a question is not said here: no tool tells those.
     pub fn may_ask(&self) -> bool {
-        self.level() == Level::Run || matches!(self, Tool::OpenLink { .. })
+        self.level() == Level::Run
+            || matches!(
+                self,
+                Tool::OpenLink { .. } | Tool::WriteText { .. } | Tool::SendKey { .. }
+            )
     }
 
     /// The tool of this name in its plain form, as `CurrentAccess` judges
@@ -1184,11 +1190,11 @@ pub struct PaneInfo {
 /// fixed words and a number, never the words of the window and nothing of
 /// the agent's session (no directory, no tool, no text).
 ///
-/// A state that comes from the hooks of the agent is proven for its pane
-/// and is told. A state read from a session file could have been written by
-/// the agent of an isolated pane in the same directory; such a state is
-/// told as `AgentState::Unknown`, without `waits_for` and `subagents`,
-/// wherever that can be (`mimir_core::access::told_agents`, the one rule).
+/// A state that comes from the hooks of the agent on this machine is proven
+/// for its pane and is told. Every other state (read from a session file,
+/// which another agent may have written, or from hooks of an SSH host) is
+/// told as `AgentState::Unknown`, without `waits_for` and `subagents`, to
+/// every client (`mimir_core::access::told_agents`, the one rule).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentStatus {

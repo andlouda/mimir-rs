@@ -32,8 +32,9 @@ each on its own: a higher level does not include a lower one.
   there are. Do not look for them, do not try pane numbers that were not listed,
   and do not ask the user to end an isolation.
 - Text is written without Enter. `send_enter` is separate, and the user confirms
-  it in Mimir's window each time. For commands use `run_command`: Mimir judges
-  it; SSH files are refused, rm, ssh and chains always ask.
+  it in Mimir's window each time; `write_text` and `send_key` too unless the
+  shell waits at its prompt or the program takes a paste. For commands use
+  `run_command`: Mimir judges it; SSH files are refused, rm, ssh, chains ask.
 - `connect_profile` and `open_host_session` open a pane on another machine; what
   `ssh` asks there is the user's to answer, never yours. A profile whose
   `purpose` is `server` is the user's own: every tool for it is refused.
@@ -58,8 +59,7 @@ each on its own: a higher level does not include a lower one.
   To wait for a state, call `wait_for` (at most 4 min) instead of polling.
 - Read before you write. Prefer `read_pane` with `last_output` over `scrollback`
   and read `lines` (the last N) or `since` (the `marker` of your last read).
-- Before a call of level 3 or 4, name the pane and the purpose to the user, so
-  that the question in Mimir's window does not come as a surprise.
+- Before a call of level 3 or 4, name the pane and the purpose to the user.
 - Name a pane as you open it: pass `name` to `open_pane`, `connect_profile` or
   `open_host_session`. `name_pane` and `rename_folder` ask the user every time.
   Folders only sort panes. Change the text size only when asked. After an

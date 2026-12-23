@@ -16,6 +16,10 @@ use crate::pty::{Kept, ProcessNumber, Pty, PtyError, PtyEvent, PtySize};
 use crate::reading;
 use crate::tmux::{PasteError, Tmux};
 
+/// Why text that may only go in as pasted text was not sent.
+const NOT_BRACKETED: &str =
+    "the program in the pane does not take pasted text now; nothing was sent";
+
 /// Commands waiting for a pane.
 const COMMAND_QUEUE: usize = 64;
 /// A pane stops reading from its program while this many of its events
@@ -35,6 +39,9 @@ pub(crate) enum Command {
     Paste {
         text: String,
         confirmed: bool,
+        /// Only between the paste marks, or not at all
+        /// (`Request::PasteAsText`).
+        marked_only: bool,
         reply: oneshot::Sender<Response>,
     },
     Resize {
@@ -607,9 +614,15 @@ impl Pane {
             Command::Paste {
                 text,
                 confirmed,
+                marked_only,
                 reply,
             } => {
-                let _ = reply.send(self.paste(&text, confirmed));
+                let response = if marked_only {
+                    self.paste_marked(&text)
+                } else {
+                    self.paste(&text, confirmed)
+                };
+                let _ = reply.send(response);
             }
             Command::Resize {
                 size,
@@ -658,6 +671,23 @@ impl Pane {
             Some(backend) => written(backend.try_write(bytes)),
             None => written(Err(PtyError::Closed)),
         }
+    }
+
+    /// Pastes text between the paste marks, and only while the program has
+    /// asked for them: the text a client writes where the gate let it
+    /// through because the program takes pasted text as text. Without the
+    /// marks nothing is sent, never the text as keys: the program may have
+    /// left the mode since the gate looked.
+    fn paste_marked(&mut self, text: &str) -> Response {
+        if !self.terminal.bracketed_paste() {
+            return Response::Error {
+                code: ErrorCode::Invalid,
+                message: NOT_BRACKETED.to_owned(),
+            };
+        }
+        // Asked for and bracketed: the paste rules send it between the
+        // marks, here and through tmux alike.
+        self.paste(text, false)
     }
 
     /// Pastes text by the rules of `mimir_term::encode_paste`.

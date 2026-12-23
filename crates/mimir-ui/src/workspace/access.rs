@@ -16,9 +16,9 @@
 //! certain, what an agent said and does is for the user's own eyes, in
 //! the agent panel. The exceptions are `read_inbox` (that an agent waits,
 //! and no more) and the state of each agent in `list_panes`, both by the
-//! one rule of the core: a state from the hooks is told, a state from a
-//! session file that could be that of the agent of an isolated pane is not
-//! (see `Workspace::told_agents`).
+//! one rule of the core: a state from the hooks of a pane on this machine
+//! is told, every other state is unknown to every client (see
+//! `Workspace::told_agents`).
 
 use mimir_core::access::{Carried, Check, Confirmation, Offer, Refusal, Role, Shown, Verdict};
 use mimir_core::reading;
@@ -131,6 +131,20 @@ pub enum Ask {
     CursorLine {
         pane: u64,
         answer: oneshot::Sender<Option<String>>,
+    },
+    /// Whether the program in the pane has asked for pasted text to be
+    /// marked (bracketed paste), as the terminal of the pane saw it.
+    BracketedPaste {
+        pane: u64,
+        answer: oneshot::Sender<Option<bool>>,
+    },
+    /// Write the text of a client into the pane as pasted text and in no
+    /// other way (`Request::PasteAsText`): the gate let it through because
+    /// the program takes pasted text.
+    WriteAsPaste {
+        pane: u64,
+        text: String,
+        reply: Answer,
     },
     /// The gate no longer waits for the answer to this question: the
     /// client is gone or the time is up. A yes that came later would carry
@@ -319,6 +333,21 @@ impl Workspace {
                         .map(|held| held.view.read(cx).terminal().line_at_cursor())
                 };
                 let _ = answer.send(line);
+            }
+            Ask::BracketedPaste { pane, answer } => {
+                // Only of a pane a client may reach.
+                let id = PaneId(pane);
+                let bracketed = if self.isolated.contains(&id) {
+                    None
+                } else {
+                    self.panes
+                        .get(&id)
+                        .map(|held| held.view.read(cx).terminal().bracketed_paste())
+                };
+                let _ = answer.send(bracketed);
+            }
+            Ask::WriteAsPaste { pane, text, reply } => {
+                self.write_as_paste(pane, text, reply, window, cx)
             }
             Ask::Confirm {
                 id,
@@ -775,6 +804,12 @@ impl Workspace {
         };
         if let Some(check) = &first.question.check {
             text.push_str(&check_words(check));
+        }
+        // Text or a key of level 3 is asked only where the pane is not
+        // proven to wait for it: the question says why it asks at all.
+        if mimir_core::access::types_into_pane(tool) {
+            text.push(' ');
+            text.push_str(&t!("question.not_at_prompt"));
         }
         // The beginning a permission would be for is said here, in the text
         // that scrolls, and not on the buttons: a long beginning on a
@@ -1585,6 +1620,40 @@ impl Workspace {
 
     /// Sends a request to the core and answers the gate with what became
     /// of it: `change` once the core has done it.
+    /// `Ask::WriteAsPaste`: the text of a client as pasted text, between
+    /// the paste marks, or not at all. The core sends it only while the
+    /// program in the pane asks for the marks; otherwise it refuses, and
+    /// nothing reaches the program. The pane has to be there and must not
+    /// be isolated, as for every tool.
+    fn write_as_paste(
+        &mut self,
+        pane: u64,
+        text: String,
+        reply: Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = PaneId(pane);
+        if !self.panes.contains_key(&id) || self.isolated.contains(&id) {
+            let _ = reply.send(Err(refusal(RefusalCode::UnknownPane, UNKNOWN_PANE)));
+            return;
+        }
+        // The user sees that a client wrote, and where: never what.
+        self.note = Some(t!("notice.ai_wrote", pane = pane).into_owned());
+        // How much, never what.
+        let change = Change::TextWritten {
+            pane,
+            bytes: u64::try_from(text.len()).unwrap_or(u64::MAX),
+        };
+        self.send_for(
+            Request::PasteAsText { pane: id, text },
+            change,
+            reply,
+            window,
+            cx,
+        );
+    }
+
     fn send_for(
         &mut self,
         request: Request,

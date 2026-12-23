@@ -532,6 +532,10 @@ const TITLE_ROOM: f32 = 72.;
 /// button is counted: a little more than the typeface takes, so that what
 /// is counted to fit does fit.
 const CELL: f32 = theme::INDENT / 2.;
+/// The least room a header keeps for the name of an isolated pane beside
+/// the tags that never give way, in words: four characters. Where less is
+/// left, "isolated" stands as its sign (`Workspace::isolated_as_sign`).
+const NAME_BESIDE_MARKS: f32 = 4. * CELL;
 
 /// How wide a button is. All are squares but the one for the agent panel:
 /// that one has its sign in a square like the others and its word behind
@@ -6670,7 +6674,16 @@ impl Workspace {
             .iter()
             .take_while(|tag| tags::is_steadfast(tag))
             .count();
-        let first: Vec<tags::Tag> = wanted.drain(..steadfast).collect();
+        let mut first: Vec<tags::Tag> = wanted.drain(..steadfast).collect();
+        // In a header too narrow for the word, "isolated" is its sign, with
+        // the word on hover; it never gives way.
+        if self.isolated_as_sign(pane) {
+            for tag in &mut first {
+                if tags::is_isolated(tag) {
+                    *tag = tags::isolated_sign_tag();
+                }
+            }
+        }
         // That the record keeps the prompts of this agent, quietly, before
         // the load of the host.
         if self.records_prompts(pane) {
@@ -6689,13 +6702,50 @@ impl Workspace {
     /// before it. The room of the other tags and the spot of the name end
     /// before them.
     fn steadfast_width(&self, pane: PaneId) -> f32 {
+        let isolated: fn() -> tags::Tag = if self.isolated_as_sign(pane) {
+            tags::isolated_sign_tag
+        } else {
+            tags::isolated_tag
+        };
+        self.steadfast_tags(pane, isolated)
+            .map(|tag| tags::TAG_GAP + tags::tag_width(&tag))
+            .sum()
+    }
+
+    /// The tags of the header of a pane that never give way, with "isolated"
+    /// as `isolated` makes it.
+    fn steadfast_tags(
+        &self,
+        pane: PaneId,
+        isolated: fn() -> tags::Tag,
+    ) -> impl Iterator<Item = tags::Tag> {
         self.simple_commands_tag(pane)
             .into_iter()
             .chain(self.is_server_pane(pane).then(tags::server_tag))
-            .chain(self.isolated.contains(&pane).then(tags::isolated_tag))
+            .chain(self.isolated.contains(&pane).then(isolated))
             .chain(self.is_withheld(pane).then(tags::withheld_tag))
+    }
+
+    /// Whether the header of an isolated pane is too narrow for the word
+    /// "isolated" (`docs/SPEC.md`, "Kennzeichen \"isoliert\""; owner's
+    /// decision D9): with the tags that never give way in words, less than
+    /// [`NAME_BESIDE_MARKS`] would be left for the name. Then "isolated"
+    /// stands as its sign, with the word on hover; it never gives way.
+    /// Counted in measures of the default text size, as the tags are.
+    /// Never before the pane was laid out.
+    fn isolated_as_sign(&self, pane: PaneId) -> bool {
+        if !self.isolated.contains(&pane) {
+            return false;
+        }
+        let Some(rect) = self.pane_rect(pane) else {
+            return false;
+        };
+        let words: f32 = self
+            .steadfast_tags(pane, tags::isolated_tag)
             .map(|tag| tags::TAG_GAP + tags::tag_width(&tag))
-            .sum()
+            .sum();
+        let inner = rect.width / self.scale() - 2. * theme::PAD;
+        inner < words + NAME_BESIDE_MARKS
     }
 
     /// The pointer moved with the left button held.
@@ -6956,11 +7006,9 @@ impl Workspace {
                         .as_ref()
                         .map(|tag| tags::chip(tag, format!("pane-simple-{id}"))),
                 )
-                .children(
-                    tags.iter()
-                        .enumerate()
-                        .map(|(place, tag)| tags::chip(tag, format!("pane-tag-{id}-{place}"))),
-                )
+                .children(tags.iter().enumerate().map(|(place, tag)| {
+                    tags::chip_with_hover(tag, format!("pane-tag-{id}-{place}"))
+                }))
         });
         div()
             .size_full()
