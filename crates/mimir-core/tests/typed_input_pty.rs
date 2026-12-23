@@ -268,9 +268,7 @@ async fn a_one_for_a_dialog_on_the_alternate_screen_is_asked_and_not_sent() {
 
 /// The dialog on the main screen with the paste marks on, as Claude Code
 /// shows its permission dialog, in a pane where an agent was found: a "y"
-/// is asked and not sent. The same dialog where no agent was found is
-/// where the paste is proven: there the text goes in as pasted text, and
-/// the dialog reads the paste mark, not a key.
+/// is asked and not sent, and so it is where no agent was found.
 #[tokio::test]
 async fn a_y_for_the_dialog_of_an_agent_on_the_main_screen_is_asked_and_not_sent() {
     let (gate, window, mut events) = dialog(r"\033[?2004h").await;
@@ -297,16 +295,15 @@ async fn a_y_for_the_dialog_of_an_agent_on_the_main_screen_is_asked_and_not_sent
     let meanwhile = shown_meanwhile(&window, &mut events).await;
     assert!(!meanwhile.contains("dialog-took"), "{meanwhile:?}");
 
-    // Without the agent, the paste is proven and goes in unasked, between
-    // the marks: the dialog takes the opening mark (an escape), never "y".
+    // The same dialog of a program Mimir does not know as an agent is
+    // asked just as well (finding P3 of the fifth review). Before, the mode
+    // for pasted text let the text in unasked there.
     gate.set_agents(Vec::new(), BTreeSet::new());
     let answer = gate.call(&client(), ID, text(window.pane, "y")).await;
-    assert!(
-        matches!(answer, ServerMessage::Done { id: ID, .. }),
-        "{answer:?}"
-    );
-    assert_eq!(window.questions.lock().unwrap().len(), 1);
-    let took = shown_until(&window, &mut events, "dialog-took-").await;
-    assert!(took.contains("dialog-took-033"), "{took:?}");
+    assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
+    assert_eq!(window.questions.lock().unwrap().len(), 2);
+    assert!(window.pasted.lock().unwrap().is_empty());
+    let meanwhile = shown_meanwhile(&window, &mut events).await;
+    assert!(!meanwhile.contains("dialog-took"), "{meanwhile:?}");
     window.core.clone().stop().await;
 }

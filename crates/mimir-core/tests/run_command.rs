@@ -134,6 +134,20 @@ impl Executor for Window {
         Box::pin(async move { waits })
     }
 
+    /// The shell takes pasted text on the main screen, as bash and zsh do.
+    fn bracketed_paste(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        Box::pin(async { Some(true) })
+    }
+
+    fn alternate_screen(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        Box::pin(async { Some(false) })
+    }
+
+    /// Remembered like any other text (`tests/typed_input.rs` has the way).
+    fn write_as_paste(&self, pane: u64, text: String) -> Reply<'_, Result<Carried, Refusal>> {
+        self.carry_out(Tool::WriteText { pane, text })
+    }
+
     fn cursor_line(&self, _pane: u64) -> Reply<'_, Option<String>> {
         let line = self.line.lock().unwrap().clone();
         Box::pin(async move { line })
@@ -161,6 +175,7 @@ fn all_levels() -> AccessSettings {
 
 fn gate_on(window: &Arc<Window>, log: &Arc<Log>, data: &Path) -> Gate {
     let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
+    gate.set_agents(Vec::new(), std::collections::BTreeSet::new());
     gate.set_settings(all_levels());
     gate.set_remotes_patience(Duration::from_millis(300));
     gate.use_store(Arc::new(Store::open(data).unwrap()), data.to_owned());

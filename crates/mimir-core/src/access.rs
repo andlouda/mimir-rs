@@ -92,17 +92,17 @@
 //! can prove that the pane waits for them (`docs/SPEC.md`, "Stufe 3 fragt,
 //! wo das Pane nicht nachweislich Text erwartet"; owner's decision D5): a
 //! single character can answer the question of a program that reads single
-//! keys, such as the permission dialog of another agent. Proven is, for
-//! text, that the program has asked for pasted text to be marked
-//! ([`Executor::bracketed_paste`]) while it is not on the alternate screen
-//! ([`Executor::alternate_screen`]) and no agent was found in the pane: the
-//! text then goes in as pasted text and in no other way
-//! ([`Executor::write_as_paste`]); and for text and keys alike, that the
-//! shell of the pane waits at its prompt ([`Executor::shell_waits`]: the
-//! shell alone in the foreground group of its terminal, which is in the
-//! state of a line editor). What cannot be told is not proven. The
-//! audit entry of a call let through so names why ([`BRACKETED_PASTE`],
-//! [`SHELL_PROMPT`]). No rule, permission or mode covers the question.
+//! keys, such as the permission dialog of another agent. The one proof is
+//! that the shell of the pane waits at its prompt
+//! ([`Executor::shell_waits`]: the shell alone in the foreground group of
+//! its terminal, which is in the state of a line editor). Text then goes in
+//! as pasted text and in no other way ([`Executor::write_as_paste`]), so
+//! the shell has to take that ([`Executor::bracketed_paste`]) on the main
+//! screen ([`Executor::alternate_screen`]) with no agent found in the pane.
+//! A key goes in only if it is on the list of those that move or edit
+//! (`NamedKey::is_inert_at_a_prompt`): Tab always asks. What cannot be told
+//! is not proven. The audit entry of a call let through so names why
+//! ([`SHELL_PROMPT`]). No rule, permission or mode covers the question.
 //!
 //! # Simple commands without a question, per pane
 //!
@@ -501,9 +501,10 @@ const DISABLED: &str = "Access for clients is switched off.";
 /// What the audit entry says of text or a key of level 3 that went in
 /// without a question because the shell of the pane waits at its prompt.
 pub const SHELL_PROMPT: &str = "shell_prompt";
-/// What the audit entry says of text of level 3 that went in without a
-/// question as pasted text, because the program in the pane asked for
-/// pasted text to be marked.
+/// What audit entries until 23 December 2026 say of text of level 3 that
+/// went in without a question only because the program in the pane asked for
+/// pasted text to be marked. Nothing is let through for that any more; the
+/// page "Log" still reads the old entries.
 pub const BRACKETED_PASTE: &str = "bracketed_paste";
 
 /// For an isolated pane and for a pane that does not exist alike.
@@ -1426,19 +1427,21 @@ pub trait Executor: Send + Sync + 'static {
 /// Why text or a key of level 3 goes into a pane without a question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unasked {
-    /// The program asked for pasted text to be marked: the text goes in
-    /// as pasted text, by [`Executor::write_as_paste`].
+    /// Text for the shell of the pane, which waits at its prompt and has
+    /// asked for pasted text to be marked: it goes in as pasted text, by
+    /// [`Executor::write_as_paste`].
     Paste,
-    /// The shell of the pane waits at its prompt.
+    /// A key that only moves or edits there
+    /// ([`NamedKey::is_inert_at_a_prompt`]).
     Prompt,
 }
 
 impl Unasked {
-    /// What the audit entry says of it.
+    /// What the audit entry says of it. Both rest on the same proof; how
+    /// the text went in is no reason of its own.
     fn word(self) -> &'static str {
         match self {
-            Unasked::Paste => BRACKETED_PASTE,
-            Unasked::Prompt => SHELL_PROMPT,
+            Unasked::Paste | Unasked::Prompt => SHELL_PROMPT,
         }
     }
 }
@@ -3958,35 +3961,43 @@ impl Gate {
     /// Why text or a key of level 3 may go into its pane without a
     /// question, as far as the executor proves it in time; `None` for every
     /// other call, and where nothing is proven (the user is asked then).
-    /// Text goes as pasted text where that is proven to be text
-    /// ([`Gate::paste_is_text`]), before anything else. A key has only the
-    /// shell's prompt.
+    ///
+    /// There is one proof: the shell of the pane waits at its prompt. That
+    /// the program there takes pasted text is none (finding P3 of the fifth
+    /// review: any inline dialog has the mode on and takes "y" from a paste
+    /// as from a key). It is the way the text goes in: as a paste, which a
+    /// line editor inserts as it is, and never as keys, which it could act
+    /// on. A shell without that mode is asked for, and so is a key that
+    /// does more at a prompt than move or edit.
     async fn unasked(&self, tool: &Tool) -> Option<Unasked> {
         if !types_into_pane(tool) {
             return None;
         }
         let pane = tool.pane()?;
         let patience = self.state().remotes_patience;
-        if matches!(tool, Tool::WriteText { .. }) && self.paste_is_text(pane, patience).await {
-            return Some(Unasked::Paste);
-        }
+        let way = match tool {
+            Tool::WriteText { .. } => {
+                if !self.takes_a_paste(pane, patience).await {
+                    return None;
+                }
+                Unasked::Paste
+            }
+            Tool::SendKey { key, .. } if key.is_inert_at_a_prompt() => Unasked::Prompt,
+            _ => return None,
+        };
         let waits = timeout(patience, self.executor.shell_waits(pane))
             .await
             .ok()
             .flatten();
-        (waits == Some(true)).then_some(Unasked::Prompt)
+        (waits == Some(true)).then_some(way)
     }
 
-    /// Whether text pasted into the pane is taken as text, as far as it
-    /// can be proven: the program asked for pasted text to be marked
-    /// (bracketed paste), it is not on the alternate screen, and no agent
-    /// was found in the pane (finding N8 of the fourth review). The mode is
-    /// a bit any program can set, and no proof of what it does with a
-    /// paste: vim in normal mode inserts one, and an agent keeps the mode
-    /// on while its permission dialog takes "1" or "y" from a paste as
-    /// from a key. What the executor does not tell in time, and agents the
+    /// Whether text can go into the pane as a marked paste: the program
+    /// asked for that (bracketed paste) and is not on the alternate screen,
+    /// and no agent was found in the pane (finding N8 of the fourth
+    /// review). What the executor does not tell in time, and agents the
     /// window has not told yet, count against it.
-    async fn paste_is_text(&self, pane: u64, patience: Duration) -> bool {
+    async fn takes_a_paste(&self, pane: u64, patience: Duration) -> bool {
         let agent = {
             let agents = self.agents.borrow();
             !agents.told || agents.agents.iter().any(|agent| agent.pane.0 == pane)
@@ -5416,7 +5427,7 @@ fn level_off(tool: &Tool, level: Level) -> &'static str {
         Level::Navigate => "Level 2 (navigate) is switched off.",
         Level::Write => "Level 3 (write) is switched off.",
         Level::Run if matches!(tool, Tool::WriteText { .. }) => {
-            "A text with a line break or another control character needs level 4 (run), \
+            "A text with a line break, a tab or another control character needs level 4 (run), \
              which is switched off."
         }
         Level::Run => "Level 4 (run) is switched off.",

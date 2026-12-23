@@ -281,6 +281,21 @@ impl Executor for Window {
         Box::pin(async { Some(true) })
     }
 
+    /// That shell takes pasted text on the main screen, as bash and zsh do.
+    fn bracketed_paste(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        Box::pin(async { Some(true) })
+    }
+
+    fn alternate_screen(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        Box::pin(async { Some(false) })
+    }
+
+    /// Remembered like any other text; that it goes in as a paste is
+    /// `tests/typed_input.rs`.
+    fn write_as_paste(&self, pane: u64, text: String) -> Reply<'_, Result<Carried, Refusal>> {
+        self.carry_out(Tool::WriteText { pane, text })
+    }
+
     /// Every pane works in a directory with a remote on GitLab, which makes
     /// that host known. Not remembered among what the window was asked.
     fn remotes(&self, panes: Vec<u64>) -> Reply<'_, Vec<(u64, String)>> {
@@ -415,6 +430,8 @@ fn setup(levels: Levels) -> Setup {
         move || now.load(Ordering::SeqCst)
     };
     let gate = Arc::new(Gate::with_clock(window.clone(), log.clone(), clock));
+    // The window has told its agents: none. Untold, no text goes unasked.
+    gate.set_agents(Vec::new(), BTreeSet::new());
     gate.set_settings(on(levels));
     Setup {
         gate,
@@ -1138,12 +1155,20 @@ async fn each_level_has_its_own_switch() {
 async fn text_with_a_line_break_needs_the_level_for_running() {
     let writing = setup(Levels { run: false, ..ALL });
 
-    for text in ["make\n", "make\r", "one\u{2028}two", "\u{3}", "\u{1b}[A"] {
+    for text in [
+        "make\n",
+        "make\r",
+        "one\u{2028}two",
+        "\u{3}",
+        "\u{1b}[A",
+        "make\ttest",
+    ] {
         let answer = call(&writing, write(1, text)).await;
         assert_eq!(refused(&answer).0, RefusalCode::Level, "{text:?}");
     }
-    // A tab is text.
-    let plain = call(&writing, write(1, "make\ttest")).await;
+    // The tab is among them: a shell completes on it, and completion runs
+    // programs (finding P1 of the fifth review). A blank is text.
+    let plain = call(&writing, write(1, "make test")).await;
 
     assert_eq!(
         plain,
@@ -1152,7 +1177,7 @@ async fn text_with_a_line_break_needs_the_level_for_running() {
             changed: None
         }
     );
-    assert_eq!(writing.window.carried(), [write(1, "make\ttest")]);
+    assert_eq!(writing.window.carried(), [write(1, "make test")]);
     assert_eq!(writing.window.questions(), Vec::<Confirmation>::new());
 
     // With the level for running such a text is an action the user confirms,
@@ -1725,9 +1750,10 @@ async fn a_key_needs_the_level_of_that_key_and_only_the_keys_that_trigger_ask_th
             std::slice::from_ref(&tool),
             "{key:?}"
         );
-        // `escape`, `ctrl_c` and `ctrl_d` ask, the others never do.
+        // `escape`, `ctrl_c` and `ctrl_d` ask, and so do the two keys that
+        // act without Enter; those that move or edit do not at a prompt.
         let asked = alone.window.questions();
-        if needs == Level::Run {
+        if needs == Level::Run || matches!(key, NamedKey::Tab | NamedKey::ShiftTab) {
             assert_eq!(asked, [question(tool.clone())], "{key:?}");
         } else {
             assert_eq!(asked, Vec::<Confirmation>::new(), "{key:?}");
@@ -1801,7 +1827,7 @@ async fn a_key_stands_in_the_log_by_its_name_with_the_tool_and_the_pane() {
         ssh_key: None,
     };
 
-    call(&setup, key_on(3, NamedKey::ShiftTab)).await;
+    call(&setup, key_on(3, NamedKey::Left)).await;
     call(&setup, key_on(3, NamedKey::CtrlC)).await;
     setup.gate.set_settings(on(Levels { run: false, ..ALL }));
     call(&setup, key_on(3, NamedKey::CtrlD)).await;
@@ -1820,8 +1846,8 @@ async fn a_key_stands_in_the_log_by_its_name_with_the_tool_and_the_pane() {
     assert_eq!(
         entries[..5],
         [
-            at_prompt(entry(3, "shift_tab", allowed)),
-            at_prompt(entry(3, "shift_tab", done)),
+            at_prompt(entry(3, "left", allowed)),
+            at_prompt(entry(3, "left", done)),
             entry(4, "ctrl_c", allowed),
             entry(4, "ctrl_c", done),
             entry(4, "ctrl_d", AuditOutcome::Refused(RefusalCode::Level)),

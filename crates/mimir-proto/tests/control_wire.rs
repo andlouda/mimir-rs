@@ -556,8 +556,9 @@ fn the_level_of_every_tool() {
         (write(""), Level::Write),
         (write("cargo test --workspace"), Level::Write),
         (write("größer ✓ 日本語"), Level::Write),
-        (write("a\tb"), Level::Write),
         (write("rm -rf / # still only text"), Level::Write),
+        // Tab makes a shell complete, which runs programs.
+        (write("a\tb"), Level::Run),
         // A line break is Enter, in every form it has.
         (write("ls\n"), Level::Run),
         (write("ls\r"), Level::Run),

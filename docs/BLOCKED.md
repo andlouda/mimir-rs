@@ -16,6 +16,18 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
 
+## Fünfte Prüfung, P1 und P3: Was am Prompt ohne Frage hineingeht (23. Dezember 2026, Nacht)
+
+Grundlage: `target/m2/review-findings-5.md`. SPEC: "Stufe 3 fragt, wo das Pane nicht nachweislich Text erwartet".
+
+1. **Ein Beweis statt zweier.** Nur die Shell, die nachweislich am Prompt wartet. Dass ein Programm eingefügten Text anfordert, war nie ein Beweis, sondern der Weg, auf dem Text hineingeht (P3). Preis: Text in ein Programm, das Mimir nicht als Agenten kennt (etwa eine REPL), fragt jetzt jedes Mal.
+2. **Text geht auch am Prompt nur als Einfügung.** Eine Shell ohne Bracketed Paste wird gefragt; so wirkt auch keine Taste, die der Nutzer im Zeileneditor belegt hat (`magic-space`, Ctrl-X-Folgen).
+3. **Tab und Umschalt+Tab bleiben Stufe 3 und fragen immer.** Als Stufe 4 hätte sie der Nutzer je Pane freigeben können, und dann liefe die Vervollständigung wieder ohne Frage. Ein Tab im Text zählt dagegen wie ein Zeilenumbruch.
+4. **Liste des Erlaubten** (`NamedKey::is_inert_at_a_prompt`), nicht des Verbotenen. Durchgesehen: alle 15 Tasten der Schnittstelle. Steuerzeichen, ESC-Folgen und Alt-Tasten gibt es für Clients nur als Text der Stufe 4 oder gar nicht.
+5. `allowed_by` heißt für beide jetzt `shell_prompt`; das Wort `bracketed_paste` liest die Seite Protokoll weiter für alte Einträge.
+
+Geändertes festgelegtes Verhalten, deshalb geänderte Tests: `tests/typed_input.rs` (`text_at_a_proven_prompt_…` verlangt jetzt die Einfügung, `text_for_a_program_that_takes_pasted_text_…` ersetzt durch `that_a_program_takes_pasted_text_lets_nothing_in_unasked`, zwei weitere beweisen den Prompt dazu); `tests/run_command.rs` und `tests/access.rs` (das Testfenster ist jetzt eine Shell, die Einfügungen nimmt; ein Tab im Text braucht Stufe 4; Tab fragt; das Log-Beispiel nimmt die Taste Links); `tests/typed_input_pty.rs` (derselbe Dialog ohne erkannten Agenten fragt jetzt auch), `control_wire.rs` (Tab im Text ist Stufe 4), `tests/mcp.rs` (Satz der Ablehnung). Per Mutation gesehen: Tab auf die Liste gesetzt, Einfüge-Modus wieder als Beweis genommen; je ein Test scheitert.
+
 ## Instanzen: Entscheidungen beim Bau (23. Dezember 2026, Nacht)
 
 Wunsch des Eigentümers: Entwicklung und Produktion teilen keine Daten. Regeln in `docs/SPEC.md`, "Instanzen". Selbst entschieden (Sicherheit und Stabilität zuerst):

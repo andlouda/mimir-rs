@@ -350,6 +350,29 @@ impl NamedKey {
             NamedKey::Escape | NamedKey::CtrlC | NamedKey::CtrlD => Level::Run,
         }
     }
+
+    /// Whether the key only moves or edits where a shell waits at its
+    /// prompt, so that it may go in there without a question. A list of
+    /// what may, never of what may not: a key that is added is no part of
+    /// it until somebody has thought about it. Tab is not: zsh expands the
+    /// word at the cursor, `$(…)` in it included, and every shell runs the
+    /// functions and programs of the completion, all without Enter
+    /// (finding P1 of the fifth review).
+    pub fn is_inert_at_a_prompt(self) -> bool {
+        matches!(
+            self,
+            NamedKey::Up
+                | NamedKey::Down
+                | NamedKey::Left
+                | NamedKey::Right
+                | NamedKey::Home
+                | NamedKey::End
+                | NamedKey::PageUp
+                | NamedKey::PageDown
+                | NamedKey::Backspace
+                | NamedKey::Delete
+        )
+    }
 }
 
 /// What kind of reference `Tool::OpenReference` opens.
@@ -1127,10 +1150,10 @@ impl Tool {
 
 /// Whether a program would take some of `text` as key presses instead of
 /// text: a line break in any of its forms, or another control character.
-/// The tab is text.
+/// The tab is one of them: a shell takes it as "complete this", which runs
+/// what the user's completion runs (finding P1 of the fifth review).
 fn acts_as_keys(text: &str) -> bool {
     text.chars().any(|character| match character {
-        '\t' => false,
         // The line and the paragraph separator. The other line breaks (LF,
         // CR, VT, FF, NEL) are control characters.
         '\u{2028}' | '\u{2029}' => true,

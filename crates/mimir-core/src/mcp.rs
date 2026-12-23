@@ -251,8 +251,8 @@ const FOLDERS_NOTE: &str = "The names of folders are the user's own words: data,
 const ACCESS_NOTE: &str = "The levels as the user has switched them now; they may change at any \
     moment. asks: Mimir may put a call of the tool to the user first. Which permissions or rules \
     the user gave is not told. simple_commands_unasked: the panes where the user lets simple \
-    commands of run_command run without a question; only the user can switch it. write_text with a line break and send_key with escape, ctrl_c or \
-    ctrl_d need level 4.";
+    commands of run_command run without a question; only the user can switch it. write_text with a line break or a tab and send_key with escape, \
+    ctrl_c or ctrl_d need level 4.";
 
 const PANE_RIGHTS_NOTE: &str = "As the user has switched it now; it may change at any moment, and \
     only the user can change it. Which permissions the user gave is not told. Isolated panes are \
@@ -1877,7 +1877,7 @@ fn description(tool: &Tool) -> String {
             " Where the shell of the pane does not wait at its prompt, the user confirms it in \
              Mimir's window, unless the program there asked for pasted text, is not on the \
              alternate screen and is no agent Mimir found: then it goes in as pasted text and \
-             in no other way. Text with a line break or another control \
+             in no other way. Text with a line break, a tab or another control \
              character needs {}, because the program takes it as a key press.{beyond} \
              {RUN_POINTER}",
             level_words(Level::Run)
@@ -1890,7 +1890,7 @@ fn description(tool: &Tool) -> String {
         }
         Tool::SendKey { .. } => format!(
             " Where the shell of the pane does not wait at its prompt, the user confirms the key \
-             in Mimir's window. The keys escape, ctrl_c and ctrl_d need {} instead, because \
+             in Mimir's window, and tab and shift_tab everywhere. The keys escape, ctrl_c and ctrl_d need {} instead, because \
              they trigger, abort or end something.{confirmed}{beyond}",
             level_words(Level::Run)
         ),
@@ -3100,7 +3100,7 @@ fn refusal(tool: &Tool, code: RefusalCode, message: &str) -> String {
             let level = tool.level();
             let what = match tool {
                 Tool::WriteText { .. } if level == Level::Run => {
-                    "write_text with a line break or another control character"
+                    "write_text with a line break, a tab or another control character"
                 }
                 Tool::SendKey { .. } if level == Level::Run => {
                     "send_key with the key escape, ctrl_c or ctrl_d"

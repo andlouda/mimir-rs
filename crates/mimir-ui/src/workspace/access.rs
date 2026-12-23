@@ -875,10 +875,16 @@ impl Workspace {
             text.push_str(&warning);
         }
         // Text or a key of level 3 is asked only where the pane is not
-        // proven to wait for it: the question says why it asks at all.
+        // proven to wait for it, or where the key does more than move or
+        // edit: the question says why it asks at all.
+        let acts = matches!(tool, Tool::SendKey { key, .. } if !key.is_inert_at_a_prompt());
         if mimir_core::access::types_into_pane(tool) {
             text.push(' ');
-            text.push_str(&t!("question.not_at_prompt"));
+            text.push_str(&if acts {
+                t!("question.tab_acts")
+            } else {
+                t!("question.not_at_prompt")
+            });
         }
         // The beginning a permission would be for is said here, in the text
         // that scrolls, and not on the buttons: a long beginning on a

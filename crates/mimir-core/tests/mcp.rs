@@ -2583,7 +2583,7 @@ fn every_refusal_is_a_result_that_says_why() {
         (
             RefusalCode::Level,
             ("write_text", json!({"pane": 3, "text": "ls\n"})),
-            "write_text with a line break or another control character needs level 4 (run)",
+            "write_text with a line break, a tab or another control character needs level 4 (run)",
         ),
         (
             RefusalCode::Level,
