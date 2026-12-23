@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::{ErrorCode, PaneId, Request, Response};
@@ -104,7 +105,7 @@ async fn the_highest_number_given_is_one_entry_of_this_device_and_nothing_else()
     stop(core).await;
 
     let store = Store::open(data.path()).unwrap();
-    let listing = store.list::<Value>(KIND).unwrap();
+    let listing = store.raw_list::<Value>(KIND).unwrap();
     assert!(listing.damaged.is_empty(), "{:?}", listing.damaged);
     let live: Vec<_> = listing.live().collect();
     assert_eq!(live.len(), 1, "{:?}", listing.entries);

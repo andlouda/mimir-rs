@@ -13,6 +13,7 @@ use mimir_core::record::{
     RecordSite, RecordStore, MAX_CLIENT_BYTES, MAX_PER_SECOND, MAX_RECORD_LINE, MAX_SUBJECT,
     MAX_TEXT,
 };
+use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::{PaneId, RecordEntry, RecordLevel, RecordScope};
 use serde_json::{json, Value};
@@ -661,7 +662,7 @@ fn the_level_of_this_machine_is_an_entry_and_what_was_done_without_one() {
     record::set_local_level_in(&data, RecordLevel::Prompts).unwrap();
     assert_eq!(record::local_level_in(&data), RecordLevel::Prompts);
     // One entry, changed in place.
-    let listing = data.list::<Value>(record::LEVEL_KIND).unwrap();
+    let listing = data.raw_list::<Value>(record::LEVEL_KIND).unwrap();
     assert_eq!(listing.entries.len(), 1);
 }
 

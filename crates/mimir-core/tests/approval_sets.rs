@@ -16,6 +16,7 @@ use mimir_core::seal::{MemorySeals, Seals, PROFILE_KIND};
 use mimir_core::sets::{
     review, ApprovalSet, SetRule, SetValue, Shape, MAX_FILE, PANE_SETS_KIND, REVIEW, SET_KIND,
 };
+use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::control::{Levels, PaneInfo, ServerMessage, Tool};
 use mimir_proto::ssh::{SshProfile, SshPurpose};
@@ -192,7 +193,7 @@ impl Setup {
     /// The live entries of a kind, with their ids.
     fn kept(&self, kind: &str) -> Vec<(String, Value)> {
         self.store
-            .list::<Value>(kind)
+            .raw_list::<Value>(kind)
             .unwrap()
             .live()
             .map(|entry| (entry.id.clone(), entry.value.clone().unwrap()))

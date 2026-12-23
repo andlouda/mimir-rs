@@ -15,6 +15,7 @@ use mimir_core::access::{
     RULE_KIND,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
+use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::control::{
     Level, Levels, NamedKey, PaneInfo, ReferenceKind, RefusalCode, ServerMessage, Tool,
@@ -662,7 +663,7 @@ async fn an_allowed_host_is_an_entry_with_id_time_and_device_and_removing_leaves
 
     // The same store as the profiles use: one file for the entry.
     let store = Store::open(setup.directory.path()).unwrap();
-    let listing = store.list::<serde_json::Value>(RULE_KIND).unwrap();
+    let listing = store.raw_list::<serde_json::Value>(RULE_KIND).unwrap();
     assert!(listing.damaged.is_empty());
     assert_eq!(listing.entries.len(), 1);
     let entry = &listing.entries[0];
@@ -691,7 +692,7 @@ async fn an_allowed_host_is_an_entry_with_id_time_and_device_and_removing_leaves
     // Removing takes effect at once, and the entry stays as a mark.
     assert!(setup.gate.remove_rule(&id));
     assert!(setup.gate.open_hosts().is_empty());
-    let listing = store.list::<serde_json::Value>(RULE_KIND).unwrap();
+    let listing = store.raw_list::<serde_json::Value>(RULE_KIND).unwrap();
     assert_eq!(listing.entries.len(), 1);
     assert_eq!(listing.entries[0].id, id);
     assert!(listing.entries[0].deleted.is_some());
@@ -1184,7 +1185,7 @@ async fn always_is_a_rule_for_every_pane_that_is_not_isolated_and_it_stays() {
     // The rule is an entry of its own with id, time and device, and
     // removing it leaves a mark.
     let store = Store::open(setup.directory.path()).unwrap();
-    let listing = store.list::<Value>(RULE_KIND).unwrap();
+    let listing = store.raw_list::<Value>(RULE_KIND).unwrap();
     assert_eq!(listing.entries.len(), 1);
     assert_eq!(listing.entries[0].device, store.device());
     assert_eq!(
@@ -1193,7 +1194,7 @@ async fn always_is_a_rule_for_every_pane_that_is_not_isolated_and_it_stays() {
     );
     let id = rules[0].id.clone();
     assert!(setup.gate.remove_rule(&id));
-    let listing = store.list::<Value>(RULE_KIND).unwrap();
+    let listing = store.raw_list::<Value>(RULE_KIND).unwrap();
     assert!(listing.entries[0].deleted.is_some());
     // And it holds no longer, at once.
     let answer = call(&setup, lasting(2)).await;

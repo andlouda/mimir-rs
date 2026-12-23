@@ -1459,6 +1459,17 @@ Weil jedes Teil seine Länge trägt, ist keine Kodierung Anfang einer anderen; z
 
 **Zwei Türen für den Wert** (fünfte Prüfung, P13). `seal::Verified` gibt den gelesenen Wert auf zwei Wegen heraus, und der Name sagt, welchen der Code nimmt: `counted()` nur, wenn er zählt, für eine Benutzung; `shown_only()` immer, um ihn zu zeigen, zu vergleichen oder streng zu lesen. Einen Weg ohne Entscheidung gibt es nicht mehr.
 
+**Kein roher Leser außerhalb des Kerns** (fünfte Prüfung, Rest von P13, 23. Dezember 2026). `Store::get` und `Store::list` gibt es nur in `mimir-core`. Andere Crates lesen so:
+
+| Art | Leser |
+| --- | --- |
+| Namen der Panes, Ordner, Pane im Ordner | `Store::get_plain`, `Store::list_plain` mit einem `PlainKind`. Es gibt nur diese drei Konstanten; keine gibt ein Recht, und ein Test hält sie von jeder versiegelten Art getrennt. |
+| Einstellungen | `vault_lock::unsealed_settings`: alle außer der Selbstsperre des Tresors, die ein Siegel trägt. |
+| offene Sitzungen | `open_sessions::of_this_device`, nur für `session_list.rs`: geprüft ist die Form, nicht das Siegel. "Nicht isoliert" bleibt eine Behauptung der Datei, bis die Freigabeprüfung das Siegel gesehen hat. |
+| Profile, Regeln, Entwicklermodus, Schalter, Stufen, Muster, SSH-Schlüssel, Selbstsperre | keiner; nur über den Kern |
+
+Tests in eigenen Crates lesen roh über `store::testing::RawStore`. Ein Test liest den Quelltext aller Crates und scheitert, wenn Programmcode diesen Namen nennt oder das Fenster `shown_only` benutzt. Schreiben (`put`, `delete`) bleibt offen: Was ohne Siegel geschrieben wird, zählt nicht.
+
 **Versiegelt wird, was geschrieben oder gezeigt wurde** (Befunde M2 und M3 der dritten Prüfung). Mimir versiegelt nie, was ein Augenblick später auf der Platte steht, sondern den Wert, den das Fenster gerade geschrieben hat (`Seals::seal_written`, `Seals::after_write` mit dem geschriebenen Wert), oder den Inhalt, den du auf der Seite "KI" gesehen und bestätigt hast. Steht danach etwas anderes in der Datei, passt das Siegel nicht dazu, und der Eintrag gibt nichts. Bei einem Profil zeigt die Seite "KI" deshalb außer Zweck, Ziel, Sprung-Host und Agenten auch jedes weitere versiegelte Feld, das der Eintrag setzt (Anmeldung, Schlüssel, Quelle der Geheimnisse, Zwischenablage, Shell und Shell-Einstellungen, Prüfen und Aufzeichnen der Hooks), mit Namen und Wert, wie sie im Eintrag stehen ("versiegelt auch: …", `ProfileShown::also`): Ein von Hand geänderter Schlüsselpfad ist zu sehen, bevor du ihn bestätigst (M2 zusammen mit M10).
 
 **Einmal je Öffnen gelesen.** Lesen und Schreiben der Siegel ist keine Benutzung des Tresors (Befund M8 der dritten Prüfung; siehe "Selbstsperre des Tresors"). Der Kern prüft Siegel bei jedem Aufruf jedes Clients. Deshalb liest er Schlüssel und Verzeichnis einmal nach dem Öffnen, hält sie im Speicher und löscht sie bei jeder Sperre (`Vault::tell_on_lock`). Die Kopie wird zuerst abgelegt und erst dann gefragt, ob der Tresor noch offen ist; ist er es nicht, wird sie gleich wieder gelöscht. Umgekehrt (erst fragen, dann ablegen) blieb sie nach einer Sperre genau dazwischen im Speicher (Befund L1 der dritten Prüfung, 22. Dezember 2026). Weder eine Prüfung noch ein Siegel, das gesetzt wird, ist eine Benutzung.

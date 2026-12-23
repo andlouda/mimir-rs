@@ -150,6 +150,60 @@ pub enum StoreError {
     Random,
 }
 
+/// A kind whose entries give no right and hide nothing: the only ones
+/// another crate reads as they stand on the disk (finding P13 of the fifth
+/// review). There is no way to make one but the constants here, and a test
+/// below holds them apart from every kind that carries a seal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlainKind(&'static str);
+
+impl PlainKind {
+    /// The names of panes (`mimir_ui::pane_names`).
+    pub const PANE_NAME: Self = Self("pane_name");
+    /// The folders of the sidebar (`mimir_ui::pane_folders`).
+    pub const FOLDER: Self = Self("folder");
+    /// Which pane is in which folder.
+    pub const PANE_FOLDER: Self = Self("pane_folder");
+
+    /// The name of the kind, as the directory of its entries has it.
+    pub const fn name(self) -> &'static str {
+        self.0
+    }
+}
+
+/// The raw look at a store for the tests under `crates/*/tests`, which are
+/// crates of their own. No production code names it: a test in this file
+/// reads the sources.
+pub mod testing {
+    use super::{DeserializeOwned, Entry, Listing, Store, StoreError};
+
+    /// Every entry of any kind as it stands on the disk, with no look at a
+    /// seal.
+    pub trait RawStore {
+        fn raw_get<T: DeserializeOwned>(
+            &self,
+            kind: &str,
+            id: &str,
+        ) -> Result<Option<Entry<T>>, StoreError>;
+
+        fn raw_list<T: DeserializeOwned>(&self, kind: &str) -> Result<Listing<T>, StoreError>;
+    }
+
+    impl RawStore for Store {
+        fn raw_get<T: DeserializeOwned>(
+            &self,
+            kind: &str,
+            id: &str,
+        ) -> Result<Option<Entry<T>>, StoreError> {
+            self.get(kind, id)
+        }
+
+        fn raw_list<T: DeserializeOwned>(&self, kind: &str) -> Result<Listing<T>, StoreError> {
+            self.list(kind)
+        }
+    }
+}
+
 /// The entries in one directory. Cheap to open; several may be open on the
 /// same directory, in this program or in others.
 pub struct Store {
@@ -311,7 +365,11 @@ impl Store {
     /// Reads one entry. `None` if there is none with this id; a deleted one
     /// is returned with its mark and without a value. A file that is no
     /// entry, or whose value is not a `T`, is `StoreError::Damaged`.
-    pub fn get<T: DeserializeOwned>(
+    ///
+    /// Only for this crate: a kind that gives a right is read with its seal
+    /// ([`crate::seal::Reading`]). Another crate reads through
+    /// [`Store::get_plain`] or a reader of the kind.
+    pub(crate) fn get<T: DeserializeOwned>(
         &self,
         kind: &str,
         id: &str,
@@ -335,8 +393,27 @@ impl Store {
     /// what an interrupted write left behind. A kind nobody wrote yet is an
     /// empty listing. A directory with more files or more bytes than a
     /// listing may take is an error, not a part of the truth.
-    pub fn list<T: DeserializeOwned>(&self, kind: &str) -> Result<Listing<T>, StoreError> {
+    ///
+    /// Only for this crate, as [`Store::get`].
+    pub(crate) fn list<T: DeserializeOwned>(&self, kind: &str) -> Result<Listing<T>, StoreError> {
         listing_of(self.kind_directory(kind)?)
+    }
+
+    /// [`Store::get`] for a kind that gives no right.
+    pub fn get_plain<T: DeserializeOwned>(
+        &self,
+        kind: PlainKind,
+        id: &str,
+    ) -> Result<Option<Entry<T>>, StoreError> {
+        self.get(kind.name(), id)
+    }
+
+    /// [`Store::list`] for a kind that gives no right.
+    pub fn list_plain<T: DeserializeOwned>(
+        &self,
+        kind: PlainKind,
+    ) -> Result<Listing<T>, StoreError> {
+        self.list(kind.name())
     }
 
     /// Removes the deletion marks of a kind that this device made more than
@@ -889,5 +966,84 @@ fn replace(directory: &Path, file: &Path, bytes: &[u8]) -> Result<(), StoreError
 fn sync_directory(directory: &Path) {
     if let Ok(handle) = File::open(directory) {
         let _ = handle.sync_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Finding P13: a kind that gives a right, or whose seal keeps
+    /// something strict, is none the window reads as it stands.
+    #[test]
+    fn no_plain_kind_is_one_that_carries_a_seal() {
+        let plain = [
+            PlainKind::PANE_NAME,
+            PlainKind::FOLDER,
+            PlainKind::PANE_FOLDER,
+        ];
+        let sealed = [
+            crate::seal::PATTERN_KIND,
+            crate::seal::LEVEL_KIND,
+            crate::seal::KNOWN_HOSTS_KIND,
+            crate::seal::HELD_KIND,
+            crate::ssh_keys::KIND,
+            crate::vault_lock::SETTING_KIND,
+        ];
+        for kind in plain {
+            assert!(!crate::seal::GRANTING_KINDS.contains(&kind.name()));
+            assert!(!sealed.contains(&kind.name()), "{}", kind.name());
+        }
+    }
+
+    /// The raw look at the store is for tests alone, and what the window
+    /// may see of an unsealed entry comes through the core. Read from the
+    /// sources, as everything here is reachable for the window.
+    ///
+    /// Before `Store::list` was closed the window read its sessions with
+    /// it, and any new code could have read a profile the same way.
+    #[test]
+    fn no_production_code_reads_entries_around_their_readers() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut stack: Vec<PathBuf> = std::fs::read_dir(&crates)
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("src"))
+            .filter(|source| source.is_dir())
+            .collect();
+        let core = crates.join("mimir-core");
+        let mut seen = 0;
+        while let Some(directory) = stack.pop() {
+            for entry in std::fs::read_dir(&directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let is_this = path.ends_with("mimir-core/src/store.rs");
+                if is_this || path.extension().is_none_or(|ending| ending != "rs") {
+                    continue;
+                }
+                seen += 1;
+                let text = std::fs::read_to_string(&path).unwrap();
+                let mut barred = vec!["RawStore", "store::testing", "raw_list", "raw_get"];
+                if !path.starts_with(&core) {
+                    barred.extend(["shown_only", "shown_as"]);
+                    if !path.ends_with("session_list.rs") {
+                        barred.push("of_this_device");
+                    }
+                }
+                for (number, line) in text.lines().enumerate() {
+                    for name in &barred {
+                        assert!(
+                            !line.contains(name),
+                            "{}:{} names {name}",
+                            path.display(),
+                            number + 1
+                        );
+                    }
+                }
+            }
+        }
+        assert!(seen > 50, "the sources were read: {seen}");
     }
 }

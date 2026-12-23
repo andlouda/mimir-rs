@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use mimir_core::store::testing::RawStore;
 use mimir_core::store::{Entry, Store};
 use mimir_ui::layout::{Kept, Layout, PanelPlace, WindowPlace, WindowState, VERSION};
 use mimir_ui::session_list::{
@@ -94,7 +95,7 @@ fn store(places: &Places) -> Store {
 
 /// The live entries of the list, by session.
 fn live(store: &Store) -> HashMap<String, Entry<OpenSession>> {
-    let listing = store.list::<OpenSession>(KIND).expect("the list is read");
+    let listing = store.raw_list::<OpenSession>(KIND).expect("the list is read");
     assert!(listing.damaged.is_empty(), "{:?}", listing.damaged);
     listing
         .live()
@@ -299,7 +300,7 @@ fn a_session_that_goes_leaves_a_deletion_mark() {
     save(&fewer, &places.geometry, &store, &hosts()).unwrap();
 
     let gone = store
-        .get::<OpenSession>(KIND, &gone_id)
+        .raw_get::<OpenSession>(KIND, &gone_id)
         .unwrap()
         .expect("the mark is there");
     assert!(gone.deleted.is_some());

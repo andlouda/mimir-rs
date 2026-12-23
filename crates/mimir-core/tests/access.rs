@@ -15,6 +15,7 @@ use mimir_core::access::{
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::command::KEY_HIDDEN;
 use mimir_core::seal::{MemorySeals, Seals, SESSION_KIND};
+use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::control::{
     AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, NamedKey, Page, PaneInfo, PaneSide,
@@ -1345,7 +1346,7 @@ async fn a_pane_a_seal_keeps_back_is_refused_like_a_missing_one_until_the_vault_
     assert!(setup.gate.withheld_panes().is_empty());
     assert_eq!(
         store
-            .get::<serde_json::Value>(SESSION_KIND, &entry)
+            .raw_get::<serde_json::Value>(SESSION_KIND, &entry)
             .unwrap()
             .unwrap()
             .value,

@@ -92,6 +92,38 @@ pub const SUSPEND_GAP: Duration = Duration::from_secs(10);
 /// The most bytes of `/proc/uptime` that are read.
 const MAX_UPTIME: u64 = 128;
 
+/// A setting that carries no seal, as the window reads it back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnsealedSetting {
+    pub id: String,
+    pub modified: u64,
+    /// The device that changed it last.
+    pub device: String,
+    pub key: String,
+    /// `null` for the default.
+    pub value: Value,
+}
+
+/// The settings that carry no seal: every one but [`AUTO_LOCK_KEY`], which
+/// is of the same kind and read by [`setting_in`] alone (finding P13 of the
+/// fifth review; `docs/SPEC.md`, "Kein roher Leser außerhalb des Kerns").
+pub fn unsealed_settings(store: &Store) -> Result<Vec<UnsealedSetting>, StoreError> {
+    let listing = store.list::<SettingValue>(SETTING_KIND)?;
+    Ok(listing
+        .live()
+        .filter_map(|entry| {
+            let setting = entry.value.as_ref()?;
+            (setting.key != AUTO_LOCK_KEY).then(|| UnsealedSetting {
+                id: entry.id.clone(),
+                modified: entry.modified,
+                device: entry.device.clone(),
+                key: setting.key.clone(),
+                value: setting.value.clone(),
+            })
+        })
+        .collect())
+}
+
 /// One entry of a setting, as the window writes them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -616,6 +648,25 @@ mod tests {
     use super::*;
 
     const SECOND: Duration = Duration::from_secs(1);
+
+    /// Finding P13: the self-lock is of the kind of the settings, and the
+    /// window read all of them as they stand, the sealed one too.
+    #[test]
+    fn the_window_reads_every_setting_but_the_one_with_a_seal() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        for key in ["text_size", AUTO_LOCK_KEY] {
+            let id = Store::new_id().unwrap();
+            let setting = SettingValue {
+                key: key.to_owned(),
+                value: Value::Null,
+            };
+            store.put(SETTING_KIND, &id, &setting).unwrap();
+        }
+        let read = unsealed_settings(&store).unwrap();
+        let keys: Vec<&str> = read.iter().map(|setting| setting.key.as_str()).collect();
+        assert_eq!(keys, ["text_size"]);
+    }
 
     #[test]
     fn a_suspend_is_the_clock_of_the_boot_running_ahead() {

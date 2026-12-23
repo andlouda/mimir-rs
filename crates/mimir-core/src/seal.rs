@@ -1117,7 +1117,7 @@ struct HeldNote {
 /// The kinds whose entries give a right as they are stored. The user's
 /// patterns and the levels of panes are not among them: they only make the
 /// gate stricter, and hold with or without a seal.
-const GRANTING_KINDS: &[&str] = &[
+pub(crate) const GRANTING_KINDS: &[&str] = &[
     crate::access::RULE_KIND,
     crate::access::DEVELOPER_KIND,
     PROFILE_KIND,

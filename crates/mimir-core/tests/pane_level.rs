@@ -16,6 +16,7 @@ use mimir_core::access::{
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::seal::{MemorySeals, Seals};
+use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::control::{
     Level, Levels, NamedKey, PaneInfo, RefusalCode, ServerMessage, Tool, THIS_MACHINE,
@@ -178,7 +179,7 @@ impl Setup {
 
     fn kept(&self) -> Vec<(String, Value)> {
         self.store
-            .list::<Value>(PANE_LEVEL_KIND)
+            .raw_list::<Value>(PANE_LEVEL_KIND)
             .unwrap()
             .live()
             .map(|entry| (entry.id.clone(), entry.value.clone().unwrap()))
