@@ -439,8 +439,9 @@ impl Store {
 /// above it) and checks it: it belongs to the user who runs this program,
 /// or it is refused; one that is open to others is closed to them (0700),
 /// so that nobody else reads or plants a file in it, whatever the modes
-/// further down are. With `refuse_link` a link in the place of the
-/// directory itself is refused instead of followed.
+/// further down are, unless others could write in it and something is in
+/// it already: that one is refused. With `refuse_link` a link in the place
+/// of the directory itself is refused instead of followed.
 ///
 /// The one check for the directories Mimir keeps its own data in: the
 /// store's and the vault's.
@@ -462,6 +463,10 @@ pub(crate) fn own_directory(directory: &Path, refuse_link: bool) -> io::Result<(
         crate::ssh_keys::DirectoryRefused::NotPrivate => io::Error::new(
             io::ErrorKind::PermissionDenied,
             "the directory is a link, not a directory, or another user's",
+        ),
+        crate::ssh_keys::DirectoryRefused::OpenWithContents => io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "others could write in the directory and it is not empty",
         ),
     })
 }

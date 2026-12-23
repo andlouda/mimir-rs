@@ -2008,6 +2008,13 @@ pub enum ErrorCode {
     /// not tried before the wait is over (`Request::VaultLocking` says how
     /// long). A hardware key that is a way in opens all the same.
     TryLater,
+    /// The directory of the vault is a link, no directory, another user's,
+    /// or others could write in it and something is in it. Nothing was
+    /// read or written there.
+    VaultPlaceRefused,
+    /// The file system of the vault makes no hard links, which a new key
+    /// of the vault needs. Nothing was changed.
+    NoHardLinks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

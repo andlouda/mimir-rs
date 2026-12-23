@@ -791,17 +791,30 @@ pub enum DirectoryRefused {
     /// It is a link, no directory, or another user's.
     #[error("it is a link, no directory, or belongs to another user")]
     NotPrivate,
+    /// Others could put something in it, and it is not empty: what is in
+    /// it may be theirs (a socket that stands in for a connection, a file
+    /// in the place of one of Mimir's). Left as it was.
+    #[error("others could write in it and it is not empty, so what is in it may be theirs")]
+    OpenWithContents,
     #[error(transparent)]
     Io(#[from] io::Error),
 }
 
+/// Bits of a mode that let others than the owner make, rename or remove
+/// entries in a directory.
+const WRITABLE_BY_OTHERS: u32 = 0o022;
+
 /// Makes ready a directory that is to be this user's alone: made with
 /// what is missing above it (0700) if it is not there; refused if it is a
 /// link (also one to a directory), no directory, or another user's; closed
-/// to everyone else (0700) if it is open to them. The one check for every
-/// private directory of Mimir's: the runtime directory of logins
-/// ([`RuntimeDir`]) and the directory of the sockets of the shared SSH
-/// connections (`docs/SPEC.md`, "Private Verzeichnisse", finding V5).
+/// to everyone else (0700) if it is open to them. One that others could
+/// write in is used only if it is empty: closing it stops what comes, not
+/// what is there, and Mimir cannot tell a planted entry from its own
+/// (finding L5 of the second review); such a directory is refused and left
+/// as it was. The one check for every private directory of Mimir's: the
+/// runtime directory of logins ([`RuntimeDir`]), the directory of the
+/// sockets of the shared SSH connections (`docs/SPEC.md`, "Private
+/// Verzeichnisse", finding V5), the store's and the vault's.
 pub fn own_directory(path: &Path) -> Result<(), DirectoryRefused> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     // The entry itself, not where a link leads.
@@ -809,15 +822,33 @@ pub fn own_directory(path: &Path) -> Result<(), DirectoryRefused> {
     if !found.is_dir() || found.uid() != rustix::process::getuid().as_raw() {
         return Err(DirectoryRefused::NotPrivate);
     }
-    if found.mode() & 0o077 != 0 {
-        fs::set_permissions(path, Permissions::from_mode(0o700))?;
-        // Looked at again: what was closed is what was looked at.
-        let closed = fs::symlink_metadata(path)?;
-        if !closed.is_dir() || closed.ino() != found.ino() || closed.mode() & 0o077 != 0 {
-            return Err(DirectoryRefused::NotPrivate);
-        }
+    if found.mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    let writable = found.mode() & WRITABLE_BY_OTHERS != 0;
+    // Refused before anything is changed: a refused directory stays as it
+    // was, so that the next start refuses it as well.
+    if writable && has_entries(path)? {
+        return Err(DirectoryRefused::OpenWithContents);
+    }
+    fs::set_permissions(path, Permissions::from_mode(0o700))?;
+    // Looked at again: what was closed is what was looked at.
+    let closed = fs::symlink_metadata(path)?;
+    if !closed.is_dir() || closed.ino() != found.ino() || closed.mode() & 0o077 != 0 {
+        return Err(DirectoryRefused::NotPrivate);
+    }
+    // Something put in it between the look and the closing: given back
+    // its old mode, so that it is not taken for private next time.
+    if writable && has_entries(path)? {
+        fs::set_permissions(path, Permissions::from_mode(found.mode() & 0o7777))?;
+        return Err(DirectoryRefused::OpenWithContents);
     }
     Ok(())
+}
+
+/// Whether the directory has any entry (`.` and `..` are none).
+fn has_entries(path: &Path) -> io::Result<bool> {
+    Ok(fs::read_dir(path)?.next().transpose()?.is_some())
 }
 
 /// The directory of the short-lived files of logins: this user's alone
@@ -836,7 +867,9 @@ impl RuntimeDir {
             return Err(KeyError::UnsafePath);
         }
         own_directory(path).map_err(|refused| match refused {
-            DirectoryRefused::NotPrivate => KeyError::NotPrivate,
+            DirectoryRefused::NotPrivate | DirectoryRefused::OpenWithContents => {
+                KeyError::NotPrivate
+            }
             DirectoryRefused::Io(error) => error.into(),
         })?;
         Ok(Self {
@@ -1058,6 +1091,48 @@ mod tests {
             let mode_now = fs::symlink_metadata(&path).unwrap().mode() & 0o777;
             assert_eq!(mode_now, 0o700, "{mode:o}");
         }
+    }
+
+    #[test]
+    fn a_private_directory_others_could_write_in_is_refused_if_something_is_in_it() {
+        // Finding L5 of the second review: the old check closed such a
+        // directory and used it with what was in it, a socket put there by
+        // someone else included. Now it is refused and left as it was, so
+        // that the next look refuses it as well.
+        let base = tempfile::tempdir().unwrap();
+        for mode in [0o777, 0o1777, 0o770, 0o730, 0o703] {
+            let path = base.path().join(format!("planted-{mode:o}"));
+            fs::create_dir(&path).unwrap();
+            let planted = std::os::unix::net::UnixListener::bind(path.join("master.sock")).unwrap();
+            fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+            for _ in 0..2 {
+                assert!(
+                    matches!(
+                        own_directory(&path),
+                        Err(DirectoryRefused::OpenWithContents)
+                    ),
+                    "{mode:o}"
+                );
+                let mode_now = fs::symlink_metadata(&path).unwrap().mode() & 0o7777;
+                assert_eq!(mode_now, mode, "{mode:o}");
+            }
+            assert!(path.join("master.sock").exists());
+            drop(planted);
+        }
+        // Open to others for reading only: nobody else could put anything
+        // in it, so it is closed and used with what is in it.
+        let path = base.path().join("readable");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("kept"), b"").unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o755)).unwrap();
+        own_directory(&path).expect("closed, not refused");
+        assert_eq!(fs::symlink_metadata(&path).unwrap().mode() & 0o777, 0o700);
+        // Writable by others but empty: closed and used.
+        let path = base.path().join("empty");
+        fs::create_dir(&path).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o777)).unwrap();
+        own_directory(&path).expect("closed, not refused");
+        assert_eq!(fs::symlink_metadata(&path).unwrap().mode() & 0o777, 0o700);
     }
 
     #[test]

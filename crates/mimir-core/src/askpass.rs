@@ -60,6 +60,7 @@ use zeroize::Zeroizing;
 
 use crate::access_server::remove_socket;
 use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, LOGIN, LOGIN_CLIENT};
+use crate::harden::Hardened;
 use crate::hook_server::{now_ms, HookError, ACCEPT_PAUSE};
 use crate::secrets::{SecretError, SecretId, SecretSource, Vault, VaultState};
 
@@ -972,12 +973,17 @@ pub fn ask_core(socket: &Path, token: &str, asked: &str, patience: Duration) -> 
     }
 }
 
+/// The code the helper ends with when it gives nothing.
+pub const NOTHING_GIVEN: u8 = 1;
+
 /// If `ssh` started this process as its helper (the token is in its
 /// environment), does what the helper does and gives the code to end with;
-/// the process does nothing else. `None` for any other start.
-pub fn helper_if_asked() -> Option<u8> {
+/// the process does nothing else. `None` for any other start. `hardened`
+/// is what [`crate::harden::harden`] did at the start of the program.
+pub fn helper_if_asked(hardened: Hardened) -> Option<u8> {
     let token = std::env::var_os(TOKEN_VARIABLE)?;
-    Some(help(
+    Some(helper(
+        hardened,
         &token,
         std::env::var_os(SOCKET_VARIABLE),
         std::env::args_os().nth(1).unwrap_or_default(),
@@ -985,19 +991,46 @@ pub fn helper_if_asked() -> Option<u8> {
     ))
 }
 
-/// The helper: the core first, then the user in the pane. 0 with an answer
-/// on the standard output, 1 without one.
-fn help(token: &OsStr, socket: Option<OsString>, asked: OsString, hint: Option<OsString>) -> u8 {
-    // Nothing of a secret in a core dump, and no other process of the user
-    // reads this one's memory.
-    let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
-    let _ = rustix::process::setrlimit(
+/// The helper with what it was started with. A helper whose memory other
+/// processes of the user could read, or that could leave a core dump,
+/// holds no secret (finding L6 of the second review): it asks neither the
+/// core nor the user, shows nothing, and ends with [`NOTHING_GIVEN`]; the
+/// login then fails instead of going on unprotected.
+pub fn helper(
+    hardened: Hardened,
+    token: &OsStr,
+    socket: Option<OsString>,
+    asked: OsString,
+    hint: Option<OsString>,
+) -> u8 {
+    if !hardened.is_whole() || !harden_helper() {
+        return NOTHING_GIVEN;
+    }
+    help(token, socket, asked, hint)
+}
+
+/// Nothing of a secret in a core dump, and no other process of the user
+/// reads this one's memory: on top of what the program did at its start,
+/// the hard limit for core files goes to 0 as well, since the helper starts
+/// nothing. Whether both held.
+fn harden_helper() -> bool {
+    let not_dumpable =
+        rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+            .is_ok();
+    let no_core_file = rustix::process::setrlimit(
         rustix::process::Resource::Core,
         rustix::process::Rlimit {
             current: Some(0),
             maximum: Some(0),
         },
-    );
+    )
+    .is_ok();
+    not_dumpable && no_core_file && crate::harden::is_not_dumpable()
+}
+
+/// The helper, hardened: the core first, then the user in the pane. 0
+/// with an answer on the standard output, 1 without one.
+fn help(token: &OsStr, socket: Option<OsString>, asked: OsString, hint: Option<OsString>) -> u8 {
     let asked = asked.as_bytes();
     match hint.as_deref().and_then(OsStr::to_str) {
         // A notice: shown, nothing to answer.

@@ -5761,7 +5761,7 @@ fn the_keys_do_not_scroll_while_a_field_of_a_form_has_the_keyboard(cx: &mut Test
 // What the forms paint.
 
 /// Everything the page can show that has a name, in every state and form.
-const NAMED: [&str; 66] = [
+const NAMED: [&str; 67] = [
     "vault-state",
     "vault-done",
     "vault-intro",
@@ -5823,6 +5823,7 @@ const NAMED: [&str; 66] = [
     "vault-pin-kept-nowhere",
     "vault-proof-pin-kept-nowhere",
     "vault-remove-question",
+    "vault-old-copies",
     "vault-delete-loses",
     "vault-delete-name",
     "vault-delete-name-field",
@@ -7168,4 +7169,60 @@ fn a_master_password_that_was_not_tried_is_said_in_plain_words(cx: &mut TestAppC
     );
     // Said once: not again under the field beside the refusal.
     assert!(!shown(cx, "vault-master-wait"));
+}
+
+#[gpui::test]
+fn a_directory_of_the_vault_mimir_does_not_use_is_said_as_such(cx: &mut TestAppContext) {
+    // Finding L7 of the second review: a vault directory that is a link,
+    // and a file system without hard links, were "that did not work".
+    let (page, cx, events) = open(cx, locked_with(vec![master_way(), desk_key()], Some(READY)));
+    type_into(cx, "vault-master", MASTER);
+    click(cx, "vault-unlock");
+    let refusals = match events.borrow().as_slice() {
+        [event @ VaultPageEvent::UnlockRequested(_)] => event.refusals(),
+        other => panic!("{other:?}"),
+    };
+    for (code, refusal, key) in [
+        (
+            ErrorCode::VaultPlaceRefused,
+            VaultRefusal::PlaceRefused,
+            "vault.place_refused",
+        ),
+        (
+            ErrorCode::NoHardLinks,
+            VaultRefusal::NoHardLinks,
+            "vault.no_hard_links",
+        ),
+    ] {
+        assert_eq!(refusals.of(code), refusal);
+        refuse(&page, cx, refusal);
+        assert_eq!(problem(&page, cx), Some(mimir_ui::text(key, "en")));
+        assert!(shown(cx, "vault-problem"));
+        for locale in ["en", "de"] {
+            assert_ne!(
+                mimir_ui::text(key, locale),
+                mimir_ui::text("vault.failed", locale)
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_new_master_password_says_that_old_copies_still_open(cx: &mut TestAppContext) {
+    // Finding M5 of the second review: the page said an old copy of the
+    // vault then opens nothing that it keeps now. It does, with the old way
+    // in, for what it held then.
+    let (_page, cx, _events) = open(cx, locked_with(vec![master_way(), desk_key()], Some(READY)));
+    assert!(!shown(cx, "vault-old-copies"));
+    click(cx, "vault-change-password");
+    assert!(shown(cx, "vault-form-change") && shown(cx, "vault-old-copies"));
+    for locale in ["en", "de"] {
+        let explained = mimir_ui::text("vault.new_key_explained", locale);
+        let old_copies = mimir_ui::text("vault.old_copies", locale);
+        assert!(!explained.contains("nothing") && !explained.contains("nichts"));
+        assert!(
+            old_copies.contains("passwords") || old_copies.contains("Passwörter"),
+            "{locale}: {old_copies}"
+        );
+    }
 }

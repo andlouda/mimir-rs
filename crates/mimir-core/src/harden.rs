@@ -32,6 +32,16 @@ pub struct Hardened {
     pub no_core_file: bool,
 }
 
+impl Hardened {
+    /// Whether both held. The limit alone is not enough: a system that
+    /// hands core dumps to a program (`core_pattern` starting with `|`,
+    /// such as `systemd-coredump`) ignores it, and only the mark keeps the
+    /// kernel from making a dump at all.
+    pub fn is_whole(self) -> bool {
+        self.not_dumpable && self.no_core_file
+    }
+}
+
 /// Makes this process not dumpable and sets its soft limit for core files
 /// to 0; the hard limit stays, so that the limit of a child can be given
 /// back. Called on the first line of `main` in every mode of the program.

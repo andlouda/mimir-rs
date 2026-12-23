@@ -588,9 +588,35 @@ impl AuditLog {
         // Nobody else gets in, so nobody else reads the log or puts a file
         // in the place of one.
         if metadata.mode() & 0o077 != 0 {
+            // One others could write in is used only if it is empty:
+            // closing it stops what comes, not what is there (finding L5
+            // of the second review, as `ssh_keys::own_directory`). Refused
+            // before anything is changed, so that it stays refused.
+            let writable = metadata.mode() & 0o022 != 0;
+            let has_entries = || -> Result<bool, AuditOpenError> {
+                Ok(std::fs::read_dir(&directory)
+                    .map_err(failed)?
+                    .next()
+                    .transpose()
+                    .map_err(failed)?
+                    .is_some())
+            };
+            if writable && has_entries()? {
+                return Err(refused(
+                    "others could write in the directory and it is not empty",
+                ));
+            }
             handle
                 .set_permissions(Permissions::from_mode(0o700))
                 .map_err(failed)?;
+            if writable && has_entries()? {
+                handle
+                    .set_permissions(Permissions::from_mode(metadata.mode() & 0o7777))
+                    .map_err(failed)?;
+                return Err(refused(
+                    "others could write in the directory and it is not empty",
+                ));
+            }
         }
         let log = Self {
             limits: Limits {

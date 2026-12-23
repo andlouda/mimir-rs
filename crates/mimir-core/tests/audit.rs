@@ -612,6 +612,27 @@ fn a_directory_that_was_open_to_others_is_closed_to_them() {
 }
 
 #[test]
+fn a_directory_others_could_write_in_is_refused_if_something_is_in_it() {
+    // Finding L5 of the second review: the old log closed such a directory
+    // and read what someone else may have put in it as its own entries.
+    let outer = outer();
+    std::fs::write(outer.path().join(CURRENT), done_line(START)).unwrap();
+    std::fs::set_permissions(outer.path(), Permissions::from_mode(0o777)).unwrap();
+
+    for _ in 0..2 {
+        let result = AuditLog::open(outer.path());
+        assert!(
+            matches!(result, Err(AuditOpenError::Refused { .. })),
+            "{:?}",
+            result.err()
+        );
+        // Left as it was, so that it is refused again.
+        assert_eq!(mode(outer.path()), 0o777);
+    }
+    std::fs::set_permissions(outer.path(), Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
 fn a_log_that_was_open_to_others_is_closed_to_them() {
     let outer = outer();
     let current = outer.path().join(CURRENT);

@@ -510,6 +510,17 @@ pub enum SecretError {
     /// in is not held by this.
     #[error("too many wrong master passwords: try again in {seconds} s")]
     TryLater { seconds: u64 },
+    /// The directory of the vault is a link (also one to a directory), no
+    /// directory, another user's, or others could write in it and
+    /// something is in it ([`crate::ssh_keys::own_directory`]). Nothing
+    /// was read from it or written to it.
+    #[error("the directory of the vault is a link, not a directory, another user's, or was open to others")]
+    PlaceRefused,
+    /// The file system of the vault makes no hard links: a new key keeps
+    /// the old head by a hard link until the new one is read back, and
+    /// does not go on without that. The vault stays as it was.
+    #[error("the file system of the vault has no hard links")]
+    NoHardLinks,
 }
 
 impl From<io::Error> for SecretError {
@@ -1247,15 +1258,22 @@ impl Vault {
 
     /// The directory of the vault, checked: it belongs to the user who
     /// runs Mimir, is no link, and is for its owner alone (a mode that
-    /// lets others in is closed). The same check as the store's
-    /// ([`crate::store::own_directory`]). A directory that is not there is
+    /// lets others in is closed; one others could write in is refused if
+    /// something is in it). The same check as the store's
+    /// ([`crate::ssh_keys::own_directory`]). A directory that is not there is
     /// made only if `make`; otherwise there is nothing to check.
     fn check_directory(&self, make: bool) -> Result<(), SecretError> {
         if !make && fs::symlink_metadata(&self.directory).is_err() {
             return Ok(());
         }
-        crate::store::own_directory(&self.directory, true)?;
-        Ok(())
+        // What `store::own_directory` does where a link is refused, with
+        // the refusal kept apart from a failure of the system, so that the
+        // page can say why (finding L7 of the second review).
+        crate::ssh_keys::own_directory(&self.directory).map_err(|refused| match refused {
+            crate::ssh_keys::DirectoryRefused::Io(error) => SecretError::from(error),
+            crate::ssh_keys::DirectoryRefused::NotPrivate
+            | crate::ssh_keys::DirectoryRefused::OpenWithContents => SecretError::PlaceRefused,
+        })
     }
 
     /// Which format the vault on disk has.
@@ -2585,7 +2603,7 @@ impl Vault {
         let backup = self
             .head_file()
             .with_extension(format!("{}.old", hex(&random::<8>()?)));
-        fs::hard_link(self.head_file(), &backup)?;
+        fs::hard_link(self.head_file(), &backup).map_err(hard_link_refusal)?;
         made.backup = Some(backup.clone());
         sync_directory(&self.directory)?;
         self.step()?;
@@ -3761,6 +3779,22 @@ fn private_directory(directory: &Path) -> Result<(), SecretError> {
         .mode(0o700)
         .create(directory)?;
     Ok(())
+}
+
+/// Why a hard link in the directory of the vault was not made: a file
+/// system that makes none (`EPERM` on FAT and others, `EOPNOTSUPP`,
+/// `ENOSYS`) is said as such (finding L7 of the second review); anything
+/// else is a failure of the system. The head linked is the user's own, so
+/// `EPERM` is not the kernel's guard against links to others' files.
+fn hard_link_refusal(error: io::Error) -> SecretError {
+    use rustix::io::Errno;
+    let no_links = [Errno::PERM, Errno::OPNOTSUPP, Errno::NOSYS];
+    match error.raw_os_error() {
+        Some(code) if no_links.iter().any(|errno| errno.raw_os_error() == code) => {
+            SecretError::NoHardLinks
+        }
+        _ => SecretError::from(error),
+    }
 }
 
 /// Tells a directory to keep what was done to the names in it, so that it

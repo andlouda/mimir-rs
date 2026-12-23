@@ -82,8 +82,8 @@ fn main() -> ExitCode {
     let hardened = mimir_core::harden::harden();
     // Started by `ssh` as its password helper (the token of a login is in
     // the environment): that and nothing else, before anything is read or
-    // opened.
-    if let Some(code) = mimir_core::askpass::helper_if_asked() {
+    // opened. Where the hardening did not hold, the helper gives nothing.
+    if let Some(code) = mimir_core::askpass::helper_if_asked(hardened) {
         return ExitCode::from(code);
     }
     let variable = |name: &str| std::env::var(name).ok();
@@ -109,7 +109,7 @@ fn main() -> ExitCode {
 
     // What the user has to be told once the window is there.
     let mut notices: Vec<String> = Vec::new();
-    if !hardened.not_dumpable || !hardened.no_core_file {
+    if !hardened.is_whole() {
         notices.push(t!("notice.not_hardened").into_owned());
     }
     // Every place this run keeps something, worked out once: the settings,

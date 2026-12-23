@@ -1298,6 +1298,11 @@ fn the_requests_about_the_vault_and_their_answers() {
     }
     assert_eq!(as_json(&ErrorCode::Locked), json!("locked"));
     assert_eq!(as_json(&ErrorCode::WrongSecret), json!("wrong_secret"));
+    assert_eq!(
+        as_json(&ErrorCode::VaultPlaceRefused),
+        json!("vault_place_refused")
+    );
+    assert_eq!(as_json(&ErrorCode::NoHardLinks), json!("no_hard_links"));
     // A request with a secret is read back as it was sent.
     let sent = Request::StoreSecret {
         profile: "0123456789abcdef0123456789abcdef".to_owned(),

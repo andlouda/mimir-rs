@@ -229,6 +229,22 @@ fn a_directory_that_was_open_to_others_is_closed_to_them() {
 }
 
 #[test]
+fn a_directory_others_could_write_in_is_refused_if_something_is_in_it() {
+    // Finding L5 of the second review: the old check closed it and took
+    // what someone else may have put in it for entries of its own.
+    let outer = tempfile::tempdir().unwrap();
+    std::fs::write(outer.path().join("planted"), b"").unwrap();
+    std::fs::set_permissions(outer.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+
+    assert!(matches!(
+        Store::open(outer.path()),
+        Err(StoreError::Io { .. })
+    ));
+    assert_eq!(mode(outer.path()), 0o777);
+    std::fs::set_permissions(outer.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
 fn a_file_in_place_of_the_directory_is_an_error() {
     let outer = tempfile::tempdir().unwrap();
     let path = outer.path().join("store");

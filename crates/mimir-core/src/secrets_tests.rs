@@ -935,12 +935,14 @@ fn the_directory_of_the_vault_is_its_owners_alone_and_no_link() {
     let link = place.path().join("vault");
     std::fs::create_dir(&real).unwrap();
     symlink(&real, &link).unwrap();
-    // A link in the place of the vault: nothing is made, nothing is read.
+    // A link in the place of the vault: nothing is made, nothing is read,
+    // and the refusal says so instead of a failure of the system (finding
+    // L7 of the second review; it was `SecretError::Io` before).
     let linked = Vault::open(&link);
-    assert!(matches!(
+    assert_eq!(
         linked.set_up(&secret(MASTER)),
-        Err(SecretError::Io(_))
-    ));
+        Err(SecretError::PlaceRefused)
+    );
     assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0);
 
     // A directory open to others is closed to them before it is used.
@@ -955,8 +957,28 @@ fn the_directory_of_the_vault_is_its_owners_alone_and_no_link() {
     // A link where the vault was found before.
     std::fs::rename(&directory, real.join("moved")).unwrap();
     symlink(real.join("moved"), &directory).unwrap();
-    assert!(matches!(vault.ways(), Err(SecretError::Io(_))));
-    assert!(matches!(vault.kept(), Err(SecretError::Io(_))));
+    assert_eq!(vault.ways().map(|_| ()), Err(SecretError::PlaceRefused));
+    assert_eq!(vault.kept().map(|_| ()), Err(SecretError::PlaceRefused));
+}
+
+#[test]
+fn a_file_system_without_hard_links_is_said_as_such() {
+    // Finding L7 of the second review: a new key keeps the old head by a
+    // hard link, and a file system that makes none (FAT answers `EPERM`)
+    // was a bare failure of the system. No such file system can be made
+    // here without `sudo`, so the reading of the answer is tested.
+    for errno in [
+        rustix::io::Errno::PERM,
+        rustix::io::Errno::OPNOTSUPP,
+        rustix::io::Errno::NOSYS,
+    ] {
+        let error = std::io::Error::from_raw_os_error(errno.raw_os_error());
+        assert_eq!(hard_link_refusal(error), SecretError::NoHardLinks);
+    }
+    for errno in [rustix::io::Errno::NOSPC, rustix::io::Errno::ACCESS] {
+        let error = std::io::Error::from_raw_os_error(errno.raw_os_error());
+        assert!(matches!(hard_link_refusal(error), SecretError::Io(_)));
+    }
 }
 
 // The lock (`docs/SPEC.md`, "Selbstsperre des Tresors").

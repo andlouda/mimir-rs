@@ -535,6 +535,13 @@ pub enum VaultRefusal {
     /// Too many wrong master passwords in a row: the master password was
     /// not tried. How long until the next try is in [`VaultLocking`].
     TryLater,
+    /// The directory of the vault is a link, no directory, another
+    /// user's, or was open to others with something in it: nothing was
+    /// read or written there.
+    PlaceRefused,
+    /// The file system of the vault makes no hard links, which a new key
+    /// needs: nothing was changed.
+    NoHardLinks,
 }
 
 /// What an export file holds against the open vault, by the names of its
@@ -781,6 +788,8 @@ impl Refusals {
             ErrorCode::MasterNeeded => VaultRefusal::MasterNeeded,
             ErrorCode::Inconsistent => VaultRefusal::Inconsistent,
             ErrorCode::TryLater => VaultRefusal::TryLater,
+            ErrorCode::VaultPlaceRefused => VaultRefusal::PlaceRefused,
+            ErrorCode::NoHardLinks => VaultRefusal::NoHardLinks,
             // Whatever else the core says: it did not work, and the page
             // says no more than that.
             _ => VaultRefusal::Failed,
@@ -1262,6 +1271,10 @@ enum Problem {
     Inconsistent,
     /// Too many wrong master passwords: the next try waits.
     TryLater,
+    /// The core does not use the directory of the vault.
+    PlaceRefused,
+    /// The file system of the vault makes no hard links.
+    NoHardLinks,
 }
 
 /// Where a problem is said. A problem whose place the frame does not show
@@ -2439,6 +2452,8 @@ impl VaultPage {
                 VaultRefusal::MasterNeeded => Problem::MasterNeeded,
                 VaultRefusal::Inconsistent => Problem::Inconsistent,
                 VaultRefusal::TryLater => Problem::TryLater,
+                VaultRefusal::PlaceRefused => Problem::PlaceRefused,
+                VaultRefusal::NoHardLinks => Problem::NoHardLinks,
             }),
         }
     }
@@ -2514,6 +2529,8 @@ impl VaultPage {
             Problem::MasterNeeded => t!("vault.master_needed").into_owned(),
             Problem::Inconsistent => t!("vault.inconsistent").into_owned(),
             Problem::TryLater => self.try_later_text(),
+            Problem::PlaceRefused => t!("vault.place_refused").into_owned(),
+            Problem::NoHardLinks => t!("vault.no_hard_links").into_owned(),
         }
     }
 
@@ -2588,8 +2605,9 @@ impl VaultPage {
             }
             Problem::PassphraseDiffer => Place::Field(Stop::PassphraseAgain),
             // What the core refused without a reason is about no field:
-            // the page does not know that what was typed is at fault.
-            Problem::Failed => return None,
+            // the page does not know that what was typed is at fault. Nor
+            // is the place of the vault on disk.
+            Problem::Failed | Problem::PlaceRefused | Problem::NoHardLinks => return None,
         };
         Some(place)
     }
@@ -4376,6 +4394,7 @@ impl VaultPage {
             .child(question);
         let row = form_row(None, value_column().child(question), false);
         self.push(blocks, row.mt(m(PAD)));
+        self.old_copies_block(blocks);
 
         let form = Form::RemoveWay {
             way: way.to_owned(),
@@ -4450,6 +4469,7 @@ impl VaultPage {
             problem,
             PAD_SMALL,
         );
+        self.old_copies_block(blocks);
         // A new key of the vault needs every hardware key once more: until
         // each has answered there is no action that would be refused.
         let answered = self.waiting_block(blocks, &Form::ChangePassword);
@@ -4469,6 +4489,14 @@ impl VaultPage {
             marked,
         };
         self.form_ends(blocks, ends, window, cx);
+    }
+
+    /// What a new master password or a way in less does not do (finding
+    /// M5 of the second review): a copy of the vault from before still
+    /// opens with the old way in. Said where either is asked for.
+    fn old_copies_block(&mut self, blocks: &mut Vec<AnyElement>) {
+        let sentence = form_sentence("vault-old-copies", t!("vault.old_copies").into_owned());
+        self.push(blocks, sentence.mt(m(PAD)));
     }
 
     /// Where the request of a form makes a new key of the vault and some

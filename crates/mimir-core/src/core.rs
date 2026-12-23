@@ -4603,6 +4603,8 @@ fn vault_refusal(failure: SecretError) -> Response {
         SecretError::MasterNeeded => ErrorCode::MasterNeeded,
         SecretError::Inconsistent => ErrorCode::Inconsistent,
         SecretError::TryLater { .. } => ErrorCode::TryLater,
+        SecretError::PlaceRefused => ErrorCode::VaultPlaceRefused,
+        SecretError::NoHardLinks => ErrorCode::NoHardLinks,
         SecretError::KeyringLocked => ErrorCode::Locked,
         SecretError::Damaged
         | SecretError::Io(_)

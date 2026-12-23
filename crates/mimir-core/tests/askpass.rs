@@ -19,6 +19,7 @@ use mimir_core::askpass::{
     self, AskpassListener, AskpassServer, Asks, Hop, Recognised, Reply, Ticket,
 };
 use mimir_core::audit::{AuditLog, ReadEntry, ReadOutcome};
+use mimir_core::harden::Hardened;
 use mimir_core::hook_server::HookError;
 use mimir_core::secrets::{Secret, SecretSource, Vault};
 use mimir_proto::{Event, PaneId, SecretSlot};
@@ -645,6 +646,49 @@ async fn the_secret_is_in_no_file_no_log_and_no_printed_form() {
     // Two logins never share a token.
     let other = setup.ticket(vec![password_hop()]);
     assert_ne!(other.token(), ticket.token());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helper_whose_memory_is_not_shielded_asks_nobody_and_gives_nothing() {
+    // Finding L6 of the second review: the helper went on when the
+    // program could not make itself unreadable or stop its core dumps,
+    // and asked the core for the secret all the same. Now it asks neither
+    // the core nor the pane: the core logs nothing and the secret is still
+    // there for the token, as it would be for a helper that is shielded.
+    let setup = setup(true, PATIENCE);
+    let ticket = setup.ticket(vec![password_hop()]);
+    for hardened in [
+        Hardened {
+            not_dumpable: false,
+            no_core_file: true,
+        },
+        Hardened {
+            not_dumpable: true,
+            no_core_file: false,
+        },
+        Hardened {
+            not_dumpable: false,
+            no_core_file: false,
+        },
+    ] {
+        for hint in [
+            None,
+            Some(OsString::from("confirm")),
+            Some(OsString::from("none")),
+        ] {
+            let code = askpass::helper(
+                hardened,
+                OsString::from(ticket.token()).as_os_str(),
+                Some(setup.socket().into_os_string()),
+                OsString::from(DEV_ASKED),
+                hint,
+            );
+            assert_eq!(code, askpass::NOTHING_GIVEN, "{hardened:?}");
+        }
+    }
+    assert!(setup.logged().is_empty(), "{:?}", setup.logged());
+    let first = ask(&setup, ticket.token(), DEV_ASKED).await;
+    assert_eq!(secret_of(&first).as_deref(), Some(PASSWORD));
 }
 
 #[test]
