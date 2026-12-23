@@ -955,6 +955,15 @@ struct SessionPlace {
     session: String,
 }
 
+impl SessionPlace {
+    /// `None` for a name Mimir gives no session: it could not be read back.
+    fn sound(profile: Option<String>, session: String) -> Option<Self> {
+        let sound = profile.as_deref().is_none_or(is_profile_id)
+            && crate::tmux::check_session(&session).is_ok();
+        sound.then_some(Self { profile, session })
+    }
+}
+
 /// What an entry of kind [`PANE_LEVEL_KIND`] holds. No secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct LevelValue {
@@ -1721,6 +1730,8 @@ enum Taken {
     Developer { on: bool, ssh: bool },
     /// The rule with this id allows nothing.
     Rule(String),
+    /// This pane has at most this level.
+    Level(u64, Level),
 }
 
 impl State {
@@ -1762,6 +1773,15 @@ pub enum UserChange {
     SimpleCommands { pane: u64, site: PaneSite, on: bool },
     /// [`Gate::set_developer`]
     Developer(DeveloperMode),
+    /// [`Gate::set_pane_level`]
+    PaneLevel { pane: u64, highest: Level },
+    /// [`Gate::set_pane_place`]: no change of the user's, but what the
+    /// highest level of a pane is kept for.
+    PanePlace {
+        pane: u64,
+        profile: Option<String>,
+        session: String,
+    },
     /// [`Gate::remove_rule`]
     RuleRemoved(String),
     /// [`Gate::forget_pane`]
@@ -1999,6 +2019,23 @@ impl Gate {
                 on: !mode.on,
                 ssh: !mode.ssh,
             }),
+            // Where it raises the level nothing is taken: of this one and
+            // what is written the lower holds.
+            UserChange::PaneLevel { pane, highest } => Some(Taken::Level(*pane, *highest)),
+            // Known from now on, before the next call: what is kept for
+            // the session holds for the pane.
+            UserChange::PanePlace {
+                pane,
+                profile,
+                session,
+            } => {
+                if let Some(place) = SessionPlace::sound(profile.clone(), session.clone()) {
+                    if !state.closed.contains(pane) {
+                        state.places.insert(*pane, place);
+                    }
+                }
+                None
+            }
             UserChange::RuleRemoved(id) => Some(Taken::Rule(id.clone())),
             UserChange::PaneForgotten(pane) => {
                 dropped = Self::forget_in(&mut state, *pane);
@@ -2041,6 +2078,25 @@ impl Gate {
                 self.set_simple_commands(pane, site, on)
             }
             UserChange::Developer(mode) => self.set_developer(mode),
+            UserChange::PaneLevel { pane, highest } => {
+                // Its own word is not in the way of what it is compared
+                // with: whether it raises the level is what is written.
+                if let Some(number) = begun.taken {
+                    let lowers = highest < self.level_as_written(pane);
+                    if !lowers {
+                        self.state().taken.remove(&number);
+                    }
+                }
+                self.set_pane_level(pane, highest)
+            }
+            UserChange::PanePlace {
+                pane,
+                profile,
+                session,
+            } => {
+                self.set_pane_place(pane, profile, session);
+                true
+            }
             UserChange::RuleRemoved(id) => self.remove_rule(&id),
             UserChange::PaneForgotten(pane) => {
                 if begun.dropped {
@@ -2455,13 +2511,9 @@ impl Gate {
     ///
     /// Only the window calls this, before the pane is reported to anybody.
     pub fn set_pane_place(&self, pane: u64, profile: Option<String>, session: String) {
-        // A name Mimir gives no session could not be read back.
-        let sound = profile.as_deref().is_none_or(is_profile_id)
-            && crate::tmux::check_session(&session).is_ok();
-        if !sound {
+        let Some(place) = SessionPlace::sound(profile, session) else {
             return;
-        }
-        let place = SessionPlace { profile, session };
+        };
         let _turn = self.switching();
         let (early, store) = {
             let mut state = self.state();
@@ -2488,7 +2540,29 @@ impl Gate {
     /// The panes with a highest level of their own that is lower than
     /// [`Level::Run`], as it holds right now. Every other pane has what the
     /// switches of the levels say; so has none of these more than that.
+    ///
+    /// A level the user has just lowered holds, also while that is not
+    /// written down yet ([`Gate::begin`]).
     pub fn pane_levels(&self) -> BTreeMap<u64, Level> {
+        let mut levels = self.pane_levels_as_written();
+        for taken in self.state().taken.values() {
+            if let Taken::Level(pane, highest) = taken {
+                let level = levels.entry(*pane).or_insert(*highest);
+                *level = (*level).min(*highest);
+            }
+        }
+        levels.retain(|_, level| *level < Level::Run);
+        levels
+    }
+
+    fn level_as_written(&self, pane: u64) -> Level {
+        self.pane_levels_as_written()
+            .get(&pane)
+            .copied()
+            .unwrap_or(Level::Run)
+    }
+
+    fn pane_levels_as_written(&self) -> BTreeMap<u64, Level> {
         let (mut levels, places, sessions, store) = {
             let state = self.state();
             (
@@ -2533,7 +2607,7 @@ impl Gate {
     /// changes, and none is raised without its entry in the log.
     pub fn set_pane_level(&self, pane: u64, highest: Level) -> bool {
         let _turn = self.switching();
-        let before = self.pane_level(pane);
+        let before = self.level_as_written(pane);
         let raises = highest > before;
         if raises && self.rights_wait_for_vault() {
             return false;
@@ -2578,7 +2652,7 @@ impl Gate {
                 state.own_levels.insert(pane, highest);
             }
         }
-        let now = self.pane_level(pane);
+        let now = self.level_as_written(pane);
         // What holds is what the log says last.
         let unsaid = if raises {
             now != highest

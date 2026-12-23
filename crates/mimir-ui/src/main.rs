@@ -1448,7 +1448,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // decides, keeps and logs it, and the page
                                 // shows what holds afterwards.
                                 AiPageEvent::PaneLevelChosen(pane, highest) => {
-                                    access.gate.set_pane_level(*pane, *highest);
+                                    let change = UserChange::PaneLevel {
+                                        pane: *pane,
+                                        highest: *highest,
+                                    };
+                                    gate_work.change(&access.gate, change, shows_it());
                                 }
                                 // Kept and logged by the gate; it holds
                                 // from the next check on.
@@ -1557,9 +1561,12 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                         session,
                     } => {
                         if let Some(access) = &access {
-                            access
-                                .gate
-                                .set_pane_place(pane.0, profile.clone(), session.clone());
+                            let change = UserChange::PanePlace {
+                                pane: pane.0,
+                                profile: profile.clone(),
+                                session: session.clone(),
+                            };
+                            gate_work.change(&access.gate, change, || {});
                         }
                     }
                     // The switch of a pane is kept for its very session:

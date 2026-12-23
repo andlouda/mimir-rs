@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use mimir_core::access::{
     AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, Offer, PaneSession, Refusal,
-    Reply, Role, SealedBefore, SealedKind, Service, Verdict, PANE_LEVEL_KIND,
+    Reply, Role, SealedBefore, SealedKind, Service, UserChange, Verdict, PANE_LEVEL_KIND,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::seal::{MemorySeals, Seals};
@@ -635,6 +635,38 @@ async fn a_pane_without_a_known_session_has_its_level_for_this_run_and_then_for_
     // A closed pane takes nothing any more.
     setup.gate.forget_pane(1);
     assert!(!setup.gate.set_pane_level(1, Level::Read));
+}
+
+/// Finding S6: the window only begins a change, and another thread writes
+/// it. A level that is lowered, and the session a pane shows, hold from the
+/// beginning; one that is raised only once it is written.
+#[tokio::test]
+async fn a_level_that_is_lowered_holds_before_it_is_written_and_a_raised_one_after() {
+    let setup = setup();
+    setup.shows(1, "work");
+    let level = |highest| UserChange::PaneLevel { pane: 1, highest };
+
+    let lowered = setup.gate.begin(level(Level::Read));
+    assert_eq!(setup.gate.pane_level(1), Level::Read);
+    assert!(setup.kept().is_empty(), "nothing is written yet");
+    assert!(setup.gate.finish(lowered));
+    assert_eq!(setup.kept().len(), 1);
+    assert_eq!(setup.gate.pane_level(1), Level::Read);
+
+    let raised = setup.gate.begin(level(Level::Write));
+    assert_eq!(setup.gate.pane_level(1), Level::Read);
+    assert!(setup.gate.finish(raised));
+    assert_eq!(setup.gate.pane_level(1), Level::Write);
+
+    // Another pane comes to show the session: its level is known at once.
+    let shown = setup.gate.begin(UserChange::PanePlace {
+        pane: 2,
+        profile: None,
+        session: "work".to_owned(),
+    });
+    assert_eq!(setup.gate.pane_level(2), Level::Write);
+    assert!(setup.gate.finish(shown));
+    assert_eq!(setup.gate.pane_level(2), Level::Write);
 }
 
 #[tokio::test]
