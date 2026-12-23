@@ -1259,14 +1259,20 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // the marker that a vault existed (finding H5 of the third review), one
     // with the entries that wait for a confirmation (finding N6 of the
     // fourth), one with the kept switches of panes and one with their
-    // highest levels (owner's decision D7).
-    assert_eq!(PlaceKind::ALL.len(), 38);
+    // highest levels (owner's decision D7). One came with the installation
+    // per user of 23 December 2026.
+    assert_eq!(PlaceKind::ALL.len(), 39);
     let levels = place(PlaceKind::PaneLevels, "/d/mimir-rs/pane_level");
     assert!(levels.holds(Path::new("/d/mimir-rs/pane_level/ab.json")));
     assert!(!levels.holds(Path::new("/d/mimir-rs/pane_switch/ab.json")));
     let switches = place(PlaceKind::PaneSwitches, "/d/mimir-rs/pane_switch");
     assert!(switches.holds(Path::new("/d/mimir-rs/pane_switch/ab.json")));
     assert!(!switches.holds(Path::new("/d/mimir-rs/pane_name/ab.json")));
+    // What the installer keeps: the manifest and the version before.
+    let installation = place(PlaceKind::Installation, "/d/mimir-rs-install");
+    assert!(installation.holds(Path::new("/d/mimir-rs-install/manifest.json")));
+    assert!(installation.holds(Path::new("/d/mimir-rs-install/previous/content/ab")));
+    assert!(!installation.holds(Path::new("/d/mimir-rs/manifest.json")));
 }
 
 #[test]
@@ -1350,6 +1356,16 @@ fn the_places_come_from_the_environment_and_the_data_directory_is_no_place_of_it
         None,
         &places,
         Path::new("/home/u/.local/share/mimir-rs/device")
+    ));
+    // The installation of this user is listed, and is no part of the data.
+    assert_eq!(
+        paths.installation.as_deref(),
+        Some(Path::new("/home/u/.local/share/mimir-rs-install"))
+    );
+    assert!(is_listed(
+        None,
+        &places,
+        Path::new("/home/u/.local/share/mimir-rs-install/manifest.json")
     ));
     // Without the services of a run, their places are not listed.
     let quiet = places::places(&paths, &Running::default());

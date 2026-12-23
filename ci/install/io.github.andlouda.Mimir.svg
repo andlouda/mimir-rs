@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The colours are those of crates/mimir-ui/src/theme.rs: SURFACE, LINE,
+     TEXT, TEXT_FAINT and WAITING. A prompt, and the lamp of an agent that
+     waits for the user. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Mimir</title>
+  <rect x="6" y="6" width="116" height="116" rx="22" fill="#151a22" stroke="#2b3340" stroke-width="4"/>
+  <path d="M32 42 L58 66 L32 90" fill="none" stroke="#d0d4dc" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M68 90 H96" fill="none" stroke="#5f6876" stroke-width="11" stroke-linecap="round"/>
+  <circle cx="92" cy="40" r="11" fill="#f2b14c"/>
+</svg>

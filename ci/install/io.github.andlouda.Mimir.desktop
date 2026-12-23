@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.1
+Name=Mimir
+GenericName=Terminal for coding agents
+GenericName[de]=Terminal für Coding-Agenten
+Comment=See what every coding agent does and which one waits for you
+Comment[de]=Sehen, was jeder Coding-Agent tut und welcher auf dich wartet
+Exec=@EXEC@
+Icon=io.github.andlouda.Mimir
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;ssh;agent;tmux;
+StartupWMClass=io.github.andlouda.Mimir

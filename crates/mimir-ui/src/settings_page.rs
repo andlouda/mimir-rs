@@ -30,6 +30,10 @@
 //! | Setting               Value                        | what is in none  |
 //! | Window is drawn       in software (processor)      | of the places    |
 //! | Settings file         /home/someone/.config/...    |                  |
+//! | Installed program -------------------------------- |                  |
+//! | Running program       is the installed one         |                  |
+//! | Commit                0123456789ab...              |                  |
+//! | ✓ Checksum fits       /home/someone/.local/bin/... |                  |
 //! | What Mimir keeps on this machine ----------------- |                  |
 //! | What                          Where                |                  |
 //! | The arrangement of the        /home/someone/...    |                  |
@@ -52,6 +56,10 @@
 //!   installation" has its values at the same edge.
 //! - **A path is never cut short.** It is set in the terminal's typeface
 //!   and in the colour of text, and takes another line where its cell ends.
+//! - **What was installed is compared.** Where the owner says where the
+//!   manifest of the installation is, the page has every installed file and
+//!   the running program compared with it, away from the interface, each
+//!   time it is opened. Until that is done it says so.
 //! - **What leaves the window is said.** The section about desktop notices
 //!   says when one is shown, what it holds, where it goes and what it
 //!   never holds. It is the program's own account of it (docs/SPEC.md,
@@ -80,10 +88,12 @@ use std::path::{Path, PathBuf};
 use gpui::{
     actions, div, prelude::*, rgb, App, Context, Div, EventEmitter, FocusHandle, Focusable,
     HighlightStyle, KeyBinding, MouseButton, ScrollHandle, SharedString, Stateful, StyledText,
-    Window,
+    Task, Window,
 };
+use mimir_core::installed::{self, FileState, Installed, RunningProgram, WhereToLook};
 use rust_i18n::t;
 
+use crate::ai_page::{utc_day, utc_time};
 use crate::page::{self, Tone};
 use crate::shortcuts::{self, Scope, Shortcut};
 use crate::startup::{Persistence, Rendering};
@@ -189,6 +199,9 @@ pub struct SettingsInfo {
     /// Where the entries of the user's own Mimir are, in an instance with a
     /// name: the page then offers to copy the SSH profiles from there.
     pub production: Option<PathBuf>,
+    /// Where the installation of this user is written down, and what of
+    /// this program to compare it with. The page looks there itself.
+    pub installation: Option<WhereToLook>,
 }
 
 /// A place where Mimir keeps something, and what it is.
@@ -248,6 +261,9 @@ pub enum PlaceKind {
     /// handle of a hardware key, a public key, the socket of Mimir's agent;
     /// there only while a login runs.
     SshKeyLogins,
+    /// What `ci/install-local.sh` keeps about the installation: the manifest
+    /// and the version before. Mimir only reads the manifest.
+    Installation,
     /// The vault: the secrets of profiles, each sealed in a file.
     Vault,
     /// Mimir's own settings file for Claude Code, with the hooks the user
@@ -325,7 +341,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 38] = [
+    pub const ALL: [PlaceKind; 39] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -364,6 +380,7 @@ impl PlaceKind {
         PlaceKind::NotTakenOver,
         PlaceKind::SshKeys,
         PlaceKind::SshKeyLogins,
+        PlaceKind::Installation,
     ];
 
     /// What of the disk a place of this kind stands for.
@@ -403,7 +420,10 @@ impl PlaceKind {
             | PlaceKind::HookLog
             | PlaceKind::LoginLog
             | PlaceKind::SshKeys => Reach::Inside,
-            PlaceKind::Vault | PlaceKind::Record | PlaceKind::SshKeyLogins => Reach::Below,
+            PlaceKind::Vault
+            | PlaceKind::Record
+            | PlaceKind::SshKeyLogins
+            | PlaceKind::Installation => Reach::Below,
             PlaceKind::HostHookSockets => Reach::Pattern,
         }
     }
@@ -497,6 +517,30 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::LoginLog => "settings.place_login_log",
         PlaceKind::HostHookSockets => "settings.place_host_hook_sockets",
         PlaceKind::NotTakenOver => "settings.place_not_taken_over",
+        PlaceKind::Installation => "settings.place_installation",
+    }
+}
+
+/// The key of the text that says what became of an installed file. It
+/// starts with a sign, so that it is told by shape and not by words alone.
+pub fn file_state_key(state: FileState) -> &'static str {
+    match state {
+        FileState::Fits => "settings.installed_file_fits",
+        FileState::Changed => "settings.installed_file_changed",
+        FileState::OtherRights => "settings.installed_file_other_rights",
+        FileState::Missing => "settings.installed_file_missing",
+        FileState::Unreadable => "settings.installed_file_unreadable",
+    }
+}
+
+/// The key of the text that says how the running program relates to the
+/// installed one.
+pub fn running_key(running: RunningProgram) -> &'static str {
+    match running {
+        RunningProgram::Installed => "settings.installed_is_running",
+        RunningProgram::OtherContent => "settings.installed_other_content",
+        RunningProgram::Elsewhere => "settings.installed_elsewhere",
+        RunningProgram::Unknown => "settings.installed_unknown",
     }
 }
 
@@ -541,6 +585,10 @@ pub struct SettingsPage {
     size_focus: FocusHandle,
     /// The keyboard on the button that copies the profiles.
     copy_focus: FocusHandle,
+    /// What was found of the installation; `None` while it is compared.
+    installed: Option<Installed>,
+    /// The comparison, while it runs. It ends with the page.
+    _looking: Option<Task<()>>,
     /// Where the main part is scrolled to. Held here and not by the
     /// element, so that the page is where the user left it when its owner
     /// shows it again.
@@ -552,15 +600,42 @@ impl EventEmitter<SettingsPageEvent> for SettingsPage {}
 
 impl SettingsPage {
     pub fn new(info: SettingsInfo, cx: &mut Context<Self>) -> Self {
-        Self {
+        let mut page = Self {
             info,
             text_size: TextSize::DEFAULT,
             text_size_kept: TextSizeKept::InFile,
             size_focus: cx.focus_handle(),
             copy_focus: cx.focus_handle(),
+            installed: None,
+            _looking: None,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
-        }
+        };
+        page.look_at_the_installation(cx);
+        page
+    }
+
+    /// What the page says of the installation; `None` while it is compared,
+    /// and where the owner did not say where to look.
+    pub fn installed(&self) -> Option<&Installed> {
+        self.installed.as_ref()
+    }
+
+    /// Has the installed files compared with their manifest, away from the
+    /// interface: that reads all of them.
+    fn look_at_the_installation(&mut self, cx: &mut Context<Self>) {
+        self.installed = None;
+        self._looking = self.info.installation.clone().map(|place| {
+            cx.spawn(async move |page, cx| {
+                let found = cx
+                    .background_spawn(async move { installed::look(&place) })
+                    .await;
+                let _ = page.update(cx, |page, cx| {
+                    page.installed = Some(found);
+                    cx.notify();
+                });
+            })
+        });
     }
 
     /// The text size the page shows as chosen.
@@ -753,7 +828,11 @@ impl SettingsPage {
     /// Replaces what the page says about this installation.
     pub fn set_info(&mut self, info: SettingsInfo, cx: &mut Context<Self>) {
         if self.info != info {
+            let elsewhere = self.info.installation != info.installation;
             self.info = info;
+            if elsewhere {
+                self.look_at_the_installation(cx);
+            }
             cx.notify();
         }
     }
@@ -819,6 +898,59 @@ impl SettingsPage {
             value_row(t!("settings.file").into_owned(), file, file_colour)
                 .debug_selector(|| "settings-file".into()),
         ]
+    }
+
+    /// The section about the installed program: whether it is the one that
+    /// runs, its commit and its time, and each installed file with whether
+    /// it is still as it was installed. Nothing if the owner did not say
+    /// where to look.
+    fn installed_program(&self) -> Vec<Div> {
+        if self.info.installation.is_none() {
+            return Vec::new();
+        }
+        let title = page::section(t!("settings.installed").into_owned())
+            .debug_selector(|| "settings-installed".into());
+        let state = |value: String, colour: u32| {
+            value_row(t!("settings.installed_running").into_owned(), value, colour)
+                .debug_selector(|| "settings-installed-state".into())
+        };
+        let found = match &self.installed {
+            None => {
+                let looking = t!("settings.installed_looking").into_owned();
+                return vec![title, state(looking, TEXT_FAINT)];
+            }
+            Some(Installed::Nothing) => {
+                let nothing = t!("settings.installed_nothing").into_owned();
+                return vec![title, state(nothing, TEXT_FAINT)];
+            }
+            Some(Installed::Unreadable(reason)) => {
+                let unreadable = t!("settings.installed_unreadable", reason = reason).into_owned();
+                return vec![title, state(unreadable, TEXT)];
+            }
+            Some(Installed::Here(found)) => found,
+        };
+        let millis = found.installed_at.saturating_mul(1000);
+        let time = format!("{} {} UTC", utc_day(millis), utc_time(millis));
+        let mut rows = vec![
+            title,
+            state(t!(running_key(found.running)).into_owned(), TEXT),
+            value_row(
+                t!("settings.installed_commit").into_owned(),
+                found.commit.clone(),
+                TEXT,
+            )
+            .debug_selector(|| "settings-installed-commit".into()),
+            value_row(t!("settings.installed_time").into_owned(), time, TEXT)
+                .debug_selector(|| "settings-installed-time".into()),
+        ];
+        for (index, file) in found.files.iter().enumerate() {
+            let state = t!(file_state_key(file.state)).into_owned();
+            rows.push(
+                value_row(state, file.path.display().to_string(), TEXT)
+                    .debug_selector(move || format!("settings-installed-file-{index}")),
+            );
+        }
+        rows
     }
 
     /// The section that lists every place where Mimir keeps something: what
@@ -1157,6 +1289,7 @@ impl Render for SettingsPage {
             .child(page::section(t!("settings.installation").into_owned()))
             .children(self.installation())
             .children(self.instance(window, cx))
+            .children(self.installed_program())
             .children(self.places())
             .children(Self::desktop_notices());
         if !wide {

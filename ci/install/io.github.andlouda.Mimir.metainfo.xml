@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.andlouda.Mimir</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Mimir</name>
+  <summary>Terminal for coding agents on SSH hosts</summary>
+  <summary xml:lang="de">Terminal für Coding-Agenten auf SSH-Hosts</summary>
+  <description>
+    <p>Mimir is a terminal for coding agents on this machine and on SSH hosts. It shows what every agent does, tells you which one waits for you, and makes copying and pasting over SSH reliable.</p>
+    <p xml:lang="de">Mimir ist ein Terminal für Coding-Agenten auf diesem Rechner und auf SSH-Hosts. Es zeigt, was jeder Agent tut, meldet, welcher auf dich wartet, und macht Kopieren und Einfügen über SSH verlässlich.</p>
+  </description>
+  <launchable type="desktop-id">io.github.andlouda.Mimir.desktop</launchable>
+  <url type="homepage">https://github.com/andlouda/mimir</url>
+  <provides>
+    <binary>mimir</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

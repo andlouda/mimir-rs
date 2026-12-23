@@ -37,6 +37,11 @@ pub mod triggers;
 pub mod vault_page;
 pub mod workspace;
 
+/// The name of Mimir for the desktop: of its windows (Wayland app id, X11
+/// class) and of the desktop entry, icon and description that
+/// `ci/install-local.sh` installs.
+pub const APP_ID: &str = mimir_core::instance::APP_ID;
+
 // The texts of the interface live in `locales/`, one file per language;
 // code never holds them.
 rust_i18n::i18n!("locales", fallback = "en");

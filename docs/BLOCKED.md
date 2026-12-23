@@ -123,6 +123,20 @@ Grundlage: `target/m2/review-findings-5.md`. SPEC: "Stufe 3 fragt, wo das Pane n
 
 Geändertes festgelegtes Verhalten, deshalb geänderte Tests: `tests/typed_input.rs` (`text_at_a_proven_prompt_…` verlangt jetzt die Einfügung, `text_for_a_program_that_takes_pasted_text_…` ersetzt durch `that_a_program_takes_pasted_text_lets_nothing_in_unasked`, zwei weitere beweisen den Prompt dazu); `tests/run_command.rs` und `tests/access.rs` (das Testfenster ist jetzt eine Shell, die Einfügungen nimmt; ein Tab im Text braucht Stufe 4; Tab fragt; das Log-Beispiel nimmt die Taste Links); `tests/typed_input_pty.rs` (derselbe Dialog ohne erkannten Agenten fragt jetzt auch), `control_wire.rs` (Tab im Text ist Stufe 4), `tests/mcp.rs` (Satz der Ablehnung). Per Mutation gesehen: Tab auf die Liste gesetzt, Einfüge-Modus wieder als Beweis genommen; je ein Test scheitert.
 
+## Installation je Nutzer: Entscheidungen beim Bau (23. Dezember 2026)
+
+Vorgabe des Eigentümers: "nach best practise von linux installiert … pro User. Sicherhit und Stabilitaet". Umfang in `docs/SPEC.md`, "Installation je Nutzer"; Bedienung in `docs/INSTALL.md`.
+
+- **Der Vermerk der Prüfung nennt den Baum, nicht den Commit.** So zählt ein Prüflauf vor dem Commit für den Commit mit demselben Inhalt. `ci/check.sh` bestimmt den Baum am Anfang und am Ende; hat sich etwas geändert, gibt es keinen Vermerk.
+- **Ein Wechsel wird vorher aufgeschrieben.** Statt nur einer Falle im Skript liegt der alte Stand vor dem ersten Umbenennen vollständig in `transaction`. Grund: Eine Falle hilft nicht bei `SIGKILL` oder Stromausfall.
+- **Das Manifest darf nur die fünf bekannten Dateien nennen.** Ein verändertes Manifest kann das Skript so nicht dazu bringen, etwas anderes zu löschen. Kommt später eine Datei dazu, muss das Skript das alte Manifest weiter annehmen.
+- **`--force` gibt es auch beim Installieren und Zurückwechseln**, nur für Dateien aus dem Manifest, die verändert wurden. Fremde Dateien ersetzt es nie. Ohne diesen Weg käme man aus einer beschädigten Installation nur durch Entfernen heraus.
+- **Zwischenspeicher des Desktops werden nur erneuert, wo es sie gibt.** Der Programmeintrag nennt keine Dateitypen, und ein neu angelegter `mimeinfo.cache` bliebe beim Entfernen liegen.
+- **`--with-data` lehnt ab, solange Mimir läuft.** Erkannt an seinen Sockets in `/proc/net/unix`, weil Mimir sich gegen das Ansehen durch andere Programme schützt. Die Sockets selbst liegen außerhalb des Home und werden nicht gelöscht.
+- **Mimirs Fenster tragen jetzt die App-ID `io.github.andlouda.Mimir`.** Bisher hatten sie keine; ohne sie findet der Desktop weder Eintrag noch Symbol. Eine Instanz mit Namen hat eine eigene (`io.github.andlouda.Mimir.dev`), damit ihre Fenster nicht unter dem Symbol der installierten stehen.
+- **Kein Werkzeug der Steuerschnittstelle.** Der Abschnitt "Installiertes Programm" ist reine Anzeige auf einer Seite; installiert wird nur von Hand, außerhalb von Mimir.
+- **Geänderter Test:** `kept_places.rs` zählt 39 statt 38 Arten von Orten, weil das Verzeichnis der Installation dazukam.
+
 ## Instanzen: Entscheidungen beim Bau (23. Dezember 2026, Nacht)
 
 Wunsch des Eigentümers: Entwicklung und Produktion teilen keine Daten. Regeln in `docs/SPEC.md`, "Instanzen". Selbst entschieden (Sicherheit und Stabilität zuerst):

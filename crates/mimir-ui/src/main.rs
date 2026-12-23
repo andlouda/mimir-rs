@@ -17,6 +17,7 @@ use mimir_core::access::{AccessSettings, PaneSession, SealedKind};
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
 use mimir_core::control::{ControlServer, Handler};
+use mimir_core::installed::WhereToLook;
 use mimir_core::instance::{self, Instance};
 use mimir_core::ssh::SshClient;
 use mimir_core::usb_key::UsbKey;
@@ -588,6 +589,7 @@ fn main() -> ExitCode {
             places,
             instance: instance::current().name().map(str::to_owned),
             production,
+            installation: paths.installation.clone().map(WhereToLook::of_this_process),
         },
         text_size: settings.text_size,
         settings_refused,
@@ -975,12 +977,14 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             WindowState::Fullscreen => WindowBounds::Fullscreen(bounds),
         };
         let options = WindowOptions {
+            // The name the desktop entry has too: so the desktop knows which
+            // program a window belongs to.
+            app_id: Some(instance::current().app_id()),
             window_bounds: Some(window_bounds),
             titlebar: Some(TitlebarOptions {
                 title: Some(instance::current().window_title().into()),
                 ..Default::default()
             }),
-            app_id: Some(instance::current().app_id()),
             ..Default::default()
         };
         (options, places)

@@ -13,6 +13,7 @@ Dieses Paket enthält noch keinen Anwendungscode, sondern alles, was für den St
 | `docs/MILESTONES.md` | Meilensteine 0 bis 6 mit Aufgaben und Abnahmekriterien |
 | `docs/PROBE-RESULTS.md` | gemessene Ergebnisse der GPUI-Probe auf dem Raspberry Pi und die noch offenen Proben |
 | `docs/GO-REFERENCE.md` | wo in der Go-Version die Logik steht, die sich zu portieren lohnt |
+| `docs/INSTALL.md` | Mimir für den eigenen Nutzer installieren, prüfen, zurückwechseln und entfernen |
 | `probe/` | das GPUI-Testprogramm vom 18. Dezember 2026 |
 | `docs/LOOP-PROMPT.md` | Arbeitsauftrag für einen selbstständigen Durchlauf von Claude Code |
 | `loop.sh` | startet Claude Code wiederholt mit diesem Auftrag, bis eine Frage offen ist oder alles erledigt ist |

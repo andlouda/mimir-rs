@@ -45,6 +45,19 @@ const SHORT: &str = "mimir";
 /// another one.
 const RESERVED: [&str; 3] = ["record", "vault", "install"];
 
+/// What production is known by to the desktop, and what its desktop entry,
+/// icon and description are called (`ci/install-local.sh`).
+pub const APP_ID: &str = "io.github.andlouda.Mimir";
+/// The directory in the user's data where the installation keeps its
+/// manifest. There is one installation, whichever instance runs;
+/// `ci/install-local.sh` spells the same name.
+pub const INSTALLATION: &str = "mimir-rs-install";
+
+/// Where the installation of this user is written down.
+pub fn installation(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    Some(user_data(variable)?.join(INSTALLATION))
+}
+
 /// One Mimir among those of this user: production, or one with a name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Instance {
@@ -199,8 +212,8 @@ impl Instance {
     /// desktop entry of production.
     pub fn app_id(&self) -> String {
         match &self.name {
-            None => "io.github.andlouda.Mimir".to_owned(),
-            Some(name) => format!("io.github.andlouda.Mimir.{name}"),
+            None => APP_ID.to_owned(),
+            Some(name) => format!("{APP_ID}.{name}"),
         }
     }
 

@@ -53,6 +53,9 @@ pub struct Paths {
     pub askpass_socket: Option<PathBuf>,
     /// The directory of the sockets of shared SSH connections.
     pub ssh_sockets: Option<PathBuf>,
+    /// The directory with the manifest of the installation and the version
+    /// before it. `ci/install-local.sh` writes there, Mimir only reads.
+    pub installation: Option<PathBuf>,
 }
 
 impl Paths {
@@ -96,6 +99,7 @@ impl Paths {
             // The sockets of shared SSH connections live where the system
             // keeps what belongs to this login and goes with it.
             ssh_sockets: socket(mimir_core::ssh::CONTROL_DIRECTORY),
+            installation: mimir_core::installed::directory(&variable),
         }
     }
 }
@@ -270,6 +274,7 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
             .as_deref()
             .map(mimir_core::claude_hooks::mimir_settings_path),
     );
+    place(PlaceKind::Installation, paths.installation.clone());
     place(PlaceKind::TmuxSocket, running.tmux_socket.clone());
     place(PlaceKind::SshSockets, paths.ssh_sockets.clone());
     if running.access {

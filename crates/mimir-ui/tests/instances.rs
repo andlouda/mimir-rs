@@ -167,12 +167,14 @@ fn no_place_of_one_instance_is_a_place_of_the_other_or_in_one() {
     };
     let of = |instance: &Instance| -> Vec<PathBuf> {
         let paths = user.paths(instance);
-        // The files of the Go version are read by both and written by none.
+        // The files of the Go version and the manifest of the installation
+        // are read by both and written by none.
         let old = paths.old_profiles.clone().unwrap();
+        let installation = paths.installation.clone().unwrap();
         places(&paths, &all)
             .into_iter()
             .map(|place| place.path)
-            .filter(|path| path.parent() != old.parent())
+            .filter(|path| path.parent() != old.parent() && *path != installation)
             .collect()
     };
     let (own, devs) = (of(&Instance::PRODUCTION), of(&dev));

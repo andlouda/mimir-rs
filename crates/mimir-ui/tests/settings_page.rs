@@ -11,12 +11,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    point, px, rgb, size, Bounds, Entity, Focusable, Hsla, Modifiers, Pixels, ScrollDelta,
-    ScrollEvent, TestAppContext, VisualContext, VisualTestContext,
+    point, px, rgb, size, AppContext as _, Bounds, Entity, Focusable, Hsla, Modifiers, Pixels,
+    ScrollDelta, ScrollEvent, TestAppContext, VisualContext, VisualTestContext,
 };
+use mimir_core::installed::{FileState, Installed, RunningProgram, WhereToLook};
 use mimir_ui::page::{self, BAND_HEIGHT, RAIL_WIDTH, WIDE_FROM};
 use mimir_ui::settings_page::{
-    self, place_key, Place, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent,
+    self, file_state_key, place_key, running_key, Place, PlaceKind, SettingsInfo, SettingsPage,
+    SettingsPageEvent,
 };
 use mimir_ui::shortcuts;
 use mimir_ui::startup::{Persistence, Rendering};
@@ -70,6 +72,7 @@ fn other_installation() -> SettingsInfo {
         ],
         instance: Some("dev".to_owned()),
         production: Some(PathBuf::from("/home/user/.local/share/mimir-rs")),
+        installation: None,
     }
 }
 
@@ -889,6 +892,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::NotTakenOver,
         PlaceKind::SshKeys,
         PlaceKind::SshKeyLogins,
+        PlaceKind::Installation,
     ];
     // Every kind there is: a new one has to say what is kept there too.
     assert_eq!(kinds.as_slice(), PlaceKind::ALL.as_slice());
@@ -967,4 +971,142 @@ fn the_names_of_the_columns_and_of_the_note_are_there_in_both_languages() {
         texts.dedup();
         assert_eq!(texts.len(), keys.len(), "{locale}: {texts:?}");
     }
+}
+
+/// An installation of one file in a directory of the test: the program,
+/// with the content `abc`, and its manifest.
+fn installed_in(root: &std::path::Path) -> SettingsInfo {
+    use std::os::unix::fs::PermissionsExt;
+
+    let program = root.join("mimir");
+    std::fs::write(&program, "abc").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let manifest = format!(
+        "{{\"version\": 1, \"commit\": \"{}\", \"installed_at\": 1766448000, \"files\": \
+         [{{\"path\": \"{}\", \"mode\": \"0755\", \"sha256\": \
+         \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}}]}}",
+        "0123456789".repeat(4),
+        program.display()
+    );
+    std::fs::write(root.join("manifest.json"), manifest).unwrap();
+    SettingsInfo {
+        installation: Some(WhereToLook {
+            directory: root.to_owned(),
+            program: Some(program.clone()),
+            image: program,
+        }),
+        ..SettingsInfo::default()
+    }
+}
+
+/// What the page found of the installation, once it has looked.
+fn found(page: &Entity<SettingsPage>, cx: &mut VisualTestContext) -> Option<Installed> {
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| page.installed().cloned())
+}
+
+#[gpui::test]
+fn the_page_compares_the_installed_files_each_time_it_is_opened(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let given = installed_in(root.path());
+    let (page, cx, _events) = open(cx, given.clone());
+
+    let Some(Installed::Here(installation)) = found(&page, cx) else {
+        panic!("the installation was not found");
+    };
+    assert_eq!(installation.running, RunningProgram::Installed);
+    assert_eq!(installation.files[0].state, FileState::Fits);
+    // The running program, the commit, the time, and a row for the file,
+    // below the settings of this installation.
+    let mut above = file_row(cx);
+    for name in [
+        "settings-installed",
+        "settings-installed-state",
+        "settings-installed-commit",
+        "settings-installed-time",
+        "settings-installed-file-0",
+    ] {
+        let row = bounds(cx, name);
+        assert!(row.top() >= above.bottom() - px(0.5), "{name}: {row:?}");
+        assert!(row.size.height >= px(ROW_HEIGHT), "{name}: {row:?}");
+        above = row;
+    }
+    assert!(cx.debug_bounds("settings-installed-file-1").is_none());
+
+    // A page that is opened after a byte changed says so.
+    std::fs::write(root.path().join("mimir"), "abd").unwrap();
+    let page = cx.update(|_, cx| cx.new(|cx| SettingsPage::new(given, cx)));
+    let Some(Installed::Here(installation)) = found(&page, cx) else {
+        panic!("the installation was not found");
+    };
+    assert_eq!(installation.files[0].state, FileState::Changed);
+    assert_eq!(installation.running, RunningProgram::OtherContent);
+}
+
+#[gpui::test]
+fn without_an_installation_the_page_says_so(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let mut given = installed_in(root.path());
+    std::fs::remove_file(root.path().join("manifest.json")).unwrap();
+    let (page, cx, _events) = open(cx, given.clone());
+
+    assert_eq!(found(&page, cx), Some(Installed::Nothing));
+    assert!(cx.debug_bounds("settings-installed-state").is_some());
+    assert!(cx.debug_bounds("settings-installed-commit").is_none());
+
+    // Where nobody says where to look, there is no section.
+    given.installation = None;
+    page.update(cx, |page, cx| page.set_info(given, cx));
+    assert_eq!(found(&page, cx), None);
+    assert!(cx.debug_bounds("settings-installed").is_none());
+}
+
+#[test]
+fn every_state_of_an_installation_has_its_own_words_in_both_languages() {
+    for locale in ["en", "de"] {
+        let mut texts: Vec<String> = FileState::ALL
+            .into_iter()
+            .map(file_state_key)
+            .chain(RunningProgram::ALL.into_iter().map(running_key))
+            .map(|key| mimir_ui::text(key, locale))
+            .collect();
+        let count = texts.len();
+        for text in &texts {
+            assert!(!text.starts_with("settings."), "{locale}: {text}");
+        }
+        // A sign says at a glance whether a file is as it was installed.
+        for state in FileState::ALL {
+            let text = mimir_ui::text(file_state_key(state), locale);
+            assert_eq!(text.starts_with('✓'), state == FileState::Fits, "{text}");
+        }
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), count, "{locale}: {texts:?}");
+    }
+}
+
+/// The name of the windows, of the desktop entry and in the installer is
+/// one: otherwise the desktop shows a window without its icon.
+#[test]
+fn the_windows_and_the_installed_files_have_one_name() {
+    let id = mimir_ui::APP_ID;
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci");
+    let read = |name: &str| std::fs::read_to_string(directory.join(name)).unwrap();
+    let has_line = |text: &str, line: String| text.lines().any(|one| one.trim() == line);
+
+    let entry = read(&format!("install/{id}.desktop"));
+    assert!(has_line(&entry, format!("StartupWMClass={id}")));
+    assert!(has_line(&entry, format!("Icon={id}")));
+    assert!(has_line(&entry, "Terminal=false".to_owned()));
+    let about = read(&format!("install/{id}.metainfo.xml"));
+    assert!(has_line(&about, format!("<id>{id}</id>")));
+    assert!(read(&format!("install/{id}.svg")).contains("<svg "));
+    let script = read("install-local.sh");
+    assert!(has_line(&script, format!("readonly APP_ID={id}")));
+    // And the directory of the manifest is the one the program reads.
+    let place = format!(
+        "readonly INSTALL_DIR=\"$DATA_HOME/{}\"",
+        mimir_core::installed::DIRECTORY
+    );
+    assert!(has_line(&script, place));
 }

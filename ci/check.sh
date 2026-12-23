@@ -27,6 +27,10 @@ esac
 # debug directory above its limit is built anew (ci/tidy-target.sh).
 ci/tidy-target.sh
 
+# Which tree this run checks. Asked again at the end: only a tree that did
+# not change meanwhile was checked. Empty where git cannot say.
+tree_before="$(ci/tree-hash.sh || true)"
+
 # A test that needs one of these passes without having run where it is not
 # installed: said here, because the test itself cannot say it.
 for program in tmux git ssh ssh-keygen sshd python3 perl; do
@@ -57,4 +61,18 @@ nice -n 10 cargo test --workspace --jobs "$JOBS" --no-fail-fast 2>&1 \
         printf "\n"
         exit failed > 0 || started != ended
       }'
+
+# The stamp: this tree passed. ci/install-local.sh installs only a commit
+# whose tree is among the last twenty; a check that ran before the commit
+# counts for it, because the tree is the same.
+tree_after="$(ci/tree-hash.sh || true)"
+if [ -n "$tree_before" ] && [ "$tree_before" = "$tree_after" ]; then
+  {
+    if [ -f target/check-ok ]; then tail -n 19 target/check-ok; fi
+    printf '%s %s\n' "$tree_after" "$(date +%s)"
+  } >target/check-ok.new
+  mv -f target/check-ok.new target/check-ok
+else
+  echo "check: the files changed during the check; it counts for no commit (target/check-ok)"
+fi
 echo "check: ok"
