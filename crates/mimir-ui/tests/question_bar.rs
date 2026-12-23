@@ -719,6 +719,43 @@ fn a_question_stands_in_the_bar_while_a_page_is_shown(cx: &mut TestAppContext) {
     }
 }
 
+/// Finding C8 of the council: the notice named the pane by its place in the
+/// sidebar and the question by its number, so one call was about two panes.
+#[gpui::test]
+fn the_notice_of_a_question_names_the_pane_by_the_number_the_question_names(
+    cx: &mut TestAppContext,
+) {
+    let recorder = Rc::new(Recorder::default());
+    let mut setup = open_with(cx, recorder.clone());
+    // The second pane of the sidebar has the number 7.
+    setup.workspace.update_in(setup.cx, |workspace, window, cx| {
+        workspace.handle_event(
+            Event::PaneOpened {
+                pane: PaneId(7),
+                columns: 80,
+                rows: 24,
+            },
+            window,
+            cx,
+        )
+    });
+    setup.cx.run_until_parked();
+    setup.deactivate_window();
+    let (shown, _seen) = Shown::new(CONFIRM_PATIENCE);
+    setup.ask_shown(
+        1,
+        Tool::NamePane {
+            pane: 7,
+            name: "build".to_owned(),
+        },
+        None,
+        Offer::Once,
+        shown,
+    );
+    let bodies: Vec<String> = recorder.take().into_iter().map(|one| one.body).collect();
+    assert_eq!(bodies, ["name_pane \u{b7} pane 7"]);
+}
+
 #[gpui::test]
 fn a_question_to_a_window_the_user_does_not_look_at_is_told_on_the_desktop(
     cx: &mut TestAppContext,
@@ -739,7 +776,7 @@ fn a_question_to_a_window_the_user_does_not_look_at_is_told_on_the_desktop(
         shown,
     );
 
-    // Which tool and which pane, by the number the sidebar shows; never
+    // Which tool and which pane, by the number the question names; never
     // the name the client gave itself or the name it wants.
     let notices = recorder.take();
     assert_eq!(

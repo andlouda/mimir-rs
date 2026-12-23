@@ -559,14 +559,13 @@ impl Workspace {
             });
         if reachable {
             if !window.is_window_active() {
-                let number = question.tool.pane().and_then(|pane| {
-                    self.panes_in_order()
-                        .iter()
-                        .position(|known| *known == PaneId(pane))
-                        .map(|at| at + 1)
-                });
-                self.notifier
-                    .show(&question_notice(question.tool.name(), number));
+                // The number the question itself names, and the log after
+                // it: one pane has one number in all that is said of a
+                // call.
+                self.notifier.show(&question_notice(
+                    question.tool.name(),
+                    question.tool.pane(),
+                ));
                 window.request_attention();
             }
             self.questions.push_back(Question {
