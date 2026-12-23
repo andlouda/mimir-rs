@@ -74,6 +74,7 @@ mod agent;
 mod arrange;
 mod branch;
 mod connection_test;
+mod held_input;
 mod host_clipboard;
 mod host_hooks;
 mod hosts_without_pane;
@@ -317,6 +318,11 @@ pub fn init(cx: &mut App) {
 pub enum FirstPanes {
     /// One pane. The programs of this workspace end with Mimir.
     Plain,
+    /// As `Plain`, in a Mimir that was started beside another one: the
+    /// sessions of this machine are the other one's, so this workspace
+    /// neither asks for them nor offers them (docs/SPEC.md, "Zwei Mimir
+    /// nebeneinander").
+    Beside,
     /// Panes in tmux sessions: one for each of these sessions that Mimir
     /// made in an earlier run, or one in a new session if there is none.
     /// The sessions are asked for before the window opens; a workspace
@@ -684,6 +690,9 @@ pub struct Workspace {
     /// Whether new panes get a tmux session. Falls back to `None` for the
     /// rest of the run when tmux turns out not to be there.
     persistence: Persistence,
+    /// The sessions of this machine belong to another Mimir that runs
+    /// beside this one ([`FirstPanes::Beside`]).
+    sessions_are_anothers: bool,
     /// The number in the name of the next new session.
     next_session: u64,
     /// The panes that are out of the arrangement, the one minimised last at
@@ -971,6 +980,15 @@ pub struct Workspace {
     /// Which key got in, for panes whose login with a chosen key went as
     /// the user's SSH settings say, until the user has read it.
     logged_in: HashMap<PaneId, mimir_proto::ssh::AcceptedKey>,
+    /// What the window says once the core has failed
+    /// ([`Event::CoreFailed`]): for good, and its panes keep what they
+    /// showed.
+    core_failed: Option<String>,
+    /// The panes that did not take what was typed, with the number of the
+    /// last input the core refused for them (`held_input`).
+    input_held: HashMap<PaneId, u64>,
+    /// How many inputs went to the core.
+    inputs_sent: u64,
     /// The panes of connection tests that ask about the other keys of the
     /// SSH settings: their answer starts a test again, not a pane.
     login_tests: HashSet<PaneId>,
@@ -1068,8 +1086,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let sessions_are_anothers = first == FirstPanes::Beside;
         let persistence = match &first {
-            FirstPanes::Plain => Persistence::None,
+            FirstPanes::Plain | FirstPanes::Beside => Persistence::None,
             FirstPanes::Sessions(_) | FirstPanes::Restarted { .. } => Persistence::Tmux,
         };
         let sidebar = cx.new(Sidebar::new);
@@ -1097,6 +1116,7 @@ impl Workspace {
             room: None,
             drag: None,
             persistence,
+            sessions_are_anothers,
             next_session: 1,
             minimized: Vec::new(),
             zoomed: None,
@@ -1200,6 +1220,9 @@ impl Workspace {
             unreached: HashMap::new(),
             logged_in: HashMap::new(),
             login_tests: HashSet::new(),
+            core_failed: None,
+            input_held: HashMap::new(),
+            inputs_sent: 0,
             names: HashMap::new(),
             pane_names: None,
             new_sessions: HashSet::new(),
@@ -1231,7 +1254,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
         };
         match first {
-            FirstPanes::Plain => workspace.open_pane(None, window, cx),
+            FirstPanes::Plain | FirstPanes::Beside => workspace.open_pane(None, window, cx),
             FirstPanes::Sessions(sessions) => {
                 workspace.reopen_sessions(&sessions, Vec::new(), window, cx)
             }
@@ -2235,15 +2258,24 @@ impl Workspace {
             }
             return;
         }
+        // A name may hold anything: a line break in it would be typed as
+        // Enter, and a name without it would be another file's.
+        let typed_as_is = |file: &PathBuf| !file.to_string_lossy().chars().any(char::is_control);
+        if !files.iter().all(typed_as_is) {
+            self.notice = Some(t!("notice.dropped_name_refused").into_owned());
+            cx.notify();
+            return;
+        }
         let words: Vec<String> = files
             .iter()
             .map(|file| shell_word(&file.to_string_lossy()))
             .collect();
-        drop(self.client.send(Request::Paste {
+        let request = Request::Paste {
             pane,
             text: words.join(" "),
             confirmed: true,
-        }));
+        };
+        self.send_input(pane, request, cx);
     }
 
     /// A picture the user pasted. On a host it becomes a file there; on
@@ -2570,13 +2602,19 @@ impl Workspace {
     /// What the window says at its bottom edge: what went wrong last, or,
     /// if nothing did, what else there is to say. It stays until the user
     /// clicks it away.
+    ///
+    /// That the core has failed stands before everything else and cannot be
+    /// clicked away: nothing in the window works any more.
     pub fn notice(&self) -> Option<&str> {
-        self.notice.as_deref().or(self.note.as_deref())
+        self.core_failed
+            .as_deref()
+            .or(self.notice.as_deref())
+            .or(self.note.as_deref())
     }
 
     /// Whether what the window says is about something that went wrong.
     pub fn notice_is_failure(&self) -> bool {
-        self.notice.is_some()
+        self.core_failed.is_some() || self.notice.is_some()
     }
 
     /// Tells the user about something that went wrong.
@@ -2587,7 +2625,20 @@ impl Workspace {
 
     /// Takes an event of the core.
     pub fn handle_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        // The panes of a core that failed end with it. They stay as they
+        // are: taken out one by one, the last would close the window with
+        // the only word about what happened, and the list of sessions
+        // would lose those that go on in tmux.
+        if self.core_failed.is_some()
+            && matches!(event, Event::PaneExited { .. } | Event::PaneClosed { .. })
+        {
+            return;
+        }
         match event {
+            Event::CoreFailed {} => {
+                self.core_failed = Some(t!("notice.core_failed").into_owned());
+                cx.notify();
+            }
             Event::PaneOpened {
                 pane,
                 columns,
@@ -3260,6 +3311,7 @@ impl Workspace {
         self.unreached.remove(&id);
         self.logged_in.remove(&id);
         self.login_tests.remove(&id);
+        self.input_held.remove(&id);
         self.branches.remove(&id);
         self.loads.remove(&id);
         self.git_tops.remove(&id);
@@ -5684,6 +5736,9 @@ impl Workspace {
     /// session of this machine may have lost or got its pane, never in a
     /// rhythm. An answer that is none lists nothing.
     fn look_at_this_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sessions_are_anothers {
+            return;
+        }
         // Described for the sidebar: what runs in each session and since
         // when. Clients are told names only, from `ListSessionsWithoutPane`.
         let response = self.client.send(Request::DescribeSessionsWithoutPane {});
@@ -6360,10 +6415,11 @@ impl Workspace {
             }
             TerminalViewEvent::Input(bytes) => {
                 self.note_keys(pane, bytes);
-                drop(self.client.send(Request::Input {
+                let request = Request::Input {
                     pane,
                     bytes: bytes.clone(),
-                }));
+                };
+                self.send_input(pane, request, cx);
                 // Whoever types into a pane has seen what it says about
                 // itself.
                 self.reopened.remove(&pane);
@@ -6422,6 +6478,7 @@ impl Workspace {
                 self.take_picture(pane, bytes, *format, cx)
             }
             TerminalViewEvent::Paste { text, confirmed } => {
+                let number = self.next_input_number();
                 let response = self.client.send(Request::Paste {
                     pane,
                     text: text.clone(),
@@ -6430,18 +6487,21 @@ impl Workspace {
                 let text = text.clone();
                 cx.spawn(async move |this, cx| {
                     let response = response.await;
-                    let _ = this.update(cx, |this, cx| match response {
-                        Response::PasteNeedsConfirmation => {
-                            if let Some(pane) = this.panes.get(&pane) {
-                                pane.view.update(cx, |view, cx| view.ask_to_paste(text, cx));
+                    let _ = this.update(cx, |this, cx| {
+                        this.input_answered(pane, number, &response, cx);
+                        match response {
+                            Response::PasteNeedsConfirmation => {
+                                if let Some(pane) = this.panes.get(&pane) {
+                                    pane.view.update(cx, |view, cx| view.ask_to_paste(text, cx));
+                                }
                             }
+                            Response::Error { message, .. } => {
+                                this.notice =
+                                    Some(t!("notice.paste_failed", reason = message).into_owned());
+                                cx.notify();
+                            }
+                            _ => {}
                         }
-                        Response::Error { message, .. } => {
-                            this.notice =
-                                Some(t!("notice.paste_failed", reason = message).into_owned());
-                            cx.notify();
-                        }
-                        _ => {}
                     });
                 })
                 .detach();
@@ -7367,7 +7427,9 @@ impl Workspace {
                     .min_h_0()
                     .relative()
                     .child(pane.view.clone())
-                    .children(self.restarted_line(id)),
+                    .children(self.restarted_line(id))
+                    // That what was typed did not arrive, over everything.
+                    .children(self.held_input_line(id)),
             )
             .into_any_element()
     }

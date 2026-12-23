@@ -277,6 +277,11 @@ impl Pty {
         })
     }
 
+    /// Whether the queue of `try_write` is empty.
+    pub(crate) fn input_drained(&self) -> bool {
+        self.input.capacity() == self.input.max_capacity()
+    }
+
     /// Tells the program the new size of the terminal. Never waits; of
     /// several sizes in quick succession the last one counts.
     pub fn resize(&self, size: PtySize) -> Result<(), PtyError> {

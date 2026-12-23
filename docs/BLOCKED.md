@@ -145,6 +145,21 @@ Grundlage: `target/m2/review-findings-5.md`. SPEC: "Stufe 3 fragt, wo das Pane n
 
 Geändertes festgelegtes Verhalten, deshalb geänderte Tests: `tests/typed_input.rs` (`text_at_a_proven_prompt_…` verlangt jetzt die Einfügung, `text_for_a_program_that_takes_pasted_text_…` ersetzt durch `that_a_program_takes_pasted_text_lets_nothing_in_unasked`, zwei weitere beweisen den Prompt dazu); `tests/run_command.rs` und `tests/access.rs` (das Testfenster ist jetzt eine Shell, die Einfügungen nimmt; ein Tab im Text braucht Stufe 4; Tab fragt; das Log-Beispiel nimmt die Taste Links); `tests/typed_input_pty.rs` (derselbe Dialog ohne erkannten Agenten fragt jetzt auch), `control_wire.rs` (Tab im Text ist Stufe 4), `tests/mcp.rs` (Satz der Ablehnung). Per Mutation gesehen: Tab auf die Liste gesetzt, Einfüge-Modus wieder als Beweis genommen; je ein Test scheitert.
 
+## Stabilität im Betrieb: Entscheidungen beim Bau (23. Dezember 2026)
+
+Befunde S1 bis S9, M11, M13 und V8 des Rats. Entschieden nach "Sicherheit und Stabilität zuerst".
+
+- **Ein zweites Mimir öffnet, statt den Start zu verweigern (S1).** Verweigern wäre einfacher, nähme dem Nutzer aber genau dann das Terminal, wenn das erste hängt. Das zweite hält seine lokalen Programme in keiner tmux-Sitzung, weil die Namen (`pane-1` …) die des ersten wären und es sonst an dessen Sitzungen hinge. Lässt sich die Sperre nicht prüfen, gilt der Lauf als zweiter.
+- **Die Sperre wird frei, sobald das Fenster zu und sein Bild geschrieben ist**, nicht erst am Ende des Programms: Wer sofort neu startet, soll seine Sitzungen wiederbekommen, auch wenn der alte Lauf noch Verbindungen beendet.
+- **Ein zufälliger Name für jede Datei, die daneben geschrieben wird.** Was ein abgebrochener Lauf daneben liegen lässt, wird nie gelesen, aber auch nicht aufgeräumt (wie bisher schon bei den Einträgen).
+- **Eingabe: eine Sekunde Ruhe nach der letzten abgelehnten Taste (S2).** Nur "bis die Schlange leer ist" ließe das Ende einer Zeile durch, deren Mitte fehlt, wenn die Verbindung mitten im Tippen zurückkommt. Preis: Wer ohne Pause weitertippt, wird weiter abgelehnt; die Zeile im Pane sagt, dass man warten soll. Verworfen: eine große Schlange, die alles nachliefert, weil sie blind Getipptes Minuten später ausführt.
+- **Fristen am Ende (S3):** 6 s Panes, 5 s Hosts zugleich, 14 s im Ganzen, davor bis zu 2 s für die letzten Änderungen am Zugang der KI, danach 1 s für Threads. Das zweite Signal gilt ab dem ersten, gleich welcher Art.
+- **Pane-Nummern (S4):** Blöcke von 32, am ordentlichen Ende zurückgegeben. So bleiben die Nummern klein und lückenlos, und nur ein Absturz kostet eine Lücke.
+- **Löschvermerke (S5):** Entfernt werden nur die von vier Arten, die mit jeder Sitzung kommen und gehen, nach 182 Tagen und nur vom Gerät, das sie gemacht hat. Offen für den Eigentümer: ob ein halbes Jahr für den späteren Abgleich passt. Nicht gebaut: Namen und Ordner der Panes liest und schreibt das Fenster weiter auf seinem eigenen Thread (kleine Listen, durch das Aufräumen begrenzt); das zu verlegen ändert, wann ein Name gilt, und gehört in einen eigenen Schritt. Die Grenze einer Auflistung (eine Million Dateien) bleibt ein Fehler; das Aufräumen kennt keine Grenze und bringt eine solche Art beim nächsten Start wieder darunter.
+- **Fällt der Kern aus (S7), startet er nicht neu.** Ein stiller Neustart verdeckte den Fehler und könnte ihn wiederholen. Nicht abgedeckt: eine Panik in der Aufgabe eines einzelnen Panes; dieses Pane bleibt dann stumm.
+- **`SO_PEERPIDFD` wird nicht benutzt (M13):** rustix bietet es nicht, und `unsafe` ist verboten. Mit Nummer und Startzeit bleibt nur der Moment zwischen `connect` und `accept`.
+- **Upload-Pfad (V8):** Derselbe Fehler steckte beim Ablegen lokaler Dateien: Ein Zeilenumbruch im Dateinamen wurde als Enter getippt. Solche Dateien werden jetzt abgelehnt.
+
 ## Eine Liste für die Sperre, Rest von D6, Rest von G13, Test der Bürgschaft: Entscheidungen beim Bau (23. Dezember 2026)
 
 Spezifikation zuerst geändert ("Jede Sperre löscht alles", "Kein gemeinsamer Verlauf der Shell", "Der Client geht mitten im Aufruf").

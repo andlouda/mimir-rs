@@ -62,6 +62,7 @@ use crate::access_server::remove_socket;
 use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, LOGIN, LOGIN_CLIENT};
 use crate::harden::Hardened;
 use crate::hook_server::{now_ms, HookError, ACCEPT_PAUSE};
+use crate::lineage::{self, ProcessId};
 use crate::secrets::{SecretError, SecretId, Vault, VaultState};
 
 /// The variable with the path of the socket, in the environment of `ssh`.
@@ -306,7 +307,7 @@ struct Login {
     vouch: Vouching,
     /// The `ssh` the token was given to. Only what descends from it is
     /// answered.
-    ssh: OnceLock<u32>,
+    ssh: OnceLock<ProcessId>,
     /// Which hops had their one try.
     tried: Mutex<Vec<bool>>,
     /// The step of `ssh` is over: whoever still waits gives up.
@@ -353,8 +354,14 @@ impl Ticket {
 
     /// Names the `ssh` the token is given to, once it runs. Only a process
     /// that descends from it is answered; before it is named, none.
+    ///
+    /// Named by its number and its start: once it has ended, whatever gets
+    /// its number is not it. One that cannot be read is not named, and the
+    /// questions go to the pane.
     pub fn bind(&self, ssh: u32) {
-        let _ = self.login.ssh.set(ssh);
+        if let Some(ssh) = ProcessId::of(ssh) {
+            let _ = self.login.ssh.set(ssh);
+        }
     }
 
     /// What goes into the environment of `ssh`: the program `mimir` as its
@@ -653,12 +660,14 @@ async fn serve(mut bound: AskpassListener, shared: Arc<Shared>) {
                     continue;
                 };
                 // Only this user, and only a process the system names: who
-                // it descends from is asked by its number.
+                // it descends from is asked by its number and its start,
+                // read now, before the number can be another's.
                 let peer = stream.peer_cred().ok().filter(|peer| peer.uid() == me);
                 let Some(sender) = peer
                     .and_then(|peer| peer.pid())
                     .and_then(|pid| u32::try_from(pid).ok())
                     .filter(|pid| *pid > 0)
+                    .and_then(ProcessId::of)
                 else {
                     continue;
                 };
@@ -681,7 +690,7 @@ struct AskLine<'a> {
 /// One helper, from its line to its answer.
 async fn connection(
     stream: tokio::net::UnixStream,
-    sender: u32,
+    sender: ProcessId,
     shared: Arc<Shared>,
     _slot: OwnedSemaphorePermit,
 ) {
@@ -737,7 +746,7 @@ async fn read_line(reader: &mut OwnedReadHalf) -> Option<Vec<u8>> {
 async fn decide(
     token: &str,
     asked: &str,
-    sender: u32,
+    sender: ProcessId,
     shared: &Shared,
     reader: &mut OwnedReadHalf,
 ) -> Option<Zeroizing<Vec<u8>>> {
@@ -762,7 +771,7 @@ async fn decide(
     // that read the token elsewhere is not one of them.
     let descends = match login.ssh.get().copied() {
         Some(ssh) => tokio::task::spawn_blocking(move || {
-            crate::hooks::ancestry(sender, crate::hooks::parent_in_proc)
+            lineage::ancestry(sender, lineage::seen_in_proc)
                 .is_some_and(|chain| chain.contains(&ssh))
         })
         .await

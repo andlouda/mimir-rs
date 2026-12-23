@@ -1,7 +1,7 @@
 //! One pane: a program in a PTY and the grid its output goes into.
 
 use std::collections::VecDeque;
-use std::future::pending;
+use std::future::{pending, Future};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -9,9 +9,10 @@ use std::time::Duration;
 use mimir_proto::ssh::ConnectFailure;
 use mimir_proto::{ClipboardText, ErrorCode, Event, Exit, PaneId, ReadScope, Response};
 use mimir_term::{clean_paste, encode_paste, host_may_write, Paste, Terminal, TerminalEvent};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{sleep_until, timeout, Instant};
 
+use crate::input_latch::InputLatch;
 use crate::pty::{Kept, ProcessNumber, Pty, PtyError, PtyEvent, PtySize};
 use crate::reading;
 use crate::tmux::{PasteError, Tmux};
@@ -97,11 +98,15 @@ struct Stage {
 /// The pane's end of a staged program.
 pub(crate) struct Staged {
     stage: Arc<Mutex<Stage>>,
+    /// Says that the pane was closed; dropped with the pane's end, it says
+    /// the same.
+    closed: watch::Sender<bool>,
 }
 
 /// The end of whoever starts the steps.
 pub(crate) struct Stages {
     stage: Arc<Mutex<Stage>>,
+    closed: watch::Receiver<bool>,
 }
 
 impl Staged {
@@ -112,11 +117,16 @@ impl Staged {
             size,
             closed: None,
         }));
+        let (closed, told) = watch::channel(false);
         (
             Self {
                 stage: Arc::clone(&stage),
+                closed,
             },
-            Stages { stage },
+            Stages {
+                stage,
+                closed: told,
+            },
         )
     }
 
@@ -126,6 +136,21 @@ impl Staged {
 }
 
 impl Stages {
+    /// Does `work` for the next step, unless the pane is closed before it
+    /// is done: then `None`, at once, and what `work` had begun is dropped.
+    /// Work for a pane that is closed already is not begun.
+    pub(crate) async fn unless_closed<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        let mut told = self.closed.clone();
+        let closed = async {
+            let _ = told.wait_for(|closed| *closed).await;
+        };
+        tokio::select! {
+            biased;
+            () = closed => None,
+            done = work => Some(done),
+        }
+    }
+
     /// Makes `next` the step that runs. If the pane was closed meanwhile,
     /// `next` is closed the way the pane was and `false` comes back.
     pub(crate) fn go_on(&self, next: Backend) -> bool {
@@ -194,6 +219,20 @@ impl Backend {
                 // Between two steps nothing reads.
                 None => Err(PtyError::Busy),
             },
+        }
+    }
+
+    /// Whether all input that was taken has left the queue. Between two
+    /// steps nothing takes any, so nothing has.
+    fn input_drained(&self) -> bool {
+        match self {
+            Backend::Pty(pty) => pty.input_drained(),
+            Backend::Tmux(tmux) => tmux.input_drained(),
+            Backend::Staged(staged) => staged
+                .stage()
+                .now
+                .as_ref()
+                .is_some_and(Backend::input_drained),
         }
     }
 
@@ -280,6 +319,7 @@ impl Backend {
                     stage.closed = Some(closing);
                     stage.now.take()
                 };
+                staged.closed.send_replace(true);
                 if let Some(now) = now {
                     now.close(closing);
                 }
@@ -303,12 +343,23 @@ fn written(result: Result<(), PtyError>) -> Response {
     }
 }
 
+/// The answer to input that comes after input that was refused: see
+/// [`crate::input_latch`].
+pub(crate) fn input_held() -> Response {
+    Response::Error {
+        code: ErrorCode::Busy,
+        message: "input before this was not taken, so this is not either; wait a moment".to_owned(),
+    }
+}
+
 /// The wish to close a pane, and where the answer goes.
 type CloseRequest = (Closing, oneshot::Sender<Response>);
 
 /// The core's end of a pane.
 pub(crate) struct PaneHandle {
     commands: mpsc::Sender<Command>,
+    /// Input the queue of the pane had no room for ([`InputLatch`]).
+    input: Mutex<InputLatch>,
     close: oneshot::Sender<CloseRequest>,
     /// Whether the program of the pane runs in a tmux session right now,
     /// as the pane last knew: from the start for a session on this
@@ -320,12 +371,23 @@ pub(crate) struct PaneHandle {
 impl PaneHandle {
     /// Hands a command to the pane without waiting.
     pub(crate) fn send(&self, command: Command) {
+        let is_input = matches!(command, Command::Input { .. } | Command::Paste { .. });
+        let mut input = self.input.lock().unwrap_or_else(PoisonError::into_inner);
+        let drained = self.commands.capacity() == self.commands.max_capacity();
+        if is_input && !input.lets_in(drained, Instant::now()) {
+            return command.reply(input_held());
+        }
         match self.commands.try_send(command) {
             Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(command)) => command.reply(Response::Error {
-                code: ErrorCode::Busy,
-                message: "the pane has too many requests waiting".to_owned(),
-            }),
+            Err(mpsc::error::TrySendError::Full(command)) => {
+                if is_input {
+                    input.refused(Instant::now());
+                }
+                command.reply(Response::Error {
+                    code: ErrorCode::Busy,
+                    message: "the pane has too many requests waiting".to_owned(),
+                });
+            }
             Err(mpsc::error::TrySendError::Closed(command)) => command.reply(Response::Error {
                 code: ErrorCode::UnknownPane,
                 message: "the pane is gone".to_owned(),
@@ -376,10 +438,12 @@ pub(crate) fn start(
         exit_reported: false,
         in_session: Arc::clone(&in_session),
         clipboard_write,
+        input: InputLatch::default(),
     };
     tokio::spawn(pane.run(pty_events, events, commands_receiver, close_receiver));
     PaneHandle {
         commands,
+        input: Mutex::new(InputLatch::default()),
         close,
         in_session,
     }
@@ -397,6 +461,8 @@ struct Pane {
     in_session: Arc<AtomicBool>,
     /// Whether the program may put text into the clipboard.
     clipboard_write: bool,
+    /// Input the program had no room for ([`InputLatch`]).
+    input: InputLatch,
 }
 
 impl Pane {
@@ -671,10 +737,24 @@ impl Pane {
 
     /// Sends bytes to the program without waiting.
     fn write(&mut self, bytes: Vec<u8>) -> Response {
-        match &self.backend {
-            Some(backend) => written(backend.try_write(bytes)),
-            None => written(Err(PtyError::Closed)),
+        self.hand_over(|backend| backend.try_write(bytes))
+    }
+
+    /// The one way of the user's and the clients' input to the program:
+    /// from the first input on that the program had no room for, nothing
+    /// goes in until the latch lets go ([`crate::input_latch`]).
+    fn hand_over(&mut self, input: impl FnOnce(&Backend) -> Result<(), PtyError>) -> Response {
+        let Some(backend) = &self.backend else {
+            return written(Err(PtyError::Closed));
+        };
+        if !self.input.lets_in(backend.input_drained(), Instant::now()) {
+            return input_held();
         }
+        let result = input(backend);
+        if matches!(result, Err(PtyError::Busy)) {
+            self.input.refused(Instant::now());
+        }
+        written(result)
     }
 
     /// Pastes text between the paste marks, and only while the program has
@@ -726,17 +806,26 @@ impl Pane {
         } else if clean.contains('\r') && !bracketed && !confirmed {
             Response::PasteNeedsConfirmation
         } else {
-            let pasted = self
-                .backend
-                .as_ref()
-                .and_then(|backend| backend.paste_through_tmux(clean.into_bytes()));
-            match pasted.unwrap_or(Err(PasteError::Session(PtyError::Closed))) {
-                Ok(()) => Response::Done,
-                Err(PasteError::Session(failure)) => written(Err(failure)),
-                Err(refused @ PasteError::Refused(_)) => Response::Error {
+            let mut refused = None;
+            let response = self.hand_over(|backend| {
+                match backend
+                    .paste_through_tmux(clean.into_bytes())
+                    .unwrap_or(Err(PasteError::Session(PtyError::Closed)))
+                {
+                    Ok(()) => Ok(()),
+                    Err(PasteError::Session(failure)) => Err(failure),
+                    Err(text @ PasteError::Refused(_)) => {
+                        refused = Some(text.to_string());
+                        Ok(())
+                    }
+                }
+            });
+            match refused {
+                Some(message) => Response::Error {
                     code: ErrorCode::Invalid,
-                    message: refused.to_string(),
+                    message,
                 },
+                None => response,
             }
         }
     }
@@ -874,6 +963,81 @@ mod tests {
         assert!(!backend.answers_queries());
     }
 
+    /// A pane with this program, without its task: what it is asked is
+    /// answered at once, and the program's own task runs only when the test
+    /// waits.
+    fn pane_with(backend: Backend) -> Pane {
+        let options = mimir_term::TerminalOptions {
+            scrollback: 100,
+            clipboard_write: false,
+        };
+        Pane {
+            id: PaneId(1),
+            terminal: Terminal::with_options(80, 24, options),
+            in_session: Arc::new(AtomicBool::new(false)),
+            backend: Some(backend),
+            outbox: VecDeque::new(),
+            exit_reported: false,
+            clipboard_write: false,
+            input: InputLatch::default(),
+        }
+    }
+
+    fn is_busy(response: &Response) -> bool {
+        matches!(
+            response,
+            Response::Error {
+                code: ErrorCode::Busy,
+                ..
+            }
+        )
+    }
+
+    /// Finding S2: a key that is refused while the way stalls must not be
+    /// followed by one that arrives.
+    #[tokio::test(start_paused = true)]
+    async fn a_line_begun_while_the_queue_was_full_never_gets_its_end_through() {
+        let program = PtyCommand::new("/bin/sh").arg("-c").arg("exec cat");
+        let (pty, _events) = Pty::spawn(program, SIZE).unwrap();
+        let mut pane = pane_with(Backend::Pty(pty));
+        // The task of the terminal has not run yet: nothing is taken out.
+        let mut taken = 0;
+        while !is_busy(&pane.write(b"k".to_vec())) {
+            taken += 1;
+            assert!(taken < 10_000, "the queue has a bound");
+        }
+
+        // The way is free again.
+        while !pane.backend.as_ref().unwrap().input_drained() {
+            tokio::task::yield_now().await;
+        }
+        // The next key of the same line, and its Enter: with room again,
+        // and still refused. So is a paste.
+        assert!(is_busy(&pane.write(b"y".to_vec())));
+        assert!(is_busy(&pane.write(b"\r".to_vec())));
+        assert!(is_busy(&pane.paste("text", true)));
+
+        // After a pause what is typed is a new line, and goes in.
+        tokio::time::advance(crate::input_latch::QUIET).await;
+        assert_eq!(pane.write(b"x".to_vec()), Response::Done);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_was_typed_before_a_step_ran_takes_the_rest_of_its_line_along() {
+        let (staged, stages) = Staged::new(SIZE);
+        let mut pane = pane_with(Backend::Staged(staged));
+        // The first letters of a password, before `ssh` asks for it.
+        assert!(is_busy(&pane.write(b"sec".to_vec())));
+
+        let program = PtyCommand::new("/bin/sh").arg("-c").arg("exec cat");
+        let (pty, _events) = Pty::spawn(program, SIZE).unwrap();
+        assert!(stages.go_on(Backend::Pty(pty)));
+
+        assert!(is_busy(&pane.write(b"ret\r".to_vec())));
+        tokio::time::advance(crate::input_latch::QUIET).await;
+        assert_eq!(pane.write(b"secret\r".to_vec()), Response::Done);
+    }
+
     #[tokio::test]
     async fn a_step_that_comes_after_the_pane_was_closed_is_closed_and_never_runs() {
         let (staged, stages) = Staged::new(SIZE);
@@ -884,6 +1048,30 @@ mod tests {
 
         assert!(!stages.go_on(Backend::Pty(pty)));
         ended(&mut events).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn work_for_a_step_ends_with_its_pane_and_is_not_begun_after_it() {
+        for closing in [Some(Closing::End), Some(Closing::Leave), None] {
+            let (staged, stages) = Staged::new(SIZE);
+            assert_eq!(stages.unless_closed(async { 7 }).await, Some(7));
+
+            let waiting = tokio::spawn(async move {
+                let waited = stages.unless_closed(pending::<()>()).await;
+                (waited, stages)
+            });
+            tokio::task::yield_now().await;
+            match closing {
+                Some(closing) => Backend::Staged(staged).close(closing),
+                // The pane is gone without having been closed.
+                None => drop(staged),
+            }
+
+            let (waited, stages) = timeout(PATIENCE, waiting).await.unwrap().unwrap();
+            assert_eq!(waited, None);
+            // Not begun, although it would be done at once.
+            assert_eq!(stages.unless_closed(async { 7 }).await, None);
+        }
     }
 
     #[tokio::test]

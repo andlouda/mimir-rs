@@ -28,8 +28,6 @@
 
 use std::collections::hash_map::Entry as MapEntry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -490,43 +488,9 @@ fn write_kept(
     if let Some(panel) = kept.panel.to_value() {
         whole.insert(PANEL.to_owned(), panel);
     }
-    write_whole(geometry, &Value::Object(whole))
-}
-
-/// Writes a file so that it is either the old one or the new one, never
-/// half of either, for its owner alone.
-fn write_whole(path: &Path, content: &Value) -> std::io::Result<()> {
-    let directory = path.parent().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "the path has no directory",
-        )
-    })?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)?;
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(".new");
-    let beside = PathBuf::from(beside);
-    let written = (|| -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&beside)?;
-        file.write_all(&serde_json::to_vec_pretty(content)?)?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-        std::fs::rename(&beside, path)?;
-        sync_directory(directory);
-        Ok(())
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&beside);
-    }
-    written
+    let mut text = serde_json::to_vec_pretty(&Value::Object(whole))?;
+    text.push(b'\n');
+    mimir_core::whole_file::write(geometry, &text)
 }
 
 /// Brings the names in a directory to the disk. A file system that cannot

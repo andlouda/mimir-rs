@@ -1260,3 +1260,47 @@ fn no_error_shows_what_is_in_a_file() {
     assert!(!shown.contains(SECRET), "{shown}");
     assert!(shown.contains("device"), "{shown}");
 }
+
+/// Finding S5: deletion marks were kept for good, one for every session
+/// that ever was.
+#[test]
+fn an_old_deletion_mark_of_this_device_goes_and_everything_else_stays() {
+    const AGE: u64 = 1_000;
+    let setup = setup();
+    let at = |now: u64| setup.now.store(now, Ordering::SeqCst);
+    // Deleted long ago, deleted lately, and never deleted.
+    for id in [FIRST, SECOND, THIRD] {
+        setup.store.put(KIND, id, &profile("pi")).unwrap();
+    }
+    at(2_000);
+    setup.store.delete(KIND, FIRST).unwrap();
+    at(5_000);
+    setup.store.delete(KIND, SECOND).unwrap();
+    // A mark of another device, as a sync would bring it, a mark from the
+    // future, and a file that is no entry.
+    let theirs = "000000000000000000000000000000d1";
+    let ahead = "000000000000000000000000000000d2";
+    let mark = |id: &str, device: &str, time: u64| {
+        json!({"id": id, "modified": time, "device": device, "deleted": time, "value": null})
+            .to_string()
+    };
+    let other = "ffffffffffffffffffffffffffffffff";
+    std::fs::write(entry_file(&setup.root, theirs), mark(theirs, other, 1)).unwrap();
+    let own = setup.store.device();
+    std::fs::write(entry_file(&setup.root, ahead), mark(ahead, own, 9_000)).unwrap();
+    let damaged = "000000000000000000000000000000d3";
+    std::fs::write(entry_file(&setup.root, damaged), "{").unwrap();
+
+    at(5_500);
+    assert_eq!(setup.store.purge_marks(KIND, AGE).unwrap(), 1);
+
+    assert!(!entry_file(&setup.root, FIRST).exists());
+    for stays in [SECOND, THIRD, theirs, ahead, damaged] {
+        assert!(entry_file(&setup.root, stays).exists(), "{stays}");
+    }
+    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    assert_eq!(listing.live().count(), 1);
+    // Once more there is nothing to do, nor for a kind nobody wrote.
+    assert_eq!(setup.store.purge_marks(KIND, AGE).unwrap(), 0);
+    assert_eq!(setup.store.purge_marks("nothing", AGE).unwrap(), 0);
+}

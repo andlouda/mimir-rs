@@ -242,6 +242,10 @@ fn events() {
     );
     // That the hardware key waits for a touch says nothing but that.
     assert_eq!(as_json(&Event::KeyWaits {}), json!({"type": "key_waits"}));
+    assert_eq!(
+        as_json(&Event::CoreFailed {}),
+        json!({"type": "core_failed"})
+    );
     // A login in a pane waits for the vault, or waits no longer: the pane
     // and nothing else, no profile, no host, no question of ssh.
     assert_eq!(

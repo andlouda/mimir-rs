@@ -26,7 +26,7 @@ use crate::store::Store;
 use crate::tmux::check_session;
 
 /// The kind of the entries in the store.
-const KIND: &str = "host_session";
+pub const KIND: &str = "host_session";
 /// What the name of every session of Mimir's making on a host starts with.
 pub(crate) const SESSION_PREFIX: &str = "mimir-";
 /// How many characters of the id of the profile stand in the name.

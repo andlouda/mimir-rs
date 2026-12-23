@@ -50,6 +50,7 @@ use mimir_proto::{
 };
 use mimir_ui::access::Access;
 use mimir_ui::layout::{Kept, Layout, PanelPlace, WindowPlace, VERSION};
+use mimir_ui::only_run::OnlyRun;
 use mimir_ui::pane_folders::PaneFolders;
 use mimir_ui::pane_names::{PaneNames, SessionKey};
 use mimir_ui::places::{
@@ -699,6 +700,9 @@ async fn run_everything() -> Run {
     let data = paths.data.clone().expect("a data directory");
     let audit = paths.audit.clone().expect("a place for the audit log");
     let program = PathBuf::from(env!("CARGO_BIN_EXE_mimir"));
+    // The lock of the run, before anything of the window is read.
+    let only = OnlyRun::start(&paths, Duration::ZERO);
+    assert!(only.keeps_the_window(), "nobody else runs in this place");
 
     // The sockets and logs, as the program starts them.
     let hooks = listen_for_hooks(paths.hook_socket.as_ref().unwrap(), &audit)
@@ -1131,6 +1135,7 @@ async fn every_file_and_socket_mimir_makes_is_on_the_settings_page() {
         PlaceKind::PaneFolders,
         PlaceKind::PaneNumbers,
         PlaceKind::Device,
+        PlaceKind::RunLock,
         PlaceKind::RecordLevel,
         PlaceKind::Record,
         PlaceKind::AuditLog,
@@ -1261,8 +1266,9 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // with the entries that wait for a confirmation (finding N6 of the
     // fourth), one with the kept switches of panes and one with their
     // highest levels (owner's decision D7). One came with the installation
-    // per user of 23 December 2026.
-    assert_eq!(PlaceKind::ALL.len(), 39);
+    // per user of 23 December 2026, and one with the lock of a run
+    // (finding S1).
+    assert_eq!(PlaceKind::ALL.len(), 40);
     let levels = place(PlaceKind::PaneLevels, "/d/mimir-rs/pane_level");
     assert!(levels.holds(Path::new("/d/mimir-rs/pane_level/ab.json")));
     assert!(!levels.holds(Path::new("/d/mimir-rs/pane_switch/ab.json")));

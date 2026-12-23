@@ -61,6 +61,8 @@ struct FakeCore {
     requests: RefCell<Vec<Request>>,
     panes_opened: Cell<u64>,
     paste_needs_confirmation: Cell<bool>,
+    /// Whether the core takes no input for any pane.
+    input_refused: Cell<bool>,
     opening_fails: Cell<bool>,
     /// Whether a pane in a tmux session can be opened.
     tmux_missing: Cell<bool>,
@@ -367,6 +369,12 @@ impl CoreClient for FakeCore {
                 self.panes_opened.set(self.panes_opened.get() + 1);
                 Response::PaneOpened {
                     pane: PaneId(self.panes_opened.get()),
+                }
+            }
+            Request::Input { .. } | Request::Paste { .. } if self.input_refused.get() => {
+                Response::Error {
+                    code: ErrorCode::Busy,
+                    message: "the program does not read its input".into(),
                 }
             }
             Request::Paste {

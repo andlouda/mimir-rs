@@ -257,6 +257,14 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
     );
     place(PlaceKind::RecordLevel, kept(mimir_core::record::LEVEL_KIND));
     place(PlaceKind::Device, kept("device"));
+    // Beside the geometry, in every run that has a place for it.
+    place(
+        PlaceKind::RunLock,
+        paths
+            .geometry
+            .as_deref()
+            .map(|geometry| geometry.with_file_name(mimir_core::run_lock::LOCK_FILE)),
+    );
     place(
         PlaceKind::VaultMarker,
         kept(mimir_core::vault_marker::MARKER_FILE),

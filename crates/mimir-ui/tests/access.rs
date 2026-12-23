@@ -15,7 +15,7 @@ use mimir_proto::control::{ClientMessage, Levels, ServerMessage, PROTOCOL};
 use mimir_proto::control::{PaneInfo, RefusalCode, Tool, WaitingInfo};
 use mimir_proto::AgentKind;
 use mimir_ui::access::{
-    ai_state, audit_state, claim_socket, mcp_command, with_level, Access, WindowExecutor,
+    ai_state, audit_state, claim_socket, mcp_command, with_level, Access, GateWork, WindowExecutor,
 };
 use mimir_ui::ai_page::LogOutcome;
 use mimir_ui::workspace::Ask;
@@ -616,4 +616,38 @@ async fn the_log_page_is_given_the_whole_log_and_where_it_is() {
     let none = audit_state(Err("no place for it"));
     assert_eq!(none.unavailable.as_deref(), Some("no place for it"));
     assert!(none.entries.is_empty() && none.directory.is_none());
+}
+
+/// Finding S6: the window's thread waited for the lock of the log.
+#[test]
+fn what_the_user_changes_is_finished_in_order_on_a_thread_of_its_own() {
+    let work = GateWork::start().expect("a thread");
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let done = Arc::new(std::sync::Mutex::new(Vec::new()));
+    // The first one waits, as for a lock another Mimir holds; handing over
+    // the others does not.
+    let list = done.clone();
+    work.push(move || {
+        let _ = wait.recv();
+        list.lock().unwrap().push(1);
+    });
+    work.push(|| panic!("one that fails takes only itself along"));
+    let list = done.clone();
+    work.push(move || list.lock().unwrap().push(2));
+    assert!(done.lock().unwrap().is_empty());
+
+    go.send(()).unwrap();
+    assert!(
+        work.done_within(Duration::from_secs(20)),
+        "all of it is finished"
+    );
+    assert_eq!(*done.lock().unwrap(), [1, 2]);
+
+    // What does not come to an end does not keep the program from ending.
+    let stuck = GateWork::start().expect("a thread");
+    let (_never, wait) = std::sync::mpsc::channel::<()>();
+    stuck.push(move || {
+        let _ = wait.recv();
+    });
+    assert!(!stuck.done_within(Duration::from_millis(50)));
 }

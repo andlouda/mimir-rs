@@ -74,6 +74,9 @@ const PERSIST: &str = "60";
 const CHECK_PATIENCE: Duration = Duration::from_secs(5);
 /// How long a command or a file over the side channel may take.
 const SIDE_PATIENCE: Duration = Duration::from_secs(30);
+/// How long a host gets to take the socket of the hooks away before its
+/// connection is ended all the same.
+const LAST_WORDS_PATIENCE: Duration = Duration::from_secs(2);
 /// The longest path `ssh` takes for the socket of a shared connection. A
 /// Unix socket has room for 107 bytes, and `ssh` makes the socket under a
 /// longer name first (probe 9: 90 bytes work, 91 do not).
@@ -1364,6 +1367,12 @@ impl SshHost {
         &self.profile.id
     }
 
+    /// What the shared connections of this host are called: the socket of
+    /// the first. Another host value with the same name shares them.
+    pub(crate) fn connection_name(&self) -> &str {
+        &self.socket
+    }
+
     /// The socket of one of the shared connections of this host: the
     /// name of the first with the number of this one in it.
     fn socket_of(&self, carrier: usize) -> String {
@@ -2450,11 +2459,16 @@ impl SshHost {
     /// Ends the shared connections and with them everything that runs
     /// over them. Programs in tmux sessions on the host go on. The socket
     /// of the hooks is taken off the host first, while the connection is
-    /// still there.
+    /// still there, and only as long as the host answers soon: ending the
+    /// connection is asked of the `ssh` on this machine and works also when
+    /// the way to the host is stalled.
     pub async fn disconnect(&self) {
-        self.stop_hooks_now(false).await;
-        // The forwards go with their connections.
-        self.port_forwards.lock().await.clear();
+        let _ = timeout(LAST_WORDS_PATIENCE, self.stop_hooks_now(false)).await;
+        // The forwards go with their connections. One that is just being
+        // made is not waited for: it goes with them, too.
+        if let Ok(mut forwards) = self.port_forwards.try_lock() {
+            forwards.clear();
+        }
         for carrier in 0..self.carriers() {
             self.control(carrier, "exit").await;
             let socket = self.socket_of(carrier);

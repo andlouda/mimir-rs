@@ -9,6 +9,7 @@ pub mod claude_hooks;
 pub mod connect_failure;
 pub mod control;
 mod core;
+mod end_now;
 pub mod forge;
 pub mod git_head;
 pub mod guard;
@@ -17,6 +18,7 @@ pub mod hardware_key;
 pub mod hook_server;
 pub mod hooks;
 pub mod host;
+mod input_latch;
 pub mod installed;
 pub mod instance;
 pub mod keyring;
@@ -29,6 +31,7 @@ mod key_login;
 #[cfg(feature = "system-keyring")]
 pub mod keyring_system;
 pub mod known_hosts;
+mod lineage;
 pub mod mcp;
 pub mod other_keys;
 mod pace;
@@ -42,6 +45,8 @@ pub mod reading;
 pub mod record;
 pub mod record_seal;
 pub mod remote_hooks;
+mod retired_hosts;
+pub mod run_lock;
 pub mod screen_lock;
 pub mod seal;
 pub mod secrets;
@@ -60,11 +65,14 @@ pub mod usb_key;
 pub mod vault_lock;
 pub mod vault_marker;
 pub mod vault_seen;
+pub mod whole_file;
 
 /// The judge of commands, which the checking hook carries as well.
 pub use mimir_judge::command;
 
 pub use crate::core::{Core, CoreOptions, TmuxServer, TmuxSocket};
+pub use crate::end_now::end_now;
+pub use crate::host_sessions::KIND as HOST_SESSION_KIND;
 
 /// The sessions on SSH hosts that the core remembers in the store under
 /// `data`, as `ListHostSessions` answers: only entries the core itself

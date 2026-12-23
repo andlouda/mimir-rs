@@ -52,8 +52,6 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use mimir_proto::RecordLevel;
 use serde_json::{json, Map, Value};
@@ -1865,23 +1863,10 @@ impl Prepared {
     }
 }
 
-/// A name for a temporary file nobody else uses.
-fn temporary_name(target: &Path) -> OsString {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let count = NEXT.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.subsec_nanos());
-    let mut name = OsString::from(".");
-    name.push(target.file_name().unwrap_or_default());
-    name.push(format!(".{}-{count}-{nanos}.tmp", std::process::id()));
-    name
-}
-
 /// Writes bytes to a new temporary file beside `target` with this mode and
 /// brings them to the disk.
 fn prepare(target: &Path, bytes: &[u8], mode: u32) -> Result<Prepared, SaveError> {
-    let temporary = target.with_file_name(temporary_name(target));
+    let temporary = crate::whole_file::beside(target)?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)

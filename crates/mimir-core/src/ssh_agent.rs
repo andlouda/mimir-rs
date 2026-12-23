@@ -43,6 +43,7 @@ use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use crate::hook_server::ACCEPT_PAUSE;
+use crate::lineage::ProcessId;
 use crate::secrets::{HeldCopy, SecretSource, Vault};
 use crate::ssh_keys::{
     put_string, read_string, seed_secret_id, KeyEntry, KeyError, KeyKind, KeyType, PrivateDir,
@@ -85,9 +86,11 @@ pub type PeerCheck = Arc<dyn Fn(u32) -> bool + Send + Sync>;
 /// peer of the socket: nothing that descends from it (unlike the password
 /// helper, which `ssh` starts as a child), and before
 /// [`SshProcess::bind`], nothing. The `ssh` is started in place of the
-/// shell that starts it (`exec`), so its number is the one bound.
+/// shell that starts it (`exec`), so its number is the one bound; `exec`
+/// keeps the moment the process started, which is bound with it: another
+/// process that gets the number once `ssh` has ended is not let through.
 #[derive(Debug, Clone, Default)]
-pub struct SshProcess(Arc<OnceLock<u32>>);
+pub struct SshProcess(Arc<OnceLock<ProcessId>>);
 
 impl SshProcess {
     pub fn new() -> Self {
@@ -95,13 +98,19 @@ impl SshProcess {
     }
 
     /// Names the `ssh` the socket was given to. Only the first call counts.
+    /// One that cannot be read (it has ended) is not named: nothing passes.
     pub fn bind(&self, ssh: u32) {
-        let _ = self.0.set(ssh);
+        if let Some(ssh) = ProcessId::of(ssh) {
+            let _ = self.0.set(ssh);
+        }
     }
 
     pub fn check(&self) -> PeerCheck {
         let ssh = Arc::clone(&self.0);
-        Arc::new(move |peer: u32| ssh.get().copied() == Some(peer))
+        Arc::new(move |peer: u32| {
+            ssh.get()
+                .is_some_and(|ssh| ssh.number == peer && ssh.still_runs())
+        })
     }
 }
 
@@ -496,3 +505,24 @@ const HOSTBOUND: &[u8] = b"publickey-hostbound-v00@openssh.com";
 /// The longest host key a bound login may name; an RSA key of 16384 bits
 /// takes a little over 2 KiB.
 const MAX_HOST_KEY: usize = 4096;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Finding M13: once the `ssh` of a login has ended, its number may be
+    /// another process's.
+    #[test]
+    fn a_process_that_got_the_number_of_the_bound_ssh_is_not_let_through() {
+        let me = std::process::id();
+        let bound = SshProcess::new();
+        bound.bind(me);
+        assert!((bound.check())(me));
+
+        // The bound process had this number and started earlier.
+        let earlier = SshProcess::new();
+        let had_it = ProcessId::of(me).unwrap().an_earlier_one();
+        earlier.0.set(had_it).unwrap();
+        assert!(!(earlier.check())(me));
+    }
+}

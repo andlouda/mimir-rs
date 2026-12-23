@@ -37,6 +37,73 @@ fn an_announced_pane_is_shown_and_gets_the_keyboard(cx: &mut TestAppContext) {
     );
 }
 
+/// Finding S7: a core that failed left a window with dead panes and no
+/// word, or closed it with its last pane.
+#[gpui::test]
+fn a_window_whose_core_has_failed_says_so_and_keeps_its_panes(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let emptied = Rc::new(Cell::new(false));
+    let seen = emptied.clone();
+    let workspace = setup.workspace.clone();
+    setup.cx.update(|_, cx| {
+        cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, _| {
+            if matches!(event, WorkspaceEvent::Empty) {
+                seen.set(true);
+            }
+        })
+        .detach();
+    });
+
+    setup.event(Event::CoreFailed {});
+    for pane in [1, 2] {
+        setup.event(Event::PaneExited {
+            pane: PaneId(pane),
+            exit: Exit::Unknown,
+        });
+        setup.event(Event::PaneClosed { pane: PaneId(pane) });
+    }
+
+    assert_eq!(setup.shape(), "[1 2]", "what the panes showed stays");
+    assert!(!emptied.get(), "the program does not quit with the word");
+    let said = |setup: &mut Setup| {
+        setup.workspace.update(setup.cx, |workspace, cx| {
+            // Neither a click nor a later word takes it away.
+            workspace.dismiss_notice(cx);
+            workspace.show_notice("something else".to_owned(), cx);
+            assert!(workspace.notice_is_failure());
+            workspace.notice().map(str::to_owned)
+        })
+    };
+    let words = said(&mut setup).expect("the window says it");
+    assert_ne!(words, "something else");
+    assert!(setup.cx.debug_bounds("notice").is_some());
+}
+
+/// Finding S2: input the core refuses was dropped without a word.
+#[gpui::test]
+fn a_pane_that_takes_no_input_says_so_until_it_takes_some_again(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let says = |setup: &mut Setup, pane: u64| {
+        setup.cx.run_until_parked();
+        let selector: &'static str = match pane {
+            1 => "pane-input-held-1",
+            _ => "pane-input-held-2",
+        };
+        setup.cx.debug_bounds(selector).is_some()
+    };
+    setup.cx.simulate_keystrokes("a");
+    assert!(!says(&mut setup, 2));
+
+    setup.core.input_refused.set(true);
+    setup.cx.simulate_keystrokes("b");
+    assert!(says(&mut setup, 2), "in the pane that was typed into");
+    assert!(!says(&mut setup, 1), "and in no other");
+
+    setup.core.input_refused.set(false);
+    setup.cx.simulate_keystrokes("c");
+    assert!(!says(&mut setup, 2));
+}
+
 #[gpui::test]
 fn the_pane_tells_the_core_how_many_cells_fit(cx: &mut TestAppContext) {
     let mut setup = open_without_pane(cx);

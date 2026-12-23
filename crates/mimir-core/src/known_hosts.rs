@@ -44,9 +44,8 @@
 //!   have this very key for it (decision of 23 December 2026).
 
 use std::collections::BTreeSet;
-use std::fs::{DirBuilder, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -1109,7 +1108,7 @@ pub(crate) fn remove_key_told(
     if !log() {
         return Err(RemoveError::NotLogged);
     }
-    write_whole(own, left.as_bytes()).map_err(|_| RemoveError::OwnFile)?;
+    crate::whole_file::write(own, left.as_bytes()).map_err(|_| RemoveError::OwnFile)?;
     written(&text, &left);
     Ok(())
 }
@@ -1248,45 +1247,9 @@ pub(crate) fn import_file_told(
         text.push_str(line);
         text.push('\n');
     }
-    write_whole(own, text.as_bytes()).map_err(|_| ImportError::OwnFile)?;
+    crate::whole_file::write(own, text.as_bytes()).map_err(|_| ImportError::OwnFile)?;
     written(&own_text, &text);
     Ok(report)
-}
-
-/// Puts `bytes` in the place of `file`, so that it is the old file or the
-/// new one and never half of either.
-fn write_whole(file: &Path, bytes: &[u8]) -> io::Result<()> {
-    let directory = file
-        .parent()
-        .ok_or_else(|| io::Error::other("the file has no directory"))?;
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)?;
-    let name = file
-        .file_name()
-        .ok_or_else(|| io::Error::other("the file has no name"))?;
-    let mut beside_name = std::ffi::OsString::from(".");
-    beside_name.push(name);
-    beside_name.push(".new");
-    let beside = directory.join(beside_name);
-    // What an import that was cut off left behind.
-    let _ = std::fs::remove_file(&beside);
-    let mut handle = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&beside)?;
-    let written = handle.write_all(bytes).and_then(|()| handle.sync_all());
-    drop(handle);
-    if let Err(error) = written.and_then(|()| std::fs::rename(&beside, file)) {
-        let _ = std::fs::remove_file(&beside);
-        return Err(error);
-    }
-    if let Ok(handle) = File::open(directory) {
-        let _ = handle.sync_all();
-    }
-    Ok(())
 }
 
 #[cfg(test)]
