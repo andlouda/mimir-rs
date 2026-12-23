@@ -1435,6 +1435,10 @@ pub struct Vault {
     /// takes a secret away without a trace (finding L1 of the second
     /// review).
     on_taken_in: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Told whenever the file of the count of wrong master passwords is no
+    /// count and closes the way of the master password: the core writes it
+    /// into the log.
+    on_damaged_attempts: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// Seconds since the Unix epoch: the clock of the count of wrong
     /// master passwords, which has to go on over a restart.
     wall: Box<dyn Fn() -> u64 + Send + Sync>,
@@ -1468,6 +1472,7 @@ impl Vault {
             attempts: Mutex::new(Attempts::default()),
             on_wrong_master: OnceLock::new(),
             on_taken_in: OnceLock::new(),
+            on_damaged_attempts: OnceLock::new(),
             wall: Box::new(clock),
             #[cfg(test)]
             fault: faults::Fault::default(),
@@ -1573,6 +1578,13 @@ impl Vault {
     /// counted. Only the first call counts.
     pub fn when_master_is_wrong(&self, told: Box<dyn Fn() + Send + Sync>) {
         let _ = self.on_wrong_master.set(told);
+    }
+
+    /// Has `told` called whenever the file of the count of wrong master
+    /// passwords is found to be no count, which closes the way of the
+    /// master password for a while. Only the first call counts.
+    pub fn when_attempts_are_damaged(&self, told: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.on_damaged_attempts.set(told);
     }
 
     /// Has `told` called whenever the open vault takes in deletions of
@@ -2033,7 +2045,8 @@ impl Vault {
                 let held = turn.held()?;
                 match found {
                     HeadOnDisk::First(first) => {
-                        let key = self.master_attempt(true, || first_key(&first, master, made))?;
+                        let key =
+                            self.master_attempt(held, true, || first_key(&first, master, made))?;
                         // The key the secrets are sealed under stays the
                         // key of the vault; the master password becomes
                         // one way to it. That is format 2: format 3 is the
@@ -2047,7 +2060,7 @@ impl Vault {
                         Ok(())
                     }
                     HeadOnDisk::Now(head) => {
-                        let (key, _) = self.master_attempt(has_master_way(&head), || {
+                        let (key, _) = self.master_attempt(held, has_master_way(&head), || {
                             key_by_master(&head, master, made)
                         })?;
                         self.tidy_after_opening(held, &key, &head);
@@ -2086,13 +2099,19 @@ impl Vault {
             },
             // Under the lock only for the count of wrong master passwords,
             // which another window may be counting as well.
-            |_turn, found, made| match found.ok_or(SecretError::NotSetUp)? {
-                HeadOnDisk::First(first) => self
-                    .master_attempt(true, || first_key(&first, master, made))
-                    .map(|_| ()),
-                HeadOnDisk::Now(head) => self
-                    .master_attempt(has_master_way(&head), || key_by_master(&head, master, made))
-                    .map(|_| ()),
+            |turn, found, made| {
+                let found = found.ok_or(SecretError::NotSetUp)?;
+                let held = turn.held()?;
+                match found {
+                    HeadOnDisk::First(first) => self
+                        .master_attempt(held, true, || first_key(&first, master, made))
+                        .map(|_| ()),
+                    HeadOnDisk::Now(head) => self
+                        .master_attempt(held, has_master_way(&head), || {
+                            key_by_master(&head, master, made)
+                        })
+                        .map(|_| ()),
+                }
             },
         )
     }
@@ -2166,7 +2185,7 @@ impl Vault {
         let held = turn.held()?;
         let head = match found {
             HeadOnDisk::First(first) => {
-                let key = self.master_attempt(true, || first_key(&first, old, made))?;
+                let key = self.master_attempt(held, true, || first_key(&first, old, made))?;
                 second_head(&key, new, made)?
             }
             HeadOnDisk::Now(head) if head.format == FORMAT => {
@@ -2177,8 +2196,9 @@ impl Vault {
                 if !has_one {
                     return Err(SecretError::NoSuchWay);
                 }
-                let (key, _) =
-                    self.master_attempt(has_master_way(&head), || key_by_master(&head, old, made))?;
+                let (key, _) = self.master_attempt(held, has_master_way(&head), || {
+                    key_by_master(&head, old, made)
+                })?;
                 if characters(new) < MIN_MASTER {
                     return Err(SecretError::WeakMasterPassword);
                 }
@@ -2203,8 +2223,9 @@ impl Vault {
                 if !has_one {
                     return Err(SecretError::NoSuchWay);
                 }
-                let (key, at) =
-                    self.master_attempt(has_master_way(&head), || key_by_master(&head, old, made))?;
+                let (key, at) = self.master_attempt(held, has_master_way(&head), || {
+                    key_by_master(&head, old, made)
+                })?;
                 let id = head.ways[at].id().to_owned();
                 head.ways[at] = password_way_as(id, new, &key, head.format, made)?.0;
                 head
@@ -2672,7 +2693,13 @@ impl Vault {
         let on_disk = match read_small(&self.attempts_file(), MAX_ATTEMPTS_FILE) {
             Ok(None) => Attempts::default(),
             Ok(Some(text)) => match serde_json::from_str::<Attempts>(&text) {
-                Ok(read) => read,
+                // More than the limit waits no longer than the limit: a
+                // count beyond it is read as the limit, so that the page
+                // never shows a number nobody typed.
+                Ok(read) => Attempts {
+                    failed: read.failed.min(CLOSED_AT),
+                    ..read
+                },
                 Err(_) => self.damaged_attempts(now),
             },
             Err(SecretError::Damaged) => self.damaged_attempts(now),
@@ -2694,12 +2721,22 @@ impl Vault {
         counted
     }
 
+    /// A file of the count that is no count: written by somebody who
+    /// should not have. The way is closed for a while, never for good; the
+    /// file is written back as a count, and the core is told, which writes
+    /// it into the log (finding L4 of the third review): whoever can write
+    /// the user's files can close the way of the master password for an
+    /// hour at a time, but never without a trace. The hardware keys still
+    /// open.
     fn damaged_attempts(&self, now: u64) -> Attempts {
         let closed = Attempts {
             failed: CLOSED_AT,
             last: now,
         };
         self.keep_attempts(closed);
+        if let Some(told) = self.on_damaged_attempts.get() {
+            told();
+        }
         closed
     }
 
@@ -2746,11 +2783,18 @@ impl Vault {
     /// `counts` is false where the vault has no way of a master password:
     /// then nothing typed can be right, nothing is guessed, and a wrong
     /// one is neither counted nor kept on disk.
+    ///
+    /// Only with the lock on the directory in hand (finding L4 of the third
+    /// review): reading the count, the try and writing the count are one
+    /// step for this run and for every other run on the vault, so that two
+    /// tries at once cannot each see the wait of the other as over.
     fn master_attempt<T>(
         &self,
+        held: &VaultLock,
         counts: bool,
         attempt: impl FnOnce() -> Result<T, SecretError>,
     ) -> Result<T, SecretError> {
+        debug_assert!(held.is_for(&self.directory));
         if !counts {
             return attempt();
         }
@@ -2830,29 +2874,39 @@ impl Vault {
     }
 }
 
-impl SecretSource for Vault {
-    fn name(&self) -> &'static str {
-        "vault"
+/// Whether an access counts as a use of the vault, which keeps it from
+/// locking itself after its time without use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Use {
+    /// The user did it, in the window.
+    Counted,
+    /// Mimir did it by itself, or for a client, an agent or a host: it
+    /// never keeps the vault open (finding M8 of the third review).
+    Quiet,
+}
+
+impl Vault {
+    /// Keeps a secret without counting as a use of the vault: for what
+    /// Mimir keeps by itself (the index of the seals, the key of the
+    /// record), which a client, an agent or a host can set off.
+    pub fn put_quietly(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError> {
+        self.put_as(id, secret, Use::Quiet)
     }
 
-    /// In format 3 a secret is handed out only if its file is the write the
-    /// index names; one that is older (copied back) or that the index does
-    /// not know is refused as damaged, and one that is gone is not there,
-    /// except one of [`OWN_SECRETS`], which is damaged then
-    /// (`handed_out`). [`Vault::findings`] names each of them.
-    fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
-        let _turn = self.turn()?;
-        let key = self.opened()?;
-        self.get_with(key, id)
+    /// The vault as a source of secrets that never counts as a use of it
+    /// ([`Quietly`]).
+    pub fn quietly(&self) -> Quietly<'_> {
+        Quietly(self)
     }
 
-    /// In format 3 in three steps, each written whole: the index says a
-    /// write is begun, the file is written with the next number, the
-    /// index takes that number. A crash between two of them leaves the
-    /// old secret or the new one, and nothing that is taken for an attack.
-    fn put(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError> {
+    /// In format 3 in three steps, each written whole: see
+    /// [`SecretSource::put`].
+    fn put_as(&self, id: &SecretId, secret: &Secret, counted: Use) -> Result<(), SecretError> {
         let turn = self.turn()?;
-        let key = self.opened()?;
+        let key = match counted {
+            Use::Counted => self.opened()?,
+            Use::Quiet => self.opened_quietly()?,
+        };
         if secret.expose().len() > MAX_SECRET {
             return Err(SecretError::TooLarge);
         }
@@ -2876,6 +2930,63 @@ impl SecretSource for Vault {
         };
         private_directory(&entries)?;
         write_whole(&entries.join(id.file_name()), &as_text(&entry)?)
+    }
+}
+
+/// The vault read and written without counting as a use of it: what a
+/// login, Mimir's SSH agent or the seals take out of it or put into it.
+/// None of them is the user at the window: a login a client opened, a host
+/// that asks the agent for signatures again and again, or a client whose
+/// calls make the window write the index of the seals would otherwise keep
+/// the vault from ever locking itself by time (finding M8 of the third
+/// review). Deleting is as with the vault itself: it is only ever the
+/// user's.
+pub struct Quietly<'a>(&'a Vault);
+
+impl SecretSource for Quietly<'_> {
+    fn name(&self) -> &'static str {
+        SecretSource::name(self.0)
+    }
+
+    fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
+        self.0.get_quietly(id)
+    }
+
+    fn put(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError> {
+        self.0.put_quietly(id, secret)
+    }
+
+    fn delete(&self, id: &SecretId) -> Result<bool, SecretError> {
+        SecretSource::delete(self.0, id)
+    }
+
+    fn kept(&self) -> Result<Vec<SecretId>, SecretError> {
+        SecretSource::kept(self.0)
+    }
+}
+
+impl SecretSource for Vault {
+    fn name(&self) -> &'static str {
+        "vault"
+    }
+
+    /// In format 3 a secret is handed out only if its file is the write the
+    /// index names; one that is older (copied back) or that the index does
+    /// not know is refused as damaged, and one that is gone is not there,
+    /// except one of [`OWN_SECRETS`], which is damaged then
+    /// (`handed_out`). [`Vault::findings`] names each of them.
+    fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
+        let _turn = self.turn()?;
+        let key = self.opened()?;
+        self.get_with(key, id)
+    }
+
+    /// In format 3 in three steps, each written whole: the index says a
+    /// write is begun, the file is written with the next number, the
+    /// index takes that number. A crash between two of them leaves the
+    /// old secret or the new one, and nothing that is taken for an attack.
+    fn put(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError> {
+        self.put_as(id, secret, Use::Counted)
     }
 
     /// Needs no key, as before: whoever wants a secret gone does not have
@@ -3205,7 +3316,9 @@ impl Vault {
                 .any(|way| way.kind() == WayKind::MasterPassword)
         {
             let given = proofs.master.ok_or(SecretError::MasterNeeded)?;
-            self.master_attempt(has_master_way(head), || key_by_master(head, given, made))?;
+            self.master_attempt(held, has_master_way(head), || {
+                key_by_master(head, given, made)
+            })?;
         }
         let entries = self.entries_named(head.entries_name())?;
         let (carried, next) = if head.format == FORMAT {

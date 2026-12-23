@@ -26,10 +26,13 @@
 //!   of format 3 the index cannot be put back either (the vault refuses a
 //!   secret whose file is older than its own sealed index says); in format
 //!   2 it can, and [`SealState::Open`] says so ([`SealVault::rollback_checked`]).
-//! - **Read once per opening.** Reading a secret is a use of the vault and
-//!   keeps it open; the gate checks seals on every call of every client.
-//!   So the key and the index are read once after the vault opens, kept in
-//!   memory, and wiped at every lock ([`crate::secrets::HeldCopy`]).
+//! - **Read once per opening.** The gate checks seals on every call of every
+//!   client. So the key and the index are read once after the vault opens,
+//!   kept in memory, and wiped at every lock ([`crate::secrets::HeldCopy`]);
+//!   a copy kept just as a lock came is wiped as well (`keep_while_open`).
+//!   Reading or writing them is never a use of the vault: the window writes
+//!   the index for what a client set off as well, and that must not keep
+//!   the vault open (finding M8 of the third review).
 //! - **Nothing is guessed.** A key or an index that does not read is never
 //!   written over: then nothing counts as sealed ([`SealState::Unreadable`]).
 //!   One that is gone, although the vault lists it, does not read either
@@ -72,7 +75,7 @@ use serde_json::Value;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use crate::secrets::{HeldCopy, Layout, Secret, SecretId, SecretSource, Vault, VaultState};
+use crate::secrets::{HeldCopy, Layout, Secret, SecretId, Vault, VaultState};
 use crate::store::{Store, StoreError};
 use crate::vault_seen::VaultSeen;
 
@@ -201,7 +204,11 @@ impl SealVault for VaultSeals {
 
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable> {
         let id = SecretId::new(name).ok_or(VaultUnreadable)?;
-        match SecretSource::get(self.vault.as_ref(), &id) {
+        // Reading and writing the seals is never a use of the vault: the
+        // window writes the index for what a client set off as well (a
+        // pane opened, a session remembered), and that must not keep the
+        // vault open (finding M8 of the third review).
+        match self.vault.get_quietly(&id) {
             Ok(Some(secret)) => Ok(Some(Zeroizing::new(secret.expose().to_vec()))),
             Ok(None) => Ok(None),
             Err(_) => Err(VaultUnreadable),
@@ -210,7 +217,8 @@ impl SealVault for VaultSeals {
 
     fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable> {
         let id = SecretId::new(name).ok_or(VaultUnreadable)?;
-        SecretSource::put(self.vault.as_ref(), &id, &Secret::new(value.to_vec()))
+        self.vault
+            .put_quietly(&id, &Secret::new(value.to_vec()))
             .map_err(|_| VaultUnreadable)
     }
 
@@ -234,6 +242,8 @@ pub struct MemorySeals {
     listed: Mutex<BTreeSet<String>>,
     listeners: Mutex<Vec<Weak<dyn HeldCopy>>>,
     writes: AtomicUsize,
+    /// Every write is refused, as by a full disk.
+    refuse_writes: AtomicBool,
 }
 
 impl MemorySeals {
@@ -245,6 +255,7 @@ impl MemorySeals {
             listed: Mutex::new(BTreeSet::new()),
             listeners: Mutex::new(Vec::new()),
             writes: AtomicUsize::new(0),
+            refuse_writes: AtomicBool::new(false),
         })
     }
 
@@ -300,6 +311,12 @@ impl MemorySeals {
         self.rollback_checked.store(checked, Ordering::SeqCst);
     }
 
+    /// Refuses every write from now on (or no longer), as a vault on a
+    /// full disk does, while reading goes on.
+    pub fn set_refuse_writes(&self, refuse: bool) {
+        self.refuse_writes.store(refuse, Ordering::SeqCst);
+    }
+
     /// How many values were written into it so far.
     pub fn writes(&self) -> usize {
         self.writes.load(Ordering::SeqCst)
@@ -349,7 +366,7 @@ impl SealVault for MemorySeals {
     }
 
     fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable> {
-        if !self.is_open() {
+        if !self.is_open() || self.refuse_writes.load(Ordering::SeqCst) {
             return Err(VaultUnreadable);
         }
         self.writes.fetch_add(1, Ordering::SeqCst);
@@ -763,7 +780,7 @@ impl Seals {
 
     /// How the seals read right now. While the vault is open the key and
     /// the index are read once and kept until the next lock; reading them
-    /// is a use of the vault only that once.
+    /// is no use of the vault.
     pub fn reading(&self) -> Reading {
         let Some(inner) = self.inner.as_ref() else {
             return Reading::Unsealed;
@@ -817,13 +834,7 @@ impl Seals {
         }
         let opened = Arc::new(opened);
         *lock(&inner.remembered) = Some(opened.kept(PATTERN_KIND));
-        // Only if the vault is still open: a lock in between wiped the
-        // cache, and nothing is put back after it.
-        if !inner.vault.is_open() {
-            return None;
-        }
-        *lock(&inner.cache) = Some(opened.clone());
-        Some(opened)
+        keep_while_open(inner, opened.clone()).then_some(opened)
     }
 
     /// Whether the key or the index of the seals does not read right now,
@@ -1037,11 +1048,28 @@ impl Seals {
         }
         let opened = Arc::new(opened);
         *lock(&inner.remembered) = Some(opened.kept(PATTERN_KIND));
-        if inner.vault.is_open() {
-            *lock(&inner.cache) = Some(opened);
-        }
+        keep_while_open(inner, opened);
         true
     }
+}
+
+/// Keeps the key and the index in memory only while the vault is open, and
+/// says whether it kept them. The one place that sets the copy.
+///
+/// Kept first, asked after (finding L1 of the third review): a lock takes
+/// the key of the vault first and then wipes this copy
+/// ([`Vault::lock`], [`HeldCopy::end`]). Asked first and kept after, a
+/// lock between the two wiped an empty place, and the copy kept after it
+/// stayed in memory while the vault was locked. This way either the lock's
+/// wipe comes after the copy is kept, or the question here sees the vault
+/// locked and wipes it itself.
+fn keep_while_open(inner: &Inner, opened: Arc<Opened>) -> bool {
+    *lock(&inner.cache) = Some(opened);
+    if inner.vault.is_open() {
+        return true;
+    }
+    *lock(&inner.cache) = None;
+    false
 }
 
 /// Does one thing the window wrote while the vault was locked to the index
@@ -1361,6 +1389,99 @@ fn decode_mac(text: &str) -> Option<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A place for the seals that is locked right after it says the n-th
+    /// time that it is open: a lock that comes between that question and
+    /// whatever is done after it.
+    struct LockedRightAfter {
+        place: Arc<MemorySeals>,
+        /// How many answers "open" are left until the lock; 0: none.
+        left: AtomicUsize,
+    }
+
+    impl LockedRightAfter {
+        fn after(&self, answers: usize) {
+            self.left.store(answers, Ordering::SeqCst);
+        }
+    }
+
+    impl SealVault for LockedRightAfter {
+        fn state(&self) -> VaultState {
+            self.place.state()
+        }
+
+        fn is_open(&self) -> bool {
+            let open = self.place.is_open();
+            if open {
+                let left = self.left.load(Ordering::SeqCst);
+                if left > 0 {
+                    self.left.store(left - 1, Ordering::SeqCst);
+                    if left == 1 {
+                        self.place.lock();
+                    }
+                }
+            }
+            open
+        }
+
+        fn rollback_checked(&self) -> bool {
+            self.place.rollback_checked()
+        }
+
+        fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable> {
+            self.place.get(name)
+        }
+
+        fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable> {
+            self.place.put(name, value)
+        }
+
+        fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>) {
+            self.place.tell_on_lock(listener);
+        }
+    }
+
+    fn cached(seals: &Seals) -> bool {
+        seals
+            .inner
+            .as_ref()
+            .is_some_and(|inner| lock(&inner.cache).is_some())
+    }
+
+    /// Finding L1 of the third review: the copy of the key and the index
+    /// was kept after the question whether the vault is open. A lock
+    /// between the two wiped an empty place, and the key of the seals
+    /// stayed in memory while the vault was locked. Before, both checks
+    /// below found the copy kept.
+    #[test]
+    fn a_lock_right_after_the_question_leaves_no_key_of_the_seals_in_memory() {
+        let place = MemorySeals::open();
+        let racing = Arc::new(LockedRightAfter {
+            place: place.clone(),
+            left: AtomicUsize::new(0),
+        });
+        let seals = Seals::new(racing.clone());
+        // The first reading makes and reads the key and the index; the
+        // vault locks just as it is asked, the one time, whether it is
+        // still open.
+        racing.after(1);
+        let _ = seals.reading();
+        assert!(!place.is_open());
+        assert!(!cached(&seals), "the key of the seals stayed in memory");
+
+        // The same for a change of the index: the reading and the change
+        // each find the copy (two answers), the third is the question
+        // after the index was written.
+        place.unlock();
+        let id = Store::new_id().unwrap();
+        let written = serde_json::json!({"tool": "focus_pane"});
+        assert!(matches!(seals.reading(), Reading::Open(_)));
+        assert!(cached(&seals));
+        racing.after(3);
+        let _ = seals.seal_written("approval_rule", &id, &written);
+        assert!(!place.is_open());
+        assert!(!cached(&seals), "the key of the seals stayed in memory");
+    }
 
     #[test]
     fn the_canonical_encoding_puts_a_length_before_every_part() {

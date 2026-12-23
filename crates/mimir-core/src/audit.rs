@@ -199,12 +199,15 @@ pub const RECORD_ACTIONS: [&str; 6] = [
 /// or the index of the seals over rights entries does not read or is gone
 /// although the vault lists it (`crate::seal::SealState::Unreadable`); the
 /// user's word in the window that a missing vault is gone
-/// (`vault_gone_confirmed`, `crate::vault_marker`); and that the open
-/// vault took in deletions of secrets made while it was locked, whose
-/// files are gone then (`crate::secrets::Vault::when_deletions_are_taken_in`).
-/// They belong to the role [`USER`] alone and name nothing: no path, no
-/// secret, no name of one, nothing that was typed.
-pub const VAULT_ACTIONS: [&str; 12] = [
+/// (`vault_gone_confirmed`, `crate::vault_marker`); and that the open vault
+/// took in deletions of secrets made while it was locked, whose files are
+/// gone then (`crate::secrets::Vault::when_deletions_are_taken_in`); and
+/// that the file of the count of wrong master passwords was no count and
+/// closed the way of the master password
+/// (`crate::secrets::Vault::when_attempts_are_damaged`). They
+/// belong to the role [`USER`] alone and name nothing: no path, no secret,
+/// no name of one, nothing that was typed.
+pub const VAULT_ACTIONS: [&str; 13] = [
     "vault_exported",
     "vault_imported",
     "vault_master_wrong",
@@ -217,6 +220,7 @@ pub const VAULT_ACTIONS: [&str; 12] = [
     "vault_seals_unreadable",
     "vault_gone_confirmed",
     "vault_deletions_taken_in",
+    "vault_attempts_damaged",
 ];
 /// The words of the entries the window writes when the user confirmed an
 /// entry without its seal on the page "AI", or took it away there

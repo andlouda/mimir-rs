@@ -1719,6 +1719,7 @@ impl Workspace {
             most: limit.unwrap_or(mimir_proto::control::DEFAULT_RECORD_ENTRIES),
             for_client: true,
         });
+        let locks = self.vault_locks;
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update(cx, |this, _| {
@@ -1726,6 +1727,14 @@ impl Workspace {
                 // was read: then what was read stays here.
                 let answer = if !this.panes.contains_key(&id) || this.isolated.contains(&id) {
                     Err(refusal(RefusalCode::UnknownPane, UNKNOWN_PANE))
+                } else if this.vault_locked_since(locks) {
+                    // The vault was locked while it was read: what was
+                    // opened with it before the lock goes to nobody after
+                    // it (finding M9 of the third review).
+                    Err(refusal(
+                        RefusalCode::Locked,
+                        "The record is sealed with the vault, and the vault is locked.",
+                    ))
                 } else {
                     match response {
                         Response::Record {

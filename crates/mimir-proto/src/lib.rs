@@ -591,6 +591,32 @@ pub struct VaultLocking {
     /// Whether this run hears when the screen is locked: true only while
     /// its subscription to logind on the system bus stands.
     pub screen_lock_watched: bool,
+    /// The time without use that holds instead of `auto_lock`, and why;
+    /// `None` where the choice holds as it is. `locks_in_seconds` counts by
+    /// what holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_instead: Option<VaultAutoLockHeld>,
+}
+
+/// A time without use that holds in the place of the one chosen
+/// (`docs/SPEC.md`, "Selbstsperre des Tresors").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultAutoLockHeld {
+    pub auto_lock: VaultAutoLock,
+    pub why: VaultAutoLockWhy,
+}
+
+/// Why the chosen time without use does not hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultAutoLockWhy {
+    /// The setting is longer than the default and does not carry its seal
+    /// (or its seal cannot be read now): it may not be the user's.
+    NotSealed,
+    /// "Only on screen lock and suspend", and this run does not hear a
+    /// screen lock: the default holds instead of never by time.
+    ScreenLockNotHeard,
 }
 
 /// A way into the vault, given once more before the vault is changed: an

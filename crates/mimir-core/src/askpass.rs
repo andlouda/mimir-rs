@@ -62,7 +62,7 @@ use crate::access_server::remove_socket;
 use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, LOGIN, LOGIN_CLIENT};
 use crate::harden::Hardened;
 use crate::hook_server::{now_ms, HookError, ACCEPT_PAUSE};
-use crate::secrets::{SecretError, SecretId, SecretSource, Vault, VaultState};
+use crate::secrets::{SecretError, SecretId, Vault, VaultState};
 
 /// The variable with the path of the socket, in the environment of `ssh`.
 pub const SOCKET_VARIABLE: &str = "MIMIR_ASKPASS_SOCKET";
@@ -841,9 +841,12 @@ async fn wait_for_vault(
 /// no secret.
 async fn read_secret(vault: &Arc<Vault>, id: &SecretId) -> Result<Zeroizing<Vec<u8>>, SecretError> {
     let (vault, id) = (Arc::clone(vault), id.clone());
+    // A login is no use of the vault, whoever opened it (finding M8 of the
+    // third review): a client that opens panes on a host with a stored
+    // password would otherwise keep the vault from locking itself.
     let read = tokio::task::spawn_blocking(move || {
         vault
-            .get(&id)
+            .get_quietly(&id)
             .map(|secret| secret.map(|secret| Zeroizing::new(secret.expose().to_vec())))
     })
     .await

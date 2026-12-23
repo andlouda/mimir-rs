@@ -291,7 +291,8 @@ use gpui::{
 use mimir_proto::ssh::SshKeyKind;
 use mimir_proto::{
     ErrorCode, KeyHeld, KeyRefusal, KeySends, KeyStatus, SecretSlot, SecretText, VaultAutoLock,
-    VaultHealth, VaultLayout, VaultLocking, VaultProof, VaultStatus, VaultWay, VaultWayKind,
+    VaultAutoLockWhy, VaultHealth, VaultLayout, VaultLocking, VaultProof, VaultStatus, VaultWay,
+    VaultWayKind,
 };
 use rust_i18n::t;
 
@@ -1722,6 +1723,22 @@ impl VaultPage {
                 t!("vault.locks_in", wait = wait).into_owned()
             }
             None => t!("vault.locks_never_by_time").into_owned(),
+        })
+    }
+
+    /// The time without use that holds in the place of the one chosen, and
+    /// why, in a sentence; `None` where the choice holds as it is or the
+    /// owner has not said (finding M7 of the third review).
+    pub fn held_instead_says(&self) -> Option<String> {
+        let held = self.locking?.held_instead?;
+        let words = auto_lock_text(held.auto_lock);
+        Some(match held.why {
+            VaultAutoLockWhy::NotSealed => {
+                t!("vault.auto_lock_held_not_sealed", held = words).into_owned()
+            }
+            VaultAutoLockWhy::ScreenLockNotHeard => {
+                t!("vault.auto_lock_held_no_screen_lock", held = words).into_owned()
+            }
         })
     }
 
@@ -3339,8 +3356,15 @@ impl VaultPage {
             // The choice is marked once the owner says it is kept; one that
             // stands already is not asked for again.
             Act::AutoLock(choice) => {
-                let current = self.locking.map(|locking| locking.auto_lock);
-                if self.lists() && current != Some(choice) {
+                // The choice that stands is not asked for again, unless it
+                // does not hold for want of its seal: choosing it again in
+                // the window makes it the user's word.
+                let stands = self.locking.is_some_and(|locking| {
+                    locking.auto_lock == choice
+                        && locking.held_instead.map(|held| held.why)
+                            != Some(VaultAutoLockWhy::NotSealed)
+                });
+                if self.lists() && !stands {
                     cx.emit(VaultPageEvent::AutoLockChosen(choice));
                 }
             }
@@ -3890,6 +3914,11 @@ impl VaultPage {
                 .py(m(ROW_INSET))
                 .text_color(rgb(TEXT))
                 .child(left);
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        }
+        // What holds instead of the choice, and why, before the choices.
+        if let Some(held) = self.held_instead_says() {
+            let line = said(held).debug_selector(|| "vault-auto-lock-held".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
         }
 

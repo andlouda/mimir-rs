@@ -1306,6 +1306,48 @@ fn a_count_that_is_no_count_closes_the_way_for_a_while_and_not_for_good() {
     assert!(!directory.join(ATTEMPTS).exists());
 }
 
+/// Finding L4 of the third review: a file of the count that is no count
+/// closes the way of the master password, and whoever can write the
+/// user's files can do that again and again. That cannot be told from the
+/// user's own count, but it is never silent: the core is told every time,
+/// and writes it into the log. A count beyond the limit is read as the
+/// limit. Before, nobody was told, and the page showed the number in the
+/// file.
+#[test]
+fn a_count_that_is_no_count_is_told_every_time_and_a_huge_one_is_the_limit() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let (_now, clock) = test_clock();
+    let vault = Vault::open_with_clock(&directory, clock);
+    let told = Arc::new(AtomicUsize::new(0));
+    {
+        let told = Arc::clone(&told);
+        vault.when_attempts_are_damaged(Box::new(move || {
+            told.fetch_add(1, Ordering::SeqCst);
+        }));
+    }
+    vault.set_up(&secret(MASTER)).unwrap();
+    vault.lock();
+
+    std::fs::write(directory.join(ATTEMPTS), "not a count").unwrap();
+    assert!(vault.master_wait().closed);
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+    // Written back as a count: read again, it is no new finding.
+    assert!(vault.master_wait().closed);
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+    // Written again by somebody: told again.
+    std::fs::write(directory.join(ATTEMPTS), "{").unwrap();
+    assert!(vault.master_wait().closed);
+    assert_eq!(told.load(Ordering::SeqCst), 2);
+
+    std::fs::write(
+        directory.join(ATTEMPTS),
+        format!("{{\"failed\":{},\"last\":0}}", u32::MAX),
+    )
+    .unwrap();
+    assert_eq!(vault.master_wait().failed, CLOSED_AT);
+}
+
 #[test]
 fn every_wrong_master_password_is_counted_and_told_by_whatever_way_it_came() {
     let place = tempfile::tempdir().unwrap();

@@ -253,6 +253,8 @@ pub enum RecordPageEvent {
     /// There is no vault, and the user wants to set one up: the window
     /// shows the page "Tresor".
     VaultRequested,
+    /// "Copy the list" put the rows shown on the clipboard.
+    Copied,
 }
 
 /// Which entries the list shows.
@@ -864,6 +866,7 @@ impl RecordPage {
             Act::Copy => {
                 self.focus_stop(stop, window, cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(self.copy_text()));
+                cx.emit(RecordPageEvent::Copied);
             }
             Act::AskDelete => {
                 self.delete_asked = true;

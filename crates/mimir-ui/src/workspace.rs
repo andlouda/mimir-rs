@@ -751,6 +751,14 @@ pub struct Workspace {
     /// The page "Verlauf" with the record of the agents of a pane or a
     /// host, while it stands in the place of the panes.
     record: Option<(Entity<RecordPage>, Subscription)>,
+    /// How many times the vault was locked while this window ran. A read
+    /// of something sealed with the vault that was asked for before a lock
+    /// and is answered after it is dropped (finding M9 of the third review).
+    vault_locks: u64,
+    /// What "Copy the list" of the page "Verlauf" put on the clipboard from
+    /// a record sealed with the vault: if the clipboard still holds exactly
+    /// that at the next lock, it is emptied.
+    vault_clipboard: Option<String>,
     /// The level of the record of this machine, as the core said it last.
     record_local: mimir_proto::RecordLevel,
     /// The page with the vault while it is shown. It is not kept behind
@@ -1063,6 +1071,8 @@ impl Workspace {
             audit: None,
             audit_shown: false,
             record: None,
+            vault_locks: 0,
+            vault_clipboard: None,
             record_local: mimir_proto::RecordLevel::default(),
             vault: None,
             hooks: None,
@@ -2593,6 +2603,9 @@ impl Workspace {
                 if let Some(said) = said {
                     self.note = Some(said.into_owned());
                 }
+                // What the window shows or holds that came out of the vault
+                // goes with the lock.
+                self.forget_what_the_vault_gave(cx);
                 // Nothing counts as sealed from now on: the panes a seal
                 // kept back are marked so at once.
                 cx.emit(WorkspaceEvent::VaultChanged);

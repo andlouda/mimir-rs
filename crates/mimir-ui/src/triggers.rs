@@ -945,6 +945,9 @@ const ALL: &[Trigger] = &[
     entry("event:RecordPageEvent.SealPlainRequested", RECORD),
     entry("event:RecordPageEvent.RemovePlainRequested", RECORD),
     entry("event:RecordPageEvent.VaultRequested", VAULT),
+    // What "Copy the list" put on the clipboard, told to the window so
+    // that a lock of the vault can take it away again.
+    entry("event:RecordPageEvent.Copied", CLIPBOARD),
     // The page Log.
     entry("audit_page::Close", LEAVE_PAGE),
     entry("audit_page::FocusNext", HAND),
@@ -1341,6 +1344,7 @@ pub fn record_page_event(event: &RecordPageEvent) -> &'static str {
             on_list!("event:RecordPageEvent.RemovePlainRequested")
         }
         RecordPageEvent::VaultRequested => on_list!("event:RecordPageEvent.VaultRequested"),
+        RecordPageEvent::Copied => on_list!("event:RecordPageEvent.Copied"),
     }
 }
 

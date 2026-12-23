@@ -29,11 +29,16 @@ ci/tidy-target.sh
 
 cargo fmt --all --check
 nice -n 10 cargo clippy --workspace --all-targets --jobs "$JOBS" -- -D warnings
-# The summary lines of all test programs, and every failure in full.
+# The summary lines of all test programs, and every failure: a failed test,
+# and a test program that ended without saying so (a signal, an allocation
+# that failed, a stack overflow), which names no test. The whole output stays
+# in target/check-tests.log for a closer look.
 nice -n 10 cargo test --workspace --jobs "$JOBS" --no-fail-fast 2>&1 \
+  | tee target/check-tests.log \
   | awk '
       /^test result:/ { passed += $4; failed += $6; ignored += $8 }
       /^test .* FAILED$/ || /panicked at/ || /^error/ { print }
+      /did not exit successfully|didn.t exit successfully|signal: [0-9]|memory allocation of|stack overflow|fatal runtime error/ { print }
       END {
         printf "tests: %d passed, %d failed, %d ignored\n", passed, failed, ignored
         exit failed > 0

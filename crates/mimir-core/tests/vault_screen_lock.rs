@@ -75,10 +75,18 @@ async fn private_bus() -> Option<Bus> {
     })
 }
 
+/// A session of another user, beside the one of this user.
+const OTHER_PATH: &str = "/org/freedesktop/login1/session/_32";
+
 /// The manager of the stand-in for logind: it names one session, and
-/// keeps which processes asked for theirs.
+/// keeps which processes asked for theirs. Without `in_session` this
+/// process is in no session, and logind lists one of this user and one of
+/// another. It grants every delay of the sleep and keeps the other end of
+/// each, so that a test sees when Mimir lets go of it.
 struct Manager {
     asked: Arc<Mutex<Vec<u32>>>,
+    in_session: bool,
+    delays: Arc<Mutex<Vec<std::os::unix::net::UnixStream>>>,
 }
 
 #[zbus::interface(name = "org.freedesktop.login1.Manager")]
@@ -86,33 +94,110 @@ impl Manager {
     #[zbus(name = "GetSessionByPID")]
     fn get_session_by_pid(&self, pid: u32) -> zbus::fdo::Result<OwnedObjectPath> {
         self.asked.lock().unwrap().push(pid);
+        if !self.in_session {
+            return Err(zbus::fdo::Error::Failed("no session".to_owned()));
+        }
         OwnedObjectPath::try_from(SESSION_PATH)
             .map_err(|_| zbus::fdo::Error::Failed("no path".to_owned()))
+    }
+
+    fn list_sessions(&self) -> Vec<(String, u32, String, String, OwnedObjectPath)> {
+        let me = rustix::process::getuid().as_raw();
+        vec![
+            (
+                "31".to_owned(),
+                me,
+                "me".to_owned(),
+                "seat0".to_owned(),
+                OwnedObjectPath::try_from(SESSION_PATH).unwrap(),
+            ),
+            (
+                "32".to_owned(),
+                me.wrapping_add(1),
+                "other".to_owned(),
+                "seat1".to_owned(),
+                OwnedObjectPath::try_from(OTHER_PATH).unwrap(),
+            ),
+        ]
+    }
+
+    fn inhibit(
+        &self,
+        what: &str,
+        _who: &str,
+        _why: &str,
+        mode: &str,
+    ) -> zbus::fdo::Result<zbus::OwnedFd> {
+        if what != "sleep" || mode != "delay" {
+            return Err(zbus::fdo::Error::Failed("not this".to_owned()));
+        }
+        let (given, kept) = std::os::unix::net::UnixStream::pair()
+            .map_err(|_| zbus::fdo::Error::Failed("no pair".to_owned()))?;
+        self.delays.lock().unwrap().push(kept);
+        Ok(zbus::OwnedFd::from(std::os::fd::OwnedFd::from(given)))
     }
 }
 
 /// The stand-in for logind on the bus, under logind's name.
 async fn logind(bus: &Bus) -> (Connection, Arc<Mutex<Vec<u32>>>) {
+    let (connection, asked, _delays) = logind_with(bus, true).await;
+    (connection, asked)
+}
+
+/// The same, with this process in a session or not, and the other ends of
+/// the delays of the sleep it granted.
+async fn logind_with(
+    bus: &Bus,
+    in_session: bool,
+) -> (
+    Connection,
+    Arc<Mutex<Vec<u32>>>,
+    Arc<Mutex<Vec<std::os::unix::net::UnixStream>>>,
+) {
     let asked = Arc::new(Mutex::new(Vec::new()));
+    let delays = Arc::new(Mutex::new(Vec::new()));
     let connection = zbus::connection::Builder::address(bus.address.as_str())
         .name(LOGIND)
         .serve_at(
             MANAGER_PATH,
             Manager {
                 asked: Arc::clone(&asked),
+                in_session,
+                delays: Arc::clone(&delays),
             },
         )
         .build()
         .await
         .expect("the stand-in for logind is on the bus");
-    (connection, asked)
+    (connection, asked, delays)
 }
 
 async fn emit_lock(connection: &Connection) {
+    emit_lock_at(connection, SESSION_PATH).await;
+}
+
+async fn emit_lock_at(connection: &Connection, path: &str) {
     connection
-        .emit_signal(None::<&str>, SESSION_PATH, SESSION, "Lock", &())
+        .emit_signal(None::<&str>, path, SESSION, "Lock", &())
         .await
         .unwrap();
+}
+
+/// Whether Mimir still holds the delay whose other end this is: nothing
+/// comes and the end stays open, within a short while.
+fn still_held(kept: &std::os::unix::net::UnixStream) -> bool {
+    use std::io::Read;
+    kept.set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    let mut byte = [0_u8; 1];
+    match (&*kept).read(&mut byte) {
+        Ok(0) => false,
+        Ok(_) => true,
+        Err(error) => matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
+    }
 }
 
 async fn emit_locked_hint(connection: &Connection, locked: bool) {
@@ -412,4 +497,93 @@ async fn without_a_bus_or_with_a_dead_one_nothing_is_heard_and_everything_else_w
         assert_eq!(status(&core).await, VaultStatus::Unlocked);
         drop(core);
     }
+}
+
+// Finding L5 of the third review.
+
+/// A process in no session of its own hears the screen locks of every
+/// session of its user, and of nobody else's. Before, it asked logind for
+/// the session "auto", which may not be the one the user looks at; the
+/// stand-in does not know "auto", and nothing was heard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_session_of_its_own_the_locks_of_every_session_of_the_user_are_heard() {
+    let Some(bus) = private_bus().await else {
+        return;
+    };
+    let (logind, _asked, _delays) = logind_with(&bus, false).await;
+    let places = places();
+    let (core, mut locks) = start(&places, Some(ScreenLockBus::Address(bus.address.clone())));
+    set_up(&core).await;
+    until_watched(&core, true).await;
+
+    // Another user locks their screen: not this user's.
+    emit_lock_at(&logind, OTHER_PATH).await;
+    assert!(timeout(NOT_IN, locks.recv()).await.is_err());
+    assert_eq!(status(&core).await, VaultStatus::Unlocked);
+
+    emit_lock_at(&logind, SESSION_PATH).await;
+    assert_eq!(told(&mut locks).await, VaultLockReason::ScreenLock);
+    assert_eq!(status(&core).await, VaultStatus::Locked);
+    drop(core);
+}
+
+/// logind waits for Mimir before a sleep: Mimir holds a delay and lets go
+/// of it only once the vault is locked, and takes a new one when the
+/// machine wakes. Before, it held none, and the machine could sleep with
+/// the vault open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_machine_sleeps_only_after_the_vault_is_locked() {
+    let Some(bus) = private_bus().await else {
+        return;
+    };
+    let (logind, _asked, delays) = logind_with(&bus, true).await;
+    let places = places();
+    let (core, mut locks) = start(&places, Some(ScreenLockBus::Address(bus.address.clone())));
+    set_up(&core).await;
+    until_watched(&core, true).await;
+    let first = timeout(PATIENCE, async {
+        loop {
+            if let Some(kept) = delays.lock().unwrap().first() {
+                break kept.try_clone().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("Mimir asks logind for a delay of the sleep");
+    let held = tokio::task::spawn_blocking({
+        let first = first.try_clone().unwrap();
+        move || still_held(&first)
+    })
+    .await
+    .unwrap();
+    assert!(held, "the delay is let go before any sleep");
+
+    emit_prepare_for_sleep(&logind, true).await;
+    assert_eq!(told(&mut locks).await, VaultLockReason::Suspend);
+    let let_go = timeout(PATIENCE, async {
+        loop {
+            let first = first.try_clone().unwrap();
+            if !tokio::task::spawn_blocking(move || still_held(&first))
+                .await
+                .unwrap()
+            {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(let_go.is_ok(), "the delay is held on after the lock");
+    assert_eq!(status(&core).await, VaultStatus::Locked);
+
+    // Woken: a new delay for the next sleep.
+    emit_prepare_for_sleep(&logind, false).await;
+    let again = timeout(PATIENCE, async {
+        while delays.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(again.is_ok(), "no delay for the next sleep");
+    drop(core);
 }

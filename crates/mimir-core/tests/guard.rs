@@ -346,7 +346,12 @@ async fn a_hostile_command_of_the_largest_size_is_judged_within_the_bound() {
     }
     let call = Call::from_tool_input("Bash", &json!({ "command": command })).unwrap();
     let started = Instant::now();
-    let verdict = guard::verdict_within(call, Vec::new(), guard::JUDGE_PATIENCE).await;
+    let verdict = guard::verdict_within(
+        call,
+        mimir_core::access::PatternReading::default(),
+        guard::JUDGE_PATIENCE,
+    )
+    .await;
     assert!(
         started.elapsed() < guard::JUDGE_PATIENCE + Duration::from_millis(500),
         "{:?}",

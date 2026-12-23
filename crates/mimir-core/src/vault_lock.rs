@@ -30,15 +30,29 @@
 //! changed last counts. No entry, `null`, or a value that is no such word
 //! is the default of 30 minutes: what cannot be read never keeps the vault
 //! open longer. The setting is no secret.
+//!
+//! It decides how long the vault stays open, so it counts as it is only
+//! with its seal ([`crate::seal`]; finding M7 of the third review): the
+//! window seals it when the user chooses, at once or at the next opening
+//! of the vault in this run. A choice longer than the default without its
+//! seal (or while the seals cannot be read) holds only as the default: a
+//! program of the user's that writes the entry cannot keep the vault open
+//! longer by it. A shorter one holds as it is: it only makes the vault
+//! lock sooner. "Only on screen lock and suspend" holds only while this
+//! run hears a screen lock; otherwise the default holds ([`in_force`]).
+//! The page says which holds and why.
 
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-use mimir_proto::{VaultAutoLock, VaultLockReason};
+use std::sync::Arc;
+
+use mimir_proto::{VaultAutoLock, VaultAutoLockHeld, VaultAutoLockWhy, VaultLockReason};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::audit::{AuditEntry, AuditOutcome, USER};
+use crate::seal::{Reading, Seals};
 use crate::store::{Store, StoreError};
 
 /// The kind of the entries of the settings.
@@ -89,25 +103,161 @@ fn current(store: &Store) -> Result<Option<(String, Value)>, StoreError> {
 /// says; the default of 30 minutes where it says nothing that can be read.
 pub fn auto_lock_in(store: &Store) -> VaultAutoLock {
     match current(store) {
-        Ok(Some((_, Value::String(word)))) => VaultAutoLock::from_word(&word).unwrap_or_default(),
+        Ok(Some((_, value))) => chosen_of(&value),
         _ => VaultAutoLock::default(),
     }
 }
 
-/// Keeps the user's choice: in the entry of the setting, or in a new one.
-pub fn save_auto_lock(store: &Store, choice: VaultAutoLock) -> Result<(), StoreError> {
+/// The setting as it stands: the choice in the store, and whether it is
+/// the user's word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoLockSetting {
+    pub chosen: VaultAutoLock,
+    /// The entry carries its seal, there is no vault, or the user chose it
+    /// in the window in this run.
+    pub sealed: bool,
+}
+
+impl Default for AutoLockSetting {
+    /// Nothing chosen: the default, which needs no seal.
+    fn default() -> Self {
+        Self {
+            chosen: VaultAutoLock::default(),
+            sealed: true,
+        }
+    }
+}
+
+/// The setting as the store says it, with whether its entry carries its
+/// seal: without a vault every entry counts as stored; with one only an
+/// entry the open vault's seals vouch for, and none while they cannot be
+/// read (the vault locked, or the seals unreadable).
+///
+/// Each entry is read once, and the choice is parsed from the very value
+/// its seal was checked over ([`crate::seal::Verified`]; finding M1 of the
+/// third review): a file changed between a check and a read cannot lend
+/// its seal to another choice.
+pub fn setting_in(store: &Store, seals: &Seals) -> AutoLockSetting {
+    let Ok(entries) = seals.reading().entries(store, SETTING_KIND) else {
+        // Nothing can be read: the default, as without the seal.
+        return AutoLockSetting {
+            chosen: VaultAutoLock::default(),
+            sealed: false,
+        };
+    };
+    // The entry of the setting that counts: the one changed last, as in
+    // [`current`].
+    let mut found: Option<(u64, String, AutoLockSetting)> = None;
+    for read in &entries {
+        let Some(setting) = read.parse::<SettingValue>() else {
+            continue;
+        };
+        if setting.key != AUTO_LOCK_KEY {
+            continue;
+        }
+        let newer = found.as_ref().is_none_or(|(modified, id, _)| {
+            (read.modified(), read.id()) > (*modified, id.as_str())
+        });
+        if newer {
+            found = Some((
+                read.modified(),
+                read.id().to_owned(),
+                AutoLockSetting {
+                    chosen: chosen_of(&setting.value),
+                    sealed: read.counts(),
+                },
+            ));
+        }
+    }
+    // Nothing kept: the default holds, which needs no seal.
+    found.map(|(_, _, setting)| setting).unwrap_or_default()
+}
+
+/// The choice a value of the setting names; the default for anything that
+/// is no such word (and for `null`).
+fn chosen_of(value: &Value) -> VaultAutoLock {
+    match value {
+        Value::String(word) => VaultAutoLock::from_word(word).unwrap_or_default(),
+        _ => VaultAutoLock::default(),
+    }
+}
+
+/// Whether `a` keeps the vault open longer than `b`; never by time is the
+/// longest.
+fn longer(a: VaultAutoLock, b: VaultAutoLock) -> bool {
+    match (a.minutes(), b.minutes()) {
+        (None, Some(_)) => true,
+        (Some(a), Some(b)) => a > b,
+        _ => false,
+    }
+}
+
+/// The time without use that holds now, and why it is not the one chosen
+/// where it is not (see the head of this module): a choice longer than
+/// the default without its seal holds as the default, and so does "only
+/// on screen lock and suspend" while this run does not hear a screen lock.
+pub fn in_force(
+    setting: AutoLockSetting,
+    screen_lock_heard: bool,
+) -> (VaultAutoLock, Option<VaultAutoLockHeld>) {
+    let default = VaultAutoLock::default();
+    let instead = |why| {
+        (
+            default,
+            Some(VaultAutoLockHeld {
+                auto_lock: default,
+                why,
+            }),
+        )
+    };
+    if !setting.sealed && longer(setting.chosen, default) {
+        return instead(VaultAutoLockWhy::NotSealed);
+    }
+    if setting.chosen.minutes().is_none() && !screen_lock_heard {
+        return instead(VaultAutoLockWhy::ScreenLockNotHeard);
+    }
+    (setting.chosen, None)
+}
+
+/// Keeps the user's choice: in the entry of the setting, or in a new one,
+/// and seals it as the user's word, now while the vault is open, else at
+/// its next opening in this run. A seal that cannot be made does not undo
+/// the choice: the choice holds for this run, and after a restart only as
+/// far as [`in_force`] lets an entry without its seal.
+pub fn save_auto_lock(
+    store: &Arc<Store>,
+    seals: &Seals,
+    choice: VaultAutoLock,
+) -> Result<(), StoreError> {
     let id = match current(store)? {
         Some((id, _)) => id,
         None => Store::new_id()?,
     };
-    store.put(
-        SETTING_KIND,
-        &id,
-        &SettingValue {
-            key: AUTO_LOCK_KEY.to_owned(),
-            value: Value::from(choice.word()),
-        },
-    )?;
+    let written = SettingValue {
+        key: AUTO_LOCK_KEY.to_owned(),
+        value: Value::from(choice.word()),
+    };
+    store.put(SETTING_KIND, &id, &written)?;
+    // Sealed over what was written, never over what the store holds a
+    // moment later (finding M2 of the third review). The entry is the
+    // choice and nothing else, and the user made it whole now: so it is
+    // sealed as a new entry would be, whatever the entry held before.
+    let Ok(content) = serde_json::to_value(&written) else {
+        return Ok(());
+    };
+    match seals.reading() {
+        Reading::Unsealed => {}
+        Reading::Open(_) => {
+            if !seals.seal_written(SETTING_KIND, &id, &content) {
+                // A lock or an unwritable index in between: at the next
+                // opening, if the store still holds it then.
+                seals.after_write(store, SETTING_KIND, &id, None, Some(&content), true, true);
+            }
+        }
+        Reading::Withheld(_) => {
+            seals.after_write(store, SETTING_KIND, &id, None, Some(&content), true, true)
+        }
+    }
     Ok(())
 }
 
@@ -321,11 +471,11 @@ mod tests {
     #[test]
     fn the_time_without_use_is_kept_as_a_setting_and_read_back() {
         let place = tempfile::tempdir().unwrap();
-        let store = Store::open(&place.path().join("data")).unwrap();
+        let store = Arc::new(Store::open(&place.path().join("data")).unwrap());
         // Nothing kept: the default of the owner's decision, 30 minutes.
         assert_eq!(auto_lock_in(&store), VaultAutoLock::After30Minutes);
         for choice in VaultAutoLock::ALL {
-            save_auto_lock(&store, choice).unwrap();
+            save_auto_lock(&store, &Seals::none(), choice).unwrap();
             assert_eq!(auto_lock_in(&store), choice);
         }
         // One entry for the setting, changed in its place.
@@ -382,6 +532,77 @@ mod tests {
         ));
     }
 
+    /// Finding M7 of the third review: the setting was read as it stood
+    /// in the store, without a seal, so a program of the user's that wrote
+    /// "only on screen lock and suspend" into it kept the vault open for
+    /// good where no screen lock is heard. Now an entry without its seal
+    /// holds only as the default where it is longer, and never by time
+    /// holds only while a screen lock is heard.
+    #[test]
+    fn a_setting_without_its_seal_never_keeps_the_vault_open_longer() {
+        use crate::seal::MemorySeals;
+        let place = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&place.path().join("data")).unwrap());
+        let vault = MemorySeals::open();
+        let seals = Seals::new(vault.clone());
+        let write_outside = |choice: VaultAutoLock| {
+            // As any program of the user's can: no seal.
+            save_auto_lock(&store, &Seals::none(), choice).unwrap();
+        };
+
+        write_outside(VaultAutoLock::OnlyScreenLockAndSuspend);
+        let setting = setting_in(&store, &seals);
+        assert!(!setting.sealed);
+        let held = in_force(setting, true);
+        assert_eq!(held.0, VaultAutoLock::After30Minutes);
+        assert_eq!(
+            held.1.map(|held| held.why),
+            Some(VaultAutoLockWhy::NotSealed)
+        );
+        write_outside(VaultAutoLock::After60Minutes);
+        assert_eq!(
+            in_force(setting_in(&store, &seals), true).0,
+            VaultAutoLock::After30Minutes
+        );
+        // Shorter holds as it is: it only locks sooner.
+        write_outside(VaultAutoLock::After5Minutes);
+        assert_eq!(
+            in_force(setting_in(&store, &seals), true),
+            (VaultAutoLock::After5Minutes, None)
+        );
+
+        // The user's choice in the window is sealed and holds.
+        save_auto_lock(&store, &seals, VaultAutoLock::After60Minutes).unwrap();
+        let setting = setting_in(&store, &seals);
+        assert!(setting.sealed);
+        assert_eq!(
+            in_force(setting, false),
+            (VaultAutoLock::After60Minutes, None)
+        );
+        // Locked, the seal cannot be read: the default.
+        vault.lock();
+        assert!(!setting_in(&store, &seals).sealed);
+        vault.unlock();
+
+        // Chosen while the vault is locked: sealed at its next opening.
+        vault.lock();
+        save_auto_lock(&store, &seals, VaultAutoLock::OnlyScreenLockAndSuspend).unwrap();
+        vault.unlock();
+        let setting = setting_in(&store, &seals);
+        assert!(setting.sealed);
+        assert_eq!(
+            in_force(setting, true),
+            (VaultAutoLock::OnlyScreenLockAndSuspend, None)
+        );
+        // Never by time holds only while a screen lock is heard.
+        let held = in_force(setting, false);
+        assert_eq!(held.0, VaultAutoLock::After30Minutes);
+        assert_eq!(
+            held.1.map(|held| held.why),
+            Some(VaultAutoLockWhy::ScreenLockNotHeard)
+        );
+    }
+
     #[test]
     fn the_entries_about_the_vault_are_taken_by_the_log() {
         let place = tempfile::tempdir().unwrap();
@@ -397,11 +618,12 @@ mod tests {
             "vault_seals_unreadable",
             "vault_gone_confirmed",
             "vault_deletions_taken_in",
+            "vault_attempts_damaged",
         ];
         for tool in tools {
             log.record(&vault_entry(tool)).unwrap();
         }
-        let read = log.recent(10).unwrap();
+        let read = log.recent(20).unwrap();
         assert_eq!(read.damaged, 0);
         let written: Vec<&str> = read
             .entries

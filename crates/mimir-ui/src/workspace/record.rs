@@ -76,6 +76,7 @@ impl Workspace {
                             this.plain_record(Request::RemovePlainRecord {}, cx)
                         }
                         RecordPageEvent::VaultRequested => this.show_vault(window, cx),
+                        RecordPageEvent::Copied => this.remember_copied_record(cx),
                     },
                 );
                 self.record = Some((page, events));
@@ -178,6 +179,7 @@ impl Workspace {
         let of = page.read(cx).state().of.clone();
         let deleted = page.read(cx).state().deleted;
         let level = self.level_for(&of);
+        let locks = self.vault_locks;
         let read = self.client.send(Request::ReadRecord {
             scope: scope_of(&of),
             most: MOST_ENTRIES,
@@ -188,6 +190,12 @@ impl Workspace {
             let read = read.await;
             let status = status.await;
             let _ = this.update(cx, |this, cx| {
+                // Asked for before the vault was locked: what it gives may
+                // have been opened with the vault, and the lock read the
+                // page again already.
+                if this.vault_locked_since(locks) {
+                    return;
+                }
                 let mut state = RecordState::empty(of.clone());
                 state.level = level;
                 state.deleted = deleted;
@@ -245,6 +253,55 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// The vault was locked (finding M9 of the third review): what the
+    /// window shows or holds that came out of it goes at once. The page
+    /// "Verlauf" is emptied and read again (sealed with the vault, it says
+    /// now that the vault is locked), a read still on its way is dropped
+    /// ([`Workspace::read_record`]), and the clipboard is emptied if it
+    /// still holds exactly what "Copy the list" put there from a sealed
+    /// record. Every page that shows something opened with the vault is
+    /// handled here.
+    pub(super) fn forget_what_the_vault_gave(&mut self, cx: &mut Context<Self>) {
+        self.vault_locks = self.vault_locks.wrapping_add(1);
+        if let Some(page) = self.record.as_ref().map(|(page, _)| page.clone()) {
+            let shown = page.read(cx).state().clone();
+            let mut state = RecordState::empty(shown.of);
+            state.level = shown.level;
+            state.place = shown.place;
+            state.locked = shown.seal.vault;
+            state.seal = shown.seal;
+            page.update(cx, |page, cx| page.set_state(state, cx));
+            self.read_record(cx);
+        }
+        if let Some(copied) = self.vault_clipboard.take() {
+            let still = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .is_some_and(|text| text == copied);
+            if still {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+            }
+        }
+    }
+
+    /// "Copy the list" on the page "Verlauf": if what it shows is sealed
+    /// with the vault, the window remembers what went onto the clipboard,
+    /// so that the next lock can take it away again.
+    fn remember_copied_record(&mut self, cx: &mut Context<Self>) {
+        let Some((page, _)) = &self.record else {
+            return;
+        };
+        let page = page.read(cx);
+        let copied = page.state().seal.vault.then(|| page.copy_text());
+        self.vault_clipboard = copied;
+    }
+
+    /// Whether a lock of the vault came since `locks`
+    /// ([`Workspace::forget_what_the_vault_gave`]).
+    pub(super) fn vault_locked_since(&self, locks: u64) -> bool {
+        self.vault_locks != locks
     }
 
     /// The user's yes to deleting a record: the core deletes it, writes the

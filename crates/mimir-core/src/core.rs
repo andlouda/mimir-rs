@@ -51,7 +51,7 @@ use mimir_proto::{
     KeptSecret, SecretSlot, SecretText, SshKeygenOutcome, UploadSource, VaultStatus,
 };
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
-use mimir_proto::{VaultAutoLock, VaultHealth, VaultLayout, VaultLockReason, VaultLocking};
+use mimir_proto::{VaultHealth, VaultLayout, VaultLockReason, VaultLocking};
 
 /// Requests waiting for the core.
 const REQUEST_QUEUE: usize = 256;
@@ -667,12 +667,16 @@ impl Core {
                     let _ = log.record(&crate::vault_lock::vault_entry(DELETIONS_TAKEN_IN));
                 }
             }));
+            // A file of the count of wrong master passwords that is no
+            // count closes the way of the master password for a while:
+            // never without a trace (finding L4 of the third review).
+            let log = hook_log.clone();
+            vault.when_attempts_are_damaged(Box::new(move || {
+                if let Some(log) = &log {
+                    let _ = log.record(&crate::vault_lock::vault_entry(ATTEMPTS_DAMAGED));
+                }
+            }));
         }
-        // After how long without use the vault locks itself: the user's
-        // setting, 30 minutes where there is none (decision D2).
-        let auto_lock = store
-            .as_deref()
-            .map_or(VaultAutoLock::default(), crate::vault_lock::auto_lock_in);
         let suspend_watched = crate::vault_lock::boot_time().is_some();
         // What logind says of a screen lock and a suspend, heard by a task
         // of its own; the core decides what follows.
@@ -696,6 +700,15 @@ impl Core {
         if vault.is_some() {
             crate::seal::use_for_process(seals.clone());
         }
+        // After how long without use the vault locks itself: the user's
+        // setting, 30 minutes where there is none (decision D2), and no
+        // longer than that while its seal cannot be read (finding M7; read
+        // again at every opening of the vault).
+        let auto_lock = store
+            .as_deref()
+            .map_or_else(crate::vault_lock::AutoLockSetting::default, |store| {
+                crate::vault_lock::setting_in(store, &seals)
+            });
         // Mimir as the password helper of `ssh`, with the secrets of this
         // vault; the window hears when a login waits for it to be opened.
         let askpass = options.askpass.take().map(|listener| {
@@ -912,6 +925,25 @@ fn seals_after_opening(seals: &crate::seal::Seals, log: Option<&AuditLog>) {
     }
 }
 
+/// After the vault was opened (or set up): the setting of the time
+/// without use is read again with its seal, which can be read now (finding
+/// M7 of the third review). Until the first opening an entry longer than
+/// the default holds only as the default; what the store says now is what
+/// holds from here on, as far as its seal vouches for it.
+fn auto_lock_after_opening(
+    store: Option<&crate::store::Store>,
+    seals: &crate::seal::Seals,
+    auto_lock: &Mutex<crate::vault_lock::AutoLockSetting>,
+) {
+    let Some(store) = store else {
+        return;
+    };
+    let setting = crate::vault_lock::setting_in(store, seals);
+    *auto_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = setting;
+}
+
 /// The word of the entry [`seals_after_opening`] writes; one of
 /// `crate::audit::VAULT_ACTIONS`.
 const SEALS_UNREADABLE: &str = "vault_seals_unreadable";
@@ -986,6 +1018,11 @@ fn confirm_vault_gone(
 /// while it was locked ([`Vault::when_deletions_are_taken_in`]); one of
 /// `crate::audit::VAULT_ACTIONS`.
 const DELETIONS_TAKEN_IN: &str = "vault_deletions_taken_in";
+
+/// The word of the entry written when the file of the count of wrong
+/// master passwords is no count ([`Vault::when_attempts_are_damaged`]); one
+/// of `crate::audit::VAULT_ACTIONS`.
+const ATTEMPTS_DAMAGED: &str = "vault_attempts_damaged";
 
 fn stopped() -> Response {
     error(ErrorCode::Stopped, "the core has stopped")
@@ -1119,8 +1156,10 @@ struct State {
     /// there first.
     hook_log: Option<Arc<AuditLog>>,
     /// After how long without use the vault locks itself, as the user
-    /// chose. Set where the choice is written, away from the core.
-    auto_lock: Arc<Mutex<VaultAutoLock>>,
+    /// chose, and whether that is the user's word
+    /// ([`crate::vault_lock::in_force`] says what holds). Set where the
+    /// choice is written and after each opening, away from the core.
+    auto_lock: Arc<Mutex<crate::vault_lock::AutoLockSetting>>,
     /// The two clocks at the last look, to notice a suspend.
     sleep_watch: crate::vault_lock::SleepWatch,
     /// Whether this run can read the clock that counts a suspend.
@@ -1857,6 +1896,8 @@ impl State {
                 let (vault, record) = (self.vault.clone(), self.record_store.clone());
                 let log = self.hook_log.clone();
                 let (seen, markers) = (self.vault_seen.clone(), self.vault_markers.clone());
+                let (seals, store) = (self.profiles.seals().clone(), self.data_store.clone());
+                let auto_lock = Arc::clone(&self.auto_lock);
                 answer_later(reply, move || {
                     // Never a new vault silently over a missing one: only
                     // after the user said in the window that it is gone
@@ -1871,6 +1912,7 @@ impl State {
                         );
                     markers_after_opening(&markers, vault.as_deref());
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
+                    auto_lock_after_opening(store.as_deref(), &seals, &auto_lock);
                     answer
                 });
                 return;
@@ -1879,6 +1921,7 @@ impl State {
                 let (vault, record) = (self.vault.clone(), self.record_store.clone());
                 let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
                 let markers = self.vault_markers.clone();
+                let (store, auto_lock) = (self.data_store.clone(), Arc::clone(&self.auto_lock));
                 answer_later(reply, move || {
                     let answer =
                         with_vault(
@@ -1888,6 +1931,7 @@ impl State {
                     markers_after_opening(&markers, vault.as_deref());
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
                     seals_after_opening(&seals, log.as_deref());
+                    auto_lock_after_opening(store.as_deref(), &seals, &auto_lock);
                     answer
                 });
                 return;
@@ -1907,16 +1951,17 @@ impl State {
                 let (vault, auto_lock) = (self.vault.clone(), Arc::clone(&self.auto_lock));
                 let watched = (self.suspend_watched, self.screen_lock_watched);
                 answer_later(reply, move || {
-                    let choice = *auto_lock
+                    let setting = *auto_lock
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    locking_of(vault.as_deref(), choice, watched.0, watched.1)
+                    locking_of(vault.as_deref(), setting, watched.0, watched.1)
                 });
                 return;
             }
             Request::SetVaultAutoLock { auto_lock: choice } => {
                 let (vault, auto_lock) = (self.vault.clone(), Arc::clone(&self.auto_lock));
                 let (store, log) = (self.data_store.clone(), self.hook_log.clone());
+                let seals = self.profiles.seals().clone();
                 let watched = (self.suspend_watched, self.screen_lock_watched);
                 answer_later(reply, move || {
                     let Some(store) = store else {
@@ -1926,18 +1971,26 @@ impl State {
                     // is guarded; without that entry nothing changes.
                     vault_logged(log.as_deref(), "vault_auto_lock_changed")
                         .and_then(|()| {
-                            crate::vault_lock::save_auto_lock(&store, choice).map_err(|_| {
-                                error(
-                                    ErrorCode::Unavailable,
-                                    "the setting could not be kept: nothing was changed",
-                                )
-                            })
+                            crate::vault_lock::save_auto_lock(&store, &seals, choice).map_err(
+                                |_| {
+                                    error(
+                                        ErrorCode::Unavailable,
+                                        "the setting could not be kept: nothing was changed",
+                                    )
+                                },
+                            )
                         })
                         .map(|()| {
+                            // The user's word in the window: it holds for
+                            // this run, sealed now or at the next opening.
+                            let setting = crate::vault_lock::AutoLockSetting {
+                                chosen: choice,
+                                sealed: true,
+                            };
                             *auto_lock
                                 .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner()) = choice;
-                            locking_of(vault.as_deref(), choice, watched.0, watched.1)
+                                .unwrap_or_else(|poisoned| poisoned.into_inner()) = setting;
+                            locking_of(vault.as_deref(), setting, watched.0, watched.1)
                         })
                         .unwrap_or_else(|refused| refused)
                 });
@@ -2010,12 +2063,14 @@ impl State {
                 let record = self.record_store.clone();
                 let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
                 let markers = self.vault_markers.clone();
+                let (store, auto_lock) = (self.data_store.clone(), Arc::clone(&self.auto_lock));
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
                     let answer = either(unlock_with_key(vault, key, &way, &pin, confirmed));
                     markers_after_opening(&markers, vault);
                     record_after_opening(record.as_deref(), vault, log.as_deref());
                     seals_after_opening(&seals, log.as_deref());
+                    auto_lock_after_opening(store.as_deref(), &seals, &auto_lock);
                     answer
                 });
                 return;
@@ -4702,17 +4757,20 @@ fn vault_state(vault: Option<&Vault>, seen: &crate::vault_seen::VaultSeen) -> Re
 /// subscription to logind stands, by logind.
 fn locking_of(
     vault: Option<&Vault>,
-    auto_lock: VaultAutoLock,
+    setting: crate::vault_lock::AutoLockSetting,
     suspend_watched: bool,
     screen_lock_watched: bool,
 ) -> Response {
     let wait = vault.map(Vault::master_wait).unwrap_or_default();
+    // What holds, which is what the time left counts by.
+    let (held, held_instead) = crate::vault_lock::in_force(setting, screen_lock_watched);
     let locks_in = vault
-        .zip(crate::vault_lock::limit_of(auto_lock))
+        .zip(crate::vault_lock::limit_of(held))
         .and_then(|(vault, limit)| vault.locks_in(std::time::Instant::now(), limit));
     Response::VaultLocking {
         locking: VaultLocking {
-            auto_lock,
+            auto_lock: setting.chosen,
+            held_instead,
             // Whole seconds, rounded up: a vault that has half a second
             // left is not said to have none.
             locks_in_seconds: locks_in
@@ -4736,12 +4794,13 @@ impl State {
         let Some(vault) = self.vault.clone() else {
             return;
         };
-        let choice = *self
+        let setting = *self
             .auto_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (held, _) = crate::vault_lock::in_force(setting, self.screen_lock_watched);
         let idle =
-            crate::vault_lock::limit_of(choice).is_some_and(|limit| vault.idle_for(now, limit));
+            crate::vault_lock::limit_of(held).is_some_and(|limit| vault.idle_for(now, limit));
         if let Some(why) = crate::vault_lock::reason_to_lock(vault.is_open(), slept, idle) {
             self.lock_vault(&vault, why);
         }
@@ -4758,7 +4817,15 @@ impl State {
                 return;
             }
             Seen::ScreenLocked => VaultLockReason::ScreenLock,
-            Seen::Sleeping => VaultLockReason::Suspend,
+            Seen::Sleeping(delay) => {
+                if let Some(vault) = self.vault.clone().filter(|vault| vault.is_open()) {
+                    self.lock_vault(&vault, VaultLockReason::Suspend);
+                }
+                // Only now may the machine sleep: logind waited for this
+                // (finding L5 of the third review).
+                drop(delay);
+                return;
+            }
         };
         if let Some(vault) = self.vault.clone().filter(|vault| vault.is_open()) {
             self.lock_vault(&vault, why);
@@ -6045,7 +6112,7 @@ mod tests {
 
     use crate::hooks::HookEventName;
     use crate::host::{Answer, Capabilities, FileInfo, HomePath};
-    use mimir_proto::{AgentKind, AgentState, WaitsFor};
+    use mimir_proto::{AgentKind, AgentState, VaultAutoLock, WaitsFor};
 
     /// A machine on which the session `s` has a shell (40) as its first
     /// process, and the shell started Claude Code (41) in `/srv/work`.
@@ -6336,6 +6403,52 @@ mod tests {
         assert_eq!(
             locking(&core).await.auto_lock,
             VaultAutoLock::After30Minutes
+        );
+        drop(core);
+    }
+
+    /// Finding M7 of the third review: a program of the user's writes
+    /// "only on screen lock and suspend" into the setting, where no screen
+    /// lock is heard. Before, the open vault never locked itself by time
+    /// (`locks_in_seconds` was `None`). Now the entry without its seal
+    /// holds as the default, and the core says so.
+    #[tokio::test]
+    async fn a_setting_written_outside_the_window_keeps_the_vault_open_no_longer() {
+        let place = tempfile::tempdir().unwrap();
+        let data = place.path().join("data");
+        let store = Arc::new(crate::store::Store::open(&data).unwrap());
+        crate::vault_lock::save_auto_lock(
+            &store,
+            &crate::seal::Seals::none(),
+            VaultAutoLock::OnlyScreenLockAndSuspend,
+        )
+        .unwrap();
+        let options = CoreOptions {
+            vault: Some(place.path().join("vault")),
+            data: Some(data),
+            ..CoreOptions::default()
+        };
+        let machine = Arc::new(Machine::default());
+        let (core, _events) = Core::start_on(options, machine as Arc<dyn Host>);
+        let master = SecretText::new("not-a-real-master-password".to_owned());
+        assert_eq!(
+            core.request(Request::SetUpVault { master }).await,
+            Response::Done
+        );
+
+        let open = locking(&core).await;
+        assert_eq!(open.auto_lock, VaultAutoLock::OnlyScreenLockAndSuspend);
+        assert_eq!(
+            open.held_instead,
+            Some(mimir_proto::VaultAutoLockHeld {
+                auto_lock: VaultAutoLock::After30Minutes,
+                why: mimir_proto::VaultAutoLockWhy::NotSealed,
+            })
+        );
+        assert!(
+            open.locks_in_seconds
+                .is_some_and(|left| left > 29 * 60 && left <= 30 * 60),
+            "{open:?}"
         );
         drop(core);
     }

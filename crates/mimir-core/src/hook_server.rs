@@ -48,7 +48,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::access::own_patterns_in;
+use crate::access::{read_patterns, PatternReading};
 use crate::access_server::remove_socket;
 use crate::agent::Root;
 use crate::audit::CheckRecord;
@@ -60,6 +60,7 @@ use crate::guard::{self, Call, CheckLine, CheckRate, Verdict};
 use crate::hooks;
 use crate::pane_mark::PaneMark;
 use crate::record::{self, RecordLine, RecordSite};
+use crate::seal::{self, Seals};
 use crate::store::Store;
 
 /// Hooks served at once. A further one is answered with [`turn_away`]: a
@@ -216,6 +217,9 @@ struct Shared {
 /// the count of checks of each pane in the current second.
 pub(crate) struct Checker {
     store: Option<Arc<Store>>,
+    /// The seals the patterns are read with; `None`: those of the process
+    /// ([`seal::for_process`]), set by the core that has the vault.
+    seals: Option<Seals>,
     rate: std::sync::Mutex<CheckRate>,
 }
 
@@ -223,8 +227,45 @@ impl Checker {
     pub(crate) fn new(store: Option<Arc<Store>>) -> Self {
         Self {
             store,
+            seals: None,
             rate: std::sync::Mutex::new(CheckRate::default()),
         }
+    }
+
+    /// A checker that reads the patterns with these seals, for tests.
+    #[cfg(test)]
+    pub(crate) fn with_seals(store: Option<Arc<Store>>, seals: Seals) -> Self {
+        Self {
+            seals: Some(seals),
+            ..Self::new(store)
+        }
+    }
+
+    /// The user's own patterns as they hold now, read with the seals
+    /// ([`read_patterns`], the one reading the gate uses too), away from
+    /// the runtime. Without a store there are none, and nothing is in
+    /// doubt; a reading that does not end is in doubt.
+    async fn patterns(&self) -> PatternReading {
+        let Some(store) = &self.store else {
+            return PatternReading::default();
+        };
+        let store = Arc::clone(store);
+        let seals = self.seals.clone().unwrap_or_else(seal::for_process);
+        tokio::task::spawn_blocking(move || read_patterns(&store, &seals))
+            .await
+            .unwrap_or_else(|_| PatternReading {
+                patterns: Vec::new(),
+                doubtful: true,
+            })
+    }
+
+    /// The verdict on a call by the rules of the core and the user's own
+    /// patterns as they hold now: where it cannot be said which hold, a
+    /// command is asked about (`patterns_unknown`, finding M4 of the third
+    /// review). Nothing is written or told here.
+    pub(crate) async fn judge(&self, call: Call) -> Verdict {
+        let reading = self.patterns().await;
+        guard::verdict_within(call, reading, guard::JUDGE_PATIENCE).await
     }
 
     /// The verdict on a call for a pane (`None`: no pane proven), written
@@ -249,21 +290,7 @@ impl Checker {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take(pane, std::time::Instant::now());
         let verdict = if room {
-            let own = match &self.store {
-                Some(store) => {
-                    let store = Arc::clone(store);
-                    tokio::task::spawn_blocking(move || {
-                        own_patterns_in(&store)
-                            .into_iter()
-                            .map(|own| own.words)
-                            .collect::<Vec<_>>()
-                    })
-                    .await
-                    .unwrap_or_default()
-                }
-                None => Vec::new(),
-            };
-            guard::verdict_within(call, own, guard::JUDGE_PATIENCE).await
+            self.judge(call).await
         } else {
             Verdict::ask("rate")
         };
@@ -672,6 +699,65 @@ pub(crate) fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::seal::MemorySeals;
+
+    fn bash(command: &str) -> Call {
+        Call {
+            tool: "Bash",
+            fields: vec![("command", command.to_owned())],
+        }
+    }
+
+    /// Finding M4 of the third review: the checking hook read only the
+    /// patterns of the reading and dropped whether it could be said which
+    /// hold. With the vault locked since the start (nothing of the seals
+    /// was ever read) a pattern removed outside the window could be one
+    /// that holds; the gate asks every command then, and so must the hook.
+    /// Before, the hook gave no decision here (`none`).
+    #[tokio::test]
+    async fn the_checking_hook_asks_where_it_cannot_be_said_which_patterns_hold() {
+        let place = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(place.path()).unwrap());
+        let locked = Checker::with_seals(Some(store.clone()), Seals::new(MemorySeals::locked()));
+        assert_eq!(
+            locked.judge(bash("terraform apply")).await,
+            Verdict::ask("patterns_unknown")
+        );
+        // A denial stays a denial, and a file tool is not judged by
+        // patterns.
+        assert_eq!(
+            locked.judge(bash("cat ~/.ssh/id_ed25519")).await,
+            Verdict::deny("ssh_files")
+        );
+        let read = Call {
+            tool: "Read",
+            fields: vec![("file_path", "/srv/notes.txt".to_owned())],
+        };
+        assert_eq!(locked.judge(read).await, Verdict::NONE);
+
+        // With the seals open and read, nothing is in doubt.
+        let open = Checker::with_seals(Some(store), Seals::new(MemorySeals::open()));
+        assert_eq!(open.judge(bash("terraform apply")).await, Verdict::NONE);
+    }
+
+    /// The same where the key or the index of the seals is gone after an
+    /// opening ([`crate::seal::SealState::Unreadable`]).
+    #[tokio::test]
+    async fn the_checking_hook_asks_while_the_seals_do_not_read() {
+        let place = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(place.path()).unwrap());
+        let vault = MemorySeals::open();
+        let seals = Seals::new(vault.clone());
+        assert!(matches!(seals.state(), crate::seal::SealState::Open { .. }));
+        vault.lock();
+        vault.take_away(crate::seal::INDEX_NAME);
+        vault.unlock();
+        let checker = Checker::with_seals(Some(store), seals);
+        assert_eq!(
+            checker.judge(bash("ls")).await,
+            Verdict::ask("patterns_unknown")
+        );
+    }
 
     #[test]
     fn the_socket_is_beside_the_control_socket() {

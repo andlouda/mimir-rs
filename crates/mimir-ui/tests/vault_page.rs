@@ -6907,6 +6907,7 @@ fn locking(auto_lock: VaultAutoLock, locks_in_seconds: Option<u64>) -> VaultLock
         password_closed: false,
         suspend_watched: true,
         screen_lock_watched: false,
+        held_instead: None,
     }
 }
 
@@ -6953,6 +6954,8 @@ fn the_waits_and_the_choices_of_the_lock_are_said_in_both_languages() {
         "vault.auto_lock_screen_noticed",
         "vault.auto_lock_screen_not_noticed",
         "vault.auto_lock_nothing_noticed",
+        "vault.auto_lock_held_not_sealed",
+        "vault.auto_lock_held_no_screen_lock",
         "vault.locks_in",
         "vault.locks_never_by_time",
         "vault.master_failed",
@@ -6997,6 +7000,62 @@ fn the_page_says_what_this_run_notices_as_the_core_says_it(cx: &mut TestAppConte
         );
         assert!(shown(cx, "vault-auto-lock-noticed"), "{key}");
     }
+}
+
+/// Finding M7 of the third review: where the chosen time without use does
+/// not hold (no seal, or never by time without a screen lock heard), the
+/// page says what holds and why; a choice without its seal can be chosen
+/// again to make it the user's word. Before, the page showed the choice
+/// as if it held, and offered no way to seal it.
+#[gpui::test]
+fn the_page_says_what_holds_instead_of_the_choice_and_why(cx: &mut TestAppContext) {
+    use mimir_proto::{VaultAutoLockHeld, VaultAutoLockWhy};
+    let (page, cx, events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    tell_locking(&page, cx, locking(VaultAutoLock::After30Minutes, Some(60)));
+    assert_eq!(page.read_with(cx, |page, _| page.held_instead_says()), None);
+    assert!(!shown(cx, "vault-auto-lock-held"));
+
+    let instead = |why| VaultLocking {
+        held_instead: Some(VaultAutoLockHeld {
+            auto_lock: VaultAutoLock::After30Minutes,
+            why,
+        }),
+        ..locking(VaultAutoLock::OnlyScreenLockAndSuspend, Some(60))
+    };
+    tell_locking(&page, cx, instead(VaultAutoLockWhy::NotSealed));
+    let thirty = auto_lock_text(VaultAutoLock::After30Minutes);
+    assert_eq!(
+        page.read_with(cx, |page, _| page.held_instead_says()),
+        Some(mimir_ui::text("vault.auto_lock_held_not_sealed", "en").replace("%{held}", &thirty))
+    );
+    assert!(shown(cx, "vault-auto-lock-held"));
+    assert_in_order(
+        cx,
+        &[
+            "vault-locks-in",
+            "vault-auto-lock-held",
+            "vault-auto-lock-choices",
+        ],
+    );
+    // The choice without its seal is asked for again: that seals it.
+    click(cx, "vault-auto-lock-only_screen_lock_and_suspend");
+    assert_eq!(
+        *events.borrow(),
+        vec![VaultPageEvent::AutoLockChosen(
+            VaultAutoLock::OnlyScreenLockAndSuspend
+        )]
+    );
+
+    tell_locking(&page, cx, instead(VaultAutoLockWhy::ScreenLockNotHeard));
+    assert_eq!(
+        page.read_with(cx, |page, _| page.held_instead_says()),
+        Some(
+            mimir_ui::text("vault.auto_lock_held_no_screen_lock", "en").replace("%{held}", &thirty)
+        )
+    );
+    // Sealed, it stands: not asked for again.
+    click(cx, "vault-auto-lock-only_screen_lock_and_suspend");
+    assert_eq!(events.borrow().len(), 1);
 }
 
 #[gpui::test]

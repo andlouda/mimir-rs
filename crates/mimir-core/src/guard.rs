@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 use mimir_proto::PaneId;
 use serde_json::{json, Map, Value};
 
+use crate::access::PatternReading;
 use crate::claude_hooks::EditError;
 use crate::command;
 use crate::pane_mark::PaneMark;
@@ -102,7 +103,7 @@ pub fn check_prefix(name: &str) -> String {
 /// Every word a verdict may name as its rule. The first stand for the
 /// classes of [`command::judge`]; the others say why a call could not be
 /// judged.
-pub const RULES: [&str; 22] = [
+pub const RULES: [&str; 23] = [
     // Refused: SSH files.
     "ssh_files",
     // The dangers.
@@ -123,6 +124,10 @@ pub const RULES: [&str; 22] = [
     "too_long",
     "rate",
     "late",
+    // It cannot be said which of the user's own patterns hold
+    // ([`crate::access::PatternReading::doubtful`]): any command may be
+    // one of them.
+    "patterns_unknown",
     "mimir_unreachable",
     "mimir_late",
     "mimir_unreadable",
@@ -458,10 +463,32 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
     Verdict::NONE
 }
 
-/// [`verdict`] away from the runtime, within `patience`: a verdict that
-/// takes longer is "ask" (`late`). The call is dropped with the work.
-pub async fn verdict_within(call: Call, own: Vec<Vec<String>>, patience: Duration) -> Verdict {
-    let work = tokio::task::spawn_blocking(move || verdict(&call, &own));
+/// The verdict on a call by the user's own patterns as they were read
+/// ([`crate::access::read_patterns`]). Where it cannot be said which
+/// patterns hold ([`PatternReading::doubtful`]), a command any pattern
+/// might have named is asked about (`patterns_unknown`) instead of getting
+/// no decision: the same as the gate does for `run_command` (third review,
+/// finding M4). A denial or a question for a danger stays as it is; the
+/// file tools are not judged by patterns.
+pub fn verdict_on(call: &Call, reading: &PatternReading) -> Verdict {
+    let own: Vec<Vec<String>> = reading
+        .patterns
+        .iter()
+        .map(|own| own.words.clone())
+        .collect();
+    let judged = verdict(call, &own);
+    if reading.doubtful && call.tool == "Bash" && judged.decision == Decision::None {
+        return Verdict::ask("patterns_unknown");
+    }
+    judged
+}
+
+/// [`verdict_on`] away from the runtime, within `patience`: a verdict that
+/// takes longer is "ask" (`late`). The call is dropped with the work. It
+/// takes the whole reading of the patterns, so that whether it can be said
+/// which hold cannot be left behind on the way.
+pub async fn verdict_within(call: Call, reading: PatternReading, patience: Duration) -> Verdict {
+    let work = tokio::task::spawn_blocking(move || verdict_on(&call, &reading));
     match tokio::time::timeout(patience, work).await {
         Ok(Ok(verdict)) => verdict,
         _ => Verdict::ask("late"),

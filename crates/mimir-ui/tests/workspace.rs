@@ -18784,3 +18784,83 @@ fn while_the_vault_is_locked_the_question_offers_no_always(cx: &mut TestAppConte
     assert!(setup.cx.debug_bounds("ai-question-pane").is_some());
     assert!(setup.cx.debug_bounds("ai-question-always").is_none());
 }
+
+/// Finding M9 of the third review: the page "Verlauf" kept the entries of
+/// a record sealed with the vault after the vault was locked, and what
+/// "Copy the list" put on the clipboard stayed there. Now a lock empties
+/// the page at once (it reads again, and the core says the record is
+/// locked), and the clipboard if it still holds what was copied from the
+/// sealed record.
+#[gpui::test]
+fn a_lock_of_the_vault_empties_the_record_page_and_what_it_put_on_the_clipboard(
+    cx: &mut TestAppContext,
+) {
+    use mimir_ui::record_page::{RecordSeal, RecordState};
+    let mut setup = open_two(cx);
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.show_record_for_test(Some(PaneId(1)), None, window, cx)
+        });
+    setup.cx.run_until_parked();
+    let page = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.record_page().cloned())
+        .expect("the page Verlauf");
+    // What the core gave while the vault was open: a record sealed with it.
+    page.update(setup.cx, |page, cx| {
+        let mut state = RecordState::empty(page.state().of.clone());
+        state.entries = vec![mimir_proto::RecordEntry {
+            time: 1_000,
+            pane: 1,
+            event: "PostToolUse".to_owned(),
+            tool: Some("Bash".to_owned()),
+            subject: Some("cat notes.txt".to_owned()),
+            ok: Some(true),
+            ..mimir_proto::RecordEntry::default()
+        }];
+        state.seal = RecordSeal {
+            vault: true,
+            sealing: true,
+            ..RecordSeal::default()
+        };
+        page.set_state(state, cx);
+    });
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            assert!(workspace.press_on_record_for_test("copy", window, cx));
+        });
+    setup.cx.run_until_parked();
+    let copied = setup.cx.read_from_clipboard().and_then(|item| item.text());
+    assert!(
+        copied.as_deref().is_some_and(|text| !text.is_empty()),
+        "{copied:?}"
+    );
+
+    setup.event(Event::VaultLocked {
+        why: mimir_proto::VaultLockReason::Idle,
+    });
+    let state = page.read_with(setup.cx, |page, _| page.state().clone());
+    assert!(
+        state.entries.is_empty(),
+        "the entries stayed after the lock"
+    );
+    assert!(page.read_with(setup.cx, |page, _| page.copy_text().is_empty()));
+    // An emptied clipboard reads as no text at all in GPUI's test platform.
+    let left = setup.cx.read_from_clipboard().and_then(|item| item.text());
+    assert!(
+        left.as_deref().is_none_or(str::is_empty),
+        "the copied record stayed: {left:?}"
+    );
+
+    // Something the user copied since is left alone at the next lock.
+    setup
+        .cx
+        .write_to_clipboard(ClipboardItem::new_string("mine".to_owned()));
+    setup.event(Event::VaultLocked {
+        why: mimir_proto::VaultLockReason::Idle,
+    });
+    let left = setup.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(left.as_deref(), Some("mine"));
+}

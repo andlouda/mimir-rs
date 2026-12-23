@@ -685,13 +685,6 @@ struct PatternValue {
     words: Vec<String>,
 }
 
-/// The user's own dangerous patterns in a store, as they hold now, for the
-/// checking hook of agents: with the seals of this process
-/// ([`seal::for_process`]). The one reading of them is [`read_patterns`].
-pub(crate) fn own_patterns_in(store: &Store) -> Vec<OwnPattern> {
-    read_patterns(store, &seal::for_process()).patterns
-}
-
 /// The user's own patterns as they hold, and whether that can be said.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PatternReading {
@@ -1761,6 +1754,50 @@ impl Gate {
         }
     }
 
+    /// Seals a new entry the user just wrote in the window that holds
+    /// while the vault is locked as well (an own pattern, which only makes
+    /// the gate stricter): now if the seals can be written, else at the
+    /// next opening in this run ([`Seals::after_write`]), over `written` as
+    /// the window wrote it and only if the store still holds it then. So
+    /// nothing the user adds in the window goes without its seal because
+    /// of when it was done (finding L2 of the third review).
+    ///
+    /// Only for what holds unsealed: a rule or the developer mode is
+    /// refused while the vault is locked instead, and must never get its
+    /// seal later behind the user's back (`Gate::sealed_now`).
+    fn sealed_now_or_at_opening<T: Serialize>(
+        &self,
+        store: &Arc<Store>,
+        kind: &str,
+        id: &str,
+        written: &T,
+    ) -> bool {
+        if self.sealed_now(kind, id, written) {
+            return true;
+        }
+        let seals = self.seals();
+        // Also a lock between the question above and the seal: the
+        // reading now says whether it waits.
+        if let Reading::Withheld(_) = seals.reading() {
+            if let Ok(content) = serde_json::to_value(written) {
+                seals.after_write(store, kind, id, None, Some(&content), true, true);
+            }
+        }
+        false
+    }
+
+    /// Deletes an entry the user takes away in the window, and its seal:
+    /// the seal first, and the entry only if the seal is gone. A seal that
+    /// stayed behind a deleted entry would make a copy put back count
+    /// again (finding L3 of the third review). `true` if the entry was
+    /// there and is gone now.
+    fn delete_with_seal(&self, store: &Store, kind: &str, id: &str) -> bool {
+        if !self.seals().unseal(kind, id) {
+            return false;
+        }
+        store.delete(kind, id).unwrap_or(false)
+    }
+
     /// Where the rules are kept on disk, if they are kept.
     pub fn rules_place(&self) -> Option<std::path::PathBuf> {
         self.state()
@@ -1884,8 +1921,9 @@ impl Gate {
     /// and still no tool may change what the gate judges by.
     ///
     /// A pattern holds sealed or not, so it can be added while the vault
-    /// is locked too. With the vault open its seal keeps its words, so that
-    /// a removal outside the window can be told from the user's.
+    /// is locked too; its seal is made at the next opening in this run.
+    /// Its seal keeps its words, so that a removal outside the window can
+    /// be told from the user's.
     pub fn add_own_pattern(&self, words: &[String]) -> bool {
         if !command::is_pattern_words(words) {
             return false;
@@ -1905,7 +1943,8 @@ impl Gate {
         if store.put(DANGER_KIND, &id, &value).is_err() {
             return false;
         }
-        let _ = self.sealed_now(DANGER_KIND, &id, &value);
+        // Sealed now, or at the next opening of the vault in this run.
+        let _ = self.sealed_now_or_at_opening(&store, DANGER_KIND, &id, &value);
         true
     }
 
@@ -1921,9 +1960,7 @@ impl Gate {
         let Some(store) = self.store() else {
             return false;
         };
-        let deleted = store.delete(DANGER_KIND, id).unwrap_or(false);
-        let unsealed = self.seals().unseal(DANGER_KIND, id);
-        deleted && unsealed
+        self.delete_with_seal(&store, DANGER_KIND, id)
     }
 
     /// Allows links to a host for good: [`Gate::add_rule`].
@@ -1942,11 +1979,9 @@ impl Gate {
         let Some(store) = self.store() else {
             return false;
         };
-        let removed = store.delete(RULE_KIND, id).unwrap_or(false);
-        // Its seal goes too, so that a copy of the file put back allows
-        // nothing.
-        let _ = self.seals().unseal(RULE_KIND, id);
-        removed
+        // Its seal goes first, so that a copy of the file put back allows
+        // nothing; without that nothing is deleted.
+        self.delete_with_seal(&store, RULE_KIND, id)
     }
 
     /// Every entry that would grant a right or hide less than the
@@ -2078,10 +2113,7 @@ impl Gate {
                     && serde_json::to_value(off)
                         .is_ok_and(|content| seals.seal_written(DEVELOPER_KIND, id, &content))
             }
-            SealedKind::Profile => {
-                let deleted = store.delete(seal::PROFILE_KIND, id).unwrap_or(false);
-                deleted && seals.unseal(seal::PROFILE_KIND, id)
-            }
+            SealedKind::Profile => self.delete_with_seal(&store, seal::PROFILE_KIND, id),
             // Not deleted: the window would write a pane that is still open
             // anew. Isolated instead, which grants nothing.
             SealedKind::Session => match store.get::<serde_json::Value>(seal::SESSION_KIND, id) {

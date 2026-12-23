@@ -124,7 +124,7 @@ use zeroize::Zeroizing;
 use crate::guard::{Call, Decision, Verdict};
 use crate::pane_mark::PaneMark;
 use crate::record_seal::{self, LinePlace, PrivateKey, PublicKey, SealError, FILE_ID_LENGTH};
-use crate::secrets::{Secret, SecretError, SecretId, SecretSource, Vault, VaultState};
+use crate::secrets::{Secret, SecretError, SecretId, Vault, VaultState};
 use crate::vault_seen::VaultSeen;
 
 pub use crate::record_seal::RECORD_KEY;
@@ -720,7 +720,9 @@ impl RecordVault for Vault {
     }
 
     fn keep_record_key(&self, key: &Secret) -> Result<(), SecretError> {
-        SecretSource::put(self, &record_key_id()?, key)
+        // Never a use of the vault: the key is made when the record is
+        // first written, which an agent sets off.
+        self.put_quietly(&record_key_id()?, key)
     }
 }
 

@@ -282,14 +282,18 @@ fn read_material(
     vault: &Vault,
 ) -> Result<Material, KeyError> {
     let entry = KeyStore::new(store).get(key)?;
+    // A login is no use of the vault, whoever opened it: a client or a
+    // host could otherwise keep the vault open by logging in again and
+    // again (finding M8 of the third review).
+    let quiet = vault.quietly();
     match (entry.kind, hardware) {
         (KeyKind::HardwareKey { .. }, true) => {
             let id = handle_secret_id(key).ok_or(KeyError::NoSuchKey)?;
-            let handle = vault.get(&id)?.ok_or(KeyError::NoSuchKey)?;
+            let handle = quiet.get(&id)?.ok_or(KeyError::NoSuchKey)?;
             Ok(Material::Handle(handle))
         }
         (KeyKind::VaultKey, false) => Ok(Material::Signing(Box::new(VaultSigningKey::load(
-            key, &entry, vault,
+            key, &entry, &quiet,
         )?))),
         _ => Err(KeyError::NoSuchKey),
     }

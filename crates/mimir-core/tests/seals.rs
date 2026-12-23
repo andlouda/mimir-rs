@@ -1275,3 +1275,66 @@ fn a_verified_entry_is_the_value_its_seal_was_checked_over() {
     assert!(!now.counts(), "the changed file carries no seal");
     assert!(setup.gate.rules().is_empty());
 }
+
+// Findings L2 and L3 of the third review.
+
+/// A pattern the user adds while the vault is locked gets its seal at the
+/// next opening in this run, so that a removal outside the window can be
+/// told from the user's. Before, it got none: deleting its file took it
+/// away without a trace, and nothing was doubtful.
+#[test]
+fn a_pattern_added_while_locked_is_sealed_at_the_next_opening() {
+    let setup = setup();
+    // Read once with the vault open, so that the locked reading is not
+    // doubtful for want of a read.
+    assert!(setup.gate.pattern_reading().patterns.is_empty());
+    setup.place.lock();
+    let words = vec!["terraform".to_owned(), "apply".to_owned()];
+    assert!(setup.gate.add_own_pattern(&words));
+    let id = setup.gate.own_patterns()[0].id.clone();
+    setup.place.unlock();
+    // The opening seals it; then somebody deletes its file.
+    assert!(matches!(setup.gate.seal_state(), SealState::Open { .. }));
+    assert!(setup.store.delete(DANGER_KIND, &id).unwrap());
+
+    let reading = setup.gate.pattern_reading();
+    assert!(
+        reading.patterns.iter().any(|own| own.words == words),
+        "the pattern went without a trace"
+    );
+    assert!(setup
+        .gate
+        .unconfirmed()
+        .iter()
+        .any(|entry| entry.kind == SealedKind::PatternRemoved && entry.id == id));
+}
+
+/// A rule is deleted only when its seal is gone: a seal left behind would
+/// make a copy of the file put back count again. Before, the rule was
+/// deleted and `true` said although its seal stayed, and the copy put
+/// back allowed again.
+#[test]
+fn a_rule_whose_seal_cannot_be_dropped_is_not_deleted() {
+    let setup = setup();
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    let rule = setup.gate.rules()[0].clone();
+    let copy = setup
+        .store
+        .get::<serde_json::Value>(RULE_KIND, &rule.id)
+        .unwrap()
+        .unwrap()
+        .value
+        .unwrap();
+    setup.place.set_refuse_writes(true);
+    assert!(!setup.gate.remove_rule(&rule.id), "said removed");
+    // Nothing changed: the rule is there and counts, as the page shows.
+    assert_eq!(setup.gate.rules().len(), 1);
+
+    // Once the seal can go, the rule goes with it, and a copy put back
+    // allows nothing.
+    setup.place.set_refuse_writes(false);
+    assert!(setup.gate.remove_rule(&rule.id));
+    assert!(setup.gate.rules().is_empty());
+    setup.store.put(RULE_KIND, &rule.id, &copy).unwrap();
+    assert!(setup.gate.rules().is_empty(), "the copy put back counts");
+}
