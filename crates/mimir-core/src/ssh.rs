@@ -122,20 +122,11 @@ fn master_gone() -> HostError {
 /// the host's settings through its environment. The mark of a pane
 /// without a session ([`crate::pane_mark`]) is Mimir's and stays, and so
 /// does the socket of the hooks ([`crate::remote_hooks`]).
-const FRESH_ENVIRONMENT: &str = r#"for name in MIMIR_PANE_MARK MIMIR_HOOK_SOCKET XDG_RUNTIME_DIR SSH_AUTH_SOCK SSH_TTY SSH_CLIENT SSH_CONNECTION TERM_PROGRAM_VERSION TERM_PROGRAM COLORTERM TMUX_TMPDIR TMUX_PANE TMUX TZ LC_CTYPE LC_ALL LANG TERM SHELL LOGNAME USER HOME; do
-  eval "[ -n \"\${$name+set}\" ] && set -- \"$name=\$$name\" \"\$@\""
-done
-exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@""#;
+const FRESH_ENVIRONMENT: &str = r#"for name in MIMIR_PANE_MARK MIMIR_HOOK_SOCKET XDG_RUNTIME_DIR SSH_AUTH_SOCK SSH_TTY SSH_CLIENT SSH_CONNECTION TERM_PROGRAM_VERSION TERM_PROGRAM COLORTERM TMUX_TMPDIR TMUX_PANE TMUX TZ LC_CTYPE LC_ALL LANG TERM SHELL LOGNAME USER HOME; do eval "[ -n \"\${$name+set}\" ] && set -- \"$name=\$$name\" \"\$@\""; done; exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@""#;
 /// The user's shell on the host, started so that it reads none of the
 /// settings files there. A shell Mimir does not know how to start without
 /// its files gives way to `/bin/sh`, which reads none without `ENV`.
-const CLEAN_SHELL: &str = r#"shell=${SHELL:-/bin/sh}
-case "${shell##*/}" in
-  bash) exec "$shell" --noprofile --norc -i ;;
-  zsh) exec "$shell" -f -i ;;
-  fish) exec "$shell" --no-config -i ;;
-  *) exec /bin/sh -i ;;
-esac"#;
+const CLEAN_SHELL: &str = r#"shell=${SHELL:-/bin/sh}; case "${shell##*/}" in bash) exec "$shell" --noprofile --norc -i;; zsh) exec "$shell" -f -i;; fish) exec "$shell" --no-config -i;; *) exec /bin/sh -i;; esac"#;
 /// The user's shell on the host as a login shell, as `sshd` starts one:
 /// for a shell that has to start without a history file
 /// ([`before_shell`]).
@@ -403,32 +394,7 @@ const PROCESSES: &str = r#"LC_ALL=C; export LC_ALL; exec ps -eo pid=,ppid=,args=
 /// in for them; a name with a line break in it leaves a line that is no
 /// process, which reads as no. `stty` is the one on the host's `PATH`, else
 /// `/bin/stty`; globbing is off wherever words are split.
-const SHELL_WAITS: &str = r#"p=$1
-stat=$(cat -- "/proc/$p/stat" 2>/dev/null) || exit 0
-[ -n "$stat" ] || exit 0
-printf '%s\n' "$stat"
-set -f
-set -- ${stat##*') '}
-tty=$5 front=$6
-case $tty in ''|*[!0-9]*) tty= ;; esac
-case $front in ''|*[!0-9]*) printf 'front?\ntermios?\n'; exit 0 ;; esac
-echo front
-set +f
-cat /proc/[0-9]*/stat 2>/dev/null | {
-  set -f
-  while IFS= read -r line || [ -n "$line" ]; do
-    set -- ${line##*') '}
-    [ "$3" = "$front" ] && printf '%s\n' "$line"
-  done
-}
-set -f
-modes=
-if [ -n "$tty" ] && [ $(( (tty >> 8) & 4095 )) -eq 136 ]; then
-  pts=/dev/pts/$(( (tty & 255) | ((tty >> 12) & 1048320) ))
-  stty=$(command -v stty) || stty=/bin/stty
-  [ -c "$pts" ] && modes=$(LC_ALL=C "$stty" -a <"$pts" 2>/dev/null) || modes=
-fi
-if [ -n "$modes" ]; then printf 'termios'; printf ' %s' $modes; printf '\n'; else echo 'termios?'; fi"#;
+const SHELL_WAITS: &str = r#"p=$1; stat=$(cat -- "/proc/$p/stat" 2>/dev/null) || exit 0; [ -n "$stat" ] || exit 0; printf '%s\n' "$stat"; set -f; set -- ${stat##*') '}; tty=$5 front=$6; [ "$tty" -ge 0 ] 2>/dev/null || tty=; [ "$front" -ge 0 ] 2>/dev/null || { printf 'front?\ntermios?\n'; exit 0; }; echo front; set +f; cat /proc/[0-9]*/stat 2>/dev/null | { set -f; while IFS= read -r line || [ -n "$line" ]; do set -- ${line##*') '}; [ "$3" = "$front" ] && printf '%s\n' "$line"; done; }; set -f; modes=; if [ -n "$tty" ] && [ $(( (tty >> 8) & 4095 )) -eq 136 ]; then pts=/dev/pts/$(( (tty & 255) | ((tty >> 12) & 1048320) )); stty=$(command -v stty) || stty=/bin/stty; [ -c "$pts" ] && modes=$(LC_ALL=C "$stty" -a <"$pts" 2>/dev/null) || modes=; fi; if [ -n "$modes" ]; then printf 'termios'; printf ' %s' $modes; printf '\n'; else echo 'termios?'; fi"#;
 /// Where the process `$1` works, as the system of the host says it.
 const WORKING_DIRECTORY: &str = r#"exec readlink -- "/proc/$1/cwd""#;
 /// What every script begins with that asks Git on a host: without Git it
@@ -5167,6 +5133,26 @@ mod tests {
             remote_command("exec \"$@\"", &["echo", "a b"]).unwrap(),
             "exec /bin/sh -c 'exec \"$@\"' mimir 'echo' 'a b'"
         );
+    }
+
+    /// Finding M19 of the council: the login shell of the host hands a
+    /// script on as one word in single quotes. A csh or tcsh ends such a
+    /// word at a line break and reads a `!` in it.
+    #[test]
+    fn no_script_has_a_line_break_or_an_exclamation_mark_for_a_login_shell_that_is_a_csh() {
+        let source = include_str!("ssh.rs");
+        let code = &source[..source.find("#[cfg(test)]\nmod tests").expect("the tests")];
+        let mut seen = 0;
+        for (start, _) in code.match_indices("&str = r#") {
+            let text = &code[start + "&str = r".len()..];
+            let hashes = text.len() - text.trim_start_matches('#').len();
+            let end = format!("\"{};", "#".repeat(hashes));
+            let script = &text[hashes + 1..];
+            let script = &script[..script.find(&end).expect("its end")];
+            assert!(!script.contains(['\n', '!']), "{script}");
+            seen += 1;
+        }
+        assert!(seen > 20, "{seen}");
     }
 
     #[test]
