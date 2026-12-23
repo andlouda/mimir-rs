@@ -67,12 +67,33 @@ pub const MAX_INPUT: usize = 8 << 20;
 pub const MAX_CHECKS_PER_SECOND: u32 = 20;
 /// How long the core takes for a verdict at most; beyond it "ask".
 pub const JUDGE_PATIENCE: Duration = Duration::from_secs(1);
-/// The timeout of the entry in the settings, in seconds.
-pub const HOOK_TIMEOUT: u64 = 10;
+/// The timeout of the checking entry in the settings, in seconds. Claude
+/// Code kills a hook at its timeout and lets the call go on, so it lies
+/// well above the latest end of the checker under [`CHECK_SHELL`]
+/// ([`CHECK_DEADLINE_SECONDS`] and [`CHECK_KILL_AFTER_SECONDS`]): the shell
+/// always answers first.
+pub const HOOK_TIMEOUT: u64 = 15;
 /// How long the hook waits for the answer of Mimir, in milliseconds.
 pub const ANSWER_PATIENCE_MS: u64 = 2500;
-/// How long the hook runs at most, in seconds.
+/// How long the checker runs at most, in seconds: its own `alarm`, armed as
+/// the very first statement of the script (before any module is loaded;
+/// `mimir-hook check` counts from the start of its `main`).
 pub const HOOK_PATIENCE_SECONDS: u64 = 3;
+/// After how many seconds the shell around the checker ([`CHECK_SHELL`])
+/// has `timeout` end a checker that has not ended (`TERM`): the bound that
+/// also holds while an interpreter is still starting on a loaded host,
+/// before its own `alarm` is armed. It stands in the shell as the duration
+/// of `timeout`.
+pub const CHECK_DEADLINE_SECONDS: u64 = 5;
+/// How long after its `TERM` `timeout` sends `KILL` to a checker that is
+/// still there (`timeout -k`).
+pub const CHECK_KILL_AFTER_SECONDS: u64 = 2;
+
+// The checker bounds itself before `timeout` ends it, and `timeout` has
+// ended it, `KILL` included, with room to spare before Claude Code kills
+// the hook (and lets the call go on).
+const _: () = assert!(HOOK_PATIENCE_SECONDS < CHECK_DEADLINE_SECONDS);
+const _: () = assert!(CHECK_DEADLINE_SECONDS + CHECK_KILL_AFTER_SECONDS + 5 <= HOOK_TIMEOUT);
 
 /// The shell around every checking hook, on a host and on this machine
 /// (`docs/SPEC.md`, "Hooks prüfen (PreToolUse)", "Wenn der Prüfer
@@ -80,15 +101,38 @@ pub const HOOK_PATIENCE_SECONDS: u64 = 3;
 /// with its words after it.
 ///
 /// Claude Code lets a call go on when its hook ends with a code other than
-/// 0 or 2 (a missing interpreter is 127, a killed one 128 and more) and
-/// when it prints nothing; 2 blocks with the error output as reason. So the
-/// checker itself never ends the run: it prints exactly one line, `none`
-/// for no decision or the JSON of a decision, and the shell hands Claude
-/// Code that JSON, nothing for `none`, and for every other ending (a code
-/// other than 0, no output, any other output) the fixed "ask" with the rule
-/// `checker_failed`. The shell always ends with 0. No single quote and no
-/// exclamation mark: one word in single quotes for any shell.
-pub const CHECK_SHELL: &str = r#"o=$("$@" 2>/dev/null); c=$?; case "$c:$o" in "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
+/// 0 or 2 (a missing interpreter is 127, a killed one 128 and more), when
+/// it prints nothing, and when it runs past the timeout of its entry; 2
+/// blocks with the error output as reason. So the checker itself never ends
+/// the run: it prints exactly one line, `none` for no decision or the JSON
+/// of a decision, and the shell hands Claude Code that JSON, nothing for
+/// `none`, and for every other ending (a code other than 0, no output, any
+/// other output) the fixed "ask" with the rule `checker_failed`. The shell
+/// always ends with 0.
+///
+/// The deadline: where the host has `timeout` at `/usr/bin/timeout` or
+/// `/bin/timeout` (coreutils or busybox; never looked up on `PATH`, which an
+/// agent can change), the checker runs under it: `TERM` after
+/// [`CHECK_DEADLINE_SECONDS`], `KILL` after [`CHECK_KILL_AFTER_SECONDS`]
+/// more (coreutils sends both to a process group of its own that holds the
+/// checker and whatever it started). A checker ended so ends with a code
+/// other than 0 (124 or 128 and more) and so as "ask". The shell starts
+/// nothing in the background and waits for nothing but the checker: no
+/// process of the shell outlives the hook, and a checker that ends at once
+/// is not held up. Without `timeout` the checker's own `alarm` is the only
+/// bound (`docs/SPEC.md`, "Wenn der Prüfer hängt").
+///
+/// No single quote and no exclamation mark: one word in single quotes for
+/// any shell.
+pub const CHECK_SHELL: &str = r#"T=/usr/bin/timeout; [ -x "$T" ] || T=/bin/timeout; if [ -x "$T" ]; then o=$("$T" -k 2 5 "$@" 2>/dev/null); else o=$("$@" 2>/dev/null); fi; c=$?; case "$c:$o" in "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
+
+/// The shell around the checking hook from the morning of 22 December 2026
+/// until the deadline came: without it, a checker that hung (an interpreter
+/// still starting on a loaded host, before its own `alarm`) ran into the
+/// timeout of Claude Code, which then let the call go on. An entry with it
+/// is still Mimir's (a removal takes it, a setup replaces it), never
+/// "checking on".
+pub const PREVIOUS_CHECK_SHELL: &str = r#"o=$("$@" 2>/dev/null); c=$?; case "$c:$o" in "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
 
 /// What every checking hook starts with: the shell of [`CHECK_SHELL`] and
 /// the name it gets as `$0` (`mimir-check` on a host, `mimir-hook-check`
@@ -97,6 +141,14 @@ pub fn check_prefix(name: &str) -> String {
     format!(
         "/bin/sh -c {} {name} ",
         crate::claude_hooks::shell_word(CHECK_SHELL)
+    )
+}
+
+/// What a checking hook started with behind [`PREVIOUS_CHECK_SHELL`].
+pub fn previous_check_prefix(name: &str) -> String {
+    format!(
+        "/bin/sh -c {} {name} ",
+        crate::claude_hooks::shell_word(PREVIOUS_CHECK_SHELL)
     )
 }
 

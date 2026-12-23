@@ -980,6 +980,59 @@ fn taking_checking_out_without_the_backup_changes_only_its_members() {
 }
 
 #[test]
+fn the_checking_entry_gives_the_deadline_time_and_older_entries_are_replaced() {
+    // Claude Code kills a hook at the timeout of its entry and lets the call
+    // go on (finding M1, 22 December 2026): the entry must outlast the
+    // deadline of the shell around the checker, which has `timeout` end it
+    // after five seconds and kill it two seconds later. Until then it was
+    // ten seconds and the shell had no deadline.
+    let program = Path::new(HOOK);
+    let command = claude_hooks::check_command(program);
+    let previous = claude_hooks::previous_check_command(program);
+    assert_ne!(previous, command);
+    assert!(previous.ends_with(&claude_hooks::old_check_command(program)));
+    for (old, timeout) in [
+        (previous.as_str(), 10),
+        (previous.as_str(), 15),
+        (command.as_str(), 10),
+        (command.as_str(), 5),
+    ] {
+        let (_outer, file) = place();
+        let start = json!({"hooks": {"PreToolUse": [{
+            "matcher": mimir_core::guard::MATCHER,
+            "hooks": [{"type": "command", "command": old, "timeout": timeout}],
+        }]}});
+        assert!(!claude_hooks::is_checking_on(&start["hooks"], &command));
+        put(&file, &serde_json::to_string(&start).unwrap());
+        let recorder = Recorder::default();
+        let loaded = load(&file);
+        let on = claude_hooks::save_checking(
+            &file,
+            &loaded.seen,
+            true,
+            &command,
+            request(Which::User, Change::CheckingOn),
+            &recorder,
+        );
+        assert_eq!(on, Ok(Saved::Written));
+        let written = parsed(&fs::read(&file).unwrap());
+        assert!(claude_hooks::is_checking_on(&written["hooks"], &command));
+        // One entry only: the older one went, today's has the long timeout.
+        let groups = written["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(groups.len(), 1, "{written}");
+        let handler = &groups[0]["hooks"][0];
+        assert_eq!(handler["command"], command.as_str());
+        assert_eq!(handler["timeout"], 15);
+        assert!(
+            handler["timeout"].as_u64().unwrap()
+                >= mimir_core::guard::CHECK_DEADLINE_SECONDS
+                    + mimir_core::guard::CHECK_KILL_AFTER_SECONDS
+                    + 5
+        );
+    }
+}
+
+#[test]
 fn checking_is_not_written_into_a_link_a_changed_or_without_the_log() {
     let program = Path::new(HOOK);
     let command = claude_hooks::check_command(program);

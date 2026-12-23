@@ -1165,9 +1165,22 @@ pub fn old_check_command(program: &Path) -> String {
     format!("{} check", hook_command(program))
 }
 
+/// The command of the checking hook on this machine behind the shell
+/// without its deadline ([`crate::guard::PREVIOUS_CHECK_SHELL`]): a
+/// `mimir-hook` that hung let the call go on once Claude Code killed it. A
+/// removal still takes it; it never counts as checking.
+pub fn previous_check_command(program: &Path) -> String {
+    format!(
+        "{}{}",
+        crate::guard::previous_check_prefix(CHECK_NAME),
+        old_check_command(program)
+    )
+}
+
 /// Mimir's checking handler: its command with the timeout of
-/// [`crate::guard::HOOK_TIMEOUT`]. No `onFailure` (`docs/BLOCKED.md`,
-/// "Hooks prüfen (PreToolUse)", point 4).
+/// [`crate::guard::HOOK_TIMEOUT`], well above the deadline of the shell
+/// around the checker. No `onFailure` (`docs/BLOCKED.md`, "Hooks prüfen
+/// (PreToolUse)", point 4).
 pub fn checking_handler(command: &str) -> Value {
     json!({
         "type": "command",
@@ -1176,8 +1189,23 @@ pub fn checking_handler(command: &str) -> Value {
     })
 }
 
+/// Whether a checking handler gives the shell around the checker the time
+/// to answer before Claude Code kills it (and lets the call go on): no
+/// timeout (Claude Code's default of 600 seconds) or one of at least
+/// [`crate::guard::HOOK_TIMEOUT`]. A handler with less does not count as
+/// checking; a setup writes it anew.
+pub fn gives_the_checker_time(handler: &Value) -> bool {
+    match handler.get("timeout") {
+        None => true,
+        Some(timeout) => timeout
+            .as_f64()
+            .is_some_and(|seconds| seconds >= crate::guard::HOOK_TIMEOUT as f64),
+    }
+}
+
 /// Whether Mimir's checking hook with this command is in the hooks, in a
-/// group of `PreToolUse` with exactly the matcher of [`crate::guard`].
+/// group of `PreToolUse` with exactly the matcher of [`crate::guard`], with
+/// a timeout that gives it time ([`gives_the_checker_time`]).
 pub fn is_checking_on(hooks: &Value, command: &str) -> bool {
     hooks
         .get("PreToolUse")
@@ -1188,7 +1216,11 @@ pub fn is_checking_on(hooks: &Value, command: &str) -> bool {
                     && group
                         .get(HOOKS)
                         .and_then(Value::as_array)
-                        .is_some_and(|handlers| handlers.iter().any(|one| is_own(one, command)))
+                        .is_some_and(|handlers| {
+                            handlers
+                                .iter()
+                                .any(|one| is_own(one, command) && gives_the_checker_time(one))
+                        })
             })
         })
 }
@@ -1214,12 +1246,19 @@ pub fn add_checking(hooks: &Value, command: &str) -> Result<Value, EditError> {
 }
 
 /// The hooks without Mimir's checking hook (every handler with exactly
-/// this command, and with the same command in its old form without the
-/// shell around it), by the rules of [`remove_recommended`].
+/// this command, and with the same command in its older forms: without
+/// the shell around it, and behind the shell without its deadline), by the
+/// rules of [`remove_recommended`].
 pub fn remove_checking(hooks: &Value, command: &str) -> Value {
     let old = command.strip_prefix(&crate::guard::check_prefix(CHECK_NAME));
+    let previous =
+        old.map(|old| format!("{}{old}", crate::guard::previous_check_prefix(CHECK_NAME)));
     remove_handlers(hooks, |handler| {
-        is_own(handler, command) || old.is_some_and(|old| is_own(handler, old))
+        is_own(handler, command)
+            || old.is_some_and(|old| is_own(handler, old))
+            || previous
+                .as_deref()
+                .is_some_and(|previous| is_own(handler, previous))
     })
 }
 
