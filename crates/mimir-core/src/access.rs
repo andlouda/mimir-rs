@@ -377,6 +377,7 @@ use crate::seal::{self, Reading, SealState, Seals, Verified};
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
 
+mod answer_way;
 mod at_click;
 mod held_no;
 mod hops;
@@ -386,6 +387,7 @@ mod own_forwards;
 mod sets;
 mod taken_over;
 
+pub use answer_way::{AnswerWay, How};
 use at_click::Click;
 pub use lowered::SEALS_SETTLED;
 use open_call::{Carrying, OpenCall};
@@ -420,6 +422,8 @@ pub const LEFT_PATIENCE: Duration = Duration::from_secs(60);
 pub struct Shown {
     signal: Option<tokio::sync::oneshot::Sender<()>>,
     patience: Duration,
+    /// Where the window says how the answer came (`answer_way`).
+    how: How,
 }
 
 impl Shown {
@@ -431,6 +435,7 @@ impl Shown {
             Self {
                 signal: Some(signal),
                 patience,
+                how: How::default(),
             },
             seen,
         )
@@ -455,6 +460,7 @@ impl Default for Shown {
         Self {
             signal: None,
             patience: CONFIRM_PATIENCE,
+            how: How::default(),
         }
     }
 }
@@ -4364,9 +4370,17 @@ impl Gate {
     /// says the question is shown; until then the gate waits at most
     /// [`QUEUE_PATIENCE`]. Whatever is not an answer of the user in that
     /// time is no.
-    async fn ask_user(&self, question: Confirmation, offer: Offer) -> Verdict {
+    ///
+    /// With the answer comes the way it reached the window, if the window
+    /// said so (`answer_way`).
+    async fn ask_user(
+        &self,
+        question: Confirmation,
+        offer: Offer,
+    ) -> (Verdict, Option<AnswerWay>) {
         let patience = self.confirm_patience();
         let (shown, seen) = Shown::new(patience);
+        let how = shown.how();
         let mut asking = self.executor.ask_user(question, offer, shown);
         let before_shown = timeout(QUEUE_PATIENCE, async {
             tokio::select! {
@@ -4377,12 +4391,13 @@ impl Gate {
             }
         })
         .await;
-        match before_shown {
+        let verdict = match before_shown {
             Ok(Some(verdict)) => verdict,
             Ok(None) => timeout(patience, asking).await.unwrap_or(Verdict::Refuse),
             // Never shown in time.
             Err(_) => Verdict::Refuse,
-        }
+        };
+        (verdict, how.get())
     }
 
     /// Steps 1 to 3: access, the level, the profile and the pane the tool
@@ -4644,7 +4659,7 @@ impl Gate {
             // Dropped while the question stands (the client went or took
             // the call back): the log says it was not confirmed.
             open.stands(AuditOutcome::Refused(RefusalCode::NotConfirmed));
-            let verdict = self.ask_user(question, offer).await;
+            let (verdict, way) = self.ask_user(question, offer).await;
             // Answered, and nothing is carried out yet.
             open.stands(AuditOutcome::ClientLeft);
             if verdict == Verdict::Refuse {
@@ -4669,6 +4684,9 @@ impl Gate {
             if verdict == Verdict::Refuse {
                 return Err(fixed(RefusalCode::NotConfirmed, NOT_CONFIRMED));
             }
+            // The log says by which way the yes came, so that a yes
+            // nobody gave can be found (`answer_way`).
+            open.allowed_by_the_user(way);
             answered = Some((verdict, words, sets, isolations));
         }
         // Right before the call is carried out, on every path: access, the

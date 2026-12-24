@@ -2145,3 +2145,6 @@ notice.ai_arranged: "An AI client rearranged the window. The keyboard stays wher
 notice.ai_keyboard_nowhere: "What had the keyboard is no longer shown, so no pane has it now: what you type reaches no program. Click a pane or press its key (Alt and its digit)."
 tag.ai_points: "AI points here"
 question.remove_forward: "%{client} wants to end the forward of 127.0.0.1:%{local} of the profile \"%{profile}\". It did not open this forward itself. Once it is gone, another program on this machine can listen on that port in its place."
+audit.allowed_by_yes_key: "(your yes, by the key chord)"
+audit.allowed_by_yes_click: "(your yes, by a click on the button)"
+audit.allowed_by_yes_hardware_key: "(your yes, by a touch of the hardware key)"

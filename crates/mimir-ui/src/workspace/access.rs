@@ -20,7 +20,9 @@
 //! is told, every other state is unknown to every client (see
 //! `Workspace::told_agents`).
 
-use mimir_core::access::{Carried, Check, Confirmation, Offer, Refusal, Role, Shown, Verdict};
+use mimir_core::access::{
+    AnswerWay, Carried, Check, Confirmation, Offer, Refusal, Role, Shown, Verdict,
+};
 use mimir_core::reading;
 use mimir_proto::control::{
     AgentInfo, Change, FolderInfo, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side,
@@ -1113,6 +1115,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.answer_question_by(id, verdict, None, window, cx);
+    }
+
+    /// The same, with the way the answer came: the key chord or a press of
+    /// the pointer on the button. The gate writes it into the audit entry
+    /// of the call (`mimir_core::access::AnswerWay`): Mimir cannot tell a
+    /// key or a click a program of the desktop made from the user's own,
+    /// so the log says at least how the yes arrived. `None` where the
+    /// caller does not know (a test that answers without either).
+    fn answer_question_by(
+        &mut self,
+        id: u64,
+        verdict: Verdict,
+        way: Option<AnswerWay>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A key or a click got here: the user is at this window, whatever
         // the desktop says of it. Where it never says that the window is
         // the active one, the first try starts the time, and the question
@@ -1131,6 +1150,9 @@ impl Workspace {
         }
         self.question_words = None;
         if let Some(question) = self.questions.pop_front() {
+            if let Some(way) = way {
+                question.shown.answered_by(way);
+            }
             question.answer.send(verdict);
             // The next one comes to the front.
             self.show_front(window, cx);
@@ -1144,7 +1166,7 @@ impl Workspace {
     pub(super) fn allow_ai(&mut self, _: &AllowAi, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.question_drawn.get() {
             if !self.read_on(id, window, cx) {
-                self.answer_question(id, Verdict::Once, window, cx);
+                self.answer_question_by(id, Verdict::Once, Some(AnswerWay::Key), window, cx);
             }
         }
     }
@@ -1191,7 +1213,7 @@ impl Workspace {
 
     pub(super) fn refuse_ai(&mut self, _: &RefuseAi, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.question_drawn.get() {
-            self.answer_question(id, Verdict::Refuse, window, cx);
+            self.answer_question_by(id, Verdict::Refuse, Some(AnswerWay::Key), window, cx);
         }
     }
 
@@ -1255,7 +1277,7 @@ impl Workspace {
             answer(name, label, color).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
-                    this.answer_question(id, verdict, window, cx)
+                    this.answer_question_by(id, verdict, Some(AnswerWay::Click), window, cx)
                 }),
             )
         };

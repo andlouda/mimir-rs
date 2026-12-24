@@ -711,6 +711,22 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                 outcome_text(&entry.outcome),
                 t!("audit.allowed_by_bracketed_paste")
             ),
+            // The user was asked and said yes: by which way the yes came.
+            Some("yes_key") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_yes_key")
+            ),
+            Some("yes_click") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_yes_click")
+            ),
+            Some("yes_hardware_key") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_yes_hardware_key")
+            ),
             Some(by) => format!(
                 "{} {}",
                 outcome_text(&entry.outcome),

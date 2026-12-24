@@ -30,7 +30,9 @@
 //! [`NAMING_TOOLS`]; the name itself is never written. `allowed_by` is
 //! `"pane"`, `"developer_ssh"` (the developer mode with its switch SSH),
 //! `"pane_simple"` (the pane lets simple commands run unasked) or the id of
-//! the rule that let a call of level 4 through without a question. Entries
+//! the rule that let a call of level 4 through without a question; or, in
+//! the entry that says what became of a call the user was asked about, one
+//! of [`YES_WAYS`]: how the user's yes came. Entries
 //! with the role `user` and the client `window` say what the user switched
 //! about the developer mode, about simple commands in a pane or its highest
 //! level, or which
@@ -1751,6 +1753,16 @@ pub(crate) fn is_profile_id(text: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// The words in `allowed_by` that say how the user's yes to a question
+/// came: by the key chord, by a press of the pointer on the button, or (not
+/// built yet) by a touch of the hardware key
+/// (`crate::access::AnswerWay::word`). They stand in the entry that says
+/// what became of a call the user was asked about, and in the entries of
+/// what the user confirmed in the window (lifting an isolation, simple
+/// commands unasked): Mimir cannot tell a key a program made from one the
+/// user pressed, so the log says at least which way it came.
+pub const YES_WAYS: [&str; 3] = ["yes_key", "yes_click", "yes_hardware_key"];
+
 /// What `allowed_by` may be: the word for a permission for a pane, the word
 /// for the developer mode with its switch SSH, the word for a pane that
 /// lets simple commands run unasked, the words for text or a key of level 3
@@ -1762,7 +1774,8 @@ fn is_allowed_by(by: &str) -> bool {
     matches!(
         by,
         "pane" | "developer_ssh" | "pane_simple" | "shell_prompt" | "bracketed_paste"
-    ) || is_profile_id(by)
+    ) || YES_WAYS.contains(&by)
+        || is_profile_id(by)
         || crate::sets::read_allowed_by(by).is_some()
 }
 

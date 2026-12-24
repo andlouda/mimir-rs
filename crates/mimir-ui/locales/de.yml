@@ -2145,3 +2145,6 @@ notice.ai_arranged: "Ein KI-Client hat das Fenster umgeordnet. Die Tastatur blei
 notice.ai_keyboard_nowhere: "Was die Tastatur hatte, ist nicht mehr zu sehen; jetzt hat sie kein Pane: Was du tippst, erreicht kein Programm. Klicke ein Pane an oder drücke seine Taste (Alt und seine Ziffer)."
 tag.ai_points: "KI zeigt hierher"
 question.remove_forward: "%{client} will die Weiterleitung von 127.0.0.1:%{local} des Profils \"%{profile}\" beenden. Es hat diese Weiterleitung nicht selbst geöffnet. Ist sie weg, kann ein anderes Programm auf diesem Rechner an ihrer Stelle auf dem Port lauschen."
+audit.allowed_by_yes_key: "(dein Ja, mit der Tastenkombination)"
+audit.allowed_by_yes_click: "(dein Ja, mit einem Klick auf den Knopf)"
+audit.allowed_by_yes_hardware_key: "(dein Ja, mit einer Berührung des Hardware-Schlüssels)"

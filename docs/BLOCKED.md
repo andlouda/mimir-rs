@@ -2894,3 +2894,20 @@ Nicht verborgen bleibt: Ein Ja kommt sofort (der Nutzer ist da). Und `rate_limit
 **Option C: nichts ändern** und die Grenze in die SPEC schreiben ("das Protokoll sagt, dass ein Befehl lief, nicht welcher").
 
 **Empfehlung:** A; B allein genügt der Vorgabe "volle Transparenz" nicht. Bis zur Antwort gilt C ohne den Satz in der SPEC (nichts geändert).
+
+### H2: Das Ja ist eine Tastenkombination, die ein Programm der Sitzung drücken kann (wartet auf den Eigentümer; **am Verhalten nichts geändert**)
+
+**Befund:** `Strg+Shift+Y` (und jeder Klick) beantwortet eine Frage. Ein Client, der auch ein Programm in der Desktop-Sitzung starten kann (ein Agent in einem Pane: der Normalfall), ruft `run_command` mit `rm -rf …` oder `connect_profile` auf und lässt eine Sekunde später `xdotool key ctrl+shift+y` (X11) oder `wtype -M ctrl -M shift y` (wlroots) laufen. "rm und ssh werden immer bestätigt" gilt dann nur gegen einen Client, der allein den Socket hat. Das Log sagt, der Nutzer habe erlaubt. Aus Kenntnis der Fenstersysteme, nicht ausprobiert.
+
+**Gebaut (macht es sichtbar, schließt es nicht):** Der zweite Audit-Eintrag eines Aufrufs, zu dem gefragt wurde, nennt in `allowed_by`, wie das Ja kam (`yes_key`, `yes_click`; `yes_hardware_key` ist reserviert). Die Seite Protokoll schreibt es aus. Die Grenze steht in der SPEC ("Wie ein Ja kam, steht im Audit-Log"). Entscheidung beim Bau: kein neues Feld im Eintrag, sondern das vorhandene `allowed_by` ("was den Aufruf durchgelassen hat": eine Regel, ein Schalter, oder jetzt das Ja des Nutzers mit seinem Weg); ein neues Feld hätte jede Stelle geändert, die einen Eintrag baut (rund 45, davon 30 in Tests), ohne dass es jemand übersetzen konnte.
+
+**Frage an den Eigentümer, mit Optionen:**
+
+- **A (empfohlen): Berührung des Hardware-Schlüssels für das, was immer fragt.** Für `rm`, ssh, gefährliche Muster und die Werkzeuge, die eine andere Maschine erreichen (`connect_profile`, `open_host_session`, `end_host_session`, `add_forward`), und als Einstellung für jedes Ja der Stufe 4: Das Ja zählt nur mit einer Berührung des Schlüssels, den Mimir für den Tresor schon kennt (Anwesenheit des Nutzers, kein Programm kann sie geben). Ohne Schlüssel bleibt es, wie es ist, und die Seite KI sagt das. Preis: ein Griff zum Schlüssel je Ja; `libudev-dev` und der offene Punkt "Hardware-Schlüssel" hängen daran.
+- **B: Programme, die Eingaben erzeugen, als gefährliches Muster.** `xdotool`, `wtype`, `ydotool`, `dotool`, `xte` im Prüfer und im prüfenden Hook: jedes Mal gefragt, nie durch eine Regel gedeckt. Ein Netz, kein Schloss (ein eigenes Programm mit XTEST heißt nicht `xdotool`). Lässt sich zusätzlich zu A bauen.
+- **C: Die Antwort verlangt etwas, das der Client nicht kennt.** Eine in der Frage gezeigte Zufallsziffer tippen. Hilft nicht gegen ein Programm, das den Bildschirm lesen kann (unter X11 jedes), nur gegen blindes Drücken.
+- **D: Nur die Grenze sagen** (wie jetzt gebaut) und auf der Seite KI anzeigen, welche Sitzung dieser Lauf hat (X11: jedes Programm kann Tasten drücken; Wayland: je nach Compositor).
+
+Empfehlung: A, dazu B als Netz und die Anzeige aus D. Bis zur Antwort gilt D ohne die Anzeige auf der Seite KI (die ist nicht gebaut).
+
+Ungeprüft: ob bestehende Tests des Fensters, die eine Frage mit Taste oder Klick beantworten und danach den Eintrag `done` vergleichen, `allowed_by: None` erwarten; gelesen wurde keiner, der das tut.
