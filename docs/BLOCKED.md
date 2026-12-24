@@ -2863,3 +2863,16 @@ Ungeprüft ohne Lauf: dass `SplitTree::move_divider` zwischen dem ersten und zwe
 ### L8: Rolle `test` nur im Testmodus
 
 Gebaut: `Gate::admit_test_clients` (ab Werk aus), das Programm ruft es nur mit `--test-socket`. Geänderter Aufbau eines bestehenden Tests, mit Grund: `tests/access.rs`, `setup` ruft es auf, weil vier Tests dort als `test` grüßen; ihre Erwartungen sind unverändert. Nicht gelesen: ob `e2e/*.py` am Zugangs-Socket als `test` grüßt (dort läuft Mimir mit `--test-socket`, dann geht es weiter).
+
+### L4: "Nein" und "keine Antwort" zur selben Zeit
+
+**Frage:** In der SPEC als Grenze nennen, oder jede Ablehnung bis zum Ende der Geduld halten? Vorgabe des Auftrags: eine feste Verzögerung. Gebaut: Jedes `not_confirmed` auf eine gestellte Frage erreicht den Client 270 Sekunden nach dem Stellen (150 Sekunden bis zum Zeigen plus 120 Sekunden des Nutzers), siehe SPEC.
+
+Entscheidungen beim Bau:
+
+1. **Warum 270 und nicht 120 Sekunden?** Die späteste Ablehnung ist die einer Frage, die erst nach 150 Sekunden gezeigt und dann 120 Sekunden nicht beantwortet wurde. Jede kürzere feste Zeit ließe genau diesen Fall erkennbar. Die Geduld selbst zu kürzen (Frage endet spätestens 120 Sekunden nach dem Stellen) hätte die Regel "eine Frage läuft nie ungesehen ab" (`tests/question_shown.rs`) gebrochen.
+2. **Im Kern ab Werk aus, im Programm an.** Hunderte bestehende Tests des Tors lassen den Nutzer sofort Nein sagen und warten auf die Antwort; mit der Verzögerung ab Werk liefe jeder davon 270 Sekunden echter Zeit. `Gate::hold_refusals` schaltet sie ein, `Access::start` ruft es, und ein Test im Fenster hält fest, dass es das tut (`tests/access.rs`, `the_gate_the_program_runs_holds_a_refusal_back`). **Offen für den Prüfer:** ob das als Struktur genügt oder die Verzögerung ab Werk an sein und die Tests sie ausschalten sollen (strenger, aber eine Änderung an jedem Testaufbau).
+3. **Was es kostet:** Ein Agent wartet nach einem Nein viereinhalb Minuten; seine Verbindung nimmt in der Zeit keinen anderen Aufruf an (ein Aufruf nach dem anderen). **Frage an den Eigentümer:** Ist das im Alltag tragbar? Wenn nein, bleibt nur die ehrliche Grenze in der SPEC ("ein Client erfährt aus der Dauer, ob jemand geantwortet hat"); eine kürzere Verzögerung verbirgt nichts.
+4. Die Gesamttests (`e2e/`) sagen nach Lektüre nirgends Nein zu einer Frage und warten dann; falls doch, dauert der Schritt jetzt 270 Sekunden.
+
+Nicht verborgen bleibt: Ein Ja kommt sofort (der Nutzer ist da). Und `rate_limited` für dieselbe Frage direkt danach sagt nur, dass sie eben abgelehnt wurde, nicht wann.

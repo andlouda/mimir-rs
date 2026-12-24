@@ -378,6 +378,7 @@ use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
 
 mod at_click;
+mod held_no;
 mod hops;
 mod lowered;
 mod open_call;
@@ -1853,6 +1854,9 @@ struct State {
     /// Whether a client may say hello as a test: only in a run in test
     /// mode ([`Gate::admit_test_clients`]).
     test_clients: bool,
+    /// Whether a `not_confirmed` waits until a question nobody saw would
+    /// have ended (`held_no`).
+    holds_refusals: bool,
     /// The panes that were closed, the newest [`CLOSED_KEPT`].
     closed: BTreeSet<u64>,
     /// What the user has taken away and what is not written down yet, by
@@ -2147,6 +2151,7 @@ impl Gate {
                 left_work: open_call::LeftWork::default(),
                 own_forwards: own_forwards::OwnForwards::default(),
                 test_clients: false,
+                holds_refusals: false,
                 closed: BTreeSet::new(),
                 taken: BTreeMap::new(),
                 changes: 0,
@@ -4279,6 +4284,7 @@ impl Gate {
 
         // Steps 6 and 7. If this future is dropped in between, `open` says
         // what became of the call all the same.
+        let put = question.map(|_| tokio::time::Instant::now());
         let outcome = self
             .perform(&record, id, tool, opening, judged, question, unasked, &open)
             .await;
@@ -4289,6 +4295,13 @@ impl Gate {
             Err(refusal) => AuditOutcome::Refused(refusal.code),
         })
         .await;
+        // A no and no answer reach the client at the same moment
+        // (`held_no`); the log has its entry already.
+        if let (Some(put), Err(refusal)) = (put, &outcome) {
+            if refusal.code == RefusalCode::NotConfirmed {
+                self.hold_the_no(put, question).await;
+            }
+        }
         outcome
     }
 
