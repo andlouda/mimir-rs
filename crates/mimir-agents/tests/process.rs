@@ -159,6 +159,17 @@ fn a_name_in_braces_is_never_the_program_and_only_the_kernels_form_is_dropped() 
             "{kept}"
         );
     }
+    // Finding NT-L5 of the review: a kernel name may hold `}` and blanks.
+    // The name ends at its last `} `, so nothing of it is left to be read
+    // as the program. Fails if `without_kernel_name` takes the first one
+    // again: `claude } sleep 60` would then be an agent.
+    let hostile = command("7 1 {x} claude } sleep 60").unwrap();
+    assert_eq!(hostile, "sleep 60");
+    assert_eq!(agent_for_command(&hostile), None);
+    assert_eq!(
+        command("7 1 {a} b} c} node /x/y.js").as_deref(),
+        Some("node /x/y.js")
+    );
     // The longest name the kernel keeps, and one with a blank in it.
     assert_eq!(
         command("7 1 {123456789012345} sleep 60").as_deref(),

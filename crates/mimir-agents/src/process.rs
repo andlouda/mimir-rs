@@ -175,22 +175,32 @@ const MAX_KERNEL_NAME: usize = 15;
 /// command line). Everything else is the command line as it stands; a
 /// program that is really called `{x}` and has arguments is the one case
 /// this reads wrongly, and it then shows as its first argument.
+///
+/// A kernel name may itself hold `}` and blanks. The name ends at the
+/// **last** `} ` within its greatest length, not at the first (finding
+/// NT-L5 of the review of this branch): a process that names itself
+/// `x} claude ` would otherwise leave `claude } sleep 60` behind, and what
+/// it chose as its name would be read as its program after all.
 fn without_kernel_name(command: &str) -> &str {
     let Some(inner) = command.strip_prefix('{') else {
         return command;
     };
-    let closing = inner
+    // Every `}` within reach that a blank follows; the last one ends the
+    // name.
+    let end = inner
         .char_indices()
         .take_while(|(at, _)| *at <= MAX_KERNEL_NAME)
-        .find(|(_, character)| *character == '}')
-        .map(|(at, _)| at);
-    let Some(end) = closing.filter(|end| *end > 0) else {
+        .filter(|(at, character)| {
+            *character == '}' && inner[at + 1..].starts_with(char::is_whitespace)
+        })
+        .map(|(at, _)| at)
+        .last();
+    let Some(end) = end.filter(|end| *end > 0) else {
         return command;
     };
-    let rest = &inner[end + 1..];
-    let line = rest.trim_start();
-    // A blank has to follow the brace, and a command line the blank.
-    if line.is_empty() || line.len() == rest.len() {
+    let line = inner[end + 1..].trim_start();
+    // A command line has to follow the blank.
+    if line.is_empty() {
         command
     } else {
         line
