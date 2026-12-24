@@ -118,6 +118,13 @@ const IS_LOCKED: &str = "org.freedesktop.Secret.Error.IsLocked";
 
 /// The most items of one search that are looked at: more than Mimir keeps.
 const MOST_ITEMS: usize = crate::secrets::MAX_LISTED;
+/// The most bytes of the body of a reply that Mimir reads: sixteen times
+/// the largest secret it keeps, and room for the paths of [`MOST_ITEMS`]
+/// items. A larger one is refused before anything of it is decoded
+/// (finding VK-L3). zbus has taken the message off the socket by then (its
+/// own bound is 128 MiB a message, which nothing here can lower); what
+/// this saves is the second and third copy of it, as decoded values.
+const MOST_REPLY: u32 = 1 << 20;
 /// How many calls may be under way at once. One more is refused at once
 /// ([`KeyringError::Slow`]): threads never pile up behind a keyring that
 /// hangs.
@@ -570,6 +577,11 @@ impl<'a> Client<'a> {
             }
         };
         match tokio::time::timeout(self.place.patience.call, calling).await {
+            // What the owner of the name sends is data, of any size it
+            // likes: more than Mimir could ever have asked for is refused.
+            Ok(Ok(reply)) if reply.primary_header().body_len() > MOST_REPLY => {
+                Err(KeyringError::Refused)
+            }
             Ok(reply) => reply,
             Err(_) => Err(KeyringError::Slow),
         }
@@ -711,8 +723,10 @@ impl<'a> Client<'a> {
             .deserialize::<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>)>()
             .map_err(|_| KeyringError::Refused)?;
         unlocked.extend(locked);
-        unlocked.truncate(MOST_ITEMS);
+        // Each item once, and then no more of them than Mimir looks at.
+        unlocked.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         unlocked.dedup();
+        unlocked.truncate(MOST_ITEMS);
         Ok(unlocked)
     }
 

@@ -765,3 +765,27 @@ async fn an_item_that_is_gone_since_the_search_fails_neither_the_read_nor_the_li
     );
     assert_eq!(delete(&keyring, NAME).await, Ok(true));
 }
+
+/// Finding VK-L3: a reply larger than anything Mimir could have asked for
+/// is refused before it is decoded: whoever owns the name of the keyring
+/// decides what it sends, not how much of it Mimir takes apart.
+///
+/// Would fail if: `Client::call_to` handed on a reply of any size.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_larger_than_anything_asked_for_is_refused() {
+    let Some(bus) = private_bus().await else {
+        return;
+    };
+    let service = serve(&bus).await;
+    {
+        let mut state = service.state();
+        state.plant(LABEL, &[("application", MARK), ("id", NAME)], WORD);
+        state.floods = true;
+    }
+    let keyring = keyring(&bus);
+    assert_eq!(entries(&keyring).await, Err(KeyringError::Refused));
+    assert_eq!(get(&keyring, NAME).await, Err(KeyringError::Refused));
+    let state = service.state();
+    assert_eq!(state.called(GET_SECRET), 0);
+    assert_eq!(state.called("org.freedesktop.DBus.Properties.Get"), 0);
+}

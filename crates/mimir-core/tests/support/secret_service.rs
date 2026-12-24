@@ -196,6 +196,9 @@ pub struct State {
     pub public_value: Option<Vec<u8>>,
     /// It answers no call at all.
     pub silent: bool,
+    /// A search returns so many items that its reply is larger than
+    /// anything Mimir could have asked for.
+    pub floods: bool,
     /// Items a search still returns although they are gone: asking for
     /// their properties is an error.
     pub ghosts: Vec<String>,
@@ -423,6 +426,10 @@ fn decide(
                 })
                 .map(|item| item.path.clone())
                 .chain(state.ghosts.iter().cloned())
+                .chain(
+                    (0..if state.floods { 40_000 } else { 0 })
+                        .map(|number| format!("{COLLECTION}/flood{number:08}")),
+                )
                 .collect();
             if state.locked {
                 Reply::Found(Vec::new(), found)
