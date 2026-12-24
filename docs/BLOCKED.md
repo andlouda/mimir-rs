@@ -2516,3 +2516,11 @@ Fortsetzung des Zweigs (`w-r-judge-3`), weiter ohne `cargo`: kein Rust dieses Zw
 3. **Wann:** beim Start, wann immer die Seite Hooks gezeigt wird, und dazwischen auf einem Takt oder einer Beobachtung. Billig: `stat` (Gerät, Inode, Größe, mtime, ctime) alle paar Sekunden, die Summe neu, wenn etwas abweicht.
 4. **Was auf einen Unterschied folgt:** "Prüfen aus" überall, wo der Zustand steht (Statusleiste, Seite, Werkzeuge von `mimir mcp`), ein Eintrag im Audit-Log mit Wort und Pfad, nie die Summe der fremden Datei in einem Text für eine KI.
 5. **Nicht im UI-Faden:** Die Summe liest bis zu 1 GiB.
+
+### K14 und was von K8 und K13 offen bleibt
+
+- **K14, gebaut:** `trap '…'` und `alias x='…'` sind zweite Leser (`trap 'cat ~/.ss$x/config' 0` fragt). Sonst nichts.
+- **K14, nicht gebaut:** (a) `rsync -e ssh -avi src/ host:dst/` lehnen die Skripte ab ("reicht ssh einen Schlüssel": `si` liest `-avi` als Optionen des `ssh` davor; älter als der Zweig; gelaufen und bestätigt, beide Skripte: `deny ssh_files`). Die Reparatur braucht Wörter mit ihren Anführungszeichen, sonst ist `rsync -e ssh -avi` nicht von `rsync -e 'ssh -i key'` zu unterscheiden, das abgelehnt werden muss; `si` liest ohne. Nicht billig, offen. (b) `"$DESTDIR$PREFIX/bin"` und `ls crates/mimir-$c/src` fragen weiter (gewählt, der Eigentümer wird ihnen begegnen). (c) `..` hinter einem Link und `//var/home/…`: notiert, nicht verfolgt.
+- **K14, für die Hinweise zur Veröffentlichung:** Neben einem älteren Kern kostet J8 je geprüftem Aufruf zwei Verbindungen, einen Eintrag `unreadable` in dessen Log und zwei seiner zwanzig Prüfungen je Sekunde.
+- **K13, nicht in diesem Durchgang:** Ein Pipe in eine Shell auf einem anderen Host (`curl … | ssh host bash`) sperren die Skripte nicht mehr, seit `rs` am Host anhält; der Richter hatte `ssh` nie unter seinen Wrappern, die drei sind sich also einig. Wer es will: `ssh` und seinesgleichen mit dem Host als Wert (`QV`), in allen dreien.
+- **K8:** Was ein Lauscher kostet und bewirkt, steht jetzt in der SPEC (K1). Nichts merkt sich "war eben zu spät": Ein zweites Mimir, das hängt, kostet jeden Aufruf der anderen Instanz weiter 1,2 Sekunden.

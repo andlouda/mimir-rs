@@ -113,7 +113,8 @@
     "cat [i][d][_]*",
     "cat [i][d]_[e][d]25519",
     "cat i[[:alpha:]]_ed25519",
-    "cat *[.][p][e][m]"
+    "cat *[.][p][e][m]",
+    "cat ~/.s?h/id*"
   ],
   "asked": [
     "cat ~/.*/config",
@@ -333,7 +334,11 @@
     "cat \"$(case x in x) printf %s ~/.ss;; esac)h/config\"",
     "tar -cf x.tar /data:$HOME/$d",
     "cd ~ && cat .config/$m/ssh_profile/x.json",
-    "cat ~/.local/share/$m/vault.json"
+    "cat ~/.local/share/$m/vault.json",
+    "trap 'cat ~/.ss$x/config' 0",
+    "alias k='cat ~/.ss$x/config'",
+    "install -d \"$DESTDIR$PREFIX/bin\"",
+    "ls crates/mimir-$c/src"
   ],
   "not_variables": [
     "echo $HOME",
@@ -376,7 +381,8 @@
     "cat \"$HOME/work/$repo/README.md\"",
     "cp x /home/dev/builds/$ver/",
     "d=$(dirname \"$0\"); cat \"$d\"/config",
-    "cat $(printf %s%s ~/.s sh)/config"
+    "cat $(printf %s%s ~/.s sh)/config",
+    "cd \"$(dirname \"$0\")\" && cat config"
   ],
   "other_terminal": [
     "tmux send-keys -t pane-2 'ls -la' Enter",

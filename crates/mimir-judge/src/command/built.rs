@@ -116,9 +116,13 @@ impl Frame {
 const QUOTED: char = '_';
 
 /// Programs that read a word of their command as a command line once
-/// more: for them what stands in single quotes is not mere text.
-const SECOND_READERS: [&str; 10] = [
+/// more: for them what stands in single quotes is not mere text. `trap`
+/// and `alias` keep such a word and run it later in the same shell
+/// (`trap 'cat ~/.ss$x/config' 0`; finding K14 of the review of the
+/// second pass, 24 December 2026).
+const SECOND_READERS: [&str; 12] = [
     "eval", "ssh", "slogin", "autossh", "mosh", "su", "xargs", "watch", "parallel", "script",
+    "trap", "alias",
 ];
 
 /// A line as it was read in its levels.

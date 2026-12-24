@@ -111,6 +111,15 @@ fn single_quotes_on_the_line_are_followed_and_an_end_that_cannot_be_told_is_said
         None
     ));
     assert!(builds_a_path("echo '`'; cat ~/.ss`:`$x/id_ed25519", None));
+    // `trap` and `alias` run what stands in their single quotes later, in
+    // the same shell (finding K14 of the review of the second pass).
+    for command in [
+        "trap 'cat ~/.ss$x/config' 0",
+        "alias k='cat ~/.ss$x/config'",
+    ] {
+        assert!(builds_a_path(command, None), "{command}");
+    }
+    assert!(!builds_a_path("awk '{print $1\"/.ss\"$2}' f", None));
 }
 
 /// Finding J12: what asks is what a variable can hide, not every variable
