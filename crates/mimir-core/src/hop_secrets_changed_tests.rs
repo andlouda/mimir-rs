@@ -111,9 +111,9 @@ fn a_hop_is_new_at_its_place_where_the_profile_reached_another_host_there() {
     let before = with(vec![hop("one.example", 1), hop("two.example", 2)]);
     let places = |wanted: &SshProfile| new_at_their_place(Some(&before), wanted);
     // As it was, and moved: nothing is new.
-    assert_eq!(places(&before), []);
+    assert!(places(&before).is_empty());
     let moved = with(vec![hop("two.example", 2), hop("one.example", 1)]);
-    assert_eq!(places(&moved), []);
+    assert!(places(&moved).is_empty());
     // Another host, another port, another user at the same place.
     let other_host = with(vec![hop("evil.example", 1), hop("two.example", 2)]);
     assert_eq!(places(&other_host), [(0, 1)]);
@@ -304,7 +304,7 @@ fn another_host_or_user_of_the_target_forgets_the_secret_of_the_login() {
         clear_for_changed_hops(&one(source.clone()), Some(&before), &other_user),
         Ok(())
     );
-    assert_eq!(source.slots(), []);
+    assert!(source.slots().is_empty());
 
     // What does not say where the login goes changes nothing: the name,
     // and a secret nobody keeps is nothing to ask a silent source about...

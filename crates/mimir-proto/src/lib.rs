@@ -10,10 +10,12 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 pub mod control;
+pub mod copies;
 pub mod hidden;
 pub mod open_place;
 pub mod ssh;
 
+pub use copies::{CopyLeftBehind, CopyToAdjust};
 pub use open_place::{OpenPart, OpenPlace, OpenWhy};
 
 /// Names a pane for as long as the core runs. Never reused.
@@ -2481,6 +2483,16 @@ pub enum Response {
         known: u32,
         /// How many entries of the file are no profile that can be used.
         skipped: u32,
+        /// Profiles of another instance that were not stored as they are,
+        /// each with what is wrong with it: for the user to adjust in the
+        /// form. Never counted in `skipped`. Empty for an import from the
+        /// earlier Mimir.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        to_adjust: Vec<CopyToAdjust>,
+        /// What did not travel with the copies that were stored, for each
+        /// that left something behind.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left_behind: Vec<CopyLeftBehind>,
     },
     /// The sessions of a profile on its host, sorted.
     SessionsOnHost {

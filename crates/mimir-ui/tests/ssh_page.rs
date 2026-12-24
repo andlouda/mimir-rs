@@ -1648,6 +1648,51 @@ fn the_form_says_before_saving_that_another_host_or_user_forgets_what_is_kept(
     assert!(!shown(cx, "ssh-forgets-on-save"));
 }
 
+/// Decision of the owner of 24 December 2026: a profile of another instance
+/// that cannot be copied as it is opens in the form, whole, with what is
+/// wrong with it, and the user saves it as a new profile.
+///
+/// Fails where `adjust_copy` drops a jump host, opens the copy under an id,
+/// or shows the form without the problems.
+#[gpui::test]
+fn a_copy_that_could_not_be_taken_over_opens_in_the_form_with_its_problems(
+    cx: &mut TestAppContext,
+) {
+    use mimir_proto::ssh::{SshFieldProblem, SshJump, SshProblem};
+    let (page, cx, _events) = open(cx);
+    let hop = |host: &str, slot| SshJump {
+        host: host.to_owned(),
+        slot,
+        ..SshJump::default()
+    };
+    let copy = SshProfile {
+        id: "an-id-of-the-other-instance".into(),
+        name: "Odd one".into(),
+        host: "not a host".into(),
+        user: "dev".into(),
+        jumps: vec![hop("one.example.org", 1), hop("two.example.org", 2)],
+        ..SshProfile::default()
+    };
+    let problems = vec![SshFieldProblem {
+        field: SshField::Host,
+        problem: SshProblem::Invalid,
+    }];
+    with_window(&page, cx, |page, window, cx| {
+        page.adjust_copy(copy.clone(), problems.clone(), window, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!(view(&page, cx), SshView::Editor);
+    assert_eq!(field(&page, cx, SshField::Host), "not a host");
+    assert_eq!(page.read_with(cx, |page, _| page.problems()), problems);
+    let draft = page
+        .read_with(cx, |page, cx| page.draft(cx))
+        .expect("a draft");
+    assert_eq!(draft.id, "", "a new profile of this instance");
+    let hosts: Vec<&str> = draft.jumps.iter().map(|jump| jump.host.as_str()).collect();
+    assert_eq!(hosts, ["one.example.org", "two.example.org"]);
+}
+
 #[gpui::test]
 fn keeping_the_secret_takes_the_question_back(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx);

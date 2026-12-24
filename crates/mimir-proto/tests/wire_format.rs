@@ -321,6 +321,8 @@ fn events() {
             added: 2,
             known: 1,
             skipped: 0,
+            to_adjust: Vec::new(),
+            left_behind: Vec::new(),
         }),
         json!({"type": "profiles_imported", "added": 2, "known": 1, "skipped": 0})
     );

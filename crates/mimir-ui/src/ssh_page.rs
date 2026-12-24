@@ -1784,6 +1784,30 @@ impl SshPage {
         self.open_editor(SshProfile::default(), window, cx);
     }
 
+    /// Opens the editor with a profile of another instance that could not
+    /// be copied as it is, as a new profile, with what is wrong with it at
+    /// its fields (decision of the owner of 24 December 2026: such a copy is
+    /// adjusted by the user, never shortened or dropped without a word).
+    /// Saving it is the user's own save. An editor with unsaved changes is
+    /// left as it is.
+    pub fn adjust_copy(
+        &mut self,
+        profile: SshProfile,
+        problems: Vec<SshFieldProblem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.is_some() && self.has_unsaved_changes(cx) {
+            return;
+        }
+        let copy = SshProfile {
+            id: String::new(),
+            ..profile
+        };
+        self.open_editor(copy, window, cx);
+        self.save_refused(problems, cx);
+    }
+
     /// Opens the editor for the profile with this id. Does nothing if there
     /// is none.
     pub fn edit_profile(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

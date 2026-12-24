@@ -260,26 +260,56 @@ pub(crate) fn under_seal(store: &Store, reading: &Reading, id: &str) -> Option<P
 /// of the sixth review). A wish to record nothing stays: a copy never
 /// records more than its source. The way of the login is then OpenSSH as the
 /// user configured it.
-pub(crate) fn copies_from(data: &Path) -> Result<(Vec<SshProfile>, usize), StoreError> {
+///
+/// The way to the host travels whole, with every jump host (decision of the
+/// owner of 24 December 2026): a copy without them would lead straight to
+/// another machine of the same address. Beside each copy stands what of the
+/// original did not travel ([`left_behind`]), so that no copy is shortened
+/// without a word.
+pub(crate) fn copies_from(data: &Path) -> Result<(Vec<Copied>, usize), StoreError> {
     let listing = crate::store::list_elsewhere::<SshProfile>(data, KIND)?;
     let copies = listing
         .live()
         .filter_map(|entry| entry.value.clone())
-        .map(|profile| SshProfile {
-            id: String::new(),
-            secret_source: None,
-            login: SshLogin::default(),
-            hooks: false,
-            hooks_declined: false,
-            hooks_check: false,
-            hooks_record: profile.hooks_record.min(RecordLevel::default()),
-            // Named by ids of the other instance.
-            approval_sets: Vec::new(),
-            bar_set: None,
-            ..profile
+        .map(|profile| {
+            let left = left_behind(&profile);
+            let copy = SshProfile {
+                id: String::new(),
+                secret_source: None,
+                login: SshLogin::default(),
+                hooks: false,
+                hooks_declined: false,
+                hooks_check: false,
+                hooks_record: profile.hooks_record.min(RecordLevel::default()),
+                // Named by ids of the other instance.
+                approval_sets: Vec::new(),
+                bar_set: None,
+                ..profile
+            };
+            (copy, left)
         })
         .collect();
     Ok((copies, listing.damaged.len()))
+}
+
+/// A profile to take over, and what of its original stays behind.
+pub(crate) type Copied = (SshProfile, mimir_proto::CopyLeftBehind);
+
+/// What a copy of this profile does not have that the profile has
+/// ([`copies_from`]).
+fn left_behind(original: &SshProfile) -> mimir_proto::CopyLeftBehind {
+    mimir_proto::CopyLeftBehind {
+        name: original.label(),
+        mimir_key: original.login != SshLogin::default(),
+        hooks: original.hooks
+            || original.hooks_check
+            || original.hooks_record > RecordLevel::default(),
+        sets: !original.approval_sets.is_empty() || original.bar_set.is_some(),
+        secret_source: original
+            .secret_source
+            .as_deref()
+            .is_some_and(|source| source != crate::secrets::VAULT),
+    }
 }
 
 /// The profiles, or why there are none to be had.

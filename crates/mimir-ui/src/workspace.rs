@@ -5049,14 +5049,27 @@ impl Workspace {
                         added,
                         known,
                         skipped,
+                        to_adjust,
+                        left_behind,
                     } => {
-                        let words = t!(
-                            "notice.profiles_copied",
-                            added = added,
-                            known = known,
-                            skipped = skipped
-                        );
-                        this.note = Some(words.into_owned());
+                        let counts = crate::copied_profiles::Counts {
+                            added,
+                            known,
+                            skipped,
+                        };
+                        let words = crate::copied_profiles::said(counts, &to_adjust, &left_behind);
+                        this.note = Some(words);
+                        // A copy that could not be taken over as it is
+                        // goes into the form, with what is wrong with it:
+                        // the user adjusts and saves it there.
+                        if let Some(first) = to_adjust.into_iter().next() {
+                            this.show_ssh(window, cx);
+                            if let Some(page) = this.ssh_page().cloned() {
+                                page.update(cx, |page, cx| {
+                                    page.adjust_copy(*first.profile, first.problems, window, cx);
+                                });
+                            }
+                        }
                     }
                     Response::Error { message, .. } => {
                         let words = t!("notice.profiles_not_copied", reason = message);
@@ -8380,6 +8393,7 @@ fn import_outcome(profiles: &Response, hosts: &Response, locale: &str) -> (Optio
             added,
             known,
             skipped,
+            ..
         } => Some(ProfileCounts {
             added: *added,
             known: *known,

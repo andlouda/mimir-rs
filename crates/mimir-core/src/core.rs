@@ -6647,7 +6647,10 @@ fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Re
     // Profil ist").
     take_over_profiles(
         profiles,
-        imported.profiles.into_iter().map(|found| found.profile),
+        imported
+            .profiles
+            .into_iter()
+            .map(|found| (found.profile, None)),
         imported.skipped.len(),
         Profiles::save_imported,
     )
@@ -6671,9 +6674,11 @@ fn copy_production_profiles(profiles: &Profiles, from: Option<&std::path::Path>)
             "the profiles of the user's own Mimir could not be read",
         );
     };
+    // A copy is taken over whole, or handed to the user to adjust: with
+    // what stayed behind of its original it is never counted away.
     take_over_profiles(
         profiles,
-        copies.into_iter(),
+        copies.into_iter().map(|(copy, left)| (copy, Some(left))),
         damaged,
         Profiles::save_to_be_confirmed,
     )
@@ -6681,9 +6686,15 @@ fn copy_production_profiles(profiles: &Profiles, from: Option<&std::path::Path>)
 
 /// Stores each of these profiles with `save`, unless one like it (the same
 /// name for the same user on the same host and port) is here already.
+///
+/// A candidate that comes with a word about what stayed behind of its
+/// original is a copy from another instance: one that is refused is given
+/// back with its problems instead of being counted as not usable, and what
+/// stayed behind is said for each that was stored
+/// (`mimir_proto::copies`).
 fn take_over_profiles(
     profiles: &Profiles,
-    candidates: impl Iterator<Item = SshProfile>,
+    candidates: impl Iterator<Item = (SshProfile, Option<mimir_proto::CopyLeftBehind>)>,
     mut skipped: usize,
     save: impl Fn(&Profiles, &SshProfile) -> Response,
 ) -> Response {
@@ -6695,20 +6706,31 @@ fn take_over_profiles(
         a.name == b.name && a.host == b.host && a.port == b.port && a.user == b.user
     };
     let (mut added, mut known) = (0, 0);
-    for candidate in candidates {
+    let (mut to_adjust, mut left_behind) = (Vec::new(), Vec::new());
+    for (candidate, left) in candidates {
         if there.iter().any(|profile| same(profile, &candidate)) {
             known += 1;
             continue;
         }
-        match save(profiles, &candidate) {
-            Response::ProfileSaved { profile } => {
+        match (save(profiles, &candidate), left) {
+            (Response::ProfileSaved { profile }, left) => {
                 added += 1;
                 there.push(*profile);
+                left_behind.extend(left.filter(mimir_proto::CopyLeftBehind::any));
             }
-            // A profile that passed the check of its source and not that
-            // of the store is counted with the ones that cannot be used.
-            Response::ProfileRefused { .. } => skipped += 1,
-            other => return other,
+            // A copy that is not stored as it is goes to the user, with
+            // what is wrong with it.
+            (Response::ProfileRefused { problems }, Some(_)) => {
+                to_adjust.push(mimir_proto::CopyToAdjust {
+                    profile: Box::new(candidate),
+                    problems,
+                });
+            }
+            // A profile of the earlier Mimir that passed the check of its
+            // source and not that of the store is counted with the ones
+            // that cannot be used.
+            (Response::ProfileRefused { .. }, None) => skipped += 1,
+            (other, _) => return other,
         }
     }
     let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
@@ -6716,6 +6738,8 @@ fn take_over_profiles(
         added: count(added),
         known: count(known),
         skipped: count(skipped),
+        to_adjust,
+        left_behind,
     }
 }
 
@@ -7338,6 +7362,10 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "core_copies_tests.rs"]
+mod copies_tests;
 
 #[cfg(test)]
 mod tests {
