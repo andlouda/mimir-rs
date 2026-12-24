@@ -2855,3 +2855,9 @@ Offen:
 
 1. Das Wort in Klammern wird verworfen, nicht ausgewertet. Die Liste in den Tests ist auf dem Entwicklungsrechner aufgenommen (`busybox ps -eo pid=,ppid=,args=`, drei echte Zeilen) und um die Zeilen eines Agenten ergänzt, die es hier nicht gibt.
 2. Offen: die Tests gegen Hosts zusätzlich mit einem `ps`, das auf busybox zeigt, laufen lassen (Vorschlag des Prüfers; braucht eine Änderung an den Host-Tests des Kerns und ist nicht gemacht). Ob Claude Code auf Alpine als Skript oder als eigenes Programm läuft, hat niemand nachgesehen.
+
+### Software-Treiber der eigenen Architektur (P7)
+
+1. **Die Datei einer anderen Architektur gilt nie**, auch nicht als letzter Ausweg. Geänderter Test: `the_software_driver_is_found_where_vulkan_keeps_its_drivers` fragte mit `Graphics::detect` nach `lvp_icd.x86_64.json` und bestand damit auf jedem Rechner, auch auf dem Pi; er fragt jetzt mit `detect_for(…, "x86_64")` (und für die aarch64-Datei mit `"aarch64"`). Die Zusicherung ist dieselbe, die Architektur ist jetzt genannt statt egal.
+2. `VK_DRIVER_FILES` wird zusätzlich gesetzt. Dass aktuelle Loader sie vor `VK_ICD_FILENAMES` lesen, ist aus dem Befund übernommen; im Loader dieses Rechners (1.3.239) stehen beide Namen.
+3. Offen (Rest von P7): nach dem Öffnen des Fensters GPUI fragen, welchen Adapter es wirklich hat, und das auf der Einstellungsseite sagen statt "in Software" aus der Wahl zu schließen; weitere Verzeichnisse (`$XDG_DATA_HOME/vulkan/icd.d`, NixOS, Flatpak) mit Absicht nicht: Ein Verzeichnis des Nutzers ist kein Ort, aus dem Mimir sich einen Treiber nennen lässt (T5).

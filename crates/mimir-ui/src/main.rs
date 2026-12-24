@@ -68,8 +68,10 @@ const X11: &str = "X11";
 /// read yet.
 const ASK_QUEUE: usize = 32;
 
-/// The variable that tells the Vulkan loader which drivers to use.
-const VULKAN_DRIVERS: &str = "VK_ICD_FILENAMES";
+/// The variables that tell the Vulkan loader which drivers to use: the one
+/// every loader knows, and the one current loaders read first (a value
+/// the user had there would otherwise win over Mimir's choice).
+const VULKAN_DRIVERS: [&str; 2] = ["VK_ICD_FILENAMES", "VK_DRIVER_FILES"];
 /// Exit code for wrong arguments.
 const EXIT_USAGE: u8 = 2;
 
@@ -446,10 +448,12 @@ fn main() -> ExitCode {
         Ok(RenderPath::Software { driver }) => {
             // The choice is for this window only: programs in the panes keep
             // what the user had set. No other thread runs yet.
-            core_options
-                .environment
-                .push((VULKAN_DRIVERS.to_owned(), variable(VULKAN_DRIVERS)));
-            std::env::set_var(VULKAN_DRIVERS, driver);
+            for name in VULKAN_DRIVERS {
+                core_options
+                    .environment
+                    .push((name.to_owned(), variable(name)));
+                std::env::set_var(name, &driver);
+            }
             software = true;
         }
         Err(_) => {

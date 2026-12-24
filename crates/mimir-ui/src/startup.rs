@@ -424,9 +424,65 @@ pub struct Graphics {
     pub gpu_draws_wrongly: bool,
 }
 
+/// The names Mesa gives the description file of a driver for each
+/// architecture (`lvp_icd.<name>.json`), by the name Rust has for it.
+const DRIVER_ARCHITECTURES: [(&str, &[&str]); 9] = [
+    ("x86_64", &["x86_64"]),
+    ("aarch64", &["aarch64"]),
+    ("x86", &["i686", "i586", "i386"]),
+    ("arm", &["armv7l", "armv8l", "armhf", "arm"]),
+    ("riscv64", &["riscv64"]),
+    ("powerpc64", &["ppc64le", "ppc64"]),
+    ("s390x", &["s390x"]),
+    ("loongarch64", &["loongarch64"]),
+    ("mips64", &["mips64el", "mips64"]),
+];
+
+/// The description file of the software driver for a program of this
+/// architecture, among the files of one directory (finding P7 of the audit
+/// of 25 December 2026). A machine with drivers for two architectures has
+/// two files (`lvp_icd.i686.json` beside `lvp_icd.x86_64.json` wherever
+/// the 32-bit Mesa is installed, for Steam); the first by name used to
+/// win, and a 64-bit program cannot load the 32-bit library it names.
+///
+/// The file that names this architecture wins. Without one, a file that
+/// names no architecture at all, or one this list does not know, is taken;
+/// a file that names another architecture never is.
+fn driver_for(mut drivers: Vec<PathBuf>, architecture: &str) -> Option<PathBuf> {
+    drivers.sort();
+    let own: &[&str] = DRIVER_ARCHITECTURES
+        .iter()
+        .find(|(rust, _)| *rust == architecture)
+        .map_or(&[], |(_, mesa)| *mesa);
+    // The part between `lvp_icd.` and `.json`, if there is one.
+    let named = |path: &PathBuf| {
+        let name = path.file_name()?.to_str()?;
+        let middle = name.strip_prefix("lvp_icd")?.strip_suffix(".json")?;
+        Some(middle.strip_prefix('.').unwrap_or(middle).to_owned())
+    };
+    let is_own = |path: &PathBuf| {
+        named(path).is_some_and(|name| name == architecture || own.contains(&name.as_str()))
+    };
+    let is_foreign = |path: &PathBuf| {
+        named(path).is_some_and(|name| {
+            DRIVER_ARCHITECTURES
+                .iter()
+                .any(|(_, mesa)| mesa.contains(&name.as_str()))
+        })
+    };
+    let exact = drivers.iter().find(|path| is_own(path)).cloned();
+    exact.or_else(|| drivers.into_iter().find(|path| !is_foreign(path)))
+}
+
 impl Graphics {
     /// Looks at the machine; `root` is `/` outside of tests.
     pub fn detect(root: &Path) -> Self {
+        Self::detect_for(root, std::env::consts::ARCH)
+    }
+
+    /// The same for a program of the given architecture (by Rust's name
+    /// for it, `std::env::consts::ARCH`), for tests.
+    pub fn detect_for(root: &Path, architecture: &str) -> Self {
         // Where the Vulkan loader looks for driver descriptions.
         const DRIVER_DIRECTORIES: [&str; 3] = [
             "etc/vulkan/icd.d",
@@ -434,7 +490,7 @@ impl Graphics {
             "usr/share/vulkan/icd.d",
         ];
         let software_driver = DRIVER_DIRECTORIES.iter().find_map(|directory| {
-            let mut drivers: Vec<PathBuf> = std::fs::read_dir(root.join(directory))
+            let drivers: Vec<PathBuf> = std::fs::read_dir(root.join(directory))
                 .ok()?
                 .filter_map(|entry| Some(entry.ok()?.path()))
                 .filter(|path| {
@@ -442,8 +498,7 @@ impl Graphics {
                     name.is_some_and(|name| name.starts_with("lvp_icd") && name.ends_with(".json"))
                 })
                 .collect();
-            drivers.sort();
-            drivers.into_iter().next()
+            driver_for(drivers, architecture)
         });
         Self {
             software_driver,

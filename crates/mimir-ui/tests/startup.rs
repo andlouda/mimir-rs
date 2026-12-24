@@ -317,6 +317,69 @@ fn software(root: &Path, file: &str) -> Option<PathBuf> {
     Some(root.join(file))
 }
 
+/// Finding P7 of the audit of 25 December 2026: with the drivers of two
+/// architectures installed (the 32-bit Mesa beside the 64-bit one, as on
+/// every machine with Steam), the first file by name won:
+/// `lvp_icd.i686.json`, whose library a 64-bit program cannot load.
+///
+/// Fails without `driver_for` in `src/startup.rs` (the first file by name
+/// is then taken again).
+#[test]
+fn the_software_driver_is_the_one_of_the_architecture_of_the_program() {
+    let both = root_with(&[
+        "usr/share/vulkan/icd.d/lvp_icd.i686.json",
+        "usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
+    ]);
+    let found =
+        |architecture: &str| Graphics::detect_for(both.path(), architecture).software_driver;
+    assert_eq!(
+        found("x86_64"),
+        software(both.path(), "usr/share/vulkan/icd.d/lvp_icd.x86_64.json")
+    );
+    assert_eq!(
+        found("x86"),
+        software(both.path(), "usr/share/vulkan/icd.d/lvp_icd.i686.json")
+    );
+    // Neither is a driver for a program of a third architecture.
+    assert_eq!(found("aarch64"), None);
+
+    // The running program asks for its own.
+    let own = format!(
+        "usr/share/vulkan/icd.d/lvp_icd.{}.json",
+        match std::env::consts::ARCH {
+            "x86" => "i686",
+            "arm" => "armv7l",
+            other => other,
+        }
+    );
+    let mine = root_with(&["usr/share/vulkan/icd.d/lvp_icd.i686.json", own.as_str()]);
+    assert_eq!(
+        Graphics::detect(mine.path()).software_driver,
+        software(mine.path(), &own)
+    );
+
+    // A file that names no architecture is taken where none names this
+    // one, a file of another architecture never.
+    let plain = root_with(&[
+        "usr/share/vulkan/icd.d/lvp_icd.i686.json",
+        "usr/share/vulkan/icd.d/lvp_icd.json",
+    ]);
+    assert_eq!(
+        Graphics::detect_for(plain.path(), "x86_64").software_driver,
+        software(plain.path(), "usr/share/vulkan/icd.d/lvp_icd.json")
+    );
+    // A directory with only the wrong one does not hide the right one in
+    // a later directory.
+    let later = root_with(&[
+        "etc/vulkan/icd.d/lvp_icd.i686.json",
+        "usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
+    ]);
+    assert_eq!(
+        Graphics::detect_for(later.path(), "x86_64").software_driver,
+        software(later.path(), "usr/share/vulkan/icd.d/lvp_icd.x86_64.json")
+    );
+}
+
 #[test]
 fn the_software_driver_is_found_where_vulkan_keeps_its_drivers() {
     let root = root_with(&[
@@ -324,13 +387,16 @@ fn the_software_driver_is_found_where_vulkan_keeps_its_drivers() {
         "usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
     ]);
     assert_eq!(
-        Graphics::detect(root.path()).software_driver,
+        Graphics::detect_for(root.path(), "aarch64").software_driver,
         software(root.path(), "usr/share/vulkan/icd.d/lvp_icd.aarch64.json")
     );
 
+    // Asked for a program of that architecture (changed with finding P7 of
+    // the audit of 25 December 2026: the file of another architecture is
+    // no driver for this program; before, this passed on any machine).
     let root = root_with(&["etc/vulkan/icd.d/lvp_icd.x86_64.json"]);
     assert_eq!(
-        Graphics::detect(root.path()).software_driver,
+        Graphics::detect_for(root.path(), "x86_64").software_driver,
         software(root.path(), "etc/vulkan/icd.d/lvp_icd.x86_64.json")
     );
 
