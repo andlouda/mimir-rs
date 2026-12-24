@@ -51,13 +51,17 @@
 //! December 2026: sealing what counted by a note, unseen, let a planted
 //! entry with its own note into the vault). Every entry that gives a right
 //! is listed on the page "AI" to be confirmed, as after every set-up
-//! before; those that counted by a note of this device are marked so
-//! ([`Seals::noted`]), and the page offers one action for all of them
+//! before; those that counted by a note of this device at that moment are
+//! marked so ([`Seals::noted`]; a note written later marks nothing, or
+//! Mimir would vouch in the user's name for an entry planted beside a vault
+//! that has been there for months: finding E5 of the third review of 24
+//! December 2026), and the page offers one action for all of them
 //! (`crate::access::Gate::confirm_noted`), which shows each and logs each.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -65,7 +69,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::known::{self, Known};
-use super::{lock, HeldEntries, Reading, Seals, GRANTING_KINDS};
+use super::{lock, HeldEntries, Inner, Reading, Seals, GRANTING_KINDS};
 use crate::secrets::VaultState;
 use crate::store::Store;
 
@@ -226,20 +230,61 @@ impl Seals {
         (held.taken_over_at, still)
     }
 
-    /// Whether a note of this device stands for exactly this content of an
-    /// entry: the user wrote or confirmed it while there was no vault, or it
-    /// was taken over then. Asked with a vault, where such a note decides
-    /// nothing: it only marks, among the entries that wait for a seal, those
-    /// the one action "seal these" is offered for. A note is a plain file;
-    /// the page shows every entry it marks.
-    pub fn noted(&self, store: &Store, kind: &str, id: &str, content: &Value) -> bool {
-        self.inner.is_some()
-            && GRANTING_KINDS.contains(&kind)
-            && known::is_known(store, kind, id, content)
+    /// The vault was set up just now, in this run: remembers which entries
+    /// counted by a note until this moment. Only where this run was one
+    /// without a vault, and none ended here: the first key made in a vault
+    /// that was there at the start is no set-up the user made now.
+    pub(super) fn note_set_up(&self, inner: &Inner) {
+        let held = lock(&inner.held).clone();
+        let without = inner.without_vault.load(Ordering::Relaxed);
+        if !without || !held.noted || held.run.is_some() {
+            return;
+        }
+        let Some(store) = held.store.as_ref() else {
+            return;
+        };
+        let counted = GRANTING_KINDS
+            .iter()
+            // One that cannot be listed: its entries wait for a yes each.
+            .filter_map(|kind| Some((*kind, store.list::<Value>(kind).ok()?)))
+            .flat_map(|(kind, listing)| {
+                let noted: Vec<Known> = listing
+                    .live()
+                    .filter_map(|entry| {
+                        let value = entry.value.as_ref()?;
+                        held.counts(kind, &entry.id, value)
+                            .then(|| known::note(kind, &entry.id, value))
+                    })
+                    .collect();
+                noted
+            })
+            .collect();
+        *lock(&inner.at_set_up) = counted;
+    }
+
+    /// Whether exactly this content of an entry counted by a note of this
+    /// device when the vault was set up in this run: the user wrote or
+    /// confirmed it while there was no vault, or it was taken over then.
+    /// Asked with a vault, where such a note decides nothing: it only marks,
+    /// among the entries that wait for a seal, those the one action "seal
+    /// these" is offered for. The page shows every entry it marks.
+    ///
+    /// Never answered from the notes as they are now: they are plain files,
+    /// and one written after the set-up would have Mimir say of a planted
+    /// entry that the user wrote it (finding E5 of the third review of 24
+    /// December 2026).
+    pub fn noted(&self, kind: &str, id: &str, content: &Value) -> bool {
+        self.inner.as_ref().is_some_and(|inner| {
+            let at_set_up = lock(&inner.at_set_up);
+            !at_set_up.is_empty() && at_set_up.contains(&known::note(kind, id, content))
+        })
     }
 
     /// The entry got its seal: its note of the time without a vault goes.
     pub fn forget_note(&self, store: &Store, kind: &str, id: &str) {
+        if let Some(inner) = self.inner.as_ref() {
+            lock(&inner.at_set_up).retain(|noted| noted.kind != kind || noted.entry != id);
+        }
         if self.inner.is_some() && GRANTING_KINDS.contains(&kind) {
             let _ = known::keep(store, kind, id, None);
         }

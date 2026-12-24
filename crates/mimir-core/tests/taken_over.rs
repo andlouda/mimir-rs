@@ -286,6 +286,61 @@ fn setting_up_a_vault_seals_nothing_until_the_user_saw_it_and_said_so() {
     assert_eq!(log.said.lock().unwrap().len(), before);
 }
 
+/// Finding E5 of the third review of 24 December 2026: the mark "counted
+/// already before the vault was there", with its one action for all, asked
+/// for a note as it is now. A process planted a rule and its note beside a
+/// vault that was there for long, and Mimir said of it that the user had
+/// written it.
+///
+/// Fails if `Seals::noted` asks the notes on the disk, or if a vault that
+/// was there at the start is taken for one set up now.
+#[test]
+fn an_entry_and_a_note_planted_beside_a_vault_are_not_said_to_be_the_users() {
+    // What a run without a vault leaves for one entry, to be planted.
+    let device = device();
+    let (seals, _) = device.start();
+    device.plant(PLANTED, &rule());
+    assert!(seals.seal_written(RULE_KIND, PLANTED, &rule()));
+    assert!(device.counts(&seals, PLANTED), "the note is a good one");
+    drop(seals);
+
+    let gate_of = |seals: Seals| {
+        let gate = Gate::new(Arc::new(Window), Arc::new(Log));
+        gate.use_seals(seals);
+        gate.use_store(device.store.clone(), device.data.path().to_owned());
+        gate
+    };
+    // A vault that is there at the start.
+    let place = MemorySeals::open();
+    let (seals, _) = device.start_on(place.clone(), false);
+    let gate = gate_of(seals);
+    assert_eq!(gate.unconfirmed().len(), 1, "it waits like any other");
+    assert!(gate.noted_unconfirmed().is_empty(), "and nobody vouches");
+    drop(gate);
+    // And at every start after that.
+    let (seals, _) = device.start_on(place, false);
+    let gate = gate_of(seals);
+    assert_eq!(gate.unconfirmed().len(), 1);
+    assert!(gate.noted_unconfirmed().is_empty());
+
+    // Planted after the set-up, in the run that made the vault.
+    let device = self::device();
+    let place = MemorySeals::not_set_up();
+    let (seals, _) = device.start_on(place.clone(), false);
+    let gate = Gate::new(Arc::new(Window), Arc::new(Log));
+    gate.use_seals(seals);
+    gate.use_store(device.store.clone(), device.data.path().to_owned());
+    assert!(gate.add_rule(&Allows::Host("example.org".to_owned())));
+    place.unlock();
+    assert_eq!(gate.noted_unconfirmed().len(), 1);
+    let other = Seals::new(MemorySeals::not_set_up());
+    other.load_held(&device.store, false);
+    device.plant(PLANTED, &rule());
+    assert!(other.seal_written(RULE_KIND, PLANTED, &rule()));
+    assert_eq!(gate.unconfirmed().len(), 2);
+    assert_eq!(gate.noted_unconfirmed().len(), 1, "not the planted one");
+}
+
 /// An opening of a vault that exists is no set-up, and a note beside a
 /// planted entry is worth nothing there either: nothing is sealed, and the
 /// entry waits like any other. Fails if anything reads a note as a seal.
