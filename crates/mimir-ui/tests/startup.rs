@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mimir_core::instance::Instance;
+use mimir_ui::install_files::Task;
 use mimir_ui::layout::Fixed;
 use mimir_ui::startup::{
     choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, vault_path,
@@ -40,6 +41,22 @@ fn the_rendering_can_be_chosen_at_start() {
             Ok(Command::Run(expected))
         );
     }
+}
+
+/// The words after `install-files` are read by its own module; only the
+/// first word leads there, and no window opens for it.
+#[test]
+fn the_word_install_files_does_the_work_of_the_installation_script() {
+    assert_eq!(
+        arguments(&["install-files", "verify"]),
+        Ok(Command::InstallFiles(Task::Verify))
+    );
+    assert!(arguments(&["install-files"]).is_err());
+    assert!(arguments(&["install-files", "verify", "--render"]).is_err());
+    assert_eq!(
+        arguments(&["--version", "install-files"]),
+        Err("install-files".to_owned())
+    );
 }
 
 #[test]

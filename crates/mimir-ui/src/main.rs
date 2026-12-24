@@ -17,7 +17,7 @@ use mimir_core::access::{AccessSettings, Gate, PaneSession, SealedKind, UserChan
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
 use mimir_core::control::{ControlServer, Handler};
-use mimir_core::installed::WhereToLook;
+use mimir_core::installed::{Layout, WhereToLook};
 use mimir_core::instance::{self, Instance};
 use mimir_core::ssh::SshClient;
 use mimir_core::usb_key::UsbKey;
@@ -33,6 +33,7 @@ use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending::{self, EndSignal};
 use mimir_ui::hooks_page::HooksSetup;
+use mimir_ui::install_files;
 use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
 use mimir_ui::link_opener::SystemLinkOpener;
 use mimir_ui::only_run::OnlyRun;
@@ -112,6 +113,13 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Command::Mcp(instance)) => return serve_agent(instance),
+        Ok(Command::InstallFiles(task)) => {
+            return if install_files::run(&task, variable) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
         Err(argument) => {
             eprintln!("mimir: {}", t!("cli.wrong_argument", argument = argument));
             eprintln!("{}", t!("cli.help"));
@@ -680,7 +688,7 @@ fn main() -> ExitCode {
             places,
             instance: instance::current().name().map(str::to_owned),
             production,
-            installation: paths.installation.clone().map(WhereToLook::of_this_process),
+            installation: Layout::of(variable).map(WhereToLook::of_this_process),
         },
         text_size: settings.text_size,
         settings_refused,

@@ -7,6 +7,7 @@ use mimir_core::instance::{self, AlreadyFixed, Instance, NotAName, SWITCH as INS
 use rust_i18n::t;
 use serde::Deserialize;
 
+use crate::install_files::{self, Task};
 use crate::layout::Fixed;
 use crate::theme::TextSize;
 
@@ -77,12 +78,17 @@ pub enum Command {
     /// `mimir mcp`: no window, but the server an agent starts to reach the
     /// running Mimir: the instance named, else the one of its pane.
     Mcp(Option<Instance>),
+    /// `mimir install-files`: no window, but the part of
+    /// `ci/install-local.sh` that touches files.
+    InstallFiles(Task),
     Help,
     Version,
 }
 
 /// The word that makes the program the server for agents.
 const MCP: &str = "mcp";
+/// The word that makes the program the hands of the installation script.
+const INSTALL_FILES: &str = "install-files";
 
 /// The instance of this name. A name that is none is a wrong argument: the
 /// run then does not start, least of all as the user's own Mimir.
@@ -132,6 +138,9 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
             instance = Some(instance_named(&named.ok_or(argument)?)?);
         }
         return Ok(Command::Mcp(instance));
+    }
+    if arguments.next_if(|first| first == INSTALL_FILES).is_some() {
+        return install_files::parse(arguments).map(Command::InstallFiles);
     }
     while let Some(argument) = arguments.next() {
         // `--name value` and `--name=value` are the same.

@@ -1,13 +1,13 @@
-//! The installation of this user: the script that makes it
-//! (`ci/install-local.sh`, through its own test script), and the reader of
-//! the manifest it writes.
+//! The installation of this user, as Mimir reads it: the manifest, and what
+//! became of its files. What makes the installation is tested beside it
+//! (`src/installer/installer_tests.rs`) and as a whole, script and program together,
+//! by `crates/mimir-ui/tests/install_files.rs`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use mimir_core::installed::{
-    self, look, parse, read_manifest, FileState, Installation, Installed, RunningProgram,
+    self, look, parse, FileState, Installation, Installed, Layout, ManifestProblem, RunningProgram,
     WhereToLook,
 };
 
@@ -59,6 +59,7 @@ impl Home {
     fn look(&self, program: &str, image: &str) -> Installed {
         look(&WhereToLook {
             directory: self.directory(),
+            targets: vec![self.path("mimir"), self.path("mimir-hook")],
             program: Some(self.path(program)),
             image: self.path(image),
         })
@@ -85,52 +86,6 @@ fn manifest_of(program: &Path, hook: &Path) -> String {
         program.display(),
         hook.display()
     )
-}
-
-/// Runs the test script of the installer, and reads the manifest it wrote:
-/// both sides agree on its form.
-#[test]
-fn the_installer_passes_its_own_tests_and_its_manifest_is_read() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/install-local.test.sh");
-    let kept = tempfile::tempdir().expect("a temporary directory");
-    let output = Command::new("bash")
-        .arg(&script)
-        .env(
-            "MIMIR_TEST_MANIFEST_TO",
-            kept.path().join(installed::MANIFEST),
-        )
-        .stdin(Stdio::null())
-        .output()
-        .expect("bash runs");
-    let said = String::from_utf8_lossy(&output.stdout);
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{said}\n{errors}");
-
-    let manifest = read_manifest(kept.path())
-        .expect("the manifest of the installer is taken")
-        .expect("the manifest was kept");
-    let names: Vec<String> = manifest
-        .files
-        .iter()
-        .map(|file| {
-            file.path
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    assert_eq!(
-        names,
-        [
-            "mimir",
-            "mimir-hook",
-            "io.github.andlouda.Mimir.desktop",
-            "io.github.andlouda.Mimir.svg",
-            "io.github.andlouda.Mimir.metainfo.xml",
-        ]
-    );
-    assert!(manifest.installed_at > 1_700_000_000);
 }
 
 #[test]
@@ -181,24 +136,110 @@ fn without_a_manifest_nothing_is_installed_and_a_bad_one_is_said() {
     assert_eq!(home.look("mimir", "mimir"), Installed::Nothing);
 
     home.write_manifest("{");
-    assert!(matches!(
+    assert_eq!(
         home.look("mimir", "mimir"),
-        Installed::Unreadable(_)
-    ));
+        Installed::Unreadable(ManifestProblem::NotTheForm)
+    );
     // A manifest that is too large is not read to its end.
     home.write_manifest(&format!("{}{}", home.manifest(), " ".repeat(64 * 1024)));
-    assert!(matches!(
+    assert_eq!(
         home.look("mimir", "mimir"),
-        Installed::Unreadable(_)
-    ));
+        Installed::Unreadable(ManifestProblem::TooLarge)
+    );
     // A link in its place is not followed.
     std::fs::remove_file(&manifest).unwrap();
     home.write("elsewhere.json", &home.manifest(), 0o600);
     std::os::unix::fs::symlink(home.path("elsewhere.json"), &manifest).unwrap();
-    assert!(matches!(
+    assert_eq!(
         home.look("mimir", "mimir"),
-        Installed::Unreadable(_)
-    ));
+        Installed::Unreadable(ManifestProblem::CannotBeRead)
+    );
+}
+
+/// Fails if `look` reads what a manifest names before it compares the names
+/// with the files an installation has (finding R29 of the seventh review):
+/// a forged manifest could have Mimir read any file of the user.
+#[test]
+fn a_manifest_that_names_another_file_is_not_taken() {
+    let home = Home::new();
+    home.write("private", "abc", 0o755);
+    let foreign = manifest_of(&home.path("mimir"), &home.path("private"));
+    // Its form is right: only the name gives it away.
+    assert!(parse(foreign.as_bytes()).is_ok());
+    home.write_manifest(&foreign);
+    let refused = Installed::Unreadable(ManifestProblem::OtherFiles);
+    assert_eq!(home.look("mimir", "mimir"), refused);
+    // Nor one in another order, nor one with a file less.
+    home.write_manifest(&manifest_of(&home.path("mimir-hook"), &home.path("mimir")));
+    assert_eq!(home.look("mimir", "mimir"), refused);
+    let mut place = WhereToLook {
+        directory: home.directory(),
+        targets: vec![home.path("mimir"), home.path("mimir-hook")],
+        program: None,
+        image: home.path("mimir"),
+    };
+    place.targets.push(home.path("third"));
+    home.write_manifest(&home.manifest());
+    assert_eq!(look(&place), refused);
+}
+
+/// Fails if the running program is compared by its written path alone: the
+/// system names it by its real one (finding R29 of the seventh review).
+#[test]
+fn a_home_that_is_reached_through_a_link_is_the_same_home() {
+    let home = Home::new();
+    let outside = tempfile::tempdir().expect("a temporary directory");
+    let link = outside.path().join("home");
+    std::os::unix::fs::symlink(home.root.path(), &link).unwrap();
+    let (program, hook) = (link.join("mimir"), link.join("mimir-hook"));
+    home.write_manifest(&manifest_of(&program, &hook));
+    let running = |started_from: PathBuf| {
+        let found = look(&WhereToLook {
+            directory: link.join(installed::DIRECTORY),
+            targets: vec![program.clone(), hook.clone()],
+            program: Some(started_from),
+            image: home.path("mimir"),
+        });
+        match found {
+            Installed::Here(installation) => installation.running,
+            other => panic!("no installation: {other:?}"),
+        }
+    };
+    let real = home.root.path().canonicalize().unwrap();
+    assert_eq!(running(real.join("mimir")), RunningProgram::Installed);
+    assert_eq!(running(real.join("other")), RunningProgram::Elsewhere);
+}
+
+/// The one list of the installed files, with their rights: none may be
+/// written by group or others, none has a special bit.
+#[test]
+fn the_files_of_an_installation_come_from_the_environment() {
+    let layout = Layout::of(|name| (name == "HOME").then(|| "/h".to_owned())).unwrap();
+    let files: Vec<(String, u32)> = layout
+        .targets()
+        .iter()
+        .map(|target| (target.path.display().to_string(), target.mode))
+        .collect();
+    let data = "/h/.local/share";
+    let expected = [
+        ("/h/.local/bin/mimir".to_owned(), 0o755),
+        ("/h/.local/bin/mimir-hook".to_owned(), 0o755),
+        (
+            format!("{data}/applications/io.github.andlouda.Mimir.desktop"),
+            0o644,
+        ),
+        (
+            format!("{data}/icons/hicolor/scalable/apps/io.github.andlouda.Mimir.svg"),
+            0o644,
+        ),
+        (
+            format!("{data}/metainfo/io.github.andlouda.Mimir.metainfo.xml"),
+            0o644,
+        ),
+    ];
+    assert_eq!(files, expected);
+    assert_eq!(layout.directory(), Path::new(data).join(installed::DIRECTORY));
+    assert_eq!(Layout::of(|_| None), None);
 }
 
 #[test]
