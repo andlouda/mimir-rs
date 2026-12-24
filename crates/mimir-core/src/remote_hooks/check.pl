@@ -977,9 +977,11 @@ eval {
     }
     $ch = { map { $_ => th_($c{$_}) } keys %c };
     my $jw = $e->{cwd};
-    $jw = undef unless pk_($jw);
+    my $jb = (defined $jw and not pk_($jw)) ? 1 : 0;
+    $jw = undef if $jb;
     $J = th_($jw) if defined $jw;
     for my $v (values %c) { $o = q{deny} if lt_($v) or lt_(jn_($v)); }
+    fail_(q{unreadable}) if $jb;
     $o = off_($t) unless $o eq q{deny};
     unless (length $p) {
         fail_(q{mimir_unreachable}) if hs_();

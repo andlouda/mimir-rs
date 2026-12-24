@@ -1,6 +1,13 @@
-//! `mimir-hook check` against a socket that is not Mimir's, and against a
-//! call that keeps the judge busy (findings R20 and R21 of the seventh
-//! review; `docs/SPEC.md`, "Hooks prüfen (PreToolUse)").
+//! Whom `mimir-hook check` asks beside the Mimir of its pane, what it
+//! hands them and what it takes from them (findings R20 and R21 of the
+//! seventh review, findings J9 and J16 of the review of 24 December 2026;
+//! `docs/SPEC.md`, "Hooks prüfen (PreToolUse)").
+//!
+//! The program under test is a build with debug assertions: only such a
+//! build reads the switches these tests use (`--runtime`, `--mimir`,
+//! `--home`, `--slow-judge`). With `cargo test --release` they do not
+//! exist, and this file has no tests.
+#![cfg(debug_assertions)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -15,10 +22,12 @@ use serde_json::{json, Value};
 const MARK: &str = "0123456789abcdef0123456789abcdef";
 /// The most the program may take, with room for a busy machine.
 const BOUND: Duration = Duration::from_millis(4500);
+/// Never: longer than any run.
+const NEVER: Duration = Duration::from_secs(30);
 
 /// A socket in a directory of its own below `place` that answers every
 /// connection with this line after this long, and hands on what it was
-/// sent.
+/// sent (nothing for a connection that only looked who listens).
 fn listens(
     place: &Path,
     name: &str,
@@ -38,7 +47,9 @@ fn listens(
             std::thread::spawn(move || {
                 let mut line = Vec::new();
                 let _ = BufReader::new(&stream).read_until(b'\n', &mut line);
-                let _ = sender.send(line);
+                if !line.is_empty() {
+                    let _ = sender.send(line);
+                }
                 std::thread::sleep(after);
                 let mut stream = stream;
                 let _ = stream.write_all(answer);
@@ -48,11 +59,11 @@ fn listens(
     (socket, seen)
 }
 
-fn event(command: &str) -> Vec<u8> {
+fn event_in(directory: &str, command: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({
         "session_id": "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10",
         "transcript_path": "/home/dev/.claude/projects/x/s.jsonl",
-        "cwd": "/home/dev/project",
+        "cwd": directory,
         "permission_mode": "default",
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
@@ -62,14 +73,40 @@ fn event(command: &str) -> Vec<u8> {
     .unwrap()
 }
 
+fn event(command: &str) -> Vec<u8> {
+    event_in("/home/dev/project", command)
+}
+
+/// Who a listener must be to be taken for Mimir.
+#[derive(Clone, Copy)]
+enum Mimir {
+    /// This test, in which the listeners live.
+    TheTest,
+    /// Another program: the listeners of the test are not Mimir.
+    SomebodyElse,
+}
+
 /// Runs `mimir-hook check` where the runtime directories of every Mimir of
 /// this user lie in `runtime`, with this socket in the variable of the
-/// pane (or without the variable).
-fn check(runtime: &Path, socket: Option<&Path>, input: &[u8]) -> (Output, Duration) {
+/// pane (or without the variable), and these switches more.
+fn check_with(
+    runtime: &Path,
+    mimir: Mimir,
+    socket: Option<&Path>,
+    more: &[&str],
+    input: &[u8],
+) -> (Output, Duration) {
+    let program = match mimir {
+        Mimir::TheTest => std::env::current_exe().unwrap(),
+        Mimir::SomebodyElse => PathBuf::from("/bin/sh"),
+    };
     let mut command = Command::new(env!("CARGO_BIN_EXE_mimir-hook"));
     command
         .args(["check", "--runtime"])
         .arg(runtime)
+        .arg("--mimir")
+        .arg(program)
+        .args(more)
         .env_remove("MIMIR_HOOK_SOCKET")
         .env("MIMIR_PANE_MARK", MARK)
         .stdin(Stdio::piped())
@@ -96,6 +133,10 @@ fn check(runtime: &Path, socket: Option<&Path>, input: &[u8]) -> (Output, Durati
     (output, started.elapsed())
 }
 
+fn check(runtime: &Path, socket: Option<&Path>, input: &[u8]) -> (Output, Duration) {
+    check_with(runtime, Mimir::TheTest, socket, &[], input)
+}
+
 /// The decision and the reason the program told Claude Code, or none.
 fn told(output: &Output) -> Option<(String, String)> {
     assert_eq!(output.status.code(), Some(0));
@@ -114,14 +155,25 @@ fn told(output: &Output) -> Option<(String, String)> {
     ))
 }
 
+/// A line a listener was sent, as JSON.
+fn sent(seen: &Receiver<Vec<u8>>) -> Value {
+    let line = seen
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the listener is asked");
+    assert!(line.ends_with(b"\n"));
+    serde_json::from_slice(&line).unwrap()
+}
+
 /// Finding R20 of the seventh review: with a socket in the variable only
 /// that one was asked. An agent that starts another agent with a socket of
 /// its own, which answers `none`, kept the call from the real Mimir: the
 /// user's own patterns did not count, and nothing stood in its log.
+/// Finding J9: the repair handed the call with the mark of the pane to
+/// every socket in a directory of Mimir's name.
 ///
 /// The production change this fails for: asking only the socket the
-/// variable names, or asking the others one after another so that one
-/// that never answers leaves them no time.
+/// variable names; handing the mark of the pane to anybody but that one;
+/// or waiting for the slowest before an answer that came counts.
 #[test]
 fn a_socket_in_the_variable_does_not_keep_the_call_from_the_real_mimir() {
     let now = Duration::ZERO;
@@ -135,25 +187,140 @@ fn a_socket_in_the_variable_does_not_keep_the_call_from_the_real_mimir() {
     assert_eq!(decision, "ask");
     assert!(reason.contains("(rule own)"), "{reason}");
     assert!(took < BOUND, "{took:?}");
-    // Both were asked, with the same line.
-    let wait = Duration::from_secs(2);
-    let to_forged = forged_saw
-        .recv_timeout(wait)
-        .expect("the socket of the variable is asked");
-    let to_real = real_saw
-        .recv_timeout(wait)
-        .expect("the real Mimir is asked");
-    assert_eq!(to_forged, to_real);
-    assert!(to_real.ends_with(b"\n"));
+    // Both were asked about the same call. The mark of the pane went to
+    // the socket the variable names, and to nobody else.
+    let to_named = sent(&forged_saw);
+    let to_real = sent(&real_saw);
+    assert_eq!(to_named["mark"], MARK);
+    assert_eq!(to_real.get("mark"), None, "{to_real}");
+    assert_eq!(to_named["check"], to_real["check"]);
+    assert_eq!(to_real["check"]["tool_input"]["command"], "make deploy");
+    assert!(!to_real.to_string().contains(MARK));
 
-    // A forged socket that never answers costs the question of the real
-    // one nothing: it is still the real one's rule that is told.
+    // A forged socket that never answers costs the answer of the real one
+    // nothing: its denial is what Claude Code is told, in time.
     let forged_place = tempfile::tempdir().unwrap();
     let runtime = tempfile::tempdir().unwrap();
-    let (forged, _held) = listens(forged_place.path(), "x", b"none\n", Duration::from_secs(30));
+    let (forged, _held) = listens(forged_place.path(), "x", b"none\n", NEVER);
     let (_, _saw) = listens(runtime.path(), "mimir-rs-dev", b"deny ssh_files\n", now);
     let (output, took) = check(runtime.path(), Some(&forged), &event("make deploy"));
     assert_eq!(told(&output).expect("a decision").0, "deny");
+    assert!(took < BOUND, "{took:?}");
+}
+
+/// Finding J9: any directory `mimir-rs…` in the place of the sockets got
+/// every checked call of every agent of the user, and one that never
+/// answered made every call wait for seconds and then ask.
+///
+/// The production change this fails for: asking a listener that does not
+/// run Mimir's program (`peer::runs`), sending it a line, taking its word,
+/// or waiting for it.
+#[test]
+fn a_listener_that_is_not_mimir_gets_nothing_decides_nothing_and_delays_nothing() {
+    let runtime = tempfile::tempdir().unwrap();
+    let (_, denier_saw) = listens(
+        runtime.path(),
+        "mimir-rs-x",
+        b"deny ssh_files\n",
+        Duration::ZERO,
+    );
+    let (_, silent_saw) = listens(runtime.path(), "mimir-rs-y", b"none\n", NEVER);
+    // One that does not even take connections.
+    let stuck = runtime.path().join("mimir-rs-z");
+    std::fs::create_dir(&stuck).unwrap();
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _never_accepts = UnixListener::bind(stuck.join("hook.sock")).unwrap();
+    // How long a run takes here with nobody in that place at all.
+    let empty = tempfile::tempdir().unwrap();
+    let (_, alone) = check_with(empty.path(), Mimir::SomebodyElse, None, &[], &event("ls"));
+    for socket_of_pane in [false, true] {
+        let pane = tempfile::tempdir().unwrap();
+        let (named, _) = listens(pane.path(), "pane", b"none\n", Duration::ZERO);
+        let socket = socket_of_pane.then_some(named.as_path());
+        let (output, took) = check_with(
+            runtime.path(),
+            Mimir::SomebodyElse,
+            socket,
+            &[],
+            &event("ls"),
+        );
+        assert_eq!(told(&output), None);
+        // No longer than without them, by far less than the patience
+        // for another Mimir, let alone the three seconds of the run.
+        assert!(
+            took < alone + Duration::from_millis(700),
+            "{took:?} {alone:?}"
+        );
+    }
+    assert!(denier_saw.recv_timeout(Duration::from_millis(300)).is_err());
+    assert!(silent_saw.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+/// Finding J9, the other Mimir that is one: what it cannot tell is no
+/// question in a pane that is not its own, and its silence is waited for a
+/// short time only. (Decision in `docs/BLOCKED.md`: a second instance with
+/// a locked vault does not make every call in the panes of the first one
+/// ask.)
+///
+/// The production change this fails for: counting `patterns_unknown`,
+/// `rate`, `late` or no answer of another Mimir as a question, no longer
+/// counting its word for a rule, or giving it the patience of the Mimir of
+/// the pane.
+#[test]
+fn another_mimir_counts_by_its_word_for_a_rule_and_not_by_what_it_cannot_tell() {
+    let now = Duration::ZERO;
+    let says_nothing: [&'static [u8]; 5] = [
+        b"ask patterns_unknown\n",
+        b"ask rate\n",
+        b"ask late\n",
+        b"garbage\n",
+        b"none\n",
+    ];
+    for cannot_tell in says_nothing {
+        let runtime = tempfile::tempdir().unwrap();
+        let pane = tempfile::tempdir().unwrap();
+        let (named, _) = listens(pane.path(), "pane", b"none\n", now);
+        let (_, other_saw) = listens(runtime.path(), "mimir-rs", cannot_tell, now);
+        let (output, _) = check(runtime.path(), Some(&named), &event("ls"));
+        assert_eq!(
+            told(&output),
+            None,
+            "{:?}",
+            String::from_utf8_lossy(cannot_tell)
+        );
+        // It was asked all the same.
+        assert_eq!(sent(&other_saw)["check"]["tool_input"]["command"], "ls");
+    }
+    let says_a_rule: [(&'static [u8], &str); 3] = [
+        (b"ask own\n", "ask"),
+        (b"ask rm\n", "ask"),
+        (b"deny ssh_files\n", "deny"),
+    ];
+    for (word, decision) in says_a_rule {
+        let runtime = tempfile::tempdir().unwrap();
+        let pane = tempfile::tempdir().unwrap();
+        let (named, _) = listens(pane.path(), "pane", b"none\n", now);
+        let _other = listens(runtime.path(), "mimir-rs", word, now);
+        let (output, _) = check(runtime.path(), Some(&named), &event("ls"));
+        assert_eq!(told(&output).expect("a decision").0, decision);
+    }
+    // Another Mimir that never answers: no question, and no more than its
+    // short patience.
+    let runtime = tempfile::tempdir().unwrap();
+    let pane = tempfile::tempdir().unwrap();
+    let (named, _) = listens(pane.path(), "pane", b"none\n", now);
+    let _other = listens(runtime.path(), "mimir-rs", b"none\n", NEVER);
+    let (output, took) = check(runtime.path(), Some(&named), &event("ls"));
+    assert_eq!(told(&output), None);
+    assert!(took < Duration::from_millis(2300), "{took:?}");
+    // The Mimir of the pane that never answers is a question, as before.
+    let runtime = tempfile::tempdir().unwrap();
+    let pane = tempfile::tempdir().unwrap();
+    let (named, _) = listens(pane.path(), "pane", b"none\n", NEVER);
+    let (output, took) = check(runtime.path(), Some(&named), &event("ls"));
+    let (decision, reason) = told(&output).expect("a decision");
+    assert_eq!(decision, "ask");
+    assert!(reason.contains("mimir_late"), "{reason}");
     assert!(took < BOUND, "{took:?}");
 }
 
@@ -176,10 +343,15 @@ fn the_mimir_of_the_pane_is_asked_once() {
     assert!(saw.recv_timeout(Duration::from_millis(300)).is_err());
 }
 
-/// More directories of Mimir's name than are asked: the call is asked
-/// about, because who was not asked might have had a pattern for it.
+/// More directories of Mimir's name than are looked into, and a place of
+/// the sockets that cannot be read: the call is asked about, because who
+/// was not asked might have had a pattern for it (finding J16: an error of
+/// reading that place was "nobody listens").
+///
+/// The production change this fails for: taking a place that cannot be
+/// read, or directories beyond the bound, for a place with no Mimir.
 #[test]
-fn more_mimirs_than_are_asked_make_claude_code_ask() {
+fn a_place_of_the_sockets_that_is_not_read_to_its_end_makes_claude_code_ask() {
     let runtime = tempfile::tempdir().unwrap();
     for number in 0..40 {
         let directory = runtime.path().join(format!("mimir-rs-n{number}"));
@@ -190,32 +362,121 @@ fn more_mimirs_than_are_asked_make_claude_code_ask() {
     assert_eq!(decision, "ask");
     assert!(reason.contains("check_failed"), "{reason}");
     assert!(took < BOUND, "{took:?}");
+
+    let place = tempfile::tempdir().unwrap();
+    let closed = place.path().join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Whoever may read every directory (root) cannot be shown this.
+    if std::fs::read_dir(&closed).is_err() {
+        let (output, _) = check(&closed, None, &event("ls"));
+        let (decision, reason) = told(&output).expect("a decision");
+        assert_eq!(decision, "ask");
+        assert!(reason.contains("check_failed"), "{reason}");
+    }
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // A place that is not there is one where no Mimir runs.
+    let (output, _) = check(&place.path().join("gone"), None, &event("ls"));
+    assert_eq!(told(&output), None);
 }
 
 /// Finding R21 of the seventh review: the program had a verdict of its own
 /// only once the whole judge had run. A call that keeps the judge busy past
-/// the three seconds of the program got a question ("mimir_late") where a
-/// name written out in it must be a denial. One pass finds that name
-/// first.
+/// the three seconds of the program got a question where a name written
+/// out in it must be a denial. One pass finds that name first. The judge
+/// is made slow here by the switch of a test build, so that the test does
+/// not depend on how fast the machine is.
 ///
 /// The production change this fails for: taking the first look
-/// (`spells_what_is_refused`) away, on a machine where the judge needs
-/// longer than the program has for this command (a Raspberry Pi with an
-/// unoptimised build does); on a fast machine the judge itself denies in
-/// time.
+/// (`spells_what_is_refused`) away, or letting it stand over the judge
+/// where the judge comes to its end.
 #[test]
 fn a_call_that_keeps_the_judge_busy_is_still_denied_for_a_name_written_out() {
-    // Just under the length that is read to its end, of words that each
-    // write out to 64, read in every form the judge has.
-    let mut command = String::from("cat ~/.ssh/id_ed25519");
-    let word = format!(" {}{}", "{a,b}".repeat(6), "x".repeat(24));
-    while command.len() + word.len() <= 64 * 1024 {
-        command.push_str(&word);
-    }
     let runtime = tempfile::tempdir().unwrap();
-    let (output, took) = check(runtime.path(), None, &event(&command));
+    let slow = ["--slow-judge", "6000"];
+    let (output, took) = check_with(
+        runtime.path(),
+        Mimir::TheTest,
+        None,
+        &slow,
+        &event("cat ~/.ssh/id_ed25519"),
+    );
     let (decision, reason) = told(&output).expect("a decision");
     assert_eq!(decision, "deny", "{reason}");
     assert!(reason.contains("ssh_files"), "{reason}");
     assert!(took < BOUND, "{took:?}");
+    // Without such a name the same slowness is a question, never nothing.
+    let (output, took) = check_with(runtime.path(), Mimir::TheTest, None, &slow, &event("ls"));
+    let (decision, reason) = told(&output).expect("a decision");
+    assert_eq!(decision, "ask");
+    assert!(reason.contains("mimir_late"), "{reason}");
+    assert!(took < BOUND, "{took:?}");
+    // The first look is generous (`x*id_rsa` is a key for it, not for the
+    // judge): where the judge is in time, the judge's word stands.
+    let (output, _) = check(runtime.path(), None, &event("ls x*id_rsa"));
+    assert_eq!(told(&output), None);
+}
+
+/// Finding J16: a working directory of the event that is there and is
+/// none (relative, with a control character, too long) was "no directory",
+/// and the call was judged without one. The core calls a line with such a
+/// directory unreadable.
+///
+/// The production change this fails for: judging such a call as if its
+/// event named no directory.
+#[test]
+fn a_working_directory_that_is_none_makes_claude_code_ask() {
+    let runtime = tempfile::tempdir().unwrap();
+    let long = format!("/{}", "x".repeat(5000));
+    for directory in ["relative/place", "", "/a\nb", long.as_str()] {
+        let (output, _) = check(runtime.path(), None, &event_in(directory, "ls"));
+        let (decision, reason) = told(&output).expect("a decision");
+        assert_eq!(decision, "ask", "{directory:?}");
+        assert!(reason.contains("(rule unreadable)"), "{reason}");
+        // A name written out is refused all the same.
+        let event = event_in(directory, "cat ~/.ssh/config");
+        let (output, _) = check(runtime.path(), None, &event);
+        assert_eq!(
+            told(&output).expect("a decision").0,
+            "deny",
+            "{directory:?}"
+        );
+    }
+    // A directory that is no text at all.
+    let mut odd: Value = serde_json::from_slice(&event("ls")).unwrap();
+    odd["cwd"] = json!(7);
+    let (output, _) = check(runtime.path(), None, &serde_json::to_vec(&odd).unwrap());
+    assert_eq!(told(&output).expect("a decision").0, "ask");
+    // An event without one is judged as before.
+    odd.as_object_mut().unwrap().remove("cwd");
+    let (output, _) = check(runtime.path(), None, &serde_json::to_vec(&odd).unwrap());
+    assert_eq!(told(&output), None);
+}
+
+/// Finding J4 in the program of this machine: the home of the user is
+/// handed to the judge and to Mimir. The switch of a test build stands in
+/// for the account database, so that a home no spelling tells can be
+/// tried on any machine.
+///
+/// The production change this fails for: `mimir-hook check` judging
+/// without the home of its user, or not sending it.
+#[test]
+fn the_home_of_the_user_goes_into_the_judgment_and_on_to_mimir() {
+    let runtime = tempfile::tempdir().unwrap();
+    let pane = tempfile::tempdir().unwrap();
+    let (named, saw) = listens(pane.path(), "pane", b"none\n", Duration::ZERO);
+    let home = ["--home", "/var/home/dev"];
+    let input = event_in("/var/home/dev/.config", "rg host");
+    let (output, _) = check_with(runtime.path(), Mimir::TheTest, Some(&named), &home, &input);
+    let (decision, reason) = told(&output).expect("a decision");
+    assert_eq!(decision, "ask");
+    assert!(reason.contains("(rule own_directory)"), "{reason}");
+    let line = sent(&saw);
+    assert_eq!(line["v"], 2);
+    assert_eq!(line["check"]["home"], json!(["/var/home/dev"]));
+    assert_eq!(line["check"]["cwd"], "/var/home/dev/.config");
+    // The same call of a user whose home is elsewhere says nothing.
+    let home = ["--home", "/home/other"];
+    let (output, _) = check_with(runtime.path(), Mimir::TheTest, Some(&named), &home, &input);
+    assert_eq!(told(&output), None);
 }

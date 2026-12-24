@@ -478,39 +478,53 @@ fn the_scripts_reach_the_cores_decision_for_mimirs_directories_without_their_nam
 
 /// The line a script sends to Mimir carries the working directory of the
 /// call beside the input of the tool, so that the core judges from the same
-/// place; what is no absolute path is left out.
+/// place. A working directory that is there and is none (finding J16 of
+/// the review of 24 December 2026) is asked about and never sent: before,
+/// it was left out and the call judged as if its event named none.
 ///
 /// The production change this fails for: a script that does not send
-/// `cwd`, sends it inside `tool_input`, or sends one that is no directory
-/// (the core would call the whole line unreadable).
+/// `cwd`, sends it inside `tool_input`, sends one that is no directory
+/// (the core would call the whole line unreadable), or judges a call with
+/// such a directory as one without.
 #[test]
 fn the_scripts_send_the_working_directory_beside_the_input_of_the_tool() {
     for checker in checkers() {
-        for (directory, sent_directory) in [
-            ("/home/dev/project", Some("/home/dev/project")),
-            ("relative/place", None),
-        ] {
+        for directory in ["relative/place", "", "/a\nb"] {
             let (_place, socket, seen) = answering(b"none\n");
-            let input = event_in(directory, "Bash", &json!({"command": "ls", "timeout": 5}));
+            let input = event_in(directory, "Bash", &json!({"command": "ls"}));
             let output = run_hook(&checker, HostAgents::Personal, Some(&socket), &input);
-            assert_eq!(told(&output), None, "{:?}", checker.kind);
-            let line = seen.recv_timeout(BOUND).expect("a line for Mimir");
-            let mut sent: Value = serde_json::from_slice(&line).unwrap();
-            // With the home of the user the line says where the call runs,
-            // and is then one of version 2.
-            let placed = sent["check"].get("home").is_some() || sent_directory.is_some();
-            without_homes(&mut sent);
-            let mut check = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
-            if let Some(directory) = sent_directory {
-                check["cwd"] = json!(directory);
-            }
-            assert_eq!(
-                sent,
-                json!({"v": if placed { 2 } else { 1 }, "mark": MARK, "check": check}),
-                "{:?}",
-                checker.kind
-            );
+            let (decision, reason) = told(&output).expect("a decision");
+            assert_eq!(decision, "ask", "{:?} {directory:?}", checker.kind);
+            assert!(reason.contains("(rule unreadable)"), "{reason}");
+            assert!(seen.recv_timeout(Duration::from_millis(300)).is_err());
+            // A name written out is denied all the same.
+            let input = event_in(directory, "Bash", &json!({"command": "cat ~/.ssh/config"}));
+            let output = run_hook(&checker, HostAgents::Personal, Some(&socket), &input);
+            assert_eq!(told(&output).expect("a decision").0, "deny");
         }
+        let directory = "/home/dev/project";
+        let (_place, socket, seen) = answering(b"none\n");
+        let input = event_in(directory, "Bash", &json!({"command": "ls", "timeout": 5}));
+        let output = run_hook(&checker, HostAgents::Personal, Some(&socket), &input);
+        assert_eq!(told(&output), None, "{:?}", checker.kind);
+        let line = seen.recv_timeout(BOUND).expect("a line for Mimir");
+        let mut sent: Value = serde_json::from_slice(&line).unwrap();
+        without_homes(&mut sent);
+        // It says where the call runs, and so is a line of version 2.
+        assert_eq!(
+            sent,
+            json!({
+                "v": 2,
+                "mark": MARK,
+                "check": {
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "ls"},
+                    "cwd": directory,
+                },
+            }),
+            "{:?}",
+            checker.kind
+        );
     }
 }
 

@@ -763,9 +763,11 @@ except (KeyError, OSError, ValueError):
     HM = []
 ch = {k: th(v) for k, v in c.items()}
 Jw = e.get("cwd")
-Jw = Jw if pk(Jw) else None
+Jb = Jw is not None and not pk(Jw)
+Jw = None if Jb else Jw
 J = None if Jw is None else th(Jw)
 o = "deny" if any(lt(v) or lt(jn(v)) for v in c.values()) else "undecided"
+Jb and fail("unreadable")
 if o == "undecided":
     o = off(t)
 p or (fail if hs() else away)("mimir_unreachable")

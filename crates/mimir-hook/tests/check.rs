@@ -89,10 +89,15 @@ fn check(socket: Option<&Path>, input: &[u8]) -> (Output, Duration) {
 /// The same where the runtime directories of the Mimir of this user lie in
 /// `runtime`: never the real ones, a Mimir may be running there.
 fn check_beside(runtime: &Path, socket: Option<&Path>, input: &[u8]) -> (Output, Duration) {
+    // The listeners of these tests live in the test itself: that is the
+    // program a listener beside the pane's must run to be taken for Mimir
+    // (finding J9 of the review of 24 December 2026).
     let mut command = Command::new(env!("CARGO_BIN_EXE_mimir-hook"));
     command
         .args(["check", "--runtime"])
         .arg(runtime)
+        .arg("--mimir")
+        .arg(std::env::current_exe().unwrap())
         .env_remove("MIMIR_HOOK_SOCKET")
         .env("MIMIR_PANE_MARK", MARK)
         .stdin(Stdio::piped())

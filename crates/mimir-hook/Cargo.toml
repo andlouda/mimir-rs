@@ -7,7 +7,8 @@ rust-version.workspace = true
 
 [dependencies]
 mimir-judge.workspace = true
-rustix.workspace = true
+# `net` for `SO_PEERCRED`: who listens at a socket (`src/peer.rs`).
+rustix = { workspace = true, features = ["net"] }
 serde.workspace = true
 serde_json.workspace = true
 
