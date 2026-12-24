@@ -1065,9 +1065,15 @@ impl SshHost {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        // What the connection was made with, or the window saved since,
+        // has to say so too: the profile as it is stored now never makes an
+        // entry laxer on its own. And a host in the usual mode costs no
+        // reading, however often the window asks.
+        if mode != mimir_proto::ssh::HookMode::OnlyBar {
+            return None;
+        }
         let Some(store) = self.serving.as_ref().and_then(|serving| serving.store.clone()) else {
-            return (mode == mimir_proto::ssh::HookMode::OnlyBar)
-                .then(mimir_judge::bar::destructive);
+            return Some(mimir_judge::bar::destructive());
         };
         let profile = self.profile.id.clone();
         let read = tokio::task::spawn_blocking(move || {
