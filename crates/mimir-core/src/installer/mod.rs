@@ -107,10 +107,7 @@ fn is_plain(path: &Path) -> bool {
     };
     let odd = |character: char| character.is_control() || matches!(character, '"' | '\\');
     text.strip_prefix('/').is_some_and(|rest| {
-        !text.contains(odd)
-            && rest
-                .split('/')
-                .all(|part| !matches!(part, "" | "." | ".."))
+        !text.contains(odd) && rest.split('/').all(|part| !matches!(part, "" | "." | ".."))
     })
 }
 
@@ -120,7 +117,9 @@ pub fn layout(variable: impl Fn(&str) -> Option<String>) -> Result<Layout, Messa
     // `/home/u/` is `/home/u`; one slash at the end is no reason to refuse.
     let trimmed = |name: &str| {
         let value = variable(name)?;
-        let shorter = value.strip_suffix('/').filter(|shorter| !shorter.is_empty());
+        let shorter = value
+            .strip_suffix('/')
+            .filter(|shorter| !shorter.is_empty());
         Some(shorter.map(str::to_owned).unwrap_or(value))
     };
     let layout = Layout::of(trimmed).ok_or_else(|| Message::of(Code::NoHome))?;
@@ -163,11 +162,7 @@ fn survey(layout: &Layout) -> Said<()> {
 
 /// Does `work` with the installation locked and in one of its two states,
 /// and leaves it in one of them.
-fn at_site<T>(
-    layout: &Layout,
-    make: bool,
-    work: impl FnOnce(&mut Site) -> Said<T>,
-) -> Told<T> {
+fn at_site<T>(layout: &Layout, make: bool, work: impl FnOnce(&mut Site) -> Said<T>) -> Told<T> {
     let mut site = match Site::open(layout, make) {
         Ok(Some(site)) => site,
         Ok(None) => return Told::refused(Message::of(Code::NothingInstalled)),
@@ -397,12 +392,7 @@ pub fn uninstall(layout: &Layout, force: bool) -> Told<Vec<Message>> {
     })
 }
 
-fn remove_target(
-    site: &Site,
-    target: &Target,
-    sha256: &str,
-    force: bool,
-) -> Said<Message> {
+fn remove_target(site: &Site, target: &Target, sha256: &str, force: bool) -> Said<Message> {
     let (directory, name) = place_of(target);
     let gone = Message::about(Code::GoneBefore, &target.path);
     let Some(way) = site.home.find(directory)? else {

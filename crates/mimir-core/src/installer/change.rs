@@ -186,8 +186,8 @@ impl Change {
     /// Keeps what is there now, whole and on the disk, before the first
     /// file changes.
     pub fn write_down(&self, site: &Site) -> Said<()> {
-        let name = random_name(DRAFT)
-            .map_err(|error| Message::system(&error, &site.install.path))?;
+        let name =
+            random_name(DRAFT).map_err(|error| Message::system(&error, &site.install.path))?;
         let (draft, _) = site.install.step_or_make(&name)?;
         if self.had {
             let seen = site

@@ -99,7 +99,11 @@ impl World {
         let compared = compared.unwrap_or_else(|problem| panic!("{what}: {problem:?}"));
         assert!(compared.fits(), "{what}: {compared:?}");
         assert_eq!(compared.commit, commit, "{what}");
-        assert_eq!(text_of(&self.target(0)), format!("mimir {commit}"), "{what}");
+        assert_eq!(
+            text_of(&self.target(0)),
+            format!("mimir {commit}"),
+            "{what}"
+        );
         assert_eq!(self.leftovers(), Vec::<String>::new(), "{what}");
     }
 
@@ -389,7 +393,13 @@ fn a_source_that_changes_after_it_was_looked_at_is_not_installed() {
 /// one of them is only warned about (finding R14 of the seventh review).
 #[test]
 fn a_directory_that_others_may_write_into_is_refused() {
-    for part in ["", ".local", ".local/bin", ".local/share", ".local/share/icons"] {
+    for part in [
+        "",
+        ".local",
+        ".local/bin",
+        ".local/share",
+        ".local/share/icons",
+    ] {
         for mode in [0o770, 0o707, 0o1777] {
             let world = World::new();
             let directory = if part.is_empty() {
@@ -403,7 +413,10 @@ fn a_directory_that_others_may_write_into_is_refused() {
             assert_eq!(code(&told), Code::OthersMayWrite, "{part} {mode:o}");
             let message = told.result.unwrap_err();
             assert_eq!(Path::new(&message.what), directory);
-            assert!(!world.layout.directory().exists(), "{part}: something was made");
+            assert!(
+                !world.layout.directory().exists(),
+                "{part}: something was made"
+            );
         }
     }
 }
@@ -453,7 +466,12 @@ fn a_right_to_write_in_an_access_list_is_refused() {
 
 #[test]
 fn a_link_on_the_way_is_refused_and_nothing_is_made() {
-    for part in [".local", ".local/bin", ".local/share", ".local/share/metainfo"] {
+    for part in [
+        ".local",
+        ".local/bin",
+        ".local/share",
+        ".local/share/metainfo",
+    ] {
         let world = World::new();
         let elsewhere = world.root.path().join("elsewhere");
         make_directory(&elsewhere);
@@ -478,7 +496,9 @@ fn a_journal_is_taken_only_in_its_form() {
     };
     let journal = |first: String| {
         let rest = targets[1..].iter();
-        let rest: String = rest.map(|target| line("-", "-", &sum, &target.path)).collect();
+        let rest: String = rest
+            .map(|target| line("-", "-", &sum, &target.path))
+            .collect();
         read_journal((first + &rest).as_bytes(), &targets)
     };
     let own = &targets[0].path;
@@ -494,13 +514,22 @@ fn a_journal_is_taken_only_in_its_form() {
     assert_eq!(read[0], first);
 
     for (what, first) in [
-        ("a program that gets the rights of its owner", line(&sum, "4755", &sum, own)),
+        (
+            "a program that gets the rights of its owner",
+            line(&sum, "4755", &sum, own),
+        ),
         ("a sticky one", line(&sum, "1755", &sum, own)),
         ("rights that are none", line(&sum, "0799", &sum, own)),
-        ("a checksum that leads elsewhere", line("../../x", "0755", &sum, own)),
+        (
+            "a checksum that leads elsewhere",
+            line("../../x", "0755", &sum, own),
+        ),
         ("rights without a file", line("-", "0755", &sum, own)),
         ("a file without rights", line(&sum, "-", &sum, own)),
-        ("another path", line(&sum, "0755", &sum, Path::new("/etc/passwd"))),
+        (
+            "another path",
+            line(&sum, "0755", &sum, Path::new("/etc/passwd")),
+        ),
         ("a line less", String::new()),
         ("a line more", line(&sum, "0755", &sum, own).repeat(2)),
     ] {
@@ -710,9 +739,7 @@ fn while_a_mimir_runs_or_may_run_no_data_is_removed() {
     let mine = world.with_data();
     // Nobody says where a running Mimir would have its sockets.
     let unknown = Data::find(&world.layout, |name| {
-        world
-            .variable(name)
-            .filter(|_| name != "XDG_RUNTIME_DIR")
+        world.variable(name).filter(|_| name != "XDG_RUNTIME_DIR")
     });
     assert_eq!(unknown.unwrap_err().code, Code::CannotTellRunning);
     // Or names a place that is not of this user's login.
@@ -721,7 +748,11 @@ fn while_a_mimir_runs_or_may_run_no_data_is_removed() {
             "XDG_RUNTIME_DIR" => Some(place.to_owned()),
             _ => world.variable(name),
         });
-        assert_eq!(foreign.unwrap_err().code, Code::CannotTellRunning, "{place}");
+        assert_eq!(
+            foreign.unwrap_err().code,
+            Code::CannotTellRunning,
+            "{place}"
+        );
     }
 
     let data = Data::find(&world.layout, |name| world.variable(name)).unwrap();
