@@ -40,23 +40,27 @@
 //! leaves the page.
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use gpui::{
     actions, div, point, prelude::*, px, rgb, AnyElement, App, Context, Div, EventEmitter,
-    FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle,
-    SharedString, Stateful, Window,
+    FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle, SharedString,
+    Stateful, Window,
 };
-use mimir_proto::{PaneId, PastSession, MAX_PAST_PROMPT_CHARS};
+use mimir_proto::PastSession;
 use rust_i18n::t;
 
-use crate::agent_panel::cleaned;
-use crate::ai_page::{as_data, utc_day};
 use crate::page::{self, Tone};
-use crate::sidebar::session_age_text;
 use crate::theme::{
-    self, m, INDENT, MONO_FONT, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT,
-    TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
+    self, m, INDENT, MONO_FONT, PAD, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_LINE, TEXT_MUTED,
+    TEXT_SIZE,
+};
+
+mod rows;
+mod words;
+
+use rows::block;
+pub use words::{
+    changed_text, directory_text, prompt_text, Empty, Listing, Machine, SessionsPageEvent,
 };
 
 actions!(
@@ -89,10 +93,6 @@ const PROSE_WIDTH: f32 = INDENT * 36.;
 const WHEN_COLUMN: f32 = INDENT * 6.;
 /// The pane that shows a session: 10 cells, "Pane 1234" has nine.
 const PANE_COLUMN: f32 = INDENT * 5.;
-/// After how long a session is told by its day and not by its age.
-const DAYS_AS_AGE: u64 = 30;
-/// The most parts of a directory a row shows: the last ones.
-const DIRECTORY_PARTS: usize = 4;
 
 /// Registers the key bindings of the page. They only apply while the page
 /// has the keyboard.
@@ -108,134 +108,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("pageup", PageUp, Some(KEY_CONTEXT)),
         KeyBinding::new("pagedown", PageDown, Some(KEY_CONTEXT)),
     ]);
-}
-
-/// A machine whose sessions the page can list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Machine {
-    /// The id of its SSH profile; `None` for this machine.
-    pub profile: Option<String>,
-    /// What the user calls it: the label of the profile. Empty for this
-    /// machine, which the page names itself.
-    pub label: String,
-}
-
-impl Machine {
-    /// This machine.
-    pub fn this() -> Self {
-        Self {
-            profile: None,
-            label: String::new(),
-        }
-    }
-}
-
-/// What the core said of the sessions of the chosen machine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Listing {
-    /// The core has not answered yet.
-    Asking,
-    /// Its answer, and the time of this machine when it came, in
-    /// milliseconds since the Unix epoch.
-    Answered {
-        connected: bool,
-        readable: bool,
-        sessions: Vec<PastSession>,
-        more: u32,
-        now_ms: u64,
-    },
-    /// The core refused, in its words.
-    Refused(String),
-}
-
-/// Why the page shows no session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Empty {
-    /// No connection to the host stands: a pane there brings it.
-    NotConnected,
-    /// The host lets no files be read.
-    NotReadable,
-    /// Claude Code has kept no session there yet.
-    NoSessions,
-}
-
-/// What the page asks of its owner.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionsPageEvent {
-    /// The user wants back to the panes.
-    Closed,
-    /// The sessions of this machine are wanted from the core: the page was
-    /// told to read again, or another machine was chosen.
-    ListRequested(Option<String>),
-    /// The user wants this session resumed. `pane` is the pane that shows
-    /// it already, if the core named one.
-    ResumeRequested {
-        profile: Option<String>,
-        project: String,
-        session: String,
-        pane: Option<PaneId>,
-    },
-}
-
-/// Where a session ran, as a row shows it: the path as data
-/// ([`as_data`]), and of a long one "…/" and its last
-/// [`DIRECTORY_PARTS`] parts. `None` for a directory the core did not
-/// read, and for one that is not an absolute path.
-pub fn directory_text(session: &PastSession) -> Option<String> {
-    let directory = session.directory.as_deref()?;
-    if !directory.starts_with('/') {
-        return None;
-    }
-    let parts: Vec<&str> = directory.split('/').filter(|part| !part.is_empty()).collect();
-    let shown = if parts.len() > DIRECTORY_PARTS {
-        format!("…/{}", parts[parts.len() - DIRECTORY_PARTS..].join("/"))
-    } else {
-        directory.to_owned()
-    };
-    Some(as_data(&shown))
-}
-
-/// The last thing the user typed in a session, as a row shows it: cleaned
-/// as the agent panel cleans every text of a session ([`cleaned`]), on one
-/// line, and cut after [`MAX_PAST_PROMPT_CHARS`] characters with the sign
-/// of a cut. `None` where the core read none, or nothing of it shows.
-pub fn prompt_text(session: &PastSession) -> Option<String> {
-    let said = session.last_prompt.as_ref()?.as_str();
-    // No more of a long text is walked through than is shown.
-    let head: String = said.chars().take(4 * MAX_PAST_PROMPT_CHARS).collect();
-    let clean = cleaned(&head);
-    let mut line = String::new();
-    let mut kept = 0;
-    for word in clean.split_whitespace() {
-        // A blank between two words, none before the first.
-        let gap = kept > 0;
-        for character in std::iter::once(' ')
-            .filter(move |_| gap)
-            .chain(word.chars())
-        {
-            if kept == MAX_PAST_PROMPT_CHARS {
-                line.push('…');
-                return Some(line);
-            }
-            line.push(character);
-            kept += 1;
-        }
-    }
-    (!line.is_empty()).then_some(line)
-}
-
-/// When a session was changed last, coarsely: its age in minutes, hours or
-/// days for [`DAYS_AS_AGE`] days, its day after that. The clock of a host
-/// may be ahead of this machine's: a change in the future was "just now".
-pub fn changed_text(modified_ms: u64, now_ms: u64) -> String {
-    let age = Duration::from_millis(now_ms.saturating_sub(modified_ms));
-    if age < Duration::from_secs(60) {
-        t!("sessions.just_now").into_owned()
-    } else if age < Duration::from_secs(DAYS_AS_AGE * 24 * 60 * 60) {
-        t!("sessions.ago", age = session_age_text(age)).into_owned()
-    } else {
-        utc_day(modified_ms)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -622,259 +494,6 @@ impl SessionsPage {
             .child(again)
             .child(back)
     }
-
-    /// What a machine is called in the choice.
-    fn machine_name(machine: &Machine) -> String {
-        match machine.profile {
-            None => t!("sessions.this_machine").into_owned(),
-            Some(_) => as_data(&machine.label),
-        }
-    }
-
-    /// The machines to choose from, side by side; what does not fit goes to
-    /// the next line, whole. The chosen one is filled.
-    fn machine_choice(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let mut choice = div()
-            .debug_selector(|| "sessions-machines".into())
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(m(PAD_SMALL));
-        for place in 0..self.machines.len() {
-            let chosen = place == self.chosen;
-            let name = Self::machine_name(&self.machines[place]);
-            let selector = if chosen {
-                format!("sessions-machine-chosen-{place}")
-            } else {
-                format!("sessions-machine-{place}")
-            };
-            let tone = if chosen { Tone::Primary } else { Tone::Plain };
-            let button = self.button(
-                (Stop::Machine(place), Act::Choose(place)),
-                selector,
-                name,
-                tone,
-                window,
-                cx,
-            );
-            choice = choice.child(button.max_w_full().overflow_hidden());
-        }
-        choice
-    }
-
-    /// The names of the columns of the first line of a session.
-    fn column_heads() -> Div {
-        block()
-            .mt(m(PAD))
-            .flex()
-            .items_center()
-            .gap(m(PAD))
-            .child(page::cell(WHEN_COLUMN).child(page::column_head(
-                t!("sessions.column_changed").into_owned(),
-            )))
-            .child(page::cell(PANE_COLUMN).child(page::column_head(
-                t!("sessions.column_pane").into_owned(),
-            )))
-            .child(page::column_head(
-                t!("sessions.column_directory").into_owned(),
-            ))
-    }
-
-    /// One session: its line, and under it what was typed last.
-    fn session_block(
-        &mut self,
-        row: usize,
-        session: &PastSession,
-        now_ms: u64,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        // A session a pane shows is not resumed a second time: its action
-        // says where it leads.
-        let label = match session.pane {
-            Some(_) => t!("sessions.go_to_pane").into_owned(),
-            None => t!("sessions.resume").into_owned(),
-        };
-        // The next step where the keyboard is.
-        let tone = if self.has_keyboard(Stop::Row(row), window) {
-            Tone::Primary
-        } else {
-            Tone::Plain
-        };
-        let resume = self.button(
-            (Stop::Row(row), Act::Resume(row)),
-            format!("sessions-resume-{row}"),
-            label,
-            tone,
-            window,
-            cx,
-        );
-        let when = page::cell(WHEN_COLUMN)
-            .debug_selector(move || format!("sessions-when-{row}"))
-            .truncate()
-            .child(changed_text(session.modified_ms, now_ms));
-        let pane = page::cell(PANE_COLUMN)
-            .debug_selector(move || format!("sessions-pane-{row}"))
-            .truncate()
-            .text_color(rgb(TEXT))
-            .children(
-                session
-                    .pane
-                    .map(|pane| t!("sessions.in_pane", pane = pane.0).into_owned()),
-            );
-        let directory = match directory_text(session) {
-            Some(directory) => div()
-                .text_color(rgb(TEXT))
-                .font_weight(FontWeight::BOLD)
-                .child(directory),
-            None => div()
-                .text_color(rgb(TEXT_FAINT))
-                .child(t!("sessions.directory_unread").into_owned()),
-        }
-        .debug_selector(move || format!("sessions-directory-{row}"))
-        .flex_1()
-        .min_w_0()
-        .truncate();
-        let first = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(m(PAD))
-            .child(when)
-            .child(pane)
-            .child(directory)
-            .child(resume);
-        let prompt = match prompt_text(session) {
-            Some(prompt) => div().child(prompt),
-            None => div()
-                .text_color(rgb(TEXT_FAINT))
-                .child(t!("sessions.prompt_unread").into_owned()),
-        }
-        .debug_selector(move || format!("sessions-prompt-{row}"))
-        .w_full()
-        .min_w_0()
-        .truncate()
-        // Under the directory: the two columns before it hold nothing here.
-        .pl(m(WHEN_COLUMN + PANE_COLUMN + 2. * PAD));
-        block()
-            .debug_selector(move || format!("sessions-row-{row}"))
-            .mt(m(PAD_SMALL))
-            .flex()
-            .flex_col()
-            .child(first)
-            .child(prompt)
-    }
-
-    /// What stands where the sessions would: that the core is asked, why it
-    /// refused, or what is missing and how to get there.
-    fn word_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
-        let on_host = self.machine().profile.is_some();
-        let (selector, words): (&'static str, Vec<String>) = match (&self.listing, self.empty()) {
-            (Listing::Asking, _) => ("sessions-asking", vec![t!("sessions.asking").into_owned()]),
-            (Listing::Refused(reason), _) => (
-                "sessions-refused",
-                vec![t!("sessions.refused", reason = as_data(reason)).into_owned()],
-            ),
-            (_, Some(Empty::NotConnected)) => (
-                "sessions-not-connected",
-                vec![
-                    t!("sessions.not_connected").into_owned(),
-                    t!("sessions.not_connected_way").into_owned(),
-                ],
-            ),
-            (_, Some(Empty::NotReadable)) => (
-                "sessions-not-readable",
-                vec![
-                    t!("sessions.not_readable").into_owned(),
-                    if on_host {
-                        t!("sessions.not_readable_host").into_owned()
-                    } else {
-                        t!("sessions.not_readable_here").into_owned()
-                    },
-                ],
-            ),
-            (_, Some(Empty::NoSessions)) => (
-                "sessions-none",
-                vec![
-                    if on_host {
-                        t!("sessions.none_host").into_owned()
-                    } else {
-                        t!("sessions.none_here").into_owned()
-                    },
-                    t!("sessions.none_way").into_owned(),
-                ],
-            ),
-            (Listing::Answered { .. }, None) => return,
-        };
-        let mut words = words.into_iter();
-        let first = said(words.next().unwrap_or_default())
-            .text_color(rgb(TEXT))
-            .debug_selector(move || selector.into());
-        self.push(blocks, block().mt(m(PAD)).child(first));
-        for more in words {
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(said(more)));
-        }
-    }
-
-    fn session_blocks(
-        &mut self,
-        blocks: &mut Vec<AnyElement>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Listing::Answered { more, now_ms, .. } = &self.listing else {
-            return;
-        };
-        let (more, now_ms) = (*more, *now_ms);
-        let sessions = self.sessions().to_vec();
-        if sessions.is_empty() {
-            return;
-        }
-        self.push(blocks, Self::column_heads());
-        for (row, session) in sessions.iter().enumerate() {
-            let entry = self.session_block(row, session, now_ms, window, cx);
-            self.push(blocks, entry);
-        }
-        if more > 0 {
-            let older = said(t!("sessions.more", count = more).into_owned())
-                .debug_selector(|| "sessions-more".into());
-            self.push(blocks, block().mt(m(PAD)).child(older));
-        }
-    }
-
-    /// The sentences that explain: what "Resume" does, where the list comes
-    /// from, and what never happens.
-    fn notes() -> Vec<Div> {
-        vec![
-            page::note_title(t!("sessions.note_resume_title").into_owned()),
-            page::note(t!("sessions.note_resume").into_owned()),
-            page::note_title(t!("sessions.note_list_title").into_owned()),
-            page::note(t!("sessions.note_list").into_owned()),
-            page::note(t!("sessions.note_clean").into_owned()),
-        ]
-    }
-
-    fn rail(&self, notes: Vec<Div>) -> Stateful<Div> {
-        page::rail()
-            .id("sessions-rail")
-            .debug_selector(|| "sessions-rail".into())
-            .overflow_y_scroll()
-            .track_scroll(&self.rail_scroll)
-            .children(notes)
-    }
-}
-
-/// A part of the main part that lies directly in it: as wide as the main
-/// part, with its content kept away from the edges, and never squeezed when
-/// the list is taller than the window.
-fn block() -> Div {
-    div().flex_none().w_full().px(m(PAD))
-}
-
-/// A sentence in the main part, no wider than can be read.
-fn said(text: String) -> Div {
-    page::note(text).max_w(m(PROSE_WIDTH))
 }
 
 impl Focusable for SessionsPage {

@@ -127,7 +127,7 @@ fn resume_of(id: &str, pane: Option<PaneId>) -> SessionsPageEvent {
     }
 }
 
-// Fails if `SessionsPage::session_blocks` in `src/sessions_page.rs` builds
+// Fails if `SessionsPage::session_blocks` in `src/sessions_page/rows.rs` builds
 // the rows in another order than the core listed them (reverse the loop),
 // or if `session_block` leaves out the cell for the time, the pane, the
 // directory or the line with what was typed.
@@ -233,7 +233,8 @@ fn the_arrow_keys_go_from_session_to_session_and_enter_resumes(cx: &mut TestAppC
 }
 
 // Fails if `SessionsPage::empty` in `src/sessions_page.rs` loses one of its
-// three answers, or `word_blocks` shows the same words for two of them.
+// three answers, or `word_blocks` (`src/sessions_page/rows.rs`) shows the
+// same words for two of them.
 #[gpui::test]
 fn an_empty_page_says_which_of_three_things_is_missing(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx);
@@ -325,7 +326,7 @@ fn a_host_that_was_not_asked_shows_no_session_whatever_the_answer_carries(
     assert!(shown(cx, "sessions-not-connected"));
 }
 
-// Fails if `session_blocks` in `src/sessions_page.rs` no longer adds the
+// Fails if `session_blocks` in `src/sessions_page/rows.rs` no longer adds the
 // line "sessions-more" for `more > 0`, or adds it for 0.
 #[gpui::test]
 fn the_page_says_how_many_older_sessions_are_not_listed(cx: &mut TestAppContext) {
@@ -475,7 +476,7 @@ fn a_long_directory_is_cut_and_the_row_keeps_its_form_narrow_and_wide(cx: &mut T
     }
 }
 
-// Fails if `directory_text` in `src/sessions_page.rs` shows a directory as
+// Fails if `directory_text` in `src/sessions_page/words.rs` shows a directory as
 // it came (drop `as_data`), or takes one that is no absolute path.
 #[test]
 fn a_directory_is_shown_as_data_whatever_a_file_says() {
@@ -516,7 +517,7 @@ fn a_directory_is_shown_as_data_whatever_a_file_says() {
     assert_eq!(directory_text(&unread), None);
 }
 
-// Fails if `prompt_text` in `src/sessions_page.rs` shows what was typed as
+// Fails if `prompt_text` in `src/sessions_page/words.rs` shows what was typed as
 // it came (drop `cleaned`), keeps its line breaks, or does not cut it
 // after `MAX_PAST_PROMPT_CHARS` characters.
 #[test]
@@ -562,7 +563,7 @@ fn what_was_typed_is_one_clean_line_of_limited_length() {
     assert_eq!(prompt_text(&unread), None);
 }
 
-// Fails if `changed_text` in `src/sessions_page.rs` changes one of its
+// Fails if `changed_text` in `src/sessions_page/words.rs` changes one of its
 // bounds: under a minute "just now", an age for thirty days, then the day;
 // or takes a change in the future for an age.
 #[test]
