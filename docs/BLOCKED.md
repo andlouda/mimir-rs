@@ -2817,3 +2817,69 @@ Offen, je eine Zeile:
 - Die Fristen (20 Sekunden für einen Start, 10 für die Sperre, 5 für ein Verzeichnis, 30 bis zum hängenden Kern) sind gewählt, nicht gemessen.
 - Ein Start auf einem Arbeiter der Laufzeit (die Schritte eines SSH-Panes, Seitenkanal, tmux-Fragen) kann weiterhin seinen Thread festhalten, wenn `ssh` oder `tmux` selbst auf einem Dateisystem liegt, das nicht antwortet; der Kern und die Wache sind davon nicht mehr betroffen.
 - `core_stalled` trennt die KI-Clients nicht und schaltet den Zugang nicht ab (anders als `core_failed`); bei gesperrtem Tresor gibt die Schranke ohnehin weniger.
+
+
+## Ja mit dem Hardware-Schlüssel (w-watch-touch, 25. Dezember 2026; Entscheidung A, Befunde H2 und T2)
+
+Geschrieben ohne `cargo`, ohne `rustc`, ohne `rustfmt`, **ohne einen echten Hardware-Schlüssel**: weder übersetzt noch getestet noch formatiert, und gegen keinen Schlüssel gelaufen.
+
+Gelesen: `ctap-hid-fido2` 3.6.1. Eine Berührung ohne PIN ist möglich (`GetAssertionArgsBuilder::without_pin_and_uv`, `up` bleibt an); die Bibliothek prüft Signaturen selbst (`verifier::verify_assertion`, ES256 und Ed25519) und gibt beim Anlegen den öffentlichen Schlüssel zurück (`Attestation::credential_publickey`). Die Aufgabe wird von der Bibliothek noch einmal mit SHA-256 gehasht, bevor sie zum Schlüssel geht.
+
+Entscheidungen beim Bau:
+
+1. **Ein eigener Schlüssel je Hardware-Schlüssel, statt den des Tresors zu benutzen.** Den öffentlichen Teil des Tresor-Schlüssels hat Mimir nie gespeichert, und ohne ihn lässt sich keine Signatur prüfen. `hmac-secret` ohne PIN gäbe immer dieselbe Antwort auf dieselbe Frage: wiederverwendbar. Also eine Signatur über eine frische Aufgabe, geprüft gegen einen hinterlegten öffentlichen Schlüssel.
+2. **Angelegt beim Hinzufügen des Hardware-Schlüssels** (dritte Berührung, dieselbe PIN, die dann schon als richtig bekannt ist), nicht beim Einschalten: So braucht das Einschalten keine PIN und keine neue Eingabe auf der Seite, nur eine Berührung. Preis: Schlüssel von vorher müssen neu hinzugefügt werden. Die Stellvertreter der bestehenden Tests sagen `confirms_by_touch() == false` (Vorgabe des Traits) und werden deshalb kein drittes Mal gefragt.
+3. **Der Kern prüft, die Schranke fragt, das Fenster wählt nur aus.** Die Schranke ruft nach jedem Ja des Fensters den Kern (`ProveYesByKey`); der Kern entscheidet in diesem Moment, ob eine Berührung nötig ist. Das Fenster erfährt mit der Frage, dass der Schlüssel gebraucht wird (`Shown::needs_key`), nur für die Beschriftung.
+4. **Geben wartet, Nehmen nie.** Eine Änderung des Nutzers, die ein Recht gibt, wird erst begonnen, wenn der Schlüssel ja gesagt hat, auf dem Thread der Schranke. Dabei bleibt die Regel "ein späteres Nein gewinnt": Wurde seit dem Klick etwas weggenommen, wird die Änderung verworfen. Das gilt jetzt für jede gebende Änderung, auch bei ausgeschalteter Einstellung (vorher wurde sie beim Klick begonnen und erst das Schreiben verworfen); das Ergebnis ist dasselbe.
+5. **Isolation aufheben fragt das Fenster vorher** (`Workspace::isolate_by_user`), weil die Schranke eine Isolation schon beim Klick aufhebt. Folge: Das Aufheben geschieht einen Moment später als bisher (zwei Schritte abseits des Fensters), auch bei ausgeschalteter Einstellung.
+6. **Bei gesperrtem Tresor ist jedes Ja ein Nein**, wenn die Einstellung an ist (im Fehlerfall sperren). Die Marke daneben ist der einzige Zeuge in dieser Zeit; ihre Grenze steht in der Spezifikation.
+7. **Die Einstellung liegt im Tresor als eines von Mimirs eigenen Geheimnissen** (`OWN_SECRETS`), nicht als Eintrag mit Siegel: Dort ist "Datei fehlt" bereits ein Schaden und kein "aus", und ein Löschvermerk bei gesperrtem Tresor zählt nicht. Sie verlässt den Tresor nicht mit einem Export.
+8. **Ein Ja durch Berührung zählt nur mit seinem Eintrag im Log** (`key_yes_given`), wie jede Änderung am Schutz des Tresors.
+9. **Kein neues Feld im Audit-Eintrag.** Der Zweig `w-gate-focus` soll ein Feld "wie das Ja kam" bringen; am 25. Dezember stand es dort noch nicht (gelesen: `main..w-gate-focus`, vier Commits, keine Änderung an `audit.rs`). Deshalb hier eigene Einträge mit festen Wörtern (`KEY_YES_ACTIONS`). Beim Zusammenführen: In `Gate::ask_user` (`access/key_yes.rs`) ist `proved == Ok(Ok(true))` genau der Fall "durch den Schlüssel"; dort den Wert des neuen Feldes auf "Schlüssel" setzen, sonst auf das, was das Fenster meldet. Die eigenen Einträge können bleiben (sie decken auch Rechte, Isolation und Tresor ab) oder für Rückfragen entfallen.
+10. **Deren Bestätigung für das Aufheben einer Isolation** und `Workspace::isolate_by_user` hier treffen sich an derselben Stelle: Erst ihre sichtbare Frage, dann im Ja-Zweig `isolate_by_user` wie bisher; die Berührung hängt bereits darin.
+
+Geänderte bestehende Tests, mit Grund:
+
+- `mimir-proto/tests/wire_format.rs`: die Liste der Anfragen, die den Tresor verwalten, hat drei mehr (10 → 13) und ihre Namen; derselbe Test hält sie jetzt auch von den Werkzeugen fern.
+- `mimir-ui/tests/access.rs`: `AiState` hat ein Feld mehr (`key_yes`); die Aufzählung ohne `..` nennt es.
+- `vault.two_touches` (Text): drei Berührungen statt zwei.
+
+Offen:
+
+- **Die Marke `yes-by-key` steht nicht auf der Seite "Einstellungen".** Nötig: `PlaceKind::YesByKeyMarker` in `places.rs` (neben `VaultMarker`), `settings_page.rs` (Aufzählung, Reihenfolge, Gruppe, Text), `settings.place_yes_by_key` in beiden Sprachen und die zwei Tests, die alle Orte aufzählen (`tests/kept_places.rs`, `tests/settings_page.rs`). Nicht gebaut, weil es vier Stellen in Dateien anderer Themen sind, die ich nicht ganz gelesen habe. Ohne das ist die Vorgabe "keine Datei, die nicht im Programm auftaucht" für diese eine Datei nicht erfüllt.
+- **"Ein Pane freigeben"**: Ich habe keine eigene Funktion dieses Namens gefunden. Abgedeckt ist, was über `UserChange` ein Recht gibt, und das Aufheben der Isolation. Sitzungen, deren Siegel "nicht isoliert" bestätigt wird (`AiPageEvent::SealConfirmed`), gehen nicht über diesen Weg und brauchen heute keine Berührung.
+- **Bestätigen eines Eintrags ohne Siegel** (`Gate::confirm`), das Hinzufügen und Importieren von Sets und das Wegnehmen-Rückgängig gehen nicht durch `GateWork::change` und brauchen keine Berührung. Sie geben Rechte; sie gehören dazu.
+- **Die Seite "Tresor"** sagt beim Entfernen eines Wegs nicht vorab, dass der Schlüssel blinken wird; die Ablehnung kommt als Antwort.
+- **Beim Schalten auf der Seite "KI"** sagt das Fenster nicht "jetzt berühren" (der Text am Schalter sagt es vorher).
+- **`ForwardX11=no`** (T2c) und Programme, die Eingaben erzeugen, als gefährliches Muster (H2, Punkt 3): nicht in diesem Zweig.
+- **Nie an einem Schlüssel gelaufen:** ob ein YubiKey, SoloKey oder Nitrokey `getAssertion` ohne PIN für einen nicht residenten Schlüssel so beantwortet, wie die Spezifikation von CTAP2 es sagt; ob `credProtect`-Vorgaben einzelner Schlüssel das verhindern; wie lange der Schlüssel auf die Berührung wartet (die Anfrage wartet so lange mit); was die Bibliothek bei zwei eingesteckten Schlüsseln tut.
+- Die Tests der Prüfung benutzen Ed25519 (im Kern vorhanden); ES256, das die meisten Schlüssel benutzen, prüft dieselbe Bibliotheksfunktion, ist aber von keinem Test hier gedeckt (bräuchte `ring` oder `p256` als Test-Abhängigkeit: Sache des Eigentümers).
+
+## Eingabemethoden im Terminal-Pane (Befund P5 der Prüfung der Übertragbarkeit; 25. Dezember 2026; geschrieben, nicht gebaut, nicht getestet, nicht formatiert)
+
+Zweig `w-watch-touch-ime`. Ohne `cargo`: **weder übersetzt noch getestet noch mit einer Eingabemethode ausprobiert.**
+
+Was gebaut ist: Das Terminal-Element meldet in jedem Bild, solange das Pane die Tastatur hat, einen eigenen Eingabe-Handler an (`crates/mimir-ui/src/terminal/ime.rs`). Festgeschriebener Text verlässt das Pane als `TerminalViewEvent::Input`, dieselbe Meldung wie ein Tastendruck; die Vorschau steht unterstrichen an der Cursor-Zelle; die Eingabemethode bekommt das Rechteck dieser Zelle.
+
+Entscheidungen beim Schreiben:
+
+1. **Getippt, nicht eingefügt.** Festgeschriebener Text gilt als getippt (keine Klammer des geklammerten Einfügens, keine Rückfrage), weil er getippt ist: Wer mit fcitx5 Japanisch schreibt, tippt. Ausnahme nach "Sicherheit zuerst": Text mit einem Steuerzeichen (Zeilenvorschub, Wagenrücklauf, Escape, Tabulator, DEL, C1) oder über 4096 Bytes geht den Weg des Einfügens mit allen seinen Regeln. Sonst könnte ein Programm, das sich als Eingabemethode ausgibt, oder eine Bildschirmtastatur mit Textbausteinen eine Zeile abschicken, ohne dass die Regel "nichts wird abgeschickt, bevor du Enter drückst" greift. Preis: Eine Bildschirmtastatur, die Enter als Text `\n` festschreibt statt als Taste, löst bei Programmen ohne geklammertes Einfügen nichts aus und bei mehrzeiligem Text die Rückfrage. Ein einzelnes Zeichen schickt GPUI unter Wayland ohnehin als Taste (`wayland/client.rs:2313-2324`); das ging schon vorher und bleibt unverändert.
+2. **Keine Antwort auf Rückfragen.** Solange eine Rückfrage im Pane steht, wird festgeschriebener Text verworfen, bei den Fragen vor der Anmeldung mit neuer Ruhezeit und zurück auf "Abbrechen", genau wie eine Taste, die keine Antwort ist. Das Pane sagt der Eingabemethode in dieser Zeit, dass es keinen Text annimmt (`accepts_text_input`), damit Tasten als Tasten ankommen und die Frage mit Enter, Escape und dem Buchstaben beantwortbar bleibt.
+3. **Nichts aus dem Pane an die Eingabemethode.** `text_for_range` antwortet nie; Markierung und Auswahl zählen nur in der eigenen Vorschau. Grund: Was im Pane steht, kann ein Geheimnis sein, und die Eingabemethode ist ein fremder Prozess. Preis: Funktionen, die umgebenden Text brauchen (erneutes Umwandeln schon geschriebener Wörter), gehen im Pane nicht.
+4. **Eigener Handler statt `ElementInputHandler`.** GPUIs fertiger Handler meldet für jede Ansicht, die Text annimmt, dass druckbare Tasten zuerst zur Eingabemethode sollen (`prefers_ime_for_printable_keys`, `gpui-0.3.0/src/input.rs`); GPUI selbst schreibt dazu, ein Terminal lasse das aus. Unter Linux fragt das heute niemand ab; der eigene Handler hält es trotzdem fest.
+5. **Keine Taste doppelt.** Gelesen: GPUI reicht den Text einer Taste nur dann an den Handler, wenn der Tastendruck nicht verarbeitet wurde, und nur ohne Strg, Alt und Super (`gpui_platform_linux-0.3.0/src/linux/wayland/window.rs:1619-1641`, `x11/window.rs:1217-1243`; im Testfenster `gpui-0.3.0/src/window.rs:6563-6584`, dort ohne die Prüfung der Zusatztasten). `TerminalView::key_down` hält jede Taste an, aus der es Eingabe macht. Ein Test hält das fest (`an_ordinary_key_is_typed_once`): Ohne das Anhalten käme jeder Buchstabe zweimal.
+6. **Vorschau auch bei verstecktem Cursor.** Agenten-Oberflächen verstecken den Cursor des Terminals und zeichnen ihren eigenen; die Vorschau steht trotzdem an der Position des Terminal-Cursors. Ob das bei Claude Code die Stelle ist, an der man tippt, zeigt erst der Versuch.
+7. **Eine Taste, die tippt, beendet die Vorschau.** Bei einer vollendeten Compose-Folge (totes `^`, dann `a`) schickt GPUI nur die Taste mit `â` und räumt die Vorschau `^` nicht selbst ab (`wayland/client.rs:2190-2195`); deshalb räumt `key_down` sie ab.
+
+Kein bestehender Test geändert. Neue Tests: `crates/mimir-ui/tests/terminal_ime.rs`, `crates/mimir-ui/tests/workspace_ime.rs`. Das Testfenster von GPUI kennt keine Eingabemethode und gibt den angemeldeten Handler nicht heraus; die Tests erreichen ihn über die eine Tür, die es gibt (ein nicht verarbeiteter Tastendruck mit Text: Strg+`§` mit dem Text als `key_char`), und rufen sonst auf, was der Handler aufruft.
+
+Von Hand auszuprobieren (nicht testbar ohne Bildschirm und Eingabemethode):
+
+- GNOME (Wayland) mit ibus und KDE (Wayland) mit fcitx5: Japanisch oder Chinesisch in ein lokales Pane und in eines über SSH tippen; Vorschau an der Cursor-Zelle, Kandidatenfenster daneben, festgeschriebener Text kommt einmal an. Dabei auch: gewöhnliche Tasten, Tastenwiederholung, Strg+C, Pfeiltasten und Strg+Shift+V gehen wie vorher (mit angemeldetem Handler schaltet GPUI `zwp_text_input_v3` für das Fenster ein; vorher war es im Pane aus).
+- X11 (XIM mit ibus oder fcitx5): dasselbe; dort kommt Text über `handle_ime_commit` (`x11/window.rs:1245`), die Vorschau über `handle_ime_preedit`.
+- Tote Tasten und Compose auf deutscher Belegung, Wayland und X11: `^` dann `a` gibt `â` einmal; `^` dann `x` gibt `^x`; `^` dann Leertaste gibt `^`; Compose-Taste, `"`, `o` gibt `ö`.
+- Emoji-Auswahl (GNOME: Strg+`.`, KDE: Super+`.`) und eine Bildschirmtastatur, die Text festschreibt.
+- Eine Rückfrage im Pane bei eingeschalteter Eingabemethode: Enter, Escape und der Buchstabe für "Verbinden" antworten weiter.
+- labwc auf dem Pi ohne Eingabemethode: Tippen unverändert (dort bietet der Compositor `zwp_text_input_v3` womöglich gar nicht an).
+
+Offen: Die Vorschau zeigt nicht, welcher Teil gerade umgewandelt wird (der Bereich, den die Eingabemethode mitschickt, wird nicht gezeichnet); sie ist einfach unterstrichen. Die Steuerschnittstelle bekommt kein neues Werkzeug: Tippen in ein Pane hat seins schon, und die Eingabemethode ist kein Auslöser des Nutzers im Fenster, sondern ein anderer Weg derselben Eingabe.

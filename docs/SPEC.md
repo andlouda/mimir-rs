@@ -386,6 +386,18 @@ Auswahl, Verlauf und Zwischenablage gehören immer Mimir, nie tmux und nie dem P
   - Das Fenster schreibt nur für ein Pane, dessen Profil es nach der letzten Liste der Profile erlaubt; ein Ereignis für ein anderes Pane wird verworfen. Ist der Schalter seit dem Öffnen ausgeschaltet worden, gilt das sofort.
   - Jedes angenommene Schreiben sagt das Fenster in seiner Meldezeile (welcher Host, wie viele Zeichen, welches Ziel), ohne den Text zu zeigen. Der Text steht in keinem Log, keinem Audit-Eintrag und keiner `Debug`-Ausgabe; dort steht höchstens seine Länge.
 
+### Eingabemethoden (IME, Compose, tote Tasten)
+
+(Festgelegt am 25. Dezember 2026, Befund P5 der Prüfung der Übertragbarkeit; geschrieben, nicht gebaut, nicht unter GNOME oder KDE ausprobiert.) Text, den eine Eingabemethode festschreibt (fcitx5, ibus, Emoji-Auswahl, Bildschirmtastatur, eine abgebrochene Compose-Folge, eine tote Taste ohne passenden Buchstaben), erreicht das Programm im Pane wie getippter Text.
+
+- **Derselbe Weg wie eine Taste:** Festgeschriebener Text verlässt das Pane als dieselbe Meldung wie ein Tastendruck und geht damit durch dieselben Regeln (Isolation, zurückgehaltene Eingabe, keine Aufzeichnung von Tasten bei Passwort-Eingaben, beendete Panes). Es gibt keinen zweiten Weg zum Programm.
+- **Kein Ja durch die Eingabemethode:** Steht im Pane eine Rückfrage (Weg eines Profils, andere Schlüssel, Schließen, zurückgehaltenes Einfügen), wird festgeschriebener Text verworfen und beantwortet nichts; bei den Fragen vor einer Anmeldung beginnt ihre Ruhezeit neu, und die Tastatur steht wieder auf "Abbrechen". Solange eine Rückfrage steht, meldet das Pane der Eingabemethode, dass es keinen Text annimmt.
+- **Text mit Steuerzeichen ist Einfügen:** Enthält der festgeschriebene Text ein Steuerzeichen (auch Zeilenvorschub, Wagenrücklauf, Escape) oder ist er länger als 4096 Bytes, gilt er nicht als getippt, sondern als Einfügen, mit allen Regeln aus "Einfügen". Eine Eingabemethode kann damit keine Zeile abschicken, ohne dass du es siehst.
+- **Vorschau:** Text, der noch zusammengesetzt wird, steht unterstrichen an der Zelle des Cursors (auch wenn das Programm seinen Cursor versteckt) und wird nie an das Programm geschickt. Er verschwindet mit dem Festschreiben, mit dem Abbruch und wenn das Pane die Tastatur verliert.
+- **Kandidatenfenster:** Das Pane meldet der Eingabemethode das Rechteck der Cursor-Zelle; steht der Cursor nicht im sichtbaren Ausschnitt, die Zelle unten links.
+- **Nichts aus dem Pane geht an die Eingabemethode:** Sie erfährt nur ihre eigene Vorschau und das Rechteck. Fragt sie nach umgebendem Text, bekommt sie keinen; was im Pane steht, auch ein Passwort an einer Eingabeaufforderung, bleibt dort.
+- **Keine Taste doppelt:** Eine Taste, die das Pane als Tastendruck verarbeitet hat, kommt nicht noch einmal als Text an.
+
 ### Verlauf mit tmux
 
 Mimir führt den Verlauf selbst. Der bevorzugte Weg ist der Steuermodus von tmux, in dem tmux die rohe Ausgabe liefert und Mimir sie in sein eigenes Gitter schreibt. Probe 5 hat das bestätigt (`PROBE-RESULTS.md`): Die Ausgabe kommt vollständig und byte-gleich an, auch bei Agenten-Oberflächen. Der Rückfall auf das Verfahren der Go-Version entfällt. Mimir setzt für seine Sitzungen die Verlaufsgrenze von tmux passend zum eigenen Verlauf, damit sich das Gitter nach einem Abbruch wieder füllen lässt.
