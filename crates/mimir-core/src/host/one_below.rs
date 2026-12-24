@@ -10,6 +10,7 @@
 //! looked at and how much is handed on, so that a directory tree of any
 //! size and any content costs a bounded while and bounded memory.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::{
@@ -80,7 +81,8 @@ pub(super) fn list_below(home: &Path, names: &[String]) -> Result<Vec<FileInfo>,
 /// files, never its newest.
 ///
 /// A directory below that cannot be read, or that went away since it was
-/// seen, costs only its own files.
+/// seen, costs only its own files. So does one that is not the directory
+/// it was when it was looked at ([`same_directory`]).
 pub(super) fn list_one_below(home: &Path, names: &[String]) -> Result<Vec<FileBelow>, HostError> {
     let Some((top, found)) = below(home, names)? else {
         return Ok(Vec::new());
@@ -149,11 +151,29 @@ pub(super) fn list_one_below(home: &Path, names: &[String]) -> Result<Vec<FileBe
                 },
             });
         }
-        files.append(&mut of_directory);
+        // What was read is taken only if the name still stands for the
+        // directory that was looked at.
+        if same_directory(&entry.path(), &looked_at) {
+            files.append(&mut of_directory);
+        }
     }
     files.sort_by_key(|found| std::cmp::Reverse(found.file.modified_ms));
     files.truncate(MAX_LISTED_FILES);
     Ok(files)
+}
+
+/// Whether a path is, looked at itself and now, the very directory that
+/// was looked at before its entries were read (finding RS-12): no link,
+/// a directory, the same device and the same number. Between the first
+/// look and the reading a process of the same user can put a link in the
+/// place of a directory; what was read through it is thrown away here. A
+/// swap there and back within that moment is not seen; it yields names,
+/// times and sizes only, since every file is read on a way of its own
+/// that looks at each name again.
+fn same_directory(path: &Path, looked_at: &std::fs::Metadata) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|now| {
+        now.is_dir() && (now.dev(), now.ino()) == (looked_at.dev(), looked_at.ino())
+    })
 }
 
 #[cfg(test)]

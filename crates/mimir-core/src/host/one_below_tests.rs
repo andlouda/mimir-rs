@@ -187,3 +187,24 @@ fn the_newest_files_are_the_ones_listed_however_many_there_are() {
         .windows(2)
         .all(|pair| pair[0].file.modified_ms >= pair[1].file.modified_ms));
 }
+
+// Fails if `same_directory` in `one_below.rs` takes a link for the
+// directory (use `std::fs::metadata` in the place of `symlink_metadata`),
+// or stops comparing device and number (finding RS-12).
+#[test]
+fn a_name_that_stands_for_another_directory_by_now_is_not_the_same() {
+    let home = tempfile::tempdir().unwrap();
+    let real = home.path().join("real");
+    let other = home.path().join("other");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let looked_at = std::fs::symlink_metadata(&real).unwrap();
+
+    assert!(same_directory(&real, &looked_at));
+    // Another directory, a link to the very directory, a name that is gone.
+    assert!(!same_directory(&other, &looked_at));
+    let link = home.path().join("link");
+    symlink(&real, &link).unwrap();
+    assert!(!same_directory(&link, &looked_at));
+    assert!(!same_directory(&home.path().join("gone"), &looked_at));
+}
