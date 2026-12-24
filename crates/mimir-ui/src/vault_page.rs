@@ -711,6 +711,7 @@ impl fmt::Debug for ProofShown<'_> {
 impl fmt::Debug for VaultPageEvent {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::RightsRequested => formatter.write_str("RightsRequested"),
             Self::Closed => formatter.write_str("Closed"),
             Self::SetUpRequested(_) => formatter.write_str("SetUpRequested(\u{2026})"),
             Self::UnlockRequested(_) => formatter.write_str("UnlockRequested(\u{2026})"),
@@ -5019,7 +5020,7 @@ impl VaultPage {
     /// How many entries that give a right wait to be confirmed, and the way
     /// to them: setting a vault up seals nothing by itself, and the list is
     /// on another page. Nothing where none waits.
-    fn to_confirm_blocks(
+    fn waiting_rights_blocks(
         &mut self,
         blocks: &mut Vec<AnyElement>,
         window: &Window,
@@ -6766,7 +6767,7 @@ impl Render for VaultPage {
                 self.state_block(&mut blocks);
                 self.form_blocks(&mut blocks, problem, window, cx);
                 if self.form.is_none() {
-                    self.to_confirm_blocks(&mut blocks, window, cx);
+                    self.waiting_rights_blocks(&mut blocks, window, cx);
                 }
                 // Opened without the protection of the memory: said for as
                 // long as it is open.

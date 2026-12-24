@@ -844,6 +844,7 @@ impl Pane {
         stamp: Stamp,
         input: impl FnOnce(&Backend) -> Result<(), PtyError>,
     ) -> Response {
+        self.drop_old_answers();
         let Some(backend) = &self.backend else {
             return written(Err(PtyError::Closed));
         };
@@ -853,7 +854,6 @@ impl Pane {
         // Whatever goes in now, the user's input is not held: what the
         // terminal owes the program goes first. It is a few bytes; if the
         // program has no room for them, it has none for what follows.
-        self.drop_old_answers();
         self.answers_since = None;
         if !self.answers.is_empty() {
             let owed = std::mem::take(&mut self.answers);
