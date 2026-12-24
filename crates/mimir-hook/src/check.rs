@@ -12,10 +12,20 @@
 //!   sixth review). The socket is named by a variable, and an agent can
 //!   start another one with a variable of its choice, or without it: a
 //!   `none` from there lifts neither a denial nor a question.
-//! - **Without `MIMIR_HOOK_SOCKET`** (a terminal that is not Mimir's, or an
-//!   agent that took the variable away) every Mimir of this user that
-//!   listens on this machine is asked; where none does, its own verdict is
-//!   all there is.
+//! - **Every Mimir of this user that listens on this machine is asked,**
+//!   with or without `MIMIR_HOOK_SOCKET`: the one the variable names, and
+//!   each in the place the system gives this user, which no variable moves.
+//!   The strictest answer holds. Before, a socket named by the variable was
+//!   the only one asked, so an agent that started another one with a socket
+//!   of its own kept the call from the real Mimir, which knows the user's
+//!   own patterns and writes the log (finding R20 of the seventh review).
+//!   Where none listens, its own verdict is all there is. They are asked
+//!   side by side, so that one that never answers takes no time from the
+//!   others.
+//! - **What is refused by a name written out is found first,** in one pass
+//!   over the call, before the judge reads it in every form: a call that
+//!   keeps the judge busy past the three seconds is denied all the same,
+//!   and not merely asked about (finding R21 of the seventh review).
 //! - Every failure is `ask`, unless its own verdict denies: no socket (or
 //!   one others could reach), no answer within 2.5 seconds, an answer that
 //!   is not one of the fixed lines, input that is no event or larger than
@@ -37,6 +47,7 @@ use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 
 use mimir_judge::call::{self, Call, Verdict, MAX_CHECK_LINE};
+use mimir_judge::command;
 use mimir_judge::names;
 use serde_json::Value;
 
@@ -54,9 +65,18 @@ const RUNTIME_SWITCH: &str = "--runtime";
 /// The socket in each of them.
 const SOCKET: &str = "hook.sock";
 
+/// How many Mimirs are asked at most. Where more directories of Mimir's
+/// name lie in the place of the sockets than that, the call is asked about:
+/// what was not asked is never "nothing".
+const MAX_MIMIRS: usize = 16;
+
 /// The verdict of this program itself, once it has one: it stands also if
 /// what comes after it takes too long or fails.
 static OWN: OnceLock<Verdict> = OnceLock::new();
+/// What one pass over the call found before the judge began: a denial for
+/// a name that is written out. It stands where the judge itself does not
+/// come to its end in time.
+static FIRST: OnceLock<Verdict> = OnceLock::new();
 
 /// The program as `mimir-hook check`, with the words after that.
 pub(crate) fn main(mut words: impl Iterator<Item = String>) {
@@ -78,7 +98,7 @@ pub(crate) fn main(mut words: impl Iterator<Item = String>) {
             .unwrap_or_else(|_| Verdict::ask("mimir_late")),
         Err(_) => Verdict::ask("check_failed"),
     };
-    let verdict = match OWN.get() {
+    let verdict = match OWN.get().or_else(|| FIRST.get()) {
         Some(own) => own.or_stricter(told),
         None => told,
     };
@@ -124,7 +144,12 @@ fn run(runtime: Option<&Path>) -> Verdict {
     // Where the call runs: a relative path in it is read from there
     // (finding R3 of the seventh review).
     let call = call.in_directory(event.get(call::DIRECTORY).and_then(Value::as_str));
-    // Before anything is asked of anybody.
+    // First what one pass finds, at any length: the judge reads a call in
+    // many forms, and a call can be made to keep it busy.
+    if spells_what_is_refused(&call) {
+        let _ = FIRST.set(Verdict::deny("ssh_files"));
+    }
+    // Then the judge, before anything is asked of anybody.
     let own = *OWN.get_or_init(|| call::verdict(&call, &[]));
 
     let mark = std::env::var(super::MARK_VARIABLE)
@@ -136,18 +161,85 @@ fn run(runtime: Option<&Path>) -> Verdict {
         return Verdict::ask("too_long");
     }
     let started = Instant::now();
-    match std::env::var_os(super::SOCKET_VARIABLE) {
-        Some(socket) => match reach(Path::new(&socket)) {
-            Some(stream) => verdict_from(stream, &line, started),
-            None => Verdict::ask("mimir_unreachable"),
-        },
-        None => every_socket(runtime)
-            .iter()
-            .filter_map(|socket| reach(socket))
-            .fold(own, |strictest, stream| {
-                strictest.or_stricter(verdict_from(stream, &line, started))
-            }),
+    let named = std::env::var_os(super::SOCKET_VARIABLE).map(PathBuf::from);
+    let (sockets, more) = sockets_to_ask(named.as_deref(), runtime);
+    // Side by side: each has the whole patience, and one that never
+    // answers holds up none of the others.
+    let (said, answers) = mpsc::channel::<Verdict>();
+    for (socket, is_named) in sockets {
+        let (said, line) = (said.clone(), line.clone());
+        let asked = std::thread::Builder::new().spawn(move || {
+            let verdict = match reach(&socket) {
+                Some(stream) => verdict_from(stream, &line, started),
+                // The socket of the pane must be there; another one where
+                // nothing listens is a run that ended.
+                None if is_named => Verdict::ask("mimir_unreachable"),
+                None => return,
+            };
+            let _ = said.send(verdict);
+        });
+        if asked.is_err() {
+            let _ = said.send(Verdict::ask("check_failed"));
+        }
     }
+    drop(said);
+    let mut strictest = own;
+    if more {
+        strictest = strictest.or_stricter(Verdict::ask("check_failed"));
+    }
+    // Ends when every one has answered or given up; each gives up within
+    // the patience for an answer.
+    for verdict in answers {
+        strictest = strictest.or_stricter(verdict);
+    }
+    strictest
+}
+
+/// Whether a call spells what is refused, by one pass over its fields: a
+/// command by the names written out in it, a path as it stands, and the
+/// directory it runs in. Never more than the judge refuses for a path; for
+/// a command it is the look the judge itself takes at one too long to be
+/// read.
+fn spells_what_is_refused(call: &Call) -> bool {
+    call.directory()
+        .is_some_and(command::directory_is_protected)
+        || call.judged().any(|(name, value)| {
+            if name == "command" {
+                command::spells_barred_name(value)
+            } else {
+                command::path_names_ssh_files(value)
+            }
+        })
+}
+
+/// The sockets to ask, each with whether it is the one the variable of the
+/// pane names: that one first, then every one in the place of the system,
+/// none twice, [`MAX_MIMIRS`] at most. And whether there were more.
+fn sockets_to_ask(named: Option<&Path>, runtime: Option<&Path>) -> (Vec<(PathBuf, bool)>, bool) {
+    // The same file by another spelling is the same socket.
+    let same = |one: &Path, other: &Path| {
+        one == other
+            || match (std::fs::canonicalize(one), std::fs::canonicalize(other)) {
+                (Ok(one), Ok(other)) => one == other,
+                _ => false,
+            }
+    };
+    let mut sockets: Vec<(PathBuf, bool)> = Vec::new();
+    if let Some(named) = named {
+        sockets.push((named.to_path_buf(), true));
+    }
+    let mut more = false;
+    for socket in every_socket(runtime) {
+        if named.is_some_and(|named| same(named, &socket)) {
+            continue;
+        }
+        if sockets.len() >= MAX_MIMIRS {
+            more = true;
+            break;
+        }
+        sockets.push((socket, false));
+    }
+    (sockets, more)
 }
 
 /// The socket every Mimir of this user would listen on here, of whichever

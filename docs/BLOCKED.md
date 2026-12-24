@@ -2370,3 +2370,15 @@ Teil c (ohne Tresor wartet ein fremd geschriebener Rechte-Eintrag auf den Nutzer
 **Nicht gebaut (anderes Thema, Seite Hooks):** das Angebot der verwalteten Einstellungen von Claude Code als der eine Ort, den ein Agent nicht ändern kann. In der Spezifikation als "noch zu bauen" beschrieben. Ob Claude Code `disableAllHooks` aus einer Projektdatei beachtet, ist weiter ungeprüft; die Regel fragt in jedem Fall.
 
 **Datei außerhalb des Themas:** `crates/mimir-ui/src/ai_page.rs`, ein weiterer Zweig in `danger_name`; die Sätze `danger.hook_files` stehen in beiden Sprachdateien.
+
+### R20 und R21: `mimir-hook check` fragt jedes Mimir und findet einen ausgeschriebenen Namen zuerst
+
+Beide Befunde liegen in derselben Funktion (`crates/mimir-hook/src/check.rs`, `run`) und sind deshalb ein Commit.
+
+**R20, Frage:** Der Befund will, dass neben dem Socket der Variable immer auch jedes Mimir am festen Ort gefragt wird. Nacheinander gefragt, nähme ein gefälschter Socket, der nie antwortet, den anderen die ganze Geduld von 2,5 Sekunden. **Entscheidung:** nebeneinander, jedes in einem eigenen Faden mit der ganzen Geduld; das strengste Urteil gilt. Dasselbe Mimir wird nicht zweimal gefragt (gleicher Pfad, auch in anderer Schreibweise), sonst stünden zwei Einträge in seinem Log und zwei der zwanzig Prüfungen je Sekunde wären verbraucht.
+
+**R20, eine neue Grenze, nach der Regel von R2 behandelt:** Am festen Ort kann ein Agent desselben Nutzers beliebig viele Verzeichnisse `mimir-rs-…` anlegen. Gefragt werden höchstens 16; sind es mehr, fragt Claude Code (`check_failed`), statt die übrigen still auszulassen. Das kann ein Agent herbeiführen; es macht nur strenger.
+
+**R21, Frage:** Soll der schnelle Durchgang (`spells_barred_name`) das Urteil *sein* oder nur gelten, solange der Richter nicht fertig ist? Der Durchgang ist für Befehle großzügiger als der Richter (er schneidet auch an `*`, `?`, `[`, Klammern und Kommas; `ls x*id_rsa` nennt für ihn einen Schlüssel, für den Richter nicht). **Entscheidung:** Er gilt nur, bis der Richter fertig ist. So ändert sich kein Urteil eines Aufrufs, den der Richter rechtzeitig liest, und die gemeinsame Falltabelle bleibt für `mimir-hook` und Kern dieselbe.
+
+**R21, der Test:** Ein Befehl knapp unter 64 KiB aus Wörtern, die je 64 Wörter ausschreiben, mit `~/.ssh/id_ed25519` darin. Ob der Richter dafür auf dem Pi länger als drei Sekunden braucht, ist nicht gemessen (keine Programme des Projekts gestartet). Braucht er es nicht, besteht der Test auch ohne die Änderung; er hält dann nur das Ergebnis fest. Für den Lead: die Laufzeit dieses einen Tests ansehen.
