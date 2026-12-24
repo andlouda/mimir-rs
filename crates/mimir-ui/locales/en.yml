@@ -23,7 +23,7 @@ notice.second_run: "Another Mimir is running already. This window works beside i
 notice.second_run_unknown: "Whether another Mimir is running cannot be told (%{reason}). To be safe this window takes up no session and keeps neither its open sessions nor its arrangement. Programs in its local panes end with it."
 pane.input_held_title: "What you type does not arrive right now."
 pane.input_held_what: "The connection or the program in this pane takes nothing. Everything you typed since was dropped as a whole, so that no command arrives with a hole in it. Wait a moment, look at what stands in the line, and then go on typing. Until then no AI client sends anything into this pane either."
-notice.end_missed: "Mimir did not finish in time when it last ended. What you last changed about the access of AI clients may be missing, and something may have stayed open on hosts. Look at the page "AI" to see whether it says what you wanted."
+notice.end_missed: "Mimir did not finish in time when it last ended. What you last changed about the access of AI clients may be missing, and something may have stayed open on hosts. Look at the page \"AI\" to see whether it says what you wanted."
 notice.core_failed: "Mimir's core has failed with an error. This window only shows what was there last: input no longer arrives, and AI clients are disconnected. Programs in tmux sessions go on, all others have ended. Close Mimir and start it again to get the sessions back."
 notice.dropped_name_refused: "The name of one of the files has a control character in it, for example a line break. It was not typed, because that can act like Enter in the terminal."
 notice.paste_failed: "The text could not be pasted: %{reason}"
