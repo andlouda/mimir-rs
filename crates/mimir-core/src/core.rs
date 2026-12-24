@@ -480,6 +480,12 @@ enum Envelope {
         event: HookEvent,
         at_ms: u64,
     },
+    /// A pane has taken input that answers a question of Claude Code
+    /// (only that it did; nothing of the input).
+    AnswerDelivered {
+        pane: PaneId,
+        keys: hooks::calls::AnswerKeys,
+    },
     /// Lines of hooks on the host of this profile were lost to a limit:
     /// one of this pane, or lines nobody read (`None`).
     RemoteHookLost {
@@ -1843,6 +1849,7 @@ async fn serve(
                 at_ms,
                 close,
             }) => state.hook_event(pane, mark, &event, at_ms, close),
+            Some(Envelope::AnswerDelivered { pane, keys }) => state.answer_seen(pane, keys),
             Some(Envelope::RemoteHookLost { profile, pane }) => {
                 state.hook_lines_lost(&profile, pane);
             }
@@ -2011,8 +2018,8 @@ impl State {
             }
             Request::Input { pane, bytes } => {
                 // What answers a question of Claude Code ends the wait of
-                // the pane for it.
-                self.answer_seen(pane, &bytes);
+                // the pane for it, once the pane has taken it.
+                let reply = self.answer_watched(pane, &bytes, reply);
                 (
                     pane,
                     Command::Input {

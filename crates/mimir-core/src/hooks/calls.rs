@@ -9,8 +9,9 @@
 //! - by the end of those calls (`PostToolUse`, `PostToolUseFailure` with
 //!   their id, the end of their subagent),
 //! - by the end of the turn, a prompt of the user or a new session,
-//! - by the answer of the user, seen as what was typed into the pane
-//!   ([`Calls::answered`]),
+//! - by the answer of the user: Enter or Escape that the pane has taken,
+//!   for a question about a permission ([`AnswerKeys`],
+//!   [`Calls::answered`]),
 //!
 //! and never by an event of another call. Where a wait cannot be bound to
 //! one call, it is bound to every call that was open when it came, and
@@ -65,31 +66,45 @@ struct Ask {
     from_notice: bool,
 }
 
-/// What of the input of a user answers a question of Claude Code.
+/// What of the input of a user answers a question of Claude Code. Only
+/// that there was such a key is kept, never a byte of the input.
+///
+/// Narrow on purpose (review finding AS-5): a key counts only if it ends
+/// the dialog whatever the dialog shows.
+///
+/// - A dialog that asks for a **permission** is ended by Enter (the choice
+///   that is marked) and by Escape alone (no). A digit is not taken: one
+///   that is no choice of the dialog would hide the wait.
+/// - A dialog that asks for an **input** is ended by no key Mimir could
+///   know: it may have several steps, and Enter ends only the first. Its
+///   wait ends with its call, the turn or a prompt.
+///
+/// Arrow keys, Tab and text answer nothing. Not seen at all: Escape in
+/// the form of the kitty keyboard protocol, and a paste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct AnswerKeys {
-    /// Enter: confirms the choice of a dialog, sends a typed input.
-    pub(crate) enter: bool,
-    /// Escape alone, or one digit alone: the short ways through a dialog
-    /// that asks for a permission.
-    pub(crate) short: bool,
+    /// Enter, or Escape alone.
+    ends_a_permission: bool,
 }
 
 impl AnswerKeys {
-    /// What these bytes, typed into a pane at once, hold of it. Arrow
-    /// keys, Tab and text answer nothing: they move in a dialog or fill a
-    /// field.
+    /// What these bytes, typed into a pane at once, hold of it.
     pub(crate) fn of(bytes: &[u8]) -> Self {
         Self {
-            enter: bytes.iter().any(|byte| matches!(byte, b'\r' | b'\n')),
-            short: matches!(bytes, [0x1b] | [b'1'..=b'9']),
+            ends_a_permission: bytes.iter().any(|byte| matches!(byte, b'\r' | b'\n'))
+                || matches!(bytes, [0x1b]),
         }
+    }
+
+    /// Whether there is anything in them that could answer a question.
+    pub(crate) fn any(self) -> bool {
+        self.ends_a_permission
     }
 
     fn answers(self, what: WaitsFor) -> bool {
         match what {
-            WaitsFor::Permission => self.enter || self.short,
-            _ => self.enter,
+            WaitsFor::Permission => self.ends_a_permission,
+            _ => false,
         }
     }
 }

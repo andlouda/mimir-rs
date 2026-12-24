@@ -5,9 +5,10 @@
 //! [`crate::agent::rounds`] and [`crate::agent::appended`]; here is only
 //! where the core calls them.
 
-use mimir_proto::{PaneChecks, PaneId};
+use mimir_proto::{PaneChecks, PaneId, Response};
+use tokio::sync::oneshot;
 
-use super::State;
+use super::{Envelope, State};
 use crate::agent;
 use crate::hook_server::now_ms;
 use crate::hooks;
@@ -94,13 +95,46 @@ impl State {
         }
     }
 
-    /// Input goes to a pane: what of it answers a question of Claude Code
-    /// ends the wait of that pane for it ([`hooks::calls`]).
-    pub(super) fn answer_seen(&mut self, pane: PaneId, bytes: &[u8]) {
+    /// Input is on its way to a pane. If it holds what answers a question
+    /// of Claude Code and the pane waits for one, the answer of the pane is
+    /// watched: only once the pane has taken the bytes does the core hear
+    /// of the answer ([`Envelope::AnswerDelivered`]; review finding AS-5:
+    /// a pane whose queue has no room or whose connection hangs has
+    /// answered nothing). Gives back where the pane is to send its answer.
+    pub(super) fn answer_watched(
+        &self,
+        pane: PaneId,
+        bytes: &[u8],
+        reply: oneshot::Sender<Response>,
+    ) -> oneshot::Sender<Response> {
         let keys = hooks::calls::AnswerKeys::of(bytes);
-        if keys == hooks::calls::AnswerKeys::default() {
-            return;
+        let waits = self
+            .hook_states
+            .get(&pane)
+            .is_some_and(|kept| kept.calls.asking().is_some());
+        if !keys.any() || !waits {
+            return reply;
         }
+        let (taken, answer) = oneshot::channel();
+        let back = self.back.clone();
+        tokio::spawn(async move {
+            // A pane that is gone answers nothing, and nobody is told.
+            let Ok(response) = answer.await else {
+                return;
+            };
+            if !matches!(response, Response::Error { .. }) {
+                if let Some(back) = back.upgrade() {
+                    let _ = back.send(Envelope::AnswerDelivered { pane, keys }).await;
+                }
+            }
+            let _ = reply.send(response);
+        });
+        taken
+    }
+
+    /// A pane has taken input that answers a question of Claude Code: the
+    /// wait of that pane for it is over ([`hooks::calls`]).
+    pub(super) fn answer_seen(&mut self, pane: PaneId, keys: hooks::calls::AnswerKeys) {
         if let Some(kept) = self.hook_states.get_mut(&pane) {
             kept.answer_seen(keys);
         }

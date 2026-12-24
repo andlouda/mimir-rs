@@ -183,8 +183,10 @@ fn the_answer_of_the_user_ends_the_wait_and_moving_in_the_dialog_does_not() {
             ..event(E::PermissionRequest)
         },
     ]);
-    // Arrow down, Tab, a letter: the dialog is still open.
-    for moving in [&b"\x1b[B"[..], b"\t", b"x", b"12"] {
+    // Arrow down, Tab, a letter, digits (one that is no choice of the
+    // dialog would hide the wait; review finding AS-5): the dialog is
+    // still open.
+    for moving in [&b"\x1b[B"[..], b"\t", b"x", b"12", b"7", b"1"] {
         assert!(!kept.answer_seen(AnswerKeys::of(moving)), "{moving:?}");
         assert_eq!(told(&kept), WAITS, "{moving:?}");
     }
@@ -192,15 +194,30 @@ fn the_answer_of_the_user_ends_the_wait_and_moving_in_the_dialog_does_not() {
     // event, and the pane does not say "waits for you" all that time.
     assert!(kept.answer_seen(AnswerKeys::of(b"\r")));
     assert_eq!(told(&kept), WORKS);
-    // Escape and a digit answer a permission as well, not an input.
-    for short in [&b"\x1b"[..], b"2"] {
-        let mut permission = after(&[event(E::UserPromptSubmit), event(E::PermissionRequest)]);
-        assert!(permission.answer_seen(AnswerKeys::of(short)), "{short:?}");
-        let mut input = after(&[event(E::UserPromptSubmit), notice("agent_needs_input")]);
-        assert!(!input.answer_seen(AnswerKeys::of(short)), "{short:?}");
-        assert_eq!(input.waits_for, Some(WaitsFor::Input));
-        assert!(input.answer_seen(AnswerKeys::of(b"yes\r")));
+    // Escape alone answers a permission as well.
+    let mut permission = after(&[event(E::UserPromptSubmit), event(E::PermissionRequest)]);
+    assert!(permission.answer_seen(AnswerKeys::of(b"\x1b")));
+    assert_eq!(told(&permission), WORKS);
+    // No key ends a wait for an input: the dialog may have several steps,
+    // and Enter ends only the first (review finding AS-5). Fails if
+    // `AnswerKeys::answers` takes Enter for `WaitsFor::Input`.
+    let asks = [
+        event(E::UserPromptSubmit),
+        call(E::PreToolUse, "q1", None),
+        notice("elicitation_dialog"),
+    ];
+    let mut input = after(&asks);
+    for key in [&b"\r"[..], b"yes\r", b"\x1b", b"2"] {
+        assert!(!input.answer_seen(AnswerKeys::of(key)), "{key:?}");
+        assert_eq!(input.waits_for, Some(WaitsFor::Input), "{key:?}");
     }
+    // It ends with its call.
+    let mut events = asks.to_vec();
+    events.push(call(E::PostToolUse, "q1", None));
+    assert_eq!(told(&after(&events)), WORKS);
+    // Keys that answer nothing are not even watched.
+    assert!(!AnswerKeys::of(b"abc").any() && !AnswerKeys::of(b"3").any());
+    assert!(AnswerKeys::of(b"\r").any());
     // Two questions: one answer ends one of them.
     let mut two = after(&[
         event(E::UserPromptSubmit),
@@ -250,7 +267,7 @@ fn without_ids_a_wait_ends_only_when_fewer_calls_are_open_than_questions() {
         remote(E::PreToolUse),
         remote(E::PermissionRequest),
     ]);
-    assert!(kept.answer_seen(AnswerKeys::of(b"1")));
+    assert!(kept.answer_seen(AnswerKeys::of(b"\r")));
     assert_eq!(told(&kept), WORKS);
 }
 
