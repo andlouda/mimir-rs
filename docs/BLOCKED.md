@@ -2950,3 +2950,11 @@ Entscheidungen beim Bau:
 3. **"Seite mit einem Feld für Geheimnisse" ist die Seite Tresor.** Der Editor eines SSH-Profils hat auch ein Passwortfeld; die Seite SSH zählt hier nicht, weil ein Pane, das der Nutzer von ihr aus öffnet, sie nach wie vor schließen soll. Für sie gilt: kein Ende eines Panes und kein Client schließt sie. Offen, ob sie strenger werden soll.
 
 Geänderte bestehende Tests, mit Grund (die alte Erwartung "ein Pane, das einfach endet, vererbt die Tastatur" war der Befund): `workspace_panes.rs`, `a_pane_whose_program_ended_is_closed` (die Taste nach dem Ende erreicht kein Pane, erst nach Alt+1); `workspace_pages.rs`, `closing_a_pane_leaves_the_keyboard_in_the_sidebar` (der letzte Teil schließt das Pane jetzt mit der Taste des Nutzers, damit er weiter prüft, was er prüfte). Nicht gelesen sind die übrigen rund 80 Stellen der Fenstertests, an denen ein Pane mit `Event::PaneClosed` geht; wer danach tippt und die Eingabe beim Nachbarn erwartet, schlägt jetzt fehl und braucht davor `close_key` (durchsucht wurden die jeweils nächsten 14 Zeilen nach `active()`, Tasten und Eingaben).
+
+### GF-M1: Die Leiste vor dem Aufheben hat ihre eigene Antwort
+
+Gebaut wie vom Prüfer vorgeschlagen, in der strengeren Form: nur Klick (kein eigenes Tastenkürzel), kein Ja-Knopf, solange eine Frage eines Clients steht, Ruhezeit neu bei jeder Änderung der Fragen, und die Tasten der Fragen tun nichts, solange die Leiste steht. Tests für beide Reihenfolgen in `workspace_confirm_lift.rs`.
+
+**Frage, entschieden:** eigenes Tastenkürzel oder nur Klick? Nur Klick. Grund: Jedes Kürzel ist wieder ein erzeugbarer Tastendruck neben dem ersten; ein neues Kürzel hätte außerdem die Liste der Tastenkürzel, die Seite Einstellungen und den Paritätstest geändert, ohne dass es jemand übersetzen konnte. **Offen für den Eigentümer:** Aufheben einer Isolation geht damit nicht mehr ohne Maus. Der vorgesehene zweite Weg ist die Berührung des Hardware-Schlüssels (Zweig `w-watch-touch`), nicht ein weiteres Kürzel.
+
+Geänderte Tests: der Helfer `confirm_lift` klickt statt Strg+Shift+Y zu drücken, und wo die Ereignisse des Fensters verglichen werden, steht der Weg `Click` statt `Key` (`workspace_hosts.rs`, `workspace_pages.rs`).

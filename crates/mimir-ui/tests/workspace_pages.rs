@@ -3716,7 +3716,7 @@ fn the_key_asks_the_core_to_let_simple_ai_commands_run_unasked_in_the_active_pan
     assert_eq!(
         *events.borrow(),
         [
-            confirmed_by_key(2, mimir_core::access::Confirmed::SimpleCommandsUnasked),
+            confirmed_by_click(2, mimir_core::access::Confirmed::SimpleCommandsUnasked),
             simple_commands_asked(2, true, PaneSite::Local)
         ]
     );
@@ -3778,7 +3778,7 @@ fn the_context_menu_of_a_pane_switches_simple_ai_commands(cx: &mut TestAppContex
     assert_eq!(
         *events.borrow(),
         [
-            confirmed_by_key(1, mimir_core::access::Confirmed::SimpleCommandsUnasked),
+            confirmed_by_click(1, mimir_core::access::Confirmed::SimpleCommandsUnasked),
             simple_commands_asked(1, true, PaneSite::Local)
         ]
     );
@@ -3831,7 +3831,7 @@ fn the_overview_shows_the_switch_and_its_key_switches_the_row_with_the_cursor(
     assert_eq!(
         *events.borrow(),
         [
-            confirmed_by_key(1, mimir_core::access::Confirmed::SimpleCommandsUnasked),
+            confirmed_by_click(1, mimir_core::access::Confirmed::SimpleCommandsUnasked),
             simple_commands_asked(1, true, PaneSite::Local)
         ]
     );

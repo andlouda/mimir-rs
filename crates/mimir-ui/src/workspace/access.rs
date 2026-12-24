@@ -649,6 +649,9 @@ impl Workspace {
     /// After the questions changed: shows the one at the front, and keeps
     /// the clock of the bar going while a question stands and only then.
     fn show_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The questions changed: the bar that asks before an isolation is
+        // lifted rests anew (`confirm_lift`).
+        self.lift_rests_anew();
         if self.questions.is_empty() {
             self.question_clock = None;
             return;
@@ -1163,10 +1166,10 @@ impl Workspace {
     /// can have read. While the end of its text was not in view, the key for
     /// "yes" goes on in the text instead.
     pub(super) fn allow_ai(&mut self, _: &AllowAi, window: &mut Window, cx: &mut Context<Self>) {
-        // No question of a client stands: the keys answer the bar that
-        // asks before an isolation is lifted (`confirm_lift`), if it does.
-        if self.questions.is_empty() {
-            self.answer_lift(true, AnswerWay::Key, cx);
+        // While the bar stands that asks before an isolation is lifted,
+        // the keys answer nothing: a yes meant for one bar must not land
+        // on the other (`confirm_lift`; finding GF-M1).
+        if self.lift_asked().is_some() {
             return;
         }
         if let Some(id) = self.question_drawn.get() {
@@ -1217,8 +1220,7 @@ impl Workspace {
     }
 
     pub(super) fn refuse_ai(&mut self, _: &RefuseAi, window: &mut Window, cx: &mut Context<Self>) {
-        if self.questions.is_empty() {
-            self.answer_lift(false, AnswerWay::Key, cx);
+        if self.lift_asked().is_some() {
             return;
         }
         if let Some(id) = self.question_drawn.get() {

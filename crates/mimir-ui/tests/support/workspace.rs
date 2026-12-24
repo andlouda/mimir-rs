@@ -3525,9 +3525,9 @@ fn add_forward(local_port: u16, remote_port: u16) -> Tool {
 /// Gives a pane the keyboard and isolates it, as the user does.
 /// Says yes to the bar that asks before an isolation is lifted or simple
 /// commands run unasked (`workspace/confirm_lift.rs`): lets it stand in the
-/// active window for as long as it takes no yes, then presses the key for
-/// yes. Since 24 December 2026 neither happens at one key press (finding T2
-/// of the threat model).
+/// active window for as long as it takes no yes, then clicks its yes (the
+/// bar takes no key, finding GF-M1). Since 24 December 2026 neither happens
+/// at one key press (finding T2 of the threat model).
 fn confirm_lift(setup: &mut Setup) {
     let asked = setup
         .workspace
@@ -3535,29 +3535,28 @@ fn confirm_lift(setup: &mut Setup) {
     assert!(asked.is_some(), "the window asks before it lifts");
     setup.cx.update(|window, _| window.activate_window());
     setup.cx.run_until_parked();
-    // The first press starts the time of a bar the desktop never said was
+    // The first click starts the time of a bar the desktop never said was
     // in the active window; it cannot count yet.
-    setup.cx.simulate_keystrokes("ctrl-shift-y");
-    setup.cx.run_until_parked();
+    press(setup, "lift-confirm");
     setup
         .cx
         .executor()
         .advance_clock(mimir_ui::workspace::ANSWER_REST);
     setup.cx.run_until_parked();
-    setup.cx.simulate_keystrokes("ctrl-shift-y");
-    setup.cx.run_until_parked();
+    press(setup, "lift-confirm");
     let asked = setup
         .workspace
         .read_with(setup.cx, |workspace, _| workspace.lift_asked());
     assert_eq!(asked, None, "the yes was taken");
 }
 
-/// The event that says the user confirmed, by the key for yes.
-fn confirmed_by_key(pane: u64, what: mimir_core::access::Confirmed) -> WorkspaceEvent {
+/// The event that says the user confirmed, by a click on the yes of the
+/// bar.
+fn confirmed_by_click(pane: u64, what: mimir_core::access::Confirmed) -> WorkspaceEvent {
     WorkspaceEvent::Confirmed {
         pane: PaneId(pane),
         what,
-        way: mimir_core::access::AnswerWay::Key,
+        way: mimir_core::access::AnswerWay::Click,
     }
 }
 

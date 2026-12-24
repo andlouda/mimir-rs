@@ -3,7 +3,9 @@
 //! (`docs/SPEC.md`, "Aufheben braucht eine Bestätigung"; finding T2 of the
 //! threat model, 24 December 2026). The window asks first, says what AI
 //! clients will reach, takes a yes only after the rest of every question,
-//! and tells its owner how the yes came, for the audit log.
+//! and tells its owner how the yes came, for the audit log. The bar has an
+//! answer of its own: a click, never the keys of the questions of AI
+//! clients (finding GF-M1 of the review of the branch).
 //!
 //! The fake core and the helpers are shared with the other
 //! `workspace_*.rs` programs; not every program uses every one of them.
@@ -31,8 +33,8 @@ fn let_the_bar_rest(setup: &mut Setup) {
     setup.cx.run_until_parked();
 }
 
-/// The finding. Fails if `Workspace::isolate_by_user` lifts without asking
-/// `lift_is_confirmed` (one Ctrl+Shift+I then ends the isolation).
+/// The finding of T2. Fails if `Workspace::isolate_by_user` lifts without
+/// asking `lift_is_confirmed` (one Ctrl+Shift+I then ends the isolation).
 #[gpui::test]
 fn one_key_press_does_not_end_an_isolation(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
@@ -54,19 +56,19 @@ fn one_key_press_does_not_end_an_isolation(cx: &mut TestAppContext) {
     assert!(setup.cx.debug_bounds("lift").is_some());
     // Pressed again, and again: nothing is confirmed by asking.
     setup.cx.simulate_keystrokes("ctrl-shift-i ctrl-shift-i");
-    assert_eq!(isolated(&mut setup), [2]);
-    // A yes that comes at once, on the heels of the key that asked, does
-    // not count: the bar has not stood.
-    setup.cx.simulate_keystrokes("ctrl-shift-y ctrl-shift-y");
     setup.cx.run_until_parked();
+    assert_eq!(isolated(&mut setup), [2]);
+    // A click on the yes that comes at once, on the heels of the key that
+    // asked, does not count: the bar has not stood.
+    press(&mut setup, "lift-confirm");
+    press(&mut setup, "lift-confirm");
     assert_eq!(isolated(&mut setup), [2]);
     assert!(lift_asked(&mut setup).is_some());
 
-    // After its rest the key for yes ends the isolation, and the owner
-    // hears how the yes came before it hears of the change.
+    // After its rest the click ends the isolation, and the owner hears
+    // how the yes came before it hears of the change.
     let_the_bar_rest(&mut setup);
-    setup.cx.simulate_keystrokes("ctrl-shift-y");
-    setup.cx.run_until_parked();
+    press(&mut setup, "lift-confirm");
     assert_eq!(isolated(&mut setup), Vec::<u64>::new());
     assert_eq!(lift_asked(&mut setup), None);
     assert!(setup.cx.debug_bounds("lift").is_none());
@@ -77,7 +79,7 @@ fn one_key_press_does_not_end_an_isolation(cx: &mut TestAppContext) {
                 pane: PaneId(2),
                 isolated: true
             },
-            confirmed_by_key(2, Confirmed::IsolationLifted),
+            confirmed_by_click(2, Confirmed::IsolationLifted),
             WorkspaceEvent::Isolated {
                 pane: PaneId(2),
                 isolated: false
@@ -88,50 +90,145 @@ fn one_key_press_does_not_end_an_isolation(cx: &mut TestAppContext) {
     assert!(!typed_into_a_pane(&setup.core.take()));
 }
 
-/// The safe answer needs nothing and waits for nothing; a click says yes
-/// as the key does, and the owner hears that it was a click.
+/// Finding GF-M1: the bar takes no key at all, rested or not. Fails if
+/// `allow_ai` or `refuse_ai` hands a key press to `answer_lift` again.
 #[gpui::test]
-fn no_takes_the_bar_away_at_once_and_a_click_after_its_rest_says_yes(cx: &mut TestAppContext) {
+fn the_keys_of_the_questions_of_clients_do_not_answer_the_bar(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     setup.cx.dispatch_action(ToggleIsolation);
-    let events = told(&mut setup);
-
-    // The key for no, at once.
     setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    let_the_bar_rest(&mut setup);
+
+    setup.cx.simulate_keystrokes("ctrl-shift-y");
+    setup.cx.run_until_parked();
+    assert_eq!(isolated(&mut setup), [2]);
+    assert!(lift_asked(&mut setup).is_some());
+
+    // Nor does the key for no take it away: it is not this bar's.
     setup.cx.simulate_keystrokes("ctrl-shift-n");
-    assert_eq!(lift_asked(&mut setup), None);
-    assert_eq!(isolated(&mut setup), [2]);
+    setup.cx.run_until_parked();
+    assert!(lift_asked(&mut setup).is_some());
+}
 
-    // The button for no, at once.
+/// Finding GF-M1, forward: a client keeps a question standing, rested and
+/// read; the user asks to lift an isolation and presses the key for yes.
+/// Neither is answered by that key, the yes of the bar is not even
+/// offered while the question stands, and once the question is answered
+/// (by a click) the bar rests anew. Fails if the keys reach the question
+/// while the bar stands, or the bar offers its yes beside a question.
+#[gpui::test]
+fn a_yes_for_the_bar_does_not_answer_a_clients_question_that_stands(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.cx.dispatch_action(ToggleIsolation);
+    let mut verdict = ask_the_user(&mut setup, 1, Tool::SendEnter { pane: 1 });
+    let_the_question_be_read(&mut setup);
+
     setup.cx.dispatch_action(ToggleIsolation);
     setup.cx.run_until_parked();
-    press(&mut setup, "lift-keep");
-    assert_eq!(lift_asked(&mut setup), None);
-    assert_eq!(isolated(&mut setup), [2]);
-
-    // The button for yes: not before the bar has stood.
-    setup.cx.dispatch_action(ToggleIsolation);
+    let_the_bar_rest(&mut setup);
+    setup.cx.simulate_keystrokes("ctrl-shift-y");
     setup.cx.run_until_parked();
+
+    // The client's call was not allowed, and the isolation stands.
+    assert_eq!(answered(&mut verdict), None);
+    assert_eq!(isolated(&mut setup), [2]);
+    assert!(lift_asked(&mut setup).is_some());
+    // The bar is there and says to answer the question first; its yes is
+    // not.
+    assert!(setup.cx.debug_bounds("lift").is_some());
+    assert!(setup.cx.debug_bounds("lift-confirm").is_none());
+    let offered = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.lift_is_offered());
+    assert!(!offered);
+
+    // The user refuses the question with a click: now the yes of the bar
+    // is offered, and it has to rest anew.
+    press(&mut setup, "ai-question-refuse");
+    assert_eq!(answered(&mut verdict), Some(false));
     press(&mut setup, "lift-confirm");
     press(&mut setup, "lift-confirm");
     assert_eq!(isolated(&mut setup), [2]);
     let_the_bar_rest(&mut setup);
     press(&mut setup, "lift-confirm");
     assert_eq!(isolated(&mut setup), Vec::<u64>::new());
-    assert_eq!(
-        *events.borrow(),
-        [
-            WorkspaceEvent::Confirmed {
-                pane: PaneId(2),
-                what: Confirmed::IsolationLifted,
-                way: AnswerWay::Click,
-            },
-            WorkspaceEvent::Isolated {
-                pane: PaneId(2),
-                isolated: false
-            },
-        ]
-    );
+}
+
+/// Finding GF-M1, reverse: the bar stands, a client's question stands, the
+/// user presses the key for yes, and the client takes its question back a
+/// moment before. The key lifts nothing. Fails if the keys of the
+/// questions answer the bar once no question stands.
+#[gpui::test]
+fn a_yes_for_a_clients_question_that_was_taken_back_does_not_answer_the_bar(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    let _verdict = ask_the_user(&mut setup, 7, Tool::SendEnter { pane: 1 });
+    let_the_question_be_read(&mut setup);
+    let_the_bar_rest(&mut setup);
+
+    // The client goes; its question leaves the window.
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::Withdraw { id: 7 }, window, cx)
+        });
+    setup.cx.run_until_parked();
+    setup.cx.simulate_keystrokes("ctrl-shift-y");
+    setup.cx.run_until_parked();
+
+    assert_eq!(isolated(&mut setup), [2]);
+    assert!(lift_asked(&mut setup).is_some());
+    // And a click right then does not count either: the questions
+    // changed, so the bar rests anew.
+    press(&mut setup, "lift-confirm");
+    press(&mut setup, "lift-confirm");
+    assert_eq!(isolated(&mut setup), [2]);
+}
+
+/// While the bar stands, a client's question takes no key; it is answered
+/// by a click. Fails if `allow_ai` answers a question while a bar stands.
+#[gpui::test]
+fn a_clients_question_takes_no_key_while_the_bar_stands(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    let mut verdict = ask_the_user(&mut setup, 1, Tool::SendEnter { pane: 1 });
+    let_the_question_be_read(&mut setup);
+
+    setup.cx.simulate_keystrokes("ctrl-shift-y");
+    setup.cx.run_until_parked();
+    assert_eq!(answered(&mut verdict), None);
+
+    // The user leaves the bar as it is: the keys are the question's again.
+    press(&mut setup, "lift-keep");
+    assert_eq!(lift_asked(&mut setup), None);
+    let_the_question_be_read(&mut setup);
+    setup.cx.simulate_keystrokes("ctrl-shift-y");
+    setup.cx.run_until_parked();
+    assert_eq!(answered(&mut verdict), Some(true));
+    assert_eq!(isolated(&mut setup), [2]);
+}
+
+/// The safe answer needs nothing and waits for nothing.
+#[gpui::test]
+fn no_takes_the_bar_away_at_once(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.cx.dispatch_action(ToggleIsolation);
+    let events = told(&mut setup);
+
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    press(&mut setup, "lift-keep");
+
+    assert_eq!(lift_asked(&mut setup), None);
+    assert_eq!(isolated(&mut setup), [2]);
+    assert_eq!(*events.borrow(), []);
 }
 
 /// Fails if `toggle_simple_commands_of` asks the gate to switch on without
@@ -151,12 +248,11 @@ fn one_key_press_does_not_let_simple_commands_run_unasked(cx: &mut TestAppContex
         Some((PaneId(2), Confirmed::SimpleCommandsUnasked))
     );
     let_the_bar_rest(&mut setup);
-    setup.cx.simulate_keystrokes("ctrl-shift-y");
-    setup.cx.run_until_parked();
+    press(&mut setup, "lift-confirm");
     assert_eq!(
         *events.borrow(),
         [
-            confirmed_by_key(2, Confirmed::SimpleCommandsUnasked),
+            confirmed_by_click(2, Confirmed::SimpleCommandsUnasked),
             simple_commands_asked(2, true, PaneSite::Local),
         ]
     );
@@ -173,7 +269,7 @@ fn one_key_press_does_not_let_simple_commands_run_unasked(cx: &mut TestAppContex
 }
 
 /// The bar goes by itself, as a no, and with its pane: no yes waits for a
-/// key press an hour later. Fails if `ask_to_lift` starts no clock.
+/// click an hour later. Fails if `ask_to_lift` starts no clock.
 #[gpui::test]
 fn the_bar_goes_with_its_time_and_with_its_pane(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
@@ -188,7 +284,7 @@ fn the_bar_goes_with_its_time_and_with_its_pane(cx: &mut TestAppContext) {
     setup.cx.run_until_parked();
 
     assert_eq!(lift_asked(&mut setup), None);
-    setup.cx.simulate_keystrokes("ctrl-shift-y");
+    assert!(setup.cx.debug_bounds("lift-confirm").is_none());
     assert_eq!(isolated(&mut setup), [2]);
 
     // Asked again, and the pane closes: the bar goes with it.

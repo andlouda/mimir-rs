@@ -3602,7 +3602,7 @@ fn an_ssh_pane_is_switched_only_while_the_developer_mode_with_ssh_is_on(cx: &mut
     assert_eq!(
         *events.borrow(),
         [
-            confirmed_by_key(3, mimir_core::access::Confirmed::SimpleCommandsUnasked),
+            confirmed_by_click(3, mimir_core::access::Confirmed::SimpleCommandsUnasked),
             simple_commands_asked(3, true, PaneSite::Ssh)
         ]
     );

@@ -15,6 +15,16 @@
 //! clients, and the audit log gets an entry that says how the yes came
 //! ([`WorkspaceEvent::Confirmed`]).
 //!
+//! The bar has its own answer and shares none with the questions of AI
+//! clients (finding GF-M1 of the review of this branch): it is answered by
+//! a press of the pointer on its buttons, never by Ctrl+Shift+Y or
+//! Ctrl+Shift+N. A client keeps a question standing whenever it likes and
+//! takes it back whenever it likes, so a shared key could be made to land
+//! on the other bar. For the same reason the yes is not offered while a
+//! question of a client stands (the bar says to answer that first), the
+//! rest starts anew whenever the questions change, and while this bar
+//! stands the keys of the questions answer nothing.
+//!
 //! Making things stricter stays one press: isolating a pane, and asking
 //! about simple commands again.
 //!
@@ -109,6 +119,11 @@ impl Workspace {
             cx.notify();
             return;
         }
+        // Not while a question of a client stands: one at a time, and that
+        // one first.
+        if !self.questions.is_empty() {
+            return;
+        }
         // A key or a click got here: the user is at this window, whatever
         // the desktop says of it. Where the bar was never drawn in the
         // active window, the first try starts its time.
@@ -148,6 +163,20 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether the yes of the bar is offered: no question of a client
+    /// stands.
+    pub fn lift_is_offered(&self) -> bool {
+        self.lifting.is_some() && self.questions.is_empty()
+    }
+
+    /// The questions of clients changed: what the bar has rested does not
+    /// count any more.
+    pub(super) fn lift_rests_anew(&mut self) {
+        if let Some(lift) = &self.lifting {
+            lift.standing.set(Standing::default());
+        }
+    }
+
     /// Draws the bar anew once its yes counts: until then it is pale.
     fn draw_lift_when_it_counts(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -161,7 +190,8 @@ impl Workspace {
     pub(super) fn lift_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let lift = self.lifting.as_ref()?;
         let now = cx.background_executor().now();
-        if window.is_window_active() {
+        let offered = self.questions.is_empty();
+        if window.is_window_active() && offered {
             let mut standing = lift.standing.get();
             let first = standing.seen(now);
             lift.standing.set(standing);
@@ -169,9 +199,9 @@ impl Workspace {
                 self.draw_lift_when_it_counts(cx);
             }
         }
-        let counts = lift.standing.get().takes_yes(now);
+        let counts = offered && lift.standing.get().takes_yes(now);
         let pane = lift.pane.0;
-        let (text, yes) = match lift.what {
+        let (asks, yes) = match lift.what {
             Confirmed::IsolationLifted => (
                 t!("lift.isolation", pane = pane).into_owned(),
                 t!("lift.isolation_yes").into_owned(),
@@ -198,12 +228,21 @@ impl Workspace {
             MouseButton::Left,
             cx.listener(|this, _, _, cx| this.answer_lift(false, AnswerWay::Click, cx)),
         );
-        let confirm = button("lift-confirm", yes)
-            .when(!counts, |button| button.opacity(0.5))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.answer_lift(true, AnswerWay::Click, cx)),
-            );
+        // While a question of a client stands the yes is not there at
+        // all, and the bar says why.
+        let confirm = offered.then(|| {
+            button("lift-confirm", yes)
+                .when(!counts, |button| button.opacity(0.5))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.answer_lift(true, AnswerWay::Click, cx)),
+                )
+        });
+        let text = if offered {
+            format!("{asks} {}", t!("lift.by_click"))
+        } else {
+            format!("{asks} {}", t!("lift.question_first"))
+        };
         Some(
             div()
                 .debug_selector(|| "lift".into())
@@ -222,7 +261,7 @@ impl Workspace {
                 .line_height(theme::m(theme::PROSE_LINE))
                 .child(div().flex_1().min_w_0().child(text))
                 .child(keep)
-                .child(confirm),
+                .children(confirm),
         )
     }
 }
