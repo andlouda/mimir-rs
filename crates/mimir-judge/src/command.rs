@@ -2650,7 +2650,7 @@ fn leads_to_user_directory(word: &str, before: &str) -> bool {
         return !last.is_empty();
     }
     is_user_directory(last)
-        && (!above.is_empty() || word.contains('$') || matches!(before, "cd" | "pushd"))
+        && (!above.is_empty() || word.contains('$') || matches!(before, "cd" | "pushd" | "chdir"))
 }
 
 /// Whether a relative path begins in a directory of Mimir's.

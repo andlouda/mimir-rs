@@ -247,7 +247,7 @@ def rl(ws):
     for x in ws:
         C = x.rstrip("/").split("/")
         z = C[-1]
-        d = d or (C[-2:-1] == ["user"] and z.isdigit()) or ((z.strip("${}") in U or ug(z.strip("${}"))) and (len(C) > 1 or "$" in x or b in ("cd", "pushd")))
+        d = d or (C[-2:-1] == ["user"] and z.isdigit()) or ((z.strip("${}") in U or ug(z.strip("${}"))) and (len(C) > 1 or "$" in x or b in ("cd", "pushd", "chdir")))
         m = m or dn(re.sub(r"\A(?:\./)+", "", x).split("/")[0], O)
         b = x
     return d and m
@@ -403,7 +403,7 @@ def bs():
         elif st[0] and not x[:1] == "-":
             st[0] = False
             en(x)
-        elif x.split("/")[-1] in ("cd", "pushd"):
+        elif x.split("/")[-1] in ("cd", "pushd", "chdir"):
             st[0] = True
         elif x == "-C" or x in DO:
             st[1] = True
@@ -798,6 +798,365 @@ def rs(w, it=False):
                 else:
                     break
     return R[0]
+KS = ("{", "}", "\x21", "if", "then", "else", "elif", "do", "while", "until", "coproc")
+AS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
+PC = "[A-Za-z0-9_.+:,@-]"
+PN = re.compile(r"\x22\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})((?:/" + PC + r"+)+)\x22\Z")
+PQ = re.compile("\x27((?:" + PC + "|/)*)\x27|\x22((?:" + PC + "|/)*)\x22")
+PP = re.compile("~?(?:" + PC + r"|/)+\Z")
+PT = {"time": ("pavq", "fo", "portability append verbose quiet", "format output", 0, ""), "exec": ("cl", "a", "", "", 0, ""), "command": ("p", "", "", "", 0, "vV"), "builtin": ("", "", "", "", 0, ""), "nohup": ("", "", "", "", 0, ""), "env": ("i0v", "uC", "ignore-environment null debug list-signal-handling block-signal default-signal ignore-signal", "unset chdir", 0, ""), "xargs": ("0rtpxo", "adEILnPs", "null no-run-if-empty verbose interactive exit open-tty show-limits eof replace max-lines", "arg-file delimiter max-args max-procs max-chars process-slot-var", 0, ""), "sudo": ("AbEHiKknPSsBN", "CDghpRrTtUu", "askpass background preserve-env set-home login remove-timestamp reset-timestamp non-interactive preserve-groups stdin shell bell no-update", "close-from chdir group host prompt chroot role command-timeout type other-user user", 0, "elVv"), "doas": ("Lns", "aCu", "", "", 0, ""), "nice": ("0123456789", "n", "", "adjustment", 0, ""), "timeout": ("v", "ks", "foreground preserve-status verbose", "kill-after signal", 1, ""), "stdbuf": ("", "ioe", "", "input output error", 0, ""), "setsid": ("cfw", "", "ctty fork wait", "", 0, "")}
+RO2 = re.compile(r"&>>?|<<<|<<-?|<>|<&|>>|>&|>\||[<>]")
+HW = re.compile(r"[ \t]*((?:[^\s;|&<>()\x27\x22\\]|\\.|\x27[^\x27]*\x27|\x22[^\x22]*\x22)*)")
+def me(s, i, a="("):
+    b = ")" if a == "(" else "}"
+    d = 0
+    n = len(s)
+    while i < n:
+        x = s[i]
+        if x == "\\":
+            i += 2
+            continue
+        if x == "\x27":
+            j = s.find(x, i + 1)
+            i = n if j < 0 else j + 1
+            continue
+        if x == "\x22":
+            i += 1
+            while i < n and not s[i] == x:
+                i += 2 if s[i] == "\\" else 1
+        elif x == a:
+            d += 1
+        elif x == b:
+            d -= 1
+            if not d:
+                return i + 1
+        i += 1
+    return n
+def ar(s, i):
+    j = me(s, i + 1)
+    if not (s[i:i + 3] == "$((" and s[j - 2:j] == "))" and j - 2 >= i + 3):
+        return None
+    d = 0
+    for x in s[i + 3:j - 2]:
+        d += (x == "(") - (x == ")")
+        if d < 0:
+            return None
+    return j
+def ns(s, N):
+    i = 0
+    n = len(s)
+    while i < n:
+        x = s[i]
+        if x == "\\":
+            i += 2
+        elif x == "`":
+            j = i + 1
+            while j < n and not s[j] == x:
+                j += 2 if s[j] == "\\" else 1
+            N.append(s[i + 1:j])
+            i = j + 1
+        elif x == "$" and s[i + 1:i + 2] == "(":
+            j = ar(s, i)
+            if j is None:
+                j = me(s, i + 1)
+                N.append(s[i + 2:j - 1] if s[j - 1:j] == ")" else s[i + 2:j])
+            else:
+                ns(s[i + 3:j - 2], N)
+            i = j
+        else:
+            i += 1
+def sx(s):
+    C = []
+    N = []
+    H = []
+    v = {"w": [], "t": "", "r": "", "h": False, "g": False, "p": False}
+    def ew():
+        if v["h"]:
+            v["g"] or v["w"].append((v["t"], v["r"]))
+            v["g"] = False
+        v["t"] = v["r"] = ""
+        v["h"] = False
+    def ec(k, e):
+        ew()
+        v["g"] = False
+        if v["w"]:
+            C.append([v["w"], v["p"], k, e])
+        v["w"] = []
+        v["p"] = False
+    def ad(a, b):
+        v["t"] += a
+        v["r"] += b
+        v["h"] = True
+    dp = 0
+    i = 0
+    n = len(s)
+    while i < n:
+        x = s[i]
+        y = s[i + 1:i + 2]
+        if x == "\x27":
+            j = s.find(x, i + 1)
+            j = n if j < 0 else j
+            ad(s[i + 1:j], s[i:j + 1])
+            i = j + 1
+        elif x == "\x22":
+            j = i + 1
+            u = ""
+            while j < n and not s[j] == x:
+                if s[j] == "\\" and j + 1 < n:
+                    if s[j + 1] in "$`\x22\\":
+                        u += s[j + 1]
+                    elif not s[j + 1] == "\n":
+                        u += s[j:j + 2]
+                    j += 2
+                elif s[j] == "$" and s[j + 1:j + 2] == "(":
+                    k = me(s, j + 1)
+                    u += s[j:k]
+                    j = k
+                else:
+                    u += s[j]
+                    j += 1
+            ns(s[i + 1:j], N)
+            ad(u, s[i:j + 1])
+            i = j + 1
+        elif x == "\\":
+            if y == "\n":
+                i += 2
+            else:
+                ad(y, s[i:i + 2])
+                i += 2
+        elif x == "$" and y == "\x27":
+            j = i + 2
+            while j < n and not s[j] == y:
+                j += 2 if s[j] == "\\" else 1
+            ad(s[i + 2:j], s[i:j + 1])
+            i = j + 1
+        elif x == "$" and y in ("(", "{"):
+            j = me(s, i + 1, y)
+            ns(s[i:j] if y == "(" else s[i + 2:j], N)
+            ad(s[i:j], s[i:j])
+            i = j
+        elif x == "`":
+            j = i + 1
+            while j < n and not s[j] == x:
+                j += 2 if s[j] == "\\" else 1
+            N.append(s[i + 1:j])
+            ad(s[i:j + 1], s[i:j + 1])
+            i = j + 1
+        elif x in "<>" and y == "(":
+            j = me(s, i + 1)
+            N.append(s[i + 2:j - 1] if s[j - 1:j] == ")" else s[i + 2:j])
+            ad(s[i:j], s[i:j])
+            i = j
+        elif x in "<>" or (x == "&" and y == ">"):
+            if v["h"] and re.match(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})\Z", v["r"]):
+                v["h"] = False
+            ew()
+            m = RO2.match(s, i)
+            i = m.end()
+            if m.group(0) in ("<<", "<<-"):
+                k = HW.match(s, i)
+                i = k.end()
+                H.append((dq(k.group(1)), m.group(0) == "<<-", not dq(k.group(1)) == k.group(1)))
+            else:
+                v["g"] = True
+        elif x == "#" and not v["h"]:
+            j = s.find("\n", i)
+            i = n if j < 0 else j
+        elif x in " \t":
+            ew()
+            i += 1
+        elif x in "\n\r;":
+            ec(0, x)
+            i += 1
+            if x == "\n":
+                for d, st, q in H:
+                    b = i
+                    while i < n:
+                        j = s.find("\n", i)
+                        j = n if j < 0 else j
+                        l = s[i:j]
+                        i = min(j + 1, n)
+                        if (l.lstrip("\t") if st else l) == d:
+                            break
+                    q or ns(s[b:i], N)
+                del H[:]
+        elif x == "&":
+            ec(0, x)
+            i += 2 if y == "&" else 1
+        elif x == "|":
+            ec(0, "" if y == "|" else x)
+            v["p"] = not y == "|"
+            i += 2 if y in ("|", "&") else 1
+        elif x == "(":
+            if v["h"] and v["r"][-1:] == "=":
+                j = me(s, i)
+                ns(s[i:j], N)
+                ad(s[i:j], s[i:j])
+                i = j
+            else:
+                ec(0, x)
+                dp += 1
+                i += 1
+        elif x == ")":
+            if dp:
+                ec(0, x)
+                dp -= 1
+            else:
+                ec(1, x)
+                k = len(C) - 1
+                while k >= 0 and (C[k][2] or C[k][3] == "|"):
+                    C[k][2] = 1
+                    k -= 1
+            i += 1
+        else:
+            ad(x, x)
+            i += 1
+    ec(0, "")
+    return C, N
+def pw(r):
+    if r in ("[", "[[", "$"):
+        return r
+    m = PN.match(r)
+    if m:
+        return m.group(1)
+    t = PQ.sub(lambda m: m.group(1) or m.group(2) or "", r)
+    return t if PP.match(t) else None
+def po(W, i, p):
+    f, v, lf, lv, k, z = PT[p]
+    lf = lf.split()
+    lv = lv.split()
+    n = len(W)
+    j = i + 1
+    while j < n:
+        x = W[j][0]
+        if x == "--":
+            j += 1
+            break
+        if p == "env" and x == "-":
+            j += 1
+            continue
+        if x[:2] == "--":
+            a, q, b = x[2:].partition("=")
+            if p == "env" and "split-string".startswith(a):
+                return " ".join(([b] if q else []) + [y[0] for y in W[j + 1:]])
+            m = [a] if a in lf + lv else [y for y in lf + lv if y.startswith(a)]
+            if not len(m) == 1:
+                return -2
+            j += 1 if q or m[0] in lf else 2
+        elif x[:1] == "-" and len(x) > 1:
+            g = 1
+            for c, y in enumerate(x[1:]):
+                if p == "xargs" and y in "eil":
+                    break
+                if y in z:
+                    return -1
+                if p == "env" and y == "S":
+                    return " ".join(([x[c + 2:]] if x[c + 2:] else []) + [u[0] for u in W[j + 1:]])
+                if y in v:
+                    g = 1 if x[c + 2:] else 2
+                    break
+                if y not in f:
+                    return -2
+            j += g
+        else:
+            break
+    while p in ("env", "sudo") and j < n and AS.match(W[j][0]):
+        j += 1
+    j += k
+    return j if j < n else -1
+def wk(W, i, X):
+    n = len(W)
+    while i < n:
+        X["s"] += 1
+        if X["s"] > 64:
+            X["u"] = True
+            return
+        while i < n and (W[i][1] in KS or AS.match(W[i][1])):
+            i += 1
+        if i >= n:
+            return
+        p = pw(W[i][1])
+        if p is None:
+            X["u"] = True
+            return
+        p = bn(p)
+        X["p"].append(i)
+        a = [x[0] for x in W[i + 1:]]
+        if p in PT:
+            j = po(W, i, p)
+            if type(j) is str:
+                X["n"].append(j)
+                return
+            if j < 0:
+                X["u"] = X["u"] or j == -2
+                return
+            i = j
+        elif p in ("busybox", "toybox") and a and not a[0][:1] == "-":
+            i += 1
+        elif p == "eval":
+            X["n"].append(" ".join(a))
+            return
+        elif p in E or p == "su":
+            c = False
+            j = 0
+            while j < len(a):
+                x = a[j]
+                j += 1
+                if c and x in ("-o", "+o", "-O", "+O"):
+                    j += 1
+                elif c and not (x[:1] in ("-", "+") and len(x) > 1):
+                    X["n"].append(x)
+                    return
+                elif re.match(r"-[A-Za-z]*c[A-Za-z]*\Z", x) or (p == "su" and x == "--command"):
+                    c = True
+                elif p == "su" and x[:10] == "--command=":
+                    X["n"].append(x[10:])
+                    return
+            return
+        elif p == "find":
+            for j in range(len(a) - 1):
+                if a[j] in ("-exec", "-execdir", "-ok", "-okdir"):
+                    wk(W, i + j + 2, X)
+            return
+        elif p in Q and p not in S and not p == "slogin":
+            k = int(p in QV)
+            o = False
+            for j in range(i + 1, n):
+                x = W[j][0]
+                if x[:1] == "-":
+                    o = True
+                elif o or x[:1] in N:
+                    o = False
+                    wk(W, j, X)
+                elif k:
+                    k -= 1
+                else:
+                    wk(W, j, X)
+                    break
+            return
+        else:
+            return
+def sj(s, X, d=0):
+    if d > 6:
+        X["u"] = True
+        return
+    C, M = sx(s)
+    for w, pi, k, e in C:
+        if k:
+            continue
+        Y = {"s": 0, "u": False, "p": [], "n": M}
+        wk(w, 0, Y)
+        X["u"] = X["u"] or Y["u"]
+        T = [x[0] for x in w]
+        if B and any(nb(r, T, j) for j in Y["p"] for r in B):
+            X["b"] = True
+    X["c"] += len(M) + len(C)
+    if X["c"] > 4096:
+        X["u"] = True
+        return
+    for z in M:
+        sj(z, X, d + 1)
+RX = re.compile("(?:(?<\x21[^\\s;|&()])[0-9]+)?(?<\x21[<>])(?:&>>?|>>?[&|]?|<>?&?)(?\x21[<>(])[ \\t]*[^\\s;|&<>()`$\x7b\x7d\x21]*")
 def lb(v):
     f = set()
     for u in (v, jn(v)):

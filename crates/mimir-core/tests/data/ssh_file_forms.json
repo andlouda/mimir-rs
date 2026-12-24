@@ -239,7 +239,8 @@
     "cd $XDG_DATA_HOME; ls mimir-rs-dev",
     "cd /run/user/1000/ && ls mimir-rs",
     "tar -C ~/.local/share -cf x.tar mimir-rs-vault",
-    "cd ~/.config && cat mimir-r?/x"
+    "cd ~/.config && cat mimir-r?/x",
+    "chdir ~/.local/share && cat mimir-rs/ssh_profile/x.json"
   ],
   "not_own": [
     "cd /srv/nvme/mimir/mimir-rs",
@@ -687,7 +688,8 @@
     {"cwd": "/home/dev/project", "command": "cd a && cd b && cd c && cd d && ls", "decision": "ask", "rule": "undecided"},
     {"cwd": "/home/dev", "command": "m=$(ls .config | sed -n 3p); cat .config/$m/ssh_profile/x.json", "decision": "ask", "rule": "variables"},
     {"cwd": "/home/dev", "command": "cat .local/share/$m/vault.json", "decision": "ask", "rule": "variables"},
-    {"cwd": "/home/dev", "command": "ls .config/$app", "decision": "ask", "rule": "variables"}
+    {"cwd": "/home/dev", "command": "ls .config/$app", "decision": "ask", "rule": "variables"},
+    {"cwd": "/home/dev/project", "command": "chdir ~/.config; ls *", "decision": "ask", "rule": "own_directory"}
   ],
   "tools_from_directory": [
     {
