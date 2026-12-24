@@ -76,6 +76,8 @@ closed_codes! {
         /// Whether a Mimir runs cannot be told.
         CannotTellRunning = "cannot_tell_running",
         StillRunning = "still_running",
+        /// Mimir's own tmux server runs, with the programs of its panes.
+        TmuxServerRuns = "tmux_server_runs",
         /// A directory below the data is on another file system.
         OtherFileSystem = "other_file_system",
         TooDeep = "too_deep",

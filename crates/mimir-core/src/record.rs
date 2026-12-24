@@ -2707,6 +2707,12 @@ struct LevelValue {
 /// The level of the record for the panes on this machine, as the store
 /// holds it: the newest live entry of [`LEVEL_KIND`], what was done
 /// ([`RecordLevel::Actions`]) where there is none or it cannot be read.
+///
+/// The store alone, with no look at a seal: what holds where there is no
+/// vault. The core does not decide by this any more (finding SF-3 of the
+/// audit of 25 December 2026): it reads the level with its seal
+/// (`crate::record_level::standing_in`) and keeps the user's choice with
+/// one (`crate::record_level::save`).
 pub fn local_level_in(store: &crate::store::Store) -> RecordLevel {
     let Ok(listing) = store.list::<LevelValue>(LEVEL_KIND) else {
         return RecordLevel::default();

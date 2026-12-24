@@ -21,6 +21,8 @@
 mod change;
 mod data;
 #[cfg(test)]
+mod data_tests;
+#[cfg(test)]
 mod installer_tests;
 mod message;
 mod site;

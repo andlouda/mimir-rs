@@ -232,6 +232,10 @@ fn uninstall(
     } else {
         None
     };
+    // Said before anything goes, and before the question about the data:
+    // some of it is removed with Mimir, on its page Hooks, and cannot be
+    // once the program or its profiles are gone.
+    say_what_stays(layout);
     let removed = installer::uninstall(layout, force);
     let nothing = matches!(&removed.result, Err(problem) if problem.code == Code::NothingInstalled);
     if nothing {
@@ -265,6 +269,34 @@ fn uninstall(
         None => say(&t!("install.data_stays")),
     }
     true
+}
+
+/// What no uninstall removes, each with how to remove it (finding SF-4 of
+/// the audit of 25 December 2026: none of it was named anywhere). The same
+/// list stands in `docs/INSTALL.md`, "Was bleibt".
+fn say_what_stays(layout: &Layout) {
+    let mimir = Instance::PRODUCTION;
+    let claude = layout.home.join(".claude").join("settings.json");
+    say(&t!("install.stays_title"));
+    say(&t!("install.stays_tmux", server = mimir.tmux_server()));
+    say(&t!(
+        "install.stays_claude",
+        file = claude.display(),
+        suffix = mimir_core::claude_hooks::BACKUP_SUFFIX
+    ));
+    say(&t!(
+        "install.stays_hosts",
+        directory = mimir.host_directory(),
+        uploads = mimir.host_upload_directory(),
+        server = mimir.tmux_server(),
+        suffix = mimir_core::claude_hooks::BACKUP_SUFFIX
+    ));
+    say(&t!(
+        "install.stays_keyring",
+        application = mimir.keyring_application()
+    ));
+    say(&t!("install.stays_runtime", directory = mimir.directory()));
+    say(&t!("install.stays_instances"));
 }
 
 /// Asks at the terminal for the one word that removes Mimir's data. `None`

@@ -340,13 +340,7 @@ pub fn vault_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> 
 /// Where tmux puts the socket of Mimir's own server (`tmux -L mimir`) for
 /// the user with this number.
 pub fn tmux_socket(variable: impl Fn(&str) -> Option<String>, user: u32) -> PathBuf {
-    let directory = variable("TMUX_TMPDIR")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    directory
-        .join(format!("tmux-{user}"))
-        .join(mimir_core::instance::current().tmux_server())
+    mimir_core::instance::current().tmux_socket(variable, user)
 }
 
 /// What the machine offers for drawing.

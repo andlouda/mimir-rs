@@ -1719,6 +1719,13 @@ Die Stufe der Aufzeichnung für die Panes dieses Rechners ist ein Eintrag (Art `
 - **Die Seite Hooks sagt es.** Nennt der neueste Eintrag im Speicher eine andere Stufe als die geltende, steht unter der Gruppe der drei Stufen, welche Stufe die Datei nennt, dass sie kein lesbares Siegel trägt und nicht befolgt wird, und was der Nutzer tun kann (Tresor öffnen; die Stufe noch einmal wählen). `RecordStatus::local_stored` trägt diese Stufe.
 - **Übergang:** Wer vor diesem Stand "aus" oder "mit Prompts" gewählt hat, hat einen Eintrag ohne Siegel. Mit Tresor gilt für ihn "Was getan wurde", bis er die Stufe einmal neu wählt; die Seite sagt das. Ohne Tresor ändert sich nichts.
 
+## Deinstallation mit Daten: der eigene tmux-Server zählt als laufendes Mimir
+
+(Nachtrag vom 25. Dezember 2026, Befund SF-4 der Prüfung `store-files`; ergänzt "Installation je Nutzer".)
+
+- **Der eigene tmux-Server ist ein Mimir, das läuft.** `--uninstall --with-data` fragte bisher nur die Sperre des Laufs und die Sockets im Laufzeitverzeichnis ab. Der tmux-Server hält die Sperre nicht, und sein Socket liegt unter `$TMUX_TMPDIR` oder `/tmp`; nach "Mimir ist zu" arbeiteten Agenten in ihm weiter, während ihre Einträge, der Tresor und die Aufzeichnung gelöscht wurden. Jetzt fragt die Deinstallation den Kernel (`/proc/net/unix`) auch nach genau diesem Socket (der eine Ort dafür: `Instance::tmux_socket`), vor der Frage und noch einmal unmittelbar vor dem Löschen, und lehnt ab (`tmux_server_runs`) mit dem Socket und der Zeile, die ihn beendet. Die Datei eines beendeten Servers zählt nicht: Der Kernel listet nur Sockets, an denen jemand lauscht.
+- **Was bleibt, steht da.** Vor jeder Deinstallation nennt das Programm, was es nicht entfernt und wie man es entfernt: den tmux-Server, Mimirs Einträge in `~/.claude/settings.json` und deren Kopie von vorher, auf Hosts `~/.mimir-rs`, die Hooks dort, eingefügte Bilder und tmux-Sitzungen `mimir-…`, die Einträge im Schlüsselbund, leere Laufzeitverzeichnisse und die Daten benannter Instanzen. Dieselbe Liste steht in `docs/INSTALL.md`, "Was bleibt".
+
 ## Annahmen und offene Punkte
 
 **Annahmen, die du nicht ausdrücklich bestätigt hast:**

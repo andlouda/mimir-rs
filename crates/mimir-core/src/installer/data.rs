@@ -10,6 +10,15 @@
 //! (`docs/SPEC.md`, "Zwei Mimir nebeneinander"), and an SSH connection may
 //! outlive its Mimir: both have sockets in the runtime directory, and the
 //! kernel lists those, also of a program that lets nobody look at it.
+//!
+//! Mimir's own tmux server is a Mimir that runs as well (finding SF-4 of
+//! the audit of 25 December 2026). Keeping the programs of the panes in it
+//! when the window closes is the default, so after "Mimir is closed" agents
+//! go on working in a server that holds no run lock and whose socket is
+//! not in the runtime directory. Deleting the data under it left them with
+//! hooks that point at nothing and sessions no window shows any more. Its
+//! socket is asked of the kernel like the others, by the path tmux gives
+//! it ([`Instance::tmux_socket`]).
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -33,6 +42,8 @@ pub struct Data {
     state: PathBuf,
     /// Where the sockets of a running Mimir are.
     runtime: PathBuf,
+    /// The socket of Mimir's own tmux server, while one runs.
+    tmux_socket: PathBuf,
     /// What there is to remove. The state comes last: the lock is in it.
     pub directories: Vec<PathBuf>,
 }
@@ -55,6 +66,24 @@ pub(super) fn names_a_socket_below(list: &[u8], directory: &Path) -> bool {
         // The path is the last of its columns and may hold blanks itself.
         line.split_once(" /")
             .is_some_and(|(_, path)| Path::new("/").join(path).starts_with(directory))
+    })
+}
+
+/// Whether a list of sockets as the kernel writes it names exactly this
+/// one, by the path it was asked for or by the one its directory really
+/// has (tmux binds below the resolved directory).
+pub(super) fn names_this_socket(list: &[u8], socket: &Path) -> bool {
+    let real = socket
+        .parent()
+        .and_then(|directory| std::fs::canonicalize(directory).ok())
+        .zip(socket.file_name())
+        .map(|(directory, name)| directory.join(name));
+    let list = String::from_utf8_lossy(list);
+    list.lines().any(|line| {
+        line.split_once(" /").is_some_and(|(_, path)| {
+            let listed = Path::new("/").join(path);
+            listed == socket || real.as_deref() == Some(listed.as_path())
+        })
     })
 }
 
@@ -97,10 +126,12 @@ impl Data {
                 directories.push(place);
             }
         }
+        let user = rustix::process::getuid().as_raw();
         Ok(Self {
             layout: layout.clone(),
             state,
             runtime,
+            tmux_socket: mimir.tmux_socket(&variable, user),
             directories,
         })
     }
@@ -131,7 +162,15 @@ impl Data {
         if names_a_socket_below(&list, &self.runtime) {
             return Err(Message::of(Code::StillRunning));
         }
+        if names_this_socket(&list, &self.tmux_socket) {
+            return Err(Message::about(Code::TmuxServerRuns, &self.tmux_socket));
+        }
         Ok(())
+    }
+
+    /// The socket of Mimir's own tmux server, where one would listen.
+    pub fn tmux_socket(&self) -> &Path {
+        &self.tmux_socket
     }
 
     /// Removes all of it. To be asked again whether a Mimir runs, because
