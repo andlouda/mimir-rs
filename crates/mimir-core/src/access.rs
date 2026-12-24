@@ -2362,7 +2362,7 @@ impl Gate {
         let (held, profile) = {
             let state = self.state();
             // Also where nothing kept can be read of it (`place`).
-            if state.isolated.contains(&pane) || state.lacking.hides(pane) {
+            if state.isolated.contains(&pane) || state.lacks(pane) {
                 return true;
             }
             (
@@ -2440,10 +2440,7 @@ impl Gate {
     fn hidden_panes(&self) -> place::Hidden {
         let (mut hidden, profiles) = {
             let state = self.state();
-            (
-                place::Hidden::of(state.isolated.clone(), &state.lacking),
-                state.pane_profiles.clone(),
-            )
+            (state.hidden(), state.pane_profiles.clone())
         };
         hidden.extend(self.withheld_panes());
         if !profiles.is_empty() {
@@ -2578,7 +2575,7 @@ impl Gate {
         // A session that is known says itself where it runs.
         let site = session.as_ref().map_or(site, PaneSession::site);
         let may = !state.isolated.contains(&pane)
-            && !state.lacking.hides(pane)
+            && !state.lacks(pane)
             && !withheld.contains(&pane)
             && !state.closed.contains(&pane)
             && (site == PaneSite::Local || ssh_free);
@@ -3258,7 +3255,7 @@ impl Gate {
         withheld: &BTreeSet<u64>,
     ) -> bool {
         !state.isolated.contains(&pane)
-            && !state.lacking.hides(pane)
+            && !state.lacks(pane)
             && !withheld.contains(&pane)
             && !state.takes_simple(pane)
             && (site == PaneSite::Local || ssh_free)
@@ -5026,7 +5023,7 @@ impl Gate {
         let mut state = self.state();
         // Looked at again under the lock that isolating takes as well.
         let now = state.isolations.get(&pane).copied().unwrap_or(0);
-        let hidden = state.isolated.contains(&pane) || state.lacking.hides(pane);
+        let hidden = state.isolated.contains(&pane) || state.lacks(pane);
         if now == isolations && !hidden {
             state.pane_allowed.insert(Permitted {
                 pane,

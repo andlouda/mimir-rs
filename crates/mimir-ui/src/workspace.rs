@@ -1035,6 +1035,13 @@ pub struct Workspace {
     /// left from a session of the same name that is gone: it is removed,
     /// not taken over.
     new_sessions: HashSet<String>,
+    /// Every session of this machine that this run made, for as long as
+    /// it runs (`standing`): any other one is from before this run.
+    made_here: HashSet<String>,
+    /// The sessions the list of the last run names, where this run keeps
+    /// one (`standing`): a session from before that it does not name
+    /// begins isolated.
+    named_sessions: Option<std::collections::BTreeSet<String>>,
     /// The field in which the user names a pane, while it is open.
     naming: Option<Naming>,
     /// The folders of the sidebar, in their order. Kept in the store where
@@ -1267,6 +1274,8 @@ impl Workspace {
             names: HashMap::new(),
             pane_names: None,
             new_sessions: HashSet::new(),
+            made_here: HashSet::new(),
+            named_sessions: None,
             naming: None,
             folders: Vec::new(),
             pane_folder: HashMap::new(),
@@ -2432,6 +2441,11 @@ impl Workspace {
     /// nothing into it: the user is told so, and what to do (docs/SPEC.md,
     /// "Kein gemeinsamer Verlauf der Shell").
     pub(super) fn isolate_by_user(&mut self, pane: PaneId, isolated: bool, cx: &mut Context<Self>) {
+        // While the data directory does not open, only a pane this run
+        // made is let go (`standing`, finding SO-2).
+        if !isolated && self.refuses_to_let_go(pane, cx) {
+            return;
+        }
         // What the user decides is no longer provisional.
         self.unclaimed.remove(&pane);
         if isolated {
@@ -3159,6 +3173,7 @@ impl Workspace {
             // Nothing that is kept for a session of this name is this
             // session's.
             self.new_sessions.insert(name.clone());
+            self.made_here.insert(name.clone());
             name
         });
         self.request_pane(placement, session, opened, window, cx);
@@ -3253,8 +3268,15 @@ impl Workspace {
         // entry, and one a seal keeps isolated is isolated, before anybody
         // can ask for it.
         self.session_shown(pane, &name, cx);
+        // A session from before this run that nothing kept names: nothing
+        // says that it was not isolated (`standing`, finding SO-1).
+        let unnamed = self.is_unnamed_from_before(&name);
         self.sessions.insert(pane, name);
         if was_isolated {
+            self.set_isolated(pane, true, cx);
+        }
+        if unnamed {
+            self.was_isolated.insert(pane);
             self.set_isolated(pane, true, cx);
         }
         self.session_known(pane, cx);

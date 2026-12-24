@@ -249,6 +249,14 @@ pub fn isolate_all(kept: &mut Kept) {
     isolate_also(kept, names);
 }
 
+/// Every session of this machine that what the last run kept names, in
+/// its arrangement or as isolated: a session from before the run that is
+/// not among them (and has no entry either) was kept by nobody, and its
+/// pane begins isolated (`Workspace::sessions_named_by_the_list`).
+pub fn named_sessions(kept: &Kept) -> BTreeSet<String> {
+    kept.layout.as_ref().map(sessions_of).unwrap_or_default()
+}
+
 /// Every session a layout names: in its tree, minimised or isolated.
 fn sessions_of(layout: &Layout) -> BTreeSet<String> {
     let mut names = BTreeSet::new();

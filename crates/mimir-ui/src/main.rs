@@ -658,6 +658,14 @@ fn main() -> ExitCode {
             None => session_list::isolate_all(&mut kept),
         }
     }
+    // The sessions that list names, whatever it says of each, with those
+    // that have an entry: a session from before this run that is not among
+    // them begins isolated (finding SO-1). Only where a list is kept.
+    let named_sessions = keep_at.is_some().then(|| {
+        let mut named = session_list::named_sessions(&kept);
+        named.extend(held_sessions.keys().cloned());
+        named
+    });
     if let Some(error) = &refused {
         notices.push(t!("notice.layout_invalid", reason = error.to_string()).into_owned());
     }
@@ -737,6 +745,7 @@ fn main() -> ExitCode {
         held_sessions,
         isolated_by_seal,
         data_unusable,
+        named_sessions,
         kept,
         pane_names,
         hooks_setup,
@@ -837,6 +846,8 @@ struct Start {
     /// The data directory does not open: what the window says about it for
     /// as long as it runs (`mimir_ui::data_notice`).
     data_unusable: Option<String>,
+    /// The sessions the kept list names, where this run keeps one.
+    named_sessions: Option<std::collections::BTreeSet<String>>,
     /// Where the names of panes are kept, if anywhere.
     pane_names: Option<PaneNames>,
     /// What the page "Hooks" works with.
@@ -1130,6 +1141,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         held_sessions,
         isolated_by_seal,
         data_unusable,
+        named_sessions,
         pane_names,
         hooks_setup,
         pane_folders,
@@ -1358,6 +1370,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 // Before the first pane as well: each begins isolated.
                 if let Some(notice) = data_unusable {
                     workspace.stand_on_unusable_data(notice, cx);
+                }
+                if let Some(named) = named_sessions {
+                    workspace.sessions_named_by_the_list(named);
                 }
                 if let Some(layout) = restored {
                     workspace.restore_layout(layout, cx);

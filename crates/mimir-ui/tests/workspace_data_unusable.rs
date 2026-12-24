@@ -12,10 +12,13 @@ include!("support/workspace.rs");
 const SAID: &str = "the data directory cannot be used";
 
 /// Fails where `add_pane` does not isolate a pane while the standing
-/// notice is set (remove the block that reads `data_unusable` there), or
-/// where the pane is let go once the core says whose it is.
+/// notice is set (remove the block that reads `data_unusable` there), and,
+/// since finding SO-2 of the review of 25 December 2026, where the toggle
+/// lets a pane go that this run did not make (remove the call of
+/// `refuses_to_let_go` in `isolate_by_user`): such a pane may be the one
+/// whose isolation was sealed.
 #[gpui::test]
-fn every_pane_begins_isolated_and_the_user_ends_it_pane_by_pane(cx: &mut TestAppContext) {
+fn every_pane_begins_isolated_and_one_from_before_the_run_stays_so(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     setup.workspace.update(setup.cx, |workspace, cx| {
         workspace.stand_on_unusable_data(SAID.to_owned(), cx);
@@ -30,11 +33,69 @@ fn every_pane_begins_isolated_and_the_user_ends_it_pane_by_pane(cx: &mut TestApp
     setup.workspace.read_with(setup.cx, |workspace, _| {
         assert!(workspace.is_isolation_kept(PaneId(3), true));
     });
-    // The user's word ends it, for that pane.
+    // The user's toggle does not end it: this run did not make the pane.
     choose_in_sidebar(&mut setup, SidebarEvent::PaneChosen(PaneId(3)));
     setup.cx.dispatch_action(ToggleIsolation);
     setup.cx.run_until_parked();
+    assert_eq!(isolated(&mut setup), [3]);
+    let said = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.notice().map(str::to_owned));
+    let expected = mimir_ui::text("notice.data_unusable_no_lift", "en").replace("%{pane}", "3");
+    assert_eq!(said, Some(expected));
+}
+
+/// A pane this run made, in a session of its own, is the user's to let go.
+/// Fails where `refuses_to_let_go` refuses every pane.
+#[gpui::test]
+fn a_pane_this_run_made_can_be_let_go(cx: &mut TestAppContext) {
+    // No session from before: the first pane is in a new one.
+    let mut setup = open_with_sessions(cx, &[], false);
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.stand_on_unusable_data(SAID.to_owned(), cx);
+    });
+    setup.announce(1);
+    assert_eq!(isolated(&mut setup), [1], "it begins isolated like every pane");
+    choose_in_sidebar(&mut setup, SidebarEvent::PaneChosen(PaneId(1)));
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
     assert!(isolated(&mut setup).is_empty());
+}
+
+/// Finding SO-1: a session made while the data directory could not be used
+/// has no entry; after the mend it was attached as an ordinary pane, with
+/// all it had shown while "isolated". Fails where `in_session_here` does
+/// not isolate a session from before the run that the kept list does not
+/// name (remove the `unnamed` block there).
+#[gpui::test]
+fn a_session_from_before_the_run_that_nothing_kept_names_begins_isolated(
+    cx: &mut TestAppContext,
+) {
+    cx.update(workspace::init);
+    let core = Rc::new(FakeCore::default());
+    let client: Rc<dyn CoreClient> = core.clone();
+    let sessions = vec!["pane-1".to_owned(), "pane-2".to_owned()];
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::new(client, FirstPanes::Sessions(sessions), window, cx);
+        // What the last run kept names the first of them only.
+        workspace.sessions_named_by_the_list(["pane-1".to_owned()].into_iter().collect());
+        workspace
+    });
+    cx.run_until_parked();
+    let mut setup = Setup {
+        core,
+        workspace,
+        cx,
+    };
+    assert_eq!(layout_of(&mut setup).isolated, ["pane-2"]);
+}
+
+/// A run that keeps no list (a workspace built directly, as tests do)
+/// isolates nothing for it: as before.
+#[gpui::test]
+fn without_a_kept_list_no_session_is_isolated_for_lack_of_a_name(cx: &mut TestAppContext) {
+    let mut setup = open_with_sessions(cx, &["pane-1", "pane-2"], false);
+    assert!(layout_of(&mut setup).isolated.is_empty());
 }
 
 /// Fails where `Workspace::notice` does not fall back to the standing

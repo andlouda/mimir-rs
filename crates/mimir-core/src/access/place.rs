@@ -18,10 +18,15 @@
 //! - no pane has more than level 1, whatever the user chooses in this run:
 //!   the cap that may have been kept cannot be read
 //!   ([`Gate::caps_every_pane`]);
-//! - every pane counts as isolated until the user ends its isolation in
-//!   the window in this run ([`Lacking`]): which one was isolated cannot be
-//!   read, and the user's word of now is the only one there is. A session
-//!   without a pane is kept from clients ([`Gate::isolated_by_seal`]);
+//! - every pane counts as isolated. The user ends that in the window only
+//!   for a pane this run made: one that shows a session of this machine
+//!   which tmux made after this gate began ([`State::lacks`]). A pane from
+//!   before the run may be the one whose isolation was sealed, and that is
+//!   what whoever damaged the directory is after (finding SO-2 of the
+//!   review of 25 December 2026: the first form let the user lift any of
+//!   them with the ordinary toggle). A pane without a session the gate was
+//!   told of stays hidden as well. A session without a pane is kept from
+//!   clients ([`Gate::isolated_by_seal`]);
 //! - no rule, no set and no kept switch gives a right: they are entries,
 //!   and none is read.
 //!
@@ -31,7 +36,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::Gate;
+use super::{Gate, State};
 use crate::data_place::DataPlace;
 
 /// What the gate knows of a place that cannot be used.
@@ -39,8 +44,12 @@ use crate::data_place::DataPlace;
 pub(super) struct Lacking {
     /// There is a data directory and it does not open.
     unusable: bool,
+    /// When the gate began, in milliseconds since 1970 by the clock of the
+    /// system (the one tmux dates its sessions by).
+    began: u64,
     /// The panes whose isolation the user ended in the window in this run,
-    /// while the place could not be used.
+    /// while the place could not be used. It counts only for a pane this
+    /// run made ([`State::lacks`]).
     let_out: BTreeSet<u64>,
 }
 
@@ -56,24 +65,50 @@ impl Lacking {
             self.let_out.insert(pane);
         }
     }
+}
 
-    /// Whether this pane is kept from clients because nothing can be read
-    /// of it.
-    pub(super) fn hides(&self, pane: u64) -> bool {
-        self.unusable && !self.let_out.contains(&pane)
+impl State {
+    /// Whether this run made the pane: it shows a session of this machine
+    /// that tmux made after the gate began. Asked at every look, so that a
+    /// pane the user let go before its session was known is free once it
+    /// is, and never before.
+    fn is_made_in_this_run(&self, pane: u64) -> bool {
+        self.sessions.get(&pane).is_some_and(|session| {
+            session.profile.is_none()
+                && session.created.saturating_mul(1_000) >= self.lacking.began
+        })
     }
 
-    /// The panes that are not hidden for it, where the place cannot be
-    /// used; `None` where it can, or where there is none.
-    fn all_but(&self) -> Option<BTreeSet<u64>> {
-        self.unusable.then(|| self.let_out.clone())
+    /// Whether this pane is kept from clients because nothing kept can be
+    /// read of it: the place cannot be used, and the pane is none that
+    /// this run made and the user let go.
+    pub(super) fn lacks(&self, pane: u64) -> bool {
+        self.lacking.unusable
+            && !(self.lacking.let_out.contains(&pane) && self.is_made_in_this_run(pane))
+    }
+
+    /// The panes kept from clients right now by the user's isolation or
+    /// for lack of what is kept ([`Hidden`]).
+    pub(super) fn hidden(&self) -> Hidden {
+        let all_but = self.lacking.unusable.then(|| {
+            self.lacking
+                .let_out
+                .iter()
+                .copied()
+                .filter(|pane| self.is_made_in_this_run(*pane))
+                .collect()
+        });
+        Hidden {
+            named: self.isolated.clone(),
+            all_but,
+        }
     }
 }
 
 /// The panes kept from clients at one moment: those named, and, where the
-/// place of the entries cannot be used, every pane the user did not let out
-/// in this run. A set with a complement, so that a pane the gate was never
-/// told of is hidden as well.
+/// place of the entries cannot be used, every pane but those this run made
+/// and the user let go. A set with a complement, so that a pane the gate
+/// was never told of is hidden as well.
 #[derive(Debug, Clone)]
 pub(super) struct Hidden {
     named: BTreeSet<u64>,
@@ -81,13 +116,6 @@ pub(super) struct Hidden {
 }
 
 impl Hidden {
-    pub(super) fn of(named: BTreeSet<u64>, lacking: &Lacking) -> Self {
-        Self {
-            named,
-            all_but: lacking.all_but(),
-        }
-    }
-
     /// Hides these panes as well.
     pub(super) fn extend(&mut self, panes: impl IntoIterator<Item = u64>) {
         self.named.extend(panes);
@@ -112,7 +140,11 @@ impl Gate {
         match place {
             DataPlace::NoPlace(_) => {}
             DataPlace::Unusable(_) => {
-                self.state().lacking.unusable = true;
+                {
+                    let mut state = self.state();
+                    state.lacking.unusable = true;
+                    state.lacking.began = self.began;
+                }
                 self.ring();
             }
             DataPlace::Open(store) => {

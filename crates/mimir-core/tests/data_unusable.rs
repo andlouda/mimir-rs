@@ -17,12 +17,16 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use mimir_core::access::{
-    AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, IsolatedBySeal, Refusal,
-    Reply, Role, Service,
+    AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, IsolatedBySeal, PaneSession,
+    Refusal, Reply, Role, Service,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::data_place::{Damage, DataPlace};
 use mimir_proto::control::{Level, Levels, PaneInfo, RefusalCode, ServerMessage, Tool};
+
+/// Long before these tests run, and long after, in seconds since 1970.
+const LONG_AGO: u64 = 1_000_000_000;
+const LATER: u64 = 40_000_000_000;
 
 const ALL: Levels = Levels {
     read: true,
@@ -182,9 +186,27 @@ async fn everything_strict_is_in_doubt(place: &DataPlace) {
     };
     assert_eq!(code(&call(&gate, read).await), Some(RefusalCode::UnknownPane));
 
-    // The user's word in the window in this run ends the isolation of one
-    // pane, and of that one alone.
+    // Finding SO-2 of the review of 25 December 2026: the user's word in
+    // the window ended the isolation of any pane, also of one that was
+    // there before this run and may have been isolated under a seal. Now
+    // it ends it only for a pane this run made: one whose session tmux
+    // made after the gate began. Fails where `State::lacks` lets a pane go
+    // for the word alone.
+    let session = |name: &str, created: u64| PaneSession {
+        profile: None,
+        session: name.to_owned(),
+        created,
+    };
+    gate.set_pane_session(3, session("mimir-3", LONG_AGO));
+    for pane in [1, 3] {
+        gate.set_isolated(pane, false);
+        assert!(gate.is_isolated(pane), "pane {pane} is from before this run");
+    }
+    assert_eq!(listed(&gate).await, (Vec::new(), 3));
+    // Let go before its session is known: free once it is, not before.
     gate.set_isolated(2, false);
+    assert!(gate.is_isolated(2));
+    gate.set_pane_session(2, session("mimir-9", LATER));
     assert!(!gate.is_isolated(2));
     assert!(gate.is_isolated(1) && gate.is_isolated(3));
     assert_eq!(listed(&gate).await, (vec![2], 2));
