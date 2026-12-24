@@ -1595,6 +1595,59 @@ fn a_kept_password_is_offered_to_be_forgotten_and_that_needs_a_second_click(
     assert!(!shown(cx, "ssh-forget") && !shown(cx, "ssh-forget-yes"));
 }
 
+/// Decision of the owner of 24 December 2026: a changed host or user of the
+/// target forgets the stored secret, and the form says so before saving.
+///
+/// Fails where the form says nothing while the fields name another host,
+/// user or port than the profile had (`forgets_on_save`), or says it where
+/// nothing is kept or nothing changed.
+#[gpui::test]
+fn the_form_says_before_saving_that_another_host_or_user_forgets_what_is_kept(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, _events) = open(cx);
+    let kept = vec![KeptSecret {
+        id: "p-pw".into(),
+        slot: SecretSlot::Login,
+    }];
+    page.update(cx, |page, cx| {
+        page.set_profiles(vec![build_server(), with_password()], kept, cx)
+    });
+    click(cx, "ssh-edit-1");
+    assert!(shown(cx, "ssh-forget"));
+    assert!(!shown(cx, "ssh-forgets-on-save"), "nothing changed yet");
+
+    for (field, other, as_it_was) in [
+        ("host", "new.example.org", "old.example.org"),
+        ("user", "root", "admin"),
+        ("port", "2222", "22"),
+    ] {
+        type_into(cx, field, other);
+        cx.run_until_parked();
+        assert!(shown(cx, "ssh-forgets-on-save"), "{field}");
+        type_into(cx, field, as_it_was);
+        cx.run_until_parked();
+        assert!(!shown(cx, "ssh-forgets-on-save"), "{field} as it was");
+    }
+    // What does not say where the login goes forgets nothing.
+    type_into(cx, "name", "Another name");
+    cx.run_until_parked();
+    assert!(!shown(cx, "ssh-forgets-on-save"));
+    // Both languages say it.
+    for locale in ["en", "de"] {
+        let said = mimir_ui::text("ssh.forgotten_on_save", locale);
+        assert!(!said.contains("ssh."), "{locale}");
+    }
+
+    // Nothing kept: nothing to say, whatever is typed.
+    click(cx, "ssh-cancel");
+    click(cx, "ssh-discard");
+    click(cx, "ssh-edit-0");
+    type_into(cx, "host", "elsewhere.example.org");
+    cx.run_until_parked();
+    assert!(!shown(cx, "ssh-forgets-on-save"));
+}
+
 #[gpui::test]
 fn keeping_the_secret_takes_the_question_back(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx);

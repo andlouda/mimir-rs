@@ -74,28 +74,47 @@ fn new_at_their_place(before: Option<&SshProfile>, wanted: &SshProfile) -> Vec<(
         .collect()
 }
 
-/// Makes sure that no hop of the profile that is about to be saved finds a
-/// secret that was kept for another host: for every hop that is new at its
-/// place ([`new_at_their_place`]) the secret of that place is deleted in
-/// every one of these sources, and each source is asked afterwards whether
-/// it is gone.
+/// Whether the host of the profile itself is another login than it was:
+/// another host, user or port, or a profile nobody could read before. The
+/// stored password or passphrase of the login was the old one's (decision
+/// of the owner of 24 December 2026: "Vergessen", for the target as for a
+/// jump host).
+fn target_is_new(before: Option<&SshProfile>, wanted: &SshProfile) -> bool {
+    before.map(SshProfile::way_end) != Some(wanted.way_end())
+}
+
+/// Whose stored secret is left where a profile is not saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Left {
+    /// That of the login at the host of the profile.
+    Target,
+    /// That of the jump host that stood at the place of this one.
+    Hop(HopAt),
+}
+
+/// Makes sure that nothing the profile that is about to be saved logs in to
+/// finds a secret that was kept for another login: for the host of the
+/// profile where it is another one ([`target_is_new`]) and for every hop
+/// that is new at its place ([`new_at_their_place`]), the secret of that
+/// place is deleted in every one of these sources, and each source is asked
+/// afterwards whether it is gone.
 ///
-/// `Err` names the first hop for which that is not known: a source that
-/// could not be reached, could not say what it keeps, or still keeps the
-/// secret (a locked vault deletes nothing). Then the profile must not be
-/// saved. Nothing is touched for a profile without such a hop, or without
-/// an id (a new profile has no secrets).
+/// `Err` names the first for which that is not known: a source that could
+/// not be reached, could not say what it keeps, or still keeps the secret
+/// (a locked vault deletes nothing). Then the profile must not be saved:
+/// not saved is the one state in which that secret can never be given.
+/// Nothing is touched for a profile where nothing changed, or without an id
+/// (a new profile has no secrets).
 pub(crate) fn clear_for_changed_hops<Failure>(
     sources: &[Result<std::sync::Arc<dyn SecretSource>, Failure>],
     before: Option<&SshProfile>,
     wanted: &SshProfile,
-) -> Result<(), HopAt> {
-    for (index, slot) in new_at_their_place(before, wanted) {
-        let place = SecretSlot::of_jump(slot);
+) -> Result<(), Left> {
+    let emptied = |place: SecretSlot| {
         let Some(name) = secret_id(&wanted.id, place) else {
-            continue;
+            return true;
         };
-        let emptied = sources.iter().all(|source| {
+        sources.iter().all(|source| {
             let Ok(source) = source else {
                 return false;
             };
@@ -103,12 +122,17 @@ pub(crate) fn clear_for_changed_hops<Failure>(
             source
                 .kept()
                 .is_ok_and(|kept| !kept_of(&kept, &wanted.id).contains(&place))
-        });
-        if !emptied {
-            return Err(HopAt {
+        })
+    };
+    if target_is_new(before, wanted) && !emptied(SecretSlot::Login) {
+        return Err(Left::Target);
+    }
+    for (index, slot) in new_at_their_place(before, wanted) {
+        if !emptied(SecretSlot::of_jump(slot)) {
+            return Err(Left::Hop(HopAt {
                 number: u8::try_from(index + 1).unwrap_or(u8::MAX),
                 host: wanted.jumps[index].host.clone(),
-            });
+            }));
         }
     }
     Ok(())

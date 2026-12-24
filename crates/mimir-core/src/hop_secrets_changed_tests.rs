@@ -156,10 +156,10 @@ fn a_hop_is_new_at_its_place_where_the_profile_reached_another_host_there() {
 fn a_new_host_at_a_place_whose_secret_could_not_be_removed_is_not_saved() {
     let before = with(vec![hop("two.example", 2)]);
     let wanted = with(vec![hop("new.example", 1), hop("two.example", 2)]);
-    let refused = Err(HopAt {
+    let refused = Err(Left::Hop(HopAt {
         number: 1,
         host: "new.example".to_owned(),
-    });
+    }));
 
     // Locked: it says what it keeps and deletes nothing.
     let locked = Arc::new(Source {
@@ -252,4 +252,80 @@ fn a_hop_whose_host_changes_does_not_keep_the_secret_of_the_old_one() {
         ..Source::default()
     });
     assert_eq!(clear_for_changed_hops(&one(silent), None, &new), Ok(()));
+}
+
+/// Decision of the owner of 24 December 2026 ("Vergessen"): whoever changes
+/// the host or the user of the target kept its stored password, which then
+/// went to the new host.
+///
+/// Fails where the secret of the login stays although the host, the user or
+/// the port of the profile is another one, where it goes although nothing
+/// of them changed, or where the profile is let through while a source
+/// still keeps it.
+#[test]
+fn another_host_or_user_of_the_target_forgets_the_secret_of_the_login() {
+    let before = with(vec![hop("one.example", 1)]);
+    let all = [SecretSlot::Login, SecretSlot::Jump];
+    let changed = |change: fn(&mut SshProfile)| {
+        let mut wanted = before.clone();
+        change(&mut wanted);
+        wanted
+    };
+    assert!(!target_is_new(Some(&before), &before));
+    assert!(target_is_new(None, &before));
+    for wanted in [
+        changed(|profile| profile.host = "other.example".to_owned()),
+        changed(|profile| profile.port = 2222),
+    ] {
+        assert!(target_is_new(Some(&before), &wanted));
+        let source = Arc::new(Source::with(&all));
+        assert_eq!(
+            clear_for_changed_hops(&one(source.clone()), Some(&before), &wanted),
+            Ok(())
+        );
+        // The jump host is the login it was.
+        assert_eq!(source.slots(), [SecretSlot::Jump]);
+        // Locked: not saved, and nothing is gone.
+        let locked = Arc::new(Source {
+            locked: true,
+            ..Source::with(&all)
+        });
+        assert_eq!(
+            clear_for_changed_hops(&one(locked.clone()), Some(&before), &wanted),
+            Err(Left::Target)
+        );
+        assert_eq!(locked.slots(), [SecretSlot::Jump, SecretSlot::Login]);
+    }
+    // Another user of the target is another login there, and at every jump
+    // host that is reached as that user.
+    let other_user = changed(|profile| profile.user = "ops".to_owned());
+    let source = Arc::new(Source::with(&all));
+    assert_eq!(
+        clear_for_changed_hops(&one(source.clone()), Some(&before), &other_user),
+        Ok(())
+    );
+    assert_eq!(source.slots(), []);
+
+    // What does not say where the login goes changes nothing: the name,
+    // and a secret nobody keeps is nothing to ask a silent source about...
+    let renamed = changed(|profile| profile.name = "Another name".to_owned());
+    let locked = Arc::new(Source {
+        locked: true,
+        silent: true,
+        ..Source::with(&all)
+    });
+    assert_eq!(
+        clear_for_changed_hops(&one(locked), Some(&before), &renamed),
+        Ok(())
+    );
+    // ...but for a changed host it has to be asked: not known is not saved.
+    let silent = Arc::new(Source {
+        silent: true,
+        ..Source::default()
+    });
+    let moved = changed(|profile| profile.host = "other.example".to_owned());
+    assert_eq!(
+        clear_for_changed_hops(&one(silent), Some(&before), &moved),
+        Err(Left::Target)
+    );
 }

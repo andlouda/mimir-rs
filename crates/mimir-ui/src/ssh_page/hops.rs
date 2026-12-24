@@ -179,6 +179,54 @@ impl SshPage {
         .collect()
     }
 
+    /// Whether saving would forget the secret that is kept for the target
+    /// or for the open hop: the fields name another host, user or port than
+    /// the profile had there when it was opened (decision of the owner of
+    /// 24 December 2026; the core forgets it at the save, or does not save
+    /// where it cannot, `mimir_core::hop_secrets`). The form says so before
+    /// the user saves.
+    pub(super) fn forgets_on_save(&self, jump: bool, cx: &App) -> bool {
+        let Some(editor) = self.editor.as_ref() else {
+            return false;
+        };
+        if self.keeps(jump).is_none() {
+            return false;
+        }
+        let typed = |input: Input| self.text(input, cx).trim().to_owned();
+        let opened = &editor.opened;
+        // A hop without a user of its own is reached as the user of the
+        // target, as it was saved and as it is typed.
+        let or_targets = |user: String, targets: String| {
+            if user.is_empty() {
+                targets
+            } else {
+                user
+            }
+        };
+        let (was, now) = match self.slot_of(jump).jump() {
+            Some(slot) => {
+                let Some(hop) = opened.jumps.iter().find(|hop| hop.slot == slot) else {
+                    return false;
+                };
+                let was = hop.way_hop(&opened.user);
+                let user = or_targets(typed(Input::JumpUser), typed(Input::User));
+                (
+                    (was.host, was.user, was.port.to_string()),
+                    (typed(Input::JumpHost), user, typed(Input::JumpPort)),
+                )
+            }
+            None => (
+                (
+                    opened.host.clone(),
+                    opened.user.clone(),
+                    opened.port.to_string(),
+                ),
+                (typed(Input::Host), typed(Input::User), typed(Input::Port)),
+            ),
+        };
+        was != now
+    }
+
     /// The place of the secret of the target or of the open hop.
     pub(super) fn slot_of(&self, jump: bool) -> SecretSlot {
         let open = self.editor.as_ref().filter(|_| jump).and_then(|editor| {

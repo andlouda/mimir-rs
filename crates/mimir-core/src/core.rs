@@ -2391,10 +2391,12 @@ impl State {
                             .get(&profile.id)
                             .ok()
                             .map(crate::profiles::ProfileUse::into_profile);
-                        // A jump host that is new at its place, or another
-                        // host there, never finds the secret that was kept
-                        // for the one before: where that cannot be made
-                        // sure, nothing is saved (`crate::hop_secrets`).
+                        // The host of the profile where it is another
+                        // login than before, and a jump host that is new at
+                        // its place or another host there, never find the
+                        // secret that was kept for the one before: where
+                        // that cannot be made sure, nothing is saved
+                        // (`crate::hop_secrets`).
                         // Asked only of a profile that would be saved.
                         let left = crate::ssh_profile::check(&profile)
                             .is_ok()
@@ -2409,13 +2411,12 @@ impl State {
                             })
                             .flatten();
                         let saved = match left {
-                            Some(hop) => error(
-                                ErrorCode::HopSecretLeft,
+                            Some(left) => error(
+                                ErrorCode::StoredSecretLeft,
                                 format!(
-                                    "the profile was not saved: the secret kept for the jump \
-                                     host that stood at the place of jump host {} could not be \
-                                     removed or asked about",
-                                    hop.number
+                                    "the profile was not saved: the secret kept for the login \
+                                     that stood there before could not be removed or asked \
+                                     about ({left:?})"
                                 ),
                             ),
                             None => profiles.save(&profile),

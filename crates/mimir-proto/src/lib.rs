@@ -2296,11 +2296,11 @@ pub enum ErrorCode {
     /// The file is on the host, and the path the host named for it is none
     /// Mimir types into a pane.
     UploadPathRefused,
-    /// A profile was not saved: a jump host in it is new at its place or
-    /// reaches another host there, and the secret kept for the one before
-    /// could not be removed or asked about (a locked vault). Saved, the new
-    /// host would be given that secret.
-    HopSecretLeft,
+    /// A profile was not saved: its host, or a jump host in it, is another
+    /// login than before (host, user or port), and the secret kept for the
+    /// one before could not be removed or asked about (a locked vault).
+    /// Saved, the new host would be given that secret.
+    StoredSecretLeft,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

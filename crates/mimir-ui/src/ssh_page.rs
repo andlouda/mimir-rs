@@ -4379,6 +4379,15 @@ impl SshPage {
         } else {
             "ssh-forget"
         };
+        // Said before the save: another host, user or port is another
+        // login, and what is kept was the old one's.
+        if self.forgets_on_save(jump, cx) {
+            let selector = format!("{prefix}s-on-save");
+            let said = div()
+                .debug_selector(move || selector.clone())
+                .child(page::note(t!("ssh.forgotten_on_save").into_owned()));
+            self.push(blocks, beside_labels(said).mt(m(PAD_SMALL)));
+        }
         let question = Question::Forget {
             id: draft.id.clone(),
             jump,
