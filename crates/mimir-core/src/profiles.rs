@@ -255,7 +255,8 @@ pub(crate) fn under_seal(store: &Store, reading: &Reading, id: &str) -> Option<P
 /// A copy is without what belongs to the instance it comes from: its id,
 /// where its secrets are, a key of Mimir's (kept in the vault there), and
 /// the hooks, which each instance sets up on a host for itself: whether they
-/// report and check, and a wish to record more than the usual. "Checking on"
+/// report and check, how the checking one decides ([`HookMode`]), and a wish
+/// to record more than the usual. "Checking on"
 /// would be confirmed for an instance that set up nothing there (finding Q15
 /// of the sixth review). A wish to record nothing stays: a copy never
 /// records more than its source. The way of the login is then OpenSSH as the
@@ -276,6 +277,11 @@ pub(crate) fn copies_from(data: &Path) -> Result<(Vec<SshProfile>, usize), Store
             // Named by ids of the other instance.
             approval_sets: Vec::new(),
             bar_set: None,
+            // The laxer way of the checking hook is the word of the user of
+            // the other instance, for hooks that instance set up. A copy
+            // begins in the usual, stricter one (finding S6 of the second
+            // review of 24 December 2026).
+            hooks_mode: HookMode::default(),
             ..profile
         })
         .collect();
@@ -774,6 +780,10 @@ fn unavailable(message: String) -> Response {
         message,
     }
 }
+
+#[cfg(test)]
+#[path = "profiles_copy_tests.rs"]
+mod copy_tests;
 
 #[cfg(test)]
 mod tests {

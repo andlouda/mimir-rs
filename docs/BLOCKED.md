@@ -2610,3 +2610,9 @@ Beide Skripte einzeln gestartet (`python3 -I -c`, `perl -e`, unter `env -i PATH=
 - Größe der Skripte: 47 und 55 KiB (ein Wort des Eintrags darf 128 KiB haben).
 
 Nicht gelaufen: irgendetwas in Rust; die Skripte mit einem Mimir, das antwortet.
+
+## Vierter Durchgang, Seiten und Kern (24. Dezember 2026)
+
+Ungebaut und ungetestet geschrieben (kein `cargo`); Befunde S4 bis S12 aus `target/m2/review-landed-24dec-2.md` und L9, L15 bis L19 aus `target/m2/patch-review-judge-3.md`. Den Richter selbst (`crates/mimir-judge`, `check.py`, `check.pl`) ändert ein anderer Zweig.
+
+- **S6, kopierte Profile:** Die Kopie beginnt jetzt in der üblichen Art des prüfenden Hooks (`hooks_mode` zurückgesetzt, wie `hooks_check`, `approval_sets`, `bar_set`). **Frage:** Wie sagt die Kopie, dass das zurückblieb? **Entscheidung:** Auf diesem Zweig gibt es den Hinweis "was zurückblieb" noch nicht (Commit `f7f327d` liegt auf einem anderen Zweig). Beim Zusammenführen gehört `original.hooks_mode != HookMode::default()` in `left_behind(...).hooks`; der Test `profiles_copy_tests.rs` liest dann `copies[0].0`.
