@@ -635,7 +635,7 @@ impl HooksPage {
                     div()
                         .child(super::check_entry::as_wish(
                             checking.entry,
-                            agents_text(checking.agents),
+                            super::check_entry::agents_text_in(checking.agents, checking.mode),
                         ))
                         .debug_selector(move || selector),
                 ),

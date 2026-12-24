@@ -9,7 +9,7 @@
 //! ([`HostCheckEntry`]); here that becomes a row of its own, and the wish is
 //! called a wish wherever the host is not known to say the same.
 
-use mimir_proto::ssh::HookMode;
+use mimir_proto::ssh::{HookMode, HostAgents};
 use mimir_proto::{CheckState, HostCheckEntry, HostChecking, HostHooksPlan};
 use rust_i18n::t;
 
@@ -35,6 +35,24 @@ pub fn as_wish(entry: HostCheckEntry, wish: String) -> String {
         HostCheckEntry::Unknown => t!("hooks.profile_says_unread", wish = wish).into_owned(),
         HostCheckEntry::Missing | HostCheckEntry::Other => {
             t!("hooks.profile_says_not_on_host", wish = wish).into_owned()
+        }
+    }
+}
+
+/// What the checking hook of a host does for its agents while Mimir cannot
+/// be reached, by how it decides ("Wenn Mimir fehlt"). In "only bar" a
+/// personal host does not ask about every checked call: the row said so all
+/// the same, beside a row that said the opposite (finding S7 of the second
+/// review of 24 December 2026).
+pub fn agents_text_in(agents: HostAgents, mode: HookMode) -> String {
+    let directory = mimir_core::remote_hooks::remote_directory();
+    match (mode, agents) {
+        (HookMode::AskAtDangers, _) => super::agents_text(agents),
+        (HookMode::OnlyBar, HostAgents::Personal) => {
+            t!("hooks.agents_personal_only_bar", directory = directory).into_owned()
+        }
+        (HookMode::OnlyBar, HostAgents::Autonomous) => {
+            t!("hooks.agents_autonomous_only_bar", directory = directory).into_owned()
         }
     }
 }
