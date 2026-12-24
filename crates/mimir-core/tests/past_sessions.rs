@@ -660,6 +660,37 @@ async fn a_session_that_cannot_be_resumed_is_refused_and_nothing_is_typed() {
     core.stop().await;
 }
 
+// Fails if `State::type_resume` in `src/core/past_sessions.rs` loses the
+// second call of `waits`, the one after the session file was read: the
+// shell that waited when the request came in may run something by the
+// time the directory is known (finding RS-6).
+#[tokio::test]
+async fn the_shell_is_asked_once_more_right_before_the_line_is_typed() {
+    let home = tempfile::tempdir().unwrap();
+    write_session(
+        home.path(),
+        PROJECT,
+        &format!("{ID}.jsonl"),
+        typed("/home/u/proj", "hello").as_bytes(),
+        100,
+    );
+    let host = Scripted::at(home.path());
+    let core = core_on(&host);
+    let pane = open_pane(&core).await;
+
+    // It waits at the first look and holds something else at the second.
+    host.shell_says(Ok(Some(false)));
+    host.shell_next.lock().unwrap().push_back(Some(true));
+    let answer = type_resume(&core, pane, PROJECT, ID).await;
+
+    assert_eq!(code_of(&answer), Some(ErrorCode::Unavailable), "{answer:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!screen_of(&core, pane).await.contains("claude"));
+    // Both looks were taken: the one that was queued is used up.
+    assert!(host.shell_next.lock().unwrap().is_empty());
+    core.stop().await;
+}
+
 async fn isolate(core: &Core, pane: PaneId, isolated: bool) {
     let told = core.request(Request::SealRecord { pane, isolated }).await;
     assert_eq!(told, Response::Done);
