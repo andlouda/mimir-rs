@@ -729,6 +729,8 @@ def ps(w):
                     for k in range(j + 2, len(w)):
                         yield w, k
 def ha(n, a):
+    if n == "@deleted_ref":
+        return any(x[:1] == ":" and len(x) > 1 for x in a)
     for x in a:
         if x == n:
             return True

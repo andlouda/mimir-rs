@@ -30,6 +30,10 @@ use crate::command;
 
 /// The rule for text handed to a shell (`curl … | sh`, `bash <(…)`).
 pub const PIPE: &str = "@pipe_to_shell";
+/// The word of a rule for an argument that begins with a colon: what `git
+/// push` deletes on the remote (`git push origin :branch`). Written out,
+/// because the colon separates the words of a rule ([`to_word`]).
+pub const DELETED_REF: &str = "@deleted_ref";
 /// The most rules of a bar list, and the most words of one.
 pub const MAX_BARS: usize = 64;
 pub const MAX_BAR_WORDS: usize = 4;
@@ -78,6 +82,7 @@ pub const DESTRUCTIVE: &[&str] = &[
     "git push --delete",
     "git push -d",
     "git push +*",
+    "git push @deleted_ref",
     "sudo",
     "su",
     "doas",
@@ -119,7 +124,10 @@ pub fn is_bar_words(words: &[String]) -> bool {
         return true;
     }
     (1..=MAX_BAR_WORDS).contains(&words.len())
-        && words.iter().all(|word| {
+        && words.iter().enumerate().all(|(at, word)| {
+            if at > 0 && word == DELETED_REF {
+                return true;
+            }
             (1..=MAX_BAR_WORD).contains(&word.len())
                 && word.chars().all(|character| {
                     character.is_ascii_alphanumeric()
@@ -211,12 +219,16 @@ fn git_subcommand(arguments: &[String]) -> Option<usize> {
 /// Whether a word of a rule is among the arguments: as it stands; a long
 /// option also with a value behind `=` or shortened, as programs take it
 /// (`--forc`); a short one in a cluster (`-fd`); one that ends in `*` as the
-/// beginning of an argument.
+/// beginning of an argument; [`DELETED_REF`] as an argument that begins with
+/// a colon and names something behind it.
 fn has(need: &str, arguments: &[String]) -> bool {
     let short = need
         .strip_prefix('-')
         .filter(|letter| letter.len() == 1 && *letter != "-");
     arguments.iter().any(|argument| {
+        if need == DELETED_REF {
+            return argument.len() > 1 && argument.starts_with(':');
+        }
         if argument == need {
             return true;
         }

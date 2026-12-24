@@ -899,6 +899,7 @@ sub ps_ {
 sub ha_ {
     my ($n, @a) = @_;
     my $k = length $n;
+    return scalar(grep { /\A:./s } @a) ? 1 : 0 if $n eq qq{\x40deleted_ref};
     for my $x (@a) {
         return 1 if $x eq $n;
         if (substr($n, -1) eq q{*}) {
