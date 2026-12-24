@@ -190,6 +190,14 @@ nice -n 10 "$cargo" clippy "${LOCKED[@]}" "${KEYRING[@]}" "${KEYRING_TESTS[@]}" 
 # not do; `NOT PROVEN` for a missing program of the class `extra`. Only the
 # first makes the check `partial`.
 extent=whole
+# The second belt (finding TH-1 of the review): a program of the class
+# `required` that is missing makes the check partial by itself, whatever
+# the tests wrote. A test that returns early without the one skip helper
+# cannot then make such a machine count as whole.
+if [ -n "$missing" ] && grep -qv $'\textra$' <<<"$missing"; then
+  extent=partial
+  echo "check: required programs are missing; this check is partial"
+fi
 if [ -s "$MIMIR_SKIPS" ]; then
   if grep -qv '^NOT PROVEN ' "$MIMIR_SKIPS"; then extent=partial; fi
   echo "tests: $(wc -l <"$MIMIR_SKIPS") skipped or not proven, counted as passed above:"

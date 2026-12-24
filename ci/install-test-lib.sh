@@ -17,6 +17,10 @@ umask 022
 unset CDPATH
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# The one list of the programs the tests need, and its rule
+# (`found_test_program`): a shell test asks as every other test does.
+# shellcheck source=ci/test-programs.sh
+. "$HERE/test-programs.sh"
 REAL_HOME="${HOME:-}"
 REAL_PROGRAM="${MIMIR_TEST_PROGRAM:-}"
 case "$REAL_PROGRAM" in

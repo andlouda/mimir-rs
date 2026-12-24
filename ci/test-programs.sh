@@ -69,6 +69,18 @@ test_program_path() { # <name> <places> <check>
   return 0
 }
 
+print_if_wanted() {
+  [ "$1" != "$WANTED_TEST_PROGRAM" ] || test_program_path "$1" "$3" "$4"
+}
+
+# Prints where the program of this name is by the rule of the list, or
+# nothing: for a shell test that needs one, so that it asks as the tests
+# of cargo and ci/check.sh do and not with a `command -v` of its own.
+found_test_program() { # <name>
+  WANTED_TEST_PROGRAM="$1"
+  each_test_program print_if_wanted
+}
+
 print_found() { # <name> <package> <places> <check>
   printf '%s\t%s\n' "$1" "$(test_program_path "$1" "$3" "$4")"
 }
