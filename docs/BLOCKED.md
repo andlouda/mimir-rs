@@ -2450,3 +2450,25 @@ Fortsetzung des Zweigs in einer eigenen Arbeitskopie, wieder ohne `cargo`: weder
 - `RULES` hat 33 Wörter (`newer`), `Limit::ALL` sieben (`Directories`), `Call` zwei neue Pseudo-Felder (`home`, mehrfach; `hook_program`, verlässt den Hook nie).
 - Die Schalter von `mimir-hook check` gibt es nur mit `debug_assertions`; `every_mimir.rs` hat in einem Release-Testlauf keine Tests (`#![cfg(debug_assertions)]`), die anderen Testdateien des Hooks brauchen `--runtime` ebenfalls und scheitern dort. `cargo test` ohne `--release` ist der Weg.
 - Der Test `a_listener_that_is_not_mimir_…` misst Zeit gegen einen Vergleichslauf (höchstens 0,7 Sekunden mehr); `another_mimir_counts_…` erwartet unter 2,3 Sekunden für einen Lauf, der 1,2 wartet. Unter Last auf dem Pi ansehen.
+
+## Prüfung des zweiten Durchgangs, K1–K14: dritter Schreiber (24. Dezember 2026)
+
+Fortsetzung des Zweigs (`w-r-judge-3`), weiter ohne `cargo`: kein Rust dieses Zweigs ist übersetzt oder getestet. **Neu in diesem Durchgang: Die beiden Skripte sind gelaufen.** `check.py` und `check.pl` wurden aus der Arbeitskopie als eigenständige Programme gestartet (`python3 -I -c`, `perl -e`, mit denselben Wörtern wie im Eintrag: `autonomous`, ein Verzeichnis, das es nicht gibt, wahlweise `bar=…`), mit selbst geschriebenen Ereignissen auf der Standardeingabe, ohne Socket ("Mimir fehlt") und ohne Netz. Jede Form der gemeinsamen Listen ist so durch beide gelaufen und mit dem verglichen, was die Liste erwartet; die Tabelle steht im Bericht des Schreibers und unten bei den einzelnen Befunden.
+
+### K1: Der Nachweis für andere Lauscher entfällt
+
+**Frage:** Der Nachweis aus J9 (das Programm des Lauschers über `/proc/<pid>/exe`) kann von keinem echten Mimir bestanden werden, weil Mimir sich unlesbar macht (`harden`, `PR_SET_DUMPABLE 0`), und der Kernel dann keinem anderen Prozess desselben Nutzers den Link öffnet. Soll ein schwächerer Filter bleiben ("ist unlesbar oder führt Mimirs Datei aus")?
+
+**Entscheidung: nein, der Nachweis entfällt ganz.** Ein Filter, den ein feindlicher Prozess mit einem `prctl` besteht, schützt nichts und liest sich wie ein Schutz. Was schützt, sind die Grenzen, und die bleiben: nie die Marke; nur ein Wort für eine Regel; 1,2 Sekunden; das Strengste bis zur Frist. Dazu neu: Die Verbindung zu einem anderen Lauscher wird ohne Blockieren aufgebaut (`reach_at_once`, höchstens 60 Millisekunden); ein Lauscher, der keine Verbindungen annimmt, kostet damit nichts Merkliches. Vorher kostete er 0,2 Sekunden (die Frist des Nachweises), und der Test dafür erreichte das blockierende `connect` nie.
+
+**Klar gesagt (steht so in der SPEC):** Ein Prozess desselben Nutzers, der in `/run/user/<uid>/mimir-rs*/hook.sock` lauscht, liest Befehlstext, Pfade, Arbeitsverzeichnis und Heimatverzeichnis jedes geprüften Aufrufs und kann jeden ablehnen oder fragen lassen, nie erlauben. Der Satz "nur an sein eigenes Mimir" unter J4 oben gilt für `home` deshalb nur für den Weg über SSH; auf diesem Rechner geht es an jeden solchen Lauscher.
+
+**1,2 Sekunden bleiben** (der Prüfer schlägt 0,4 vor): Der Kern braucht für ein Urteil bis zu einer Sekunde. Bei 0,4 könnte ein Agent, der die Variable fälscht, mit einem Befehl, der den Richter beschäftigt, das echte Mimir über die Frist schieben, und die eigenen Muster des Nutzers gälten nicht. Der Preis der längeren Frist fällt nur an, wenn ein Lauscher schweigt, und der kann ohnehin alles ablehnen. Zur Entscheidung des Eigentümers: eine Zeile (`OTHER_PATIENCE`).
+
+**Geänderte bestehende Tests, mit Grund:**
+
+- **`crates/mimir-hook/tests/every_mimir.rs`, `a_listener_that_is_not_mimir_gets_nothing_decides_nothing_and_delays_nothing`** ist ersetzt durch `a_listener_beside_the_panes_mimir_can_only_make_a_call_stricter`. Der alte Test hielt fest, dass ein Lauscher, der nicht Mimirs Programm ausführt, nichts bekommt und nichts bewirkt; das war genau der Nachweis, den kein echtes Mimir besteht. Der neue hält die Grenzen: keine Marke, `none` und `allow` heben nichts auf, ein Lauscher mit voller Warteschlange kostet höchstens 0,7 Sekunden mehr als ein Lauf ohne ihn (gemessen wie bisher gegen einen Vergleichslauf), einer, der schweigt, keine Rückfrage und unter 2,3 Sekunden. Der "feststeckende" Lauscher hat jetzt wirklich eine volle Warteschlange (`listen` mit 0 und offene Verbindungen, bis das System keine mehr annimmt).
+- **Der Schalter `--mimir` ist weg** (`every_mimir.rs`, `tests/check.rs`): Es gibt kein Programm mehr, das ein Lauscher ausführen müsste.
+- **Neu: `a_mimir_that_is_not_dumpable_is_asked_and_its_word_counts`.** Der Lauscher ist ein eigener Prozess (das Testprogramm, noch einmal gestartet mit `--exact helper_that_listens_and_is_not_dumpable`), der sich wie Mimir unlesbar macht. Der Test scheitert für jede Änderung, die vor dem Fragen etwas aus `/proc/<pid>/` des Lauschers lesen will. Läuft der Test als root, ist der Lauscher für ihn lesbar; der Test sagt das und prüft den Rest.
+
+**Für den Lead:** `rustix` braucht in `mimir-hook` weiter `net` (jetzt für `socket_with` und `connect`, nicht mehr für `SO_PEERCRED`). `crates/mimir-hook/src/peer.rs` ist gelöscht.

@@ -13,18 +13,28 @@
 //!   start another one with a variable of its choice, or without it: a
 //!   `none` from there lifts neither a denial nor a question.
 //! - **Who is asked** (finding R20 of the seventh review, bounded by
-//!   finding J9 of the review of 24 December 2026). The socket the variable
-//!   names is the Mimir of the pane: it gets the call with the mark of the
-//!   pane, has the whole patience, and whatever it says or fails to say
-//!   counts. Beside it every other Mimir of this user is asked, so that a
-//!   variable an agent forged does not keep the call from the real one;
-//!   but only a listener that runs Mimir's program ([`super::peer`]), never
-//!   with the mark, with a short patience of its own, and only its word
-//!   for a rule counts: what another Mimir cannot tell (its own patterns
-//!   behind a locked vault, too many checks in its second, no answer in
-//!   time) is its affair and no question in a pane that is not its own.
-//!   No directory somebody made and no listener that never answers makes
-//!   every call of every agent wait or ask.
+//!   finding J9 of the review of 24 December 2026 and finding K1 of the
+//!   review of the second pass). The socket the variable names is the
+//!   Mimir of the pane: it gets the call with the mark of the pane, has
+//!   the whole patience, and whatever it says or fails to say counts.
+//!   Beside it every other listener of this user in the place of Mimir's
+//!   sockets is asked, so that a variable an agent forged does not keep
+//!   the call from the real Mimir.
+//! - **No listener has to prove that it is Mimir** (finding K1). The proof
+//!   of J9 opened `/proc/<pid>/exe` of the listener; Mimir makes itself not
+//!   dumpable on the first line of its `main`, and then the kernel lets no
+//!   other process of the same user open that link: the real Mimir could
+//!   never pass, and only a forged listener could. Nothing else the kernel
+//!   says about a process of the same user proves what it runs. **So a
+//!   listener of this user in that place can read the command text and the
+//!   working directory of every checked call, and can deny it or have it
+//!   asked about; it can never allow anything.** What holds is the bounds:
+//!   it never gets the mark of a pane; only its word for a rule counts
+//!   (what another Mimir cannot tell, its own patterns behind a locked
+//!   vault, too many checks in its second, no answer in time, is its
+//!   affair and no question in a pane that is not its own); it has a short
+//!   patience of its own ([`OTHER_PATIENCE`]); and one that does not take
+//!   connections costs no wait at all ([`reach_at_once`]).
 //! - **The strictest answer so far is what counts at the deadline**
 //!   ([`SO_FAR`]): an answer that came is not lost because another one is
 //!   still awaited.
@@ -64,8 +74,6 @@ use mimir_judge::command;
 use mimir_judge::names;
 use serde_json::Value;
 
-use super::peer;
-
 /// The most bytes of input that are read.
 const MAX_INPUT: u64 = call::MAX_INPUT as u64;
 /// How long the whole run may take.
@@ -78,24 +86,25 @@ const MARGIN: Duration = Duration::from_millis(150);
 /// How long another Mimir may take to answer: more than the second its
 /// core takes for a verdict at most.
 const OTHER_PATIENCE: Duration = Duration::from_millis(1200);
-/// How long a listener may take to show that it is Mimir. Connecting and
-/// asking the system who listens takes no time worth the name; whoever
-/// does not let that happen is not asked.
-const PROOF_PATIENCE: Duration = Duration::from_millis(200);
+/// How long the connection to another listener may take: it is made
+/// without blocking, and tried again this long while the listener does not
+/// take it (its queue is full). A Mimir takes connections at once; whoever
+/// does not is not asked, and costs this much and no more.
+const CONNECT_PATIENCE: Duration = Duration::from_millis(60);
+/// How long between two tries of such a connection.
+const CONNECT_PAUSE: Duration = Duration::from_millis(10);
 /// The most bytes of an answer that are read.
 const MAX_ANSWER: u64 = 64;
 /// The socket in the runtime directory of each Mimir.
 const SOCKET: &str = "hook.sock";
-/// The program of Mimir, beside this one.
-const MIMIR: &str = "mimir";
-
 /// How many directories of Mimir's name are looked into at most. Where
 /// more lie in the place of the sockets than that, the call is asked
 /// about: what was not asked is never "nothing".
 const MAX_MIMIRS: usize = 16;
 
-/// What another Mimir says where it cannot tell, and what its silence or
-/// an answer that is none comes to: no word about this call.
+/// What another listener says where it cannot tell, and what its silence,
+/// a connection it does not take or an answer that is none comes to: no
+/// word about this call.
 const CANNOT_TELL: [&str; 10] = [
     "patterns_unknown",
     "rate",
@@ -127,9 +136,6 @@ struct Seams {
     /// `--runtime`: the directory in which the runtime directories of
     /// every Mimir of this user lie, instead of `/run/user/<uid>`.
     runtime: Option<PathBuf>,
-    /// `--mimir`: the program a listener must run to be taken for Mimir,
-    /// instead of the `mimir` beside this program.
-    mimir: Option<PathBuf>,
     /// `--home`: the home of this user, instead of what the account
     /// database says.
     home: Option<String>,
@@ -146,7 +152,6 @@ impl Seams {
         while let (Some(switch), Some(value)) = (words.next(), words.next()) {
             match switch.as_str() {
                 "--runtime" => seams.runtime = Some(PathBuf::from(value)),
-                "--mimir" => seams.mimir = Some(PathBuf::from(value)),
                 "--home" => seams.home = Some(value),
                 "--slow-judge" => {
                     seams.slow_judge = value.parse().ok().map(Duration::from_millis);
@@ -301,19 +306,12 @@ fn run(seams: &Seams, begun: Instant) -> Verdict {
         named.as_deref(),
         seams.runtime.as_deref().unwrap_or(&system),
     );
-    let mimir = seams.mimir.clone().or_else(|| {
-        program
-            .as_deref()
-            .and_then(Path::parent)
-            .map(|directory| directory.join(MIMIR))
-    });
 
     let asked = Instant::now();
     // Nobody is waited for beyond the end of the run.
     let end = begun + PATIENCE.saturating_sub(MARGIN);
     let until_named = (asked + ANSWER_PATIENCE).min(end);
     let until_other = (asked + OTHER_PATIENCE).min(end);
-    let until_proof = (asked + PROOF_PATIENCE).min(end);
     let (said, answers) = mpsc::channel::<Answer>();
     let mut waiting = Waiting::default();
     let mut strictest = own;
@@ -334,25 +332,17 @@ fn run(seams: &Seams, begun: Instant) -> Verdict {
     match others {
         Ok(others) => {
             for socket in others {
-                let Some(mimir) = mimir.clone() else {
-                    break;
-                };
                 let (said, lines) = (said.clone(), without_mark.clone());
                 let asked = std::thread::Builder::new().spawn(move || {
-                    // Only who shows to be Mimir is asked, and waited for:
-                    // on each connection anew, and the call goes over the
-                    // connection the showing was for.
-                    let shown = || reach(&socket).filter(|stream| peer::runs(stream, &mimir));
-                    let first = shown();
-                    let _ = said.send(Answer::Shown(first.is_some()));
-                    if first.is_some() {
-                        let verdict = lines.ask(first, until_other, shown);
-                        let _ = said.send(Answer::Other(verdict));
-                    }
+                    // Never the mark, and never a wait for a connection:
+                    // one that does not take it said nothing.
+                    let reached = || reach_at_once(&socket);
+                    let verdict = lines.ask(reached(), until_other, reached);
+                    let _ = said.send(Answer::Other(verdict));
                 });
-                // One that cannot be asked is one that never showed.
+                // One that cannot be asked is one that said nothing.
                 if asked.is_ok() {
-                    waiting.to_show += 1;
+                    waiting.others += 1;
                 }
             }
         }
@@ -372,12 +362,9 @@ fn run(seams: &Seams, begun: Instant) -> Verdict {
             take(&mut strictest, Verdict::ask("mimir_late"));
         }
         if now >= until_other {
-            waiting.shown = 0;
+            waiting.others = 0;
         }
-        if now >= until_proof {
-            waiting.to_show = 0;
-        }
-        let Some(next) = waiting.next_deadline(until_named, until_other, until_proof) else {
+        let Some(next) = waiting.next_deadline(until_named, until_other) else {
             break;
         };
         match answers.recv_timeout(next.saturating_duration_since(now)) {
@@ -385,12 +372,8 @@ fn run(seams: &Seams, begun: Instant) -> Verdict {
                 waiting.named = false;
                 take(&mut strictest, verdict);
             }
-            Ok(Answer::Shown(is_mimir)) => {
-                waiting.to_show = waiting.to_show.saturating_sub(1);
-                waiting.shown += usize::from(is_mimir);
-            }
             Ok(Answer::Other(verdict)) => {
-                waiting.shown = waiting.shown.saturating_sub(1);
+                waiting.others = waiting.others.saturating_sub(1);
                 if tells(&verdict) {
                     take(&mut strictest, verdict);
                 }
@@ -413,24 +396,21 @@ fn run(seams: &Seams, begun: Instant) -> Verdict {
 struct Waiting {
     /// The Mimir of the pane has not answered yet.
     named: bool,
-    /// How many other listeners have not shown yet whether they are Mimir.
-    to_show: usize,
-    /// How many that are Mimir have not answered yet.
-    shown: usize,
+    /// How many other listeners have not answered yet.
+    others: usize,
 }
 
 impl Waiting {
     fn any(&self) -> bool {
-        self.named || self.to_show > 0 || self.shown > 0
+        self.named || self.others > 0
     }
 
     /// The earliest moment at which somebody who is waited for runs out of
     /// time.
-    fn next_deadline(&self, named: Instant, other: Instant, proof: Instant) -> Option<Instant> {
+    fn next_deadline(&self, named: Instant, other: Instant) -> Option<Instant> {
         [
             self.named.then_some(named),
-            (self.shown > 0).then_some(other),
-            (self.to_show > 0).then_some(proof),
+            (self.others > 0).then_some(other),
         ]
         .into_iter()
         .flatten()
@@ -442,9 +422,8 @@ impl Waiting {
 enum Answer {
     /// The Mimir of the pane, or what its silence comes to.
     Named(Verdict),
-    /// Another listener showed whether it is Mimir.
-    Shown(bool),
-    /// Another Mimir answered.
+    /// Another listener in the place of Mimir's sockets answered, or
+    /// what its silence comes to.
     Other(Verdict),
 }
 
@@ -568,6 +547,44 @@ fn reach(socket: &Path) -> Option<UnixStream> {
         return None;
     }
     UnixStream::connect(socket).ok()
+}
+
+/// A connection to such a socket that is made without waiting for
+/// whoever listens: where the listener does not take connections (its
+/// queue is full) a blocking `connect` waits for as long as it likes, and
+/// every checked call of every agent would wait with it. Tried again for
+/// [`CONNECT_PATIENCE`], then nobody is there. The connection itself
+/// blocks again, with the deadlines [`verdict_from`] sets.
+fn reach_at_once(socket: &Path) -> Option<UnixStream> {
+    use rustix::net::{
+        connect, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType,
+    };
+    if !super::is_private_socket(socket) {
+        return None;
+    }
+    let address = SocketAddrUnix::new(socket).ok()?;
+    let until = Instant::now() + CONNECT_PATIENCE;
+    loop {
+        let end = socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )
+        .ok()?;
+        match connect(&end, &address) {
+            Ok(()) => {
+                let stream = UnixStream::from(end);
+                stream.set_nonblocking(false).ok()?;
+                return Some(stream);
+            }
+            // The queue of the listener is full.
+            Err(error) if error == rustix::io::Errno::AGAIN && Instant::now() < until => {
+                std::thread::sleep(CONNECT_PAUSE);
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 /// What the Mimir at the other end says of the call in `line`, if it says

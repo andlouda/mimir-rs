@@ -1,17 +1,23 @@
 //! Whom `mimir-hook check` asks beside the Mimir of its pane, what it
 //! hands them and what it takes from them (findings R20 and R21 of the
-//! seventh review, findings J9 and J16 of the review of 24 December 2026;
-//! `docs/SPEC.md`, "Hooks prüfen (PreToolUse)").
+//! seventh review, findings J9 and J16 of the review of 24 December 2026,
+//! finding K1 of the review of the second pass; `docs/SPEC.md`, "Hooks
+//! prüfen (PreToolUse)").
+//!
+//! The listeners of these tests need not be anybody: no listener has to
+//! prove that it is Mimir (K1: the proof of J9 could not be passed by a
+//! Mimir that is not dumpable, which every Mimir is). What is held here is
+//! the bounds on what a listener gets and can do.
 //!
 //! The program under test is a build with debug assertions: only such a
-//! build reads the switches these tests use (`--runtime`, `--mimir`,
-//! `--home`, `--slow-judge`). With `cargo test --release` they do not
-//! exist, and this file has no tests.
+//! build reads the switches these tests use (`--runtime`, `--home`,
+//! `--slow-judge`). With `cargo test --release` they do not exist, and
+//! this file has no tests.
 #![cfg(debug_assertions)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -77,35 +83,19 @@ fn event(command: &str) -> Vec<u8> {
     event_in("/home/dev/project", command)
 }
 
-/// Who a listener must be to be taken for Mimir.
-#[derive(Clone, Copy)]
-enum Mimir {
-    /// This test, in which the listeners live.
-    TheTest,
-    /// Another program: the listeners of the test are not Mimir.
-    SomebodyElse,
-}
-
 /// Runs `mimir-hook check` where the runtime directories of every Mimir of
 /// this user lie in `runtime`, with this socket in the variable of the
 /// pane (or without the variable), and these switches more.
 fn check_with(
     runtime: &Path,
-    mimir: Mimir,
     socket: Option<&Path>,
     more: &[&str],
     input: &[u8],
 ) -> (Output, Duration) {
-    let program = match mimir {
-        Mimir::TheTest => std::env::current_exe().unwrap(),
-        Mimir::SomebodyElse => PathBuf::from("/bin/sh"),
-    };
     let mut command = Command::new(env!("CARGO_BIN_EXE_mimir-hook"));
     command
         .args(["check", "--runtime"])
         .arg(runtime)
-        .arg("--mimir")
-        .arg(program)
         .args(more)
         .env_remove("MIMIR_HOOK_SOCKET")
         .env("MIMIR_PANE_MARK", MARK)
@@ -134,7 +124,7 @@ fn check_with(
 }
 
 fn check(runtime: &Path, socket: Option<&Path>, input: &[u8]) -> (Output, Duration) {
-    check_with(runtime, Mimir::TheTest, socket, &[], input)
+    check_with(runtime, socket, &[], input)
 }
 
 /// The decision and the reason the program told Claude Code, or none.
@@ -208,55 +198,203 @@ fn a_socket_in_the_variable_does_not_keep_the_call_from_the_real_mimir() {
     assert!(took < BOUND, "{took:?}");
 }
 
-/// Finding J9: any directory `mimir-rs…` in the place of the sockets got
-/// every checked call of every agent of the user, and one that never
-/// answered made every call wait for seconds and then ask.
+/// A socket in a directory of its own below `place` whose listener takes
+/// no connection and whose queue is full: a `connect` that blocks waits
+/// there for as long as the listener likes. What is returned keeps it so.
+fn stuck(place: &Path, name: &str) -> (std::os::fd::OwnedFd, Vec<std::os::fd::OwnedFd>) {
+    use rustix::net::{
+        bind, connect, listen, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType,
+    };
+    let directory = place.join(name);
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let address = SocketAddrUnix::new(directory.join("hook.sock")).unwrap();
+    let end = |flags| socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None).unwrap();
+    let listener = end(SocketFlags::CLOEXEC);
+    bind(&listener, &address).unwrap();
+    listen(&listener, 0).unwrap();
+    // Connections nobody takes, until the system takes no more.
+    let mut waiting = Vec::new();
+    let mut full = false;
+    for _ in 0..16 {
+        let one = end(SocketFlags::CLOEXEC | SocketFlags::NONBLOCK);
+        if connect(&one, &address).is_err() {
+            full = true;
+            break;
+        }
+        waiting.push(one);
+    }
+    assert!(full, "the queue of the listener never filled");
+    (listener, waiting)
+}
+
+/// Findings J9 and K1: what a listener in a directory of Mimir's name gets
+/// and can do, whoever it is. J9: such a directory anybody of this user
+/// can make, and it got the mark of the pane and made every call wait and
+/// ask. K1: the proof that was to keep such a listener out could not be
+/// passed by a real Mimir, so it is gone, and the bounds are what holds.
 ///
-/// The production change this fails for: asking a listener that does not
-/// run Mimir's program (`peer::runs`), sending it a line, taking its word,
-/// or waiting for it.
+/// The production change this fails for: handing such a listener the mark
+/// of a pane; taking from it anything but a word for a rule (`none`,
+/// `allow`, what it cannot tell); a connection to it that waits for a
+/// listener that takes none (`reach_at_once`); or its silence becoming a
+/// question or costing more than its short patience.
 #[test]
-fn a_listener_that_is_not_mimir_gets_nothing_decides_nothing_and_delays_nothing() {
+fn a_listener_beside_the_panes_mimir_can_only_make_a_call_stricter() {
+    let now = Duration::ZERO;
+    // It is asked, without the mark, and its denial counts.
     let runtime = tempfile::tempdir().unwrap();
-    let (_, denier_saw) = listens(
-        runtime.path(),
-        "mimir-rs-x",
-        b"deny ssh_files\n",
-        Duration::ZERO,
-    );
-    let (_, silent_saw) = listens(runtime.path(), "mimir-rs-y", b"none\n", NEVER);
-    // One that does not even take connections.
-    let stuck = runtime.path().join("mimir-rs-z");
-    std::fs::create_dir(&stuck).unwrap();
-    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let _never_accepts = UnixListener::bind(stuck.join("hook.sock")).unwrap();
+    let pane = tempfile::tempdir().unwrap();
+    let (named, named_saw) = listens(pane.path(), "pane", b"none\n", now);
+    let (_, denier_saw) = listens(runtime.path(), "mimir-rs-x", b"deny ssh_files\n", now);
+    let (output, took) = check(runtime.path(), Some(&named), &event("ls"));
+    assert_eq!(told(&output).expect("a decision").0, "deny");
+    assert!(took < BOUND, "{took:?}");
+    assert_eq!(sent(&named_saw)["mark"], MARK);
+    let to_other = sent(&denier_saw);
+    assert_eq!(to_other.get("mark"), None, "{to_other}");
+    assert!(!to_other.to_string().contains(MARK));
+    assert_eq!(to_other["check"]["tool_input"]["command"], "ls");
+
+    // It can never allow: what the program itself refuses or asks about
+    // stays so, whatever such a listener says.
+    let never_a_yes: [&'static [u8]; 3] = [b"none\n", b"allow\n", b"allow ssh_files\n"];
+    for word in never_a_yes {
+        let runtime = tempfile::tempdir().unwrap();
+        let _other = listens(runtime.path(), "mimir-rs", word, now);
+        let (output, _) = check(runtime.path(), None, &event("cat ~/.ssh/config"));
+        assert_eq!(told(&output).expect("a decision").0, "deny");
+        let (output, _) = check(runtime.path(), None, &event("rm -rf build"));
+        assert_eq!(told(&output).expect("a decision").0, "ask");
+        let (output, _) = check(runtime.path(), None, &event("ls"));
+        assert_eq!(told(&output), None);
+    }
+
     // How long a run takes here with nobody in that place at all.
     let empty = tempfile::tempdir().unwrap();
-    let (_, alone) = check_with(empty.path(), Mimir::SomebodyElse, None, &[], &event("ls"));
+    let (_, alone) = check(empty.path(), None, &event("ls"));
+    // One that takes no connections costs nothing worth the name, with
+    // and without a Mimir of the pane, and is no question.
+    let runtime = tempfile::tempdir().unwrap();
+    let _held = stuck(runtime.path(), "mimir-rs-z");
     for socket_of_pane in [false, true] {
         let pane = tempfile::tempdir().unwrap();
-        let (named, _) = listens(pane.path(), "pane", b"none\n", Duration::ZERO);
+        let (named, _) = listens(pane.path(), "pane", b"none\n", now);
         let socket = socket_of_pane.then_some(named.as_path());
-        let (output, took) = check_with(
-            runtime.path(),
-            Mimir::SomebodyElse,
-            socket,
-            &[],
-            &event("ls"),
-        );
+        let (output, took) = check(runtime.path(), socket, &event("ls"));
         assert_eq!(told(&output), None);
-        // No longer than without them, by far less than the patience
-        // for another Mimir, let alone the three seconds of the run.
+        // By far less than the patience for a listener that was reached.
         assert!(
             took < alone + Duration::from_millis(700),
             "{took:?} {alone:?}"
         );
     }
-    assert!(denier_saw.recv_timeout(Duration::from_millis(300)).is_err());
-    assert!(silent_saw.recv_timeout(Duration::from_millis(300)).is_err());
+    // One that takes the connection and never answers: no question, and
+    // no more than its short patience.
+    let runtime = tempfile::tempdir().unwrap();
+    let (_, silent_saw) = listens(runtime.path(), "mimir-rs-y", b"none\n", NEVER);
+    let (output, took) = check(runtime.path(), None, &event("ls"));
+    assert_eq!(told(&output), None);
+    assert!(took < Duration::from_millis(2300), "{took:?}");
+    assert_eq!(sent(&silent_saw).get("mark"), None);
 }
 
-/// Finding J9, the other Mimir that is one: what it cannot tell is no
+/// The variable of a test that makes this program a listener
+/// ([`helper_that_listens_and_is_not_dumpable`]).
+const LISTEN_AT: &str = "MIMIR_TEST_LISTEN_NOT_DUMPABLE_AT";
+
+/// No test by itself: the listener of
+/// [`a_mimir_that_is_not_dumpable_is_asked_and_its_word_counts`], which
+/// starts this program once more with the variable set. As Mimir does on
+/// the first line of its `main`, it makes itself not dumpable, and then
+/// listens at the socket the variable names and answers every call with a
+/// pattern of the user's. It ends when the test that started it kills it.
+#[test]
+fn helper_that_listens_and_is_not_dumpable() {
+    let Some(socket) = std::env::var_os(LISTEN_AT) else {
+        return;
+    };
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    for stream in listener.incoming().flatten() {
+        let mut line = Vec::new();
+        let _ = BufReader::new(&stream).read_until(b'\n', &mut line);
+        let mut stream: UnixStream = stream;
+        let _ = stream.write_all(b"ask own\n");
+    }
+}
+
+/// Ends the helper when the test is over, however it ends.
+struct Helper(std::process::Child);
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Finding K1 of the review of the second pass: the proof of J9 opened
+/// `/proc/<pid>/exe` of whoever listens. Mimir makes itself not dumpable
+/// (`mimir_core::harden`), and the kernel then lets no other process of
+/// the same user open that link: no real Mimir could pass, every test
+/// passed because its listeners lived in a test program that is dumpable,
+/// and finding R20 was open again without a sign. Here the other Mimir is
+/// a process of its own that is as closed as Mimir is.
+///
+/// The production change this fails for: asking a listener beside the
+/// pane's only after anything that needs to read `/proc/<pid>/` of it
+/// (`exe`, `maps`, `environ`, `cwd`), or not asking it at all.
+#[test]
+fn a_mimir_that_is_not_dumpable_is_asked_and_its_word_counts() {
+    let runtime = tempfile::tempdir().unwrap();
+    let directory = runtime.path().join("mimir-rs");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = directory.join("hook.sock");
+    let helper = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "helper_that_listens_and_is_not_dumpable",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(LISTEN_AT, &socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let helper = Helper(helper);
+    let begun = Instant::now();
+    while !socket.exists() {
+        assert!(begun.elapsed() < Duration::from_secs(20), "no listener");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // It is as closed as Mimir: its program cannot be opened from here.
+    // (Whoever may read every process, root, cannot be shown this; the
+    // rest of the test holds for it all the same.)
+    let exe = format!("/proc/{}/exe", helper.0.id());
+    if std::fs::File::open(&exe).is_ok() {
+        eprintln!("note: this user may open {exe}; the listener is not as closed as for a user");
+    }
+    // An agent forged the variable: its socket says `none`. The real
+    // Mimir, in the place of the system, knows a pattern of the user's.
+    let forged_place = tempfile::tempdir().unwrap();
+    let (forged, _) = listens(forged_place.path(), "x", b"none\n", Duration::ZERO);
+    let (output, took) = check(runtime.path(), Some(&forged), &event("make deploy"));
+    let (decision, reason) = told(&output).expect("a decision");
+    assert_eq!(decision, "ask");
+    assert!(reason.contains("(rule own)"), "{reason}");
+    assert!(took < BOUND, "{took:?}");
+    // Without the variable as well.
+    let (output, _) = check(runtime.path(), None, &event("make deploy"));
+    let (decision, reason) = told(&output).expect("a decision");
+    assert_eq!(decision, "ask");
+    assert!(reason.contains("(rule own)"), "{reason}");
+}
+
+/// Finding J9, another Mimir: what it cannot tell is no
 /// question in a pane that is not its own, and its silence is waited for a
 /// short time only. (Decision in `docs/BLOCKED.md`: a second instance with
 /// a locked vault does not make every call in the panes of the first one
@@ -394,19 +532,13 @@ fn a_place_of_the_sockets_that_is_not_read_to_its_end_makes_claude_code_ask() {
 fn a_call_that_keeps_the_judge_busy_is_still_denied_for_a_name_written_out() {
     let runtime = tempfile::tempdir().unwrap();
     let slow = ["--slow-judge", "6000"];
-    let (output, took) = check_with(
-        runtime.path(),
-        Mimir::TheTest,
-        None,
-        &slow,
-        &event("cat ~/.ssh/id_ed25519"),
-    );
+    let (output, took) = check_with(runtime.path(), None, &slow, &event("cat ~/.ssh/id_ed25519"));
     let (decision, reason) = told(&output).expect("a decision");
     assert_eq!(decision, "deny", "{reason}");
     assert!(reason.contains("ssh_files"), "{reason}");
     assert!(took < BOUND, "{took:?}");
     // Without such a name the same slowness is a question, never nothing.
-    let (output, took) = check_with(runtime.path(), Mimir::TheTest, None, &slow, &event("ls"));
+    let (output, took) = check_with(runtime.path(), None, &slow, &event("ls"));
     let (decision, reason) = told(&output).expect("a decision");
     assert_eq!(decision, "ask");
     assert!(reason.contains("mimir_late"), "{reason}");
@@ -467,7 +599,7 @@ fn the_home_of_the_user_goes_into_the_judgment_and_on_to_mimir() {
     let (named, saw) = listens(pane.path(), "pane", b"none\n", Duration::ZERO);
     let home = ["--home", "/var/home/dev"];
     let input = event_in("/var/home/dev/.config", "rg host");
-    let (output, _) = check_with(runtime.path(), Mimir::TheTest, Some(&named), &home, &input);
+    let (output, _) = check_with(runtime.path(), Some(&named), &home, &input);
     let (decision, reason) = told(&output).expect("a decision");
     assert_eq!(decision, "ask");
     assert!(reason.contains("(rule own_directory)"), "{reason}");
@@ -477,6 +609,6 @@ fn the_home_of_the_user_goes_into_the_judgment_and_on_to_mimir() {
     assert_eq!(line["check"]["cwd"], "/var/home/dev/.config");
     // The same call of a user whose home is elsewhere says nothing.
     let home = ["--home", "/home/other"];
-    let (output, _) = check_with(runtime.path(), Mimir::TheTest, Some(&named), &home, &input);
+    let (output, _) = check_with(runtime.path(), Some(&named), &home, &input);
     assert_eq!(told(&output), None);
 }

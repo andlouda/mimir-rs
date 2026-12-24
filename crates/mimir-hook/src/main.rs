@@ -70,7 +70,6 @@ use serde_json::{Map, Value};
 
 mod check;
 mod home;
-mod peer;
 mod record;
 
 /// The variable with the path of the socket of Mimir.
