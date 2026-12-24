@@ -2655,11 +2655,11 @@ Auftrag: der Sitzungs-Browser mit "Fortsetzen" für Claude Code (Vorgabe des Eig
 
 8. **Frage: `local` für diesen Rechner?** Wie bei den Sitzungswerkzeugen (`THIS_MACHINE`): dasselbe Wort an der Stelle des Profils, dieselbe Form auf der Leitung, `PROTOCOL` bleibt 1 (neue Werkzeuge, keine geänderten).
 
+9. **Nicht gebaut:** Titel und erste Eingabe, Volltextsuche, Token und Kosten, OpenCode, das Angebot "Sitzung fortsetzen" im Pane nach einem Abbruch der Verbindung ("Lief im Pane ein Agent"), Sitzungen eines Hosts ohne stehende Verbindung (der Kern baut hinter dem Nutzer keine auf).
+
 10. **Beim Schreiben der Schranke entschieden** (`access/past_sessions.rs`): (a) Eine Sitzung, deren Pane Clients vorenthalten wird, fehlt ganz, nicht nur ohne die Nummer des Panes: "Sitzung ohne Pane" hieße für den Client "frei zum Fortsetzen". (b) Die Schranke fragt das Fenster vor `resume_agent_session` selbst nach der Liste (`Executor::agent_sessions`, in der Vorgabe dasselbe wie `carry_out(list_agent_sessions)`), vor dem Eintrag "erlaubt" und vor der Frage, und nach dem Ja noch einmal. (c) Bekannt und hingenommen: Ein Client mit Stufe 4, aber ohne Stufe 1 erfährt aus der Ablehnung, ob es eine Sitzung gibt, deren Projekt und Kennung er schon nennen kann; beides kann er nicht raten (eine UUID). (d) Ein vorenthaltenes Pane auf einem SSH-Host, auf dem nicht nach Agenten gesucht wird, verbirgt Clients alle Sitzungen dieses Hosts: Die Schranke kann "kein Agent" nicht von "nicht gefragt" unterscheiden und verbirgt lieber zu viel.
 
 11. **Lange Dateien:** Was der Bau in Dateien der Ausnahmeliste (`ci/size-exceptions.txt`) hinzufügt, ist an anderer Stelle derselben Datei herausgezogen worden, jeweils ein eigenes Thema in ein eigenes Modul, ohne Änderung am Inhalt: das Listen eines Verzeichnisses (`host/one_below.rs`, `ssh/one_below.rs`), die `Debug`-Form von `Carried` (`access/carried_debug.rs`), das Reinigen des Namens eines Aufrufs (`access/new_names.rs`), `NamedKey` (`mimir-proto/src/control/keys.rs`), die Sitzungen auf Hosts (`mimir-proto/src/host_sessions.rs`). Gewachsen bleiben: `core.rs` (+10 Zeilen, zwei Anfragen und ein Modul), `mcp.rs`, `audit.rs`, `access_server.rs` und die Testdateien, die Werkzeuge aufzählen; die Zahlen stehen im Bericht des Schreibers.
-
-9. **Nicht gebaut:** Titel und erste Eingabe, Volltextsuche, Token und Kosten, OpenCode, das Angebot "Sitzung fortsetzen" im Pane nach einem Abbruch der Verbindung ("Lief im Pane ein Agent"), Sitzungen eines Hosts ohne stehende Verbindung (der Kern baut hinter dem Nutzer keine auf).
 
 **Werkzeuge an der Pforte (`access/past_sessions.rs`, `mcp/past_sessions.rs`): Entscheidungen beim Schreiben.**
 
