@@ -28,14 +28,26 @@
 //! bytes that come out are what a way into the vault is made of. The
 //! credential is not kept on the key (it is not "resident"): the vault
 //! keeps it and hands it back with every question.
+//!
+//! **The PIN is bound into the credential where the key can do that**
+//! (finding V-M2 of the audit of the vault, 25 December 2026). Mimir always
+//! sends a PIN; but a key that speaks only CTAP 2.0 answers `hmac-secret`
+//! with the same bytes whether a PIN came or not, so for such a key the PIN
+//! protected nothing against whoever has the key and the files of the
+//! vault. A new credential therefore asks for `credProtect` at level 3
+//! (`userVerificationRequired`) where the key lists that extension, reads
+//! back what the key granted, and reads the versions the key speaks
+//! (`getInfo`, which costs no PIN and no touch). What came of it is said
+//! with the credential ([`PinBound`]) and kept with the way.
 
+use ctap_hid_fido2::fidokey::credential_management::credential_management_params::CredentialProtectionPolicy;
 use ctap_hid_fido2::fidokey::get_assertion::Extension as AnswerExtension;
 use ctap_hid_fido2::fidokey::make_credential::Extension as CredentialExtension;
 use ctap_hid_fido2::fidokey::{GetAssertionArgsBuilder, MakeCredentialArgsBuilder};
 use ctap_hid_fido2::public_key_credential_user_entity::PublicKeyCredentialUserEntity;
 use ctap_hid_fido2::{Cfg, FidoKeyHid, FidoKeyHidFactory};
 
-use crate::hardware_key::{Authenticator, KeyError};
+use crate::hardware_key::{Authenticator, KeyError, Made, PinBound};
 use crate::secrets::Secret;
 
 /// What the credential is made for, as the key is told: every key answers
@@ -45,6 +57,12 @@ const USER_ID: &[u8] = b"mimir vault";
 /// of a key (the vault trusts what opens it, not who made it), so the
 /// challenge has nothing to protect.
 const CHALLENGE: &[u8] = b"mimir vault: a new way in";
+/// The extension that makes a credential answer only with the PIN, as a
+/// key lists it in its `getInfo`.
+const CRED_PROTECT: &str = "credProtect";
+/// The version, in a key's `getInfo`, from which `hmac-secret` answers with
+/// another secret with the PIN than without it.
+const CTAP_2_1: &str = "FIDO_2_1";
 
 /// The FIDO2 key that is plugged in.
 pub struct UsbKey {
@@ -91,13 +109,41 @@ impl Authenticator for UsbKey {
         relying_party: &str,
         name: &str,
     ) -> Result<Vec<u8>, KeyError> {
+        // One way to a credential: the protected one.
+        self.make_protected_credential(pin, relying_party, name)
+            .map(|made| made.credential)
+    }
+
+    fn make_protected_credential(
+        &mut self,
+        pin: &Secret,
+        relying_party: &str,
+        name: &str,
+    ) -> Result<Made, KeyError> {
         let pin = pin_text(pin)?;
         let key = self.key()?;
+        // What the key says of itself, before the PIN goes anywhere: this
+        // costs no try and no touch. A key that does not say is not asked
+        // for a credential.
+        let about = key
+            .get_info()
+            .map_err(|failure| refusal(&failure.to_string()))?;
+        let protects = about.extensions.iter().any(|known| known == CRED_PROTECT);
+        let speaks_2_1 = about.versions.iter().any(|known| known == CTAP_2_1);
+        let mut extensions = vec![CredentialExtension::HmacSecret(Some(true))];
+        // Asked for only where the key lists it: a key must pass over an
+        // extension it does not know, but one that refused instead would
+        // cost a second call with the PIN, and there is never a second one.
+        if protects {
+            extensions.push(CredentialExtension::CredProtect(Some(
+                CredentialProtectionPolicy::UserVerificationRequired,
+            )));
+        }
         let user = PublicKeyCredentialUserEntity::new(Some(USER_ID), Some(name), Some(name));
         let wanted = MakeCredentialArgsBuilder::new(relying_party, CHALLENGE)
             .pin(pin)
             .user_entity(&user)
-            .extensions(&[CredentialExtension::HmacSecret(Some(true))])
+            .extensions(&extensions)
             .build();
         let made = key
             .make_credential_with_args(&wanted)
@@ -108,11 +154,24 @@ impl Authenticator for UsbKey {
             .extensions
             .iter()
             .any(|extension| matches!(extension, CredentialExtension::HmacSecret(Some(true))));
+        // What the key granted, read from what it signed: not what was
+        // asked for.
+        let granted = made.extensions.iter().any(|extension| {
+            matches!(
+                extension,
+                CredentialExtension::CredProtect(Some(
+                    CredentialProtectionPolicy::UserVerificationRequired
+                ))
+            )
+        });
         let credential = made.credential_descriptor.id;
         if !answers || credential.is_empty() {
             return Err(KeyError::NotSupported);
         }
-        Ok(credential)
+        Ok(Made {
+            credential,
+            pin: pin_bound(granted, speaks_2_1),
+        })
     }
 
     fn answer(
@@ -144,6 +203,17 @@ impl Authenticator for UsbKey {
             (Some(output), None) => Ok(Secret::new(output.to_vec())),
             _ => Err(KeyError::NotSupported),
         }
+    }
+}
+
+/// What binds the PIN into a credential, from what the key granted and
+/// the version it speaks. The granted protection counts first: it holds on
+/// every key that grants it, whatever version the key names.
+fn pin_bound(granted_level_3: bool, speaks_2_1: bool) -> PinBound {
+    match (granted_level_3, speaks_2_1) {
+        (true, _) => PinBound::Required,
+        (false, true) => PinBound::ByVersion,
+        (false, false) => PinBound::No,
     }
 }
 
@@ -272,6 +342,22 @@ mod tests {
             KeyError::Other(words) => assert!(words.contains("0xF2")),
             other => panic!("{other:?}"),
         }
+    }
+
+    // Finding V-M2. Fails if `pin_bound` calls a key that granted nothing
+    // and speaks only CTAP 2.0 anything but `No` (so that the page would
+    // not warn), or if the version counts for more than what was granted.
+    #[test]
+    fn what_binds_the_pin_is_what_the_key_granted_and_else_its_version() {
+        assert_eq!(pin_bound(true, false), PinBound::Required);
+        assert_eq!(pin_bound(true, true), PinBound::Required);
+        assert_eq!(pin_bound(false, true), PinBound::ByVersion);
+        assert_eq!(pin_bound(false, false), PinBound::No);
+        assert!(PinBound::Required.holds() && PinBound::ByVersion.holds());
+        assert!(!PinBound::No.holds() && !PinBound::Unknown.holds());
+        // The words of the key's `getInfo`, as the library hands them on.
+        assert_eq!(CRED_PROTECT, "credProtect");
+        assert_eq!(CTAP_2_1, "FIDO_2_1");
     }
 
     #[test]

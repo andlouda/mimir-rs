@@ -113,6 +113,58 @@ const _: () = assert!(ASK_BELOW <= FULL);
 // The wrong PINs of one run never make a key ask to be plugged in again.
 const _: () = assert!(WRONG_PER_RUN < REPLUG_AFTER);
 
+/// What makes the PIN of a key a part of what opens the vault, as the key
+/// said when it made the credential of a way (finding V-M2 of the audit of
+/// the vault, 25 December 2026).
+///
+/// Mimir always sends a PIN. Whether the key needs one is another matter:
+/// under CTAP 2.0 the `hmac-secret` extension has one secret for each
+/// credential ("CredRandom"; the only wording in the sources Mimir builds
+/// with), and the answer of such a key is the same with and without the
+/// PIN. Whoever has the files of the vault and the key then needs a touch
+/// and no PIN. Two things close that, and the way records which one held:
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinBound {
+    /// The key granted the extension `credProtect` at its level 3
+    /// (`userVerificationRequired`): without the PIN the credential answers
+    /// nothing at all.
+    Required,
+    /// The key did not grant that, and says that it speaks CTAP 2.1
+    /// (`FIDO_2_1` in its `getInfo`), which gives a credential two secrets:
+    /// the answer with the PIN is another one than without.
+    ByVersion,
+    /// Neither: on this key the PIN is not part of the answer.
+    No,
+    /// Not known: a way made before this was recorded, or a key that was
+    /// not asked. Told like [`PinBound::No`].
+    Unknown,
+}
+
+impl PinBound {
+    /// Whether the PIN is part of what the key answers with, as far as the
+    /// key said.
+    pub fn holds(self) -> bool {
+        matches!(self, PinBound::Required | PinBound::ByVersion)
+    }
+}
+
+/// A credential a key made for the vault, and what binds the PIN into it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Made {
+    pub credential: Vec<u8>,
+    pub pin: PinBound,
+}
+
+impl fmt::Debug for Made {
+    /// A credential belongs in no log.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Made")
+            .field("pin", &self.pin)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A hardware key as Mimir asks it. The real one speaks CTAP2 over USB;
 /// tests use a stand-in.
 ///
@@ -131,6 +183,26 @@ pub trait Authenticator: Send {
         relying_party: &str,
         name: &str,
     ) -> Result<Vec<u8>, KeyError>;
+
+    /// Makes a credential for the vault as [`Authenticator::make_credential`]
+    /// does, asks the key to bind its PIN into it, and says what the key
+    /// granted ([`PinBound`]). One call to the key with the PIN, as there.
+    ///
+    /// The default is for stand-ins that know nothing of this: it says
+    /// [`PinBound::Unknown`], which is told as "not bound". The key at a
+    /// USB port answers for real.
+    fn make_protected_credential(
+        &mut self,
+        pin: &Secret,
+        relying_party: &str,
+        name: &str,
+    ) -> Result<Made, KeyError> {
+        self.make_credential(pin, relying_party, name)
+            .map(|credential| Made {
+                credential,
+                pin: PinBound::Unknown,
+            })
+    }
 
     /// The key's answer for this credential and salt: 32 bytes of key
     /// material. Takes one PIN try if the PIN is wrong.
@@ -158,6 +230,17 @@ impl<A: Authenticator + ?Sized> Authenticator for Box<A> {
         name: &str,
     ) -> Result<Vec<u8>, KeyError> {
         (**self).make_credential(pin, relying_party, name)
+    }
+
+    // Passed on as well: the default would ask the key in the box for a
+    // credential without the protection, and call it unknown.
+    fn make_protected_credential(
+        &mut self,
+        pin: &Secret,
+        relying_party: &str,
+        name: &str,
+    ) -> Result<Made, KeyError> {
+        (**self).make_protected_credential(pin, relying_party, name)
     }
 
     fn answer(
@@ -338,6 +421,22 @@ impl<A: Authenticator> Guard<A> {
     ) -> Attempt<Vec<u8>> {
         self.attempt(pin, confirmed, |key| {
             key.make_credential(pin, relying_party, name)
+        })
+    }
+
+    /// One attempt with a PIN the user has just typed for it, for a
+    /// credential the key is asked to bind its PIN into
+    /// ([`Authenticator::make_protected_credential`]). `confirmed` is the
+    /// user's extra yes for exactly this attempt.
+    pub fn make_protected_credential(
+        &mut self,
+        pin: &Secret,
+        confirmed: bool,
+        relying_party: &str,
+        name: &str,
+    ) -> Attempt<Made> {
+        self.attempt(pin, confirmed, |key| {
+            key.make_protected_credential(pin, relying_party, name)
         })
     }
 

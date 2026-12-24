@@ -87,6 +87,7 @@ fn health(layout: VaultLayout, to_ask: Vec<VaultWay>, answered: &[&str]) -> Vaul
         deleted_while_locked: Vec::new(),
         keys_to_ask: to_ask,
         keys_answered: answered.iter().map(|id| (*id).to_owned()).collect(),
+        keys_without_pin: Vec::new(),
     }
 }
 
@@ -380,5 +381,44 @@ fn what_the_index_found_is_named_secret_by_secret(cx: &mut TestAppContext) {
         "vault-problem-deleted-locked",
     ] {
         assert!(shown(cx, part), "{part}");
+    }
+}
+
+/// Finding V-M2 of the audit of the vault (25 December 2026): a hardware
+/// key whose PIN is not known to be part of what opens the vault is named
+/// on the page, with what that means and what helps; a key that binds its
+/// PIN is not named.
+///
+/// Fails if `VaultPage::pin_says` does not name the keys of
+/// `VaultHealth::keys_without_pin`, or if `pin_blocks` is not part of the
+/// page of an open vault.
+#[gpui::test]
+fn a_key_whose_pin_is_not_bound_is_named_on_the_page(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, open_with(vec![master_way(), desk_key(), spare_key()]));
+    // Every key binds its PIN: nothing is said.
+    set_health(&page, cx, health(VaultLayout::Current, Vec::new(), &[]));
+    assert_eq!(page.read_with(cx, |page, _| page.pin_says()), None);
+    assert!(!shown(cx, "vault-keys-without-pin"));
+
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            keys_without_pin: vec![spare_key()],
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    let says = page
+        .read_with(cx, |page, _| page.pin_says())
+        .expect("the key is named");
+    assert!(says.contains("Spare key"), "{says}");
+    assert!(!says.contains("Desk key"), "{says}");
+    assert!(shown(cx, "vault-keys-without-pin"));
+    // What it means and what helps, in both languages.
+    for locale in ["de", "en"] {
+        let text = mimir_ui::text("vault.keys_without_pin", locale);
+        for part in ["PIN", "credProtect", "%{names}"] {
+            assert!(text.contains(part), "{part} in {locale}: {text}");
+        }
     }
 }

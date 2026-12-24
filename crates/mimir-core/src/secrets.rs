@@ -148,6 +148,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::hardware_key::PinBound;
 use crate::keyring::{Keyring, KEYRING};
 
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -775,6 +776,11 @@ pub struct Way {
     pub kind: WayKind,
     /// The user's name for a hardware key; empty for the master password.
     pub name: String,
+    /// For a hardware key: what makes its PIN a part of what opens the
+    /// vault, as the key said when the way was made ([`PinBound`]; unknown
+    /// for a way from before 25 December 2026). `None` for the master
+    /// password.
+    pub pin: Option<PinBound>,
 }
 
 /// What a hardware key has to be asked so that its answer opens the vault.
@@ -1065,7 +1071,56 @@ enum WayOnDisk {
         credential: String,
         salt: String,
         wrapped: Sealed,
+        /// What binds the PIN of the key into its credential, as the key
+        /// said when the way was made (finding V-M2 of the audit of 25
+        /// December 2026). Not written for a way that does not know: a way
+        /// from before, which reads as it always did.
+        ///
+        /// What stands here is part of what the wrapped key is bound to
+        /// ([`WayOnDisk::bound_to`]): whoever writes the head cannot turn
+        /// "not bound" into "bound" without making the way open nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pin: Option<PinOnDisk>,
     },
+}
+
+/// [`PinBound`] as a way keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PinOnDisk {
+    Required,
+    ByVersion,
+    No,
+}
+
+impl PinOnDisk {
+    /// What a way keeps of this; nothing where it is not known.
+    fn of(pin: PinBound) -> Option<Self> {
+        match pin {
+            PinBound::Required => Some(Self::Required),
+            PinBound::ByVersion => Some(Self::ByVersion),
+            PinBound::No => Some(Self::No),
+            PinBound::Unknown => None,
+        }
+    }
+
+    fn told(kept: Option<Self>) -> PinBound {
+        match kept {
+            Some(Self::Required) => PinBound::Required,
+            Some(Self::ByVersion) => PinBound::ByVersion,
+            Some(Self::No) => PinBound::No,
+            None => PinBound::Unknown,
+        }
+    }
+
+    /// The word the wrapped key of the way is bound to.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Required => "required",
+            Self::ByVersion => "by_version",
+            Self::No => "no",
+        }
+    }
 }
 
 impl WayOnDisk {
@@ -1099,7 +1154,31 @@ impl WayOnDisk {
                 // is data, and is told as one plain line whatever it is.
                 Self::HardwareKey { name, .. } => way_name(name),
             },
+            pin: match self {
+                Self::MasterPassword { .. } => None,
+                Self::HardwareKey { pin, .. } => Some(PinOnDisk::told(*pin)),
+            },
         }
+    }
+
+    /// What the wrapped key of this way is bound to, in a head of this
+    /// format: its id and kind, and for a hardware key that records what
+    /// binds its PIN, that as well.
+    fn bound_to(&self, format: u32) -> String {
+        match self {
+            Self::MasterPassword { id, .. } => way_bound_to(id, WayKind::MasterPassword, format),
+            Self::HardwareKey { id, pin, .. } => key_way_bound_to(id, *pin, format),
+        }
+    }
+}
+
+/// What the wrapped key of the way of a hardware key is bound to. A way
+/// that records nothing of its PIN is bound as before that was recorded.
+fn key_way_bound_to(id: &str, pin: Option<PinOnDisk>, format: u32) -> String {
+    let bound = way_bound_to(id, WayKind::HardwareKey, format);
+    match pin {
+        Some(pin) => format!("{bound}\0pin\0{}", pin.word()),
+        None => bound,
     }
 }
 
@@ -2284,6 +2363,7 @@ impl Vault {
                 id: FIRST_WAY.to_owned(),
                 kind: WayKind::MasterPassword,
                 name: String::new(),
+                pin: None,
             }]),
             Some(HeadOnDisk::Now(head)) => Ok(head.ways.iter().map(WayOnDisk::told).collect()),
         }
@@ -2642,15 +2722,32 @@ impl Vault {
         Ok(())
     }
 
-    /// Adds a hardware key as a way into the open vault. `credential` is
-    /// what the key made for the vault, `salt` what it was asked with,
-    /// and `answer` what it answered: its key material, 32 bytes.
+    /// Adds a hardware key as a way into the open vault, without a word of
+    /// the key on what binds its PIN ([`PinBound::Unknown`], which the page
+    /// tells as "not bound"). See [`Vault::add_protected_hardware_key`].
     pub fn add_hardware_key(
         &self,
         name: &str,
         credential: &[u8],
         salt: [u8; KEY_LENGTH],
         answer: &Secret,
+    ) -> Result<Way, SecretError> {
+        self.add_protected_hardware_key(name, credential, salt, answer, PinBound::Unknown)
+    }
+
+    /// Adds a hardware key as a way into the open vault. `credential` is
+    /// what the key made for the vault, `salt` what it was asked with,
+    /// and `answer` what it answered: its key material, 32 bytes. `pin` is
+    /// what the key said binds its PIN into the credential; it is kept with
+    /// the way, and the page warns of a way whose PIN is not bound
+    /// (finding V-M2 of the audit of 25 December 2026).
+    pub fn add_protected_hardware_key(
+        &self,
+        name: &str,
+        credential: &[u8],
+        salt: [u8; KEY_LENGTH],
+        answer: &Secret,
+        pin: PinBound,
     ) -> Result<Way, SecretError> {
         let turn = self.turn()?;
         let (key, mut head) = self.ways_to_change(&turn)?;
@@ -2667,17 +2764,19 @@ impl Vault {
             return Err(SecretError::Damaged);
         }
         let id = hex(&random::<8>()?);
+        let pin = PinOnDisk::of(pin);
         let way = WayOnDisk::HardwareKey {
             wrapped: seal(
                 &own,
                 key.as_slice(),
-                way_bound_to(&id, WayKind::HardwareKey, head.format).as_bytes(),
+                key_way_bound_to(&id, pin, head.format).as_bytes(),
             )?,
             id,
             name,
             relying_party: RELYING_PARTY.to_owned(),
             credential: hex(credential),
             salt: hex(&salt),
+            pin,
         };
         let told = way.told();
         head.ways.push(way);
@@ -3875,7 +3974,7 @@ impl Vault {
             if as_text(on_disk)? != as_text(way)? {
                 return Err(SecretError::Damaged);
             }
-            let bound_to = way_bound_to(on_disk.id(), on_disk.kind(), FORMAT);
+            let bound_to = on_disk.bound_to(FORMAT);
             let key =
                 unwrapped(own, on_disk.wrapped(), &bound_to, &head).ok_or(SecretError::Damaged)?;
             if key.as_slice() != new_key.as_slice() {
@@ -4000,6 +4099,7 @@ fn wrapped_anew<'a>(
                 id,
                 name,
                 credential,
+                pin,
                 ..
             } => {
                 let answer = proofs
@@ -4008,10 +4108,13 @@ fn wrapped_anew<'a>(
                     .find(|answer| answer.way == *id)
                     .ok_or(SecretError::KeysNeeded)?;
                 let own = key_of_answer(&answer.answer).ok_or(SecretError::Wrong)?;
+                // The credential stays the one the key made, and with it
+                // what the key said of its PIN then: a new key of the vault
+                // never makes a way say more, or less, than it did.
                 let wrapped = seal(
                     &own,
                     new_key.as_slice(),
-                    way_bound_to(id, WayKind::HardwareKey, FORMAT).as_bytes(),
+                    key_way_bound_to(id, *pin, FORMAT).as_bytes(),
                 )?;
                 ways.push((
                     WayOnDisk::HardwareKey {
@@ -4021,6 +4124,7 @@ fn wrapped_anew<'a>(
                         credential: credential.clone(),
                         salt: hex(&answer.salt),
                         wrapped,
+                        pin: *pin,
                     },
                     own,
                 ));
@@ -4961,7 +5065,7 @@ fn key_by_answer(head: &Head, way: &str, answer: &Secret) -> Result<VaultKey, Se
     let Some(own) = key_of_answer(answer) else {
         return Err(SecretError::Wrong);
     };
-    let bound_to = way_bound_to(way, WayKind::HardwareKey, head.format);
+    let bound_to = known.bound_to(head.format);
     unwrapped(&own, known.wrapped(), &bound_to, head).ok_or(SecretError::Wrong)
 }
 
@@ -5307,3 +5411,7 @@ mod tests;
 #[cfg(test)]
 #[path = "secrets/head_swap_tests.rs"]
 mod head_swap_tests;
+
+#[cfg(test)]
+#[path = "secrets/pin_bound_tests.rs"]
+mod pin_bound_tests;

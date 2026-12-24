@@ -52,6 +52,7 @@ fn some_way(key: &VaultKey, format: u32) -> WayOnDisk {
         relying_party: RELYING_PARTY.to_owned(),
         credential: "c001".to_owned(),
         salt: hex(&[7; KEY_LENGTH]),
+        pin: None,
     }
 }
 

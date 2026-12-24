@@ -6564,9 +6564,12 @@ fn add_key(
     let pin = secret(pin);
     // The key is told the name of the vault it becomes a way into; what
     // the user calls the key stays in the vault.
-    let made = turn.make_credential(&pin, confirmed, RELYING_PARTY, &vault.name());
-    let credential = key_said(made)?;
-    let question = KeyQuestion::for_new_key(credential).map_err(vault_refusal)?;
+    // The key is asked to bind its PIN into the credential, and says what
+    // it granted; that is kept with the way, and the page warns of a way
+    // whose PIN is not bound (audit of the vault, 25 December 2026, V-M2).
+    let made = turn.make_protected_credential(&pin, confirmed, RELYING_PARTY, &vault.name());
+    let made = key_said(made)?;
+    let question = KeyQuestion::for_new_key(made.credential).map_err(vault_refusal)?;
     let answer = key_said(turn.answer(
         &pin,
         confirmed,
@@ -6576,7 +6579,13 @@ fn add_key(
     ))?;
     drop(turn);
     vault
-        .add_hardware_key(name, &question.credential, question.salt, &answer)
+        .add_protected_hardware_key(
+            name,
+            &question.credential,
+            question.salt,
+            &answer,
+            made.pin,
+        )
         .map_err(vault_refusal)?;
     Ok(vault_ways(vault))
 }
@@ -6630,6 +6639,7 @@ fn vault_health(vault: Option<&Vault>) -> Response {
         deleted_while_locked: Vec::new(),
         keys_to_ask: Vec::new(),
         keys_answered: Vec::new(),
+        keys_without_pin: Vec::new(),
     };
     let Some(vault) = vault else {
         return Response::VaultHealth {
@@ -6663,6 +6673,21 @@ fn vault_health(vault: Option<&Vault>) -> Response {
             .collect();
     }
     health.keys_answered = answered;
+    // Known without the key of the vault, so also while it is locked: the
+    // hardware keys whose PIN is not known to be part of what they answer
+    // with (audit of the vault, 25 December 2026, V-M2).
+    health.keys_without_pin = vault
+        .ways()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|way| way.kind == WayKind::HardwareKey)
+        .filter(|way| !way.pin.is_some_and(crate::hardware_key::PinBound::holds))
+        .map(|way| VaultWay {
+            id: way.id,
+            kind: VaultWayKind::HardwareKey,
+            name: way.name,
+        })
+        .collect();
     Response::VaultHealth {
         health: Box::new(health),
     }

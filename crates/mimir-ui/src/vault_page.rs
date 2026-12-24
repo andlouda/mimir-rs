@@ -1894,6 +1894,20 @@ impl VaultPage {
         sentences
     }
 
+    /// What the page says of the hardware keys whose PIN is not known to
+    /// be part of what opens the vault, by their names (`docs/SPEC.md`,
+    /// "Nach der Prüfung des Tresors", V-M2): what that means, and what
+    /// helps. `None` where every key binds its PIN, where there is no key,
+    /// and while the owner has not said how the vault stands.
+    pub fn pin_says(&self) -> Option<String> {
+        let keys = &self.health.as_ref()?.keys_without_pin;
+        if keys.is_empty() {
+            return None;
+        }
+        let names = Self::key_names(keys);
+        Some(t!("vault.keys_without_pin", names = names).into_owned())
+    }
+
     /// What the page says of the swap of this machine where memory that is
     /// swapped out can reach a disk in clear, or where that cannot be told
     /// (`docs/SPEC.md`, "Nach der Prüfung des Tresors", V-M1): Mimir does
@@ -5042,6 +5056,19 @@ impl VaultPage {
         }
     }
 
+    /// The hardware keys whose PIN is not bound into what opens the vault
+    /// ([`VaultPage::pin_says`]): one sentence right above the ways, as
+    /// bright as text that is read.
+    fn pin_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
+        let Some(sentence) = self.pin_says() else {
+            return;
+        };
+        let line = said(sentence)
+            .text_color(rgb(TEXT))
+            .debug_selector(|| "vault-keys-without-pin".into());
+        self.push(blocks, block().mt(m(PAD)).child(line));
+    }
+
     /// The swap of this machine, where the key of an open vault can reach a
     /// disk through it ([`VaultPage::swap_says`]): one sentence with what
     /// to do about it, while there is a vault to open or an open one.
@@ -6826,6 +6853,7 @@ impl Render for VaultPage {
                 self.new_key_blocks(&mut blocks, window, cx);
                 // Who can get in and what is kept can be read while the
                 // vault is locked.
+                self.pin_blocks(&mut blocks);
                 self.ways_blocks(&mut blocks, window, cx);
                 self.kept_blocks(&mut blocks, window, cx);
                 self.auto_lock_blocks(&mut blocks, window, cx);
@@ -6847,6 +6875,7 @@ impl Render for VaultPage {
                 self.health_blocks(&mut blocks);
                 self.take_over_blocks(&mut blocks, window, cx);
                 self.new_key_blocks(&mut blocks, window, cx);
+                self.pin_blocks(&mut blocks);
                 self.ways_blocks(&mut blocks, window, cx);
                 self.kept_blocks(&mut blocks, window, cx);
                 self.auto_lock_blocks(&mut blocks, window, cx);

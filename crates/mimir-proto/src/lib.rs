@@ -570,6 +570,12 @@ pub struct VaultHealth {
     pub keys_to_ask: Vec<VaultWay>,
     /// The ways whose hardware keys have answered for a new key.
     pub keys_answered: Vec<String>,
+    /// The hardware keys whose PIN is not known to be part of what opens
+    /// the vault: added before Mimir recorded that, or the key granted
+    /// neither `credProtect` level 3 nor speaks CTAP 2.1. Whoever has the
+    /// files of the vault and such a key may need a touch and no PIN. Known
+    /// without the key of the vault (audit of 25 December 2026, V-M2).
+    pub keys_without_pin: Vec<VaultWay>,
 }
 
 /// After how long without use the open vault locks itself (`docs/SPEC.md`,
