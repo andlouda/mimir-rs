@@ -247,6 +247,14 @@ pub fn isolate_also(kept: &mut Kept, sessions: BTreeSet<String>) {
     layout.isolated.dedup();
 }
 
+/// Isolates every session what the last run kept names: it cannot be said
+/// which of them the user isolated (finding SF-12 of the audit of 25
+/// December 2026: "cannot be said" was an empty set, and isolated nothing).
+pub fn isolate_all(kept: &mut Kept) {
+    let names = kept.layout.as_ref().map(sessions_of).unwrap_or_default();
+    isolate_also(kept, names);
+}
+
 /// Every session a layout names: in its tree, minimised or isolated.
 fn sessions_of(layout: &Layout) -> BTreeSet<String> {
     let mut names = BTreeSet::new();

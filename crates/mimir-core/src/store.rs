@@ -264,6 +264,17 @@ impl Store {
         &self.device
     }
 
+    /// The directory of the store, absolute.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// The file that holds the id of the device in a store's directory:
+    /// for the words about one that does not open (`crate::data_place`).
+    pub fn device_file(directory: &Path) -> PathBuf {
+        directory.join(DEVICE_FILE)
+    }
+
     /// A new random id: 128 bits from the system's random source, as hex.
     ///
     /// Fails if the system gives none; nothing predictable takes its place.

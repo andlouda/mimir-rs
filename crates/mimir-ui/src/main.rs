@@ -17,6 +17,7 @@ use mimir_core::access::{AccessSettings, Gate, PaneSession, SealedKind, UserChan
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
 use mimir_core::control::{ControlServer, Handler};
+use mimir_core::data_place::DataPlace;
 use mimir_core::installed::{Layout, WhereToLook};
 use mimir_core::instance::{self, Instance};
 use mimir_core::ssh::SshClient;
@@ -149,13 +150,21 @@ fn main() -> ExitCode {
     // read, and before a file of before is taken over.
     let only_run = OnlyRun::start(&paths, mimir_core::run_lock::START_WAIT);
     notices.extend(only_run.notice());
+    // The place of the entries, found once for the whole run: the window,
+    // the gate and the core are handed this one. A directory that does not
+    // open is not "no directory" (`mimir_core::data_place`): the user is
+    // told for as long as the window stands, and a line goes to the log.
+    let place = DataPlace::at(paths.data.as_deref());
+    let data_unusable = place.unusable().map(|unusable| {
+        eprintln!("mimir: {}", unusable.log_line());
+        mimir_ui::data_notice::standing(unusable)
+    });
     // The store of entries, for what the window keeps itself: the settings
     // and the list of open sessions. Without it they last for the run.
-    let entry_data = paths.data.clone();
-    let entry_store = entry_data
-        .as_deref()
-        .and_then(|directory| mimir_core::store::Store::open(directory).ok())
-        .map(Arc::new);
+    let entry_store = match &place {
+        DataPlace::Open(store) => Some(Arc::clone(store)),
+        DataPlace::NoPlace | DataPlace::Unusable(_) => None,
+    };
     if let Some(store) = &entry_store {
         // Nobody waits for it.
         drop(only_run.tidy(store.clone()));
@@ -258,6 +267,7 @@ fn main() -> ExitCode {
     // What the core keeps lives with the data of the user's programs, and
     // the keys it offers for a profile are looked for where ssh has them.
     core_options.data = paths.data.clone();
+    core_options.place = Some(place.clone());
     core_options.last_ways = paths.last_ways.clone();
     core_options.rights_taken_over = paths.rights_taken_over();
     core_options.home = variable("HOME")
@@ -473,10 +483,10 @@ fn main() -> ExitCode {
     if let Some(access) = &access {
         access.gate.use_seals(seals.clone());
     }
-    if let (Some(access), Some(directory)) = (&access, &data_directory) {
-        if let Ok(store) = mimir_core::store::Store::open(directory) {
-            access.gate.use_store(Arc::new(store), directory.clone());
-        }
+    // The gate is handed the place as it stands: one that does not open
+    // puts everything strict in doubt (`Gate::use_place`).
+    if let Some(access) = &access {
+        access.gate.use_place(&place);
     }
 
     // What the user changes about that access is written on a thread of its
@@ -508,16 +518,16 @@ fn main() -> ExitCode {
 
     // The names the user gives panes are entries in the same store. If it
     // cannot be opened, a name lasts for the run.
-    let pane_names = data_directory
-        .as_deref()
-        .and_then(|directory| mimir_core::store::Store::open(directory).ok())
-        .map(PaneNames::new);
+    let pane_names = match &place {
+        DataPlace::Open(store) => Some(PaneNames::new(Arc::clone(store))),
+        DataPlace::NoPlace | DataPlace::Unusable(_) => None,
+    };
     // So are the folders of the sidebar and which pane is in which. If it
     // cannot be opened, a folder lasts for the run.
-    let pane_folders = data_directory
-        .as_deref()
-        .and_then(|directory| mimir_core::store::Store::open(directory).ok())
-        .map(PaneFolders::new);
+    let pane_folders = match &place {
+        DataPlace::Open(store) => Some(PaneFolders::new(Arc::clone(store))),
+        DataPlace::NoPlace | DataPlace::Unusable(_) => None,
+    };
 
     // Test mode: a socket on which a test drives the program.
     let (questions, questions_receiver) = mpsc::channel(QUESTION_QUEUE);
@@ -560,13 +570,24 @@ fn main() -> ExitCode {
     // third review of 22 December 2026, M6). Read at the start, before
     // the gate is first asked.
     let mut isolated_by_seal = mimir_core::access::IsolatedBySeal::default();
-    let (keep_at, (mut kept, refused)) = match (&geometry_file, &entry_store, &entry_data) {
+    if place.unusable().is_some() {
+        // Which session a seal or an entry keeps isolated cannot be read:
+        // none without a pane is named to a client, from the first moment.
+        isolated_by_seal = mimir_core::access::IsolatedBySeal::Unknown;
+    }
+    let (keep_at, (mut kept, refused)) = match (&geometry_file, &entry_store) {
         // Beside another Mimir nothing of the window is read or written.
         _ if !only_run.keeps_the_window() => (None, (Kept::default(), None)),
-        (Some(geometry), Some(store), Some(data)) => {
+        // Nor while the data directory does not open: the list of sessions
+        // is in it. The file of before is not read in its place (anybody
+        // of the user's can put one there, and it would say which session
+        // is not isolated), and nothing is written that the next start
+        // would take over above the entries.
+        _ if place.unusable().is_some() => (None, (Kept::default(), None)),
+        (Some(geometry), Some(store)) => {
             // Which session is on which host is the core's to know; it is
             // asked anew at every write.
-            let data = data.clone();
+            let data = place.clone();
             let hosts: Hosts = Arc::new(move || {
                 mimir_core::remembered_host_sessions(&data)
                     .into_iter()
@@ -630,8 +651,12 @@ fn main() -> ExitCode {
     // is written anew at the first look.
     let written = refused.is_none().then(|| kept.clone());
     // The sessions a run beside this one's isolated are not in the list.
-    if let (true, Some(data)) = (keep_at.is_some(), &entry_data) {
-        session_list::isolate_also(&mut kept, mimir_core::isolated_host_sessions(data));
+    if keep_at.is_some() {
+        match mimir_core::isolated_host_sessions(&place) {
+            Some(isolated) => session_list::isolate_also(&mut kept, isolated),
+            // It cannot be said which: every session the list names.
+            None => session_list::isolate_all(&mut kept),
+        }
     }
     if let Some(error) = &refused {
         notices.push(t!("notice.layout_invalid", reason = error.to_string()).into_owned());
@@ -711,6 +736,7 @@ fn main() -> ExitCode {
         written,
         held_sessions,
         isolated_by_seal,
+        data_unusable,
         kept,
         pane_names,
         hooks_setup,
@@ -808,6 +834,9 @@ struct Start {
     /// The remembered sessions a seal keeps isolated while their entry is
     /// gone or says otherwise, or that nothing can be told of them yet.
     isolated_by_seal: mimir_core::access::IsolatedBySeal,
+    /// The data directory does not open: what the window says about it for
+    /// as long as it runs (`mimir_ui::data_notice`).
+    data_unusable: Option<String>,
     /// Where the names of panes are kept, if anywhere.
     pane_names: Option<PaneNames>,
     /// What the page "Hooks" works with.
@@ -1100,6 +1129,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         written,
         held_sessions,
         isolated_by_seal,
+        data_unusable,
         pane_names,
         hooks_setup,
         pane_folders,
@@ -1325,6 +1355,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 // known.
                 workspace.hold_sessions(held_sessions);
                 workspace.set_isolated_by_seal(isolated_by_seal);
+                // Before the first pane as well: each begins isolated.
+                if let Some(notice) = data_unusable {
+                    workspace.stand_on_unusable_data(notice, cx);
+                }
                 if let Some(layout) = restored {
                     workspace.restore_layout(layout, cx);
                 }

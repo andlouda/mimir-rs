@@ -8,6 +8,7 @@ pub mod audit_page;
 pub mod client;
 pub mod connect_failure;
 pub mod copied_profiles;
+pub mod data_notice;
 pub mod desktop_notice;
 pub mod distinct;
 pub mod ending;

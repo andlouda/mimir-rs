@@ -1663,6 +1663,34 @@ Befund H5 der Prüfung vom 22. Dezember 2026; Entscheidung des Eigentümers: ein
 - **Grenze:** Wer die Vermerke und beide Dateien `vault-ended` löscht, macht den Rechner zu einem, der nie einen Tresor hatte.
 - **Grenze, ehrlich gesagt:** Die Marken liegen neben den Daten, an Orten, die derselbe Angreifer schreiben kann. Sie helfen gegen einen Angreifer, der den Tresor wegschiebt, aber nicht jede Marke (und nicht jede Spur der Aufzeichnung) mitnimmt. Wer vor dem Start den Tresor, `record.pub`, alle versiegelten Dateien der Aufzeichnung und beide Marken entfernt, wird nicht erkannt: Mimir startet dann "ohne Tresor", und die Seiten Tresor und "KI" sagen das in klaren Worten. Ein Zeuge, den ein solcher Angreifer nicht entfernen kann, bräuchte etwas außerhalb seiner Dateien (Hardware-Schlüssel, TPM); das ist nicht gebaut.
 
+## Ein Datenverzeichnis, das sich nicht öffnen lässt
+
+(Nachtrag vom 25. Dezember 2026, Befund SF-1 der Prüfung `store-files`.)
+
+Bis dahin galt ein Datenverzeichnis, das sich nicht öffnen ließ, als "kein Datenverzeichnis". Damit war alles Strenge, das in den Einträgen und ihren Siegeln steht, ohne ein Wort abgeschaltet: die eigenen gefährlichen Muster, die höchste Stufe je Pane, die Isolation von Sitzungen. Dafür genügte ein Byte mehr in der Datei `device` oder ein `chmod g+w` auf das Verzeichnis, von jedem Prozess des Nutzers, ohne Kenntnis eines Eintrags und ohne Siegel.
+
+**Drei Zustände, ein Typ** (`mimir_core::data_place::DataPlace`), einmal beim Start bestimmt und an Kern, Tor, Prüfer und Fenster gereicht:
+
+- **Kein Ort** (`NoPlace`): Der Lauf hat kein Datenverzeichnis (Tests, keine Umgebung). Es wurde nie etwas gespeichert, also kann nichts Strenges fehlen. Verhalten wie bisher.
+- **Nicht benutzbar** (`Unusable`, mit Verzeichnis, Grund und Art des Schadens): Es gibt ein Verzeichnis, und es öffnet sich nicht. Was darin steht, ist nicht lesbar.
+- **Offen** (`Open`): der Speicher.
+
+`DataPlace::at` ist die einzige Stelle im Programm, die den Speicher eines Laufs öffnet. Keine Funktion macht aus einem Ort stillschweigend "Speicher oder keiner"; wer einen Ort bekommt, sagt für jeden der drei Zustände, was er tut. Ein Quelltext-Test (`data_place::tests::no_production_code_opens_the_store_but_here`) geht durch alle Quellen aller Crates, auch in Unterverzeichnissen, und schlägt fehl, wo Programmcode `Store::open` selbst aufruft oder den Grund eines Fehlschlags mit `.ok()` wegwirft.
+
+**Nicht benutzbar heißt: Alles Strenge steht in Zweifel.** Für die Dauer des Laufs gilt:
+
+- **Eigene gefährliche Muster:** Es lässt sich nicht sagen, welche gelten. Das Tor und der prüfende Hook fragen bei jedem Befehl nach (`patterns_unknown`), wie bei nicht lesbaren Siegeln.
+- **Höchste Stufe je Pane:** Jedes Pane hat Stufe 1, auch eines, das der Nutzer in diesem Lauf freigibt; eine höhere Stufe lässt sich in diesem Lauf nicht setzen, weil die gespeicherte Grenze nicht lesbar ist.
+- **Isolation:** Jedes Pane gilt als isoliert, bis der Nutzer die Isolation im Fenster in diesem Lauf beendet, Pane für Pane. Das Tor verbirgt auch Panes, von denen ihm das Fenster nie etwas gesagt hat; das Fenster lässt jedes Pane isoliert beginnen und zeigt es so an. Sitzungen ohne Pane (lokal und auf Hosts) werden keinem Client genannt, nicht geöffnet und nicht beendet. Der Kern behandelt jede Sitzung auf einem Host als "war isoliert".
+- **Rechte:** Keine Regel, kein Satz von Freigaben, kein gespeicherter Schalter und kein gespeicherter Entwicklermodus zählt. Ein Profil, dessen Eintrag nicht lesbar ist, gilt als Server.
+- **Selbstsperre des Tresors:** die kürzeste Zeit (5 Minuten), weil die Wahl des Nutzers nicht lesbar ist und die kürzeste gewesen sein kann.
+- **Was das Fenster behält:** nichts. Die Liste der Sitzungen und die Anordnung werden weder gelesen noch geschrieben, auch nicht aus der alten `layout.json` (die kann jeder Prozess des Nutzers hinlegen); Namen und Ordner halten für den Lauf. Pane-Nummern kommen von der Uhr, nie von 1.
+- **Hooks von SSH-Hosts** werden nicht weitergeleitet (ohne Gerätekennung gibt es keinen Socket-Namen).
+
+**Der Nutzer erfährt es.** Das Fenster zeigt einen stehenden Hinweis, der sich nicht wegklicken lässt und immer dann dasteht, wenn nichts Neueres zu sagen ist: Pfad, Grund (in den Worten des Speichers: nur Pfade, nie Inhalt einer Datei), was deshalb gilt, und die Zeile, die es behebt (`chmod 700 <Verzeichnis>` nach einem Blick hinein; für `device`: `truncate -s 33 <Datei>` oder Sicherung zurückspielen), danach Neustart. Dieselbe Aussage geht als eine Zeile auf die Standardfehlerausgabe (`mimir: the data directory … cannot be used (…)`). Mimir repariert nichts selbst: Ein Verzeichnis, in das andere schreiben durften, kann Fremdes enthalten, und eine beschädigte `device` wird nie ersetzt.
+
+**Der Isolationsweg, ganz gelesen** (die Prüfung hatte nur den Start gelesen): Ohne Speicher antwortete `Gate::isolated_by_seal` "nichts ist isoliert", `HostSessions` "keine Sitzung, keine isoliert", und `isolated_host_sessions` machte aus "lässt sich nicht sagen" eine leere Menge (SF-12). Ein KI-Client konnte damit eine Sitzung ohne Pane, deren Pane im letzten Lauf isoliert war, auflisten (`list_host_sessions`), als nicht isoliertes Pane öffnen (`open_host_session`) und beenden (`end_host_session`), lokal wie auf einem Host. Alle drei Stellen antworten jetzt "lässt sich nicht sagen", und wer fragt, isoliert alles.
+
 ## Annahmen und offene Punkte
 
 **Annahmen, die du nicht ausdrücklich bestätigt hast:**

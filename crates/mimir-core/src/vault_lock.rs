@@ -194,6 +194,13 @@ impl AutoLockSetting {
         }
     }
 
+    /// The data directory does not open (`crate::data_place`): the user's
+    /// choice cannot be read, and it may have been the shortest there is.
+    /// That one holds for the run; the window says why.
+    pub fn place_unusable() -> Self {
+        Self::chosen_in_window(VaultAutoLock::ALL[0])
+    }
+
     /// Nothing can be read: the default, as without the seal.
     fn unread() -> Self {
         Self {

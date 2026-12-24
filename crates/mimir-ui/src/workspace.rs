@@ -88,6 +88,7 @@ mod shell_tag;
 mod shown;
 mod simple_commands;
 mod ssh_keys;
+mod standing;
 mod tmux_offer;
 mod unreached;
 mod way_line;
@@ -675,6 +676,10 @@ pub struct Workspace {
     /// their wish, what an AI client did. It is said in the same place and
     /// without the colour of a failure, and a failure is read first.
     note: Option<String>,
+    /// The data directory does not open: what the window says about it for
+    /// as long as it runs, whenever nothing newer is to be said
+    /// (`standing`). While it is there every pane begins isolated.
+    data_unusable: Option<String>,
     /// The panes whose login waits for the vault to be opened, with what
     /// the window says about it: it goes when the login waits no longer or
     /// the pane goes.
@@ -1232,6 +1237,7 @@ impl Workspace {
             no_history_file: HashSet::new(),
             server_opening: 0,
             unclaimed: HashSet::new(),
+            data_unusable: None,
             was_isolated: HashSet::new(),
             lifted_by_user: HashSet::new(),
             answered: HashSet::new(),
@@ -2683,11 +2689,15 @@ impl Workspace {
             .as_deref()
             .or(self.notice.as_deref())
             .or(self.note.as_deref())
+            // Never clicked away: it stands whenever nothing else does.
+            .or(self.data_unusable.as_deref())
     }
 
     /// Whether what the window says is about something that went wrong.
     pub fn notice_is_failure(&self) -> bool {
-        self.core_failed.is_some() || self.notice.is_some()
+        self.core_failed.is_some()
+            || self.notice.is_some()
+            || (self.note.is_none() && self.data_unusable.is_some())
     }
 
     /// Tells the user about something that went wrong.
@@ -3346,6 +3356,13 @@ impl Workspace {
         // the core's answer says whose it is, no client hears of it.
         if self.server_opening > 0 && !self.answered.contains(&id) {
             self.unclaimed.insert(id);
+            self.set_isolated(id, true, cx);
+        }
+        // The data directory does not open (`standing`): which pane the
+        // user had isolated cannot be read, so each begins isolated, as one
+        // that was isolated before. The user ends it in the window.
+        if self.data_unusable.is_some() {
+            self.was_isolated.insert(id);
             self.set_isolated(id, true, cx);
         }
         // The same settings as the grid in the core, so that both hold the

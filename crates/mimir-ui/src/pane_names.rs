@@ -100,12 +100,15 @@ impl From<StoreError> for KeepError {
 /// The names in a store.
 #[derive(Debug)]
 pub struct PaneNames {
-    store: Store,
+    store: std::sync::Arc<Store>,
 }
 
 impl PaneNames {
-    pub fn new(store: Store) -> Self {
-        Self { store }
+    /// In this store: the one of the run (shared), or one of its own.
+    pub fn new(store: impl Into<std::sync::Arc<Store>>) -> Self {
+        Self {
+            store: store.into(),
+        }
     }
 
     /// The live entries that are sound, with their ids and when they were

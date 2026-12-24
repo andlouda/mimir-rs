@@ -222,6 +222,10 @@ struct Shared {
 /// the count of checks of each pane in the current second.
 pub(crate) struct Checker {
     store: Option<Arc<Store>>,
+    /// There is a data directory and it does not open
+    /// (`crate::data_place`): which patterns hold cannot be said, so every
+    /// command is asked about. Never set for a core without a place.
+    blind: bool,
     /// The seals the patterns are read with; `None`: those of the process
     /// ([`seal::for_process`]), set by the core that has the vault.
     seals: Option<Seals>,
@@ -234,9 +238,25 @@ impl Checker {
     pub(crate) fn new(store: Option<Arc<Store>>) -> Self {
         Self {
             store,
+            blind: false,
             seals: None,
             rate: std::sync::Mutex::new(CheckRate::default()),
             modes: Arc::default(),
+        }
+    }
+
+    /// The checker of a run, by the place of its entries: without a place
+    /// there are no patterns and nothing is in doubt; with one that cannot
+    /// be used there may be patterns nobody can read, and everything is in
+    /// doubt (finding SF-1 of the audit of 25 December 2026).
+    pub(crate) fn of(place: &crate::data_place::DataPlace) -> Self {
+        match place {
+            crate::data_place::DataPlace::NoPlace => Self::new(None),
+            crate::data_place::DataPlace::Unusable(_) => Self {
+                blind: true,
+                ..Self::new(None)
+            },
+            crate::data_place::DataPlace::Open(store) => Self::new(Some(Arc::clone(store))),
         }
     }
 
@@ -264,11 +284,15 @@ impl Checker {
 
     /// The user's own patterns as they hold now, read with the seals
     /// ([`read_patterns`], the one reading the gate uses too), away from
-    /// the runtime. Without a store there are none, and nothing is in
-    /// doubt; a reading that does not end is in doubt.
+    /// the runtime. Without a place for data there are none, and nothing is
+    /// in doubt; with a place that does not open, and for a reading that
+    /// does not end, everything is.
     async fn patterns(&self) -> PatternReading {
         let Some(store) = &self.store else {
-            return PatternReading::default();
+            return PatternReading {
+                patterns: Vec::new(),
+                doubtful: self.blind,
+            };
         };
         let store = Arc::clone(store);
         let seals = self.seals.clone().unwrap_or_else(seal::for_process);
@@ -453,9 +477,9 @@ where
 }
 
 /// Serves the socket until the core stops (and drops this). The socket is
-/// removed when this ends. `store` holds the user's own dangerous patterns
-/// for the checking hook.
-pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, store: Option<Arc<Store>>) {
+/// removed when this ends. `checker` reads the user's own dangerous patterns
+/// for the checking hook ([`Checker::of`]).
+pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, checker: Checker) {
     let Some(listener) = hooks
         .listener
         .take()
@@ -467,7 +491,7 @@ pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, store: Option
     let shared = Arc::new(Shared {
         link,
         log: Arc::clone(&hooks.log),
-        checker: Checker::new(store),
+        checker,
     });
     let free = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut connections = JoinSet::new();
@@ -848,6 +872,43 @@ mod tests {
         let open = Checker::with_seals(Some(store), Seals::new(MemorySeals::open()));
         assert_eq!(
             open.judge(bash("terraform apply"), None).await,
+            Verdict::NONE
+        );
+    }
+
+    /// Finding SF-1 of the audit of 25 December 2026: a data directory that
+    /// did not open gave the checker no store, and "no store" meant "no
+    /// patterns, nothing in doubt". One byte appended to `device` took the
+    /// user's own patterns from the hook. Fails where `Checker::of` makes
+    /// `Checker::new(None)` of an unusable place, or `patterns` answers
+    /// `PatternReading::default()` without a store.
+    #[tokio::test]
+    async fn the_checking_hook_asks_while_the_data_directory_does_not_open() {
+        use crate::data_place::DataPlace;
+
+        let place = tempfile::tempdir().unwrap();
+        drop(Store::open(place.path()).unwrap());
+        let device = place.path().join("device");
+        let mut bytes = std::fs::read(&device).unwrap();
+        bytes.push(b'x');
+        std::fs::write(&device, bytes).unwrap();
+        let unusable = DataPlace::at(Some(place.path()));
+        assert!(unusable.unusable().is_some());
+        let checker = Checker::of(&unusable);
+        assert_eq!(
+            checker.judge(bash("terraform apply"), None).await,
+            Verdict::ask("patterns_unknown")
+        );
+        // A denial stays a denial.
+        assert_eq!(
+            checker.judge(bash("cat ~/.ssh/id_ed25519"), None).await,
+            Verdict::deny("ssh_files")
+        );
+        // A core that was started without a place has no patterns, and
+        // nothing is in doubt: as before.
+        let without = Checker::of(&DataPlace::NoPlace);
+        assert_eq!(
+            without.judge(bash("terraform apply"), None).await,
             Verdict::NONE
         );
     }

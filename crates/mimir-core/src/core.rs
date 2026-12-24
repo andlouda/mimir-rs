@@ -92,6 +92,10 @@ pub struct CoreOptions {
     /// Where the core keeps its data as single entries (SSH profiles
     /// first). Without it everything that needs stored data is refused.
     pub data: Option<PathBuf>,
+    /// The place of those entries where the program has opened it already,
+    /// so that the window, the gate and the core hold the same one
+    /// ([`crate::data_place`]). `None`: the core opens `data` itself, once.
+    pub place: Option<crate::data_place::DataPlace>,
     /// Where the user's private SSH keys are looked for, to offer them for
     /// a profile. Without it none are offered.
     pub ssh_directory: Option<PathBuf>,
@@ -197,6 +201,7 @@ impl fmt::Debug for CoreOptions {
             .field("environment", &self.environment)
             .field("tmux", &self.tmux)
             .field("data", &self.data)
+            .field("place", &self.place)
             .field("ssh_directory", &self.ssh_directory)
             .field("home", &self.home)
             .field("vault", &self.vault)
@@ -253,6 +258,7 @@ impl Default for CoreOptions {
             environment: Vec::new(),
             tmux: TmuxServer::default(),
             data: None,
+            place: None,
             ssh_directory: None,
             home: None,
             go_profiles: None,
@@ -655,6 +661,9 @@ pub struct Core {
     /// The seals of what grants rights, kept in the vault of this core
     /// (`crate::seal`); none without a vault.
     seals: crate::seal::Seals,
+    /// The place of the entries of this run, as it was found at the start
+    /// (`crate::data_place`).
+    place: crate::data_place::DataPlace,
 }
 
 impl Core {
@@ -695,11 +704,23 @@ impl Core {
         // nothing is forwarded.
         // The same store holds the user's own dangerous patterns, which the
         // checking hook judges with ("Hooks prüfen (PreToolUse)").
-        let store = options
-            .data
-            .as_deref()
-            .and_then(|data| crate::store::Store::open(data).ok())
-            .map(Arc::new);
+        // The place of the entries, found once: the one the program opened,
+        // or the directory it named. One that does not open is not "none"
+        // (`crate::data_place`, finding SF-1 of the audit of 25 December
+        // 2026): the checker asks about every command, the remembered
+        // sessions hide every session, and nothing below takes it for a
+        // core without data.
+        let place = options
+            .place
+            .take()
+            .unwrap_or_else(|| crate::data_place::DataPlace::at(options.data.as_deref()));
+        let store = match &place {
+            crate::data_place::DataPlace::Open(store) => Some(Arc::clone(store)),
+            // No entry is read or written; what that means is said by
+            // whoever is handed `place` below.
+            crate::data_place::DataPlace::NoPlace
+            | crate::data_place::DataPlace::Unusable(_) => None,
+        };
         let device = store
             .as_ref()
             .and_then(|store| remote_hooks::device_digits(store.device()));
@@ -718,7 +739,8 @@ impl Core {
         let hook_log = hook_listener.as_ref().map(HookListener::log);
         let hook_task = hook_listener.map(|listener| {
             let link = CoreLink(envelopes.downgrade());
-            tokio::spawn(crate::hook_server::serve(listener, link, store.clone()))
+            let checker = crate::hook_server::Checker::of(&place);
+            tokio::spawn(crate::hook_server::serve(listener, link, checker))
         });
         // One guard for the whole run, made here and nowhere else: it
         // counts the wrong PINs of the run, and a second guard for the
@@ -740,7 +762,7 @@ impl Core {
             Arc::new(Mutex::new(guard))
         });
         // Above every number an earlier run on this device gave.
-        let numbers = PaneNumbers::open(options.data.as_deref());
+        let numbers = PaneNumbers::of(&place);
         let vault = options
             .vault
             .as_deref()
@@ -878,11 +900,17 @@ impl Core {
         // setting, 30 minutes where there is none (decision D2), and no
         // longer than that while its seal cannot be read (finding M7; read
         // again at every opening of the vault).
-        let auto_lock = store
-            .as_deref()
-            .map_or_else(crate::vault_lock::AutoLockSetting::default, |store| {
+        let auto_lock = match &place {
+            crate::data_place::DataPlace::Open(store) => {
                 crate::vault_lock::setting_in(store, &seals)
-            });
+            }
+            crate::data_place::DataPlace::NoPlace => crate::vault_lock::AutoLockSetting::default(),
+            // The user's choice cannot be read, and it may have been the
+            // shortest: that one holds until the directory opens again.
+            crate::data_place::DataPlace::Unusable(_) => {
+                crate::vault_lock::AutoLockSetting::place_unusable()
+            }
+        };
         // Mimir as the password helper of `ssh`, with the secrets of this
         // vault; the window hears when a login waits for it to be opened.
         // Never where this process's memory is not protected, also not
@@ -916,8 +944,8 @@ impl Core {
             last_ways: crate::last_ways::LastWays::new(options.last_ways.clone()),
             retired: RetiredHosts::new(),
             pane_hosts: HashMap::new(),
-            profiles: Profiles::open(options.data.as_deref()).sealed_by(seals.clone()),
-            host_sessions: HostSessions::open(options.data.as_deref()),
+            profiles: Profiles::of(&place).sealed_by(seals.clone()),
+            host_sessions: HostSessions::of(place.clone()),
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
             vault,
@@ -967,8 +995,16 @@ impl Core {
             envelopes,
             held_input: Arc::default(),
             seals,
+            place,
         };
         (core, events_receiver)
+    }
+
+    /// The place of the entries of this run as the core found it at its
+    /// start: for whoever shares it, and for the word to the user where it
+    /// cannot be used (`crate::data_place`).
+    pub fn data_place(&self) -> crate::data_place::DataPlace {
+        self.place.clone()
     }
 
     /// The seals of what grants rights, in the vault of this core: for the

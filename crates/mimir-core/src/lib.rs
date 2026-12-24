@@ -11,6 +11,7 @@ mod closed_codes;
 pub mod connect_failure;
 pub mod control;
 mod core;
+pub mod data_place;
 pub mod deadlines;
 mod end_now;
 pub mod forge;
@@ -93,18 +94,24 @@ pub use crate::core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 pub use crate::end_now::end_now;
 pub use crate::host_sessions::KIND as HOST_SESSION_KIND;
 
-/// The sessions on SSH hosts that the core remembers in the store under
-/// `data`, as `ListHostSessions` answers: only entries the core itself
+/// The sessions on SSH hosts that the core remembers in the place of its
+/// entries, as `ListHostSessions` answers: only entries the core itself
 /// would have written. The window's list of open sessions asks this to know
 /// which session is on which host; how the core keeps them stays its own.
-pub fn remembered_host_sessions(data: &std::path::Path) -> Vec<mimir_proto::HostSession> {
-    host_sessions::HostSessions::open(Some(data)).list()
+/// None without a place, and none where it cannot be used: nothing is
+/// decided by this list.
+pub fn remembered_host_sessions(place: &data_place::DataPlace) -> Vec<mimir_proto::HostSession> {
+    host_sessions::HostSessions::of(place.clone()).list()
 }
 
 /// The names of those of them whose pane the user isolated, in whichever run
-/// (`Request::KeepIsolation`).
-pub fn isolated_host_sessions(data: &std::path::Path) -> std::collections::BTreeSet<String> {
-    host_sessions::HostSessions::open(Some(data))
-        .isolated()
-        .unwrap_or_default()
+/// (`Request::KeepIsolation`). `None` where that cannot be said: the place
+/// does not open, the entries cannot be listed, or one of them does not
+/// read. Whoever asks then isolates every session (finding SF-12 of the
+/// audit of 25 December 2026: this answered with an empty set, and "cannot
+/// be said" became "none is isolated").
+pub fn isolated_host_sessions(
+    place: &data_place::DataPlace,
+) -> Option<std::collections::BTreeSet<String>> {
+    host_sessions::HostSessions::of(place.clone()).isolated()
 }

@@ -937,7 +937,8 @@ async fn run_everything() -> Run {
     kept_settings
         .fill_missing()
         .expect("every setting has an entry");
-    let hosts: HashMap<String, String> = mimir_core::remembered_host_sessions(&data)
+    let place = mimir_core::data_place::DataPlace::at(Some(data.as_path()));
+    let hosts: HashMap<String, String> = mimir_core::remembered_host_sessions(&place)
         .into_iter()
         .map(|remembered| (remembered.session, remembered.profile))
         .collect();
