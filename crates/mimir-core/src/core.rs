@@ -915,6 +915,7 @@ impl Core {
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
             isolated_panes: isolated::IsolatedPanes::new(vault.clone(), options.data.as_deref()),
+            typed_into: typed_into::TypedInto::default(),
             vault,
             lock_teller,
             vault_seen,
@@ -1413,6 +1414,8 @@ struct State {
     begins_isolated: bool,
     /// The panes the core knows as isolated (`core/past_sessions.rs`).
     isolated_panes: isolated::IsolatedPanes,
+    /// The panes that have taken text (`core/typed_into.rs`).
+    typed_into: typed_into::TypedInto,
     /// The sources of secrets of this run: the vault and, if the run
     /// reaches it, the system's keyring. A profile names its own.
     sources: Sources,
@@ -1890,6 +1893,10 @@ impl State {
     /// Answers a request, or hands it to the pane that answers it. Never
     /// waits, so that one pane cannot hold up the others.
     fn handle(&mut self, request: Request, stamp: Stamp, reply: oneshot::Sender<Response>) {
+        if let Some(refused) = self.typed_into.takes(&request, stamp) {
+            let _ = reply.send(refused);
+            return;
+        }
         let (pane, command) = match request {
             Request::OpenPane {
                 command,
@@ -3632,6 +3639,7 @@ impl State {
     /// its handle, to be closed; `None` for a pane that is not there.
     fn forget_pane(&mut self, pane: PaneId) -> Option<PaneHandle> {
         self.isolated_panes.note(pane, false);
+        self.typed_into.forget(pane);
         self.sessions.remove(&pane);
         self.remote_sessions.remove(&pane);
         self.way_questions.remove(&pane);
@@ -7581,6 +7589,7 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
 
 mod isolated;
 mod pane_root;
+mod typed_into;
 mod past_sessions;
 
 #[cfg(test)]

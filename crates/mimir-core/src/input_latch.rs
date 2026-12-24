@@ -139,6 +139,22 @@ impl Stamp {
     pub(crate) fn is_client(&self) -> bool {
         self.source == InputSource::Client
     }
+
+    /// Whether what it stamps may leave text in the input line of a
+    /// program: what the user or a client typed or pasted, and what the
+    /// core types on the user's word. An answer of the terminal and a
+    /// report of the mouse are no text of anybody's.
+    pub(crate) fn leaves_text(&self) -> bool {
+        matches!(
+            self.source,
+            InputSource::User | InputSource::Client | InputSource::OnBehalf
+        )
+    }
+
+    /// Whether it is what the core types itself on the user's word.
+    pub(crate) fn is_on_behalf(&self) -> bool {
+        self.source == InputSource::OnBehalf
+    }
 }
 
 /// Input of one source is refused.

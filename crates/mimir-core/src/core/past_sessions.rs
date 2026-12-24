@@ -252,6 +252,14 @@ impl State {
             let _ = reply.send(unknown(pane));
             return;
         }
+        // The line is sent with Enter: only into a pane that has taken no
+        // text yet (`core/typed_into.rs`). Said here at once, and decided
+        // again where the line is taken up.
+        let typed_into = self.typed_into.clone();
+        if typed_into.holds(pane) {
+            let _ = reply.send(error(ErrorCode::Invalid, super::typed_into::TYPED_FIRST));
+            return;
+        }
         // The host of the pane and where its first process is found, as
         // for every question about what runs in a pane: asked beside the
         // sessions, never over a new connection.
@@ -301,6 +309,7 @@ impl State {
             // key. If the pane has no room for it, nothing of it is left
             // there, and the answer says so.
             let stamp = Stamp::now(InputSource::OnBehalf);
+            typed_into.expect_first(pane);
             if back
                 .send(Envelope::Request(input, stamp, typed))
                 .await
