@@ -96,7 +96,8 @@ fn a_cell_keeps_a_few_characters_without_width_and_drops_the_rest() {
     term.feed(format!("a{}b", "\u{301}".repeat(40)).as_bytes());
 
     assert_eq!(characters_by_column(&term, 0)[..2], [1 + MAX_MARKS, 1]);
-    assert_eq!(term.row_text(0).chars().count(), 2 + MAX_MARKS);
+    // The letter is still there, with the first marks; the rest is gone.
+    assert_eq!(term.row_text(0), format!("a{}b", "\u{301}".repeat(MAX_MARKS)));
     let runs = term.row_runs(0);
     assert_eq!(runs[0].text.chars().count(), 1 + MAX_MARKS);
     assert_eq!(runs[0].width, 1);
@@ -118,7 +119,7 @@ fn repeating_a_character_without_width_fills_no_cell_either() {
     }
 
     assert_eq!(most_in_a_cell(&term), 1 + MAX_MARKS);
-    assert_eq!(term.row_text(0).chars().count(), 1 + MAX_MARKS);
+    assert_eq!(term.row_text(0), format!("a{}", "\u{301}".repeat(MAX_MARKS)));
 }
 
 /// The library chooses the cell for such a character by where the cursor
@@ -127,7 +128,10 @@ fn repeating_a_character_without_width_fills_no_cell_either() {
 /// character stays wide.
 ///
 /// Fails if `Guard::cell_for_marks` looks at another cell than the library
-/// writes to, or if the cut loses the sign of a wide character.
+/// writes to, or if the cut loses the sign of a wide character or the
+/// character itself (finding TB-3 of the review of this branch: the
+/// library's `clear_wide` blanks the cell, and the ninth mark took the
+/// letter with it).
 #[test]
 fn the_limit_holds_wherever_the_cursor_is() {
     let marks = "\u{301}".repeat(30);
@@ -148,6 +152,7 @@ fn the_limit_holds_wherever_the_cursor_is() {
     let mut term = Terminal::new(6, 3, 10);
     term.feed(format!("abcdef{marks}").as_bytes());
     assert_eq!(characters_by_column(&term, 0)[5], 1 + MAX_MARKS);
+    assert_eq!(term.row_text(0), format!("abcdef{}", "\u{301}".repeat(MAX_MARKS)));
     assert_eq!(most_in_a_cell(&term), 1 + MAX_MARKS);
 
     // Coming back to a cell again and again.
@@ -157,6 +162,7 @@ fn the_limit_holds_wherever_the_cursor_is() {
         term.feed("\u{301}\u{301}\u{301}\x1b[C\x1b[D".as_bytes());
     }
     assert_eq!(most_in_a_cell(&term), 1 + MAX_MARKS);
+    assert_eq!(term.row_text(0), format!("a{}", "\u{301}".repeat(MAX_MARKS)));
 }
 
 /// Numbers that look random and are the same in every run.

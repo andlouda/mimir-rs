@@ -119,9 +119,12 @@ impl<L: EventListener> Handler for Guard<'_, L> {
                 .take(MAX_MARKS)
                 .collect();
             // The library has one way to take marks off a cell; it takes
-            // all of them and the sign of a wide character with them.
+            // all of them, and with them the sign of a wide character and
+            // the character itself (`Cell::clear_wide` sets a blank).
             let wide = cell.flags.contains(Flags::WIDE_CHAR);
+            let character = cell.c;
             cell.clear_wide();
+            cell.c = character;
             if wide {
                 cell.flags.insert(Flags::WIDE_CHAR);
             }
