@@ -1394,7 +1394,14 @@ eval {
         $c{$k} = $v if defined $v and not ref $v;
     }
     $c = \%c;
-    for my $v (values %c) { $o = q{deny} if lt_($v) or lt_(jn_($v)); }
+    say_(q{ask}, q{unreadable}) if $t eq q{Bash} and not exists $c{command};
+    my $tl = 0;
+    for my $v (values %c) {
+        $o = q{deny} if lt_($v) or lt_(jn_($v));
+        my $z = $v;
+        utf8::encode($z);
+        $tl = 1 if length($z) > 16384;
+    }
     if ($o ne q{deny} and pipe(my $hr, my $hw)) {
         my $k = fork();
         if (defined $k and not $k) {

@@ -1208,7 +1208,8 @@ def hs():
 F = {"Bash": ["command"], "Read": ["file_path"], "Edit": ["file_path"], "Write": ["file_path"], "MultiEdit": ["file_path"], "NotebookEdit": ["notebook_path"], "Glob": ["pattern", "path"], "Grep": ["path", "glob"]}
 d = sys.stdin.buffer.read(8388609)
 len(d) <= 8388608 or say("ask", "too_long")
-e = json.loads(d)
+e = json.loads(d.decode("utf-8"), parse_constant=int)
+json.dumps(e, ensure_ascii=False).encode("utf-8")
 type(e) is dict or say("ask", "check_failed")
 t = e.get("tool_name")
 type(t) is str or say("ask", "check_failed")
@@ -1216,6 +1217,7 @@ t in F or none()
 i = e.get("tool_input")
 type(i) is dict or say("ask", "check_failed")
 c = {k: i[k] for k in F[t] if type(i.get(k)) is str}
+t == "Bash" and "command" not in c and say("ask", "unreadable")
 o = "deny" if any(lt(v) or lt(jn(v)) for v in c.values()) else "undecided"
 TL = any(len(v.encode("utf-8")) > 16384 for v in c.values())
 def hl():
