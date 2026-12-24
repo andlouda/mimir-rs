@@ -4070,15 +4070,6 @@ impl Gate {
         let tool = with_clean_name(tool);
         record.named = names_at_creation(&tool);
 
-        // Step 4a: an earlier session that is not there, or that a client
-        // may not know of, is refused before anything is recorded as
-        // allowed or asked.
-        if let Err(refusal) = self.past_session_there(&tool).await {
-            self.note(&record, AuditOutcome::Refused(refusal.code))
-                .await;
-            return Err(refusal);
-        }
-
         // Step 4b: an address is made and judged before anything is
         // recorded as allowed or asked.
         let opening = if opens_address(&tool) {
