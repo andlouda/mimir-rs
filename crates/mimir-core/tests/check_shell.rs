@@ -92,7 +92,9 @@ fn every_bare_word_of_the_shell_is_one_no_function_can_stand_in_for() {
     }
     assert!(!CHECK_SHELL.contains('['));
     // `printf` only behind the word that takes a function of its name away.
-    let taken = CHECK_SHELL.find("unset -f printf;").expect("unset -f printf");
+    let taken = CHECK_SHELL
+        .find("unset -f printf;")
+        .expect("unset -f printf");
     let used = CHECK_SHELL
         .match_indices("printf")
         .map(|(at, _)| at)

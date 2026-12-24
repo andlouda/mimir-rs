@@ -39,6 +39,7 @@
 use std::fmt;
 
 use crate::bar;
+use crate::limits::Limit;
 use crate::names;
 
 /// The most bytes a command of `run_command` may have.
@@ -48,16 +49,14 @@ pub const MAX_RULE_WORDS: usize = 4;
 /// The most bytes one word of a rule may have.
 pub const MAX_RULE_WORD: usize = 128;
 /// How deep wrappers and nested commands are looked into. A command that
-/// nests deeper is taken for compound.
-const MAX_DEPTH: usize = 6;
+/// nests deeper is asked about ([`Pattern::ManyBraces`]).
+const MAX_DEPTH: usize = Limit::Depth.bound();
 /// How many words of a line on the screen are tried as the beginning of a
-/// command. A line is as wide as the pane; this is more than any has.
-const MAX_SHOWN_STARTS: usize = 256;
-/// How many words after a wrapper are tried as the program it runs.
-const WRAPPED_TRIES: usize = 3;
+/// command. A line with more is asked about.
+const MAX_SHOWN_STARTS: usize = Limit::ShownStarts.bound();
 /// How many commands one judgment looks at, wrappers and nested ones
-/// counted. A line that needs more is taken for compound.
-const MAX_STEPS: usize = 4096;
+/// counted. A line that needs more is asked about.
+const MAX_STEPS: usize = Limit::Steps.bound();
 
 /// What stands in place of a private key in what a client reads.
 pub const KEY_HIDDEN: &str = "[Mimir: a private key stood here; it is not handed out]";
@@ -100,9 +99,13 @@ pub enum Pattern {
     /// (`~/.*/config`, `~/.???`): decision of the owner of 23 December 2026,
     /// asked every time, neither refused nor let through.
     HiddenGlob,
-    /// Braces that write out more words than are looked at
-    /// ([`MAX_BRACE_WORDS`]): what the command names cannot be said, so it
-    /// is asked about every time (finding Q2 of the sixth review).
+    /// The command runs over a bound of the judge ([`Limit`]): braces that
+    /// write out more words than are looked at, more commands or deeper
+    /// nesting than are followed, extended globs inside each other beyond
+    /// counting, a line on the screen with more words than are tried. What
+    /// was not read cannot be called harmless, so it is asked about every
+    /// time (finding Q2 of the sixth review for the braces, finding R2 of
+    /// the seventh for every other bound).
     ManyBraces,
     /// One of Mimir's own directories named in two steps: a directory of
     /// the user's data, settings, state or sockets, and a relative path
@@ -313,6 +316,15 @@ pub fn judge(command: &str, own: &[Vec<String>]) -> Judgment {
     {
         found.dangers.push(Danger::Pattern(Pattern::PipeToShell));
     }
+    if found.too_deep {
+        // Beyond the bound of steps or of depth: the rest was not looked
+        // at. Never "nothing" (finding R2 of the seventh review).
+        found.dangers.push(Danger::Pattern(Pattern::ManyBraces));
+        // What the unread part can still be refused for without being
+        // followed: a key file handed to `ssh` (`-i`), as the scripts on a
+        // host look for it at any length.
+        found.refused |= hands_ssh_a_key(&flat);
+    }
     compound |= found.too_deep || found.inline_code;
 
     // A simple command: one segment, a plain program in front.
@@ -400,6 +412,10 @@ pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
         judgment.refused |= rest.refused;
         judgment.dangers.extend(rest.dangers);
     }
+    if tokens.len() > MAX_SHOWN_STARTS {
+        // The words beyond were not tried as a beginning.
+        judgment.dangers.push(Danger::Pattern(Pattern::ManyBraces));
+    }
     judgment.dangers.sort();
     judgment.dangers.dedup();
     judgment.compound = true;
@@ -441,7 +457,8 @@ pub fn spells_barred_name(text: &str) -> bool {
 enum Named {
     /// Not at all.
     Nothing,
-    /// It has more words than are looked at: asked every time
+    /// It has more words than are looked at, or extended globs deeper
+    /// inside each other than are written out: asked every time
     /// ([`Pattern::ManyBraces`]).
     Untold,
     /// A wildcard behind a dot can stand for `.ssh`, among many other
@@ -473,7 +490,12 @@ fn how_named(text: &str) -> Named {
     if globbed != text {
         texts.push(&globbed);
     }
-    strongest(texts.into_iter().map(how_named_once))
+    strongest(
+        texts
+            .into_iter()
+            .map(how_named_once)
+            .chain(extglob_is_left(&globbed).then_some(Named::Untold)),
+    )
 }
 
 /// [`how_named`] for a text with its extended globs as they stand.
@@ -1412,21 +1434,78 @@ fn judge_segment(segment: &Segment, own: &[Vec<String>], depth: usize, found: &m
 /// wrappers) is a shell that reads its commands from its input, or
 /// `source`.
 fn runs_shell(words: &[String]) -> bool {
-    let Some(start) = program_start(words) else {
-        return false;
-    };
-    let program = base_name(&words[start]);
-    if WRAPPERS.contains(&program) {
-        return words[start + 1..]
-            .iter()
-            .enumerate()
-            .filter(|(_, word)| !word.starts_with('-'))
-            .take(WRAPPED_TRIES)
-            .any(|(offset, _)| runs_shell(&words[start + 1 + offset..]));
+    // Behind a wrapper the program is one of the next words that is no
+    // option, any of them (values of options stand in front of it). Tried
+    // word by word that cost more than any bound: each wrapper tried three
+    // words, and each of those three again. So the answer is worked out
+    // once for every place, from the end: one pass, and no bound to run
+    // over.
+    let count = words.len();
+    // The words from this place on, taken as a command, run a shell.
+    let mut runs = vec![false; count + 1];
+    // Some word at this place or later that is no option begins such a
+    // command.
+    let mut behind = vec![false; count + 1];
+    // Where the program of the words from this place on stands
+    // ([`program_start`]).
+    let mut program = vec![count; count + 1];
+    // From this place on: a short cluster that ends in `c`, and the first
+    // one that holds a `c`. A shell has its option `-c` where the first
+    // such cluster has a word behind it, or any cluster ends in `c`.
+    let mut ends_in_c = vec![false; count + 1];
+    let mut first_c: Vec<Option<usize>> = vec![None; count + 1];
+    for at in (0..count).rev() {
+        let word = words[at].as_str();
+        let cluster = is_short_cluster(word);
+        ends_in_c[at] = ends_in_c[at + 1] || (cluster && word.ends_with('c'));
+        first_c[at] = if cluster && word[1..].contains('c') {
+            Some(at)
+        } else {
+            first_c[at + 1]
+        };
+        program[at] = if KEYWORDS.contains(&word) || is_assignment(word) {
+            program[at + 1]
+        } else {
+            at
+        };
+        let start = program[at];
+        runs[at] = start < count && {
+            let name = base_name(&words[start]);
+            if WRAPPERS.contains(&name) {
+                behind[start + 1]
+            } else {
+                let has_c = ends_in_c[start + 1]
+                    || first_c[start + 1].is_some_and(|place| place + 1 < count);
+                (SHELLS.contains(&name) && !has_c) || name == "source" || name == "."
+            }
+        };
+        behind[at] = behind[at + 1] || (!word.starts_with('-') && runs[at]);
     }
-    (SHELLS.contains(&program) && !has_short_option(&words[start + 1..], 'c'))
-        || program == "source"
-        || program == "."
+    runs[0]
+}
+
+/// Whether some `ssh` (or one of its kin) among these commands is handed a
+/// key file by `-i`, read from the words alone, in their order, without
+/// following wrappers: the look that is left for a command too long to be
+/// followed ([`judge`]). The scripts of the checking hook on a host look
+/// the same way (`si`).
+fn hands_ssh_a_key(segments: &[Segment]) -> bool {
+    let mut reaches = false;
+    for word in segments.iter().flat_map(|segment| &segment.words) {
+        if reaches
+            && is_short_cluster(word)
+            && word[1..].contains('i')
+            && word[1..].bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
+            return true;
+        }
+        let name = word.rsplit(['=', '/']).next().unwrap_or(word);
+        reaches |= matches!(
+            name,
+            "ssh" | "slogin" | "scp" | "sftp" | "sshfs" | "autossh" | "mosh"
+        );
+    }
+    false
 }
 
 /// Where the program of a command stands: after keywords and assignments.
@@ -1832,9 +1911,18 @@ fn names_key_option(value: &str) -> bool {
 /// `.+(s)h`), and a brace range (`{s..s}`, `{1..9}`) as `*`: it stands for
 /// any run of characters it can be written out to.
 fn word_named(word: &str) -> Named {
-    let word = ranges_as_wildcards(&extglob_as_braces(word));
+    let globbed = extglob_as_braces(word);
+    // Extended globs deeper inside each other than are written out: what
+    // the rest stands for is not known.
+    let unread = extglob_is_left(&globbed).then_some(Named::Untold);
+    let word = ranges_as_wildcards(&globbed);
     match expand_braces(&word) {
-        Some(written) => strongest(written.iter().map(|written| written_named(written))),
+        Some(written) => strongest(
+            written
+                .iter()
+                .map(|written| written_named(written))
+                .chain(unread),
+        ),
         // Too many to write out: every piece between the braces and their
         // commas is looked at, which finds a name that stands there whole,
         // and what they make together is asked about.
@@ -1871,8 +1959,15 @@ fn ranges_as_wildcards(text: &str) -> String {
     out
 }
 
-/// How often extended globs inside each other are written out.
-const MAX_EXTGLOB_DEPTH: usize = 8;
+/// How often extended globs inside each other are written out. Where more
+/// are left ([`extglob_is_left`]), the word is asked about.
+const MAX_EXTGLOB_DEPTH: usize = Limit::ExtglobDepth.bound();
+
+/// Whether a text that [`extglob_as_braces`] gave still holds an extended
+/// glob it would write out: it stopped at its bound.
+fn extglob_is_left(written: &str) -> bool {
+    extglob_once(written) != written
+}
 
 /// A text with each extended glob of bash (`extglob`) and zsh (`kshglob`)
 /// written as what it can stand for, innermost first: `@(a|b)` as `{a,b}`
@@ -2369,7 +2464,7 @@ fn names_key(name: &str) -> bool {
 
 /// The most words the braces of one word are written out to. One with more
 /// is looked at in its pieces and asked about ([`word_named`]).
-const MAX_BRACE_WORDS: usize = 64;
+const MAX_BRACE_WORDS: usize = Limit::BraceWords.bound();
 
 /// A word as a shell writes out its braces with commas (`a{b,c}d` gives
 /// `abd` and `acd`), nested ones too. A word without such braces comes back
@@ -2768,15 +2863,6 @@ fn is_assignment(word: &str) -> bool {
 /// The name of a program without its directory.
 fn base_name(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
-}
-
-/// Whether a short option (alone or in a cluster like `-lc`) is among the
-/// words.
-fn has_short_option(words: &[String], option: char) -> bool {
-    value_of_short_option(words, option).is_some()
-        || words
-            .iter()
-            .any(|word| is_short_cluster(word) && word.ends_with(option))
 }
 
 /// The word after a short option, alone or at the end of a cluster.

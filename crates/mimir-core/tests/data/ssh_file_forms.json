@@ -285,5 +285,10 @@
     "ls --dotfiles",
     "ls *(.)",
     "echo a(b) (D)"
+  ],
+  "undecided": [
+    "echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}",
+    "ls a@(@(@(@(@(@(@(@(@(x)))))))))",
+    "cat ~/.@(@(@(@(@(@(@(@(@(x)))))))))/config"
   ]
 }

@@ -312,7 +312,8 @@ sub eo_ {
     return chr(123) . q{,} . join(q{,}, @a) . chr(125) if $k eq q{?};
     return q{*};
 }
-sub eg_ { my ($s) = @_; for (1 .. 8) { last unless $s =~ s/([?*+\@\x21])\(([^()]*)\)/eo_($1, $2)/ge; } return $s; }
+my $GL = 0;
+sub eg_ { my ($s) = @_; for (1 .. 8) { return $s unless $s =~ s/([?*+\@\x21])\(([^()]*)\)/eo_($1, $2)/ge; } $GL = 1 if $s =~ /[?*+\@\x21]\([^()]*\)/; return $s; }
 sub fm_ {
     my ($v) = @_;
     my %f;
@@ -343,8 +344,10 @@ sub g4_ {
 sub vd_ {
     my ($v) = @_;
     return q{undecided} if length($v) > 16384;
-    my $g = q{};
-    for my $s (fm_($v)) {
+    $GL = 0;
+    my @f = fm_($v);
+    my $g = $GL ? q{undecided} : q{};
+    for my $s (@f) {
         my $q = dq_($s);
         return q{deny} if $q =~ /identityfile|certificatefile/i;
         my @w = ws_($q);

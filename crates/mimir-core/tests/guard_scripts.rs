@@ -130,7 +130,10 @@ fn run_hook(
     std::thread::spawn(move || {
         let _ = sender.send(child.wait_with_output());
     });
-    receiver.recv_timeout(BOUND).expect("the hook ends").unwrap()
+    receiver
+        .recv_timeout(BOUND)
+        .expect("the hook ends")
+        .unwrap()
 }
 
 /// What the hook told Claude Code: the decision and the reason, or
@@ -159,7 +162,13 @@ fn told(output: &Output) -> Option<(String, String)> {
 
 /// A socket in a directory of its own that answers every connection with
 /// this line, and hands what it was sent to `seen`.
-fn answering(line: &'static [u8]) -> (tempfile::TempDir, PathBuf, std::sync::mpsc::Receiver<Vec<u8>>) {
+fn answering(
+    line: &'static [u8],
+) -> (
+    tempfile::TempDir,
+    PathBuf,
+    std::sync::mpsc::Receiver<Vec<u8>>,
+) {
     let place = tempfile::tempdir().unwrap();
     std::fs::set_permissions(place.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = place.path().join("hook.sock");
@@ -229,7 +238,9 @@ fn each_script_has_one_place_that_writes_and_it_writes_once() {
         .expect("the function that writes")
         .1;
     let body = out.split_once("\ndef ").expect("its end").0;
-    let guard = body.find("if len(Z) > 1:\n        return").expect("the guard");
+    let guard = body
+        .find("if len(Z) > 1:\n        return")
+        .expect("the guard");
     let write = body.find("os.write(1,").expect("the write");
     assert!(body.starts_with("    Z.append(x)\n"), "{body}");
     assert!(guard < write, "{body}");

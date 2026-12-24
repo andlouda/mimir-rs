@@ -8,6 +8,7 @@ use serde_json::{json, Map, Value};
 
 use crate::bar;
 use crate::command;
+use crate::limits::Limit;
 
 /// The tools the hook checks, as Claude Code names them, in the order of
 /// the matcher.
@@ -22,8 +23,9 @@ pub const TOOLS: [&str; 8] = [
     "Grep",
 ];
 
-/// The most bytes of one line of a check, without its line break.
-pub const MAX_CHECK_LINE: usize = 64 * 1024;
+/// The most bytes of one line of a check, without its line break
+/// ([`Limit::Length`]).
+pub const MAX_CHECK_LINE: usize = Limit::Length.bound();
 /// The most bytes of the input of Claude Code a hook reads; a larger event
 /// is asked about.
 pub const MAX_INPUT: usize = 8 << 20;

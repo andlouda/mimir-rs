@@ -266,20 +266,26 @@ def eo(m):
     if k == "@":
         return a[0] if len(a) < 2 else "{" + ",".join(a) + "}"
     return "{," + ",".join(a) + "}" if k == "?" else "*"
+EG = re.compile(r"([?*+@\x21])\(([^()]*)\)")
+GL = []
 def eg(s):
     for n in range(8):
-        z = re.sub(r"([?*+@\x21])\(([^()]*)\)", eo, s)
+        z = EG.sub(eo, s)
         if z == s:
-            break
+            return s
         s = z
+    if EG.search(s):
+        GL.append(1)
     return s
 def fm(v):
     return {z for u in (v, jn(v)) for y in (u, dc(u), nv(u), nv(dc(u))) for z in (y, eg(y))}
 def vd(v):
     if len(v) > 16384:
         return "undecided"
-    g = None
-    for s in fm(v):
+    del GL[:]
+    F = fm(v)
+    g = "undecided" if GL else None
+    for s in F:
         s = dq(s)
         w = W(s)
         if re.search("(?i)identityfile|certificatefile", s) or si(w):
