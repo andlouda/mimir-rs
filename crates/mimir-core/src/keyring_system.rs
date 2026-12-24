@@ -71,7 +71,10 @@
 //! short one, the keyring's question to the user a longer one, after which
 //! Mimir dismisses the question. The whole call runs on a thread of its
 //! own with a clock of its own; the caller waits for it no longer than the
-//! bounds add up to, and at most [`MOST_AT_ONCE`] such threads exist. A
+//! bounds add up to. A login that ends calls its question off
+//! ([`Asking::call_off`]): the client stops where it is, has the keyring
+//! take its question off the screen, and gives its turn back at once
+//! (finding KR-M4). At most [`MOST_AT_ONCE`] such threads exist. A
 //! bound that is over is [`KeyringError::Slow`].
 //!
 //! # Nothing secret is said
@@ -85,6 +88,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 mod client;
+mod failure;
 mod owner;
 
 pub use client::{APPLICATION, ID, SERVICE};

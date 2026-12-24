@@ -914,10 +914,10 @@ async fn fetch(
 /// gets nothing ([`wait_for_vault`]): while the source is read, the end of
 /// the login (its pane was closed, its `ssh` ended, the vault was locked)
 /// and the leaving of the helper are watched, and either ends the wait at
-/// once with nothing given. What the source hands out after that is
-/// dropped unseen and wiped. (The read itself cannot be called back: a
-/// question the keyring has put stays until the keyring's own bound for it
-/// is over and Mimir dismisses it.)
+/// once with nothing given. The question to the source is called off then
+/// ([`Asking::call_off`], finding KR-M4): a question the keyring has on the
+/// screen for a login that is no more goes away. What the source hands out
+/// after that is dropped unseen and wiped.
 ///
 /// The vault is not waited for here: a profile gets a login from another
 /// source only while its seal counts (`LoginPlan` in the core reads it
@@ -946,47 +946,70 @@ async fn fetch_elsewhere(
         .events
         .send(Event::LoginAsksKeyring { pane, asks: true })
         .await;
-    let read = read_elsewhere(login, source, id, asking, reader).await;
-    let _ = shared
-        .events
-        .send(Event::LoginAsksKeyring { pane, asks: false })
-        .await;
-    read
-}
-
-/// [`fetch_elsewhere`] without the words to the window.
-async fn read_elsewhere(
-    login: &Login,
-    source: Arc<dyn SecretSource>,
-    id: SecretId,
-    asking: &Arc<Asking>,
-    reader: &mut OwnedReadHalf,
-) -> Result<Zeroizing<Vec<u8>>, RefusalCode> {
-    let asking = Arc::clone(asking);
-    let mut reading = tokio::task::spawn_blocking(move || {
-        source
-            .get_for(&id, &asking)
-            .map(|secret| secret.map(|secret| Zeroizing::new(secret.expose().to_vec())))
+    // Called off however this ends, also when the server of the socket
+    // stops in the middle of it.
+    let _until_here = CalledOff(Arc::clone(asking));
+    let mut reading = tokio::task::spawn_blocking({
+        let asking = Arc::clone(asking);
+        move || {
+            source
+                .get_for(&id, &asking)
+                .map(|secret| secret.map(|secret| Zeroizing::new(secret.expose().to_vec())))
+        }
     });
-    let mut byte = [0_u8; 1];
-    let read = loop {
-        tokio::select! {
-            read = &mut reading => break read,
-            // The helper sends nothing after its line: anything, or its
-            // end, means it has gone.
-            _ = reader.read(&mut byte) => return Err(RefusalCode::NotConfirmed),
-            () = tokio::time::sleep(VAULT_LOOK) => {}
-        }
-        if login.over.load(Ordering::SeqCst) {
-            return Err(RefusalCode::NotConfirmed);
-        }
+    let read = read_while_wanted(login, &mut reading, reader).await;
+    let no_longer = Event::LoginAsksKeyring { pane, asks: false };
+    let Some(read) = read else {
+        // The helper is answered now. The window hears "no longer asked"
+        // once the source has really returned: until then the question of
+        // the keyring may still be on the screen, and it is Mimir's.
+        asking.call_off();
+        let events = shared.events.clone();
+        tokio::spawn(async move {
+            let _ = reading.await;
+            let _ = events.send(no_longer).await;
+        });
+        return Err(RefusalCode::NotConfirmed);
     };
+    let _ = shared.events.send(no_longer).await;
     match read {
         Ok(Ok(Some(secret))) => Ok(secret),
         Ok(Err(SecretError::KeyringLocked | SecretError::KeyringSlow)) => {
             Err(RefusalCode::NotConfirmed)
         }
         _ => Err(RefusalCode::Busy),
+    }
+}
+
+/// Calls a question to a source off when it is dropped. After an answer
+/// that changes nothing.
+struct CalledOff(Arc<Asking>);
+
+impl Drop for CalledOff {
+    fn drop(&mut self) {
+        self.0.call_off();
+    }
+}
+
+/// What came of reading another source, or `None` as soon as nobody wants
+/// it any more: the login is over, or its helper has gone.
+async fn read_while_wanted<T>(
+    login: &Login,
+    reading: &mut tokio::task::JoinHandle<T>,
+    reader: &mut OwnedReadHalf,
+) -> Option<Result<T, tokio::task::JoinError>> {
+    let mut byte = [0_u8; 1];
+    loop {
+        tokio::select! {
+            read = &mut *reading => return Some(read),
+            // The helper sends nothing after its line: anything, or its
+            // end, means it has gone.
+            _ = reader.read(&mut byte) => return None,
+            () = tokio::time::sleep(VAULT_LOOK) => {}
+        }
+        if login.over.load(Ordering::SeqCst) {
+            return None;
+        }
     }
 }
 

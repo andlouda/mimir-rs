@@ -24,10 +24,11 @@
 //! keyring opens with the login to the desktop, and nothing that opens
 //! with it may open the vault or vouch for a right.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mimir_proto::KeyringOwner;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 
 use crate::secrets::{Secret, SecretError, SecretId, SecretSource, MAX_SECRET};
 
@@ -85,15 +86,45 @@ pub trait KeyringGuard: Send + Sync {
     fn refused(&self, owner: &KeyringOwner);
 }
 
-/// One question to a source of secrets, as whoever asked it holds it.
+/// One question to a source of secrets, as whoever asked it holds it: it
+/// says who answered, and it can be called off. A keyring may have its own
+/// question on the screen for up to a minute; when the login it is for has
+/// ended, that question has to go at once and not when the minute is over
+/// (finding KR-M4).
 #[derive(Debug, Default)]
 pub struct Asking {
     answered_by: Mutex<Option<String>>,
+    off: AtomicBool,
+    told: Notify,
 }
 
 impl Asking {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// Nobody waits for the answer any more. A source that can stop does.
+    /// Said once, it stays said.
+    pub fn call_off(&self) {
+        self.off.store(true, Ordering::SeqCst);
+        self.told.notify_waiters();
+    }
+
+    pub fn is_called_off(&self) -> bool {
+        self.off.load(Ordering::SeqCst)
+    }
+
+    /// Waits until it is called off. It may be called off from any thread.
+    pub async fn called_off(&self) {
+        loop {
+            // Made before the look: a word that comes between the look and
+            // the wait wakes it all the same.
+            let told = self.told.notified();
+            if self.is_called_off() {
+                return;
+            }
+            told.await;
+        }
     }
 
     /// Says which program answers, before it is asked for anything.
@@ -127,7 +158,8 @@ pub trait KeyringBackend: Send + Sync {
     fn kept(&self) -> Result<Vec<String>, KeyringError>;
 
     /// The same as [`Self::get`] for a caller that wants to know who
-    /// answered.
+    /// answered and may call the question off. It returns once nothing of
+    /// the question is left on the screen.
     fn get_for(&self, id: &str, asking: &Arc<Asking>) -> Result<Option<Secret>, KeyringError> {
         let _ = asking;
         self.get(id)

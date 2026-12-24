@@ -40,7 +40,7 @@ fn a_thread_that_died_is_a_refusal_and_not_a_slow_keyring() {
 /// that died in the middle of a call (`NoReply`) for a slow one.
 #[test]
 fn an_error_reply_is_judged_by_its_name() {
-    let bus = |word: &str| client::kind_of_name(&format!("org.freedesktop.DBus.Error.{word}"));
+    let bus = |word: &str| failure::kind_of_name(&format!("org.freedesktop.DBus.Error.{word}"));
     for word in [
         "ServiceUnknown",
         "NameHasNoOwner",
@@ -54,20 +54,20 @@ fn an_error_reply_is_judged_by_its_name() {
     assert_eq!(bus("AccessDenied"), KeyringError::Refused);
     assert_eq!(bus("UnknownObject"), KeyringError::Refused);
     assert_eq!(
-        client::kind_of_name("org.freedesktop.Secret.Error.IsLocked"),
+        failure::kind_of_name("org.freedesktop.Secret.Error.IsLocked"),
         KeyringError::Locked
     );
     assert_eq!(
-        client::kind_of_name("org.example.ServiceUnknown"),
+        failure::kind_of_name("org.example.ServiceUnknown"),
         KeyringError::Refused
     );
-    assert!(client::is_gone_name(
+    assert!(failure::is_gone_name(
         "org.freedesktop.DBus.Error.UnknownObject"
     ));
-    assert!(client::is_gone_name(
+    assert!(failure::is_gone_name(
         "org.freedesktop.Secret.Error.NoSuchObject"
     ));
-    assert!(!client::is_gone_name(
+    assert!(!failure::is_gone_name(
         "org.freedesktop.DBus.Error.AccessDenied"
     ));
 }

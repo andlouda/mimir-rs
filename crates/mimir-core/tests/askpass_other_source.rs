@@ -56,6 +56,8 @@ struct Elsewhere {
     /// While set, a read does not come back: the keyring's own question is
     /// on the screen and nobody answers it.
     holds: AtomicBool,
+    /// The question of the last login that asked.
+    asking: Mutex<Option<Arc<Asking>>>,
 }
 
 impl SecretSource for Elsewhere {
@@ -78,6 +80,7 @@ impl SecretSource for Elsewhere {
         asking: &Arc<Asking>,
     ) -> Result<Option<Secret>, SecretError> {
         asking.answers(ANSWERS);
+        *self.asking.lock().unwrap() = Some(Arc::clone(asking));
         self.get(id)
     }
 
@@ -184,6 +187,7 @@ fn setup() -> Setup {
             answers: Mutex::new(Ok(())),
             read: Mutex::new(0),
             holds: AtomicBool::new(false),
+            asking: Mutex::new(None),
         }),
         vouches: Arc::new(AtomicBool::new(true)),
         _vault: vault,
@@ -311,9 +315,16 @@ async fn a_keyring_that_gives_nothing_is_not_replaced_by_the_vault() {
 /// Would fail if: `askpass::fetch_elsewhere` waited for the source without
 /// watching `Login::over`, or `decide` wrote `login_secret_given` for a
 /// login that is over.
+///
+/// Finding KR-M4: the source is told that nobody waits any more, and the
+/// window hears "no longer asked" only when the source has really returned:
+/// until then the keyring's question may be on the screen.
+///
+/// Would fail if: `fetch_elsewhere` did not call `Asking::call_off`, or
+/// sent `asks: false` when it stopped waiting.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_login_that_ends_while_the_keyring_is_asked_gets_nothing_and_is_not_logged_as_given() {
-    let setup = setup();
+    let mut setup = setup();
     setup.elsewhere.holds.store(true, Ordering::SeqCst);
     let ticket = setup.ticket();
     let (socket, token) = (setup.socket(), ticket.token().to_owned());
@@ -333,8 +344,17 @@ async fn a_login_that_ends_while_the_keyring_is_asked_gets_nothing_and_is_not_lo
         .expect("the helper is answered although the source still holds")
         .unwrap();
     assert!(matches!(reply, Reply::Pane));
+    let asking = setup.elsewhere.asking.lock().unwrap().clone();
+    assert!(asking.is_some_and(|asking| asking.is_called_off()));
+    // The keyring still asks: the window goes on saying so.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let asks = |asks| Event::LoginAsksKeyring { pane: PANE, asks };
+    assert_eq!(setup.events.try_recv(), Ok(asks(true)));
+    assert!(setup.events.try_recv().is_err(), "it was said too early");
     // The source comes back now, with the secret: too late for anybody.
     setup.elsewhere.holds.store(false, Ordering::SeqCst);
+    let told = timeout(PATIENCE, setup.events.recv()).await.unwrap();
+    assert_eq!(told, Some(asks(false)));
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(setup.logged(), [withheld("not_confirmed")]);
     assert_eq!(*setup.elsewhere.read.lock().unwrap(), 1);

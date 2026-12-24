@@ -20,6 +20,7 @@ use zbus::{
 
 use mimir_proto::{KeyringOwner, KeyringStanding};
 
+use super::failure::{kind_of, Failed};
 use super::{owner, Answer, Ask, KeyringBus, Place, Standing};
 use crate::keyring::{Asking, KeyringError, KeyringGuard, KeyringItem};
 use crate::keyring_session::{Exchange, SessionKey, ALGORITHM};
@@ -48,10 +49,6 @@ const ATTRIBUTES_PROPERTY: &str = "org.freedesktop.Secret.Item.Attributes";
 /// of the secret.
 pub const APPLICATION: &str = "application";
 pub const ID: &str = "id";
-/// What the keyring says when an item or collection is locked.
-const IS_LOCKED: &str = "org.freedesktop.Secret.Error.IsLocked";
-/// What it says when an item or collection does not exist.
-const NO_SUCH_OBJECT: &str = "org.freedesktop.Secret.Error.NoSuchObject";
 
 /// The most items of one search that are looked at: more than Mimir keeps.
 const MOST_ITEMS: usize = crate::secrets::MAX_LISTED;
@@ -71,105 +68,11 @@ pub(super) async fn answer(
     asking: &Asking,
     ask: Ask,
 ) -> Result<Answer, KeyringError> {
-    let mut client = Client::connect(place, guard, ask.is_list()).await?;
-    let answer = client.answer(asking, ask).await;
+    let mut client = Client::connect(place, guard, asking, ask.is_list()).await?;
+    let answer = client.answer(ask).await;
     let Client { connection, .. } = client;
     let _ = tokio::time::timeout(Duration::from_secs(1), connection.close()).await;
     answer
-}
-
-/// Why a call to an object came to nothing.
-#[derive(Debug, Clone, Copy)]
-struct Failed {
-    kind: KeyringError,
-    /// The object it was made to is not there: the one failure that says
-    /// something about the object and not about the keyring.
-    gone: bool,
-}
-
-impl Failed {
-    fn of(error: &zbus::Error) -> Self {
-        Self {
-            kind: kind_of(error),
-            gone: is_gone(error),
-        }
-    }
-}
-
-impl From<KeyringError> for Failed {
-    fn from(kind: KeyringError) -> Self {
-        Self { kind, gone: false }
-    }
-}
-
-impl From<Failed> for KeyringError {
-    fn from(failed: Failed) -> Self {
-        failed.kind
-    }
-}
-
-/// Whether an error says that the object of the call does not exist: in the
-/// words of D-Bus, or in those of the Secret Service API.
-fn is_gone(error: &zbus::Error) -> bool {
-    use zbus::DBusError;
-    match error {
-        zbus::Error::MethodError(name, _, _) => is_gone_name(name.as_str()),
-        zbus::Error::FDO(said) => is_gone_name(said.name().as_str()),
-        _ => false,
-    }
-}
-
-/// Whether an error reply of this name says that.
-pub(super) fn is_gone_name(name: &str) -> bool {
-    matches!(
-        name,
-        "org.freedesktop.DBus.Error.UnknownObject"
-            | "org.freedesktop.DBus.Error.UnknownMethod"
-            | NO_SUCH_OBJECT
-    )
-}
-
-/// The kind of a failure, and nothing the keyring or the bus said.
-///
-/// An error reply is judged by its name, in whichever of its two shapes
-/// zbus hands it over: which names it knows itself (`Error::FDO`) and which
-/// it leaves as they came (`Error::MethodError`) has changed between its
-/// versions.
-fn kind_of(error: &zbus::Error) -> KeyringError {
-    use zbus::DBusError;
-    match error {
-        zbus::Error::MethodError(name, _, _) => kind_of_name(name.as_str()),
-        zbus::Error::FDO(said) => kind_of_name(said.name().as_str()),
-        zbus::Error::InputOutput(failed) if failed.kind() == std::io::ErrorKind::TimedOut => {
-            KeyringError::Slow
-        }
-        zbus::Error::InputOutput(_) | zbus::Error::Address(_) | zbus::Error::Handshake(_) => {
-            KeyringError::Missing
-        }
-        _ => KeyringError::Refused,
-    }
-}
-
-/// The kind of an error reply of this name.
-///
-/// `NoReply` is what the bus says when the one that was asked left before
-/// it answered: the keyring is gone, not slow. (Mimir's own waits are over
-/// long before the bus gives up on a call.) A service the bus could not
-/// start is a keyring that is not there.
-pub(super) fn kind_of_name(name: &str) -> KeyringError {
-    if name == IS_LOCKED {
-        return KeyringError::Locked;
-    }
-    let Some(word) = name.strip_prefix("org.freedesktop.DBus.Error.") else {
-        return KeyringError::Refused;
-    };
-    match word {
-        "ServiceUnknown" | "NameHasNoOwner" | "NoReply" | "NoServer" | "Disconnected"
-        | "IOError" => KeyringError::Missing,
-        "Timeout" | "TimedOut" => KeyringError::Slow,
-        word if word.starts_with("Spawn.") => KeyringError::Missing,
-        _ => KeyringError::Refused,
-    }
 }
 
 /// One connection to the bus, for one call.
@@ -178,6 +81,8 @@ struct Client<'a> {
     place: &'a Place,
     /// What the core knows of its panes; none in tests of the client alone.
     guard: Option<&'a dyn KeyringGuard>,
+    /// Hears who answers, and says when nobody waits any more.
+    asking: &'a Asking,
     /// The call is one of a list: a service that does not run is not
     /// started for it.
     starts_nothing: bool,
@@ -193,6 +98,7 @@ impl<'a> Client<'a> {
     async fn connect(
         place: &'a Place,
         guard: Option<&'a dyn KeyringGuard>,
+        asking: &'a Asking,
         starts_nothing: bool,
     ) -> Result<Self, KeyringError> {
         let builder = match &place.bus {
@@ -201,7 +107,12 @@ impl<'a> Client<'a> {
         };
         let until = Instant::now() + place.patience.work();
         let building = builder.method_timeout(place.patience.call).build();
-        let connection = match tokio::time::timeout(place.patience.call, building).await {
+        let connected = tokio::select! {
+            biased;
+            () = asking.called_off() => return Err(KeyringError::Slow),
+            connected = tokio::time::timeout(place.patience.call, building) => connected,
+        };
+        let connection = match connected {
             Ok(Ok(connection)) => connection,
             // No bus, no socket, a bus that does not let this user in:
             // there is no keyring to reach.
@@ -212,6 +123,7 @@ impl<'a> Client<'a> {
             connection,
             place,
             guard,
+            asking,
             starts_nothing,
             keyring: None,
             until,
@@ -221,12 +133,12 @@ impl<'a> Client<'a> {
     /// The work of one call. Before anything is asked of the keyring it is
     /// settled who that is, and an owner Mimir does not use is asked
     /// nothing and gets nothing (finding KR-M1).
-    async fn answer(&mut self, asking: &Asking, ask: Ask) -> Result<Answer, KeyringError> {
+    async fn answer(&mut self, ask: Ask) -> Result<Answer, KeyringError> {
         if matches!(ask, Ask::Standing) {
             return self.standing().await.map(Answer::Standing);
         }
         let (name, owner) = self.find_owner().await?;
-        asking.answers(&owner.program);
+        self.asking.answers(&owner.program);
         if !self.uses(&owner) {
             return Err(KeyringError::Refused);
         }
@@ -247,10 +159,42 @@ impl<'a> Client<'a> {
         self.until.saturating_duration_since(Instant::now())
     }
 
-    /// One call to `destination`, with the bound of a call. `destination`
-    /// is the bus or the unique name of a connection, never a name that
-    /// could change its owner on the way.
+    /// One call to `destination`, given up as too slow when its bound is
+    /// over or the whole question is called off. `destination` is the bus
+    /// or the unique name of a connection, never a name that could change
+    /// its owner on the way.
     async fn call_to<B>(
+        &self,
+        destination: &str,
+        path: &str,
+        interface: &str,
+        member: &str,
+        body: &B,
+    ) -> Result<Message, Failed>
+    where
+        B: serde::Serialize + DynamicType,
+    {
+        tokio::select! {
+            biased;
+            () = self.asking.called_off() => Err(KeyringError::Slow.into()),
+            reply = self.call_bounded(destination, path, interface, member, body) => reply,
+        }
+    }
+
+    /// Takes something back from the keyring (its question, a session):
+    /// also when the question was called off, for that is when it matters.
+    /// What comes of it changes nothing.
+    async fn take_back(&self, path: &str, interface: &str, member: &str) {
+        if let Some(keyring) = self.keyring.as_deref() {
+            let _ = self
+                .call_bounded(keyring, path, interface, member, &())
+                .await;
+        }
+    }
+
+    /// One call to `destination`, with the bound of a call and nothing else
+    /// that ends it.
+    async fn call_bounded<B>(
         &self,
         destination: &str,
         path: &str,
@@ -569,8 +513,8 @@ impl<'a> Client<'a> {
     }
 
     /// Has the keyring put its question to the user, and waits for the
-    /// answer no longer than [`Patience::prompt`]; then the question is
-    /// dismissed. A question the user dismisses leaves the keyring locked.
+    /// answer no longer than [`Patience::prompt`], and no longer than
+    /// somebody waits for it; then the question is dismissed. A question the user dismisses leaves the keyring locked.
     /// With a patience of zero no question is put at all.
     async fn prompt(&self, prompt: &OwnedObjectPath) -> Result<(), KeyringError> {
         if prompt.as_str() == NO_OBJECT {
@@ -608,10 +552,27 @@ impl<'a> Client<'a> {
             Err(_) => return Err(KeyringError::Slow),
         };
         // No window of Mimir's is named: the keyring shows its own.
-        self.call(prompt.as_str(), PROMPT_INTERFACE, "Prompt", &"")
-            .await?;
-        match tokio::time::timeout(wait, next(&mut ended)).await {
-            Ok(Some(Ok(message))) => {
+        let put = self
+            .call(prompt.as_str(), PROMPT_INTERFACE, "Prompt", &"")
+            .await;
+        if let Err(failed) = put {
+            // Given up while it was put: it may be on the screen all the
+            // same.
+            if failed.kind == KeyringError::Slow {
+                self.take_back(prompt.as_str(), PROMPT_INTERFACE, "Dismiss")
+                    .await;
+            }
+            return Err(failed.into());
+        }
+        // `None`: nobody answered in time, or nobody waits for it any more
+        // (finding KR-M4).
+        let answer = tokio::select! {
+            biased;
+            () = self.asking.called_off() => None,
+            answer = tokio::time::timeout(wait, next(&mut ended)) => answer.ok(),
+        };
+        match answer {
+            Some(Some(Ok(message))) => {
                 let body = message.body();
                 // What does not read as an answer is none.
                 match body.deserialize::<(bool, OwnedVariant)>() {
@@ -619,12 +580,11 @@ impl<'a> Client<'a> {
                     _ => Err(KeyringError::Locked),
                 }
             }
-            Ok(Some(Err(_))) => Err(KeyringError::Refused),
+            Some(Some(Err(_))) => Err(KeyringError::Refused),
             // The connection is gone.
-            Ok(None) => Err(KeyringError::Missing),
-            Err(_) => {
-                let _ = self
-                    .call(prompt.as_str(), PROMPT_INTERFACE, "Dismiss", &())
+            Some(None) => Err(KeyringError::Missing),
+            None => {
+                self.take_back(prompt.as_str(), PROMPT_INTERFACE, "Dismiss")
                     .await;
                 Err(KeyringError::Slow)
             }
@@ -655,8 +615,7 @@ impl<'a> Client<'a> {
 
     /// Lets go of a session. What comes of it changes nothing.
     async fn close(&self, session: &OwnedObjectPath) {
-        let _ = self
-            .call(session.as_str(), SESSION_INTERFACE, "Close", &())
+        self.take_back(session.as_str(), SESSION_INTERFACE, "Close")
             .await;
     }
 

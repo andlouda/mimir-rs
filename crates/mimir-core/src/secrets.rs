@@ -603,9 +603,9 @@ pub trait SecretSource: Send + Sync {
     /// The secret of this name, or `None` if there is none.
     fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError>;
 
-    /// The same for a login, which writes down who answered
-    /// ([`crate::keyring::Asking`]). A source that has nothing to say there
-    /// says nothing.
+    /// The same for a login, which writes down who answered and calls the
+    /// question off when it ends ([`crate::keyring::Asking`]). A source
+    /// that asks nobody has no use for either.
     fn get_for(
         &self,
         id: &SecretId,

@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use keyring_calls::*;
-use mimir_core::keyring::{KeyringBackend, KeyringError, KeyringItem};
+use mimir_core::keyring::{Asking, KeyringBackend, KeyringError, KeyringItem};
 use mimir_core::keyring_system::{Patience, SystemKeyring, MOST_AT_ONCE};
 use mimir_core::secrets::Secret;
 use secret_service::{private_bus, serve, Asked};
@@ -588,4 +588,99 @@ async fn a_locked_keyring_is_asked_to_open_before_it_forgets() {
     assert_eq!(delete(&keyring, NAME).await, Ok(true));
     assert!(service.state().items.is_empty());
     assert_eq!(service.state().called(PUT_QUESTION), 2);
+}
+
+/// Reads away from the runtime, for a caller that may call it off.
+fn reading_for(
+    keyring: &Arc<SystemKeyring>,
+    asking: &Arc<Asking>,
+) -> tokio::task::JoinHandle<Result<bool, KeyringError>> {
+    let (keyring, asking) = (Arc::clone(keyring), Arc::clone(asking));
+    tokio::task::spawn_blocking(move || {
+        keyring
+            .get_for(NAME, &asking)
+            .map(|found| found.is_some())
+    })
+}
+
+/// Finding KR-M4: a login that ends while the keyring's question is on the
+/// screen calls it off, and the question goes at once, long before the
+/// patience for it is over. The turn is free again.
+///
+/// Would fail if: `Client::prompt` waited for the end of the question
+/// alone, or `Client::take_back` could be called off itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_that_is_called_off_is_dismissed_at_once() {
+    let Some(bus) = private_bus().await else {
+        return;
+    };
+    let service = serve(&bus).await;
+    {
+        let mut state = service.state();
+        state.plant(LABEL, &[("application", MARK), ("id", NAME)], WORD);
+        state.locked = true;
+        state.asked = Some(Asked::Silent);
+    }
+    let keyring = keyring_with(
+        &bus,
+        Patience {
+            call: CALL,
+            prompt: AT_ONCE * 10,
+        },
+    );
+    let asking = Asking::new();
+    let reading = reading_for(&keyring, &asking);
+    let began = Instant::now();
+    while service.state().called(PUT_QUESTION) == 0 {
+        assert!(began.elapsed() < AT_ONCE * 3, "no question was put");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(service.state().called(DISMISS), 0);
+    let called_off = Instant::now();
+    asking.call_off();
+    assert_eq!(reading.await.unwrap(), Err(KeyringError::Slow));
+    assert!(called_off.elapsed() < AT_ONCE, "{:?}", called_off.elapsed());
+    assert_eq!(service.state().called(DISMISS), 1);
+    assert_eq!(service.state().called(GET_SECRET), 0);
+    assert_eq!(keyring.under_way(), 0);
+}
+
+/// The same behind a keyring that answers nothing: the turn of a login that
+/// ended is free at once, and one that was called off before it began asks
+/// the keyring nothing.
+///
+/// Would fail if: `Client::call_to` or `Client::connect` waited for their
+/// bound alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_that_is_called_off_gives_its_turn_back() {
+    let Some(bus) = private_bus().await else {
+        return;
+    };
+    let service = serve(&bus).await;
+    service.state().silent = true;
+    let keyring = keyring_with(
+        &bus,
+        Patience {
+            call: AT_ONCE * 10,
+            prompt: QUESTION,
+        },
+    );
+    let asking = Asking::new();
+    let reading = reading_for(&keyring, &asking);
+    let began = Instant::now();
+    while service.state().called(SEARCH) == 0 {
+        assert!(began.elapsed() < AT_ONCE * 3, "nothing was asked");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let called_off = Instant::now();
+    asking.call_off();
+    assert_eq!(reading.await.unwrap(), Err(KeyringError::Slow));
+    assert!(called_off.elapsed() < AT_ONCE, "{:?}", called_off.elapsed());
+    assert_eq!(keyring.under_way(), 0);
+
+    assert_eq!(
+        reading_for(&keyring, &asking).await.unwrap(),
+        Err(KeyringError::Slow)
+    );
+    assert_eq!(service.state().called(SEARCH), 1);
 }
