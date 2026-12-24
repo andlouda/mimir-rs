@@ -44,6 +44,8 @@ fn the_end_of_a_session_says_where_it_ran_and_what_was_typed_last() {
         PastSummary {
             directory: Some("/home/u/proj".to_owned()),
             last_prompt: Some("now fix the failing test".to_owned()),
+            // The first prompt of the made-up session: 10:00:00 UTC.
+            earliest_ms: Some(1_789_466_400_000),
         }
     );
 }
@@ -202,6 +204,7 @@ fn broken_lines_cost_nothing_but_themselves() {
         PastSummary {
             directory: Some("/home/u/proj".to_owned()),
             last_prompt: Some("the prompt".to_owned()),
+            earliest_ms: None,
         }
     );
 
@@ -234,6 +237,7 @@ fn a_line_longer_than_a_line_may_be_is_passed_over() {
         PastSummary {
             directory: Some("/home/u/proj".to_owned()),
             last_prompt: Some("after".to_owned()),
+            earliest_ms: None,
         }
     );
 }
@@ -259,4 +263,26 @@ fn the_prompt_is_one_clean_line_of_limited_length() {
     // What Claude Code wrote in the name of the user is no prompt.
     let own = user_line("/home/u/proj", "<command-name>/help</command-name>");
     assert_eq!(summary(own.as_bytes(), PROJECT).last_prompt, None);
+}
+
+// Fails if `earliest_in` in `src/past.rs` takes the time of the first line
+// instead of the earliest (`.min()` replaced by `.next()`), or counts a
+// line that is no object or names no time that reads.
+#[test]
+fn the_earliest_time_any_line_names_is_told_whatever_the_order() {
+    let lines = concat!(
+        "{\"type\":\"summary\",\"summary\":\"no time here\"}\n",
+        "{\"type\":\"user\",\"timestamp\":\"2026-09-15T10:00:09Z\"}\n",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-09-15T10:00:00Z\"}\n",
+        "[\"2020-01-01T00:00:00Z\"]\n",
+        "{\"timestamp\":\"yesterday\"}\n",
+        "{\"timestamp\":7}\n",
+        "not json 2020-01-01T00:00:00Z\n",
+    );
+    assert_eq!(
+        summary(lines.as_bytes(), PROJECT).earliest_ms,
+        Some(1_789_466_400_000)
+    );
+    assert_eq!(summary(b"{\"type\":\"user\"}\n", PROJECT).earliest_ms, None);
+    assert_eq!(summary(b"", PROJECT).earliest_ms, None);
 }

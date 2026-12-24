@@ -33,6 +33,7 @@ use serde_json::Value;
 
 use crate::claude::{is_session_name, project_directory_name, SESSION_ENDING};
 use crate::line::one_line;
+use crate::time::rfc3339_ms;
 use crate::transcript::{read_bytes, Part, Role, MAX_LINE_BYTES};
 
 /// The longest directory a session is resumed in, in bytes: what Linux
@@ -48,6 +49,12 @@ pub struct PastSummary {
     /// What the user typed last: one line of at most
     /// [`MAX_PAST_PROMPT_CHARS`] characters, never empty.
     pub last_prompt: Option<String>,
+    /// The earliest time any line of what was read names (`timestamp`), in
+    /// milliseconds since the Unix epoch, by the clock of the machine the
+    /// agent ran on. It says when the session began only if what was read
+    /// is the whole file; that is the caller's to know. `None` if no line
+    /// names a time that reads.
+    pub earliest_ms: Option<u64>,
 }
 
 /// The id of the session a file of this name holds: the name without its
@@ -112,7 +119,32 @@ pub fn summary(end: &[u8], project: &str) -> PastSummary {
     PastSummary {
         directory: resume_directory(end, project),
         last_prompt: last_prompt_in(end),
+        earliest_ms: earliest_in(end),
     }
+}
+
+/// The one field of a line that names when it was written.
+#[derive(Deserialize)]
+struct When {
+    #[serde(default)]
+    timestamp: Value,
+}
+
+/// See [`PastSummary::earliest_ms`]: the earliest of the times the lines
+/// name, not the time of the first line, so that lines in any order say
+/// the same. Lines that are no JSON object, lines longer than
+/// [`MAX_LINE_BYTES`] and lines without a time that reads are passed over.
+fn earliest_in(end: &[u8]) -> Option<u64> {
+    end.split(|byte| *byte == b'\n')
+        .filter_map(|line| {
+            let line = line.trim_ascii();
+            if line.len() > MAX_LINE_BYTES || line.first() != Some(&b'{') {
+                return None;
+            }
+            let named: When = serde_json::from_slice(line).ok()?;
+            rfc3339_ms(named.timestamp.as_str()?)
+        })
+        .min()
 }
 
 /// The directory alone, as [`summary`] finds it: for the moment a session
