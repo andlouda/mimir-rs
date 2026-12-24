@@ -20,6 +20,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::closed_codes::closed_codes;
+use crate::hook_program::{evidently_a_build, Record};
 use crate::instance::Instance;
 use crate::secrets::hex;
 
@@ -161,9 +162,7 @@ pub fn read_manifest(directory: &Path) -> Result<Option<Manifest>, ManifestProbl
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(ManifestProblem::CannotBeRead),
     };
-    let metadata = file
-        .metadata()
-        .map_err(|_| ManifestProblem::CannotBeRead)?;
+    let metadata = file.metadata().map_err(|_| ManifestProblem::CannotBeRead)?;
     if metadata.uid() != rustix::process::getuid().as_raw() {
         return Err(ManifestProblem::NotYours);
     }
@@ -398,6 +397,35 @@ impl RunningProgram {
         RunningProgram::Elsewhere,
         RunningProgram::Unknown,
     ];
+}
+
+/// What the installation recorded for `program`, for the comparison of the
+/// program of the checking hook ([`crate::hook_program`]). To be asked once,
+/// at the start: the record is a file of the same user. No file but the
+/// manifest is read.
+pub fn recorded(place: &WhereToLook, program: &Path) -> Record {
+    let runs = |path: &Path| {
+        let running = place.program.as_deref();
+        running.is_some_and(|running| leads_to(path, running))
+    };
+    let manifest = match read_manifest(&place.directory) {
+        Ok(None) => {
+            let installed = place.targets.iter().any(|target| runs(target));
+            return Record::Absent {
+                evidently_a_build: evidently_a_build(installed),
+            };
+        }
+        Ok(Some(manifest)) if manifest.names(&place.targets) => manifest,
+        // A record that does not read is no word that there was none.
+        Ok(Some(_)) | Err(_) => return Record::Unreadable,
+    };
+    let mut files = manifest.files.iter();
+    match files.find(|file| leads_to(&file.path, program)) {
+        Some(file) => Record::Sum(file.sha256.clone()),
+        None => Record::NoLine {
+            mimir_is_recorded: manifest.files.iter().any(|file| runs(&file.path)),
+        },
+    }
 }
 
 /// Reads the manifest and compares every file in it, and the running

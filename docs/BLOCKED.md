@@ -16,6 +16,13 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
 
+## Das Programm des prüfenden Hooks (24. Dezember 2026)
+
+**Anbinden von `hook_program` (24. Dezember 2026):** Die fünf Punkte aus dem Kopf des Moduls sind gebaut (`mimir_core::hook_program::Watch`, `mimir_ui::hook_watch`). Zwei Abweichungen, selbst entschieden:
+
+- **Die Summe liegt unter keinem Siegel, auch mit Tresor nicht.** Mit einem Siegel müsste jede Aktualisierung von Mimir auf der Seite "KI" bestätigt werden, und bei gesperrtem Tresor (nach jedem Start) wüsste Mimir nicht, was gilt. Die Lücke: Wer Programm und Eintrag der Installation zusammen ändert, während kein Mimir läuft. SPEC sagt es.
+- **Das Protokoll nennt den Pfad nicht.** Ein Eintrag hat kein Feld dafür, und es gibt nur diesen einen Ort. Die Seite und die Meldung nennen ihn.
+
 ## Dritte Nachprüfung der Kern-Korrekturen (24. Dezember 2026)
 
 - **E1 bis E5** sind behoben, je mit einem Test (`tests/taken_and_put_back.rs`, `tests/taken_over.rs`). Die Seite "KI" schickt vom Entwicklermodus nur noch den gedrückten Schalter; `UserChange::Developer` mit dem ganzen Modus bleibt für `discard`, Tests und den Kern selbst.

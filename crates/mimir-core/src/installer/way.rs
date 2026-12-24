@@ -310,10 +310,7 @@ impl Directory {
             .read_to_end(&mut bytes)
             .map_err(|error| self.failed(error, name))?;
         if bytes.len() as u64 > MOST_TEXT_BYTES {
-            return Err(Message::about(
-                Code::ManifestDamaged,
-                &self.path.join(name),
-            ));
+            return Err(Message::about(Code::ManifestDamaged, &self.path.join(name)));
         }
         Ok(Some(bytes))
     }
@@ -403,7 +400,8 @@ impl Directory {
         if hex(hasher.finalize().as_slice()) != sha256 {
             return Err(Message::about(Code::SourceChanged, &self.path.join(name)));
         }
-        rustix::fs::fchmod(&file, Mode::from_raw_mode(mode)).map_err(|errno| failed(errno.into()))?;
+        rustix::fs::fchmod(&file, Mode::from_raw_mode(mode))
+            .map_err(|errno| failed(errno.into()))?;
         file.sync_all().map_err(failed)
     }
 

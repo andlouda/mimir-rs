@@ -28,10 +28,15 @@ pub enum Task {
     Form,
     Install(Order),
     Verify,
-    RollBack { force: bool },
+    RollBack {
+        force: bool,
+    },
     /// Take back a change that was cut off.
     Tidy,
-    Uninstall { force: bool, with_data: bool },
+    Uninstall {
+        force: bool,
+        with_data: bool,
+    },
 }
 
 /// A file to install, and its checksum if the script knows it.
@@ -157,9 +162,7 @@ pub fn run(task: &Task, variable: impl Fn(&str) -> Option<String>) -> bool {
             say(&t!("install.still_runs"));
         }),
         Task::Tidy => told(installer::tidy(&layout), |_| {}),
-        Task::Uninstall { force, with_data } => {
-            uninstall(&layout, *force, *with_data, &variable)
-        }
+        Task::Uninstall { force, with_data } => uninstall(&layout, *force, *with_data, &variable),
     }
 }
 

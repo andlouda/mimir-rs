@@ -61,33 +61,22 @@
 //! hook beside it is not, that is no build, and somebody took a line out
 //! of the record ([`state`] says `Changed`).
 //!
-//! # What whoever wires this must do
+//! # How it is wired
 //!
-//! Nothing calls this module yet. The page Hooks and the start of Mimir
-//! are files of other topics; whoever has them wires it, exactly so:
-//!
-//! 1. **The path.** The program the entry of this machine names, parsed
-//!    from the entry, and the same path Mimir expects (beside its own
-//!    executable). An entry that names any other program is not "checking
-//!    on" at all, whatever [`state`] says for that program.
-//! 2. **The sum.** From `installed.rs` for exactly that path, read once
-//!    at start and held in memory (under the seal where there is a
-//!    vault), together with whether the running `mimir` itself is
-//!    recorded. Never read from disk again to "confirm" a difference: the
-//!    record is a file of the same user.
-//! 3. **When.** At start, whenever the page Hooks is shown, and on a
-//!    timer or a watch in between. Start and page alone leave a replaced
-//!    program unseen for as long as nobody opens the page, and a program
-//!    that prints `none` sends Mimir nothing it could notice. The cheap
-//!    form: `stat` (device, inode, size, mtime, ctime) every few seconds,
-//!    and the sum again when one of them differs.
-//! 4. **What follows a difference.** The state of checking for this
-//!    machine is "off" everywhere it is shown (status bar, page, the
-//!    tools of `mimir mcp`), and the audit log gets an entry with the
-//!    word ([`HookProgram::word`]) and the path; never the sum of the
-//!    stranger's file in a text for an AI. After an update of Mimir under
-//!    a running Mimir the sum in memory is the old one: the text for
-//!    `changed` says "restart Mimir if you just updated it".
+//! 1. **The path** is the one Mimir expects, beside its own executable
+//!    ([`crate::claude_hooks::hook_program_path`]). An entry that names any
+//!    other program is not "checking on" at all
+//!    ([`crate::claude_hooks::is_checking_on`] compares the whole command).
+//! 2. **The record** is read once, at the start
+//!    ([`crate::installed::recorded`]), and held in memory ([`Tracked`]). It
+//!    is never read from the disk again to "confirm" a difference. It lies
+//!    under no seal: whoever rewrites program and record while no Mimir
+//!    runs is not found out this way (`docs/BLOCKED.md`).
+//! 3. **When.** The window asks every few seconds ([`Tracked::look`]): the
+//!    cheap look, and the sum again only when that differs.
+//! 4. **What follows a difference:** checking counts as off on the page
+//!    "Hooks", the window says it once in a notice, and the audit log gets
+//!    a word ([`HookProgram::logged`]). No text for an AI says any of it.
 //! 5. **Off the UI thread.** The sum reads up to 1 GiB.
 
 use std::fs::File;
@@ -178,6 +167,20 @@ impl HookProgram {
             HookProgram::Unreadable => "unreadable",
             HookProgram::RecordUnreadable => "record_unreadable",
             HookProgram::NotComparableYet => "not_comparable_yet",
+        }
+    }
+
+    /// What the audit log calls it when the program comes to be this
+    /// (`crate::audit::CHECK_ACTIONS`). `None` for a program nobody can
+    /// compare: nothing happened to it that Mimir knows of.
+    pub fn logged(self) -> Option<&'static str> {
+        match self {
+            HookProgram::AsInstalled => Some("hook_program_as_installed"),
+            HookProgram::Changed => Some("hook_program_changed"),
+            HookProgram::Missing => Some("hook_program_missing"),
+            HookProgram::Unreadable => Some("hook_program_unreadable"),
+            HookProgram::RecordUnreadable => Some(LOGGED_RECORD_UNREADABLE),
+            HookProgram::NotRecorded | HookProgram::NotComparableYet => None,
         }
     }
 }

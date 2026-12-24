@@ -61,8 +61,12 @@ pub fn agents_text_in(agents: HostAgents, mode: HookMode) -> String {
 /// the sentence that says so, with its mark. `None` wherever the state the
 /// core told stands as it is.
 pub fn not_set_up_text(checking: &HostChecking) -> Option<(&'static str, String)> {
-    (checking.state == CheckState::On && checking.entry == HostCheckEntry::Missing)
-        .then(|| (FAILED_MARK, t!("hooks.host_checking_not_set_up").into_owned()))
+    (checking.state == CheckState::On && checking.entry == HostCheckEntry::Missing).then(|| {
+        (
+            FAILED_MARK,
+            t!("hooks.host_checking_not_set_up").into_owned(),
+        )
+    })
 }
 
 /// The row of a plan that names how the hook it writes decides, and that

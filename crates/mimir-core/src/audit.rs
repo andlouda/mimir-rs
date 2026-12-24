@@ -236,12 +236,19 @@ pub const WAY_CONFIRMED: &str = "way_confirmed";
 /// removed the checking hook of Mimir (`PreToolUse`, with the rules of
 /// `permissions.deny`) in a settings file of this machine
 /// (`crate::claude_hooks::save_checking`). Like [`HOOK_ACTIONS`], they
-/// belong to the role [`USER`] alone.
-pub const CHECK_ACTIONS: [&str; 4] = [
+/// belong to the role [`USER`] alone. And what the window found when it held
+/// the program of that hook against what was installed
+/// ([`crate::hook_program::HookProgram::logged`]): one entry whenever it
+/// comes to be something else while the hook is set up here.
+pub const CHECK_ACTIONS: [&str; 8] = [
     "hooks_user_checking_on",
     "hooks_user_checking_off",
     "hooks_mimir_checking_on",
     "hooks_mimir_checking_off",
+    "hook_program_as_installed",
+    "hook_program_changed",
+    "hook_program_missing",
+    "hook_program_unreadable",
 ];
 /// Two more words for what the window found when it held the program of the
 /// checking hook of this machine against what was installed
