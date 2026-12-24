@@ -1607,6 +1607,13 @@ impl Workspace {
             cx.notify();
         }
         self.ai_now = Some(now);
+        // The page "Vault" says how many entries wait to be confirmed.
+        if before.unconfirmed.len() != state.unconfirmed.len() {
+            let view = self.vault_view();
+            if let Some((page, _)) = &self.vault {
+                page.update(cx, |page, cx| page.set_view(view, cx));
+            }
+        }
         if let Some((page, _)) = &self.ai {
             let rows = self.pane_rows();
             page.update(cx, |page, cx| {
@@ -3936,6 +3943,7 @@ impl Workspace {
             name,
             ways,
             key: self.vault_key,
+            to_confirm: self.ai_state.unconfirmed.len(),
         }
     }
 
@@ -3954,6 +3962,7 @@ impl Workspace {
         let refusals = event.refusals();
         let request = match event {
             VaultPageEvent::Closed => return self.close_settings(window, cx),
+            VaultPageEvent::RightsRequested => return self.show_ai(window, cx),
             VaultPageEvent::SetUpRequested(master) => Request::SetUpVault {
                 master: master.clone(),
             },

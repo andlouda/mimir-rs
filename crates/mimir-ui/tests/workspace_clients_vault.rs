@@ -231,6 +231,7 @@ fn the_vault_row_of_the_sidebar_shows_how_the_vault_stands_and_what_it_keeps(
             name: VAULT.to_owned(),
             ways: Vec::new(),
             key: None,
+            to_confirm: 0,
         })
     );
     // The page stands in the place of the panes; their programs run on

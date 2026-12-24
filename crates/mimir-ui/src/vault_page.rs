@@ -460,6 +460,10 @@ pub struct VaultView {
     /// What the hardware key that is plugged in says about itself. `None`:
     /// not asked, or no answer yet.
     pub key: Option<KeyStatus>,
+    /// How many entries that give a right wait on the page "AI" to be
+    /// confirmed. A vault that was just set up seals none of them by
+    /// itself, and until then they give nothing.
+    pub to_confirm: usize,
 }
 
 /// A secret that is kept, as the owner knows it. Never the secret.
@@ -654,6 +658,9 @@ pub enum VaultPageEvent {
     /// with this way in once more. The user chose it; the page never asks
     /// for it by itself. The answer comes back in [`VaultPage::answered`].
     TakeOverRequested { proof: VaultProof },
+    /// The user wants to the page "AI", where the entries that give a right
+    /// wait to be confirmed ([`VaultView::to_confirm`]).
+    RightsRequested,
     /// Lock the vault after this time without use from now on. The page
     /// marks the choice once the owner says it is kept
     /// ([`VaultPage::set_locking`]).
@@ -1136,6 +1143,8 @@ enum Stop {
     /// The action that opens the vault in this run although Mimir's memory
     /// is not protected.
     OpenAnyway,
+    /// The way to the entries that wait to be confirmed on the page "AI".
+    ToConfirm,
 }
 
 /// What the page asks before it has a secret deleted: this one? A secret
@@ -1230,6 +1239,8 @@ enum Act {
     AutoLock(VaultAutoLock),
     /// Opens the vault in this run without the protection of the memory.
     OpenAnyway,
+    /// Leaves for the page "AI".
+    ToConfirm,
 }
 
 /// Why the page says that something is wrong. There is one reason at a
@@ -3600,6 +3611,7 @@ impl VaultPage {
             }
             // The choice is the user's, for this run; the page shows it
             // once the owner says it holds. Only while there is one to make.
+            Act::ToConfirm => cx.emit(VaultPageEvent::RightsRequested),
             Act::OpenAnyway => {
                 if self.memory_shut() {
                     self.said = None;
@@ -5002,6 +5014,37 @@ impl VaultPage {
             );
             self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(open));
         }
+    }
+
+    /// How many entries that give a right wait to be confirmed, and the way
+    /// to them: setting a vault up seals nothing by itself, and the list is
+    /// on another page. Nothing where none waits.
+    fn to_confirm_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let waiting = self.view.to_confirm;
+        if waiting == 0 {
+            return;
+        }
+        let line = said(t!("vault.to_confirm", count = waiting).into_owned())
+            .text_color(rgb(TEXT))
+            .debug_selector(|| "vault-to-confirm".into());
+        self.push(blocks, block().mt(m(PAD)).child(line));
+        let way = self.button(
+            Button {
+                stop: Stop::ToConfirm,
+                act: Act::ToConfirm,
+                selector: "vault-open-ai".into(),
+                label: t!("vault.to_confirm_open").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(way));
     }
 
     /// What the index of the vault found, each secret named by its name in
@@ -6722,6 +6765,9 @@ impl Render for VaultPage {
             Some(VaultStatus::Unlocked) => {
                 self.state_block(&mut blocks);
                 self.form_blocks(&mut blocks, problem, window, cx);
+                if self.form.is_none() {
+                    self.to_confirm_blocks(&mut blocks, window, cx);
+                }
                 // Opened without the protection of the memory: said for as
                 // long as it is open.
                 self.memory_blocks(&mut blocks, window, cx);

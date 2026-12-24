@@ -7702,3 +7702,27 @@ fn the_form_for_new_seals_waits_for_an_open_vault_and_no_longer(cx: &mut TestApp
         "the wish went with the locked vault"
     );
 }
+
+/// Setting a vault up seals nothing by itself, and the entries that wait are
+/// on another page: the page "Vault" says how many, and leads there.
+///
+/// Fails if the page is silent about them, if it says it while none waits or
+/// while the vault is locked (then nothing can be told of them), or if the
+/// way does not ask for the page "AI".
+#[gpui::test]
+fn the_page_says_what_waits_to_be_confirmed_and_leads_to_the_page_ai(cx: &mut TestAppContext) {
+    let waiting = |view: VaultView| VaultView {
+        to_confirm: 3,
+        ..view
+    };
+    let (page, cx, events) = open(cx, unlocked());
+    assert!(!shown(cx, "vault-to-confirm"), "none waits");
+    set(&page, cx, waiting(locked()));
+    assert!(!shown(cx, "vault-to-confirm"), "locked: not known");
+
+    set(&page, cx, waiting(unlocked()));
+    assert!(shown(cx, "vault-to-confirm"));
+    events.borrow_mut().clear();
+    click(cx, "vault-open-ai");
+    assert_eq!(*events.borrow(), [VaultPageEvent::RightsRequested]);
+}

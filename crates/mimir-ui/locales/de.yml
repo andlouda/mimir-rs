@@ -793,6 +793,8 @@ vault.done_answered: "Der Schlüssel hat für den neuen Schlüssel des Tresors g
 vault.health_title: "Was der Tresor gefunden hat"
 vault.done_taken_over: "Der Tresor ist übernommen: Er hat einen neuen Schlüssel, und jedes Geheimnis wurde aus ihm zurückgelesen."
 vault.done_seals_anew: "Die Siegel sind neu angelegt. Damit wurde nichts versiegelt: Jeder Eintrag, der Rechte gibt, wartet jetzt auf der Seite KI mit seinem Inhalt darauf, dass du ihn wieder bestätigst."
+vault.to_confirm: "Auf der Seite KI warten Einträge, die einer KI Rechte geben, auf dein Ja (%{count}). Bis dahin geben sie nichts: Der Tresor versiegelt nichts, was du nicht gesehen hast."
+vault.to_confirm_open: "Zur Seite KI"
 vault.seals_anew_title: "Siegel neu anlegen"
 vault.seals_anew_does: "Der Schlüssel und die Liste der Siegel im Tresor lassen sich nicht lesen oder fehlen. Das legt beide an ihrer Stelle neu an; was jetzt da ist, wird ersetzt, nicht repariert."
 vault.seals_anew_after: "Dabei wird nichts versiegelt, was Rechte gibt: Nur deine Muster und die isoliert gehaltenen Sitzungen werden übernommen, wie Mimir sie zuletzt gelesen oder im Tresor daneben aufgehoben hat. Fehlt auch das, kann Mimir nicht nennen, was davon außerhalb gelöscht wurde: Sieh deine Muster dann selbst durch. Danach steht jede Regel, der Entwicklermodus, jedes Profil, das kein Server ist, und jede gemerkte Sitzung, die nicht isoliert ist, mit ihrem Inhalt auf der Seite KI und gibt nichts, bis du sie dort einzeln bestätigst. Bis dahin bleibt alles so streng wie jetzt. Es steht im Log der Hooks."
