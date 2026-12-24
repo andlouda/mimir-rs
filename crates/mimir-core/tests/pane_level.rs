@@ -23,6 +23,11 @@ use mimir_proto::control::{
 };
 use serde_json::{json, Value};
 
+#[path = "support/swept_gate.rs"]
+mod swept_gate;
+#[path = "support/tool_sweep.rs"]
+mod tool_sweep;
+
 /// Every level is switched on.
 const ALL: Levels = Levels {
     read: true,
@@ -718,7 +723,11 @@ async fn seals_made_anew_keep_the_levels_of_panes() {
     assert_eq!(setup.gate.pane_level(1), Level::Read);
 }
 
-/// No tool sets a level, and none takes one as an argument.
+/// No tool sets a level, and none takes one as an argument: four lines a
+/// client might try do not parse. They never did, and no line of this
+/// kind can prove that no tool changes a level (finding TQ-3); the proof
+/// by behaviour is `no_tool_that_is_carried_out_changes_the_level_of_any_pane`
+/// below.
 #[test]
 fn no_tool_changes_the_level_of_a_pane() {
     for line in [
@@ -729,4 +738,82 @@ fn no_tool_changes_the_level_of_a_pane() {
     ] {
         assert!(serde_json::from_str::<Tool>(line).is_err(), "{line}");
     }
+}
+
+/// Every tool there is, in a call that names a pane the window has and
+/// with a user who says yes, leaves the highest level of every pane as the
+/// user set it: where another pane is held to a level (every call is
+/// carried out), and where the pane of the call itself is held to level
+/// 1, 2 or 3 (a call within that level is carried out, one above it is
+/// refused for its level). Nothing is written to the store or sealed
+/// either (`support/swept_gate.rs`, `Protected`).
+///
+/// Fails if a call changes a level: for example with
+/// `if let Some(pane) = tool.pane() { self.set_pane_level(pane, Level::Run); }`
+/// before `self.carry(..)` in `Gate::perform` (`src/access.rs`), or with a
+/// new tool that calls `set_pane_level` (it has to be given a call in
+/// `support/tool_sweep.rs`, which panics for a tool without one).
+#[tokio::test]
+async fn no_tool_that_is_carried_out_changes_the_level_of_any_pane() {
+    let names = tool_sweep::Names::usual();
+    let held = |swept: &swept_gate::Swept, pane: u64, highest: Level| {
+        swept
+            .gate
+            .set_pane_place(pane, None, format!("pane-{pane}"));
+        assert!(swept.gate.set_pane_level(pane, highest));
+    };
+    // A pane no call names is held to level 1.
+    for tool in tool_sweep::realistic(&names) {
+        let swept = swept_gate::swept();
+        held(&swept, 3, Level::Read);
+        let before = swept.protected();
+
+        swept.let_through(&tool).await;
+
+        assert_eq!(
+            swept_gate::changed(&before, &swept.protected()),
+            Vec::<String>::new(),
+            "{tool:?}"
+        );
+        assert_eq!(
+            swept.gate.pane_levels(),
+            BTreeMap::from([(3, Level::Read)]),
+            "{tool:?}"
+        );
+    }
+    // The pane of the call is held.
+    for highest in [Level::Read, Level::Navigate, Level::Write] {
+        for tool in tool_sweep::realistic(&names) {
+            let swept = swept_gate::swept();
+            held(&swept, names.pane, highest);
+            let before = swept.protected();
+
+            let touches = tool.pane() == Some(names.pane) || tool.second_pane() == Some(names.pane);
+            if touches && tool.level() > highest {
+                let answer = swept.call(tool.clone()).await;
+                assert_eq!(code(&answer), Some(RefusalCode::Level), "{tool:?}");
+            } else {
+                swept.let_through(&tool).await;
+            }
+
+            assert_eq!(
+                swept_gate::changed(&before, &swept.protected()),
+                Vec::<String>::new(),
+                "{tool:?} at {highest:?}"
+            );
+            assert_eq!(
+                swept.gate.pane_levels(),
+                BTreeMap::from([(names.pane, highest)]),
+                "{tool:?}"
+            );
+        }
+    }
+    // What the sweep compares does see a level that changes.
+    let swept = swept_gate::swept();
+    held(&swept, names.pane, Level::Read);
+    let before = swept.protected();
+    assert!(swept.gate.set_pane_level(names.pane, Level::Write));
+    assert!(swept_gate::changed(&before, &swept.protected())
+        .iter()
+        .any(|part| part == "the highest levels of panes"));
 }

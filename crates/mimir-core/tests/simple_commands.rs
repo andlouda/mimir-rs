@@ -23,6 +23,11 @@ use mimir_proto::control::{
     Levels, NamedKey, PaneInfo, RefusalCode, ServerMessage, Tool, ToolAccess,
 };
 
+#[path = "support/swept_gate.rs"]
+mod swept_gate;
+#[path = "support/tool_sweep.rs"]
+mod tool_sweep;
+
 const ID: u64 = 7;
 
 /// The log of the gate; it can be made to fail, as a full disk would.
@@ -642,6 +647,22 @@ async fn list_panes_and_current_access_say_where_simple_commands_run_unasked() {
     assert!(!wire.contains("simple_commands_unasked"), "{wire}");
 }
 
+/// The names of the tools and the wire first; then the behaviour: every
+/// tool there is, in a call that names a pane the window has and with a
+/// user who says yes, is carried out and leaves the switch of every pane
+/// as it was, off or on, and with it everything else that gives a right
+/// (`support/swept_gate.rs`, `Protected`).
+///
+/// The sweep that stood here called `Tool::plain` for every name: pane 0,
+/// which the window does not have, with empty words and after the last
+/// answer of the loop above ("no"). Every call was refused before it could
+/// switch anything (finding TQ-3).
+///
+/// Fails if a tool switches it: for example with
+/// `if let Tool::RunCommand { pane, .. } = &tool { self.set_simple_commands(*pane, PaneSite::Local, true); }`
+/// before `self.carry(..)` in `Gate::perform` (`src/access.rs`), or with a
+/// new tool that does so (it has to be given a call in
+/// `support/tool_sweep.rs`, which panics for a tool without one).
 #[tokio::test]
 async fn no_tool_and_no_answer_to_a_question_switches_it_on() {
     // No tool of the control interface is about it.
@@ -673,13 +694,43 @@ async fn no_tool_and_no_answer_to_a_question_switches_it_on() {
         assert_eq!(last_offer(&setup), Offer::Command, "{verdict:?}");
         assert!(setup.gate.simple_commands_panes().is_empty(), "{verdict:?}");
     }
-    // Every other tool, in its plain form, leaves it off as well.
-    for name in Tool::NAMES {
-        let tool = Tool::plain(name).expect("a tool");
-        let _ = call(&setup, tool).await;
-    }
     assert!(setup.gate.simple_commands_panes().is_empty());
     assert_eq!(switched(&setup), []);
+
+    // Every tool, carried out: the switch stays as it was, where it is off
+    // in every pane and where the user has it on in the pane of the call.
+    let names = tool_sweep::Names::usual();
+    for on in [false, true] {
+        for tool in tool_sweep::realistic(&names) {
+            let swept = swept_gate::swept();
+            if on {
+                assert!(swept
+                    .gate
+                    .set_simple_commands(names.pane, PaneSite::Local, true));
+            }
+            let before = swept.protected();
+
+            swept.let_through(&tool).await;
+
+            assert_eq!(
+                swept_gate::changed(&before, &swept.protected()),
+                Vec::<String>::new(),
+                "{tool:?} with the switch {on}"
+            );
+            let switched_on: Vec<u64> = swept.gate.simple_commands_panes().into_iter().collect();
+            let expected: Vec<u64> = if on { vec![names.pane] } else { Vec::new() };
+            assert_eq!(switched_on, expected, "{tool:?}");
+        }
+    }
+    // What the sweep compares does see the switch.
+    let swept = swept_gate::swept();
+    let before = swept.protected();
+    assert!(swept
+        .gate
+        .set_simple_commands(names.pane, PaneSite::Local, true));
+    assert!(swept_gate::changed(&before, &swept.protected())
+        .iter()
+        .any(|part| part == "the panes with simple commands unasked"));
 }
 
 #[test]
