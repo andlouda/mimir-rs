@@ -2823,3 +2823,34 @@ Offen, je eine Zeile:
 - SF-12: erledigt mit SF-1 (`isolated_host_sessions` gibt `None`, und `None` isoliert alles).
 - SF-1: Die Liste "Was bleibt" steht nicht auf der Seite "Installiertes Programm" (SF-4), und die Seite "KI" hat keinen eigenen Satz für ein nicht benutzbares Datenverzeichnis; beides sagt der stehende Hinweis bzw. die Deinstallation.
 - `record::local_level_in` und `set_local_level_in` (rohes Lesen ohne Siegel) bleiben öffentlich, weil `tests/record.rs` sie benutzt; der Kern ruft sie nicht mehr auf.
+
+### Nach der Prüfung des Patches (SO-1 bis SO-18, 25. Dezember 2026; weiter weder übersetzt noch getestet noch formatiert)
+
+Befunde aus `target/m2/patch-review-store-open.md`, auf demselben Zweig. Was sich an den Entscheidungen oben ändert:
+
+- **Zu 1 (SO-2):** Aufheben der Isolation in einem Lauf mit nicht benutzbarem Verzeichnis geht nur noch für ein Pane, das dieser Lauf selbst angelegt hat (lokale tmux-Sitzung aus diesem Lauf). Für alles von vorher antwortet der Schalter mit dem Satz, was zu tun ist. Folge: Ohne tmux (Einstellung "Programme enden mit Mimir") lässt sich in so einem Lauf kein Pane freigeben; das Tor kennt dort keine Sitzung, an der es "neu in diesem Lauf" festmachen könnte. Eine tmux-Sitzung, die in derselben Sekunde wie der Start des Tors entsteht, gilt dem Tor als "von vorher" (tmux datiert in ganzen Sekunden); das Fenster zeigt sie dann als freigegeben, das Tor verbirgt sie weiter.
+- **Zu 3 und SO-15:** Auch die alte `settings.json` wird in so einem Lauf weder gelesen noch geschrieben.
+- **Zu 8 (SO-9):** Ein gerade angelegter Schlüssel wird jetzt wie jeder andere am Tresor geprüft; passt er nicht, wird er zurückgenommen. Der Stellvertreter für `ssh-keygen` in `tests/ssh_key_login.rs` schreibt dafür ein Handle mit lesbarem Kopf.
+- **Neu (SO-1):** Eine lokale Sitzung von vor dem Lauf, die weder die gespeicherte Liste noch ein Eintrag nennt, beginnt isoliert, in jedem Lauf. Folge: Geht die Liste verloren oder endet ein Lauf, bevor er eine neue Sitzung gespeichert hat, kommen die betroffenen Panes isoliert zurück; der Nutzer hebt es auf. Die Alternative (eine Marke außerhalb des Datenverzeichnisses oder eine tmux-Option an der Sitzung) hätte einen neuen Ort gebraucht, den wieder jeder Prozess des Nutzers schreiben kann.
+- **Neu (SO-3):** `NoPlace` gibt es im Programm nicht mehr. Ein Start ohne `HOME` ist ein nicht benutzbarer Ort; in so einem Lauf gibt es auch keinen Tresor und keine Aufzeichnung (ihre Pfade fehlen ebenso).
+- **Neu (SO-8):** "Tresor löschen" und "der fehlende Tresor ist weg" lehnt der Kern in so einem Lauf ab. Ob die Marke `vault-ended` allein jeden Eintrag bis zur Bestätigung warten ließe, habe ich nicht zu Ende gelesen; die Ablehnung macht die Frage gegenstandslos.
+- **Neu (SO-11), Abweichung vom Wortlaut "fragt nach":** Ist ein Schlüssel der des Tresors, sagt seine Datei aber etwas anderes als sein Siegel, fragt Mimir nicht, sondern zeigt und benutzt, was das Siegel aufbewahrt, und sagt das. Es gibt in Mimir keine Funktion, einen Schlüssel umzubenennen; eine Frage "die Datei sagt jetzt X, übernehmen?" wäre ein neuer Weg, einem Schlüssel einen fremden Namen zu geben. **Für den Eigentümer:** Soll es ein Umbenennen im Fenster geben?
+- **Neu (SO-12):** Der Hinweis beim Start kommt in jedem Lauf, in dem der Speicher eine andere Stufe nennt als die geltende, also für jede versiegelte Wahl "aus" oder "mit Prompts" bei jedem Start, bis der Tresor offen ist. Das ist gewollt laut (Mimir zeichnet bis dahin auf, was abgeschaltet war). **Für den Eigentümer:** Soll Mimir stattdessen bis zum ersten Öffnen des Tresors gar nichts aufzeichnen, wenn der Speicher "aus" nennt? Das wäre die schonendere Lesart für die Privatsphäre, aber ein untergeschobenes "aus" schaltete die Aufzeichnung dann bis zum Öffnen ab.
+
+Geänderte bestehende Tests, mit Grund:
+
+- `crates/mimir-core/tests/ssh_key_login.rs`: die Konstante `FAKE_HANDLE` ist jetzt die Funktion `fake_handle()`, die ein Handle mit lesbarem Kopf (dem öffentlichen Schlüssel der Zeile des Stellvertreters) baut; vier Stellen benutzen sie. Keine Erwartung geändert.
+- Die Tests dieses Zweigs selbst (`tests/data_unusable.rs`, `mimir-ui/tests/workspace_data_unusable.rs`) erwarten jetzt die strengere Regel aus SO-2 und die eigene Leiste aus SO-16.
+
+Ein Commit je Befund war nicht überall möglich, ohne dieselben Zeilen zweimal anzufassen: SO-2 steht im Commit von SO-1, SO-10 und SO-11 im Commit von SO-9, der Test zu SO-16 im Commit von SO-15; der Test zu SO-7 ist der Quelltext-Test aus SO-4.
+
+Offen, je eine Zeile:
+
+- SO-4, Punkt 4: Was ein `match` aus `Open(s) => Some(s), _ => None` danach mit `None` meint, prüft kein Test; der Quelltext-Test hält die Türen und die Öffner, nicht die Bedeutung.
+- SO-10: Der Kopf eines echten FIDO-Handles ist weiter nicht gegen den Leser geprüft (kein Schlüssel am Entwicklungsrechner).
+- SO-13 (c): Ein Mimir, das zwischen Frage und Löschen startet, läuft neben der gehaltenen Sperre (bestand vorher).
+- SO-14: Die Liste "Was bleibt" ist fester Text; die Hosts aus dem Speicher und `~/.claude/settings.json` werden nicht gelesen; `mimir-rs-install/` steht nicht darin.
+- SO-16 (Rest): Die Seiten "KI" und "Tresor" zeigen Stufe 1 und 5 Minuten weiter ohne den Grund; die Zeile zum Start steht nur auf der Standardfehlerausgabe (mit `w-audit-chain` gehört sie in dessen Log des Kerns).
+- SO-17: In so einem Lauf fragt jeder geprüfte Hook nach; das gewöhnt an "Ja". Nicht geändert; SO-2 macht den Zustand unattraktiver, nicht kürzer.
+- SO-18: SF-6 ist weiter nur für den Speicher, die Marken und die kleinen Dateien des Fensters geschlossen (`record.rs`, `audit.rs`, `sets.rs`, `claude_hooks.rs`, `known_hosts.rs`, `ssh_keys.rs:754`, `ssh_profile.rs`, `core.rs` lesen erst den Namen).
+- Die sichtbaren Änderungen (stehende Leiste, Texte der Schlüssel, Zeile auf der Seite Hooks) sind nicht im gebauten Programm angesehen und nicht mit dem Design-Skill gestaltet: ohne Bau nicht möglich.
