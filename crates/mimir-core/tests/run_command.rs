@@ -627,9 +627,68 @@ async fn enter_shows_the_line_at_the_cursor_and_judges_it() {
     assert!(setup.gate.rules().is_empty());
 }
 
+/// Stores a profile for this host, for what it says it is for.
+fn store_host(setup: &Setup, id: &str, host: &str, purpose: mimir_proto::ssh::SshPurpose) {
+    let profile = mimir_proto::ssh::SshProfile {
+        host: host.to_owned(),
+        user: "dev".to_owned(),
+        agent_host: purpose == mimir_proto::ssh::SshPurpose::AgentHost,
+        purpose: Some(purpose),
+        ..Default::default()
+    };
+    let store = Store::open(setup.directory.path()).unwrap();
+    store.put("ssh_profile", id, &profile).unwrap();
+}
+
+/// Finding G5 of the council: the switch SSH let a plain `ssh` through to
+/// any host, a server's too, which no tool for profiles reaches.
+#[tokio::test]
+async fn the_developer_mode_with_ssh_reaches_only_the_hosts_of_profiles_that_are_no_server() {
+    use mimir_proto::ssh::SshPurpose::{AgentHost, Server};
+    let setup = setup();
+    answer_with(&setup, Verdict::Refuse);
+    store_host(&setup, PROFILE, "vm", AgentHost);
+    store_host(&setup, "0123456789abcdef0123456789abcde0", "prod", Server);
+    // Two profiles for one host, one of them a server.
+    store_host(&setup, "0123456789abcdef0123456789abcde1", "both", Server);
+    store_host(
+        &setup,
+        "0123456789abcdef0123456789abcde2",
+        "both",
+        AgentHost,
+    );
+    setup.gate.set_developer(DeveloperMode {
+        on: true,
+        ssh: true,
+        off_at_start: false,
+    });
+    for command in ["ssh vm", "ssh -t dev@VM uptime"] {
+        assert!(is_done(&call(&setup, run(1, command)).await), "{command}");
+    }
+    for command in [
+        "ssh prod",
+        "ssh both",
+        "ssh elsewhere.example",
+        "ssh vm -A",
+        "ssh vm -R 2222:localhost:22",
+    ] {
+        assert_eq!(
+            code_of(&call(&setup, run(1, command)).await),
+            RefusalCode::NotConfirmed,
+            "{command}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_developer_mode_with_ssh_lets_only_what_reaches_another_machine_through() {
     let setup = setup();
+    store_host(
+        &setup,
+        PROFILE,
+        "host",
+        mimir_proto::ssh::SshPurpose::AgentHost,
+    );
     answer_with(&setup, Verdict::Refuse);
     // Off by default.
     assert_eq!(setup.gate.developer(), DeveloperMode::default());

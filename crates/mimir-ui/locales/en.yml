@@ -1014,7 +1014,7 @@ ai.dangers_net: "This is a net, not a wall: a command can be disguised in many w
 ai.developer_title: "Developer mode"
 ai.developer_what: "While it is on, whole kinds of actions can be allowed with one switch each instead of command by command. The window shows it at its top all the time, and every switch and every call it lets through is in the log."
 ai.developer_mode: "Developer mode"
-ai.developer_ssh: "SSH without asking: commands that only reach another machine, connect_profile and open_host_session"
+ai.developer_ssh: "SSH without asking: a plain ssh to the host of one of your profiles (no server), connect_profile and open_host_session"
 ai.developer_off_at_start: "Off after every start of Mimir"
 ai.developer_bounds: "end_host_session and rm still ask, SSH files stay refused, and isolated panes stay out of reach. No tool switches this mode."
 developer.mark: "Developer mode is on."

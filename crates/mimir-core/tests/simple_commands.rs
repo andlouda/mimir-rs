@@ -382,6 +382,19 @@ async fn a_command_that_reaches_another_machine_follows_the_developer_mode() {
     let setup = setup();
     setup.gate.set_developer(DEVELOPER_WITH_SSH);
     assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    // The host of a profile that is no server: the developer mode reaches
+    // no other (finding G5).
+    let profile = mimir_proto::ssh::SshProfile {
+        host: "host".to_owned(),
+        user: "dev".to_owned(),
+        agent_host: true,
+        purpose: Some(mimir_proto::ssh::SshPurpose::AgentHost),
+        ..Default::default()
+    };
+    Store::open(setup._directory.path())
+        .unwrap()
+        .put("ssh_profile", "0123456789abcdef0123456789abcdef", &profile)
+        .unwrap();
 
     // Let through by the developer mode, as without the switch.
     assert!(is_done(&call(&setup, run(1, "ssh host uptime")).await));

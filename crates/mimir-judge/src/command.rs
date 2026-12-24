@@ -242,6 +242,38 @@ impl Judgment {
     pub fn only_remote(&self) -> bool {
         !self.refused && !self.compound && self.dangers == [Danger::Remote]
     }
+
+    /// The host a command reaches that does nothing but reach one
+    /// ([`Judgment::only_remote`]), as it is written there, without the
+    /// user before it. `None` for any other command, and for a host that is
+    /// written as an address (`ssh://…`).
+    pub fn remote_host(&self) -> Option<&str> {
+        if !self.only_remote() {
+            return None;
+        }
+        let (program, arguments) = self.words.split_first()?;
+        if !matches!(program.rsplit('/').next(), Some("ssh" | "slogin")) {
+            return None;
+        }
+        // Only the options of `PLAIN_SSH_OPTIONS` stand here.
+        let mut index = 0;
+        while let Some(word) = arguments.get(index) {
+            index += 1;
+            if word == "--" {
+                break;
+            }
+            let Some(cluster) = word.strip_prefix('-').filter(|rest| !rest.is_empty()) else {
+                index -= 1;
+                break;
+            };
+            if cluster.find(['p', 'l']) == Some(cluster.len() - 1) {
+                index += 1;
+            }
+        }
+        let host = arguments.get(index)?;
+        let host = host.rsplit('@').next().unwrap_or_default();
+        (!host.is_empty() && !host.contains('/')).then_some(host)
+    }
 }
 
 /// Judges a command line as `run_command` gets it, or text that is written
@@ -1491,8 +1523,10 @@ fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut 
             }
             let rest = ssh_options(arguments, SSH_VALUE_OPTIONS, found);
             // What `ssh` runs on the host is a command line too: the words
-            // after the host.
-            if let Some((_, remote)) = rest.split_first() {
+            // after the host, and after the options `ssh` reads there as
+            // well.
+            if let Some((_, after)) = rest.split_first() {
+                let remote = ssh_options(after, SSH_VALUE_OPTIONS, found);
                 if !remote.is_empty() {
                     judge_nested(&remote.join(" "), own, depth, found);
                 }
@@ -1618,13 +1652,20 @@ fn judge_nested(script: &str, own: &[Vec<String>], depth: usize, found: &mut Fou
 const PLAIN_SSH_OPTIONS: &str = "pltTqv46C";
 
 /// Whether the options of an `ssh` are all of [`PLAIN_SSH_OPTIONS`], up to
-/// the host.
+/// the command for the host: `ssh` takes options behind the name of the
+/// host as well (`ssh host -A`), until a word that is none.
 fn is_plain_ssh(arguments: &[String]) -> bool {
     let mut index = 0;
+    let mut host = false;
     while index < arguments.len() {
         let word = &arguments[index];
         let Some(cluster) = word.strip_prefix('-').filter(|rest| !rest.is_empty()) else {
-            return true;
+            if host {
+                return true;
+            }
+            host = true;
+            index += 1;
+            continue;
         };
         if word == "--" {
             return true;

@@ -4118,6 +4118,32 @@ impl Gate {
         }
     }
 
+    /// Whether this is the host of a stored profile that clients may reach
+    /// ([`Gate::standing`]), and of none that they may not: only there does
+    /// a plain `ssh` go unasked with the switch SSH of the developer mode
+    /// (finding G5). The name is compared as it is written in both.
+    fn is_host_of_a_profile(&self, host: &str) -> bool {
+        let Some(store) = self.store() else {
+            return false;
+        };
+        let reading = self.seals().reading();
+        let Ok(entries) = reading.entries(&store, seal::PROFILE_KIND) else {
+            return false;
+        };
+        let mut standings = entries
+            .iter()
+            .filter(|read| {
+                read.shown_only()
+                    .get("host")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|named| named.eq_ignore_ascii_case(host))
+            })
+            .map(|read| self.standing(&reading, read.id()))
+            .peekable();
+        standings.peek().is_some()
+            && standings.all(|standing| standing == ProfileStanding::Reachable)
+    }
+
     /// The profiles the window lists, each with what it is for as it
     /// reaches clients, from one read of its entry ([`Gate::standing`]):
     /// only a profile that is reachable says what its entry says; every
@@ -4748,7 +4774,10 @@ impl Gate {
                         words,
                     },
                     may_rule,
-                    only_remote: judgment.only_remote() && !doubtful,
+                    only_remote: !doubtful
+                        && judgment
+                            .remote_host()
+                            .is_some_and(|host| self.is_host_of_a_profile(host)),
                     words: judgment.words,
                     line: None,
                 }))
@@ -6309,7 +6338,8 @@ struct Judged {
     check: Check,
     /// A simple command with no danger: a rule may cover it.
     may_rule: bool,
-    /// A simple command whose only danger is reaching another machine.
+    /// A simple command whose only danger is reaching another machine, and
+    /// that machine is the host of a profile clients may reach.
     only_remote: bool,
     /// All words of a simple command; empty otherwise.
     words: Vec<String>,

@@ -1014,7 +1014,7 @@ ai.dangers_net: "Das ist ein Netz, keine Mauer: Ein Befehl lässt sich auf viele
 ai.developer_title: "Entwicklermodus"
 ai.developer_what: "Solange er an ist, lassen sich ganze Arten von Handlungen mit je einem Schalter freigeben statt Befehl für Befehl. Das Fenster zeigt ihn dauerhaft oben, und jeder Schalter und jeder Aufruf, den er durchlässt, steht im Protokoll."
 ai.developer_mode: "Entwicklermodus"
-ai.developer_ssh: "SSH ohne Rückfrage: Befehle, die nur einen anderen Rechner erreichen, connect_profile und open_host_session"
+ai.developer_ssh: "SSH ohne Rückfrage: ein schlichtes ssh zum Host eines deiner Profile (kein Server), connect_profile und open_host_session"
 ai.developer_off_at_start: "Bei jedem Start von Mimir aus"
 ai.developer_bounds: "end_host_session und rm fragen weiter, SSH-Dateien bleiben abgelehnt, und isolierte Panes bleiben unerreichbar. Kein Werkzeug schaltet diesen Modus."
 developer.mark: "Der Entwicklermodus ist an."

@@ -893,6 +893,11 @@ fn only_a_plain_ssh_is_a_command_that_only_reaches_another_machine() {
         "ssh -W other:22 host",
         "ssh -o ForwardAgent=yes host",
         "ssh -tA host",
+        // `ssh` reads options behind the host too.
+        "ssh host -A",
+        "ssh host -R 2222:localhost:22",
+        "ssh -t host -o ProxyCommand=/tmp/p uptime",
+        "ssh host -p 22 -L 8080:localhost:80 uptime",
         "scp notes host:",
         "scp host:notes .",
         "sftp host",
@@ -917,6 +922,31 @@ fn only_a_plain_ssh_is_a_command_that_only_reaches_another_machine() {
     ] {
         assert!(judge(command, &[]).only_remote(), "{command}");
     }
+}
+
+/// Finding G5 of the council: the switch SSH goes by the host a command
+/// reaches.
+#[test]
+fn a_plain_ssh_names_the_host_it_reaches() {
+    for (command, host) in [
+        ("ssh vm", Some("vm")),
+        ("/usr/bin/ssh dev@vm.example uptime", Some("vm.example")),
+        ("ssh -p 2222 -l dev vm uptime", Some("vm")),
+        ("ssh -tp2222 vm", Some("vm")),
+        ("ssh -tp 2222 -- vm -A", Some("vm")),
+        ("ssh vm -t uptime", Some("vm")),
+        ("ssh ssh://vm:22", None),
+        ("ssh", None),
+        ("ssh vm rm x", None),
+        ("ssh vm; ls", None),
+        ("ssh -A vm", None),
+        ("mosh vm", None),
+        ("ls", None),
+    ] {
+        assert_eq!(judge(command, &[]).remote_host(), host, "{command}");
+    }
+    // A key file is refused behind the host as before it.
+    assert!(judge("ssh vm -i key", &[]).refused);
 }
 
 /// Mimir's own files decide what a client may do (rules, the developer
