@@ -7,8 +7,8 @@ pub mod askpass;
 pub mod audit;
 pub mod bar_sets;
 pub mod claude_hooks;
-pub mod closed_sessions;
 mod closed_codes;
+pub mod closed_sessions;
 pub mod connect_failure;
 pub mod control;
 mod core;
@@ -56,8 +56,8 @@ pub mod pane_mark;
 pub mod pane_name;
 pub mod pane_numbers;
 pub mod panic_words;
-pub mod peer_lineage;
 mod patience;
+pub mod peer_lineage;
 mod plain_file;
 mod profiles;
 pub mod pty;
@@ -95,8 +95,8 @@ pub use mimir_judge::command;
 
 pub use crate::core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 pub use crate::end_now::end_now;
-pub use crate::pane::CLOSED_TAIL;
 pub use crate::host_sessions::KIND as HOST_SESSION_KIND;
+pub use crate::pane::CLOSED_TAIL;
 
 /// The sessions on SSH hosts that the core remembers in the store under
 /// `data`, as `ListHostSessions` answers: only entries the core itself

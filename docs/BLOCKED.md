@@ -2782,3 +2782,51 @@ Offen, je eine Zeile:
 - KR-L10: Auch ohne ein Profil mit Schlüsselbund fragt Mimir mit der Profilliste den Sitzungsbus (nicht den Schlüsselbund), wem der Name gehört; der Satz in den Einstellungen könnte das genauer sagen.
 - Ein nicht benutzter Schlüsselbund wird beim Löschen eines Profils, dessen Siegel nicht zählt, übersprungen wie einer, der nicht antwortet (Punkt 2 der "Weiteren Entscheidungen beim Bau").
 - Den Lauf von Hand (`e2e/keyring-gnome-manual.sh`) hat noch niemand gemacht; ob `gnome-keyring-daemon` in der Sandbox ohne weitere Dateien aus `/etc` startet, zeigt er.
+
+## Isolation: was über ein Terminal hinaus gilt (25. Dezember 2026, Befunde I1 bis I8 und T10; geschrieben, nicht gebaut, nicht getestet)
+
+Zweig `w-isolation-keep`, auf `main` (3b42ac2). Kein `cargo`, kein Testlauf: Alles hier ist gelesen, nicht gemessen. Benutzt wurde nur `rustfmt --check` auf einzelne Dateien.
+
+### Entscheidungen
+
+**I1, wo die Marke liegt.** Frage: im Eintrag `open_session` des Fensters, im Eintrag `host_session` des Kerns oder an eigener Stelle? Entschieden: eigene Art `isolated_pane` im Kern (`crate::closed_sessions`), ein Eintrag je Isolation eines Panes. Grund: `open_session` schreibt nur das Fenster, und ein zweites Mimir neben dem ersten schreibt keine solche Liste (R8); `host_session` kennt keine Sitzungen dieses Rechners; und der Eigentümer verlangt ohnehin, dass geschrieben steht, welches Pane isoliert läuft. Eine Stelle für beides.
+
+**I1, Verhältnis zum Vermerk im Tresor (Zweig `w-resume-3`, `sessions/isolated-panes`).** Dieselben Feldnamen (`pane`, `held_in`, `profile`, `since_ms`, `until_ms`). Der Eintrag `isolated_pane` ist die offene Fassung ohne Tresor, der Vermerk im Tresor der versiegelte Zeuge: `closed_sessions` liest ihn (nur `held_in` und `profile`, Version 1) und sagt "geschlossen", wenn einer von beiden es sagt. Es schreibt den Vermerk nicht; das tut `w-resume-3`. Bis jener Zweig da ist, hat der Zeuge keinen Schreiber, und I1 hält über die offenen Einträge. Nicht übernommen wurde die Bedingung "ohne Schlüssel ist nichts bekannt" als "ohne Tresor ist jede Sitzung geschlossen": Mimir muss ohne Tresor arbeiten (lokal zuerst); mit eingerichtetem, gesperrtem Tresor gilt sie.
+
+**I1, gesperrter Tresor schließt.** Frage: Soll ein gesperrter Tresor jedes Pane, das eine bestehende Sitzung betritt, geschlossen beginnen lassen? Entschieden: ja (im Fehlerfall sperren; Vorgabe des Eigentümers: "Ist der vault gesperrt, dann ist OK dass nichts geht"). Folge: Wer Mimir startet und den Tresor erst danach öffnet, dessen wiederaufgenommene Panes zeigen einem Client nur, was ab dem Wiederbetreten kommt. Nicht gebaut: nach dem Öffnen des Tresors wieder aufmachen, was nur vorsorglich geschlossen wurde. Das wäre ein Weg, Geschlossenes zu öffnen, und genau der soll es nicht geben.
+
+**I1, nur eine Sitzung, die es gibt, wird betreten.** Die Namen der Sitzungen dieses Rechners (`pane-N`) vergibt das Fenster nach der höchsten laufenden Nummer neu. Eine neue Sitzung mit altem Namen erbt deshalb nichts: Für Sitzungen, die die Marken betreffen, fragt der Kern tmux zuerst, ob es die Sitzung gibt (`first_process`), und "tmux hat nicht geantwortet" zählt als "es gibt sie". Antwortet tmux mit einem Fehler, obwohl es die Sitzung gibt, gilt sie als neu; das ist die eine Stelle, an der ein Fehler öffnet (tmux sagt "nein" für "keine Sitzung" und für "kein Server" gleich). Für Hosts sagt es `PtyEvent::Kept { resumed }` vor dem ersten Byte der Sitzung; `resumed` kommt aus `host.sessions()`, das bei einem stummen tmux leer ist: dieselbe Stelle. Offen: `sessions()` und `first_process` um "weiß nicht" erweitern (Host-Schnittstelle, anderes Thema).
+
+**I1, Marken alter Namen.** Eine Marke bleibt, auch wenn ihre Sitzung vorbei ist. Wird der Name neu vergeben und die neue Sitzung später gelöst und wieder betreten, beginnt ihr Pane geschlossen (und isoliert, falls die alte Isolation nie aufgehoben wurde), obwohl dort nie etwas isoliert war. Strenger als nötig, nie lockerer. Einträge werden nie gelöscht; ein Aufräumen bräuchte das Wissen, welche Sitzungen vorbei sind.
+
+**I1, alles vor dem Wiederbetreten ist zu.** Auch was nach dem Aufheben kam: Im Verlauf von tmux ist nicht zu sehen, wo die Isolation endete.
+
+**I2, leerer Text statt Abbruch.** `mimir_proto::cut::part` gibt bei einer Stelle mitten im Zeichen den leeren Text. Die Stellen sind nach dem Lesen alle richtig; der leere Text ist dort "kein Link", "keine Referenz", "kein Rest". Byte-Scheiben (`&[u8]`) bleiben Indexe: Ihr Panic nennt Stellen, keinen Inhalt.
+
+**I2, `mimir-hook`.** Druckt bei einem Panic weiter nichts (Claude Code läse es); nicht geändert.
+
+**I3, Uhr statt Zähler.** Entschieden: eine Uhr des Kerns, die nie zurückgeht, und die Marke nie früher als der neueste Eintrag des Panes. Eine gezählte Marke (Zeilennummer je Datei) hätte das Format der Marken und der Dateien geändert. Folge: Springt die Wanduhr weit vor und wieder zurück, stehen die Zeiten der Aufzeichnung, bis die Wanduhr sie eingeholt hat; in der Zeit bleibt für Clients zu, was ein Pane nach einem Aufheben aufzeichnet.
+
+**I4, Reihenfolge.** Das Tor hört vom Aufheben erst nach der Antwort des Kerns. Zwischen Klick und Antwort ist das Pane im Fenster frei und am Tor isoliert: Ein Client bekommt "dieses Pane gibt es nicht". Die Antwort zählt nur für das letzte Wort des Nutzers zu diesem Pane.
+
+**I5, Testschnittstelle enger.** Geänderte Erwartung: `ReadRecord` für ein Pane liest über den Test-Socket jetzt wie ein Client (`for_client: true`), für Host und alles wird abgelehnt; `ErrorCode::Invalid` mit festem Satz. Die Skripte unter `e2e/` isolieren kein Pane und lesen die Aufzeichnung nur über die Seite; kein Test wurde geändert.
+
+**I6, Schnittstelle unverändert.** Das Fenster gibt dem Tor für ein isoliertes Pane einen Eintrag mit der Nummer allein, statt es wegzulassen und die Zahl zu nennen: Das Tor zählt wie bisher, und `Executor::panes` bleibt, wie es ist.
+
+**I8, gezählt statt gemessen.** Zwei weitere Stücke Ausgabe nach dem Aufheben werden geschlossen. Was länger unterwegs war, ist nicht erfasst (benannt in der Spezifikation).
+
+**T10, Abstammung.** Die Kette der Elternprozesse aus `/proc/<pid>/stat`; nicht die Umgebung des Prozesses (`MIMIR_PANE_MARK`): `mimir mcp` härtet sich als Erstes, danach ist seine Umgebung für denselben Nutzer nicht lesbar. Grenze: Ein Programm, das sich von seinen Eltern löst, wird nicht erkannt (steht in der Spezifikation und auf der Seite "KI").
+
+### Nicht behoben, je eine Zeile
+
+- tmux in einem anderen Pane erreicht ein isoliertes Pane (`capture-pane`, `send-keys`, Einfüge-Puffer): R5 der siebten Prüfung, anderes Thema.
+- Verlaufsdatei der Shell eines später isolierten Panes (R27, D6, G7): unverändert.
+- Dateien des Datenverzeichnisses sind aus einem Pane mit `cat` lesbar, auch `isolated_pane`: Sie nennen Pane, Sitzung, Profil und Zeiten, nichts aus dem Pane.
+- Das Arbeitsverzeichnis im Eintrag `open_session` steht unversiegelt da (Fenster, anderes Thema).
+- I5, Rest: Sitzungen, deren isoliertes Pane in einem früheren Lauf gelöst wurde, nennt die Testschnittstelle weiter beim Namen (`ListSessionsWithoutPane`), solange in diesem Lauf kein Pane isoliert war; ihr Inhalt ist zu (I1).
+- I7: Der Zähler der erwarteten Schließstellen wird bei zwei Aufhebungen kurz hintereinander nicht addiert; ein Titel kann dann für einen Augenblick genannt werden.
+- T10: Ein Client, der schon in einem Aufruf wartet, wenn sein Pane isoliert wird, bekommt diese eine Antwort noch.
+
+### Was ohne Bauen nicht geprüft ist
+
+Alles. Besonders: die Zweige des `select!` im Pane mit `take_what_waits`; der Verlauf mit echtem tmux (`tests/closed_sessions.rs`); ob bestehende Tests einen gesperrten Tresor mit wiederaufgenommenen Sitzungen und lesbarem Verlauf erwarten; ob Tests der Seite Einstellungen die Reihenfolge der Orte festhalten.
