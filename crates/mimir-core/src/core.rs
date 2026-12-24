@@ -121,6 +121,12 @@ pub struct CoreOptions {
     /// the question about a way no seal vouches for says that this is not
     /// known; it is asked all the same.
     pub last_ways: Option<PathBuf>,
+    /// The marker of what was taken over once, without a vault, when
+    /// entries that give a right began to need the user's word
+    /// ([`crate::seal::TAKEN_OVER_FILE`], in the state of this device).
+    /// Without it nothing is taken over: every such entry waits for the
+    /// user.
+    pub rights_taken_over: Option<PathBuf>,
     /// How long a host gets to say what the agents in all of its panes do
     /// when the core is asked about all panes at once. A host that takes
     /// longer is left out of that answer, with its panes.
@@ -254,6 +260,7 @@ impl Default for CoreOptions {
             vault: None,
             ssh: None,
             last_ways: None,
+            rights_taken_over: None,
             agent_patience: AGENT_PATIENCE,
             hardware_key: None,
             hooks: None,
@@ -814,6 +821,18 @@ impl Core {
             });
         if let Some(store) = &store {
             seals.load_held(store, vault_markers.ended());
+            // Once, where there never was a vault: what exists is taken
+            // over, and the page "AI" lists it (finding C6 of the review of
+            // 24 December 2026).
+            if let Some(marker) = options.rights_taken_over.as_deref() {
+                // Said in the log, so that a take-over nobody expected can
+                // be noticed (finding D10).
+                if seals.take_over_once(store, marker) > 0 {
+                    if let Some(log) = &hook_log {
+                        let _ = log.record(&crate::vault_lock::vault_entry(RIGHTS_TAKEN_OVER));
+                    }
+                }
+            }
         }
         if vault.is_some() {
             crate::seal::use_for_process(seals.clone());
@@ -1537,6 +1556,10 @@ const OPENED_UNPROTECTED: &str = "vault_opened_unprotected";
 /// The word of the entry [`start_seals_anew`] writes; one of
 /// `crate::audit::SEAL_ACTIONS`.
 const SEALS_STARTED_ANEW: &str = "seals_started_anew";
+/// The word of the entry the core writes when, at the first start since
+/// entries that give a right need the user's word without a vault, it took
+/// over what was there (`crate::seal::Seals::take_over_once`).
+const RIGHTS_TAKEN_OVER: &str = "rights_taken_over";
 
 /// The next thing the watcher of logind has seen; that it watches nothing,
 /// once, when it has ended. Without a watcher this never comes.

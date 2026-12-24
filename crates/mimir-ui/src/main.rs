@@ -251,6 +251,7 @@ fn main() -> ExitCode {
     // the keys it offers for a profile are looked for where ssh has them.
     core_options.data = paths.data.clone();
     core_options.last_ways = paths.last_ways.clone();
+    core_options.rights_taken_over = paths.rights_taken_over();
     core_options.home = variable("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute());
@@ -470,6 +471,12 @@ fn main() -> ExitCode {
         }
     };
     let gate_work_at_the_end = gate_work.clone();
+    // What the user took away while the vault was locked, in a run that
+    // ended before the vault opened: its seals go now, if the vault is
+    // open. One run does this, the one that keeps the window.
+    if let (true, Some(access)) = (only_run.keeps_the_window(), &access) {
+        gate_work.settle(&access.gate, || {});
+    }
     let end_missed = paths.end_missed();
     if only_run.keeps_the_window() && end_missed.as_deref().is_some_and(ending::was_missed) {
         notices.push(t!("notice.end_missed").into_owned());
@@ -1607,6 +1614,18 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                         after();
                                     });
                                 }
+                                // "Seal these", for what counted before a
+                                // vault was set up: only what the page
+                                // showed, each sealed and logged by the
+                                // gate if it still says exactly that.
+                                AiPageEvent::NotedSealed(shown) => {
+                                    let (gate, shown) = (access.gate.clone(), shown.clone());
+                                    let after = shows_it();
+                                    gate_work.push(move || {
+                                        gate.confirm_noted(&shown);
+                                        after();
+                                    });
+                                }
                                 // A remembered session taken away is not
                                 // deleted but isolated: the gate marks its
                                 // entry, and the window isolates its pane
@@ -1754,8 +1773,13 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     }
                     // The vault opened or locked: what the seals let
                     // through is read anew below, and the marks of the
-                    // panes follow at once.
-                    WorkspaceEvent::VaultChanged => {}
+                    // panes follow at once. The seals of what the user
+                    // took away while it was locked go now.
+                    WorkspaceEvent::VaultChanged => {
+                        if let (false, Some(access)) = (beside, &access) {
+                            gate_work.settle(&access.gate, shows_it());
+                        }
+                    }
                 }
                 // Whatever it was, the page shows what is true afterwards.
                 let _ = refresh.try_send(());

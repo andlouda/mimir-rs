@@ -972,6 +972,9 @@ const ALL: &[Trigger] = &[
     // client may (docs/SPEC.md, "Siegel über Einträge").
     entry("event:AiPageEvent.SealConfirmed", RIGHTS),
     entry("event:AiPageEvent.SealDiscarded", RIGHTS),
+    // Sealing at once what counted before a vault was set up grants, so no
+    // client may (docs/SPEC.md, "Ohne Tresor").
+    entry("event:AiPageEvent.NotedSealed", RIGHTS),
     entry("event:AiPageEvent.VaultRequested", VAULT),
     entry("event:AiPageEvent.VaultGoneConfirmed", VAULT),
     entry("event:AiPageEvent.SealsAnewRequested", RIGHTS),
@@ -1442,6 +1445,7 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
         AiPageEvent::DeveloperChanged(_) => on_list!("event:AiPageEvent.DeveloperChanged"),
         AiPageEvent::SealConfirmed(..) => on_list!("event:AiPageEvent.SealConfirmed"),
         AiPageEvent::SealDiscarded(..) => on_list!("event:AiPageEvent.SealDiscarded"),
+        AiPageEvent::NotedSealed(_) => on_list!("event:AiPageEvent.NotedSealed"),
         AiPageEvent::VaultRequested => on_list!("event:AiPageEvent.VaultRequested"),
         AiPageEvent::VaultGoneConfirmed => on_list!("event:AiPageEvent.VaultGoneConfirmed"),
         AiPageEvent::SealsAnewRequested => on_list!("event:AiPageEvent.SealsAnewRequested"),

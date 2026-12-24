@@ -1,0 +1,432 @@
+//! What a click that takes a right away does at once (`docs/SPEC.md`, "Was
+//! der Nutzer am Zugang der KI ändert"; finding R6 of the seventh review,
+//! built anew after the review of 24 December 2026).
+//!
+//! # The problem
+//!
+//! A change of the user's was begun on the window's thread, in memory, and
+//! written down later by the thread that may wait for the audit log. With
+//! the log held by a Mimir that was stopped, the end of the program cut that
+//! thread off: the page had said "removed", the entry was still there, and
+//! the next start gave the right again.
+//!
+//! # What is done about it
+//!
+//! Nothing new is kept. The store and the seals stay the only places that
+//! say what holds, and the click changes them itself, before
+//! [`Gate::begin`] returns and the page says anything:
+//!
+//! - **The entry** is deleted (a rule, a set, the switch of a pane), which
+//!   leaves its deletion mark, or written with less in it (the developer
+//!   mode, the sets of a pane, a set without one rule, a lower level). One
+//!   write of the store; never the log.
+//! - **Its seal**, where the vault is open: dropped before the entry is
+//!   deleted, so that a copy of the file put back counts for nothing, or made
+//!   anew over what was written. One write of the vault, as the window makes
+//!   for the list of sessions.
+//! - **While the vault is locked or gone** the entry is written all the same
+//!   (finding D7: the user can always take away). That is safe because of
+//!   how every reader reads: an entry that is missing gives nothing, and one
+//!   that says something else than its seal gives nothing either (a rule
+//!   allows nothing, the developer mode is off, no set is on in the pane) or
+//!   the lower of the two (a level). The seal follows at the next opening:
+//!   in this run by what the seals keep for it
+//!   (`crate::seal::Seals::after_write`, `dropped`), in a later run by
+//!   [`Gate::settle_seals`].
+//!
+//! # Why this cannot give anything
+//!
+//! - A deletion gives nothing.
+//! - What is written with less in it is made in memory from what the entry
+//!   held, and gets a seal only by the rule of the window's writes: if what
+//!   it held before carried its seal, or if what is written grants nothing.
+//!   A planted entry, lowered by a click, stays without a seal (finding C1).
+//! - Where what the entry held cannot be trusted and less of it would still
+//!   grant (the switches of the developer mode), the least there is is
+//!   written instead ([`DeveloperMode::LEAST`]; finding D8).
+//!
+//! # What gives waits, and loses against a later "no"
+//!
+//! A change that gives a right is written by [`Gate::finish`], after its
+//! entry in the log. If the user took something away after it was begun, it
+//! is not written at all ([`Gate::gives`]): the later word stands, whatever
+//! the order the two reach the disk in (finding C2). That is coarse on
+//! purpose. It only shows while the log keeps the finishing thread waiting,
+//! and then a right that is not given is the better mistake.
+//!
+//! # The limit
+//!
+//! While the vault is locked nothing can be written that a process with
+//! access to Mimir's directory could not undo: it can put the file back as
+//! it was, and the seal that still stands fits it. That holds until the
+//! vault is next opened and the seal goes. With the vault open there is no
+//! such moment. `docs/SPEC.md` and the page "AI" say so.
+
+use std::sync::{Arc, MutexGuard, PoisonError};
+
+use mimir_proto::control::Level;
+use serde::Serialize;
+use serde_json::Value;
+
+use super::{
+    read_developer, stored_developer, stored_switches, Begun, DeveloperMode, Gate, UserChange,
+    DEVELOPER_KIND, RULE_KIND, SWITCH_KIND,
+};
+use crate::audit::is_profile_id;
+use crate::seal::Reading;
+use crate::sets::SET_KIND;
+use crate::store::Store;
+
+/// What the click of a change did and found, for the thread that finishes
+/// it: that one writes the log, and what this run remembers.
+#[derive(Debug, Default)]
+pub(super) struct Click {
+    /// How many entries it deleted.
+    pub(super) removed: usize,
+    /// It wrote an entry with less in it.
+    pub(super) lowered: bool,
+    /// It wrote the choice of sets of the pane.
+    pub(super) chose: bool,
+    /// Something could not be written or deleted: what was taken holds for
+    /// this run as far as the gate remembers it, and the page shows what
+    /// the store still says.
+    pub(super) failed: bool,
+    /// With the vault open, the seal of an entry that was deleted is still
+    /// there: the vault did not take the write. Then the change does not
+    /// say "removed", although the entry is gone (a seal left behind would
+    /// make a copy of the file put back count again; finding L3 of the
+    /// third review), and the page "AI" says that a seal is left
+    /// ([`Gate::seals_left`]).
+    pub(super) seal_left: bool,
+    /// The sets that were on in the pane and are off now, for the log.
+    pub(super) sets_off: Vec<String>,
+    /// The level the pane had, as it was written, before a change of it.
+    pub(super) level_before: Option<Level>,
+    /// The switches of the developer mode as the page showed them before a
+    /// change of them ([`Gate::developer_switches`]).
+    pub(super) developer_before: Option<DeveloperMode>,
+}
+
+impl Gate {
+    /// The turn at what the store keeps of rights, see the field `kept`.
+    pub(super) fn kept_turn(&self) -> MutexGuard<'_, ()> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How many takings were begun so far: asked before anything is read
+    /// that a write which gives is made from, and handed to [`Gate::gives`]
+    /// with that write.
+    pub(super) fn takes_seen(&self) -> u64 {
+        self.state().takes
+    }
+
+    /// Does the one write of a change that gives a right, unless the user
+    /// took something away since `seen` takings had been begun: then
+    /// nothing is written, and the answer is `None`.
+    ///
+    /// The turn at the disk makes the question and the write one step
+    /// against a click ([`Gate::begin`] holds the same turn): either the
+    /// click comes first and is seen here, or it comes after and takes away
+    /// what was written. `write` writes the store and nothing else: no log,
+    /// no vault.
+    pub(super) fn gives<T>(&self, seen: u64, write: impl FnOnce() -> T) -> Option<T> {
+        let _turn = self.kept_turn();
+        if self.state().takes != seen {
+            return None;
+        }
+        Some(write())
+    }
+
+    /// What a change takes away, done on the disk: called by
+    /// [`Gate::begin`] for every change, with the turn at the disk and
+    /// after the gate itself knows of the change. Notes as well what the
+    /// change is compared with later.
+    pub(super) fn take_at_click(&self, change: &UserChange) -> Click {
+        let mut click = Click::default();
+        match change {
+            UserChange::PaneLevel { pane, .. } => {
+                click.level_before = Some(self.level_as_written(*pane));
+            }
+            UserChange::Developer(_) => {
+                click.developer_before = Some(self.developer_switches());
+            }
+            _ => {}
+        }
+        if !change.takes() {
+            return click;
+        }
+        let Some(store) = self.store() else {
+            return click;
+        };
+        match change {
+            UserChange::RuleRemoved(id) => self.drop_and_delete(&store, RULE_KIND, id, &mut click),
+            UserChange::SetRemoved(id) => {
+                // The id of the set that comes with Mimir is none of an
+                // entry.
+                if is_profile_id(id) {
+                    self.drop_and_delete(&store, SET_KIND, id, &mut click);
+                } else {
+                    click.failed = true;
+                }
+            }
+            UserChange::SetRuleRemoved { set, rule } => {
+                self.lower_set(&store, set, rule, &mut click);
+            }
+            UserChange::SimpleCommands { pane, .. } => {
+                self.take_switches_of(&store, *pane, &mut click);
+            }
+            UserChange::Isolated { pane, .. } => {
+                self.take_switches_of(&store, *pane, &mut click);
+                self.lower_pane_sets(&store, *pane, None, &mut click);
+            }
+            UserChange::Developer(mode) => self.lower_developer(&store, *mode, &mut click),
+            UserChange::PaneLevel { pane, highest } => {
+                self.lower_level(&store, *pane, *highest, &mut click);
+            }
+            UserChange::PaneSet { pane, set, .. } => {
+                self.lower_pane_sets(&store, *pane, Some(set.as_str()), &mut click);
+            }
+            UserChange::PanePlace { .. } | UserChange::PaneForgotten(_) => {}
+        }
+        click
+    }
+
+    /// Takes an entry away for good: its seal first, now or at the next
+    /// opening of the vault in this run, then the entry, whatever came of
+    /// the seal. A seal that stays behind is no reason to leave the right
+    /// standing: without its entry it gives nothing, and it goes as soon as
+    /// the vault lets it ([`Gate::settle_seals`]).
+    pub(super) fn drop_and_delete(
+        &self,
+        store: &Store,
+        kind: &'static str,
+        id: &str,
+        click: &mut Click,
+    ) {
+        let seals = self.seals();
+        seals.dropped(kind, id);
+        if let Reading::Open(opened) = seals.reading() {
+            click.seal_left |= opened.has_seal(kind, id);
+        }
+        match store.delete(kind, id) {
+            Ok(true) => click.removed += 1,
+            Ok(false) => {}
+            Err(_) => click.failed = true,
+        }
+    }
+
+    /// Writes an entry with less in it than it had (`before`; `None` for an
+    /// entry that is new), and has its seal made by the one rule of the
+    /// window's writes (`crate::seal::Seals::after_write`), as the user's
+    /// own change: sealed if what it held before carried its seal, or if
+    /// what is written grants nothing (`grants`); with the vault locked the
+    /// same is decided at its next opening in this run. `true` if it was
+    /// written.
+    ///
+    /// `after` is made by the caller in memory from `before`, and never
+    /// holds more: that, and the rule above, is all that keeps a click from
+    /// sealing what nobody sealed (finding C1 of the review of 24 December
+    /// 2026).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn lower_entry<T: Serialize>(
+        &self,
+        store: &Arc<Store>,
+        kind: &str,
+        id: &str,
+        before: Option<&Value>,
+        after: &T,
+        grants: bool,
+        click: &mut Click,
+    ) -> bool {
+        let Ok(content) = serde_json::to_value(after) else {
+            click.failed = true;
+            return false;
+        };
+        if store.put(kind, id, &content).is_err() {
+            click.failed = true;
+            return false;
+        }
+        click.lowered = true;
+        self.seals()
+            .after_write(store, kind, id, before, Some(&content), grants, true);
+        true
+    }
+
+    /// The click that has simple commands asked again in a pane, or
+    /// isolates it: the switch kept for the session of that name goes, of
+    /// whichever session of the name. One that could not be deleted is
+    /// ended for this run by the thread that finishes the change
+    /// ([`Gate::take_switch`]).
+    fn take_switches_of(&self, store: &Store, pane: u64, click: &mut Click) {
+        let Some(session) = self.state().sessions.get(&pane).cloned() else {
+            return;
+        };
+        for (kept, read) in stored_switches(store, &Reading::Unsealed) {
+            if kept.names(session.profile.as_deref(), &session.session) {
+                self.drop_and_delete(store, SWITCH_KIND, read.id(), click);
+            }
+        }
+    }
+
+    /// The click that switches the developer mode or its switch SSH off:
+    /// the stored entry says no more than `mode` afterwards.
+    ///
+    /// What it is made from: the switches of the entry if it counts under
+    /// the seals right now, and they are the user's word then; else
+    /// [`DeveloperMode::LEAST`], for the switches of an entry without its
+    /// seal are nobody's, and while the vault is locked nobody can tell.
+    /// Taking the mode away then takes its switches with it; the user
+    /// chooses them anew when switching it on, and each is in the log.
+    ///
+    /// One entry says what the mode is. Any other entry of the kind goes:
+    /// it must not be what a reader finds once this one says less.
+    fn lower_developer(&self, store: &Arc<Store>, mode: DeveloperMode, click: &mut Click) {
+        let reading = self.seals().reading();
+        let Some((read, left)) = read_developer(store, &reading) else {
+            return;
+        };
+        if let Ok(all) = Reading::Unsealed.entries(store, DEVELOPER_KIND) {
+            for other in all.iter().filter(|other| other.id() != read.id()) {
+                self.drop_and_delete(store, DEVELOPER_KIND, other.id(), click);
+            }
+        }
+        let base = if read.counts() {
+            left
+        } else {
+            DeveloperMode::LEAST
+        };
+        let after = base.at_most(mode);
+        if after != left {
+            let before = Some(read.shown_only());
+            let _ = self.lower_entry(
+                store,
+                DEVELOPER_KIND,
+                read.id(),
+                before,
+                &after,
+                after.on,
+                click,
+            );
+        }
+    }
+
+    /// The click that gives a pane a level below the highest: the store
+    /// holds no more than that for its session afterwards. Where the level
+    /// raises what the pane had, the entry is a cap that changes nothing
+    /// yet; raising is the finishing thread's ([`Gate::finish_pane_level`]).
+    fn lower_level(&self, store: &Arc<Store>, pane: u64, highest: Level, click: &mut Click) {
+        let Some(place) = self.state().places.get(&pane).cloned() else {
+            return;
+        };
+        if self.level_at_most(store, &place, highest) {
+            click.lowered = true;
+        } else {
+            click.failed = true;
+        }
+    }
+
+    /// What is left of a change of the developer mode after its click: the
+    /// log, what this run remembers, and the write itself where it gives
+    /// something. Compared with the switches as the page showed them at the
+    /// click ([`Click`]), never with what a file says without its seal.
+    ///
+    /// While the seals cannot be made only what takes is done: a switch
+    /// that was to go on stays off, and the answer is `false`.
+    pub(super) fn finish_developer(&self, mode: DeveloperMode, begun: &Begun) -> bool {
+        let before = begun.click.developer_before.unwrap_or_default();
+        let waits = self.rights_wait_for_vault();
+        let target = if waits { before.at_most(mode) } else { mode };
+        let store = {
+            let mut state = self.state();
+            state.developer = target;
+            state.hosts.as_ref().map(|(store, _)| store.clone())
+        };
+        // Panes on an SSH host ask again, and stay so when the mode comes
+        // back: the user switches them on once more. Also where it comes
+        // on: no switch from before it counts then.
+        if !(before.ssh_free() && target.ssh_free()) {
+            self.end_ssh_switches();
+        }
+        let switches = [
+            (
+                before.on,
+                target.on,
+                "developer_mode_on",
+                "developer_mode_off",
+            ),
+            (
+                before.ssh,
+                target.ssh,
+                "developer_ssh_on",
+                "developer_ssh_off",
+            ),
+            (
+                before.off_at_start,
+                target.off_at_start,
+                "developer_off_at_start_on",
+                "developer_off_at_start_off",
+            ),
+        ];
+        let mut logged = true;
+        for (was, is, on, off) in switches {
+            if was != is {
+                logged &= self.note_user(if is { on } else { off });
+            }
+        }
+        if waits {
+            // What takes is on the disk since the click; what gives waits
+            // for the vault.
+            return target == mode;
+        }
+        let Some(store) = store else {
+            return false;
+        };
+        // The click wrote it all, with its seal: nothing is given.
+        let holds = matches!(
+            read_developer(&store, &self.seals().reading()),
+            Some((read, stored)) if stored == target && read.counts()
+        );
+        if holds {
+            return logged;
+        }
+        let gives = target.gives_beyond(before);
+        // No right without its entry in the log.
+        if gives && !logged {
+            return self.developer_not_given(before, target);
+        }
+        let id = match stored_developer(&store) {
+            Some((id, _)) => id,
+            None => match Store::new_id() {
+                Ok(id) => id,
+                Err(_) => return self.developer_not_given(before, target),
+            },
+        };
+        // Not if the user took something away since this was begun.
+        let written = self.gives(begun.seen, || {
+            store.put(DEVELOPER_KIND, &id, &target).is_ok()
+        });
+        if written != Some(true) {
+            return self.developer_not_given(before, target);
+        }
+        // The user switched it in the window: sealed now where there is a
+        // vault (it is open: a locked one was told above).
+        logged && self.sealed_now(DEVELOPER_KIND, &id, &target)
+    }
+
+    /// A change of the developer mode was not written after all: this run
+    /// remembers no more than held before it, and the log says of every
+    /// switch it said was on that it is off. Always `false`.
+    fn developer_not_given(&self, before: DeveloperMode, target: DeveloperMode) -> bool {
+        self.state().developer = before.at_most(target);
+        if target.on && !before.on {
+            let _ = self.note_user("developer_mode_off");
+        }
+        if target.ssh && !before.ssh {
+            let _ = self.note_user("developer_ssh_off");
+        }
+        if before.off_at_start && !target.off_at_start {
+            let _ = self.note_user("developer_off_at_start_on");
+        }
+        false
+    }
+}

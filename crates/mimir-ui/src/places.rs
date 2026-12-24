@@ -68,6 +68,14 @@ impl Paths {
         Some(geometry.with_file_name(crate::ending::MISSED_FILE))
     }
 
+    /// Where the core notes what it took over once without a vault
+    /// (`mimir_core::seal::TAKEN_OVER_FILE`): beside the geometry, in the
+    /// state of this device.
+    pub fn rights_taken_over(&self) -> Option<PathBuf> {
+        let geometry = self.geometry.as_deref()?;
+        Some(geometry.with_file_name(mimir_core::seal::TAKEN_OVER_FILE))
+    }
+
     /// The places of the instance this process is, for this environment.
     /// `variable` looks up an environment variable.
     pub fn from_environment(variable: impl Fn(&str) -> Option<String>) -> Self {
@@ -270,6 +278,7 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
         PlaceKind::AwaitsConfirmation,
         kept(mimir_core::seal::HELD_KIND),
     );
+    place(PlaceKind::KnownEntries, kept(mimir_core::seal::KNOWN_KIND));
     place(PlaceKind::RecordLevel, kept(mimir_core::record::LEVEL_KIND));
     place(PlaceKind::Device, kept("device"));
     // Beside the geometry, in every run that has a place for it.
@@ -281,6 +290,7 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
             .map(|geometry| geometry.with_file_name(mimir_core::run_lock::LOCK_FILE)),
     );
     place(PlaceKind::EndMissed, paths.end_missed());
+    place(PlaceKind::RightsTakenOver, paths.rights_taken_over());
     place(
         PlaceKind::VaultMarker,
         kept(mimir_core::vault_marker::MARKER_FILE),

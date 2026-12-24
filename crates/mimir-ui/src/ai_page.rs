@@ -248,6 +248,18 @@ pub struct AiState {
     /// away (`Gate::unconfirmed`). Empty unless the vault is open, or
     /// entries wait since one ended.
     pub unconfirmed: Vec<Unconfirmed>,
+    /// The entries Mimir took over once without a vault and that still say
+    /// what they said then (`Gate::taken_over`): they count without the
+    /// user having been asked, so the page lists them.
+    pub taken_over: Vec<Unconfirmed>,
+    /// When they were taken over, in milliseconds since the Unix epoch, as
+    /// the marker says: the page shows the day, so that a take-over nobody
+    /// expected can be noticed.
+    pub taken_over_at: Option<u64>,
+    /// Of `unconfirmed`, the entries that counted before a vault was set up
+    /// (`Gate::noted_unconfirmed`): the page marks each and offers one
+    /// action for all of them. Nothing is sealed that it did not show.
+    pub noted: Vec<Unconfirmed>,
     /// The panes a seal keeps from AI clients right now
     /// (`Gate::withheld_panes`): the window marks them as locked until the
     /// vault is open, apart from the panes the user isolated.
@@ -283,6 +295,11 @@ pub struct AiState {
     /// The sets that are on in each pane, as the gate says
     /// (`Gate::pane_sets`).
     pub pane_sets: std::collections::BTreeMap<u64, PaneSets>,
+    /// How many seals stand for an entry the user took away, because the
+    /// vault did not take the write that drops them (`Gate::seals_left`).
+    /// Until they are gone, the old file put back would count again; the
+    /// page says so.
+    pub seals_left: usize,
 }
 
 impl AiState {
@@ -507,6 +524,10 @@ pub enum AiPageEvent {
     /// with a new state. If the entry says something else by now, the gate
     /// seals nothing.
     SealConfirmed(Box<Unconfirmed>),
+    /// The user chose "seal these" for the entries that counted before a
+    /// vault was set up, as the page showed them: the owner has the gate
+    /// seal each that still says exactly that, and log each.
+    NotedSealed(Vec<Unconfirmed>),
     /// The user took such an entry away (for a pattern removed outside the
     /// window: kept it).
     SealDiscarded(SealedKind, String),
@@ -1112,6 +1133,9 @@ enum Stop {
     /// The action, from the part about seals, that has them made anew
     /// while they do not read.
     SealsAnew,
+    /// The action, from the part about seals, that seals at once every
+    /// entry that counted before a vault was set up.
+    SealNoted,
     /// The action that removes the rule shown in this row.
     Rule(usize),
     /// A switch or the action at this pane, by its number.
@@ -1152,6 +1176,7 @@ enum Act {
     OpenVault,
     VaultGone,
     SealsAnew,
+    SealNoted,
     RemoveRule(usize),
     /// A switch or the action at this pane. By its number, which is given
     /// only once: a click from an old frame reaches no other pane.
@@ -1254,6 +1279,8 @@ pub struct AiPage {
     /// them, with what they say, for the same reason: a confirmation seals
     /// what the user saw in that row and nothing else.
     shown_seals: Vec<Unconfirmed>,
+    /// Of those, the entries the action "seal these" is for, as shown.
+    shown_noted: Vec<Unconfirmed>,
     /// The sets as the frame that is shown lists them, for the same reason.
     shown_sets: Vec<ListedSet>,
     /// The name of a new set, and the path of a file with one.
@@ -1306,6 +1333,7 @@ impl AiPage {
             asked: None,
             shown_rules: Vec::new(),
             shown_seals: Vec::new(),
+            shown_noted: Vec::new(),
             shown_sets: Vec::new(),
             set_name,
             set_path,
@@ -1587,6 +1615,14 @@ impl AiPage {
                     cx.emit(AiPageEvent::SealsAnewRequested);
                 }
             }
+            // Only what the page showed, and only on a page that can be
+            // used in this run; the gate seals each only if it still says
+            // exactly that.
+            Act::SealNoted => {
+                if self.switchable() && !self.shown_noted.is_empty() {
+                    cx.emit(AiPageEvent::NotedSealed(self.shown_noted.clone()));
+                }
+            }
             Act::RemoveRule(row) => {
                 if let Some(id) = self.shown_rules.get(row).cloned() {
                     cx.emit(AiPageEvent::RuleRemoved(id));
@@ -1733,6 +1769,7 @@ impl AiPage {
                     | Stop::OpenVault
                     | Stop::VaultGone
                     | Stop::SealsAnew
+                    | Stop::SealNoted
                     | Stop::Yes
                     | Stop::No
                     | Stop::Access
@@ -2518,6 +2555,36 @@ impl AiPage {
         );
     }
 
+    /// What Mimir took over once without a vault (`docs/SPEC.md`, "Ohne
+    /// Tresor"): each entry in words, so that nothing counts that the page
+    /// does not name. Nothing where nothing was taken over or all of it was
+    /// changed since.
+    fn taken_over_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
+        let listed = self.state.taken_over.clone();
+        if listed.is_empty() {
+            return;
+        }
+        // The day comes from a file: shown as a day and nothing else.
+        let what = match self.state.taken_over_at {
+            Some(at) => t!(
+                "ai.taken_over_what",
+                count = listed.len(),
+                day = utc_day(at)
+            ),
+            None => t!("ai.taken_over_what_undated", count = listed.len()),
+        };
+        let what = prose(what.into_owned())
+            .text_color(rgb(TEXT))
+            .debug_selector(|| "ai-taken-over".into());
+        self.push(blocks, block().mt(m(PAD)).child(what));
+        for entry in &listed {
+            let line = prose(taken_over_text(entry))
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "ai-taken-over-row".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        }
+    }
+
     /// The seals over rights entries (`docs/SPEC.md`, "Siegel über
     /// Einträge, die Rechte geben oder etwas verbergen"): what holds right
     /// now in one sentence, and the way to the vault where it is missing or
@@ -2534,10 +2601,20 @@ impl AiPage {
         // nothing to say.
         let Some(seals) = self.state.seals else {
             self.shown_seals.clear();
+            self.shown_noted.clear();
             return;
         };
         let listed = self.state.unconfirmed.clone();
         self.shown_seals = listed.clone();
+        // Only what is in the list below: each of them is shown there.
+        let noted: Vec<Unconfirmed> = self
+            .state
+            .noted
+            .iter()
+            .filter(|entry| listed.contains(entry))
+            .cloned()
+            .collect();
+        self.shown_noted = noted.clone();
         self.section(blocks, t!("ai.seals_title").into_owned());
         self.push(
             blocks,
@@ -2571,6 +2648,14 @@ impl AiPage {
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-seals-panes".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(panes));
+        }
+        // Seals that could not go with their entries: said, with what that
+        // means until they are gone.
+        if self.state.seals_left > 0 {
+            let left = prose(t!("ai.seals_left", count = self.state.seals_left).into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "ai-seals-left".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(left));
         }
         if let Some(way) = way {
             let open = self.button(
@@ -2651,6 +2736,27 @@ impl AiPage {
                 prose(t!("ai.seals_none").into_owned()).debug_selector(|| "ai-seals-none".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(none));
             return;
+        }
+        // After a vault was set up: what counted before it, to be sealed
+        // with one action or one by one. Each of them stands in the list
+        // below, marked, with everything its seal would vouch for.
+        if !noted.is_empty() && matches!(seals, SealState::Open { .. }) {
+            let what = prose(t!("ai.seals_noted", count = noted.len()).into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "ai-seals-noted".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(what));
+            let all = self.button(
+                Button {
+                    stop: Stop::SealNoted,
+                    act: Act::SealNoted,
+                    selector: "ai-seals-noted-seal",
+                    label: t!("ai.seals_noted_seal", count = noted.len()).into_owned(),
+                    tone: Tone::Framed,
+                },
+                window,
+                cx,
+            );
+            self.push(blocks, bare_block().mt(m(PAD)).flex().child(all));
         }
         for (row, entry) in listed.iter().enumerate() {
             let words = unconfirmed_text(entry);
@@ -2734,7 +2840,13 @@ impl AiPage {
                         ),
                 )
                 .children(changes)
-                .children(details);
+                .children(details)
+                .children(noted.contains(entry).then(|| {
+                    div()
+                        .text_color(rgb(TEXT_MUTED))
+                        .debug_selector(|| "ai-seal-noted".into())
+                        .child(t!("ai.seal_noted_row").into_owned())
+                }));
             self.push(blocks, line);
         }
     }
@@ -3149,6 +3261,7 @@ impl Render for AiPage {
         // of this run reads.
         if self.state.unavailable.is_none() {
             self.seal_blocks(&mut blocks, window, cx);
+            self.taken_over_blocks(&mut blocks);
         }
         self.danger_blocks(&mut blocks);
         self.developer_blocks(&mut blocks, window, cx);
@@ -3196,6 +3309,30 @@ impl Render for AiPage {
             .text_color(rgb(TEXT_MUTED))
             .children(blocks)
     }
+}
+
+/// An entry that was taken over without a vault in plain words: what it is.
+/// What it names came from a file: data.
+pub fn taken_over_text(entry: &Unconfirmed) -> String {
+    let what = as_asked(&entry.what);
+    match entry.kind {
+        SealedKind::Rule => t!("ai.over_rule", what = what),
+        SealedKind::Developer if entry.what == "ssh" => t!("ai.over_developer_ssh"),
+        SealedKind::Developer => t!("ai.over_developer"),
+        SealedKind::PaneSwitch => t!("ai.over_switch", what = what),
+        SealedKind::Profile | SealedKind::ProfileOlderSeal | SealedKind::ProfilePartSeal => {
+            t!("ai.over_profile", what = what)
+        }
+        SealedKind::Session | SealedKind::SessionRemoved => t!("ai.over_session", what = what),
+        SealedKind::ApprovalSet => t!("ai.over_set", what = what),
+        SealedKind::PaneSets => t!("ai.over_pane_sets", what = what),
+        // These hold without anybody's word and are never taken over.
+        SealedKind::Pattern
+        | SealedKind::PatternRemoved
+        | SealedKind::PaneLevel
+        | SealedKind::PaneLevelRemoved => t!("ai.over_other", what = what),
+    }
+    .into_owned()
 }
 
 /// An entry without its seal in plain words: what it is and what it does

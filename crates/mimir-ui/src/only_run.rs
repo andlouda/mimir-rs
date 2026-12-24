@@ -22,11 +22,13 @@ use crate::startup::Persistence;
 
 /// The kinds of entries that come and go with every session. None of them
 /// grants a right, and none is asked for a deleted entry.
-const CHURNING_KINDS: [&str; 4] = [
+const CHURNING_KINDS: [&str; 5] = [
     crate::session_list::KIND,
     mimir_core::HOST_SESSION_KIND,
     crate::pane_names::KIND,
     crate::pane_folders::MEMBER_KIND,
+    // A note that is gone and one that never was say the same.
+    mimir_core::seal::KNOWN_KIND,
 ];
 
 /// What this run may keep of the window.

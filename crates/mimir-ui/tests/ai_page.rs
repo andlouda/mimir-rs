@@ -817,6 +817,12 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         // Session names and ids of entries, no entry of the log.
         isolated_by_seal: Default::default(),
         released_sessions: Default::default(),
+        // Entries that give a right, by kind and id, the day they were taken
+        // over, and a number of seals: no entry of the log.
+        taken_over: Vec::new(),
+        taken_over_at: None,
+        noted: Vec::new(),
+        seals_left: 0,
     };
     assert_eq!(state, busy());
 }
