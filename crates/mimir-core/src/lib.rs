@@ -82,6 +82,7 @@ pub mod swap;
 pub mod tmux;
 pub mod tmux_offer;
 pub mod usb_key;
+pub mod vault_events;
 pub mod vault_lock;
 pub mod vault_marker;
 pub mod vault_seen;
