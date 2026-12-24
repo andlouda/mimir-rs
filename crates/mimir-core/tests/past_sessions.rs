@@ -7,263 +7,9 @@
 //! its own; nothing of the user's is read. Above each test stands the line
 //! of the program to revert to see it fail.
 
-use std::collections::VecDeque;
-use std::os::unix::fs::symlink;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+#![allow(dead_code, unused_imports)]
 
-use mimir_core::host::{
-    Answer, Capabilities, FileBelow, FileInfo, HomePath, Host, HostError, LocalHost, Session,
-    SessionSpec,
-};
-use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
-use mimir_proto::{
-    ErrorCode, PaneId, PastSession, ReadScope, Request, Response, MAX_PAST_PROMPT_CHARS,
-};
-use tokio::time::timeout;
-
-/// A process of the test that ends by itself if the test does not end it.
-const WATCHDOG: &str = "(sleep 120; kill $$) & ";
-const PATIENCE: Duration = Duration::from_secs(30);
-
-const ID: &str = "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10";
-const OLDER: &str = "11111111-2222-4333-8444-555555555555";
-const PROJECT: &str = "-home-u-proj";
-
-/// This machine for the files and the programs, and a script for what a
-/// test cannot have for real: a shell that waits or does not, an agent in
-/// a pane, a directory `/home/u/proj`.
-struct Scripted {
-    machine: LocalHost,
-    /// What the host says when asked whether the shell of a pane waits.
-    shell_waits: Mutex<Result<Option<bool>, ()>>,
-    /// Directories that are gone.
-    gone: Mutex<Vec<String>>,
-    /// What `ps` would print.
-    processes: Mutex<String>,
-    /// What the host says the next times it is asked whether the shell
-    /// waits, before it says `shell_waits` again.
-    shell_next: Mutex<VecDeque<Option<bool>>>,
-    /// How long reading the end of a file takes.
-    read_takes: Mutex<Duration>,
-}
-
-impl Scripted {
-    fn at(home: &Path) -> Arc<Self> {
-        let tmux = TmuxServer {
-            program: "tmux".into(),
-            socket: TmuxSocket::Name("mimir-test-never-started".to_owned()),
-        };
-        let machine = LocalHost::new("/bin/sh".into(), tmux, Vec::new()).home(home.to_owned());
-        Arc::new(Self {
-            machine,
-            shell_waits: Mutex::new(Ok(Some(true))),
-            gone: Mutex::new(Vec::new()),
-            processes: Mutex::new("40 1 -bash\n".to_owned()),
-            shell_next: Mutex::new(VecDeque::new()),
-            read_takes: Mutex::new(Duration::ZERO),
-        })
-    }
-
-    fn shell_says(&self, waits: Result<Option<bool>, ()>) {
-        *self.shell_waits.lock().unwrap() = waits;
-    }
-}
-
-impl Host for Scripted {
-    fn name(&self) -> String {
-        "scripted".to_owned()
-    }
-
-    fn capabilities(&self) -> Answer<'_, Capabilities> {
-        self.machine.capabilities()
-    }
-
-    fn open(&self, mut spec: SessionSpec) -> Result<Session, HostError> {
-        // The session of a pane is only a name here: the program runs in
-        // a terminal of its own.
-        spec.session = None;
-        self.machine.open(spec)
-    }
-
-    fn sessions(&self) -> Answer<'_, Vec<String>> {
-        Box::pin(async { Vec::new() })
-    }
-
-    fn end_session<'a>(&'a self, _name: &'a str) -> Answer<'a, Result<(), HostError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn first_process<'a>(&'a self, _session: &'a str) -> Answer<'a, Result<Option<u32>, HostError>> {
-        Box::pin(async { Ok(Some(40)) })
-    }
-
-    fn processes(&self) -> Answer<'_, Result<String, HostError>> {
-        Box::pin(async move { Ok(self.processes.lock().unwrap().clone()) })
-    }
-
-    fn working_directory(&self, process: u32) -> Answer<'_, Result<Option<String>, HostError>> {
-        Box::pin(async move { Ok((process == 41).then(|| "/home/u/proj".to_owned())) })
-    }
-
-    fn shell_waits(&self, _process: u32) -> Answer<'_, Result<Option<bool>, HostError>> {
-        Box::pin(async move {
-            if let Some(next) = self.shell_next.lock().unwrap().pop_front() {
-                return Ok(next);
-            }
-            let said = *self.shell_waits.lock().unwrap();
-            said.map_err(|()| HostError::NotSupported("say whether a shell waits"))
-        })
-    }
-
-    fn is_directory<'a>(&'a self, path: &'a str) -> Answer<'a, Option<bool>> {
-        Box::pin(async move { Some(!self.gone.lock().unwrap().iter().any(|gone| gone == path)) })
-    }
-
-    fn list_files<'a>(
-        &'a self,
-        directory: &'a HomePath,
-    ) -> Answer<'a, Result<Vec<FileInfo>, HostError>> {
-        self.machine.list_files(directory)
-    }
-
-    fn list_files_one_below<'a>(
-        &'a self,
-        directory: &'a HomePath,
-    ) -> Answer<'a, Result<Vec<FileBelow>, HostError>> {
-        self.machine.list_files_one_below(directory)
-    }
-
-    fn read_file_end<'a>(
-        &'a self,
-        file: &'a HomePath,
-        most: u64,
-    ) -> Answer<'a, Result<Option<Vec<u8>>, HostError>> {
-        Box::pin(async move {
-            let takes = *self.read_takes.lock().unwrap();
-            tokio::time::sleep(takes).await;
-            self.machine.read_file_end(file, most).await
-        })
-    }
-}
-
-/// A line of a session file: the user typed `prompt` in `directory`.
-fn typed(directory: &str, prompt: &str) -> String {
-    serde_json::json!({
-        "type": "user",
-        "cwd": directory,
-        "message": {"role": "user", "content": prompt},
-    })
-    .to_string()
-        + "\n"
-}
-
-/// Writes a session file that was last changed `modified_s` seconds after
-/// the Unix epoch.
-fn write_session(home: &Path, project: &str, name: &str, content: &[u8], modified_s: u64) {
-    let directory = home.join(".claude/projects").join(project);
-    std::fs::create_dir_all(&directory).unwrap();
-    let file = directory.join(name);
-    std::fs::write(&file, content).unwrap();
-    let handle = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
-    handle
-        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(modified_s))
-        .unwrap();
-}
-
-fn core_on(host: &Arc<Scripted>) -> Core {
-    let options = CoreOptions {
-        shell: "/bin/sh".into(),
-        ..CoreOptions::default()
-    };
-    let (core, mut events) = Core::start_on(options, host.clone());
-    tokio::spawn(async move { while events.recv().await.is_some() {} });
-    core
-}
-
-/// A pane in the session `pane-1` whose program only waits.
-async fn open_pane(core: &Core) -> PaneId {
-    let opened = core
-        .request(Request::OpenPane {
-            command: Some(vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                format!("{WATCHDOG}sleep 600"),
-            ]),
-            directory: None,
-            session: Some("pane-1".to_owned()),
-            columns: 200,
-            rows: 24,
-        })
-        .await;
-    match opened {
-        Response::PaneOpened { pane } => pane,
-        other => panic!("no pane: {other:?}"),
-    }
-}
-
-async fn sessions_of(core: &Core, profile: Option<&str>) -> (bool, bool, Vec<PastSession>, u32) {
-    let asked = Request::AgentSessions {
-        profile: profile.map(str::to_owned),
-    };
-    match timeout(PATIENCE, core.request(asked)).await.expect("an answer") {
-        Response::AgentSessions {
-            connected,
-            readable,
-            sessions,
-            more,
-        } => (connected, readable, sessions, more),
-        other => panic!("no list: {other:?}"),
-    }
-}
-
-async fn screen_of(core: &Core, pane: PaneId) -> String {
-    let asked = Request::ReadPane {
-        pane,
-        scope: ReadScope::Screen,
-        lines: None,
-        since: None,
-    };
-    match core.request(asked).await {
-        Response::PaneContent { text, .. } => text,
-        other => panic!("no content: {other:?}"),
-    }
-}
-
-/// Waits until the screen of the pane shows `text`.
-async fn screen_shows(core: &Core, pane: PaneId, text: &str) -> String {
-    let shown = async {
-        loop {
-            let screen = screen_of(core, pane).await;
-            if screen.contains(text) {
-                return screen;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    };
-    timeout(PATIENCE, shown)
-        .await
-        .unwrap_or_else(|_| panic!("the screen never showed {text:?}"))
-}
-
-async fn type_resume(core: &Core, pane: PaneId, project: &str, session: &str) -> Response {
-    let asked = Request::TypeResume {
-        pane,
-        project: project.to_owned(),
-        session: session.to_owned(),
-    };
-    timeout(PATIENCE, core.request(asked))
-        .await
-        .expect("an answer")
-}
-
-fn code_of(response: &Response) -> Option<ErrorCode> {
-    match response {
-        Response::Error { code, .. } => Some(*code),
-        _ => None,
-    }
-}
+include!("support/past_sessions.rs");
 
 // Fails if `State::agent_sessions` in `src/core/past_sessions.rs` asks
 // another host than this machine where no profile is named, or if
@@ -435,11 +181,13 @@ async fn an_oversized_or_broken_file_costs_only_what_it_would_have_said() {
     core.stop().await;
 }
 
-// Fails if `State::agent_sessions` hands `true` for `with_content` whoever
-// asks (drop `!stamp.is_client()`): the directory and the prompt out of a
-// session file would reach a client of the control interface.
+// Fails if `Asking::told` in `src/core/past_sessions.rs` tells a client
+// anything where the record of the isolated panes cannot be read (drop
+// `sessions.clear()`): this core has no vault, so nothing can be told of
+// which sessions ran isolated, and nothing is guessed. With a vault:
+// `tests/isolated_panes.rs`.
 #[tokio::test]
-async fn a_client_is_told_nothing_out_of_a_session_file() {
+async fn without_a_vault_a_client_is_told_no_session_and_the_user_every_one() {
     let home = tempfile::tempdir().unwrap();
     write_session(
         home.path(),
@@ -455,18 +203,37 @@ async fn a_client_is_told_nothing_out_of_a_session_file() {
         .await;
 
     let Response::AgentSessions {
-        readable, sessions, ..
+        readable,
+        sessions,
+        more,
+        marks_unknown,
+        ..
     } = &answer
     else {
         panic!("no list: {answer:?}");
     };
-    assert!(*readable);
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].session, ID);
-    assert_eq!(sessions[0].directory, None);
-    assert_eq!(sessions[0].last_prompt, None);
-    // Nor does printing the user's own answer show what was typed.
+    assert!(*readable && *marks_unknown);
+    assert!(sessions.is_empty(), "{sessions:?}");
+    // That there is something it is not told of, it may know; not what.
+    assert_eq!(*more, 1);
+    // The user's own list is whole, says that the marks are not known, and
+    // shows the line that would run. Printing it shows nothing typed.
     let own = core.request(Request::AgentSessions { profile: None }).await;
+    let Response::AgentSessions {
+        sessions,
+        marks_unknown,
+        ..
+    } = &own
+    else {
+        panic!("no list: {own:?}");
+    };
+    assert!(*marks_unknown);
+    assert_eq!(sessions.len(), 1);
+    assert!(!sessions[0].ran_isolated);
+    assert_eq!(
+        sessions[0].resume_line.as_ref().map(|line| line.as_str()),
+        Some(format!("cd '/home/u/proj' && claude --resume {ID}").as_str())
+    );
     assert!(!format!("{own:?}").contains("a secret prompt"));
     core.stop().await;
 }
@@ -533,10 +300,11 @@ async fn a_session_that_a_pane_shows_names_that_pane() {
 }
 
 // Fails if `State::type_resume` in `src/core/past_sessions.rs` types
-// anything but the line of `past_sessions::resume_line`, or sends Enter
-// after it (add `\r` to the bytes).
+// anything but the line of `past_sessions::resume_line`, or no longer
+// sends Enter after it (take `bytes.push(b'\r')` away): resuming takes up
+// the state that was left, so the line runs.
 #[tokio::test]
-async fn the_line_that_resumes_a_session_is_typed_and_not_sent() {
+async fn the_line_that_resumes_a_session_is_typed_and_sent() {
     let home = tempfile::tempdir().unwrap();
     write_session(
         home.path(),
@@ -547,17 +315,19 @@ async fn the_line_that_resumes_a_session_is_typed_and_not_sent() {
     );
     let host = Scripted::at(home.path());
     let core = core_on(&host);
-    let pane = open_pane(&core).await;
+    // A program that reads lines and writes each one back: what it writes
+    // is what was sent to it, whole and once.
+    let pane = open_pane_with(&core, "cat").await;
 
     let answer = type_resume(&core, pane, PROJECT, ID).await;
 
     assert_eq!(answer, Response::Done);
     let line = format!("cd '/home/u/proj' && claude --resume {ID}");
-    let screen = screen_shows(&core, pane, &line).await;
-    // The terminal shows what was typed, once, and the cursor stays behind
-    // it: no line break was typed.
-    assert_eq!(screen.matches("claude --resume").count(), 1, "{screen}");
-    assert_eq!(screen.trim_end(), line);
+    // Once as the terminal shows what was typed, once from the program
+    // that got the line when Enter came.
+    let twice = format!("{line}\n{line}");
+    let screen = screen_shows(&core, pane, &twice).await;
+    assert_eq!(screen.trim_end(), twice);
     core.stop().await;
 }
 
@@ -688,105 +458,5 @@ async fn the_shell_is_asked_once_more_right_before_the_line_is_typed() {
     assert!(!screen_of(&core, pane).await.contains("claude"));
     // Both looks were taken: the one that was queued is used up.
     assert!(host.shell_next.lock().unwrap().is_empty());
-    core.stop().await;
-}
-
-async fn isolate(core: &Core, pane: PaneId, isolated: bool) {
-    let told = core.request(Request::SealRecord { pane, isolated }).await;
-    assert_eq!(told, Response::Done);
-}
-
-// Fails if `State::type_resume` no longer looks at who asks
-// (`stamp.is_client()` taken out of `kept_from_asker`), or if the core no
-// longer notes an isolation it is told (`isolated_panes.note` in the arm of
-// `Request::SealRecord` in `src/core.rs`): finding RS-3.
-#[tokio::test]
-async fn for_a_client_nothing_is_typed_into_an_isolated_pane() {
-    let home = tempfile::tempdir().unwrap();
-    write_session(
-        home.path(),
-        PROJECT,
-        &format!("{ID}.jsonl"),
-        typed("/home/u/proj", "hello").as_bytes(),
-        100,
-    );
-    let host = Scripted::at(home.path());
-    let core = core_on(&host);
-    let pane = open_pane(&core).await;
-    let asked = || Request::TypeResume {
-        pane,
-        project: PROJECT.to_owned(),
-        session: ID.to_owned(),
-    };
-    isolate(&core, pane, true).await;
-
-    // The same answer as for a pane that is not there.
-    let answer = core.send_for_client(asked()).await;
-    assert_eq!(code_of(&answer), Some(ErrorCode::UnknownPane), "{answer:?}");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!screen_of(&core, pane).await.contains("claude"));
-
-    // Once the user has lifted the isolation, a client's request types.
-    isolate(&core, pane, false).await;
-    assert_eq!(core.send_for_client(asked()).await, Response::Done);
-    screen_shows(&core, pane, "claude --resume").await;
-    core.stop().await;
-}
-
-// Fails if `State::type_resume` loses the look right before the line is
-// sent (the second `kept_from_asker()`): a pane the user isolates while
-// the host is asked would get the line all the same (finding RS-3).
-#[tokio::test]
-async fn a_pane_isolated_while_the_host_is_asked_gets_no_line_from_a_client() {
-    let home = tempfile::tempdir().unwrap();
-    write_session(
-        home.path(),
-        PROJECT,
-        &format!("{ID}.jsonl"),
-        typed("/home/u/proj", "hello").as_bytes(),
-        100,
-    );
-    let host = Scripted::at(home.path());
-    *host.read_takes.lock().unwrap() = Duration::from_millis(1500);
-    let core = core_on(&host);
-    let pane = open_pane(&core).await;
-
-    let typing = core.send_for_client(Request::TypeResume {
-        pane,
-        project: PROJECT.to_owned(),
-        session: ID.to_owned(),
-    });
-    // The request is in the core and waits for the host; now the user
-    // isolates the pane.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    isolate(&core, pane, true).await;
-    let answer = timeout(PATIENCE, typing).await.expect("an answer");
-
-    assert_eq!(code_of(&answer), Some(ErrorCode::UnknownPane), "{answer:?}");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!screen_of(&core, pane).await.contains("claude"));
-    core.stop().await;
-}
-
-// Fails if the user's own request is held to what holds for a client
-// (`stamp.is_client()` taken out of `kept_from_asker`, the other way
-// round): the user resumes into a pane of their own, isolated or not.
-#[tokio::test]
-async fn the_users_own_resume_types_into_an_isolated_pane() {
-    let home = tempfile::tempdir().unwrap();
-    write_session(
-        home.path(),
-        PROJECT,
-        &format!("{ID}.jsonl"),
-        typed("/home/u/proj", "hello").as_bytes(),
-        100,
-    );
-    let host = Scripted::at(home.path());
-    let core = core_on(&host);
-    let pane = open_pane(&core).await;
-    isolate(&core, pane, true).await;
-
-    assert_eq!(type_resume(&core, pane, PROJECT, ID).await, Response::Done);
-    screen_shows(&core, pane, "claude --resume").await;
     core.stop().await;
 }

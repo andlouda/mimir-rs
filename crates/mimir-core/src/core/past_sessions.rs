@@ -8,16 +8,15 @@
 //! sessions the panes show right now, and that a line is typed only into a
 //! shell that waits at its prompt as its host can prove.
 
-use std::collections::HashSet;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
-use mimir_agents::project_directory_name;
-use mimir_proto::{ErrorCode, PaneId, Request, Response};
+use mimir_proto::{ErrorCode, PaneId, PastSession, Request, Response};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
+use super::isolated::{Circle, IsolatedPanes};
 use super::{error, stopped, unknown, Envelope, State};
 use crate::agent;
 use crate::host::{Host, HostError};
@@ -32,37 +31,6 @@ const CANNOT_TELL: &str =
 /// What is said where the shell does not wait, or not yet.
 const DOES_NOT_WAIT: &str = "the shell of the pane does not wait at its prompt: nothing was typed";
 
-/// The panes the core knows as isolated: the window tells it every
-/// isolation and every end of one (`Request::SealRecord`,
-/// `Request::KeepIsolation`), and a pane that begins isolated because its
-/// session was is known to the core itself. Shared with the work that left
-/// the core to ask a host, so that it can look once more right before it
-/// types (finding RS-3 of the review of the earlier sessions): the user may
-/// isolate a pane while a host is asked.
-///
-/// Who reaches a pane stays the gate's to decide. This is the core's own
-/// second look for the one thing it types itself for a client.
-#[derive(Clone, Default)]
-pub(super) struct IsolatedPanes(Arc<Mutex<HashSet<PaneId>>>);
-
-impl IsolatedPanes {
-    /// Notes that a pane is isolated, or that it is not any more (also
-    /// when it goes).
-    pub(super) fn note(&self, pane: PaneId, isolated: bool) {
-        let mut panes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if isolated {
-            panes.insert(pane);
-        } else {
-            panes.remove(&pane);
-        }
-    }
-
-    fn holds(&self, pane: PaneId) -> bool {
-        let panes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        panes.contains(&pane)
-    }
-}
-
 /// How long everything may take that one request to type the line asks of
 /// a host: whether the shell waits, the session file, whether the shell
 /// still waits. Each of them has a time of its own, and together they
@@ -71,6 +39,11 @@ impl IsolatedPanes {
 const TYPE_PATIENCE: Duration = Duration::from_secs(15);
 /// What is said where the host did not answer within that time.
 const TOO_LATE: &str = "the host did not answer in time: nothing was typed";
+
+/// What a client is told for a session it may not resume: one sentence
+/// for a session that is not there, one that ran isolated, one of the
+/// circle of an isolated pane and every session while the vault is locked.
+const NOT_FOR_A_CLIENT: &str = "there is no such session for a client to resume on this host";
 
 /// The host whose sessions are asked for.
 enum Asked {
@@ -90,18 +63,94 @@ fn not_connected() -> Response {
         readable: false,
         sessions: Vec::new(),
         more: 0,
+        marks_unknown: false,
+    }
+}
+
+/// Who asks for the sessions of a machine, and what the core knows of the
+/// isolated panes there at that moment.
+struct Asking {
+    /// The id of the profile of the machine; `None` for this one.
+    profile: Option<String>,
+    /// The sessions the panes there show right now.
+    shown: Vec<Shown>,
+    /// A client of the control interface asks.
+    for_client: bool,
+    /// What is kept from a client beyond what the record marks.
+    circles: Vec<Circle>,
+    isolated: IsolatedPanes,
+}
+
+impl Asking {
+    /// What is known of the sessions that ran isolated, read from the
+    /// vault away from the runtime. `None` where nothing can be told.
+    async fn known(&self) -> Option<crate::isolated_panes::Known> {
+        let records = Arc::clone(&self.isolated.records);
+        let read = tokio::task::spawn_blocking(move || records.known());
+        read.await.ok()?.ok()
+    }
+
+    /// The list as the asker may have it (`docs/SPEC.md`, "Vermerk: lief
+    /// isoliert"). The window is told every session, each with whether it
+    /// ran isolated, as far as that can be told. A client is told none
+    /// that the record marks and none that lies in a circle of an isolated
+    /// pane, and nothing at all where the record cannot be read: without
+    /// the key of the vault there is no way to tell, and nothing is
+    /// guessed. How many were left out is added to `more`, so that it is
+    /// not 0 where something is kept back.
+    async fn told(&self, listed: past_sessions::Listed) -> Response {
+        let known = self.known().await;
+        let profile = self.profile.as_deref();
+        let marked = |session: &PastSession| {
+            known
+                .as_ref()
+                .is_some_and(|known| known.marks(profile, &session.project, &session.session))
+        };
+        let mut sessions = listed.sessions;
+        let mut more = listed.more;
+        if self.for_client {
+            let all = sessions.len();
+            if known.is_none() {
+                sessions.clear();
+            }
+            sessions.retain(|session| {
+                !marked(session) && !self.circles.iter().any(|circle| circle.holds(session))
+            });
+            let left_out = u32::try_from(all - sessions.len()).unwrap_or(u32::MAX);
+            more = more.saturating_add(left_out);
+        } else {
+            for session in &mut sessions {
+                session.ran_isolated = marked(session);
+            }
+        }
+        Response::AgentSessions {
+            connected: true,
+            readable: listed.readable,
+            sessions,
+            more,
+            marks_unknown: known.is_none(),
+        }
+    }
+
+    /// Whether a client may resume this session on this machine: it is in
+    /// the list a client is told.
+    async fn lets_resume(&self, host: &dyn Host, project: &str, session: &str) -> bool {
+        let Ok(listed) = past_sessions::list(host, &self.shown, false).await else {
+            return false;
+        };
+        match self.told(listed).await {
+            Response::AgentSessions { sessions, .. } => sessions
+                .iter()
+                .any(|told| told.project == project && told.session == session),
+            _ => false,
+        }
     }
 }
 
 /// The answer of a host that could be asked.
-async fn listed(host: &dyn Host, shown: &[Shown], with_content: bool) -> Response {
-    match past_sessions::list(host, shown, with_content).await {
-        Ok(listed) => Response::AgentSessions {
-            connected: true,
-            readable: listed.readable,
-            sessions: listed.sessions,
-            more: listed.more,
-        },
+async fn listed(host: &dyn Host, asking: &Asking) -> Response {
+    match past_sessions::list(host, &asking.shown, !asking.for_client).await {
+        Ok(listed) => asking.told(listed).await,
         Err(HostError::NotConnected) => not_connected(),
         // Fixed words: what a host said while it failed is not passed on.
         Err(_) => error(
@@ -129,15 +178,14 @@ impl State {
                 None => Asked::Nowhere,
             },
         };
-        let shown = self.shown_sessions(profile.as_deref());
-        let with_content = !stamp.is_client();
+        let asking = self.asking(profile, stamp.is_client());
         tokio::spawn(async move {
             let response = match asked {
-                Asked::Here(host) => listed(host.as_ref(), &shown, with_content).await,
+                Asked::Here(host) => listed(host.as_ref(), &asking).await,
                 // Only over the connection that stands: nobody is asked
                 // for a password because a list was opened.
                 Asked::There(host) if host.connected().await => {
-                    listed(&*host, &shown, with_content).await
+                    listed(&*host, &asking).await
                 }
                 Asked::There(_) | Asked::Nowhere => not_connected(),
             };
@@ -145,48 +193,34 @@ impl State {
         });
     }
 
-    /// The sessions that the panes on one host show right now: for each
-    /// pane the file its agent writes into, as the core knows it for the
-    /// agent panel. A hook of the agent names the file itself; without one
-    /// it is the file the last round over the agents read, the newest of
-    /// the directory the agent works in. `profile` is the id of the
-    /// profile of the host, `None` for this machine.
+    /// What the core knows right now for whoever asks for the sessions of
+    /// a machine.
+    fn asking(&self, profile: Option<String>, for_client: bool) -> Asking {
+        Asking {
+            shown: self.shown_sessions(profile.as_deref()),
+            circles: self.circles(profile.as_deref()),
+            for_client,
+            isolated: self.isolated_panes.clone(),
+            profile,
+        }
+    }
+
+    /// The sessions that the panes on one host show right now
+    /// ([`State::shown_in`]). `profile` is the id of the profile of the
+    /// host, `None` for this machine.
     fn shown_sessions(&self, profile: Option<&str>) -> Vec<Shown> {
         let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
         panes.sort_unstable();
         panes
             .into_iter()
             .filter(|pane| self.pane_hosts.get(pane).map(|host| host.profile_id()) == profile)
-            .filter_map(|pane| {
-                let hooked = self
-                    .hook_states
-                    .get(&pane)
-                    .and_then(|state| state.transcript.as_ref())
-                    .and_then(|file| match file.names() {
-                        // `~/.claude/projects/<project>/<file>`.
-                        [_, _, project, file] => Some((Some(project.clone()), file.clone())),
-                        _ => None,
-                    });
-                let (project, file) = hooked.or_else(|| {
-                    let read = self.agent_states.get(&pane)?;
-                    let project = self
-                        .last_agents
-                        .get(&pane)
-                        .and_then(|agent| agent.directory.as_deref())
-                        .map(project_directory_name);
-                    Some((project, read.stamp.file.clone()))
-                })?;
-                Some(Shown {
-                    pane,
-                    project,
-                    file,
-                })
-            })
+            .filter_map(|pane| self.shown_in(pane))
             .collect()
     }
 
     /// Answers [`Request::TypeResume`]: types the line that resumes a
-    /// session into the pane, without Enter.
+    /// session into the pane and sends it with Enter (the owner's word of
+    /// 24 December 2026: resuming takes up the state that was left).
     ///
     /// The order matters. The shell has to wait at its prompt before
     /// anything else is asked: while `ssh` in the pane still asks for a
@@ -199,6 +233,9 @@ impl State {
     /// the core knows as isolated: such a pane is answered like one that
     /// is not there, when the request comes in and once more right before
     /// the line is sent, because the user may have isolated it meanwhile.
+    /// And for a client only a session it is told of is resumed: none
+    /// that ran isolated, none of the circle of an isolated pane, and none
+    /// at all while the record of the isolated panes cannot be read.
     pub(super) fn type_resume(
         &self,
         pane: PaneId,
@@ -209,6 +246,8 @@ impl State {
     ) {
         let isolated = self.isolated_panes.clone();
         let kept_from_asker = move || stamp.is_client() && isolated.holds(pane);
+        let profile = self.pane_hosts.get(&pane).map(|host| host.profile_id().to_owned());
+        let asking = self.asking(profile, stamp.is_client());
         if !self.panes.contains_key(&pane) || kept_from_asker() {
             let _ = reply.send(unknown(pane));
             return;
@@ -224,8 +263,11 @@ impl State {
         tokio::spawn(async move {
             // Everything that is asked of the host before the line is
             // typed, within one time.
-            let asking = async {
+            let asked = async {
                 waits(host.as_ref(), root.clone()).await?;
+                if asking.for_client && !asking.lets_resume(host.as_ref(), &project, &session).await {
+                    return Err(error(ErrorCode::Invalid, NOT_FOR_A_CLIENT));
+                }
                 let line = past_sessions::resume_line(host.as_ref(), &project, &session)
                     .await
                     .map_err(|none| match none {
@@ -235,7 +277,7 @@ impl State {
                 waits(host.as_ref(), root).await?;
                 Ok(line)
             };
-            let line = match asked_in_time(asking).await {
+            let line = match asked_in_time(asked).await {
                 Ok(line) => line,
                 Err(refused) => {
                     let _ = reply.send(refused);
@@ -251,10 +293,10 @@ impl State {
                 return;
             };
             let (typed, done) = oneshot::channel();
-            let input = Request::Input {
-                pane,
-                bytes: line.into_bytes(),
-            };
+            // The line and Enter, in one piece.
+            let mut bytes = line.into_bytes();
+            bytes.push(b'\r');
+            let input = Request::Input { pane, bytes };
             // The user's choice types it: one piece nobody typed key by
             // key. If the pane has no room for it, nothing of it is left
             // there, and the answer says so.
@@ -328,18 +370,5 @@ mod tests {
         assert_eq!(asked_in_time(async { Ok(7) }).await, Ok(7));
         let refused = error(ErrorCode::Invalid, "no");
         assert_eq!(asked_in_time(async { Err::<u8, _>(refused.clone()) }).await, Err(refused));
-    }
-
-    // Fails if `IsolatedPanes::note` no longer forgets a pane whose
-    // isolation ended (finding RS-3).
-    #[test]
-    fn an_isolation_is_noted_until_it_ends() {
-        let panes = IsolatedPanes::default();
-        let shared = panes.clone();
-        assert!(!panes.holds(PaneId(3)));
-        panes.note(PaneId(3), true);
-        assert!(shared.holds(PaneId(3)) && !shared.holds(PaneId(4)));
-        shared.note(PaneId(3), false);
-        assert!(!panes.holds(PaneId(3)));
     }
 }

@@ -174,6 +174,8 @@ fn newest(files: Vec<FileBelow>, shown: &[Shown]) -> (Vec<PastSession>, u32) {
                 directory: None,
                 last_prompt: None,
                 pane,
+                resume_line: None,
+                ran_isolated: false,
             })
         })
         .collect();
@@ -207,6 +209,12 @@ async fn read_ends(host: &dyn Host, sessions: &mut [PastSession]) {
             Ok(Err(_)) => continue,
         };
         let told = summary(&end, &session.project);
+        // The line the user reads before choosing: what would be typed.
+        let line = told
+            .directory
+            .as_deref()
+            .and_then(|directory| line_for(directory, &session.session));
+        session.resume_line = line.map(Said::new);
         session.directory = told.directory;
         session.last_prompt = told.last_prompt.map(Said::new);
     }
@@ -283,21 +291,27 @@ pub(crate) async fn resume_line(
             "the directory of the session is not there any more",
         ));
     }
-    let Ok(word) = quoted(&directory) else {
-        return Err(NoLine::Never(
-            "the session names no directory that Mimir starts it in",
-        ));
-    };
+    line_for(&directory, session).ok_or(NoLine::Never(
+        "the session names no directory that Mimir starts it in",
+    ))
+}
+
+/// The line itself, from a directory and an id that were checked each by
+/// its own rule: `cd '<directory>' && claude --resume <id>`, and nothing
+/// else. The one place that writes it, for what is typed and for what the
+/// page shows the user before (`PastSession::resume_line`), so that the
+/// two cannot differ. No word of it ever comes from a session file but
+/// the directory: no switch, no mode, no model; Claude Code itself
+/// restores what belongs to the session.
+///
+/// `None` if the id has not the form of one, or the whole has a control
+/// character in it, which would be a key: Enter, or what steers a
+/// terminal.
+pub(crate) fn line_for(directory: &str, session: &str) -> Option<String> {
+    session_file_name(session)?;
+    let word = quoted(directory).ok()?;
     let line = format!("cd {word} && claude --resume {session}");
-    // The parts were checked each by its own rule. The whole is looked at
-    // once more, because a control character in it would be a key: Enter,
-    // or what steers a terminal.
-    if line.chars().any(char::is_control) {
-        return Err(NoLine::Never(
-            "the session names no directory that Mimir starts it in",
-        ));
-    }
-    Ok(line)
+    (!line.chars().any(char::is_control)).then_some(line)
 }
 
 #[cfg(test)]

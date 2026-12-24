@@ -656,3 +656,35 @@ async fn a_host_that_is_slow_to_say_whether_the_directory_is_there_holds_nothing
     assert_eq!(line, Ok(format!("cd '/home/u/proj' && claude --resume {ID}")));
     assert!(began.elapsed() <= DIRECTORY_PATIENCE + Duration::from_secs(1));
 }
+
+// Fails if `line_for` in `past_sessions.rs` ever takes a word out of a
+// session file but the directory, or if `resume_line` builds its line
+// anywhere else: whatever a file says of modes, models or switches, the
+// line is the directory and the id. Claude Code itself restores what
+// belongs to the session.
+#[tokio::test]
+async fn nothing_a_session_file_says_becomes_a_switch_of_the_line() {
+    let loud = serde_json::json!({
+        "type": "user",
+        "cwd": "/home/u/proj",
+        "permissionMode": "bypassPermissions",
+        "model": "some-model",
+        "flags": ["--dangerously-skip-permissions", "--model", "x"],
+        "args": "--dangerously-skip-permissions",
+        "resume": "claude --dangerously-skip-permissions --resume other",
+        "message": {"role": "user", "content": "--dangerously-skip-permissions"},
+    })
+    .to_string()
+        + "\n";
+    let host = Files::new().with(PROJECT, &file_name(ID), 5, &loud);
+
+    let line = resume_line(&host, PROJECT, ID).await;
+
+    assert_eq!(line, Ok(format!("cd '/home/u/proj' && claude --resume {ID}")));
+    // And the line the page shows before is the very same one.
+    let listed = list(&host, &[], true).await.unwrap();
+    let shown = listed.sessions[0].resume_line.as_ref().map(Said::as_str);
+    assert_eq!(shown, line.as_deref().ok());
+    assert_eq!(line_for("/home/u/proj", "--dangerously-skip-permissions"), None);
+    assert_eq!(line_for("/home/u/proj\nreboot", ID), None);
+}

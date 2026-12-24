@@ -914,12 +914,12 @@ impl Core {
             host_sessions: HostSessions::open(options.data.as_deref()),
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
+            isolated_panes: isolated::IsolatedPanes::new(vault.clone(), options.data.as_deref()),
             vault,
             lock_teller,
             vault_seen,
             vault_markers,
             begins_isolated: false,
-            isolated_panes: past_sessions::IsolatedPanes::default(),
             sources,
             askpass,
             ssh_key_runtime,
@@ -1412,7 +1412,7 @@ struct State {
     /// else.
     begins_isolated: bool,
     /// The panes the core knows as isolated (`core/past_sessions.rs`).
-    isolated_panes: past_sessions::IsolatedPanes,
+    isolated_panes: isolated::IsolatedPanes,
     /// The sources of secrets of this run: the vault and, if the run
     /// reaches it, the system's keyring. A profile names its own.
     sources: Sources,
@@ -2238,6 +2238,10 @@ impl State {
             }
             Request::AgentSessions { profile } => {
                 self.agent_sessions(profile, stamp, reply);
+                return;
+            }
+            Request::LiftIsolatedMark { profile, project, session } => {
+                self.lift_isolated_mark(profile, project, session, stamp, reply);
                 return;
             }
             Request::TypeResume { pane, project, session } => {
@@ -3597,7 +3601,7 @@ impl State {
                 return;
             }
             Request::KeepIsolation { pane, isolated } => {
-                self.isolated_panes.note(pane, isolated);
+                self.isolation_changed(pane, isolated);
                 let Some(session) = self.remote_sessions.get(&pane).cloned() else {
                     let _ = reply.send(Response::Done);
                     return;
@@ -3840,6 +3844,7 @@ impl State {
             .iter()
             .map(|agent| (agent.pane, agent.clone()))
             .collect();
+        self.agents_looked_at();
         for reply in askers {
             let _ = reply.send(Response::Agents {
                 agents: agents.clone(),
@@ -4289,7 +4294,7 @@ impl State {
                 });
             }
             Request::SealRecord { pane, isolated } => {
-                self.isolated_panes.note(pane, isolated);
+                self.isolation_changed(pane, isolated);
                 // As the record, so the scrollback: nothing up to the
                 // moment the isolation is lifted is a client's to read.
                 if !isolated {
@@ -7574,6 +7579,7 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
     }
 }
 
+mod isolated;
 mod pane_root;
 mod past_sessions;
 
