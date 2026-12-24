@@ -176,7 +176,7 @@ fn the_program_started_without_a_display_ends_at_once_and_takes_nothing() {
         let wanted = mimir_ui::text("cli.no_display", locale);
         assert_eq!(said.trim_end(), format!("mimir: {wanted}"), "{locale}");
         // Nothing was taken or left: both directories are as they were.
-        for directory in [&home, &RUNTIME] {
+        for directory in [&home, &runtime] {
             let left: Vec<_> = std::fs::read_dir(directory).unwrap().collect();
             assert!(left.is_empty(), "{locale}: {left:?}");
         }
