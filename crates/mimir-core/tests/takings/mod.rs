@@ -121,6 +121,20 @@ impl Setup {
 
     /// A gate as a start of Mimir makes it, with pane 1 back in its session.
     pub fn start(&self) -> Gate {
+        let gate = self.start_without_session();
+        gate.set_pane_session(
+            1,
+            PaneSession {
+                profile: None,
+                session: SESSION.to_owned(),
+                created: MADE,
+            },
+        );
+        gate
+    }
+
+    /// The same before the window knows which session pane 1 shows.
+    fn start_without_session(&self) -> Gate {
         let gate = Gate::with_clock(Arc::new(Window), self.log.clone(), || 1_000_000);
         gate.set_settings(AccessSettings {
             enabled: true,
@@ -133,14 +147,6 @@ impl Setup {
         });
         gate.use_seals(self.seals.clone());
         gate.use_store(self.store.clone(), self.directory.path().to_owned());
-        gate.set_pane_session(
-            1,
-            PaneSession {
-                profile: None,
-                session: SESSION.to_owned(),
-                created: MADE,
-            },
-        );
         gate
     }
 
@@ -148,6 +154,12 @@ impl Setup {
     pub fn restart(&mut self) -> Gate {
         self.seals = Self::seals_of(self.vault, &self.place, &self.store);
         self.start()
+    }
+
+    /// A restart, before the window knows which session pane 1 shows.
+    pub fn restart_without_session(&mut self) -> Gate {
+        self.seals = Self::seals_of(self.vault, &self.place, &self.store);
+        self.start_without_session()
     }
 
     /// The vault locks, where the case is one with a locked vault.

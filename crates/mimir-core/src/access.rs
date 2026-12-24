@@ -2704,7 +2704,7 @@ impl Gate {
             {
                 self.state().simple.remove(&pane);
             }
-            self.settle_pane_sets(pane, &session, &store, seen);
+            self.settle_pane_sets(pane, &session, &store, isolated, seen);
         }
         self.ring();
     }

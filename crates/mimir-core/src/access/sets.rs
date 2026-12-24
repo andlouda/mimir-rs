@@ -707,11 +707,38 @@ impl Gate {
         pane: u64,
         session: &PaneSession,
         store: &Store,
+        isolated: bool,
         seen: u64,
     ) {
         self.end_pane_sets(store, |_, value| {
             value.names(session.profile.as_deref(), &session.session) && !value.is_for(session)
         });
+        // The pane is isolated: nothing that was allowed for it stays, as
+        // with the switch of simple commands, also where it was isolated
+        // before its session was known. An empty choice, so that the sets of
+        // its profile do not come back with the end of the isolation
+        // (finding L2 of the review of 24 December 2026 of what had landed).
+        if isolated {
+            self.state().own_sets.remove(&pane);
+            let mut empty = false;
+            let mut chosen = false;
+            for read in Reading::Unsealed
+                .entries(store, PANE_SETS_KIND)
+                .unwrap_or_default()
+            {
+                if let Some(value) = read.shown_as::<PaneSetsValue>() {
+                    if value.is_for(session) {
+                        empty |= value.sets.is_empty();
+                        chosen |= !value.sets.is_empty();
+                    }
+                }
+            }
+            // On this machine nothing is on without a choice.
+            if chosen || (!empty && session.profile.is_some()) {
+                let _ = self.write_pane_sets(store, session, &BTreeSet::new(), None);
+            }
+            return;
+        }
         let early = {
             let state = self.state();
             state.own_sets.get(&pane).map(|chosen| {

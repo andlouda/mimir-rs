@@ -64,3 +64,40 @@ fn a_planted_choice_names_what_it_switches_on_and_the_yes_is_in_the_log() {
         assert_eq!(setup.live(SET_KIND).len(), 1);
     }
 }
+
+/// Finding L2: a pane that was isolated before its session was known kept
+/// the sets of its profile, or a choice that stood from before, for the
+/// moment the isolation ends. Isolating takes them away for good, as it does
+/// with the switch of simple commands.
+///
+/// Fails if `Gate::settle_pane_sets` does not ask whether the pane is
+/// isolated.
+#[test]
+fn an_isolation_that_came_before_the_session_takes_the_sets_away_all_the_same() {
+    use mimir_core::access::{PaneSession, UserChange};
+
+    for vault in [Vault::Open, Vault::Absent] {
+        let mut setup = Setup::new(vault);
+        let gate = setup.start();
+        let set = gate.add_set("deploy").expect("a set");
+        assert!(gate.add_set_rule(&set, &words("git diff")));
+        assert!(gate.set_pane_set(1, &set, true));
+        drop(gate);
+
+        // The pane comes back isolated in the next run, before the window
+        // knows its session.
+        let gate = setup.restart_without_session();
+        let isolated = |isolated| UserChange::Isolated { pane: 1, isolated };
+        let _ = gate.finish(gate.begin(isolated(true)));
+        gate.set_pane_session(
+            1,
+            PaneSession {
+                profile: None,
+                session: SESSION.to_owned(),
+                created: MADE,
+            },
+        );
+        let _ = gate.finish(gate.begin(isolated(false)));
+        assert!(!set_is_on(&gate, 1, &set), "{vault:?}: it came back");
+    }
+}
