@@ -88,6 +88,8 @@ use mimir_proto::control::{
 use mimir_proto::{AgentKind, AgentState, WaitsFor, FORWARD_LOWEST_LOCAL_PORT, MAX_FORWARD_HOST};
 use serde_json::{json, Map, Value};
 
+mod past_sessions;
+
 // ---------------------------------------------------------------------------
 // What this adapter takes from the Model Context Protocol. Revision
 // 2026-07-28 is newer than the knowledge this code was written from, so the
@@ -1154,7 +1156,9 @@ where
             | ServerMessage::Record { id: answered, .. }
             | ServerMessage::Access { id: answered, .. }
             | ServerMessage::PaneRights { id: answered, .. }
-            | ServerMessage::Forwards { id: answered, .. } => *answered == id,
+            | ServerMessage::Forwards { id: answered, .. }
+            | ServerMessage::AgentSessions { id: answered, .. }
+            | ServerMessage::Resumed { id: answered, .. } => *answered == id,
             ServerMessage::Refused { id: answered, .. } => {
                 answered.is_none_or(|answered| answered == id)
             }
@@ -1338,7 +1342,8 @@ fn with_message(sentence: &str, message: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// The argument `name` of a tool that opens a pane: the same words for
-/// `open_pane`, `connect_profile` and `open_host_session`.
+/// `open_pane`, `connect_profile`, `open_host_session` and
+/// `resume_agent_session`.
 fn new_pane_name() -> Value {
     json!({
         "type": "string",
@@ -1350,7 +1355,7 @@ fn new_pane_name() -> Value {
 /// One call of every tool, in the order of `Tool::NAMES`; the arguments do
 /// not matter. What is said about a tool is said by matching on it, so a
 /// new tool does not compile until it is described.
-fn samples() -> [Tool; 49] {
+fn samples() -> [Tool; 51] {
     [
         Tool::ListPanes {},
         Tool::ReadPane {
@@ -1485,6 +1490,15 @@ fn samples() -> [Tool; 49] {
             side: PaneSide::Right,
         },
         Tool::ListPaneRights {},
+        Tool::ListAgentSessions {
+            profile: String::new(),
+        },
+        Tool::ResumeAgentSession {
+            profile: String::new(),
+            project: String::new(),
+            session: String::new(),
+            name: None,
+        },
     ]
 }
 
@@ -1519,6 +1533,8 @@ fn tools() -> Vec<Value> {
                             | Tool::ReadAgent { .. }
                             | Tool::OpenReference { .. }
                             | Tool::OpenLink { .. }
+                            | Tool::ListAgentSessions { .. }
+                            | Tool::ResumeAgentSession { .. }
                     ),
                 },
             })
@@ -1571,12 +1587,14 @@ fn title(tool: &Tool) -> &'static str {
         Tool::RemoveForward { .. } => "End a port forward",
         Tool::ShowSidebar {} => "Show the sidebar",
         Tool::HideSidebar {} => "Hide the sidebar",
-        Tool::ShowPage { .. } => "Show the settings, the SSH profiles or the log",
+        Tool::ShowPage { .. } => "Show the settings, the SSH profiles, the log or the sessions",
         Tool::FoldGroup { .. } => "Fold or unfold a group of the sidebar",
         Tool::ResizeSplit { .. } => "Move the border of a pane",
         Tool::SetWidth { .. } => "Set the width of the sidebar or the agent panel",
         Tool::MovePane { .. } => "Move a pane beside another one",
         Tool::ListPaneRights {} => "Tell what a client may do in each pane",
+        Tool::ListAgentSessions { .. } => "List the earlier sessions of Claude Code on a host",
+        Tool::ResumeAgentSession { .. } => "Resume an earlier session of Claude Code in a pane",
     }
 }
 
@@ -1840,9 +1858,10 @@ fn description(tool: &Tool) -> String {
         }
         Tool::ShowPage { .. } => {
             "Brings out one of Mimir's pages in the place of the panes, for the user to look \
-             at: settings, ssh (the SSH profiles) or log (the audit log); the keyboard stays \
-             where it is, and a page the user has open stays until they leave it; this one \
-             comes then. It returns nothing of the page"
+             at: settings, ssh (the SSH profiles), log (the audit log) or sessions (the \
+             earlier sessions of Claude Code); the keyboard stays where it is, and a page \
+             the user has open stays until they leave it; this one comes then. It returns \
+             nothing of the page"
         }
         Tool::FoldGroup { .. } => {
             "Folds a group of Mimir's sidebar away (folded true) or unfolds it (folded false): \
@@ -1873,6 +1892,8 @@ fn description(tool: &Tool) -> String {
              list_panes. The switches of the levels hold for every pane: current_access says \
              them. It switches nothing: only the user does, in Mimir's window"
         }
+        Tool::ListAgentSessions { .. } => past_sessions::LISTS,
+        Tool::ResumeAgentSession { .. } => past_sessions::RESUMES,
     };
     let confirmed = " The user confirms each such action in Mimir's window.";
     let beyond = " What the program in the pane then does, on this machine or on another, is \
@@ -1905,7 +1926,8 @@ fn description(tool: &Tool) -> String {
         | Tool::EndHostSession { .. }
         | Tool::NamePane { .. }
         | Tool::RenameFolder { .. }
-        | Tool::AddForward { .. } => confirmed.to_owned(),
+        | Tool::AddForward { .. }
+        | Tool::ResumeAgentSession { .. } => confirmed.to_owned(),
         _ => String::new(),
     };
     format!("{does}; it needs {}.{more}", level_words(tool.level()))
@@ -1926,6 +1948,7 @@ fn hints(tool: &Tool) -> (bool, bool, bool) {
         | Tool::ReadRecord { .. }
         | Tool::CurrentAccess {}
         | Tool::ListPaneRights {}
+        | Tool::ListAgentSessions { .. }
         | Tool::ListForwards {} => (true, false, true),
         // Showing what is shown already changes nothing.
         Tool::ShowInbox {}
@@ -1941,6 +1964,9 @@ fn hints(tool: &Tool) -> (bool, bool, bool) {
         Tool::OpenHostSession { .. } => (false, false, true),
         // A session that is ended stays ended.
         Tool::EndHostSession { .. } => (false, true, true),
+        // Each call opens another pane and types the command once more,
+        // until a pane shows the session.
+        Tool::ResumeAgentSession { .. } => (false, false, false),
         // Each call opens another pane and logs in once more where the
         // connection is not shared.
         Tool::ConnectProfile { .. } => (false, false, false),
@@ -2157,7 +2183,8 @@ fn input_schema(tool: &Tool) -> Value {
                 "page": {
                     "type": "string",
                     "enum": Page::ALL.map(Page::word),
-                    "description": "settings, ssh (the SSH profiles) or log (the audit log).",
+                    "description": "settings, ssh (the SSH profiles), log (the audit log) or \
+                        sessions (the earlier sessions of Claude Code).",
                 },
             }),
             &["page"],
@@ -2301,9 +2328,10 @@ fn input_schema(tool: &Tool) -> Value {
             }),
             &["url"],
         ),
-        Tool::ListHostSessions { .. } => {
+        Tool::ListHostSessions { .. } | Tool::ListAgentSessions { .. } => {
             object_schema(json!({"profile": session_profile_schema()}), &["profile"])
         }
+        Tool::ResumeAgentSession { .. } => past_sessions::resume_input(),
         Tool::OpenHostSession { .. } => object_schema(
             json!({
                 "profile": session_profile_schema(),
@@ -2782,6 +2810,8 @@ fn output_schema(tool: &Tool) -> Value {
             }),
             &["connected", "sessions", "note"],
         ),
+        Tool::ListAgentSessions { .. } => past_sessions::list_output(),
+        Tool::ResumeAgentSession { .. } => past_sessions::resume_output(tool.name()),
         Tool::ListProfiles {} => {
             let info = object_schema(
                 json!({
@@ -3013,6 +3043,25 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
             let text = structured.to_string();
             Some((structured, text))
         }
+        (
+            Tool::ListAgentSessions { .. },
+            ServerMessage::AgentSessions {
+                connected,
+                readable,
+                sessions,
+                more,
+                ..
+            },
+        ) => Some(past_sessions::listed(connected, readable, &sessions, more)),
+        (
+            Tool::ResumeAgentSession { .. },
+            ServerMessage::Resumed {
+                pane,
+                typed,
+                was_open,
+                ..
+            },
+        ) => past_sessions::resumed(tool.name(), pane, typed, was_open),
         // Only of the pane that was waited on.
         (
             Tool::WaitFor { pane, .. },

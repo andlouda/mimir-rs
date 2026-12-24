@@ -266,6 +266,14 @@
 //! asked. Which session belonged to an isolated pane only the window
 //! knows; it answers for such a session as for one that is not there.
 //!
+//! # Earlier sessions of an agent
+//!
+//! `list_agent_sessions` (level 1) and `resume_agent_session` (level 4,
+//! asked every time with once and no, on a host and on this machine alike,
+//! and no developer mode lets it through) take a profile or
+//! [`THIS_MACHINE`]. What of them is kept from clients, and why, is said
+//! and decided in one place: `past_sessions`.
+//!
 //! # Arranging the window
 //!
 //! `show_sidebar`, `hide_sidebar`, `show_page`, `fold_group`,
@@ -352,9 +360,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
     AgentInfo, AgentSessionInfo, AgentStatus, Change, FolderInfo, Level, Levels, PaneInfo,
-    PaneRights, ProfileInfo, ReadWhat, RecordInfo, RefusalCode, ServerMessage, Tool, ToolAccess, WaitUntil, WaitingInfo,
-    MAX_AGENT_DIRECTORY, MAX_PART_WIDTH, MAX_READ_LINES, MAX_RECORD_ENTRIES, MAX_RESIZE_PERCENT,
-    MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
+    PaneRights, ProfileInfo, ReadWhat, RecordInfo, RefusalCode, ServerMessage, Tool, ToolAccess,
+    WaitUntil, WaitingInfo, MAX_AGENT_DIRECTORY, MAX_PART_WIDTH, MAX_READ_LINES,
+    MAX_RECORD_ENTRIES, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::hidden::is_hidden;
 use mimir_proto::{forward_problem, AgentState, PaneAgent, PortForward, FORWARD_DEFAULT_HOST};
@@ -378,6 +386,7 @@ mod at_click;
 mod hops;
 mod lowered;
 mod open_call;
+mod past_sessions;
 mod sets;
 mod taken_over;
 
@@ -772,7 +781,9 @@ pub fn asks_every_time(tool: &Tool) -> bool {
 
 /// Whether a tool reaches another machine. The tools for sessions count
 /// so also for a session on this machine ([`THIS_MACHINE`]): opening or
-/// ending one is asked every time all the same.
+/// ending one is asked every time all the same. So does resuming an
+/// earlier session of an agent, wherever it is: it brings what was said
+/// in it into a pane clients may read.
 pub fn reaches_machine(tool: &Tool) -> bool {
     matches!(
         tool,
@@ -780,6 +791,7 @@ pub fn reaches_machine(tool: &Tool) -> bool {
             | Tool::OpenHostSession { .. }
             | Tool::EndHostSession { .. }
             | Tool::AddForward { .. }
+            | Tool::ResumeAgentSession { .. }
     )
 }
 
@@ -787,7 +799,10 @@ pub fn reaches_machine(tool: &Tool) -> bool {
 fn opens_pane(tool: &Tool) -> bool {
     matches!(
         tool,
-        Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. }
+        Tool::OpenPane { .. }
+            | Tool::ConnectProfile { .. }
+            | Tool::OpenHostSession { .. }
+            | Tool::ResumeAgentSession { .. }
     )
 }
 
@@ -884,6 +899,7 @@ fn is_ruleable(name: &str) -> bool {
                 | "name_pane"
                 | "rename_folder"
                 | "add_forward"
+                | "resume_agent_session"
         )
 }
 
@@ -2058,7 +2074,8 @@ impl InPane {
 
 /// The agents of the panes as the window pushed them last, with their
 /// directories (never told to a client as such), and which panes are not
-/// on this machine. Only [`told_agents`] reads them.
+/// on this machine. Only [`told_agents`] reads them, and `past_sessions`
+/// for which earlier sessions are kept from clients.
 #[derive(Default)]
 struct Agents {
     agents: Vec<PaneAgent>,
@@ -4169,6 +4186,15 @@ impl Gate {
         let tool = with_clean_name(tool);
         record.named = names_at_creation(&tool);
 
+        // Step 4a: an earlier session that is not there, or that a client
+        // may not know of, is refused before anything is recorded as
+        // allowed or asked.
+        if let Err(refusal) = self.past_session_there(&tool).await {
+            self.note(&record, AuditOutcome::Refused(refusal.code))
+                .await;
+            return Err(refusal);
+        }
+
         // Step 4b: an address is made and judged before anything is
         // recorded as allowed or asked.
         let opening = if opens_address(&tool) {
@@ -4317,8 +4343,18 @@ impl Gate {
                 });
                 // Counted here and not by the call: a client that leaves
                 // while its panes open would otherwise open any number.
-                if let (Some(by), Ok(Carried::Opened { pane })) = (opener, &carried) {
-                    count_pane(&state, by, *pane);
+                let opened = match &carried {
+                    Ok(Carried::Opened { pane }) => Some(*pane),
+                    // A session a pane showed already opened none.
+                    Ok(Carried::Resumed {
+                        pane,
+                        was_open: false,
+                        ..
+                    }) => Some(*pane),
+                    _ => None,
+                };
+                if let (Some(by), Some(pane)) = (opener, opened) {
+                    count_pane(&state, by, pane);
                 }
                 carried
             }),
@@ -4430,7 +4466,9 @@ impl Gate {
             | Tool::OpenHostSession { profile, .. }
             | Tool::EndHostSession { profile, .. }
             | Tool::AddForward { profile, .. }
-            | Tool::RemoveForward { profile, .. } => profile,
+            | Tool::RemoveForward { profile, .. }
+            | Tool::ListAgentSessions { profile }
+            | Tool::ResumeAgentSession { profile, .. } => profile,
             _ => return Ok(()),
         };
         match self.standing(&self.seals().reading(), profile) {
@@ -4631,6 +4669,9 @@ impl Gate {
         // switched them off, isolated the pane or closed it while a
         // question stood or the remotes were looked up.
         self.check(&tool).await?;
+        // And the earlier session a call resumes: its pane may have been
+        // isolated since.
+        self.past_session_there(&tool).await?;
         if let Some((verdict, words, sets, isolations)) = answered {
             // Only now is a permission kept: one for a pane that was
             // isolated while the question stood would outlast the isolation.
@@ -4672,6 +4713,8 @@ impl Gate {
             Tool::ListFolders {} => Expected::Folders,
             Tool::CreateFolder { .. } => Expected::FolderCreated,
             Tool::ListForwards {} => Expected::Forwards,
+            Tool::ListAgentSessions { profile } => Expected::AgentSessions(profile.clone()),
+            Tool::ResumeAgentSession { .. } => Expected::Resumed,
             Tool::EndHostSession { .. } | Tool::AddForward { .. } | Tool::RemoveForward { .. } => {
                 Expected::Done
             }
@@ -4878,6 +4921,39 @@ impl Gate {
                     .collect();
                 Ok(ServerMessage::Forwards { id, forwards })
             }
+            // Only sessions named in the one form, and none that could be
+            // the session of a pane kept from clients: looked up after the
+            // window has answered.
+            (
+                Expected::AgentSessions(profile),
+                Carried::AgentSessions {
+                    connected,
+                    readable,
+                    sessions,
+                    more,
+                },
+            ) if past_sessions::sessions_fit(&sessions) => Ok(ServerMessage::AgentSessions {
+                id,
+                connected,
+                readable,
+                sessions: self.told_sessions(&profile, sessions),
+                more,
+            }),
+            // The pane of the session, unless it is kept from clients by
+            // now. A pane that was open already had nothing typed into it.
+            (
+                Expected::Resumed,
+                Carried::Resumed {
+                    pane,
+                    typed,
+                    was_open,
+                },
+            ) if !self.is_isolated(pane) && !(typed && was_open) => Ok(ServerMessage::Resumed {
+                id,
+                pane,
+                typed,
+                was_open,
+            }),
             // Anything else is not passed on, least of all the content of
             // another pane than the one that was asked for.
             _ => Err(fixed(RefusalCode::Busy, WRONG_ANSWER)),
@@ -6815,6 +6891,8 @@ impl Record {
                 | Tool::EndHostSession { profile, .. }
                 | Tool::AddForward { profile, .. }
                 | Tool::RemoveForward { profile, .. }
+                | Tool::ListAgentSessions { profile }
+                | Tool::ResumeAgentSession { profile, .. }
                     if is_profile_id(profile) =>
                 {
                     Some(profile.clone())
@@ -6875,6 +6953,10 @@ enum Expected {
     Record(u64),
     /// The port forwards.
     Forwards,
+    /// The earlier sessions of an agent on the host of this profile.
+    AgentSessions(String),
+    /// The pane of an earlier session that was resumed.
+    Resumed,
 }
 
 /// A refusal with one of the fixed sentences of this module.
@@ -7099,6 +7181,14 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
         {
             NO_SESSION_OF_PROFILE
         }
+        // An earlier session of an agent: its host, its project and its
+        // id, each in its one form, and a name a pane may have.
+        Tool::ListAgentSessions { .. } | Tool::ResumeAgentSession { .. } => {
+            match past_sessions::wrong_in(tool) {
+                Some(wrong) => wrong,
+                None => return Ok(()),
+            }
+        }
         Tool::FoldGroup {
             folder, host, pane, ..
         } => match (folder, host, pane) {
@@ -7216,6 +7306,17 @@ fn with_clean_name(tool: Tool) -> Tool {
             session,
             name: clean_new_name(name),
         },
+        Tool::ResumeAgentSession {
+            profile,
+            project,
+            session,
+            name,
+        } => Tool::ResumeAgentSession {
+            profile,
+            project,
+            session,
+            name: clean_new_name(name),
+        },
         other => other,
     }
 }
@@ -7227,13 +7328,14 @@ fn clean_new_name(name: Option<String>) -> Option<String> {
 
 /// Whether a call, as it will be carried out, gives the pane it opens a
 /// name. The one place that says which tools may do so: the audit log
-/// takes the mark from these three and no other.
+/// takes the mark from these four and no other.
 pub fn names_at_creation(tool: &Tool) -> bool {
     matches!(
         tool,
         Tool::OpenPane { name: Some(_), .. }
             | Tool::ConnectProfile { name: Some(_), .. }
             | Tool::OpenHostSession { name: Some(_), .. }
+            | Tool::ResumeAgentSession { name: Some(_), .. }
     )
 }
 

@@ -436,10 +436,10 @@ pub struct AuditEntry {
     /// else and the entry is not written.
     pub allowed_by: Option<String>,
     /// The call gives the pane it opens a name (`open_pane`,
-    /// `connect_profile` or `open_host_session` with a name that is left
-    /// once it is cleaned). Never the name itself: the log holds no text of
-    /// a call. Only those three tools may say so; any other with this set
-    /// is not written.
+    /// `connect_profile`, `open_host_session` or `resume_agent_session`
+    /// with a name that is left once it is cleaned). Never the name itself:
+    /// the log holds no text of a call. Only those four tools may say so;
+    /// any other with this set is not written.
     pub named: bool,
     pub outcome: AuditOutcome,
 }
@@ -1650,7 +1650,12 @@ fn ssh_key_fits(
 /// The tools whose entry may say that they gave the pane they open a name
 /// (`crate::access::names_at_creation`). `name_pane` is not among them: it
 /// names a pane there is, asked every time, and its entry names the pane.
-pub const NAMING_TOOLS: [&str; 3] = ["open_pane", "connect_profile", "open_host_session"];
+pub const NAMING_TOOLS: [&str; 4] = [
+    "open_pane",
+    "connect_profile",
+    "open_host_session",
+    "resume_agent_session",
+];
 
 /// Whether the mark of a name given at creation may stand in an entry of
 /// this role and tool: only in a call of a client to one of
