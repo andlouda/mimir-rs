@@ -48,6 +48,10 @@ Grundlage: `target/m2/patch-review-core.md`. Je Befund ein Commit. Nichts davon 
 - **Frage:** Nach Herkunft der Verbindung zählen oder Plätze freihalten? **Entschieden:** freihalten. Am Unix-Socket gibt es keine Herkunft, die ein Client nicht wechseln kann (derselbe Nutzer, eine neue Prozessnummer je Versuch). Also: Die Grenze für alle hält nur den auf, von dem selbst etwas weiterläuft.
 - **Folge:** Mit Namen nach Belieben begrenzt die 16 nicht mehr, was insgesamt weiterläuft. Dafür gibt es eine feste Obergrenze von 64; darüber wird auf ein Werkzeug, dessen Client geht, nicht mehr gewartet, und sein Eintrag ist `unknown`. Ein Pane, das so noch aufgeht, zählt dann nicht mehr gegen die Grenze dieses Clients; die Grenze für alle Clients zusammen (16 Panes in einer Weile) gilt weiter.
 
+**C12, Prüfsummen eines anderen Geräts**
+
+- **Behoben:** Eine Prüfsumme zählt nur, wenn dieses Gerät sie geschrieben hat. Der Kopf von `seal/known.rs` versprach vorher mehr, als der Code hielt; er sagt jetzt auch, was nicht geht (die Kopie des ganzen Datenverzeichnisses bringt die Gerätekennung mit).
+- **Nicht geändert, mit Grund:** "Ein Dateizugriff je Eintrag je Prüfung". Die Einträge selbst werden bei jeder Prüfung einzeln gelesen; die Prüfsummen verdoppeln das, mehr nicht. Ein Zwischenspeicher hieße, dass ein in einem anderen Fenster weggenommenes Recht hier noch einen Moment gilt. Das ist die schlechtere Seite des Tauschs.
 **C20, Reihenfolge am Protokoll**
 
 - Behoben mit einer Warteliste für die eigenen Threads (`patience.rs`, `Turns`). Sie macht das Warten gerecht, nicht kürzer: Auf einer Karte, die für jeden Eintrag eine halbe Sekunde braucht, gibt weiter auf, wer hinter mehr als fünf anderen steht. Das würde erst ein gemeinsames Schreiben mehrerer Einträge ändern (ein `fsync` für viele); das ist ein Umbau des Protokolls und hier nicht gemacht.

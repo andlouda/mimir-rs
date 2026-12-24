@@ -13,9 +13,16 @@
 //!
 //! **It is no seal.** There is no secret here, so whoever may write Mimir's
 //! directory and knows this form can write the note as well. It stops what
-//! only writes an entry (a script, a copied directory, an agent that found
-//! the rules), and it shows it to the user. Against somebody who means it
-//! only a vault helps, and the page says so, with the way to one.
+//! only writes an entry (a script, an agent that found the rules), and it
+//! shows it to the user. Against somebody who means it only a vault helps,
+//! and the page says so, with the way to one.
+//!
+//! **Copies.** A note counts only if this device wrote it (finding C12 of
+//! the review of 24 December 2026): entries copied here from another device
+//! with their notes wait, like any entry nobody here said yes to. What that
+//! cannot tell is a copy of the whole data directory, for the id of the
+//! device lies in it and comes along: such a copy is this device, as far as
+//! any file says.
 //!
 //! Notes are read from the disk at every look, one small file for one entry,
 //! so that two windows without a vault know of each other's.
@@ -35,9 +42,9 @@ const ID_LENGTH: usize = 32;
 
 /// A note: which entry, and the digest of what it said.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Known {
-    kind: String,
-    entry: String,
+pub(super) struct Known {
+    pub(super) kind: String,
+    pub(super) entry: String,
     digest: String,
 }
 
@@ -54,7 +61,7 @@ fn place(kind: &str, id: &str) -> String {
 }
 
 /// The note of this content: of the part a seal would be made over.
-fn note(kind: &str, id: &str, content: &Value) -> Known {
+pub(super) fn note(kind: &str, id: &str, content: &Value) -> Known {
     let content = sealed_content(kind, content);
     Known {
         kind: kind.to_owned(),
@@ -68,7 +75,8 @@ fn note(kind: &str, id: &str, content: &Value) -> Known {
 pub(super) fn is_known(store: &Store, kind: &str, id: &str, content: &Value) -> bool {
     matches!(
         store.get::<Known>(KNOWN_KIND, &place(kind, id)),
-        Ok(Some(entry)) if entry.value.as_ref() == Some(&note(kind, id, content))
+        Ok(Some(entry)) if entry.device == store.device()
+            && entry.value.as_ref() == Some(&note(kind, id, content))
     )
 }
 
@@ -159,6 +167,37 @@ mod tests {
         assert!(write(ID, Some(&at("a")), &at("b")));
         store.put(SESSION_KIND, PLANTED, &at("c")).unwrap();
         assert!(!write(PLANTED, Some(&at("c")), &at("d")));
+    }
+
+    /// Finding C12 of the review of 24 December 2026: the header said that
+    /// a copy is stopped, and nothing compared the device. Fails if
+    /// `is_known` takes a note another device wrote: rules copied here with
+    /// their notes counted at once.
+    #[test]
+    fn a_note_another_device_wrote_makes_nothing_known() {
+        let (there, here) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let other = Arc::new(Store::open(there.path()).unwrap());
+        let rule = serde_json::json!({"tool": "focus_pane"});
+        other.put(RULE, ID, &rule).unwrap();
+        let seals = start(&other);
+        assert!(seals.seal_written(RULE, ID, &rule));
+        assert!(counts(&seals, &other, RULE, ID));
+
+        // The rules and the notes are copied to this device, file by file.
+        let store = Arc::new(Store::open(here.path()).unwrap());
+        assert_ne!(store.device(), other.device());
+        for kind in [RULE, KNOWN_KIND] {
+            std::fs::create_dir_all(here.path().join(kind)).unwrap();
+            for file in std::fs::read_dir(there.path().join(kind)).unwrap() {
+                let file = file.unwrap();
+                std::fs::copy(file.path(), here.path().join(kind).join(file.file_name())).unwrap();
+            }
+        }
+        let seals = start(&store);
+        assert!(!counts(&seals, &store, RULE, ID), "nobody here said yes");
+        // The user's yes on this device is one.
+        assert!(seals.seal_written(RULE, ID, &rule));
+        assert!(counts(&seals, &store, RULE, ID));
     }
 
     /// What only makes Mimir stricter holds as before, whoever wrote it.
