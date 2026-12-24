@@ -500,3 +500,47 @@ fn a_login_through_jump_hosts_names_the_shell_its_lines_are_written_for() {
     // The shell the tests here take the lines apart with.
     assert_eq!(WAY_SHELL, "/bin/sh");
 }
+
+/// The longest way a profile may have is far below the longest line: the
+/// quotes of a line grow with every level, three for each quote of the level
+/// before. Missing in the review of the patch.
+///
+/// Fails where the nesting grows faster than `MAX_WAY` allows for five hops
+/// with the longest values a profile may name, or where five hops are
+/// refused for their length.
+#[test]
+fn a_way_of_five_hops_with_long_names_stays_below_the_longest_line() {
+    let long = |number: u8| SshJump {
+        // The longest host and user a profile may name, and a long key.
+        host: format!("{}.hop{number}.invalid", "a".repeat(240)),
+        user: "u".repeat(128),
+        auth: SshAuth::Key,
+        key_path: format!("/keys/{}", "k".repeat(1000)),
+        ..hop(number)
+    };
+    let host = behind((1..=5).map(long).collect()).expect("five hops");
+    let line = host.chain.line().expect("a line");
+    assert!(line.len() < MAX_WAY, "{} bytes", line.len());
+    // One argument of a process, with the name of the option before it.
+    assert!(line.len() + "ProxyCommand=".len() < 128 << 10);
+    // With what a login adds for each hop: a configuration of its own and
+    // the command that hands over the host key.
+    let login = HopLogin {
+        config: Some(PathBuf::from(format!(
+            "/run/user/1000/mimir-rs/{}",
+            "c".repeat(200)
+        ))),
+        known_hosts_command: Some(
+            "/bin/sh -c '[ \"$1\" = HOSTNAME ] && \"$0\" --host-key-from-ssh \"$2\" \"$3\" \"$4\" \
+             </dev/null >/dev/null 2>&1; exit 0' /opt/mimir/bin/mimir %I %H %t %K"
+                .to_owned(),
+        ),
+    };
+    let with_logins = host
+        .line_for(&vec![login; 5])
+        .expect("a line")
+        .expect("through hops");
+    assert!(with_logins.len() < MAX_WAY, "{} bytes", with_logins.len());
+    // A sixth hop is refused as one too many, not as too long.
+    assert!(behind((1..=6).map(long).collect()).is_err());
+}
