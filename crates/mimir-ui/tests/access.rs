@@ -655,3 +655,50 @@ fn what_the_user_changes_is_finished_in_order_on_a_thread_of_its_own() {
     });
     assert!(!stuck.done_within(Duration::from_millis(50)));
 }
+
+/// What the user takes away while the vault is locked is gone at the click,
+/// through the window's own way (`GateWork::change`), and when the window
+/// says that the vault opened (`GateWork::settle`, what `main` calls at the
+/// start and on `WorkspaceEvent::VaultChanged`) the seal left behind goes
+/// too (`docs/SPEC.md`, "Was der Nutzer am Zugang der KI ändert").
+///
+/// Fails if `GateWork::change` does not go through `Gate::begin` (then
+/// nothing is taken while the vault is locked), or if `GateWork::settle`
+/// does not reach `Gate::settle_seals`. No right hangs on the second: the
+/// rule allows nothing before it as well, which the test asks first.
+#[test]
+fn what_is_taken_away_while_locked_is_gone_at_once_and_its_seal_when_the_vault_opens() {
+    use mimir_core::access::{Allows, Gate, UserChange};
+    use mimir_core::seal::{MemorySeals, Seals};
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(mimir_core::store::Store::open(&directory.path().join("data")).unwrap());
+    let log = Arc::new(mimir_core::audit::AuditLog::open(&directory.path().join("log")).unwrap());
+    let place = MemorySeals::open();
+    let start = || {
+        let (executor, _asks) = executor();
+        let gate = Arc::new(Gate::new(executor, log.clone()));
+        gate.use_seals(Seals::new(place.clone()));
+        gate.use_store(store.clone(), directory.path().join("data"));
+        gate
+    };
+    let gate = start();
+    assert!(gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    let rule = gate.rules()[0].id.clone();
+    place.lock();
+
+    let work = GateWork::start().expect("a thread");
+    work.change(&gate, UserChange::RuleRemoved(rule), || {});
+    assert!(work.done_within(Duration::from_secs(20)));
+    drop(gate);
+
+    // Mimir starts again, the user opens the vault, and the window says so.
+    let gate = start();
+    place.unlock();
+    assert!(gate.rules().is_empty(), "before anything is settled");
+    assert_eq!(gate.seals_left(), 1);
+    work.settle(&gate, || {});
+    assert!(work.done_within(Duration::from_secs(20)));
+    assert_eq!(gate.seals_left(), 0);
+    assert!(gate.rules().is_empty());
+}
