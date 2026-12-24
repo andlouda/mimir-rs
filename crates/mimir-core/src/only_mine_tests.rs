@@ -39,8 +39,8 @@ fn a_group_is_private_only_if_it_provably_has_nobody_else() {
 
 #[test]
 fn what_others_may_write_is_told_by_the_mode_and_the_group() {
-    let nobody_else = |_| true;
-    let others = |_| false;
+    let nobody_else = |_: u32| true;
+    let others = |_: u32| false;
     let open_to_others =
         |mode, above, private: fn(u32) -> bool| others_write(mode, 1, above, private).is_some();
     assert!(!open_to_others(0o755, false, others));

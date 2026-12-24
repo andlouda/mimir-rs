@@ -4086,8 +4086,7 @@ mod tests {
         assert_eq!(
             code.matches("environment.extend(self.chain.environment());")
                 .count(),
-            // Once in `connect_on`, once here.
-            2
+            1
         );
         // Both terminal starts go through the helper before anything else.
         assert!(code.contains("let start = self.client.terminal_process(start);"));
