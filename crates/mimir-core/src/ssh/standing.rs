@@ -156,9 +156,9 @@ impl SshHost {
         // Outside a runtime (a test that builds a host by hand) nothing is
         // logged; the state is kept all the same.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn_blocking(move || {
+            drop(runtime.spawn_blocking(move || {
                 let _ = log.record(&entry);
-            });
+            }));
         }
     }
 }

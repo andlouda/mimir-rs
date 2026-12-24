@@ -2505,6 +2505,44 @@ fn an_entry_of_a_hook_on_an_ssh_host_names_the_profile_of_the_host() {
     assert_eq!(setup.log.recent(10).unwrap().entries.len(), 3);
 }
 
+/// What the core found or left on a host about Mimir's hooks (`docs/SPEC.md`,
+/// "Was auf einem Host steht"; findings H1 and M2 of the audit of the hooks
+/// on hosts, 25 December 2026): fixed words, always with the profile, and
+/// never a hook's to write.
+///
+/// Guards the line for `HOST_HOOK_EVENTS` in `audit::encode_with`: without
+/// it the first `record` fails, and nothing of a change on a host or of
+/// hooks left there reaches the log.
+#[test]
+fn what_the_core_found_on_a_host_is_logged_with_its_profile_and_never_by_a_hook() {
+    let setup = setup();
+    for tool in mimir_core::audit::HOST_HOOK_EVENTS {
+        let found = AuditEntry {
+            role: "user",
+            client: "window".to_owned(),
+            tool,
+            level: None,
+            pane: None,
+            profile: Some("0123456789abcdef0123456789abcdef".to_owned()),
+            ..done(START)
+        };
+        setup.log.record(&found).unwrap();
+        let nameless = AuditEntry {
+            profile: None,
+            ..found.clone()
+        };
+        assert!(setup.log.record(&nameless).is_err(), "{tool}");
+        let by_hook = AuditEntry {
+            role: "hook",
+            client: "claude-code".to_owned(),
+            ..found.clone()
+        };
+        assert!(setup.log.record(&by_hook).is_err(), "{tool}");
+    }
+    let read = setup.log.recent(10).unwrap();
+    assert_eq!(read.entries.len(), 3);
+}
+
 /// An old host key the user removed from Mimir's own file (`docs/SPEC.md`,
 /// "Seite 'Bekannte Hosts'"): the user's word alone, always with the
 /// profile, and never with anything else.
