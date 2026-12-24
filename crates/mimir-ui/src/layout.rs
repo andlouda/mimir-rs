@@ -25,8 +25,6 @@
 //! again.
 
 use std::collections::BTreeMap;
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -542,12 +540,6 @@ impl Kept {
     /// own. A file without an arrangement says its version and nothing
     /// about panes.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let directory = path.parent().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "the path has no directory",
-            )
-        })?;
         let mut whole = match &self.layout {
             Some(layout) => serde_json::to_value(layout)?,
             None => serde_json::json!({ "version": VERSION }),
@@ -560,29 +552,9 @@ impl Kept {
                 entries.insert(PANEL.to_owned(), panel);
             }
         }
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(directory)?;
-        let mut beside = path.as_os_str().to_owned();
-        beside.push(".new");
-        let beside = PathBuf::from(beside);
-        let written = (|| {
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&beside)?;
-            file.write_all(&serde_json::to_vec_pretty(&whole)?)?;
-            file.write_all(b"\n")?;
-            file.sync_all()?;
-            std::fs::rename(&beside, path)
-        })();
-        if written.is_err() {
-            let _ = std::fs::remove_file(&beside);
-        }
-        written
+        let mut text = serde_json::to_vec_pretty(&whole)?;
+        text.push(b'\n');
+        mimir_core::whole_file::write(path, &text)
     }
 }
 

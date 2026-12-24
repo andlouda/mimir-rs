@@ -50,9 +50,8 @@
 //! attacker who moves the vault but not every marker; the window then says
 //! "no vault" in plain words, which is what the user would notice.
 
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -164,7 +163,8 @@ impl VaultMarkers {
             if read_in(place).as_ref() == Some(&marker) {
                 continue;
             }
-            if let Err(error) = write_whole(place, MARKER_FILE, &text) {
+            let written = crate::whole_file::write(&place.join(MARKER_FILE), text.as_bytes());
+            if let Err(error) = written {
                 failed.get_or_insert(error);
             }
         }
@@ -189,7 +189,8 @@ impl VaultMarkers {
             if fs::symlink_metadata(place.join(ENDED_FILE)).is_ok() {
                 continue;
             }
-            if let Err(error) = write_whole(place, ENDED_FILE, "{\"v\":1}") {
+            let written = crate::whole_file::write(&place.join(ENDED_FILE), b"{\"v\":1}");
+            if let Err(error) = written {
                 failed.get_or_insert(error);
             }
         }
@@ -237,36 +238,6 @@ fn now_ms() -> u64 {
         .map_or(0, |since| {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
         })
-}
-
-/// Writes a file of this name into `directory` (made 0700 if it is not
-/// there): beside its place first, 0600, then over it, then the directory
-/// is told to keep the name.
-fn write_whole(directory: &Path, name: &str, text: &str) -> io::Result<()> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)?;
-    let mut random = [0u8; 8];
-    File::open("/dev/urandom")?.read_exact(&mut random)?;
-    let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-    let beside = directory.join(format!("{name}.{suffix}.new"));
-    let written = (|| {
-        let mut made = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&beside)?;
-        made.write_all(text.as_bytes())?;
-        made.sync_all()?;
-        fs::rename(&beside, directory.join(name))
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&beside);
-    }
-    written?;
-    let _ = File::open(directory).and_then(|directory| directory.sync_all());
-    Ok(())
 }
 
 #[cfg(test)]

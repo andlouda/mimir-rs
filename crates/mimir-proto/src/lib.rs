@@ -2668,6 +2668,12 @@ pub enum Event {
     PaneClosed {
         pane: PaneId,
     },
+    /// The core has failed and serves nothing any more: something in it
+    /// panicked. Said before the panes end, which they do right after it as
+    /// when Mimir ends: a session in tmux goes on, any other program is
+    /// over. Nothing is started anew; the window says so and keeps what it
+    /// shows. It carries nothing. Goes to the window only.
+    CoreFailed {},
     /// A PIN goes to the hardware key right now, for the request that is
     /// at the key: the key blinks and waits to be touched. Said once for
     /// every time, so a request that asks the key twice says it twice. It

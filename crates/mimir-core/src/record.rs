@@ -2558,27 +2558,12 @@ fn read_plain_seal(path: &Path) -> u64 {
 }
 
 /// Writes a whole file beside its place and then over it, for its owner
-/// alone.
+/// alone ([`crate::whole_file`]).
 fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), RecordError> {
-    let io = |source| RecordError::Io {
+    crate::whole_file::write(path, bytes).map_err(|source| RecordError::Io {
         path: path.to_owned(),
         source,
-    };
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(".new");
-    let beside = PathBuf::from(beside);
-    if std::fs::symlink_metadata(&beside).is_ok() {
-        std::fs::remove_file(&beside).map_err(io)?;
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&beside)
-        .map_err(io)?;
-    file.write_all(bytes).map_err(io)?;
-    file.sync_all().map_err(io)?;
-    std::fs::rename(&beside, path).map_err(io)
+    })
 }
 
 /// The plain files of entries in one directory of a host.

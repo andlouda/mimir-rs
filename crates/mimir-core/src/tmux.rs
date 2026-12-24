@@ -621,6 +621,13 @@ impl Tmux {
         self.queue(Input::Paste(text)).map_err(PasteError::Session)
     }
 
+    /// Whether the queue of `try_write` and `paste` is empty. While the way
+    /// to tmux stalls it is not: the session stops taking from it once too
+    /// many commands are without an answer.
+    pub(crate) fn input_drained(&self) -> bool {
+        self.input.capacity() == self.input.max_capacity()
+    }
+
     fn queue(&self, input: Input) -> Result<(), PtyError> {
         self.input.try_send(input).map_err(|error| match error {
             mpsc::error::TrySendError::Full(_) => PtyError::Busy,

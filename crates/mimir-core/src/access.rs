@@ -955,6 +955,15 @@ struct SessionPlace {
     session: String,
 }
 
+impl SessionPlace {
+    /// `None` for a name Mimir gives no session: it could not be read back.
+    fn sound(profile: Option<String>, session: String) -> Option<Self> {
+        let sound = profile.as_deref().is_none_or(is_profile_id)
+            && crate::tmux::check_session(&session).is_ok();
+        sound.then_some(Self { profile, session })
+    }
+}
+
 /// What an entry of kind [`PANE_LEVEL_KIND`] holds. No secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct LevelValue {
@@ -1706,6 +1715,97 @@ struct State {
     waits_all: usize,
     /// The panes that were closed, the newest [`CLOSED_KEPT`].
     closed: BTreeSet<u64>,
+    /// What the user has taken away and what is not written down yet, by
+    /// the number of the change: it holds already ([`Gate::begin`]).
+    taken: BTreeMap<u64, Taken>,
+    changes: u64,
+}
+
+/// A right the user took away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Taken {
+    /// Simple commands ask in this pane.
+    Simple(u64),
+    /// The developer mode or its switch SSH is off.
+    Developer { on: bool, ssh: bool },
+    /// The rule with this id allows nothing.
+    Rule(String),
+    /// This pane has at most this level.
+    Level(u64, Level),
+}
+
+impl State {
+    fn takes_simple(&self, pane: u64) -> bool {
+        self.taken
+            .values()
+            .any(|taken| *taken == Taken::Simple(pane))
+    }
+
+    fn takes_rule(&self, id: &str) -> bool {
+        self.taken
+            .values()
+            .any(|taken| matches!(taken, Taken::Rule(gone) if gone == id))
+    }
+
+    /// The developer mode without what the user has just taken away.
+    fn left_of(&self, mut mode: DeveloperMode) -> DeveloperMode {
+        for taken in self.taken.values() {
+            if let Taken::Developer { on, ssh } = taken {
+                mode.on &= !on;
+                mode.ssh &= !ssh;
+            }
+        }
+        mode
+    }
+}
+
+/// Something the user changes in the window about what clients may do.
+///
+/// Each of these is written into the audit log and the store, and either
+/// can keep a writer waiting: another Mimir holds the lock of the log, the
+/// disk is slow. So the window's thread only begins a change
+/// ([`Gate::begin`]), and another thread finishes it ([`Gate::finish`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserChange {
+    /// [`Gate::set_isolated`]
+    Isolated { pane: u64, isolated: bool },
+    /// [`Gate::set_simple_commands`]
+    SimpleCommands { pane: u64, site: PaneSite, on: bool },
+    /// [`Gate::set_developer`]
+    Developer(DeveloperMode),
+    /// [`Gate::set_pane_level`]
+    PaneLevel { pane: u64, highest: Level },
+    /// [`Gate::set_pane_place`]: no change of the user's, but what the
+    /// highest level of a pane is kept for.
+    PanePlace {
+        pane: u64,
+        profile: Option<String>,
+        session: String,
+    },
+    /// [`Gate::remove_rule`]
+    RuleRemoved(String),
+    /// [`Gate::forget_pane`]
+    PaneForgotten(u64),
+}
+
+/// A change that was begun and has to be finished.
+#[derive(Debug)]
+#[must_use = "a change that is begun has to be finished"]
+pub struct Begun {
+    change: UserChange,
+    /// Its number among what was taken away, if it takes something away.
+    taken: Option<u64>,
+    /// The pane that was forgotten had a switch that lived in memory.
+    dropped: bool,
+}
+
+/// What [`Gate::may_switch_on`] found.
+enum SwitchOn {
+    Refused,
+    /// The session of the pane is not known: the switch lives for this run.
+    InMemory,
+    /// The switch is an entry for this session.
+    ForSession(PaneSession, Arc<Store>),
 }
 
 /// Tells the milliseconds since the Unix epoch. Shared with the calls that
@@ -1840,6 +1940,8 @@ impl Gate {
                 waits: HashMap::new(),
                 waits_all: 0,
                 closed: BTreeSet::new(),
+                taken: BTreeMap::new(),
+                changes: 0,
             })),
             switching: Mutex::new(()),
             agents: watch::Sender::new(Agents::default()),
@@ -1887,25 +1989,128 @@ impl Gate {
     /// `Executor::panes` reports it; until then the gate takes it for an
     /// ordinary pane.
     pub fn set_isolated(&self, pane: u64, isolated: bool) {
+        self.finish(self.begin(UserChange::Isolated { pane, isolated }));
+    }
+
+    /// Begins a change of the user's in the window. Never waits for a disk,
+    /// a lock of another program or a thread that does: for the window's
+    /// own thread. Whatever takes a right away holds when this returns: an
+    /// isolation, a switch that goes off, a rule that is removed. What
+    /// gives a right holds once the change is finished, after its entry in
+    /// the log.
+    pub fn begin(&self, change: UserChange) -> Begun {
+        let mut dropped = false;
         let mut state = self.state();
-        if isolated {
-            // Nothing that was allowed for it stays.
-            state.pane_allowed.retain(|allowed| allowed.pane != pane);
-            // Nor what the user is being asked right now.
-            *state.isolations.entry(pane).or_default() += 1;
-            state.isolated.insert(pane);
-        } else {
-            state.isolated.remove(&pane);
-        }
-        drop(state);
-        // The isolation holds already; the switch goes with its entry.
-        if isolated {
-            let _turn = self.switching();
-            if self.take_switch(pane) {
-                self.note_simple(pane, false);
+        let takes = match &change {
+            UserChange::Isolated { pane, isolated } => {
+                if *isolated {
+                    // Nothing that was allowed for it stays.
+                    state.pane_allowed.retain(|allowed| allowed.pane != *pane);
+                    // Nor what the user is being asked right now.
+                    *state.isolations.entry(*pane).or_default() += 1;
+                    state.isolated.insert(*pane);
+                } else {
+                    state.isolated.remove(pane);
+                }
+                None
             }
+            UserChange::SimpleCommands { pane, on, .. } => (!on).then_some(Taken::Simple(*pane)),
+            UserChange::Developer(mode) => (!mode.on || !mode.ssh).then_some(Taken::Developer {
+                on: !mode.on,
+                ssh: !mode.ssh,
+            }),
+            // Where it raises the level nothing is taken: of this one and
+            // what is written the lower holds.
+            UserChange::PaneLevel { pane, highest } => Some(Taken::Level(*pane, *highest)),
+            // Known from now on, before the next call: what is kept for
+            // the session holds for the pane.
+            UserChange::PanePlace {
+                pane,
+                profile,
+                session,
+            } => {
+                if let Some(place) = SessionPlace::sound(profile.clone(), session.clone()) {
+                    if !state.closed.contains(pane) {
+                        state.places.insert(*pane, place);
+                    }
+                }
+                None
+            }
+            UserChange::RuleRemoved(id) => Some(Taken::Rule(id.clone())),
+            UserChange::PaneForgotten(pane) => {
+                dropped = Self::forget_in(&mut state, *pane);
+                None
+            }
+        };
+        let taken = takes.map(|takes| {
+            state.changes = state.changes.wrapping_add(1);
+            let number = state.changes;
+            state.taken.insert(number, takes);
+            number
+        });
+        drop(state);
+        self.ring();
+        Begun {
+            change,
+            taken,
+            dropped,
+        }
+    }
+
+    /// Finishes a change: writes it down and logs it. May wait. The answer
+    /// is that of the function of the change ([`UserChange`]); `true` for
+    /// one that answers nothing. Changes are finished in the order they
+    /// were begun.
+    pub fn finish(&self, begun: Begun) -> bool {
+        let done = match begun.change {
+            UserChange::Isolated { pane, isolated } => {
+                // The isolation holds already; the switch goes with its
+                // entry.
+                if isolated {
+                    let _turn = self.switching();
+                    if self.take_switch(pane) {
+                        self.note_simple(pane, false);
+                    }
+                }
+                true
+            }
+            UserChange::SimpleCommands { pane, site, on } => {
+                self.set_simple_commands(pane, site, on)
+            }
+            UserChange::Developer(mode) => self.set_developer(mode),
+            UserChange::PaneLevel { pane, highest } => {
+                // Its own word is not in the way of what it is compared
+                // with: whether it raises the level is what is written.
+                if let Some(number) = begun.taken {
+                    let lowers = highest < self.level_as_written(pane);
+                    if !lowers {
+                        self.state().taken.remove(&number);
+                    }
+                }
+                self.set_pane_level(pane, highest)
+            }
+            UserChange::PanePlace {
+                pane,
+                profile,
+                session,
+            } => {
+                self.set_pane_place(pane, profile, session);
+                true
+            }
+            UserChange::RuleRemoved(id) => self.remove_rule(&id),
+            UserChange::PaneForgotten(pane) => {
+                if begun.dropped {
+                    self.note_simple(pane, false);
+                }
+                true
+            }
+        };
+        // What is written down now says it itself.
+        if let Some(number) = begun.taken {
+            self.state().taken.remove(&number);
         }
         self.ring();
+        done
     }
 
     /// Whether no client may reach this pane right now: the user isolated
@@ -2024,7 +2229,12 @@ impl Gate {
     /// session. That a pane ended for good only the window can say
     /// ([`Gate::end_switch`]).
     pub fn forget_pane(&self, pane: u64) {
-        let mut state = self.state();
+        self.finish(self.begin(UserChange::PaneForgotten(pane)));
+    }
+
+    /// Takes everything about a closed pane out of the state. `true` if it
+    /// had a switch that lived in memory.
+    fn forget_in(state: &mut State, pane: u64) -> bool {
         state.sessions.remove(&pane);
         state.places.remove(&pane);
         state.own_levels.remove(&pane);
@@ -2040,11 +2250,7 @@ impl Gate {
         while state.closed.len() > CLOSED_KEPT {
             state.closed.pop_first();
         }
-        drop(state);
-        if dropped {
-            self.note_simple(pane, false);
-        }
-        self.ring();
+        dropped
     }
 
     /// Lets simple commands of `run_command` run without a question in a
@@ -2076,38 +2282,26 @@ impl Gate {
             return false;
         }
         let was = self.simple_commands_unasked(pane);
-        // Whether the developer mode holds is read from its seal, before
-        // the state is looked at: never with the state locked.
-        let ssh_free = self.developer().ssh_free();
-        // As the seals say, read before the state is looked at.
-        let withheld = self.withheld_panes();
-        let (session, store) = {
-            // Checked, logged and set under one look at the state, so that
-            // an isolation or a change of the developer mode cannot slip in
-            // between.
-            let mut state = self.state();
-            let session = state.sessions.get(&pane).cloned();
-            // A session that is known says itself where it runs.
-            let site = session.as_ref().map_or(site, PaneSession::site);
-            let may = !state.isolated.contains(&pane)
-                && !withheld.contains(&pane)
-                && !state.closed.contains(&pane)
-                && (site == PaneSite::Local || ssh_free);
-            if !may {
-                return false;
-            }
-            // No switch without its entry in the log.
-            if !was && self.audit.record(&self.simple_entry(pane, true)).is_err() {
-                return false;
-            }
-            let store = state.hosts.as_ref().map(|(store, _)| store.clone());
-            match (session, store) {
-                (Some(session), Some(store)) => (session, store),
-                _ => {
-                    state.simple.insert(pane, site);
-                    return true;
+        if matches!(self.may_switch_on(pane, site, false), SwitchOn::Refused) {
+            return false;
+        }
+        // No switch without its entry in the log. It may keep this waiting,
+        // so the state is not locked meanwhile: every check of every client
+        // and the window itself would wait with it (finding S6).
+        if !was && self.audit.record(&self.simple_entry(pane, true)).is_err() {
+            return false;
+        }
+        // Looked at again, and set in the same look: an isolation or a
+        // change of the developer mode may have come in between.
+        let (session, store) = match self.may_switch_on(pane, site, true) {
+            SwitchOn::Refused => {
+                if !was {
+                    self.note_simple(pane, false);
                 }
+                return false;
             }
+            SwitchOn::InMemory => return true,
+            SwitchOn::ForSession(session, store) => (session, store),
         };
         // An isolation or an end of the developer mode that comes now waits
         // for its turn and takes the entry away again; what counts is
@@ -2121,6 +2315,36 @@ impl Gate {
             self.note_simple(pane, false);
         }
         on
+    }
+
+    /// Whether the switch of a pane may go on now, and where it is kept.
+    /// With `set` a switch that lives in memory is on when this returns.
+    fn may_switch_on(&self, pane: u64, site: PaneSite, set: bool) -> SwitchOn {
+        // Whether the developer mode holds and what the seals keep back is
+        // read before the state is looked at: never with the state locked.
+        let ssh_free = self.developer().ssh_free();
+        let withheld = self.withheld_panes();
+        let mut state = self.state();
+        let session = state.sessions.get(&pane).cloned();
+        // A session that is known says itself where it runs.
+        let site = session.as_ref().map_or(site, PaneSession::site);
+        let may = !state.isolated.contains(&pane)
+            && !withheld.contains(&pane)
+            && !state.closed.contains(&pane)
+            && (site == PaneSite::Local || ssh_free);
+        if !may {
+            return SwitchOn::Refused;
+        }
+        let store = state.hosts.as_ref().map(|(store, _)| store.clone());
+        match (session, store) {
+            (Some(session), Some(store)) => SwitchOn::ForSession(session, store),
+            _ => {
+                if set {
+                    state.simple.insert(pane, site);
+                }
+                SwitchOn::InMemory
+            }
+        }
     }
 
     /// The turn at the switches of panes, see the field of that name.
@@ -2287,13 +2511,9 @@ impl Gate {
     ///
     /// Only the window calls this, before the pane is reported to anybody.
     pub fn set_pane_place(&self, pane: u64, profile: Option<String>, session: String) {
-        // A name Mimir gives no session could not be read back.
-        let sound = profile.as_deref().is_none_or(is_profile_id)
-            && crate::tmux::check_session(&session).is_ok();
-        if !sound {
+        let Some(place) = SessionPlace::sound(profile, session) else {
             return;
-        }
-        let place = SessionPlace { profile, session };
+        };
         let _turn = self.switching();
         let (early, store) = {
             let mut state = self.state();
@@ -2320,7 +2540,29 @@ impl Gate {
     /// The panes with a highest level of their own that is lower than
     /// [`Level::Run`], as it holds right now. Every other pane has what the
     /// switches of the levels say; so has none of these more than that.
+    ///
+    /// A level the user has just lowered holds, also while that is not
+    /// written down yet ([`Gate::begin`]).
     pub fn pane_levels(&self) -> BTreeMap<u64, Level> {
+        let mut levels = self.pane_levels_as_written();
+        for taken in self.state().taken.values() {
+            if let Taken::Level(pane, highest) = taken {
+                let level = levels.entry(*pane).or_insert(*highest);
+                *level = (*level).min(*highest);
+            }
+        }
+        levels.retain(|_, level| *level < Level::Run);
+        levels
+    }
+
+    fn level_as_written(&self, pane: u64) -> Level {
+        self.pane_levels_as_written()
+            .get(&pane)
+            .copied()
+            .unwrap_or(Level::Run)
+    }
+
+    fn pane_levels_as_written(&self) -> BTreeMap<u64, Level> {
         let (mut levels, places, sessions, store) = {
             let state = self.state();
             (
@@ -2365,7 +2607,7 @@ impl Gate {
     /// changes, and none is raised without its entry in the log.
     pub fn set_pane_level(&self, pane: u64, highest: Level) -> bool {
         let _turn = self.switching();
-        let before = self.pane_level(pane);
+        let before = self.level_as_written(pane);
         let raises = highest > before;
         if raises && self.rights_wait_for_vault() {
             return false;
@@ -2410,7 +2652,7 @@ impl Gate {
                 state.own_levels.insert(pane, highest);
             }
         }
-        let now = self.pane_level(pane);
+        let now = self.level_as_written(pane);
         // What holds is what the log says last.
         let unsaid = if raises {
             now != highest
@@ -2677,6 +2919,7 @@ impl Gate {
     ) -> bool {
         !state.isolated.contains(&pane)
             && !withheld.contains(&pane)
+            && !state.takes_simple(pane)
             && (site == PaneSite::Local || ssh_free)
     }
 
@@ -2780,7 +3023,15 @@ impl Gate {
     /// vault as the user left it; with the vault open only if its entry
     /// carries its seal and says the same; else, and while the vault is
     /// locked, off. The switches beside `on` are as the user left them.
+    ///
+    /// What the user has just switched off is off, also while that is not
+    /// written down yet ([`Gate::begin`]).
     pub fn developer(&self) -> DeveloperMode {
+        let mode = self.developer_as_sealed();
+        self.state().left_of(mode)
+    }
+
+    fn developer_as_sealed(&self) -> DeveloperMode {
         let (mode, store, seals) = {
             let state = self.state();
             (
@@ -3000,6 +3251,8 @@ impl Gate {
             .into_iter()
             .filter(|(_, read)| read.counts())
             .map(|(rule, _)| rule)
+            // One the user has just removed allows nothing any more.
+            .filter(|rule| !self.state().takes_rule(&rule.id))
             .collect()
     }
 

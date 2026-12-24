@@ -21,7 +21,7 @@
 //!   Nothing else is read.
 //! - The line is read by [`hooks::parse_line`]: the core takes nothing of
 //!   the hook program at its word. The pane is the core's to find, by the
-//!   processes ([`hooks::ancestry`], [`hooks::proven_among`]); the ancestry
+//!   processes ([`lineage::ancestry`], [`hooks::proven_among`]); the ancestry
 //!   of the sender is read first, while it still waits for its answer.
 //! - Every line gets one entry in the audit log, with the role `hook`: the
 //!   event and the pane it was taken for, or `unknown_pane` if no pane was
@@ -58,6 +58,7 @@ use crate::audit::{
 use crate::core::CoreLink;
 use crate::guard::{self, Call, CheckLine, CheckRate, Verdict};
 use crate::hooks;
+use crate::lineage::{self, seen_in_proc, ProcessId};
 use crate::pane_mark::PaneMark;
 use crate::record::{self, RecordLine, RecordSite};
 use crate::seal::{self, Seals};
@@ -407,6 +408,13 @@ pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, store: Option
                 else {
                     continue;
                 };
+                // Which process has that number now, before it can end and
+                // the number be given to another one. One that is gone
+                // already proves nothing.
+                let Some(sender) = ProcessId::of(sender) else {
+                    turn_away(&stream);
+                    continue;
+                };
                 match Arc::clone(&free).try_acquire_owned() {
                     Ok(slot) => {
                         connections.spawn(connection(stream, sender, Arc::clone(&shared), slot));
@@ -445,7 +453,7 @@ pub(crate) enum Line {
 /// connections and becomes free with it.
 async fn connection(
     mut stream: UnixStream,
-    sender: u32,
+    sender: ProcessId,
     shared: Arc<Shared>,
     _slot: OwnedSemaphorePermit,
 ) {
@@ -556,8 +564,8 @@ where
 
 /// The pane of this machine a line with this mark from this sender is
 /// for, proven by the processes, as for an event.
-async fn proven_pane(sender: u32, mark: PaneMark, link: &CoreLink) -> Option<PaneId> {
-    let chain = tokio::task::spawn_blocking(move || hooks::ancestry(sender, hooks::parent_in_proc))
+async fn proven_pane(sender: ProcessId, mark: PaneMark, link: &CoreLink) -> Option<PaneId> {
+    let chain = tokio::task::spawn_blocking(move || lineage::ancestry(sender, seen_in_proc))
         .await
         .ok()
         .flatten()?;
@@ -594,7 +602,7 @@ pub(crate) async fn read_line(stream: &mut UnixStream) -> Line {
 
 /// What the core makes of a line: the pane it is for, the entry in the log,
 /// and the event for the core.
-async fn take(line: &[u8], sender: u32, shared: &Shared) {
+async fn take(line: &[u8], sender: ProcessId, shared: &Shared) {
     let Some((mark, event)) = hooks::parse_line(line) else {
         record(
             &shared.log,
@@ -609,7 +617,7 @@ async fn take(line: &[u8], sender: u32, shared: &Shared) {
     let at_ms = now_ms();
     // The sender waits for its answer, so it is still there: its ancestry
     // is read now, before anything else is asked.
-    let chain = tokio::task::spawn_blocking(move || hooks::ancestry(sender, hooks::parent_in_proc))
+    let chain = tokio::task::spawn_blocking(move || lineage::ancestry(sender, seen_in_proc))
         .await
         .ok()
         .flatten();
@@ -629,7 +637,7 @@ async fn take(line: &[u8], sender: u32, shared: &Shared) {
 
 /// The pane a line with this mark from a process with this ancestry is
 /// for, if the core has one that is proven.
-async fn pane_of(chain: &[u32], mark: PaneMark, link: &CoreLink) -> Option<PaneId> {
+async fn pane_of(chain: &[ProcessId], mark: PaneMark, link: &CoreLink) -> Option<PaneId> {
     let candidates = link.candidates(mark).await?;
     let mut roots = Vec::with_capacity(candidates.panes.len());
     for (pane, root) in candidates.panes {
@@ -650,7 +658,16 @@ async fn pane_of(chain: &[u32], mark: PaneMark, link: &CoreLink) -> Option<PaneI
             roots.push((pane, first));
         }
     }
-    hooks::proven_among(chain, candidates.claimed, &roots)
+    let numbers: Vec<u32> = chain.iter().map(|process| process.number).collect();
+    let proven = hooks::proven_among(&numbers, candidates.claimed, &roots)?;
+    // The first process of the pane was asked for after the ancestry was
+    // read: it is the one above the sender only if that one still runs
+    // under its number.
+    let (_, first) = roots.iter().find(|(pane, _)| *pane == proven)?;
+    chain
+        .iter()
+        .any(|process| process.number == *first && process.still_runs())
+        .then_some(proven)
 }
 
 /// Writes the entry of a line into the log, away from the runtime, with the

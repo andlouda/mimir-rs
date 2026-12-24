@@ -1982,6 +1982,27 @@ fn files_dropped_on_a_pane_on_a_host_are_put_on_that_host(cx: &mut TestAppContex
     assert_eq!(notice_of(&mut setup), None);
 }
 
+/// The same mistake as finding V8, on this machine: a line break in the
+/// name of a dropped file went into the terminal as Enter.
+#[gpui::test]
+fn a_dropped_file_with_a_line_break_in_its_name_is_not_typed(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    drop_files(&mut setup, 1, &["/tmp/plain", "/tmp/a\nreboot\n"]);
+
+    let typed = setup.core.take();
+    assert!(
+        !typed
+            .iter()
+            .any(|request| matches!(request, Request::Paste { .. } | Request::Input { .. })),
+        "{typed:?}"
+    );
+    let said = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.notice().is_some() && workspace.notice_is_failure()
+    });
+    assert!(said, "and the user is told");
+}
+
 #[gpui::test]
 fn files_dropped_on_a_pane_of_this_machine_only_get_their_paths_typed(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);

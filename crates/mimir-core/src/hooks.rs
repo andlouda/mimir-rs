@@ -42,9 +42,6 @@ pub const SOCKET_VARIABLE: &str = "MIMIR_HOOK_SOCKET";
 pub const LINE_VERSION: u64 = 1;
 /// The most bytes of a line, its line break included.
 pub const MAX_LINE: usize = 4096;
-/// The most processes from the sender of a line up to the first process of
-/// the system that are looked at.
-pub(crate) const MAX_ANCESTRY: usize = 64;
 /// The most open calls of subagents and the most subagents that are kept
 /// for a pane.
 pub(crate) const MAX_OPEN: usize = 64;
@@ -251,35 +248,14 @@ pub(crate) struct Candidates {
     pub(crate) panes: Vec<(PaneId, Root)>,
 }
 
-/// The process that sent a line and its ancestors, from it upwards to the
-/// first process of the system, by `parent_of` (which says the parent of a
-/// process, 0 for the first one, or `None` if the process cannot be read).
-/// `None` if the sender itself cannot be read, if the processes form a
-/// ring, or if there are more than [`MAX_ANCESTRY`] of them: such an
-/// ancestry proves nothing. A process further up that cannot be read ends
-/// the ancestry where it is: what was seen is still true.
-pub(crate) fn ancestry(
-    peer: u32,
-    mut parent_of: impl FnMut(u32) -> Option<u32>,
-) -> Option<Vec<u32>> {
-    if peer == 0 {
-        return None;
-    }
-    let mut chain = vec![peer];
-    let mut parent = parent_of(peer)?;
-    loop {
-        if parent == 0 {
-            return Some(chain);
-        }
-        if chain.contains(&parent) || chain.len() >= MAX_ANCESTRY {
-            return None;
-        }
-        chain.push(parent);
-        match parent_of(parent) {
-            Some(next) => parent = next,
-            None => return Some(chain),
-        }
-    }
+/// [`crate::lineage::ancestry`] by the numbers alone, for the tests of what
+/// an ancestry proves: every process of theirs started at the same moment.
+#[cfg(test)]
+fn ancestry(peer: u32, mut parent_of: impl FnMut(u32) -> Option<u32>) -> Option<Vec<u32>> {
+    let mut look =
+        |process| parent_of(process).map(|parent| crate::lineage::Seen { parent, started: 0 });
+    let chain = crate::lineage::ancestry(crate::lineage::ProcessId::made(peer, 0), &mut look)?;
+    Some(chain.into_iter().map(|process| process.number).collect())
 }
 
 /// The pane a line is taken for, of the candidates with the number of their
@@ -317,17 +293,10 @@ pub(crate) fn prove(
     proven_among(&ancestry(peer, parent_of)?, claimed, roots)
 }
 
-/// The parent of a process of this machine, from `/proc/<pid>/stat`. `None`
-/// if the process is gone or its line does not read as one.
-pub(crate) fn parent_in_proc(process: u32) -> Option<u32> {
-    use std::io::Read;
-
-    let file = std::fs::File::open(format!("/proc/{process}/stat")).ok()?;
-    let mut line = String::new();
-    // A line of `stat` is a few hundred bytes.
-    file.take(4096).read_to_string(&mut line).ok()?;
-    let (found, parent) = crate::pane_mark::process_and_parent(line.trim_end())?;
-    (found == process).then_some(parent)
+/// The parent of a process of this machine, from `/proc/<pid>/stat`.
+#[cfg(test)]
+fn parent_in_proc(process: u32) -> Option<u32> {
+    crate::lineage::seen_in_proc(process).map(|seen| seen.parent)
 }
 
 /// What the core keeps of the hooks of the agent of a pane. Nothing an
@@ -756,6 +725,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::lineage::MAX_ANCESTRY;
 
     const MARK: &str = "0123456789abcdef0123456789abcdef";
     const SESSION: &str = "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10";

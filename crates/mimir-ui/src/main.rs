@@ -13,7 +13,7 @@ use gpui::{
     WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
-use mimir_core::access::{AccessSettings, PaneSession, SealedKind};
+use mimir_core::access::{AccessSettings, PaneSession, SealedKind, UserChange};
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
 use mimir_core::control::{ControlServer, Handler};
@@ -27,12 +27,14 @@ use mimir_proto::{
     ControlRequest, ControlResponse, ErrorCode, Event, PaneId, Request, Response, UiRequest,
     UiResponse,
 };
-use mimir_ui::access::{ai_state, audit_state, mcp_command, with_level, Access};
+use mimir_ui::access::{ai_state, audit_state, mcp_command, with_level, Access, GateWork};
 use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
+use mimir_ui::ending;
 use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
+use mimir_ui::only_run::OnlyRun;
 use mimir_ui::pane_folders::PaneFolders;
 use mimir_ui::pane_names::{PaneNames, SessionKey};
 use mimir_ui::places::{listen_for_hooks, listen_for_logins, KeptIn, Paths, Running};
@@ -128,6 +130,11 @@ fn main() -> ExitCode {
     // the window, the core, the logs and the sockets get theirs from here,
     // and the settings page lists what the same paths make.
     let paths = Paths::from_environment(variable);
+    // Which of two Mimir keeps the list of sessions and the geometry
+    // (`docs/SPEC.md`, "Zwei Mimir nebeneinander"): asked before either is
+    // read, and before a file of before is taken over.
+    let only_run = OnlyRun::start(&paths, mimir_core::run_lock::START_WAIT);
+    notices.extend(only_run.notice());
     // The store of entries, for what the window keeps itself: the settings
     // and the list of open sessions. Without it they last for the run.
     let entry_data = paths.data.clone();
@@ -135,6 +142,10 @@ fn main() -> ExitCode {
         .as_deref()
         .and_then(|directory| mimir_core::store::Store::open(directory).ok())
         .map(Arc::new);
+    if let Some(store) = &entry_store {
+        // Nobody waits for it.
+        drop(only_run.tidy(store.clone()));
+    }
     let settings_file = paths.settings.clone();
     // The settings are entries. The settings file of before is taken over
     // once; while that fails, this run reads and writes the file as before
@@ -142,7 +153,14 @@ fn main() -> ExitCode {
     let mut kept_settings = entry_store.clone().map(SettingsEntries::new);
     if let (Some(file), Some(entries)) = (&settings_file, &kept_settings) {
         let shown = file.display().to_string();
-        match settings_entries::take_over(file, entries) {
+        // Only the run that keeps the window takes a file over: the other
+        // one may be using it.
+        let taken = if only_run.keeps_the_window() {
+            settings_entries::take_over(file, entries)
+        } else {
+            TakeOver::Nothing
+        };
+        match taken {
             TakeOver::Nothing | TakeOver::Done { .. } => {}
             TakeOver::Damaged { reason } => notices.push(
                 t!(
@@ -206,6 +224,7 @@ fn main() -> ExitCode {
             None => Settings::default(),
         },
     };
+    let persistence = only_run.persistence(settings.persistence);
     let rendering = options.rendering.unwrap_or(settings.rendering);
     let mut core_options = CoreOptions::from_environment();
     // What the protection of this process did, as it did it: where it did
@@ -349,24 +368,33 @@ fn main() -> ExitCode {
     };
 
     // A signal to end the program ends it the same way as closing the
-    // window: the programs in the panes are ended and nothing is left behind.
+    // window: the programs in the panes are ended and nothing is left
+    // behind. A second one ends it at once, whatever that still waits for.
     let (quit, quit_receiver) = mpsc::channel(1);
-    runtime.spawn(async move {
-        let signals = (
-            signal(SignalKind::terminate()),
-            signal(SignalKind::interrupt()),
-            signal(SignalKind::hangup()),
-        );
-        let (Ok(mut terminate), Ok(mut interrupt), Ok(mut hangup)) = signals else {
-            return;
-        };
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
-            _ = hangup.recv() => {}
-        }
-        let _ = quit.send(()).await;
-    });
+    let (asked, asked_receiver) = mpsc::channel(4);
+    for kind in [
+        SignalKind::terminate(),
+        SignalKind::interrupt(),
+        SignalKind::hangup(),
+    ] {
+        let asked = asked.clone();
+        runtime.spawn(async move {
+            let Ok(mut signals) = signal(kind) else {
+                return;
+            };
+            while signals.recv().await.is_some() {
+                let _ = asked.try_send(());
+            }
+        });
+    }
+    drop(asked);
+    runtime.spawn(ending::obey_signals(
+        asked_receiver,
+        move || {
+            let _ = quit.try_send(());
+        },
+        || mimir_core::end_now(),
+    ));
 
     // The access of AI clients: the gate, its log and its socket. Access is
     // off until the user switches it on; a run that cannot offer it says
@@ -402,6 +430,21 @@ fn main() -> ExitCode {
             access.gate.use_store(Arc::new(store), directory.clone());
         }
     }
+
+    // What the user changes about that access is written on a thread of its
+    // own, never on the window's: the log may be locked by another Mimir. A
+    // system that gives no thread gives no window either.
+    let gate_work = match GateWork::start() {
+        Ok(work) => Arc::new(work),
+        Err(error) => {
+            eprintln!(
+                "mimir: {}",
+                t!("cli.cannot_start", reason = error.to_string())
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let gate_work_at_the_end = gate_work.clone();
 
     let access_at_the_end = access.clone();
 
@@ -460,6 +503,8 @@ fn main() -> ExitCode {
     // the gate is first asked.
     let mut isolated_by_seal = mimir_core::access::IsolatedBySeal::default();
     let (keep_at, (kept, refused)) = match (&geometry_file, &entry_store, &entry_data) {
+        // Beside another Mimir nothing of the window is read or written.
+        _ if !only_run.keeps_the_window() => (None, (Kept::default(), None)),
         (Some(geometry), Some(store), Some(data)) => {
             // Which session is on which host is the core's to know; it is
             // asked anew at every write.
@@ -528,7 +573,7 @@ fn main() -> ExitCode {
     // Every place where this run keeps something, for the settings page:
     // nobody should have to search the disk to know. Worked out from the
     // same paths the run writes to.
-    let tmux_place = if settings.persistence == Persistence::Tmux {
+    let tmux_place = if persistence == Persistence::Tmux {
         std::fs::metadata("/proc/self")
             .ok()
             .map(|own| tmux_socket(variable, own.uid()))
@@ -575,17 +620,19 @@ fn main() -> ExitCode {
         questions: questions_receiver,
         asks: asks_receiver,
         access,
+        gate_work,
         ai_unavailable,
         quit: quit_receiver,
         fixed: options.fixed_window(),
         test_interface: control.is_some(),
-        persistence: settings.persistence,
+        persistence,
+        beside: !only_run.keeps_the_window(),
         software,
         settings_info: SettingsInfo {
             file: settings_row,
             rendering,
             software,
-            persistence: settings.persistence,
+            persistence,
             places,
             instance: instance::current().name().map(str::to_owned),
             production,
@@ -612,15 +659,29 @@ fn main() -> ExitCode {
             .detach();
     });
 
-    // The window is gone. No client is left connected and no socket is
+    // The window is gone and its last picture is written: a Mimir started
+    // now keeps the window, while the programs here are still ending.
+    drop(only_run);
+    // What the user changed last about the access of clients is written.
+    gate_work_at_the_end.done_within(ending::CHANGES_DEADLINE);
+
+    // No client is left connected and no socket is
     // left behind; then end the programs in the panes before leaving.
-    if let Some(access) = &access_at_the_end {
-        runtime.block_on(access.close());
-    }
-    if let Some(control) = control {
-        runtime.block_on(control.close());
-    }
-    runtime.block_on(core.stop());
+    // All of it has a deadline: a host that does not answer does not keep
+    // the program here. What has not ended by then ends with the process;
+    // sessions in tmux go on either way.
+    runtime.block_on(ending::in_time(ending::DEADLINE, async {
+        if let Some(access) = &access_at_the_end {
+            access.close().await;
+        }
+        if let Some(control) = control {
+            control.close().await;
+        }
+        core.stop().await;
+    }));
+    // Dropped, the runtime would wait for every thread that reads or
+    // writes a file, without end.
+    runtime.shutdown_timeout(ending::THREADS_DEADLINE);
     ExitCode::SUCCESS
 }
 
@@ -637,6 +698,8 @@ struct Start {
     asks: Receiver<Ask>,
     /// The access of AI clients, if this run can offer it.
     access: Option<Arc<Access>>,
+    /// Writes down what the user changes about it.
+    gate_work: Arc<GateWork>,
     /// Why it cannot, if it cannot.
     ai_unavailable: String,
     /// Gets a message when a signal asks the program to end.
@@ -648,6 +711,8 @@ struct Start {
     test_interface: bool,
     /// What keeps the programs of the panes alive.
     persistence: Persistence,
+    /// Another Mimir keeps the window: the sessions are that one's.
+    beside: bool,
     /// Whether the window is drawn by the processor.
     software: bool,
     /// What the settings page says about this installation.
@@ -909,11 +974,13 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         mut questions,
         mut asks,
         access,
+        gate_work,
         ai_unavailable,
         mut quit,
         fixed,
         test_interface,
         persistence,
+        beside,
         software,
         settings_info,
         text_size,
@@ -995,6 +1062,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     // says "none" also when tmux did not answer: only a list with
     // something in it is taken for the whole truth.
     let (first, local_sessions) = match persistence {
+        Persistence::None if beside => (FirstPanes::Beside, None),
         Persistence::None => (FirstPanes::Plain, None),
         Persistence::Tmux => match core.send(Request::ListSessions {}).await {
             Response::Sessions { sessions } => {
@@ -1038,8 +1106,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     // The sessions on hosts that the last run left, and the profiles:
     // asked here for the same reason. The panes of the sessions come back
     // with the window, and the sidebar lists the profiles from the start.
+    // Beside another Mimir they are that one's: none is taken up, and with
+    // nothing known below, nothing kept about any of them is removed.
     let left = match core.send(Request::ListHostSessions {}).await {
-        Response::HostSessions { sessions } => sessions,
+        Response::HostSessions { sessions } if !beside => sessions,
         _ => Vec::new(),
     };
     // A name kept for a session that is gone is removed, so that a later
@@ -1292,13 +1362,28 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             let refresh = refresh.clone();
             let audit_refresh = audit_refresh.clone();
             let sealer = sealer.clone();
+            let gate_work = gate_work.clone();
+            // Once a change is written the page shows it.
+            let shows_it = {
+                let refresh = refresh.clone();
+                move || {
+                    let refresh = refresh.clone();
+                    move || {
+                        let _ = refresh.try_send(());
+                    }
+                }
+            };
             cx.subscribe(&workspace, move |emitter, event: &WorkspaceEvent, cx| {
                 match event {
                     WorkspaceEvent::Empty => cx.quit(),
                     // The gate knows of an isolation before the next call.
                     WorkspaceEvent::Isolated { pane, isolated } => {
                         if let Some(access) = &access {
-                            access.gate.set_isolated(pane.0, *isolated);
+                            let change = UserChange::Isolated {
+                                pane: pane.0,
+                                isolated: *isolated,
+                            };
+                            gate_work.change(&access.gate, change, shows_it());
                         }
                         // `send` queues the request at once; nobody needs
                         // its answer.
@@ -1312,7 +1397,12 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     // what it decided.
                     WorkspaceEvent::SimpleCommands { pane, on, site } => {
                         if let Some(access) = &access {
-                            access.gate.set_simple_commands(pane.0, *site, *on);
+                            let change = UserChange::SimpleCommands {
+                                pane: pane.0,
+                                site: *site,
+                                on: *on,
+                            };
+                            gate_work.change(&access.gate, change, shows_it());
                         }
                     }
                     // The log is read from the disk for its page.
@@ -1346,7 +1436,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // A rule the user removed holds no longer
                                 // from the next call on.
                                 AiPageEvent::RuleRemoved(id) => {
-                                    access.gate.remove_rule(id);
+                                    let change = UserChange::RuleRemoved(id.clone());
+                                    gate_work.change(&access.gate, change, shows_it());
                                 }
                                 // What the user allowed for one pane, taken
                                 // away there: the next call asks again.
@@ -1357,12 +1448,17 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // decides, keeps and logs it, and the page
                                 // shows what holds afterwards.
                                 AiPageEvent::PaneLevelChosen(pane, highest) => {
-                                    access.gate.set_pane_level(*pane, *highest);
+                                    let change = UserChange::PaneLevel {
+                                        pane: *pane,
+                                        highest: *highest,
+                                    };
+                                    gate_work.change(&access.gate, change, shows_it());
                                 }
                                 // Kept and logged by the gate; it holds
                                 // from the next check on.
                                 AiPageEvent::DeveloperChanged(mode) => {
-                                    access.gate.set_developer(*mode);
+                                    let change = UserChange::Developer(*mode);
+                                    gate_work.change(&access.gate, change, shows_it());
                                 }
                                 // The user's word on the page about an
                                 // entry without its seal: the gate seals
@@ -1371,42 +1467,62 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // says something else by now, nothing is
                                 // sealed, and the page shows it anew.
                                 AiPageEvent::SealConfirmed(entry) => {
-                                    access.gate.confirm(entry);
+                                    let (gate, entry) = (access.gate.clone(), entry.clone());
+                                    let after = shows_it();
+                                    gate_work.push(move || {
+                                        gate.confirm(&entry);
+                                        after();
+                                    });
                                 }
                                 // A remembered session taken away is not
                                 // deleted but isolated: the gate marks its
                                 // entry, and the window isolates its pane
                                 // as the user's own isolation.
                                 AiPageEvent::SealDiscarded(kind, id) => {
-                                    let panes = access.gate.panes_of_entry(id);
-                                    // A session kept isolated is named by
-                                    // what the page listed: its panes are
-                                    // found by the name of the session.
-                                    let session = (*kind == SealedKind::SessionRemoved)
-                                        .then(|| {
-                                            access
-                                                .gate
-                                                .unconfirmed()
-                                                .into_iter()
-                                                .find(|entry| {
-                                                    entry.kind == *kind && entry.id == *id
-                                                })
-                                                .map(|entry| entry.what)
-                                        })
-                                        .flatten();
-                                    let done = access.gate.discard(*kind, id);
-                                    if done && *kind == SealedKind::Session {
-                                        emitter.update(cx, |workspace, cx| {
+                                    let (gate, kind, id) = (access.gate.clone(), *kind, id.clone());
+                                    let after = shows_it();
+                                    let (tell, told) = oneshot::channel();
+                                    gate_work.push(move || {
+                                        let panes = gate.panes_of_entry(&id);
+                                        // A session kept isolated is named
+                                        // by what the page listed: its
+                                        // panes are found by the name of
+                                        // the session.
+                                        let session = (kind == SealedKind::SessionRemoved)
+                                            .then(|| {
+                                                gate.unconfirmed()
+                                                    .into_iter()
+                                                    .find(|entry| {
+                                                        entry.kind == kind && entry.id == id
+                                                    })
+                                                    .map(|entry| entry.what)
+                                            })
+                                            .flatten();
+                                        if gate.discard(kind, &id) {
+                                            let panes = if kind == SealedKind::Session {
+                                                panes
+                                            } else {
+                                                Vec::new()
+                                            };
+                                            let _ = tell.send((panes, session));
+                                        }
+                                        after();
+                                    });
+                                    let workspace = emitter.downgrade();
+                                    cx.spawn(async move |cx: &mut AsyncApp| {
+                                        let Ok((panes, session)) = told.await else {
+                                            return;
+                                        };
+                                        let _ = workspace.update(cx, |workspace, cx| {
                                             for pane in panes {
                                                 workspace.isolate_pane(PaneId(pane), cx);
                                             }
+                                            if let Some(session) = session {
+                                                workspace.isolate_session(&session, cx);
+                                            }
                                         });
-                                    }
-                                    if let (true, Some(session)) = (done, session) {
-                                        emitter.update(cx, |workspace, cx| {
-                                            workspace.isolate_session(&session, cx)
-                                        });
-                                    }
+                                    })
+                                    .detach();
                                 }
                                 // The page was opened and may show what
                                 // is old: it is told what is true below.
@@ -1445,9 +1561,12 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                         session,
                     } => {
                         if let Some(access) = &access {
-                            access
-                                .gate
-                                .set_pane_place(pane.0, profile.clone(), session.clone());
+                            let change = UserChange::PanePlace {
+                                pane: pane.0,
+                                profile: profile.clone(),
+                                session: session.clone(),
+                            };
+                            gate_work.change(&access.gate, change, || {});
                         }
                     }
                     // The switch of a pane is kept for its very session:
@@ -1460,7 +1579,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     } => {
                         if let Some(access) = &access {
                             let made = sealer.send(Request::SessionMade { pane: *pane });
-                            let (gate, refresh) = (access.gate.clone(), refresh.clone());
+                            let (gate, work) = (access.gate.clone(), gate_work.clone());
+                            let after = shows_it();
                             let (pane, profile, shown) = (pane.0, profile.clone(), session.clone());
                             cx.spawn(async move |_: &mut AsyncApp| {
                                 if let Response::SessionMade {
@@ -1469,15 +1589,15 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 } = made.await
                                 {
                                     if session == shown {
-                                        gate.set_pane_session(
-                                            pane,
-                                            PaneSession {
-                                                profile,
-                                                session,
-                                                created,
-                                            },
-                                        );
-                                        let _ = refresh.try_send(());
+                                        let session = PaneSession {
+                                            profile,
+                                            session,
+                                            created,
+                                        };
+                                        work.push(move || {
+                                            gate.set_pane_session(pane, session);
+                                            after();
+                                        });
                                     }
                                 }
                             })
@@ -1491,7 +1611,12 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                         session,
                     } => {
                         if let Some(access) = &access {
-                            access.gate.end_switch(pane.0, profile.as_deref(), session);
+                            let gate = access.gate.clone();
+                            let (pane, profile, session) =
+                                (pane.0, profile.clone(), session.clone());
+                            gate_work.push(move || {
+                                gate.end_switch(pane, profile.as_deref(), &session);
+                            });
                         }
                     }
                     // The vault opened or locked: what the seals let
@@ -1621,14 +1746,33 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     .detach();
 
     let gate = access.as_ref().map(|access| access.gate.clone());
+    // Once the core has failed, the panes that end after it stay in the
+    // window, so nothing about them is forgotten: which of them are
+    // isolated, first of all.
+    let mut core_failed = false;
     let mut batch = Vec::with_capacity(EVENT_BATCH);
     while events.recv_many(&mut batch, EVENT_BATCH).await > 0 {
         // Nothing is kept about a pane that is gone.
-        if let Some(gate) = &gate {
-            for event in &batch {
-                if let Event::PaneClosed { pane } = event {
-                    gate.forget_pane(pane.0);
+        for event in &batch {
+            match event {
+                Event::CoreFailed {} => {
+                    core_failed = true;
+                    // Nothing answers an AI client any more.
+                    if let Some(access) = &access {
+                        access.gate.set_settings(AccessSettings {
+                            enabled: false,
+                            ..access.gate.settings()
+                        });
+                        access.disconnect_all();
+                    }
+                    let _ = refresh.try_send(());
                 }
+                Event::PaneClosed { pane } if !core_failed => {
+                    if let Some(gate) = &gate {
+                        gate_work.change(gate, UserChange::PaneForgotten(pane.0), || {});
+                    }
+                }
+                _ => {}
             }
         }
         let delivered = cx.update(|cx| {

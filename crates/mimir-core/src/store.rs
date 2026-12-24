@@ -70,15 +70,16 @@ const MAX_ENTRY_BYTES: u64 = 1 << 20;
 const MAX_LISTED_FILES: usize = 1_000_000;
 /// The most bytes that one listing reads in all.
 const MAX_LISTED_BYTES: u64 = 256 << 20;
+/// How long a deletion mark is kept at least ([`Store::purge_marks`]): half
+/// a year, in milliseconds. A device that was away for longer than that will
+/// have to be set up anew by a later sync, not merged.
+pub const MARK_AGE_MS: u64 = 182 * 24 * 60 * 60 * 1000;
 /// The file with the id of this device; for that reason no name of a kind.
 const DEVICE_FILE: &str = "device";
 /// An id and a line break.
 const DEVICE_BYTES: u64 = 33;
 /// The ending of the file of an entry.
 const ENTRY_ENDING: &str = ".json";
-/// The ending of a file beside its target, while it is being written. A
-/// file with this ending is never read.
-const BESIDE_ENDING: &str = ".new";
 /// Characters of an id: 128 bits as hex.
 const ID_LENGTH: usize = 32;
 const MAX_KIND_LENGTH: usize = 32;
@@ -336,6 +337,69 @@ impl Store {
     /// listing may take is an error, not a part of the truth.
     pub fn list<T: DeserializeOwned>(&self, kind: &str) -> Result<Listing<T>, StoreError> {
         listing_of(self.kind_directory(kind)?)
+    }
+
+    /// Removes the deletion marks of a kind that this device made more than
+    /// `age` milliseconds ago, and returns how many.
+    ///
+    /// A mark is there for a later sync: a device that still has the entry
+    /// has to hear that it was deleted. So a mark stays long
+    /// ([`MARK_AGE_MS`]), and one another device made is that device's to
+    /// remove. One whose time is ahead of the clock stays as well. Nothing
+    /// else is touched: no live entry and no file that is no entry.
+    ///
+    /// Only for kinds whose entries come and go all the time. For a kind
+    /// that grants a right the mark is also the trace of what the user took
+    /// away, and those are few.
+    ///
+    /// Unlike a listing this has no limit: it is the way back for a kind
+    /// that has grown past one.
+    pub fn purge_marks(&self, kind: &str, age: u64) -> Result<usize, StoreError> {
+        let directory = self.kind_directory(kind)?;
+        let failed = |source| StoreError::Io {
+            path: directory.clone(),
+            source,
+        };
+        let found = match std::fs::read_dir(&directory) {
+            Ok(found) => found,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(source) => return Err(failed(source)),
+        };
+        let before = (self.clock)().saturating_sub(age);
+        let is_old_mark = |file: &Path, id: &str| {
+            matches!(
+                read_bytes(file, MAX_ENTRY_BYTES)
+                    .ok()
+                    .flatten()
+                    .and_then(|bytes| decode(&bytes, id).ok()),
+                Some(raw) if raw.device == self.device
+                    && raw.deleted.is_some_and(|deleted| deleted < before)
+            )
+        };
+        let mut removed = 0;
+        for item in found {
+            let name = item.map_err(failed)?.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|name| name.strip_suffix(ENTRY_ENDING))
+                .filter(|id| is_id(id))
+            else {
+                continue;
+            };
+            let file = directory.join(&name);
+            if !is_old_mark(&file, id) {
+                continue;
+            }
+            match std::fs::remove_file(&file) {
+                Ok(()) => removed += 1,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => return Err(failed(source)),
+            }
+        }
+        if removed > 0 {
+            sync_directory(&directory);
+        }
+        Ok(removed)
     }
 
     /// The directory of a kind. The only way from the name of a kind to a
@@ -769,12 +833,9 @@ fn typed<T: DeserializeOwned>(id: &str, raw: Raw) -> Result<Entry<T>, String> {
 }
 
 /// A name beside `file` that no other write has: for the file that is
-/// written first and then renamed.
+/// written first and then renamed ([`crate::whole_file::beside`]).
 fn file_beside(file: &Path) -> Result<PathBuf, StoreError> {
-    let token = Store::new_id()?;
-    let mut name = file.as_os_str().to_owned();
-    name.push(format!(".{token}{BESIDE_ENDING}"));
-    Ok(PathBuf::from(name))
+    crate::whole_file::beside(file).map_err(|_| StoreError::Random)
 }
 
 /// Writes a new file for its owner alone and brings it to the disk. Fails
@@ -819,14 +880,7 @@ fn replace(directory: &Path, file: &Path, bytes: &[u8]) -> Result<(), StoreError
         path: file.to_owned(),
         source,
     };
-    let beside = file_beside(file)?;
-    write_new(&beside, bytes).map_err(failed)?;
-    if let Err(source) = std::fs::rename(&beside, file) {
-        let _ = std::fs::remove_file(&beside);
-        return Err(failed(source));
-    }
-    sync_directory(directory);
-    Ok(())
+    crate::whole_file::write(file, bytes).map_err(failed)
 }
 
 /// Brings the names in a directory to the disk, so that a new file or a

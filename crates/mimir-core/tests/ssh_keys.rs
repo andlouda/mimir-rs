@@ -705,6 +705,38 @@ fn the_runtime_directory_is_private_and_leftovers_go() {
     assert!(is_empty(&path));
 }
 
+/// Finding M11: a second Mimir that starts must not take the files of a
+/// login of the first one for left behind.
+#[test]
+fn a_second_run_removes_nothing_while_the_first_one_uses_the_directory() {
+    let place = tempfile::tempdir().unwrap();
+    let path = place.path().join("run").join("ssh-keys");
+    std::fs::create_dir_all(path.join("0123")).unwrap();
+
+    let first = RuntimeDir::for_run(&path).unwrap();
+    assert!(is_empty(&path), "what an earlier run left goes");
+    let login = first.fresh().unwrap();
+    std::fs::write(login.path().join("id_ed25519_sk"), b"x").unwrap();
+
+    let second = RuntimeDir::for_run(&path).unwrap();
+    assert!(login.path().join("id_ed25519_sk").exists());
+    assert_eq!(second.clear_leftovers().unwrap(), 0);
+    let other_login = second.fresh().unwrap();
+
+    // The first run ends, by a crash: nothing of it is removed. The second
+    // one goes on, and a third that starts beside it leaves both alone.
+    std::mem::forget(login);
+    drop(first);
+    let third = RuntimeDir::for_run(&path).unwrap();
+    assert!(other_login.path().exists());
+
+    // Once nobody uses the directory, what is left there goes.
+    drop((second, third));
+    std::mem::forget(other_login);
+    let _next = RuntimeDir::for_run(&path).unwrap();
+    assert!(is_empty(&path));
+}
+
 #[test]
 fn a_path_ssh_would_change_is_refused() {
     let place = tempfile::tempdir().unwrap();

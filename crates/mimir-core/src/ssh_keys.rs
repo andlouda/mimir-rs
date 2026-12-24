@@ -27,11 +27,13 @@
 //! a run that ended badly are removed at the next start.
 
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use base64::Engine as _;
@@ -854,11 +856,19 @@ fn has_entries(path: &Path) -> io::Result<bool> {
     Ok(fs::read_dir(path)?.next().transpose()?.is_some())
 }
 
+/// How long a run that starts waits for another one that is just clearing
+/// the directory ([`RuntimeDir::for_run`]).
+const CLEARING_PATIENCE: Duration = Duration::from_secs(2);
+
 /// The directory of the short-lived files of logins: this user's alone
 /// (0700), with a path `ssh` takes as it is.
 #[derive(Debug, Clone)]
 pub struct RuntimeDir {
     path: PathBuf,
+    /// The directory itself, with this run's shared lock on it
+    /// ([`RuntimeDir::for_run`]): while it is held, no other Mimir takes
+    /// what is in the directory for left behind.
+    _in_use: Option<Arc<File>>,
 }
 
 impl RuntimeDir {
@@ -877,7 +887,42 @@ impl RuntimeDir {
         })?;
         Ok(Self {
             path: path.to_owned(),
+            _in_use: None,
         })
+    }
+
+    /// Opens the directory for a run of Mimir, before any login: removes
+    /// what a run that ended badly left there, and marks the directory as
+    /// in use for as long as this or a clone of it lives.
+    ///
+    /// Two Mimir share the directory. The mark is a shared `flock` on it,
+    /// and only a run that gets the lock alone removes anything
+    /// ([`RuntimeDir::clear_leftovers`]): the short-lived files of another
+    /// run's logins are its own to remove. The system takes the lock back
+    /// however a run ends, and does not pass it on to programs Mimir
+    /// starts.
+    pub fn for_run(path: &Path) -> Result<Self, KeyError> {
+        let mut runtime = Self::open(path)?;
+        // What cannot be removed is no reason against a login.
+        let _ = runtime.clear_leftovers();
+        let directory = File::open(&runtime.path)?;
+        // Another run holds the lock alone only while it clears.
+        let until = Instant::now() + CLEARING_PATIENCE;
+        loop {
+            match directory.try_lock_shared() {
+                Ok(()) => break,
+                Err(TryLockError::Error(error)) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(TryLockError::Error(error)) => return Err(error.into()),
+                Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(io::Error::from(io::ErrorKind::TimedOut).into());
+                }
+            }
+        }
+        runtime._in_use = Some(Arc::new(directory));
+        Ok(runtime)
     }
 
     pub fn path(&self) -> &Path {
@@ -886,8 +931,15 @@ impl RuntimeDir {
 
     /// Removes everything in the directory: what a run that ended badly
     /// left behind. For the start of Mimir, before any login. Returns how
-    /// many were removed.
+    /// many were removed: none while a run uses the directory
+    /// ([`RuntimeDir::for_run`]), because what is in it may be that run's.
     pub fn clear_leftovers(&self) -> Result<usize, KeyError> {
+        let alone = File::open(&self.path)?;
+        match alone.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(0),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
         let mut removed = 0;
         for found in fs::read_dir(&self.path)? {
             let found = found?;

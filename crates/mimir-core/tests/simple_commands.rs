@@ -9,13 +9,13 @@
 //! refused or follows the developer mode exactly as before. The window
 //! behind the gate is a small one that remembers what it was asked.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mimir_core::access::{
     AccessSettings, Carried, ClientInfo, Confirmation, DeveloperMode, Executor, Gate, Offer,
-    PaneSite, Refusal, Reply, Role, Service, Verdict, DEVELOPER_SSH, PANE_SIMPLE,
+    PaneSite, Refusal, Reply, Role, Service, UserChange, Verdict, DEVELOPER_SSH, PANE_SIMPLE,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditLog, AuditOutcome, AuditSink, ReadOutcome};
 use mimir_core::store::Store;
@@ -29,10 +29,17 @@ const ID: u64 = 7;
 struct Log {
     entries: Mutex<Vec<AuditEntry>>,
     fails: AtomicBool,
+    /// Held by a test, it keeps every writer waiting, as another Mimir does
+    /// that holds the lock of the log.
+    turn: Mutex<()>,
+    /// How many entries came to the log, written or waiting.
+    came: AtomicUsize,
 }
 
 impl AuditSink for Log {
     fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
+        self.came.fetch_add(1, Ordering::SeqCst);
+        let _turn = self.turn.lock().unwrap();
         if self.fails.load(Ordering::SeqCst) {
             return Err(AuditError);
         }
@@ -134,6 +141,8 @@ fn setup() -> Setup {
     let log = Arc::new(Log {
         entries: Mutex::new(Vec::new()),
         fails: AtomicBool::new(false),
+        turn: Mutex::new(()),
+        came: AtomicUsize::new(0),
     });
     let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
     gate.set_settings(AccessSettings {
@@ -753,4 +762,124 @@ fn the_guide_tells_clients_of_the_switch_and_that_it_is_not_theirs() {
     // (64), the tools for arranging the window two more and the sessions
     // of this machine one (21 December 2026).
     assert!(Gate::guide().lines().count() <= 66);
+}
+
+/// Runs `work` on a thread of its own; `None` if it is not done in time.
+fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(work());
+    });
+    answer.recv_timeout(Duration::from_secs(20)).ok()
+}
+
+/// Finding S6: while the log kept a switch waiting, the state of the gate
+/// was locked, and the window and every client waited with it.
+#[test]
+fn while_the_log_keeps_a_switch_waiting_everything_else_goes_on() {
+    let setup = setup();
+    let (log, held) = (setup.log.clone(), setup.log.clone());
+    let busy = held.turn.lock().unwrap();
+    let gate = setup.gate.clone();
+    let switching = std::thread::spawn(move || gate.set_simple_commands(1, PaneSite::Local, true));
+    let waits = in_time(move || {
+        while log.came.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    assert!(waits.is_some(), "the switch comes to the log");
+
+    let gate = setup.gate.clone();
+    let asked = in_time(move || (gate.is_isolated(1), gate.settings().enabled));
+    assert_eq!(asked, Some((false, true)), "the state is not locked");
+
+    // The user isolates the pane meanwhile: the switch does not come on.
+    let gate = setup.gate.clone();
+    let begun = in_time(move || {
+        gate.begin(UserChange::Isolated {
+            pane: 1,
+            isolated: true,
+        })
+    })
+    .expect("the window does not wait");
+    assert!(setup.gate.is_isolated(1));
+    drop(busy);
+    assert!(!switching.join().unwrap());
+    setup.gate.finish(begun);
+    assert!(!setup.gate.simple_commands_unasked(1));
+    // The log has the switch that was written first, and its end.
+    assert_eq!(
+        switched(&setup),
+        [
+            ("simple_commands_on", Some(1)),
+            ("simple_commands_off", Some(1))
+        ]
+    );
+}
+
+#[test]
+fn what_the_user_takes_away_holds_before_it_is_written_down() {
+    let setup = setup();
+    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup.gate.set_developer(DEVELOPER_WITH_SSH));
+    assert!(setup.gate.allow_open_host("example.org"));
+    let rule = setup.gate.rules()[0].id.clone();
+    let before = entries(&setup).len();
+
+    let log = setup.log.clone();
+    let busy = log.turn.lock().unwrap();
+    let gate = setup.gate.clone();
+    let begun = in_time(move || {
+        [
+            UserChange::SimpleCommands {
+                pane: 1,
+                site: PaneSite::Local,
+                on: false,
+            },
+            UserChange::Developer(DeveloperMode {
+                on: false,
+                ..DEVELOPER_WITH_SSH
+            }),
+            UserChange::RuleRemoved(rule),
+        ]
+        .map(|change| gate.begin(change))
+    })
+    .expect("begun although the log cannot be written");
+
+    assert!(!setup.gate.simple_commands_unasked(1));
+    assert!(!setup.gate.developer().on);
+    assert!(setup.gate.rules().is_empty());
+
+    drop(busy);
+    assert_eq!(entries(&setup).len(), before, "nothing is written yet");
+    for change in begun {
+        setup.gate.finish(change);
+    }
+    assert!(!setup.gate.simple_commands_unasked(1));
+    assert!(!setup.gate.developer().on);
+    assert!(setup.gate.rules().is_empty());
+    let written: Vec<&str> = entries(&setup)[before..]
+        .iter()
+        .map(|entry| entry.tool)
+        .collect();
+    assert_eq!(written, ["simple_commands_off", "developer_mode_off"]);
+}
+
+/// A right that is given holds only once it is in the log.
+#[test]
+fn a_switch_that_goes_on_does_not_hold_before_it_is_finished() {
+    let setup = setup();
+    let on = setup.gate.begin(UserChange::SimpleCommands {
+        pane: 1,
+        site: PaneSite::Local,
+        on: true,
+    });
+    let mode = setup.gate.begin(UserChange::Developer(DEVELOPER_WITH_SSH));
+    assert!(!setup.gate.simple_commands_unasked(1));
+    assert!(!setup.gate.developer().on);
+
+    assert!(setup.gate.finish(on));
+    assert!(setup.gate.finish(mode));
+    assert!(setup.gate.simple_commands_unasked(1));
+    assert!(setup.gate.developer().ssh_free());
 }

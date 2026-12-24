@@ -251,7 +251,9 @@ impl Settings {
         let mut text =
             serde_json::to_string_pretty(&content).map_err(|error| unwritten(error.to_string()))?;
         text.push('\n');
-        write_beside_then_rename(path, text.as_bytes())
+        // Only for the user to read and write, and never through a link
+        // that is there already.
+        mimir_core::whole_file::write(path, text.as_bytes())
             .map_err(|error| unwritten(error.to_string()))
     }
 }
@@ -278,58 +280,6 @@ fn read_object(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(invalid(error.to_string())),
     }
-}
-
-/// Writes a file so that it is either the old one or the new one: first
-/// beside it, under the same name with `.new` behind it, only for the user
-/// to read and write, then over it. The directory is made, only for the
-/// user, if it is not there. Nothing is left beside the file.
-fn write_beside_then_rename(path: &Path, content: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or_else(|| std::io::Error::other("the settings file has no directory"))?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)?;
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(".new");
-    let beside = PathBuf::from(beside);
-    // What an earlier run left there is not ours to trust: it goes, and the
-    // new file is made afresh, never through a link.
-    match std::fs::remove_file(&beside) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    fn write_and_rename(
-        beside: &Path,
-        path: &Path,
-        parent: &Path,
-        content: &[u8],
-    ) -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(beside)?;
-        // The mode above is held back by the umask; this one is not.
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        file.write_all(content)?;
-        file.sync_all()?;
-        std::fs::rename(beside, path)?;
-        // The new name is in the directory for good.
-        std::fs::File::open(parent)?.sync_all()
-    }
-    let written = write_and_rename(&beside, path, parent, content);
-    if written.is_err() {
-        let _ = std::fs::remove_file(&beside);
-    }
-    written
 }
 
 /// The name of the settings file of before.

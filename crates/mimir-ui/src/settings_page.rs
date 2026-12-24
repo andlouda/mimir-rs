@@ -318,6 +318,9 @@ pub enum PlaceKind {
     /// over, because it is damaged or of another version, and that this
     /// run does not use: left as it is, listed while it is there.
     NotTakenOver,
+    /// The empty file whose lock says which of two Mimir keeps the window
+    /// (`mimir_core::run_lock`).
+    RunLock,
 }
 
 /// What of the disk a place stands for. The settings page shows the path;
@@ -341,7 +344,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 39] = [
+    pub const ALL: [PlaceKind; 40] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -381,6 +384,7 @@ impl PlaceKind {
         PlaceKind::SshKeys,
         PlaceKind::SshKeyLogins,
         PlaceKind::Installation,
+        PlaceKind::RunLock,
     ];
 
     /// What of the disk a place of this kind stands for.
@@ -396,6 +400,7 @@ impl PlaceKind {
             | PlaceKind::KnownHosts
             | PlaceKind::ClaudeSettings
             | PlaceKind::Device
+            | PlaceKind::RunLock
             | PlaceKind::VaultMarker
             | PlaceKind::VaultEnded
             | PlaceKind::TakenOver
@@ -504,6 +509,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::Settings => "settings.place_settings",
         PlaceKind::TakenOver => "settings.place_taken_over",
         PlaceKind::Device => "settings.place_device",
+        PlaceKind::RunLock => "settings.place_run_lock",
         PlaceKind::VaultMarker => "settings.place_vault_marker",
         PlaceKind::VaultEnded => "settings.place_vault_ended",
         PlaceKind::ApprovalRules => "settings.place_approval_rules",

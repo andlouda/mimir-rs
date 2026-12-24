@@ -1,0 +1,225 @@
+//! Which process is which, and what it descends from, on this machine.
+//!
+//! The system gives the number of a process that has ended to a new one. A
+//! number alone therefore names a process only for as long as somebody knows
+//! that it runs: a token bound to the `ssh` of a login by its number would
+//! let through whatever got that number after `ssh` had ended (finding
+//! M13). So a process is named by its number and the moment it started
+//! ([`ProcessId`]), and the steps of an ancestry are checked by those
+//! moments as well: a parent never started after its child.
+//!
+//! Read from `/proc/<pid>/stat` (field 4, the parent, and field 22, the
+//! start in clock ticks since boot). What cannot be read proves nothing.
+//! `SO_PEERPIDFD` would name the peer of a socket without a number; it needs
+//! Linux 6.5 and `unsafe` here, because no crate of Mimir's offers it. What
+//! is left without it is the moment between a peer's `connect` and the
+//! `accept` of Mimir, in which the peer would have to end and its number be
+//! given to a process that descends from the right one.
+
+use std::io::Read;
+
+/// How many processes an ancestry may have.
+pub(crate) const MAX_ANCESTRY: usize = 64;
+
+/// The start of a process that could not be read: no process ever has it.
+const UNREAD: u64 = u64::MAX;
+
+/// A process of this machine: its number, and when it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProcessId {
+    pub(crate) number: u32,
+    started: u64,
+}
+
+/// What the system says of the process that has a number right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Seen {
+    /// Its parent; 0 for the first process.
+    pub(crate) parent: u32,
+    /// Clock ticks since boot.
+    pub(crate) started: u64,
+}
+
+impl ProcessId {
+    /// The process that has this number now; `None` if it cannot be read.
+    pub(crate) fn of(number: u32) -> Option<Self> {
+        let started = seen_in_proc(number)?.started;
+        Some(Self { number, started })
+    }
+
+    /// Whether the number is still this process's.
+    pub(crate) fn still_runs(self) -> bool {
+        Self::of(self.number) == Some(self)
+    }
+
+    /// A process of a made-up machine.
+    #[cfg(test)]
+    pub(crate) fn made(number: u32, started: u64) -> Self {
+        Self { number, started }
+    }
+
+    /// The process with this number that started at another moment: what a
+    /// number that was given again looks like.
+    #[cfg(test)]
+    pub(crate) fn an_earlier_one(self) -> Self {
+        Self {
+            started: self.started.wrapping_sub(1),
+            ..self
+        }
+    }
+}
+
+/// `peer` and its ancestors, from it upwards to the first process of the
+/// system, by `look` (what the system says of a number now, `None` if it
+/// cannot be read).
+///
+/// `None`, which proves nothing, if `peer` cannot be read or is another
+/// process by now, if the processes form a ring, if there are more than
+/// [`MAX_ANCESTRY`] of them, or if a parent started after its child: then
+/// the parent ended between two looks and its number is another's. A
+/// process further up that cannot be read ends the ancestry where it is:
+/// what was seen is still true.
+pub(crate) fn ancestry(
+    peer: ProcessId,
+    mut look: impl FnMut(u32) -> Option<Seen>,
+) -> Option<Vec<ProcessId>> {
+    if peer.number == 0 {
+        return None;
+    }
+    let mut seen = look(peer.number)?;
+    if seen.started != peer.started {
+        return None;
+    }
+    let mut chain = vec![peer];
+    loop {
+        let parent = seen.parent;
+        if parent == 0 {
+            return Some(chain);
+        }
+        if chain.iter().any(|known| known.number == parent) || chain.len() >= MAX_ANCESTRY {
+            return None;
+        }
+        let Some(above) = look(parent) else {
+            // Named, and equal to no process that was read.
+            chain.push(ProcessId {
+                number: parent,
+                started: UNREAD,
+            });
+            return Some(chain);
+        };
+        if above.started > seen.started {
+            return None;
+        }
+        chain.push(ProcessId {
+            number: parent,
+            started: above.started,
+        });
+        seen = above;
+    }
+}
+
+/// What `/proc/<pid>/stat` says of a process. `None` if it is gone or its
+/// line does not read as one.
+pub(crate) fn seen_in_proc(process: u32) -> Option<Seen> {
+    let file = std::fs::File::open(format!("/proc/{process}/stat")).ok()?;
+    let mut line = String::new();
+    // A line of `stat` is a few hundred bytes.
+    file.take(4096).read_to_string(&mut line).ok()?;
+    let line = line.trim_end();
+    let (found, parent) = crate::pane_mark::process_and_parent(line)?;
+    let started = started_in(line)?;
+    (found == process).then_some(Seen { parent, started })
+}
+
+/// Field 22 of a line of `stat`. The name of the program, field 2, stands in
+/// brackets and may hold anything; the state behind it is field 3.
+fn started_in(line: &str) -> Option<u64> {
+    let (_, behind) = line.rsplit_once(')')?;
+    let word = behind.split_whitespace().nth(22 - 3)?;
+    if !word.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    word.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The processes of a made-up machine: number, parent, start.
+    fn machine(processes: &[(u32, u32, u64)]) -> impl FnMut(u32) -> Option<Seen> + '_ {
+        move |number| {
+            processes
+                .iter()
+                .find(|(known, _, _)| *known == number)
+                .map(|(_, parent, started)| Seen {
+                    parent: *parent,
+                    started: *started,
+                })
+        }
+    }
+
+    fn process(number: u32, started: u64) -> ProcessId {
+        ProcessId::made(number, started)
+    }
+
+    #[test]
+    fn the_start_is_read_behind_a_name_that_may_hold_anything() {
+        let rest = "S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 777 20 21";
+        assert_eq!(started_in(&format!("40 (sh) {rest}")), Some(777));
+        assert_eq!(started_in(&format!("40 (a) b) (c) {rest}")), Some(777));
+        assert_eq!(started_in("40 (sh) S 1 2 3"), None);
+        assert_eq!(started_in("40 sh S"), None);
+        assert_eq!(
+            started_in(&format!("40 (sh) {}", rest.replace("777", "-7"))),
+            None
+        );
+    }
+
+    #[test]
+    fn an_ancestry_goes_up_to_the_first_process() {
+        let processes = [(1, 0, 5), (600, 1, 100), (700, 600, 100), (800, 700, 250)];
+        assert_eq!(
+            ancestry(process(800, 250), machine(&processes)),
+            Some(vec![
+                process(800, 250),
+                process(700, 100),
+                process(600, 100),
+                process(1, 5),
+            ])
+        );
+    }
+
+    /// Finding M13: the number of a process that ended was given to another
+    /// one, and the ancestry went on through that one.
+    #[test]
+    fn a_number_that_was_given_again_proves_nothing() {
+        // The parent, 700, ended after 800 was looked at, and a new process
+        // got its number: it started after its supposed child.
+        let parent_reused = [(1, 0, 5), (600, 1, 100), (700, 600, 900), (800, 700, 250)];
+        assert_eq!(ancestry(process(800, 250), machine(&parent_reused)), None);
+        // The one that connected has ended, and its number is another's.
+        let peer_reused = [(1, 0, 5), (600, 1, 100), (800, 600, 900)];
+        assert_eq!(ancestry(process(800, 250), machine(&peer_reused)), None);
+    }
+
+    #[test]
+    fn a_process_is_known_by_its_number_and_its_start() {
+        let me = ProcessId::of(std::process::id()).expect("this process can be read");
+        assert!(me.still_runs());
+        assert!(!me.an_earlier_one().still_runs());
+        let chain = ancestry(me, seen_in_proc).expect("an ancestry");
+        assert_eq!(chain[0], me);
+        assert_eq!(ancestry(me.an_earlier_one(), seen_in_proc), None);
+
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let known = ProcessId::of(child.id()).expect("the child can be read");
+        assert!(ancestry(known, seen_in_proc).is_some_and(|chain| chain.contains(&me)));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!known.still_runs());
+    }
+}

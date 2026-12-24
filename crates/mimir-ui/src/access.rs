@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use mimir_core::access::{
-    Carried, Confirmation, Executor, Gate, Offer, Refusal, Reply, Shown, Verdict,
+    Carried, Confirmation, Executor, Gate, Offer, Refusal, Reply, Shown, UserChange, Verdict,
 };
 use mimir_core::access_server::{AccessServer, Connected};
 use mimir_core::audit::AuditLog;
@@ -402,6 +402,65 @@ impl Access {
         if let Some(server) = server {
             server.close().await;
         }
+    }
+}
+
+/// The thread that finishes what the user changes about the access of
+/// clients: it writes the log and the store, one change after the other in
+/// the order of the user's, and is the one that waits if another Mimir
+/// holds the log or the disk is slow. The window never does
+/// (`mimir_core::access::UserChange`).
+pub struct GateWork {
+    jobs: std::sync::mpsc::Sender<Job>,
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+impl GateWork {
+    /// Starts the thread. An error if the system gives none.
+    pub fn start() -> std::io::Result<Self> {
+        let (jobs, waiting) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("mimir-gate".to_owned())
+            .spawn(move || {
+                for job in waiting {
+                    // One that panics takes only itself along: the changes
+                    // after it are the user's, too.
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                }
+            })?;
+        Ok(Self { jobs })
+    }
+
+    /// Hands the thread something to do after everything before it.
+    pub fn push(&self, job: impl FnOnce() + Send + 'static) {
+        let _ = self.jobs.send(Box::new(job));
+    }
+
+    /// Begins a change of the user's now and has the thread finish it; then
+    /// `after` is called there.
+    pub fn change(
+        &self,
+        gate: &Arc<Gate>,
+        change: UserChange,
+        after: impl FnOnce() + Send + 'static,
+    ) {
+        let begun = gate.begin(change);
+        let gate = Arc::clone(gate);
+        self.push(move || {
+            gate.finish(begun);
+            after();
+        });
+    }
+
+    /// Waits until everything handed over so far is done, for at most
+    /// `wait`. `false` if it was not by then.
+    pub fn done_within(&self, wait: Duration) -> bool {
+        let (done, answer) = std::sync::mpsc::channel();
+        self.push(move || {
+            let _ = done.send(());
+        });
+        answer.recv_timeout(wait).is_ok()
     }
 }
 
