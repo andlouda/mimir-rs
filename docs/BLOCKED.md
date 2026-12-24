@@ -37,6 +37,8 @@ Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
 - **Mitbehoben:** "Schlüssel auf einen Host bringen" fügte in ein Pane ein, ohne die Ablehnung zu vermerken.
 - **Geänderte Tests:** Aufrufe in `input_latch.rs` und `pane.rs` tragen jetzt den Zeitstempel; was sie verlangen, ist gleich.
 
+**R7, zweites Signal:** 400 Millisekunden, gezählt je Signal ab seinem ersten Eintreffen. **Geänderter Test:** `ending.rs`, `the_first_signal_quits_and_the_second_ends_at_once` heißt jetzt `…_and_the_same_one_again_ends_at_once` und nennt Art und Zeit jedes Signals; vorher zählten zwei beliebige Signale im selben Augenblick. Das ersetzt die Zeile "Das zweite Signal gilt ab dem ersten, gleich welcher Art" unter "Stabilität im Betrieb".
+
 ## Sechste Prüfung (Q1 bis Q15): Entscheidungen beim Bau (ab 23. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.

@@ -31,7 +31,7 @@ use mimir_ui::access::{ai_state, audit_state, mcp_command, with_level, Access, G
 use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
-use mimir_ui::ending;
+use mimir_ui::ending::{self, EndSignal};
 use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
 use mimir_ui::link_opener::SystemLinkOpener;
@@ -380,13 +380,14 @@ fn main() -> ExitCode {
 
     // A signal to end the program ends it the same way as closing the
     // window: the programs in the panes are ended and nothing is left
-    // behind. A second one ends it at once, whatever that still waits for.
+    // behind. The same one again ends it at once, whatever that still waits
+    // for.
     let (quit, quit_receiver) = mpsc::channel(1);
     let (asked, asked_receiver) = mpsc::channel(4);
-    for kind in [
-        SignalKind::terminate(),
-        SignalKind::interrupt(),
-        SignalKind::hangup(),
+    for (kind, ends) in [
+        (SignalKind::terminate(), EndSignal::Terminate),
+        (SignalKind::interrupt(), EndSignal::Interrupt),
+        (SignalKind::hangup(), EndSignal::HangUp),
     ] {
         let asked = asked.clone();
         runtime.spawn(async move {
@@ -394,7 +395,7 @@ fn main() -> ExitCode {
                 return;
             };
             while signals.recv().await.is_some() {
-                let _ = asked.try_send(());
+                let _ = asked.try_send((ends, std::time::Instant::now()));
             }
         });
     }
