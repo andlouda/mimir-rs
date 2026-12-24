@@ -384,16 +384,35 @@ pub trait SealVault: Send + Sync {
     fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable>;
     /// Calls `listener` at every lock from now on.
     fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>);
+    /// Whether something outside the vault says that the key and the index
+    /// of the seals were made for it once (`crate::vault_marker::SEALS_FILE`).
+    /// Then "neither is there" is not "never made" (`read_kept`).
+    fn seals_witnessed(&self) -> bool {
+        false
+    }
+    /// Leaves that witness: the key and the index were read or made.
+    fn witness_seals(&self) {}
 }
 
 /// The vault of the run as the place of the seals.
 pub struct VaultSeals {
     vault: Arc<Vault>,
+    /// Where the witness that seals were made is kept: the places of the
+    /// vault's markers. None for a run without such places (tests).
+    witness: Vec<std::path::PathBuf>,
 }
 
 impl VaultSeals {
     pub fn new(vault: Arc<Vault>) -> Self {
-        Self { vault }
+        Self {
+            vault,
+            witness: Vec::new(),
+        }
+    }
+
+    /// The same, with the places of the witness that seals were made.
+    pub fn with_witness(vault: Arc<Vault>, witness: Vec<std::path::PathBuf>) -> Self {
+        Self { vault, witness }
     }
 }
 
@@ -432,6 +451,14 @@ impl SealVault for VaultSeals {
 
     fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>) {
         self.vault.tell_on_lock(listener);
+    }
+
+    fn seals_witnessed(&self) -> bool {
+        crate::vault_marker::seals_made_in(&self.witness)
+    }
+
+    fn witness_seals(&self) {
+        crate::vault_marker::note_seals_made(&self.witness);
     }
 }
 
@@ -1210,6 +1237,16 @@ impl Seals {
     /// Seals of the vault of the run, with the latch of the run.
     pub fn of_vault_seen(vault: Arc<Vault>, seen: VaultSeen) -> Self {
         Self::with_seen(Arc::new(VaultSeals::new(vault)), seen)
+    }
+
+    /// The same, with the places of the witness that seals were made for
+    /// this vault (those of its markers): what the program uses.
+    pub fn of_vault_witnessed(
+        vault: Arc<Vault>,
+        seen: VaultSeen,
+        witness: Vec<std::path::PathBuf>,
+    ) -> Self {
+        Self::with_seen(Arc::new(VaultSeals::with_witness(vault, witness)), seen)
     }
 
     /// No vault in this run at all: entries count as stored.
@@ -2140,6 +2177,9 @@ enum Kept {
 /// - no key beside an index that holds seals: a new key would make every
 ///   seal in it worthless, and the empty index it needs would be written
 ///   over the one there;
+/// - neither key nor index (or an empty index alone) where a witness
+///   outside the vault says that they were made
+///   ([`SealVault::seals_witnessed`]);
 /// - a key without an index in a vault of format 2, which cannot tell an
 ///   index deleted from its directory from one never written.
 fn read_kept(vault: &dyn SealVault) -> Kept {
@@ -2167,12 +2207,20 @@ fn read_kept(vault: &dyn SealVault) -> Kept {
                 None if vault.rollback_checked() => Index::default(),
                 None => return Kept::Unreadable,
             };
+            // They are there: said outside the vault as well, so that
+            // taking both away later is not taken for "never made".
+            vault.witness_seals();
             Kept::Read(Opened {
                 key: Arc::new(SealKey(Zeroizing::new(bytes))),
                 index,
             })
         }
         (None, Some(index)) if !index.seals.is_empty() => Kept::Unreadable,
+        // No key, and no index or an empty one, where a witness outside the
+        // vault says that they were made: taken away, not "never made"
+        // (review of 25 December 2026, VH-M3). Nothing is made; the user
+        // makes them anew on the page "Vault" ([`Seals::start_anew`]).
+        (None, _) if vault.seals_witnessed() => Kept::Unreadable,
         (None, index) => Kept::Fresh {
             index_there: index.is_some(),
         },

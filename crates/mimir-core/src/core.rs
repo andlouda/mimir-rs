@@ -854,7 +854,13 @@ impl Core {
         let seals = vault
             .clone()
             .map_or_else(crate::seal::Seals::none, |vault| {
-                crate::seal::Seals::of_vault_seen(vault, vault_seen.clone())
+                // With the places of the markers: there the witness that
+                // seals were made is kept (review of 25 December 2026, VH-M3).
+                crate::seal::Seals::of_vault_witnessed(
+                    vault,
+                    vault_seen.clone(),
+                    vault_markers.places().to_vec(),
+                )
             });
         if let Some(store) = &store {
             seals.load_held(store, vault_markers.ended());

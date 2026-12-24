@@ -5522,3 +5522,7 @@ mod pin_bound_tests;
 #[cfg(test)]
 #[path = "secrets/low_tests.rs"]
 mod low_tests;
+
+#[cfg(test)]
+#[path = "secrets/witness_tests.rs"]
+mod witness_tests;

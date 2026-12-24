@@ -838,6 +838,86 @@ fn after_a_new_key_of_the_vault_the_record_gets_a_new_key_and_still_reads_what_w
     assert_eq!(read.unopened, 1);
 }
 
+/// Finding VH-M3 of the review of 25 December 2026: a retired key is the
+/// vault's word that the key of the record is to be made anew only for the
+/// public key it belongs to. Before, any retired key switched the witness
+/// off for good: after the first new key of the vault, "no key although
+/// `record.pub` is there" was made anew again.
+///
+/// Fails if `RecordStore::key_made` renews whenever the vault keeps some
+/// retired key (`retired.is_empty() && witnessed`), or takes no sealed file
+/// for a witness.
+#[test]
+fn a_retired_key_speaks_only_for_the_public_key_beside_the_record() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(4, NOW, "first"), NOW).unwrap();
+    keys.retire_key();
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
+    store.append(&entry(4, NOW + 1, "second"), NOW + 1).unwrap();
+    drop(store);
+    let public_file = root(place.path()).join(PUBLIC_FILE);
+    let ours = std::fs::read(&public_file).unwrap();
+
+    // The vault loses the key of the record (a foreign vault, a head put
+    // aside): a retired key from the new key of before is there, and it is
+    // not the one of the public key beside the record.
+    let kept = keys.key.lock().unwrap().take();
+    let next = store_with(place.path(), &keys);
+    assert!(matches!(
+        next.unlocked(),
+        Err(RecordError::Vault(SecretError::Damaged))
+    ));
+    assert!(keys.key.lock().unwrap().is_none(), "no key was made");
+    assert_eq!(std::fs::read(&public_file).unwrap(), ours);
+    assert_eq!(next.take_key_finding(), Some(KeyCheck::Orphaned));
+    drop(next);
+
+    // The public key taken away as well: the sealed files still say that
+    // there was a key.
+    std::fs::remove_file(&public_file).unwrap();
+    let next = store_with(place.path(), &keys);
+    assert!(next.unlocked().is_err());
+    assert!(keys.key.lock().unwrap().is_none(), "no key was made");
+    assert!(!public_file.exists());
+    drop(next);
+
+    // Another public key in its place, with the vault's key back and
+    // retired: not the newest retired key's, so nothing is renewed either.
+    *keys.key.lock().unwrap() = kept;
+    keys.retire_key();
+    let theirs = PrivateKey::generate().unwrap().public();
+    std::fs::write(&public_file, format!("{}\n", theirs.to_text())).unwrap();
+    let next = store_with(place.path(), &keys);
+    assert!(next.unlocked().is_err());
+    assert!(keys.key.lock().unwrap().is_none(), "no key was made");
+}
+
+/// A renewal that broke off between the new key in the vault and its public
+/// half beside the record is no swap: the public key there is the one of
+/// the newest retired key.
+///
+/// Fails if `RecordStore::key_of` calls every other public key beside the
+/// record swapped.
+#[test]
+fn a_renewal_that_broke_off_before_the_public_key_is_finished_and_is_no_swap() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(4, NOW, "first"), NOW).unwrap();
+    drop(store);
+    keys.retire_key();
+    // The new key reached the vault; the machine went off before
+    // `record.pub` was written.
+    let new_key = PrivateKey::generate().unwrap();
+    *keys.key.lock().unwrap() = Some(new_key.expose().to_vec());
+
+    let next = store_with(place.path(), &keys);
+    assert_eq!(next.unlocked().unwrap(), KeyCheck::Fine);
+    assert_eq!(next.take_key_finding(), None);
+    assert!(public_key(place.path()) == new_key.public());
+    assert_eq!(read_pane(&next, 4, NOW + 1), ["first"]);
+}
+
 /// Review of 25 December 2026, "ways this could lose data", 1: a retired
 /// key stays for as long as a sealed file of the record opens with it,
 /// however many new keys the vault gets, and goes once none does.

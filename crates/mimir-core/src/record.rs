@@ -1619,12 +1619,27 @@ impl RecordStore {
         let private = PrivateKey::from_bytes(secret.expose())
             .ok_or(RecordError::Vault(SecretError::Damaged))?;
         let public = private.public();
+        // A renewal that broke off between the new key in the vault and its
+        // public half beside the record leaves the public key of the newest
+        // retired key there (and in memory): that is no swap. Asked of the
+        // vault only where something does not fit.
+        let differs = |key: PublicKey| key != public;
+        let something_differs =
+            matches!(on_disk, OnDisk::Key(key) if differs(key)) || turn.public.is_some_and(differs);
+        let before_renewal = if something_differs {
+            retired_keys(vault)
+                .ok()
+                .and_then(|retired| retired.last().map(|old| old.key.public()))
+        } else {
+            None
+        };
+        let fits = |key: PublicKey| key == public || Some(key) == before_renewal;
         let on_disk_fits = match on_disk {
-            OnDisk::Key(key) => key == public,
+            OnDisk::Key(key) => fits(key),
             OnDisk::Missing => true,
             OnDisk::Other => false,
         };
-        let in_memory_fits = turn.public.is_none_or(|key| key == public);
+        let in_memory_fits = turn.public.is_none_or(fits);
         if !matches!(on_disk, OnDisk::Key(key) if key == public) {
             write_whole(&path, format!("{}\n", public.to_text()).as_bytes())?;
         }
@@ -1654,12 +1669,26 @@ impl RecordStore {
         let retired = retired_keys(vault).map_err(vault_error)?;
         // "An own secret is absent" never means "make it anew" while a
         // witness says it existed: the public key beside the record
-        // (whatever stands in its place), or the key the vault vouched for
-        // earlier in this run. Unless the vault itself says that the key is
-        // to be made anew: it keeps a retired one, which only a new key of
-        // the vault leaves behind (`crate::secrets::OWN`).
-        let witnessed = !matches!(on_disk, OnDisk::Missing) || turn.public.is_some();
-        if retired.is_empty() && witnessed {
+        // (whatever stands in its place), the key the vault vouched for
+        // earlier in this run, or a sealed file of entries. (Not the sealed
+        // files of isolation: they stay when the user ends a vault in the
+        // window, and a vault set up afterwards has to get its key.)
+        let sealed_before = !sealed_files(&self.directory.join(SEALED)).is_empty();
+        let witnessed =
+            !matches!(on_disk, OnDisk::Missing) || turn.public.is_some() || sealed_before;
+        // Unless the vault itself says that this key is to be made anew: the
+        // public key beside the record (and the one of this run, if any) is
+        // the public half of the newest key the vault retired, which only a
+        // new key of the vault leaves behind (`crate::secrets::OWN`). A
+        // retired key from some earlier new key of the vault is no such
+        // word: with any other public key beside the record, or none, the
+        // witnesses hold (review of 25 December 2026, VH-M3).
+        let newest = retired.last().map(|old| old.key.public());
+        let renewal = newest.is_some_and(|newest| {
+            matches!(on_disk, OnDisk::Key(key) if key == newest)
+                && turn.public.is_none_or(|key| key == newest)
+        });
+        if witnessed && !renewal {
             return Ok(None);
         }
         let private = PrivateKey::generate().map_err(RecordError::Seal)?;
@@ -1668,20 +1697,10 @@ impl RecordStore {
             .map_err(vault_error)?;
         let public = private.public();
         write_whole(path, format!("{}\n", public.to_text()).as_bytes())?;
-        // After a new key of the vault the public key that was there is the
-        // one of a retired key. Any other was put there by somebody else.
-        let was_ours = |key: PublicKey| retired.iter().any(|old| old.key.public() == key);
-        let on_disk_fits = match on_disk {
-            OnDisk::Key(key) => was_ours(key),
-            OnDisk::Missing => true,
-            OnDisk::Other => false,
-        };
-        let check = if retired.is_empty() {
-            KeyCheck::Made
-        } else if on_disk_fits && turn.public.is_none_or(was_ours) {
+        let check = if renewal {
             KeyCheck::Renewed
         } else {
-            KeyCheck::Swapped
+            KeyCheck::Made
         };
         let keys = ReadKeys {
             now: private,
