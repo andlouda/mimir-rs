@@ -25,7 +25,7 @@ use crate::hooks::{self, HookEvent, HookEventName, HookState};
 use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
 use crate::host_keys;
 use crate::host_sessions::{self, HostSessions};
-use crate::input_latch::InputLatch;
+use crate::input_latch::{InputLatch, InputSource, Stamp};
 use crate::key_login::{KeyLogin, KeyPlaces};
 use crate::keyring::{Keyring, KeyringBackend};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
@@ -349,7 +349,9 @@ struct LoginWord {
 }
 
 enum Envelope {
-    Request(Request, oneshot::Sender<Response>),
+    /// With whose it is and when it came, for what of it is input
+    /// (`crate::input_latch`).
+    Request(Request, Stamp, oneshot::Sender<Response>),
     /// A profile was read from the disk for a pane on its host; the core
     /// goes on with it where it left the request.
     OpenOnHost {
@@ -366,6 +368,9 @@ enum Envelope {
         test: bool,
         /// The pane is isolated ([`Way::IsolatedPane`]).
         isolated: bool,
+        /// The entry of the session says that its pane was isolated
+        /// (`Event::PaneWasIsolated`).
+        was_isolated: bool,
         /// The user's answer to the question about other keys, for this
         /// one login (`Request::AnswerOtherKeys`).
         once: Option<mimir_proto::ssh::OtherKeysAnswer>,
@@ -863,6 +868,7 @@ impl Core {
             lock_teller,
             vault_seen,
             vault_markers,
+            begins_isolated: false,
             sources,
             askpass,
             ssh_key_runtime,
@@ -922,7 +928,27 @@ impl Core {
     /// awaits the responses. If too many requests are waiting already, the
     /// response is an error.
     pub fn send(&self, request: Request) -> impl Future<Output = Response> + Send + 'static {
-        let queued = self.queue(request);
+        self.send_from(InputSource::User, request)
+    }
+
+    /// The same for a request that carries out what a client of the control
+    /// interface asked for. What of it is input for a pane is held apart
+    /// from the user's, and waits for the user where the beginning of a
+    /// line of theirs is left in the pane (`crate::input_latch`).
+    pub fn send_for_client(
+        &self,
+        request: Request,
+    ) -> impl Future<Output = Response> + Send + 'static {
+        self.send_from(InputSource::Client, request)
+    }
+
+    fn send_from(
+        &self,
+        source: InputSource,
+        request: Request,
+    ) -> impl Future<Output = Response> + Send + 'static {
+        let stamp = Stamp::now(source_of(source, &request));
+        let queued = self.queue(request, stamp);
         async move {
             match queued {
                 Ok(response) => response.await.unwrap_or_else(|_| stopped()),
@@ -934,7 +960,11 @@ impl Core {
     /// Puts a request into the queue of the core, or says why not. Input
     /// for a pane that follows input there was no room for is refused with
     /// it, also when there is room again (`crate::input_latch`).
-    fn queue(&self, request: Request) -> Result<oneshot::Receiver<Response>, Response> {
+    fn queue(
+        &self,
+        request: Request,
+        stamp: Stamp,
+    ) -> Result<oneshot::Receiver<Response>, Response> {
         let input_for = match &request {
             Request::Input { pane, .. }
             | Request::Paste { pane, .. }
@@ -948,20 +978,23 @@ impl Core {
         if let Some(pane) = input_for {
             let drained = self.envelopes.capacity() == self.envelopes.max_capacity();
             if let Some(latch) = held.get_mut(&pane) {
-                if !latch.lets_in(drained, tokio::time::Instant::now()) {
+                if !latch.lets_in(drained, stamp) {
                     return Err(pane::input_held());
                 }
-                held.remove(&pane);
+                if latch.is_open() {
+                    held.remove(&pane);
+                }
             }
         }
         let (reply, response) = oneshot::channel();
-        match self.envelopes.try_send(Envelope::Request(request, reply)) {
+        match self
+            .envelopes
+            .try_send(Envelope::Request(request, stamp, reply))
+        {
             Ok(()) => Ok(response),
             Err(mpsc::error::TrySendError::Full(_)) => {
                 if let Some(pane) = input_for {
-                    held.entry(pane)
-                        .or_default()
-                        .refused(tokio::time::Instant::now());
+                    held.entry(pane).or_default().refused(stamp);
                 }
                 Err(error(
                     ErrorCode::Busy,
@@ -975,10 +1008,11 @@ impl Core {
     /// Sends a request and waits for its response. Waits, too, while many
     /// requests are queued already.
     pub async fn request(&self, request: Request) -> Response {
+        let stamp = Stamp::now(source_of(InputSource::User, &request));
         let (reply, response) = oneshot::channel();
         if self
             .envelopes
-            .send(Envelope::Request(request, reply))
+            .send(Envelope::Request(request, stamp, reply))
             .await
             .is_err()
         {
@@ -1218,6 +1252,29 @@ const DELETIONS_TAKEN_IN: &str = "vault_deletions_taken_in";
 /// of `crate::audit::VAULT_ACTIONS`.
 const ATTEMPTS_DAMAGED: &str = "vault_attempts_damaged";
 
+/// Whose input a request of this source is: among what the window sends as
+/// the user's, a report of the mouse is no typing
+/// (`InputSource::of_window`).
+fn source_of(source: InputSource, request: &Request) -> InputSource {
+    match (source, request) {
+        (InputSource::User, Request::Input { bytes, .. }) => InputSource::of_window(bytes),
+        _ => source,
+    }
+}
+
+/// The answer to an upload whose file is on the host while its path could
+/// not be typed into the pane, which takes no input right now. The code is
+/// that of input that was not taken, so that the window shows it in the
+/// pane like any other.
+fn upload_not_typed(path: &str) -> Response {
+    error(
+        ErrorCode::Busy,
+        format!(
+            "the file is on the host as {path}, but its path was not typed: the pane takes no input right now"
+        ),
+    )
+}
+
 fn stopped() -> Response {
     error(ErrorCode::Stopped, "the core has stopped")
 }
@@ -1293,6 +1350,11 @@ struct State {
     vault_seen: crate::vault_seen::VaultSeen,
     /// The second witness that a vault existed (`crate::vault_marker`).
     vault_markers: crate::vault_marker::VaultMarkers,
+    /// The pane that is opened right now shows a session the user had
+    /// isolated: it says so itself, before it says that it is there
+    /// (`pane::start`). Set around the one call that opens it and nowhere
+    /// else.
+    begins_isolated: bool,
     /// The sources of secrets of this run: the vault and, if the run
     /// reaches it, the system's keyring. A profile names its own.
     sources: Sources,
@@ -1476,14 +1538,18 @@ const OPENED_UNPROTECTED: &str = "vault_opened_unprotected";
 /// `crate::audit::SEAL_ACTIONS`.
 const SEALS_STARTED_ANEW: &str = "seals_started_anew";
 
-/// The next thing the watcher of logind has seen. Without a watcher, or
-/// once it has ended, this never comes.
+/// The next thing the watcher of logind has seen; that it watches nothing,
+/// once, when it has ended. Without a watcher this never comes.
 async fn next_seen(screen_lock: &mut Option<mpsc::Receiver<Seen>>) -> Seen {
     if let Some(receiver) = screen_lock {
         if let Some(seen) = receiver.recv().await {
             return seen;
         }
+        // The watcher itself has ended, which it does not do by itself
+        // while the core is there: nothing hears a screen lock any more,
+        // and the time without use has to hold again.
         *screen_lock = None;
+        return Seen::Watching(false);
     }
     std::future::pending().await
 }
@@ -1491,9 +1557,9 @@ async fn next_seen(screen_lock: &mut Option<mpsc::Receiver<Seen>>) -> Seen {
 /// How long the panes get to end when the core stops: a program that does
 /// not end at a hangup is killed after two seconds, and a tmux client gets
 /// five to hand over what was typed.
-const PANES_END: std::time::Duration = std::time::Duration::from_secs(6);
+const PANES_END: std::time::Duration = crate::deadlines::END_PANES;
 /// How long the connections to all hosts get to end after that.
-const HOSTS_END: std::time::Duration = std::time::Duration::from_secs(5);
+const HOSTS_END: std::time::Duration = crate::deadlines::END_HOSTS;
 /// How long the window gets to hear that the core failed, before the core
 /// ends what is left of it.
 const LAST_WORD: std::time::Duration = std::time::Duration::from_secs(5);
@@ -1507,23 +1573,34 @@ const LAST_WORD: std::time::Duration = std::time::Duration::from_secs(5);
 /// a core that was stopped: sessions in tmux go on, and nothing is started
 /// anew. What the state was in the middle of does not matter for that: the
 /// end only takes panes and connections out of it.
+///
+/// Before that word, and before anything else, the vault is locked for the
+/// rest of the run: what locks it by time, at a suspend and at a screen lock
+/// was this task (finding R1 of the seventh review). After an ordinary stop
+/// it is locked as the last thing, so that what the end still writes is
+/// sealed.
 async fn run(
     mut state: State,
     mut envelopes: mpsc::Receiver<Envelope>,
     mut screen_lock: Option<mpsc::Receiver<Seen>>,
 ) {
+    let vault =
+        crate::vault_lock::OpenWithTheCore::new(state.vault.clone(), state.lock_teller.clone());
     let served = unless_it_panics(serve(&mut state, &mut envelopes, &mut screen_lock)).await;
     // Whoever asks from here on hears that the core has stopped.
     drop(envelopes);
     let done = match served {
         Ok(done) => done,
         Err(Panicked) => {
+            vault.end(VaultLockReason::CoreEnded);
             let told = state.events.send(Event::CoreFailed {});
             let _ = tokio::time::timeout(LAST_WORD, told).await;
             None
         }
     };
     finish(state).await;
+    // The user ended Mimir: nothing to tell or to write about it.
+    vault.end(VaultLockReason::Asked);
     if let Some(done) = done {
         let _ = done.send(());
     }
@@ -1573,19 +1650,29 @@ async fn serve(
             continue;
         };
         match next {
-            Some(Envelope::Request(request, reply)) => state.handle(request, reply),
+            Some(Envelope::Request(request, stamp, reply)) => state.handle(request, stamp, reply),
             Some(Envelope::OpenOnHost {
                 profile,
                 session,
                 size,
                 test,
                 isolated,
+                was_isolated,
                 once,
                 seen,
                 reply,
             }) => {
                 let said = (once, *seen);
+                let isolated = isolated || was_isolated;
+                // The word that it was isolated goes the way the pane's own
+                // first word goes, in front of it: told beside it, it could
+                // come after, with the queue of the events full or just by
+                // which task ran first, and the pane was within reach of a
+                // client for that moment (finding C10 of the review of 24
+                // December 2026).
+                state.begins_isolated = was_isolated;
                 let opened = state.open_on_host(*profile, session, size, test, isolated, said);
+                state.begins_isolated = false;
                 let _ = reply.send(opened);
             }
             Some(Envelope::WayConfirmed {
@@ -1739,7 +1826,7 @@ async fn finish(mut state: State) {
 impl State {
     /// Answers a request, or hands it to the pane that answers it. Never
     /// waits, so that one pane cannot hold up the others.
-    fn handle(&mut self, request: Request, reply: oneshot::Sender<Response>) {
+    fn handle(&mut self, request: Request, stamp: Stamp, reply: oneshot::Sender<Response>) {
         let (pane, command) = match request {
             Request::OpenPane {
                 command,
@@ -1800,7 +1887,14 @@ impl State {
                 }
                 return;
             }
-            Request::Input { pane, bytes } => (pane, Command::Input { bytes, reply }),
+            Request::Input { pane, bytes } => (
+                pane,
+                Command::Input {
+                    bytes,
+                    stamp,
+                    reply,
+                },
+            ),
             Request::Paste {
                 pane,
                 text,
@@ -1819,6 +1913,7 @@ impl State {
                         text,
                         confirmed,
                         marked_only: false,
+                        stamp,
                         reply,
                     },
                 )
@@ -1837,6 +1932,7 @@ impl State {
                         text,
                         confirmed: false,
                         marked_only: true,
+                        stamp,
                         reply,
                     },
                 )
@@ -2018,15 +2114,28 @@ impl State {
                     .ssh_hosts
                     .get(&profile)
                     .map(|(_, host)| Arc::clone(host));
+                // One whose pane the user isolated, in another window too,
+                // is not there for a client.
+                let hiding = stamp.is_client().then(|| self.host_sessions.clone());
                 tokio::spawn(async move {
                     let listed = match host {
                         Some(host) if host.connected().await => {
-                            let sessions = host
+                            let mut sessions: Vec<String> = host
                                 .sessions()
                                 .await
                                 .into_iter()
                                 .filter(|name| host_sessions::belongs(&profile, name))
                                 .collect();
+                            if let Some(hiding) = hiding {
+                                let isolated =
+                                    tokio::task::spawn_blocking(move || hiding.isolated()).await;
+                                match isolated {
+                                    Ok(Some(isolated)) => {
+                                        sessions.retain(|name| !isolated.contains(name));
+                                    }
+                                    _ => sessions.clear(),
+                                }
+                            }
                             Response::SessionsOnHost {
                                 connected: true,
                                 sessions,
@@ -2096,7 +2205,19 @@ impl State {
                     .get(&profile)
                     .map(|(_, host)| Arc::clone(host));
                 let remembered = self.host_sessions.clone();
+                let for_client = stamp.is_client();
                 tokio::spawn(async move {
+                    if for_client {
+                        let (hiding, name) = (remembered.clone(), session.clone());
+                        let hidden = tokio::task::spawn_blocking(move || hiding.hides(&name));
+                        if hidden.await.unwrap_or(true) {
+                            let _ = reply.send(error(
+                                ErrorCode::Invalid,
+                                "this is no session of this profile",
+                            ));
+                            return;
+                        }
+                    }
                     let ended = match host {
                         Some(host) if host.connected().await => {
                             match host.end_session(&session).await {
@@ -3324,6 +3445,19 @@ impl State {
                 self.record_request(request, reply);
                 return;
             }
+            Request::KeepIsolation { pane, isolated } => {
+                let Some(session) = self.remote_sessions.get(&pane).cloned() else {
+                    let _ = reply.send(Response::Done);
+                    return;
+                };
+                let remembered = self.host_sessions.clone();
+                let turn = remembered.turn();
+                answer_later(reply, move || {
+                    remembered.keep_isolation(&session, isolated, turn);
+                    Response::Done
+                });
+                return;
+            }
             Request::ListPanes {} => {
                 let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
                 // Ids are given in the order of opening.
@@ -4325,6 +4459,7 @@ impl State {
             backend_events,
             self.events.clone(),
             clipboard_write,
+            std::mem::take(&mut self.begins_isolated),
         );
         self.panes.insert(pane, handle);
         if let Some(process) = process {
@@ -4448,7 +4583,14 @@ impl State {
             };
             let (typed, done) = oneshot::channel();
             let input = Request::Input { pane, bytes };
-            if back.send(Envelope::Request(input, typed)).await.is_err() {
+            // The user's yes types it now: one piece nobody typed key by
+            // key. If the pane has no room for it, no line is left with a
+            // hole and nobody is held out; the answer says so, and the
+            // window shows it in the pane (finding C8 of the review of 24
+            // December 2026).
+            let stamp = Stamp::now(InputSource::OnBehalf);
+            let typing = back.send(Envelope::Request(input, stamp, typed));
+            if typing.await.is_err() {
                 let _ = reply.send(stopped());
                 return;
             }
@@ -4536,10 +4678,24 @@ impl State {
                 // It is one line; were it not, nothing would be typed.
                 confirmed: false,
             };
-            if back.send(Envelope::Request(paste, typed)).await.is_ok() {
-                let _ = done.await;
-            }
-            let _ = reply.send(Response::Uploaded { path });
+            let stamp = Stamp::now(InputSource::OnBehalf);
+            let typing = back.send(Envelope::Request(paste, stamp, typed));
+            let typed = match typing.await {
+                Ok(()) => done.await.ok(),
+                Err(_) => None,
+            };
+            // The answer of the typing is not dropped: `Uploaded` says that
+            // the path stands in the pane. Where the pane took no input the
+            // file is on the host all the same, and the window says both
+            // (finding C8 of the review of 24 December 2026).
+            let answer = match typed {
+                Some(Response::Error {
+                    code: ErrorCode::Busy,
+                    ..
+                }) => upload_not_typed(&path),
+                _ => Response::Uploaded { path },
+            };
+            let _ = reply.send(answer);
         });
     }
 
@@ -4801,19 +4957,26 @@ impl State {
                 // it.
                 let id = profile.profile().id.clone();
                 match &wanted {
-                    Some(name) if !host_sessions::belongs(&id, name) => Err(error(
-                        ErrorCode::Invalid,
-                        "this is no session of this profile",
-                    )),
+                    Some(name)
+                        if !host_sessions::belongs(&id, name)
+                            || (way == Way::ForClient && remembered.hides(name)) =>
+                    {
+                        Err(error(
+                            ErrorCode::Invalid,
+                            "this is no session of this profile",
+                        ))
+                    }
                     Some(name) => {
                         let known = remembered.knows(&id, name);
-                        Ok((profile, known, seen))
+                        // Also where the entries cannot be read.
+                        let was_isolated = remembered.was_isolated(name);
+                        Ok((profile, known, was_isolated, seen))
                     }
-                    None => Ok((profile, false, seen)),
+                    None => Ok((profile, false, false, seen)),
                 }
             });
-            let (profile, known, seen) = match read.await {
-                Ok(Ok((profile, known, seen))) => (Box::new(profile), known, seen),
+            let (profile, known, was_isolated, seen) = match read.await {
+                Ok(Ok((profile, known, was, seen))) => (Box::new(profile), known, was, seen),
                 Ok(Err(response)) => {
                     let _ = reply.send(response);
                     return;
@@ -4837,6 +5000,7 @@ impl State {
                         size,
                         test: way == Way::Test,
                         isolated: way == Way::IsolatedPane,
+                        was_isolated,
                         once,
                         seen: Box::new(seen),
                         reply,
@@ -7178,6 +7342,9 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
         ))
     }
 }
+
+#[cfg(test)]
+mod failed_tests;
 
 #[cfg(test)]
 mod tests {

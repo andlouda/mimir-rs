@@ -346,7 +346,6 @@ use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
@@ -373,8 +372,11 @@ use crate::seal::{self, Reading, SealState, Seals, Verified};
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
 
+mod open_call;
 mod sets;
 
+use open_call::{Carrying, OpenCall};
+pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
 pub use sets::{
     ListedSet, PaneSets, SetOffered, SET_CONFIRMED, SET_IMPORTED, SET_OFF, SET_ON, SET_REMOVED,
     SET_SAVED,
@@ -622,6 +624,8 @@ const BAD_RECORD_LIMIT: &str = "A read of the record takes limit from 1 to 200."
 /// For a read of the record while the vault is locked: the record is sealed
 /// with it ("Mit dem Vault verschlüsseln").
 pub const VAULT_LOCKED: &str = "The record is sealed with the vault, and the vault is locked.";
+const TOO_MANY_LEFT: &str =
+    "Calls you left before their answer are still being carried out; try again in a while.";
 const TOO_MANY_WAITS: &str = "Too many waits run at once; let one end before the next.";
 const LINE_CHANGED: &str = "The line at the cursor changed while the user was asked, so what \
      the user confirmed is not what would run. Nothing was sent; ask again.";
@@ -1750,6 +1754,8 @@ struct State {
     /// How many waits each client has right now, and all together.
     waits: HashMap<(&'static str, String), usize>,
     waits_all: usize,
+    /// The tools that are carried out for clients that have left.
+    left_work: open_call::LeftWork,
     /// The panes that were closed, the newest [`CLOSED_KEPT`].
     closed: BTreeSet<u64>,
     /// What the user has taken away and what is not written down yet, by
@@ -1989,6 +1995,7 @@ impl Gate {
                 refused: VecDeque::new(),
                 waits: HashMap::new(),
                 waits_all: 0,
+                left_work: open_call::LeftWork::default(),
                 closed: BTreeSet::new(),
                 taken: BTreeMap::new(),
                 changes: 0,
@@ -3860,8 +3867,9 @@ impl Gate {
 
     /// Writes an entry whose loss changes nothing about what happens: the
     /// call is refused anyway, or it has been carried out already.
-    fn note(&self, record: &Record, outcome: AuditOutcome) {
-        let _ = self.audit.record(&self.entry(record, outcome));
+    /// Nothing of the core waits for it but the call itself.
+    async fn note(&self, record: &Record, outcome: AuditOutcome) {
+        open_call::note(Arc::clone(&self.audit), self.entry(record, outcome)).await;
     }
 
     /// The whole way of a call, steps 1 to 8.
@@ -3875,12 +3883,13 @@ impl Gate {
         let mut record = Record::of(connection, client, &tool);
         // Before anything else, also before the log: a client in a loop
         // must cost next to nothing.
-        self.count_call(&record)?;
+        self.count_call(&record).await?;
 
         // Steps 1 to 4.
         let checked = self.check(&tool).await.and_then(|()| valid(&tool));
         if let Err(refusal) = checked {
-            self.note(&record, AuditOutcome::Refused(refusal.code));
+            self.note(&record, AuditOutcome::Refused(refusal.code))
+                .await;
             return Err(refusal);
         }
         // A name is asked about and carried out as it will stand, and the
@@ -3901,7 +3910,8 @@ impl Gate {
         let opening = match opening {
             Ok(opening) => opening,
             Err(refusal) => {
-                self.note(&record, AuditOutcome::Refused(refusal.code));
+                self.note(&record, AuditOutcome::Refused(refusal.code))
+                    .await;
                 return Err(refusal);
             }
         };
@@ -3914,7 +3924,8 @@ impl Gate {
         let judged = match self.judge(&tool).await {
             Ok(judged) => judged,
             Err(refusal) => {
-                self.note(&record, AuditOutcome::Refused(refusal.code));
+                self.note(&record, AuditOutcome::Refused(refusal.code))
+                    .await;
                 return Err(refusal);
             }
         };
@@ -3927,7 +3938,8 @@ impl Gate {
             // like one that is not there, before a question could tell the
             // two apart.
             if let Err(refusal) = self.check(&tool).await {
-                self.note(&record, AuditOutcome::Refused(refusal.code));
+                self.note(&record, AuditOutcome::Refused(refusal.code))
+                    .await;
                 return Err(refusal);
             }
         }
@@ -3960,15 +3972,17 @@ impl Gate {
             // A pane isolated meanwhile is refused like one that is not
             // there.
             let refusal = self.check(&tool).await.err().unwrap_or(refusal);
-            self.note(&record, AuditOutcome::Refused(refusal.code));
+            self.note(&record, AuditOutcome::Refused(refusal.code))
+                .await;
             return Err(refusal);
         }
 
         // Step 5. Nothing is asked of the user and nothing is carried out
         // without this entry.
-        let Some(open) = self.let_through(&record) else {
+        let Some(open) = self.let_through(&record).await else {
             let refusal = fixed(RefusalCode::Busy, CALL_NOT_RECORDED);
-            self.note(&record, AuditOutcome::Refused(refusal.code));
+            self.note(&record, AuditOutcome::Refused(refusal.code))
+                .await;
             return Err(refusal);
         };
 
@@ -3982,24 +3996,17 @@ impl Gate {
         open.ends(match &outcome {
             Ok(_) => AuditOutcome::Done,
             Err(refusal) => AuditOutcome::Refused(refusal.code),
-        });
+        })
+        .await;
         outcome
     }
 
     /// Step 5: writes that the call is let through. `None` if that cannot
     /// be written. What it gives back owes the log the second entry: the
     /// one way to the first entry is the one that cannot forget the second.
-    fn let_through(&self, record: &Record) -> Option<OpenCall> {
+    async fn let_through(&self, record: &Record) -> Option<OpenCall> {
         let allowed = self.entry(record, AuditOutcome::Allowed);
-        self.audit.record(&allowed).ok()?;
-        Some(OpenCall(Arc::new(OpenEntry {
-            audit: Arc::clone(&self.audit),
-            clock: Arc::clone(&self.clock),
-            entry: Mutex::new(AuditEntry {
-                outcome: AuditOutcome::ClientLeft,
-                ..allowed
-            }),
-        })))
+        OpenCall::let_through(Arc::clone(&self.audit), Arc::clone(&self.clock), allowed).await
     }
 
     /// Hands a tool that passed every check to the executor. Dropped before
@@ -4016,9 +4023,11 @@ impl Gate {
         let executor = Arc::clone(&self.executor);
         let state = Arc::clone(&self.state);
         let open = open.clone();
-        let opener = (opens_pane(&tool) && record.connection != 0).then(|| record.client_key());
-        Carrying {
-            work: Some(Box::pin(async move {
+        let client = (record.connection != 0).then(|| record.client_key());
+        let opener = client.clone().filter(|_| opens_pane(&tool));
+        let counted = Arc::clone(&self.state);
+        Carrying::new(
+            Box::pin(async move {
                 // From here on the window may have been told.
                 open.stands(AuditOutcome::Unknown);
                 let carried = match (tool, unasked) {
@@ -4040,8 +4049,10 @@ impl Gate {
                     count_pane(&state, by, *pane);
                 }
                 carried
-            })),
-        }
+            }),
+            client,
+            counted,
+        )
     }
 
     /// Puts a question to the user and waits for the answer. The user's
@@ -4586,33 +4597,39 @@ impl Gate {
     }
 
     /// Counts a call of a client on a connection, or refuses it if the
-    /// client or all clients together made too many lately. Such a refusal
+    /// client or all clients together made too many lately, or left too many
+    /// behind that are still carried out ([`MAX_LEFT_PER_CLIENT`]). Such a refusal
     /// is in the log at most once in [`LIMITED_NOTED_MS`].
-    fn count_call(&self, record: &Record) -> Result<(), Refusal> {
+    async fn count_call(&self, record: &Record) -> Result<(), Refusal> {
         if record.connection == 0 {
             return Ok(());
         }
-        let now = (self.clock)();
-        let mut state = self.state();
-        state
-            .calls
-            .retain(|_, pace| !pace.is_rested(now, CALLS_OF_A_CLIENT));
-        let key = record.client_key();
-        let mut mine = state.calls.get(&key).copied().unwrap_or_default();
-        if mine.has_room(now, CALLS_OF_A_CLIENT)
-            && state.calls_all.has_room(now, CALLS_OF_ALL_CLIENTS)
-        {
-            mine.count(now, CALLS_OF_A_CLIENT);
-            state.calls.insert(key, mine);
-            state.calls_all.count(now, CALLS_OF_ALL_CLIENTS);
-            return Ok(());
-        }
-        let noted = is_due(&mut state.calls_noted, now);
-        drop(state);
+        let (refused, noted) = {
+            let now = (self.clock)();
+            let mut state = self.state();
+            state
+                .calls
+                .retain(|_, pace| !pace.is_rested(now, CALLS_OF_A_CLIENT));
+            let key = record.client_key();
+            let mut mine = state.calls.get(&key).copied().unwrap_or_default();
+            if !state.left_work.has_room(&key) {
+                (TOO_MANY_LEFT, is_due(&mut state.calls_noted, now))
+            } else if mine.has_room(now, CALLS_OF_A_CLIENT)
+                && state.calls_all.has_room(now, CALLS_OF_ALL_CLIENTS)
+            {
+                mine.count(now, CALLS_OF_A_CLIENT);
+                state.calls.insert(key, mine);
+                state.calls_all.count(now, CALLS_OF_ALL_CLIENTS);
+                return Ok(());
+            } else {
+                (TOO_MANY_CALLS, is_due(&mut state.calls_noted, now))
+            }
+        };
         if noted {
-            self.note(record, AuditOutcome::Refused(RefusalCode::RateLimited));
+            self.note(record, AuditOutcome::Refused(RefusalCode::RateLimited))
+                .await;
         }
-        Err(fixed(RefusalCode::RateLimited, TOO_MANY_CALLS))
+        Err(fixed(RefusalCode::RateLimited, refused))
     }
 
     /// Whether a client on a connection may make this call by the limits
@@ -5558,89 +5575,6 @@ fn count_pane(state: &Mutex<State>, by: (&'static str, String), pane: u64) {
     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
     if !state.closed.contains(&pane) {
         state.client_panes.insert(pane, by);
-    }
-}
-
-/// A call the log says was let through, for as long as the log does not say
-/// what became of it. The call holds one, and so does the tool while it is
-/// carried out ([`Carrying`]); when the last of them is dropped the second
-/// entry is written, with what stands then. There is no other way to that
-/// entry, so none can leave it out: neither an early return nor a future
-/// that is dropped because the client went (the rest of finding G13).
-/// Without it, `allowed` would stand alone in the log, and nobody could say
-/// whether the call was carried out.
-#[derive(Clone)]
-struct OpenCall(Arc<OpenEntry>);
-
-struct OpenEntry {
-    audit: Arc<dyn AuditSink>,
-    clock: Clock,
-    /// The entry as it is written if nothing more happens.
-    entry: Mutex<AuditEntry>,
-}
-
-impl OpenCall {
-    /// What became of the call if it ends now.
-    fn stands(&self, outcome: AuditOutcome) {
-        self.0
-            .entry
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .outcome = outcome;
-    }
-
-    /// The call is over, and this came of it.
-    fn ends(self, outcome: AuditOutcome) {
-        self.stands(outcome);
-    }
-}
-
-impl Drop for OpenEntry {
-    fn drop(&mut self) {
-        let now = (self.clock)();
-        let entry = self.entry.get_mut().unwrap_or_else(PoisonError::into_inner);
-        entry.time = now;
-        // Its loss changes nothing about what happened.
-        let _ = self.audit.record(entry);
-    }
-}
-
-/// A tool that is being carried out ([`Gate::carry`]). Dropped before its
-/// answer is there, because the client of the call went, it goes on on a
-/// task of its own for at most [`LEFT_PATIENCE`]: the window does what it
-/// was told either way, and the log has to say what came of it.
-struct Carrying {
-    /// `None` once it is done.
-    work: Option<Reply<'static, Result<Carried, Refusal>>>,
-}
-
-impl Future for Carrying {
-    type Output = Result<Carried, Refusal>;
-
-    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let Some(work) = self.work.as_mut() else {
-            return Poll::Pending;
-        };
-        let polled = work.as_mut().poll(context);
-        if polled.is_ready() {
-            self.work = None;
-        }
-        polled
-    }
-}
-
-impl Drop for Carrying {
-    fn drop(&mut self) {
-        let Some(work) = self.work.take() else {
-            return;
-        };
-        // Without a runtime (Mimir ends) the work is dropped here, and the
-        // log says that what became of it is not known.
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let _ = timeout(LEFT_PATIENCE, work).await;
-            });
-        }
     }
 }
 

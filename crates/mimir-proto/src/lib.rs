@@ -86,6 +86,7 @@ impl Request {
             | Request::TmuxOffer { pane }
             | Request::InstallTmux { pane }
             | Request::SealRecord { pane, .. }
+            | Request::KeepIsolation { pane, .. }
             | Request::ReadRecord {
                 scope: RecordScope::Pane { pane },
                 ..
@@ -591,9 +592,17 @@ pub enum VaultLockReason {
     /// The screen was locked, as logind said.
     ScreenLock,
     /// The vault locked itself: the key this run had open does not fit it
-    /// any more. Another Mimir on the same vault gave it a new key, or a
-    /// new key could be neither proved nor undone.
+    /// any more. Another Mimir on the same vault gave it a new key.
     KeyReplaced,
+    /// The vault locked itself: a new key could be neither proved nor
+    /// undone.
+    NewKeyUnproved,
+    /// It was locked, and nobody said why. Mimir names every lock it makes;
+    /// this is what is told instead of a guess if one is ever left out.
+    Unnamed,
+    /// The core failed or ended: nothing would lock the vault any more, so
+    /// it is locked for the rest of the run.
+    CoreEnded,
 }
 
 /// How the vault locks itself and how the master password may be tried,
@@ -2141,6 +2150,11 @@ pub enum Request {
     /// core marks up to when the record of the pane is kept from clients.
     /// Answer: `Response::Done`.
     SealRecord { pane: PaneId, isolated: bool },
+    /// The user isolated a pane or lifted its isolation: the core keeps
+    /// that with the session on a host the pane shows, so that every later
+    /// run knows it, also after one that keeps no list of sessions of its
+    /// own. Nothing for a pane that shows none. Answer: `Response::Done`.
+    KeepIsolation { pane: PaneId, isolated: bool },
     /// Where the record is and how it stands. Answer:
     /// `Response::RecordStatus`.
     RecordStatus {},
@@ -2713,6 +2727,12 @@ pub enum Event {
     PaneProfileRestricted {
         pane: PaneId,
         why: ProfileRestriction,
+    },
+    /// This pane shows a session on a host whose pane the user had
+    /// isolated, in this run or in another ([`Request::KeepIsolation`]): the
+    /// window isolates it. Can come before the pane itself.
+    PaneWasIsolated {
+        pane: PaneId,
     },
     /// The vault was locked: on request, after the time without use,
     /// because the machine was suspended, or because the screen was

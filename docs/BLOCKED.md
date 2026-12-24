@@ -16,6 +16,86 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
 
+## Nachprüfung der siebten Prüfung, Kern (C8 bis C13, C20): Entscheidungen beim Bau (24. Dezember 2026)
+
+Grundlage: `target/m2/patch-review-core.md`. Je Befund ein Commit. Nichts davon ist gebaut oder gelaufen; die Tests sind geschrieben und nennen die Änderung, an der sie scheitern.
+
+**C8, Eingabe, die niemand getippt hat**
+
+- **Drei neue Quellen mit einer Regel** (`input_latch.rs`): was der Kern auf dein Ja tippt, Antworten des Terminals, Meldungen der Maus. Sie warten, solange dir etwas verworfen wurde, halten selbst niemanden auf und beenden den Zustand nicht.
+- **Maus am Inhalt erkannt, nicht an einem neuen Feld der Anfrage:** Das Fenster schickt Tasten und Mausmeldungen als dieselbe Anfrage. Ein neues Feld hätte jede Stelle geändert, die diese Anfrage baut, auch in Dateien anderer Themen. Die Form einer Mausmeldung (`ESC [ <` Zahlen `M`, `ESC [ M` und drei Werte) schickt keine Taste, und Eingefügtes kommt auf einem anderen Weg.
+- **Upload ohne getippten Pfad:** Die Antwort `Uploaded` sagt, dass der Pfad im Pane steht. Wo das Pane ihn nicht annahm, antwortet der Kern jetzt mit der Ablehnung für Eingabe (`busy`) und einem Text, der sagt, dass die Datei auf dem Host liegt und wo. Ein eigenes Feld in `Uploaded` wäre genauer, ändert aber `crates/mimir-core/tests/ssh.rs`; das habe ich nicht angefasst. Die Meldung im Fenster beginnt deshalb weiter mit "Hochladen fehlgeschlagen" und nennt dann den Pfad: offen für den Einbau.
+
+**C9, eine Stelle für alle Fristen**
+
+- **Frage:** 4 Sekunden für die zwei Schritte des Endes oder 1,5 Sekunden für das Protokoll? **Entschieden:** 4 Sekunden für die Schritte, das Protokoll bleibt bei 3. Ein kürzeres Warten hätte auf einer langsamen Karte mehr Aufrufe abgelehnt (das ist C20). Das Ende dauert im schlimmsten Fall 22,5 statt rund 19 Sekunden; das trifft nur zu, wenn alles hängt.
+- **Dazu:** Nach einem Eintrag, der an der Sperre eines anderen Programms aufgegeben hat, warten die nächsten 30 Sekunden lang nur 250 Millisekunden. Sonst hätten vier Einträge am Ende zwölf Sekunden gebraucht, und keine Frist hätte gepasst. Das gilt nur für die Sperre anderer Programme, nicht für das Warten der eigenen Threads aufeinander.
+- **Eine Stelle:** `crates/mimir-core/src/deadlines.rs`, mit Prüfungen beim Bauen. `audit.rs`, `core.rs` und `ending.rs` nehmen ihre Zahlen von dort.
+
+**C10, die Isolation kommt vor dem Pane**
+
+- **Frage:** Verlangt war, `was_isolated` in der Antwort mitzuführen. Die Antwort `PaneOpened` wird an 135 Stellen gebaut oder zerlegt, viele in Dateien anderer Themen und in Tests. **Entschieden:** Das Wort geht den Weg, auf dem das Fenster das Pane überhaupt erst kennenlernt: Das Pane sagt es selbst, in seiner eigenen Warteschlange, vor `PaneOpened`. Die Reihenfolge hängt damit an keinem `try_send` und an keinem Zufall zwischen zwei Aufgaben mehr. Das Fenster behandelt diese Reihenfolge schon (Test `workspace_kept_isolation.rs`).
+- **Nicht geändert:** `CoreFailed` kann bei voller Warteschlange weiter vor `VaultLocked` ankommen. Das Fenster lässt bei beiden alles aus dem Tresor los; der Befund nennt es harmlos.
+
+**C11, ein beschädigter Eintrag verbirgt alle**
+
+- **Für Clients:** Sobald ein Eintrag der gemerkten Sitzungen nicht lesbar ist, bekommt kein Client eine Sitzung ohne Pane genannt, geöffnet oder beendet, wie SPEC es für "nicht lesbar" schon sagte.
+- **Frage:** Soll dann auch jedes Pane, das du selbst wieder aufnimmst, isoliert beginnen? **Entschieden:** nur das einer Sitzung, die keinen lesbaren Eintrag hat (der beschädigte kann ihrer sein). Eine Sitzung, deren eigener Eintrag lesbar ist, beginnt, wie er es sagt. Sonst hätte eine beschädigte Datei jede Sitzung bei jedem Start isoliert, ohne Ende.
+- **Offen:** Der beschädigte Eintrag bleibt liegen, und solange er liegt, bekommen Clients keine Sitzung ohne Pane. Mimir räumt ihn nicht von selbst weg (es weiß nicht, welche Sitzung er nannte). Der Ort steht auf der Seite Einstellungen; ein Weg im Fenster, ihn zu verwerfen, fehlt noch.
+
+**C13, zurückgelassene Aufrufe sperren niemand anderen aus**
+
+- **Frage:** Nach Herkunft der Verbindung zählen oder Plätze freihalten? **Entschieden:** freihalten. Am Unix-Socket gibt es keine Herkunft, die ein Client nicht wechseln kann (derselbe Nutzer, eine neue Prozessnummer je Versuch). Also: Die Grenze für alle hält nur den auf, von dem selbst etwas weiterläuft.
+- **Folge:** Mit Namen nach Belieben begrenzt die 16 nicht mehr, was insgesamt weiterläuft. Dafür gibt es eine feste Obergrenze von 64; darüber wird auf ein Werkzeug, dessen Client geht, nicht mehr gewartet, und sein Eintrag ist `unknown`. Ein Pane, das so noch aufgeht, zählt dann nicht mehr gegen die Grenze dieses Clients; die Grenze für alle Clients zusammen (16 Panes in einer Weile) gilt weiter.
+
+**C20, Reihenfolge am Protokoll**
+
+- Behoben mit einer Warteliste für die eigenen Threads (`patience.rs`, `Turns`). Sie macht das Warten gerecht, nicht kürzer: Auf einer Karte, die für jeden Eintrag eine halbe Sekunde braucht, gibt weiter auf, wer hinter mehr als fünf anderen steht. Das würde erst ein gemeinsames Schreiben mehrerer Einträge ändern (ein `fsync` für viele); das ist ein Umbau des Protokolls und hier nicht gemacht.
+
+## Siebte Prüfung, Kern (R1, R3c, R6 bis R10, R23 bis R26, R28): Entscheidungen beim Bau (24. Dezember 2026)
+
+Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
+
+**R1, der Kern fällt aus**
+
+- **Gesperrt für den Rest des Laufs, nicht nur einmal.** Ein Öffnen, das beim Ausfall gerade den Schlüssel ableitet, hätte den Tresor sonst danach wieder geöffnet, und niemand hätte ihn mehr gesperrt. Nach einem Ausfall hilft nur ein Neustart; das sagt das Fenster schon.
+- **Beim ordentlichen Ende zuletzt gesperrt**, nicht zuerst: Was das Ende noch schreibt, soll versiegelt sein. Ohne Meldung und ohne Eintrag im Log.
+- **Gleiche Klasse, mitbehoben:** Endete der Beobachter von logind, galt eine Bildschirmsperre weiter als gehört, und "nur bei Bildschirmsperre und Ruhezustand" hielt den Tresor offen. Ein Kern, der ohne Meldung endet, ließ das Fenster ohne ein Wort zurück.
+- **Geänderter Test:** `vault_holders.rs` erlaubt jetzt zwei Stellen, die `forget_what_the_vault_gave` rufen (Sperre und Ausfall), und verlangt beide.
+
+**R9 und R10, abgelehnte Eingabe** (ein Commit, weil beide am selben Riegel hängen)
+
+- **Drei Riegel bleiben, einer je Warteschlange.** Vorgeschlagen war einer am Eingang. Nur die Warteschlange selbst weiß, ob sie leer ist; ein gemeinsamer Riegel ginge auf, sobald die erste leer ist. Behoben ist die Ursache: Der Zeitstempel entsteht am Eingang und reist mit.
+- **Fünf Sekunden Grenze nur für Clients.** Ein Aufruf eines Clients ist für sich ganz, und er hat jede Ablehnung als Antwort bekommen. Beim Nutzer hieße eine Grenze, dass nach fünf Sekunden Tippen das Ende einer Zeile ohne ihre Mitte ankommt.
+- **Auch `write_text` wird abgelehnt**, nicht nur Taste, Befehl und Enter: Text an einer halben Zeile ist genauso falsch, und Text mit Steuerzeichen ist ein Enter.
+- **Zweimal geprüft:** im Fenster (mit einer Antwort, die den Grund sagt) und im Kern (für den Moment, in dem die Ablehnung noch auf dem Weg ins Fenster ist).
+- **Preis:** Tippt der Nutzer nicht weiter, bleibt das Pane für Clients zu. Die Zeile im Pane sagt es.
+- **Mitbehoben:** "Schlüssel auf einen Host bringen" fügte in ein Pane ein, ohne die Ablehnung zu vermerken.
+- **Geänderte Tests:** Aufrufe in `input_latch.rs` und `pane.rs` tragen jetzt den Zeitstempel; was sie verlangen, ist gleich.
+
+**R7, zweites Signal:** 400 Millisekunden, gezählt je Signal ab seinem ersten Eintreffen. **Geänderter Test:** `ending.rs`, `the_first_signal_quits_and_the_second_ends_at_once` heißt jetzt `…_and_the_same_one_again_ends_at_once` und nennt Art und Zeit jedes Signals; vorher zählten zwei beliebige Signale im selben Augenblick. Das ersetzt die Zeile "Das zweite Signal gilt ab dem ersten, gleich welcher Art" unter "Stabilität im Betrieb".
+
+**R6, Frist am Protokoll und verpasstes Ende** (der Teil von R6, der ohne die weggenommenen Rechte steht; die folgen in einem eigenen Schritt)
+
+- **Drei Sekunden** für einen Eintrag ins Protokoll. Ein anderes Mimir hält die Sperre nur für eine Zeile; auf einer langsamen Karte dauert das Schreiben selbst länger, und es zählt mit, wenn mehrere Threads anstehen.
+- **Ein verpasstes Ende wird gesagt, nicht geheilt:** Der Vermerk `end-missed` sagt beim nächsten Start einmal, dass etwas fehlen kann. Dass ein weggenommenes Recht dabei nicht zurückkommt, leistet erst der Schritt über die weggenommenen Rechte.
+
+**R26, Fristen am Ende:** je Schritt eine statt einer für drei, dadurch im schlimmsten Fall rund 19 statt 17 Sekunden. **Geänderter Test:** `ending.rs`, `what_does_not_come_to_an_end_is_left_at_the_deadline` ist in `a_step_that_does_not_come_to_an_end_takes_nothing_from_the_next` aufgegangen; er verlangt das Alte und dazu, dass der nächste Schritt noch kommt.
+
+**R25, Einträge auf den Threads des Kerns:** Die Einträge zu einem Aufruf schreibt jetzt ein Thread für die Platte, und der Aufruf wartet darauf; die Reihenfolge im Protokoll bleibt. Geht der Client, schreibt derselbe Weg ohne ihn, auch am Ende von Mimir. Höchstens 4 Werkzeuge je Client und 16 insgesamt laufen weiter, deren Client gegangen ist; darüber wird sein nächster Aufruf abgelehnt (`rate_limited`). Der Eintrag zu einem `hello` steht weiter auf dem Thread der Verbindung, jetzt mit der Frist von drei Sekunden.
+
+**R23, Pane-Nummern:** Eine Zahl über 2^52 im Eintrag gilt als unlesbar: Weder Zählen noch die Uhr kommt je dorthin, und die Clients lesen Nummern als JSON-Zahl. Der Eintrag wird dann mit der Uhr weitergeführt, wie jeder unlesbare.
+
+**R24, Meldung der Sperre:** Der Tresor sagt selbst, ob er offen war und warum er sich sperrt; geraten wird nicht mehr. Kopien von Geheimnissen enden weiter bei jeder Sperre, auch bei der eines gesperrten Tresors.
+
+**R28, liegengebliebene Dateien:** Ersetzt die Zeile "aber auch nicht aufgeräumt" unter "Stabilität im Betrieb". Neben `~/.claude/settings.json` räumt Mimir nicht auf: Das Verzeichnis gehört Claude Code. Der Tresor räumt seine eigenen Reste weiter selbst auf. Scheitert nach dem Umbenennen das Sichern des Namens, steht der neue Inhalt schon da und das Schreiben meldet trotzdem einen Fehler: Wer etwas wegnimmt, darf das nicht als erledigt nehmen.
+
+**R8, Isolation im zweiten Fenster**
+
+- **Der Eintrag trägt die Isolation**, statt dass der zweite Lauf sich nichts merkt. Ohne Eintrag stünde die isolierte Sitzung auf dem Host als eine ohne Pane, und Clients könnten sie öffnen, sogar sofort über das erste Fenster.
+- **Ohne Siegel.** Wer die Dateien des Nutzers schreiben kann, kann die Angabe löschen; dann gilt, was vor dieser Änderung galt. Mit Tresor hält das erste Fenster seine Sitzungen weiter versiegelt.
+- **Rest:** Zwischen dem Öffnen des Panes und der Meldung `pane_was_isolated` kann ein Augenblick liegen, wenn die Warteschlange zum Fenster voll ist.
+
 ## Fünfte Prüfung, Rest von P10, P11 und P13: Entscheidungen beim Bau (23. Dezember 2026)
 
 Selbst entschieden nach "Sicherheit und Stabilität zuerst"; geschrieben, vom Schreiber nicht gebaut und nicht getestet. SPEC: "Wie Mimir Programme startet", "Woher der neue Fingerabdruck kommt", "Kein roher Leser außerhalb des Kerns". Damit sind in "Fünfte Prüfung, Kern (P8 bis P13)" Punkt 1 (der offene Teil zu GPUI), Punkt 6 und Punkt 10 erledigt.
@@ -286,7 +366,7 @@ Befunde S1 bis S9, M11, M13 und V8 des Rats. Entschieden nach "Sicherheit und St
 
 - **Ein zweites Mimir öffnet, statt den Start zu verweigern (S1).** Verweigern wäre einfacher, nähme dem Nutzer aber genau dann das Terminal, wenn das erste hängt. Das zweite hält seine lokalen Programme in keiner tmux-Sitzung, weil die Namen (`pane-1` …) die des ersten wären und es sonst an dessen Sitzungen hinge. Lässt sich die Sperre nicht prüfen, gilt der Lauf als zweiter.
 - **Die Sperre wird frei, sobald das Fenster zu und sein Bild geschrieben ist**, nicht erst am Ende des Programms: Wer sofort neu startet, soll seine Sitzungen wiederbekommen, auch wenn der alte Lauf noch Verbindungen beendet.
-- **Ein zufälliger Name für jede Datei, die daneben geschrieben wird.** Was ein abgebrochener Lauf daneben liegen lässt, wird nie gelesen, aber auch nicht aufgeräumt (wie bisher schon bei den Einträgen).
+- **Ein zufälliger Name für jede Datei, die daneben geschrieben wird.** Was ein abgebrochener Lauf daneben liegen lässt, wird nie gelesen und seit R28 der siebten Prüfung nach einer Stunde aufgeräumt (oben).
 - **Eingabe: eine Sekunde Ruhe nach der letzten abgelehnten Taste (S2).** Nur "bis die Schlange leer ist" ließe das Ende einer Zeile durch, deren Mitte fehlt, wenn die Verbindung mitten im Tippen zurückkommt. Preis: Wer ohne Pause weitertippt, wird weiter abgelehnt; die Zeile im Pane sagt, dass man warten soll. Verworfen: eine große Schlange, die alles nachliefert, weil sie blind Getipptes Minuten später ausführt.
 - **Fristen am Ende (S3):** 6 s Panes, 5 s Hosts zugleich, 14 s im Ganzen, davor bis zu 2 s für die letzten Änderungen am Zugang der KI, danach 1 s für Threads. Das zweite Signal gilt ab dem ersten, gleich welcher Art.
 - **Pane-Nummern (S4):** Blöcke von 32, am ordentlichen Ende zurückgegeben. So bleiben die Nummern klein und lückenlos, und nur ein Absturz kostet eine Lücke.

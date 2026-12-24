@@ -368,6 +368,33 @@ pub trait HeldCopy: Send + Sync {
     /// on the thread that locks, with no lock of the vault held: it must
     /// be quick and must not call the vault.
     fn end(&self);
+
+    /// The same with what the lock was, for whoever tells others of it. A
+    /// lock of a vault that was locked already comes here as well: whatever
+    /// is held has to end at any lock.
+    fn locked(&self, _lock: LockSeen) {
+        self.end();
+    }
+}
+
+/// What a lock of the vault was, as the vault itself knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockSeen {
+    /// The vault was open until then. If not, nothing has changed.
+    pub was_open: bool,
+    /// Why the vault locked itself; `None` if somebody asked for it.
+    pub by_itself: Option<OwnLock>,
+}
+
+/// Why the vault locks itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnLock {
+    /// The key in memory does not fit the vault any more: another Mimir
+    /// gave it a new one.
+    KeyReplaced,
+    /// A new key could be neither proved nor undone
+    /// ([`SecretError::NewKeyUnproved`]).
+    NewKeyUnproved,
 }
 
 /// Seconds since the Unix epoch by the clock of the system.
@@ -1553,6 +1580,9 @@ pub struct Vault {
     /// When the open vault was last used, by the clock that only runs
     /// while the machine does; `None` while it is locked.
     used: Mutex<Option<Instant>>,
+    /// Whoever watched over this vault is gone ([`Vault::lock_for_good`]):
+    /// it does not open again in this run.
+    closed_for_good: std::sync::atomic::AtomicBool,
     /// The copies of its secrets that logins hold, ended and forgotten at
     /// the next lock ([`Vault::hold`]).
     copies: Mutex<Vec<Weak<dyn HeldCopy>>>,
@@ -1603,6 +1633,7 @@ impl Vault {
             turn: Mutex::new(()),
             answers: Mutex::new(Vec::new()),
             used: Mutex::new(None),
+            closed_for_good: std::sync::atomic::AtomicBool::new(false),
             copies: Mutex::new(Vec::new()),
             listeners: Mutex::new(Vec::new()),
             attempts: Mutex::new(Attempts::default()),
@@ -1613,6 +1644,25 @@ impl Vault {
             #[cfg(test)]
             fault: faults::Fault::default(),
         }
+    }
+
+    /// Puts the key into memory: the one place an opening ends at. Refused
+    /// once the vault is locked for good ([`Vault::lock_for_good`]). That is
+    /// asked with the lock of the key in hand: a lock for good says so before
+    /// it takes the key away, so an opening under way is either wiped by it
+    /// or sees it here.
+    fn keep_key(&self, key: VaultKey) -> Result<(), SecretError> {
+        let mut open = self.key();
+        if self
+            .closed_for_good
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(SecretError::Locked);
+        }
+        *open = Some(key);
+        drop(open);
+        self.touch();
+        Ok(())
     }
 
     fn answers(&self) -> MutexGuard<'_, Vec<KeyAnswer>> {
@@ -1986,7 +2036,7 @@ impl Vault {
             return Ok(key);
         }
         drop(key);
-        self.lock();
+        self.lock_as(Some(OwnLock::KeyReplaced));
         Err(SecretError::Locked)
     }
 
@@ -2128,9 +2178,7 @@ impl Vault {
         // by another run that set one up before this one had the lock.
         self.write_new_head(held, &head)?;
         let _ = sync_directory(&self.directory);
-        *self.key() = Some(key);
-        self.touch();
-        Ok(())
+        self.keep_key(key)
     }
 
     /// Tests only: a vault as this program set one up before format 3,
@@ -2151,8 +2199,7 @@ impl Vault {
         let held = turn.hold(&self.directory)?;
         private_directory(&self.entries())?;
         self.write_new_head(held, &head)?;
-        *self.key() = Some(key);
-        Ok(())
+        self.keep_key(key)
     }
 
     /// Opens the vault with its master password. A vault in the first
@@ -2191,18 +2238,14 @@ impl Vault {
                         // A vault that cannot be written is opened all the
                         // same, as it is: it is moved over the next time.
                         let _ = self.write_head(held, &head);
-                        *self.key() = Some(key);
-                        self.touch();
-                        Ok(())
+                        self.keep_key(key)
                     }
                     HeadOnDisk::Now(head) => {
                         let (key, _) = self.master_attempt(held, has_master_way(&head), || {
                             key_by_master(&head, master, made)
                         })?;
                         self.tidy_after_opening(held, &key, &head);
-                        *self.key() = Some(key);
-                        self.touch();
-                        Ok(())
+                        self.keep_key(key)
                     }
                 }
             },
@@ -2425,8 +2468,7 @@ impl Vault {
         // it opened it: in a vault on hardware keys alone that is the old
         // vault, kept until then ([`Vault::rewrite`]).
         self.tidy_after_opening(held, &key, &head);
-        *self.key() = Some(key);
-        self.touch();
+        self.keep_key(key)?;
         // The owner is here, with a key that is a way in: what wrong
         // master passwords were typed before is over.
         if self.master_wait().failed > 0 {
@@ -2775,9 +2817,14 @@ impl Vault {
     /// run replaced (`still_open`), and a new key that neither proved
     /// itself nor could be undone ([`SecretError::NewKeyUnproved`]).
     pub fn lock(&self) {
+        self.lock_as(None);
+    }
+
+    /// [`Vault::lock`], with why where it is the vault's own doing.
+    fn lock_as(&self, by_itself: Option<OwnLock>) {
         // The key first, so that nothing new is handed out while the rest
         // goes ([`Vault::hold`] counts on this order).
-        *self.key() = None;
+        let was_open = self.key().take().is_some();
         self.answers().clear();
         *self.used() = None;
         let copies = std::mem::take(&mut *self.copies());
@@ -2792,8 +2839,22 @@ impl Vault {
             copy.end();
         }
         for listener in listeners {
-            listener.end();
+            listener.locked(LockSeen {
+                was_open,
+                by_itself,
+            });
         }
+    }
+
+    /// Locks the vault and keeps it locked for the rest of this run, also
+    /// against an opening that is under way on another thread (making a key
+    /// from a master password takes a while): whoever locks the vault by
+    /// time, at a suspend and at a screen lock is gone, so nothing may open
+    /// it any more (finding R1 of the seventh review).
+    pub fn lock_for_good(&self) {
+        self.closed_for_good
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.lock();
     }
 
     /// The key, or why there is none. Getting it is a use of the vault
@@ -3556,7 +3617,7 @@ impl Vault {
                 // The new head stands, unproved, and the old one could not
                 // be put back: the old key in memory opens nothing of what
                 // is on disk. Locked, as by any lock.
-                self.lock();
+                self.lock_as(Some(OwnLock::NewKeyUnproved));
                 Err(SecretError::NewKeyUnproved)
             }
         }

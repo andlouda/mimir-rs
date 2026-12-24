@@ -36,7 +36,8 @@
 //! since 1970 instead, a number no run can have reached by counting, and
 //! goes on from there. The pane still opens. That is the case for an entry
 //! that cannot be read (a damaged file of the kind, a deleted entry of this
-//! device, a store that cannot be opened or listed) and for a write that
+//! device, one that holds more than [`CREDIBLE`], a store that cannot be
+//! opened or listed) and for a write that
 //! fails. A core without a data directory (tests) counts from 1 and keeps
 //! nothing, as before.
 
@@ -54,6 +55,12 @@ use crate::store::{Store, StoreError};
 pub const KIND: &str = "pane_number";
 /// How many numbers are reserved at once.
 pub const BLOCK: u64 = 32;
+/// The highest number an entry is believed to hold. Neither counting nor the
+/// clock (some 2^41 milliseconds now) ever comes near it, so a higher one was
+/// not written by Mimir. Counting on from the end of the range gave every
+/// pane the same number, and the rights and the isolation of one pane were
+/// the next one's (finding R23 of the seventh review).
+pub const CREDIBLE: u64 = 1 << 52;
 /// How long a reservation waits for the one of another Mimir.
 const LOCK_WAIT: Duration = Duration::from_millis(500);
 
@@ -93,6 +100,13 @@ struct Keeper {
     ahead: Option<Block>,
     /// The run is over: nothing is reserved any more.
     over: bool,
+}
+
+/// The number an entry holds, if it is one Mimir can have written.
+fn credible(value: Option<&Highest>) -> Option<u64> {
+    value
+        .map(|value| value.highest)
+        .filter(|highest| *highest <= CREDIBLE)
 }
 
 impl PaneNumbers {
@@ -257,8 +271,7 @@ impl Keeper {
         let highest = listing
             .live()
             .filter(|entry| entry.device == self.store.device())
-            .filter_map(|entry| entry.value)
-            .map(|value| value.highest)
+            .filter_map(|entry| credible(entry.value.as_ref()))
             .max();
         if let (Some(ours), true) = (ours, highest == Some(reserved)) {
             self.store
@@ -279,13 +292,22 @@ impl Keeper {
         // The entry of this device with the highest number.
         let best = own
             .iter()
-            .filter_map(|entry| Some((entry.value?.highest, entry.id.clone())))
+            .filter_map(|entry| Some((credible(entry.value.as_ref())?, entry.id.clone())))
             .max();
         let highest = best.as_ref().map_or(0, |(highest, _)| *highest);
-        let unknown = !listing.damaged.is_empty() || own.iter().any(|entry| entry.value.is_none());
+        let unknown = !listing.damaged.is_empty()
+            || own
+                .iter()
+                .any(|entry| credible(entry.value.as_ref()).is_none());
+        // One that is not believed is written over where there is no other,
+        // so that the run after this one counts on again.
+        let id = best.map(|(_, id)| id).or_else(|| {
+            let live = own.iter().find(|entry| entry.value.is_some())?;
+            Some(live.id.clone())
+        });
         let free = highest.saturating_add(1);
         let free = if unknown { free.max(now) } else { free };
-        Ok((best.map(|(_, id)| id), free))
+        Ok((id, free))
     }
 
     /// The turn of this Mimir at the entry: a lock on the data directory,
@@ -374,6 +396,33 @@ mod tests {
 
         assert_eq!(kept(data.path()).0, first);
         assert_eq!(PaneNumbers::open(Some(data.path())).give(), first + 1);
+    }
+
+    /// Finding R23 of the seventh review: with an entry at the end of the
+    /// range every pane of the run got the same number. Fails if `look`
+    /// believes any number.
+    #[test]
+    fn a_number_mimir_cannot_have_written_never_gives_two_panes_one_number() {
+        for forged in [u64::MAX, u64::MAX - 3, CREDIBLE + 1] {
+            let data = tempfile::tempdir().unwrap();
+            let store = Store::open(data.path()).unwrap();
+            let id = Store::new_id().unwrap();
+            let entry = Highest { highest: forged };
+            store.put(KIND, &id, &entry).unwrap();
+
+            let now = 1_790_000_000_000;
+            let mut numbers = PaneNumbers::open_at(Some(data.path()), now);
+            let given: Vec<u64> = (0..2 * BLOCK).map(|_| numbers.give_at(now)).collect();
+            assert_eq!(given[0], now, "as for an entry that cannot be read");
+            assert!(given.windows(2).all(|two| two[0] < two[1]), "{given:?}");
+            drop(numbers);
+
+            // Written over: the next run counts on.
+            let last = given.last().copied().unwrap();
+            assert_eq!(kept(data.path()).0, last);
+            let next = PaneNumbers::open_at(Some(data.path()), now + 1).give_at(now + 1);
+            assert_eq!(next, last + 1);
+        }
     }
 
     #[test]

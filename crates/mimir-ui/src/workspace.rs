@@ -935,6 +935,14 @@ pub struct Workspace {
     /// when they came. They are let go once it is known that they are
     /// not one.
     unclaimed: HashSet<PaneId>,
+    /// Panes whose session the user had isolated, as the core said
+    /// ([`Event::PaneWasIsolated`]): isolated from the moment they are
+    /// known, whatever else is not known of them yet, until the user lifts
+    /// it.
+    was_isolated: HashSet<PaneId>,
+    /// Panes whose isolation the user lifted, and not something the window
+    /// learned about them.
+    lifted_by_user: HashSet<PaneId>,
     /// The panes whose request the core has answered: the window knows
     /// what they are.
     answered: HashSet<PaneId>,
@@ -1208,6 +1216,8 @@ impl Workspace {
             no_history_file: HashSet::new(),
             server_opening: 0,
             unclaimed: HashSet::new(),
+            was_isolated: HashSet::new(),
+            lifted_by_user: HashSet::new(),
             answered: HashSet::new(),
             uploads: HashMap::new(),
             questions: VecDeque::new(),
@@ -2326,10 +2336,15 @@ impl Workspace {
         *self.uploads.entry(pane).or_default() += 1;
         self.update_sidebar(cx);
         cx.notify();
+        // The core types the path into the pane at the end: input like any
+        // other, and a pane that does not take it says so where the user
+        // looks (finding C8 of the review of 24 December 2026).
+        let number = self.next_input_number();
         let response = self.client.send(Request::UploadToPane { pane, source });
         cx.spawn(async move |this, cx| {
             let response = response.await;
             let _ = this.update(cx, |this, cx| {
+                this.input_answered(pane, number, &response, cx);
                 if let Some(count) = this.uploads.get_mut(&pane) {
                     *count = count.saturating_sub(1);
                     if *count == 0 {
@@ -2385,6 +2400,12 @@ impl Workspace {
     pub(super) fn isolate_by_user(&mut self, pane: PaneId, isolated: bool, cx: &mut Context<Self>) {
         // What the user decides is no longer provisional.
         self.unclaimed.remove(&pane);
+        if isolated {
+            self.lifted_by_user.remove(&pane);
+        } else {
+            self.was_isolated.remove(&pane);
+            self.lifted_by_user.insert(pane);
+        }
         let was = self.isolated.contains(&pane);
         self.set_isolated(pane, isolated, cx);
         let said = t!("notice.isolated_shell_history", pane = pane.0).into_owned();
@@ -2397,6 +2418,17 @@ impl Workspace {
         let without_file = self.no_history_file.contains(&pane) || self.is_server_pane(pane);
         if !was && !without_file && !self.ended.contains_key(&pane) {
             self.note = Some(said);
+        }
+    }
+
+    /// Whether the isolation of a pane, or its end, is to be kept with its
+    /// session ([`Request::KeepIsolation`]): not one that only stands until
+    /// the window knows whose pane it is.
+    pub fn is_isolation_kept(&self, pane: PaneId, isolated: bool) -> bool {
+        if isolated {
+            !self.unclaimed.contains(&pane)
+        } else {
+            self.lifted_by_user.contains(&pane)
         }
     }
 
@@ -2551,7 +2583,7 @@ impl Workspace {
         if self.server_opening == 0 {
             let unclaimed: Vec<PaneId> = self.unclaimed.drain().collect();
             for pane in unclaimed {
-                if !self.is_server_pane(pane) {
+                if !self.is_server_pane(pane) && !self.was_isolated.contains(&pane) {
                     self.set_isolated(pane, false, cx);
                 }
             }
@@ -2567,7 +2599,7 @@ impl Workspace {
         if server {
             self.unclaimed.remove(&pane);
             self.set_isolated(pane, true, cx);
-        } else if self.unclaimed.remove(&pane) {
+        } else if self.unclaimed.remove(&pane) && !self.was_isolated.contains(&pane) {
             self.set_isolated(pane, false, cx);
         }
     }
@@ -2654,6 +2686,11 @@ impl Workspace {
         match event {
             Event::CoreFailed {} => {
                 self.core_failed = Some(t!("notice.core_failed").into_owned());
+                // The core locked the vault before it said this. Should
+                // that word be missing, the window lets go all the same:
+                // it stays as it is for good, and nothing locks any more.
+                self.forget_what_the_vault_gave(cx);
+                cx.emit(WorkspaceEvent::VaultChanged);
                 cx.notify();
             }
             Event::PaneOpened {
@@ -2874,6 +2911,12 @@ impl Workspace {
                 self.note = Some(said.into_owned());
                 cx.notify();
             }
+            // Before anybody can ask for the pane, or as good as: the core
+            // says it before it answers whose pane it is.
+            Event::PaneWasIsolated { pane } => {
+                self.was_isolated.insert(pane);
+                self.set_isolated(pane, true, cx);
+            }
             // `ssh-keygen` for a key on the hardware key has ended.
             Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, window, cx),
             // The vault was locked (`docs/SPEC.md`, "Selbstsperre des
@@ -2893,6 +2936,14 @@ impl Workspace {
                     mimir_proto::VaultLockReason::KeyReplaced => {
                         Some(t!("notice.vault_locked_key_replaced"))
                     }
+                    mimir_proto::VaultLockReason::NewKeyUnproved => {
+                        Some(t!("notice.vault_locked_key_unproved"))
+                    }
+                    mimir_proto::VaultLockReason::Unnamed => {
+                        Some(t!("notice.vault_locked_unnamed"))
+                    }
+                    // That the core failed is said by itself, for good.
+                    mimir_proto::VaultLockReason::CoreEnded => None,
                 };
                 // What the window shows or holds that came out of the vault
                 // goes with the lock, and so do passwords typed for a
@@ -3309,6 +3360,8 @@ impl Workspace {
         self.vault_waits_no_longer(id);
         self.not_kept.remove(&id);
         self.unclaimed.remove(&id);
+        self.was_isolated.remove(&id);
+        self.lifted_by_user.remove(&id);
         self.answered.remove(&id);
         self.asking_to_close.remove(&id);
         let detached = self.detaching.remove(&id);
@@ -5982,7 +6035,9 @@ impl Workspace {
             let _ = asked.send(Err(no_such("There is no profile with this id.")));
             return;
         }
-        let response = self.client.send(Request::ListSessionsOnHost { profile });
+        let response = self
+            .client
+            .send_for_client(Request::ListSessionsOnHost { profile });
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update(cx, |this, _| {
@@ -6055,7 +6110,7 @@ impl Workspace {
             let _ = asked.send(Err(no_such(NO_SESSION_WITHOUT_PANE)));
             return;
         }
-        let response = self.client.send(Request::EndHostSession {
+        let response = self.client.send_for_client(Request::EndHostSession {
             profile: profile.clone(),
             session: session.clone(),
         });

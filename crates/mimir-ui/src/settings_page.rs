@@ -309,6 +309,8 @@ pub enum PlaceKind {
     PaneSets,
     /// Which rights entries wait for a confirmation since a vault ended.
     AwaitsConfirmation,
+    /// The note that the last run did not come to its end in time.
+    EndMissed,
     /// The level of the record of the agents for this machine, as one
     /// entry.
     RecordLevel,
@@ -353,7 +355,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 43] = [
+    pub const ALL: [PlaceKind; 44] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -387,6 +389,7 @@ impl PlaceKind {
         PlaceKind::ApprovalSets,
         PlaceKind::PaneSets,
         PlaceKind::AwaitsConfirmation,
+        PlaceKind::EndMissed,
         PlaceKind::RecordLevel,
         PlaceKind::HookLog,
         PlaceKind::LoginLog,
@@ -413,6 +416,7 @@ impl PlaceKind {
             | PlaceKind::ClaudeSettings
             | PlaceKind::Device
             | PlaceKind::RunLock
+            | PlaceKind::EndMissed
             | PlaceKind::LastWays
             | PlaceKind::VaultMarker
             | PlaceKind::VaultEnded
@@ -536,6 +540,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::ApprovalSets => "settings.place_approval_sets",
         PlaceKind::PaneSets => "settings.place_pane_sets",
         PlaceKind::AwaitsConfirmation => "settings.place_awaits_confirmation",
+        PlaceKind::EndMissed => "settings.place_end_missed",
         PlaceKind::RecordLevel => "settings.place_record_level",
         PlaceKind::HookLog => "settings.place_hook_log",
         PlaceKind::LoginLog => "settings.place_login_log",

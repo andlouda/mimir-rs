@@ -157,6 +157,7 @@ impl Workspace {
         if command.contains(['\n', '\r']) {
             return;
         }
+        let number = self.next_input_number();
         let response = self.client.send(Request::Paste {
             pane,
             text: command,
@@ -165,6 +166,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let response = response.await;
             let _ = this.update(cx, |this, cx| {
+                this.input_answered(pane, number, &response, cx);
                 match response {
                     Response::Error { message, .. } => {
                         this.notice =

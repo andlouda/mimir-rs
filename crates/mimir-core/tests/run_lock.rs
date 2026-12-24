@@ -81,3 +81,29 @@ fn a_link_in_the_place_of_the_lock_is_not_followed() {
     assert!(RunLock::take(place.path(), AT_ONCE).is_err());
     assert!(!elsewhere.exists());
 }
+
+/// The installer holds the lock while it deletes the state directory. Fails
+/// if the run that waited keeps the lock on the deleted file: the next one
+/// then makes a new file and holds "the" lock as well.
+#[test]
+fn a_run_that_waited_while_the_directory_was_deleted_holds_the_lock_others_see() {
+    let place = tempfile::tempdir().unwrap();
+    let state = place.path().join("state");
+    let deleting = RunLock::take(&state, AT_ONCE).unwrap();
+    let waits = {
+        let state = state.clone();
+        std::thread::spawn(move || RunLock::take(&state, Duration::from_secs(20)))
+    };
+    // Long enough for it to have opened the file and wait for it.
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::remove_dir_all(&state).unwrap();
+    drop(deleting);
+
+    let held = waits.join().unwrap().unwrap();
+    assert!(held.is_some());
+    assert!(state.join(LOCK_FILE).exists());
+    assert!(
+        RunLock::take(&state, AT_ONCE).unwrap().is_none(),
+        "two runs hold the lock"
+    );
+}

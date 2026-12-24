@@ -395,6 +395,16 @@ fn refusal(code: RefusalCode, message: &str) -> Refusal {
     }
 }
 
+/// The answer to input of a client for a pane that did not take all of what
+/// the user typed last.
+fn line_is_the_users() -> Refusal {
+    refusal(
+        RefusalCode::Busy,
+        "Part of what the user typed into this pane did not arrive. Nothing was sent: the pane \
+         takes input of clients again once something the user types there arrives.",
+    )
+}
+
 /// Whether a program would take some of this text as key presses.
 fn has_keys(text: &str) -> bool {
     text.chars()
@@ -1978,6 +1988,18 @@ impl Workspace {
                     "A reference is made by the gate and reaches the window as a link.",
                 )));
             }
+            // What the user typed last did not arrive as a whole: its
+            // beginning stands in the pane, and nobody else ends that line
+            // (finding R10 of the seventh review). The core holds the
+            // client's input as well, for an answer still on its way here.
+            Tool::WriteText { pane, .. }
+            | Tool::SendKey { pane, .. }
+            | Tool::RunCommand { pane, .. }
+            | Tool::SendEnter { pane }
+                if self.says_input_is_held(PaneId(pane)) =>
+            {
+                let _ = reply.send(Err(line_is_the_users()));
+            }
             Tool::WriteText { pane, text } => {
                 // The user sees that a client wrote, and where: never what.
                 self.note = Some(t!("notice.ai_wrote", pane = pane).into_owned());
@@ -2063,8 +2085,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Sends a request to the core and answers the gate with what became
-    /// of it: `change` once the core has done it.
     /// `Ask::WriteAsPaste`: the text of a client as pasted text, between
     /// the paste marks, or not at all. The core sends it only while the
     /// program in the pane asks for the marks; otherwise it refuses, and
@@ -2081,6 +2101,10 @@ impl Workspace {
         let id = PaneId(pane);
         if !self.panes.contains_key(&id) || self.isolated.contains(&id) {
             let _ = reply.send(Err(refusal(RefusalCode::UnknownPane, UNKNOWN_PANE)));
+            return;
+        }
+        if self.says_input_is_held(id) {
+            let _ = reply.send(Err(line_is_the_users()));
             return;
         }
         // The user sees that a client wrote, and where: never what.
@@ -2120,6 +2144,8 @@ impl Workspace {
         }
     }
 
+    /// Sends a request to the core and answers the gate with what became
+    /// of it: `change` once the core has done it.
     fn send_for(
         &mut self,
         request: Request,
@@ -2131,7 +2157,7 @@ impl Workspace {
         if let Request::Input { pane, bytes } = &request {
             self.note_keys(*pane, bytes);
         }
-        let response = self.client.send(request);
+        let response = self.client.send_for_client(request);
         cx.spawn_in(window, async move |_, _| {
             let answer = match response.await {
                 Response::Done => Ok(Carried::Changed(change)),

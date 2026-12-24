@@ -31,7 +31,7 @@ use mimir_ui::access::{ai_state, audit_state, mcp_command, with_level, Access, G
 use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
-use mimir_ui::ending;
+use mimir_ui::ending::{self, EndSignal};
 use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
 use mimir_ui::link_opener::SystemLinkOpener;
@@ -152,6 +152,13 @@ fn main() -> ExitCode {
         // Nobody waits for it.
         drop(only_run.tidy(store.clone()));
     }
+    let state = paths.geometry.as_deref().and_then(Path::parent);
+    let own = [
+        paths.data.clone(),
+        state.map(Path::to_owned),
+        paths.record.clone(),
+    ];
+    drop(only_run.sweep(own.into_iter().flatten().collect()));
     let settings_file = paths.settings.clone();
     // The settings are entries. The settings file of before is taken over
     // once; while that fails, this run reads and writes the file as before
@@ -380,13 +387,14 @@ fn main() -> ExitCode {
 
     // A signal to end the program ends it the same way as closing the
     // window: the programs in the panes are ended and nothing is left
-    // behind. A second one ends it at once, whatever that still waits for.
+    // behind. The same one again ends it at once, whatever that still waits
+    // for.
     let (quit, quit_receiver) = mpsc::channel(1);
     let (asked, asked_receiver) = mpsc::channel(4);
-    for kind in [
-        SignalKind::terminate(),
-        SignalKind::interrupt(),
-        SignalKind::hangup(),
+    for (kind, ends) in [
+        (SignalKind::terminate(), EndSignal::Terminate),
+        (SignalKind::interrupt(), EndSignal::Interrupt),
+        (SignalKind::hangup(), EndSignal::HangUp),
     ] {
         let asked = asked.clone();
         runtime.spawn(async move {
@@ -394,17 +402,23 @@ fn main() -> ExitCode {
                 return;
             };
             while signals.recv().await.is_some() {
-                let _ = asked.try_send(());
+                let _ = asked.try_send((ends, std::time::Instant::now()));
             }
         });
     }
     drop(asked);
+    let missed_at_once = paths.end_missed();
     runtime.spawn(ending::obey_signals(
         asked_receiver,
         move || {
             let _ = quit.try_send(());
         },
-        || mimir_core::end_now(),
+        move || {
+            if let Some(file) = &missed_at_once {
+                ending::note_missed(file);
+            }
+            mimir_core::end_now()
+        },
     ));
 
     // The access of AI clients: the gate, its log and its socket. Access is
@@ -456,6 +470,10 @@ fn main() -> ExitCode {
         }
     };
     let gate_work_at_the_end = gate_work.clone();
+    let end_missed = paths.end_missed();
+    if only_run.keeps_the_window() && end_missed.as_deref().is_some_and(ending::was_missed) {
+        notices.push(t!("notice.end_missed").into_owned());
+    }
 
     let access_at_the_end = access.clone();
 
@@ -513,7 +531,7 @@ fn main() -> ExitCode {
     // third review of 22 December 2026, M6). Read at the start, before
     // the gate is first asked.
     let mut isolated_by_seal = mimir_core::access::IsolatedBySeal::default();
-    let (keep_at, (kept, refused)) = match (&geometry_file, &entry_store, &entry_data) {
+    let (keep_at, (mut kept, refused)) = match (&geometry_file, &entry_store, &entry_data) {
         // Beside another Mimir nothing of the window is read or written.
         _ if !only_run.keeps_the_window() => (None, (Kept::default(), None)),
         (Some(geometry), Some(store), Some(data)) => {
@@ -578,6 +596,14 @@ fn main() -> ExitCode {
             None => (None, (Kept::default(), None)),
         },
     };
+    // What the last run left, as this run knows it: a file whose
+    // arrangement was refused holds something this run would not write, and
+    // is written anew at the first look.
+    let written = refused.is_none().then(|| kept.clone());
+    // The sessions a run beside this one's isolated are not in the list.
+    if let (true, Some(data)) = (keep_at.is_some(), &entry_data) {
+        session_list::isolate_also(&mut kept, mimir_core::isolated_host_sessions(data));
+    }
     if let Some(error) = &refused {
         notices.push(t!("notice.layout_invalid", reason = error.to_string()).into_owned());
     }
@@ -653,9 +679,7 @@ fn main() -> ExitCode {
         settings_refused,
         keep_at,
         kept_settings,
-        // A file whose arrangement was refused holds something this run
-        // would not write: it is written anew at the first look.
-        written: refused.is_none().then(|| kept.clone()),
+        written,
         held_sessions,
         isolated_by_seal,
         kept,
@@ -675,25 +699,31 @@ fn main() -> ExitCode {
     // now keeps the window, while the programs here are still ending.
     drop(only_run);
     // What the user changed last about the access of clients is written.
-    gate_work_at_the_end.done_within(ending::CHANGES_DEADLINE);
+    let written = gate_work_at_the_end.done_within(ending::CHANGES_DEADLINE);
 
-    // No client is left connected and no socket is
-    // left behind; then end the programs in the panes before leaving.
-    // All of it has a deadline: a host that does not answer does not keep
-    // the program here. What has not ended by then ends with the process;
-    // sessions in tmux go on either way.
-    runtime.block_on(ending::in_time(ending::DEADLINE, async {
-        if let Some(access) = &access_at_the_end {
-            access.close().await;
-        }
-        if let Some(control) = control {
-            control.close().await;
-        }
-        core.stop().await;
-    }));
+    // No client is left connected and no socket is left behind; then the
+    // programs in the panes end. Each has a deadline of its own: a host that
+    // does not answer does not keep the program here, and clients that do
+    // not go never keep the core from ending. What has not ended by then
+    // ends with the process; sessions in tmux go on either way.
+    let mut steps: Vec<(Duration, ending::Step)> = Vec::new();
+    if let Some(access) = access_at_the_end {
+        let close = async move { access.close().await };
+        steps.push((ending::CLIENTS_DEADLINE, Box::pin(close)));
+    }
+    if let Some(control) = control {
+        let close = async move { control.close().await };
+        steps.push((ending::TEST_DEADLINE, Box::pin(close)));
+    }
+    steps.push((ending::CORE_DEADLINE, Box::pin(core.stop())));
+    let ended = runtime.block_on(ending::each_in_time(steps));
     // Dropped, the runtime would wait for every thread that reads or
     // writes a file, without end.
     runtime.shutdown_timeout(ending::THREADS_DEADLINE);
+    // The next start says that something may be missing.
+    if let (false, Some(file)) = (written && ended, &end_missed) {
+        ending::note_missed(file);
+    }
     ExitCode::SUCCESS
 }
 
@@ -1443,6 +1473,14 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             pane: *pane,
                             isolated: *isolated,
                         }));
+                        // Kept with the session on its host, also by a run
+                        // that keeps no list of sessions.
+                        if emitter.read(cx).is_isolation_kept(*pane, *isolated) {
+                            drop(sealer.send(Request::KeepIsolation {
+                                pane: *pane,
+                                isolated: *isolated,
+                            }));
+                        }
                     }
                     // The user switched simple AI commands of a pane: the
                     // gate decides and logs it; the refresh below shows
@@ -1852,13 +1890,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             match event {
                 Event::CoreFailed {} => {
                     core_failed = true;
-                    // Nothing answers an AI client any more.
                     if let Some(access) = &access {
-                        access.gate.set_settings(AccessSettings {
-                            enabled: false,
-                            ..access.gate.settings()
-                        });
-                        access.disconnect_all();
+                        end_access(access);
                     }
                     let _ = refresh.try_send(());
                 }
@@ -1878,7 +1911,31 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             })
         });
         if delivered.is_err() {
-            break;
+            return;
         }
     }
+    // The core ended while the window is there, and that word did not come
+    // (a window that was busy for longer than the core waits with it): the
+    // same holds.
+    if !core_failed {
+        if let Some(access) = &access {
+            end_access(access);
+        }
+        let _ = refresh.try_send(());
+        cx.update(|cx| {
+            let _ = window.update(cx, |workspace, window, cx| {
+                workspace.handle_event(Event::CoreFailed {}, window, cx);
+            });
+        });
+    }
+}
+
+/// The core has failed: nothing answers an AI client any more. Access goes
+/// off, and whoever is connected is disconnected.
+fn end_access(access: &Access) {
+    access.gate.set_settings(AccessSettings {
+        enabled: false,
+        ..access.gate.settings()
+    });
+    access.disconnect_all();
 }

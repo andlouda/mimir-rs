@@ -61,6 +61,13 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// Where a run that did not come to its end in time leaves a note
+    /// (`crate::ending`): beside the geometry.
+    pub fn end_missed(&self) -> Option<PathBuf> {
+        let geometry = self.geometry.as_deref()?;
+        Some(geometry.with_file_name(crate::ending::MISSED_FILE))
+    }
+
     /// The places of the instance this process is, for this environment.
     /// `variable` looks up an environment variable.
     pub fn from_environment(variable: impl Fn(&str) -> Option<String>) -> Self {
@@ -273,6 +280,7 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
             .as_deref()
             .map(|geometry| geometry.with_file_name(mimir_core::run_lock::LOCK_FILE)),
     );
+    place(PlaceKind::EndMissed, paths.end_missed());
     place(
         PlaceKind::VaultMarker,
         kept(mimir_core::vault_marker::MARKER_FILE),

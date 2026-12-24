@@ -84,6 +84,47 @@ fn a_write_that_fails_leaves_the_place_as_it_was_and_nothing_beside_it() {
     assert_eq!(names_in(&file), ["inside"]);
 }
 
+/// Finding R28 of the seventh review: what a killed run left was never
+/// removed. Fails if `sweep` does not reach the directories of the kinds, or
+/// takes anything that is not such a leftover.
+#[test]
+fn what_a_killed_run_left_goes_and_nothing_else() {
+    let place = tempfile::tempdir().unwrap();
+    let root = place.path().join("data");
+    let deep = root.join("kind").join("deeper");
+    std::fs::create_dir_all(&deep).unwrap();
+    let hex = "0a".repeat(16);
+    let leftover = format!("a.json.{hex}.new");
+    let stays = [
+        "a.json".to_owned(),
+        "a.json.new".to_owned(),
+        format!("a.json.{hex}"),
+        format!("a.json.{}.new", hex.to_uppercase()),
+        format!(".{hex}.new"),
+    ];
+    for directory in [&root, &root.join("kind"), &deep] {
+        for name in stays.iter().chain([&leftover]) {
+            std::fs::write(directory.join(name), b"x").unwrap();
+        }
+    }
+    // A link of such a name: neither followed nor removed.
+    let link = root.join(format!("b.json.{hex}.new"));
+    std::os::unix::fs::symlink(root.join("a.json"), &link).unwrap();
+
+    // Somebody may be writing them right now.
+    assert_eq!(whole_file::sweep(&root, whole_file::LEFTOVER_AGE), 0);
+    assert_eq!(whole_file::sweep(&root, std::time::Duration::ZERO), 2);
+
+    for directory in [&root, &root.join("kind")] {
+        assert!(!directory.join(&leftover).exists());
+        for name in &stays {
+            assert!(directory.join(name).exists(), "{name}");
+        }
+    }
+    assert!(deep.join(&leftover).exists(), "no deeper than the kinds");
+    assert!(link.symlink_metadata().is_ok());
+}
+
 /// Every source file of the workspace, tests of their own left out.
 fn sources() -> Vec<PathBuf> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
