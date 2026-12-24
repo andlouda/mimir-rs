@@ -16,15 +16,37 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use mimir_judge::bar::{self, is_bar_words, MAX_BARS};
+pub use mimir_judge::bar::{destructive, PIPE};
 use mimir_proto::ssh::{HookMode, HostAgents, SshProfile};
 use serde::{Deserialize, Serialize};
 
+use crate::audit::is_profile_id;
 use crate::profiles::under_seal;
 use crate::seal::{Reading, Seals};
 use crate::store::Store;
 
 /// The kind of the entries of the user's bar lists, one entry each.
 pub const BAR_KIND: &str = "bar_set";
+
+/// The most bar lists the user may keep.
+pub const MAX_BAR_LISTS: usize = 16;
+
+/// The rule a line the user typed says, its words split at blanks. `None`
+/// for a line that is no rule.
+pub fn rule_of(line: &str) -> Option<Vec<String>> {
+    let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+    is_bar_words(&words).then_some(words)
+}
+
+/// What the audit log says beside a change of a bar list: which.
+pub fn named_in_log(list: &str) -> String {
+    format!("bar:{list}")
+}
+
+/// The id of the list a text of [`named_in_log`] names.
+pub fn read_named(by: &str) -> Option<&str> {
+    by.strip_prefix("bar:").filter(|id| is_profile_id(id))
+}
 
 /// What an entry of kind [`BAR_KIND`] holds. No secret.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -36,6 +58,16 @@ pub struct BarValue {
 }
 
 impl BarValue {
+    /// A new list of this name: a copy of the one that comes with Mimir.
+    /// `None` for a name that is none.
+    pub fn named(name: &str) -> Option<Self> {
+        let list = Self {
+            name: crate::sets::one_line(name, crate::sets::MAX_NAME),
+            rules: bar::destructive(),
+        };
+        list.is_sound().then_some(list)
+    }
+
     /// Whether the window may write it. A list without a rule bars nothing
     /// and is none.
     pub fn is_sound(&self) -> bool {

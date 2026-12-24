@@ -1274,8 +1274,10 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // note of an end that was missed. One came with finding R3: which
     // entries the user wrote or confirmed without a vault. One came with
     // finding C6 of the review of it: the marker of what was taken over
-    // once.
-    assert_eq!(PlaceKind::ALL.len(), 46);
+    // once. One came with the user's own bar lists of the checking hook.
+    assert_eq!(PlaceKind::ALL.len(), 47);
+    let bars = place(PlaceKind::BarLists, "/d/mimir-rs/bar_set");
+    assert!(bars.holds(Path::new("/d/mimir-rs/bar_set/ab.json")));
     let sets = place(PlaceKind::ApprovalSets, "/d/mimir-rs/approval_set");
     assert!(sets.holds(Path::new("/d/mimir-rs/approval_set/ab.json")));
     let chosen = place(PlaceKind::PaneSets, "/d/mimir-rs/pane_sets");

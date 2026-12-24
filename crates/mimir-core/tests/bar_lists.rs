@@ -1,0 +1,214 @@
+//! The user's own bar lists (`docs/SPEC.md`, "Was der prüfende Hook auf einem
+//! Host tut"): putting a rule in always works, taking one out gives and needs
+//! the open vault, the log and the seal; and what a seal keeps of a list is
+//! never lost to a change over an entry nobody sealed.
+
+mod takings;
+
+use std::sync::Arc;
+
+use mimir_core::access::{BarStanding, Gate, SealedKind, UserChange, BAR_REMOVED, BAR_SAVED};
+use mimir_core::audit::{AuditEntry, AuditError, AuditLog, AuditSink};
+use mimir_core::bar_sets::{read_bar, BAR_KIND, MAX_BAR_LISTS};
+use mimir_judge::bar;
+use serde_json::json;
+use takings::{Setup, Vault, Window, EVERY_VAULT, PLANTED};
+
+fn rule(text: &str) -> Vec<String> {
+    text.split(' ').map(str::to_owned).collect()
+}
+
+/// Whether the list bars by this rule right now, by the one reading the hook
+/// server and the hook entries use.
+fn bars(setup: &Setup, list: &str, text: &str) -> bool {
+    read_bar(&setup.store, &setup.seals, Some(list)).contains(&rule(text))
+}
+
+fn standing(gate: &Gate, list: &str) -> BarStanding {
+    let lists = gate.bar_lists();
+    let found = lists.iter().find(|known| known.id == list);
+    found.expect("listed").standing
+}
+
+fn waiting(gate: &Gate, kind: SealedKind) -> mimir_core::access::Unconfirmed {
+    let listed = gate.unconfirmed();
+    let found = listed.into_iter().find(|entry| entry.kind == kind);
+    found.expect("waits on the page AI")
+}
+
+/// Fails if a new list begins empty, is not sealed as the user's word, or
+/// can be made without end.
+#[test]
+fn a_new_list_is_a_copy_of_the_one_of_mimir_and_the_users_word() {
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    assert_eq!(gate.add_bar_list("  "), None);
+    let id = gate.add_bar_list("Mine").expect("a list");
+    let mut all = bar::destructive();
+    all.sort();
+    let lists = gate.bar_lists();
+    assert_eq!(lists.len(), 1);
+    assert_eq!((lists[0].name.as_str(), &lists[0].rules), ("Mine", &all));
+    assert_eq!(lists[0].standing, BarStanding::Stands);
+    assert!(gate.unconfirmed().is_empty());
+    assert!(gate.name_bar_list(&id, "Others"));
+    assert_eq!(gate.bar_lists()[0].name, "Others");
+    assert!(!gate.name_bar_list(&id, ""));
+    for _ in 1..MAX_BAR_LISTS {
+        assert!(gate.add_bar_list("More").is_some());
+    }
+    assert_eq!(gate.add_bar_list("One too many"), None);
+}
+
+/// Fails if putting a rule in waits for the vault or for the thread that
+/// writes the log, or if its seal is not made at the next opening.
+#[test]
+fn a_rule_goes_in_at_the_click_however_the_vault_stands() {
+    for vault in EVERY_VAULT {
+        let setup = Setup::new(vault);
+        let gate = setup.start();
+        let id = gate.add_bar_list("Mine").expect("a list");
+        setup.lock_if_locked();
+        let begun = gate.begin(UserChange::BarRuleAdded {
+            list: id.clone(),
+            rule: rule("make clean"),
+        });
+        assert!(bars(&setup, &id, "make clean"), "{vault:?}");
+        assert!(gate.finish(begun));
+        assert!(!gate.add_bar_rule(&id, &rule("a;b")), "no rule");
+        assert!(!gate.add_bar_rule(PLANTED, &rule("make")), "no such list");
+        setup.open_again();
+        assert!(bars(&setup, &id, "make clean"), "{vault:?}");
+        assert_eq!(standing(&gate, &id), BarStanding::Stands, "{vault:?}");
+    }
+}
+
+/// Fails if a rule or a list can be taken out while the vault is locked, or
+/// the last rule at all.
+#[test]
+fn taking_a_rule_or_a_list_out_waits_for_the_vault() {
+    let setup = Setup::new(Vault::Locked);
+    let gate = setup.start();
+    let id = gate.add_bar_list("Mine").expect("a list");
+    setup.lock_if_locked();
+    assert!(!gate.remove_bar_rule(&id, &rule("rm")));
+    assert!(!gate.name_bar_list(&id, "Other"));
+    assert!(!gate.remove_bar_list(&id));
+    assert!(bars(&setup, &id, "rm"));
+    setup.open_again();
+    assert!(gate.remove_bar_rule(&id, &rule("rm")));
+    assert!(!bars(&setup, &id, "rm") && bars(&setup, &id, "dd"));
+    assert!(!gate.remove_bar_rule(&id, &rule("rm")), "gone already");
+    assert_eq!(standing(&gate, &id), BarStanding::Stands);
+    let left = gate.bar_lists().remove(0).rules;
+    for (at, known) in left.iter().enumerate() {
+        assert_eq!(gate.remove_bar_rule(&id, known), at + 1 < left.len());
+    }
+    // A list that is gone: the one of Mimir holds, and nothing is left.
+    assert!(gate.remove_bar_list(&id));
+    assert!(gate.bar_lists().is_empty() && gate.unconfirmed().is_empty());
+    assert!(bars(&setup, &id, "rm"));
+}
+
+/// Fails if a change over an entry somebody shortened drops the seal that
+/// keeps the longer one (`crate::seal`, `decide`), or seals the short one.
+#[test]
+fn what_a_seal_keeps_of_a_list_outlasts_every_change_over_a_shortened_one() {
+    for vault in [Vault::Open, Vault::Locked] {
+        let setup = Setup::new(vault);
+        let gate = setup.start();
+        let id = gate.add_bar_list("Mine").expect("a list");
+        setup.lock_if_locked();
+        let short = json!({"name": "Mine", "rules": [["shred"]]});
+        setup.plant(BAR_KIND, &id, &short);
+        assert!(gate.add_bar_rule(&id, &rule("make clean")));
+        setup.open_again();
+        assert!(bars(&setup, &id, "rm") && bars(&setup, &id, "make clean"));
+        assert_eq!(standing(&gate, &id), BarStanding::Waits, "{vault:?}");
+        assert!(!gate.remove_bar_rule(&id, &rule("rm")));
+        // Kept: what the seal keeps goes back.
+        waiting(&gate, SealedKind::BarListRemoved);
+        assert!(gate.discard(SealedKind::BarListRemoved, &id));
+        assert_eq!(standing(&gate, &id), BarStanding::Stands);
+        assert!(bars(&setup, &id, "rm"));
+        // Removed outside: it holds until the user says so.
+        setup.store.delete(BAR_KIND, &id).unwrap();
+        assert!(bars(&setup, &id, "rm"));
+        let gone = waiting(&gate, SealedKind::BarListRemoved);
+        assert!(gone.what.contains("Mine: rm"), "{}", gone.what);
+        assert!(gate.confirm(&gone));
+        assert!(gate.bar_lists().is_empty() && gate.unconfirmed().is_empty());
+    }
+}
+
+/// Fails if a list nobody sealed is not shown with every rule, or if a
+/// change of the window seals the rest of it on the way.
+#[test]
+fn a_list_nobody_sealed_holds_and_waits_with_everything_it_says() {
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    let planted = json!({"name": "Theirs", "rules": [["make", "clean"], ["dd"]]});
+    setup.plant(BAR_KIND, PLANTED, &planted);
+    assert!(bars(&setup, PLANTED, "make clean"));
+    assert!(gate.add_bar_rule(PLANTED, &rule("rm")));
+    assert!(bars(&setup, PLANTED, "rm"));
+    assert_eq!(standing(&gate, PLANTED), BarStanding::Waits);
+    let shown = waiting(&gate, SealedKind::BarList);
+    assert_eq!(shown.what, "Theirs: make clean, dd, rm");
+    assert!(gate.confirm(&shown));
+    assert_eq!(standing(&gate, PLANTED), BarStanding::Stands);
+}
+
+/// A log that takes nothing.
+struct Refusing;
+
+impl AuditSink for Refusing {
+    fn record(&self, _entry: &AuditEntry) -> Result<(), AuditError> {
+        Err(AuditError)
+    }
+}
+
+/// Fails if a rule is taken out without its entry in the log, or if one is
+/// kept out for want of it.
+#[test]
+fn what_gives_needs_its_entry_in_the_log_and_what_takes_does_not() {
+    let setup = Setup::new(Vault::Open);
+    let id = setup.start().add_bar_list("Mine").expect("a list");
+    let gate = Gate::with_clock(Arc::new(Window), Arc::new(Refusing), || 1_000_000);
+    gate.use_seals(setup.seals.clone());
+    gate.use_store(setup.store.clone(), setup.directory.path().to_owned());
+    assert!(!gate.remove_bar_rule(&id, &rule("rm")));
+    assert!(!gate.remove_bar_list(&id));
+    assert_eq!(gate.add_bar_list("Another"), None);
+    assert!(gate.add_bar_rule(&id, &rule("make clean")));
+    assert!(bars(&setup, &id, "rm") && bars(&setup, &id, "make clean"));
+}
+
+/// Fails if the log on the disk does not know these words, or does not say
+/// which list.
+#[test]
+fn the_log_says_which_list_was_changed() {
+    let setup = Setup::new(Vault::Open);
+    let place = tempfile::tempdir().unwrap();
+    let log = Arc::new(AuditLog::open(place.path()).unwrap());
+    let gate = Gate::with_clock(Arc::new(Window), log.clone(), || 1_000_000);
+    gate.use_seals(setup.seals.clone());
+    gate.use_store(setup.store.clone(), setup.directory.path().to_owned());
+    let id = gate.add_bar_list("Mine").expect("a list");
+    assert!(gate.remove_bar_list(&id));
+    let said: Vec<(String, Option<String>)> = log
+        .recent(10)
+        .unwrap()
+        .entries
+        .into_iter()
+        .map(|entry| (entry.tool, entry.allowed_by))
+        .collect();
+    let named = Some(format!("bar:{id}"));
+    assert_eq!(
+        said,
+        [
+            (BAR_SAVED.to_owned(), named.clone()),
+            (BAR_REMOVED.to_owned(), named),
+        ]
+    );
+}

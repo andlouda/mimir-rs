@@ -163,8 +163,11 @@ use crate::vault_content::HoldsVaultContent;
 
 mod hops;
 mod problems;
+mod rights;
 
 use hops::{HopAct, HopDraft};
+pub use rights::Offered;
+use rights::OfferAct;
 pub use problems::{forward_problem_text, problem_text};
 
 actions!(
@@ -880,6 +883,8 @@ enum Stop {
     HopProfile(usize),
     /// The action that sets up Mimir's hooks on the host of the profile.
     SetUpHooks,
+    /// One of the bar lists the checking hook can have, by its place.
+    Bar(usize),
     /// The actions that test the login of the saved profile and that copy
     /// it into a new one.
     Test,
@@ -974,6 +979,8 @@ enum Act {
     },
     /// The way with a key takes the key of Mimir's with this id.
     TakeLoginKey(String),
+    /// The profile names one of the user's own entries, or no longer.
+    Offer(OfferAct),
     /// Make a key of Mimir's with the name in its field.
     MakeKey {
         hardware: bool,
@@ -1378,6 +1385,8 @@ pub struct SshPage {
     /// What the page did last with a key, said beside it: the key and the
     /// words.
     key_said: Option<(String, String)>,
+    /// What a profile can name of the user's own entries.
+    offered: Offered,
     editor: Option<Editor>,
     asked: Option<Asked>,
     landing: Option<Landing>,
@@ -1474,6 +1483,7 @@ impl SshPage {
             hardware_key_way: false,
             paste_target: false,
             key_said: None,
+            offered: Offered::default(),
             editor: None,
             asked: None,
             landing: None,
@@ -2949,6 +2959,7 @@ impl SshPage {
                         .retain(|problem| problem.field != SshField::LoginKey);
                 }
             }
+            Act::Offer(offer) => self.take_offer(offer, cx),
             Act::MakeKey { hardware } => self.make_key(hardware, cx),
             Act::KeyIntoPane(id) => {
                 if self.paste_target && self.ssh_key(&id).is_some() {
@@ -4671,6 +4682,9 @@ impl SshPage {
         if self.is_on(Switch::HooksCheck) {
             let help = t!("ssh.hooks_only_bar_help").into_owned();
             self.switch_block(blocks, Switch::OnlyBar, Some(help), window, cx);
+            if self.is_on(Switch::OnlyBar) {
+                self.bar_choice_blocks(blocks, draft, window, cx);
+            }
         }
         // The record of the agents ("Aufzeichnung der Agenten"): what was
         // done by default; prompts and answers only after the question

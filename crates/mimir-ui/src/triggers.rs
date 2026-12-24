@@ -31,7 +31,7 @@
 use crate::agent_panel::AgentPanelEvent;
 use crate::ai_page::AiPageEvent;
 use crate::audit_page::AuditPageEvent;
-use crate::hooks_page::HooksPageEvent;
+use crate::hooks_page::{BarChange, HooksPageEvent};
 use crate::inbox::InboxEvent;
 use crate::known_hosts_page::KnownHostsEvent;
 use crate::markdown::MarkdownEvent;
@@ -995,6 +995,12 @@ const ALL: &[Trigger] = &[
     // The level of the record of a host or of this machine (the three
     // buttons, the warning before prompts and its answers), and "Verlauf"
     // for a whole host or this machine.
+    // What the checking hook bars is part of what a client may not change.
+    entry("event:HooksPageEvent.BarListAdded", RIGHTS),
+    entry("event:HooksPageEvent.BarListNamed", RIGHTS),
+    entry("event:HooksPageEvent.BarListRemoved", RIGHTS),
+    entry("event:HooksPageEvent.BarRuleAdded", RIGHTS),
+    entry("event:HooksPageEvent.BarRuleRemoved", RIGHTS),
     entry("event:HooksPageEvent.RecordLevelChosen", RECORD),
     entry("event:HooksPageEvent.RecordRequested", RECORD),
     // The page Verlauf ("Aufzeichnung der Agenten").
@@ -1474,6 +1480,13 @@ pub fn hooks_page_event(event: &HooksPageEvent) -> &'static str {
             on_list!("event:HooksPageEvent.RecordLevelChosen")
         }
         HooksPageEvent::RecordRequested { .. } => on_list!("event:HooksPageEvent.RecordRequested"),
+        HooksPageEvent::Bars(change) => match change {
+            BarChange::ListAdded(_) => on_list!("event:HooksPageEvent.BarListAdded"),
+            BarChange::ListNamed { .. } => on_list!("event:HooksPageEvent.BarListNamed"),
+            BarChange::ListRemoved(_) => on_list!("event:HooksPageEvent.BarListRemoved"),
+            BarChange::RuleAdded { .. } => on_list!("event:HooksPageEvent.BarRuleAdded"),
+            BarChange::RuleRemoved { .. } => on_list!("event:HooksPageEvent.BarRuleRemoved"),
+        },
     }
 }
 

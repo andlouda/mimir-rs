@@ -274,6 +274,7 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
     );
     place(PlaceKind::ApprovalSets, kept(mimir_core::sets::SET_KIND));
     place(PlaceKind::PaneSets, kept(mimir_core::sets::PANE_SETS_KIND));
+    place(PlaceKind::BarLists, kept(mimir_core::bar_sets::BAR_KIND));
     place(
         PlaceKind::AwaitsConfirmation,
         kept(mimir_core::seal::HELD_KIND),

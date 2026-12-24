@@ -194,6 +194,9 @@ impl Gate {
             UserChange::PaneSet { pane, set, .. } => {
                 self.lower_pane_sets(&store, *pane, Some(set.as_str()), &mut click);
             }
+            UserChange::BarRuleAdded { list, rule } => {
+                self.lengthen_bar(&store, list, rule, &mut click);
+            }
             // `begin` made one of the mode of a switch.
             UserChange::DeveloperSwitch(..)
             | UserChange::PanePlace { .. }

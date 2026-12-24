@@ -987,7 +987,8 @@ enum Decision {
     Drop,
     /// Leave the seal as it is: one of the form of before
     /// ([`Opened::holds_older`]), which never holds now and only tells the
-    /// page "AI" why the entry waits.
+    /// page "AI" why the entry waits, or that of a bar list, which only
+    /// takes.
     Keep,
 }
 
@@ -1009,7 +1010,10 @@ fn decide(
     if !grants || lineage {
         return Decision::Seal { lineage };
     }
-    if before.is_some_and(|before| opened.holds_older(kind, id, before)) {
+    // The seal of a bar list holds beside an entry that says something else,
+    // and only takes: dropping it for a write over that entry would give.
+    let holds_beside = kind == crate::bar_sets::BAR_KIND && opened.has_seal(kind, id);
+    if holds_beside || before.is_some_and(|before| opened.holds_older(kind, id, before)) {
         Decision::Keep
     } else {
         Decision::Drop

@@ -172,6 +172,11 @@ pub const SET_ACTIONS: [&str; 4] = [
     "approval_set_imported",
     "approval_set_confirmed",
 ];
+/// The words of the entries the gate writes when the user makes, changes or
+/// removes a bar list (`crate::access::Gate::add_bar_list` and its like).
+/// They belong to the role [`USER`] alone; `allowed_by` says which list, by
+/// its id (`bar:<id>`).
+pub const BAR_ACTIONS: [&str; 2] = ["bar_list_saved", "bar_list_removed"];
 /// The role of an entry the core writes for a message of a hook of a coding
 /// agent, the only client such an entry may name, and the only words it may
 /// have as its tool: one for every event Mimir takes, and one for a message
@@ -464,8 +469,9 @@ pub struct AuditEntry {
     /// `"pane_simple"` (the pane lets simple commands run unasked), the set
     /// of approvals and its rule (`set:<id>:<rule>`) or the id of the rule,
     /// in the form of an id. Beside the words of [`SET_ACTIONS`] and those of
-    /// a set in [`PANE_ACTIONS`] it says which set (`set:<id>`). Anything
-    /// else and the entry is not written.
+    /// a set in [`PANE_ACTIONS`] it says which set (`set:<id>`), and beside
+    /// those of [`BAR_ACTIONS`] which bar list (`bar:<id>`). Anything else
+    /// and the entry is not written.
     pub allowed_by: Option<String>,
     /// The call gives the pane it opens a name (`open_pane`,
     /// `connect_profile` or `open_host_session` with a name that is left
@@ -1349,6 +1355,7 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
                 // A choice of sets confirmed for a session no pane shows.
                 && (entry.pane.is_some() || tool == crate::access::SET_ON))
             || SET_ACTIONS.contains(&tool)
+            || BAR_ACTIONS.contains(&tool)
             || HOOK_ACTIONS.contains(&tool)
             || HOST_HOOK_ACTIONS.contains(&tool)
             || (HOST_KEY_ACTIONS.contains(&tool) && entry.profile.is_some())
@@ -1787,13 +1794,15 @@ pub(crate) fn is_profile_id(text: &str) -> bool {
 /// that went in unasked at the shell's prompt or as pasted text
 /// (`crate::access::SHELL_PROMPT`, `crate::access::BRACKETED_PASTE`), a set
 /// of approvals with its rule (`set:<id>:<rule>`; `set:<id>` where the user
-/// switched or changed it, `crate::sets`), or the id of a rule.
+/// switched or changed it, `crate::sets`), a bar list the user changed
+/// (`bar:<id>`, `crate::bar_sets`), or the id of a rule.
 fn is_allowed_by(by: &str) -> bool {
     matches!(
         by,
         "pane" | "developer_ssh" | "pane_simple" | "shell_prompt" | "bracketed_paste"
     ) || is_profile_id(by)
         || crate::sets::read_allowed_by(by).is_some()
+        || crate::bar_sets::read_named(by).is_some()
 }
 
 /// What the address of an entry may be: 1 to [`MAX_ADDRESS_BYTES`] bytes

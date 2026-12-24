@@ -333,6 +333,8 @@ pub enum PlaceKind {
     /// Which sets of approvals the user chose for panes, one entry for each
     /// session.
     PaneSets,
+    /// The user's bar lists of the checking hook, one entry each.
+    BarLists,
     /// Which rights entries wait for a confirmation since a vault ended.
     AwaitsConfirmation,
     /// Which rights entries the user wrote or confirmed, without a vault.
@@ -388,7 +390,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 46] = [
+    pub const ALL: [PlaceKind; 47] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -421,6 +423,7 @@ impl PlaceKind {
         PlaceKind::PaneLevels,
         PlaceKind::ApprovalSets,
         PlaceKind::PaneSets,
+        PlaceKind::BarLists,
         PlaceKind::AwaitsConfirmation,
         PlaceKind::KnownEntries,
         PlaceKind::RightsTakenOver,
@@ -475,6 +478,7 @@ impl PlaceKind {
             | PlaceKind::PaneLevels
             | PlaceKind::ApprovalSets
             | PlaceKind::PaneSets
+            | PlaceKind::BarLists
             | PlaceKind::AwaitsConfirmation
             | PlaceKind::KnownEntries
             | PlaceKind::RecordLevel
@@ -576,6 +580,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::PaneLevels => "settings.place_pane_levels",
         PlaceKind::ApprovalSets => "settings.place_approval_sets",
         PlaceKind::PaneSets => "settings.place_pane_sets",
+        PlaceKind::BarLists => "settings.place_bar_lists",
         PlaceKind::AwaitsConfirmation => "settings.place_awaits_confirmation",
         PlaceKind::KnownEntries => "settings.place_known_entries",
         PlaceKind::RightsTakenOver => "settings.place_rights_taken_over",

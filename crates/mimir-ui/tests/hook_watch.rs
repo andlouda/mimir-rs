@@ -6,7 +6,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mimir_core::audit::{AuditLog, AuditSink, CHECK_ACTIONS, HOOK_PROGRAM_EVENTS, SEAL_ACTIONS};
+use mimir_core::audit::{
+    AuditLog, AuditSink, BAR_ACTIONS, CHECK_ACTIONS, HOOK_PROGRAM_EVENTS, SEAL_ACTIONS,
+};
 use mimir_core::claude_hooks;
 use mimir_core::hook_program::HookProgram;
 use mimir_core::installed::{self, WhereToLook};
@@ -217,8 +219,8 @@ fn row_of_the_user() -> LogRow {
 #[test]
 fn what_is_logged_about_checking_and_seals_is_said_in_words() {
     use mimir_ui::audit_page::tool_text;
-    let words = CHECK_ACTIONS.iter().chain(SEAL_ACTIONS.iter());
-    for word in words.chain(HOOK_PROGRAM_EVENTS.iter()) {
+    let words = CHECK_ACTIONS.iter().chain(&SEAL_ACTIONS);
+    for word in words.chain(&HOOK_PROGRAM_EVENTS).chain(&BAR_ACTIONS) {
         let row = LogRow {
             tool: (*word).to_owned(),
             ..row_of_the_user()

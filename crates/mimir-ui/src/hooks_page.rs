@@ -84,10 +84,12 @@ use mimir_core::hook_program::{Checks, HookProgram};
 use rust_i18n::t;
 use serde_json::Value;
 
+mod bars;
 pub mod check_entry;
 mod host;
 mod record;
 
+pub use bars::{bar_rule_text, BarChange, BarsView};
 pub use host::{
     agents_text, agents_word, file_after_text, forward_text, host_checking_text, host_file_text,
     host_outcome_text, host_state_text, host_state_text_for, host_tag_text, mode_text,
@@ -287,6 +289,9 @@ pub enum HooksPageEvent {
     /// The user wants to see the record of the host of this profile, or
     /// with `None` of this machine.
     RecordRequested { profile: Option<String> },
+    /// The user changes the bar lists of the checking hook. The gate does
+    /// it, and says what holds afterwards ([`HooksPage::set_bars`]).
+    Bars(BarChange),
 }
 
 /// What the page says after an action on a file.
@@ -419,6 +424,8 @@ enum Stop {
     RecordConfirm(Option<usize>),
     RecordCancel(Option<usize>),
     RecordView(Option<usize>),
+    /// The user's bar lists.
+    Bar(bars::BarStop),
 }
 
 /// The controls of the frame being built, in the order they are read,
@@ -533,6 +540,8 @@ pub struct HooksPage {
     /// Where the warning before recording prompts stands: a host by its
     /// place, or with `None` this machine.
     record_pending: Option<Option<usize>>,
+    /// The part about bar lists.
+    bars: bars::BarsPart,
 }
 
 impl EventEmitter<HooksPageEvent> for HooksPage {}
@@ -613,6 +622,7 @@ impl HooksPage {
         ] {
             stops.handles.insert(stop, field.focus_handle(cx));
         }
+        let bars = bars::BarsPart::new(&mut stops, cx);
         let files = read_files(&setup);
         let program = setup
             .hook_program
@@ -623,6 +633,7 @@ impl HooksPage {
             files,
             program,
             form: None,
+            bars,
             form_error: None,
             fields: Fields {
                 matcher,
@@ -1195,6 +1206,7 @@ impl HooksPage {
             Stop::Matcher => Some(&self.fields.matcher),
             Stop::Target => Some(&self.fields.target),
             Stop::Timeout => Some(&self.fields.timeout),
+            Stop::Bar(stop) => self.bars.field(stop),
             _ => None,
         }
     }
@@ -1277,6 +1289,7 @@ impl HooksPage {
             | Stop::RecordConfirm(_)
             | Stop::RecordCancel(_)
             | Stop::RecordView(_) => self.record_pressed(stop, cx),
+            Stop::Bar(stop) => self.bar_pressed(stop, cx),
             // A field takes the keyboard by its own click.
             Stop::Matcher | Stop::Target | Stop::Timeout => {}
         }
@@ -2339,6 +2352,7 @@ impl Render for HooksPage {
         let mut blocks: Vec<AnyElement> = Vec::new();
         // The SSH hosts first: that is where agents mostly run.
         self.host_blocks(&mut stops, &mut blocks, cx);
+        self.bar_blocks(&mut stops, &mut blocks, cx);
         stops.push(&mut blocks, false, self.program_row());
         if let Some(said) = self.compared_row() {
             stops.push(&mut blocks, false, said);

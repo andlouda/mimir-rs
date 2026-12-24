@@ -13,7 +13,7 @@ use gpui::{
     WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
-use mimir_core::access::{AccessSettings, Gate, PaneSession, SealedKind, UserChange};
+use mimir_core::access::{AccessSettings, Begun, Gate, PaneSession, SealedKind, UserChange};
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
 use mimir_core::control::{ControlServer, Handler};
@@ -33,7 +33,7 @@ use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending::{self, EndSignal};
 use mimir_ui::hook_watch::HookWatch;
-use mimir_ui::hooks_page::HooksSetup;
+use mimir_ui::hooks_page::{BarChange, HooksSetup};
 use mimir_ui::install_files;
 use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
 use mimir_ui::link_opener::SystemLinkOpener;
@@ -1092,6 +1092,35 @@ fn change_sets(gate: &Gate, event: &AiPageEvent) -> Option<String> {
     failed.map(|said| said.into_owned())
 }
 
+/// Begins a change of the bar lists that only takes: a rule that is put in
+/// holds when this returns. `None` for a change that gives, which is made as
+/// a whole by [`change_bars`]. For the window's thread.
+fn begin_bar_change(gate: &Gate, change: &BarChange) -> Option<Begun> {
+    match change {
+        BarChange::RuleAdded { list, rule } => Some(gate.begin(UserChange::BarRuleAdded {
+            list: list.clone(),
+            rule: rule.clone(),
+        })),
+        _ => None,
+    }
+}
+
+/// Does or finishes a change of the bar lists, as the user asked on the page
+/// "Hooks". `false` if it was not made. Writes the log: not for the window's
+/// thread.
+fn change_bars(gate: &Gate, begun: Option<Begun>, change: &BarChange) -> bool {
+    if let Some(begun) = begun {
+        return gate.finish(begun);
+    }
+    match change {
+        BarChange::ListAdded(name) => gate.add_bar_list(name).is_some(),
+        BarChange::ListNamed { list, name } => gate.name_bar_list(list, name),
+        BarChange::ListRemoved(list) => gate.remove_bar_list(list),
+        BarChange::RuleRemoved { list, rule } => gate.remove_bar_rule(list, rule),
+        BarChange::RuleAdded { list, rule } => gate.add_bar_rule(list, rule),
+    }
+}
+
 /// Opens the window and hands the core's events to its workspace until
 /// either is gone.
 async fn run(cx: &mut AsyncApp, start: Start) {
@@ -1563,6 +1592,31 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 on: *on,
                             };
                             gate_work.change(&access.gate, change, shows_it());
+                        }
+                    }
+                    // The bar lists of the checking hook. A rule that is
+                    // put in holds at once; the rest once the gate has
+                    // logged and kept it.
+                    WorkspaceEvent::Bars(change) => {
+                        if let Some(access) = &access {
+                            let gate = access.gate.clone();
+                            let begun = begin_bar_change(&gate, change);
+                            let (change, after) = (change.clone(), shows_it());
+                            let (tell, told) = oneshot::channel();
+                            gate_work.push(move || {
+                                let _ = tell.send(change_bars(&gate, begun, &change));
+                                after();
+                            });
+                            let workspace = emitter.downgrade();
+                            cx.spawn(async move |cx: &mut AsyncApp| {
+                                if let Ok(false) = told.await {
+                                    let _ = workspace.update(cx, |workspace, cx| {
+                                        let said = t!("notice.bar_failed").into_owned();
+                                        workspace.show_notice(said, cx);
+                                    });
+                                }
+                            })
+                            .detach();
                         }
                     }
                     // The log is read from the disk for its page.

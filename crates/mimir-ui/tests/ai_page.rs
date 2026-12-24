@@ -812,6 +812,8 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         // Names and rules of sets and pane numbers, no entry of the log.
         sets: Vec::new(),
         pane_sets: Default::default(),
+        // Names and rules of bar lists, no entry of the log.
+        bars: Vec::new(),
         unconfirmed: Vec::new(),
         withheld_panes: Default::default(),
         // Session names and ids of entries, no entry of the log.

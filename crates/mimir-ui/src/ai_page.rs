@@ -295,6 +295,9 @@ pub struct AiState {
     /// The sets that are on in each pane, as the gate says
     /// (`Gate::pane_sets`).
     pub pane_sets: std::collections::BTreeMap<u64, PaneSets>,
+    /// The user's bar lists of the checking hook (`Gate::bar_lists`): the
+    /// pages "Hooks" and "SSH" show them, this one only those that wait.
+    pub bars: Vec<mimir_core::access::ListedBar>,
     /// How many seals stand for an entry the user took away, because the
     /// vault did not take the write that drops them (`Gate::seals_left`).
     /// Until they are gone, the old file put back would count again; the
@@ -2761,6 +2764,7 @@ impl AiPage {
                 SealedKind::PatternRemoved
                     | SealedKind::SessionRemoved
                     | SealedKind::PaneLevelRemoved
+                    | SealedKind::BarListRemoved
             );
             let confirm = self.button(
                 Button {
@@ -2782,6 +2786,7 @@ impl AiPage {
                 SealedKind::Session => t!("ai.seal_isolate"),
                 SealedKind::SessionRemoved => t!("ai.seal_keep_isolated"),
                 SealedKind::PaneLevelRemoved => t!("ai.seal_keep_level"),
+                SealedKind::BarListRemoved => t!("ai.seal_keep_bar_list"),
                 SealedKind::Developer | SealedKind::PaneSwitch | SealedKind::PaneSets => {
                     t!("ai.seal_switch_off")
                 }
@@ -3326,7 +3331,9 @@ pub fn taken_over_text(entry: &Unconfirmed) -> String {
         SealedKind::Pattern
         | SealedKind::PatternRemoved
         | SealedKind::PaneLevel
-        | SealedKind::PaneLevelRemoved => t!("ai.over_other", what = what),
+        | SealedKind::PaneLevelRemoved
+        | SealedKind::BarList
+        | SealedKind::BarListRemoved => t!("ai.over_other", what = what),
     }
     .into_owned()
 }
@@ -3359,6 +3366,8 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
         SealedKind::PaneLevel => t!("ai.seal_level", what = what, level = level()),
         SealedKind::PaneLevelRemoved => t!("ai.seal_level_removed", what = what),
         SealedKind::ApprovalSet => t!("ai.seal_set", what = what),
+        SealedKind::BarList => t!("ai.seal_bar_list", what = what),
+        SealedKind::BarListRemoved => t!("ai.seal_bar_list_removed", what = what),
         SealedKind::PaneSets => {
             let on = entry.switches_on.as_ref();
             let sets: Vec<String> = on

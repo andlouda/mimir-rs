@@ -364,6 +364,7 @@ use tokio::sync::watch;
 use tokio::time::{sleep_until, timeout, Instant};
 
 use crate::audit::{is_profile_id, AuditEntry, AuditOutcome, AuditSink};
+use crate::bar_sets::BAR_KIND;
 use crate::command::{self, Danger};
 use crate::forge;
 use crate::host_sessions;
@@ -375,6 +376,7 @@ use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
 
 mod at_click;
+mod bars;
 mod hops;
 mod lowered;
 mod open_call;
@@ -382,6 +384,7 @@ mod sets;
 mod taken_over;
 
 use at_click::Click;
+pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use lowered::SEALS_SETTLED;
 use open_call::{Carrying, OpenCall};
 pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
@@ -1917,6 +1920,8 @@ pub enum UserChange {
     SetRemoved(String),
     /// [`Gate::remove_set_rule`]
     SetRuleRemoved { set: String, rule: String },
+    /// [`Gate::add_bar_rule`]
+    BarRuleAdded { list: String, rule: Vec<String> },
     /// [`Gate::forget_pane`]
     PaneForgotten(u64),
 }
@@ -1939,7 +1944,8 @@ impl UserChange {
             UserChange::PaneLevel { highest, .. } => *highest < Level::Run,
             UserChange::RuleRemoved(_)
             | UserChange::SetRemoved(_)
-            | UserChange::SetRuleRemoved { .. } => true,
+            | UserChange::SetRuleRemoved { .. }
+            | UserChange::BarRuleAdded { .. } => true,
             UserChange::PanePlace { .. } | UserChange::PaneForgotten(_) => false,
         }
     }
@@ -2234,6 +2240,8 @@ impl Gate {
             UserChange::SetRuleRemoved { set, rule } => {
                 Some(Taken::SetRule(set.clone(), rule.clone()))
             }
+            // The click writes it, and every check reads the list anew.
+            UserChange::BarRuleAdded { .. } => None,
             UserChange::PaneForgotten(pane) => {
                 dropped = Self::forget_in(&mut state, *pane);
                 None
@@ -2334,6 +2342,7 @@ impl Gate {
             }
             UserChange::SetRemoved(id) => self.finish_set_removed(id, click),
             UserChange::SetRuleRemoved { set, .. } => self.finish_set_rule_removed(set, click),
+            UserChange::BarRuleAdded { list, .. } => self.finish_bar_rule_added(list, click),
             UserChange::PaneForgotten(pane) => {
                 if begun.dropped {
                     self.note_simple(*pane, false);
@@ -3783,6 +3792,7 @@ impl Gate {
             found.extend(unconfirmed_patterns(&store, opened));
             let shown: BTreeSet<SessionPlace> = self.state().places.values().cloned().collect();
             found.extend(unconfirmed_levels(&store, &reading, opened, &shown));
+            found.extend(bars::unconfirmed_bars(&store, &reading, opened));
         }
         found
     }
@@ -3886,6 +3896,7 @@ impl Gate {
             SealedKind::PaneLevel => seals.seal_written(PANE_LEVEL_KIND, id, &now.content),
             SealedKind::ApprovalSet => seals.seal_written(SET_KIND, id, &now.content),
             SealedKind::PaneSets => seals.seal_written(PANE_SETS_KIND, id, &now.content),
+            SealedKind::BarList => seals.seal_written(BAR_KIND, id, &now.content),
             // The user says the change was theirs: the entry as the page
             // showed it is sealed, or the seal of one that is gone goes.
             SealedKind::PaneLevelRemoved => {
@@ -3893,6 +3904,13 @@ impl Gate {
                     seals.unseal(PANE_LEVEL_KIND, id)
                 } else {
                     seals.seal_written(PANE_LEVEL_KIND, id, &now.content)
+                }
+            }
+            SealedKind::BarListRemoved => {
+                if now.content.is_null() {
+                    seals.unseal(BAR_KIND, id)
+                } else {
+                    seals.seal_written(BAR_KIND, id, &now.content)
                 }
             }
         };
@@ -4014,6 +4032,14 @@ impl Gate {
                     _ => None,
                 };
                 kept.is_some_and(|value| store.put(PANE_LEVEL_KIND, id, &value).is_ok())
+            }
+            SealedKind::BarList => self.delete_with_seal(&store, BAR_KIND, id),
+            SealedKind::BarListRemoved => {
+                let kept = match seals.reading() {
+                    Reading::Open(opened) => opened.kept_of(BAR_KIND, id),
+                    _ => None,
+                };
+                kept.is_some_and(|value| store.put(BAR_KIND, id, &value).is_ok())
             }
         };
         self.ring();
@@ -6001,6 +6027,12 @@ pub enum SealedKind {
     /// The sets the user chose for the pane that shows a session, without
     /// their seal: none is on there.
     PaneSets,
+    /// A bar list of the checking hook that nobody sealed. It holds all the
+    /// same: it only takes away.
+    BarList,
+    /// A bar list whose entry was removed or changed outside the window
+    /// while its seal stands: what the seal keeps holds beside it.
+    BarListRemoved,
 }
 
 impl SealedKind {
@@ -6018,6 +6050,7 @@ impl SealedKind {
             SealedKind::PaneLevel | SealedKind::PaneLevelRemoved => PANE_LEVEL_KIND,
             SealedKind::ApprovalSet => SET_KIND,
             SealedKind::PaneSets => PANE_SETS_KIND,
+            SealedKind::BarList | SealedKind::BarListRemoved => BAR_KIND,
         }
     }
 }
