@@ -85,6 +85,7 @@ mod hosts_without_pane;
 mod known_hosts;
 mod overview;
 mod pane_rights;
+mod reads;
 mod record;
 mod restarted;
 mod shell_tag;
