@@ -5870,6 +5870,7 @@ fn described_secret(profile_name: &str, slot: SecretSlot) -> String {
     match slot {
         SecretSlot::Login => format!("{title}: {profile_name} (SSH)"),
         SecretSlot::Jump => format!("{title}: {profile_name} (SSH, jump host)"),
+        SecretSlot::Hop(place) => format!("{title}: {profile_name} (SSH, jump host {place})"),
     }
 }
 
