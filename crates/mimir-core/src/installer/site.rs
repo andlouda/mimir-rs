@@ -260,13 +260,12 @@ impl Site {
         };
         let refused = || Message::about(damaged, &directory.path.join(MANIFEST));
         let manifest = parse(&bytes).map_err(|_| refused())?;
-        let sums: Vec<String> = manifest.files.iter().map(|file| file.sha256.clone()).collect();
-        let expected = Manifest::of(
-            &self.layout,
-            &manifest.commit,
-            manifest.installed_at,
-            &sums,
-        );
+        let sums: Vec<String> = manifest
+            .files
+            .iter()
+            .map(|file| file.sha256.clone())
+            .collect();
+        let expected = Manifest::of(&self.layout, &manifest.commit, manifest.installed_at, &sums);
         if manifest != expected || manifest.text().as_bytes() != bytes {
             return Err(refused());
         }
@@ -351,8 +350,13 @@ impl Site {
             let name = OsStr::new(MANIFEST);
             let seen = transaction.look(name)?.ok_or_else(damaged)?;
             let as_it_was = (seen.sha256.as_str(), MANIFEST_MODE);
-            self.install
-                .take_in(&transaction, name, OsStr::new(MANIFEST_NEW), as_it_was, true)?;
+            self.install.take_in(
+                &transaction,
+                name,
+                OsStr::new(MANIFEST_NEW),
+                as_it_was,
+                true,
+            )?;
             self.install.rename(OsStr::new(MANIFEST_NEW), name)?;
         } else {
             self.install.remove(OsStr::new(MANIFEST))?;
@@ -393,7 +397,13 @@ impl Site {
             .step(CONTENT)?
             .ok_or_else(|| Message::about(Code::Missing, &transaction.path.join(CONTENT)))?;
         let beside = self.name_beside(&way)?;
-        way.take_in(&content, OsStr::new(sum), &beside, (sum.as_str(), *mode), alone(sum))?;
+        way.take_in(
+            &content,
+            OsStr::new(sum),
+            &beside,
+            (sum.as_str(), *mode),
+            alone(sum),
+        )?;
         way.rename(&beside, name)
     }
 
