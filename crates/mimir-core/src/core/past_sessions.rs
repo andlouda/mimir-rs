@@ -89,7 +89,7 @@ impl State {
         let with_content = !stamp.is_client();
         tokio::spawn(async move {
             let response = match asked {
-                Asked::Here(host) => listed(&*host, &shown, with_content).await,
+                Asked::Here(host) => listed(host.as_ref(), &shown, with_content).await,
                 // Only over the connection that stands: nobody is asked
                 // for a password because a list was opened.
                 Asked::There(host) if host.connected().await => {
@@ -170,11 +170,11 @@ impl State {
         };
         let back = self.back.clone();
         tokio::spawn(async move {
-            if let Err(refused) = waits(&*host, root.clone()).await {
+            if let Err(refused) = waits(host.as_ref(), root.clone()).await {
                 let _ = reply.send(refused);
                 return;
             }
-            let line = match past_sessions::resume_line(&*host, &project, &session).await {
+            let line = match past_sessions::resume_line(host.as_ref(), &project, &session).await {
                 Ok(line) => line,
                 Err(NoLine::Never(why)) => {
                     let _ = reply.send(error(ErrorCode::Invalid, why));
@@ -185,7 +185,7 @@ impl State {
                     return;
                 }
             };
-            if let Err(refused) = waits(&*host, root).await {
+            if let Err(refused) = waits(host.as_ref(), root).await {
                 let _ = reply.send(refused);
                 return;
             }
