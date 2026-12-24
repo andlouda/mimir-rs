@@ -165,3 +165,26 @@ pub fn runtime_directory(
         Some(_) => Ok(named),
     }
 }
+
+/// The variables that say where Mimir keeps things. Mimir reads them as
+/// text; one whose value is no UTF-8 counts as not set.
+pub const PLACE_VARIABLES: [&str; 6] = [
+    "HOME",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    "TMUX_TMPDIR",
+];
+
+/// Which of [`PLACE_VARIABLES`] are set to something that is no UTF-8
+/// (finding P11 of the audit of 25 December 2026). Such a variable counted
+/// as not set without a word: no data directory, and settings and sessions
+/// that last for the run. It still counts as not set, and the start says
+/// so. `is_text` says of a variable whether it is unset or text.
+pub fn not_text(is_text: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    PLACE_VARIABLES
+        .into_iter()
+        .filter(|name| !is_text(name))
+        .collect()
+}

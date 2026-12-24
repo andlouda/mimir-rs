@@ -2866,3 +2866,19 @@ Offen:
 
 1. **Prüfen und sagen, kein eigener Ersatz.** Die Aufgabe nennt "prüfen und mit Meldung zurückfallen". Gebaut ist die Prüfung mit Meldung; zurück fällt GPUI selbst (seine Liste: `.ZedMono`, `.ZedSans`, Noto Sans, DejaVu Sans und andere, im Quelltext von GPUI 0.3.0 gelesen; findet es keine davon, endet es mit einem Absturz). Eine eigene Wahl einer anderen Festbreitenschrift bräuchte den Familiennamen zur Laufzeit an allen 66 Stellen, an denen heute die Konstante `MONO_FONT` steht; das ist ein eigener Umbau. Die Schriften mitzuliefern (der bessere Weg laut Prüfer; die Lizenz von DejaVu erlaubt es) heißt zwei Dateien ins Repository und ins Programm zu nehmen: Entscheidung des Eigentümers.
 2. `all_font_names` nennt je Schnitt die erste Familie; ob "DejaVu Sans Mono" dort auf jedem System genau so heißt, ist nur auf dem Papier geprüft. Stimmt der Name nicht, erscheint die Meldung zu Unrecht bei jedem Start: beim ersten Start des gebauten Programms ansehen.
+
+### Kleineres aus P11
+
+Gebaut: Eine Variable, die einen Ort nennt (`HOME`, `XDG_*`, `TMUX_TMPDIR`) und kein UTF-8 ist, zählt weiter als nicht gesetzt, aber der Start sagt es jetzt (`notice.variables_not_text`). Mit einem solchen `XDG_RUNTIME_DIR` startet Mimir seit P4 gar nicht.
+
+Offen, je eine Zeile:
+
+- `open_link.rs`: Fehlen `xdg-open` und `gio`, tut ein Klick auf einen Link nichts und sagt nichts; das Ergebnis des Fadens muss als Meldung zurück ins Fenster (Änderung an Kern und Nachrichten).
+- `ssh.rs`, `FRESH_ENVIRONMENT`: Der feste `PATH` der sauberen Shell findet auf NixOS- und Guix-Hosts nichts; `getconf PATH` des Hosts nehmen oder den `PATH` der Anmeldung behalten, wenn der feste kein `ls` hat.
+- `connect_failure.rs`: Die Gründe sind die Texte von glibc; ein `ssh` mit musl sagt es anders, der Fehler erscheint dann ohne Erklärung. Erst mit einem musl-Build wichtig.
+- `ssh.rs`, `option_path`: Ein Pfad mit Leerzeichen, Anführungszeichen, Backslash oder `%` wird für `ssh` abgelehnt (richtig); für den Pfad der geteilten Verbindung fehlt der eigene Satz und ein Test mit `HOME="/home/a b"`.
+- Hosts, die kein Linux sind (macOS, BSD): Agentenerkennung, Arbeitsverzeichnis und Seitenkanal fehlen dort still; SPEC nennt keine unterstützten Host-Systeme, und die Seite eines Hosts zeigt nicht, was ihm fehlt.
+- `lib.rs`, `locale_from`: Die Sprache folgt `LC_ALL`, `LC_MESSAGES`, `LANG`, nicht `LANGUAGE`.
+- `RLIMIT_NOFILE`: nirgends beachtet; wie viele Deskriptoren ein Pane braucht, hat niemand gezählt.
+
+Nicht beauftragt und nicht angefasst: P1 (x86-64 nie gebaut), P3 (4 GB je Testprogramm), P5 (Eingabemethoden), P9, P10.

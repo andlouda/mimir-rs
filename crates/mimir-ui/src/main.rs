@@ -179,6 +179,14 @@ fn main() -> ExitCode {
     }
     // What the user has to be told once the window is there.
     let mut notices: Vec<String> = Vec::new();
+    // A variable that names a place and is no text counts as not set; the
+    // user hears that what would be kept there is not kept.
+    let not_text = start_checks::not_text(|name| {
+        std::env::var_os(name).is_none_or(|value| value.to_str().is_some())
+    });
+    if !not_text.is_empty() {
+        notices.push(t!("notice.variables_not_text", variables = not_text.join(", ")).into_owned());
+    }
     if let Display::X11Instead(socket) = &screen {
         let socket = socket.display().to_string();
         notices.push(t!("notice.x11_instead", socket = socket).into_owned());

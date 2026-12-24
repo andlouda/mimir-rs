@@ -320,3 +320,19 @@ fn the_program_started_without_a_private_directory_ends_at_once_and_says_what_to
         }
     }
 }
+
+/// Finding P11 of the audit of 25 December 2026: a `HOME` or XDG variable
+/// that is no UTF-8 counted as not set without a word.
+///
+/// Fails if `not_text` in `src/start_checks.rs` stops asking about one of
+/// the variables that name a place.
+#[test]
+fn a_place_variable_that_is_no_text_is_named() {
+    use mimir_ui::start_checks::{not_text, PLACE_VARIABLES};
+    assert!(not_text(|_| true).is_empty());
+    assert_eq!(not_text(|name| name != "HOME"), ["HOME"]);
+    assert_eq!(not_text(|_| false), PLACE_VARIABLES);
+    for name in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] {
+        assert!(PLACE_VARIABLES.contains(&name), "{name}");
+    }
+}

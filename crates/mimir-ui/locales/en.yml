@@ -45,6 +45,7 @@ cli.runtime_open: "no private directory for this login: other users may enter %{
 cli.runtime_user_unknown: "Mimir could not find out which user runs it (/proc/self), so it cannot check the private directory of this login. It does not start."
 cli.runtime_what_to_do: "What to do: start Mimir from your desktop session, where the system sets the variable (usually /run/user/<your number>). In a login without it (su, some containers and remote desktops), log in through the display manager or over ssh instead, where the system makes the directory; or make a directory that is yours alone (mode 0700, not on a shared disk) and set XDG_RUNTIME_DIR to it. Nothing was started and nothing was changed."
 notice.x11_instead: "WAYLAND_DISPLAY names %{socket}, which is not there. This window runs under X11 instead."
+notice.variables_not_text: "Not readable as text (no UTF-8): %{variables}. Mimir treats it as not set; what it would keep there (settings, sessions, profiles) may last for this run only. The page Settings lists every place that is in use."
 notice.faulty_gpu: "This GPU draws wrongly while scrolling, and the software driver is missing (Debian package mesa-vulkan-drivers)."
 notice.fonts_missing: "Not installed: the typeface %{fonts}. Mimir is drawn in a substitute, and the columns of the terminal may not line up. Install it (Debian, Ubuntu: fonts-dejavu-core; Fedora: dejavu-sans-mono-fonts and dejavu-sans-fonts; Arch: ttf-dejavu) and start Mimir again."
 notice.settings_invalid: "The settings file was not used: %{reason}"
