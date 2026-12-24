@@ -2472,3 +2472,13 @@ Fortsetzung des Zweigs (`w-r-judge-3`), weiter ohne `cargo`: kein Rust dieses Zw
 - **Neu: `a_mimir_that_is_not_dumpable_is_asked_and_its_word_counts`.** Der Lauscher ist ein eigener Prozess (das Testprogramm, noch einmal gestartet mit `--exact helper_that_listens_and_is_not_dumpable`), der sich wie Mimir unlesbar macht. Der Test scheitert für jede Änderung, die vor dem Fragen etwas aus `/proc/<pid>/` des Lauschers lesen will. Läuft der Test als root, ist der Lauscher für ihn lesbar; der Test sagt das und prüft den Rest.
 
 **Für den Lead:** `rustix` braucht in `mimir-hook` weiter `net` (jetzt für `socket_with` und `connect`, nicht mehr für `SO_PEERCRED`). `crates/mimir-hook/src/peer.rs` ist gelöscht.
+
+### K5: Das Heimatverzeichnis mit Frist
+
+**Frage:** Der Prüfer nennt zwei Wege für die Skripte: die Abfrage hinter den ersten Blick stellen und in der SPEC sagen, dass sie auf einem Host ohne `timeout` nur der Wecker begrenzt, oder sie dort weglassen. Beides lässt eine Lücke: python und perl führen die Behandlung von `SIGALRM` erst aus, wenn der Aufruf der C-Bibliothek zurückkehrt; hängt `getpwuid` (LDAP) oder das Auflösen des Pfads (Mount), endet der Prüfer ohne `timeout` gar nicht und mit `timeout` erst nach fünf Sekunden als Rückfrage.
+
+**Entscheidung:** Die Skripte fragen in einem Kindprozess (`fork`, Antwort über eine Pipe, `select` mit 0,3 Sekunden, danach `KILL` an das Kind in jedem Fall). So hat die Abfrage auf jedem Host eine echte Frist, mit und ohne `timeout`. Das Kind schreibt nie auf die Standardausgabe und endet ohne Aufräumcode (`os._exit`, in perl `kill 9, $$`), auch wenn es scheitert. Lehnt der erste Blick ab, wird gar nicht gefragt. Preis: ein `fork` je geprüftem Aufruf (gemessen auf dem Pi: der ganze Lauf bleibt bei rund 0,1 Sekunden).
+
+**Ausprobiert (eigenständig, Kopien der Skripte im Scratch-Verzeichnis, eine Zeile verändert):** Kind schläft acht Sekunden: `ls` nach 0,38 Sekunden "keine Entscheidung", `cat ~/.ssh/id_ed25519` nach 0,09 Sekunden abgelehnt, `cat ~/.*/config` gefragt; kein Prozess bleibt zurück. Kind scheitert (`getpwuid` einer Nummer ohne Konto, in perl `die`): "keine Entscheidung", nichts auf der Standardausgabe außer der einen Zeile. Ohne Veränderung finden beide `/home/t3`.
+
+**`mimir-hook`:** dieselbe Frist (`HOME_PATIENCE`, 0,3 Sekunden) über einen Faden; `getent` wird an der Frist beendet und abgewartet. Neuer Schalter eines Test-Builds: `--slow-home <ms>`. Ungebaut.

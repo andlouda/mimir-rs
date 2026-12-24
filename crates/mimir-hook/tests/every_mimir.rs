@@ -11,7 +11,7 @@
 //!
 //! The program under test is a build with debug assertions: only such a
 //! build reads the switches these tests use (`--runtime`, `--home`,
-//! `--slow-judge`). With `cargo test --release` they do not exist, and
+//! `--slow-judge`, `--slow-home`). With `cargo test --release` they do not exist, and
 //! this file has no tests.
 #![cfg(debug_assertions)]
 
@@ -611,4 +611,45 @@ fn the_home_of_the_user_goes_into_the_judgment_and_on_to_mimir() {
     let home = ["--home", "/home/other"];
     let (output, _) = check_with(runtime.path(), Some(&named), &home, &input);
     assert_eq!(told(&output), None);
+}
+
+/// Finding K5 of the review of the second pass: the home of the user was
+/// looked up before the first look, with nothing to bound it. An account
+/// database that stalls (LDAP, sssd) kept the worker in `getent` until the
+/// three seconds of the program were over: `cat ~/.ssh/id_ed25519` was a
+/// question, and every call took three seconds. The switch of a test
+/// build makes the lookup slow.
+///
+/// The production change this fails for: looking the home up in front of
+/// the first look (`spells_what_is_refused`), waiting for the lookup
+/// longer than its own patience (`HOME_PATIENCE`), or taking "no home in
+/// time" for anything but "by spelling".
+#[test]
+fn an_account_database_that_stalls_costs_neither_a_denial_nor_the_run() {
+    let runtime = tempfile::tempdir().unwrap();
+    // How long a run takes here with a database that answers at once.
+    let (_, alone) = check(runtime.path(), None, &event("ls"));
+    let slow = ["--slow-home", "6000"];
+    let key = event("cat ~/.ssh/id_ed25519");
+    let (output, took) = check_with(runtime.path(), None, &slow, &key);
+    let (decision, reason) = told(&output).expect("a decision");
+    assert_eq!(decision, "deny", "{reason}");
+    assert!(reason.contains("ssh_files"), "{reason}");
+    assert!(took < alone + Duration::from_millis(1500), "{took:?}");
+    // The first look stands in front of both waits.
+    let both = ["--slow-home", "6000", "--slow-judge", "6000"];
+    let (output, took) = check_with(runtime.path(), None, &both, &key);
+    assert_eq!(told(&output).expect("a decision").0, "deny");
+    assert!(took < BOUND, "{took:?}");
+    // An everyday call is no question, and waits for the database no
+    // longer than its patience.
+    let (output, took) = check_with(runtime.path(), None, &slow, &event("ls"));
+    assert_eq!(told(&output), None);
+    assert!(took < alone + Duration::from_millis(1500), "{took:?}");
+    // Without a home in time, homes are known by their spelling.
+    let input = event_in("/home/dev/.config", "rg host");
+    let (output, _) = check_with(runtime.path(), None, &slow, &input);
+    let (decision, reason) = told(&output).expect("a decision");
+    assert_eq!(decision, "ask");
+    assert!(reason.contains("(rule own_directory)"), "{reason}");
 }

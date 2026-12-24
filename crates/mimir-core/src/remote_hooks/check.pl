@@ -1004,22 +1004,37 @@ eval {
         $c{$k} = $v if defined $v and not ref $v;
     }
     $c = \%c;
-    my $h = (getpwuid($<))[7];
-    if (defined $h) {
-        my $r = eval { require Cwd; Cwd::realpath($h) };
-        for my $x ($h, $r) {
-            next unless defined $x;
-            my $y = $x;
-            utf8::decode($y);
-            push @HM, $y if pk_($y) and length($y) > 1 and not grep { $_ eq $y } @HM;
+    for my $v (values %c) { $o = q{deny} if lt_($v) or lt_(jn_($v)); }
+    if ($o ne q{deny} and pipe(my $hr, my $hw)) {
+        my $k = fork();
+        if (defined $k and not $k) {
+            eval {
+                my $h = (getpwuid($<))[7];
+                my $r = defined $h ? eval { require Cwd; Cwd::realpath($h) } : undef;
+                syswrite($hw, join(qq{\0}, grep { defined } $h, $r));
+            };
+            kill 9, $$;
+            sleep 9 while 1;
         }
+        close $hw;
+        if (defined $k) {
+            my ($v, $d) = (q{}, q{});
+            vec($v, fileno($hr), 1) = 1;
+            sysread($hr, $d, 16384) if select($v, undef, undef, 0.3) > 0;
+            kill 9, $k;
+            waitpid($k, 1);
+            for my $y (split /\0/, $d) {
+                utf8::decode($y);
+                push @HM, $y if pk_($y) and length($y) > 1 and not grep { $_ eq $y } @HM;
+            }
+        }
+        close $hr;
     }
     $ch = { map { $_ => th_($c{$_}) } keys %c };
     my $jw = $e->{cwd};
     my $jb = (defined $jw and not pk_($jw)) ? 1 : 0;
     $jw = undef if $jb;
     $J = th_($jw) if defined $jw;
-    for my $v (values %c) { $o = q{deny} if lt_($v) or lt_(jn_($v)); }
     fail_(q{unreadable}) if $jb;
     $o = off_($t) unless $o eq q{deny};
     unless (length $p) {

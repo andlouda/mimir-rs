@@ -1,4 +1,4 @@
-import _signal; _signal.alarm(3); import errno, json, os, pwd, re, signal, socket, sys
+import _signal; _signal.alarm(3); import errno, json, os, pwd, re, select, signal, socket, sys
 R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s).", "bar": "Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.", "may": "Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user.", "hook": "Mimir blocks this call: it can change the settings or the program of the checking hook (rule %s). Do not look for another way to do it; tell the user."}
 A = sys.argv[1:2] == ["autonomous"]
 H = (sys.argv[3:4] or [""])[0]
@@ -815,17 +815,36 @@ t in F or none()
 i = e.get("tool_input")
 type(i) is dict or say("ask", "check_failed")
 c = {k: i[k] for k in F[t] if type(i.get(k)) is str}
-try:
-    h = pwd.getpwuid(os.getuid()).pw_dir
-    HM = [x for x in dict.fromkeys((h, os.path.realpath(h))) if pk(x) and len(x) > 1]
-except (KeyError, OSError, ValueError):
-    HM = []
+o = "deny" if any(lt(v) or lt(jn(v)) for v in c.values()) else "undecided"
+def hl():
+    try:
+        r, w = os.pipe()
+        k = os.fork()
+    except OSError:
+        return []
+    if not k:
+        try:
+            h = pwd.getpwuid(os.getuid()).pw_dir
+            os.write(w, "\0".join(dict.fromkeys((h, os.path.realpath(h)))).encode("utf-8", "surrogateescape"))
+        finally:
+            os._exit(0)
+    d = b""
+    try:
+        os.close(w)
+        if select.select([r], [], [], 0.3)[0]:
+            d = os.read(r, 16384)
+        os.kill(k, 9)
+        os.waitpid(k, os.WNOHANG)
+    except OSError:
+        pass
+    return [x for x in d.decode("utf-8", "replace").split("\0") if pk(x) and len(x) > 1]
+if o == "undecided":
+    HM = hl()
 cw = {k: th(v) for k, v in c.items()}
 Jw = e.get("cwd")
 Jb = Jw is not None and not pk(Jw)
 Jw = None if Jb else Jw
 J = None if Jw is None else th(Jw)
-o = "deny" if any(lt(v) or lt(jn(v)) for v in c.values()) else "undecided"
 Jb and fail("unreadable")
 if o == "undecided":
     o = off(t)

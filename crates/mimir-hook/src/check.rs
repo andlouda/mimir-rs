@@ -41,7 +41,11 @@
 //! - **What is refused by a name written out is found first,** in one pass
 //!   over the call, before the judge reads it in every form: a call that
 //!   keeps the judge busy past the three seconds is denied all the same,
-//!   and not merely asked about (finding R21 of the seventh review).
+//!   and not merely asked about (finding R21 of the seventh review). It is
+//!   also found before the home of the user is looked up, which asks the
+//!   system and has a deadline of its own ([`HOME_PATIENCE`]; finding K5
+//!   of the review of the second pass): nothing this program waits for
+//!   stands in front of the first look.
 //! - Every failure is `ask`, unless its own verdict denies: no socket (or
 //!   one others could reach), no answer within 2.5 seconds, an answer that
 //!   is not one of the fixed lines, input that is no event or larger than
@@ -93,6 +97,11 @@ const OTHER_PATIENCE: Duration = Duration::from_millis(1200);
 const CONNECT_PATIENCE: Duration = Duration::from_millis(60);
 /// How long between two tries of such a connection.
 const CONNECT_PAUSE: Duration = Duration::from_millis(10);
+/// How long the account database may take to say where the home of this
+/// user is. Reading `/etc/passwd` takes no time worth the name; a source
+/// that takes longer than this is not waited for, and the judge reads
+/// homes by their spelling.
+const HOME_PATIENCE: Duration = Duration::from_millis(300);
 /// The most bytes of an answer that are read.
 const MAX_ANSWER: u64 = 64;
 /// The socket in the runtime directory of each Mimir.
@@ -141,6 +150,9 @@ struct Seams {
     home: Option<String>,
     /// `--slow-judge`: how many milliseconds the judge takes longer.
     slow_judge: Option<Duration>,
+    /// `--slow-home`: how many milliseconds the account database takes
+    /// longer to say where the home is.
+    slow_home: Option<Duration>,
 }
 
 impl Seams {
@@ -155,6 +167,9 @@ impl Seams {
                 "--home" => seams.home = Some(value),
                 "--slow-judge" => {
                     seams.slow_judge = value.parse().ok().map(Duration::from_millis);
+                }
+                "--slow-home" => {
+                    seams.slow_home = value.parse().ok().map(Duration::from_millis);
                 }
                 _ => break,
             }
@@ -262,22 +277,30 @@ fn run(seams: &Seams, begun: Instant) -> Verdict {
         }
         Some(_) => Err(Verdict::ask("unreadable")),
     };
-    // And the home of this user, as the account database has it: no
-    // spelling tells a home that lies elsewhere (finding J4).
+    let call = call.in_directory(directory.unwrap_or(None));
+    // First what one pass finds, at any length and before anything is
+    // waited for: the judge reads a call in many forms, and a call can be
+    // made to keep it busy; the account database is asked of the system,
+    // and a system can stall (finding K5).
+    if spells_what_is_refused(&call) {
+        let _ = FIRST.set(Verdict::deny("ssh_files"));
+    }
+    // Then the home of this user, as the account database has it: no
+    // spelling tells a home that lies elsewhere (finding J4). Where the
+    // database does not say it in time, homes are known by their spelling.
     let homes = match &seams.home {
         Some(home) => vec![home.clone()],
-        None => super::home::homes(),
+        None => super::home::homes(HOME_PATIENCE, seams.slow_home),
     };
     // And which file this very program is: a call that can change it is
     // asked about, wherever it was installed (finding J5).
     let program = std::env::current_exe().ok();
     let call = call
-        .in_directory(directory.unwrap_or(None))
         .at_homes(homes.iter().map(String::as_str))
         .judged_by(program.as_deref().and_then(Path::to_str));
-    // First what one pass finds, at any length: the judge reads a call in
-    // many forms, and a call can be made to keep it busy.
-    if spells_what_is_refused(&call) {
+    // The first look once more, now that the home is known: the
+    // directory the call runs in may be a protected one in it.
+    if !homes.is_empty() && spells_what_is_refused(&call) {
         let _ = FIRST.set(Verdict::deny("ssh_files"));
     }
     if let Err(unreadable) = directory {
