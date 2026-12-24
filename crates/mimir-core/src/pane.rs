@@ -476,6 +476,7 @@ pub(crate) fn start(
         to_close: Arc::clone(&to_close),
         clipboard_write,
         input: InputLatch::default(),
+        answers: Vec::new(),
     };
     tokio::spawn(pane.run(pty_events, events, commands_receiver, close_receiver));
     PaneHandle {
@@ -503,7 +504,17 @@ struct Pane {
     clipboard_write: bool,
     /// Input the program had no room for ([`InputLatch`]).
     input: InputLatch,
+    /// What the terminal owes the program: answers to its questions that
+    /// came while the user's input was held. They go in with the next
+    /// input that does, in front of it ([`Pane::hand_over`]; finding D14 of
+    /// the review of 24 December 2026). At most [`ANSWERS_KEPT`] bytes.
+    answers: Vec<u8>,
 }
+
+/// The most bytes of answers of the terminal that wait for a hold to end.
+/// An answer is a few bytes; a program that asks without end while nothing
+/// goes in does not fill the memory.
+const ANSWERS_KEPT: usize = 1024;
 
 impl Pane {
     async fn run(
@@ -683,10 +694,14 @@ impl Pane {
                 // no further ones once the queue is full. And none while
                 // input of the user's is held: the answer would land behind
                 // the beginning of their line (finding C8 of the review of
-                // 24 December 2026). An answer holds nobody out.
+                // 24 December 2026). An answer holds nobody out. It is not
+                // lost either: the program may be waiting for it, so it
+                // goes in with the next input that does (finding D14).
                 let stamp = Stamp::now(crate::input_latch::InputSource::Reply);
                 if self.input.lets_in(backend.input_drained(), stamp) {
                     let _ = backend.try_write(answer);
+                } else if self.answers.len() + answer.len() <= ANSWERS_KEPT {
+                    self.answers.extend_from_slice(&answer);
                 }
             }
         }
@@ -810,6 +825,13 @@ impl Pane {
         };
         if !self.input.lets_in(backend.input_drained(), stamp) {
             return input_held();
+        }
+        // Whatever goes in now, the user's input is not held: what the
+        // terminal owes the program goes first. It is a few bytes; if the
+        // program has no room for them, it has none for what follows.
+        if !self.answers.is_empty() {
+            let owed = std::mem::take(&mut self.answers);
+            let _ = backend.try_write(owed);
         }
         let result = input(backend);
         if matches!(result, Err(PtyError::Busy)) {
@@ -1050,6 +1072,7 @@ mod tests {
             clipboard_write: false,
             to_close: Arc::new(AtomicBool::new(false)),
             input: InputLatch::default(),
+            answers: Vec::new(),
         }
     }
 
@@ -1178,6 +1201,8 @@ mod tests {
         pane.apply(vec![TerminalEvent::Reply(b"\x1b[?1;2c".to_vec())]);
         assert!(!pane.backend.as_ref().unwrap().input_drained());
     }
+
+    mod owed_tests;
 
     fn is_busy(response: &Response) -> bool {
         matches!(
