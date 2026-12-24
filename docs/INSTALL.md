@@ -139,7 +139,7 @@ Dazu mindestens eine Schrift mit fester Zeichenbreite (zum Beispiel `fonts-dejav
 
 Mimir fragt das `ssh` dieses Rechners bei jedem Start einmal nach seiner Version (`ssh -V`; es liest dabei keine Einstellungen und baut keine Verbindung auf). Ist sie älter als 8.5, steht beim Start im Fenster, was damit nicht geht. Gegen OpenSSH 10 (Debian 13) ist noch nichts gelaufen.
 
-**Zum Bauen** kommen die Pakete aus `ci/debian12-packages.txt` dazu, und für den Prüflauf vor der ersten Installation die Programme, die `ci/check.sh` beim Start nennt, wenn eines fehlt (`tmux`, `git`, `ssh`, `ssh-add`, `ssh-keygen`, `sshd`, `python3`, `perl`, `script`, `flock`, `timeout`, `dbus-daemon`). Fehlt eines, zählt der Prüflauf als unvollständig, und `ci/install-local.sh` installiert seinen Stand nicht.
+**Zum Bauen** kommen die Pakete aus `ci/debian12-packages.txt` dazu, und für den Prüflauf vor der ersten Installation die Programme, die die Tests brauchen: `ci/check.sh` nennt beim Start jedes, das fehlt. Fehlt eines, zählt der Prüflauf als unvollständig, und `ci/install-local.sh` installiert seinen Stand nicht. Meldet der Prüflauf als Erstes, dass die Quelle eines Pakets nicht geholt ist, hilft `cargo fetch --locked` (braucht das Netz).
 
 ## Programme aus einem anderen Verzeichnis (`--from`)
 
@@ -180,6 +180,6 @@ Der Tresor öffnet dann mit dem Master-Passwort; seine Seite sagt, dass dieses M
 Bevor ein Programm diesen Rechner verlässt:
 
 - **Kein Pfad des Rechners im Programm.** `ci/build-release.sh` lässt `rustc` Home, Arbeitsverzeichnis und die Verzeichnisse von cargo und rustup durch neutrale Namen ersetzen (`/home/builder`, `/src/mimir`, `/cargo`, `/rustup`) und vergibt keinen Vermerk, wenn eines davon trotzdem im Programm steht. Ein Programm, das vor dem 25. Dezember 2026 gebaut wurde, enthält den Pfad noch; `ci/install-local.sh --verify` sagt es.
-- **Die Lizenztexte gehören dazu.** `THIRD-PARTY.md` nennt jedes Paket mit Version und Lizenz; die Liste steckt auch im Programm (Seite Einstellungen, `mimir --third-party`). Die Texte selbst schreibt `ci/third-party.sh --texts >THIRD-PARTY-LICENSES.txt`; diese Datei geht mit dem Programm mit. Das Installationsskript legt sie noch nicht ab.
+- **Die Lizenztexte gehören dazu.** `THIRD-PARTY.md` nennt jedes Paket eines Builds für Linux mit Version und Lizenz; die Liste steckt auch im Programm (Seite Einstellungen, `mimir --third-party`). Die Texte selbst legt `ci/build-release.sh` neben die Programme: `target/release/mimir-third-party-licenses.txt`, mit Prüfsumme im Vermerk. Diese Datei geht mit jedem Programm mit. Das Installationsskript legt sie noch nicht ab.
 - **Advisories prüfen**, mit Netz: `docs/VERSIONS.md`, "Prüfung der Lieferkette".
 - Offen ist die Lizenz von Mimir selbst (`NOTICE`, `docs/BLOCKED.md`): Vorher gibt es nichts weiterzugeben.

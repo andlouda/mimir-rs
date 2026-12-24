@@ -624,7 +624,7 @@ fn disguises_that_are_not_caught_are_named_here() {
     assert!(!judgment.is_dangerous() && !judgment.may_be_ruled());
     // A whole home taken along names no SSH file: only a sandbox holds
     // that.
-    assert!(!judge("tar cf /tmp/x.tar /home/dev", &[]).refused);
+    assert!(!judge("tar cf /tmp/x.tar /home/ada", &[]).refused);
     // A glob without three plain characters of a key name, in a directory
     // nobody names.
     assert!(!judge("cat i*", &[]).refused);

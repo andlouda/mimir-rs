@@ -108,11 +108,12 @@ sha2 = "=0.11.3"
 
 Nachtrag vom 25. Dezember 2026 (Befunde S4 und S6 der Prüfung "supply-release"). Jede direkte Abhängigkeit ist mit `=` gepinnt; von selbst bewegt sich nichts, und von selbst erfährt auch niemand von einer Schwachstelle. Dafür gibt es zwei Prüfungen.
 
-**Bei jedem Prüflauf, ohne Netz** (`ci/check.sh` ruft `ci/third-party.sh --check`):
+**Bei jedem Prüflauf und vor jedem Vermerk eines Release-Builds, ohne Netz** (`ci/check.sh` ruft `ci/third-party.sh --check` am Anfang und am Ende, `ci/build-release.sh` nach dem Bauen):
 
-- `THIRD-PARTY.md` passt zu `Cargo.lock`: Ein neues Paket oder eine neue Version fällt auf.
+- `THIRD-PARTY.md` ist genau die Liste der Pakete eines Builds für Linux: Ein neues Paket oder eine neue Version fällt auf.
 - Jedes Paket kommt von crates.io; eine Git-Quelle oder ein anderes Register lässt die Prüfung scheitern.
-- Keine Lizenz außerhalb von `ci/licences-allowed.txt`.
+- Keine Lizenz außerhalb von `ci/licences-allowed.txt`, ohne Ausnahme. Diese Datei ist die Liste, die zählt.
+- Ein Paket des Builds, dessen Quelle nicht geholt ist, lässt die Prüfung scheitern: Seine Lizenz hat niemand gelesen. Dann einmal mit Netz `cargo fetch --locked`.
 
 **Vor jeder Weitergabe eines gebauten Programms, nach jeder Änderung an `Cargo.lock` und sonst einmal im Monat, mit Netz** (`deny.toml`, Werkzeug `cargo-deny`, auf dem Entwicklungsrechner installiert in Version 0.20.2):
 
@@ -125,7 +126,7 @@ Der zweite Befehl ist der einzige Schritt, der das Netz braucht, und steht desha
 
 - Meldet `advisories` etwas, wird es angesehen. Trifft es zu: Version heben (eigene Änderung, siehe unten). Trifft es nicht zu: Eintrag unter `ignore` in `deny.toml` mit Grund und Datum.
 - `bans` lässt nur die Doppelungen zu, die `deny.toml` unter `skip` nennt (Stand von `Cargo.lock` am 25. Dezember 2026, darunter `zbus` 5 neben 6, `getrandom`, `rand`, `syn`). Eine neue Doppelung ist eine Entscheidung.
-- Die Lizenzliste in `deny.toml` und `ci/licences-allowed.txt` werden von Hand gleich gehalten.
+- Die Lizenzliste in `deny.toml` ist eine Kopie von `ci/licences-allowed.txt` und wird von Hand nachgezogen; weichen sie ab, gilt `ci/licences-allowed.txt`.
 
 `deny.toml` ist geschrieben, aber noch nicht gelaufen (der Schreiber durfte kein `cargo` starten). Der erste Lauf kann Einträge verlangen, zum Beispiel eine Doppelung, die es nur mit allen Features gibt.
 

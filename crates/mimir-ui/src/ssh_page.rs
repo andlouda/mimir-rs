@@ -21,7 +21,7 @@
 //! | Build box  dev@10.0.0.5:22  Key file   Kept in tmux  | A profile         |
 //! |            via ops@gate:22                           | remembers a host  |
 //! | [Connect] [Edit] [Delete]                            | and how you log   |
-//! | Test host  dev@10.0.0.9:22  SSH agent  Ends with     | in there. ...     |
+//! | Test host  ada@10.0.0.9:22  SSH agent  Ends with     | in there. ...     |
 //! |                                        the connection|                   |
 //! | [Connect] [Edit] [Delete]                            | Kept in tmux      |
 //! |                                                      | Programs keep ... |
