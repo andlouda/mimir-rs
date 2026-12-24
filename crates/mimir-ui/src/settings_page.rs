@@ -90,7 +90,9 @@ use gpui::{
     HighlightStyle, KeyBinding, MouseButton, ScrollHandle, SharedString, Stateful, StyledText,
     Task, Window,
 };
-use mimir_core::installed::{self, FileState, Installed, RunningProgram, WhereToLook};
+use mimir_core::installed::{
+    self, FileState, Installed, ManifestProblem, RunningProgram, WhereToLook,
+};
 use rust_i18n::t;
 
 use crate::ai_page::{utc_day, utc_time};
@@ -563,6 +565,12 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
     }
 }
 
+/// The key of the text that says why the manifest of the installation is
+/// not used: the core gives a code and never a sentence.
+pub fn manifest_problem_key(problem: ManifestProblem) -> String {
+    format!("settings.manifest_{}", problem.word())
+}
+
 /// The key of the text that says what became of an installed file. It
 /// starts with a sign, so that it is told by shape and not by words alone.
 pub fn file_state_key(state: FileState) -> &'static str {
@@ -965,7 +973,10 @@ impl SettingsPage {
                 let nothing = t!("settings.installed_nothing").into_owned();
                 return vec![title, state(nothing, TEXT_FAINT)];
             }
-            Some(Installed::Unreadable(reason)) => {
+            Some(Installed::Unreadable(problem)) => {
+                let key = manifest_problem_key(*problem);
+                let key = key.as_str();
+                let reason = t!(key).into_owned();
                 let unreadable = t!("settings.installed_unreadable", reason = reason).into_owned();
                 return vec![title, state(unreadable, TEXT)];
             }
