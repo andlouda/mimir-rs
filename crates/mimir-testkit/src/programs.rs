@@ -203,7 +203,7 @@ mod tests {
         assert!(named("ssh").places.is_empty());
         assert!(named("python3")
             .check
-            .contains("import _signal, json, socket"));
+            .contains("import _signal, json, re, socket"));
     }
 
     /// CI installs `ci/debian12-packages.txt`: every package the list
