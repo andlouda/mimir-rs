@@ -29,9 +29,12 @@
 //! - **Everything is data.** Host, directory, tool and command come from a
 //!   host and a session file. They are shown as they are, characters that
 //!   do not show are made visible, and nothing of them is read as an
-//!   instruction or written to a log. The command is not cut short: it is
-//!   what the user goes to the pane to decide about. A [`InboxCall`]
-//!   prints how long the command is, never the command.
+//!   instruction or written to a log. The command is not cut short and
+//!   keeps its lines: it is what the user goes to the pane to decide
+//!   about. It comes as it was written and is cleaned here and nowhere
+//!   before, by the one rule for the text of a command
+//!   ([`command_text`]). A [`InboxCall`] prints how long the command is,
+//!   never the command.
 //! - **An isolated pane keeps its session to itself.** Its entry says that
 //!   the agent waits, and where, but not what it called.
 //! - **The inbox reads nothing itself.** Its owner hands it the entries
@@ -55,9 +58,12 @@ use gpui::{
     actions, div, prelude::*, rgb, App, Context, Div, EventEmitter, FocusHandle, Focusable,
     FontWeight, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle, Window,
 };
-use mimir_proto::PaneId;
-use mimir_term::links::hides;
+use mimir_proto::{AgentPart, AgentTurn, PaneId};
 use rust_i18n::t;
+
+pub mod command_text;
+
+pub use command_text::{shown_exactly, COMMAND_SHOWN};
 
 use crate::ai_page::as_data;
 use crate::page::{self, Tone};
@@ -85,10 +91,6 @@ const KEY_CONTEXT: &str = "Inbox";
 /// Above and below the text of a row, so that a row with one line of text
 /// is [`ROW_HEIGHT`] high.
 const ROW_INSET: f32 = (ROW_HEIGHT - TEXT_LINE) / 2.;
-/// The most characters of a command that are shown. A command longer than
-/// that is no command a person reads in a list; the rest is counted, so
-/// that nobody takes the part for the whole.
-pub const COMMAND_SHOWN: usize = 4096;
 
 /// Registers the key bindings of the inbox. They apply only while the
 /// inbox has the keyboard, so the arrow keys in a pane stay input for its
@@ -126,8 +128,37 @@ pub enum InboxCall {
     Isolated,
     /// The session has not been read yet, or shows no tool call.
     Unknown,
-    /// A tool, and the one line that says on what: for Bash the command.
+    /// A tool, and on what it was called: for Bash the command. `on` is
+    /// the text as the agent wrote it, not cleaned; it reaches the screen
+    /// only through [`InboxCall::command_shown`].
     Tool { name: String, on: String },
+}
+
+impl InboxCall {
+    /// The command as the entry shows it ([`shown_exactly`]); `None` where
+    /// the entry shows none.
+    pub fn command_shown(&self) -> Option<String> {
+        match self {
+            InboxCall::Tool { on, .. } => Some(shown_exactly(on)),
+            InboxCall::Isolated | InboxCall::Unknown => None,
+        }
+    }
+}
+
+/// The last tool the agent called in a session, and what on, as the
+/// session says it: the newest first, whatever came after it. What it was
+/// called on is not cleaned ([`InboxCall::Tool`]).
+pub fn last_tool(turns: Vec<AgentTurn>) -> Option<(String, String)> {
+    turns
+        .into_iter()
+        .rev()
+        .filter(|turn| !turn.from_user)
+        .find_map(|turn| {
+            turn.parts.into_iter().rev().find_map(|part| match part {
+                AgentPart::Tool { name, on } => Some((name, on.into_string())),
+                AgentPart::Text { .. } => None,
+            })
+        })
 }
 
 impl fmt::Debug for InboxCall {
@@ -312,6 +343,7 @@ impl Inbox {
                 .text_color(rgb(TEXT))
                 .child(check.to_owned())
         });
+        let command = entry.call.command_shown().unwrap_or_default();
         let call = match &entry.call {
             InboxCall::Isolated => div()
                 .debug_selector(move || format!("inbox-isolated-{number}"))
@@ -321,7 +353,7 @@ impl Inbox {
                 .debug_selector(move || format!("inbox-no-call-{number}"))
                 .text_color(rgb(TEXT_FAINT))
                 .child(t!("inbox.no_call").into_owned()),
-            InboxCall::Tool { name, on } => div()
+            InboxCall::Tool { name, .. } => div()
                 .flex()
                 .items_start()
                 .gap(m(PAD))
@@ -339,7 +371,7 @@ impl Inbox {
                         .flex_1()
                         .min_w_0()
                         .text_color(rgb(TEXT))
-                        .child(shown_exactly(on)),
+                        .child(command),
                 ),
         };
         let on_cursor = focused && index == self.cursor;
@@ -410,33 +442,6 @@ impl Inbox {
             .child(pair("enter", t!("inbox.key_choose").into_owned()))
             .child(pair("escape", t!("inbox.key_close").into_owned()))
     }
-}
-
-/// A command as it is shown: every character as it is, but a character
-/// that does not show, or that turns the writing around, is written as its
-/// code, so that what is seen is all there is. A line break of the command
-/// stays one. Past [`COMMAND_SHOWN`] characters the rest is counted.
-pub fn shown_exactly(text: &str) -> String {
-    let cut = text.char_indices().nth(COMMAND_SHOWN).map(|(at, _)| at);
-    let (head, rest) = match cut {
-        Some(at) => text.split_at(at),
-        None => (text, ""),
-    };
-    let mut shown = String::with_capacity(head.len());
-    for character in head.chars() {
-        if character == '\n' {
-            shown.push(character);
-        } else if hides(character) {
-            shown.extend(character.escape_unicode());
-        } else {
-            shown.push(character);
-        }
-    }
-    if !rest.is_empty() {
-        shown.push(' ');
-        shown.push_str(&t!("inbox.command_more", count = rest.len()));
-    }
-    shown
 }
 
 impl Focusable for Inbox {
