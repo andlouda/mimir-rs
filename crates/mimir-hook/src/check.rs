@@ -58,6 +58,9 @@
 //!   review) and the home of this user from the account database
 //!   ([`super::home`]; finding J4). A core that does not read a line with
 //!   them is asked once more without (finding J8).
+//! - The permission mode the event names goes on to Mimir as one word of a
+//!   closed list, to be shown ([`mimir_judge::call::permission_mode`]). No
+//!   verdict looks at it.
 //! - It gets no more of the agent's environment than Mimir's two variables
 //!   (`mimir_core::guard::CHECK_SHELL`).
 //! - It ends with 0 and writes nothing to standard error, within three
@@ -324,10 +327,12 @@ fn run(seams: &Seams, begun: Instant) -> Verdict {
         .filter(|mark| super::is_mark(mark))
         .unwrap_or_default();
     // The Mimir of the pane gets the mark; nobody else does.
-    let Some(with_mark) = Lines::of(&call, Some(&mark)) else {
+    // And the mode of the agent, which is about its pane alone.
+    let mode = call::permission_mode(event.get(call::PERMISSION_MODE));
+    let Some(with_mark) = Lines::of(&call, Some(&mark), mode) else {
         return Verdict::ask("too_long");
     };
-    let Some(without_mark) = Lines::of(&call, None) else {
+    let Some(without_mark) = Lines::of(&call, None, None) else {
         return Verdict::ask("too_long");
     };
     let named = std::env::var_os(super::SOCKET_VARIABLE).map(PathBuf::from);
@@ -457,30 +462,36 @@ enum Answer {
     Other(Verdict),
 }
 
-/// The call as it is said to a core: with where it runs, and without for a
-/// core that reads no such line (finding J8).
+/// The call as it is said to a core: the newest form first, and each older
+/// one for a core that does not read the one before (finding J8). With the
+/// permission mode, with where the call runs, and with neither.
 #[derive(Clone)]
 struct Lines {
-    placed: Option<Vec<u8>>,
+    newer: Vec<Vec<u8>>,
     plain: Vec<u8>,
 }
 
 impl Lines {
     /// `None` if the call is too large for a line.
-    fn of(call: &Call, mark: Option<&str>) -> Option<Self> {
+    fn of(call: &Call, mark: Option<&str>, mode: Option<&'static str>) -> Option<Self> {
         let plain = call.plain_check_line(mark);
         if plain.len() > MAX_CHECK_LINE + 1 {
             return None;
         }
-        let placed = Some(call.check_line(mark))
-            .filter(|line| call.is_placed() && line.len() <= MAX_CHECK_LINE + 1);
-        Some(Self { placed, plain })
+        let moded = mode.map(|mode| call.moded_check_line(mark, mode));
+        let placed = call.is_placed().then(|| call.check_line(mark));
+        let newer = [moded, placed]
+            .into_iter()
+            .flatten()
+            .filter(|line| line.len() <= MAX_CHECK_LINE + 1)
+            .collect();
+        Some(Self { newer, plain })
     }
 
-    /// Asks whoever is at the other end of `first`, until `until`: with
-    /// where the call runs, and once more without, over a connection that
-    /// `again` makes, if the core says that it does not read that. Nobody
-    /// at the other end is "unreachable".
+    /// Asks whoever is at the other end of `first`, until `until`: in the
+    /// newest form, and in the next older one, over a connection that
+    /// `again` makes, as often as the core says that it does not read that.
+    /// Nobody at the other end is "unreachable".
     fn ask(
         &self,
         first: Option<UnixStream>,
@@ -491,17 +502,17 @@ impl Lines {
             Some(stream) => verdict_from(stream, line, until),
             None => Verdict::ask("mimir_unreachable"),
         };
-        let Some(placed) = &self.placed else {
-            return say(first, &self.plain);
-        };
-        let told = say(first, placed);
-        let not_read =
-            told.decision == Decision::Ask && matches!(told.rule, "unreadable" | call::NEWER);
-        if not_read {
-            say(again(), &self.plain)
-        } else {
-            told
+        let mut stream = first;
+        for line in &self.newer {
+            let told = say(stream, line);
+            let not_read =
+                told.decision == Decision::Ask && matches!(told.rule, "unreadable" | call::NEWER);
+            if !not_read {
+                return told;
+            }
+            stream = again();
         }
+        say(stream, &self.plain)
     }
 }
 

@@ -52,6 +52,26 @@ pub const HOOK_PROGRAM: &str = "hook_program";
 /// and the hook then sends the call once more as version 1, without
 /// ([`Call::plain_check_line`]; finding J8).
 pub const PLACED_VERSION: u64 = 2;
+/// The name, in a line, of the permission mode the agent runs in: one of
+/// [`PERMISSION_MODES`]. It is no field of a [`Call`]: no rule sees it, for
+/// an agent could say anything there.
+pub const PERMISSION_MODE: &str = "permission_mode";
+/// The words a line may name as the permission mode: those of Claude Code
+/// (`code.claude.com/docs/en/permissions`), and `other` for one that is none
+/// of them.
+pub const PERMISSION_MODES: [&str; 7] = [
+    "default",
+    "plan",
+    "acceptEdits",
+    "auto",
+    "dontAsk",
+    "bypassPermissions",
+    "other",
+];
+/// The version of a line that names the permission mode. A core that reads
+/// less answers `newer` or `unreadable`, and the hook says the call again in
+/// the next older form.
+pub const MODED_VERSION: u64 = 3;
 /// The rule a core answers with to a line of a version above the ones it
 /// reads: the hook sends the call again in an older form.
 pub const NEWER: &str = "newer";
@@ -389,17 +409,23 @@ impl Call {
     /// the call runs stands beside the input of the tool, not in it, and
     /// makes the line one of [`PLACED_VERSION`].
     pub fn check_line(&self, mark: Option<&str>) -> Vec<u8> {
-        self.line(mark, true)
+        self.line(mark, true, None)
+    }
+
+    /// The same with the permission mode the agent runs in, a word of
+    /// [`permission_mode`]: a line of [`MODED_VERSION`].
+    pub fn moded_check_line(&self, mark: Option<&str>, mode: &'static str) -> Vec<u8> {
+        self.line(mark, true, Some(mode))
     }
 
     /// The line for a core that reads version 1 only: the tool and its
     /// judged fields, nothing of where the call runs. The hook's own
     /// verdict has used that already.
     pub fn plain_check_line(&self, mark: Option<&str>) -> Vec<u8> {
-        self.line(mark, false)
+        self.line(mark, false, None)
     }
 
-    fn line(&self, mark: Option<&str>, placed: bool) -> Vec<u8> {
+    fn line(&self, mark: Option<&str>, placed: bool, mode: Option<&'static str>) -> Vec<u8> {
         let mut input = Map::new();
         for (name, value) in self.judged() {
             input.insert(name.to_owned(), Value::String(value.to_owned()));
@@ -415,7 +441,14 @@ impl Call {
                 object.insert(HOME.to_owned(), json!(homes));
             }
         }
-        let version = if placed { PLACED_VERSION } else { 1 };
+        if let (Some(mode), Some(object)) = (mode, check.as_object_mut()) {
+            object.insert(PERMISSION_MODE.to_owned(), Value::from(mode));
+        }
+        let version = match mode {
+            Some(_) => MODED_VERSION,
+            None if placed => PLACED_VERSION,
+            None => 1,
+        };
         let mut line = json!({"v": version, "check": check});
         if let (Some(mark), Some(object)) = (mark, line.as_object_mut()) {
             object.insert("mark".to_owned(), Value::String(mark.to_owned()));
@@ -424,6 +457,18 @@ impl Call {
         bytes.push(b'\n');
         bytes
     }
+}
+
+/// The word a line names for what an event of Claude Code says of its
+/// permission mode: that word if it is one of [`PERMISSION_MODES`], `other`
+/// for another word, `None` where the event says none.
+pub fn permission_mode(said: Option<&Value>) -> Option<&'static str> {
+    let said = said?.as_str()?;
+    if !said.starts_with(|first: char| first.is_ascii_alphabetic()) {
+        return None;
+    }
+    let known = PERMISSION_MODES.into_iter().find(|mode| *mode == said);
+    Some(known.unwrap_or("other"))
 }
 
 /// Whether a text can be the working directory of a call: an absolute path

@@ -1458,13 +1458,19 @@ eval {
     my %n = %k;
     $n{cwd} = $jw if defined $jw;
     $n{home} = [@HM] if @HM;
+    my @q = keys(%n) > 2 ? ([2, \%n]) : ();
+    my $g = $e->{permission_mode};
+    if (defined $g and not ref $g and $g =~ /\A[A-Za-z]/) {
+        my %g = (%n, permission_mode => (grep { $_ eq $g } qw(default plan acceptEdits auto dontAsk bypassPermissions)) ? $g : q{other});
+        unshift @q, [3, \%g];
+    }
     my ($x, $w);
-    if (keys(%n) > 2) {
-        my $z = JSON::PP->new->ascii->canonical->encode({v => 2, mark => $m, check => \%n}) . qq{\n};
-        if (length($z) <= 65537) {
-            $x = $ak->($z);
-            $w = 1 unless defined $x and ($x eq qq{ask unreadable\n} or $x eq qq{ask newer\n});
-        }
+    for my $q (@q) {
+        my $z = JSON::PP->new->ascii->canonical->encode({v => $q->[0], mark => $m, check => $q->[1]}) . qq{\n};
+        next if length($z) > 65537;
+        $x = $ak->($z);
+        $w = 1 unless defined $x and ($x eq qq{ask unreadable\n} or $x eq qq{ask newer\n});
+        last if $w;
     }
     $x = $ak->($l) unless $w;
     say_(q{deny}, q{ssh_files}) if ($o // q{}) eq q{deny};

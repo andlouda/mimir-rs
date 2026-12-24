@@ -620,7 +620,7 @@ fn the_home_of_the_user_goes_into_the_judgment_and_on_to_mimir() {
     assert_eq!(decision, "ask");
     assert!(reason.contains("(rule own_directory)"), "{reason}");
     let line = sent(&saw);
-    assert_eq!(line["v"], 2);
+    assert_eq!(line["v"], 3);
     assert_eq!(line["check"]["home"], json!(["/var/home/dev"]));
     assert_eq!(line["check"]["cwd"], "/var/home/dev/.config");
     // The same call of a user whose home is elsewhere says nothing.

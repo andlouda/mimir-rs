@@ -39,7 +39,7 @@ const BOUND: Duration = Duration::from_millis(4000);
 /// Takes the homes of the user out of a line the hook sent, after a look
 /// at their form: which they are depends on the account that runs the
 /// test (finding J4 of the review of 24 December 2026). A line that says
-/// where its call runs is one of version 2.
+/// where its call runs, and the mode of its agent, is one of version 3.
 fn without_homes(sent: &mut Value) {
     let home = sent["check"]
         .as_object_mut()
@@ -53,7 +53,7 @@ fn without_homes(sent: &mut Value) {
                 "{home}"
             );
         }
-        assert_eq!(sent["v"], 2);
+        assert_eq!(sent["v"], 3);
     }
 }
 
@@ -189,10 +189,11 @@ fn every_case_of_the_table_reaches_claude_code_as_mimir_judged_it() {
                 }
             }
             // Beside the input of the tool, the directory the call runs in
-            // (finding R3 of the seventh review), in a line of version 2.
+            // (finding R3 of the seventh review) and the permission mode of
+            // the agent, in a line of version 3.
             assert_eq!(
                 sent,
-                json!({"v": 2, "mark": MARK, "check": {"tool_name": expected_tool, "tool_input": fields, "cwd": "/home/dev/project"}})
+                json!({"v": 3, "mark": MARK, "check": {"tool_name": expected_tool, "tool_input": fields, "cwd": "/home/dev/project", "permission_mode": "default"}})
             );
             let _ = stream.write_all(answer.as_bytes());
         });

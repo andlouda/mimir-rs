@@ -125,7 +125,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use mimir_proto::{RecordEntry, RecordLevel, RecordScope};
+use mimir_proto::{PermissionMode, RecordEntry, RecordLevel, RecordScope};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
@@ -196,6 +196,9 @@ const SEALS: &str = "seals";
 const SEALED_NOW: &str = "isolated";
 /// The event of an entry for a verdict of the checking hook.
 pub const CHECK_EVENT: &str = "Check";
+/// The event of an entry that says in which permission mode the agent runs
+/// from now on (`docs/SPEC.md`, "Der Modus des Agenten").
+pub const MODE_EVENT: &str = "PermissionMode";
 /// The word of a line of the record in the log of hooks
 /// (`crate::audit::HOOK_EVENTS`): which pane, which profile, taken or not;
 /// nothing of what it said.
@@ -403,6 +406,25 @@ pub fn check_entry(
     };
     redact(&mut entry);
     Some(entry)
+}
+
+/// The entry for a permission mode that begins: its word as `source`.
+pub fn mode_entry(
+    mode: PermissionMode,
+    level: RecordLevel,
+    pane: u64,
+    site: &RecordSite,
+    time: u64,
+) -> Option<RecordEntry> {
+    (level != RecordLevel::Off).then(|| RecordEntry {
+        time,
+        pane,
+        profile: site.profile(),
+        event: MODE_EVENT.to_owned(),
+        source: Some(mode.word().to_owned()),
+        from_host: matches!(site, RecordSite::Host(_)),
+        ..RecordEntry::default()
+    })
 }
 
 /// Takes private keys out of the texts of an entry and marks it if any

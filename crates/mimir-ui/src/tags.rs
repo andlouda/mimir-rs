@@ -25,7 +25,9 @@
 use gpui::{div, prelude::*, rgb, AnyElement, Context, Div, FontWeight, Window};
 use mimir_proto::control::Level;
 use mimir_proto::ssh::SshShell;
-use mimir_proto::{AgentKind, AgentState, HostLoad, PaneAgent, PaneChecks, WaitsFor};
+use mimir_proto::{
+    AgentKind, AgentState, HostLoad, PaneAgent, PaneChecks, PermissionMode, WaitsFor,
+};
 use rust_i18n::t;
 
 use crate::theme::{
@@ -327,6 +329,17 @@ pub fn check_words(checks: Option<&PaneChecks>) -> Option<(String, TagLook)> {
             TagLook::Quiet,
         )
     })
+}
+
+/// The permission mode an agent says it runs in, in words
+/// (`docs/SPEC.md`, "Der Modus des Agenten").
+pub fn mode_words(mode: PermissionMode) -> String {
+    match mode {
+        PermissionMode::BypassPermissions => t!("tag.mode_bypass").into_owned(),
+        PermissionMode::Other => t!("tag.mode_other").into_owned(),
+        // The words of Claude Code itself: that is where they are set.
+        known => t!("tag.mode", mode = known.word()).into_owned(),
+    }
 }
 
 /// The quiet tag of a pane whose record keeps the prompts and answers of

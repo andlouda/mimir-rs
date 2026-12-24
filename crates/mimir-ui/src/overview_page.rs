@@ -542,15 +542,21 @@ pub fn waits_text(manager: Manager) -> Option<String> {
     .words()
 }
 
-/// What an agent waits for, and what the checking hook decided for it, in
-/// one cell: "waits for a permission · Mimir asks · rm".
+/// What an agent waits for, what the checking hook decided for it, and the
+/// permission mode its hook named last, in one cell: "waits for a permission
+/// · Mimir asks · rm · mode plan".
 pub fn waits_and_checks(manager: Manager, checks: Option<&PaneChecks>) -> Option<String> {
     let checked = crate::tags::check_words(checks).map(|(words, _)| words);
-    match (waits_text(manager), checked) {
-        (Some(waits), Some(checked)) => Some(format!("{waits} · {checked}")),
-        (one, None) => one,
-        (None, other) => other,
-    }
+    let mode = checks.and_then(|checks| checks.permission_mode);
+    let parts: Vec<String> = [
+        waits_text(manager),
+        checked,
+        mode.map(crate::tags::mode_words),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// Since when an agent does what it does: the tool call that runs and how

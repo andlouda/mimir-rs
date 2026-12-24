@@ -547,6 +547,7 @@ impl Workspace {
             view.outcome = state.outcome.clone();
         }
         view.checking = self.host_hooks.checks.get(&view.hooks.profile).cloned();
+        view.bypassing = self.bypassing(Some(&view.hooks.profile));
         if let Some(profile) = self
             .profiles
             .iter()
@@ -555,6 +556,18 @@ impl Workspace {
             view.record = profile.records();
         }
         view
+    }
+
+    /// How many agents of the panes on the host of this profile (`None`: on
+    /// this machine) said last that they run with permissions bypassed.
+    pub(super) fn bypassing(&self, profile: Option<&str>) -> usize {
+        let bypass = Some(mimir_proto::PermissionMode::BypassPermissions);
+        self.host_hooks
+            .pane_checks
+            .values()
+            .filter(|checks| checks.permission_mode == bypass)
+            .filter(|checks| self.pane_profiles.get(&checks.pane).map(String::as_str) == profile)
+            .count()
     }
 
     /// What a profile is called: its name or `user@host`, as the sidebar

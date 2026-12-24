@@ -41,7 +41,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::RefusalCode;
-use mimir_proto::PaneId;
+use mimir_proto::{PaneId, PermissionMode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -328,10 +328,13 @@ impl Checker {
     /// The verdict on a call for a pane (`None`: no pane proven), written
     /// into the log of hooks with the profile of the SSH host it came from,
     /// and told to the core for the window. The text of the call is
-    /// dropped here; the log and the core get fixed words only.
+    /// dropped here; the log and the core get fixed words only. `mode` is
+    /// what the hook said of the agent, for the window and the record; the
+    /// verdict is found without it.
     pub(crate) async fn check(
         &self,
         call: Call,
+        mode: Option<PermissionMode>,
         pane: Option<PaneId>,
         profile: Option<&str>,
         log: &Arc<AuditLog>,
@@ -353,13 +356,13 @@ impl Checker {
         };
         record_check(log, tool, &verdict, pane, profile).await;
         if let Some(pane) = pane {
-            link.checked(pane, verdict).await;
             let site = match profile {
                 Some(profile) => RecordSite::Host(profile.to_owned()),
                 None => RecordSite::Local,
             };
-            link.record_check(site, pane, judged, verdict, now_ms())
-                .await;
+            let at_ms = now_ms();
+            link.checked(site.clone(), pane, verdict, mode, at_ms).await;
+            link.record_check(site, pane, judged, verdict, at_ms).await;
         }
         verdict
     }
@@ -458,12 +461,12 @@ where
             record_check(log, "", &verdict, None, profile).await;
             Some(verdict)
         }
-        CheckLine::Check { mark, call } => {
+        CheckLine::Check { mark, call, mode } => {
             let pane = match mark {
                 Some(mark) => find_pane(mark).await,
                 None => None,
             };
-            Some(checker.check(call, pane, profile, log, link).await)
+            Some(checker.check(call, mode, pane, profile, log, link).await)
         }
     }
 }

@@ -282,6 +282,11 @@ const EXEC_SHELL: &str = r#"exec "$@""#;
 /// that the rule has nothing against the call: only then does a `none` from
 /// the socket, or of an autonomous host without Mimir, stand. Both scripts
 /// have the same functions by the same names (`gp` is `gp_` in perl).
+///
+/// The line to Mimir begins in its newest form, with the permission mode the
+/// event names (a word of [`mimir_judge::call::PERMISSION_MODES`], to be
+/// shown and never decided by), and goes on to the older ones where the core
+/// says that it does not read it.
 pub(crate) const CHECK_PYTHON: &str = include_str!("remote_hooks/check.py");
 
 /// The same in perl, which needs its core modules `IO::Socket::UNIX` and
