@@ -133,6 +133,24 @@ pub(super) fn is_compaction(before: Option<&HookState>, event: &HookEvent) -> bo
         }
 }
 
+/// Whether a line of an SSH host is the `SessionStart` of the kept session
+/// after it was made shorter, as far as the line says: its source is
+/// `compact` (the command on the host passes the source on, branch
+/// `w-agent-ids`), and it names no other session than the one kept. The
+/// turn goes on; nothing is counted.
+pub(super) fn is_remote_compaction(before: Option<&HookState>, event: &HookEvent) -> bool {
+    let Some(kept) = before else {
+        return false;
+    };
+    let same = match (kept.host_session.as_deref(), event.session_id.as_deref()) {
+        (Some(known), Some(session)) => known == session,
+        _ => true,
+    };
+    event.name == HookEventName::SessionStart
+        && event.source.as_deref() == Some(COMPACTED)
+        && same
+}
+
 /// What [`inner_event`] made of an event of an SSH host.
 pub(super) enum Taken {
     /// The event was an inner session's (or one about it): this is kept,
@@ -153,12 +171,21 @@ pub(super) enum Taken {
 /// - `SessionEnd` while one is counted: one fewer, and the kept state
 ///   stays.
 /// - `Stop` and `UserPromptSubmit` while one is counted: the inner one's.
+/// - A count older than [`UNHEARD_MS`] counts no more.
 pub(super) fn inner_event(before: Option<HookState>, event: &HookEvent, now_ms: u64) -> Taken {
     let Some(mut kept) = before else {
         return Taken::Open(None);
     };
     if kept.bound.is_none() {
         return Taken::Open(Some(kept));
+    }
+    // A count that no round took back does not last (review finding
+    // AS-6): a session made shorter starts again without having ended,
+    // and where the host is too slow for a round, or a second agent runs
+    // below the same first process, nothing else would ever let a `Stop`
+    // of the agent through again.
+    if kept.inner > 0 && now_ms.saturating_sub(kept.inner_since_ms) >= UNHEARD_MS {
+        kept.inner = 0;
     }
     let about_inner = match event.name {
         HookEventName::SessionStart if in_turn(&kept) => {

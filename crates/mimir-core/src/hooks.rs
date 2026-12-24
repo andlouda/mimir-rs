@@ -582,6 +582,12 @@ pub(crate) fn apply_remote(
     event: &HookEvent,
     now_ms: u64,
 ) -> Option<HookState> {
+    if bound::is_remote_compaction(before.as_ref(), event) {
+        return before.map(|mut kept| {
+            kept.last_ms = now_ms;
+            kept
+        });
+    }
     // A session that starts or ends inside the one kept is not the
     // agent's: nothing of it restarts or ends what is kept ([`bound`]).
     // Where the line names its session, the name says it; else the

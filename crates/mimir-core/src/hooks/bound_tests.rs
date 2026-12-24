@@ -250,3 +250,44 @@ fn over_ssh_a_named_session_inside_a_turn_changes_nothing_but_a_question_is_neve
     let late = late.unwrap();
     assert_eq!((late.state, late.host_session.as_deref()), (Some(AgentState::Done), Some(INNER)));
 }
+
+// Review finding AS-6. Fails without the ageing in `inner_event`: after a
+// compaction in the middle of a turn that no round healed, every later
+// `Stop` of the agent was taken for an inner session's, for good.
+#[test]
+fn a_count_of_inner_sessions_that_no_round_heals_does_not_swallow_stops_for_good() {
+    use HookEventName as E;
+    let seen = SeenAgent {
+        process: 77,
+        alone: true,
+    };
+    let mut kept = apply_remote(None, &remote(E::UserPromptSubmit), 1_000).unwrap();
+    assert!(at_round(&mut kept, seen, 1_500));
+    // The session is made shorter in the middle of the turn; the host is
+    // too slow for any round from here on.
+    let counted = apply_remote(Some(kept), &remote(E::SessionStart), 2_000).unwrap();
+    assert_eq!(counted.inner, 1);
+    // A stop soon after may be an inner session's.
+    let soon = apply_remote(Some(counted.clone()), &remote(E::Stop), 3_000).unwrap();
+    assert_eq!(soon.state, Some(AgentState::Working));
+    // Five minutes later the count is over: the stop is the agent's.
+    let at = 2_000 + super::UNHEARD_MS;
+    let late = apply_remote(Some(counted.clone()), &remote(E::Stop), at).unwrap();
+    assert_eq!((late.state, late.inner), (Some(AgentState::Done), 0));
+    // And a prompt is the agent's again as well.
+    let prompted = apply_remote(Some(counted), &remote(E::UserPromptSubmit), at).unwrap();
+    assert_eq!(prompted.inner, 0);
+
+    // Where the host says that the start follows a compaction, nothing is
+    // counted at all. Fails without `is_remote_compaction`.
+    let mut kept = apply_remote(None, &remote(E::UserPromptSubmit), 1_000).unwrap();
+    assert!(at_round(&mut kept, seen, 1_500));
+    let compacted = HookEvent {
+        source: Some("compact".to_owned()),
+        ..remote(E::SessionStart)
+    };
+    let after = apply_remote(Some(kept), &compacted, 2_000).unwrap();
+    assert_eq!((after.inner, after.state), (0, Some(AgentState::Working)));
+    let done = apply_remote(Some(after), &remote(E::Stop), 2_500).unwrap();
+    assert_eq!(done.state, Some(AgentState::Done));
+}
