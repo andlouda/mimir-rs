@@ -33,9 +33,8 @@
 use std::ops::Range;
 
 use gpui::{
-    fill, point, px, rgb, size, App, Bounds, ClipboardItem, Context, Entity, Focusable, Font,
-    InputHandler, Pixels, Point, SharedString, TextAlign, TextRun, UTF16Selection,
-    UnderlineStyle, Window,
+    fill, point, px, rgb, size, App, Bounds, ClipboardItem, Context, Entity, Focusable,
+    InputHandler, Pixels, Point, UTF16Selection, Window,
 };
 
 use super::{TerminalView, TerminalViewEvent, FOREGROUND};
@@ -43,16 +42,21 @@ use crate::theme;
 
 /// The most bytes of committed text that count as typed. More is a paste.
 pub const MAX_TYPED: usize = 4096;
-/// The most characters of text being composed that are kept and shown.
+/// The most the length of text being composed is counted to, in UTF-16
+/// units. Only the length is kept, never the text.
 const MAX_PREEDIT: usize = 256;
 /// Behind the text being composed, so that it stands off from the cells
 /// it covers.
 const PREEDIT_BACKGROUND: u32 = theme::SURFACE_RAISED;
 
 impl TerminalView {
-    /// The text an input method is composing, as the pane shows it.
-    pub fn preedit(&self) -> Option<&str> {
-        self.preedit.as_deref()
+    /// Whether an input method is composing text for this pane right now.
+    /// The pane shows that, and nothing of the text (finding WT-M10 of the
+    /// review of 25 December 2026): a pane cannot tell a prompt that does
+    /// not echo, and what is typed at one is never drawn. The text itself is
+    /// not kept here either; the input method shows it in its own window.
+    pub fn composes(&self) -> bool {
+        self.composing.is_some()
     }
 
     /// Whether text of an input method would reach the program now: not
@@ -68,7 +72,7 @@ impl TerminalView {
     /// module.
     pub fn commit_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
         // What was being composed is over, whatever becomes of the text.
-        if self.preedit.take().is_some() {
+        if self.composing.take().is_some() {
             cx.notify();
         }
         if text.is_empty() {
@@ -115,49 +119,38 @@ impl TerminalView {
         cx.emit(TerminalViewEvent::Input(text.as_bytes().to_vec()));
     }
 
-    /// Keeps the text an input method is composing, to show it. Nothing of
-    /// it is sent. Control characters in it are shown as spaces.
+    /// Notes that an input method is composing text, and how long that
+    /// text is in UTF-16 units (which is how input methods count). The
+    /// text is neither kept nor sent nor drawn: it may be a password.
     pub fn set_preedit(&mut self, text: &str, cx: &mut Context<Self>) {
-        let shown: String = text
-            .chars()
-            .take(MAX_PREEDIT)
-            .map(|character| {
-                if character.is_control() {
-                    ' '
-                } else {
-                    character
-                }
-            })
-            .collect();
-        let next = (!shown.is_empty() && self.takes_text()).then_some(shown);
-        if self.preedit != next {
-            self.preedit = next;
+        let units = text.encode_utf16().take(MAX_PREEDIT).count();
+        let next = (units > 0 && self.takes_text()).then_some(units);
+        if self.composing != next {
+            self.composing = next;
             cx.notify();
         }
     }
 
-    /// Drops the text being composed.
+    /// The composing is over.
     pub fn clear_preedit(&mut self, cx: &mut Context<Self>) {
-        if self.preedit.take().is_some() {
+        if self.composing.take().is_some() {
             cx.notify();
         }
     }
 
-    /// The text being composed for a frame of a pane that has the keyboard
-    /// or has not: a pane without the keyboard composes nothing.
-    pub(super) fn preedit_for_frame(&mut self, focused: bool) -> Option<String> {
+    /// Whether the mark of composing is drawn in a frame of a pane that
+    /// has the keyboard or has not: a pane without the keyboard composes
+    /// nothing.
+    pub(super) fn preedit_for_frame(&mut self, focused: bool) -> bool {
         if !focused {
-            self.preedit = None;
+            self.composing = None;
         }
-        self.preedit.clone()
+        self.composing.is_some()
     }
 
-    /// The length of the text being composed in UTF-16 units, which is how
-    /// input methods count.
+    /// The length of the text being composed in UTF-16 units.
     fn preedit_units(&self) -> usize {
-        self.preedit
-            .as_deref()
-            .map_or(0, |text| text.encode_utf16().count())
+        self.composing.unwrap_or(0)
     }
 
     /// Row and column, in the view, of the cell where text is composed:
@@ -285,51 +278,14 @@ impl InputHandler for PaneInput {
     }
 }
 
-/// Paints the text being composed over the cells from `cell` on,
-/// underlined, moved to the left as far as it must to stay in `pane`.
-pub(super) fn paint_preedit(
-    text: &str,
-    cell: Bounds<Pixels>,
-    pane: Bounds<Pixels>,
-    font: Font,
-    font_size: Pixels,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let run = TextRun {
-        len: text.len(),
-        font,
-        color: rgb(FOREGROUND).into(),
-        background_color: None,
-        underline: Some(UnderlineStyle {
-            thickness: px(1.),
-            color: None,
-            wavy: false,
-        }),
-        strikethrough: None,
-    };
-    let shaped = window.text_system().shape_line(
-        SharedString::from(text.to_owned()),
-        font_size,
-        &[run],
-        None,
+/// Paints the mark that text is being composed over one cell: a raised
+/// ground with a line under it. Always the same, whatever is composed and
+/// however long it is: the pane shows that, never what.
+pub(super) fn paint_preedit(cell: Bounds<Pixels>, window: &mut Window) {
+    window.paint_quad(fill(cell, rgb(PREEDIT_BACKGROUND)));
+    let line = Bounds::new(
+        point(cell.origin.x, cell.origin.y + cell.size.height - px(1.)),
+        size(cell.size.width, px(1.)),
     );
-    let width = if shaped.width > cell.size.width {
-        shaped.width
-    } else {
-        cell.size.width
-    };
-    let mut left = cell.origin.x;
-    if left + width > pane.right() {
-        left = pane.right() - width;
-    }
-    if left < pane.left() {
-        left = pane.left();
-    }
-    let origin = point(left, cell.origin.y);
-    window.paint_quad(fill(
-        Bounds::new(origin, size(width, cell.size.height)),
-        rgb(PREEDIT_BACKGROUND),
-    ));
-    let _ = shaped.paint(origin, cell.size.height, TextAlign::Left, None, window, cx);
+    window.paint_quad(fill(line, rgb(FOREGROUND)));
 }

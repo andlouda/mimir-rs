@@ -146,10 +146,12 @@ fn an_ordinary_key_is_typed_once(cx: &mut TestAppContext) {
     assert_eq!(typed, b"ls A\r");
 }
 
-/// Text that is being composed is shown and never sent; committing ends it.
+/// That text is being composed is shown, the text itself never (it may be
+/// a password at a prompt that does not echo; finding WT-M10), and nothing
+/// of it is sent; committing ends it.
 ///
 /// Fails if `set_preedit` emitted its text as input, and (the last lines)
-/// without `self.preedit.take()` at the head of `commit_text`
+/// without `self.composing.take()` at the head of `commit_text`
 /// (crates/mimir-ui/src/terminal/ime.rs).
 #[gpui::test]
 fn text_being_composed_is_shown_and_not_sent(cx: &mut TestAppContext) {
@@ -158,16 +160,13 @@ fn text_being_composed_is_shown_and_not_sent(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.set_preedit("にほ\nん", cx));
     cx.run_until_parked();
 
-    assert_eq!(
-        view.read_with(cx, |view, _| view.preedit().map(str::to_owned)),
-        Some("にほ ん".to_owned()),
-        "a control character in it is shown as a space"
-    );
+    // The pane knows that something is composed, and keeps nothing of it.
+    assert!(view.read_with(cx, |view, _| view.composes()));
     assert_eq!(said(&events), []);
 
     commit_to(&view, cx, "日本");
 
-    assert!(!view.read_with(cx, |view, _| view.preedit().is_some()));
+    assert!(!view.read_with(cx, |view, _| view.composes()));
     assert_eq!(
         said(&events),
         [TerminalViewEvent::Input("日本".as_bytes().to_vec())]
@@ -177,7 +176,7 @@ fn text_being_composed_is_shown_and_not_sent(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.set_preedit("^", cx));
     view.update(cx, |view, cx| view.clear_preedit(cx));
     commit_to(&view, cx, "");
-    assert!(!view.read_with(cx, |view, _| view.preedit().is_some()));
+    assert!(!view.read_with(cx, |view, _| view.composes()));
     assert_eq!(said(&events).len(), 1);
 }
 
@@ -192,19 +191,19 @@ fn a_typed_key_ends_what_was_being_composed(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("a");
 
-    assert!(!view.read_with(cx, |view, _| view.preedit().is_some()));
+    assert!(!view.read_with(cx, |view, _| view.composes()));
     assert_eq!(said(&events), [TerminalViewEvent::Input(b"a".to_vec())]);
 }
 
 /// A pane without the keyboard composes nothing.
 ///
-/// Fails without the `self.preedit = None` in `preedit_for_frame`.
+/// Fails without the `self.composing = None` in `preedit_for_frame`.
 #[gpui::test]
 fn a_pane_that_loses_the_keyboard_shows_no_composed_text(cx: &mut TestAppContext) {
     let (view, cx, _events) = open(cx);
     view.update(cx, |view, cx| view.set_preedit("にほ", cx));
     cx.run_until_parked();
-    assert!(view.read_with(cx, |view, _| view.preedit().is_some()));
+    assert!(view.read_with(cx, |view, _| view.composes()));
 
     cx.update(|window, cx| {
         window.blur(cx);
@@ -212,7 +211,7 @@ fn a_pane_that_loses_the_keyboard_shows_no_composed_text(cx: &mut TestAppContext
     });
     cx.run_until_parked();
 
-    assert!(!view.read_with(cx, |view, _| view.preedit().is_some()));
+    assert!(!view.read_with(cx, |view, _| view.composes()));
 }
 
 /// Committed text is no answer: not to the question before a pane closes,
@@ -232,7 +231,7 @@ fn committed_text_answers_no_question_and_passes_none(cx: &mut TestAppContext) {
     commit_to(&view, cx, "y");
     view.update(cx, |view, cx| view.set_preedit("y", cx));
     assert_eq!(said(&events), []);
-    assert!(!view.read_with(cx, |view, _| view.preedit().is_some()));
+    assert!(!view.read_with(cx, |view, _| view.composes()));
     assert!(view.read_with(cx, |view, _| view.close_choice().is_some()));
     view.update(cx, |view, cx| view.drop_close_question(cx));
 

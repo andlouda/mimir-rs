@@ -551,9 +551,10 @@ pub struct TerminalView {
     /// The cell of the view, row and column, of the last report that named
     /// one: movement is reported once for every cell the pointer enters.
     reported_cell: Option<(usize, usize)>,
-    /// The text an input method is composing, shown at the cursor and never
-    /// sent to the program (`ime`).
-    preedit: Option<String>,
+    /// An input method is composing text, of this length in UTF-16 units.
+    /// The text itself is not kept: the pane shows a mark at the cursor and
+    /// nothing of what is composed (`ime`).
+    composing: Option<usize>,
 }
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
@@ -588,7 +589,7 @@ impl TerminalView {
             hitbox: None,
             reported_button: None,
             reported_cell: None,
-            preedit: None,
+            composing: None,
         }
     }
 
@@ -3096,17 +3097,9 @@ impl Element for TerminalElement {
                 }
             }
             // Over everything of the grid: what an input method composes.
-            if let Some(preedit) = &preedit {
+            if preedit {
                 let (row, column) = input_cell;
-                ime::paint_preedit(
-                    preedit,
-                    cell(row, column, column + 1),
-                    bounds,
-                    text_style.font(),
-                    font_size,
-                    window,
-                    cx,
-                );
+                ime::paint_preedit(cell(row, column, column + 1), window);
             }
         });
 
