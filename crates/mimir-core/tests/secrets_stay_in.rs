@@ -268,6 +268,7 @@ async fn no_password_passphrase_seed_or_handle_leaves_by_any_answer_event_file_o
     ask!(Request::Vault {});
     ask!(Request::VaultWays {});
     ask!(Request::SecretSources {});
+    ask!(Request::KeyringEntries {});
     ask!(Request::ListSshKeys {});
     ask!(Request::ListProfiles {});
     ask!(Request::ExportVault {

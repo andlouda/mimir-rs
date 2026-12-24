@@ -257,6 +257,8 @@ impl FakeCore {
                         | Request::VaultWays {}
                         // Asked with them: whether a keyring is there.
                         | Request::SecretSources {}
+                        // And what Mimir holds in it, asked with them.
+                        | Request::KeyringEntries {}
                         | Request::Agents {}
                         // Nor the question where in Git the panes work,
                         // which is asked again and again as well.

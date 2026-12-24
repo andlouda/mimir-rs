@@ -20,6 +20,14 @@ tokio.workspace = true
 pulldown-cmark.workspace = true
 zeroize.workspace = true
 
+[features]
+default = ["system-keyring"]
+# The system keyring of the desktop session as a second source of secrets
+# (docs/SPEC.md, "Der System-Schlüsselbund als zweite Quelle"). Never
+# needed to run: without a keyring on the desktop the choice is not
+# offered. `--no-default-features` builds a Mimir that does not know it.
+system-keyring = ["mimir-core/system-keyring"]
+
 [[bin]]
 name = "mimir"
 path = "src/main.rs"

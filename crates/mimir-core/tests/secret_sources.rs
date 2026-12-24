@@ -11,11 +11,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mimir_core::keyring::{Keyring, KeyringBackend, KeyringError};
-use mimir_core::secrets::{Secret, SecretError, SecretId, SecretSource, Sources, Vault};
+use mimir_core::keyring::{Keyring, KeyringBackend, KeyringError, KeyringItem};
+use mimir_core::secrets::{
+    Secret, SecretError, SecretId, SecretSource, Sources, Vault, OWN_SECRETS,
+};
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::ssh::{SshProfile, SshPurpose};
-use mimir_proto::{ErrorCode, Request, Response, SecretSlot, SecretText};
+use mimir_proto::{
+    ErrorCode, KeptSecret, KeyringEntry, KeyringStatus, Request, Response, SecretSlot, SecretText,
+};
 use tokio::time::timeout;
 
 const MASTER: &str = "not-a-real-master-password";
@@ -35,15 +39,25 @@ enum Mood {
 #[derive(Clone)]
 struct StandIn {
     kept: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    /// The description each entry was kept with, if it was given one.
+    labels: Arc<Mutex<BTreeMap<String, String>>>,
     mood: Arc<Mutex<Mood>>,
+    /// Whether a keyring could answer at all, as the bus would say.
+    there: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl StandIn {
     fn new() -> Self {
         Self {
             kept: Arc::new(Mutex::new(BTreeMap::new())),
+            labels: Arc::new(Mutex::new(BTreeMap::new())),
             mood: Arc::new(Mutex::new(Mood::Open)),
+            there: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
+    }
+
+    fn label(&self, id: &str) -> Option<String> {
+        self.labels.lock().unwrap().get(id).cloned()
     }
 
     fn set(&self, mood: Mood) {
@@ -87,6 +101,36 @@ impl KeyringBackend for StandIn {
     fn kept(&self) -> Result<Vec<String>, KeyringError> {
         self.ready()?;
         Ok(self.kept.lock().unwrap().keys().cloned().collect())
+    }
+
+    fn put_labelled(&self, id: &str, label: &str, secret: &Secret) -> Result<(), KeyringError> {
+        self.put(id, secret)?;
+        let mut labels = self.labels.lock().unwrap();
+        labels.insert(id.to_owned(), label.to_owned());
+        Ok(())
+    }
+
+    /// The names and descriptions, also of a locked keyring: they can be
+    /// read without opening it.
+    fn entries(&self) -> Result<Vec<KeyringItem>, KeyringError> {
+        if *self.mood.lock().unwrap() == Mood::Gone {
+            return Err(KeyringError::Missing);
+        }
+        let labels = self.labels.lock().unwrap();
+        Ok(self
+            .kept
+            .lock()
+            .unwrap()
+            .keys()
+            .map(|id| KeyringItem {
+                id: id.clone(),
+                label: labels.get(id).cloned().unwrap_or_default(),
+            })
+            .collect())
+    }
+
+    fn available(&self) -> bool {
+        self.there.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -379,5 +423,173 @@ async fn a_profile_deleted_while_the_vault_is_locked_leaves_no_secret_in_the_key
     };
     assert_eq!(ask(&core, delete).await, Response::Done);
     assert_eq!(stand_in.holds(&login_of(&kept)), None);
+    core.stop().await;
+}
+
+/// The keyring takes the secrets of SSH profiles and nothing else: never
+/// one of Mimir's own secrets (the key of the seals, the key of the
+/// record), never the secret part of an SSH key of Mimir's, never anything
+/// under another name. What somebody else put there under such a name is
+/// not handed out either.
+///
+/// Would fail if: `Keyring::put_described` or `Keyring::get` no longer
+/// asked `keyring::may_be_kept`.
+#[test]
+fn the_keyring_takes_nothing_but_the_secrets_of_profiles() {
+    let stand_in = StandIn::new();
+    let keyring = Keyring::new(Box::new(stand_in.clone()));
+    let mut refused: Vec<String> = OWN_SECRETS.iter().map(|name| (*name).to_owned()).collect();
+    refused.extend(
+        [
+            "ssh-key/0123456789abcdef0123456789abcdef/seed",
+            "ssh-key/0123456789abcdef0123456789abcdef/handle",
+            "vault/master",
+            "ssh/not-the-id-of-a-profile/login",
+            "ssh/0123456789abcdef0123456789abcdef/other",
+        ]
+        .map(str::to_owned),
+    );
+    for name in &refused {
+        let id = SecretId::new(name).unwrap_or_else(|| panic!("{name} is a name"));
+        assert_eq!(
+            keyring.put(&id, &secret(IN_THE_KEYRING)),
+            Err(SecretError::KeyringRefused),
+            "{name}"
+        );
+        assert_eq!(
+            keyring.put_described(&id, &secret(IN_THE_KEYRING), "Mimir: something"),
+            Err(SecretError::KeyringRefused),
+            "{name}"
+        );
+        assert_eq!(stand_in.holds(name), None, "{name}");
+        // Planted by somebody else under Mimir's mark: not handed out.
+        KeyringBackend::put(&stand_in, name, &secret(IN_THE_KEYRING)).unwrap();
+        assert_eq!(read(&keyring, &id), Ok(None), "{name}");
+        KeyringBackend::delete(&stand_in, name).unwrap();
+    }
+    // And the secret of a profile is taken.
+    let id = SecretId::new("ssh/0123456789abcdef0123456789abcdef/login").unwrap();
+    assert_eq!(keyring.put(&id, &secret(IN_THE_KEYRING)), Ok(()));
+    assert_eq!(read(&keyring, &id), Ok(Some(IN_THE_KEYRING.to_owned())));
+}
+
+/// A keyring that could not answer is no source of this run for now: it is
+/// not offered. A profile that names it is told that it is missing by the
+/// keyring itself; the vault never stands in.
+///
+/// Would fail if: `Sources::names` named the keyring whenever a way to one
+/// was given, without asking whether one answers.
+#[test]
+fn a_keyring_is_named_only_while_one_could_answer() {
+    let stand_in = StandIn::new();
+    let sources = Sources::new(
+        None,
+        Some(Arc::new(Keyring::new(Box::new(stand_in.clone())))),
+    );
+    assert_eq!(sources.names(), ["keyring"]);
+    stand_in
+        .there
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(sources.names().is_empty());
+    assert!(sources.has_keyring(), "the way to one is still there");
+    stand_in
+        .there
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(sources.names(), ["keyring"]);
+}
+
+/// What Mimir holds in the keyring is told by description and never by
+/// value: the label each entry carries (this Mimir, the name of the
+/// profile, what of it), and which profile and slot it belongs to. A core
+/// without a way to a keyring says so, and one whose keyring does not
+/// answer says that.
+///
+/// Would fail if: `Request::StoreSecret` kept a secret in the keyring
+/// without its description (`SecretSource::put_described`), or
+/// `core::keyring_entries` told anything but names and labels.
+#[tokio::test]
+async fn the_core_tells_what_the_keyring_holds_by_description_and_never_the_value() {
+    let directory = tempfile::tempdir().unwrap();
+    let (data, place) = (
+        directory.path().join("data"),
+        directory.path().join("vault"),
+    );
+    let stand_in = StandIn::new();
+    let core = start(&data, &place, Some(stand_in.clone()));
+    assert_eq!(
+        ask(&core, Request::KeyringEntries {}).await,
+        Response::KeyringEntries {
+            status: KeyringStatus::Reachable,
+            entries: Vec::new(),
+        }
+    );
+    let set_up = Request::SetUpVault {
+        master: SecretText::new(MASTER.to_owned()),
+    };
+    assert_eq!(ask(&core, set_up).await, Response::Done);
+    let b = saved(&core, Some("keyring")).await;
+    assert_eq!(ask(&core, store(&b, IN_THE_KEYRING)).await, Response::Done);
+    let label = stand_in.label(&login_of(&b)).expect("a description");
+    assert!(label.contains("Mimir"), "{label}");
+    assert!(label.contains("Build box"), "{label}");
+    assert!(!label.contains(IN_THE_KEYRING));
+    // Something under Mimir's mark that is no secret of a profile is
+    // listed as that: the list hides nothing that is there.
+    KeyringBackend::put(&stand_in, "left/by/somebody", &secret(IN_THE_VAULT)).unwrap();
+
+    // `ask` fails if a secret shows in the printed answer.
+    assert_eq!(
+        ask(&core, Request::KeyringEntries {}).await,
+        Response::KeyringEntries {
+            status: KeyringStatus::Reachable,
+            entries: vec![
+                KeyringEntry {
+                    label: String::new(),
+                    secret: None,
+                },
+                KeyringEntry {
+                    label,
+                    secret: Some(KeptSecret {
+                        profile: b.id.clone(),
+                        slot: SecretSlot::Login,
+                    }),
+                },
+            ],
+        }
+    );
+
+    // A keyring that does not answer: said, and not offered.
+    stand_in
+        .there
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        ask(&core, Request::KeyringEntries {}).await,
+        Response::KeyringEntries {
+            status: KeyringStatus::Unreachable,
+            entries: Vec::new(),
+        }
+    );
+    assert_eq!(
+        ask(&core, Request::SecretSources {}).await,
+        Response::SecretSources {
+            sources: vec!["vault".to_owned()],
+        }
+    );
+    core.stop().await;
+
+    // A core that was given no way to a keyring.
+    let other = tempfile::tempdir().unwrap();
+    let core = start(
+        &other.path().join("data"),
+        &other.path().join("vault"),
+        None,
+    );
+    assert_eq!(
+        ask(&core, Request::KeyringEntries {}).await,
+        Response::KeyringEntries {
+            status: KeyringStatus::Absent,
+            entries: Vec::new(),
+        }
+    );
     core.stop().await;
 }

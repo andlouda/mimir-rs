@@ -1,109 +1,749 @@
-//! The system's keyring through the Secret Service API of D-Bus, with the
-//! crate `secret-service` (blocking calls; the core calls a source of
-//! secrets on a thread of its own).
+//! The system's keyring through the Secret Service API of D-Bus: Mimir's
+//! own small client over `zbus` (`docs/SPEC.md`, "Der System-Schlüsselbund
+//! als zweite Quelle"; `docs/BLOCKED.md`, "System-Schlüsselbund: eigener
+//! Client über zbus").
 //!
-//! Built only with the feature `system-keyring` of `mimir-core`, which
-//! also needs the crate itself as a dependency: see `docs/BLOCKED.md`,
-//! "Vault-Export, -Import und Schlüsselbund: Entscheidungen beim Bau". No
-//! test uses this module; tests give [`crate::keyring::Keyring`] a
-//! stand-in and never touch the keyring of the user.
+//! Built with the feature `system-keyring` of `mimir-core`. Nothing of
+//! Mimir needs it: without a keyring on the session bus the source is not
+//! offered ([`KeyringBackend::available`]), and every call says
+//! [`KeyringError::Missing`].
 //!
-//! Every call opens its own connection, so that a keyring that appears
-//! or is opened while Mimir runs is found. The session with the keyring
-//! is encrypted (`EncryptionType::Dh`): a secret does not cross the bus
-//! in clear.
+//! # What it does on the bus
+//!
+//! Every call makes a connection of its own to the session bus and lets go
+//! of it afterwards, so that a keyring that appears, is replaced or is
+//! opened while Mimir runs is found. It calls the service
+//! `org.freedesktop.secrets` and nobody else, and only this:
+//!
+//! - `SearchItems` with Mimir's two attributes, and the properties
+//!   `Attributes` and `Label` of what is found (never a value);
+//! - `OpenSession` with the algorithm of [`crate::keyring_session`], then
+//!   `GetSecret` of one item or `CreateItem` in the default collection
+//!   (`ReadAlias("default")`), then `Close` of the session;
+//! - `Delete` of an item;
+//! - `Unlock` of the item or the collection it needs, and the keyring's own
+//!   question (`Prompt`) if the keyring wants one: the keyring asks the
+//!   user in a window of its own, Mimir never sees what is typed there;
+//! - of the bus itself, whether the service's name has an owner or can be
+//!   started (`NameHasOwner`, `ListActivatableNames`).
+//!
+//! # The session is encrypted, always
+//!
+//! A secret crosses the bus only inside an encrypted session
+//! (`dh-ietf1024-sha256-aes128-cbc-pkcs7`). A keyring that speaks only
+//! `plain` is refused ([`KeyringError::Refused`]): Mimir does not fall back
+//! to sending a secret in clear. What the encryption is good for, and what
+//! not, is said at [`crate::keyring_session`].
+//!
+//! # Whose entries
+//!
+//! An entry carries `application=<the mark of this instance>` and
+//! `id=<name of the secret>`. What a search returns is not believed: the
+//! attributes of every item are read, and only an item that carries exactly
+//! this instance's mark and the name asked for is used. Another instance of
+//! Mimir neither finds, lists, reads nor deletes it.
+//!
+//! # Mimir never hangs on it
+//!
+//! Every step has a bound ([`Patience`]): the connection and each call a
+//! short one, the keyring's question to the user a longer one, after which
+//! Mimir dismisses the question. The whole call runs on a thread of its
+//! own with a clock of its own; the caller waits for it no longer than the
+//! bounds add up to, and at most [`MOST_AT_ONCE`] such threads exist. A
+//! bound that is over is [`KeyringError::Slow`].
+//!
+//! # Nothing secret is said
+//!
+//! No error carries what the keyring said: only its kind. Nothing is
+//! written to a log here. A secret lives in [`Secret`] (wiped when dropped)
+//! on both sides of the thread, and what crosses the bus is sealed.
 
 use std::collections::HashMap;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use secret_service::blocking::SecretService;
-use secret_service::{EncryptionType, Error};
+// The trait of the streams of zbus, as zbus itself hands it on: the crate
+// it comes from is no dependency of the core.
+use zbus::export::futures_core::Stream;
+use zbus::message::Type as MessageType;
+use zbus::{
+    Connection, DynamicType, MatchRule, Message, MessageStream, OwnedObjectPath, OwnedVariant,
+    Variant,
+};
 
-use crate::keyring::{KeyringBackend, KeyringError};
+use crate::keyring::{plain_label, KeyringBackend, KeyringError, KeyringItem};
+use crate::keyring_session::{Exchange, SessionKey, ALGORITHM};
 use crate::secrets::Secret;
 
-/// The attribute every secret of this instance carries in the keyring:
-/// another instance neither finds, lists nor deletes them.
-fn application() -> &'static str {
-    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| crate::instance::current().keyring_application())
+/// The name of the keyring on the session bus. Only it is called.
+pub const SERVICE: &str = "org.freedesktop.secrets";
+const SERVICE_PATH: &str = "/org/freedesktop/secrets";
+const SERVICE_INTERFACE: &str = "org.freedesktop.Secret.Service";
+const COLLECTION_INTERFACE: &str = "org.freedesktop.Secret.Collection";
+const ITEM_INTERFACE: &str = "org.freedesktop.Secret.Item";
+const SESSION_INTERFACE: &str = "org.freedesktop.Secret.Session";
+const PROMPT_INTERFACE: &str = "org.freedesktop.Secret.Prompt";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+const BUS: &str = "org.freedesktop.DBus";
+const BUS_PATH: &str = "/org/freedesktop/DBus";
+/// The object path that stands for "none": no prompt, no collection.
+const NO_OBJECT: &str = "/";
+/// The collection new entries go to, by its alias.
+const DEFAULT_ALIAS: &str = "default";
+const LABEL_PROPERTY: &str = "org.freedesktop.Secret.Item.Label";
+const ATTRIBUTES_PROPERTY: &str = "org.freedesktop.Secret.Item.Attributes";
+/// The attribute with the mark of the instance, and the one with the name
+/// of the secret.
+pub const APPLICATION: &str = "application";
+pub const ID: &str = "id";
+/// What the keyring says when an item or collection is locked.
+const IS_LOCKED: &str = "org.freedesktop.Secret.Error.IsLocked";
+
+/// The most items of one search that are looked at: more than Mimir keeps.
+const MOST_ITEMS: usize = crate::secrets::MAX_LISTED;
+/// How many calls may be under way at once. One more is refused at once
+/// ([`KeyringError::Slow`]): threads never pile up behind a keyring that
+/// hangs.
+pub const MOST_AT_ONCE: usize = 4;
+/// How long an answer to "could a keyring answer" is believed.
+const SEEN_FOR: Duration = Duration::from_secs(5);
+/// How many single steps (a connection, a call) a whole call may take at
+/// their longest before it is given up as a whole.
+const STEPS: u32 = 6;
+/// What the caller waits beyond the bounds of the thread, for its word.
+const BACKSTOP: Duration = Duration::from_secs(2);
+
+/// How long Mimir waits for the keyring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Patience {
+    /// For the connection to the bus, and for each call.
+    pub call: Duration,
+    /// For the user's answer to the keyring's own question to open. Zero:
+    /// the keyring is never asked to put its question, and a locked
+    /// keyring is said as locked at once.
+    pub prompt: Duration,
+}
+
+impl Default for Patience {
+    fn default() -> Self {
+        Self {
+            call: Duration::from_secs(5),
+            prompt: Duration::from_secs(60),
+        }
+    }
+}
+
+impl Patience {
+    /// The longest a whole call takes.
+    fn whole(self) -> Duration {
+        self.call.saturating_mul(STEPS).saturating_add(self.prompt)
+    }
+}
+
+/// The bus on which the keyring is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyringBus {
+    /// The session bus of this user.
+    Session,
+    /// A bus at this address, for tests.
+    Address(String),
+}
+
+/// What every call needs to know.
+#[derive(Debug, Clone)]
+struct Place {
+    bus: KeyringBus,
+    /// The mark of the instance: the value of [`APPLICATION`].
+    application: String,
+    /// What an entry without a description of its own is called.
+    title: String,
+    patience: Patience,
 }
 
 /// The keyring of the session of this user.
-pub struct SystemKeyring;
+pub struct SystemKeyring {
+    place: Place,
+    under_way: Arc<AtomicUsize>,
+    /// When it was last asked whether a keyring could answer, and what
+    /// came of it.
+    seen: Mutex<Option<(Instant, bool)>>,
+}
 
 impl SystemKeyring {
-    /// Whether a keyring answers right now. Asks nothing that opens it.
-    pub fn reachable() -> bool {
-        SecretService::connect(EncryptionType::Dh).is_ok()
+    /// The keyring on the session bus, with the mark of the instance this
+    /// process is.
+    pub fn of_session() -> Self {
+        let instance = crate::instance::current();
+        Self::new(
+            KeyringBus::Session,
+            &instance.keyring_application(),
+            &instance.window_title(),
+        )
+    }
+
+    /// The keyring on the bus at this address, under this mark. For tests,
+    /// which serve a keyring of their own on a bus of their own.
+    pub fn at(address: &str, application: &str) -> Self {
+        Self::new(
+            KeyringBus::Address(address.to_owned()),
+            application,
+            application,
+        )
+    }
+
+    fn new(bus: KeyringBus, application: &str, title: &str) -> Self {
+        Self {
+            place: Place {
+                bus,
+                application: application.to_owned(),
+                title: title.to_owned(),
+                patience: Patience::default(),
+            },
+            under_way: Arc::new(AtomicUsize::new(0)),
+            seen: Mutex::new(None),
+        }
+    }
+
+    /// The same with other bounds; tests wait less.
+    pub fn with_patience(mut self, patience: Patience) -> Self {
+        self.place.patience = patience;
+        self
+    }
+
+    /// How many calls are under way right now; for tests of the bound.
+    pub fn under_way(&self) -> usize {
+        self.under_way.load(Ordering::SeqCst)
+    }
+
+    /// Does `ask` on a thread of its own, with a clock of its own, and
+    /// waits for its word no longer than the bounds add up to.
+    fn ask(&self, ask: Ask) -> Result<Answer, KeyringError> {
+        let turn = Turn::take(&self.under_way).ok_or(KeyringError::Slow)?;
+        let (word, heard) = mpsc::sync_channel(1);
+        let place = self.place.clone();
+        let whole = place.patience.whole();
+        std::thread::Builder::new()
+            .name("keyring".to_owned())
+            .spawn(move || {
+                // Given back when the work is over, however it ends, and
+                // before the caller hears of it.
+                let turn = turn;
+                let clock = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build();
+                let answer = match clock {
+                    Ok(clock) => clock.block_on(async {
+                        tokio::time::timeout(whole, answer(&place, ask))
+                            .await
+                            .unwrap_or(Err(KeyringError::Slow))
+                    }),
+                    Err(_) => Err(KeyringError::Missing),
+                };
+                drop(turn);
+                // If nobody waits any more, the answer, and a secret in
+                // it, is dropped here and wiped.
+                let _ = word.send(answer);
+            })
+            .map_err(|_| KeyringError::Missing)?;
+        heard
+            .recv_timeout(whole.saturating_add(BACKSTOP))
+            .unwrap_or(Err(KeyringError::Slow))
     }
 }
 
-/// The kind of a failure, and nothing the keyring said.
-fn failure(error: Error) -> KeyringError {
-    match error {
-        Error::Locked | Error::Prompt | Error::PromptDisconnected => KeyringError::Locked,
-        Error::Unavailable | Error::Zbus(_) | Error::ZbusFdo(_) => KeyringError::Missing,
-        _ => KeyringError::Refused,
+/// One call under way, counted; given back when dropped.
+struct Turn(Arc<AtomicUsize>);
+
+impl Turn {
+    fn take(under_way: &Arc<AtomicUsize>) -> Option<Self> {
+        let before = under_way.fetch_add(1, Ordering::SeqCst);
+        // Made first, so that the count goes down again either way.
+        let turn = Self(Arc::clone(under_way));
+        (before < MOST_AT_ONCE).then_some(turn)
     }
 }
 
-fn connect() -> Result<SecretService<'static>, KeyringError> {
-    SecretService::connect(EncryptionType::Dh).map_err(failure)
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
-/// The attributes of the secret of this name.
-fn attributes(id: &str) -> HashMap<&str, &str> {
-    HashMap::from([("application", application()), ("id", id)])
+/// What the keyring is asked.
+enum Ask {
+    Get(String),
+    Put {
+        id: String,
+        label: String,
+        secret: Secret,
+    },
+    Delete(String),
+    Entries,
+    Available,
+}
+
+/// What came of it.
+enum Answer {
+    Secret(Option<Secret>),
+    Done,
+    Deleted(bool),
+    Entries(Vec<KeyringItem>),
+    Available(bool),
 }
 
 impl KeyringBackend for SystemKeyring {
     fn get(&self, id: &str) -> Result<Option<Secret>, KeyringError> {
-        let service = connect()?;
-        let found = service.search_items(attributes(id)).map_err(failure)?;
-        let Some(item) = found.unlocked.first().or(found.locked.first()) else {
-            return Ok(None);
-        };
-        // A locked item asks the user through the keyring's own question;
-        // dismissed, it stays locked and that is said.
-        item.ensure_unlocked().map_err(failure)?;
-        let secret = item.get_secret().map_err(failure)?;
-        Ok(Some(Secret::new(secret)))
+        match self.ask(Ask::Get(id.to_owned()))? {
+            Answer::Secret(found) => Ok(found),
+            _ => Err(KeyringError::Refused),
+        }
     }
 
     fn put(&self, id: &str, secret: &Secret) -> Result<(), KeyringError> {
-        let service = connect()?;
-        let collection = service.get_default_collection().map_err(failure)?;
-        collection.ensure_unlocked().map_err(failure)?;
-        let label = format!("Mimir: {id}");
-        collection
-            .create_item(&label, attributes(id), secret.expose(), true, "text/plain")
-            .map_err(failure)?;
-        Ok(())
+        let label = format!("{}: {id}", self.place.title);
+        self.put_labelled(id, &label, secret)
+    }
+
+    fn put_labelled(&self, id: &str, label: &str, secret: &Secret) -> Result<(), KeyringError> {
+        let ask = Ask::Put {
+            id: id.to_owned(),
+            label: plain_label(label),
+            // A copy for the thread, wiped when it is done with it.
+            secret: Secret::new(secret.expose().to_vec()),
+        };
+        match self.ask(ask)? {
+            Answer::Done => Ok(()),
+            _ => Err(KeyringError::Refused),
+        }
     }
 
     fn delete(&self, id: &str) -> Result<bool, KeyringError> {
-        let service = connect()?;
-        let found = service.search_items(attributes(id)).map_err(failure)?;
-        let mut deleted = false;
-        for item in found.unlocked.iter().chain(found.locked.iter()) {
-            item.delete().map_err(failure)?;
-            deleted = true;
+        match self.ask(Ask::Delete(id.to_owned()))? {
+            Answer::Deleted(deleted) => Ok(deleted),
+            _ => Err(KeyringError::Refused),
         }
-        Ok(deleted)
     }
 
     fn kept(&self) -> Result<Vec<String>, KeyringError> {
-        let service = connect()?;
-        let found = service
-            .search_items(HashMap::from([("application", application())]))
-            .map_err(failure)?;
-        let mut kept = Vec::new();
-        // The attributes of an item can be read while it is locked.
-        for item in found.unlocked.iter().chain(found.locked.iter()) {
-            if let Some(id) = item.get_attributes().map_err(failure)?.remove("id") {
-                kept.push(id);
+        Ok(self.entries()?.into_iter().map(|item| item.id).collect())
+    }
+
+    fn entries(&self) -> Result<Vec<KeyringItem>, KeyringError> {
+        match self.ask(Ask::Entries)? {
+            Answer::Entries(entries) => Ok(entries),
+            _ => Err(KeyringError::Refused),
+        }
+    }
+
+    /// Whether the name of the keyring has an owner on the bus, or the bus
+    /// could start one. Nothing is started and nothing opened by asking,
+    /// and the answer is believed for a few seconds ([`SEEN_FOR`]).
+    fn available(&self) -> bool {
+        let now = Instant::now();
+        let seen = *self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((when, available)) = seen {
+            if now.saturating_duration_since(when) < SEEN_FOR {
+                return available;
             }
         }
-        Ok(kept)
+        let available = matches!(self.ask(Ask::Available), Ok(Answer::Available(true)));
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        *seen = Some((Instant::now(), available));
+        available
     }
+}
+
+/// The whole of one call: a connection, the work, and the connection let
+/// go of.
+async fn answer(place: &Place, ask: Ask) -> Result<Answer, KeyringError> {
+    let client = Client::connect(place).await?;
+    let answer = match ask {
+        Ask::Get(id) => client.get(&id).await.map(Answer::Secret),
+        Ask::Put { id, label, secret } => client
+            .put(&id, &label, &secret)
+            .await
+            .map(|()| Answer::Done),
+        Ask::Delete(id) => client.delete(&id).await.map(Answer::Deleted),
+        Ask::Entries => client.entries().await.map(Answer::Entries),
+        Ask::Available => client.available().await.map(Answer::Available),
+    };
+    let Client { connection, .. } = client;
+    let _ = tokio::time::timeout(Duration::from_secs(1), connection.close()).await;
+    answer
+}
+
+/// The kind of a failure, and nothing the keyring or the bus said.
+fn kind_of(error: &zbus::Error) -> KeyringError {
+    use zbus::fdo::Error as Bus;
+    match error {
+        zbus::Error::MethodError(name, _, _) if name.as_str() == IS_LOCKED => KeyringError::Locked,
+        zbus::Error::MethodError(..) => KeyringError::Refused,
+        zbus::Error::FDO(said) => match &**said {
+            Bus::ServiceUnknown(_)
+            | Bus::NameHasNoOwner(_)
+            | Bus::NoServer(_)
+            | Bus::Disconnected(_)
+            | Bus::IOError(_)
+            | Bus::SpawnServiceNotFound(_) => KeyringError::Missing,
+            Bus::NoReply(_) | Bus::Timeout(_) | Bus::TimedOut(_) => KeyringError::Slow,
+            _ => KeyringError::Refused,
+        },
+        zbus::Error::InputOutput(failed) if failed.kind() == std::io::ErrorKind::TimedOut => {
+            KeyringError::Slow
+        }
+        zbus::Error::InputOutput(_) | zbus::Error::Address(_) | zbus::Error::Handshake(_) => {
+            KeyringError::Missing
+        }
+        _ => KeyringError::Refused,
+    }
+}
+
+/// One connection to the bus, for one call.
+struct Client<'a> {
+    connection: Connection,
+    place: &'a Place,
+}
+
+impl<'a> Client<'a> {
+    async fn connect(place: &'a Place) -> Result<Self, KeyringError> {
+        let builder = match &place.bus {
+            KeyringBus::Session => zbus::connection::Builder::session(),
+            KeyringBus::Address(address) => zbus::connection::Builder::address(address.as_str()),
+        };
+        let building = builder.method_timeout(place.patience.call).build();
+        let connection = match tokio::time::timeout(place.patience.call, building).await {
+            Ok(Ok(connection)) => connection,
+            // No bus, no socket, a bus that does not let this user in:
+            // there is no keyring to reach.
+            Ok(Err(_)) => return Err(KeyringError::Missing),
+            Err(_) => return Err(KeyringError::Slow),
+        };
+        Ok(Self { connection, place })
+    }
+
+    /// One call to `destination`, with the bound of a call.
+    async fn call_to<B>(
+        &self,
+        destination: &str,
+        path: &str,
+        interface: &str,
+        member: &str,
+        body: &B,
+    ) -> Result<Message, KeyringError>
+    where
+        B: serde::Serialize + DynamicType,
+    {
+        let calling =
+            self.connection
+                .call_method(Some(destination), path, Some(interface), member, body);
+        match tokio::time::timeout(self.place.patience.call, calling).await {
+            Ok(Ok(reply)) => Ok(reply),
+            Ok(Err(error)) => Err(kind_of(&error)),
+            Err(_) => Err(KeyringError::Slow),
+        }
+    }
+
+    /// One call to the keyring.
+    async fn call<B>(
+        &self,
+        path: &str,
+        interface: &str,
+        member: &str,
+        body: &B,
+    ) -> Result<Message, KeyringError>
+    where
+        B: serde::Serialize + DynamicType,
+    {
+        self.call_to(SERVICE, path, interface, member, body).await
+    }
+
+    /// Whether the keyring's name has an owner, or the bus could start one.
+    async fn available(&self) -> Result<bool, KeyringError> {
+        let owned = self
+            .call_to(BUS, BUS_PATH, BUS, "NameHasOwner", &SERVICE)
+            .await?
+            .body()
+            .deserialize::<bool>()
+            .map_err(|_| KeyringError::Refused)?;
+        if owned {
+            return Ok(true);
+        }
+        let startable = self
+            .call_to(BUS, BUS_PATH, BUS, "ListActivatableNames", &())
+            .await?
+            .body()
+            .deserialize::<Vec<String>>()
+            .map_err(|_| KeyringError::Refused)?;
+        Ok(startable.iter().any(|name| name == SERVICE))
+    }
+
+    /// The value of one property of an object of the keyring.
+    async fn property(
+        &self,
+        path: &str,
+        interface: &str,
+        name: &str,
+    ) -> Result<OwnedVariant, KeyringError> {
+        self.call(path, PROPERTIES, "Get", &(interface, name))
+            .await?
+            .body()
+            .deserialize::<OwnedVariant>()
+            .map_err(|_| KeyringError::Refused)
+    }
+
+    /// The attributes of an item. They can be read while it is locked.
+    async fn attributes(&self, item: &str) -> Result<HashMap<String, String>, KeyringError> {
+        let value = self.property(item, ITEM_INTERFACE, "Attributes").await?;
+        HashMap::<String, String>::try_from(value).map_err(|_| KeyringError::Refused)
+    }
+
+    /// The items the keyring finds for these attributes, unlocked and
+    /// locked alike.
+    async fn search(
+        &self,
+        attributes: &HashMap<&str, &str>,
+    ) -> Result<Vec<OwnedObjectPath>, KeyringError> {
+        let (mut unlocked, locked) = self
+            .call(SERVICE_PATH, SERVICE_INTERFACE, "SearchItems", attributes)
+            .await?
+            .body()
+            .deserialize::<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>)>()
+            .map_err(|_| KeyringError::Refused)?;
+        unlocked.extend(locked);
+        unlocked.truncate(MOST_ITEMS);
+        unlocked.dedup();
+        Ok(unlocked)
+    }
+
+    /// The items that carry exactly this instance's mark and this name.
+    /// What the search returns is not believed: the attributes of each are
+    /// read and compared here.
+    async fn items_of(&self, id: &str) -> Result<Vec<OwnedObjectPath>, KeyringError> {
+        let application = self.place.application.as_str();
+        let wanted = HashMap::from([(APPLICATION, application), (ID, id)]);
+        let mut items = Vec::new();
+        for item in self.search(&wanted).await? {
+            let attributes = self.attributes(item.as_str()).await?;
+            let ours = attributes.get(APPLICATION).map(String::as_str) == Some(application)
+                && attributes.get(ID).map(String::as_str) == Some(id);
+            if ours {
+                items.push(item);
+            }
+        }
+        Ok(items)
+    }
+
+    /// Mimir's entries under this instance's mark, with their
+    /// descriptions. Nothing is opened and no value is read.
+    async fn entries(&self) -> Result<Vec<KeyringItem>, KeyringError> {
+        let application = self.place.application.as_str();
+        let wanted = HashMap::from([(APPLICATION, application)]);
+        let mut entries = Vec::new();
+        for item in self.search(&wanted).await? {
+            let attributes = self.attributes(item.as_str()).await?;
+            if attributes.get(APPLICATION).map(String::as_str) != Some(application) {
+                continue;
+            }
+            let Some(id) = attributes.get(ID) else {
+                continue;
+            };
+            // An entry without a readable description is listed without.
+            let label = match self.property(item.as_str(), ITEM_INTERFACE, "Label").await {
+                Ok(value) => String::try_from(value).unwrap_or_default(),
+                Err(KeyringError::Slow) => return Err(KeyringError::Slow),
+                Err(_) => String::new(),
+            };
+            entries.push(KeyringItem {
+                id: id.clone(),
+                label,
+            });
+        }
+        Ok(entries)
+    }
+
+    /// Asks the keyring to unlock these objects. If it wants to ask the
+    /// user, its question is put and waited for ([`Client::prompt`]).
+    /// Whether they are open afterwards is seen by what is done next.
+    async fn unlock(&self, objects: Vec<OwnedObjectPath>) -> Result<(), KeyringError> {
+        let (_unlocked, prompt) = self
+            .call(SERVICE_PATH, SERVICE_INTERFACE, "Unlock", &objects)
+            .await?
+            .body()
+            .deserialize::<(Vec<OwnedObjectPath>, OwnedObjectPath)>()
+            .map_err(|_| KeyringError::Refused)?;
+        self.prompt(&prompt).await
+    }
+
+    /// Has the keyring put its question to the user, and waits for the
+    /// answer no longer than [`Patience::prompt`]; then the question is
+    /// dismissed. A question the user dismisses leaves the keyring locked.
+    /// With a patience of zero no question is put at all.
+    async fn prompt(&self, prompt: &OwnedObjectPath) -> Result<(), KeyringError> {
+        if prompt.as_str() == NO_OBJECT {
+            return Ok(());
+        }
+        let patience = self.place.patience;
+        if patience.prompt.is_zero() {
+            return Err(KeyringError::Locked);
+        }
+        // Listening before the question is put: its end is not missed.
+        let rule = MatchRule::builder()
+            .msg_type(MessageType::Signal)
+            .sender(SERVICE)
+            .interface(PROMPT_INTERFACE)
+            .member("Completed")
+            .path(prompt.as_str())
+            .build()
+            .map_err(|_| KeyringError::Refused)?;
+        let listening = MessageStream::for_match_rule(rule, &self.connection, None);
+        let mut ended = match tokio::time::timeout(patience.call, listening).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) => return Err(kind_of(&error)),
+            Err(_) => return Err(KeyringError::Slow),
+        };
+        // No window of Mimir's is named: the keyring shows its own.
+        self.call(prompt.as_str(), PROMPT_INTERFACE, "Prompt", &"")
+            .await?;
+        match tokio::time::timeout(patience.prompt, next(&mut ended)).await {
+            Ok(Some(Ok(message))) => {
+                let body = message.body();
+                // What does not read as an answer is none.
+                match body.deserialize::<(bool, OwnedVariant)>() {
+                    Ok((false, _)) => Ok(()),
+                    _ => Err(KeyringError::Locked),
+                }
+            }
+            Ok(Some(Err(_))) => Err(KeyringError::Refused),
+            // The connection is gone.
+            Ok(None) => Err(KeyringError::Missing),
+            Err(_) => {
+                let _ = self
+                    .call(prompt.as_str(), PROMPT_INTERFACE, "Dismiss", &())
+                    .await;
+                Err(KeyringError::Slow)
+            }
+        }
+    }
+
+    /// An encrypted session with the keyring: its object, and the key both
+    /// sides have. A keyring that does not speak the algorithm refuses
+    /// here, and no secret is sent to it.
+    async fn session(&self) -> Result<(OwnedObjectPath, SessionKey), KeyringError> {
+        let exchange = Exchange::new().ok_or(KeyringError::Refused)?;
+        let mine = Variant::from(exchange.public().to_vec());
+        let (theirs, session) = self
+            .call(
+                SERVICE_PATH,
+                SERVICE_INTERFACE,
+                "OpenSession",
+                &(ALGORITHM, mine),
+            )
+            .await?
+            .body()
+            .deserialize::<(OwnedVariant, OwnedObjectPath)>()
+            .map_err(|_| KeyringError::Refused)?;
+        let theirs = Vec::<u8>::try_from(theirs).map_err(|_| KeyringError::Refused)?;
+        let key = exchange.key_with(&theirs).ok_or(KeyringError::Refused)?;
+        Ok((session, key))
+    }
+
+    /// Lets go of a session. What comes of it changes nothing.
+    async fn close(&self, session: &OwnedObjectPath) {
+        let _ = self
+            .call(session.as_str(), SESSION_INTERFACE, "Close", &())
+            .await;
+    }
+
+    async fn get(&self, id: &str) -> Result<Option<Secret>, KeyringError> {
+        let mut items = self.items_of(id).await?;
+        let Some(item) = items.pop() else {
+            return Ok(None);
+        };
+        // Two entries under one name: which one is meant is not guessed.
+        // Forgetting the secret removes both.
+        if !items.is_empty() {
+            return Err(KeyringError::Refused);
+        }
+        self.unlock(vec![item.clone()]).await?;
+        let (session, key) = self.session().await?;
+        let read = self
+            .call(item.as_str(), ITEM_INTERFACE, "GetSecret", &session)
+            .await;
+        self.close(&session).await;
+        let (_session, iv, sealed, _kind) = read?
+            .body()
+            .deserialize::<(OwnedObjectPath, Vec<u8>, Vec<u8>, String)>()
+            .map_err(|_| KeyringError::Refused)?;
+        key.open(&iv, &sealed)
+            .map(Some)
+            .ok_or(KeyringError::Refused)
+    }
+
+    async fn put(&self, id: &str, label: &str, secret: &Secret) -> Result<(), KeyringError> {
+        let collection = self
+            .call(SERVICE_PATH, SERVICE_INTERFACE, "ReadAlias", &DEFAULT_ALIAS)
+            .await?
+            .body()
+            .deserialize::<OwnedObjectPath>()
+            .map_err(|_| KeyringError::Refused)?;
+        // A keyring without a default collection has no place for it, and
+        // Mimir makes none: that asks the user for a password of its own.
+        if collection.as_str() == NO_OBJECT {
+            return Err(KeyringError::Refused);
+        }
+        self.unlock(vec![collection.clone()]).await?;
+        let (session, key) = self.session().await?;
+        let Some((iv, sealed)) = key.seal(secret) else {
+            self.close(&session).await;
+            return Err(KeyringError::Refused);
+        };
+        let kind = if std::str::from_utf8(secret.expose()).is_ok() {
+            "text/plain; charset=utf8"
+        } else {
+            "application/octet-stream"
+        };
+        let attributes = HashMap::from([(APPLICATION, self.place.application.as_str()), (ID, id)]);
+        let properties: HashMap<&str, Variant<'_>> = HashMap::from([
+            (LABEL_PROPERTY, Variant::from(label)),
+            (ATTRIBUTES_PROPERTY, Variant::from(attributes)),
+        ]);
+        // In the place of an entry with the same attributes, if there is
+        // one: the last argument.
+        let body = (properties, (session.clone(), iv, sealed, kind), true);
+        let made = self
+            .call(
+                collection.as_str(),
+                COLLECTION_INTERFACE,
+                "CreateItem",
+                &body,
+            )
+            .await;
+        self.close(&session).await;
+        let (_item, prompt) = made?
+            .body()
+            .deserialize::<(OwnedObjectPath, OwnedObjectPath)>()
+            .map_err(|_| KeyringError::Refused)?;
+        self.prompt(&prompt).await
+    }
+
+    async fn delete(&self, id: &str) -> Result<bool, KeyringError> {
+        let items = self.items_of(id).await?;
+        let deleted = !items.is_empty();
+        for item in items {
+            let prompt = self
+                .call(item.as_str(), ITEM_INTERFACE, "Delete", &())
+                .await?
+                .body()
+                .deserialize::<OwnedObjectPath>()
+                .map_err(|_| KeyringError::Refused)?;
+            self.prompt(&prompt).await?;
+        }
+        Ok(deleted)
+    }
+}
+
+async fn next(stream: &mut MessageStream) -> Option<zbus::Result<Message>> {
+    std::future::poll_fn(|context| Pin::new(&mut *stream).poll_next(context)).await
 }

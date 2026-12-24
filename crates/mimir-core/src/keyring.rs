@@ -3,20 +3,34 @@
 //!
 //! [`Keyring`] is the source a profile names as `keyring`. It talks to the
 //! keyring through a [`KeyringBackend`]: the real one speaks the Secret
-//! Service API of D-Bus (`crate::keyring_system`, built only with the
-//! feature `system-keyring`); tests give it a stand-in and never touch the
-//! keyring of the user.
+//! Service API of D-Bus (`crate::keyring_system`, built with the feature
+//! `system-keyring`); tests give it a stand-in, or the real one on a bus of
+//! their own, and never touch the keyring of the user.
 //!
-//! A secret lies in the keyring under the attributes `application=mimir`
-//! and `id=<name of the secret>`. A keyring that cannot be reached, is
-//! locked or refuses is said as such ([`SecretError::KeyringMissing`],
-//! [`SecretError::KeyringLocked`], [`SecretError::KeyringRefused`]); no
-//! other source stands in for it.
+//! A secret lies in the keyring under the attributes `application=<the
+//! instance's mark>` (`mimir`, or `mimir-<name>`) and `id=<name of the
+//! secret>`. A keyring that cannot be reached, is locked, refuses or does
+//! not answer in time is said as such ([`SecretError::KeyringMissing`],
+//! [`SecretError::KeyringLocked`], [`SecretError::KeyringRefused`],
+//! [`SecretError::KeyringSlow`]); no other source stands in for it.
+//!
+//! # What never goes there
+//!
+//! The keyring is a place for the secrets of SSH profiles that name it,
+//! and for nothing else. The master password of the vault, the answers of
+//! its hardware keys, Mimir's own secrets ([`crate::secrets::OWN_SECRETS`]:
+//! the key of the seals, the key of the record) and the secret parts of
+//! Mimir's SSH keys are refused here, whoever asks ([`may_be_kept`]): the
+//! keyring opens with the login to the desktop, and nothing that opens
+//! with it may open the vault or vouch for a right.
 
 use crate::secrets::{Secret, SecretError, SecretId, SecretSource, MAX_SECRET};
 
 /// What the keyring is called in a profile.
 pub const KEYRING: &str = "keyring";
+
+/// The longest description of an entry, in characters.
+pub const MAX_LABEL: usize = 120;
 
 /// Why the keyring did not do what it was asked. Never more words than
 /// the kind: what the keyring says of itself could name a secret.
@@ -30,10 +44,24 @@ pub enum KeyringError {
     Locked,
     #[error("the keyring refused")]
     Refused,
+    /// The keyring did not answer within the time Mimir waits for it.
+    #[error("the keyring did not answer in time")]
+    Slow,
 }
 
-/// The way to a keyring: the four things a source of secrets does, by the
-/// name of the secret.
+/// An entry of Mimir's in the keyring as anybody may know it: its name and
+/// its description. Never its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyringItem {
+    /// The name of the secret (the attribute `id`).
+    pub id: String,
+    /// The description the entry carries in the keyring (its label), as
+    /// the keyring gave it: data, shown as one plain line ([`plain_label`]).
+    pub label: String,
+}
+
+/// The way to a keyring: the things a source of secrets does, by the name
+/// of the secret.
 pub trait KeyringBackend: Send + Sync {
     /// The secret of this name, or `None` if the keyring has none.
     fn get(&self, id: &str) -> Result<Option<Secret>, KeyringError>;
@@ -43,6 +71,34 @@ pub trait KeyringBackend: Send + Sync {
     fn delete(&self, id: &str) -> Result<bool, KeyringError>;
     /// The names of Mimir's secrets in the keyring, in any order.
     fn kept(&self) -> Result<Vec<String>, KeyringError>;
+
+    /// The same as [`Self::put`], with a description the user can read in
+    /// the program that shows them their keyring. A backend that has no
+    /// room for one keeps the secret without it.
+    fn put_labelled(&self, id: &str, label: &str, secret: &Secret) -> Result<(), KeyringError> {
+        let _ = label;
+        self.put(id, secret)
+    }
+
+    /// Mimir's entries in the keyring, each with its description, in any
+    /// order. Never opens the keyring and never reads a value. A backend
+    /// that knows no descriptions names the entries without one.
+    fn entries(&self) -> Result<Vec<KeyringItem>, KeyringError> {
+        Ok(self
+            .kept()?
+            .into_iter()
+            .map(|id| KeyringItem {
+                id,
+                label: String::new(),
+            })
+            .collect())
+    }
+
+    /// Whether a keyring could answer right now. Asks nothing that opens
+    /// or starts it. May wait for the bus, for a short and bounded time.
+    fn available(&self) -> bool {
+        true
+    }
 }
 
 /// The system's keyring as a source of secrets.
@@ -54,6 +110,62 @@ impl Keyring {
     pub fn new(backend: Box<dyn KeyringBackend>) -> Self {
         Self { backend }
     }
+
+    /// Whether a keyring could answer right now ([`KeyringBackend::available`]).
+    pub fn available(&self) -> bool {
+        self.backend.available()
+    }
+
+    /// What Mimir holds in the keyring: every entry under this instance's
+    /// mark, with its description, sorted by name. Never a value, and the
+    /// keyring is not opened for it. An entry whose name is none Mimir
+    /// gives a secret is listed all the same: it is there under Mimir's
+    /// mark, and the list is for the user to see everything that is.
+    pub fn entries(&self) -> Result<Vec<KeyringItem>, SecretError> {
+        let mut entries: Vec<KeyringItem> = self
+            .backend
+            .entries()
+            .map_err(failure)?
+            .into_iter()
+            .map(|item| KeyringItem {
+                id: plain_label(&item.id),
+                label: plain_label(&item.label),
+            })
+            .collect();
+        entries.sort_by(|a, b| (&a.id, &a.label).cmp(&(&b.id, &b.label)));
+        entries.dedup();
+        Ok(entries)
+    }
+}
+
+/// Whether a secret of this name may lie in the keyring: the secrets of
+/// SSH profiles, and nothing else (the one rule that also decides what
+/// leaves the vault in an export, [`crate::secrets::may_leave_in_export`]).
+/// Never one of Mimir's own secrets, never the secret part of an SSH key
+/// of Mimir's, never anything that opens the vault.
+pub fn may_be_kept(id: &SecretId) -> bool {
+    !crate::secrets::is_own(id)
+        && crate::secrets::may_leave_in_export(id)
+        && crate::askpass::profile_secret(id).is_some()
+}
+
+/// A description as one plain line of at most [`MAX_LABEL`] characters:
+/// what goes into the keyring as a label, and what a label read from the
+/// keyring is shown as. No line break and no control character survives.
+pub fn plain_label(text: &str) -> String {
+    let plain: String = text
+        .chars()
+        .map(|character| {
+            if character.is_whitespace() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .filter(|character| !character.is_control())
+        .collect();
+    let words: Vec<&str> = plain.split(' ').filter(|word| !word.is_empty()).collect();
+    words.join(" ").chars().take(MAX_LABEL).collect()
 }
 
 fn failure(error: KeyringError) -> SecretError {
@@ -61,6 +173,7 @@ fn failure(error: KeyringError) -> SecretError {
         KeyringError::Missing => SecretError::KeyringMissing,
         KeyringError::Locked => SecretError::KeyringLocked,
         KeyringError::Refused => SecretError::KeyringRefused,
+        KeyringError::Slow => SecretError::KeyringSlow,
     }
 }
 
@@ -70,6 +183,9 @@ impl SecretSource for Keyring {
     }
 
     fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
+        if !may_be_kept(id) {
+            return Ok(None);
+        }
         let found = self.backend.get(id.as_str()).map_err(failure)?;
         match found {
             // What the keyring holds under Mimir's name is data: a secret
@@ -80,10 +196,31 @@ impl SecretSource for Keyring {
     }
 
     fn put(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError> {
+        self.put_described(id, secret, "")
+    }
+
+    fn put_described(
+        &self,
+        id: &SecretId,
+        secret: &Secret,
+        description: &str,
+    ) -> Result<(), SecretError> {
+        // Nothing of Mimir's own, and nothing that opens the vault, is
+        // ever written here, whoever asks.
+        if !may_be_kept(id) {
+            return Err(SecretError::KeyringRefused);
+        }
         if secret.expose().len() > MAX_SECRET {
             return Err(SecretError::TooLarge);
         }
-        self.backend.put(id.as_str(), secret).map_err(failure)
+        let label = plain_label(description);
+        if label.is_empty() {
+            self.backend.put(id.as_str(), secret).map_err(failure)
+        } else {
+            self.backend
+                .put_labelled(id.as_str(), &label, secret)
+                .map_err(failure)
+        }
     }
 
     fn delete(&self, id: &SecretId) -> Result<bool, SecretError> {

@@ -24,8 +24,11 @@ mod input_latch;
 pub mod installed;
 pub mod instance;
 pub mod keyring;
-// The real keyring, once its crate is a dependency (`docs/BLOCKED.md`,
-// "Vault-Export, -Import und Schlüsselbund: Entscheidungen beim Bau").
+// The real keyring: Mimir's own client of the Secret Service API
+// (`docs/BLOCKED.md`, "System-Schlüsselbund: eigener Client über zbus"),
+// and the encrypted session it speaks.
+#[cfg(feature = "system-keyring")]
+pub mod keyring_session;
 mod host_keys;
 pub mod host_load;
 mod host_sessions;

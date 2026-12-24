@@ -150,6 +150,7 @@ impl Request {
             | Request::ReadVaultExport { .. }
             | Request::ImportVault { .. }
             | Request::SecretSources {}
+            | Request::KeyringEntries {}
             | Request::OpenSshPane { .. }
             | Request::TestSshProfile { .. }
             | Request::ListHostHooks {}
@@ -305,6 +306,32 @@ pub struct KeptSecret {
     /// The id of the profile.
     pub profile: String,
     pub slot: SecretSlot,
+}
+
+/// Whether this run reaches the system's keyring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyringStatus {
+    /// This run was given no way to a keyring: Mimir is built without it,
+    /// or a test drives it.
+    Absent,
+    /// No keyring answers on the session bus of this desktop right now.
+    Unreachable,
+    /// A keyring answers, and `entries` is what Mimir holds in it.
+    Reachable,
+}
+
+/// An entry of Mimir's in the system's keyring as the user may see it.
+/// Never the secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyringEntry {
+    /// The description the entry carries in the keyring, one plain line;
+    /// empty if it has none. What the keyring says is data.
+    pub label: String,
+    /// The profile and the slot it is a secret of; `None` for an entry
+    /// under Mimir's mark that is no secret of a profile.
+    pub secret: Option<KeptSecret>,
 }
 
 /// Text out of the session of an agent: what the user typed to it, what it
@@ -2006,6 +2033,11 @@ pub enum Request {
     /// Which sources of secrets this run has: `vault` if it has a place
     /// for one, `keyring` if it reaches the system's keyring.
     SecretSources {},
+    /// What Mimir holds in the system's keyring: every entry under the
+    /// mark of this instance, by description and never by value. Changes
+    /// nothing, opens nothing, and asks the keyring no question that the
+    /// user would have to answer.
+    KeyringEntries {},
     /// Opens a pane with a shell on the host of an SSH profile. What `ssh`
     /// asks on the way (an unknown host key, a passphrase, a password) is
     /// asked in that pane.
@@ -2404,6 +2436,11 @@ pub enum Response {
     /// them (`vault`, `keyring`).
     SecretSources {
         sources: Vec<String>,
+    },
+    /// What Mimir holds in the system's keyring, or why it cannot say.
+    KeyringEntries {
+        status: KeyringStatus,
+        entries: Vec<KeyringEntry>,
     },
     /// What the hardware key says about itself.
     HardwareKey {

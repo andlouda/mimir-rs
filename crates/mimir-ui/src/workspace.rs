@@ -51,7 +51,7 @@ use crate::pane_names::{self, PaneNames, SessionKey};
 use crate::record_page::{self, RecordPage};
 use crate::settings_entries::SettingsEntries;
 use crate::settings_page::{
-    self, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent, TextSizeKept,
+    self, KeyringHeld, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent, TextSizeKept,
 };
 use crate::sidebar::{
     self, AgentRow, DirectoryGroup, FolderGroup, HostGroup, Overview, PageKind, ProfileRow,
@@ -857,6 +857,9 @@ pub struct Workspace {
     /// The profiles as the core listed them last, for what a host is
     /// called.
     profiles: Vec<mimir_proto::ssh::SshProfile>,
+    /// What Mimir holds in the system's keyring, as the core said it last;
+    /// `None` until it did. The settings page lists it.
+    keyring_held: Option<KeyringHeld>,
     /// What the sidebar calls the host of a pane that is not on this
     /// machine.
     pane_hosts: HashMap<PaneId, String>,
@@ -1183,6 +1186,7 @@ impl Workspace {
             audit_state: AuditState::default(),
             audit_now: None,
             profiles: Vec::new(),
+            keyring_held: None,
             pane_hosts: HashMap::new(),
             wants_session: HashSet::new(),
             pane_profiles: HashMap::new(),
@@ -3528,9 +3532,13 @@ impl Workspace {
         if self.settings.is_none() {
             let info = self.settings_info.clone();
             let (size, kept) = (self.text_size, self.text_size_kept.clone());
+            let held = self.keyring_held.clone();
             let page = cx.new(|cx| {
                 let mut page = SettingsPage::new(info, cx);
                 page.set_text_size(size, kept, cx);
+                if let Some(held) = held {
+                    page.set_keyring_held(held, cx);
+                }
                 page
             });
             let closed = cx.subscribe_in(
@@ -3548,6 +3556,9 @@ impl Workspace {
             );
             self.settings = Some((page, closed));
             self.tell_open_page(cx);
+            // What Mimir holds in the system's keyring, read anew for the
+            // list of what it keeps.
+            self.ask_keyring(window, cx);
         }
         // Nothing the pointer held in the panes is there any more.
         self.drag = None;
@@ -3556,6 +3567,32 @@ impl Workspace {
             page.focus_handle(cx).focus(window, cx);
         }
         cx.notify();
+    }
+
+    /// Asks the core what Mimir holds in the system's keyring and hands
+    /// the answer to the settings page, which lists it by description.
+    fn ask_keyring(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let response = self.client.send(Request::KeyringEntries {});
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, cx| {
+                this.take_keyring_held(&response, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Keeps what the core said of the system's keyring and shows it on
+    /// the settings page if that is open. An answer that is none (a core
+    /// that does not know the question) changes nothing.
+    fn take_keyring_held(&mut self, response: &Response, cx: &mut Context<Self>) {
+        let Some(held) = keyring_held(response, &self.profiles) else {
+            return;
+        };
+        self.keyring_held = Some(held.clone());
+        if let Some((page, _)) = &self.settings {
+            page.update(cx, |page, cx| page.set_keyring_held(held, cx));
+        }
     }
 
     /// Shows the page about AI in the place of the panes.
@@ -4296,6 +4333,9 @@ impl Workspace {
             .then(|| self.client.send(Request::VaultHealth {}));
         // Whether a profile may keep its secrets in the system's keyring.
         let sources = self.client.send(Request::SecretSources {});
+        // And what Mimir holds there: which profiles have a secret kept in
+        // it, and the list on the settings page.
+        let in_keyring = self.client.send(Request::KeyringEntries {});
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let ways = match ways {
@@ -4313,7 +4353,9 @@ impl Workspace {
                 sources.await,
                 Response::SecretSources { sources } if sources.iter().any(|name| name == "keyring")
             );
+            let in_keyring = in_keyring.await;
             let _ = this.update(cx, |this, cx| {
+                this.take_keyring_held(&in_keyring, cx);
                 this.vault_ways = match ways {
                     Some(Response::VaultWays { name, ways }) => Some((name, ways)),
                     _ => None,
@@ -4344,8 +4386,19 @@ impl Workspace {
                         }
                     });
                 }
+                // Kept for a profile is what its own source holds: the
+                // keyring for a profile that names it, the vault for the
+                // others. (The page of the vault lists all the vault
+                // holds, from `vault_state`.)
+                let names_keyring = |id: &str| {
+                    profiles.iter().any(|profile| {
+                        profile.id == id && profile.secret_source.as_deref() == Some("keyring")
+                    })
+                };
                 let kept = kept
                     .into_iter()
+                    .filter(|secret| !names_keyring(&secret.profile))
+                    .chain(kept_in_keyring(&in_keyring, &profiles))
                     .map(|secret| crate::ssh_page::KeptSecret {
                         id: secret.profile,
                         jump: secret.slot == SecretSlot::Jump,
@@ -8344,6 +8397,69 @@ impl Element for Arranger {
             }
         });
     }
+}
+
+/// What the core said Mimir holds in the system's keyring, as the settings
+/// page lists it: one line an entry, by the name of its profile and what
+/// of it, never a value. `None` for an answer that is no such list.
+///
+/// An entry under Mimir's mark that belongs to no profile listed here (a
+/// profile that is gone, or something another program put there under the
+/// same mark) is named as that, with the label the keyring gives it: the
+/// list hides nothing that is there.
+fn keyring_held(
+    response: &Response,
+    profiles: &[mimir_proto::ssh::SshProfile],
+) -> Option<KeyringHeld> {
+    let Response::KeyringEntries { status, entries } = response else {
+        return None;
+    };
+    let line = |entry: &mimir_proto::KeyringEntry| {
+        let of_profile = entry.secret.as_ref().and_then(|secret| {
+            profiles
+                .iter()
+                .find(|profile| profile.id == secret.profile)
+                .map(|profile| (profile.name.clone(), secret.slot))
+        });
+        match of_profile {
+            Some((name, SecretSlot::Login)) => {
+                t!("settings.keyring_entry_login", name = name).into_owned()
+            }
+            Some((name, SecretSlot::Jump)) => {
+                t!("settings.keyring_entry_jump", name = name).into_owned()
+            }
+            None if entry.label.is_empty() => t!("settings.keyring_entry_unnamed").into_owned(),
+            None => t!("settings.keyring_entry_other", label = entry.label.clone()).into_owned(),
+        }
+    };
+    Some(match status {
+        mimir_proto::KeyringStatus::Absent => KeyringHeld::Absent,
+        mimir_proto::KeyringStatus::Unreachable => KeyringHeld::Unreachable,
+        mimir_proto::KeyringStatus::Reachable => {
+            KeyringHeld::Entries(entries.iter().map(line).collect())
+        }
+    })
+}
+
+/// The secrets the system's keyring holds for profiles that name it as
+/// their source. What it holds for a profile that names the vault is not
+/// that profile's kept secret: such a profile never reads it.
+fn kept_in_keyring(
+    response: &Response,
+    profiles: &[mimir_proto::ssh::SshProfile],
+) -> Vec<mimir_proto::KeptSecret> {
+    let Response::KeyringEntries { entries, .. } = response else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| entry.secret.clone())
+        .filter(|secret| {
+            profiles.iter().any(|profile| {
+                profile.id == secret.profile && profile.secret_source.as_deref() == Some("keyring")
+            })
+        })
+        .collect()
 }
 
 /// What the window says after an import from the old Mimir: what came of

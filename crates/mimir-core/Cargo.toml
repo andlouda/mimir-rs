@@ -6,8 +6,12 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# The encrypted session with the system keyring (`src/keyring_session.rs`),
+# only with the feature `system-keyring`.
+aes = { workspace = true, optional = true }
 argon2.workspace = true
 base64.workspace = true
+cbc = { workspace = true, optional = true }
 chacha20poly1305.workspace = true
 ctap-hid-fido2.workspace = true
 curve25519-dalek.workspace = true
@@ -16,6 +20,7 @@ mimir-agents.workspace = true
 mimir-judge.workspace = true
 mimir-proto.workspace = true
 mimir-term.workspace = true
+num-bigint = { workspace = true, optional = true }
 pty-process.workspace = true
 rustix.workspace = true
 serde.workspace = true
@@ -29,10 +34,15 @@ zbus.workspace = true
 zeroize.workspace = true
 
 [features]
-# The system keyring over D-Bus (`src/keyring_system.rs`). Off, and without
-# its crate, until `secret-service` is checked offline: see docs/BLOCKED.md,
-# "Vault-Export, -Import und Schlüsselbund: Entscheidungen beim Bau".
-system-keyring = []
+default = ["system-keyring"]
+# The system keyring over D-Bus (`src/keyring_system.rs`): Mimir's own small
+# client of the Secret Service API over `zbus`, with the three crates above
+# for the encrypted session. Built by default, and never needed: without a
+# keyring on the desktop the source is simply not offered (docs/SPEC.md,
+# "Der System-Schlüsselbund als zweite Quelle"; docs/BLOCKED.md,
+# "System-Schlüsselbund: eigener Client über zbus"). A build without it
+# (`--no-default-features`) has the vault alone.
+system-keyring = ["dep:aes", "dep:cbc", "dep:num-bigint"]
 
 [dev-dependencies]
 tempfile.workspace = true

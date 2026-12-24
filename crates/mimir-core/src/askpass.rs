@@ -64,7 +64,7 @@ use crate::handed_key::{KeyPlace, Watches};
 use crate::harden::Hardened;
 use crate::hook_server::{now_ms, HookError, ACCEPT_PAUSE};
 use crate::lineage::{self, ProcessId};
-use crate::secrets::{SecretError, SecretId, Vault, VaultState};
+use crate::secrets::{SecretError, SecretId, SecretSource, Vault, VaultState};
 
 /// The variable with the path of the socket, in the environment of `ssh`.
 pub const SOCKET_VARIABLE: &str = "MIMIR_ASKPASS_SOCKET";
@@ -306,6 +306,11 @@ struct Login {
     /// the profile still carries its valid seal and says what the login
     /// was started with ([`Vouching`]).
     vouch: Vouching,
+    /// Where the secrets of the profile are, if the profile names another
+    /// source than the vault (the system's keyring); `None` for the vault
+    /// of the server. Everything else of a login is the same for both: the
+    /// hops that may get a secret, the one try, the vouching, the log.
+    elsewhere: Option<Arc<dyn SecretSource>>,
     /// The `ssh` the token was given to. Only what descends from it is
     /// answered.
     ssh: OnceLock<ProcessId>,
@@ -563,11 +568,29 @@ impl AskpassServer {
         hops: Vec<Hop>,
         vouch: Vouching,
     ) -> Option<Ticket> {
+        self.issue_from(profile, pane, hops, vouch, None)
+    }
+
+    /// The same for a profile whose secrets are in `elsewhere`, the source
+    /// it names, instead of the vault (`docs/SPEC.md`, "Der
+    /// System-Schlüsselbund als zweite Quelle"). `None` is the vault.
+    /// Nothing else differs: which hops may get a secret is decided before
+    /// (by the same check of the host keys), and the secret leaves only if
+    /// `vouch` holds and the log has it.
+    pub fn issue_from(
+        &self,
+        profile: &str,
+        pane: PaneId,
+        hops: Vec<Hop>,
+        vouch: Vouching,
+        elsewhere: Option<Arc<dyn SecretSource>>,
+    ) -> Option<Ticket> {
         let token = new_token()?;
         let login = Arc::new(Login {
             profile: profile.to_owned(),
             pane,
             vouch,
+            elsewhere,
             tried: Mutex::new(vec![false; hops.len()]),
             hops,
             ssh: OnceLock::new(),
@@ -846,6 +869,9 @@ async fn fetch(
     id: SecretId,
     reader: &mut OwnedReadHalf,
 ) -> Result<Zeroizing<Vec<u8>>, RefusalCode> {
+    if let Some(source) = login.elsewhere.clone() {
+        return fetch_elsewhere(source, id).await;
+    }
     let Some(vault) = shared.vault.clone() else {
         return Err(RefusalCode::Busy);
     };
@@ -864,6 +890,36 @@ async fn fetch(
         .send(Event::LoginWantsVault { pane, waits: false })
         .await;
     waited
+}
+
+/// The secret out of the source a profile names instead of the vault (the
+/// system's keyring), read away from the runtime. The source has its own
+/// bounds and may ask the user itself (the keyring's own question to open
+/// it); a keyring that stays locked, or a question nobody answers in time,
+/// is a secret not given, and `ssh` asks in the pane.
+///
+/// The vault is not waited for here: a profile gets a login from another
+/// source only while its seal counts (`LoginPlan` in the core reads it
+/// through `Profiles::get`, which names the vault for a profile whose seal
+/// cannot be checked), a lock of the vault ends the login, and whoever
+/// calls this asks what vouches for the profile before the secret leaves.
+async fn fetch_elsewhere(
+    source: Arc<dyn SecretSource>,
+    id: SecretId,
+) -> Result<Zeroizing<Vec<u8>>, RefusalCode> {
+    let read = tokio::task::spawn_blocking(move || {
+        source
+            .get(&id)
+            .map(|secret| secret.map(|secret| Zeroizing::new(secret.expose().to_vec())))
+    })
+    .await;
+    match read {
+        Ok(Ok(Some(secret))) => Ok(secret),
+        Ok(Err(SecretError::KeyringLocked | SecretError::KeyringSlow)) => {
+            Err(RefusalCode::NotConfirmed)
+        }
+        _ => Err(RefusalCode::Busy),
+    }
 }
 
 async fn wait_for_vault(
