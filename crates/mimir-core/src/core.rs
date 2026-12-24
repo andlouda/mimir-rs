@@ -920,7 +920,7 @@ impl Core {
             host_sessions: HostSessions::open(options.data.as_deref()),
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
-            isolated_panes: isolated::IsolatedPanes::new(vault.clone(), options.data.as_deref()),
+            isolated_panes: isolated::IsolatedPanes::new(vault.clone(), store.clone()),
             typed_into: typed_into::TypedInto::default(),
             vault,
             lock_teller,
@@ -2256,8 +2256,8 @@ impl State {
                 self.agent_sessions(profile, stamp, reply);
                 return;
             }
-            Request::LiftIsolatedMark { profile, project, session } => {
-                self.lift_isolated_mark(profile, project, session, stamp, reply);
+            request @ (Request::LiftIsolatedMark { .. } | Request::IsolatedPaneRecords {}) => {
+                self.isolation_request(request, stamp, reply);
                 return;
             }
             Request::TypeResume { pane, project, session, expected } => {
@@ -3628,7 +3628,6 @@ impl State {
                 return;
             }
             Request::KeepIsolation { pane, isolated } => {
-                self.isolation_changed(pane, isolated);
                 let Some(session) = self.remote_sessions.get(&pane).cloned() else {
                     let _ = reply.send(Response::Done);
                     return;
@@ -3658,7 +3657,7 @@ impl State {
     /// Takes a pane out of everything the core knows of it and gives back
     /// its handle, to be closed; `None` for a pane that is not there.
     fn forget_pane(&mut self, pane: PaneId) -> Option<PaneHandle> {
-        self.isolated_panes.note(pane, false);
+        self.isolation_changed(pane, false);
         self.typed_into.forget(pane);
         self.sessions.remove(&pane);
         self.remote_sessions.remove(&pane);
@@ -4071,6 +4070,7 @@ impl State {
         if let Some(kept) = hooks::apply(before, event, at_ms, home) {
             self.hook_states.insert(pane, kept);
         }
+        self.hook_named_session(pane);
         self.check_asked_over(pane, event);
     }
 

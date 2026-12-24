@@ -12,11 +12,13 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mimir_proto::{ErrorCode, PaneId, PastSession, Request, Response, Said};
+use mimir_proto::{
+    ErrorCode, MarksUnknown, PaneId, PastSession, Request, Response, Said,
+};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use super::isolated::{Circle, IsolatedPanes};
+use super::isolated::{Hidden, IsolatedPanes};
 use super::{error, stopped, unknown, Envelope, State};
 use crate::agent;
 use crate::host::{Host, HostError};
@@ -74,6 +76,7 @@ fn not_connected() -> Response {
         sessions: Vec::new(),
         more: 0,
         marks_unknown: false,
+        marks_why: None,
     }
 }
 
@@ -86,18 +89,22 @@ struct Asking {
     shown: Vec<Shown>,
     /// A client of the control interface asks.
     for_client: bool,
-    /// What is kept from a client beyond what the record marks.
-    circles: Vec<Circle>,
+    /// What is kept from a client beyond what the marks say: what changed
+    /// while a pane there is isolated.
+    hidden: Hidden,
     isolated: IsolatedPanes,
 }
 
 impl Asking {
     /// What is known of the sessions that ran isolated, read from the
-    /// vault away from the runtime. `None` where nothing can be told.
-    async fn known(&self) -> Option<crate::isolated_panes::Known> {
+    /// vault away from the runtime; where nothing can be told, why.
+    async fn known(&self) -> Result<crate::isolated_panes::Known, MarksUnknown> {
         let records = Arc::clone(&self.isolated.records);
         let read = tokio::task::spawn_blocking(move || records.known());
-        read.await.ok()?.ok()
+        match read.await {
+            Ok(known) => known.map_err(|unknown| unknown.0),
+            Err(_) => Err(MarksUnknown::Damaged),
+        }
     }
 
     /// The list as the asker may have it (`docs/SPEC.md`, "Vermerk: lief
@@ -114,18 +121,23 @@ impl Asking {
         let marked = |session: &PastSession| {
             known
                 .as_ref()
-                .is_some_and(|known| known.marks(profile, &session.project, &session.session))
+                .is_ok_and(|known| known.marks(profile, &session.project, &session.session))
+        };
+        // Why nothing can be said: the marks do not read, or an entry of
+        // an earlier isolation on this machine is not resolved yet.
+        let why = match &known {
+            Err(why) => Some(*why),
+            Ok(known) if known.owed_on(profile) => Some(MarksUnknown::Owed),
+            Ok(_) => None,
         };
         let mut sessions = listed.sessions;
         let mut more = listed.more;
         if self.for_client {
             let all = sessions.len();
-            if known.is_none() {
+            if why.is_some() {
                 sessions.clear();
             }
-            sessions.retain(|session| {
-                !marked(session) && !self.circles.iter().any(|circle| circle.holds(session))
-            });
+            sessions.retain(|session| !marked(session) && !self.hidden.holds(session));
             let left_out = u32::try_from(all - sessions.len()).unwrap_or(u32::MAX);
             more = more.saturating_add(left_out);
         } else {
@@ -138,7 +150,9 @@ impl Asking {
             readable: listed.readable,
             sessions,
             more,
-            marks_unknown: known.is_none(),
+            marks_unknown: why.is_some(),
+            // Why is the window's to know, never a client's.
+            marks_why: why.filter(|_| !self.for_client),
         }
     }
 
@@ -206,9 +220,12 @@ impl State {
     /// What the core knows right now for whoever asks for the sessions of
     /// a machine.
     fn asking(&self, profile: Option<String>, for_client: bool) -> Asking {
+        // An entry of an earlier isolation that is still open keeps its
+        // machine from clients: whoever asks sets its resolving off.
+        self.resolve_open_entries();
         Asking {
             shown: self.shown_sessions(profile.as_deref()),
-            circles: self.circles(profile.as_deref()),
+            hidden: self.hidden_on(profile.as_deref()),
             for_client,
             isolated: self.isolated_panes.clone(),
             profile,

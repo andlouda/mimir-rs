@@ -304,7 +304,7 @@ pub const VAULT_ACTIONS: [&str; 18] = [
 /// isolated pane (`crate::isolated_panes`; `docs/SPEC.md`, "Vermerk: lief
 /// isoliert"). It belongs to the role [`USER`] alone and names nothing:
 /// no session, no project, no pane.
-pub const ISOLATION_ACTIONS: [&str; 1] = ["isolated_mark_lifted"];
+pub const ISOLATION_ACTIONS: [&str; 2] = ["isolated_mark_lifted", "isolated_mark_not_lifted"];
 /// The words of the entries the window writes when the user confirmed an
 /// entry without its seal on the page "AI", or took it away there
 /// (`crate::access::Gate::confirm`, `crate::access::Gate::discard`;

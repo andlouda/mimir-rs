@@ -2,154 +2,262 @@
 //! from it for the earlier sessions of an agent (`docs/SPEC.md`, "Vermerk:
 //! lief isoliert").
 //!
-//! - Which panes are isolated right now and since when ([`IsolatedPanes`]):
-//!   the window tells the core every isolation and every end of one
-//!   (`Request::SealRecord`, `Request::KeepIsolation`), and a pane that
-//!   begins isolated because its session was is known to the core itself.
-//! - The record of them in the vault, with the fingerprints of the
-//!   sessions their agents wrote into (`crate::isolated_panes`), written
-//!   whenever the core learns of a session of such a pane
-//!   ([`State::note_isolated_sessions`]).
-//! - Which sessions of a machine a client is told nothing of while the
-//!   session of an isolated pane is not known yet: the narrowest circle it
-//!   can lie in ([`Circle`]).
-//! - The user's word that lifts the mark of a session
-//!   ([`State::lift_isolated_mark`]).
+//! - Which panes are isolated right now ([`IsolatedPanes`]): the window
+//!   tells the core every isolation and every end of one
+//!   (`Request::SealRecord`; `Request::KeepIsolation` follows it and says
+//!   nothing new here), and a pane that begins isolated because its
+//!   session was is known to the core itself.
+//! - For each of them the entry that says so, and the listing of the
+//!   sessions of its machine as it was last seen: what changed against it
+//!   is marked, at every round over the agents, when the isolation ends
+//!   and when the pane goes ([`steps`]).
+//! - Which sessions of a machine a client is told nothing of while a pane
+//!   there is isolated ([`Hidden`]).
+//! - The user's look at the entries, and the user's word that lifts the
+//!   mark of a session ([`State::isolation_request`]).
 //!
 //! Who reaches a pane stays the gate's to decide. This is the core's own
 //! look for what it tells and types itself for a client.
 
-use std::collections::HashMap;
-use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mimir_agents::{project_directory_name, session_file_name, session_id};
-use mimir_proto::{is_agent_session_id, ErrorCode, PaneId, PastSession, Response};
+use mimir_proto::{is_agent_session_id, ErrorCode, PaneId, PastSession, Request, Response};
 use tokio::sync::oneshot;
 
+use self::steps::{Snapshot, Told};
 use super::{error, State};
-use crate::host::plain_name;
+use crate::host::{plain_name, Host};
 use crate::input_latch::Stamp;
-use crate::isolated_panes::{IsolatedNow, IsolatedRecords, RecordsVault};
+use crate::isolated_panes::{IsolatedRecords, RecordsVault, SessionRef};
 use crate::past_sessions::Shown;
 use crate::secrets::Vault;
 use crate::store::Store;
 
+#[path = "isolated_steps.rs"]
+mod steps;
+
 /// The word of the entry the core writes before it lifts the mark of a
 /// session on the user's word; one of `crate::audit::ISOLATION_ACTIONS`.
 const MARK_LIFTED: &str = "isolated_mark_lifted";
-/// How much earlier than the isolation of a pane a file of this machine
-/// may have been changed and still count as changed since: the clocks of
-/// file systems are coarser than Mimir's.
-const SINCE_MARGIN_MS: u64 = 2_000;
+/// The word of the entry that follows where the mark could not be lifted
+/// after all (finding R3-L4): the log never leaves "lifted" standing alone
+/// for what was not.
+const MARK_NOT_LIFTED: &str = "isolated_mark_not_lifted";
 
-/// The panes the core knows as isolated, each with since when. Shared with
-/// the work that left the core to ask a host, so that it can look once
-/// more right before it types (finding RS-3 of the review of the earlier
-/// sessions): the user may isolate a pane while a host is asked.
+/// An isolated pane as the core watches it.
+#[derive(Clone)]
+pub(super) struct Watched {
+    /// Since when it is isolated, by the clock of this machine.
+    pub(super) since_ms: u64,
+    /// The work for it has begun: its entry is written or being written.
+    begun: bool,
+    /// The isolation ended or the pane went; its last step is under way.
+    ending: bool,
+    /// The id of its entry, once written.
+    pub(super) record: Option<String>,
+    /// The id of the profile of its host; `None` on this machine.
+    pub(super) profile: Option<String>,
+    /// Its host, as it was when the work for the pane began.
+    pub(super) host: Option<Arc<dyn Host>>,
+    /// The sessions of its machine as they were listed last. `None`: not
+    /// listed yet, or the machine could not be listed.
+    pub(super) snapshot: Option<Arc<Snapshot>>,
+    /// The project directory of the agent the last step was told of.
+    scope: Option<String>,
+    /// When its entry was last told up to when everything is in the marks.
+    pub(super) advanced_ms: u64,
+    /// One step at a time.
+    pub(super) turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// The panes the core knows as isolated. Shared with the work that left
+/// the core to ask a host, so that it can look once more right before it
+/// types (finding RS-3 of the review of the earlier sessions): the user
+/// may isolate a pane while a host is asked.
 #[derive(Clone)]
 pub(super) struct IsolatedPanes {
-    panes: Arc<Mutex<HashMap<PaneId, u64>>>,
-    /// The record of them in the vault.
+    panes: Arc<Mutex<HashMap<PaneId, Watched>>>,
+    /// The entries of the panes and the marks of their sessions.
     pub(super) records: Arc<IsolatedRecords>,
-    /// When the last round over the agents of all panes came to its end,
-    /// in milliseconds since the Unix epoch; 0 before the first.
-    looked_ms: Arc<AtomicU64>,
+    /// The open entries of earlier isolations are being resolved.
+    resolving: Arc<AtomicBool>,
+}
+
+/// Holds [`IsolatedPanes::resolving`] until it is dropped.
+pub(super) struct Resolving(Arc<AtomicBool>);
+
+impl Drop for Resolving {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl IsolatedPanes {
-    /// `vault` is the vault of the run, `data` where its store is (for
-    /// the id of this device).
-    pub(super) fn new(vault: Option<Arc<Vault>>, data: Option<&Path>) -> Self {
-        let device = data
-            .and_then(|directory| Store::open(directory).ok())
-            .map(|store| store.device().to_owned())
-            .unwrap_or_default();
+    /// `vault` is the vault of the run, `store` the store of its entries.
+    pub(super) fn new(vault: Option<Arc<Vault>>, store: Option<Arc<Store>>) -> Self {
         let vault = vault.map(|vault| vault as Arc<dyn RecordsVault>);
         Self {
             panes: Arc::default(),
-            records: Arc::new(IsolatedRecords::new(vault, device)),
-            looked_ms: Arc::default(),
+            records: Arc::new(IsolatedRecords::new(vault, store)),
+            resolving: Arc::default(),
         }
     }
 
-    /// Notes that a pane is isolated, or that it is not any more (also
-    /// when it goes). The end of an isolation is written into the record,
-    /// away from the core.
+    fn panes(&self) -> MutexGuard<'_, HashMap<PaneId, Watched>> {
+        self.panes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that a pane is isolated. The work for it begins with
+    /// [`IsolatedPanes::start`], once the core knows where the pane is.
+    /// Saying that a pane is not isolated is no end of an isolation here:
+    /// that is [`IsolatedPanes::end`], which the last step follows.
     pub(super) fn note(&self, pane: PaneId, isolated: bool) {
-        let now_ms = crate::hook_server::now_ms();
-        let mut panes = self.panes.lock().unwrap_or_else(PoisonError::into_inner);
-        if isolated {
-            panes.entry(pane).or_insert(now_ms);
-        } else if let Some(since_ms) = panes.remove(&pane) {
-            let records = Arc::clone(&self.records);
-            tokio::task::spawn_blocking(move || records.ended(pane.0, since_ms, now_ms));
+        if !isolated {
+            return;
+        }
+        self.panes().entry(pane).or_insert_with(|| Watched {
+            since_ms: crate::hook_server::now_ms(),
+            begun: false,
+            ending: false,
+            record: None,
+            profile: None,
+            host: None,
+            snapshot: None,
+            scope: None,
+            advanced_ms: 0,
+            turn: Arc::default(),
+        });
+    }
+
+    /// Whether the pane is isolated right now.
+    pub(super) fn holds(&self, pane: PaneId) -> bool {
+        self.panes().get(&pane).is_some_and(|watched| !watched.ending)
+    }
+
+    /// Says where a pane that is isolated is, so that the work for it can
+    /// begin. `false` if it has begun already, or the pane is not noted.
+    fn start(&self, pane: PaneId, profile: Option<String>, host: Option<Arc<dyn Host>>) -> bool {
+        let mut panes = self.panes();
+        match panes.get_mut(&pane) {
+            Some(watched) if !watched.begun => {
+                watched.begun = true;
+                watched.profile = profile;
+                watched.host = host;
+                true
+            }
+            _ => false,
         }
     }
 
-    pub(super) fn holds(&self, pane: PaneId) -> bool {
-        self.since(pane).is_some()
+    /// Says that the isolation of a pane ended or the pane went. `true` if
+    /// its last step is to follow; `false` if it was not isolated, or its
+    /// last step is under way already. A pane the work never began for is
+    /// forgotten at once: nothing was written for it.
+    fn end(&self, pane: PaneId) -> bool {
+        let mut panes = self.panes();
+        let state = panes.get(&pane).map(|watched| (watched.begun, watched.ending));
+        match state {
+            Some((true, false)) => {
+                if let Some(watched) = panes.get_mut(&pane) {
+                    watched.ending = true;
+                }
+                true
+            }
+            Some((false, _)) => {
+                panes.remove(&pane);
+                false
+            }
+            _ => false,
+        }
     }
 
-    fn since(&self, pane: PaneId) -> Option<u64> {
-        let panes = self.panes.lock().unwrap_or_else(PoisonError::into_inner);
-        panes.get(&pane).copied()
+    /// What a pane that began is to be begun with.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn begun(
+        &self,
+        pane: PaneId,
+    ) -> Option<(u64, Option<String>, Option<Arc<dyn Host>>, Arc<tokio::sync::Mutex<()>>)> {
+        let panes = self.panes();
+        let watched = panes.get(&pane)?;
+        Some((
+            watched.since_ms,
+            watched.profile.clone(),
+            watched.host.clone(),
+            Arc::clone(&watched.turn),
+        ))
     }
 
-    /// The isolated panes with since when, in the order of their numbers.
-    fn all(&self) -> Vec<(PaneId, u64)> {
-        let panes = self.panes.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut all: Vec<(PaneId, u64)> = panes.iter().map(|(pane, since)| (*pane, *since)).collect();
-        all.sort_unstable();
+    pub(super) fn watched(&self, pane: PaneId) -> Option<Watched> {
+        self.panes().get(&pane).cloned()
+    }
+
+    /// Takes in what a step found for a pane that is still watched.
+    pub(super) fn listed(
+        &self,
+        pane: PaneId,
+        record: Option<String>,
+        snapshot: Option<Arc<Snapshot>>,
+        scope: Option<String>,
+        advanced_ms: u64,
+    ) {
+        if let Some(watched) = self.panes().get_mut(&pane) {
+            watched.record = record;
+            watched.snapshot = snapshot;
+            watched.scope = scope;
+            watched.advanced_ms = advanced_ms;
+        }
+    }
+
+    /// Forgets a pane after its last step.
+    pub(super) fn gone(&self, pane: PaneId) {
+        self.panes().remove(&pane);
+    }
+
+    /// The one who may resolve open entries now; `None` while another does.
+    pub(super) fn resolving(&self) -> Option<Resolving> {
+        let free = !self.resolving.swap(true, Ordering::SeqCst);
+        free.then(|| Resolving(Arc::clone(&self.resolving)))
+    }
+
+    /// The panes that are watched, in the order of their numbers, the ones
+    /// in their last step included.
+    fn all(&self) -> Vec<(PaneId, Watched)> {
+        let panes = self.panes();
+        let mut all: Vec<(PaneId, Watched)> =
+            panes.iter().map(|(pane, watched)| (*pane, watched.clone())).collect();
+        all.sort_by_key(|(pane, _)| *pane);
         all
     }
 }
 
-/// The sessions of one machine that a client is told nothing of because of
-/// one isolated pane there whose own session is not in the record yet: the
-/// narrowest circle that session can lie in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Circle {
-    /// The session the pane shows: this file, in this project where the
-    /// core knows it.
-    Session {
-        project: Option<String>,
-        file: String,
-    },
-    /// The core found an agent in the pane and where it works, and not yet
-    /// which session it writes: the sessions of that project directory,
-    /// changed since `since_ms` (all of them where that is `None`: the
-    /// clock of a host is not this machine's).
-    Project {
-        project: String,
-        since_ms: Option<u64>,
-    },
-    /// The core cannot look into the pane: the sessions of the machine
-    /// changed since `since_ms` (all of them where that is `None`).
-    Machine { since_ms: Option<u64> },
+/// The sessions of one machine that a client is told nothing of because a
+/// pane there is isolated right now: whatever changed against the listing
+/// that pane's last step took, by the rule the next step will mark by.
+pub(super) struct Hidden {
+    /// For each isolated pane of the machine its last listing and scope.
+    panes: Vec<(Option<Arc<Snapshot>>, Option<String>)>,
+    exempt: BTreeSet<(String, String)>,
 }
 
-impl Circle {
-    /// Whether a session lies in the circle.
+impl Hidden {
+    /// Whether a session is kept from a client.
     pub(super) fn holds(&self, session: &PastSession) -> bool {
-        let since = |since_ms: &Option<u64>| {
-            since_ms.is_none_or(|since_ms| {
-                session.modified_ms >= since_ms.saturating_sub(SINCE_MARGIN_MS)
-            })
-        };
-        match self {
-            Circle::Session { project, file } => {
-                session_id(file) == Some(session.session.as_str())
-                    && project
-                        .as_ref()
-                        .is_none_or(|project| *project == session.project)
-            }
-            Circle::Project { project, since_ms } => {
-                *project == session.project && since(since_ms)
-            }
-            Circle::Machine { since_ms } => since(since_ms),
+        let named = (session.project.clone(), session.session.clone());
+        if self.exempt.contains(&named) {
+            return false;
         }
+        let state = (session.modified_ms, session.size);
+        self.panes.iter().any(|(snapshot, scope)| match snapshot {
+            // Not listed yet, or not to be listed: nothing is known.
+            None => true,
+            Some(snapshot) => {
+                scope.as_ref().is_none_or(|project| *project == session.project)
+                    && snapshot.get(&named) != Some(&state)
+            }
+        })
     }
 }
 
@@ -159,16 +267,7 @@ impl State {
     /// the file itself; without one it is the file the last round over the
     /// agents read, the newest of the directory the agent works in.
     pub(super) fn shown_in(&self, pane: PaneId) -> Option<Shown> {
-        let hooked = self
-            .hook_states
-            .get(&pane)
-            .and_then(|state| state.transcript.as_ref())
-            .and_then(|file| match file.names() {
-                // `~/.claude/projects/<project>/<file>`.
-                [_, _, project, file] => Some((Some(project.clone()), file.clone())),
-                _ => None,
-            });
-        let (project, file) = hooked.or_else(|| {
+        let (project, file) = self.hooked_in(pane).or_else(|| {
             let read = self.agent_states.get(&pane)?;
             let project = self
                 .last_agents
@@ -184,149 +283,224 @@ impl State {
         })
     }
 
+    /// The session file a hook of the agent in a pane named, with its
+    /// project directory: `~/.claude/projects/<project>/<file>`.
+    fn hooked_in(&self, pane: PaneId) -> Option<(Option<String>, String)> {
+        let file = self.hook_states.get(&pane)?.transcript.as_ref()?;
+        match file.names() {
+            [_, _, project, file] => Some((Some(project.clone()), file.clone())),
+            _ => None,
+        }
+    }
+
     /// The id of the profile of the host of a pane; `None` on this machine.
     fn profile_of(&self, pane: PaneId) -> Option<&str> {
         self.pane_hosts.get(&pane).map(|host| host.profile_id())
     }
 
-    /// The isolated panes that are there, each with since when.
-    fn isolated_now(&self) -> Vec<(PaneId, u64)> {
-        let mut all = self.isolated_panes.all();
-        all.retain(|(pane, _)| self.panes.contains_key(pane));
-        all
-    }
-
-    /// Writes into the record which panes are isolated right now and which
-    /// session the agent of each writes into, as far as the core knows it
-    /// with its project. Away from the core; what the vault does not take
-    /// now is written at the next call.
-    pub(super) fn note_isolated_sessions(&self) {
-        let now: Vec<IsolatedNow> = self
-            .isolated_now()
-            .into_iter()
-            .map(|(pane, since_ms)| {
-                let session = self.shown_in(pane).and_then(|shown| {
-                    let id = session_id(&shown.file)?.to_owned();
-                    Some((shown.project?, id))
-                });
-                let held_in = self
-                    .sessions
-                    .get(&pane)
-                    .or_else(|| self.remote_sessions.get(&pane))
-                    .cloned();
-                IsolatedNow {
-                    pane: pane.0,
-                    held_in,
-                    profile: self.profile_of(pane).map(str::to_owned),
-                    since_ms,
-                    session,
-                }
-            })
-            .collect();
-        let records = Arc::clone(&self.isolated_panes.records);
-        tokio::task::spawn_blocking(move || records.note(now));
-    }
-
-    /// A round over the agents of all panes came to its end: from now on
-    /// the core has looked into every pane it can look into.
-    pub(super) fn agents_looked_at(&self) {
-        let now_ms = crate::hook_server::now_ms();
-        self.isolated_panes.looked_ms.store(now_ms, Ordering::SeqCst);
-        self.note_isolated_sessions();
-    }
-
-    /// The window said that a pane is isolated, or that it is not any more.
-    pub(super) fn isolation_changed(&self, pane: PaneId, isolated: bool) {
-        self.isolated_panes.note(pane, isolated);
-        if isolated {
-            self.note_isolated_sessions();
+    /// The host of a machine, where the core has one: this machine, or the
+    /// host of a profile a pane of this run has reached.
+    fn host_of_machine(&self, profile: Option<&str>) -> Option<Arc<dyn Host>> {
+        match profile {
+            None => Some(Arc::clone(&self.host)),
+            Some(profile) => {
+                let (_, host) = self.ssh_hosts.get(profile)?;
+                Some(Arc::clone(host) as Arc<dyn Host>)
+            }
         }
     }
 
-    /// Whether the core can look into a pane for its agent: it knows where
-    /// the first process of the pane is found, and the pane is on this
-    /// machine or on a host whose profile lets agents be looked for.
-    fn looks_into(&self, pane: PaneId) -> bool {
-        let searched = match self.profile_of(pane) {
-            None => true,
-            Some(profile) => {
-                let wanted = self
-                    .ssh_hosts
-                    .get(profile)
-                    .is_some_and(|(made_from, _)| made_from.agent_host);
-                wanted && !self.agents_unwanted.contains(profile)
-            }
-        };
-        searched && self.agent_root(pane).is_some()
-    }
-
-    /// For each isolated pane on one machine the circle of sessions kept
-    /// from clients on its account, beyond what the record marks. `profile`
-    /// is the id of the profile of the machine, `None` for this one.
-    pub(super) fn circles(&self, profile: Option<&str>) -> Vec<Circle> {
-        let looked_ms = self.isolated_panes.looked_ms.load(Ordering::SeqCst);
-        // The clock of a host is not this machine's: there the time of a
-        // file says nothing about "since".
-        let since = |since_ms: u64| profile.is_none().then_some(since_ms);
-        self.isolated_now()
-            .into_iter()
-            .filter(|(pane, _)| self.profile_of(*pane) == profile)
-            .filter_map(|(pane, since_ms)| {
-                if let Some(shown) = self.shown_in(pane) {
-                    return Some(Circle::Session {
-                        project: shown.project,
-                        file: shown.file,
-                    });
-                }
-                match self.last_agents.get(&pane) {
-                    Some(agent) => Some(match agent.directory.as_deref() {
-                        Some(directory) => Circle::Project {
-                            project: project_directory_name(directory),
-                            since_ms: since(since_ms),
-                        },
-                        // An agent, and nobody knows where it works.
-                        None => Circle::Machine {
-                            since_ms: since(since_ms),
-                        },
-                    }),
-                    // Looked into since it was isolated, and no agent was
-                    // there: nothing of this pane is to be kept.
-                    None if self.looks_into(pane) && looked_ms >= since_ms => None,
-                    None => Some(Circle::Machine {
-                        since_ms: since(since_ms),
-                    }),
-                }
+    /// The sessions a hook attributes exactly to a pane on this machine
+    /// that is not isolated: they are no session of an isolated pane,
+    /// whatever changed in them.
+    fn exempt_on(&self, profile: Option<&str>) -> BTreeSet<(String, String)> {
+        self.hook_states
+            .keys()
+            .filter(|pane| !self.isolated_panes.holds(**pane) && self.profile_of(**pane) == profile)
+            .filter_map(|pane| {
+                let (project, file) = self.hooked_in(*pane)?;
+                Some((project?, session_id(&file)?.to_owned()))
             })
             .collect()
     }
 
-    /// Answers `Request::LiftIsolatedMark`: the user's word that a session
-    /// which ran in an isolated pane may be told to clients again. The
-    /// entry of the log comes first; without it nothing is lifted.
-    pub(super) fn lift_isolated_mark(
+    /// Begins the work for an isolated pane that is there and for which it
+    /// has not begun: its entry, and the first listing of its machine.
+    fn watch(&self, pane: PaneId) {
+        if !self.panes.contains_key(&pane) {
+            return;
+        }
+        let profile = self.profile_of(pane).map(str::to_owned);
+        let host = self.host_of_machine(profile.as_deref());
+        if !self.isolated_panes.start(pane, profile, host) {
+            return;
+        }
+        let held_in = self
+            .sessions
+            .get(&pane)
+            .or_else(|| self.remote_sessions.get(&pane))
+            .cloned();
+        let panes = self.isolated_panes.clone();
+        tokio::spawn(async move { panes.begin(pane, held_in).await });
+    }
+
+    /// What a step for a pane is told: where the agent the last round
+    /// found in it works, and what is another pane's for certain.
+    fn told(&self, pane: PaneId, profile: Option<&str>, last: bool) -> Told {
+        let scope = self
+            .last_agents
+            .get(&pane)
+            .and_then(|agent| agent.directory.as_deref())
+            .map(project_directory_name);
+        Told {
+            scope,
+            exempt: self.exempt_on(profile),
+            last,
+        }
+    }
+
+    /// A round over the agents of all panes came to its end: every pane
+    /// that is isolated gets its step, and the open entries of earlier
+    /// isolations are resolved where they can be.
+    pub(super) fn agents_looked_at(&self) {
+        for (pane, watched) in self.isolated_panes.all() {
+            if watched.ending || !self.panes.contains_key(&pane) {
+                continue;
+            }
+            if !watched.begun {
+                self.watch(pane);
+                continue;
+            }
+            let told = self.told(pane, watched.profile.as_deref(), false);
+            let panes = self.isolated_panes.clone();
+            tokio::spawn(async move { panes.step(pane, told).await });
+        }
+        self.resolve_open_entries();
+    }
+
+    /// Resolves the open entries of earlier isolations, away from the
+    /// core, on every machine the core has a host for.
+    pub(super) fn resolve_open_entries(&self) {
+        let mut hosts: Vec<(Option<String>, Arc<dyn Host>)> = vec![(None, Arc::clone(&self.host))];
+        for (profile, (_, host)) in &self.ssh_hosts {
+            hosts.push((Some(profile.clone()), Arc::clone(host) as Arc<dyn Host>));
+        }
+        let panes = self.isolated_panes.clone();
+        tokio::spawn(async move { panes.resolve_open(hosts).await });
+    }
+
+    /// The window said that a pane is isolated, or that it is not any
+    /// more; or the pane goes. The end of an isolation gets its last step
+    /// before the pane leaves the set: what changed up to now is marked.
+    pub(super) fn isolation_changed(&self, pane: PaneId, isolated: bool) {
+        if isolated {
+            self.isolated_panes.note(pane, true);
+            self.watch(pane);
+        } else if self.isolated_panes.end(pane) {
+            let profile = self.isolated_panes.watched(pane).and_then(|watched| watched.profile);
+            let told = self.told(pane, profile.as_deref(), true);
+            let panes = self.isolated_panes.clone();
+            tokio::spawn(async move { panes.step(pane, told).await });
+        }
+    }
+
+    /// A hook named the session of the agent in a pane. If the pane is
+    /// isolated, that session is marked now, not at the next round.
+    pub(super) fn hook_named_session(&self, pane: PaneId) {
+        let Some(watched) = self.isolated_panes.watched(pane) else {
+            return;
+        };
+        let Some((Some(project), file)) = self.hooked_in(pane) else {
+            return;
+        };
+        let Some(session) = session_id(&file).map(str::to_owned) else {
+            return;
+        };
+        let session = SessionRef {
+            profile: self.profile_of(pane).map(str::to_owned),
+            project,
+            session,
+        };
+        let owed = vec![(session, watched.record.unwrap_or_default())];
+        let records = Arc::clone(&self.isolated_panes.records);
+        tokio::task::spawn_blocking(move || records.owe(owed));
+    }
+
+    /// What is kept from a client of the sessions of one machine because
+    /// a pane there is isolated right now. `profile` is the id of the
+    /// profile of the machine, `None` for this one.
+    pub(super) fn hidden_on(&self, profile: Option<&str>) -> Hidden {
+        let panes = self
+            .isolated_panes
+            .all()
+            .into_iter()
+            .filter(|(pane, watched)| {
+                // A pane the work has not begun for is where the core
+                // says it is; one in its last step where it was.
+                let of = if watched.begun { watched.profile.as_deref() } else { self.profile_of(*pane) };
+                of == profile
+            })
+            .map(|(_, watched)| (watched.snapshot, watched.scope))
+            .collect();
+        Hidden {
+            panes,
+            exempt: self.exempt_on(profile),
+        }
+    }
+
+    /// Answers `Request::LiftIsolatedMark` and
+    /// `Request::IsolatedPaneRecords`: the user's word and the user's look.
+    /// Neither is a client's.
+    pub(super) fn isolation_request(
+        &self,
+        request: Request,
+        stamp: Stamp,
+        reply: oneshot::Sender<Response>,
+    ) {
+        if stamp.is_client() {
+            let _ = reply.send(error(
+                ErrorCode::Invalid,
+                "only the user reads the record of the isolated panes and lifts a mark, in Mimir's window",
+            ));
+            return;
+        }
+        match request {
+            Request::LiftIsolatedMark {
+                profile,
+                project,
+                session,
+            } => self.lift_isolated_mark(profile, project, session, reply),
+            _ => {
+                let records = Arc::clone(&self.isolated_panes.records);
+                tokio::spawn(async move {
+                    let shown = tokio::task::spawn_blocking(move || records.shown()).await;
+                    let (records, more) = shown.unwrap_or_default();
+                    let _ = reply.send(Response::IsolatedPaneRecords { records, more });
+                });
+            }
+        }
+    }
+
+    /// The user's word that a session which ran in an isolated pane may be
+    /// told to clients again. The core looks first whether it carries a
+    /// mark at all; then the entry of the log comes, and without it
+    /// nothing is lifted.
+    fn lift_isolated_mark(
         &self,
         profile: Option<String>,
         project: String,
         session: String,
-        stamp: Stamp,
         reply: oneshot::Sender<Response>,
     ) {
-        let refused = |code, words: &'static str| error(code, words);
-        if stamp.is_client() {
-            let _ = reply.send(refused(
-                ErrorCode::Invalid,
-                "only the user lifts the mark of a session, in Mimir's window",
-            ));
-            return;
-        }
         let named = plain_name(&project) && is_agent_session_id(&session);
         let Some(file) = session_file_name(&session).filter(|_| named) else {
-            let _ = reply.send(refused(ErrorCode::Invalid, "this names no session of an agent"));
+            let _ = reply.send(error(ErrorCode::Invalid, "this names no session of an agent"));
             return;
         };
         // It would be marked again with the next look at the agents.
         let shown_isolated = self
-            .isolated_now()
+            .isolated_panes
+            .all()
             .into_iter()
             .filter(|(pane, _)| self.profile_of(*pane) == profile.as_deref())
             .filter_map(|(pane, _)| self.shown_in(pane))
@@ -334,31 +508,43 @@ impl State {
                 shown.file == file && shown.project.as_ref().is_none_or(|of| *of == project)
             });
         if shown_isolated {
-            let _ = reply.send(refused(
+            let _ = reply.send(error(
                 ErrorCode::Invalid,
                 "a pane that is isolated right now shows this session: its mark stays",
             ));
             return;
         }
-        let Some(log) = self.way_log() else {
-            let _ = reply.send(not_logged());
-            return;
-        };
+        let log = self.way_log();
         let records = Arc::clone(&self.isolated_panes.records);
         tokio::spawn(async move {
             let lifting = tokio::task::spawn_blocking(move || {
                 use crate::audit::AuditSink;
+                let unknown = || {
+                    error(
+                        ErrorCode::Locked,
+                        "which sessions ran isolated cannot be told right now: nothing was lifted",
+                    )
+                };
+                match records.has_mark(profile.as_deref(), &project, &session) {
+                    // Nothing to lift, and nothing for the log to say.
+                    Ok(false) => return Response::Done,
+                    Ok(true) => {}
+                    Err(_) => return unknown(),
+                }
+                let Some(log) = log else {
+                    return not_logged();
+                };
                 if log.record(&crate::vault_lock::vault_entry(MARK_LIFTED)).is_err() {
                     return not_logged();
                 }
                 let now_ms = crate::hook_server::now_ms();
                 match records.lift(profile.as_deref(), &project, &session, now_ms) {
-                    Ok(_) => Response::Done,
-                    Err(_) => error(
-                        ErrorCode::Locked,
-                        "which sessions ran isolated cannot be told while the vault is locked: \
-                         nothing was lifted",
-                    ),
+                    Ok(true) => Response::Done,
+                    _ => {
+                        // The log said "lifted": it says that it was not.
+                        let _ = log.record(&crate::vault_lock::vault_entry(MARK_NOT_LIFTED));
+                        unknown()
+                    }
                 }
             });
             let answer = lifting.await.unwrap_or_else(|_| super::stopped());
@@ -378,12 +564,12 @@ fn not_logged() -> Response {
 mod tests {
     use super::*;
 
-    fn session(project: &str, id: &str, modified_ms: u64) -> PastSession {
+    fn session(project: &str, id: &str, modified_ms: u64, size: u64) -> PastSession {
         PastSession {
             project: project.to_owned(),
             session: id.to_owned(),
             modified_ms,
-            size: 1,
+            size,
             directory: None,
             last_prompt: None,
             pane: None,
@@ -395,48 +581,89 @@ mod tests {
     const ID: &str = "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e";
     const OTHER: &str = "11111111-2222-4333-8444-555555555555";
 
-    // Fails if `Circle::holds` widens a circle beyond what it names (a
-    // project for a session, a machine for a project) or narrows it (the
-    // margin, or "all of them" where no time is given): what a client is
-    // not told while the session of an isolated pane is not known.
+    fn listed(sessions: &[(&str, &str, u64, u64)]) -> Option<Arc<Snapshot>> {
+        let listed = sessions
+            .iter()
+            .map(|(project, id, time, size)| (((*project).to_owned(), (*id).to_owned()), (*time, *size)))
+            .collect();
+        Some(Arc::new(listed))
+    }
+
+    // Fails if `Hidden::holds` tells a client a session that is new or has
+    // another time or size than in the last listing of an isolated pane
+    // (compare by the name alone), keeps one that did not change, or takes
+    // "not listed" for "nothing changed" (answer `false` for `None`).
     #[test]
-    fn a_circle_holds_the_sessions_it_names_and_no_other() {
-        let shown = Circle::Session {
-            project: Some("-a".to_owned()),
-            file: format!("{ID}.jsonl"),
+    fn what_changed_against_the_last_listing_of_an_isolated_pane_is_kept() {
+        let exempt = BTreeSet::new();
+        let whole = Hidden {
+            panes: vec![(listed(&[("-a", ID, 10, 5)]), None)],
+            exempt: exempt.clone(),
         };
-        assert!(shown.holds(&session("-a", ID, 1)));
-        assert!(!shown.holds(&session("-a", OTHER, 1)));
-        assert!(!shown.holds(&session("-b", ID, 1)));
-        // Known by the name of its file alone: in whichever project.
-        let by_file = Circle::Session {
-            project: None,
-            file: format!("{ID}.jsonl"),
-        };
-        assert!(by_file.holds(&session("-b", ID, 1)));
-        assert!(!by_file.holds(&session("-b", OTHER, 1)));
+        assert!(!whole.holds(&session("-a", ID, 10, 5)));
+        assert!(whole.holds(&session("-a", ID, 11, 5)));
+        assert!(whole.holds(&session("-a", ID, 10, 6)));
+        // New, in whichever project: nobody found where the agent works.
+        assert!(whole.holds(&session("-b", OTHER, 1, 1)));
 
-        let project = Circle::Project {
-            project: "-a".to_owned(),
-            since_ms: Some(100_000),
+        // The agent was found in `-a`: only that project is its own.
+        let scoped = Hidden {
+            panes: vec![(listed(&[("-a", ID, 10, 5)]), Some("-a".to_owned()))],
+            exempt: exempt.clone(),
         };
-        assert!(project.holds(&session("-a", ID, 100_000)));
-        assert!(project.holds(&session("-a", ID, 100_000 - SINCE_MARGIN_MS)));
-        assert!(!project.holds(&session("-a", ID, 100_000 - SINCE_MARGIN_MS - 1)));
-        assert!(!project.holds(&session("-b", ID, 200_000)));
-        // On a host, whose clock is not this machine's: all of the project.
-        let on_host = Circle::Project {
-            project: "-a".to_owned(),
-            since_ms: None,
-        };
-        assert!(on_host.holds(&session("-a", ID, 0)));
-        assert!(!on_host.holds(&session("-b", ID, 0)));
+        assert!(scoped.holds(&session("-a", OTHER, 1, 1)));
+        assert!(!scoped.holds(&session("-b", OTHER, 1, 1)));
 
-        let machine = Circle::Machine {
-            since_ms: Some(100_000),
+        // Not listed yet: nothing of the machine is told.
+        let unknown = Hidden {
+            panes: vec![(None, Some("-a".to_owned()))],
+            exempt,
         };
-        assert!(machine.holds(&session("-b", OTHER, 150_000)));
-        assert!(!machine.holds(&session("-b", OTHER, 50_000)));
-        assert!(Circle::Machine { since_ms: None }.holds(&session("-b", OTHER, 0)));
+        assert!(unknown.holds(&session("-b", OTHER, 1, 1)));
+
+        // What a hook gave to another pane that is not isolated is told.
+        let others = Hidden {
+            panes: vec![(listed(&[]), None)],
+            exempt: [("-b".to_owned(), OTHER.to_owned())].into_iter().collect(),
+        };
+        assert!(!others.holds(&session("-b", OTHER, 1, 1)));
+        assert!(others.holds(&session("-a", ID, 1, 1)));
+        // No pane is isolated: nothing is kept.
+        let none = Hidden {
+            panes: Vec::new(),
+            exempt: BTreeSet::new(),
+        };
+        assert!(!none.holds(&session("-a", ID, 1, 1)));
+    }
+
+    // Fails if `IsolatedPanes::end` forgets a pane before its last step
+    // (remove it where `ending` is set), so that what changed up to the
+    // end of the isolation is never marked (finding R3-H3); or if `holds`
+    // still calls a pane isolated whose isolation ended.
+    #[test]
+    fn a_pane_stays_watched_until_its_last_step_and_is_not_isolated_any_more() {
+        let panes = IsolatedPanes::new(None, None);
+        let pane = PaneId(7);
+        assert!(!panes.holds(pane));
+        panes.note(pane, true);
+        assert!(panes.holds(pane));
+        // Saying "not isolated" is no end by itself.
+        panes.note(pane, false);
+        assert!(panes.holds(pane));
+        assert!(panes.start(pane, None, None));
+        assert!(!panes.start(pane, None, None));
+
+        assert!(panes.end(pane));
+        assert!(!panes.holds(pane));
+        assert!(panes.watched(pane).is_some());
+        // The last step is under way: no second one.
+        assert!(!panes.end(pane));
+        panes.gone(pane);
+        assert!(panes.watched(pane).is_none());
+
+        // A pane the work never began for leaves nothing behind.
+        panes.note(PaneId(8), true);
+        assert!(!panes.end(PaneId(8)));
+        assert!(panes.watched(PaneId(8)).is_none());
     }
 }

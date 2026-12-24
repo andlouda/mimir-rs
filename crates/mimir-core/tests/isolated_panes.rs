@@ -18,9 +18,20 @@ const MASTER: &str = "not-a-real-master-password";
 /// A core on the made-up host that keeps its data, its vault and its log
 /// below `state`, with the vault set up and open.
 async fn core_with_vault(host: &Arc<Scripted>, state: &Path) -> Core {
+    let core = core_below(host, state, "hooks.sock");
+    let master = SecretText::new(MASTER.to_owned());
+    let set_up = timeout(PATIENCE, core.request(Request::SetUpVault { master })).await;
+    assert_eq!(set_up.expect("an answer"), Response::Done);
+    core
+}
+
+/// A core on the made-up host that keeps its data, its vault and its log
+/// below `state`, as it finds them: a second run finds what the first
+/// left, with its vault locked.
+fn core_below(host: &Arc<Scripted>, state: &Path, socket: &str) -> Core {
     std::fs::create_dir_all(state.join("data")).unwrap();
     std::fs::create_dir_all(state.join("audit")).unwrap();
-    let hooks = HookListener::bind(&state.join("hooks.sock"), &state.join("audit"))
+    let hooks = HookListener::bind(&state.join(socket), &state.join("audit"))
         .expect("a socket for hooks, and with it a log");
     let options = CoreOptions {
         shell: "/bin/sh".into(),
@@ -31,10 +42,34 @@ async fn core_with_vault(host: &Arc<Scripted>, state: &Path) -> Core {
     };
     let (core, mut events) = Core::start_on(options, host.clone());
     tokio::spawn(async move { while events.recv().await.is_some() {} });
-    let master = SecretText::new(MASTER.to_owned());
-    let set_up = timeout(PATIENCE, core.request(Request::SetUpVault { master })).await;
-    assert_eq!(set_up.expect("an answer"), Response::Done);
     core
+}
+
+async fn unlock(core: &Core) {
+    let master = SecretText::new(MASTER.to_owned());
+    let opened = timeout(PATIENCE, core.request(Request::UnlockVault { master })).await;
+    assert_eq!(opened.expect("an answer"), Response::Done);
+}
+
+/// Writes [`ID`] anew, larger and later than any file before: the agent
+/// of the pane went on in its session.
+fn the_agent_writes(home: &Path, modified_s: u64) {
+    let content = typed("/home/u/proj", "hello") + &typed("/home/u/proj", "and more");
+    write_session(home, PROJECT, &format!("{ID}.jsonl"), content.as_bytes(), modified_s);
+}
+
+/// Waits until a client is told exactly these sessions: what the core
+/// does for an isolated pane, it does away from its own task.
+async fn until_a_client_is_told(core: &Core, ids: &[&str]) {
+    let told = async {
+        loop {
+            if told_a_client(core).await.0 == ids {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(PATIENCE, told).await.expect("the client's list");
 }
 
 /// What a client is told of the sessions of this machine: the ids, how
@@ -83,8 +118,13 @@ async fn shown_to_the_user(core: &Core) -> (Vec<(String, bool)>, bool) {
 }
 
 /// Two sessions in `/home/u/proj`, [`ID`] the newer, and Claude Code (41)
-/// below the shell of the pane, working there; the pane isolated, and one
-/// round over the agents done.
+/// below the shell of the pane, working there; the pane isolated, the
+/// first listing of the machine taken, [`ID`] written on by the agent
+/// since, and one round over the agents done.
+///
+/// (Changed with the finding R3-H3: a session is marked because it changed
+/// while its pane was isolated, not because the core attributed it. So the
+/// file is written again after the isolation began.)
 async fn an_isolated_pane_with_an_agent(home: &Path, state: &Path) -> (Arc<Scripted>, Core, PaneId) {
     let content = typed("/home/u/proj", "hello");
     write_session(home, PROJECT, &format!("{OLDER}.jsonl"), content.as_bytes(), 100);
@@ -94,6 +134,9 @@ async fn an_isolated_pane_with_an_agent(home: &Path, state: &Path) -> (Arc<Scrip
     let core = core_with_vault(&host, state).await;
     let pane = open_pane(&core).await;
     isolate(&core, pane, true).await;
+    // Until the first listing is there nothing of the machine is told.
+    until_a_client_is_told(&core, &[ID, OLDER]).await;
+    the_agent_writes(home, 300);
     look_at_the_agents(&core).await;
     (host, core, pane)
 }
@@ -299,18 +342,16 @@ async fn with_the_vault_locked_a_client_is_told_nothing_and_resumes_nothing() {
     assert_eq!(code_of(&lifted), Some(ErrorCode::Locked), "{lifted:?}");
 
     // Opened again, everything is as it was kept.
-    let master = SecretText::new(MASTER.to_owned());
-    let opened = timeout(PATIENCE, core.request(Request::UnlockVault { master })).await;
-    assert_eq!(opened.expect("an answer"), Response::Done);
+    unlock(&core).await;
     assert_eq!(told_a_client(&core).await, (vec![OLDER.to_owned()], 1, false));
     core.stop().await;
 }
 
-// Fails if a record of the isolated panes that is gone from the vault is
-// taken for "none yet" (`RECORDS_NAME` taken out of
-// `crate::secrets::OWN_SECRETS`, or `read` answering an error of the vault
-// with an empty record): whoever deletes the file would give clients the
-// sessions back.
+// Fails if the head of the marks that is gone from the vault is taken for
+// "none yet" (`HEAD_NAME` taken out of `crate::secrets::OWN_SECRETS`, or
+// `marks::read` answering an error of the vault with no marks): whoever
+// deletes the file would give clients the sessions back. (The name of the
+// file changed with the finding R3-H2: the marks lie in pieces now.)
 #[tokio::test]
 async fn a_record_deleted_from_the_vault_unhides_nothing() {
     let home = tempfile::tempdir().unwrap();
@@ -322,12 +363,12 @@ async fn a_record_deleted_from_the_vault_unhides_nothing() {
     let mut deleted = 0;
     for (path, _) in files_below(&state.path().join("vault")) {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if name.contains("sessions.isolated-panes") {
+        if name == "sessions.isolated-marks.json" {
             std::fs::remove_file(&path).unwrap();
             deleted += 1;
         }
     }
-    assert_eq!(deleted, 1, "the record is one file of the vault");
+    assert_eq!(deleted, 1, "the head of the marks is one file of the vault");
 
     let (ids, _, unknown) = told_a_client(&core).await;
     assert!(ids.is_empty() && unknown, "{ids:?}");
