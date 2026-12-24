@@ -345,3 +345,49 @@ async fn a_login_beside_a_socket_of_another_ends_as_failed() {
         says.closed().await;
     }
 }
+
+/// Review of the patch, S7: a connection was kept at the first proof. If its
+/// `ssh` then ended with another code or was cut, the entry stayed and the
+/// next call found it.
+///
+/// Fails where `watched` keeps a connection before its `ssh` has ended with
+/// 0, or keeps it although it ended otherwise.
+#[tokio::test]
+async fn a_proved_connection_counts_only_once_its_login_has_ended_well() {
+    // How the login ends, and whether its connection is found afterwards.
+    let ends = [
+        (Some(Exit::Code(0)), true),
+        (Some(Exit::Code(255)), false),
+        (Some(Exit::Code(1)), false),
+        (Some(Exit::Lost), false),
+        // Cut: nobody says how it ended.
+        (None, false),
+    ];
+    for (end, kept) in ends {
+        let place = tempfile::tempdir().unwrap();
+        let path = place.path().join("s");
+        let name = path.to_str().unwrap();
+        let (says, events) = mpsc::channel(4);
+        let login = login(name, &path, me());
+        let verdict = Arc::clone(&login.verdict);
+        let mut heard = watched(events, login);
+        let _master = master_at(&path);
+        // Long enough to be looked at and proved while the login runs.
+        tokio::time::sleep(LOOK_EVERY * 6).await;
+        assert_eq!(verdict.get(), None, "{end:?}");
+        assert!(of(name, 0).is_none(), "{end:?}: counted before the end");
+
+        match end {
+            Some(exit) => {
+                says.send(PtyEvent::Exited(exit)).await.unwrap();
+                assert_eq!(heard.recv().await, Some(PtyEvent::Exited(exit)));
+            }
+            None => drop(says),
+        }
+        assert_eq!(heard.recv().await, None);
+        assert_eq!(of(name, 0).is_some(), kept, "{end:?}");
+        if let Some(own) = of(name, 0) {
+            forget(name, 0, &own);
+        }
+    }
+}

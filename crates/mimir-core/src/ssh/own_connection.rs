@@ -375,39 +375,31 @@ pub(super) struct Login {
     pub(super) verdict: Arc<Verdict>,
 }
 
-/// What a look at a login found.
-#[derive(Debug, PartialEq, Eq)]
-enum Seen {
-    Nothing,
-    Own,
-    Not,
-}
-
 impl Login {
-    /// Looks once, and keeps the connection if it is this login's.
-    async fn look(&self) -> Seen {
-        match look(&self.path, self.ssh).await {
-            Found::Nothing => Seen::Nothing,
-            Found::Own(made) => {
-                keep(&self.name, self.carrier, made);
-                Seen::Own
-            }
-            Found::Not(why) => {
-                self.verdict.set(why);
-                Seen::Not
-            }
+    /// Looks once. What is not taken for the connection of this login is
+    /// noted for the words of the pane.
+    async fn look(&self) -> Found {
+        let found = look(&self.path, self.ssh).await;
+        if let Found::Not(why) = &found {
+            self.verdict.set(*why);
         }
+        found
     }
 }
 
 /// Hands on what the terminal of a login reports, and keeps its connection
-/// as soon as its socket stands and is proved to be its own.
+/// once its socket is proved to be its own **and** its `ssh` has ended with
+/// 0, which is how `ssh` says that the login went through and the master
+/// stands in the background.
+///
+/// A socket that was proved while `ssh` ran is only held until then
+/// (review of the patch, S7): a login that is refused, cut or ends with
+/// another code leaves nothing that a later call could find and ride on.
 ///
 /// Something else at that path, or a socket that cannot be proved to be this
-/// login's, ends the login as failed. `ssh` would go on
-/// without a socket and stay in the foreground for good, logged in for
-/// nobody. Letting go of its events closes its terminal, and with that it
-/// ends (`crate::pty::Pty`).
+/// login's, ends the login as failed. `ssh` would go on without a socket and
+/// stay in the foreground for good, logged in for nobody. Letting go of its
+/// events closes its terminal, and with that it ends (`crate::pty::Pty`).
 pub(super) fn watched(
     mut events: mpsc::Receiver<PtyEvent>,
     login: Login,
@@ -416,29 +408,41 @@ pub(super) fn watched(
     tokio::spawn(async move {
         let mut clock = tokio::time::interval(LOOK_EVERY);
         clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut proved = false;
+        // Proved, and not yet counted: dropped with this task unless the
+        // login ends well.
+        let mut pending: Option<OwnConnection> = None;
         loop {
             let event = tokio::select! {
                 event = events.recv() => event,
-                _ = clock.tick(), if !proved => match login.look().await {
-                    Seen::Nothing => continue,
-                    Seen::Own => {
-                        proved = true;
+                _ = clock.tick(), if pending.is_none() => match login.look().await {
+                    Found::Nothing => continue,
+                    Found::Own(made) => {
+                        pending = Some(made);
                         continue;
                     }
-                    Seen::Not => Some(PtyEvent::Exited(NOT_OURS)),
+                    Found::Not(_) => Some(PtyEvent::Exited(NOT_OURS)),
                 },
             };
             let Some(mut event) = event else {
                 break;
             };
-            // The connection stands, says the end of this `ssh`. If nobody
-            // has seen its socket yet, now is the time.
-            if !proved
-                && event == PtyEvent::Exited(Exit::Code(0))
-                && login.look().await == Seen::Not
-            {
-                event = PtyEvent::Exited(NOT_OURS);
+            if event == PtyEvent::Exited(Exit::Code(0)) {
+                // The connection stands, says the end of this `ssh`. If
+                // nobody has seen its socket yet, now is the time.
+                let made = match pending.take() {
+                    Some(made) => Some(made),
+                    None => match login.look().await {
+                        Found::Own(made) => Some(made),
+                        Found::Nothing => None,
+                        Found::Not(_) => {
+                            event = PtyEvent::Exited(NOT_OURS);
+                            None
+                        }
+                    },
+                };
+                if let Some(made) = made {
+                    keep(&login.name, login.carrier, made);
+                }
             }
             let ended = matches!(event, PtyEvent::Exited(_));
             if forward.send(event).await.is_err() || ended {
