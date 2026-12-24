@@ -2958,3 +2958,18 @@ Gebaut wie vom Prüfer vorgeschlagen, in der strengeren Form: nur Klick (kein ei
 **Frage, entschieden:** eigenes Tastenkürzel oder nur Klick? Nur Klick. Grund: Jedes Kürzel ist wieder ein erzeugbarer Tastendruck neben dem ersten; ein neues Kürzel hätte außerdem die Liste der Tastenkürzel, die Seite Einstellungen und den Paritätstest geändert, ohne dass es jemand übersetzen konnte. **Offen für den Eigentümer:** Aufheben einer Isolation geht damit nicht mehr ohne Maus. Der vorgesehene zweite Weg ist die Berührung des Hardware-Schlüssels (Zweig `w-watch-touch`), nicht ein weiteres Kürzel.
 
 Geänderte Tests: der Helfer `confirm_lift` klickt statt Strg+Shift+Y zu drücken, und wo die Ereignisse des Fensters verglichen werden, steht der Weg `Click` statt `Key` (`workspace_hosts.rs`, `workspace_pages.rs`).
+
+### GF-M2: Die 270-Sekunden-Verzögerung ist wieder entfernt (Entscheidung der Hauptsitzung)
+
+L4 hatte jede Ablehnung auf den spätesten Zeitpunkt verzögert. Die Prüfung des Zweigs zeigte, dass das nichts verbirgt und viel kostet; die Hauptsitzung hat entschieden: weg damit. Entfernt: `access/held_no.rs`, `Gate::hold_refusals`, der Aufruf in `Access::start`, `tests/held_no.rs` und der Test im Fenster. Nichts anderes brauchte den Mechanismus.
+
+Die Begründung des Prüfers, wie sie jetzt als Grenze in der SPEC steht ("Ob der Nutzer geantwortet hat, ist vor einem Client nicht zu verbergen"):
+
+1. **Nebenweg im Tor:** Verbindung A stellt die Frage und wird gehalten; Verbindung B desselben Prozesses stellt dieselbe Frage fünf Sekunden später. `rate_limited` ("eben abgelehnt") heißt: Der Nutzer hat in fünf Sekunden Nein gesagt; eine neu gestellte Frage heißt: noch keine Antwort. Die Verzögerung merkte sich die Ablehnung am Ende noch einmal, verzögerte aber den ersten Vermerk nicht.
+2. **Nebenweg außerhalb:** Das Log bekommt den Eintrag sofort, und jeder Client ist ein Prozess desselben Nutzers, der Größe und Änderungszeit der Datei sieht; über `read_pane` sieht er ohnehin, ob getippt wird.
+3. **Kosten:** Jede Ablehnung und jede unbeantwortete Frage blockiert eine von vier Verbindungen 270 Sekunden; das liegt 30 Sekunden unter der Frist von `mimir mcp`, und ein MCP-Client mit kürzerer Frist macht daraus einen Transportfehler, den Agenten wiederholen.
+4. **Kürzer geht nicht, ohne dass es nichts mehr verbirgt:** Jede Freigabe vor der spätesten möglichen Ablehnung sagt "vorher beantwortet".
+
+Wenn der Eigentümer es doch will: Nebenweg 1 schließen (die Ablehnung für andere Verbindungen erst am Ende vermerken, eine zweite gleiche Frage an die erste anhängen), Nebenweg 2 als Grenze nennen, und die Verbindung nicht blockieren (Antwort "gefragt" sofort, Ergebnis später: eine Änderung des Protokolls).
+
+Der Test der Grenze steht in `tests/question_shown.rs` (`a_no_is_told_at_once_and_differs_from_no_answer_only_in_its_time`).

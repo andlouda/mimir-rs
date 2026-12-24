@@ -373,9 +373,6 @@ impl Access {
         let log = Arc::new(AuditLog::open(log_directory).map_err(start_failed)?);
         let executor = Arc::new(WindowExecutor::new(asks, WINDOW_PATIENCE));
         let gate = Arc::new(Gate::new(executor, log.clone()));
-        // A no and no answer reach a client at the same moment, so that it
-        // does not learn from the clock whether the user is there.
-        gate.hold_refusals();
         let server = AccessServer::bind(socket, gate.clone()).map_err(start_failed)?;
         Ok(Self {
             gate,

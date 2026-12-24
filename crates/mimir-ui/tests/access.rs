@@ -400,20 +400,6 @@ async fn a_client_reaches_the_window_through_socket_gate_and_log() {
     assert_eq!(log.damaged, 0);
 }
 
-/// Finding L4 of the audit of 24 December 2026: "no" and "no answer" are
-/// one answer at one moment only where the gate holds a refusal back, and
-/// a gate does so only when told (`mimir-core`, `tests/held_no.rs`). Fails
-/// if `Access::start` no longer calls `Gate::hold_refusals`.
-#[tokio::test]
-async fn the_gate_the_program_runs_holds_a_refusal_back() {
-    let places = Places::new();
-    let (asks, _window) = mpsc::channel(8);
-
-    let access = Access::start(asks, &places.log(), &places.socket()).expect("it starts");
-
-    assert!(access.gate.holds_refusals());
-}
-
 #[tokio::test]
 async fn a_second_mimir_does_not_take_the_socket_of_the_first() {
     let places = Places::new();
