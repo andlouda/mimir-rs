@@ -24,10 +24,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// depends on how fast anything is.
 ///
 /// Fails if `State::open_pane` calls `self.host.open…` itself instead of
-/// handing it to `self.starter`: the start is then refused on the core's
-/// task and never reaches the hold. Without that refusal in
-/// `crate::spawn::turn` as well, the core hangs and the question below is
-/// not answered.
+/// handing it to `self.starter`: the hold is then reached on the core's
+/// own task, and the question below is not answered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_that_does_not_come_back_leaves_the_core_answering() {
     // A program nobody else starts, and that is not there: the pane never
@@ -49,8 +47,7 @@ async fn a_start_that_does_not_come_back_leaves_the_core_answering() {
         .unwrap();
     assert!(reached, "the start never left the core's task");
 
-    // The start stands still, with the turn at starting taken. The core
-    // answers all the same.
+    // The start stands still. The core answers all the same.
     let asked = tokio::time::timeout(PATIENCE, core.request(Request::Host {})).await;
     assert!(
         matches!(asked, Ok(Response::Host { .. })),
@@ -77,15 +74,19 @@ async fn a_start_that_does_not_come_back_leaves_the_core_answering() {
 
 /// Before: a core that stood still locked nothing. The time without use, a
 /// suspend and a screen lock were branches of the loop that stood, and the
-/// window heard nothing.
+/// window heard nothing. Now the vault is locked and the window told; and
+/// when the core turns again the window hears that, and the vault opens
+/// with the user's proof as ever (finding WT-M4: not locked for the rest of
+/// the run).
 ///
 /// The core's task is held here until the test lets go. The pace of the
 /// watch is short so that the test is, and long against anything a loaded
 /// machine does to a core that runs: five seconds without a single turn.
 ///
-/// Fails without `self.stalled()` in the watch's `run`
-/// (`crate::vault_watch`), and without `beat.stamp()` being the only thing
-/// the watch needs of the core.
+/// Fails without `self.core_seen(..)` in the watch's `run`
+/// (`crate::vault_watch`), without `beat.stamp()` being the only thing the
+/// watch needs of the core, and if the stall locks for good (the last
+/// lines).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_core_that_hangs_locks_the_vault_and_tells_the_window() {
     let place = tempfile::tempdir().unwrap();
@@ -127,23 +128,22 @@ async fn a_core_that_hangs_locks_the_vault_and_tells_the_window() {
         "whoever still holds the vault finds it locked"
     );
 
-    // The core comes back and answers again; the vault stays locked for
-    // the rest of the run.
+    // The core comes back: the window hears it, and the vault opens again
+    // with the master password.
     drop(release);
+    loop {
+        let event = tokio::time::timeout(PATIENCE, events.recv()).await;
+        let event = event.expect("told in time").expect("told before the end");
+        if event == (Event::CoreRecovered {}) {
+            break;
+        }
+    }
     let again = tokio::time::timeout(
         PATIENCE,
         core.request(Request::UnlockVault { master: master() }),
     )
     .await
     .expect("the core answers again");
-    assert!(
-        matches!(
-            again,
-            Response::Error {
-                code: ErrorCode::Locked,
-                ..
-            }
-        ),
-        "{again:?}"
-    );
+    assert!(!matches!(again, Response::Error { .. }), "{again:?}");
+    assert!(matches!(seals.reading(), Reading::Open(_)));
 }

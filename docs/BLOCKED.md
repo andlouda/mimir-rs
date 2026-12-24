@@ -2819,41 +2819,23 @@ Offen, je eine Zeile:
 - `core_stalled` trennt die KI-Clients nicht und schaltet den Zugang nicht ab (anders als `core_failed`); bei gesperrtem Tresor gibt die Schranke ohnehin weniger.
 
 
-## Ja mit dem Hardware-Schlüssel (w-watch-touch, 25. Dezember 2026; Entscheidung A, Befunde H2 und T2)
+### Nach der Prüfung des Zweigs (w-watch-ime, 25. Dezember 2026; Befunde WT-H3, WT-M4, WT-M5, WT-M10, WT-L11)
 
-Geschrieben ohne `cargo`, ohne `rustc`, ohne `rustfmt`, **ohne einen echten Hardware-Schlüssel**: weder übersetzt noch getestet noch formatiert, und gegen keinen Schlüssel gelaufen.
+Wieder ohne `cargo`, `rustc`, `rustfmt`: **weder übersetzt noch getestet noch formatiert.** Der Zweig `w-watch-touch` ist geteilt: `w-watch-ime` (dieser Abschnitt) und darauf `w-touch-yes` (geparkt).
 
-Gelesen: `ctap-hid-fido2` 3.6.1. Eine Berührung ohne PIN ist möglich (`GetAssertionArgsBuilder::without_pin_and_uv`, `up` bleibt an); die Bibliothek prüft Signaturen selbst (`verifier::verify_assertion`, ES256 und Ed25519) und gibt beim Anlegen den öffentlichen Schlüssel zurück (`Attestation::credential_publickey`). Die Aufgabe wird von der Bibliothek noch einmal mit SHA-256 gehasht, bevor sie zum Schlüssel geht.
+1. **WT-H3, die Klasse:** Durchgegangen ist jeder Weg, auf dem ein Start kein Pane wird, mit der Frage "was geschieht mit etwas, das vorher da war?". (a) Zu spät: jetzt `leave()`, wenn eine Sitzung genannt war. (b) Der Kern wurde inzwischen beendet, oder seine Nachricht ließ sich nicht zustellen: vorher wurde die Sitzung fallen gelassen (was das für tmux heißt, war nirgends festgelegt), jetzt dieselbe Regel. (c) Die Sitzung hat inzwischen ein anderes Pane: war schon `leave()`. (d) Der Start scheitert: Es gibt nichts loszulassen. (e) Die Anfrage wurde aufgegeben (niemand wartet auf die Antwort): Das Pane entsteht trotzdem, wie vor dieser Änderung; nichts wird beendet. (f) In der Reihe wartende Starts, wenn der Kern endet: werden nicht mehr gestartet. Die winzige Lücke aus Punkt 6 oben (Rückkehr genau zwischen Blick und Rückgabe) gibt es nicht mehr: Die Übergabe ist ein Schritt. Punkt 6 oben gilt damit nur noch für Programme ohne Sitzung.
+2. **WT-M4:** Punkt 2 oben ist zurückgenommen. Ein hängender Kern sperrt wie jede andere Sperre; der Tresor lässt sich wieder öffnen, sobald der Kern antwortet. Der Grund von damals trug nicht: Die Wache sperrt bei jedem Stillstand von ihrem eigenen Thread, gleich was der Kern tut. Neu: `core_recovered`. Geänderte Erwartung in zwei Tests dieses Zweigs (`core/stalled_tests.rs`, `vault_watch.rs`): Der Tresor öffnet nach dem Stillstand wieder.
+3. **WT-M5:** Eigenes Ereignis `vault_watch_failed` statt `core_stalled`, weil der Satz ein anderer ist (der Kern arbeitet, nur die Wache nicht). Die Sperre für den Rest des Laufs bleibt hier, weil dann wirklich nichts mehr sperrt.
+4. **WT-M10:** Die Vorschau einer Eingabemethode wird nie als Text gezeichnet und nicht gehalten, nur als immer gleiche Marke. Das ist strenger, als der Prüfer verlangt (er ließe Text zu, wo das Terminal bekanntermaßen Echo hat): Diese Auskunft gibt es in der Host-Schnittstelle nicht, und über SSH und in tmux gäbe es sie auch dann nicht sicher. Preis: Wer mit fcitx5 oder ibus schreibt, sieht den zusammengesetzten Text nur im Fenster der Eingabemethode. Wenn der Eigentümer es anders will: eine Frage "hat das Terminal Echo?" in der Host-Schnittstelle (lokal `tcgetattr` am PTY), und Text nur bei "ja".
+5. **WT-L11:** Der Halt der Tests steht jetzt vor der Sperre fürs Starten; kein anderer Test wartet mehr darauf.
 
-Entscheidungen beim Bau:
+Offen aus der Prüfung, je eine Zeile:
 
-1. **Ein eigener Schlüssel je Hardware-Schlüssel, statt den des Tresors zu benutzen.** Den öffentlichen Teil des Tresor-Schlüssels hat Mimir nie gespeichert, und ohne ihn lässt sich keine Signatur prüfen. `hmac-secret` ohne PIN gäbe immer dieselbe Antwort auf dieselbe Frage: wiederverwendbar. Also eine Signatur über eine frische Aufgabe, geprüft gegen einen hinterlegten öffentlichen Schlüssel.
-2. **Angelegt beim Hinzufügen des Hardware-Schlüssels** (dritte Berührung, dieselbe PIN, die dann schon als richtig bekannt ist), nicht beim Einschalten: So braucht das Einschalten keine PIN und keine neue Eingabe auf der Seite, nur eine Berührung. Preis: Schlüssel von vorher müssen neu hinzugefügt werden. Die Stellvertreter der bestehenden Tests sagen `confirms_by_touch() == false` (Vorgabe des Traits) und werden deshalb kein drittes Mal gefragt.
-3. **Der Kern prüft, die Schranke fragt, das Fenster wählt nur aus.** Die Schranke ruft nach jedem Ja des Fensters den Kern (`ProveYesByKey`); der Kern entscheidet in diesem Moment, ob eine Berührung nötig ist. Das Fenster erfährt mit der Frage, dass der Schlüssel gebraucht wird (`Shown::needs_key`), nur für die Beschriftung.
-4. **Geben wartet, Nehmen nie.** Eine Änderung des Nutzers, die ein Recht gibt, wird erst begonnen, wenn der Schlüssel ja gesagt hat, auf dem Thread der Schranke. Dabei bleibt die Regel "ein späteres Nein gewinnt": Wurde seit dem Klick etwas weggenommen, wird die Änderung verworfen. Das gilt jetzt für jede gebende Änderung, auch bei ausgeschalteter Einstellung (vorher wurde sie beim Klick begonnen und erst das Schreiben verworfen); das Ergebnis ist dasselbe.
-5. **Isolation aufheben fragt das Fenster vorher** (`Workspace::isolate_by_user`), weil die Schranke eine Isolation schon beim Klick aufhebt. Folge: Das Aufheben geschieht einen Moment später als bisher (zwei Schritte abseits des Fensters), auch bei ausgeschalteter Einstellung.
-6. **Bei gesperrtem Tresor ist jedes Ja ein Nein**, wenn die Einstellung an ist (im Fehlerfall sperren). Die Marke daneben ist der einzige Zeuge in dieser Zeit; ihre Grenze steht in der Spezifikation.
-7. **Die Einstellung liegt im Tresor als eines von Mimirs eigenen Geheimnissen** (`OWN_SECRETS`), nicht als Eintrag mit Siegel: Dort ist "Datei fehlt" bereits ein Schaden und kein "aus", und ein Löschvermerk bei gesperrtem Tresor zählt nicht. Sie verlässt den Tresor nicht mit einem Export.
-8. **Ein Ja durch Berührung zählt nur mit seinem Eintrag im Log** (`key_yes_given`), wie jede Änderung am Schutz des Tresors.
-9. **Kein neues Feld im Audit-Eintrag.** Der Zweig `w-gate-focus` soll ein Feld "wie das Ja kam" bringen; am 25. Dezember stand es dort noch nicht (gelesen: `main..w-gate-focus`, vier Commits, keine Änderung an `audit.rs`). Deshalb hier eigene Einträge mit festen Wörtern (`KEY_YES_ACTIONS`). Beim Zusammenführen: In `Gate::ask_user` (`access/key_yes.rs`) ist `proved == Ok(Ok(true))` genau der Fall "durch den Schlüssel"; dort den Wert des neuen Feldes auf "Schlüssel" setzen, sonst auf das, was das Fenster meldet. Die eigenen Einträge können bleiben (sie decken auch Rechte, Isolation und Tresor ab) oder für Rückfragen entfallen.
-10. **Deren Bestätigung für das Aufheben einer Isolation** und `Workspace::isolate_by_user` hier treffen sich an derselben Stelle: Erst ihre sichtbare Frage, dann im Ja-Zweig `isolate_by_user` wie bisher; die Berührung hängt bereits darin.
-
-Geänderte bestehende Tests, mit Grund:
-
-- `mimir-proto/tests/wire_format.rs`: die Liste der Anfragen, die den Tresor verwalten, hat drei mehr (10 → 13) und ihre Namen; derselbe Test hält sie jetzt auch von den Werkzeugen fern.
-- `mimir-ui/tests/access.rs`: `AiState` hat ein Feld mehr (`key_yes`); die Aufzählung ohne `..` nennt es.
-- `vault.two_touches` (Text): drei Berührungen statt zwei.
-
-Offen:
-
-- **Die Marke `yes-by-key` steht nicht auf der Seite "Einstellungen".** Nötig: `PlaceKind::YesByKeyMarker` in `places.rs` (neben `VaultMarker`), `settings_page.rs` (Aufzählung, Reihenfolge, Gruppe, Text), `settings.place_yes_by_key` in beiden Sprachen und die zwei Tests, die alle Orte aufzählen (`tests/kept_places.rs`, `tests/settings_page.rs`). Nicht gebaut, weil es vier Stellen in Dateien anderer Themen sind, die ich nicht ganz gelesen habe. Ohne das ist die Vorgabe "keine Datei, die nicht im Programm auftaucht" für diese eine Datei nicht erfüllt.
-- **"Ein Pane freigeben"**: Ich habe keine eigene Funktion dieses Namens gefunden. Abgedeckt ist, was über `UserChange` ein Recht gibt, und das Aufheben der Isolation. Sitzungen, deren Siegel "nicht isoliert" bestätigt wird (`AiPageEvent::SealConfirmed`), gehen nicht über diesen Weg und brauchen heute keine Berührung.
-- **Bestätigen eines Eintrags ohne Siegel** (`Gate::confirm`), das Hinzufügen und Importieren von Sets und das Wegnehmen-Rückgängig gehen nicht durch `GateWork::change` und brauchen keine Berührung. Sie geben Rechte; sie gehören dazu.
-- **Die Seite "Tresor"** sagt beim Entfernen eines Wegs nicht vorab, dass der Schlüssel blinken wird; die Ablehnung kommt als Antwort.
-- **Beim Schalten auf der Seite "KI"** sagt das Fenster nicht "jetzt berühren" (der Text am Schalter sagt es vorher).
-- **`ForwardX11=no`** (T2c) und Programme, die Eingaben erzeugen, als gefährliches Muster (H2, Punkt 3): nicht in diesem Zweig.
-- **Nie an einem Schlüssel gelaufen:** ob ein YubiKey, SoloKey oder Nitrokey `getAssertion` ohne PIN für einen nicht residenten Schlüssel so beantwortet, wie die Spezifikation von CTAP2 es sagt; ob `credProtect`-Vorgaben einzelner Schlüssel das verhindern; wie lange der Schlüssel auf die Berührung wartet (die Anfrage wartet so lange mit); was die Bibliothek bei zwei eingesteckten Schlüsseln tut.
-- Die Tests der Prüfung benutzen Ed25519 (im Kern vorhanden); ES256, das die meisten Schlüssel benutzen, prüft dieselbe Bibliotheksfunktion, ist aber von keinem Test hier gedeckt (bräuchte `ring` oder `p256` als Test-Abhängigkeit: Sache des Eigentümers).
+- WT-L9: Die Meldung über einen hängenden Start kommt je Pane, nicht einmal für alle.
+- WT-L10: Hinter einem hängenden Start wartet jeder weitere lokale Start bis zu 20 Sekunden, bevor er abgelehnt wird.
+- WT-L12: Ob wirklich kein Start mehr auf der Aufgabe des Kerns liegt, entscheidet der erste volle Testlauf.
+- WT-M4, zweiter Teil: Auf der Aufgabe des Kerns bleiben Zugriffe auf das Laufwerk (`vault.state()`, ein `log.record`); sie sind der Grund für falsche Stillstände und nicht Teil dieser Änderung.
+- WT-L13 bis WT-L15 (Eingabemethode sieht Tasten; Tests erreichen den Handler ohne die Prüfung der Modifikatoren; Escape in einer Compose-Folge): nur mit einem Lauf von Hand zu klären.
 
 ## Eingabemethoden im Terminal-Pane (Befund P5 der Prüfung der Übertragbarkeit; 25. Dezember 2026; geschrieben, nicht gebaut, nicht getestet, nicht formatiert)
 

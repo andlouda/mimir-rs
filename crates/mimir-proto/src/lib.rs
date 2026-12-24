@@ -2848,11 +2848,20 @@ pub enum Event {
     CoreFailed {},
     /// The core's task has taken no turn for so long that it counts as
     /// hanging (`docs/SPEC.md`, "Ein Kern, der hängt"): said by the watch
-    /// over the vault, from a thread of its own, after it locked the vault
-    /// for the rest of the run. The panes are still there, and the core may
-    /// answer again later; the vault stays locked until Mimir is started
-    /// anew. Said once. It carries nothing. Goes to the window only.
+    /// over the vault, from a thread of its own, after it locked the vault.
+    /// The panes are still there. It carries nothing. Goes to the window
+    /// only.
     CoreStalled {},
+    /// The core's task turns again after `CoreStalled`. The vault stays
+    /// locked until the user opens it. It carries nothing. Goes to the
+    /// window only.
+    CoreRecovered {},
+    /// The watch over the vault cannot run (its thread could not be
+    /// started, or failed): nothing would lock the vault by time, at a
+    /// suspend or at a screen lock, so it is locked for the rest of the
+    /// run. Said after that lock. It carries nothing. Goes to the window
+    /// only.
+    VaultWatchFailed {},
     /// A PIN goes to the hardware key right now, for the request that is
     /// at the key: the key blinks and waits to be touched. Said once for
     /// every time, so a request that asks the key twice says it twice. It

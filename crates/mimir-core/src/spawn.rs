@@ -177,8 +177,10 @@ pub(crate) fn start_blocking(
 /// library's `spawn` waits in the parent until the child has called
 /// `exec`, so a child held before that is, seen from Mimir, a call that
 /// does not return; and Mimir has no `unsafe`, so no test can hold a real
-/// child there. The hold stands where that call stands: in
-/// [`crate::pty::Pty::spawn`], with the turn taken.
+/// child there. The hold stands at the head of
+/// [`crate::pty::Pty::spawn`], before the turn is taken: seen from the
+/// caller it is the same call that does not return, and no other test waits
+/// for a turn a test holds.
 #[cfg(test)]
 pub(crate) mod held {
     use std::ffi::{OsStr, OsString};

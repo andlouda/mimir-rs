@@ -2733,6 +2733,24 @@ impl Workspace {
                 cx.emit(WorkspaceEvent::VaultChanged);
                 cx.notify();
             }
+            // The core turns again: the standing notice goes, and what it
+            // said of the vault stays true (locked until the user opens
+            // it), said once as an ordinary notice.
+            Event::CoreRecovered {} => {
+                if self.core_stalled.take().is_some() {
+                    self.notice = Some(t!("notice.core_recovered").into_owned());
+                    cx.emit(WorkspaceEvent::VaultChanged);
+                    cx.notify();
+                }
+            }
+            // Nothing watches the vault any more: it is locked for the rest
+            // of the run, and that stands until Mimir is ended.
+            Event::VaultWatchFailed {} => {
+                self.core_stalled = Some(t!("notice.vault_watch_failed").into_owned());
+                self.forget_what_the_vault_gave(cx);
+                cx.emit(WorkspaceEvent::VaultChanged);
+                cx.notify();
+            }
             Event::PaneOpened {
                 pane,
                 columns,

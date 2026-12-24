@@ -179,9 +179,12 @@ impl Pty {
         // start that does not come back holds neither the core nor, for
         // good, whoever starts the next program (finding R2 of the audit of
         // robustness).
-        let turn = crate::spawn::turn().map_err(|refused| PtyError::Open(refused.into()))?;
+        // A test holds a start here, before the turn: the turn is one for
+        // the whole program, and a test that held it would keep every other
+        // test of the same run from starting anything.
         #[cfg(test)]
         crate::spawn::held::wait(&command.program);
+        let turn = crate::spawn::turn().map_err(|refused| PtyError::Open(refused.into()))?;
         let (pty, pts) = pty_process::open().map_err(PtyError::Open)?;
         pty.resize(size.into()).map_err(PtyError::Open)?;
         // A new terminal erases single bytes; Mimir only speaks UTF-8.

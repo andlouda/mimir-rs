@@ -14,15 +14,32 @@
 //! loop does one thing for it: it counts its turns ([`Beat::stamp`]). The
 //! watch looks at that count at every look; a count that has not moved for
 //! [`Pace::stalled_after`] looks in a row is a core that hangs. Then the
-//! vault is locked for the rest of the run (`Vault::lock_for_good`, reason
-//! `CoreEnded`) and the window is told ([`Event::CoreStalled`]), once.
+//! vault is locked (reason `CoreEnded`) and the window is told
+//! ([`Event::CoreStalled`]); when the count moves again the window is told
+//! that too ([`Event::CoreRecovered`]).
 //!
-//! No clock is compared for that: the watch counts its own looks. A machine
-//! that is suspended, stopped or too loaded to run anything stops the looks
-//! as well as the beats, and is no stall.
+//! A stall locks in the ordinary way, not for the rest of the run (finding
+//! WT-M4 of the review of 25 December 2026): a slow disk or a machine that
+//! swaps can hold the core's task for half a minute without anything being
+//! wrong, and a vault that then stayed shut until a restart would cost every
+//! pane that is not in tmux. Nothing is lost by it: the watch locks at every
+//! stall from its own thread whatever the core does, and opening the vault
+//! again needs the core to answer and the user's proof.
 //!
-//! A watch that cannot be started at all locks the vault for good at once:
-//! a vault nothing watches does not stay open.
+//! No clock is compared for a stall: the watch counts its own looks. A
+//! machine that is suspended or stopped stops the looks as well as the
+//! beats.
+//!
+//! Nothing the watch does waits for a disk: it reads two clocks of the
+//! kernel, asks the vault what it holds in memory, and locks, which wipes
+//! memory and tells listeners that hand their own disk work to other
+//! threads (`LockTeller::locked`). A word for the window that finds its
+//! queue full is kept and tried again at every look, never waited for.
+//!
+//! A watch that cannot run locks the vault for the rest of the run, and
+//! says so ([`Event::VaultWatchFailed`]): one that cannot be started, and
+//! one whose thread panics (a listener of a lock runs on this thread;
+//! finding WT-M5). A vault nothing watches does not stay open.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -118,28 +135,41 @@ pub(crate) fn start(watched: Watched) -> Beat {
         ending: Arc::clone(&ending),
         _stop: stop,
     };
-    // What a watch that cannot start needs for its one act.
-    let unwatched = watch.clone_for_refusal();
+    // What a watch that cannot run needs for its one act: once for a
+    // thread that cannot be started, once for one that fails.
+    let unstarted = watch.clone_for_refusal();
+    let failed = watch.clone_for_refusal();
     let (pace, screen_lock) = (watched.pace, watched.screen_lock);
     let started = std::thread::Builder::new()
         .name("mimir-vault-watch".to_owned())
         .spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .build();
-            match runtime {
-                Ok(runtime) => runtime.block_on(watch.run(
-                    Stall::new(pace.stalled_after),
-                    pace.every,
-                    Looked { turns, ending },
-                    screen_lock,
-                    stopped,
-                )),
-                Err(_) => watch.lock_for_good(),
+            // A panic in here would end the thread and leave a vault that
+            // nothing locks, without a word: caught, and answered as a
+            // watch that cannot run.
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build();
+                match runtime {
+                    Ok(runtime) => {
+                        runtime.block_on(watch.run(
+                            Stall::new(pace.stalled_after),
+                            pace.every,
+                            Looked { turns, ending },
+                            screen_lock,
+                            stopped,
+                        ));
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }));
+            if !matches!(ran, Ok(true)) {
+                failed.unwatched();
             }
         });
     if started.is_err() {
-        unwatched.lock_for_good();
+        unstarted.unwatched();
     }
     beat
 }
@@ -150,13 +180,24 @@ struct Looked {
     ending: Arc<AtomicBool>,
 }
 
+/// What a look at the core's turns says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Core {
+    /// Nothing new: it runs, or it stands as it did at the last look.
+    AsBefore,
+    /// It has stood for as many looks as make a stall: said at that look.
+    Stalled,
+    /// It was stalled and has taken a turn again.
+    Back,
+}
+
 /// Counts the looks at which the core had taken no turn.
 #[derive(Debug)]
 pub(crate) struct Stall {
     after: u32,
     last: Option<u64>,
     still: u32,
-    told: bool,
+    stalled: bool,
 }
 
 impl Stall {
@@ -166,28 +207,36 @@ impl Stall {
             after: after.max(1),
             last: None,
             still: 0,
-            told: false,
+            stalled: false,
         }
     }
 
+    /// Whether the core counts as stalled right now.
+    pub(crate) fn is_stalled(&self) -> bool {
+        self.stalled
+    }
+
     /// One look: `turns` is the count of the core's turns now, `ending`
-    /// whether the core has left its loop by itself. True once, at the
-    /// look that makes the stall.
-    pub(crate) fn look(&mut self, turns: u64, ending: bool) -> bool {
-        if ending || self.told {
-            return false;
+    /// whether the core has left its loop by itself.
+    pub(crate) fn look(&mut self, turns: u64, ending: bool) -> Core {
+        if ending {
+            return Core::AsBefore;
         }
         if self.last == Some(turns) {
             self.still = self.still.saturating_add(1);
         } else {
             self.last = Some(turns);
             self.still = 0;
+            if self.stalled {
+                self.stalled = false;
+                return Core::Back;
+            }
         }
-        if self.still >= self.after {
-            self.told = true;
-            return true;
+        if !self.stalled && self.still >= self.after {
+            self.stalled = true;
+            return Core::Stalled;
         }
-        false
+        Core::AsBefore
     }
 }
 
@@ -215,6 +264,10 @@ struct Watch {
     events: mpsc::Sender<Event>,
     /// The two clocks at the last look, to notice a suspend.
     sleep_watch: SleepWatch,
+    /// Whether the window was told that the core is stalled, and not yet
+    /// that it is back. A word that finds the window's queue full is tried
+    /// again at every look until this says what is true.
+    told_stalled: bool,
 }
 
 impl Watch {
@@ -228,6 +281,7 @@ impl Watch {
             screen_lock_watched: Arc::clone(&self.screen_lock_watched),
             events: self.events.clone(),
             sleep_watch: SleepWatch::default(),
+            told_stalled: false,
         }
     }
 
@@ -252,9 +306,8 @@ impl Watch {
                 _ = look.tick() => {
                     self.look(Instant::now(), crate::vault_lock::boot_time());
                     let turns = core.turns.load(Ordering::Relaxed);
-                    if stall.look(turns, core.ending.load(Ordering::SeqCst)) {
-                        self.stalled();
-                    }
+                    stall.look(turns, core.ending.load(Ordering::SeqCst));
+                    self.core_seen(stall.is_stalled());
                 }
             }
         }
@@ -329,22 +382,49 @@ impl Watch {
         }
     }
 
-    /// The core hangs: the vault is locked for the rest of the run first,
-    /// then the window is told, which says so until Mimir is ended. The
-    /// word never waits: a window that takes nothing is no reason to keep
-    /// this thread from its next look.
-    fn stalled(&self) {
-        self.lock_for_good();
-        let _ = self.events.try_send(Event::CoreStalled {});
+    /// Takes whether the core counts as stalled at this look. A stall
+    /// locks the vault, in the ordinary way, before the window hears of it;
+    /// for as long as it lasts every look locks again whatever is open (an
+    /// opening that was under way when the core stopped turning). The
+    /// window is told when that changes, and a word its queue did not take
+    /// is tried again at the next look, never waited for.
+    fn core_seen(&mut self, stalled: bool) {
+        if stalled {
+            self.lock_if_open(VaultLockReason::CoreEnded);
+        }
+        if stalled != self.told_stalled {
+            let word = if stalled {
+                Event::CoreStalled {}
+            } else {
+                Event::CoreRecovered {}
+            };
+            if self.events.try_send(word).is_ok() {
+                self.told_stalled = stalled;
+            }
+        }
+    }
+
+    /// The one act of a watch that cannot run: the vault is locked for the
+    /// rest of the run, then the window is told. A listener of the lock
+    /// that panics (it may be what ended the watch) does not keep the word
+    /// from the window; the key is out of memory before any listener runs
+    /// (`Vault::lock`).
+    fn unwatched(&self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.lock_for_good()));
+        let _ = self.events.try_send(Event::VaultWatchFailed {});
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secrets::{Secret, SecretError};
+    use crate::secrets::{HeldCopy, Secret, SecretError};
 
     const MASTER: &str = "not-a-real-master-password";
+
+    fn master() -> Secret {
+        Secret::new(MASTER.as_bytes().to_vec())
+    }
 
     fn watch_of(vault: &Arc<Vault>, events: mpsc::Sender<Event>) -> Watch {
         Watch {
@@ -354,38 +434,44 @@ mod tests {
             screen_lock_watched: Arc::new(AtomicBool::new(false)),
             events,
             sleep_watch: SleepWatch::default(),
+            told_stalled: false,
         }
     }
 
     fn open_vault(place: &std::path::Path) -> Arc<Vault> {
         let vault = Arc::new(Vault::open(&place.join("vault")));
-        vault
-            .set_up(&Secret::new(MASTER.as_bytes().to_vec()))
-            .unwrap();
+        vault.set_up(&master()).unwrap();
         assert!(vault.is_open());
         vault
     }
 
     /// A count that moves is a core that runs, however often it is looked
     /// at; one that stands for as many looks as the pace says is a stall,
-    /// said once. Fails if `Stall::look` compares nothing (`self.last ==
-    /// Some(turns)` turned into `false`), and if `told` is not kept.
+    /// said at that look and not again; a turn after it is said as well,
+    /// and the next stall is found anew. Fails if `Stall::look` compares
+    /// nothing (`self.last == Some(turns)` turned into `false`), and if a
+    /// stall is not remembered (`self.stalled`).
     #[test]
-    fn a_core_whose_turns_stand_still_is_stalled_after_the_looks_of_the_pace() {
+    fn a_core_whose_turns_stand_still_is_stalled_until_it_turns_again() {
         let mut stall = Stall::new(3);
-        // Runs: every look sees another count.
         for turns in 0..100 {
-            assert!(!stall.look(turns, false));
+            assert_eq!(stall.look(turns, false), Core::AsBefore);
         }
         // Stands: the first look after the last turn only notes it.
-        assert!(!stall.look(100, false));
-        assert!(!stall.look(100, false));
-        assert!(!stall.look(100, false));
-        assert!(stall.look(100, false), "the third look without a turn");
-        // Said once, also if the core comes back.
-        assert!(!stall.look(100, false));
-        assert!(!stall.look(101, false));
-        assert!(!stall.look(101, false));
+        assert_eq!(stall.look(100, false), Core::AsBefore);
+        assert_eq!(stall.look(100, false), Core::AsBefore);
+        assert_eq!(stall.look(100, false), Core::AsBefore);
+        assert_eq!(stall.look(100, false), Core::Stalled);
+        assert!(stall.is_stalled());
+        assert_eq!(stall.look(100, false), Core::AsBefore);
+        assert!(stall.is_stalled());
+        // It turns again.
+        assert_eq!(stall.look(101, false), Core::Back);
+        assert!(!stall.is_stalled());
+        // And stands again: found again.
+        assert_eq!(stall.look(101, false), Core::AsBefore);
+        assert_eq!(stall.look(101, false), Core::AsBefore);
+        assert_eq!(stall.look(101, false), Core::Stalled);
     }
 
     /// One turn between the looks starts the count anew: a slow core is no
@@ -395,39 +481,87 @@ mod tests {
     fn a_turn_between_the_looks_starts_the_count_anew() {
         let mut stall = Stall::new(3);
         for round in 0..50_u64 {
-            assert!(!stall.look(round, false));
-            assert!(!stall.look(round, false));
-            assert!(!stall.look(round, false));
+            assert_eq!(stall.look(round, false), Core::AsBefore);
+            assert_eq!(stall.look(round, false), Core::AsBefore);
+            assert_eq!(stall.look(round, false), Core::AsBefore);
         }
     }
 
     /// A core that left its loop by itself takes no turn and is not
-    /// stalled. Fails without `ending ||` in `Stall::look`.
+    /// stalled. Fails without the look at `ending` in `Stall::look`.
     #[test]
     fn a_core_that_ends_by_itself_is_not_stalled() {
         let mut stall = Stall::new(1);
-        assert!(!stall.look(7, false));
+        assert_eq!(stall.look(7, false), Core::AsBefore);
         for _ in 0..10 {
-            assert!(!stall.look(7, true));
+            assert_eq!(stall.look(7, true), Core::AsBefore);
         }
     }
 
-    /// What follows a stall: the vault is locked for the rest of the run
-    /// before the window hears of it. Fails without `self.lock_for_good()`
-    /// in `Watch::stalled`, and without the event there.
+    /// Finding WT-M4: a stall locked the vault for the rest of the run,
+    /// also a false one on a slow disk. Now it locks in the ordinary way,
+    /// before the window hears of it, and the vault opens again with the
+    /// user's proof; the window hears when the core is back. Fails if
+    /// `core_seen` calls `lock_for_good`, and without the lock there.
     #[test]
-    fn a_stall_locks_the_vault_for_good_and_tells_the_window() {
+    fn a_stall_locks_the_vault_and_it_opens_again_with_the_users_proof() {
         let place = tempfile::tempdir().unwrap();
         let vault = open_vault(place.path());
         let (events, mut told) = mpsc::channel(4);
-        let watch = watch_of(&vault, events);
+        let mut watch = watch_of(&vault, events);
 
-        watch.stalled();
-
+        watch.core_seen(true);
         assert!(!vault.is_open());
         assert!(matches!(told.try_recv(), Ok(Event::CoreStalled {})));
-        let master = Secret::new(MASTER.as_bytes().to_vec());
-        assert!(matches!(vault.unlock(&master), Err(SecretError::Locked)));
+        // Said once for one stall.
+        watch.core_seen(true);
+        assert!(told.try_recv().is_err());
+
+        // The core turns again: said, and the vault opens as ever.
+        watch.core_seen(false);
+        assert!(matches!(told.try_recv(), Ok(Event::CoreRecovered {})));
+        vault.unlock(&master()).unwrap();
+        assert!(vault.is_open());
+
+        // While a stall lasts, what was opened meanwhile is locked at the
+        // next look.
+        watch.core_seen(true);
+        vault.unlock(&master()).unwrap();
+        watch.core_seen(true);
+        assert!(!vault.is_open());
+    }
+
+    /// The word of a stall is not lost in a full queue: it is tried again
+    /// at every look, and the window always ends up knowing what is true.
+    /// Fails if `core_seen` counts a word as told that the queue did not
+    /// take (`self.told_stalled = stalled` outside the `is_ok()`).
+    #[test]
+    fn the_word_of_a_stall_waits_for_room_in_the_windows_queue() {
+        let place = tempfile::tempdir().unwrap();
+        let vault = open_vault(place.path());
+        let (events, mut told) = mpsc::channel(1);
+        events.try_send(Event::KeyWaits {}).unwrap();
+        let mut watch = watch_of(&vault, events);
+
+        watch.core_seen(true);
+        watch.core_seen(true);
+        assert!(matches!(told.try_recv(), Ok(Event::KeyWaits {})));
+        assert!(told.try_recv().is_err(), "nothing was waited for");
+        // Room now: the next look brings the word.
+        watch.core_seen(true);
+        assert!(matches!(told.try_recv(), Ok(Event::CoreStalled {})));
+
+        // Back, stalled and back again while the queue is full: the window
+        // knows of a stall, so it hears that the core is back.
+        watch.events.try_send(Event::KeyWaits {}).unwrap();
+        watch.core_seen(false);
+        watch.core_seen(true);
+        watch.core_seen(false);
+        assert!(matches!(told.try_recv(), Ok(Event::KeyWaits {})));
+        watch.core_seen(false);
+        assert!(matches!(told.try_recv(), Ok(Event::CoreRecovered {})));
+        watch.core_seen(false);
+        assert!(told.try_recv().is_err());
     }
 
     /// A screen lock and a suspend lock the open vault from this thread's
@@ -439,12 +573,11 @@ mod tests {
         let vault = open_vault(place.path());
         let (events, _told) = mpsc::channel(4);
         let mut watch = watch_of(&vault, events);
-        let master = Secret::new(MASTER.as_bytes().to_vec());
 
         watch.screen_seen(Seen::ScreenLocked);
         assert!(!vault.is_open());
 
-        vault.unlock(&master).unwrap();
+        vault.unlock(&master()).unwrap();
         watch.screen_seen(Seen::Sleeping(None));
         assert!(!vault.is_open());
 
@@ -471,33 +604,86 @@ mod tests {
         assert!(!vault.is_open());
     }
 
-    /// The thread itself: a core that takes no turn is found, and the
-    /// watch ends when the core's end of it is dropped. The pace is short
-    /// only so that the test is; nothing else runs that could be late.
-    /// Fails if `run` does not call `stalled`.
-    #[test]
-    fn the_thread_finds_a_core_that_takes_no_turn_and_ends_with_the_beat() {
-        let place = tempfile::tempdir().unwrap();
-        let vault = open_vault(place.path());
-        let (events, mut told) = mpsc::channel(4);
+    fn started(
+        vault: &Arc<Vault>,
+        seen: Option<mpsc::Receiver<Seen>>,
+        stalled_after: u32,
+    ) -> (Beat, mpsc::Receiver<Event>) {
+        let (events, told) = mpsc::channel(4);
         let beat = start(Watched {
-            vault: Some(Arc::clone(&vault)),
+            vault: Some(Arc::clone(vault)),
             teller: None,
             auto_lock: Arc::new(Mutex::new(AutoLockSetting::default())),
-            screen_lock: None,
+            screen_lock: seen,
             screen_lock_watched: Arc::new(AtomicBool::new(false)),
             events,
             pace: Pace {
                 every: Duration::from_millis(5),
-                stalled_after: 2,
+                stalled_after,
             },
         });
+        (beat, told)
+    }
+
+    /// The thread itself: a core that takes no turn is found, and the
+    /// watch ends when the core's end of it is dropped. The pace is short
+    /// only so that the test is; nothing else runs that could be late.
+    /// Fails if `run` does not hand its look to `core_seen`.
+    #[test]
+    fn the_thread_finds_a_core_that_takes_no_turn_and_ends_with_the_beat() {
+        let place = tempfile::tempdir().unwrap();
+        let vault = open_vault(place.path());
         // No stamp: the core "hangs" from the start.
+        let (beat, mut told) = started(&vault, None, 2);
         let event = told.blocking_recv();
         assert!(matches!(event, Some(Event::CoreStalled {})), "{event:?}");
         assert!(!vault.is_open());
         // The watch holds the only other sender: its end closes the queue.
         drop(beat);
         assert!(told.blocking_recv().is_none());
+    }
+
+    /// Something that ends with a lock of the vault and panics there.
+    struct Panics;
+
+    impl HeldCopy for Panics {
+        fn end(&self) {
+            panic!("a listener of a lock fails, for a test");
+        }
+    }
+
+    /// Finding WT-M5: a panic on the watch's thread (a listener of a lock
+    /// runs there) ended the thread without a word, and nothing locked the
+    /// vault for the rest of the run. Now the vault is locked for good and
+    /// the window is told. Fails without the `catch_unwind` in `start`.
+    #[test]
+    fn a_watch_whose_thread_panics_locks_the_vault_for_good_and_says_so() {
+        let place = tempfile::tempdir().unwrap();
+        let vault = open_vault(place.path());
+        let listener: Arc<dyn HeldCopy> = Arc::new(Panics);
+        vault.tell_on_lock(Arc::downgrade(&listener));
+        let (seen, sees) = mpsc::channel(1);
+        // No stall in this test: the one lock is the screen's.
+        let (beat, mut told) = started(&vault, Some(sees), u32::MAX);
+
+        // The screen is locked: the watch locks, and the listener panics
+        // on the watch's thread.
+        seen.blocking_send(Seen::ScreenLocked).unwrap();
+
+        let mut events = Vec::new();
+        while let Some(event) = told.blocking_recv() {
+            let failed = event == Event::VaultWatchFailed {};
+            events.push(event);
+            if failed {
+                break;
+            }
+        }
+        assert!(
+            events.contains(&Event::VaultWatchFailed {}),
+            "the watch died without a word: {events:?}"
+        );
+        assert!(!vault.is_open());
+        assert!(matches!(vault.unlock(&master()), Err(SecretError::Locked)));
+        drop(beat);
     }
 }

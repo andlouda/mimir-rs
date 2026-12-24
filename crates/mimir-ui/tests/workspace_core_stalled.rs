@@ -1,6 +1,6 @@
 //! What the window does when the core hangs (`Event::CoreStalled`;
-//! `docs/SPEC.md`, "Ein Kern, der hängt"): it says so for good and holds
-//! nothing of the vault.
+//! `docs/SPEC.md`, "Ein Kern, der hängt"): it says so for as long as that
+//! lasts and holds nothing of the vault.
 //!
 //! The fake core and the helpers are shared with the other
 //! `workspace_*.rs` programs; not every program uses every one of them.
@@ -63,4 +63,46 @@ fn a_window_whose_core_hangs_holds_nothing_of_the_vault(cx: &mut TestAppContext)
         holders(&mut setup),
         [("clipboard", false), ("vault", false), ("ssh", false)]
     );
+}
+
+/// Finding WT-M4 of the review of 25 December 2026: when the core turns
+/// again the standing notice goes, and the window says once that the vault
+/// was locked meanwhile. Fails without the handler of
+/// `Event::CoreRecovered`.
+#[gpui::test]
+fn when_the_core_turns_again_the_standing_notice_goes(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.event(Event::CoreStalled {});
+    setup.event(Event::CoreRecovered {});
+
+    let said = notice_of(&mut setup).expect("the window says what happened");
+    assert_eq!(said, mimir_ui::text("notice.core_recovered", "en"));
+    // That one is an ordinary notice: a click takes it away.
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.dismiss_notice(cx);
+    });
+    assert_ne!(
+        notice_of(&mut setup),
+        Some(mimir_ui::text("notice.core_recovered", "en"))
+    );
+    // A word that the core is back without a stall before it says nothing.
+    setup.event(Event::CoreRecovered {});
+    assert_ne!(
+        notice_of(&mut setup),
+        Some(mimir_ui::text("notice.core_recovered", "en"))
+    );
+}
+
+/// Finding WT-M5: a watch that cannot run is said for the rest of the run,
+/// and the window holds nothing of the vault. Fails without the handler of
+/// `Event::VaultWatchFailed`.
+#[gpui::test]
+fn a_watch_that_cannot_run_is_said_and_cannot_be_clicked_away(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.event(Event::VaultWatchFailed {});
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.dismiss_notice(cx);
+    });
+    let said = notice_of(&mut setup).expect("the window still says it");
+    assert_eq!(said, mimir_ui::text("notice.vault_watch_failed", "en"));
 }
