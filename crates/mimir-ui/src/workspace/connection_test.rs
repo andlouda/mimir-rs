@@ -122,9 +122,10 @@ impl Workspace {
                     Response::ConnectionStands {} => {
                         this.note = Some(t!("ssh_test.stands", profile = label).into_owned());
                     }
-                    Response::Error { message, .. } => {
+                    Response::Error { code, message } => {
+                        let reason = crate::refusal::reason(code, &message);
                         this.notice =
-                            Some(t!("ssh_test.not_started", reason = message).into_owned());
+                            Some(t!("ssh_test.not_started", reason = reason).into_owned());
                     }
                     _ => {}
                 }

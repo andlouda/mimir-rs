@@ -2336,8 +2336,9 @@ impl Workspace {
                         this.uploads.remove(&pane);
                     }
                 }
-                if let Response::Error { message, .. } = response {
-                    this.notice = Some(t!("notice.upload_failed", reason = message).into_owned());
+                if let Response::Error { code, message } = response {
+                    let reason = crate::refusal::reason(code, &message);
+                    this.notice = Some(t!("notice.upload_failed", reason = reason).into_owned());
                 }
                 this.update_sidebar(cx);
                 cx.notify();
@@ -4701,7 +4702,7 @@ impl Workspace {
                         }
                         this.update_sidebar(cx);
                     }
-                    Response::Error { message, .. } => {
+                    Response::Error { code, message } => {
                         if let Some(asked) = asked {
                             // The client hears that there is no pane; the
                             // gate makes one plain line of the reason.
@@ -4710,7 +4711,8 @@ impl Workspace {
                                 message: message.clone(),
                             }));
                         }
-                        this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
+                        let reason = crate::refusal::reason(code, &message);
+                        this.notice = Some(t!("notice.open_failed", reason = reason).into_owned());
                     }
                     _ => {}
                 }
@@ -6536,9 +6538,10 @@ impl Workspace {
                                     pane.view.update(cx, |view, cx| view.ask_to_paste(text, cx));
                                 }
                             }
-                            Response::Error { message, .. } => {
+                            Response::Error { code, message } => {
+                                let reason = crate::refusal::reason(code, &message);
                                 this.notice =
-                                    Some(t!("notice.paste_failed", reason = message).into_owned());
+                                    Some(t!("notice.paste_failed", reason = reason).into_owned());
                                 cx.notify();
                             }
                             _ => {}

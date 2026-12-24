@@ -394,8 +394,9 @@ impl Workspace {
                     {
                         state.plan = Some(*plan);
                     }
-                    Response::Error { message, .. } => {
-                        state.outcome = Some(HostOutcome::Failed(message));
+                    Response::Error { code, message } => {
+                        let reason = crate::refusal::reason(code, &message);
+                        state.outcome = Some(HostOutcome::Failed(reason));
                     }
                     _ => state.outcome = Some(HostOutcome::Failed(String::new())),
                 }
@@ -434,7 +435,9 @@ impl Workspace {
                 state.busy = state.busy.saturating_sub(1);
                 state.outcome = Some(match response {
                     Response::Done => HostOutcome::Applied(change),
-                    Response::Error { message, .. } => HostOutcome::Failed(message),
+                    Response::Error { code, message } => {
+                        HostOutcome::Failed(crate::refusal::reason(code, &message))
+                    }
                     _ => HostOutcome::Failed(String::new()),
                 });
                 // The switch of the profile changed, and the file: both are

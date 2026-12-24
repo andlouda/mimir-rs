@@ -166,9 +166,9 @@ impl Workspace {
             let response = response.await;
             let _ = this.update(cx, |this, cx| {
                 match response {
-                    Response::Error { message, .. } => {
-                        this.notice =
-                            Some(t!("notice.paste_failed", reason = message).into_owned());
+                    Response::Error { code, message } => {
+                        let reason = crate::refusal::reason(code, &message);
+                        this.notice = Some(t!("notice.paste_failed", reason = reason).into_owned());
                     }
                     _ => {
                         this.note = Some(t!("ssh_keys.typed_into", pane = pane.0).into_owned());
@@ -300,8 +300,9 @@ impl Workspace {
                     Response::SshKeyMade { key } => {
                         this.note = Some(t!("ssh_keys.made", name = key.name).into_owned());
                     }
-                    Response::Error { message, .. } => {
-                        this.notice = Some(t!("ssh_keys.not_made", reason = message).into_owned());
+                    Response::Error { code, message } => {
+                        let reason = crate::refusal::reason(code, &message);
+                        this.notice = Some(t!("ssh_keys.not_made", reason = reason).into_owned());
                     }
                     _ => {}
                 }
@@ -355,8 +356,9 @@ impl Workspace {
                         // Its header and its row say what runs in it.
                         this.update_sidebar(cx);
                     }
-                    Response::Error { message, .. } => {
-                        this.notice = Some(t!("ssh_keys.not_made", reason = message).into_owned());
+                    Response::Error { code, message } => {
+                        let reason = crate::refusal::reason(code, &message);
+                        this.notice = Some(t!("ssh_keys.not_made", reason = reason).into_owned());
                     }
                     _ => {}
                 }
@@ -455,9 +457,10 @@ impl Workspace {
             let response = response.await;
             let _ = this.update(cx, |this, cx| {
                 match response {
-                    Response::Error { message, .. } => {
+                    Response::Error { code, message } => {
+                        let reason = crate::refusal::reason(code, &message);
                         this.notice =
-                            Some(t!("ssh_keys.not_deleted", reason = message).into_owned());
+                            Some(t!("ssh_keys.not_deleted", reason = reason).into_owned());
                     }
                     _ => this.note = Some(t!("ssh_keys.deleted").into_owned()),
                 }
