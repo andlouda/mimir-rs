@@ -66,12 +66,11 @@ pub(super) enum Step<T> {
 impl Past {
     /// Whether the wish with this number, which the core has just refused
     /// for good, goes on to one more pane: the user typed into its pane on
-    /// a host while it stood, it is the user's own, and it is not such a
-    /// further try itself.
+    /// a host while it stood, and it is not such a further try itself.
     pub(super) fn goes_on_after_text(&self, pane: PaneId, number: u64) -> bool {
-        self.typing.get(&pane).is_some_and(|wish| {
-            wish.number == number && wish.typed && !wish.by_client && !wish.second
-        })
+        self.typing
+            .get(&pane)
+            .is_some_and(|wish| wish.number == number && wish.typed && !wish.second)
     }
 }
 

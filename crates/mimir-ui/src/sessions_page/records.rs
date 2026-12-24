@@ -3,11 +3,13 @@
 //! a click on "Resume" carries beyond the name of the session.
 //!
 //! The records document. They hold nothing from a pane, the section has no
-//! action, and it is shown with a locked vault like everything else that
-//! Mimir keeps: what is stored stands in the program.
+//! action and decides nothing, and it needs no vault: what is stored
+//! stands in the program. Whether the pane of a resumed session begins
+//! isolated is the core's word ([`PastSession::resume_isolated`]), which
+//! it takes from these records and the listing; the page only shows it.
 
 use gpui::{div, prelude::*, rgb, AnyElement, Context, Div};
-use mimir_proto::PaneId;
+use mimir_proto::{IsolatedBy, IsolationEnd, PaneId, PastSession};
 use rust_i18n::t;
 
 use super::{block, changed_text, SessionsPage, PANE_COLUMN, PROSE_WIDTH};
@@ -25,12 +27,16 @@ pub struct RecordLine {
     pub machine: Option<String>,
     /// Milliseconds since the Unix epoch, by the clock of this machine.
     pub since_ms: u64,
-    /// `None` while the pane still runs isolated.
+    /// `None` while the pane still runs isolated, and where an earlier
+    /// run ended without saying.
     pub until_ms: Option<u64>,
-    /// When a mark that rests on the record was lifted last.
-    pub lifted_ms: Option<u64>,
-    /// Whether the seal of the entry holds.
-    pub sealed: bool,
+    /// Whether the window shows the pane right now: an entry without an
+    /// end whose pane is not open has an end nobody wrote down.
+    pub open: bool,
+    /// How the isolation began.
+    pub by: IsolatedBy,
+    /// How it ended, where that is known.
+    pub ended: Option<IsolationEnd>,
 }
 
 /// What the core said of the panes that run or ran isolated.
@@ -44,6 +50,10 @@ pub enum Records {
         lines: Vec<RecordLine>,
         more: bool,
         now_ms: u64,
+        /// Whether the place of the records can be read and written. If
+        /// not, no pane that is isolated now is being recorded, and every
+        /// session is resumed isolated: the section says so first.
+        usable: bool,
     },
     /// The core refused, in its words.
     Refused(String),
@@ -62,29 +72,34 @@ impl SessionsPage {
         &self.records
     }
 
+    /// Whether the core said that the records cannot be kept right now.
+    /// Unknown (not answered, refused) is not "cannot": the core's word on
+    /// each session covers that.
+    pub fn records_unusable(&self) -> bool {
+        matches!(self.records, Records::Answered { usable: false, .. })
+    }
+
     /// What resuming this session carries beside its name, as its row
     /// showed it: the line the user read (none where the row showed none
     /// and the page asked first), and whether its pane is to begin
-    /// isolated: the session ran isolated, or Mimir cannot tell right now
-    /// which did. A session that is not on the page (the list changed under
-    /// the click) has no line and begins isolated: nothing is assumed.
+    /// isolated, which is the core's word on the session and nothing the
+    /// page works out. A session that is not on the page (the list changed
+    /// under the click) has no line and begins isolated: nothing is
+    /// assumed.
     pub fn resume_terms(&self, project: &str, session: &str) -> (Option<String>, bool) {
-        let unknown = self.marks_unknown();
         self.sessions()
             .iter()
             .find(|listed| listed.project == project && listed.session == session)
             .map_or((None, true), |listed| {
                 let line = listed.resume_line.as_ref().map(|line| line.as_str().to_owned());
-                (line, listed.ran_isolated || unknown)
+                (line, listed.resume_isolated)
             })
     }
 
     /// Whether resuming the session in this row opens its pane isolated.
     pub(super) fn opens_isolated(&self, row: usize) -> bool {
-        let unknown = self.marks_unknown();
-        self.sessions()
-            .get(row)
-            .is_some_and(|session| session.pane.is_none() && (session.ran_isolated || unknown))
+        let isolated = |session: &PastSession| session.pane.is_none() && session.resume_isolated;
+        self.sessions().get(row).is_some_and(isolated)
     }
 
     /// The section: its name on a line, then one line for each record, or
@@ -109,7 +124,25 @@ impl SessionsPage {
                 let words = t!("sessions.records_refused", reason = as_data(&reason)).into_owned();
                 return self.push(blocks, said("sessions-records-refused", words));
             }
-            Records::Answered { lines, more, now_ms } => (lines, more, now_ms),
+            Records::Answered {
+                lines,
+                more,
+                now_ms,
+                usable,
+            } => {
+                // First, and in the colour of text: nothing is being
+                // recorded, and what follows from that.
+                if !usable {
+                    let unusable = block().mt(m(PAD_SMALL)).child(
+                        page::note(t!("sessions.records_unusable").into_owned())
+                            .max_w(m(PROSE_WIDTH))
+                            .text_color(rgb(TEXT))
+                            .debug_selector(|| "sessions-records-unusable".into()),
+                    );
+                    self.push(blocks, unusable);
+                }
+                (lines, more, now_ms)
+            }
         };
         if lines.is_empty() {
             let none = said("sessions-records-none", t!("sessions.records_none").into_owned());
@@ -145,7 +178,9 @@ impl SessionsPage {
                 since = since,
                 until = changed_text(until, now_ms)
             ),
-            None => t!("sessions.record_runs", since = since),
+            None if line.open => t!("sessions.record_runs", since = since),
+            // No end was written down, and the pane is not there any more.
+            None => t!("sessions.record_end_unknown", since = since),
         };
         let first = div()
             .w_full()
@@ -159,20 +194,38 @@ impl SessionsPage {
                     .truncate()
                     .child(format!("{machine}  {when}")),
             );
-        let lifted = line.lifted_ms.map(|lifted| {
-            t!("sessions.record_lifted", when = changed_text(lifted, now_ms)).into_owned()
-        });
-        let unsealed = (!line.sealed).then(|| t!("sessions.record_unsealed").into_owned());
-        let below: Vec<String> = lifted.into_iter().chain(unsealed).collect();
+        let how = how_text(line.by, line.ended);
         block()
             .debug_selector(move || format!("sessions-record-{place}"))
             .mt(m(PAD_SMALL))
             .child(first)
-            .children((!below.is_empty()).then(|| {
+            .child(
                 div()
+                    .debug_selector(move || format!("sessions-record-how-{place}"))
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
                     .pl(m(PANE_COLUMN + PAD))
                     .text_color(rgb(TEXT_FAINT))
-                    .child(below.join("  "))
-            }))
+                    .child(how),
+            )
+    }
+}
+
+/// How the isolation of a pane began and, where that is known, how it
+/// ended, in Mimir's words. The one place that reads these two fields of a
+/// record.
+fn how_text(by: IsolatedBy, ended: Option<IsolationEnd>) -> String {
+    let began = match by {
+        IsolatedBy::User => t!("sessions.record_by_user"),
+        IsolatedBy::Began => t!("sessions.record_by_began"),
+    };
+    let ended = ended.map(|ended| match ended {
+        IsolationEnd::Lifted => t!("sessions.record_ended_lifted"),
+        IsolationEnd::PaneGone => t!("sessions.record_ended_gone"),
+    });
+    match ended {
+        Some(ended) => format!("{began}; {ended}"),
+        None => began.into_owned(),
     }
 }

@@ -27,7 +27,12 @@
 //! to choose from, then the sessions, the newest first. A session is two
 //! lines that belong together: when it was changed last, the pane that
 //! shows it, and where it ran, with "Resume" at the end of the line; under
-//! it, quieter, the last thing the user typed there. The lines are cut at
+//! it, quieter, the last thing the user typed there, and the line that
+//! "Resume" will run. Where the core says that the pane of a session must
+//! begin isolated ([`mimir_proto::PastSession::resume_isolated`]), the
+//! action reads "Resume, isolated" and a line says why; the page decides
+//! nothing about that. Below the sessions stand the panes that run or ran
+//! isolated, as documentation. The lines are cut at
 //! the edge, never wrapped apart, so the page reads the same in a narrow
 //! window and in a wide one. The notes stand in the rail beside the list
 //! where the window is wide ([`page::is_wide`]), else under it.
@@ -122,8 +127,6 @@ enum Stop {
     Machine(usize),
     /// "Resume" at the session in this row.
     Row(usize),
-    /// "Lift the mark" at the session in this row.
-    Lift(usize),
     /// "Go to the pane" at the running session in this row.
     Running(usize),
     /// The two answers to what the page asks.
@@ -137,7 +140,6 @@ enum Act {
     Again,
     Choose(usize),
     Resume(usize),
-    Lift(usize),
     GoTo(usize),
     /// The user's yes and no to what the page asks.
     Confirm,
@@ -156,8 +158,6 @@ pub struct SessionsPage {
     records: Records,
     /// What the page asks the user right now, under the row it is about.
     asked: Option<Asked>,
-    /// Why the core did not lift a mark, in its words.
-    lift_refused: Option<String>,
     handles: HashMap<Stop, FocusHandle>,
     order: Vec<Stop>,
     place: HashMap<Stop, usize>,
@@ -187,7 +187,6 @@ impl SessionsPage {
             running: Vec::new(),
             records: Records::Asking,
             asked: None,
-            lift_refused: None,
             handles: HashMap::new(),
             order: Vec::new(),
             place: HashMap::new(),
@@ -245,7 +244,6 @@ impl SessionsPage {
         self.listing = listing;
         // The rows are others now: a question about one of them is over.
         self.asked = None;
-        self.lift_refused = None;
         cx.notify();
     }
 
@@ -286,24 +284,6 @@ impl SessionsPage {
     /// What the page asks the user right now.
     pub fn asked(&self) -> Option<Asked> {
         self.asked
-    }
-
-    /// The core did not lift a mark, for this reason. Shown until the list
-    /// is read again.
-    pub fn set_lift_refused(&mut self, reason: String, cx: &mut Context<Self>) {
-        self.lift_refused = Some(reason);
-        cx.notify();
-    }
-
-    /// Whether the core could not tell which sessions ran isolated.
-    pub fn marks_unknown(&self) -> bool {
-        matches!(
-            self.listing,
-            Listing::Answered {
-                marks_unknown: true,
-                ..
-            }
-        )
     }
 
     /// The sessions the page shows, in their order.
@@ -402,7 +382,7 @@ impl SessionsPage {
             return;
         };
         let at = match self.focused_stop(window) {
-            Some(Stop::Row(row) | Stop::Lift(row)) => rows.iter().position(|shown| *shown == row),
+            Some(Stop::Row(row)) => rows.iter().position(|shown| *shown == row),
             _ => None,
         };
         let row = match at {
@@ -469,30 +449,14 @@ impl SessionsPage {
                     cx.emit(SessionsPageEvent::PaneRequested(running.pane));
                 }
             }
-            Act::Lift(row) => {
-                if self.may_lift(row) {
-                    self.ask(Asked::Lift(row), window, cx);
+            Act::Confirm => {
+                if let Some(Asked::Resume(row)) = self.asked.take() {
+                    self.emit_resume(row, cx);
                 }
-                return;
             }
-            Act::Confirm => match self.asked.take() {
-                Some(Asked::Resume(row)) => self.emit_resume(row, cx),
-                Some(Asked::Lift(row)) if self.may_lift(row) => {
-                    let session = &self.sessions()[row];
-                    let wish = SessionsPageEvent::LiftRequested {
-                        profile: self.machine().profile.clone(),
-                        project: session.project.clone(),
-                        session: session.session.clone(),
-                    };
-                    cx.emit(wish);
-                    self.focus_stop(Stop::Row(row), window, cx);
-                }
-                _ => {}
-            },
             Act::Cancel => {
-                let row = match self.asked.take() {
-                    Some(Asked::Resume(row) | Asked::Lift(row)) => row,
-                    None => return,
+                let Some(Asked::Resume(row)) = self.asked.take() else {
+                    return;
                 };
                 self.focus_stop(Stop::Row(row), window, cx);
             }
@@ -505,14 +469,6 @@ impl SessionsPage {
     fn ask(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
         self.asked = Some(asked);
         self.focus_stop(Stop::No, window, cx);
-    }
-
-    /// Whether the mark of the session in this row can be lifted here: it
-    /// has one, and no pane shows the session.
-    fn may_lift(&self, row: usize) -> bool {
-        self.sessions()
-            .get(row)
-            .is_some_and(|session| session.ran_isolated && session.pane.is_none())
     }
 
     fn emit_resume(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -672,7 +628,7 @@ impl Render for SessionsPage {
         self.word_blocks(&mut blocks);
         self.session_blocks(&mut blocks, window, cx);
         self.record_blocks(&mut blocks);
-        let notes = Self::notes(self.marks_unknown());
+        let notes = Self::notes();
         let rail = if page::is_wide(window) {
             Some(self.rail(notes))
         } else {

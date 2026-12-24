@@ -4,7 +4,7 @@
 //! state, the keyboard and the order of the stops; these only build.
 
 use gpui::{div, prelude::*, rgb, AnyElement, Context, Div, FontWeight, Stateful, Window};
-use mimir_proto::{MarksUnknown, PastSession};
+use mimir_proto::PastSession;
 use rust_i18n::t;
 
 use super::{
@@ -87,7 +87,7 @@ impl SessionsPage {
         // says where it leads.
         let label = match session.pane {
             Some(_) => t!("sessions.go_to_pane").into_owned(),
-            // A session that ran isolated comes back isolated, and the
+            // Where the core says that the pane must begin isolated, the
             // action says so before it is chosen.
             None if self.opens_isolated(row) => t!("sessions.resume_isolated").into_owned(),
             None => t!("sessions.resume").into_owned(),
@@ -98,8 +98,7 @@ impl SessionsPage {
         } else {
             Tone::Plain
         };
-        let held = self.has_keyboard(Stop::Row(row), window)
-            || self.has_keyboard(Stop::Lift(row), window);
+        let held = self.has_keyboard(Stop::Row(row), window);
         let when = page::cell(WHEN_COLUMN)
             .debug_selector(move || format!("sessions-when-{row}"))
             .truncate()
@@ -126,28 +125,6 @@ impl SessionsPage {
         .flex_1()
         .min_w_0()
         .truncate();
-        // The mark of a session that ran in an isolated pane: a sign and
-        // words, never colour alone. Lifting it is offered while no pane
-        // shows the session.
-        let mark = session.ran_isolated.then(|| {
-            div()
-                .debug_selector(move || format!("sessions-isolated-{row}"))
-                .flex_none()
-                .text_color(rgb(TEXT))
-                .child(t!("sessions.ran_isolated").into_owned())
-        });
-        let lift = self.may_lift(row).then(|| {
-            self.button(
-                (Stop::Lift(row), Act::Lift(row)),
-                format!("sessions-lift-{row}"),
-                t!("sessions.lift").into_owned(),
-                Tone::Plain,
-                window,
-                cx,
-            )
-        });
-        // The order of building is the order of Tab: lifting stands before
-        // resuming on the line, and is built before it.
         let resume = self.button(
             (Stop::Row(row), Act::Resume(row)),
             format!("sessions-resume-{row}"),
@@ -164,8 +141,6 @@ impl SessionsPage {
             .child(when)
             .child(pane)
             .child(directory)
-            .children(mark)
-            .children(lift)
             .child(resume);
         let prompt = match prompt_text(session) {
             Some(prompt) => div().child(prompt),
@@ -180,6 +155,18 @@ impl SessionsPage {
         // Under the directory: the two columns before it hold nothing here.
         .pl(m(WHEN_COLUMN + PANE_COLUMN + 2. * PAD));
         let line = self.line_of(row, session, held);
+        // Why the pane will begin isolated, in words under the line: the
+        // label of the action alone would not say it.
+        let why = self.opens_isolated(row).then(|| {
+            div()
+                .debug_selector(move || format!("sessions-isolated-why-{row}"))
+                .w_full()
+                .min_w_0()
+                .truncate()
+                .pl(m(WHEN_COLUMN + PANE_COLUMN + 2. * PAD))
+                .text_color(rgb(TEXT_FAINT))
+                .child(t!("sessions.resume_isolated_why").into_owned())
+        });
         let question = self.question_of(row, window, cx);
         block()
             .debug_selector(move || format!("sessions-row-{row}"))
@@ -189,6 +176,7 @@ impl SessionsPage {
             .child(first)
             .child(prompt)
             .children(line)
+            .children(why)
             .children(question)
     }
 
@@ -233,13 +221,9 @@ impl SessionsPage {
     fn question_of(&mut self, row: usize, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let words = match self.asked {
             Some(Asked::Resume(asked)) if asked == row => t!("sessions.ask_resume"),
-            Some(Asked::Lift(asked)) if asked == row => t!("sessions.ask_lift"),
             _ => return None,
         };
-        let yes_label = match self.asked {
-            Some(Asked::Lift(_)) => t!("sessions.lift_yes"),
-            _ => t!("sessions.resume_yes"),
-        };
+        let yes_label = t!("sessions.resume_yes");
         let no = self.button(
             (Stop::No, Act::Cancel),
             "sessions-ask-no".into(),
@@ -341,18 +325,6 @@ impl SessionsPage {
         if sessions.is_empty() {
             return;
         }
-        if self.marks_unknown() {
-            let unknown = said(self.marks_unknown_words())
-                .text_color(rgb(TEXT))
-                .debug_selector(|| "sessions-marks-unknown".into());
-            self.push(blocks, block().mt(m(PAD)).child(unknown));
-        }
-        if let Some(reason) = self.lift_refused.clone() {
-            let refused = said(t!("sessions.lift_refused", reason = as_data(&reason)).into_owned())
-                .text_color(rgb(TEXT))
-                .debug_selector(|| "sessions-lift-refused".into());
-            self.push(blocks, block().mt(m(PAD)).child(refused));
-        }
         self.push(blocks, Self::column_heads());
         for (row, session) in sessions.iter().enumerate() {
             // A session that runs stands once, in the section above.
@@ -369,42 +341,18 @@ impl SessionsPage {
         }
     }
 
-    /// Why Mimir cannot say which sessions ran isolated, and the way on:
-    /// each reason of the core has its own words. Without a reason (an
-    /// older core, or one that does not say) the words name none.
-    fn marks_unknown_words(&self) -> String {
-        let why = match &self.listing {
-            Listing::Answered { marks_why, .. } => *marks_why,
-            _ => None,
-        };
-        match why {
-            Some(MarksUnknown::NoVault) => t!("sessions.marks_no_vault"),
-            Some(MarksUnknown::VaultLocked) => t!("sessions.marks_locked"),
-            Some(MarksUnknown::NotTakenOver) => t!("sessions.marks_not_taken_over"),
-            Some(MarksUnknown::Owed) => t!("sessions.marks_owed"),
-            Some(MarksUnknown::Full) => t!("sessions.marks_full"),
-            Some(MarksUnknown::Damaged) => t!("sessions.marks_damaged"),
-            None => t!("sessions.marks_unknown"),
-        }
-        .into_owned()
-    }
-
     /// The sentences that explain: what "Resume" does, where the list comes
-    /// from, and what never happens.
-    pub(super) fn notes(marks_unknown: bool) -> Vec<Div> {
-        let mut notes = vec![
+    /// from, what never happens, and when a pane begins isolated.
+    pub(super) fn notes() -> Vec<Div> {
+        vec![
             page::note_title(t!("sessions.note_resume_title").into_owned()),
             page::note(t!("sessions.note_resume").into_owned()),
             page::note_title(t!("sessions.note_list_title").into_owned()),
             page::note(t!("sessions.note_list").into_owned()),
             page::note(t!("sessions.note_clean").into_owned()),
-            page::note_title(t!("sessions.note_mark_title").into_owned()),
-            page::note(t!("sessions.note_mark").into_owned()),
-        ];
-        if marks_unknown {
-            notes.push(page::note(t!("sessions.note_marks_unknown").into_owned()));
-        }
-        notes
+            page::note_title(t!("sessions.note_isolated_title").into_owned()),
+            page::note(t!("sessions.note_isolated").into_owned()),
+        ]
     }
 
     pub(super) fn rail(&self, notes: Vec<Div>) -> Stateful<Div> {

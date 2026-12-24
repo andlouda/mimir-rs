@@ -162,19 +162,6 @@ impl Executor for WindowExecutor {
         })
     }
 
-    /// Only where the window has the line from the core and will show it
-    /// in the question; where it does not answer, no.
-    fn shows_resume_line(&self, session: [String; 3]) -> Reply<'_, bool> {
-        Box::pin(async move {
-            let (reply, answer) = oneshot::channel();
-            let ask = Ask::ResumeLine {
-                session,
-                answer: reply,
-            };
-            self.ask(ask, answer).await.unwrap_or(false)
-        })
-    }
-
     fn cursor_line(&self, pane: u64) -> Reply<'_, Option<String>> {
         Box::pin(async move {
             let (reply, answer) = oneshot::channel();

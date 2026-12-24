@@ -4889,7 +4889,7 @@ impl Workspace {
                         this.pane_hosts.insert(pane, label);
                         this.note_pane_profile(pane, id.clone(), cx);
                         if let Some(resume) = resume {
-                            this.type_resume(pane, resume, false, None, cx);
+                            this.type_resume(pane, resume, cx);
                         }
                         // A connect: how the hooks of the host stand now.
                         this.ask_host_hooks(cx);

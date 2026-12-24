@@ -489,10 +489,6 @@ pub fn tool_text(entry: &LogRow) -> String {
             // The SSH keys of Mimir, in the same log.
             "login_key_used" => t!("audit.tool_login_key_used").into_owned(),
             "ssh_key_made" => t!("audit.tool_ssh_key_made").into_owned(),
-            "isolated_mark_lifted" => t!("audit.tool_isolated_mark_lifted").into_owned(),
-            "isolated_mark_not_lifted" => {
-                t!("audit.tool_isolated_mark_not_lifted").into_owned()
-            }
             "ssh_key_deleted" => t!("audit.tool_ssh_key_deleted").into_owned(),
             _ => as_data(&entry.tool),
         };

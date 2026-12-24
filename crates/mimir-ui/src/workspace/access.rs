@@ -41,7 +41,6 @@ use gpui::{
     Window,
 };
 
-use super::past_sessions::LineKnown;
 use super::{AllowAi, RefuseAi, Workspace};
 use crate::agent_panel::cleaned;
 use crate::ai_page::as_asked;
@@ -133,13 +132,6 @@ pub enum Ask {
     ShellWaits {
         pane: u64,
         answer: oneshot::Sender<Option<bool>>,
-    },
-    /// Whether the window can show the exact line a client's resume of
-    /// this session would run (profile or the word for this machine,
-    /// project, id), in the question that follows.
-    ResumeLine {
-        session: [String; 3],
-        answer: oneshot::Sender<bool>,
     },
     /// The line at the cursor of the pane as its screen shows it.
     CursorLine {
@@ -482,7 +474,6 @@ impl Workspace {
             Ask::CarryOut(tool, reply) => self.carry_out(tool, reply, window, cx),
             Ask::Remotes { panes, answer } => self.remotes_for(panes, answer, window, cx),
             Ask::ShellWaits { pane, answer } => self.shell_waits_for(pane, answer, window, cx),
-            Ask::ResumeLine { session, answer } => self.resume_line_shown(session, Some(answer), cx),
             Ask::CursorLine { pane, answer } => {
                 // Only of a pane a client may reach.
                 let id = PaneId(pane);
@@ -573,7 +564,6 @@ impl Workspace {
                 self.panes.contains_key(&pane) && !self.isolated.contains(&pane)
             });
         if reachable {
-            self.look_up_resume_line(&question.tool, self.questions.is_empty(), cx);
             if !window.is_window_active() {
                 // The number the question itself names, and the log after
                 // it: one pane has one number in all that is said of a
@@ -982,39 +972,6 @@ impl Workspace {
                 profile = as_asked(&self.profile_name(profile))
             )
             .into_owned(),
-            // The session by where it is kept and by its id, as the core
-            // listed it: names from a host, shown as data. Nothing out of
-            // the session stands in the question.
-            Tool::ResumeAgentSession {
-                profile,
-                project,
-                session,
-                name,
-            } => {
-                let mut text = if profile == THIS_MACHINE {
-                    t!(
-                        "question.resume_local",
-                        client = client,
-                        session = as_asked(session),
-                        project = as_asked(project)
-                    )
-                    .into_owned()
-                } else {
-                    t!(
-                        "question.resume",
-                        client = client,
-                        session = as_asked(session),
-                        project = as_asked(project),
-                        profile = as_asked(&self.profile_name(profile))
-                    )
-                    .into_owned()
-                };
-                if let Some(name) = name {
-                    text.push(' ');
-                    text.push_str(&t!("question.new_pane_name", name = as_asked(name)));
-                }
-                text
-            }
             // The address, the command and the text themselves stand in
             // frames behind Mimir's words (below).
             Tool::OpenLink { .. } => t!("question.open_link", client = client).into_owned(),
@@ -1085,25 +1042,6 @@ impl Workspace {
             label: label.into_owned(),
             text: visible_text(text),
         }));
-        // The line a resume starts, as the core told the user's own window,
-        // or that Mimir does not know it yet.
-        if let Tool::ResumeAgentSession {
-            profile,
-            project,
-            session,
-            ..
-        } = tool
-        {
-            parts.push(match self.resume_line_for_question(profile, project, session) {
-                LineKnown::Line(line) => Part::Framed {
-                    label: t!("question.resume_line").into_owned(),
-                    text: visible_text(&line),
-                },
-                LineKnown::Shown => Part::Words(t!("question.resume_line_shown").into_owned()),
-                LineKnown::Asked => Part::Words(t!("question.resume_line_asked").into_owned()),
-                LineKnown::Unknown => Part::Words(t!("question.resume_line_unknown").into_owned()),
-            });
-        }
         // The beginning a permission would be for is said here, in the text
         // that scrolls, and not on the buttons: a long beginning on a
         // button could leave the question no room.
@@ -1155,15 +1093,6 @@ impl Workspace {
                 }
         });
         if !counts {
-            return;
-        }
-        // No yes to a resume whose line the user could not read.
-        let unread = verdict != Verdict::Refuse
-            && self
-                .questions
-                .front()
-                .is_some_and(|first| self.resume_line_unread(&first.question.tool));
-        if unread {
             return;
         }
         self.question_words = None;
@@ -1263,9 +1192,7 @@ impl Workspace {
             }
         };
         let no_color = pale_until(first.takes_answers(now));
-        let yes_color = pale_until(
-            first.takes_yes(now) && !self.resume_line_unread(&first.question.tool),
-        );
+        let yes_color = pale_until(first.takes_yes(now));
         let answer = |name: &'static str, label: String, color: u32| {
             div()
                 .id(name)
@@ -1946,24 +1873,15 @@ impl Workspace {
                 let answer = self.move_pane_for_client(pane, beside, side, cx);
                 let _ = reply.send(answer.map(Carried::Changed));
             }
-            // The earlier sessions of Claude Code, and resuming one
-            // (`past_sessions`).
-            Tool::ListAgentSessions { profile } => {
-                self.agent_sessions_for_client(profile, reply, cx);
-            }
-            Tool::ResumeAgentSession {
-                profile,
-                project,
-                session,
-                name,
-            } => {
-                // The new pane gets its name before the client hears of it,
-                // as with `connect_profile`. A session a pane shows already
-                // opens none, and that pane keeps the name it has.
-                let (opened, answered) = oneshot::channel();
-                let opened = self.naming_new_pane(name, opened, window, cx);
-                let wanted = super::past_sessions::Wanted::named(project, session);
-                self.resume_for_client(profile, wanted, (opened, answered), reply, window, cx);
+            // Earlier sessions are not for clients yet: the gate holds
+            // both tools back and never hands them on (`docs/SPEC.md`,
+            // "Werkzeuge für frühere Sitzungen"). Asked all the same, the
+            // window carries neither out.
+            Tool::ListAgentSessions { .. } | Tool::ResumeAgentSession { .. } => {
+                let _ = reply.send(Err(refusal(
+                    RefusalCode::Invalid,
+                    "Earlier sessions are not for the window to carry out for a client.",
+                )));
             }
             Tool::ListForwards {} => self.forwards_for_client(reply, window, cx),
             Tool::AddForward {

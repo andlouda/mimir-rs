@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use mimir_proto::hidden::is_hidden;
-use mimir_proto::{MarksUnknown, PaneId, PastSession, MAX_PAST_PROMPT_CHARS};
+use mimir_proto::{PaneId, PastSession, MAX_PAST_PROMPT_CHARS};
 use rust_i18n::t;
 
 use crate::agent_panel::cleaned;
@@ -56,11 +56,6 @@ pub enum Listing {
         sessions: Vec<PastSession>,
         more: u32,
         now_ms: u64,
-        /// The core could not tell which sessions ran isolated.
-        marks_unknown: bool,
-        /// Why not, where the core said: each reason has its own words on
-        /// the page and its own way on.
-        marks_why: Option<MarksUnknown>,
     },
     /// The core refused, in its words.
     Refused(String),
@@ -95,14 +90,6 @@ pub enum SessionsPageEvent {
     },
     /// The user wants to go to this pane, in which a session runs.
     PaneRequested(PaneId),
-    /// The user wants the mark of this session lifted, and has said so
-    /// twice: the session ran in an isolated pane, and clients may be told
-    /// of it again once the core has lifted the mark.
-    LiftRequested {
-        profile: Option<String>,
-        project: String,
-        session: String,
-    },
 }
 
 /// A session that runs in a pane right now, as the first section of the
@@ -128,8 +115,6 @@ pub enum Asked {
     /// Whether to resume the session in this row although the line that
     /// will run could not be shown.
     Resume(usize),
-    /// Whether to lift the mark of the session in this row.
-    Lift(usize),
 }
 
 /// Where a session ran, as a row shows it: the path as data

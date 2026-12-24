@@ -1,6 +1,6 @@
 //! The page "Sessions" in the window, and resuming an earlier session of
 //! Claude Code (docs/SPEC.md, "Seite Sitzungen: frühere Sitzungen
-//! fortsetzen" and "Werkzeuge für frühere Sitzungen").
+//! fortsetzen").
 //!
 //! The window decides nothing here and builds nothing:
 //!
@@ -9,31 +9,30 @@
 //! - **A pane** for a session is opened on the way every pane is opened:
 //!   on this machine as a new pane is, on a host as "Connect" at its
 //!   profile does. There is no second way to open a pane.
-//! - **The command** is the core's: the window names the session
-//!   (`Request::TypeResume`) and never sees a directory or a line. The core
-//!   types only into a shell that waits at its prompt, so the window asks
-//!   again and again until it does, for at most [`Patience::all`] by the
-//!   clock ([`Workspace::type_resume`]), and no more once the user has
-//!   typed into the pane. Given up or refused, the notice line
-//!   says that nothing was typed; it never holds the command or anything
+//! - **Isolated, where the core says so.** A session whose row the core
+//!   marked `resume_isolated` gets a pane that is isolated the way the
+//!   user isolates one, before the core is asked anything for it. The
+//!   window has no rule of its own for that.
+//! - **The command** is the core's: the window names the session and the
+//!   line its row showed (`Request::TypeResume`), and the core sends its
+//!   own line only if it is that one. The core types only into a shell
+//!   that waits at its prompt, so the window asks again and again until it
+//!   does, for at most [`Patience::all`] by the clock
+//!   ([`Workspace::type_resume`]). Given up or refused, the notice line
+//!   says that nothing was started; it never holds the command or anything
 //!   out of a session file.
 //! - **A session a pane shows already** is not started twice: that pane
 //!   gets the keyboard.
 //!
-//! # For AI clients
-//!
-//! `list_agent_sessions` and `resume_agent_session` do the same, with every
-//! request sent to the core as a client's: the core then leaves out what
-//! stands in a session file, and the gate has asked the user before a
-//! session is resumed. The window names every pane that shows a session;
-//! the gate leaves out what a client may not know. An isolated pane is
-//! never typed into for a client, and never answered with.
+//! No client of the control interface reaches any of this: both tools for
+//! earlier sessions are held back at the gate, and the window carries
+//! neither out.
 
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{AppContext as _, Context, Entity, Focusable, Subscription, Window};
-use mimir_core::access::{Carried, Refusal};
+use mimir_core::access::Carried;
 use mimir_proto::{ErrorCode, PaneId, Request, Response, Said};
 use rust_i18n::t;
 use tokio::sync::oneshot;
@@ -43,11 +42,9 @@ use crate::overview_page::{agent_state_text, waits_text, Project};
 use crate::sessions_page::{Listing, Machine, Running, SessionsPage, SessionsPageEvent};
 use crate::split::Edge;
 
-mod for_clients;
 mod records;
 mod wishes;
 
-pub(super) use for_clients::LineKnown;
 pub use wishes::Patience;
 use wishes::Step;
 
@@ -57,15 +54,14 @@ use wishes::Step;
 pub(super) struct Wanted {
     pub(super) project: String,
     pub(super) session: String,
-    /// The line that was shown to whoever said yes: the row's on the
-    /// page, or the one in the question about a client's call. It goes to
+    /// The line that the row on the page showed. It goes to
     /// the core with every request, which sends its own line only if it
     /// is exactly this one (finding R3-M1 of the review of 25 December
     /// 2026). `None` where the page showed none and asked the user first.
     /// The window compares nothing and builds nothing.
     pub(super) line: Option<String>,
-    /// The pane begins isolated: the session ran isolated, or Mimir could
-    /// not tell (finding R3-M2). Never for a client's wish.
+    /// The pane begins isolated: the core said so of the session, or the
+    /// row was not there any more (finding R3-M2).
     pub(super) isolated: bool,
     /// It is the one further try of a wish whose first pane had taken
     /// text ([`Workspace::resume_in_one_more_pane`]): no third follows.
@@ -85,10 +81,6 @@ impl Wanted {
         }
     }
 }
-
-/// Where the window hears which pane was opened for a call, or why none
-/// was.
-pub(super) type NewPane = oneshot::Receiver<Result<Carried, Refusal>>;
 
 /// How typing the command into a pane ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,8 +109,6 @@ struct Wish {
     /// The number of its try: a newer one for the same pane ends it.
     number: u64,
     wanted: Wanted,
-    /// A client's wish: it never goes on to another pane.
-    by_client: bool,
     /// It waits for the user's answer to what the pane asks.
     parked: bool,
     /// The user typed into its pane while it stood (a pane on a host,
@@ -150,10 +140,6 @@ pub(super) struct Past {
     /// The window in which the user chose to resume last: a wish that
     /// goes on to one more pane opens it there.
     window: Option<gpui::AnyWindowHandle>,
-    /// The lines that the resumes clients ask for would run, looked up for
-    /// the questions that stand (`for_clients.rs`). For the user's eyes in
-    /// the question and for nothing else; gone when no question stands.
-    pub(super) question_lines: Vec<for_clients::QuestionLine>,
 }
 
 impl Past {
@@ -166,7 +152,7 @@ impl Past {
     /// answered with this connect: the user's wish that stood at that pane
     /// goes on to the pane the answer opens, and ends there (finding RS-2
     /// of the review of 24 December 2026). The pane that asked ran nothing
-    /// and never has a shell. A client's wish stays where it was.
+    /// and never has a shell.
     pub(super) fn wish_for_connect(
         &mut self,
         asked_in: Option<PaneId>,
@@ -177,7 +163,6 @@ impl Past {
             return None;
         }
         let carried = asked_in
-            .filter(|pane| self.typing.get(pane).is_some_and(|wish| !wish.by_client))
             .and_then(|pane| self.typing.remove(&pane))
             .map(|wish| wish.wanted);
         own.or(carried)
@@ -227,16 +212,12 @@ fn listing_of(response: Response) -> Listing {
             readable,
             sessions,
             more,
-            marks_unknown,
-            marks_why,
         } => Listing::Answered {
             connected,
             readable,
             sessions,
             more,
             now_ms: now_ms(),
-            marks_unknown,
-            marks_why,
         },
         Response::Error { code, message } => {
             Listing::Refused(crate::refusal::reason(code, &message))
@@ -248,8 +229,6 @@ fn listing_of(response: Response) -> Listing {
             sessions: Vec::new(),
             more: 0,
             now_ms: now_ms(),
-            marks_unknown: false,
-            marks_why: None,
         },
     }
 }
@@ -429,11 +408,19 @@ impl Workspace {
                 pane,
             } => {
                 // What the row showed, read from the page that showed it:
-                // the line, and whether the pane is to begin isolated. A
-                // page that is gone showed nothing: no line, isolated.
-                let (line, isolated) = self
-                    .sessions_page()
-                    .map_or((None, true), |page| page.read(cx).resume_terms(project, session));
+                // the line, and the core's word on whether the pane is to
+                // begin isolated. A page that is gone showed nothing: no
+                // line, isolated.
+                let ((line, isolated), unrecorded) =
+                    self.sessions_page().map_or(((None, true), false), |page| {
+                        let page = page.read(cx);
+                        (page.resume_terms(project, session), page.records_unusable())
+                    });
+                // Nothing silently: while the records cannot be kept, every
+                // session resumes isolated, and the notice line says so.
+                if unrecorded && pane.is_none() {
+                    self.notice = Some(t!("notice.resume_records_unusable").into_owned());
+                }
                 let wanted = Wanted {
                     line,
                     isolated,
@@ -444,48 +431,7 @@ impl Workspace {
             SessionsPageEvent::PaneRequested(pane) => {
                 self.show_pane_of_session(*pane, window, cx);
             }
-            SessionsPageEvent::LiftRequested {
-                profile,
-                project,
-                session,
-            } => self.lift_mark(profile.clone(), project.clone(), session.clone(), cx),
         }
-    }
-
-    /// The user's yes on the page to lifting the mark of a session that
-    /// ran isolated: the core is asked, as the user, and decides and logs
-    /// it. Lifted, the list is read again; refused, the page says why in
-    /// the core's words. Nothing of it is kept here.
-    fn lift_mark(
-        &mut self,
-        profile: Option<String>,
-        project: String,
-        session: String,
-        cx: &mut Context<Self>,
-    ) {
-        let answer = self.client.send(Request::LiftIsolatedMark {
-            profile: profile.clone(),
-            project,
-            session,
-        });
-        cx.spawn(async move |this, cx| {
-            let refused = match answer.await {
-                Response::Done => None,
-                Response::Error { code, message } => Some(crate::refusal::reason(code, &message)),
-                // No answer to this request: nothing was lifted.
-                _ => Some(t!("sessions.lift_no_answer").into_owned()),
-            };
-            let _ = this.update(cx, |this, cx| {
-                let Some(page) = this.sessions_page().cloned() else {
-                    return;
-                };
-                match refused {
-                    Some(reason) => page.update(cx, |page, cx| page.set_lift_refused(reason, cx)),
-                    None => this.ask_for_sessions(profile, cx),
-                }
-            });
-        })
-        .detach();
     }
 
     /// Gives a pane the keyboard, and brings it back first if it is
@@ -527,7 +473,7 @@ impl Workspace {
                     // Why no pane opened is said where panes are opened.
                     if let Ok(Ok(Carried::Opened { pane })) = answered.await {
                         let _ = this.update(cx, |this, cx| {
-                            this.type_resume(PaneId(pane), wanted, false, None, cx);
+                            this.type_resume(PaneId(pane), wanted, cx);
                         });
                     }
                 })
@@ -561,22 +507,12 @@ impl Workspace {
     /// (`ErrorCode::Unavailable`), with the rests of [`Patience`]. It stops
     /// at once when the core has typed, refuses for another reason or does
     /// not know the pane any more, and when another resume is started for
-    /// the same pane. `done` hears whether the line stands in the pane.
-    ///
-    /// For a client the request is the client's, and nothing is asked for a
-    /// pane that is isolated.
-    pub(super) fn type_resume(
-        &mut self,
-        pane: PaneId,
-        wanted: Wanted,
-        by_client: bool,
-        done: Option<oneshot::Sender<bool>>,
-        cx: &mut Context<Self>,
-    ) {
-        // A session that ran isolated comes back isolated: the pane is
-        // isolated the way the user isolates one, before the core is asked
-        // anything for it (finding R3-M2). A client's wish never isolates.
-        if wanted.isolated && !by_client {
+    /// the same pane. Always as the user: no client's call leads here.
+    pub(super) fn type_resume(&mut self, pane: PaneId, wanted: Wanted, cx: &mut Context<Self>) {
+        // Where the core said so the session comes back isolated: the pane
+        // is isolated the way the user isolates one, before the core is
+        // asked anything for it (finding R3-M2).
+        if wanted.isolated {
             self.set_isolated(pane, true, cx);
         }
         self.past.tries += 1;
@@ -589,7 +525,6 @@ impl Workspace {
         let wish = Wish {
             number,
             wanted: wanted.clone(),
-            by_client,
             parked: false,
             typed: false,
             second: wanted.again,
@@ -608,12 +543,9 @@ impl Workspace {
                     break Typing::GivenUp;
                 }
                 let asked = this.update(cx, |this, cx| {
-                    // A newer resume for this pane has taken over, the wish
-                    // went on to another pane or ended, or the pane was
-                    // isolated under a client's hands.
-                    let current = this.past.is_current(pane, number);
-                    let withheld = by_client && this.isolated.contains(&pane);
-                    if !current || withheld {
+                    // A newer resume for this pane has taken over, or the
+                    // wish went on to another pane or ended.
+                    if !this.past.is_current(pane, number) {
                         return Step::End;
                     }
                     // The pane asks before its login: no shell comes here.
@@ -632,11 +564,7 @@ impl Workspace {
                         // its own against.
                         expected: wanted.line.clone().map(Said::new),
                     };
-                    Step::Ask(if by_client {
-                        this.client.send_for_client(request)
-                    } else {
-                        this.client.send(request)
-                    })
+                    Step::Ask(this.client.send(request))
                 });
                 let answer = match asked {
                     Ok(Step::Ask(answer)) => answer,
@@ -680,17 +608,18 @@ impl Workspace {
             };
             let _ = this.update(cx, |this, cx| {
                 if this.past.is_current(pane, number) {
-                    match this.past.typing.get_mut(&pane) {
-                        // The user's wish stays at the pane until the user
-                        // has answered, for no longer than a wish has; a
-                        // client's ends here.
-                        Some(wish) if outcome == Typing::Parked && !by_client => {
-                            wish.parked = true;
+                    match &outcome {
+                        // The wish stays at the pane until the user has
+                        // answered, for no longer than a wish has.
+                        Typing::Parked => {
+                            if let Some(wish) = this.past.typing.get_mut(&pane) {
+                                wish.parked = true;
+                            }
                             this.end_parked_wish_in_time(pane, number, cx);
                         }
                         // The wish stays while its further pane is on its
                         // way, so that nothing else takes its place.
-                        Some(_) if outcome == Typing::TypedFirst => {
+                        Typing::TypedFirst => {
                             this.resume_in_one_more_pane(pane, number, began, cx);
                         }
                         _ => {
@@ -716,9 +645,6 @@ impl Workspace {
                 }
                 cx.notify();
             });
-            if let Some(done) = done {
-                let _ = done.send(outcome == Typing::Typed);
-            }
         })
         .detach();
     }
