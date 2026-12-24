@@ -295,6 +295,17 @@ impl Judgment {
     /// user before it. `None` for any other command, and for a host that is
     /// written as an address (`ssh://…`).
     pub fn remote_host(&self) -> Option<&str> {
+        self.remote_target().map(|target| target.host)
+    }
+
+    /// [`Self::remote_host`] with the user and the port the command names
+    /// for it, where it names them (`ssh root@host`, `ssh -l root -p 2222
+    /// host`): the switch SSH lets a command through only for a profile
+    /// with that user and that port, not for any user on its host (finding
+    /// S10 of the second review of what landed, 24 December 2026). `None`
+    /// also where a user or a port is named twice: which one counts is
+    /// then a matter of how `ssh` reads its options.
+    pub fn remote_target(&self) -> Option<RemoteTarget<'_>> {
         if !self.only_remote() {
             return None;
         }
@@ -334,10 +345,32 @@ impl Judgment {
                 }
             }
         }
-        let host = arguments.get(index)?;
-        let host = host.rsplit('@').next().unwrap_or_default();
-        (!host.is_empty() && !host.contains('/')).then_some(host)
+        let word = arguments.get(index)?;
+        let (login, host) = match word.rsplit_once('@') {
+            Some((login, host)) => (Some(login), host),
+            None => (None, word.as_str()),
+        };
+        if login.is_some() && user.is_some() {
+            return None;
+        }
+        (!host.is_empty() && !host.contains('/')).then_some(RemoteTarget {
+            host,
+            user: login.or(user),
+            port,
+        })
     }
+}
+
+/// The machine a command reaches that does nothing but reach one
+/// ([`Judgment::remote_target`]), as the command writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteTarget<'a> {
+    /// The host, without the user in front of it.
+    pub host: &'a str,
+    /// The user, where the command names one (`user@host`, `-l user`).
+    pub user: Option<&'a str>,
+    /// The port, where the command names one (`-p 2222`).
+    pub port: Option<&'a str>,
 }
 
 /// Judges a command line as `run_command` gets it, or text that is written

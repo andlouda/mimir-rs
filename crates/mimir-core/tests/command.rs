@@ -956,6 +956,27 @@ fn a_plain_ssh_names_the_host_it_reaches() {
     }
     // A key file is refused behind the host as before it.
     assert!(judge("ssh vm -i key", &[]).refused);
+    // The user and the port a command names for the host (finding S10 of
+    // the second review of what landed, 24 December 2026): the switch SSH
+    // compares them with the profile. The production change this fails
+    // for: `Judgment::remote_target` dropping what stands in front of the
+    // `@`, or the value of `-l` or `-p`.
+    for (command, user, port) in [
+        ("ssh vm", None, None),
+        ("ssh root@vm", Some("root"), None),
+        ("ssh -l root vm", Some("root"), None),
+        ("ssh -p 2222 vm", None, Some("2222")),
+        ("ssh -tp2222 dev@vm uptime", Some("dev"), Some("2222")),
+        ("ssh -p 2222 -l dev vm", Some("dev"), Some("2222")),
+    ] {
+        let judgment = judge(command, &[]);
+        let target = judgment.remote_target().expect(command);
+        assert_eq!((target.host, target.user, target.port), ("vm", user, port));
+    }
+    // Named twice: which one `ssh` takes is not for the judge to say.
+    for command in ["ssh -l a b@vm", "ssh -p 1 -p 2 vm", "ssh -l a -l b vm"] {
+        assert_eq!(judge(command, &[]).remote_target(), None, "{command}");
+    }
 }
 
 /// Mimir's own files decide what a client may do (rules, the developer

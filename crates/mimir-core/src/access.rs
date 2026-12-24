@@ -4194,7 +4194,14 @@ impl Gate {
     /// ([`Gate::standing`]), and of none that they may not: only there does
     /// a plain `ssh` go unasked with the switch SSH of the developer mode
     /// (finding G5). The name is compared as it is written in both.
-    fn is_host_of_a_profile(&self, host: &str) -> bool {
+    ///
+    /// Where the command names a user or a port (`ssh root@host`, `ssh -p
+    /// 2222 host`), one of those profiles has to have that user and that
+    /// port: a profile `dev@host:22` is no word for `root` on its host, nor
+    /// for whatever listens on another port there (finding S10 of the
+    /// second review of what landed, 24 December 2026). A command that
+    /// names neither goes by `ssh`'s own configuration, as before.
+    fn is_target_of_a_profile(&self, target: &command::RemoteTarget<'_>) -> bool {
         let Some(store) = self.store() else {
             return false;
         };
@@ -4888,8 +4895,8 @@ impl Gate {
                     may_rule,
                     only_remote: !doubtful
                         && judgment
-                            .remote_host()
-                            .is_some_and(|host| self.is_host_of_a_profile(host)),
+                            .remote_target()
+                            .is_some_and(|target| self.is_target_of_a_profile(&target)),
                     words: judgment.words,
                     line: None,
                 }))

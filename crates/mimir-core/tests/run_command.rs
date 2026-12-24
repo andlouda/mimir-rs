@@ -671,6 +671,14 @@ async fn the_developer_mode_with_ssh_reaches_only_the_hosts_of_profiles_that_are
         "ssh elsewhere.example",
         "ssh vm -A",
         "ssh vm -R 2222:localhost:22",
+        // Finding S10 of the second review of what landed (24 December
+        // 2026): the profile is `dev@vm:22`, and no word for another user
+        // or another port on its host. The production change this fails
+        // for: `Gate::is_target_of_a_profile` comparing the host alone.
+        "ssh root@vm",
+        "ssh -l root vm",
+        "ssh -p 2222 vm",
+        "ssh -p 2222 dev@vm",
     ] {
         assert_eq!(
             code_of(&call(&setup, run(1, command)).await),
@@ -722,7 +730,10 @@ async fn the_developer_mode_with_ssh_lets_only_what_reaches_another_machine_thro
         off_at_start: false,
     });
     let before = asked(&setup);
-    for command in ["ssh host", "ssh -p 22 user@host uptime", "ssh -t host"] {
+    // Since 24 December 2026 the user a command names has to be the
+    // profile's (finding S10; `docs/BLOCKED.md`, "Geänderte Tests ab dem 24.
+    // Dezember 2026"): the command said `user@host`, the profile is `dev`.
+    for command in ["ssh host", "ssh -p 22 dev@host uptime", "ssh -t host"] {
         assert!(is_done(&call(&setup, run(1, command)).await), "{command}");
         let last = entries(&setup).last().unwrap().clone();
         assert_eq!(last.allowed_by.as_deref(), Some(DEVELOPER_SSH));
