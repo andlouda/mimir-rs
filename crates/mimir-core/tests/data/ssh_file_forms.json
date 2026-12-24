@@ -150,7 +150,10 @@
     "cat ~/.s\\\nsh/config",
     "cat id_ed2\\\n5519",
     "cat ~/.$'\\x73'sh/config",
-    "cat ~/.$'\\163\\163'h/config"
+    "cat ~/.$'\\163\\163'h/config",
+    "cat ~/.s$@sh/config",
+    "cat ~/.s$*sh/config",
+    "cat ~/.s$1sh/config"
   ],
   "own": [
     "cp x.json ~/.local/share/mimir-rs/approval_rule/0123.json",

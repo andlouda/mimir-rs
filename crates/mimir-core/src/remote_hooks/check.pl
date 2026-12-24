@@ -651,7 +651,7 @@ sub br_ {
     return \@d;
 }
 sub dc_ { my ($s) = @_; $s =~ s{\\(?:[xX]([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3}))}{my $n = defined($4) ? oct($4) : hex($1 // $2 // $3); $n < 1114112 ? chr($n) : $&}ge; return $s; }
-sub nv_ { my ($s) = @_; $s =~ s/\$(?:\{[^}]*(?:\}|\z)|[A-Za-z0-9_]+|(?=[\x27\x22]))//g; return $s; }
+sub nv_ { my ($s) = @_; $s =~ s/\$(?:\{[^}]*(?:\}|\z)|[A-Za-z_][A-Za-z0-9_]*|[0-9\@*\x21]|(?=[\x27\x22]))//g; return $s; }
 sub eo_ {
     my ($k, $x) = @_;
     my @a = split /\|/, $x, -1;

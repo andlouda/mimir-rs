@@ -869,7 +869,7 @@ fn clears_environment(program: &str, arguments: &[String]) -> bool {
     }
 }
 
-/// A text with every `$name`, `${…}` and `$(…)`-less variable taken out, as
+/// A text with every `$name`, `${…}`, `$1`, `$@`, `$*` and `$!` taken out, as
 /// if each were empty, and the `$` of `$'…'` and `$"…"` dropped, so that
 /// what bash decodes inside `$'…'` stands in plain quotes.
 fn without_variables(text: &str) -> String {
@@ -888,7 +888,14 @@ fn without_variables(text: &str) -> String {
                     }
                 }
             }
-            Some(first) if first.is_ascii_alphanumeric() || *first == '_' => {
+            // A positional or special parameter is one character, and
+            // empty in a shell that was started for one command (`$@`,
+            // `$*`, `$1`; finding L6 of the third review of the judge, 24
+            // December 2026: `$1sh` was read as one name, `$@` not at all).
+            Some(first) if first.is_ascii_digit() || matches!(first, '@' | '*' | '!') => {
+                chars.next();
+            }
+            Some(first) if first.is_ascii_alphabetic() || *first == '_' => {
                 while chars
                     .peek()
                     .is_some_and(|next| next.is_ascii_alphanumeric() || *next == '_')

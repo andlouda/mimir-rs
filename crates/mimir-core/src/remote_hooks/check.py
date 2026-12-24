@@ -636,7 +636,7 @@ def ch(m):
 def dc(s):
     return re.sub(r"\\(?:[xX]([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3}))", ch, s)
 def nv(s):
-    return re.sub(r"\$(?:\{[^}]*(?:\}|\Z)|[A-Za-z0-9_]+|(?=[\x27\x22]))", "", s)
+    return re.sub(r"\$(?:\{[^}]*(?:\}|\Z)|[A-Za-z_][A-Za-z0-9_]*|[0-9@*\x21]|(?=[\x27\x22]))", "", s)
 def eo(m):
     k = m.group(1)
     a = m.group(2).split("|")
