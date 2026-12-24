@@ -220,13 +220,17 @@ fn the_lists_of_the_seventh_review_hold_whatever_the_socket_says() {
 #[test]
 fn a_call_is_judged_from_the_directory_of_its_event_whatever_the_socket_says() {
     let (_place, socket) = says_none();
-    asked_by(&socket, &["own_wildcard", "own_recursive"], "own_directory");
+    asked_by(
+        &socket,
+        &["own_wildcard", "own_recursive", "whole_home"],
+        "own_directory",
+    );
     // Finding R18: the files the hook itself stands in.
     asked_by(&socket, &["hook_files"], "hook_files");
     not_asked_by(&socket, &["not_hook_files"], "hook_files");
     not_asked_by(
         &socket,
-        &["not_own_wildcard", "not_own_recursive"],
+        &["not_own_wildcard", "not_own_recursive", "not_whole_home"],
         "own_directory",
     );
     let all: Value = serde_json::from_str(FORMS).unwrap();

@@ -41,7 +41,7 @@ use super::{base_name, MAX_DEPTH, SHELLS, WRAPPERS, WRAPPERS_WITH_A_VALUE};
 mod read;
 mod table;
 
-use read::read;
+pub(super) use read::read;
 use table::{Options, TABLE};
 
 /// Words in front of a command that are not its program. `time` is none of
@@ -110,8 +110,29 @@ pub(super) struct Command {
     /// It ended at a `)` nothing had opened: the pattern of a `case`, which
     /// runs nothing.
     pub(super) pattern: bool,
-    /// It ended at a single `|`.
-    by_pipe: bool,
+    /// What it ended at.
+    pub(super) end: End,
+    /// What the command in front of it writes is piped into it.
+    pub(super) piped: bool,
+    /// In how many parentheses it stands: a directory changed to inside of
+    /// them holds only there.
+    pub(super) depth: usize,
+    /// The fewest there were since the command in front of it.
+    pub(super) floor: usize,
+}
+
+/// What a command ends at, as far as it says where the next one runs.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum End {
+    /// A single `|`: it runs in a process of its own.
+    Pipe,
+    /// `&&`: the next one runs only if this one did what it was to do.
+    And,
+    /// `&`: it runs in a process of its own.
+    Background,
+    /// Anything else: `;`, `||`, a line break, a parenthesis, the end.
+    #[default]
+    Other,
 }
 
 /// Whether a word gives a variable its value: `NAME=value`, `NAME+=value`,

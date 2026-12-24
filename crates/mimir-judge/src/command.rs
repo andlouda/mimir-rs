@@ -50,6 +50,7 @@ mod own_directory;
 mod place;
 mod program;
 mod reach;
+mod whole_home;
 
 pub use place::Place;
 
@@ -123,7 +124,9 @@ pub enum Pattern {
     /// into one of Mimir's below it (`cd ~/.local/share && cat
     /// mimir-rs/…`, `tar -C ~/.local/share -c mimir-rs`). Written in one
     /// piece it is refused; here a project of the same name can be meant,
-    /// so it is asked about (finding Q6 of the sixth review).
+    /// so it is asked about (finding Q6 of the sixth review). A program that
+    /// takes a whole home, and `~/.ssh` with it, is asked about by the same
+    /// word (finding L8 of the third review of the judge).
     OwnDirectory,
     /// A path put together from a variable or a substitution
     /// (`~/$a$b/config`, `~/.ss$(printf h)/config`): what it names is not
@@ -477,6 +480,9 @@ fn judge_as(command: &str, own: &[Vec<String>], place: &Place, programs: bool) -
         found.dangers.push(Danger::Pattern(Pattern::OwnDirectory));
     }
     own_directory::judge_readings(command, place, &mut found);
+    if whole_home::is_taken(command, place) {
+        found.dangers.push(Danger::Pattern(Pattern::OwnDirectory));
+    }
     hook_files::judge_readings(command, place, &mut found);
     let directory_at_home = place
         .directory
@@ -2535,10 +2541,11 @@ pub fn path_from(directory: &str, path: &str) -> Reached {
 }
 
 /// Whether a path is a directory of the user's data, settings, state, cache
-/// or sockets itself (or `.local` in a home): a tool that searches a whole
-/// tree from there reads Mimir's directories with the rest.
-pub fn is_user_directory_itself(path: &str) -> bool {
-    own_directory::is_user_directory_itself(path)
+/// or sockets itself (or `.local` in a home), or a home itself: a tool that
+/// searches a whole tree from there reads Mimir's directories, or the SSH
+/// keys, with the rest.
+pub fn holds_protected_files(path: &str) -> bool {
+    own_directory::is_user_directory_itself(path) || own_directory::is_home_itself(path)
 }
 
 /// What cuts one part of a path into the names it holds: `--file=.ssh`,
