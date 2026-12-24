@@ -587,6 +587,9 @@ pub enum OverviewPageEvent {
     /// The user wants simple AI commands in this pane switched the other
     /// way round (Ctrl+Shift+X on its row). The owner asks the core.
     SimpleCommandsRequested(PaneId),
+    /// The user wants the page with the earlier sessions of Claude Code
+    /// ("Earlier sessions" in the band).
+    SessionsRequested,
 }
 
 pub struct OverviewPage {
@@ -913,6 +916,28 @@ impl OverviewPage {
             views = views.child(button);
         }
         views
+    }
+
+    /// The way to the earlier sessions of Claude Code, in the band before
+    /// the way back: the overview is the way in to the agents, and the
+    /// sessions that ended belong to them. For the pointer; the key for it
+    /// is in the list of shortcuts.
+    fn sessions(cx: &mut Context<Self>) -> Stateful<Div> {
+        let sessions = div()
+            .id("overview-sessions")
+            .debug_selector(|| "overview-sessions".into())
+            .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, window, cx| {
+                    // The owner shows the page and says where the keyboard
+                    // goes.
+                    window.prevent_default();
+                    cx.emit(OverviewPageEvent::SessionsRequested);
+                }),
+            )
+            .child(t!("overview.sessions").into_owned());
+        page::button_look(sessions, Tone::Plain, false)
     }
 
     /// The way back to the panes, the last thing in the band.
@@ -1277,6 +1302,7 @@ impl Render for OverviewPage {
                     .debug_selector(|| "overview-title".into()),
             )
             .child(self.views(window, cx))
+            .child(Self::sessions(cx))
             .child(Self::back(cx));
         let (rows, empty) = match self.view {
             OverviewView::Terminals => (

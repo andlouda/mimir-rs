@@ -37,6 +37,7 @@ use crate::known_hosts_page::KnownHostsEvent;
 use crate::markdown::MarkdownEvent;
 use crate::overview_page::{OverviewPageEvent, OverviewView};
 use crate::record_page::RecordPageEvent;
+use crate::sessions_page::SessionsPageEvent;
 use crate::settings_page::SettingsPageEvent;
 use crate::sidebar::{Choice, SidebarEvent};
 use crate::ssh_page::SshPageEvent;
@@ -498,6 +499,12 @@ const ALL: &[Trigger] = &[
     shown("workspace::OpenSsh", &["keys.open_ssh"], SHOW_PAGE),
     shown("workspace::OpenAudit", &["keys.open_audit"], SHOW_PAGE),
     shown("workspace::OpenVault", &["keys.open_vault"], VAULT),
+    // The page "Sessions": show_page brings it out for a client.
+    shown(
+        "workspace::OpenSessions",
+        &["keys.open_sessions"],
+        SHOW_PAGE,
+    ),
     shown(
         "workspace::ToggleIsolation",
         &["keys.toggle_isolation"],
@@ -802,6 +809,30 @@ const ALL: &[Trigger] = &[
     entry(
         "event:OverviewPageEvent.ViewChosen.Agents",
         tools(&["show_agent_overview"]),
+    ),
+    // "Earlier sessions" in the band of the overview: the page Sessions.
+    entry("event:OverviewPageEvent.SessionsRequested", SHOW_PAGE),
+    // The page Sessions (docs/SPEC.md, "Seite Sitzungen: frühere Sitzungen
+    // fortsetzen"). Reading the list again and choosing a machine ask the
+    // core for the sessions of one machine, which is what
+    // list_agent_sessions does for a client, without what stands in a
+    // session file. "Resume" is resume_agent_session, asked every time.
+    entry("sessions_page::Close", LEAVE_PAGE),
+    entry("sessions_page::FocusNext", HAND),
+    entry("sessions_page::FocusPrevious", HAND),
+    entry("sessions_page::Press", HAND),
+    entry("sessions_page::RowUp", HAND),
+    entry("sessions_page::RowDown", HAND),
+    entry("sessions_page::PageUp", HAND),
+    entry("sessions_page::PageDown", HAND),
+    entry("event:SessionsPageEvent.Closed", LEAVE_PAGE),
+    entry(
+        "event:SessionsPageEvent.ListRequested",
+        tools(&["list_agent_sessions"]),
+    ),
+    entry(
+        "event:SessionsPageEvent.ResumeRequested",
+        tools(&["resume_agent_session"]),
     ),
     // The page Settings.
     entry("settings_page::Close", LEAVE_PAGE),
@@ -1273,6 +1304,22 @@ pub fn overview_page_event(event: &OverviewPageEvent) -> &'static str {
         }
         OverviewPageEvent::ViewChosen(OverviewView::Agents) => {
             on_list!("event:OverviewPageEvent.ViewChosen.Agents")
+        }
+        OverviewPageEvent::SessionsRequested => {
+            on_list!("event:OverviewPageEvent.SessionsRequested")
+        }
+    }
+}
+
+/// The entry of what the page Sessions asks of the window.
+pub fn sessions_page_event(event: &SessionsPageEvent) -> &'static str {
+    match event {
+        SessionsPageEvent::Closed => on_list!("event:SessionsPageEvent.Closed"),
+        SessionsPageEvent::ListRequested(_) => {
+            on_list!("event:SessionsPageEvent.ListRequested")
+        }
+        SessionsPageEvent::ResumeRequested { .. } => {
+            on_list!("event:SessionsPageEvent.ResumeRequested")
         }
     }
 }

@@ -48,6 +48,7 @@ impl Workspace {
         self.hooks = None;
         self.overview = None;
         self.record = None;
+        self.past.page = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         // Nothing is taken from an earlier look: the page says that the

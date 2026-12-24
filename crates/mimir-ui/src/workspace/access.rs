@@ -972,6 +972,39 @@ impl Workspace {
                 profile = as_asked(&self.profile_name(profile))
             )
             .into_owned(),
+            // The session by where it is kept and by its id, as the core
+            // listed it: names from a host, shown as data. Nothing out of
+            // the session stands in the question.
+            Tool::ResumeAgentSession {
+                profile,
+                project,
+                session,
+                name,
+            } => {
+                let mut text = if profile == THIS_MACHINE {
+                    t!(
+                        "question.resume_local",
+                        client = client,
+                        session = as_asked(session),
+                        project = as_asked(project)
+                    )
+                    .into_owned()
+                } else {
+                    t!(
+                        "question.resume",
+                        client = client,
+                        session = as_asked(session),
+                        project = as_asked(project),
+                        profile = as_asked(&self.profile_name(profile))
+                    )
+                    .into_owned()
+                };
+                if let Some(name) = name {
+                    text.push(' ');
+                    text.push_str(&t!("question.new_pane_name", name = as_asked(name)));
+                }
+                text
+            }
             // The address, the command and the text themselves stand in
             // frames behind Mimir's words (below).
             Tool::OpenLink { .. } => t!("question.open_link", client = client).into_owned(),
@@ -1601,6 +1634,8 @@ impl Workspace {
             | Tool::ListHostSessions { profile }
             | Tool::OpenHostSession { profile, .. }
             | Tool::EndHostSession { profile, .. }
+            | Tool::ListAgentSessions { profile }
+            | Tool::ResumeAgentSession { profile, .. }
             | Tool::AddForward { profile, .. }
             | Tool::RemoveForward { profile, .. } => Some(profile.as_str()),
             _ => None,
@@ -1870,6 +1905,25 @@ impl Workspace {
             Tool::MovePane { pane, beside, side } => {
                 let answer = self.move_pane_for_client(pane, beside, side, cx);
                 let _ = reply.send(answer.map(Carried::Changed));
+            }
+            // The earlier sessions of Claude Code, and resuming one
+            // (`past_sessions`).
+            Tool::ListAgentSessions { profile } => {
+                self.agent_sessions_for_client(profile, reply, cx);
+            }
+            Tool::ResumeAgentSession {
+                profile,
+                project,
+                session,
+                name,
+            } => {
+                // The new pane gets its name before the client hears of it,
+                // as with `connect_profile`. A session a pane shows already
+                // opens none, and that pane keeps the name it has.
+                let (opened, answered) = oneshot::channel();
+                let opened = self.naming_new_pane(name, opened, window, cx);
+                let wanted = super::past_sessions::Wanted { project, session };
+                self.resume_for_client(profile, wanted, (opened, answered), reply, window, cx);
             }
             Tool::ListForwards {} => self.forwards_for_client(reply, window, cx),
             Tool::AddForward {

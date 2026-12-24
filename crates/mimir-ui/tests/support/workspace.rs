@@ -59,6 +59,17 @@ const VAULT: &str = "vault";
 #[derive(Default)]
 struct FakeCore {
     requests: RefCell<Vec<Request>>,
+    /// The requests that came as a client's (`send_for_client`), in their
+    /// order; each is among `requests` as well.
+    for_clients: RefCell<Vec<Request>>,
+    /// What the core says of the earlier sessions of Claude Code, whatever
+    /// the machine; without a word a machine that was asked, lets files be
+    /// read and has none.
+    past_sessions: RefCell<Option<Response>>,
+    /// What the core answers, one after the other, when it is asked to
+    /// type the command that resumes a session; with none left it has
+    /// typed.
+    resume_answers: RefCell<std::collections::VecDeque<Response>>,
     panes_opened: Cell<u64>,
     paste_needs_confirmation: Cell<bool>,
     /// Whether the core takes no input for any pane.
@@ -766,6 +777,22 @@ impl CoreClient for FakeCore {
                     message: "no connection to the host".into(),
                 },
             },
+            Request::AgentSessions { .. } => {
+                self.past_sessions
+                    .borrow()
+                    .clone()
+                    .unwrap_or(Response::AgentSessions {
+                        connected: true,
+                        readable: true,
+                        sessions: Vec::new(),
+                        more: 0,
+                    })
+            }
+            Request::TypeResume { .. } => self
+                .resume_answers
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or(Response::Done),
             Request::InstallTmux { .. } => match self.install_fails.borrow().clone() {
                 Some(message) => Response::Error {
                     code: ErrorCode::Unavailable,
@@ -777,6 +804,11 @@ impl CoreClient for FakeCore {
         };
         self.requests.borrow_mut().push(request);
         Box::pin(std::future::ready(response))
+    }
+
+    fn send_for_client(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>> {
+        self.for_clients.borrow_mut().push(request.clone());
+        self.send(request)
     }
 }
 
@@ -1879,6 +1911,8 @@ fn carried_text(answer: &Result<Carried, Refusal>) -> String {
             Carried::FolderCreated { folder } => folder.clone(),
             Carried::Record { entries, .. } => json(entries),
             Carried::Forwards(forwards) => json(forwards),
+            Carried::AgentSessions { sessions, .. } => json(sessions),
+            Carried::Resumed { pane, .. } => pane.to_string(),
         },
     }
 }
@@ -3548,6 +3582,9 @@ fn page_has_keyboard(setup: &mut Setup, page: mimir_proto::control::Page) -> boo
             Page::Log => workspace
                 .audit_page()
                 .map(|page| gpui::Focusable::focus_handle(page, cx)),
+            Page::Sessions => workspace
+                .sessions_page()
+                .map(|page| gpui::Focusable::focus_handle(page, cx)),
         });
     let Some(handle) = handle else {
         return false;
@@ -3564,6 +3601,9 @@ fn page_shown(setup: &mut Setup, page: mimir_proto::control::Page) -> bool {
         Page::Settings => settings_shown(setup),
         Page::Ssh => ssh_shown(setup),
         Page::Log => audit_shown(setup),
+        Page::Sessions => setup
+            .workspace
+            .read_with(setup.cx, |workspace, _| workspace.sessions_page().is_some()),
     }
 }
 

@@ -96,6 +96,7 @@ impl Workspace {
         self.vault = None;
         self.hooks = None;
         self.known_hosts = None;
+        self.past.page = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         self.overview_pending = None;
@@ -185,6 +186,7 @@ impl Workspace {
     ) {
         match event {
             OverviewPageEvent::Closed => self.close_settings(window, cx),
+            OverviewPageEvent::SessionsRequested => self.show_sessions(window, cx),
             // The pane of the row gets the keyboard, which closes the page;
             // a minimised one comes back for it.
             OverviewPageEvent::Chosen(pane) => self.go_to_pane(*pane, window, cx),

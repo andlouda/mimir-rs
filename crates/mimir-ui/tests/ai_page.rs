@@ -366,7 +366,9 @@ fn each_level_names_the_tools_it_covers() {
             "list_folders",
             "list_profiles",
             "list_host_sessions",
-            "list_forwards"
+            "list_forwards",
+            // The earlier sessions of Claude Code (24 December 2026).
+            "list_agent_sessions"
         ]
     );
     // The agent panel and the inbox are arranged like the panes, and the
@@ -419,6 +421,9 @@ fn each_level_names_the_tools_it_covers() {
             "open_host_session",
             "end_host_session",
             "add_forward",
+            // Resuming an earlier session opens a pane and types into it:
+            // asked every time (24 December 2026).
+            "resume_agent_session",
             "write_text",
             "send_key",
             "run_command",
