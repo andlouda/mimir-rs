@@ -62,6 +62,7 @@ mod profiles;
 pub mod pty;
 pub mod reading;
 pub mod record;
+pub mod record_level;
 pub mod record_seal;
 pub mod remote_hooks;
 mod retired_hosts;

@@ -296,5 +296,23 @@ impl HooksPage {
         cx: &mut Context<Self>,
     ) {
         self.record_blocks(None, self.record_level, stops, blocks, cx);
+        // The store says another level, in an entry without a seal that
+        // can be read: it is not followed, and the user is told (finding
+        // SF-3 of the audit of 25 December 2026). Choosing a level above
+        // makes it the user's.
+        if let Some(stored) = self.record_stored {
+            let words = t!(
+                "hooks.record_stored_not_followed",
+                stored = record_level_text(stored),
+                holds = record_level_text(self.record_level)
+            );
+            stops.push(
+                blocks,
+                false,
+                prose_row(words.into_owned())
+                    .text_color(rgb(TEXT))
+                    .debug_selector(|| "hooks-record-local-stored".into()),
+            );
+        }
     }
 }

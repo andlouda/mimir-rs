@@ -522,6 +522,9 @@ pub struct HooksPage {
     /// The level of the record of the agents on this machine, as the core
     /// said it: the recommended setup writes its entries along.
     record_level: mimir_proto::RecordLevel,
+    /// What the store says of that level where it is not followed: an
+    /// entry without a seal that can be read (`RecordStatus::local_stored`).
+    record_stored: Option<mimir_proto::RecordLevel>,
     /// Where the warning before recording prompts stands: a host by its
     /// place, or with `None` this machine.
     record_pending: Option<Option<usize>>,
@@ -632,6 +635,7 @@ impl HooksPage {
             hosts: Vec::new(),
             shown_hosts: Vec::new(),
             record_level: mimir_proto::RecordLevel::default(),
+            record_stored: None,
             record_pending: None,
         }
     }
@@ -742,6 +746,20 @@ impl HooksPage {
     pub fn set_record_level(&mut self, level: mimir_proto::RecordLevel, cx: &mut Context<Self>) {
         if self.record_level != level {
             self.record_level = level;
+            cx.notify();
+        }
+    }
+
+    /// What the store says of the level of this machine where the core
+    /// does not follow it, because no seal that can be read vouches for
+    /// it; `None` where the stored level is the one that holds.
+    pub fn set_record_stored(
+        &mut self,
+        stored: Option<mimir_proto::RecordLevel>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.record_stored != stored {
+            self.record_stored = stored;
             cx.notify();
         }
     }

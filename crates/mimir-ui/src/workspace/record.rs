@@ -216,7 +216,7 @@ impl Workspace {
                         plain_oldest: status.plain_oldest_ms,
                         plain_newest: status.plain_newest_ms,
                     };
-                    this.set_record_local(status.local, cx);
+                    this.set_record_standing(status, cx);
                     if matches!(of, RecordFor::Host { profile: None, .. }) {
                         state.level = Some(status.local);
                     }
@@ -386,13 +386,29 @@ impl Workspace {
         }
     }
 
+    /// The same with what the store says of the level where the core does
+    /// not follow it (`RecordStatus::local_stored`): the page "Hooks" says
+    /// that the stored level is not the user's.
+    pub(super) fn set_record_standing(
+        &mut self,
+        status: &mimir_proto::RecordStatus,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_record_local(status.local, cx);
+        self.record_stored = status.local_stored;
+        if let Some((page, _)) = &self.hooks {
+            let stored = status.local_stored;
+            page.update(cx, |page, cx| page.set_record_stored(stored, cx));
+        }
+    }
+
     /// Asks the core how the record stands, for the level of this machine.
     pub(super) fn ask_record_status(&mut self, cx: &mut Context<Self>) {
         let status = self.client.send(Request::RecordStatus {});
         cx.spawn(async move |this, cx| {
             if let Response::RecordStatus { status } = status.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.set_record_local(status.local, cx);
+                    this.set_record_standing(&status, cx);
                     cx.notify();
                 });
             }
@@ -413,7 +429,7 @@ impl Workspace {
             cx.spawn(async move |this, cx| {
                 if let Response::RecordStatus { status } = set.await {
                     let _ = this.update(cx, |this, cx| {
-                        this.set_record_local(status.local, cx);
+                        this.set_record_standing(&status, cx);
                         cx.notify();
                     });
                 }

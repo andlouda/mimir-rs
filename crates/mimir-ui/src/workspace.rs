@@ -831,6 +831,9 @@ pub struct Workspace {
     vault_clipboard: Entity<VaultClipboard>,
     /// The level of the record of this machine, as the core said it last.
     record_local: mimir_proto::RecordLevel,
+    /// What the store says of that level where the core does not follow it
+    /// (`RecordStatus::local_stored`), for the page "Hooks".
+    record_stored: Option<mimir_proto::RecordLevel>,
     /// The page with the vault while it is shown. It is not kept behind
     /// the panes: what was typed into it goes with it.
     vault: Option<(Entity<VaultPage>, Subscription)>,
@@ -1197,6 +1200,7 @@ impl Workspace {
             vault_locks: 0,
             vault_clipboard: cx.new(|_| VaultClipboard::default()),
             record_local: mimir_proto::RecordLevel::default(),
+            record_stored: None,
             vault: None,
             hooks: None,
             overview: None,

@@ -733,9 +733,6 @@ impl Core {
                 store: store.clone(),
             })
         });
-        let record_local = store
-            .as_deref()
-            .map_or(RecordLevel::default(), record::local_level_in);
         let hook_log = hook_listener.as_ref().map(HookListener::log);
         let hook_task = hook_listener.map(|listener| {
             let link = CoreLink(envelopes.downgrade());
@@ -900,6 +897,14 @@ impl Core {
         // setting, 30 minutes where there is none (decision D2), and no
         // longer than that while its seal cannot be read (finding M7; read
         // again at every opening of the vault).
+        // The level of the record for this machine, as the user chose it:
+        // an entry nobody sealed decides nothing, and while the seals
+        // cannot be read the default holds (`crate::record_level`; read
+        // again at every opening of the vault).
+        let record_local = Arc::new(crate::record_level::Local::at_start(
+            store.as_deref(),
+            &seals,
+        ));
         let auto_lock = match &place {
             crate::data_place::DataPlace::Open(store) => {
                 crate::vault_lock::setting_in(store, &seals)
@@ -1126,7 +1131,7 @@ impl Core {
 /// machine, its size (read away from the core) and its limits.
 async fn record_status(
     store: Option<Arc<RecordStore>>,
-    local: RecordLevel,
+    local: crate::record_level::Standing,
     dropped: u64,
 ) -> RecordStatus {
     let limits = store
@@ -1143,7 +1148,8 @@ async fn record_status(
     };
     RecordStatus {
         place,
-        local,
+        local: local.level,
+        local_stored: local.stored,
         bytes,
         max_bytes: limits.store_bytes,
         max_pane_bytes: limits.file_bytes.saturating_mul(2),
@@ -1532,7 +1538,7 @@ struct State {
     /// The record of what the agents did, if the core has a place for it.
     record_store: Option<Arc<RecordStore>>,
     /// The level of the record for the panes on this machine.
-    record_local: RecordLevel,
+    record_local: Arc<crate::record_level::Local>,
     /// How many entries of each pane came in the current second.
     record_rate: RecordRate,
     /// Entries dropped since the start: beyond the rate, or kept by no
@@ -2721,6 +2727,7 @@ impl State {
                 let (seen, markers) = (self.vault_seen.clone(), self.vault_markers.clone());
                 let (seals, store) = (self.profiles.seals().clone(), self.data_store.clone());
                 let auto_lock = Arc::clone(&self.auto_lock);
+                let record_local = Arc::clone(&self.record_local);
                 let memory = self.memory.clone();
                 answer_later(reply, move || {
                     // Never a new vault silently over a missing one: only
@@ -2742,6 +2749,7 @@ impl State {
                     markers_after_opening(&markers, vault.as_deref());
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
                     auto_lock_after_opening(store.as_deref(), &seals, &auto_lock);
+                    record_local.after_opening(store.as_deref(), &seals);
                     answer
                 });
                 return;
@@ -2751,6 +2759,7 @@ impl State {
                 let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
                 let markers = self.vault_markers.clone();
                 let (store, auto_lock) = (self.data_store.clone(), Arc::clone(&self.auto_lock));
+                let record_local = Arc::clone(&self.record_local);
                 let memory = self.memory.clone();
                 answer_later(reply, move || {
                     // Before the master password becomes a key.
@@ -2766,6 +2775,7 @@ impl State {
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
                     seals_after_opening(&seals, log.as_deref());
                     auto_lock_after_opening(store.as_deref(), &seals, &auto_lock);
+                    record_local.after_opening(store.as_deref(), &seals);
                     answer
                 });
                 return;
@@ -2940,6 +2950,7 @@ impl State {
                 let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
                 let markers = self.vault_markers.clone();
                 let (store, auto_lock) = (self.data_store.clone(), Arc::clone(&self.auto_lock));
+                let record_local = Arc::clone(&self.record_local);
                 let memory = self.memory.clone();
                 answer_later(reply, move || {
                     // Before the key is asked: no touch for a vault that
@@ -2953,6 +2964,7 @@ impl State {
                     record_after_opening(record.as_deref(), vault, log.as_deref());
                     seals_after_opening(&seals, log.as_deref());
                     auto_lock_after_opening(store.as_deref(), &seals, &auto_lock);
+                    record_local.after_opening(store.as_deref(), &seals);
                     answer
                 });
                 return;
@@ -4132,7 +4144,7 @@ impl State {
     /// told it. A host the core does not know records nothing.
     fn record_level(&self, site: &RecordSite) -> RecordLevel {
         match site {
-            RecordSite::Local => self.record_local,
+            RecordSite::Local => self.record_local.get().level,
             RecordSite::Host(profile) => self
                 .ssh_hosts
                 .get(profile)
@@ -4200,7 +4212,7 @@ impl State {
             ssh_key: None,
         };
         let vault = self.vault.clone();
-        let (local, dropped) = (self.record_local, self.record_dropped);
+        let (local, dropped) = (self.record_local.get(), self.record_dropped);
         tokio::spawn(async move {
             let blocking_store = store.clone();
             let done = tokio::task::spawn_blocking(move || {
@@ -4400,7 +4412,7 @@ impl State {
                 });
             }
             Request::RecordStatus {} => {
-                let (local, dropped) = (self.record_local, self.record_dropped);
+                let (local, dropped) = (self.record_local.get(), self.record_dropped);
                 tokio::spawn(async move {
                     let status = record_status(store, local, dropped).await;
                     let _ = reply.send(Response::RecordStatus { status });
@@ -4449,14 +4461,17 @@ impl State {
                     ));
                     return;
                 }
-                if let Err(failure) = record::set_local_level_in(&data, level) {
+                // Sealed as the user's word, now or at the next opening of
+                // the vault in this run (`crate::record_level`).
+                let seals = self.profiles.seals().clone();
+                if let Err(failure) = crate::record_level::save(&data, &seals, level) {
                     let _ = reply.send(error(ErrorCode::Unavailable, failure.to_string()));
                     return;
                 }
-                self.record_local = level;
-                let dropped = self.record_dropped;
+                self.record_local.chosen(level);
+                let (local, dropped) = (self.record_local.get(), self.record_dropped);
                 tokio::spawn(async move {
-                    let status = record_status(store, level, dropped).await;
+                    let status = record_status(store, local, dropped).await;
                     let _ = reply.send(Response::RecordStatus { status });
                 });
             }

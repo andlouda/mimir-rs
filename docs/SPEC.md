@@ -1705,6 +1705,20 @@ Der Eintrag eines Schlüssels (Art `ssh_key`) ist eine Datei im Datenverzeichnis
 
 Mimirs eigene Anmeldung prüfte den Seed schon vorher gegen den Eintrag (`VaultSigningKey::load`) und schlägt bei einem untergeschobenen Eintrag fehl; neu ist, dass die Seite denselben Eintrag nicht mehr anbietet.
 
+## Die Stufe der Aufzeichnung dieses Rechners trägt ein Siegel
+
+(Nachtrag vom 25. Dezember 2026, Befund SF-3 der Prüfung `store-files`; ergänzt "Aufzeichnung der Agenten".)
+
+Die Stufe der Aufzeichnung für die Panes dieses Rechners ist ein Eintrag (Art `record_local`). Bisher gewann die neueste Datei dieser Art, wer immer sie schrieb: Ein Agent konnte mit `{"level":"off"}` die Aufzeichnung ab dem nächsten Start abschalten oder mit `prompts` Prompts und Antworten des Nutzers ohne dessen Wahl auf die Platte bringen. Für Hosts steht dieselbe Wahl unter dem Siegel des Profils.
+
+- **Versiegelt wie die Selbstsperre** (`crate::record_level`): Die Wahl im Fenster wird in einen Eintrag geschrieben und versiegelt, der Inhalt im Siegel aufbewahrt; jeder andere Eintrag der Art geht dabei mit seinem Siegel. Bei gesperrtem Tresor entsteht das Siegel beim nächsten Öffnen im selben Lauf.
+- **Ohne Tresor** zählen Einträge wie gespeichert (der neueste), wie bisher.
+- **Die versiegelte Wahl gewinnt.** Bei offenem Tresor gilt die Stufe des Eintrags, der sein Siegel trägt; ist er weg oder sagt er etwas anderes, gilt, was sein Siegel aufbewahrt.
+- **Ein Eintrag ohne Siegel entscheidet nichts.** Er schaltet die Aufzeichnung nie ab und nie auf "mit Prompts". Gibt es keine versiegelte Wahl, gilt die Vorgabe "Was getan wurde".
+- **Solange die Siegel nicht lesbar sind** (Tresor seit dem Start gesperrt, Index unlesbar) gilt die Vorgabe "Was getan wurde". Nach jedem Öffnen des Tresors liest der Kern die Stufe neu; ist der Tresor später im Lauf gesperrt, gilt weiter, was die Siegel beim letzten Lesen aufbewahrt haben.
+- **Die Seite Hooks sagt es.** Nennt der neueste Eintrag im Speicher eine andere Stufe als die geltende, steht unter der Gruppe der drei Stufen, welche Stufe die Datei nennt, dass sie kein lesbares Siegel trägt und nicht befolgt wird, und was der Nutzer tun kann (Tresor öffnen; die Stufe noch einmal wählen). `RecordStatus::local_stored` trägt diese Stufe.
+- **Übergang:** Wer vor diesem Stand "aus" oder "mit Prompts" gewählt hat, hat einen Eintrag ohne Siegel. Mit Tresor gilt für ihn "Was getan wurde", bis er die Stufe einmal neu wählt; die Seite sagt das. Ohne Tresor ändert sich nichts.
+
 ## Annahmen und offene Punkte
 
 **Annahmen, die du nicht ausdrücklich bestätigt hast:**
