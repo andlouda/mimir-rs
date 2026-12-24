@@ -11,7 +11,7 @@ use mimir_core::harden::Hardened;
 use mimir_core::hook_server::HookListener;
 use mimir_core::secrets::{Secret, Vault};
 use mimir_core::{Core, CoreOptions};
-use mimir_proto::{ErrorCode, Request, Response, SecretText, VaultStatus};
+use mimir_proto::{ErrorCode, Request, Response, SecretText, VaultProof, VaultStatus};
 use tokio::time::timeout;
 
 const MASTER: &str = "not-a-real-master-password";
@@ -188,4 +188,153 @@ async fn a_run_started_plainly_opens_the_vault() {
         "the vault opens: {opened:?}"
     );
     assert_eq!(status(&core).await, VaultStatus::Unlocked);
+}
+
+fn by_master() -> VaultProof {
+    VaultProof::Master {
+        master: text(MASTER),
+    }
+}
+
+fn by_key() -> VaultProof {
+    VaultProof::Key {
+        way: "no-such-way".to_owned(),
+        pin: text("0000"),
+        confirmed: false,
+    }
+}
+
+/// Every request that proves something with the master password or a
+/// hardware key, in a run whose vault is shut.
+fn proof_requests(proof: fn() -> VaultProof) -> Vec<(&'static str, Request)> {
+    vec![
+        (
+            "DeleteVault",
+            Request::DeleteVault {
+                proof: proof(),
+                name: "vault".to_owned(),
+            },
+        ),
+        (
+            "RemoveVaultWay",
+            Request::RemoveVaultWay {
+                proof: proof(),
+                way: "no-such-way".to_owned(),
+            },
+        ),
+        (
+            "AddVaultKey",
+            Request::AddVaultKey {
+                proof: proof(),
+                name: "a key".to_owned(),
+                pin: text("0000"),
+                confirmed: false,
+            },
+        ),
+        ("StartSealsAnew", Request::StartSealsAnew { proof: proof() }),
+        ("TakeOverVault", Request::TakeOverVault { proof: proof() }),
+        (
+            "AnswerForNewVaultKey",
+            Request::AnswerForNewVaultKey {
+                way: "no-such-way".to_owned(),
+                pin: text("0000"),
+                confirmed: false,
+            },
+        ),
+    ]
+}
+
+/// Whether a wrong master password was counted: the vault keeps that
+/// count in a file of its directory (`docs/SPEC.md`, "Falsche
+/// Master-Passwörter kosten Zeit"), written by the very step that derives
+/// a key from what was typed.
+fn an_attempt_was_counted(places: &Places) -> bool {
+    places.vault.join("attempts.json").exists()
+}
+
+/// Finding NT-M5 of the review of 25 December 2026: the requests that
+/// take a proof were not asked whether the vault is shut. Checking a
+/// master password derives the key of the vault from it, so in a run that
+/// said "code of somebody else may be in here" the master password, a PIN
+/// and for a moment the key were in that memory, and the vault could be
+/// deleted.
+///
+/// Fails without `memory.lets_open()?` at the head of `prove`, `proved`,
+/// `add_key` and `answer_for_new_key`, or without the early check of
+/// `Request::DeleteVault`, in `crates/mimir-core/src/core.rs`: the
+/// requests then answer something else (a wrong way, a missing key, a
+/// deleted vault), each after the proof was looked at.
+#[tokio::test]
+async fn no_request_takes_a_proof_in_a_run_whose_vault_the_start_shut() {
+    let places = places();
+    vault_set_up(&places);
+    let core = start(&places, Hardened::WHOLE, Some(REASON));
+
+    for proof in [by_master as fn() -> VaultProof, by_key] {
+        for (name, request) in proof_requests(proof) {
+            let refused = ask(&core, request).await;
+            assert!(is_shut(&refused), "{name}: {refused:?}");
+        }
+    }
+    // Also with the wrong master password: nothing counted it.
+    let wrong = ask(
+        &core,
+        Request::DeleteVault {
+            proof: VaultProof::Master {
+                master: text(OTHER_MASTER),
+            },
+            name: "vault".to_owned(),
+        },
+    )
+    .await;
+    assert!(is_shut(&wrong), "{wrong:?}");
+    // The vault is there as it was, and no key was derived from the wrong
+    // password: nothing counted it.
+    assert_eq!(status(&core).await, VaultStatus::Locked);
+    assert!(!an_attempt_was_counted(&places));
+}
+
+/// The same guard for a memory that is not protected, which had the same
+/// gap before this branch: no proof is taken until the user chose to open
+/// the vault in this run. After the choice the requests are looked at
+/// again (here: refused for their own reasons, not for the memory).
+///
+/// Fails without the same lines as the test above.
+#[tokio::test]
+async fn no_request_takes_a_proof_in_an_unprotected_memory_before_the_user_chose() {
+    let places = places();
+    vault_set_up(&places);
+    let not_hardened = Hardened {
+        not_dumpable: false,
+        no_core_file: true,
+    };
+    let core = start(&places, not_hardened, None);
+    let unprotected = |response: &Response| {
+        matches!(
+            response,
+            Response::Error {
+                code: ErrorCode::MemoryUnprotected,
+                ..
+            }
+        )
+    };
+
+    for (name, request) in proof_requests(by_master) {
+        let refused = ask(&core, request).await;
+        assert!(unprotected(&refused), "{name}: {refused:?}");
+    }
+    assert_eq!(status(&core).await, VaultStatus::Locked);
+
+    // The user's choice for this run: the guard lets proofs through again.
+    let chosen = ask(&core, Request::OpenVaultUnprotected {}).await;
+    assert!(!matches!(chosen, Response::Error { .. }), "{chosen:?}");
+    let after = ask(
+        &core,
+        Request::RemoveVaultWay {
+            proof: by_master(),
+            way: "no-such-way".to_owned(),
+        },
+    )
+    .await;
+    assert!(!unprotected(&after), "judged on its own now: {after:?}");
 }

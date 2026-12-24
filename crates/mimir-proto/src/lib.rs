@@ -769,6 +769,13 @@ pub struct VaultMemory {
     /// the same (`Request::OpenVaultUnprotected`). Kept in memory only:
     /// the next start asks again.
     pub open_anyway: bool,
+    /// The vault is shut for this whole run because of how Mimir was
+    /// started (`docs/SPEC.md`, "Womit dieser Lauf gestartet wurde"): with
+    /// a variable that loads code into it, or without a way to tell. No
+    /// choice lifts it. Absent in what an older sender says: then it is
+    /// not.
+    #[serde(default)]
+    pub shut_by_start: bool,
 }
 
 impl VaultMemory {
@@ -778,9 +785,11 @@ impl VaultMemory {
     }
 
     /// Whether the vault may be opened in this run as things stand: the
-    /// memory is protected, or the user chose to open it anyway.
+    /// start did not shut it, and the memory is protected or the user
+    /// chose to open it anyway. The same holds for every request that
+    /// proves something with a master password or a hardware key.
     pub fn may_open(self) -> bool {
-        self.is_protected() || self.open_anyway
+        !self.shut_by_start && (self.is_protected() || self.open_anyway)
     }
 }
 
