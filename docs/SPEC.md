@@ -1663,6 +1663,41 @@ Befund H5 der Prüfung vom 22. Dezember 2026; Entscheidung des Eigentümers: ein
 - **Grenze:** Wer die Vermerke und beide Dateien `vault-ended` löscht, macht den Rechner zu einem, der nie einen Tresor hatte.
 - **Grenze, ehrlich gesagt:** Die Marken liegen neben den Daten, an Orten, die derselbe Angreifer schreiben kann. Sie helfen gegen einen Angreifer, der den Tresor wegschiebt, aber nicht jede Marke (und nicht jede Spur der Aufzeichnung) mitnimmt. Wer vor dem Start den Tresor, `record.pub`, alle versiegelten Dateien der Aufzeichnung und beide Marken entfernt, wird nicht erkannt: Mimir startet dann "ohne Tresor", und die Seiten Tresor und "KI" sagen das in klaren Worten. Ein Zeuge, den ein solcher Angreifer nicht entfernen kann, bräuchte etwas außerhalb seiner Dateien (Hardware-Schlüssel, TPM); das ist nicht gebaut.
 
+## Auslieferung: Release-Build, Bestandteile und Lizenzen, Mindestversionen
+
+Nachtrag vom 25. Dezember 2026 (Prüfung "supply-release", Befunde S1, S2, S4, S5, S7, S8; Prüfung "portability", P9 und P10). Hintergrund und offene Entscheidungen des Eigentümers stehen in `docs/BLOCKED.md`, "Lieferkette und Release".
+
+### Release-Build
+
+- **Was ausgeliefert wird, steht in `Cargo.toml`** (`[profile.release]`), jede Einstellung ausgeschrieben: Überlaufprüfung an wie in den Tests (`overflow-checks = true`); `panic = "unwind"`, weil `catch_unwind` im Kern, in der Oberfläche und im prüfenden Hook darauf beruht; keine Debug-Informationen, Symbole entfernt. `lto` und `codegen-units` bleiben bei den Vorgaben von cargo, bis jemand auf dem Entwicklungsrechner gemessen hat.
+- **Kein Pfad des bauenden Rechners im Programm.** `ci/build-release.sh` gibt `rustc` für Home, Arbeitsverzeichnis, rustup und cargo je ein `--remap-path-prefix` mit (über `CARGO_ENCODED_RUSTFLAGS`, das auch `rustflags` aus jeder Einstellungsdatei von cargo übersteuert) und vergibt keinen Vermerk, wenn eines dieser Verzeichnisse trotzdem im Programm steht. Ohne Vermerk wird nichts installiert.
+- `ci/install-local.sh --verify` sagt, wenn ein installiertes Programm den Pfad des Home-Verzeichnisses enthält (ein Build von vor dieser Regel). Das ist ein Hinweis und ändert nicht, wie die Prüfung endet.
+
+### Bestandteile und Lizenzen
+
+- **Die Liste:** `THIRD-PARTY.md` nennt jedes Paket aus `Cargo.lock` mit Version, der Lizenz aus seinem eigenen Manifest und der genutzten Lizenz, wo das Manifest eine Wahl lässt. `ci/third-party.sh` schreibt sie, ohne Netz und ohne `cargo`, aus `Cargo.lock` und den schon geholten Quellen.
+- **Im Programm** (Leitlinie "Transparent"): Die Liste ist in das Programm übersetzt und damit nicht von ihm zu trennen. Die Seite Einstellungen zeigt sie im Abschnitt "Woraus Mimir gebaut ist"; `mimir --third-party` gibt sie aus. Beides ist nur Anzeige: kein Werkzeug der Steuerschnittstelle, wie `--version`.
+- **Die Prüfung** (`ci/check.sh`, vor dem Bauen): Die Liste passt zu `Cargo.lock`; jedes Paket kommt von crates.io; keine genutzte Lizenz fehlt in `ci/licences-allowed.txt`. Eine neue Zeile dort ist eine Entscheidung des Eigentümers.
+- **Die Lizenztexte** sammelt `ci/third-party.sh --texts`. Sie gehören zu jedem weitergegebenen Programm (`docs/INSTALL.md`, "Ein gebautes Programm weitergeben").
+- **Advisories:** `deny.toml` für `cargo-deny`; der Lauf braucht das Netz und ist deshalb kein Schritt von `ci/check.sh` (`docs/VERSIONS.md`, "Prüfung der Lieferkette").
+- **Die Lizenz von Mimir selbst** ist eine offene Entscheidung des Eigentümers. `NOTICE` ist bis dahin ein Gerüst mit markiertem Platzhalter.
+
+### Hardware-Schlüssel als Feature
+
+- Die Bibliothek für FIDO2-Schlüssel (`ctap-hid-fido2`) hängt am Feature `hardware-key` von `mimir-core` und `mimir-ui`, ab Werk eingeschaltet. Nur ein Modul des Kerns (`usb_key`) und eine Stelle im Programm nennen sie.
+- Ein Build ohne das Feature enthält nichts davon und braucht `libudev` nicht zum Starten. Der Kern antwortet dann wie in einem Lauf ohne Schlüssel (`KeyStatus::Unavailable`); die Seite Tresor sagt mit eigenem Satz, dass dieses Mimir ohne Hardware-Schlüssel gebaut ist, statt "dieser Lauf".
+- `ci/check.sh` übersetzt und prüft den Workspace einmal ohne die ab Werk eingeschalteten Features.
+
+### Mindestens OpenSSH 8.5
+
+- Mimir verlangt vom `ssh` des Rechners `SSH_ASKPASS_REQUIRE` (ab 8.4, für gespeicherte Passwörter und Passphrasen) und `KnownHostsCommand` (ab 8.5, für den Schlüssel, den ein Host geschickt hat). Beides fällt bei einem älteren `ssh` von selbst auf das Sichere zurück; es fehlte das Wort dazu.
+- Der Kern fragt das `ssh` einmal beim Start nach seiner Version (`ssh -V`, über den einen Startweg für `ssh`, höchstens zwei Sekunden, ohne Einstellungen zu lesen und ohne Verbindung). Ist es OpenSSH und älter als 8.5, steht beim Start im Fenster, welche Version es ist und was damit nicht geht. Sagt es nicht, was es ist, wird nichts gefolgert.
+- `docs/INSTALL.md`, "Voraussetzungen zum Starten", nennt die Mindestversion und die Bibliotheken, die das Programm braucht.
+
+### Installation aus einem anderen Verzeichnis
+
+- `ci/install-local.sh --from VERZEICHNIS` nimmt Kopien der hier gebauten Programme. Commit und Prüfsummen kommen immer aus `target/release/mimir-build.txt` dieses Arbeitsverzeichnisses; eine Datei neben den Programmen bürgt für nichts.
+
 ## Annahmen und offene Punkte
 
 **Annahmen, die du nicht ausdrücklich bestätigt hast:**

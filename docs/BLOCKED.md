@@ -2782,3 +2782,45 @@ Offen, je eine Zeile:
 - KR-L10: Auch ohne ein Profil mit Schlüsselbund fragt Mimir mit der Profilliste den Sitzungsbus (nicht den Schlüsselbund), wem der Name gehört; der Satz in den Einstellungen könnte das genauer sagen.
 - Ein nicht benutzter Schlüsselbund wird beim Löschen eines Profils, dessen Siegel nicht zählt, übersprungen wie einer, der nicht antwortet (Punkt 2 der "Weiteren Entscheidungen beim Bau").
 - Den Lauf von Hand (`e2e/keyring-gnome-manual.sh`) hat noch niemand gemacht; ob `gnome-keyring-daemon` in der Sandbox ohne weitere Dateien aus `/etc` startet, zeigt er.
+
+## Lieferkette und Release (25. Dezember 2026, Befunde S1, S2, S4 bis S8 der Prüfung "supply-release", P9 und P10 der Prüfung "portability"; geschrieben, nicht gebaut, nicht getestet)
+
+Zweig `w-release-clean` auf `main` (3b42ac2), ein Commit je Befund. Ohne `cargo`, ohne `rustc`, ohne Tests. Gelaufen sind nur: `bash -n` auf die Skripte, `rustfmt --check` auf die geänderten Rust-Dateien, das neue `ci/third-party.sh` selbst (es liest `Cargo.lock` und die Manifeste unter `~/.cargo/registry/src`; damit ist `THIRD-PARTY.md` geschrieben), `strings` und `readelf` auf das vorhandene `target/release/mimir`. S3 und S9 gehören einem anderen Schreiber.
+
+### Fragen an den Eigentümer
+
+1. **Lizenz von Mimir** (S1). In `Cargo.toml` und in der AppStream-Datei steht MIT; einen Lizenztext und eine Urheberzeile gibt es nicht. Nicht entschieden und nichts gewählt. Vorbereitet: `NOTICE` mit markiertem Platzhalter. Zu tun nach der Entscheidung: `LICENSE` anlegen, die Zeile in `NOTICE` füllen.
+2. **Lizenzen der Bausteine** (S1), in `THIRD-PARTY.md` mit "owner to confirm" markiert:
+   - `option-ext` 0.2.0, MPL-2.0 (Copyleft je Datei), kommt über GPUIs Schriftcode. Steht **vorläufig** in `ci/licences-allowed.txt` und als Ausnahme in `deny.toml`, damit der Prüflauf den Baum beschreibt, wie er ist, statt vom ersten Lauf an zu scheitern. Bei "nein": Zeile entfernen; der Prüflauf nennt dann das Paket, und GPUI müsste es loswerden.
+   - `self_cell` 1.3.0 ("Apache-2.0 OR GPL-2.0-only"): genommen Apache-2.0.
+   - `r-efi` 5.3.0 und 7.2.0 ("MIT OR Apache-2.0 OR LGPL-2.1-or-later"): genommen MIT.
+   - `hidapi` 2.6.7: Das Manifest sagt MIT; der mitgebaute C-Code von HIDAPI hat eine eigene Lizenzdatei mit drei Möglichkeiten (`etc/hidapi/LICENSE*.txt`). Welche gilt, ist zu bestätigen; `--texts` nimmt alle mit.
+   - Regel für jede Wahl: die erste Zeile aus `ci/licences-allowed.txt`, die das Paket anbietet (MIT vor Apache-2.0 vor BSD, ISC, Zlib).
+3. **Build-Skripte fremder Pakete laufen mit dem echten Home** (S4). Ein Release-Build ohne Home und ohne Netz (bubblewrap oder der Container) wäre die Abhilfe; nicht gebaut, weil es den Weg ändert, auf dem du installierst.
+4. **Die Arbeitsunterlagen** (`CLAUDE.md`, `docs/LOOP-PROMPT.md`, `docs/BLOCKED.md`, `docs/PROGRESS.md`, `loop.sh`) enthalten datierte Zitate von dir; ob sie mit veröffentlicht werden, ist deine Wahl (S7). Nicht angefasst. `docs/SPEC.md` nennt in einem Zitat (Abschnitt "Panes", "Nie zwei gleiche Zeilen") den Nutzernamen des Entwicklungsrechners; als Zitat stehen gelassen.
+5. **Adresse des Projekts.** Die AppStream-Datei nannte das Repository der Go-Version als Homepage. Die Zeile ist entfernt; eine öffentliche Adresse dieses Repositorys gibt es noch nicht. `appstreamcli` kann das Fehlen anmerken (das Skript warnt dann nur).
+
+### Entscheidungen beim Schreiben
+
+1. **Die Liste steckt im Programm statt neben ihm** (S1). Verlangt war "neben dem Programm installiert". Der Installer legt genau fünf Dateien ab (`Order.sources`, Manifest, drei Testskripte); eine sechste ist ein Umbau im Thema eines anderen Schreibers. Die Liste ist deshalb mit `include_str!` in das Programm übersetzt: Sie kann nicht fehlen und nicht veralten, ohne dass ein Test es merkt (`built_from::tests`). **Offen:** Die Lizenztexte selbst (1,2 MB, 400 verschiedene Texte) sind zu groß dafür; `ci/third-party.sh --texts` schreibt sie, aber weder `ci/build-release.sh` noch der Installer legen sie ab. Für eine Weitergabe ist das noch zu bauen (Installer: sechste Datei).
+2. **`THIRD-PARTY.md` ist eingecheckt und hängt nicht am Rechner.** Ein Paket für ein anderes System liegt auf keinem Linux-Rechner; seine Zeile sagt "not fetched" oder behält, was ein anderer Rechner für dieselbe Version gelesen hat. Die Prüfung vergleicht, was sie hier lesen kann.
+3. **Release-Profil** (S2): `strip = "symbols"` und `debug = false` (kleiner, kein Symbolname nach außen; eine Panik nennt weiter Datei und Zeile). `lto = false`, `codegen-units = 16`: die Vorgaben von cargo, ausgeschrieben. Nicht geändert, weil nichts gemessen werden durfte und ein Programm aus einer Einheit den Build von vier Kernen auf einen nimmt. `overflow-checks = true` kann eine Rechnung, die bisher still überlief, jetzt als Panik zeigen: gewollt. **Der erste Release-Build danach baut alles neu** (neue Flags).
+4. **Der Nutzername wird nicht einzeln gesucht** (S2). Ein kurzer Name steht in jedem Programm zufällig; gesucht werden Home, Arbeitsverzeichnis, cargo und rustup als Pfade. Der Name steckt im Home.
+5. **`CFLAGS` für den C-Code** (`-fstack-protector-strong`, `_FORTIFY_SOURCE`; S2) sind nicht gesetzt: ob `ring` und `hidapi` damit ohne Warnung als Fehler bauen, ließ sich ohne Build nicht sagen. Offen.
+6. **`--verify` warnt nur** über einen Pfad im Programm: Die Installation ist dadurch nicht falsch, und dein heutiges Programm ist von vor der Regel.
+7. **`--from`** (S8) bleibt und ist dokumentiert, nimmt aber nur noch Kopien der hier gebauten Programme (Vermerk immer aus `target/release` dieses Arbeitsverzeichnisses). Vorher bürgte eine Datei im fremden Verzeichnis für ihre Nachbarn.
+8. **Feature `hardware-key`** (S5): ab Werk an, in `mimir-core` und in `mimir-ui`, damit der Kern allein gebaut derselbe ist wie im Programm. Ohne das Feature gibt es keinen eigenen Testlauf, nur Übersetzen und clippy: Es fehlt ein Modul, sonst ändert sich kein Code. Den Unterschied "dieser Build" gegen "dieser Lauf" kennt die Oberfläche aus ihrem eigenen Feature, nicht aus einer neuen Nachricht des Kerns (kein Eingriff in `mimir-proto`).
+9. **OpenSSH** (P10): Die Meldung kommt nur, wenn `ssh -V` OpenSSH mit einer Version unter 8.5 nennt. Ein `ssh`, das nichts sagt, fehlt oder kein OpenSSH ist, gibt keine Meldung: Ein falscher Alarm bei jedem Start wäre schlimmer, und eine Anmeldung sagt, was mit einem fehlenden `ssh` ist. Die Seite SSH zeigt die Version noch nicht; eine CI-Matrix gegen OpenSSH 10 gibt es nicht.
+10. **gitleaks** (S7): Die Datei nennt nur noch allgemeine Regeln. Die Kennungen `ssh-private-key` und `private-key`, auf die `.gitleaksignore` verweist, gibt es weiter. Nicht gelaufen.
+11. **`deny.toml`** (S4) ist geschrieben und nicht gelaufen; der erste Lauf kann Einträge verlangen.
+12. **Die Seite Einstellungen** zeichnet alle 749 Zeilen der Liste als letzten Abschnitt. Nicht im gebauten Programm angesehen (schmal und breit steht aus); wird die Seite dadurch träge, ist eine Liste, die nur das Sichtbare zeichnet, der nächste Schritt.
+
+### Geänderte bestehende Tests, mit Grund
+
+Kein Test gelöscht, abgeschwächt oder übersprungen. Geändert sind nur Testdaten, die den Nutzer und das Arbeitsverzeichnis des Entwicklungsrechners nannten (S7): `agent.rs` (Tests von `shown_path` und `last_part`), `tests/command.rs`, `tests/data/ssh_file_forms.json` (liest auch `guard_hook.rs` für beide Prüfskripte und `mimir-hook/tests/check.rs`), `mimir-term/tests/copy_transforms.rs`, `mimir-ui/src/overview_page.rs`. Jeder Test meint dasselbe: Der Richter und beide Skripte erkennen Mimirs Verzeichnisse an ihrer Form (`.local/share/mimir-rs`), nicht an einem echten Home; die Zahl der Pfadteile ist gleich geblieben. `ci/install-test-lib.sh` gibt dem erfundenen Repository jetzt ein `Cargo.lock` und die Liste dazu, weil `ci/check.sh` beides verlangt.
+
+### Nicht angefasst
+
+- S6 (doppelte Pakete, GPUIs unbenutzter Schlüsselbund-Client, Bilddecoder): nur vermerkt; die Doppelungen stehen einzeln in `deny.toml`.
+- Aus S8: Das Installationsskript spricht nur Deutsch; eine AppStream-Datei, die `appstreamcli` ablehnt, warnt nur; der geplante Selbst-Update braucht eine Signatur statt einer Prüfsumme (vor dem Bau zu planen). Der Text nach `--uninstall` nennt weiter nur die lokalen Hooks (das Skript ändert ein anderer Schreiber); was auf Hosts bleibt, steht in `docs/INSTALL.md`.
+- Aus P9: `ci/build-release.sh` schreibt die benötigten Bibliotheken und die glibc-Version nicht in den Vermerk (der Vermerk gehört zu S9).
