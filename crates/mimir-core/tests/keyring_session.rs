@@ -53,8 +53,9 @@ fn the_algorithm_has_the_name_the_specification_gives_it() {
 /// of the output keying material are the key. The session key is made
 /// exactly so by gnome-keyring, KWallet and KeePassXC.
 ///
-/// The vector was written down from the RFC by hand. If this test fails,
-/// compare the two hex lines with appendix A.3 before changing the code.
+/// The vector was written down from the RFC by hand and then worked out
+/// again with Python's `hmac` and `hashlib` (PRK `19ef24a3…cb04`, the first
+/// 16 bytes of the OKM as below): it is right.
 ///
 /// Would fail if: `SessionKey::from_shared` used another salt than none
 /// (32 zero bytes), another info than none, another hash, or skipped the
@@ -89,6 +90,88 @@ fn xor(a: &[u8; IV_LENGTH], b: &[u8; IV_LENGTH]) -> [u8; IV_LENGTH] {
         *byte = a[index] ^ b[index];
     }
     out
+}
+
+/// Whether this is the key with these bytes: by what both make of one
+/// block, as above.
+fn is_key(key: &SessionKey, expected: &str) -> bool {
+    let iv = [0x24_u8; IV_LENGTH];
+    let block = [0x42_u8; IV_LENGTH];
+    let by_mimir = key.seal_with_iv(&iv, &block).expect("sealed");
+    by_mimir[..IV_LENGTH] == aes_cbc_first_block(&unhex(expected), &iv, &block)[..]
+}
+
+/// A private value of 128 bytes from its hex.
+fn private_of(text: &str) -> Zeroizing<[u8; PUBLIC_LENGTH]> {
+    let bytes = unhex(text);
+    let mut private = Zeroizing::new([0u8; PUBLIC_LENGTH]);
+    private.copy_from_slice(&bytes);
+    private
+}
+
+/// The private value, the public value of the other side, the own public
+/// value and the session key of the tests of `oo7` 0.7.3 (`src/key.rs`,
+/// `private_public_pair`): the Secret Service client of the GNOME project,
+/// which GPUI brings along and which talks to gnome-keyring every day. It
+/// is another implementation than Mimir's (its own modular power, the
+/// `hkdf` crate). The numbers were also worked out a third way while this
+/// was written, with Python's `pow`, `hmac` and `hashlib`, and agree.
+const OO7_PRIVATE: &str = "29143fecf6846d46ac792d428115f75b60d938c9cd3811b2ca514768e9595720
+    58926be038676f4a8f50aa280534305a4b47c1e0de395b5142010658894266cf
+    375f435c8ce3f299b9c359ec92f258d7010787fe55a5ec6e164f6bfe95a4f35e
+    81c62dd084a60099f3a0ffbc3bd863dd55a274d2a075c927b37b6b08f28bcffa";
+const OO7_THEIR_PUBLIC: &str = "32e94c582fceeb6b09e8620ebcd6d14d23426d7718bf785af2c6f073c84233b4
+    08a45909e51fa01f9c65a93c3ff725ff4bc63eeb321dddf51df88cd13ed70289
+    524df8f238b076b77c4a1a85bc2f1f8de8c25c12450338992a098f51c59fc8c5
+    dd4aba9d9e244a7d0bea21020524cef89b9d919fee13b9c28603c3c63c649f1f";
+const OO7_OWN_PUBLIC: &str = "09c0d251d4bf4a7716ac518e7c59114776be51473195c8cc0e2f6fa57767d866
+    6f5df24049e0a50b7fdbc5bca8defe0a685108ceed77e1644ec459a33fa94dec
+    50f1bd311b28f3e5423550562cd557ba4437d838ec33e52cae12578d5547b9cb
+    d090be758dff996a7b1c98c8edbdb01450d3219ee8c2912dc2236c6ad6dd9f89";
+const OO7_KEY: &str = "840371de51d1312b51e8f32e0167b82a"; // gitleaks:allow (published test vector of oo7, nobody's key)
+/// The key `oo7` expects for the public value `7d29` of the other side.
+const OO7_KEY_OF_SHORT_NUMBER: &str = "2d092b24effb064d77923bc6a906360b"; // gitleaks:allow (published test vector of oo7, nobody's key)
+
+/// Finding VK-M4: a whole key exchange against numbers that are not
+/// Mimir's: the public value Mimir sends and the session key it makes are
+/// those of another client of the same keyrings.
+///
+/// Would fail if: the generator, the prime, the byte order of a public
+/// value, the input of HKDF or its output length were anything else than
+/// what `oo7` and the keyrings it talks to use.
+#[test]
+fn a_whole_exchange_gives_the_public_value_and_the_key_of_another_client() {
+    let mimir = Exchange::with_private(private_of(OO7_PRIVATE)).unwrap();
+    assert_eq!(mimir.public()[..], unhex(OO7_OWN_PUBLIC)[..]);
+    let key = mimir.key_with(&unhex(OO7_THEIR_PUBLIC)).expect("a key");
+    assert!(is_key(&key, OO7_KEY));
+    // The same with its last digit changed: the comparison can say no.
+    let other = OO7_KEY.replace("b82a", "b82b");
+    assert!(!is_key(&key, &other));
+}
+
+/// Finding VK-M4: the shared number goes into HKDF as 128 bytes, with
+/// zeros in front where it is shorter. With the public value 179 squared
+/// (`7d29`) and the private value above, the shared number has 127 bytes;
+/// the key is the one `oo7` 0.7.3 expects for it
+/// (`aes_key_with_leading_zero_in_shared_secret`), which is the key of the
+/// number with its zero byte in front. Without that byte the key is
+/// another one (worked out with Python: it does not match), and a real
+/// keyring would refuse about one session in 256.
+///
+/// What this is and is not: the vector is from another client's own tests
+/// and from a third calculation, not captured from libsecret or
+/// gnome-keyring, whose sources are not on this machine. The run against a
+/// real keyring is `e2e/keyring-gnome-manual.sh`.
+///
+/// Would fail if: `Exchange::key_with` handed the shared number to HKDF as
+/// `num-bigint` writes it (without zeros in front) instead of padded to
+/// `PUBLIC_LENGTH`.
+#[test]
+fn a_shared_number_with_a_zero_byte_in_front_keeps_it_for_the_key() {
+    let mimir = Exchange::with_private(private_of(OO7_PRIVATE)).unwrap();
+    let key = mimir.key_with(&unhex("7d29")).expect("a key");
+    assert!(is_key(&key, OO7_KEY_OF_SHORT_NUMBER));
 }
 
 /// AES-128 for one block, written out for the test alone (FIPS 197), so
