@@ -5559,13 +5559,24 @@ fn echo_service() -> u16 {
     port
 }
 
-/// A port on this machine that nothing listens on right now.
+/// A port on this machine that nothing listens on, and that no other test
+/// gets: each is given out once, from below the range the system takes the
+/// ports for `:0` from (`ip_local_port_range`, 32768 and up by default). A
+/// port of that range that was let go of was the listener of another test a
+/// moment later, and "nothing listens there" was not true.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    // Two runs of this program side by side begin at different places.
+    let start = u16::try_from(std::process::id() % 8_000).unwrap();
+    loop {
+        let step = NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = 20_000 + (start + step) % 8_000;
+        assert!(step < 8_000, "no free port left");
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// What comes back when `word` is sent to this port of this machine;
