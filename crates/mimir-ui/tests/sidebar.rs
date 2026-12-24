@@ -1687,11 +1687,16 @@ fn the_way_to_the_overview_stands_first_across_the_foot_and_asks_for_its_page(
         .debug_bounds("sidebar-overview")
         .expect("the entry for the overview was painted");
     let ssh = cx.debug_bounds("sidebar-ssh").expect("the entry for SSH");
-    // First in the foot, a row of its own across it, SSH under it.
+    // First in the foot, a row of its own across it; under it, since 24
+    // December 2026, the sessions, then SSH.
+    let sessions = cx
+        .debug_bounds("sidebar-sessions")
+        .expect("the entry for the sessions");
     assert!(near(entry_bounds.top(), whole.top()));
     assert!(near(entry_bounds.left(), whole.left()));
     assert!(near(entry_bounds.right(), whole.right()));
-    assert!(near(entry_bounds.bottom(), ssh.top()));
+    assert!(near(entry_bounds.bottom(), sessions.top()));
+    assert!(near(sessions.bottom(), ssh.top()));
     assert_eq!(entry_bounds.size.height, px(ROW_HEIGHT));
     let name = entry_part(cx, "name", "sidebar-overview").expect("the word");
     assert!(inside(name, entry_bounds), "{name:?} in {entry_bounds:?}");
@@ -3399,12 +3404,17 @@ fn with_the_sidebar_at_its_smallest_such_a_line_still_paints_inside_it(cx: &mut 
 
 /// The pages in the order the foot shows them, each with the name of its
 /// entry in the frame and with what a click on that entry asks for.
-fn pages() -> [(PageKind, &'static str, SidebarEvent); 7] {
+fn pages() -> [(PageKind, &'static str, SidebarEvent); 8] {
     [
         (
             PageKind::Overview,
             "sidebar-overview",
             SidebarEvent::OverviewRequested,
+        ),
+        (
+            PageKind::Sessions,
+            "sidebar-sessions",
+            SidebarEvent::SessionsRequested,
         ),
         (PageKind::Ssh, "sidebar-ssh", SidebarEvent::SshRequested),
         (
@@ -3432,13 +3442,13 @@ fn pages() -> [(PageKind, &'static str, SidebarEvent); 7] {
 }
 
 /// The names of the entries in the order of `pages`.
-fn names() -> [&'static str; 7] {
+fn names() -> [&'static str; 8] {
     pages().map(|(_, selector, _)| selector)
 }
 
 /// The names of the entries the foot shows right now, in the order of
 /// `pages`. Where the entries stand one under the other the hooks and the
-/// log have no row: the foot is never higher than five rows.
+/// log have no row: the foot is never higher than six rows.
 fn shown_names(cx: &mut VisualTestContext) -> Vec<&'static str> {
     names()
         .into_iter()
@@ -3953,22 +3963,30 @@ fn at_its_usual_width_the_foot_shows_the_pages_two_in_a_row_in_their_order(
     };
 
     // The foot ends the sidebar, and is as wide as it but for the hairline
-    // at its edge. It is four rows high, its hairlines included.
+    // at its edge. It is five rows high, its hairlines included: the
+    // sessions have had one since 24 December 2026.
     assert!(near(whole.bottom(), room.bottom()));
     assert!(near(whole.left(), room.left()));
     assert!(near(whole.right(), room.right() - px(GAP)));
-    assert!(near(whole.size.height, px(4. * ROW_HEIGHT)), "{whole:?}");
+    assert!(near(whole.size.height, px(5. * ROW_HEIGHT)), "{whole:?}");
     for own in [overview, ssh, vault, ai, hooks, log, settings] {
         assert_eq!(own.size.height, px(ROW_HEIGHT));
         assert!(inside(own, whole), "{own:?} in {whole:?}");
     }
 
-    // The first row: the overview, across the foot.
+    // The first row: the overview, across the foot. Under it, since 24
+    // December 2026, the sessions, across the foot as well.
+    let sessions = cx
+        .debug_bounds("sidebar-sessions")
+        .expect("the entry for the sessions");
     assert!(near(overview.top(), whole.top()));
     assert!(near(overview.left(), whole.left()));
     assert!(near(overview.right(), whole.right()));
+    assert!(near(sessions.top(), overview.bottom()));
+    assert!(near(sessions.left(), whole.left()) && near(sessions.right(), whole.right()));
+    assert_eq!(sessions.size.height, px(ROW_HEIGHT));
     // The second: SSH, and beside it the vault.
-    assert!(near(ssh.top(), overview.bottom()));
+    assert!(near(ssh.top(), sessions.bottom()));
     assert!(near(ssh.left(), whole.left()));
     assert!(near(vault.top(), ssh.top()));
     assert!(near(vault.left(), ssh.right()));
@@ -4020,9 +4038,9 @@ fn in_a_sidebar_too_narrow_for_two_in_a_row_the_pages_stand_one_under_the_other(
 
     // Rows as high as those of the list that touch each other, in the
     // order given, each across the foot. That is the foot at its highest:
-    // five rows, as it was. The hooks and the log have no row of their own
+    // six rows, with the one of the sessions. The hooks and the log have no row of their own
     // here; the page about AI leads to both, and a key opens the log.
-    assert_eq!(found.len(), 5, "{found:?}");
+    assert_eq!(found.len(), 6, "{found:?}");
     assert!(cx.debug_bounds("sidebar-hooks").is_none());
     assert!(cx.debug_bounds("sidebar-audit").is_none());
     assert!(near(found[0].top(), whole.top()));
@@ -4036,12 +4054,13 @@ fn in_a_sidebar_too_narrow_for_two_in_a_row_the_pages_stand_one_under_the_other(
             "{own:?} in {whole:?}"
         );
     }
-    assert!(near(found[4].bottom(), room.bottom()));
-    assert!(near(whole.size.height, px(5. * ROW_HEIGHT)));
+    assert!(near(found[5].bottom(), room.bottom()));
+    assert!(near(whole.size.height, px(6. * ROW_HEIGHT)));
     assert_eq!(
         read_order(cx),
         [
             "sidebar-overview",
+            "sidebar-sessions",
             "sidebar-ssh",
             "sidebar-vault",
             "sidebar-ai",
@@ -4062,7 +4081,7 @@ fn the_foot_is_never_higher_than_five_rows_and_lower_where_two_stand_in_a_row(
     // With all it can show: a number behind "AI", and a page that is open.
     set_clients(&sidebar, cx, 12);
     show_page(&sidebar, cx, Some(PageKind::Ai));
-    let most = px(5. * ROW_HEIGHT);
+    let most = px(6. * ROW_HEIGHT);
 
     // From the smallest width to more than twice the usual one.
     for step in 0..=30u8 {
@@ -4076,11 +4095,11 @@ fn the_foot_is_never_higher_than_five_rows_and_lower_where_two_stand_in_a_row(
         );
     }
 
-    // At the usual width it is four rows, and the list has the one it
+    // At the usual width it is five rows, and the list has the one it
     // gave up.
     set_width(&sidebar, cx, SIDEBAR_WIDTH);
     let whole = foot(cx);
-    assert!(near(whole.size.height, px(4. * ROW_HEIGHT)), "{whole:?}");
+    assert!(near(whole.size.height, px(5. * ROW_HEIGHT)), "{whole:?}");
 }
 
 #[gpui::test]

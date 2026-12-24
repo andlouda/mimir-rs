@@ -51,16 +51,17 @@ use rust_i18n::t;
 
 use crate::page::{self, Tone};
 use crate::theme::{
-    self, m, INDENT, MONO_FONT, PAD, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_LINE, TEXT_MUTED,
-    TEXT_SIZE,
+    self, m, INDENT, MONO_FONT, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_LINE,
+    TEXT_MUTED, TEXT_SIZE,
 };
 
 mod rows;
+mod running;
 mod words;
 
 use rows::block;
 pub use words::{
-    changed_text, directory_text, line_text, prompt_text, Asked, Empty, Listing, Machine,
+    changed_text, directory_text, line_text, prompt_text, Asked, Empty, Listing, Machine, Running,
     SessionsPageEvent,
 };
 
@@ -121,6 +122,8 @@ enum Stop {
     Row(usize),
     /// "Lift the mark" at the session in this row.
     Lift(usize),
+    /// "Go to the pane" at the running session in this row.
+    Running(usize),
     /// The two answers to what the page asks.
     Yes,
     No,
@@ -133,6 +136,7 @@ enum Act {
     Choose(usize),
     Resume(usize),
     Lift(usize),
+    GoTo(usize),
     /// The user's yes and no to what the page asks.
     Confirm,
     Cancel,
@@ -144,6 +148,8 @@ pub struct SessionsPage {
     /// The place of the chosen machine in `machines`.
     chosen: usize,
     listing: Listing,
+    /// The sessions that run in panes right now, as the owner said last.
+    running: Vec<Running>,
     /// What the page asks the user right now, under the row it is about.
     asked: Option<Asked>,
     /// Why the core did not lift a mark, in its words.
@@ -174,6 +180,7 @@ impl SessionsPage {
             machines,
             chosen: 0,
             listing: Listing::Asking,
+            running: Vec::new(),
             asked: None,
             lift_refused: None,
             handles: HashMap::new(),
@@ -239,6 +246,36 @@ impl SessionsPage {
 
     pub fn listing(&self) -> &Listing {
         &self.listing
+    }
+
+    /// The sessions that run in panes right now, in the order of the
+    /// sidebar. The owner says them anew whenever the sidebar changes.
+    pub fn set_running(&mut self, running: Vec<Running>, cx: &mut Context<Self>) {
+        if self.running != running {
+            self.running = running;
+            cx.notify();
+        }
+    }
+
+    pub fn running(&self) -> &[Running] {
+        &self.running
+    }
+
+    /// Whether an earlier session stands in the list below: one whose pane
+    /// is among the sessions that run stands above, once.
+    fn listed_below(&self, session: &PastSession) -> bool {
+        !session
+            .pane
+            .is_some_and(|pane| self.running.iter().any(|running| running.pane == pane))
+    }
+
+    /// The rows of the earlier sessions that are shown, by their place in
+    /// the answer of the core.
+    fn rows_below(&self) -> Vec<usize> {
+        let sessions = self.sessions();
+        (0..sessions.len())
+            .filter(|row| self.listed_below(&sessions[*row]))
+            .collect()
     }
 
     /// What the page asks the user right now.
@@ -328,10 +365,10 @@ impl SessionsPage {
     /// The first stop the keyboard goes to: the newest session, or the way
     /// back where there is none.
     fn first_stop(&self) -> Stop {
-        if self.sessions().is_empty() {
-            Stop::Back
-        } else {
-            Stop::Row(0)
+        match self.rows_below().first() {
+            Some(row) => Stop::Row(*row),
+            None if !self.running.is_empty() => Stop::Running(0),
+            None => Stop::Back,
         }
     }
 
@@ -354,15 +391,20 @@ impl SessionsPage {
     /// From session to session. From anything else Down goes to the newest
     /// session and Up to the oldest one shown.
     fn step_row(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.sessions().len();
-        if count == 0 {
+        // Only the rows that are shown: a session that runs stands above.
+        let rows = self.rows_below();
+        let (Some(first), Some(last)) = (rows.first().copied(), rows.last().copied()) else {
             return;
-        }
-        let row = match self.focused_stop(window) {
-            Some(Stop::Row(row)) if down => (row + 1).min(count - 1),
-            Some(Stop::Row(row)) => row.saturating_sub(1),
-            _ if down => 0,
-            _ => count - 1,
+        };
+        let at = match self.focused_stop(window) {
+            Some(Stop::Row(row) | Stop::Lift(row)) => rows.iter().position(|shown| *shown == row),
+            _ => None,
+        };
+        let row = match at {
+            Some(at) if down => rows[(at + 1).min(rows.len() - 1)],
+            Some(at) => rows[at.saturating_sub(1)],
+            None if down => first,
+            None => last,
         };
         self.focus_stop(Stop::Row(row), window, cx);
     }
@@ -416,6 +458,11 @@ impl SessionsPage {
                     return;
                 }
                 self.emit_resume(row, cx);
+            }
+            Act::GoTo(row) => {
+                if let Some(running) = self.running.get(row) {
+                    cx.emit(SessionsPageEvent::PaneRequested(running.pane));
+                }
             }
             Act::Lift(row) => {
                 if self.may_lift(row) {
@@ -607,11 +654,16 @@ impl Render for SessionsPage {
         self.placed = 0;
 
         // The order of building is the order of reading, and so the order
-        // of Tab: the band, the machines, the sessions.
+        // of Tab: the band, the sessions that run, the machines, the
+        // earlier sessions.
         let band = self.band(window, cx);
         let mut blocks = Vec::new();
+        self.running_blocks(&mut blocks, window, cx);
+        let earlier = page::section(t!("sessions.earlier_title").into_owned())
+            .debug_selector(|| "sessions-earlier".into());
+        self.push(&mut blocks, block().child(earlier));
         let machines = self.machine_choice(window, cx);
-        self.push(&mut blocks, block().child(machines));
+        self.push(&mut blocks, block().mt(m(PAD_SMALL)).child(machines));
         self.word_blocks(&mut blocks);
         self.session_blocks(&mut blocks, window, cx);
         let notes = Self::notes(self.marks_unknown());

@@ -3777,9 +3777,9 @@ impl Workspace {
             Some(PageKind::Vault)
         } else if self.hooks.is_some() {
             Some(PageKind::Hooks)
-        } else if self.overview.is_some() || self.past.page.is_some() {
-            // The page "Sessions" is reached from the overview and has no
-            // entry of its own in the foot.
+        } else if self.past.page.is_some() {
+            Some(PageKind::Sessions)
+        } else if self.overview.is_some() {
             Some(PageKind::Overview)
         } else if self.ssh_shown || self.known_hosts.is_some() {
             // The page "Known hosts" belongs to the page "SSH".
@@ -5818,10 +5818,8 @@ impl Workspace {
             }
             SidebarEvent::PaneChosen(pane) => self.activate(*pane, window, cx),
             SidebarEvent::InboxRequested => self.show_inbox(window, cx),
-            SidebarEvent::OverviewRequested => {
-                let view = self.overview_view(cx);
-                self.show_overview(view, true, window, cx);
-            }
+            SidebarEvent::OverviewRequested => self.show_overview_again(window, cx),
+            SidebarEvent::SessionsRequested => self.show_sessions(window, cx),
             SidebarEvent::SettingsRequested => self.show_settings(window, cx),
             SidebarEvent::AiRequested => self.show_ai(window, cx),
             SidebarEvent::HooksRequested => self.show_hooks(window, cx),

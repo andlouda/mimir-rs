@@ -91,6 +91,8 @@ pub enum SessionsPageEvent {
         session: String,
         pane: Option<PaneId>,
     },
+    /// The user wants to go to this pane, in which a session runs.
+    PaneRequested(PaneId),
     /// The user wants the mark of this session lifted, and has said so
     /// twice: the session ran in an isolated pane, and clients may be told
     /// of it again once the core has lifted the mark.
@@ -99,6 +101,23 @@ pub enum SessionsPageEvent {
         project: String,
         session: String,
     },
+}
+
+/// A session that runs in a pane right now, as the first section of the
+/// page shows it. The owner makes it from what it holds for the sidebar
+/// and the overview; the words are Mimir's own but for the name of the
+/// pane and the project, which come from programs and hosts and are shown
+/// as data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Running {
+    pub pane: PaneId,
+    /// The agent with the name of its pane, as the overview calls it.
+    pub agent: String,
+    /// What the agent does, and what it waits for, in Mimir's words.
+    pub state: String,
+    /// Where it works: the folder of its pane or the last part of its
+    /// directory, if either is known.
+    pub project: Option<String>,
 }
 
 /// What the page asks the user before it does it.

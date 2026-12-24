@@ -157,11 +157,12 @@ fn its_key_opens_the_page_which_asks_for_the_sessions_of_this_machine(cx: &mut T
     // directory and what was typed.
     assert!(setup.core.for_clients.borrow().is_empty());
     assert!(setup.cx.debug_bounds("sessions-row-0").is_some());
-    // It has no entry of its own in the foot: the overview is marked.
+    // The sidebar is told that it is the page of the sessions; its foot
+    // marks the entry of that page, or the overview's where it has none.
     let open = setup.workspace.read_with(setup.cx, |workspace, cx| {
         workspace.sidebar().read(cx).open_page()
     });
-    assert_eq!(open, Some(PageKind::Overview));
+    assert_eq!(open, Some(PageKind::Sessions));
 
     // No timer asks again.
     pass(&mut setup, Duration::from_secs(600));

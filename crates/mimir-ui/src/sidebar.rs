@@ -178,10 +178,10 @@
 //!   the side with the longer words. In a sidebar too narrow for that the
 //!   entries stand one under the other, and only a word that has no room
 //!   in a row of its own is cut, with the sign of a cut. There the hooks
-//!   and the log have no row, so that the foot stays at five rows: the
+//!   and the log have no row, so that the foot stays at six rows: the
 //!   page about AI leads to both, and a key opens the log.
 //! - **The overview comes first**, in a row of its own: it is the way in
-//!   to all panes and agents, and the foot is never higher than five rows
+//!   to all panes and agents, and the foot is never higher than six rows
 //!   with it.
 //! - **The open page has a shape.** Its entry has a bar down its left
 //!   edge, in the colour of text. Colour comes second: the entry is picked
@@ -1048,6 +1048,8 @@ pub enum SidebarEvent {
     InboxRequested,
     /// The user wants the overview of the terminals and the agents.
     OverviewRequested,
+    /// The user wants the page with the sessions of the agents.
+    SessionsRequested,
     /// The user wants the page with the settings.
     SettingsRequested,
     /// The user wants the page about AI.
@@ -1266,11 +1268,16 @@ pub enum PageKind {
     Audit,
     /// The settings.
     Settings,
+    /// The sessions of the agents: the ones that run now and the earlier
+    /// ones. Its entry stands under the overview's, in a row of its own; it
+    /// is the last here so that every page keeps its place in the lists.
+    Sessions,
 }
 
 impl PageKind {
-    /// Every page, in the order the foot shows them.
-    pub const ALL: [PageKind; 7] = [
+    /// Every page: in the order the foot shows them, and last the
+    /// sessions, whose entry stands under the first.
+    pub const ALL: [PageKind; 8] = [
         PageKind::Overview,
         PageKind::Ssh,
         PageKind::Vault,
@@ -1278,6 +1285,7 @@ impl PageKind {
         PageKind::Hooks,
         PageKind::Audit,
         PageKind::Settings,
+        PageKind::Sessions,
     ];
 
     /// The place of the page in [`PageKind::ALL`].
@@ -1295,6 +1303,7 @@ impl PageKind {
             PageKind::Hooks => "hooks",
             PageKind::Audit => "audit",
             PageKind::Settings => "settings",
+            PageKind::Sessions => "sessions",
         }
     }
 
@@ -1308,6 +1317,7 @@ impl PageKind {
             PageKind::Hooks => "sidebar-hooks",
             PageKind::Audit => "sidebar-audit",
             PageKind::Settings => "sidebar-settings",
+            PageKind::Sessions => "sidebar-sessions",
         }
     }
 
@@ -1321,6 +1331,7 @@ impl PageKind {
             PageKind::Hooks => "sidebar.hooks",
             PageKind::Audit => "sidebar.audit",
             PageKind::Settings => "sidebar.settings",
+            PageKind::Sessions => "sidebar.sessions",
         }
     }
 
@@ -1334,6 +1345,7 @@ impl PageKind {
             PageKind::Hooks => SidebarEvent::HooksRequested,
             PageKind::Audit => SidebarEvent::AuditRequested,
             PageKind::Settings => SidebarEvent::SettingsRequested,
+            PageKind::Sessions => SidebarEvent::SessionsRequested,
         }
     }
 
@@ -1347,8 +1359,12 @@ impl PageKind {
             PageKind::Audit => "keys.open_audit",
             PageKind::Settings => "keys.open_settings",
             // No key opens the page about AI, nor the one with the hooks,
-            // nor the overview.
-            PageKind::Overview | PageKind::Ai | PageKind::Hooks => return None,
+            // nor the overview. The sessions have a key; their entry shows
+            // the number of sessions that run in its place, and takes no
+            // part in whether the foot shows keys.
+            PageKind::Overview | PageKind::Ai | PageKind::Hooks | PageKind::Sessions => {
+                return None
+            }
         };
         shortcuts::all()
             .iter()
@@ -1363,8 +1379,8 @@ impl PageKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FootTexts {
     /// By the place of the page in [`PageKind::ALL`], like the keys.
-    names: [String; 7],
-    keys: [Option<String>; 7],
+    names: [String; 8],
+    keys: [Option<String>; 8],
     connected: String,
 }
 
@@ -1468,8 +1484,9 @@ pub fn foot_plan(width: f32, texts: &FootTexts, ai_clients: usize) -> FootPlan {
         whole(PageKind::Audit) <= left && whole(PageKind::Settings) <= room - GAP - left
     });
     let cell = |page: PageKind| match (left, page) {
-        // The overview has a row of its own across the foot.
-        (None, _) | (_, PageKind::Overview) => room,
+        // The overview and the sessions each have a row of their own
+        // across the foot.
+        (None, _) | (_, PageKind::Overview | PageKind::Sessions) => room,
         (Some(_), PageKind::Audit | PageKind::Settings) if !last => room,
         (Some(left), PageKind::Ssh | PageKind::Ai | PageKind::Audit) => left,
         (Some(left), PageKind::Vault | PageKind::Hooks | PageKind::Settings) => room - GAP - left,
@@ -1506,7 +1523,8 @@ fn whole_width(texts: &FootTexts, page: PageKind, ai_clients: usize) -> f32 {
         | PageKind::Vault
         | PageKind::Hooks
         | PageKind::Audit
-        | PageKind::Settings => 0.,
+        | PageKind::Settings
+        | PageKind::Sessions => 0.,
     };
     2. * PAD + word + behind
 }
@@ -1590,6 +1608,8 @@ fn brand_row(scale: f32, new_folder: Stateful<Div>) -> Div {
 pub struct Sidebar {
     /// How many AI clients are connected right now.
     ai_clients: usize,
+    /// How many sessions of agents run in panes right now.
+    running_sessions: usize,
     /// The page that is shown in the place of the panes, as the owner says.
     open_page: Option<PageKind>,
     overview: Overview,
@@ -1653,6 +1673,7 @@ impl Sidebar {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             ai_clients: 0,
+            running_sessions: 0,
             open_page: None,
             overview: Overview::default(),
             folded: Folded::default(),
@@ -1806,6 +1827,20 @@ impl Sidebar {
             self.ai_clients = clients;
             cx.notify();
         }
+    }
+
+    /// Tells the sidebar how many sessions of agents run in panes right
+    /// now. Its entry for the page "Sessions" says so.
+    pub fn set_running_sessions(&mut self, running: usize, cx: &mut Context<Self>) {
+        if self.running_sessions != running {
+            self.running_sessions = running;
+            cx.notify();
+        }
+    }
+
+    /// How many sessions the entry for the page "Sessions" counts.
+    pub fn running_sessions(&self) -> usize {
+        self.running_sessions
     }
 
     /// What the entry for the page about AI says, in one text: its word,
@@ -3245,7 +3280,7 @@ impl Sidebar {
     fn foot(&self, scale: f32, cx: &mut Context<Self>) -> Div {
         let texts = FootTexts::shown();
         let plan = foot_plan(self.width() / scale, &texts, self.ai_clients);
-        let [overview, ssh, vault, ai, hooks, audit, settings] =
+        let [overview, ssh, vault, ai, hooks, audit, settings, sessions] =
             PageKind::ALL.map(|page| self.page_entry(page, &texts, plan, cx));
         let foot = div()
             .debug_selector(|| "sidebar-foot".into())
@@ -3253,15 +3288,18 @@ impl Sidebar {
             .flex()
             .flex_col();
         match plan.left {
-            // One under the other, each as wide as the sidebar: five rows,
+            // One under the other, each as wide as the sidebar: six rows,
             // which is all the foot may take. The hooks and the log have no
             // row of their own there; the page about AI leads to both, and
             // a key opens the log.
-            None => foot.children([overview, ssh, vault, ai, settings]),
+            None => foot.children([overview, sessions, ssh, vault, ai, settings]),
             Some(left) => {
-                // The way in comes first, across the foot.
+                // The way in comes first, across the foot, and under it
+                // the sessions with the number of those that run: two
+                // words too long to share a row at the usual width.
                 let foot = foot
                     .child(overview)
+                    .child(sessions)
                     .child(foot_row(left, ssh, vault))
                     .child(foot_row(left, ai, hooks));
                 if plan.last {
@@ -3336,6 +3374,11 @@ impl Sidebar {
                     .justify_between()
                     .children(ai_count(self.ai_clients, word))
             }
+            // The number of sessions that run, plain and bright like the
+            // number of clients, and nothing while none runs.
+            PageKind::Sessions => entry
+                .justify_between()
+                .children(sessions_count(self.running_sessions)),
             PageKind::Overview
             | PageKind::Ssh
             | PageKind::Vault
@@ -4138,6 +4181,19 @@ fn open_bar() -> Div {
         .h_full()
         .w(m(OPEN_BAR))
         .bg(rgb(TEXT))
+}
+
+/// How many sessions of agents run, for the end of the entry for the
+/// sessions: nothing while none runs. Never cut short.
+fn sessions_count(running: usize) -> Option<Div> {
+    (running > 0).then(|| {
+        div()
+            .debug_selector(|| "sidebar-foot-sessions-count".into())
+            .flex_none()
+            .whitespace_nowrap()
+            .text_color(rgb(TEXT))
+            .child(running.to_string())
+    })
 }
 
 /// How many AI clients are connected, for the end of the entry for AI:

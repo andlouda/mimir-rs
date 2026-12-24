@@ -39,7 +39,8 @@ use rust_i18n::t;
 use tokio::sync::oneshot;
 
 use super::Workspace;
-use crate::sessions_page::{Listing, Machine, SessionsPage, SessionsPageEvent};
+use crate::overview_page::{agent_state_text, waits_text, Project};
+use crate::sessions_page::{Listing, Machine, Running, SessionsPage, SessionsPageEvent};
 use crate::split::Edge;
 
 mod for_clients;
@@ -276,6 +277,44 @@ impl Workspace {
         self.past.typing.len()
     }
 
+    /// The sessions that run in panes right now: the agents of the rows of
+    /// the overview, in the order of the sidebar, isolated panes included
+    /// with what the overview shows of them. No second source and no
+    /// request: what the window holds already.
+    fn running_sessions(&self, cx: &gpui::App) -> Vec<Running> {
+        self.overview_rows(cx)
+            .agents
+            .into_iter()
+            .map(|line| {
+                let state = agent_state_text(line.state);
+                Running {
+                    pane: line.pane,
+                    agent: format!("{} · {}", super::agent_product(line.kind), line.label),
+                    state: match waits_text(line.manager) {
+                        Some(waits) => format!("{state} · {waits}"),
+                        None => state,
+                    },
+                    project: line.project.map(|project| match project {
+                        Project::Folder(name) | Project::Directory(name) => name,
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    /// Tells the sidebar how many sessions run, for its entry in the foot,
+    /// and the page which, if it stands. Called whenever the sidebar is
+    /// told its rows anew, so that the three never say different things.
+    pub(super) fn tell_running_sessions(&mut self, cx: &mut Context<Self>) {
+        let running = self.running_sessions(cx);
+        let count = running.len();
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_running_sessions(count, cx));
+        if let Some(page) = self.sessions_page().cloned() {
+            page.update(cx, |page, cx| page.set_running(running, cx));
+        }
+    }
+
     /// The machines whose sessions the page can list: this one, then every
     /// profile a pane of which is open, in the order of the profiles, then
     /// the hosts that stand in the sidebar without a pane because their
@@ -329,6 +368,7 @@ impl Workspace {
                 let events = cx.subscribe_in(&page, window, Self::handle_sessions_event);
                 self.past.page = Some((page, events));
                 self.tell_open_page(cx);
+                self.tell_running_sessions(cx);
                 self.ask_for_sessions(None, cx);
             }
         }
@@ -382,6 +422,9 @@ impl Workspace {
                     session: session.clone(),
                 };
                 self.resume(profile.clone(), wanted, *pane, window, cx);
+            }
+            SessionsPageEvent::PaneRequested(pane) => {
+                self.show_pane_of_session(*pane, window, cx);
             }
             SessionsPageEvent::LiftRequested {
                 profile,

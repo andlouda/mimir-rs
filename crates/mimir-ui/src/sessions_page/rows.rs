@@ -352,6 +352,10 @@ impl SessionsPage {
         }
         self.push(blocks, Self::column_heads());
         for (row, session) in sessions.iter().enumerate() {
+            // A session that runs stands once, in the section above.
+            if !self.listed_below(session) {
+                continue;
+            }
             let entry = self.session_block(row, session, now_ms, window, cx);
             self.push(blocks, entry);
         }
@@ -393,7 +397,7 @@ impl SessionsPage {
 /// A part of the main part that lies directly in it: as wide as the main
 /// part, with its content kept away from the edges, and never squeezed when
 /// the list is taller than the window.
-pub(super) fn block() -> Div {
+pub(in crate::sessions_page) fn block() -> Div {
     div().flex_none().w_full().px(m(PAD))
 }
 
