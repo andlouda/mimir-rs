@@ -686,7 +686,20 @@ async fn a_program_that_cannot_start_is_an_error_and_leaves_no_pane() {
                 assert_eq!(pane, second, "a pane that never was ends");
                 break;
             }
-            _ => {}
+            // Every other event as well (finding TH-9 of the review): one
+            // that names a pane names the second, whatever kind it is,
+            // also a kind that does not exist yet. Told by the field
+            // `pane` of its wire form.
+            other => {
+                let wire = serde_json::to_value(&other).expect("an event has a wire form");
+                if let Some(pane) = wire.get("pane").filter(|pane| !pane.is_null()) {
+                    assert_eq!(
+                        pane.as_u64(),
+                        Some(second.0),
+                        "an event for a pane that never was: {other:?}"
+                    );
+                }
+            }
         }
     }
     assert!(
