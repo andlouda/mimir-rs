@@ -260,6 +260,12 @@ fn main() -> ExitCode {
     core_options.memory = hardened;
     // The sockets of shared SSH connections, where the settings page says.
     core_options.ssh = paths.ssh_sockets.clone().map(SshClient::for_user);
+    // Which OpenSSH the `ssh` of this machine is, asked once: an old one
+    // lacks what part of Mimir leans on, and without a word about it that
+    // only shows as something that does not happen (`mimir_ui::ssh_version`).
+    if let Some(ssh) = &core_options.ssh {
+        notices.extend(mimir_ui::ssh_version::notice(ssh.local_version()));
+    }
     // What the core keeps lives with the data of the user's programs, and
     // the keys it offers for a profile are looked for where ssh has them.
     core_options.data = paths.data.clone();

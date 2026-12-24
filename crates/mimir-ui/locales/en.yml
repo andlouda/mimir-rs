@@ -35,6 +35,8 @@ cli.not_an_instance_name: "%{variable} names no instance: the name has 1 to %{mo
 cli.instance_already_fixed: "This process already works as another instance."
 cli.no_window: "cannot open a window: %{reason}"
 notice.faulty_gpu: "This GPU draws wrongly while scrolling, and the software driver is missing (Debian package mesa-vulkan-drivers)."
+notice.ssh_old_helper: "The ssh of this machine is OpenSSH %{found}; Mimir needs 8.5 or newer for everything. With this one, ssh never asks Mimir for a stored password or passphrase (it asks in the pane instead), and it does not hand Mimir the key a host sent, which the page about a changed host key shows. See docs/INSTALL.md."
+notice.ssh_old_host_keys: "The ssh of this machine is OpenSSH %{found}; Mimir needs 8.5 or newer for everything. This one does not hand Mimir the key a host sent, which the page about a changed host key shows. See docs/INSTALL.md."
 notice.settings_invalid: "The settings file was not used: %{reason}"
 cli.no_test_socket: "the test interface cannot start: %{reason}"
 menu.copy: "Copy"
