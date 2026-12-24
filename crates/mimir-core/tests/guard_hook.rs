@@ -1707,7 +1707,9 @@ async fn with_mimir_away_a_personal_host_asks_an_autonomous_one_leaves_it_to_cla
                         let rule = if decision == "deny" {
                             "ssh_files"
                         } else if offline.is_some() {
-                            "hidden_glob"
+                            // A command that takes the whole of `/` is asked
+                            // about by the scripts alone, too.
+                            case["offline_rule"].as_str().unwrap_or("hidden_glob")
                         } else {
                             "mimir_unreachable"
                         };

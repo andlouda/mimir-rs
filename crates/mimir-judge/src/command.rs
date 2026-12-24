@@ -2479,11 +2479,12 @@ pub fn path_from(directory: &str, path: &str) -> Reached {
 }
 
 /// Whether a path is a directory of the user's data, settings, state, cache
-/// or sockets itself (or `.local` in a home), or a home itself: a tool that
-/// searches a whole tree from there reads Mimir's directories, or the SSH
-/// keys, with the rest.
-pub fn holds_protected_files(path: &str) -> bool {
-    own_directory::is_user_directory_itself(path) || own_directory::is_home_itself(path)
+/// or sockets itself (or `.local` in a home), a home itself, or a directory
+/// above one (`/`, `/home`, those above `homes`): a tool that searches a
+/// whole tree from there reads Mimir's directories, or the SSH keys, with
+/// the rest.
+pub fn holds_protected_files(path: &str, homes: &[&str]) -> bool {
+    own_directory::is_user_directory_itself(path) || own_directory::holds_a_home(path, homes)
 }
 
 /// What cuts one part of a path into the names it holds: `--file=.ssh`,
