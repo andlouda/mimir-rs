@@ -1,27 +1,31 @@
 BEGIN { alarm 3 } use Errno qw(ENOENT ECONNREFUSED); use IO::Socket::UNIX; use JSON::PP;
 $SIG{PIPE} = q{IGNORE};
-my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).}, bar => q{Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.}, may => q{Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user.});
+my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).}, bar => q{Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.}, may => q{Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user.}, hook => q{Mimir blocks this call: it can change the settings or the program of the checking hook (rule %s). Do not look for another way to do it; tell the user.});
 my $A = (($ARGV[0] // q{}) eq q{autonomous});
 my $H = $ARGV[2] // q{};
 my $B = $H =~ s/\Abar=// ? [map { [split /:/, $_, -1] } split /,/, $H, -1] : undef;
 my $c;
+my $ch;
+my $J;
+my @HM;
 my $o = q{undecided};
 my $O = q{mimir-rs};
 my @K = qw(id_rsa id_dsa id_ecdsa id_ed25519);
 my %P = map { $_ => 1 } qw(ssh-keygen ssh-add ssh-agent ssh-keyscan ssh-copy-id);
 my %U = map { $_ => 1 } qw(share state config .config cache .cache XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR);
 my %S = map { $_ => 1 } qw(ssh scp sftp sshfs autossh mosh);
-sub out_ { alarm(0); print STDOUT $_[0] . qq{\n}; exit 0; }
+my $Z = 0;
+sub out_ { return if $Z++; alarm(0); syswrite(STDOUT, $_[0] . qq{\n}); exit 0; }
 sub say_ {
     my ($d, $r) = @_;
-    out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{($d eq q{ask} or $r eq q{ssh_files}) ? $d : $r eq q{bar} ? $r : q{may}}, $r)}}));
+    out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{($d eq q{ask} or $r eq q{ssh_files}) ? $d : $r eq q{bar} ? $r : $r eq q{hook_files} ? q{hook} : q{may}}, $r)}}));
 }
 sub fail_ {
     my ($r) = @_;
     my $is = $o // q{};
     say_(q{deny}, q{ssh_files}) if $is eq q{deny};
     say_(q{deny}, q{bar}) if $is eq q{bar};
-    say_(q{deny}, $is) if $B and $A and ($is eq q{hidden_glob} or $is eq q{own_directory});
+    say_(q{deny}, $is) if $B and $A and ($is eq q{hidden_glob} or $is eq q{own_directory} or $is eq q{hook_files});
     say_(q{ask}, $is eq q{hidden_glob} ? $is : $r);
 }
 sub away_ {
@@ -48,13 +52,42 @@ my $LT = join q{},
 $LT = qr/$LT/;
 sub dq_ { my ($s) = @_; $s =~ s/[\x27\x22\\]//g; return $s; }
 sub jn_ { my ($s) = @_; $s =~ s/\\\n//g; return $s; }
+sub pk_ {
+    my ($x) = @_;
+    return 0 unless defined $x and not ref $x and $x =~ m{\A/} and not $x =~ /[\x00-\x1f\x7f-\x9f]/;
+    my $z = $x;
+    utf8::encode($z);
+    return length($z) <= 4096 ? 1 : 0;
+}
+sub th_ {
+    my ($s) = @_;
+    for my $h (@HM) {
+        my $q = $h;
+        $q =~ s{/+\z}{};
+        next unless length($q) > 1;
+        $s =~ s{(\A|[^\w.\-/])\Q$q\E(?=[^\w.\-]|\z)}{$1 . q{~}}ge;
+    }
+    return $s;
+}
 sub ws_ { return grep { length } split /[\s;|&<>()`]+/, $_[0]; }
+my $SV = q{BbcDEeFIiJLlmOoPpQRSWw};
 sub si_ {
-    my $seen = 0;
+    my ($n, $v) = (0, 0);
     for my $x (@_) {
-        return 1 if $seen and $x =~ /\A-[0-9A-Za-z]*i/;
-        my @p = split m{[=/]}, $x, -1;
-        $seen = 1 if $S{$p[-1] // q{}};
+        if ($n and $v) { $v = 0; }
+        elsif ($n and $x =~ /\A-[^-]/) {
+            my @y = split //, substr($x, 1);
+            for my $j (0 .. $#y) {
+                return 1 if $y[$j] eq q{i};
+                if (index($SV, $y[$j]) >= 0) { $v = ($j == $#y) ? 1 : 0; last; }
+            }
+        }
+        elsif ($n and $x =~ /\A-/) { }
+        elsif ($n == 1) { $n = 2; }
+        else {
+            my @p = split m{[=/]}, $x, -1;
+            $n = $S{$p[-1] // q{}} ? 1 : 0;
+        }
     }
     return 0;
 }
@@ -238,12 +271,13 @@ sub nc_ {
 }
 sub wd_ {
     my @C = split m{/}, $_[0], -1;
+    my $k = $_[1];
     my $g = 0;
     for my $i (0 .. $#C) {
         my $x = $C[$i];
         for my $y (nc_($x)) {
             my $n = sd_($y);
-            return 2 if $n == 2 or hd_($y) or key_($y);
+            return 2 if $n == 2 or hd_($y) or (not $k and key_($y));
             $g = $n if $n > $g;
         }
         last if $i == $#C;
@@ -257,7 +291,7 @@ sub wd_ {
             }
         }
         my $z = $x =~ /\A[\x24\x7b\x7d]*([.A-Za-z_]+)[\x24\x7b\x7d]*\z/ ? $1 : q{};
-        if ($U{$z} or $x =~ /\A[0-9]+\z/) {
+        if ($U{$z} or ug_(sv_($x)) or $x =~ /\A[0-9]+\z/ or cu_(\@C, $i)) {
             for my $y (@Z) { return 2 if dn_($y, $O); }
         }
     }
@@ -272,7 +306,7 @@ sub rl_ {
         my $z = $C[-1] // q{};
         my $u = $z =~ /\A[\x24\x7b\x7d]*([.A-Za-z_]+)[\x24\x7b\x7d]*\z/ ? $1 : q{};
         $d = 1 if @C > 1 and $C[-2] eq q{user} and $z =~ /\A[0-9]+\z/;
-        $d = 1 if $U{$u} and (@C > 1 or index($x, q{$}) >= 0 or $b eq q{cd} or $b eq q{pushd});
+        $d = 1 if ($U{$u} or ug_(sv_($z))) and (@C > 1 or index($x, q{$}) >= 0 or $b eq q{cd} or $b eq q{pushd});
         my $f = $x;
         $f =~ s{\A(?:\./)+}{};
         $f =~ s{/.*\z}{}s;
@@ -280,6 +314,320 @@ sub rl_ {
         $b = $x;
     }
     return $d && $m;
+}
+sub cc_ {
+    my @r;
+    my $j = 0;
+    for my $x (split m{/}, $_[0], -1) {
+        if ($x eq q{..}) { pop @r unless @r == 1 and $r[0] =~ /(?:\A|[=:,])\z/; }
+        elsif (not ($x eq q{.} or ($x eq q{} and $j > 0))) { push @r, $x; }
+        $j++;
+    }
+    return @r;
+}
+sub hm_ {
+    my ($C, $i) = @_;
+    return 0 if $i < 0 or $i > $#$C;
+    my $x = $C->[$i];
+    return 1 if $x =~ /\A~[A-Za-z0-9_.]*\z/ or $x =~ /(?:\x24HOME|\x24\x7bHOME\x7d|:-~)\z/;
+    return 1 if $i >= 2 and im_(q{home}, $C->[$i - 1]) and $C->[$i - 2] eq q{};
+    return ($i == 1 and im_(q{root}, $x) and $C->[0] eq q{}) ? 1 : 0;
+}
+my %XD = map { $_ => 1 } qw(XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR);
+sub cu_ {
+    my ($C, $i) = @_;
+    my $x = $C->[$i];
+    $x =~ s/\A[\x24\x7b\x7d]+//;
+    $x =~ s/[\x24\x7b\x7d]+\z//;
+    return 1 if $XD{$x};
+    return 1 if (im_(q{.config}, $x) or im_(q{.cache}, $x)) and hm_($C, $i - 1);
+    return 1 if (im_(q{share}, $x) or im_(q{state}, $x)) and $i >= 1 and im_(q{.local}, $C->[$i - 1]) and hm_($C, $i - 2);
+    return 0 unless $i >= 2 and im_(q{user}, $C->[$i - 1]) and im_(q{run}, $C->[$i - 2]);
+    return 1 if $x =~ /\A[0-9]+\z/;
+    return ($x =~ /\A[0-9*?\[\]-]+\z/ and $i >= 3 and $C->[$i - 3] =~ /(?:\A|[=:,])\z/) ? 1 : 0;
+}
+sub sv_ { my ($x) = @_; $x =~ s/\A[\x24\x7b\x7d]+//; $x =~ s/[\x24\x7b\x7d]+\z//; return $x; }
+sub ug_ {
+    my ($x) = @_;
+    my $q = gp_($x);
+    return 0 unless $q;
+    for my $n (keys %U) {
+        next if $n =~ /\A\./ and not $x =~ /\A\./;
+        return 1 if nm_($q, $n, 0) >= 2;
+    }
+    return 0;
+}
+sub ui_ {
+    my @C = cc_($_[0]);
+    return 0 unless @C;
+    return (cu_(\@C, $#C) or (im_(q{.local}, $C[-1]) and hm_(\@C, $#C - 1))) ? 1 : 0;
+}
+sub co_ {
+    my $q = gp_($_[0]);
+    return 0 unless $q;
+    return 1 if nm_($q, $O, 0) >= 0;
+    return 0 unless nm_($q, $O . q{-}, 1) >= 0;
+    for my $x (@$q) { return 0 unless ref $x or $x =~ /\A[*?a-z0-9-]\z/; }
+    return 1;
+}
+sub ow_ {
+    my ($C) = @_;
+    for my $i (0 .. $#$C - 1) {
+        next unless cu_($C, $i);
+        my @Z = nc_($C->[$i + 1]);
+        $#Z = 1 if @Z > 2;
+        for my $z (@Z) { return 1 if co_($z); }
+    }
+    return 0;
+}
+sub rv_ { my ($t) = @_; return ($t =~ m{\A[^/~\x24-]} and index($t, q{://}) < 0) ? 1 : 0; }
+sub dp_ {
+    my @C = cc_($_[0]);
+    for my $x (@C) { return 1 if $x eq q{.ssh}; }
+    for my $i (0 .. $#C - 1) {
+        my $n = $C[$i + 1] . q{-};
+        return 1 if $C[$i] eq q{etc} and $C[$i + 1] eq q{ssh};
+        return 1 if cu_(\@C, $i) and index($n, $O . q{-}) == 0;
+        return 1 if hm_(\@C, $i) and index($n, q{.} . $O . q{-}) == 0;
+    }
+    return 0;
+}
+sub rp_ {
+    my ($t) = @_;
+    if ($t =~ m{\A(?:\x24PWD|\x24\x7bPWD\x7d|~\+)(?:/+|\z)}) {
+        my $r = substr($t, $+[0]);
+        return length($r) ? $r : q{.};
+    }
+    return rv_($t) ? $t : undef;
+}
+sub ob_ {
+    my ($C) = @_;
+    for my $i (0 .. $#$C) {
+        for my $y (nc_($C->[$i])) { return 1 if index($y, $O . q{-}) == 0 and $y =~ /-record\z/; }
+        next if $i == $#$C;
+        my @Z = nc_($C->[$i + 1]);
+        $#Z = 1 if @Z > 2;
+        my ($u, $h) = (cu_($C, $i), hm_($C, $i));
+        for my $y (@Z) {
+            return 1 if $u and dn_($y, $O);
+            return 1 if $h and $y =~ /\A\./ and dn_($y, q{.} . $O);
+        }
+    }
+    return 0;
+}
+sub es_ {
+    my ($C) = @_;
+    return 0 unless @$C > 2 and $C->[0] eq q{} and im_(q{etc}, $C->[1]);
+    my @Z = nc_($C->[2]);
+    $#Z = 1 if @Z > 2;
+    for my $y (@Z) {
+        my $q = gp_($y);
+        return 1 if $y eq q{ssh} or ($q and nm_($q, q{ssh}, 0) >= 2);
+    }
+    return 0;
+}
+sub jw_ {
+    my ($d, $t) = @_;
+    my @C = cc_($d . q{/} . $t);
+    return q{deny} if ob_(\@C) or ($t ne q{ssh} and es_(\@C));
+    return ow_(\@C) ? q{own_directory} : undef;
+}
+sub mg_ {
+    my ($x, $y) = @_;
+    return q{deny} if ($x // q{}) eq q{deny} or ($y // q{}) eq q{deny};
+    return $x || $y;
+}
+sub jb_ {
+    my ($d, $p) = @_;
+    my $g;
+    return $g unless $p =~ m{\A[^/~]};
+    my $e = br_(eg_($p));
+    return $g unless $e;
+    for my $t (@$e) { $g = mg_($g, scalar jw_($d, $t)); }
+    return $g;
+}
+my %RA = map { $_ => 1 } qw(rsync tar bsdtar find fd fdfind rg ag ack rgrep unzip cpio pax 7z 7za 7zr zip tree du mv ln);
+sub rq_ {
+    my ($p, $f) = @_;
+    return 1 if $RA{$p};
+    my $r = ($f->{r} or $f->{R} or $f->{q{--recursive}}) ? 1 : 0;
+    return (($r or $f->{a} or $f->{q{--archive}}) ? 1 : 0) if $p eq q{cp};
+    return (($f->{R} or $f->{q{--recursive}}) ? 1 : 0) if $p =~ /\A(?:ls|dir|vdir|chmod|chown|chgrp)\z/;
+    return ($r and $p =~ /\A(?:grep|egrep|fgrep|zgrep|scp|diff|rm)\z/) ? 1 : 0;
+}
+sub ud_ {
+    my ($x, $D) = @_;
+    my @p = split /=/, $x, -1;
+    for my $v ($x, $p[-1] // q{}) {
+        my $e = br_(eg_($v));
+        next unless $e;
+        for my $t (@$e) {
+            return 1 if ui_($t);
+            my $r = rp_($t);
+            next unless defined $r;
+            for my $b (@$D) { return 1 if ui_($b . q{/} . $r); }
+        }
+    }
+    return 0;
+}
+sub rc_ {
+    my ($w, $D) = @_;
+    my $k = 0;
+    for my $b (@$D) { $k = 1 if ui_($b); }
+    my %f;
+    my $d = 0;
+    for my $x (reverse @$w) {
+        if ($x =~ /\A[^-]/) {
+            my @p = split m{/}, $x, -1;
+            return 1 if rq_($p[-1] // q{}, \%f) and ($k or $d);
+        }
+        if ($x =~ /\A-[^-]/) { $f{$_} = 1 for split //, substr($x, 1); }
+        elsif ($x eq q{--dereference-recursive}) { $f{q{--recursive}} = 1; }
+        elsif ($x =~ /\A--/) { $f{$x} = 1; }
+        $d ||= ud_($x, $D);
+    }
+    return 0;
+}
+my %DO = map { $_ => 1 } qw(--directory --chdir --cd --cwd --work-tree);
+sub nz_ {
+    my ($p) = @_;
+    my @r;
+    my $j = 0;
+    for my $x (split m{/}, $p, -1) {
+        if ($x eq q{..}) {
+            if (@r and $r[-1] ne q{} and $r[-1] ne q{..} and not (@r == 1 and $r[0] =~ /\A[~\x24]/)) { pop @r; }
+            elsif (not (@r == 1 and $r[0] eq q{})) { push @r, $x; }
+        }
+        elsif (not ($x eq q{.} or ($x eq q{} and $j > 0))) { push @r, $x; }
+        $j++;
+    }
+    my $n = join(q{/}, @r);
+    return length $n ? $n : $p =~ m{\A/} ? q{/} : q{.};
+}
+sub bs_ {
+    my @B = defined $J ? ([nz_($J), 1]) : ();
+    my @S;
+    my ($v, $c, $o) = (0, 0, 0);
+    my $en = sub {
+        my ($n, $s) = @_;
+        my $e = br_(eg_($n));
+        unless ($e) { $v = 1; return; }
+        for my $p (@$e) {
+            my $r = rp_($p);
+            for my $d (defined $r ? (map { $_->[0] . q{/} . $r } @B) : ($p)) {
+                my $z = nz_($d);
+                next if grep { $_->[0] eq $z } @B;
+                if (@B >= 8) { $v = 1; return; }
+                push @B, [$z, 0];
+                push @S, $z if $s;
+            }
+        }
+        return;
+    };
+    my $rd = sub {
+        my ($x) = @_;
+        if ($o) { $o = 0; $en->($x, 1) unless $x =~ /\A[0-9]+\z/; }
+        elsif ($c and not $x =~ /\A-/) { $c = 0; $en->($x, 0); }
+        elsif (bn_($x) =~ /\A(?:cd|pushd)\z/) { $c = 1; }
+        elsif ($x eq q{-C} or $DO{$x}) { $o = 1; }
+        elsif ($x =~ /\A-C(.+)\z/s) { $en->($1, 1) unless $1 =~ /\A[0-9]+\z/; }
+        elsif ($x =~ /\A([^=]*)=(.*)\z/s and $DO{$1}) { $en->($2, 1); }
+        return;
+    };
+    my $ec = sub {
+        $o = 0;
+        if ($c) { $c = 0; $en->(q{~}, 0); }
+        if (@S) {
+            my %s = map { $_ => 1 } @S;
+            @B = grep { $_->[1] or not $s{$_->[0]} } @B;
+            @S = ();
+        }
+        return;
+    };
+    return (\@B, $rd, $ec, sub { return $v; });
+}
+sub dr_ {
+    my ($s) = @_;
+    $s =~ s/\x24\(pwd\)|`pwd`/\x24PWD/g;
+    my ($B, $rd, $ec, $ov) = bs_();
+    my $g;
+    for my $u (split /[;|&<>()`\n\r]+/, $s) {
+        my @w = split q{ }, $u;
+        for my $x (@w) {
+            my @p = split /=/, $x, -1;
+            for my $q ($x, $p[-1] // q{}) {
+                my $r = rp_($q);
+                next unless defined $r;
+                my $e = br_(eg_($r));
+                next unless $e;
+                for my $t (@$e) {
+                    for my $b (@$B) {
+                        my $j = jw_($b->[0], $t);
+                        next unless $j;
+                        return $j if $j eq q{deny} and $b->[1];
+                        $g = mg_($g, q{own_directory});
+                    }
+                }
+            }
+            $rd->($x);
+        }
+        $g = mg_($g, q{own_directory}) if rc_(\@w, [map { $_->[0] } @$B]);
+        $ec->();
+    }
+    return $g if defined $g;
+    return $ov->() ? q{undecided} : undef;
+}
+sub fr_ {
+    my ($t) = @_;
+    my $g;
+    if (defined $J) {
+        for my $k (qw(file_path notebook_path path)) { $g = mg_($g, scalar jb_($J, $ch->{$k})) if exists $ch->{$k}; }
+    }
+    my $v = $ch->{path};
+    my $r = (not defined $v) ? $J : (defined $J and $v =~ m{\A(?:[^/~]|\z)}) ? $J . q{/} . $v : $v;
+    return $g unless defined $r;
+    $g = mg_($g, scalar jb_($r, $ch->{pattern})) if $t eq q{Glob} and exists $ch->{pattern};
+    if ($t eq q{Grep}) {
+        $g = mg_($g, q{own_directory}) if ui_($r);
+        $g = mg_($g, scalar jb_($r, $ch->{glob})) if exists $ch->{glob};
+    }
+    return $g;
+}
+sub im_ {
+    my ($n, $x) = @_;
+    return 1 if $x eq $n;
+    my $q = gp_($x);
+    return 0 unless $q;
+    return 0 if $n =~ /\A\./ and not $x =~ /\A\./;
+    return nm_($q, $n, 0) >= 0 ? 1 : 0;
+}
+sub qs_ {
+    my @s = split //, $_[0];
+    my (@r, @w);
+    my ($t, $q, $h, $i, $g, $f) = (q{}, q{}, 0, 0, 0, 0);
+    while ($i < @s) {
+        my $x = $s[$i++];
+        if (length $q) {
+            if ($x eq $q) { $q = q{}; }
+            elsif ($x eq qq{\\} and $q eq qq{\x22} and $i < @s) { $t .= $s[$i++]; }
+            else { $t .= $x; }
+        } elsif ($x eq qq{\x27} or $x eq qq{\x22}) {
+            $q = $x;
+            $h = 1;
+        } elsif ($x eq qq{\\}) {
+            if ($i < @s) { $t .= $s[$i++]; $h = 1; }
+        } elsif ($x =~ /[ \t;|&<>()\n\r]/) {
+            if ($h or length $t) { $f = $g unless @w; push @w, $t; $g = 0; }
+            ($t, $h) = (q{}, 0);
+            if (@w and not $x =~ /[ \t]/) { push @r, [[@w], $f]; @w = (); }
+            $g = ($x eq q{>} or ($g and not $x =~ /[(;\n\r]/)) ? 1 : 0;
+        } else {
+            $t .= $x;
+        }
+    }
+    if ($h or length $t) { $f = $g unless @w; push @w, $t; }
+    push @r, [[@w], $f] if @w;
+    return @r;
 }
 sub br_ {
     my ($w) = @_;
@@ -311,7 +659,10 @@ sub eo_ {
     return chr(123) . q{,} . join(q{,}, @a) . chr(125) if $k eq q{?};
     return q{*};
 }
-sub eg_ { my ($s) = @_; for (1 .. 8) { last unless $s =~ s/([?*+\@\x21])\(([^()]*)\)/eo_($1, $2)/ge; } return $s; }
+my $GL = 0;
+my $HV = 0;
+my @RK = qw(deny hidden_glob own_directory hook_files undecided);
+sub eg_ { my ($s) = @_; for (1 .. 8) { return $s unless $s =~ s/([?*+\@\x21])\(([^()]*)\)/eo_($1, $2)/ge; } $GL = 1 if $s =~ /[?*+\@\x21]\([^()]*\)/; return $s; }
 sub fm_ {
     my ($v) = @_;
     my %f;
@@ -324,38 +675,200 @@ sub gd_ {
     my ($x) = @_;
     return 1 if $x =~ /(?:\A|=)GLOBIGNORE\+*(?:=|\z)/;
     $x =~ tr/_//d;
-    return $x =~ /\A(?:[-+][a-z]*|(?:no)?)(?:dotglob|globdots)\z/i;
+    $x = substr($x, 0, 2) . (substr($x, 2) =~ tr/-//dr) if $x =~ /\A[-+]-/;
+    return $x =~ /\A(?:[-+]-(?:no)?|[-+][a-z]*|(?:no)?)(?:dotglob|globdots)\z/i;
+}
+sub g4_ {
+    return 1 if $_[0] =~ /[*?\[](?:[^\s;|&<>()]*[^\s\x24;|&<>()])?\([^()\s]*D[^()\s]*\)(?=[\s;|&)<>]|\z)/;
+    for my $u (split /[;|&<>()`\x24\x7b\x7d\x21\n\r]+/, $_[0]) {
+        my $z = 0;
+        for my $x (split q{ }, $u) {
+            return 1 if $z and $x =~ /\A[-+][A-Za-z0-9]*4[A-Za-z0-9]*\z/;
+            my @p = split m{/}, $x, -1;
+            $z = 1 if ($p[-1] // q{}) =~ /\A(?:zsh|set|setopt|unsetopt)\z/;
+        }
+    }
+    return 0;
 }
 sub vd_ {
-    my ($v) = @_;
+    my ($v, $h) = @_;
     return q{undecided} if length($v) > 16384;
-    my $g = q{};
-    for my $s (fm_($v)) {
+    $GL = 0;
+    $HV = 0;
+    my @f;
+    for my $y (fm_($v)) {
+        push @f, $y;
+        my $z = th_($y);
+        push @f, $z if $z ne $y;
+    }
+    my %g;
+    for my $s (@f) {
+        $g{hook_files} = 1 if $h and hf_($s, 0);
         my $q = dq_($s);
         return q{deny} if $q =~ /identityfile|certificatefile/i;
         my @w = ws_($q);
         return q{deny} if si_(@w);
-        $g ||= q{own_directory} if rl_(@w);
+        $g{own_directory} = 1 if rl_(@w);
+        $g{undecided} = 1 if g4_($q);
+        if ($h) {
+            my $k = dr_($q);
+            return $k if ($k // q{}) eq q{deny};
+            $g{$k} = 1 if defined $k and length $k;
+        }
         for my $w (@w) {
             my $e = br_($w);
             unless ($e) {
-                $g ||= q{undecided};
+                $g{undecided} = 1;
                 next;
             }
             for my $x (@$e) {
-                $g ||= q{undecided} if gd_($x);
+                $g{undecided} = 1 if gd_($x);
                 my $n = wd_($x);
-                return q{deny} if $n == 2;
-                $g = q{hidden_glob} if $n;
+                return q{deny} if $n == 2 or wd_(join(q{/}, cc_($x))) == 2;
+                $g{hidden_glob} = 1 if $n;
+                $g{own_directory} = 1 if ow_([split m{/}, $x, -1]) or ow_([cc_($x)]);
             }
         }
     }
-    return $g;
+    $g{undecided} = 1 if $GL or $HV;
+    for my $k (@RK) { return $k if $g{$k}; }
+    return q{};
 }
 my %Q = map { $_ => 1 } qw(sudo doas pkexec run0 env nice ionice nohup timeout command builtin exec time xargs watch stdbuf setsid flock chroot strace ltrace unbuffer systemd-run nsenter unshare busybox noglob nocorrect chrt taskset setpriv setarch script parallel fakeroot runuser dbus-run-session xvfb-run sg su eval ssh slogin autossh mosh);
 my %E = map { $_ => 1 } qw(sh bash zsh dash ksh mksh ash fish tcsh);
 my %KW = map { $_ => 1 } (chr(123), chr(125), chr(33), qw(if then else elif do while until time coproc));
 my %GV = map { $_ => 1 } qw(-C -c --git-dir --work-tree --namespace --super-prefix --config-env);
+my %RD = map { $_ => 1 } qw(cat head tail bat nl wc grep egrep fgrep rg ag ls stat file diff cmp jq sha256sum sha1sum sha512sum md5sum b3sum cksum readlink realpath test [ [[ cd pushd du strings tac xxd od hexdump base64 cut uniq comm column basename dirname echo printf mkdir which type export true : pwd);
+my %RO = map { $_ => 1 } qw(less more tree sort);
+my %GR = map { $_ => 1 } qw(status diff log show blame annotate add commit ls-files ls-tree grep rev-parse cat-file check-ignore describe shortlog diff-tree diff-files diff-index count-objects);
+my %PW = map { $_ => 1 } qw(sudo doas command builtin exec env nice time nohup);
+my %CH = map { $_ => 1 } qw(mv rm rmdir cp ln install rsync tar bsdtar unzip cpio 7z chmod chown chgrp shred unlink rename truncate setfacl chattr dd);
+my %MV = map { $_ => 1 } qw(cp mv ln install rsync);
+sub hp_ {
+    my ($C) = @_;
+    my $x = $C->[-1];
+    return 1 if $x eq q{mimir-hook};
+    my $q = gp_($x);
+    my $n = $q ? nm_($q, q{mimir-hook}, 0) : -1;
+    return 1 if $n >= 4;
+    return 0 if $n < 0;
+    return 1 if join(q{/}, @{$C}[0 .. $#$C - 1]) =~ m{\A(?:/usr|/usr/local)?/bin\z};
+    return (@$C > 2 and im_(q{.local}, $C->[-3]) and hm_($C, $#$C - 3)) ? 1 : 0;
+}
+sub hn_ {
+    my @C = cc_($_[0]);
+    return 0 unless @C;
+    my $x = $C[-1];
+    if (@C > 1) {
+        return 2 if im_(q{.claude}, $C[-2]) and (im_(q{settings.json}, $x) or im_(q{settings.local.json}, $x));
+        return 2 if im_(q{bin}, $C[-2]) and hp_(\@C);
+    }
+    return 1 if im_(q{.claude}, $x);
+    return (@C > 1 and im_(q{bin}, $x) and im_(q{.local}, $C[-2]) and hm_(\@C, $#C - 2)) ? 1 : 0;
+}
+sub hw_ {
+    my ($x) = @_;
+    my @p = split /=/, $x, -1;
+    my $g = 0;
+    for my $v ($x, $p[-1] // q{}) {
+        my $e = br_(eg_($v));
+        next unless $e;
+        for my $t (@$e) {
+            my $n = hn_($t);
+            $g = $n if $n > $g;
+        }
+    }
+    return $g;
+}
+sub pg_ {
+    my @w = @{$_[0]};
+    while (1) {
+        my $i = 0;
+        $i++ while $i < @w and ($KW{$w[$i]} or $w[$i] =~ /\A[A-Za-z_][A-Za-z0-9_]*=/);
+        splice(@w, 0, $i);
+        last unless @w > 1 and $PW{bn_($w[0])} and not $w[1] =~ /\A-/;
+        shift @w;
+    }
+    return @w;
+}
+sub qt_ {
+    my ($p, @a) = pg_($_[0]);
+    return 0 unless defined $p;
+    $p = bn_($p);
+    my $sh = sub {
+        my ($l) = @_;
+        for my $x (@a) { return 1 if $x =~ /\A-[^-]/ and substr($x, 1) =~ /[$l]/; }
+        return 0;
+    };
+    my $lg = sub {
+        my ($z) = @_;
+        for my $x (@a) { return 1 if index($x, $z) == 0; }
+        return 0;
+    };
+    if ($p eq q{sed} or $p eq q{gsed}) { return ($sh->(q{i}) or $lg->(q{--in-place})) ? 0 : 1; }
+    if ($p eq q{git}) {
+        my $i = 0;
+        $i += $GV{$a[$i]} ? 2 : 1 while $i < @a and $a[$i] =~ /\A-/;
+        return ($i < @a and $GR{$a[$i]} and not $lg->(q{--output})) ? 1 : 0;
+    }
+    if ($p eq q{find}) {
+        for my $x (@a) { return 0 if $x =~ /\A-(?:delete|exec|execdir|ok|okdir|fls|fprint.*)\z/s; }
+        return 1;
+    }
+    if ($p eq q{fd} or $p eq q{fdfind}) { return ($sh->(q{xX}) or $lg->(q{--exec})) ? 0 : 1; }
+    if ($p eq q{python} or $p eq q{python3}) {
+        my ($m, $n) = (0, 0);
+        for my $i (0 .. $#a) {
+            $m = 1 if $i < $#a and $a[$i] eq q{-m} and $a[$i + 1] eq q{json.tool};
+            $n++ unless $a[$i] =~ /\A-/;
+        }
+        return ($m and $n <= 2) ? 1 : 0;
+    }
+    if ($RO{$p}) { return ($sh->(q{oO}) or $lg->(q{--output}) or $lg->(q{--log-file})) ? 0 : 1; }
+    return $RD{$p} ? 1 : 0;
+}
+sub hc_ {
+    my ($w, $b_, $t_) = @_;
+    my ($d, $f, $c, $m, $h) = (0, 0, 0, 0, 0);
+    my @z = pg_($w);
+    my $k = @$w - @z;
+    for my $i (0 .. $#$w) {
+        my $x = $w->[$i];
+        my $b = bn_($x);
+        $c = 1 if $CH{$b};
+        $m = 1 if $MV{$b};
+        $h = 1 if $x eq q{mimir-hook};
+        next if not $t_ and ($i == $k or $x =~ /[ \t\n;|&]/);
+        my $r = defined $b_ ? rp_($x) : undef;
+        my $n = hw_(defined $r ? $b_ . q{/} . $r : $x);
+        $d = 1 if $n == 1;
+        $f = 1 if $n == 2;
+    }
+    return $f if $t_;
+    my $q = qt_($w);
+    my $a_ = (not $q and @z and bn_($z[0]) =~ /\A(?:find|fd|fdfind)\z/) ? 1 : 0;
+    return (($f and not $q) or ($d and ($c or $a_)) or ($m and $h)) ? 1 : 0;
+}
+sub hf_ {
+    my ($s, $d) = @_;
+    if ($d > 6) { $HV = 1; return 0; }
+    $s =~ s/\x24\(pwd\)|`pwd`/\x24PWD/g unless $d;
+    $s =~ s/`/\n\x01\n/g;
+    my ($B, $rd, $ec) = bs_();
+    for my $u (qs_($s)) {
+        my @w = @{$u->[0]};
+        return 1 if hc_(\@w, undef, $u->[1]);
+        for my $b (@$B) { return 1 if hc_(\@w, $b->[0], $u->[1]); }
+        for my $x (@w) { $rd->($x); }
+        $ec->();
+        my $q = qt_(\@w);
+        for my $x (@w) {
+            next unless $x =~ /[ \t\n;|&]/ and (not $q or index($x, qq{\x24(}) >= 0 or index($x, qq{\x01}) >= 0);
+            return 1 if hf_($x, $d + 1);
+        }
+    }
+    return 0;
+}
 sub bn_ { my @p = split m{/}, $_[0], -1; return $p[-1] // q{}; }
 sub wr_ {
     my ($p, @a) = @_;
@@ -419,14 +932,37 @@ sub nb_ {
     for my $n (@n) { return 0 unless ha_($n, @a); }
     return 1;
 }
+my %QV = map { $_ => 1 } qw(timeout flock chroot sg setarch);
 sub rs_ {
     my ($w) = @_;
-    for my $j (ps_($w)) {
-        my $p = bn_($w->[$j]);
-        return 1 if $p eq q{source} or $p eq q{.};
-        return 1 if $E{$p} and not wr_($p, @{$w}[$j + 1 .. $#$w]);
+    my $n = @$w;
+    my @R = (0) x ($n + 1);
+    my @P = ($n) x ($n + 1);
+    my @C = (0) x ($n + 1);
+    for my $i (reverse 0 .. $n - 1) {
+        my $x = $w->[$i];
+        $C[$i] = ($C[$i + 1] or $x =~ /\A-[A-Za-z0-9]*c/) ? 1 : 0;
+        $P[$i] = ($KW{$x} or $x =~ /\A[A-Za-z_][A-Za-z0-9_]*=/) ? $P[$i + 1] : $i;
+        my $k = $P[$i];
+        next if $k == $n;
+        my $p = bn_($w->[$k]);
+        if ($p eq q{source} or $p eq q{.} or ($E{$p} and not $C[$k + 1])) {
+            $R[$i] = 1;
+            next;
+        }
+        next unless $Q{$p} or $E{$p};
+        my ($v, $o) = ($QV{$p} ? 1 : 0, 0);
+        for my $j ($k + 1 .. $n - 1) {
+            my $y = $w->[$j];
+            if ($y =~ /\A-/) { $o = 1; }
+            elsif ($R[$j]) { $R[$i] = 1; last; }
+            elsif ($y =~ /\A[A-Za-z_][A-Za-z0-9_]*=/) { last; }
+            elsif ($o or $y =~ /\A[0-9]/) { $o = 0; }
+            elsif ($v) { $v--; }
+            else { last; }
+        }
     }
-    return 0;
+    return $R[0];
 }
 sub lb_ {
     my ($v) = @_;
@@ -456,10 +992,13 @@ sub lb_ {
 }
 sub off_ {
     my ($n) = @_;
+    return q{deny} if defined $J and dp_($J);
     my %r;
-    for my $v (values %$c) { $r{vd_($v)} = 1; }
+    for my $v (values %$c) { $r{vd_($v, $n eq q{Bash})} = 1; }
+    $r{fr_($n) // q{}} = 1;
+    $r{hook_files} = 1 if $n =~ /\A(?:Edit|Write|MultiEdit|NotebookEdit)\z/ and grep { hw_($_) == 2 } (values %$c, values %$ch);
     return $r{deny} ? q{deny} : q{bar} if $B and $n eq q{Bash} and lb_($c->{command} // q{});
-    for my $k (qw(deny hidden_glob own_directory undecided)) { return $k if $r{$k}; }
+    for my $k (@RK) { return $k if $r{$k}; }
     return q{variables} if $n eq q{Bash} and ($c->{command} // q{}) =~ /[\$`]/;
     return undef;
 }
@@ -500,22 +1039,71 @@ eval {
     }
     $c = \%c;
     for my $v (values %c) { $o = q{deny} if lt_($v) or lt_(jn_($v)); }
+    if ($o ne q{deny} and pipe(my $hr, my $hw)) {
+        my $k = fork();
+        if (defined $k and not $k) {
+            eval {
+                my $h = (getpwuid($<))[7];
+                my $r = defined $h ? eval { require Cwd; Cwd::realpath($h) } : undef;
+                syswrite($hw, join(qq{\0}, grep { defined } $h, $r));
+            };
+            kill 9, $$;
+            sleep 9 while 1;
+        }
+        close $hw;
+        if (defined $k) {
+            my ($v, $d) = (q{}, q{});
+            vec($v, fileno($hr), 1) = 1;
+            sysread($hr, $d, 16384) if select($v, undef, undef, 0.3) > 0;
+            kill 9, $k;
+            waitpid($k, 0);
+            for my $y (split /\0/, $d) {
+                utf8::decode($y);
+                push @HM, $y if pk_($y) and length($y) > 1 and not grep { $_ eq $y } @HM;
+            }
+        }
+        close $hr;
+    }
+    $ch = { map { $_ => th_($c{$_}) } keys %c };
+    my $jw = $e->{cwd};
+    my $jb = (defined $jw and not pk_($jw)) ? 1 : 0;
+    $jw = undef if $jb;
+    $J = th_($jw) if defined $jw;
     $o = off_($t) unless $o eq q{deny};
+    fail_(q{unreadable}) if $jb;
     unless (length $p) {
         fail_(q{mimir_unreachable}) if hs_();
         away_(q{mimir_unreachable});
     }
-    my $l = JSON::PP->new->ascii->canonical->encode({v => 1, mark => $ENV{MIMIR_PANE_MARK} // q{}, check => {tool_name => $t, tool_input => \%c}}) . qq{\n};
+    my $ak = sub {
+        my $s = IO::Socket::UNIX->new(Peer => $p, Timeout => 2);
+        unless ($s) {
+            my $r = 0 + $^E;
+            away_(q{mimir_unreachable}) if $r == ENOENT or $r == ECONNREFUSED;
+            fail_(q{mimir_unreachable});
+        }
+        print {$s} $_[0];
+        shutdown($s, 1);
+        my $x = <$s>;
+        close $s;
+        return $x;
+    };
+    my $m = $ENV{MIMIR_PANE_MARK} // q{};
+    my %k = (tool_name => $t, tool_input => \%c);
+    my $l = JSON::PP->new->ascii->canonical->encode({v => 1, mark => $m, check => \%k}) . qq{\n};
     fail_(q{too_long}) if length($l) > 65537;
-    my $s = IO::Socket::UNIX->new(Peer => $p, Timeout => 2);
-    unless ($s) {
-        my $r = 0 + $^E;
-        away_(q{mimir_unreachable}) if $r == ENOENT or $r == ECONNREFUSED;
-        fail_(q{mimir_unreachable});
+    my %n = %k;
+    $n{cwd} = $jw if defined $jw;
+    $n{home} = [@HM] if @HM;
+    my ($x, $w);
+    if (keys(%n) > 2) {
+        my $z = JSON::PP->new->ascii->canonical->encode({v => 2, mark => $m, check => \%n}) . qq{\n};
+        if (length($z) <= 65537) {
+            $x = $ak->($z);
+            $w = 1 unless defined $x and ($x eq qq{ask unreadable\n} or $x eq qq{ask newer\n});
+        }
     }
-    print {$s} $l;
-    shutdown($s, 1);
-    my $x = <$s>;
+    $x = $ak->($l) unless $w;
     say_(q{deny}, q{ssh_files}) if ($o // q{}) eq q{deny};
     say_(q{deny}, q{bar}) if ($o // q{}) eq q{bar};
     fail_(q{mimir_unreadable}) unless defined $x and length $x;

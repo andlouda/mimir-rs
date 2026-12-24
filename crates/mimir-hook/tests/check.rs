@@ -9,6 +9,16 @@
 //! or as somebody who took Mimir's place would. Every way of failing ends
 //! in "ask" within the bound, or in the denial of the program itself, and
 //! the program always ends with 0.
+//!
+//! The program under test is a build with debug assertions: only such a
+//! build reads the switch `--runtime`, by which these tests keep the
+//! program away from the real place of Mimir's sockets
+//! (`/run/user/<uid>`, where a Mimir of whoever runs the tests may
+//! listen). With `cargo test --release` the switch does not exist, the
+//! program would ask that Mimir about every case, and this file has no
+//! tests (finding K12 of the review of the second pass, 24 December 2026;
+//! `every_mimir.rs` is gated the same way).
+#![cfg(debug_assertions)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -25,6 +35,27 @@ const CASES: &str = include_str!("../../mimir-core/tests/data/guard_cases.json")
 const FORMS: &str = include_str!("../../mimir-core/tests/data/ssh_file_forms.json");
 const MARK: &str = "0123456789abcdef0123456789abcdef";
 const BOUND: Duration = Duration::from_millis(4000);
+
+/// Takes the homes of the user out of a line the hook sent, after a look
+/// at their form: which they are depends on the account that runs the
+/// test (finding J4 of the review of 24 December 2026). A line that says
+/// where its call runs is one of version 2.
+fn without_homes(sent: &mut Value) {
+    let home = sent["check"]
+        .as_object_mut()
+        .and_then(|check| check.remove("home"));
+    if let Some(home) = home {
+        let homes = home.as_array().expect("a list of homes");
+        assert!((1..=2).contains(&homes.len()), "{home}");
+        for one in homes {
+            assert!(
+                one.as_str().is_some_and(|path| path.starts_with('/')),
+                "{home}"
+            );
+        }
+        assert_eq!(sent["v"], 2);
+    }
+}
 
 /// The fields of each tool that are judged, and so sent.
 fn judged(tool: &str) -> &'static [&'static str] {
@@ -149,16 +180,19 @@ fn every_case_of_the_table_reaches_claude_code_as_mimir_judged_it() {
             format!("{decision} {rule}\n")
         };
         answer_once(&socket, move |line, mut stream| {
-            let sent: Value = serde_json::from_slice(&line).unwrap();
+            let mut sent: Value = serde_json::from_slice(&line).unwrap();
+            without_homes(&mut sent);
             let mut fields = Map::new();
             for name in judged(&expected_tool) {
                 if let Some(value) = expected_input.get(*name).filter(|value| value.is_string()) {
                     fields.insert((*name).to_owned(), value.clone());
                 }
             }
+            // Beside the input of the tool, the directory the call runs in
+            // (finding R3 of the seventh review), in a line of version 2.
             assert_eq!(
                 sent,
-                json!({"v": 1, "mark": MARK, "check": {"tool_name": expected_tool, "tool_input": fields}})
+                json!({"v": 2, "mark": MARK, "check": {"tool_name": expected_tool, "tool_input": fields, "cwd": "/home/dev/project"}})
             );
             let _ = stream.write_all(answer.as_bytes());
         });

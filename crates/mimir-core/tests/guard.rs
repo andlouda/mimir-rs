@@ -174,8 +174,9 @@ fn a_line_the_hook_sends_is_read_back_as_the_same_call() {
 fn what_is_not_exactly_a_check_is_asked_about_never_let_through() {
     let unreadable = Verdict::ask("unreadable");
     for line in [
-        // Another version, a field too many, a tool not on the list.
-        r#"{"v":2,"check":{"tool_name":"Bash","tool_input":{"command":"ls"}}}"#,
+        // No version at all, a field too many, a tool not on the list.
+        r#"{"v":0,"check":{"tool_name":"Bash","tool_input":{"command":"ls"}}}"#,
+        r#"{"check":{"tool_name":"Bash","tool_input":{"command":"ls"}}}"#,
         r#"{"v":1,"check":{"tool_name":"Bash","tool_input":{"command":"ls"}},"extra":1}"#,
         r#"{"v":1,"check":{"tool_name":"Bash","tool_input":{"command":"ls"},"more":1}}"#,
         r#"{"v":1,"check":{"tool_name":"WebFetch","tool_input":{"url":"x"}}}"#,

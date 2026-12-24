@@ -4103,8 +4103,13 @@ mod tests {
     fn the_probe_of_the_deadline_runs_the_timeout_of_the_shell_as_it_does() {
         let shell = crate::guard::CHECK_SHELL;
         let places = "T=/usr/bin/timeout; [ -x \"$T\" ] || T=/bin/timeout; if [ -x \"$T\" ]; then ";
-        // Behind the word that takes functions of the environment away.
-        assert!(shell.starts_with(&format!("unset -f printf [ 2>/dev/null; {places}")));
+        // The shell looks in the same two places, in the same order, but
+        // without `[`, which a function of the environment could stand in
+        // for (finding R19 of the seventh review).
+        let first = shell.find("T=/usr/bin/timeout;").expect("the first place");
+        let second = shell.find("T=/bin/timeout;").expect("the second place");
+        assert!(first < second);
+        assert!(!shell.contains('['));
         assert!(HOOK_DEADLINE.starts_with(places));
         let bounds = format!(
             "\"$T\" -k {} {} ",

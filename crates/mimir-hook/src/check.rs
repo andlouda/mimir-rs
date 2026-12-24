@@ -12,27 +12,69 @@
 //!   sixth review). The socket is named by a variable, and an agent can
 //!   start another one with a variable of its choice, or without it: a
 //!   `none` from there lifts neither a denial nor a question.
-//! - **Without `MIMIR_HOOK_SOCKET`** (a terminal that is not Mimir's, or an
-//!   agent that took the variable away) every Mimir of this user that
-//!   listens on this machine is asked; where none does, its own verdict is
-//!   all there is.
+//! - **Who is asked** (finding R20 of the seventh review, bounded by
+//!   finding J9 of the review of 24 December 2026 and finding K1 of the
+//!   review of the second pass). The socket the variable names is the
+//!   Mimir of the pane: it gets the call with the mark of the pane, has
+//!   the whole patience, and whatever it says or fails to say counts.
+//!   Beside it every other listener of this user in the place of Mimir's
+//!   sockets is asked, so that a variable an agent forged does not keep
+//!   the call from the real Mimir.
+//! - **No listener has to prove that it is Mimir** (finding K1). The proof
+//!   of J9 opened `/proc/<pid>/exe` of the listener; Mimir makes itself not
+//!   dumpable on the first line of its `main`, and then the kernel lets no
+//!   other process of the same user open that link: the real Mimir could
+//!   never pass, and only a forged listener could. Nothing else the kernel
+//!   says about a process of the same user proves what it runs. **So a
+//!   listener of this user in that place can read the command text and the
+//!   working directory of every checked call, and can deny it or have it
+//!   asked about; it can never allow anything.** What holds is the bounds:
+//!   it never gets the mark of a pane; only its word for a rule counts
+//!   (what another Mimir cannot tell, its own patterns behind a locked
+//!   vault, too many checks in its second, no answer in time, is its
+//!   affair and no question in a pane that is not its own); it has a short
+//!   patience of its own ([`OTHER_PATIENCE`]); and one that does not take
+//!   connections costs no wait at all ([`reach_at_once`]).
+//! - **The strictest answer so far is what counts at the deadline**
+//!   ([`SO_FAR`]): an answer that came is not lost because another one is
+//!   still awaited.
+//! - **What is refused by a name written out is found first,** in one pass
+//!   over the call, before the judge reads it in every form: a call that
+//!   keeps the judge busy past the three seconds is denied all the same,
+//!   and not merely asked about (finding R21 of the seventh review). It is
+//!   also found before the home of the user is looked up, which asks the
+//!   system and has a deadline of its own ([`HOME_PATIENCE`]; finding K5
+//!   of the review of the second pass): nothing this program waits for
+//!   stands in front of the first look.
 //! - Every failure is `ask`, unless its own verdict denies: no socket (or
 //!   one others could reach), no answer within 2.5 seconds, an answer that
 //!   is not one of the fixed lines, input that is no event or larger than
-//!   8 MiB, a call too large for a line. Claude Code then asks its user. An
-//!   emptied `MIMIR_HOOK_SOCKET` is no socket, not a missing variable.
+//!   8 MiB, a call too large for a line, a working directory that is none,
+//!   a place of the sockets that cannot be read. Claude Code then asks its
+//!   user. An emptied `MIMIR_HOOK_SOCKET` is no socket, not a missing
+//!   variable.
+//! - Where the call runs goes into the judgment and on to Mimir: the
+//!   working directory of the event (`cwd`; finding R3 of the seventh
+//!   review) and the home of this user from the account database
+//!   ([`super::home`]; finding J4). A core that does not read a line with
+//!   them is asked once more without (finding J8).
 //! - It gets no more of the agent's environment than Mimir's two variables
 //!   (`mimir_core::guard::CHECK_SHELL`).
 //! - It ends with 0 and writes nothing to standard error, within three
 //!   seconds whatever happens.
+//!
+//! A build for tests (one with debug assertions) reads a few switches
+//! behind `check` ([`Seams`]). A build that is installed has none of them:
+//! whoever writes the entry of the hook cannot point it elsewhere.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, OnceLock};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use mimir_judge::call::{self, Call, Verdict, MAX_CHECK_LINE};
+use mimir_judge::call::{self, Call, Decision, Verdict, MAX_CHECK_LINE};
+use mimir_judge::command;
 use mimir_judge::names;
 use serde_json::Value;
 
@@ -40,29 +82,131 @@ use serde_json::Value;
 const MAX_INPUT: u64 = call::MAX_INPUT as u64;
 /// How long the whole run may take.
 const PATIENCE: Duration = Duration::from_millis(3000);
-/// How long Mimir may take to answer.
+/// How long the Mimir of the pane may take to answer.
 const ANSWER_PATIENCE: Duration = Duration::from_millis(2500);
+/// How long before the end of the run nobody is waited for any more, so
+/// that this program answers itself and is not cut off.
+const MARGIN: Duration = Duration::from_millis(150);
+/// How long another Mimir may take to answer: more than the second its
+/// core takes for a verdict at most.
+const OTHER_PATIENCE: Duration = Duration::from_millis(1200);
+/// How long the connection to another listener may take: it is made
+/// without blocking, and tried again this long while the listener does not
+/// take it (its queue is full). A Mimir takes connections at once; whoever
+/// does not is not asked, and costs this much and no more.
+const CONNECT_PATIENCE: Duration = Duration::from_millis(60);
+/// How long between two tries of such a connection.
+const CONNECT_PAUSE: Duration = Duration::from_millis(10);
+/// How long the account database may take to say where the home of this
+/// user is. Reading `/etc/passwd` takes no time worth the name; a source
+/// that takes longer than this is not waited for, and the judge reads
+/// homes by their spelling.
+const HOME_PATIENCE: Duration = Duration::from_millis(300);
 /// The most bytes of an answer that are read.
 const MAX_ANSWER: u64 = 64;
-/// The switch that names the directory in which the runtime directories of
-/// every Mimir of this user lie. For tests: no entry Mimir writes has it.
-const RUNTIME_SWITCH: &str = "--runtime";
-/// The socket in each of them.
+/// The socket in the runtime directory of each Mimir.
 const SOCKET: &str = "hook.sock";
+/// How many directories of Mimir's name are looked into at most. Where
+/// more lie in the place of the sockets than that, the call is asked
+/// about: what was not asked is never "nothing".
+const MAX_MIMIRS: usize = 16;
+
+/// What another listener says where it cannot tell, and what its silence,
+/// a connection it does not take or an answer that is none comes to: no
+/// word about this call.
+const CANNOT_TELL: [&str; 10] = [
+    "patterns_unknown",
+    "rate",
+    "late",
+    "unreadable",
+    call::NEWER,
+    "too_long",
+    "mimir_unreachable",
+    "mimir_late",
+    "mimir_unreadable",
+    "check_failed",
+];
 
 /// The verdict of this program itself, once it has one: it stands also if
 /// what comes after it takes too long or fails.
 static OWN: OnceLock<Verdict> = OnceLock::new();
+/// What one pass over the call found before the judge began: a denial for
+/// a name that is written out. It stands where the judge itself does not
+/// come to its end in time.
+static FIRST: OnceLock<Verdict> = OnceLock::new();
+/// The strictest of what was heard so far, from whoever was asked: it
+/// counts where the run comes to its deadline before everybody answered.
+static SO_FAR: Mutex<Option<Verdict>> = Mutex::new(None);
+
+/// What a build for tests can be told behind `check`, each as a switch and
+/// its value. A build without debug assertions reads none of them.
+#[derive(Default)]
+struct Seams {
+    /// `--runtime`: the directory in which the runtime directories of
+    /// every Mimir of this user lie, instead of `/run/user/<uid>`.
+    runtime: Option<PathBuf>,
+    /// `--home`: the home of this user, instead of what the account
+    /// database says.
+    home: Option<String>,
+    /// `--slow-judge`: how many milliseconds the judge takes longer.
+    slow_judge: Option<Duration>,
+    /// `--slow-home`: how many milliseconds the account database takes
+    /// longer to say where the home is.
+    slow_home: Option<Duration>,
+}
+
+impl Seams {
+    fn read(mut words: impl Iterator<Item = String>) -> Self {
+        let mut seams = Self::default();
+        if !cfg!(debug_assertions) {
+            return seams;
+        }
+        while let (Some(switch), Some(value)) = (words.next(), words.next()) {
+            match switch.as_str() {
+                "--runtime" => seams.runtime = Some(PathBuf::from(value)),
+                "--home" => seams.home = Some(value),
+                "--slow-judge" => {
+                    seams.slow_judge = value.parse().ok().map(Duration::from_millis);
+                }
+                "--slow-home" => {
+                    seams.slow_home = value.parse().ok().map(Duration::from_millis);
+                }
+                _ => break,
+            }
+        }
+        seams
+    }
+}
+
+/// Takes one more answer into the strictest of this run and into what was
+/// heard so far.
+fn take(strictest: &mut Verdict, verdict: Verdict) {
+    *strictest = strictest.or_stricter(verdict);
+    if let Ok(mut so_far) = SO_FAR.lock() {
+        *so_far = Some(match *so_far {
+            Some(known) => known.or_stricter(verdict),
+            None => verdict,
+        });
+    }
+}
+
+/// Whether the answer of another Mimir is its word for a rule: a denial,
+/// or a question that is none of [`CANNOT_TELL`].
+fn tells(verdict: &Verdict) -> bool {
+    match verdict.decision {
+        Decision::Deny => true,
+        Decision::Ask => !CANNOT_TELL.contains(&verdict.rule),
+        Decision::None => false,
+    }
+}
 
 /// The program as `mimir-hook check`, with the words after that.
-pub(crate) fn main(mut words: impl Iterator<Item = String>) {
-    let runtime = match words.next() {
-        Some(switch) if switch == RUNTIME_SWITCH => words.next().map(PathBuf::from),
-        _ => None,
-    };
+pub(crate) fn main(words: impl Iterator<Item = String>) {
+    let begun = Instant::now();
+    let seams = Seams::read(words);
     let (done, finished) = mpsc::channel::<Verdict>();
     let worker = std::thread::Builder::new().spawn(move || {
-        let verdict = std::panic::catch_unwind(|| run(runtime.as_deref()))
+        let verdict = std::panic::catch_unwind(|| run(&seams, begun))
             .unwrap_or_else(|_| Verdict::ask("check_failed"));
         let _ = done.send(verdict);
     });
@@ -70,14 +214,18 @@ pub(crate) fn main(mut words: impl Iterator<Item = String>) {
     // ends the worker with the program.
     let told = match worker {
         Ok(_) => finished
-            .recv_timeout(PATIENCE)
+            .recv_timeout(PATIENCE.saturating_sub(begun.elapsed()))
             .unwrap_or_else(|_| Verdict::ask("mimir_late")),
         Err(_) => Verdict::ask("check_failed"),
     };
-    let verdict = match OWN.get() {
-        Some(own) => own.or_stricter(told),
-        None => told,
-    };
+    // With its own verdict, and with what was heard before the deadline.
+    let mut verdict = told;
+    if let Some(own) = OWN.get().or_else(|| FIRST.get()) {
+        verdict = own.or_stricter(verdict);
+    }
+    if let Some(so_far) = SO_FAR.lock().ok().and_then(|so_far| *so_far) {
+        verdict = verdict.or_stricter(so_far);
+    }
     // Exactly one line, also for no decision: the shell around the hook
     // (`mimir_core::guard::CHECK_SHELL`) takes no output for a failure.
     let line = call::hook_output(&verdict).unwrap_or_else(|| "none".to_owned());
@@ -87,7 +235,7 @@ pub(crate) fn main(mut words: impl Iterator<Item = String>) {
 }
 
 /// The work of one run.
-fn run(runtime: Option<&Path>) -> Verdict {
+fn run(seams: &Seams, begun: Instant) -> Verdict {
     let mut input = Vec::new();
     if std::io::stdin()
         .lock()
@@ -117,53 +265,309 @@ fn run(runtime: Option<&Path>) -> Verdict {
     else {
         return Verdict::ask("check_failed");
     };
-    // Before anything is asked of anybody.
+    // Where the call runs: a relative path in it is read from there
+    // (finding R3 of the seventh review). A working directory that is
+    // there and is none is not "no directory": the call is asked about, as
+    // the core asks about a line with one (finding J16 of the review of 24
+    // December 2026), after the judge has read it without a directory.
+    let directory = match event.get(call::DIRECTORY) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(directory)) if call::is_directory(directory) => {
+            Ok(Some(directory.as_str()))
+        }
+        Some(_) => Err(Verdict::ask("unreadable")),
+    };
+    let call = call.in_directory(directory.unwrap_or(None));
+    // First what one pass finds, at any length and before anything is
+    // waited for: the judge reads a call in many forms, and a call can be
+    // made to keep it busy; the account database is asked of the system,
+    // and a system can stall (finding K5).
+    if spells_what_is_refused(&call) {
+        let _ = FIRST.set(Verdict::deny("ssh_files"));
+    }
+    // Then the home of this user, as the account database has it: no
+    // spelling tells a home that lies elsewhere (finding J4). Where the
+    // database does not say it in time, homes are known by their spelling.
+    let homes = match &seams.home {
+        Some(home) => vec![home.clone()],
+        None => super::home::homes(HOME_PATIENCE, seams.slow_home),
+    };
+    // And which file this very program is: a call that can change it is
+    // asked about, wherever it was installed (finding J5).
+    let program = std::env::current_exe().ok();
+    let call = call
+        .at_homes(homes.iter().map(String::as_str))
+        .judged_by(program.as_deref().and_then(Path::to_str));
+    // The first look once more, now that the home is known: the
+    // directory the call runs in may be a protected one in it.
+    if !homes.is_empty() && spells_what_is_refused(&call) {
+        let _ = FIRST.set(Verdict::deny("ssh_files"));
+    }
+    if let Some(longer) = seams.slow_judge {
+        std::thread::sleep(longer);
+    }
+    // Then the judge, before anything is asked of anybody.
     let own = *OWN.get_or_init(|| call::verdict(&call, &[]));
+    // A working directory that is none: the call was judged without one,
+    // by what it spells, and is asked about at least; nobody is sent a
+    // line a core would call unreadable. Before, the judge did not run at
+    // all for such a call, and what it denies without a name written out
+    // (`cat ~/.s?h/id*`) was a question: an agent brings such a directory
+    // about with `mkdir` and `cd` (finding K11 of the review of the second
+    // pass).
+    if let Err(unreadable) = directory {
+        return own.or_stricter(unreadable);
+    }
 
     let mark = std::env::var(super::MARK_VARIABLE)
         .ok()
         .filter(|mark| super::is_mark(mark))
         .unwrap_or_default();
-    let line = call.check_line(Some(&mark));
-    if line.len() > MAX_CHECK_LINE + 1 {
+    // The Mimir of the pane gets the mark; nobody else does.
+    let Some(with_mark) = Lines::of(&call, Some(&mark)) else {
         return Verdict::ask("too_long");
+    };
+    let Some(without_mark) = Lines::of(&call, None) else {
+        return Verdict::ask("too_long");
+    };
+    let named = std::env::var_os(super::SOCKET_VARIABLE).map(PathBuf::from);
+    let system = PathBuf::from("/run/user").join(rustix::process::getuid().as_raw().to_string());
+    let others = other_sockets(
+        named.as_deref(),
+        seams.runtime.as_deref().unwrap_or(&system),
+    );
+
+    let asked = Instant::now();
+    // Nobody is waited for beyond the end of the run.
+    let end = begun + PATIENCE.saturating_sub(MARGIN);
+    let until_named = (asked + ANSWER_PATIENCE).min(end);
+    let until_other = (asked + OTHER_PATIENCE).min(end);
+    let (said, answers) = mpsc::channel::<Answer>();
+    let mut waiting = Waiting::default();
+    let mut strictest = own;
+
+    if let Some(named) = named {
+        waiting.named = true;
+        let said = said.clone();
+        let asked = std::thread::Builder::new().spawn(move || {
+            // The socket of the pane must be there.
+            let verdict = with_mark.ask(reach(&named), until_named, || reach(&named));
+            let _ = said.send(Answer::Named(verdict));
+        });
+        if asked.is_err() {
+            take(&mut strictest, Verdict::ask("check_failed"));
+            waiting.named = false;
+        }
     }
-    let started = Instant::now();
-    match std::env::var_os(super::SOCKET_VARIABLE) {
-        Some(socket) => match reach(Path::new(&socket)) {
-            Some(stream) => verdict_from(stream, &line, started),
-            None => Verdict::ask("mimir_unreachable"),
-        },
-        None => every_socket(runtime)
-            .iter()
-            .filter_map(|socket| reach(socket))
-            .fold(own, |strictest, stream| {
-                strictest.or_stricter(verdict_from(stream, &line, started))
-            }),
+    match others {
+        Ok(others) => {
+            for socket in others {
+                let (said, lines) = (said.clone(), without_mark.clone());
+                let asked = std::thread::Builder::new().spawn(move || {
+                    // Never the mark, and never a wait for a connection:
+                    // one that does not take it said nothing.
+                    let reached = || reach_at_once(&socket);
+                    let verdict = lines.ask(reached(), until_other, reached);
+                    let _ = said.send(Answer::Other(verdict));
+                });
+                // One that cannot be asked is one that said nothing.
+                if asked.is_ok() {
+                    waiting.others += 1;
+                }
+            }
+        }
+        // More directories than are looked into, or a place that cannot
+        // be read: who was not asked might have had a rule for the call.
+        Err(not_asked) => take(&mut strictest, not_asked),
+    }
+    drop(said);
+
+    while waiting.any() {
+        let now = Instant::now();
+        // Whoever ran out of time is no longer waited for. The Mimir of
+        // the pane that did not answer is a question; another one that did
+        // not is not (see the head of this file).
+        if waiting.named && now >= until_named {
+            waiting.named = false;
+            take(&mut strictest, Verdict::ask("mimir_late"));
+        }
+        if now >= until_other {
+            waiting.others = 0;
+        }
+        let Some(next) = waiting.next_deadline(until_named, until_other) else {
+            break;
+        };
+        match answers.recv_timeout(next.saturating_duration_since(now)) {
+            Ok(Answer::Named(verdict)) => {
+                waiting.named = false;
+                take(&mut strictest, verdict);
+            }
+            Ok(Answer::Other(verdict)) => {
+                waiting.others = waiting.others.saturating_sub(1);
+                if tells(&verdict) {
+                    take(&mut strictest, verdict);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            // Everybody ended; who said nothing is dealt with above.
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if waiting.named {
+                    take(&mut strictest, Verdict::ask("check_failed"));
+                }
+                break;
+            }
+        }
+    }
+    strictest
+}
+
+/// Whom the run still waits for.
+#[derive(Default)]
+struct Waiting {
+    /// The Mimir of the pane has not answered yet.
+    named: bool,
+    /// How many other listeners have not answered yet.
+    others: usize,
+}
+
+impl Waiting {
+    fn any(&self) -> bool {
+        self.named || self.others > 0
+    }
+
+    /// The earliest moment at which somebody who is waited for runs out of
+    /// time.
+    fn next_deadline(&self, named: Instant, other: Instant) -> Option<Instant> {
+        [
+            self.named.then_some(named),
+            (self.others > 0).then_some(other),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 }
 
-/// The socket every Mimir of this user would listen on here, of whichever
-/// instance, whether one does or not.
-fn every_socket(runtime: Option<&Path>) -> Vec<PathBuf> {
-    // The shell around this program hands it no `XDG_RUNTIME_DIR`: an agent
-    // could set that as well. This is where the system puts it.
-    let system = PathBuf::from("/run/user").join(rustix::process::getuid().as_raw().to_string());
-    let Ok(found) = std::fs::read_dir(runtime.unwrap_or(&system)) else {
-        return Vec::new();
+/// What one of those who were asked sends back.
+enum Answer {
+    /// The Mimir of the pane, or what its silence comes to.
+    Named(Verdict),
+    /// Another listener in the place of Mimir's sockets answered, or
+    /// what its silence comes to.
+    Other(Verdict),
+}
+
+/// The call as it is said to a core: with where it runs, and without for a
+/// core that reads no such line (finding J8).
+#[derive(Clone)]
+struct Lines {
+    placed: Option<Vec<u8>>,
+    plain: Vec<u8>,
+}
+
+impl Lines {
+    /// `None` if the call is too large for a line.
+    fn of(call: &Call, mark: Option<&str>) -> Option<Self> {
+        let plain = call.plain_check_line(mark);
+        if plain.len() > MAX_CHECK_LINE + 1 {
+            return None;
+        }
+        let placed = Some(call.check_line(mark))
+            .filter(|line| call.is_placed() && line.len() <= MAX_CHECK_LINE + 1);
+        Some(Self { placed, plain })
+    }
+
+    /// Asks whoever is at the other end of `first`, until `until`: with
+    /// where the call runs, and once more without, over a connection that
+    /// `again` makes, if the core says that it does not read that. Nobody
+    /// at the other end is "unreachable".
+    fn ask(
+        &self,
+        first: Option<UnixStream>,
+        until: Instant,
+        again: impl Fn() -> Option<UnixStream>,
+    ) -> Verdict {
+        let say = |stream: Option<UnixStream>, line: &[u8]| match stream {
+            Some(stream) => verdict_from(stream, line, until),
+            None => Verdict::ask("mimir_unreachable"),
+        };
+        let Some(placed) = &self.placed else {
+            return say(first, &self.plain);
+        };
+        let told = say(first, placed);
+        let not_read =
+            told.decision == Decision::Ask && matches!(told.rule, "unreadable" | call::NEWER);
+        if not_read {
+            say(again(), &self.plain)
+        } else {
+            told
+        }
+    }
+}
+
+/// Whether a call spells what is refused, by one pass over its fields: a
+/// command by the names written out in it, a path as it stands, and the
+/// directory it runs in. Never more than the judge refuses for a path; for
+/// a command it is the look the judge itself takes at one too long to be
+/// read.
+fn spells_what_is_refused(call: &Call) -> bool {
+    let homes = call.homes();
+    call.directory().is_some_and(|directory| {
+        command::directory_is_protected(&command::at_home(directory, &homes))
+    }) || call.judged().any(|(name, value)| {
+        if name == "command" {
+            command::spells_barred_name(value)
+        } else {
+            command::path_names_ssh_files(value)
+        }
+    })
+}
+
+/// The sockets of every Mimir of this user that may listen beside the one
+/// the variable of the pane names, in the place the system gives this user
+/// (`runtime`), which no variable moves: the shell around this program
+/// hands it no `XDG_RUNTIME_DIR`, an agent could set that as well. A place
+/// that is not there has none. A place that cannot be read, an entry that
+/// cannot, and more directories of Mimir's name than [`MAX_MIMIRS`] are a
+/// question: what was not asked is never "nothing" (finding J16).
+fn other_sockets(named: Option<&Path>, runtime: &Path) -> Result<Vec<PathBuf>, Verdict> {
+    let not_asked = Verdict::ask("check_failed");
+    let found = match std::fs::read_dir(runtime) {
+        Ok(found) => found,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(not_asked),
     };
-    let mut sockets: Vec<PathBuf> = found
-        .flatten()
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(names::is_a_directory)
-        })
-        .map(|entry| entry.path().join(SOCKET))
-        .collect();
+    // The same file by another spelling is the same socket.
+    let same = |one: &Path, other: &Path| {
+        one == other
+            || match (std::fs::canonicalize(one), std::fs::canonicalize(other)) {
+                (Ok(one), Ok(other)) => one == other,
+                _ => false,
+            }
+    };
+    let mut sockets = Vec::new();
+    for entry in found {
+        let Ok(entry) = entry else {
+            return Err(not_asked);
+        };
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(names::is_a_directory)
+        {
+            continue;
+        }
+        let socket = entry.path().join(SOCKET);
+        if named.is_some_and(|named| same(named, &socket)) {
+            continue;
+        }
+        if sockets.len() >= MAX_MIMIRS {
+            return Err(not_asked);
+        }
+        sockets.push(socket);
+    }
     sockets.sort();
-    sockets
+    Ok(sockets)
 }
 
 /// A connection to a socket that only this user can have made, if somebody
@@ -175,10 +579,49 @@ fn reach(socket: &Path) -> Option<UnixStream> {
     UnixStream::connect(socket).ok()
 }
 
-/// What the Mimir at the other end says of the call in `line`.
-fn verdict_from(mut stream: UnixStream, line: &[u8], started: Instant) -> Verdict {
-    let left = ANSWER_PATIENCE
-        .saturating_sub(started.elapsed())
+/// A connection to such a socket that is made without waiting for
+/// whoever listens: where the listener does not take connections (its
+/// queue is full) a blocking `connect` waits for as long as it likes, and
+/// every checked call of every agent would wait with it. Tried again for
+/// [`CONNECT_PATIENCE`], then nobody is there. The connection itself
+/// blocks again, with the deadlines [`verdict_from`] sets.
+fn reach_at_once(socket: &Path) -> Option<UnixStream> {
+    use rustix::net::{
+        connect, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType,
+    };
+    if !super::is_private_socket(socket) {
+        return None;
+    }
+    let address = SocketAddrUnix::new(socket).ok()?;
+    let until = Instant::now() + CONNECT_PATIENCE;
+    loop {
+        let end = socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )
+        .ok()?;
+        match connect(&end, &address) {
+            Ok(()) => {
+                let stream = UnixStream::from(end);
+                stream.set_nonblocking(false).ok()?;
+                return Some(stream);
+            }
+            // The queue of the listener is full.
+            Err(error) if error == rustix::io::Errno::AGAIN && Instant::now() < until => {
+                std::thread::sleep(CONNECT_PAUSE);
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+/// What the Mimir at the other end says of the call in `line`, if it says
+/// it before `until`.
+fn verdict_from(mut stream: UnixStream, line: &[u8], until: Instant) -> Verdict {
+    let left = until
+        .saturating_duration_since(Instant::now())
         .max(Duration::from_millis(1));
     if stream.set_write_timeout(Some(left)).is_err() || stream.set_read_timeout(Some(left)).is_err()
     {
@@ -192,7 +635,7 @@ fn verdict_from(mut stream: UnixStream, line: &[u8], started: Instant) -> Verdic
         .take(MAX_ANSWER)
         .read_until(b'\n', &mut answer);
     if read.is_err() {
-        return Verdict::ask(if started.elapsed() >= ANSWER_PATIENCE {
+        return Verdict::ask(if Instant::now() >= until {
             "mimir_late"
         } else {
             "mimir_unreadable"

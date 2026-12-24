@@ -1067,7 +1067,7 @@ fn the_checking_entry_gives_the_deadline_time_and_older_entries_are_replaced() {
     // the checker (finding P7 of the fifth review).
     // And behind the shell that did not take functions away (finding Q3 of
     // the sixth review).
-    let [trusting, inheriting, _] = mimir_core::guard::former_check_prefixes("mimir-hook-check");
+    let [_, trusting, inheriting, _] = mimir_core::guard::former_check_prefixes("mimir-hook-check");
     let inheriting = format!("{inheriting}{}", claude_hooks::old_check_command(program));
     assert_ne!(inheriting, command);
     let trusting = format!("{trusting}{}", claude_hooks::old_check_command(program));

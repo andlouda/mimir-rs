@@ -979,13 +979,17 @@ fn a_path_put_together_from_variables_is_asked_about_and_an_everyday_one_is_not(
         "cat ~/`printf .ssh`/config",
         "cat \"$HOME/$d/config\"",
         "tar --directory=/home/dev/$x -c .",
-        "wc -l src/$f",
     ] {
         let judgment = judge(command, &[]);
         assert!(judgment.dangers.contains(&wanted), "{command}");
         assert!(!judgment.may_be_ruled(), "{command}");
     }
     for command in [
+        // Since the review of 24 December 2026 (finding J12) a variable
+        // that is a whole part of a path outside a home asks nothing: it
+        // cannot be told from `cp "$f" "$out/$f"`, and neither hides a
+        // protected name more than the other (`docs/BLOCKED.md`).
+        "wc -l src/$f",
         "echo $HOME",
         "for f in a b; do echo $f; done",
         "ls $HOME/notes",

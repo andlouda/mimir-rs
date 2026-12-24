@@ -550,11 +550,26 @@ async fn an_answer_that_is_not_one_of_the_fixed_lines_makes_claude_code_ask() {
 async fn the_hook_sends_only_the_judged_fields_and_takes_the_verdict_as_it_is() {
     fn denies(mut stream: UnixStream) {
         let line = read_line(&stream);
-        let sent: Value = serde_json::from_slice(&line).unwrap();
-        // Exactly the version, the mark and the call with its one field.
+        let mut sent: Value = serde_json::from_slice(&line).unwrap();
+        // The homes of the user depend on the account that runs the test
+        // (finding J4 of the review of 24 December 2026): a list of one
+        // or two absolute paths.
+        if let Some(home) = sent["check"]
+            .as_object_mut()
+            .and_then(|check| check.remove("home"))
+        {
+            let homes = home.as_array().expect("a list of homes");
+            assert!((1..=2).contains(&homes.len()), "{home}");
+            assert!(homes
+                .iter()
+                .all(|one| one.as_str().is_some_and(|path| path.starts_with('/'))));
+        }
+        // Exactly the version, the mark and the call with its one field,
+        // and beside it the directory the call runs in (finding R3 of the
+        // seventh review).
         assert_eq!(
             sent,
-            json!({"v": 1, "mark": MARK, "check": {"tool_name": "Write", "tool_input": {"file_path": "/a/b.rs"}}})
+            json!({"v": 2, "mark": MARK, "check": {"tool_name": "Write", "tool_input": {"file_path": "/a/b.rs"}, "cwd": "/home/dev/project"}})
         );
         let _ = stream.write_all(b"deny ssh_files\n");
     }

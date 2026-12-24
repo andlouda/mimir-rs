@@ -2221,6 +2221,7 @@ mod tests {
         assert!(is_mimirs_check(&previous));
         for shell in [
             crate::guard::CHECK_SHELL,
+            crate::guard::BRACKET_CHECK_SHELL,
             crate::guard::TRUSTING_CHECK_SHELL,
             crate::guard::INHERITING_CHECK_SHELL,
             crate::guard::PREVIOUS_CHECK_SHELL,
@@ -2232,18 +2233,22 @@ mod tests {
         // `PATH`) ends the checker, `KILL` included, before Claude Code's
         // timeout.
         let shell = crate::guard::CHECK_SHELL;
+        // No `[` any more: a function of that name could answer for it
+        // (finding R19 of the seventh review).
         assert!(shell.starts_with(
-            "unset -f printf [ 2>/dev/null; T=/usr/bin/timeout; [ -x \"$T\" ] || T=/bin/timeout; if [ -x \"$T\" ]; then "
+            "set +efu; unset -f printf; T=/usr/bin/timeout; if { :; } 2>/dev/null <\"$T\"; then :; else T=/bin/timeout; fi; if { :; } 2>/dev/null <\"$T\"; then "
         ));
         assert!(shell.contains(&format!(
-            "if [ -x \"$T\" ]; then set -- \"$T\" -k {} {} \"$@\"; fi; ",
+            "if {{ :; }} 2>/dev/null <\"$T\"; then set -- \"$T\" -k {} {} \"$@\"; fi; ",
             crate::guard::CHECK_KILL_AFTER_SECONDS,
             crate::guard::CHECK_DEADLINE_SECONDS
         )));
         // The checker starts with nothing of the agent's environment but
         // Mimir's two variables (finding P7 of the fifth review), by an
         // `env` that is not looked up either.
-        assert!(shell.contains("E=/usr/bin/env; [ -x \"$E\" ] || E=/bin/env; "));
+        assert!(shell.contains(
+            "E=/usr/bin/env; if { :; } 2>/dev/null <\"$E\"; then :; else E=/bin/env; fi; "
+        ));
         assert!(shell.contains("unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT; "));
         assert!(shell.contains("o=$(\"$E\" -i PATH=/usr/bin:/bin "));
         assert!(shell.contains(" \"$@\" 2>/dev/null); c=$?; "));
@@ -2322,9 +2327,20 @@ mod tests {
         // going off between the answer and the end it would print a second
         // one, and two lines are no decision (finding Q11 of the sixth
         // review).
+        // Since finding R36 of the seventh review one function writes,
+        // once, in one call to the system; it switches the alarm off
+        // before it does (`tests/guard_scripts.rs` holds its form).
         assert_eq!(CHECK_PYTHON.matches("alarm(").count(), 2);
-        assert!(CHECK_PYTHON.contains("def out(x):\n    signal.alarm(0)\n"));
-        assert_eq!(CHECK_PYTHON.matches("sys.stdout").count(), 2);
+        let out = CHECK_PYTHON
+            .split_once("def out(x):\n")
+            .and_then(|(_, rest)| rest.split_once("\ndef "))
+            .map(|(body, _)| body)
+            .expect("the function that writes");
+        assert!(
+            out.find("signal.alarm(0)").expect("the alarm goes off")
+                < out.find("os.write(1,").expect("the write")
+        );
+        assert!(!CHECK_PYTHON.contains("sys.stdout"));
         assert!(
             CHECK_PYTHON.find("_signal.alarm(3)").unwrap()
                 < CHECK_PYTHON.find("signal.signal(signal.SIGALRM").unwrap()
@@ -2332,7 +2348,7 @@ mod tests {
         assert!(CHECK_PERL.starts_with("BEGIN { alarm 3 } use "));
         assert_eq!(CHECK_PERL.matches("alarm ").count(), 1);
         assert_eq!(CHECK_PERL.matches("alarm(").count(), 1);
-        assert!(CHECK_PERL.contains("sub out_ { alarm(0); print STDOUT "));
+        assert!(CHECK_PERL.contains("sub out_ { return if $Z++; alarm(0); syswrite(STDOUT, "));
         assert_eq!(CHECK_PERL.matches("STDOUT").count(), 1);
         assert!(CHECK_PERL.find("alarm 3").unwrap() < CHECK_PERL.find("$SIG{ALRM}").unwrap());
         assert_eq!(crate::guard::HOOK_PATIENCE_SECONDS, 3);
@@ -2484,7 +2500,7 @@ mod tests {
         let previous = format!("{}{rest}", previous_check_prefix());
         // Written before the environment of the checker was cleaned
         // (finding P7 of the fifth review), with today's timeout.
-        let [trusting, inheriting, _] = crate::guard::former_check_prefixes(&check_name());
+        let [_, trusting, inheriting, _] = crate::guard::former_check_prefixes(&check_name());
         assert_ne!(inheriting, check_prefix());
         let inheriting = format!("{inheriting}{rest}");
         // And before the shell took functions away (finding Q3 of the

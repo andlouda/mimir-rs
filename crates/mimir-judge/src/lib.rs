@@ -12,8 +12,11 @@
 //! - [`call`]: a tool call of Claude Code, and the verdict on it.
 //! - [`bar`]: the commands a host bars for its agents.
 //! - [`names`]: what the directories of every Mimir are called.
+//! - [`limits`]: every bound of the judge, and the rule for what lies
+//!   beyond one.
 
 pub mod bar;
 pub mod call;
 pub mod command;
+pub mod limits;
 pub mod names;

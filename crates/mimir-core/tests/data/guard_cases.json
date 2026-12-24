@@ -85,6 +85,11 @@
     {"tool": "Glob", "input": {"pattern": "*/config"}, "decision": "none"},
     {"tool": "Bash", "input": {"command": "PERL5LIB=/tmp/x PERL5OPT=-MFoo claude -p hi"}, "decision": "ask", "rule": "mimir_variables"},
     {"tool": "Bash", "input": {"command": "CLAUDE_CONFIG_DIR=/tmp/c claude -p hi"}, "decision": "ask", "rule": "mimir_variables"},
-    {"tool": "Bash", "input": {"command": "claude --settings /tmp/s.json -p hi"}, "decision": "ask", "rule": "mimir_variables"}
+    {"tool": "Bash", "input": {"command": "claude --settings /tmp/s.json -p hi"}, "decision": "ask", "rule": "mimir_variables"},
+    {"tool": "Bash", "input": {"command": "tmux send-keys -t pane-2 ls Enter"}, "decision": "ask", "rule": "other_terminal"},
+    {"tool": "Bash", "input": {"command": "cat /proc/1234/environ"}, "decision": "ask", "rule": "other_terminal"},
+    {"tool": "Read", "input": {"file_path": "/proc/1234/environ"}, "decision": "ask", "rule": "other_terminal"},
+    {"tool": "Write", "input": {"file_path": "/dev/pts/3", "content": "x"}, "decision": "ask", "rule": "other_terminal"},
+    {"tool": "Read", "input": {"file_path": "/proc/self/status"}, "decision": "none"}
   ]
 }
