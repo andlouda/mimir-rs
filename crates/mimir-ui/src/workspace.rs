@@ -4333,9 +4333,14 @@ impl Workspace {
             .then(|| self.client.send(Request::VaultHealth {}));
         // Whether a profile may keep its secrets in the system's keyring.
         let sources = self.client.send(Request::SecretSources {});
-        // And what Mimir holds there: which profiles have a secret kept in
-        // it, and the list on the settings page.
-        let in_keyring = self.client.send(Request::KeyringEntries {});
+        // And what Mimir holds there, for the profiles that keep their
+        // secrets in it. Only where a profile names the keyring: whoever
+        // has no such profile never has the keyring asked by a list of
+        // profiles (finding VK-M3). The settings page asks for itself.
+        let names_keyring = profiles
+            .iter()
+            .any(|profile| profile.secret_source.as_deref() == Some("keyring"));
+        let in_keyring = names_keyring.then(|| self.client.send(Request::KeyringEntries {}));
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let ways = match ways {
@@ -4353,7 +4358,11 @@ impl Workspace {
                 sources.await,
                 Response::SecretSources { sources } if sources.iter().any(|name| name == "keyring")
             );
-            let in_keyring = in_keyring.await;
+            let in_keyring = match in_keyring {
+                Some(in_keyring) => in_keyring.await,
+                // Not asked: an answer that is no list changes nothing.
+                None => Response::Done,
+            };
             let _ = this.update(cx, |this, cx| {
                 this.take_keyring_held(&in_keyring, cx);
                 this.vault_ways = match ways {

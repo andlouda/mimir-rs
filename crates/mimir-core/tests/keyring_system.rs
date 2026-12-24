@@ -23,9 +23,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mimir_core::keyring::{KeyringBackend, KeyringError, KeyringItem};
-use mimir_core::keyring_system::{Patience, SystemKeyring, MOST_AT_ONCE};
+use mimir_core::keyring_system::{Patience, SystemKeyring, LISTS_AT_ONCE, MOST_AT_ONCE};
 use mimir_core::secrets::Secret;
-use secret_service::{private_bus, serve, Asked, Bus};
+use secret_service::{private_bus, private_bus_that_can_start, serve, Asked, Bus};
 
 /// The mark of the instance these tests are.
 const MARK: &str = "mimir-test";
@@ -618,4 +618,121 @@ async fn without_a_default_collection_nothing_is_kept_and_none_is_made() {
         ["org.freedesktop.Secret.Service.ReadAlias"],
         "nothing but the question for the default collection"
     );
+}
+
+/// Finding VK-M3 (a): on a desktop where the bus can start the keyring's
+/// service but it is not running, a list starts nothing. The keyring is
+/// offered (it could answer), and what Mimir holds in it is "no keyring
+/// answers" until something the user asked for has started it. The names
+/// looked at before a login of a profile that names the keyring are such a
+/// thing, and do start it.
+///
+/// The "service" this bus can start is a script of the test that writes
+/// down that it was started; no keyring is anywhere near.
+///
+/// Would fail if: the calls of `Ask::Entries` or `Ask::Available` went out
+/// without `NO_AUTO_START` (`Client::call_starting_nothing`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_never_starts_the_service_of_the_keyring() {
+    use std::os::unix::fs::PermissionsExt;
+    let place = tempfile::tempdir().unwrap();
+    let started = place.path().join("started");
+    let program = place.path().join("not-a-keyring");
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\necho started >> '{}'\nexit 1\n", started.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let Some(bus) = private_bus_that_can_start(&program).await else {
+        return;
+    };
+    let keyring = keyring(&bus);
+    // It could answer: the bus can start it.
+    assert!(available(&keyring).await);
+    assert_eq!(entries(&keyring).await, Err(KeyringError::Missing));
+    assert!(available(&keyring).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!started.exists(), "a list started the service of the keyring");
+
+    // The connect of a profile that names the keyring may start it.
+    let names = {
+        let keyring = Arc::clone(&keyring);
+        away(move || keyring.kept()).await
+    };
+    assert!(names.is_err(), "the script is no keyring: {names:?}");
+    let began = Instant::now();
+    while !started.exists() {
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "the harness cannot start anything: the test above proved nothing"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Finding VK-M3 (b): lists have a turn of their own. Behind a keyring that
+/// answers nothing, any number of lists leaves every turn of the logins
+/// free: at most one list is under way, the others come back at once, and
+/// a login's read still gets its turn (it waits its own bound, instead of
+/// being refused at once).
+///
+/// Would fail if: `SystemKeyring::ask` counted lists and logins together,
+/// or `entries` started a list behind one that is under way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lists_behind_a_keyring_that_hangs_take_no_turn_of_a_login() {
+    let Some(bus) = private_bus().await else {
+        return;
+    };
+    let service = serve(&bus).await;
+    service.state().silent = true;
+    let patience = Patience {
+        call: Duration::from_secs(3),
+        prompt: QUESTION,
+    };
+    let keyring = keyring_with(&bus, patience);
+    let lists: Vec<_> = (0..MOST_AT_ONCE + 4)
+        .map(|_| {
+            let keyring = Arc::clone(&keyring);
+            tokio::task::spawn_blocking(move || keyring.entries())
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(keyring.lists_under_way() <= LISTS_AT_ONCE);
+    assert_eq!(keyring.under_way(), 0, "a list took a turn of the logins");
+    let began = Instant::now();
+    assert_eq!(get(&keyring, NAME).await, Err(KeyringError::Slow));
+    assert!(
+        began.elapsed() >= Duration::from_secs(2),
+        "the read was refused a turn: {:?}",
+        began.elapsed()
+    );
+    for list in lists {
+        assert_eq!(list.await.unwrap(), Err(KeyringError::Slow));
+    }
+    assert_eq!(keyring.lists_under_way(), 0);
+}
+
+/// A list is believed for a few seconds: pages that ask again and again
+/// cost the keyring one search, and what Mimir itself keeps or forgets
+/// there is seen at once.
+///
+/// Would fail if: `SystemKeyring::entries` asked the bus every time, or
+/// `put_labelled` and `delete` left the last list standing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_is_asked_for_once_and_made_anew_after_a_change() {
+    let Some(bus) = private_bus().await else {
+        return;
+    };
+    let service = serve(&bus).await;
+    let keyring = keyring(&bus);
+    for _ in 0..5 {
+        assert_eq!(entries(&keyring).await, Ok(Vec::new()));
+    }
+    assert_eq!(service.state().called(SEARCH), 1);
+    assert_eq!(put(&keyring, NAME, WORD).await, Ok(()));
+    let listed = entries(&keyring).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(delete(&keyring, NAME).await, Ok(true));
+    assert_eq!(entries(&keyring).await, Ok(Vec::new()));
 }

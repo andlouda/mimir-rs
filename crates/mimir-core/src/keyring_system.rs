@@ -27,6 +27,21 @@
 //! - of the bus itself, whether the service's name has an owner or can be
 //!   started (`NameHasOwner`, `ListActivatableNames`).
 //!
+//! # A list starts nothing
+//!
+//! What a page wants to know (is a keyring there, what does Mimir hold in
+//! it) never starts the keyring's service: every call of a listing carries
+//! the flag `NO_AUTO_START`, so a bus that could start the service on a
+//! call does not (finding VK-M3). A keyring that is not running is "no
+//! keyring answers" to a list. Only what the user asked for by hand or by
+//! connecting with a profile that names the keyring (read, keep, forget,
+//! and the names looked at before a login) may start it.
+//!
+//! Lists have a turn of their own, one at a time, apart from the turns of
+//! logins: lists behind a keyring that hangs never take the place of a
+//! login. A list is believed for a few seconds ([`SEEN_FOR`]); a second
+//! one in that time, or while one is under way, gets the last one.
+//!
 //! # The session is encrypted, always
 //!
 //! A secret crosses the bus only inside an encrypted session
@@ -67,7 +82,7 @@ use std::time::{Duration, Instant};
 // The trait of the streams of zbus, as zbus itself hands it on: the crate
 // it comes from is no dependency of the core.
 use zbus::export::futures_core::Stream;
-use zbus::message::Type as MessageType;
+use zbus::message::{Flags, Type as MessageType};
 use zbus::{
     Connection, DynamicType, MatchRule, Message, MessageStream, OwnedObjectPath, OwnedVariant,
     Variant,
@@ -107,7 +122,10 @@ const MOST_ITEMS: usize = crate::secrets::MAX_LISTED;
 /// ([`KeyringError::Slow`]): threads never pile up behind a keyring that
 /// hangs.
 pub const MOST_AT_ONCE: usize = 4;
-/// How long an answer to "could a keyring answer" is believed.
+/// How many lists (what Mimir holds, whether a keyring is there) may be
+/// under way at once, apart from the calls of logins.
+pub const LISTS_AT_ONCE: usize = 1;
+/// How long a list, and an answer to "could a keyring answer", is believed.
 const SEEN_FOR: Duration = Duration::from_secs(5);
 /// How many single steps (a connection, a call) a whole call may take at
 /// their longest before it is given up as a whole.
@@ -166,6 +184,11 @@ struct Place {
 pub struct SystemKeyring {
     place: Place,
     under_way: Arc<AtomicUsize>,
+    /// The lists under way (what Mimir holds, whether a keyring is there):
+    /// counted apart from the calls of logins, at most [`LISTS_AT_ONCE`].
+    listing: Arc<AtomicUsize>,
+    /// The last list of what Mimir holds, and when it was made.
+    listed: Mutex<Option<(Instant, Vec<KeyringItem>)>>,
     /// When it was last asked whether a keyring could answer, and what
     /// came of it.
     seen: Mutex<Option<(Instant, bool)>>,
@@ -202,6 +225,8 @@ impl SystemKeyring {
                 patience: Patience::default(),
             },
             under_way: Arc::new(AtomicUsize::new(0)),
+            listing: Arc::new(AtomicUsize::new(0)),
+            listed: Mutex::new(None),
             seen: Mutex::new(None),
         }
     }
@@ -217,10 +242,28 @@ impl SystemKeyring {
         self.under_way.load(Ordering::SeqCst)
     }
 
+    /// How many lists are under way right now; for tests of their bound.
+    pub fn lists_under_way(&self) -> usize {
+        self.listing.load(Ordering::SeqCst)
+    }
+
+    /// Forgets the last list: what Mimir holds has changed.
+    fn forget_list(&self) {
+        *self.listed.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// Does `ask` on a thread of its own, with a clock of its own, and
     /// waits for its word no longer than the bounds add up to.
+    ///
+    /// A list takes a turn among the lists, anything else among the calls
+    /// of logins: neither can use up the turns of the other.
     fn ask(&self, ask: Ask) -> Result<Answer, KeyringError> {
-        let turn = Turn::take(&self.under_way).ok_or(KeyringError::Slow)?;
+        let turn = if ask.is_list() {
+            Turn::take(&self.listing, LISTS_AT_ONCE)
+        } else {
+            Turn::take(&self.under_way, MOST_AT_ONCE)
+        };
+        let turn = turn.ok_or(KeyringError::Slow)?;
         let (word, heard) = mpsc::sync_channel(1);
         let place = self.place.clone();
         let whole = place.patience.whole();
@@ -257,11 +300,11 @@ impl SystemKeyring {
 struct Turn(Arc<AtomicUsize>);
 
 impl Turn {
-    fn take(under_way: &Arc<AtomicUsize>) -> Option<Self> {
+    fn take(under_way: &Arc<AtomicUsize>, most: usize) -> Option<Self> {
         let before = under_way.fetch_add(1, Ordering::SeqCst);
         // Made first, so that the count goes down again either way.
         let turn = Self(Arc::clone(under_way));
-        (before < MOST_AT_ONCE).then_some(turn)
+        (before < most).then_some(turn)
     }
 }
 
@@ -280,8 +323,21 @@ enum Ask {
         secret: Secret,
     },
     Delete(String),
+    /// The names before a login of a profile that names the keyring: the
+    /// user's own connect, which may start the keyring's service.
+    Names,
+    /// What Mimir holds, for a page: starts nothing.
     Entries,
+    /// Whether a keyring could answer, for a page: starts nothing.
     Available,
+}
+
+impl Ask {
+    /// What only a page wants to know. It starts no service and has a turn
+    /// apart from the calls of logins.
+    fn is_list(&self) -> bool {
+        matches!(self, Self::Entries | Self::Available)
+    }
 }
 
 /// What came of it.
@@ -313,27 +369,64 @@ impl KeyringBackend for SystemKeyring {
             // A copy for the thread, wiped when it is done with it.
             secret: Secret::new(secret.expose().to_vec()),
         };
-        match self.ask(ask)? {
+        let asked = self.ask(ask);
+        self.forget_list();
+        match asked? {
             Answer::Done => Ok(()),
             _ => Err(KeyringError::Refused),
         }
     }
 
     fn delete(&self, id: &str) -> Result<bool, KeyringError> {
-        match self.ask(Ask::Delete(id.to_owned()))? {
+        let asked = self.ask(Ask::Delete(id.to_owned()));
+        self.forget_list();
+        match asked? {
             Answer::Deleted(deleted) => Ok(deleted),
             _ => Err(KeyringError::Refused),
         }
     }
 
+    /// The names of Mimir's secrets, asked before a login of a profile
+    /// that names the keyring. It is part of the user's own connect: it
+    /// takes a turn among the logins and may start the keyring's service.
+    /// Nothing is opened and no value read.
     fn kept(&self) -> Result<Vec<String>, KeyringError> {
-        Ok(self.entries()?.into_iter().map(|item| item.id).collect())
+        match self.ask(Ask::Names)? {
+            Answer::Entries(entries) => Ok(entries.into_iter().map(|item| item.id).collect()),
+            _ => Err(KeyringError::Refused),
+        }
     }
 
+    /// What Mimir holds, for a page. It starts nothing: a keyring whose
+    /// service is not running is [`KeyringError::Missing`] here. The last
+    /// list is given again while it is no older than [`SEEN_FOR`], and
+    /// while another list is still under way.
     fn entries(&self) -> Result<Vec<KeyringItem>, KeyringError> {
-        match self.ask(Ask::Entries)? {
-            Answer::Entries(entries) => Ok(entries),
-            _ => Err(KeyringError::Refused),
+        let last = self
+            .listed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some((when, entries)) = &last {
+            if when.elapsed() < SEEN_FOR {
+                return Ok(entries.clone());
+            }
+        }
+        if self.lists_under_way() >= LISTS_AT_ONCE {
+            // One is under way already: no second one behind it.
+            return last.map(|(_, entries)| entries).ok_or(KeyringError::Slow);
+        }
+        match self.ask(Ask::Entries) {
+            Ok(Answer::Entries(entries)) => {
+                let mut listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
+                *listed = Some((Instant::now(), entries.clone()));
+                Ok(entries)
+            }
+            Ok(_) => Err(KeyringError::Refused),
+            Err(failure) => {
+                self.forget_list();
+                Err(failure)
+            }
         }
     }
 
@@ -358,7 +451,7 @@ impl KeyringBackend for SystemKeyring {
 /// The whole of one call: a connection, the work, and the connection let
 /// go of.
 async fn answer(place: &Place, ask: Ask) -> Result<Answer, KeyringError> {
-    let client = Client::connect(place).await?;
+    let client = Client::connect(place, ask.is_list()).await?;
     let answer = match ask {
         Ask::Get(id) => client.get(&id).await.map(Answer::Secret),
         Ask::Put { id, label, secret } => client
@@ -366,7 +459,7 @@ async fn answer(place: &Place, ask: Ask) -> Result<Answer, KeyringError> {
             .await
             .map(|()| Answer::Done),
         Ask::Delete(id) => client.delete(&id).await.map(Answer::Deleted),
-        Ask::Entries => client.entries().await.map(Answer::Entries),
+        Ask::Names | Ask::Entries => client.entries().await.map(Answer::Entries),
         Ask::Available => client.available().await.map(Answer::Available),
     };
     let Client { connection, .. } = client;
@@ -404,10 +497,13 @@ fn kind_of(error: &zbus::Error) -> KeyringError {
 struct Client<'a> {
     connection: Connection,
     place: &'a Place,
+    /// Every call of this connection tells the bus to start nothing for
+    /// it: the call is one of a list.
+    starts_nothing: bool,
 }
 
 impl<'a> Client<'a> {
-    async fn connect(place: &'a Place) -> Result<Self, KeyringError> {
+    async fn connect(place: &'a Place, starts_nothing: bool) -> Result<Self, KeyringError> {
         let builder = match &place.bus {
             KeyringBus::Session => zbus::connection::Builder::session(),
             KeyringBus::Address(address) => zbus::connection::Builder::address(address.as_str()),
@@ -420,10 +516,17 @@ impl<'a> Client<'a> {
             Ok(Err(_)) => return Err(KeyringError::Missing),
             Err(_) => return Err(KeyringError::Slow),
         };
-        Ok(Self { connection, place })
+        Ok(Self {
+            connection,
+            place,
+            starts_nothing,
+        })
     }
 
     /// One call to `destination`, with the bound of a call.
+    ///
+    /// A call of a list carries `NO_AUTO_START`: the bus starts no service
+    /// to answer it, and says that nobody has the name instead.
     async fn call_to<B>(
         &self,
         destination: &str,
@@ -435,13 +538,73 @@ impl<'a> Client<'a> {
     where
         B: serde::Serialize + DynamicType,
     {
-        let calling =
-            self.connection
-                .call_method(Some(destination), path, Some(interface), member, body);
+        let calling = async {
+            if self.starts_nothing {
+                self.call_starting_nothing(destination, path, interface, member, body)
+                    .await
+            } else {
+                self.connection
+                    .call_method(Some(destination), path, Some(interface), member, body)
+                    .await
+                    .map_err(|error| kind_of(&error))
+            }
+        };
         match tokio::time::timeout(self.place.patience.call, calling).await {
-            Ok(Ok(reply)) => Ok(reply),
-            Ok(Err(error)) => Err(kind_of(&error)),
+            Ok(reply) => reply,
             Err(_) => Err(KeyringError::Slow),
+        }
+    }
+
+    /// One call with the flag `NO_AUTO_START`, and its reply. zbus's own
+    /// `call_method` has no way to set the flag, so the message is made
+    /// here, sent, and its reply (the message that names its serial) taken
+    /// from the stream of the connection, which is listened to before the
+    /// call goes out. Whoever calls this bounds the wait.
+    async fn call_starting_nothing<B>(
+        &self,
+        destination: &str,
+        path: &str,
+        interface: &str,
+        member: &str,
+        body: &B,
+    ) -> Result<Message, KeyringError>
+    where
+        B: serde::Serialize + DynamicType,
+    {
+        let call = Message::method_call(path, member)
+            .destination(destination)
+            .interface(interface)
+            .with_flags(Flags::NO_AUTO_START)
+            .build(body)
+            .map_err(|_| KeyringError::Refused)?;
+        let serial = call.primary_header().serial_num();
+        let mut replies = MessageStream::from(&self.connection);
+        self.connection
+            .send(&call)
+            .await
+            .map_err(|error| kind_of(&error))?;
+        loop {
+            let message = match next(&mut replies).await {
+                Some(Ok(message)) => message,
+                Some(Err(error)) => return Err(kind_of(&error)),
+                // The connection is gone.
+                None => return Err(KeyringError::Missing),
+            };
+            let header = message.header();
+            if header.reply_serial() != Some(serial) {
+                continue;
+            }
+            match header.message_type() {
+                MessageType::MethodReturn => {
+                    drop(header);
+                    return Ok(message);
+                }
+                MessageType::Error => {
+                    drop(header);
+                    return Err(kind_of(&zbus::Error::from(message)));
+                }
+                _ => {}
+            }
         }
     }
 

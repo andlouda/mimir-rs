@@ -65,17 +65,40 @@ pub struct Bus {
 /// where `dbus-daemon` is missing: the test that asked then checks nothing
 /// and passes, which its output says.
 pub async fn private_bus() -> Option<Bus> {
+    bus_with(None).await
+}
+
+/// A private bus that can start exactly one "service" under the name of
+/// the keyring: this program of the test, never a keyring. It is how a
+/// test sees whether a call would have started the keyring's service on a
+/// desktop where the bus can start it.
+pub async fn private_bus_that_can_start(program: &Path) -> Option<Bus> {
+    bus_with(Some(program)).await
+}
+
+async fn bus_with(startable: Option<&Path>) -> Option<Bus> {
     if !Path::new(DBUS_DAEMON).exists() {
-        eprintln!(
-            "SKIPPED: dbus-daemon is not installed; nothing of the keyring client was tested"
-        );
-        println!("SKIPPED: dbus-daemon is not installed; nothing of the keyring client was tested");
+        skipped();
         return None;
     }
     let place = tempfile::tempdir().unwrap();
     let configuration = place.path().join("bus.conf");
-    // No <servicedir>, no <standard_session_servicedirs/>, no <include>:
-    // this bus knows no service it could start.
+    // The only directory of services this bus knows is one of the test,
+    // with at most the one file written here. No
+    // <standard_session_servicedirs/>, no <include>: nothing of the system
+    // can be started.
+    let services = place.path().join("services");
+    std::fs::create_dir(&services).unwrap();
+    if let Some(program) = startable {
+        std::fs::write(
+            services.join("org.freedesktop.secrets.service"),
+            format!(
+                "[D-BUS Service]\nName={SERVICE}\nExec={}\n",
+                program.display()
+            ),
+        )
+        .unwrap();
+    }
     std::fs::write(
         &configuration,
         format!(
@@ -85,13 +108,15 @@ pub async fn private_bus() -> Option<Bus> {
              <type>session</type>\n\
              <listen>unix:dir={}</listen>\n\
              <auth>EXTERNAL</auth>\n\
+             <servicedir>{}</servicedir>\n\
              <policy context=\"default\">\n\
              <allow send_destination=\"*\" eavesdrop=\"true\"/>\n\
              <allow eavesdrop=\"true\"/>\n\
              <allow own=\"*\"/>\n\
              </policy>\n\
              </busconfig>\n",
-            place.path().display()
+            place.path().display(),
+            services.display()
         ),
     )
     .unwrap();
@@ -120,6 +145,13 @@ pub async fn private_bus() -> Option<Bus> {
         address: address.trim().to_owned(),
         _place: place,
     })
+}
+
+/// Says that a test checked nothing because `dbus-daemon` is missing.
+fn skipped() {
+    let said = "SKIPPED: dbus-daemon is not installed; nothing of the keyring client was tested";
+    eprintln!("{said}");
+    println!("{said}");
 }
 
 /// What the stand-in does when it is asked to put its question.
