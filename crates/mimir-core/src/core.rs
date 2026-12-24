@@ -368,6 +368,9 @@ enum Envelope {
         test: bool,
         /// The pane is isolated ([`Way::IsolatedPane`]).
         isolated: bool,
+        /// The entry of the session says that its pane was isolated
+        /// (`Event::PaneWasIsolated`).
+        was_isolated: bool,
         /// The user's answer to the question about other keys, for this
         /// one login (`Request::AnswerOtherKeys`).
         once: Option<mimir_proto::ssh::OtherKeysAnswer>,
@@ -1624,12 +1627,17 @@ async fn serve(
                 size,
                 test,
                 isolated,
+                was_isolated,
                 once,
                 seen,
                 reply,
             }) => {
                 let said = (once, *seen);
+                let isolated = isolated || was_isolated;
                 let opened = state.open_on_host(*profile, session, size, test, isolated, said);
+                if let (true, Response::PaneOpened { pane }) = (was_isolated, &opened) {
+                    state.tell(Event::PaneWasIsolated { pane: *pane });
+                }
                 let _ = reply.send(opened);
             }
             Some(Envelope::WayConfirmed {
@@ -1781,6 +1789,17 @@ async fn finish(mut state: State) {
 }
 
 impl State {
+    /// Tells the window something, before whatever is answered after it
+    /// where there is room, and as soon as there is some otherwise.
+    fn tell(&self, event: Event) {
+        if let Err(mpsc::error::TrySendError::Full(event)) = self.events.try_send(event) {
+            let events = self.events.clone();
+            tokio::spawn(async move {
+                let _ = events.send(event).await;
+            });
+        }
+    }
+
     /// Answers a request, or hands it to the pane that answers it. Never
     /// waits, so that one pane cannot hold up the others.
     fn handle(&mut self, request: Request, stamp: Stamp, reply: oneshot::Sender<Response>) {
@@ -2071,15 +2090,28 @@ impl State {
                     .ssh_hosts
                     .get(&profile)
                     .map(|(_, host)| Arc::clone(host));
+                // One whose pane the user isolated, in another window too,
+                // is not there for a client.
+                let hiding = stamp.is_client().then(|| self.host_sessions.clone());
                 tokio::spawn(async move {
                     let listed = match host {
                         Some(host) if host.connected().await => {
-                            let sessions = host
+                            let mut sessions: Vec<String> = host
                                 .sessions()
                                 .await
                                 .into_iter()
                                 .filter(|name| host_sessions::belongs(&profile, name))
                                 .collect();
+                            if let Some(hiding) = hiding {
+                                let isolated =
+                                    tokio::task::spawn_blocking(move || hiding.isolated()).await;
+                                match isolated {
+                                    Ok(Some(isolated)) => {
+                                        sessions.retain(|name| !isolated.contains(name));
+                                    }
+                                    _ => sessions.clear(),
+                                }
+                            }
                             Response::SessionsOnHost {
                                 connected: true,
                                 sessions,
@@ -2149,7 +2181,19 @@ impl State {
                     .get(&profile)
                     .map(|(_, host)| Arc::clone(host));
                 let remembered = self.host_sessions.clone();
+                let for_client = stamp.is_client();
                 tokio::spawn(async move {
+                    if for_client {
+                        let (hiding, name) = (remembered.clone(), session.clone());
+                        let hidden = tokio::task::spawn_blocking(move || hiding.hides(&name));
+                        if hidden.await.unwrap_or(true) {
+                            let _ = reply.send(error(
+                                ErrorCode::Invalid,
+                                "this is no session of this profile",
+                            ));
+                            return;
+                        }
+                    }
                     let ended = match host {
                         Some(host) if host.connected().await => {
                             match host.end_session(&session).await {
@@ -3375,6 +3419,19 @@ impl State {
             | Request::RemovePlainRecord {}
             | Request::SetLocalRecordLevel { .. }) => {
                 self.record_request(request, reply);
+                return;
+            }
+            Request::KeepIsolation { pane, isolated } => {
+                let Some(session) = self.remote_sessions.get(&pane).cloned() else {
+                    let _ = reply.send(Response::Done);
+                    return;
+                };
+                let remembered = self.host_sessions.clone();
+                let turn = remembered.turn();
+                answer_later(reply, move || {
+                    remembered.keep_isolation(&session, isolated, turn);
+                    Response::Done
+                });
                 return;
             }
             Request::ListPanes {} => {
@@ -4859,19 +4916,26 @@ impl State {
                 // it.
                 let id = profile.profile().id.clone();
                 match &wanted {
-                    Some(name) if !host_sessions::belongs(&id, name) => Err(error(
-                        ErrorCode::Invalid,
-                        "this is no session of this profile",
-                    )),
+                    Some(name)
+                        if !host_sessions::belongs(&id, name)
+                            || (way == Way::ForClient && remembered.hides(name)) =>
+                    {
+                        Err(error(
+                            ErrorCode::Invalid,
+                            "this is no session of this profile",
+                        ))
+                    }
                     Some(name) => {
                         let known = remembered.knows(&id, name);
-                        Ok((profile, known, seen))
+                        // Also where the entries cannot be read.
+                        let was_isolated = remembered.hides(name);
+                        Ok((profile, known, was_isolated, seen))
                     }
-                    None => Ok((profile, false, seen)),
+                    None => Ok((profile, false, false, seen)),
                 }
             });
-            let (profile, known, seen) = match read.await {
-                Ok(Ok((profile, known, seen))) => (Box::new(profile), known, seen),
+            let (profile, known, was_isolated, seen) = match read.await {
+                Ok(Ok((profile, known, was, seen))) => (Box::new(profile), known, was, seen),
                 Ok(Err(response)) => {
                     let _ = reply.send(response);
                     return;
@@ -4895,6 +4959,7 @@ impl State {
                         size,
                         test: way == Way::Test,
                         isolated: way == Way::IsolatedPane,
+                        was_isolated,
                         once,
                         seen: Box::new(seen),
                         reply,

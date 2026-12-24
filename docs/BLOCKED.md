@@ -54,6 +54,12 @@ Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
 
 **R28, liegengebliebene Dateien:** Ersetzt die Zeile "aber auch nicht aufgeräumt" unter "Stabilität im Betrieb". Neben `~/.claude/settings.json` räumt Mimir nicht auf: Das Verzeichnis gehört Claude Code. Der Tresor räumt seine eigenen Reste weiter selbst auf. Scheitert nach dem Umbenennen das Sichern des Namens, steht der neue Inhalt schon da und das Schreiben meldet trotzdem einen Fehler: Wer etwas wegnimmt, darf das nicht als erledigt nehmen.
 
+**R8, Isolation im zweiten Fenster**
+
+- **Der Eintrag trägt die Isolation**, statt dass der zweite Lauf sich nichts merkt. Ohne Eintrag stünde die isolierte Sitzung auf dem Host als eine ohne Pane, und Clients könnten sie öffnen, sogar sofort über das erste Fenster.
+- **Ohne Siegel.** Wer die Dateien des Nutzers schreiben kann, kann die Angabe löschen; dann gilt, was vor dieser Änderung galt. Mit Tresor hält das erste Fenster seine Sitzungen weiter versiegelt.
+- **Rest:** Zwischen dem Öffnen des Panes und der Meldung `pane_was_isolated` kann ein Augenblick liegen, wenn die Warteschlange zum Fenster voll ist.
+
 ## Sechste Prüfung (Q1 bis Q15): Entscheidungen beim Bau (ab 23. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.

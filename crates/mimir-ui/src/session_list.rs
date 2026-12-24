@@ -225,6 +225,28 @@ pub fn load(geometry: &Path, store: Option<&Store>) -> (Kept, Option<LayoutError
     (kept, refused)
 }
 
+/// Isolates these sessions in what the last run kept, as if its list had
+/// said so (finding R8 of the seventh review): a run beside another one
+/// writes no list, and what the user isolated in it is known from the
+/// entries of the core alone.
+pub fn isolate_also(kept: &mut Kept, sessions: BTreeSet<String>) {
+    if sessions.is_empty() {
+        return;
+    }
+    let layout = kept.layout.get_or_insert_with(|| Layout {
+        version: layout::VERSION,
+        tree: None,
+        minimized: Vec::new(),
+        isolated: Vec::new(),
+        sidebar_width: theme::SIDEBAR_WIDTH,
+        sidebar_shown: true,
+        directories: BTreeMap::new(),
+    });
+    layout.isolated.extend(sessions);
+    layout.isolated.sort();
+    layout.isolated.dedup();
+}
+
 /// Every session a layout names: in its tree, minimised or isolated.
 fn sessions_of(layout: &Layout) -> BTreeSet<String> {
     let mut names = BTreeSet::new();

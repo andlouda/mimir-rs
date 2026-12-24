@@ -95,7 +95,9 @@ fn store(places: &Places) -> Store {
 
 /// The live entries of the list, by session.
 fn live(store: &Store) -> HashMap<String, Entry<OpenSession>> {
-    let listing = store.raw_list::<OpenSession>(KIND).expect("the list is read");
+    let listing = store
+        .raw_list::<OpenSession>(KIND)
+        .expect("the list is read");
     assert!(listing.damaged.is_empty(), "{:?}", listing.damaged);
     listing
         .live()
@@ -551,4 +553,22 @@ fn the_file_of_before_is_written_without_directories() {
     let written = std::fs::read_to_string(&places.old).unwrap();
     assert!(!written.contains("/home/dev/work"), "{written}");
     assert_eq!(Kept::load(&places.old), (kept_before(), None));
+}
+
+/// Finding R8 of the seventh review: what a run beside this one isolated is
+/// in no list of the window's. Fails if the sessions do not come into what
+/// the start reads, with or without an arrangement.
+#[test]
+fn sessions_isolated_in_a_run_beside_this_one_are_isolated_at_the_next_start() {
+    use mimir_ui::session_list::isolate_also;
+    let names = || std::collections::BTreeSet::from(["mimir-b", "mimir-a"].map(str::to_owned));
+    let mut kept = Kept::default();
+    isolate_also(&mut kept, Default::default());
+    assert!(kept.layout.is_none(), "nothing to say makes no arrangement");
+
+    isolate_also(&mut kept, names());
+    isolate_also(&mut kept, names());
+    let layout = kept.layout.expect("they are kept without an arrangement");
+    assert_eq!(layout.isolated, ["mimir-a", "mimir-b"]);
+    assert!(layout.tree.is_none());
 }

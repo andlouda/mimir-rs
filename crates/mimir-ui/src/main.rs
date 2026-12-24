@@ -531,7 +531,7 @@ fn main() -> ExitCode {
     // third review of 22 December 2026, M6). Read at the start, before
     // the gate is first asked.
     let mut isolated_by_seal = mimir_core::access::IsolatedBySeal::default();
-    let (keep_at, (kept, refused)) = match (&geometry_file, &entry_store, &entry_data) {
+    let (keep_at, (mut kept, refused)) = match (&geometry_file, &entry_store, &entry_data) {
         // Beside another Mimir nothing of the window is read or written.
         _ if !only_run.keeps_the_window() => (None, (Kept::default(), None)),
         (Some(geometry), Some(store), Some(data)) => {
@@ -596,6 +596,14 @@ fn main() -> ExitCode {
             None => (None, (Kept::default(), None)),
         },
     };
+    // What the last run left, as this run knows it: a file whose
+    // arrangement was refused holds something this run would not write, and
+    // is written anew at the first look.
+    let written = refused.is_none().then(|| kept.clone());
+    // The sessions a run beside this one's isolated are not in the list.
+    if let (true, Some(data)) = (keep_at.is_some(), &entry_data) {
+        session_list::isolate_also(&mut kept, mimir_core::isolated_host_sessions(data));
+    }
     if let Some(error) = &refused {
         notices.push(t!("notice.layout_invalid", reason = error.to_string()).into_owned());
     }
@@ -671,9 +679,7 @@ fn main() -> ExitCode {
         settings_refused,
         keep_at,
         kept_settings,
-        // A file whose arrangement was refused holds something this run
-        // would not write: it is written anew at the first look.
-        written: refused.is_none().then(|| kept.clone()),
+        written,
         held_sessions,
         isolated_by_seal,
         kept,
@@ -1467,6 +1473,14 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             pane: *pane,
                             isolated: *isolated,
                         }));
+                        // Kept with the session on its host, also by a run
+                        // that keeps no list of sessions.
+                        if emitter.read(cx).is_isolation_kept(*pane, *isolated) {
+                            drop(sealer.send(Request::KeepIsolation {
+                                pane: *pane,
+                                isolated: *isolated,
+                            }));
+                        }
                     }
                     // The user switched simple AI commands of a pane: the
                     // gate decides and logs it; the refresh below shows

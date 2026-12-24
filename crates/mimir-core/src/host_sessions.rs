@@ -13,11 +13,21 @@
 //! session of Mimir's making. An entry never holds a secret, and never
 //! anything a session showed.
 //!
+//! An entry says as well whether the user isolated the pane of the session.
+//! The window keeps that in its own list of sessions, but a Mimir that was
+//! started beside another one writes no such list, and the first one took
+//! its sessions up as if nobody had isolated them (finding R8 of the
+//! seventh review). The word in an entry only ever hides: a session is kept
+//! from clients if this or the window's list says so, and an entry without
+//! it says nothing.
+//!
 //! Without a place for its data the core remembers nothing and says so to
 //! nobody: sessions work all the same, they are just not opened again.
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mimir_proto::HostSession;
 use serde::{Deserialize, Serialize};
@@ -39,12 +49,24 @@ const RANDOM_LENGTH: usize = 12;
 struct Remembered {
     profile: String,
     session: String,
+    /// The user isolated its pane.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    isolated: bool,
 }
+
+/// What the user last said about the isolation of a session in this run,
+/// with the turn it was said in.
+type Said = HashMap<String, (u64, bool)>;
 
 /// The remembered sessions, or nothing if the core has no place for them.
 #[derive(Clone)]
 pub(crate) struct HostSessions {
     store: Option<Arc<Store>>,
+    /// Shared by every clone, and held for as long as an entry is written:
+    /// two words about one session come to the disk in the order they were
+    /// said, on whatever thread.
+    said: Arc<Mutex<Said>>,
+    turns: Arc<AtomicU64>,
 }
 
 /// The name of a new session of this profile: it says whose it is, and
@@ -83,31 +105,76 @@ impl HostSessions {
         let store = data
             .and_then(|directory| Store::open(directory).ok())
             .map(Arc::new);
-        Self { store }
+        Self {
+            store,
+            said: Arc::default(),
+            turns: Arc::default(),
+        }
     }
 
     /// The entries that are not deleted and that the core would have
-    /// written, with their ids.
-    fn entries(&self) -> Vec<(String, HostSession)> {
+    /// written, with their ids; none where they cannot be listed.
+    fn entries(&self) -> Vec<(String, Remembered)> {
+        self.listed().unwrap_or_default()
+    }
+
+    /// The same, and `None` where they cannot be listed.
+    fn listed(&self) -> Option<Vec<(String, Remembered)>> {
         let Some(store) = &self.store else {
-            return Vec::new();
+            return Some(Vec::new());
         };
-        let Ok(listing) = store.list::<Remembered>(KIND) else {
-            return Vec::new();
+        let listing = store.list::<Remembered>(KIND).ok()?;
+        let entries = listing.live().filter_map(|entry| {
+            let value = entry.value.clone()?;
+            belongs(&value.profile, &value.session).then(|| (entry.id.clone(), value))
+        });
+        Some(entries.collect())
+    }
+
+    fn said(&self) -> MutexGuard<'_, Said> {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The names of the sessions whose pane the user isolated, by the
+    /// entries of now, whichever run wrote them. `None` where they cannot
+    /// be read: then nobody can say that one is not among them.
+    pub(crate) fn isolated(&self) -> Option<BTreeSet<String>> {
+        let listed = self.listed()?;
+        let names = listed
+            .into_iter()
+            .filter(|(_, known)| known.isolated)
+            .map(|(_, known)| known.session);
+        Some(names.collect())
+    }
+
+    /// Whether a client may be told of this session, as far as the entries
+    /// say.
+    pub(crate) fn hides(&self, session: &str) -> bool {
+        self.isolated().is_none_or(|names| names.contains(session))
+    }
+
+    /// The turn of a word of the user's about an isolation: taken where the
+    /// word comes in, so that the later one holds.
+    pub(crate) fn turn(&self) -> u64 {
+        self.turns.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// Keeps the user's word that the pane of a session is isolated, or no
+    /// longer. A session that is not remembered yet gets it with its entry.
+    pub(crate) fn keep_isolation(&self, session: &str, isolated: bool, turn: u64) {
+        let mut said = self.said();
+        if said.get(session).is_some_and(|(later, _)| *later > turn) {
+            return;
+        }
+        said.insert(session.to_owned(), (turn, isolated));
+        let Some(store) = &self.store else {
+            return;
         };
-        listing
-            .live()
-            .filter_map(|entry| {
-                let value = entry.value.as_ref()?;
-                belongs(&value.profile, &value.session).then(|| {
-                    let session = HostSession {
-                        profile: value.profile.clone(),
-                        session: value.session.clone(),
-                    };
-                    (entry.id.clone(), session)
-                })
-            })
-            .collect()
+        for (id, known) in self.entries() {
+            if known.session == session && known.isolated != isolated {
+                let _ = store.put(KIND, &id, &Remembered { isolated, ..known });
+            }
+        }
     }
 
     /// The remembered sessions in the order of their names, each once.
@@ -115,7 +182,10 @@ impl HostSessions {
         let mut sessions: Vec<HostSession> = self
             .entries()
             .into_iter()
-            .map(|(_, session)| session)
+            .map(|(_, known)| HostSession {
+                profile: known.profile,
+                session: known.session,
+            })
             .collect();
         sessions.sort_by(|a, b| (&a.session, &a.profile).cmp(&(&b.session, &b.profile)));
         sessions.dedup();
@@ -136,6 +206,7 @@ impl HostSessions {
         let Some(store) = &self.store else {
             return;
         };
+        let said = self.said();
         if !belongs(profile, session) || self.knows(profile, session) {
             return;
         }
@@ -145,6 +216,7 @@ impl HostSessions {
         let entry = Remembered {
             profile: profile.to_owned(),
             session: session.to_owned(),
+            isolated: said.get(session).is_some_and(|(_, isolated)| *isolated),
         };
         // A session that cannot be written down still runs: it is just
         // not opened again by the next run.
@@ -157,6 +229,8 @@ impl HostSessions {
         let Some(store) = &self.store else {
             return;
         };
+        let mut said = self.said();
+        said.remove(session);
         for (id, known) in self.entries() {
             if known.session == session {
                 let _ = store.delete(KIND, &id);
@@ -242,6 +316,36 @@ mod tests {
         assert!(sessions.knows(PROFILE, &name));
     }
 
+    /// Finding R8 of the seventh review: another run that takes the session
+    /// up has to know that it was isolated. Fails if the word is not in the
+    /// entry, or if of two words the earlier one can come last.
+    #[test]
+    fn an_isolation_is_kept_with_the_session_whoever_reads_it() {
+        let (directory, sessions) = opened();
+        let (early, late) = (new_name(PROFILE).unwrap(), new_name(PROFILE).unwrap());
+        let another_run = || HostSessions::open(Some(directory.path()));
+        // Isolated while the session is still on its way.
+        sessions.keep_isolation(&early, true, sessions.turn());
+        assert_eq!(sessions.list(), [], "no session is made up by it");
+        sessions.remember(PROFILE, &early);
+        assert!(another_run().hides(&early));
+
+        sessions.remember(PROFILE, &late);
+        assert!(!another_run().hides(&late));
+        let (first, second) = (sessions.turn(), sessions.turn());
+        sessions.keep_isolation(&late, true, second);
+        sessions.keep_isolation(&late, false, first);
+        assert!(another_run().hides(&late), "the later word holds");
+        sessions.keep_isolation(&late, false, sessions.turn());
+        assert!(!another_run().hides(&late));
+        assert_eq!(another_run().list().len(), 2, "one entry each");
+
+        // Entries that cannot be listed hide every session from clients.
+        std::fs::remove_dir_all(directory.path().join(KIND)).unwrap();
+        std::fs::write(directory.path().join(KIND), b"no directory").unwrap();
+        assert!(another_run().hides(&late));
+    }
+
     #[test]
     fn a_name_that_could_not_be_mimirs_is_neither_written_nor_handed_out() {
         let (directory, sessions) = opened();
@@ -268,6 +372,7 @@ mod tests {
         let planted = Remembered {
             profile: PROFILE.to_owned(),
             session: "someone-elses-session".to_owned(),
+            isolated: false,
         };
         store
             .put(KIND, &Store::new_id().unwrap(), &planted)

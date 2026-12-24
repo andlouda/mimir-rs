@@ -88,3 +88,11 @@ pub use crate::host_sessions::KIND as HOST_SESSION_KIND;
 pub fn remembered_host_sessions(data: &std::path::Path) -> Vec<mimir_proto::HostSession> {
     host_sessions::HostSessions::open(Some(data)).list()
 }
+
+/// The names of those of them whose pane the user isolated, in whichever run
+/// (`Request::KeepIsolation`).
+pub fn isolated_host_sessions(data: &std::path::Path) -> std::collections::BTreeSet<String> {
+    host_sessions::HostSessions::open(Some(data))
+        .isolated()
+        .unwrap_or_default()
+}

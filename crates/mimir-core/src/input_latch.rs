@@ -69,6 +69,13 @@ impl Stamp {
     }
 }
 
+impl Stamp {
+    /// Whether it was a client that asked.
+    pub(crate) fn is_client(&self) -> bool {
+        self.source == InputSource::Client
+    }
+}
+
 /// Input of one source is refused.
 #[derive(Debug, Clone, Copy)]
 struct Hold {

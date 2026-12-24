@@ -86,6 +86,7 @@ impl Request {
             | Request::TmuxOffer { pane }
             | Request::InstallTmux { pane }
             | Request::SealRecord { pane, .. }
+            | Request::KeepIsolation { pane, .. }
             | Request::ReadRecord {
                 scope: RecordScope::Pane { pane },
                 ..
@@ -2149,6 +2150,11 @@ pub enum Request {
     /// core marks up to when the record of the pane is kept from clients.
     /// Answer: `Response::Done`.
     SealRecord { pane: PaneId, isolated: bool },
+    /// The user isolated a pane or lifted its isolation: the core keeps
+    /// that with the session on a host the pane shows, so that every later
+    /// run knows it, also after one that keeps no list of sessions of its
+    /// own. Nothing for a pane that shows none. Answer: `Response::Done`.
+    KeepIsolation { pane: PaneId, isolated: bool },
     /// Where the record is and how it stands. Answer:
     /// `Response::RecordStatus`.
     RecordStatus {},
@@ -2721,6 +2727,12 @@ pub enum Event {
     PaneProfileRestricted {
         pane: PaneId,
         why: ProfileRestriction,
+    },
+    /// This pane shows a session on a host whose pane the user had
+    /// isolated, in this run or in another ([`Request::KeepIsolation`]): the
+    /// window isolates it. Can come before the pane itself.
+    PaneWasIsolated {
+        pane: PaneId,
     },
     /// The vault was locked: on request, after the time without use,
     /// because the machine was suspended, or because the screen was
