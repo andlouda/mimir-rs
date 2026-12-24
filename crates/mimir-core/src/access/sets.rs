@@ -253,7 +253,9 @@ fn stored_sets(store: &Store, reading: &Reading) -> Vec<(ApprovalSet, Verified)>
 /// page "AI". One that came from a file and waits for the user's yes is not
 /// among them: the part about sets asks for that.
 pub(super) fn unconfirmed_sets(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
-    let mut found: Vec<Unconfirmed> = stored_sets(store, reading)
+    let listed = stored_sets(store, reading);
+    let mut found: Vec<Unconfirmed> = listed
+        .clone()
         .into_iter()
         .filter(|(listed, read)| !read.counts() && !listed.set.unconfirmed)
         .map(|(listed, read)| {
@@ -285,12 +287,26 @@ pub(super) fn unconfirmed_sets(store: &Store, reading: &Reading) -> Vec<Unconfir
                 let value = read
                     .shown_as::<PaneSetsValue>()
                     .filter(|value| value.is_sound() && !value.sets.is_empty())?;
-                Some(Unconfirmed::of(
+                let named = |id: &String| {
+                    let known = listed.iter().find(|(known, _)| known.id == *id);
+                    let name = known.map(|(known, _)| known.set.name.clone());
+                    (id.clone(), name)
+                };
+                let switches_on = super::SwitchesOn {
+                    sets: value.sets.iter().map(named).collect(),
+                    host: value
+                        .profile
+                        .as_deref()
+                        .map(|profile| super::called(store, profile)),
+                };
+                let mut waits = Unconfirmed::of(
                     super::SealedKind::PaneSets,
                     read.id().to_owned(),
                     value.session,
                     read.shown_only(),
-                ))
+                );
+                waits.switches_on = Some(switches_on);
+                Some(waits)
             }),
     );
     found
@@ -838,6 +854,27 @@ impl Gate {
             ..self.pane_entry(0, action)
         };
         self.audit.record(&entry).is_ok()
+    }
+
+    /// Writes, for a choice of sets the user confirms on the page "AI", that
+    /// each of them goes on: with the pane that shows its session, or
+    /// without one where none does. `false` if the log does not take it, or
+    /// the choice is none.
+    pub(super) fn note_sets_confirmed(&self, content: &serde_json::Value) -> bool {
+        let Ok(value) = serde_json::from_value::<PaneSetsValue>(content.clone()) else {
+            return false;
+        };
+        let pane = {
+            let state = self.state();
+            let mut sessions = state.sessions.iter();
+            sessions
+                .find(|(_, session)| value.is_for(session))
+                .map(|(pane, _)| *pane)
+        };
+        value
+            .sets
+            .iter()
+            .all(|set| self.note_set(SET_ON, pane, set))
     }
 
     /// The names of the sets that exist and count, with how many rules each

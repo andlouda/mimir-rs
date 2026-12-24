@@ -3020,3 +3020,36 @@ fn with_the_vault_locked_the_sets_are_read_only(cx: &mut TestAppContext) {
         assert!(!shown(cx, action), "{action}");
     }
 }
+
+/// The row about a choice of sets nobody sealed names what a yes would
+/// switch on, and where (finding L1 of the review of 24 December 2026 of what
+/// had landed): with the session alone it read like a seal that was lost.
+#[test]
+fn a_choice_of_sets_to_confirm_says_which_sets_and_on_which_host() {
+    use mimir_core::access::{SealedKind, SwitchesOn, Unconfirmed};
+    let mut entry = Unconfirmed::new(
+        SealedKind::PaneSets,
+        "aa11aa11aa11aa11aa11aa11aa11aa11".to_owned(),
+        "main".to_owned(),
+    );
+    let sets = vec![
+        (
+            "bb11bb11bb11bb11bb11bb11bb11bb11".to_owned(),
+            Some("deploy".to_owned()),
+        ),
+        (mimir_core::sets::REVIEW.to_owned(), None),
+        ("cc11cc11cc11cc11cc11cc11cc11cc11".to_owned(), None),
+    ];
+    for host in [None, Some("Build box".to_owned())] {
+        entry.switches_on = Some(SwitchesOn {
+            sets: sets.clone(),
+            host: host.clone(),
+        });
+        let said = mimir_ui::ai_page::unconfirmed_text(&entry);
+        for part in ["main", "deploy", "cc11cc11cc11cc11cc11cc11cc11cc11"] {
+            assert!(said.contains(part), "{part} in {said}");
+        }
+        assert!(!said.contains(mimir_core::sets::REVIEW), "{said}");
+        assert_eq!(said.contains("Build box"), host.is_some(), "{said}");
+    }
+}

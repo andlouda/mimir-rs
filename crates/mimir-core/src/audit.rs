@@ -1343,7 +1343,9 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
             || ACCEPTED_EVENTS.contains(&tool)
     } else if by_user {
         USER_ACTIONS.contains(&tool)
-            || (PANE_ACTIONS.contains(&tool) && entry.pane.is_some())
+            || (PANE_ACTIONS.contains(&tool)
+                // A choice of sets confirmed for a session no pane shows.
+                && (entry.pane.is_some() || tool == crate::access::SET_ON))
             || SET_ACTIONS.contains(&tool)
             || HOOK_ACTIONS.contains(&tool)
             || HOST_HOOK_ACTIONS.contains(&tool)

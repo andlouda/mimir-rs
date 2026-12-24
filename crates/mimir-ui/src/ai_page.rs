@@ -3359,7 +3359,29 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
         SealedKind::PaneLevel => t!("ai.seal_level", what = what, level = level()),
         SealedKind::PaneLevelRemoved => t!("ai.seal_level_removed", what = what),
         SealedKind::ApprovalSet => t!("ai.seal_set", what = what),
-        SealedKind::PaneSets => t!("ai.seal_pane_sets", what = what),
+        SealedKind::PaneSets => {
+            let on = entry.switches_on.as_ref();
+            let sets: Vec<String> = on
+                .map(|on| on.sets.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .map(|(id, name)| match name {
+                    _ if id == mimir_core::sets::REVIEW => t!("ai.set_review").into_owned(),
+                    Some(name) => as_asked(name),
+                    None => t!("ai.seal_set_unknown", id = as_asked(id)).into_owned(),
+                })
+                .collect();
+            let sets = sets.join(", ");
+            match on.and_then(|on| on.host.as_deref()) {
+                Some(host) => t!(
+                    "ai.seal_pane_sets_on",
+                    sets = sets,
+                    what = what,
+                    host = as_asked(host)
+                ),
+                None => t!("ai.seal_pane_sets", sets = sets, what = what),
+            }
+        }
     }
     .into_owned()
 }
