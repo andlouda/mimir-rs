@@ -1394,6 +1394,18 @@ fn terminal_modes(terminal: i64) -> Option<(bool, bool)> {
     ))
 }
 
+/// Whether the terminal of this process of this machine still reads lines
+/// or shows what is typed. `false` for a process that is gone, or whose
+/// terminal cannot be asked: whoever waits for a terminal does not wait
+/// for that one.
+pub(crate) fn terminal_reads_lines(process: u32) -> bool {
+    std::fs::read(format!("/proc/{process}/stat"))
+        .ok()
+        .and_then(|stat| stat_fields(&stat))
+        .and_then(|fields| terminal_modes(fields.terminal))
+        .is_some_and(|(lines, echo)| lines || echo)
+}
+
 /// The numbers of a `stat` line that do not depend on its name being
 /// text: the fields after the last closing bracket.
 struct StatFields {

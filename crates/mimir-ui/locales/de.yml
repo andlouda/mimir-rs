@@ -266,7 +266,7 @@ ssh.shell_clean: "Saubere Shell (liest keine Einstellungsdateien auf dem Host un
 ssh.shell_own: "Meine eigenen Einstellungen aus einer lokalen Datei"
 ssh.shell_settings: "Einstellungsdatei"
 ssh.shell_placeholder: "~/.bashrc"
-ssh.shell_own_help: "Mimir nimmt die Datei mit, wenn die Shell eines neuen Panes startet: nur bash, höchstens 64 KiB. Auf den Host wird nichts geschrieben, und die Einstellungen des Hosts werden nicht gelesen. Für einen Moment ist der Inhalt in der Prozessliste des Hosts zu sehen. Eine Sitzung, die es schon gibt, behält ihre Shell."
+ssh.shell_own_help: "Mimir nimmt die Datei mit, wenn die Shell eines neuen Panes startet: nur bash, höchstens 64 KiB. Auf den Host wird nichts geschrieben, und die Einstellungen des Hosts werden nicht gelesen. Der Inhalt steht in keiner Befehlszeile, die andere Nutzer des Hosts sehen könnten. Eine Sitzung, die es schon gibt, behält ihre Shell."
 ssh.save: "Profil speichern"
 ssh.saving: "Speichert…"
 ssh.cancel: "Abbrechen"

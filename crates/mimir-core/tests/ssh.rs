@@ -3297,6 +3297,17 @@ async fn answer_in(
     }
 }
 
+/// How many processes of this machine have this text in their command
+/// line, as every user of it can see.
+fn command_lines_with(text: &str) -> usize {
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| std::fs::read(entry.path().join("cmdline")).ok())
+        .filter(|line| String::from_utf8_lossy(line).contains(text))
+        .count()
+}
+
 #[tokio::test]
 async fn a_profile_with_own_settings_gets_them_without_a_file_on_the_host() {
     use mimir_proto::ssh::SshShell;
@@ -3314,7 +3325,9 @@ async fn a_profile_with_own_settings_gets_them_without_a_file_on_the_host() {
     // Larger than tmux takes in one command, with the signs that mean
     // something to a shell, to ssh or to tmux, and with a last line that
     // only counts if all of it arrived.
-    let mut own = String::from("-x() { :; }\nOWN_FIRST='it'\"'\"'s #{pane_id} %h $HOME;'\n");
+    // `~.` after a line break ends an `ssh` that looks for its own signs.
+    let mut own =
+        String::from("-x() { :; }\n~. 2>/dev/null\nOWN_FIRST='it'\"'\"'s #{pane_id} %h $HOME;'\n");
     while own.len() < 40_000 {
         own.push_str("# a line of the user's own settings; with a semicolon;\n-y() { :; }\\\n\n");
     }
@@ -3340,6 +3353,9 @@ async fn a_profile_with_own_settings_gets_them_without_a_file_on_the_host() {
             panic!("no pane");
         };
         assert_eq!(kept(&mut events, pane).await, tmux);
+        // In no command line, neither here nor on the "host", which is
+        // this machine too (finding M17 of the council).
+        assert_eq!(command_lines_with("a line of the user's own settings"), 0);
         // The user's own settings are there, whole and unchanged ...
         let last = answer_in(
             &core,
@@ -3377,6 +3393,14 @@ async fn a_profile_with_own_settings_gets_them_without_a_file_on_the_host() {
     assert_eq!(files_on_host(&server), before);
     // And tmux on the host keeps nothing of the settings.
     if tmux_is_installed() {
+        let buffers = Command::new("tmux")
+            .args(["-L", "mimir", "-f", "/dev/null", "list-buffers"])
+            .env("TMUX_TMPDIR", server.path("tmux"))
+            .env_remove("TMUX")
+            .output()
+            .unwrap();
+        let buffers = String::from_utf8_lossy(&buffers.stdout).into_owned();
+        assert_eq!(buffers, "");
         let options = Command::new("tmux")
             .args(["-L", "mimir", "-f", "/dev/null", "show-options", "-s"])
             .env("TMUX_TMPDIR", server.path("tmux"))
