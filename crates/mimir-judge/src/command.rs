@@ -50,6 +50,7 @@ mod own_directory;
 mod place;
 mod program;
 mod reach;
+mod ssh_keys;
 mod whole_home;
 
 pub use place::Place;
@@ -517,7 +518,7 @@ fn judge_as(command: &str, own: &[Vec<String>], place: &Place, programs: bool) -
         // What the unread part can still be refused for without being
         // followed: a key file handed to `ssh` (`-i`), as the scripts on a
         // host look for it at any length.
-        found.refused |= hands_ssh_a_key(&flat);
+        found.refused |= ssh_keys::hands_ssh_a_key(command);
     }
     compound |= found.too_deep || found.inline_code || unreadable;
 
@@ -1824,68 +1825,6 @@ fn wraps_a_shell(words: &[String], wrapper: usize, name: &str, runs: &[bool]) ->
         }
         // The program, and it runs no shell.
         return false;
-    }
-    false
-}
-
-/// Whether some `ssh` (or one of its kin) among these commands is handed a
-/// key file by `-i`, read from the words alone, in their order, without
-/// following wrappers: the look that is left for a command too long to be
-/// followed ([`judge`]). The scripts of the checking hook on a host look
-/// the same way, at any length (`si`).
-///
-/// Only the options of that `ssh` itself count: those in front of the
-/// host, and those behind it up to the first word that is none, where the
-/// command for the host begins. Before, any later word with an `i` behind
-/// a dash counted, and the scripts denied `ssh host 'grep -i x f'` and
-/// `ssh host find . -print` (finding J19 of the review of 24 December
-/// 2026).
-fn hands_ssh_a_key(segments: &[Segment]) -> bool {
-    // Where the reading stands: not behind an `ssh`, among its options in
-    // front of the host, or behind the host.
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum At {
-        Elsewhere,
-        Options,
-        BehindHost,
-    }
-    let mut place = At::Elsewhere;
-    // The next word is the value of an option.
-    let mut value = false;
-    for word in segments.iter().flat_map(|segment| &segment.words) {
-        if place != At::Elsewhere {
-            if std::mem::take(&mut value) {
-                continue;
-            }
-            if is_short_cluster(word) {
-                for (at, option) in word[1..].char_indices() {
-                    if option == 'i' {
-                        return true;
-                    }
-                    if SSH_VALUE_OPTIONS.contains(option) {
-                        value = word[1 + at + option.len_utf8()..].is_empty();
-                        break;
-                    }
-                }
-                continue;
-            }
-            if word.starts_with('-') {
-                continue;
-            }
-            if place == At::Options {
-                place = At::BehindHost;
-                continue;
-            }
-        }
-        let name = word.rsplit(['=', '/']).next().unwrap_or(word);
-        place = if matches!(
-            name,
-            "ssh" | "slogin" | "scp" | "sftp" | "sshfs" | "autossh" | "mosh"
-        ) {
-            At::Options
-        } else {
-            At::Elsewhere
-        };
     }
     false
 }

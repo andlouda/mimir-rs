@@ -317,8 +317,8 @@ fn plain_commands(text: &str) -> Vec<Vec<String>> {
 /// like one is not locked out.
 pub(super) fn directory_is_protected(directory: &str) -> bool {
     let components = plain_components(directory);
-    let ssh = components.iter().any(|component| *component == ".ssh")
-        || components.windows(2).any(|pair| pair == ["etc", "ssh"]);
+    let ssh =
+        components.contains(&".ssh") || components.windows(2).any(|pair| pair == ["etc", "ssh"]);
     let own = (0..components.len().saturating_sub(1)).any(|at| {
         let below = components[at + 1];
         (is_user_directory_at(&components, at) && names::is_a_directory(below))

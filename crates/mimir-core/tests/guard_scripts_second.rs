@@ -149,7 +149,7 @@ fn told(output: &Output) -> Option<(String, String)> {
 fn a_tail_that_is_not_read_hides_no_denial_on_a_host_with_only_a_bar_list() {
     let place = tempfile::tempdir().unwrap();
     let gone = place.path().join("gone.sock");
-    let bar = vec![vec!["terraform".to_owned()]];
+    let bar = [vec!["terraform".to_owned()]];
     let all: Value = serde_json::from_str(FORMS).unwrap();
     let cases = all["only_bar"].as_array().expect("the list");
     assert!(cases.len() >= 5);
@@ -211,7 +211,7 @@ fn a_tail_that_is_not_read_hides_no_denial_on_a_host_with_only_a_bar_list() {
 fn a_working_directory_that_is_none_is_asked_about_after_the_rule_has_read_the_call() {
     let place = tempfile::tempdir().unwrap();
     let gone = place.path().join("gone.sock");
-    let bar = vec![vec!["terraform".to_owned()]];
+    let bar = [vec!["terraform".to_owned()]];
     for checker in checkers() {
         for directory in ["/a\tb", "relative/place", ""] {
             for (command, with_bar, decision, rule) in [
@@ -270,7 +270,7 @@ fn forms(section: &str) -> Vec<String> {
 fn the_scripts_take_no_wildcard_in_a_bin_of_a_project_for_the_program_of_the_hook() {
     let place = tempfile::tempdir().unwrap();
     let gone = place.path().join("gone.sock");
-    let bar = vec![vec!["terraform".to_owned()]];
+    let bar = [vec!["terraform".to_owned()]];
     for checker in checkers() {
         for (section, wanted) in [
             ("not_hook_files_beside", None),
@@ -400,7 +400,7 @@ fn a_program_that_is_not_written_out_is_denied_where_only_the_bar_decides() {
 fn a_command_over_the_bound_of_a_field_is_never_no_decision_in_the_scripts() {
     let place = tempfile::tempdir().unwrap();
     let gone = place.path().join("gone.sock");
-    let bar = vec![vec!["terraform".to_owned()]];
+    let bar = [vec!["terraform".to_owned()]];
     let all: Value = serde_json::from_str(FORMS).unwrap();
     let cases = all["too_long"].as_array().expect("the list");
     assert!(cases.len() >= 6);

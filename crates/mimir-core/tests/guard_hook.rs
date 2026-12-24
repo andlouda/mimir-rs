@@ -747,7 +747,7 @@ async fn a_none_from_the_socket_never_lifts_a_question_of_the_tiny_rule() {
                 "echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}".to_owned(),
                 "undecided",
             ),
-            (format!("echo {}", "x".repeat(17 * 1024)), "undecided"),
+            (format!("echo {}", "x".repeat(17 * 1024)), "too_long"),
         ] {
             let start: String = command.chars().take(40).collect();
             let (said, _) = against_a_false_none(&checker, &command).await;
