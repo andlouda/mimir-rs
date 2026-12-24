@@ -713,12 +713,12 @@ impl Core {
         let place = options
             .place
             .take()
-            .unwrap_or_else(|| crate::data_place::DataPlace::at(options.data.as_deref()));
+            .unwrap_or_else(|| crate::data_place::DataPlace::of_embedded(options.data.as_deref()));
         let store = match &place {
             crate::data_place::DataPlace::Open(store) => Some(Arc::clone(store)),
             // No entry is read or written; what that means is said by
             // whoever is handed `place` below.
-            crate::data_place::DataPlace::NoPlace
+            crate::data_place::DataPlace::NoPlace(_)
             | crate::data_place::DataPlace::Unusable(_) => None,
         };
         let device = store
@@ -909,7 +909,9 @@ impl Core {
             crate::data_place::DataPlace::Open(store) => {
                 crate::vault_lock::setting_in(store, &seals)
             }
-            crate::data_place::DataPlace::NoPlace => crate::vault_lock::AutoLockSetting::default(),
+            crate::data_place::DataPlace::NoPlace(_) => {
+                crate::vault_lock::AutoLockSetting::default()
+            }
             // The user's choice cannot be read, and it may have been the
             // shortest: that one holds until the directory opens again.
             crate::data_place::DataPlace::Unusable(_) => {

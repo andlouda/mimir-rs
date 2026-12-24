@@ -154,7 +154,7 @@ fn main() -> ExitCode {
     // the gate and the core are handed this one. A directory that does not
     // open is not "no directory" (`mimir_core::data_place`): the user is
     // told for as long as the window stands, and a line goes to the log.
-    let place = DataPlace::at(paths.data.as_deref());
+    let place = DataPlace::of_program(paths.data.as_deref());
     let data_unusable = place.unusable().map(|unusable| {
         eprintln!("mimir: {}", unusable.log_line());
         mimir_ui::data_notice::standing(unusable)
@@ -163,7 +163,7 @@ fn main() -> ExitCode {
     // and the list of open sessions. Without it they last for the run.
     let entry_store = match &place {
         DataPlace::Open(store) => Some(Arc::clone(store)),
-        DataPlace::NoPlace | DataPlace::Unusable(_) => None,
+        DataPlace::NoPlace(_) | DataPlace::Unusable(_) => None,
     };
     if let Some(store) = &entry_store {
         // Nobody waits for it.
@@ -520,13 +520,13 @@ fn main() -> ExitCode {
     // cannot be opened, a name lasts for the run.
     let pane_names = match &place {
         DataPlace::Open(store) => Some(PaneNames::new(Arc::clone(store))),
-        DataPlace::NoPlace | DataPlace::Unusable(_) => None,
+        DataPlace::NoPlace(_) | DataPlace::Unusable(_) => None,
     };
     // So are the folders of the sidebar and which pane is in which. If it
     // cannot be opened, a folder lasts for the run.
     let pane_folders = match &place {
         DataPlace::Open(store) => Some(PaneFolders::new(Arc::clone(store))),
-        DataPlace::NoPlace | DataPlace::Unusable(_) => None,
+        DataPlace::NoPlace(_) | DataPlace::Unusable(_) => None,
     };
 
     // Test mode: a socket on which a test drives the program.

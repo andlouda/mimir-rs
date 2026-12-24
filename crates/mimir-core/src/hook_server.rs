@@ -251,7 +251,7 @@ impl Checker {
     /// doubt (finding SF-1 of the audit of 25 December 2026).
     pub(crate) fn of(place: &crate::data_place::DataPlace) -> Self {
         match place {
-            crate::data_place::DataPlace::NoPlace => Self::new(None),
+            crate::data_place::DataPlace::NoPlace(_) => Self::new(None),
             crate::data_place::DataPlace::Unusable(_) => Self {
                 blind: true,
                 ..Self::new(None)
@@ -892,7 +892,7 @@ mod tests {
         let mut bytes = std::fs::read(&device).unwrap();
         bytes.push(b'x');
         std::fs::write(&device, bytes).unwrap();
-        let unusable = DataPlace::at(Some(place.path()));
+        let unusable = DataPlace::of_program(Some(place.path()));
         assert!(unusable.unusable().is_some());
         let checker = Checker::of(&unusable);
         assert_eq!(
@@ -906,7 +906,7 @@ mod tests {
         );
         // A core that was started without a place has no patterns, and
         // nothing is in doubt: as before.
-        let without = Checker::of(&DataPlace::NoPlace);
+        let without = Checker::of(&DataPlace::of_embedded(None));
         assert_eq!(
             without.judge(bash("terraform apply"), None).await,
             Verdict::NONE

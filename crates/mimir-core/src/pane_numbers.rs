@@ -43,7 +43,9 @@
 
 use std::fs::{File, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -113,13 +115,15 @@ fn credible(value: Option<&Highest>) -> Option<u64> {
 impl PaneNumbers {
     /// The numbers of a run, with the data directory of the core if it has
     /// one.
+    #[cfg(test)]
     pub fn open(data: Option<&Path>) -> Self {
         Self::open_at(data, now_ms())
     }
 
     /// The same at a given moment, in milliseconds since the Unix epoch.
+    #[cfg(test)]
     pub fn open_at(data: Option<&Path>, now: u64) -> Self {
-        Self::of_at(&DataPlace::at(data), now)
+        Self::of_at(&DataPlace::of_embedded(data), now)
     }
 
     /// The numbers of a run, by the place of its entries
@@ -132,7 +136,7 @@ impl PaneNumbers {
     pub fn of_at(place: &DataPlace, now: u64) -> Self {
         let store = match place {
             // Nothing was ever kept: counted from 1, as in tests.
-            DataPlace::NoPlace => {
+            DataPlace::NoPlace(_) => {
                 return Self {
                     keeper: None,
                     next: 1,

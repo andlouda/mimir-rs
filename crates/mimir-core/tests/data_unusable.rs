@@ -94,7 +94,7 @@ fn gate_at(place: &DataPlace) -> Gate {
 /// `terraform destroy`, and with pane 1 (session `work`) capped at level 1.
 fn used() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
-    let place = DataPlace::at(Some(directory.path()));
+    let place = DataPlace::of_program(Some(directory.path()));
     assert!(matches!(place, DataPlace::Open(_)));
     let gate = gate_at(&place);
     let words = ["terraform".to_owned(), "destroy".to_owned()];
@@ -205,7 +205,7 @@ async fn everything_strict_is_in_doubt(place: &DataPlace) {
 async fn a_device_file_with_one_byte_more_puts_everything_strict_in_doubt() {
     let directory = used();
     damage_device(directory.path());
-    let place = DataPlace::at(Some(directory.path()));
+    let place = DataPlace::of_program(Some(directory.path()));
     let damage = place.unusable().map(|unusable| unusable.damage);
     assert_eq!(damage, Some(Damage::Device));
     everything_strict_is_in_doubt(&place).await;
@@ -215,13 +215,13 @@ async fn a_device_file_with_one_byte_more_puts_everything_strict_in_doubt() {
 async fn a_group_writable_data_directory_puts_everything_strict_in_doubt() {
     let directory = used();
     open_to_group(directory.path());
-    let place = DataPlace::at(Some(directory.path()));
+    let place = DataPlace::of_program(Some(directory.path()));
     let damage = place.unusable().map(|unusable| unusable.damage);
     assert_eq!(damage, Some(Damage::Directory));
     everything_strict_is_in_doubt(&place).await;
     // Mended as the window says, the next start reads what was kept.
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let gate = gate_at(&DataPlace::at(Some(directory.path())));
+    let gate = gate_at(&DataPlace::of_program(Some(directory.path())));
     gate.set_pane_place(1, None, "work".to_owned());
     assert!(!gate.data_unusable());
     assert_eq!(gate.own_patterns().len(), 1);
@@ -229,11 +229,23 @@ async fn a_group_writable_data_directory_puts_everything_strict_in_doubt() {
     assert!(!gate.is_isolated(2));
 }
 
-/// A run without any place for data (tests, no home) is as it was: nothing
-/// was ever kept, so nothing strict can be missing.
+/// Finding SO-3 of the review of 25 December 2026: the program started
+/// without `HOME` had "no place", with nothing strict and no word, while
+/// the tmux sessions of the real data were attached all the same. Fails
+/// where `DataPlace::of_program(None)` is anything but unusable.
+#[tokio::test]
+async fn the_program_without_a_data_directory_is_as_strict() {
+    let place = DataPlace::of_program(None);
+    let damage = place.unusable().map(|unusable| unusable.damage);
+    assert_eq!(damage, Some(Damage::NoDirectory));
+    everything_strict_is_in_doubt(&place).await;
+}
+
+/// A core built directly without a data directory (tests, embedders) is as
+/// it was: nothing was ever kept, so nothing strict can be missing.
 #[tokio::test]
 async fn without_a_place_nothing_is_in_doubt() {
-    let gate = gate_at(&DataPlace::NoPlace);
+    let gate = gate_at(&DataPlace::of_embedded(None));
     assert!(!gate.data_unusable());
     assert!(!gate.pattern_reading().doubtful);
     assert_eq!(gate.pane_level(1), Level::Run);

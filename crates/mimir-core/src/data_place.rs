@@ -22,10 +22,24 @@
 //!   long as it stands, with the reason and what mends it.
 //! - [`DataPlace::Open`]: the store.
 //!
-//! [`DataPlace::at`] is the one place in the program that opens the store
-//! of the run; a test below reads every production source for another. No
-//! function here turns a place into an `Option` of a store: whoever is
-//! handed a place says what it does with each of the three.
+//! The store of a run is opened in this module and nowhere else, and each
+//! of the two programs that need a place has one door to it:
+//!
+//! - [`DataPlace::of_program`] for the program the user starts. It never
+//!   answers `NoPlace`: an environment that names no data directory (no
+//!   absolute `HOME`, no `XDG_DATA_HOME`) is an unusable place like any
+//!   other (finding SO-3 of the review of 25 December 2026). Whoever
+//!   controls the line that starts Mimir could else take every strict
+//!   thing away by taking `HOME` away, while the tmux sessions of the real
+//!   data are attached all the same.
+//! - [`DataPlace::of_embedded`] for a core that is built directly, as
+//!   tests and embedders do: without a directory it has no place.
+//!
+//! `NoPlace` cannot be made anywhere else: it holds a [`Nowhere`], which
+//! only this module makes. A test below reads every production source and
+//! holds each door to its one caller. No function here turns a place into
+//! an `Option` of a store: whoever is handed a place says what it does
+//! with each of the three.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,13 +50,18 @@ use crate::store::{Store, StoreError};
 /// is handed the same one.
 #[derive(Debug, Clone)]
 pub enum DataPlace {
-    /// The run has no place for its data.
-    NoPlace,
-    /// It has one, and it cannot be used.
+    /// The run has no place for its data: a core built directly, without a
+    /// data directory ([`DataPlace::of_embedded`]). Never the program.
+    NoPlace(Nowhere),
+    /// It has one, or should have one, and it cannot be used.
     Unusable(Unusable),
     /// The store, open.
     Open(Arc<Store>),
 }
+
+/// What `NoPlace` holds: nothing, and nobody outside this module makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nowhere(());
 
 /// A data directory that did not open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,16 +88,40 @@ pub enum Damage {
     Device,
     /// Anything else (the system gave no random bytes for a new id).
     Other,
+    /// The environment of the program names no data directory at all.
+    NoDirectory,
 }
 
 impl DataPlace {
-    /// Opens the store of a run in `directory`, or says that there is no
-    /// place (`None`) or why the place cannot be used. The one caller of
-    /// [`Store::open`] in the program.
-    pub fn at(directory: Option<&Path>) -> Self {
-        let Some(directory) = directory else {
-            return Self::NoPlace;
-        };
+    /// The place of the program the user starts, from the data directory
+    /// its environment names. Open, or unusable with why; never `NoPlace`.
+    pub fn of_program(directory: Option<&Path>) -> Self {
+        match directory {
+            Some(directory) => Self::at(directory),
+            None => Self::Unusable(Unusable {
+                directory: PathBuf::new(),
+                damage: Damage::NoDirectory,
+                reason: "the environment names no home (HOME or XDG_DATA_HOME as an absolute \
+                         path), so there is no data directory"
+                    .to_owned(),
+            }),
+        }
+    }
+
+    /// The place of a core that is built directly (tests, embedders): the
+    /// store in `directory`, or no place where none is given. The only way
+    /// to `NoPlace`, and the core's start is its only caller in production
+    /// code.
+    pub fn of_embedded(directory: Option<&Path>) -> Self {
+        match directory {
+            Some(directory) => Self::at(directory),
+            None => Self::NoPlace(Nowhere(())),
+        }
+    }
+
+    /// Opens the store in `directory`, or says why the place cannot be
+    /// used. The one caller of [`Store::open`] in the program.
+    fn at(directory: &Path) -> Self {
         match Store::open(directory) {
             Ok(store) => Self::Open(Arc::new(store)),
             Err(failure) => Self::Unusable(Unusable::of(directory, &failure)),
@@ -89,7 +132,7 @@ impl DataPlace {
     pub fn unusable(&self) -> Option<&Unusable> {
         match self {
             Self::Unusable(unusable) => Some(unusable),
-            Self::NoPlace | Self::Open(_) => None,
+            Self::NoPlace(_) | Self::Open(_) => None,
         }
     }
 }
@@ -127,10 +170,16 @@ impl Unusable {
 
     /// One line for a log: the path and the reason, nothing of any file.
     pub fn log_line(&self) -> String {
+        let named = match self.damage {
+            Damage::NoDirectory => "Mimir has no data directory".to_owned(),
+            Damage::Directory | Damage::Device | Damage::Other => format!(
+                "the data directory {} cannot be used",
+                self.directory.display()
+            ),
+        };
         format!(
-            "the data directory {} cannot be used ({}): every command asks, every pane is at the \
-             lowest level and kept from AI clients, no kept rule or switch counts",
-            self.directory.display(),
+            "{named} ({}): every command asks, every pane is at the lowest level and kept from AI \
+             clients, no kept rule or switch counts",
             self.reason
         )
     }
@@ -150,15 +199,29 @@ mod tests {
         place
     }
 
+    /// Finding SO-3: the program without a data directory was `NoPlace`,
+    /// with nothing strict and no word. Fails where `of_program` answers
+    /// anything but `Unusable` for `None`.
+    #[test]
+    fn the_program_without_a_data_directory_has_an_unusable_place() {
+        let DataPlace::Unusable(unusable) = DataPlace::of_program(None) else {
+            panic!("the program never has `no place`");
+        };
+        assert_eq!(unusable.damage, Damage::NoDirectory);
+        assert!(unusable.log_line().starts_with("Mimir has no data directory"));
+        // Only a core built directly has none.
+        assert!(DataPlace::of_embedded(None).unusable().is_none());
+    }
+
     #[test]
     fn no_directory_is_no_place_and_a_sound_one_opens() {
-        assert!(matches!(DataPlace::at(None), DataPlace::NoPlace));
+        assert!(matches!(DataPlace::of_embedded(None), DataPlace::NoPlace(_)));
         let place = used();
         assert!(matches!(
-            DataPlace::at(Some(place.path())),
+            DataPlace::of_program(Some(place.path())),
             DataPlace::Open(_)
         ));
-        assert!(DataPlace::at(Some(place.path())).unusable().is_none());
+        assert!(DataPlace::of_program(Some(place.path())).unusable().is_none());
     }
 
     /// SF-1, as it really happens: one byte appended to `device`. Fails
@@ -171,7 +234,7 @@ mod tests {
         let mut bytes = std::fs::read(&device).unwrap();
         bytes.push(b'\n');
         std::fs::write(&device, &bytes).unwrap();
-        let DataPlace::Unusable(unusable) = DataPlace::at(Some(place.path())) else {
+        let DataPlace::Unusable(unusable) = DataPlace::of_program(Some(place.path())) else {
             panic!("a damaged device file is not `no place` and does not open");
         };
         assert_eq!(unusable.damage, Damage::Device);
@@ -189,7 +252,7 @@ mod tests {
     fn a_group_writable_directory_with_entries_is_unusable() {
         let place = used();
         std::fs::set_permissions(place.path(), std::fs::Permissions::from_mode(0o770)).unwrap();
-        let DataPlace::Unusable(unusable) = DataPlace::at(Some(place.path())) else {
+        let DataPlace::Unusable(unusable) = DataPlace::of_program(Some(place.path())) else {
             panic!("a directory others can write in is not `no place` and does not open");
         };
         assert_eq!(unusable.damage, Damage::Directory);
@@ -198,7 +261,7 @@ mod tests {
         assert_eq!(mode & 0o777, 0o770);
         std::fs::set_permissions(place.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(matches!(
-            DataPlace::at(Some(place.path())),
+            DataPlace::of_program(Some(place.path())),
             DataPlace::Open(_)
         ));
     }

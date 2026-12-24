@@ -325,7 +325,7 @@ impl Profiles {
     /// Opens the profiles below the data directory of the core.
     #[cfg(test)]
     pub(crate) fn open(data: Option<&Path>) -> Self {
-        Self::of(&crate::data_place::DataPlace::at(data))
+        Self::of(&crate::data_place::DataPlace::of_embedded(data))
     }
 
     /// The profiles in the place of the entries of this run
@@ -333,7 +333,7 @@ impl Profiles {
     pub(crate) fn of(place: &crate::data_place::DataPlace) -> Self {
         use crate::data_place::DataPlace;
         let store = match place {
-            DataPlace::NoPlace => {
+            DataPlace::NoPlace(_) => {
                 Err("the core was started without a place for its data".to_owned())
             }
             DataPlace::Unusable(unusable) => Err(unusable.reason.clone()),

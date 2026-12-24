@@ -110,7 +110,7 @@ impl Gate {
     /// strict is in doubt from this call on (see the head of this module).
     pub fn use_place(&self, place: &DataPlace) {
         match place {
-            DataPlace::NoPlace => {}
+            DataPlace::NoPlace(_) => {}
             DataPlace::Unusable(_) => {
                 self.state().lacking.unusable = true;
                 self.ring();

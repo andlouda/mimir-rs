@@ -1671,11 +1671,11 @@ Bis dahin galt ein Datenverzeichnis, das sich nicht öffnen ließ, als "kein Dat
 
 **Drei Zustände, ein Typ** (`mimir_core::data_place::DataPlace`), einmal beim Start bestimmt und an Kern, Tor, Prüfer und Fenster gereicht:
 
-- **Kein Ort** (`NoPlace`): Der Lauf hat kein Datenverzeichnis (Tests, keine Umgebung). Es wurde nie etwas gespeichert, also kann nichts Strenges fehlen. Verhalten wie bisher.
+- **Kein Ort** (`NoPlace`): ein Kern, der direkt gebaut wird (Tests, Einbetter) und kein Datenverzeichnis bekommt. Es wurde nie etwas gespeichert, also kann nichts Strenges fehlen. Verhalten wie bisher. **Das Programm selbst hat diesen Zustand nie** (Befund SO-3 der Prüfung des Patches): Nennt die Umgebung kein Datenverzeichnis (kein absolutes `HOME`, kein `XDG_DATA_HOME`), ist das ein nicht benutzbarer Ort mit eigenem stehenden Hinweis. Sonst nähme, wer die Startzeile ändern kann (Desktop-Eintrag, Wrapper, `env -u HOME`), alles Strenge weg, während die tmux-Sitzungen der echten Daten trotzdem angehängt werden. `NoPlace` lässt sich nur über `DataPlace::of_embedded` herstellen (die Variante trägt einen Wert, den nur das Modul bauen kann); das Programm nimmt `DataPlace::of_program`.
 - **Nicht benutzbar** (`Unusable`, mit Verzeichnis, Grund und Art des Schadens): Es gibt ein Verzeichnis, und es öffnet sich nicht. Was darin steht, ist nicht lesbar.
 - **Offen** (`Open`): der Speicher.
 
-`DataPlace::at` ist die einzige Stelle im Programm, die den Speicher eines Laufs öffnet. Keine Funktion macht aus einem Ort stillschweigend "Speicher oder keiner"; wer einen Ort bekommt, sagt für jeden der drei Zustände, was er tut. Ein Quelltext-Test (`data_place::tests::no_production_code_opens_the_store_but_here`) geht durch alle Quellen aller Crates, auch in Unterverzeichnissen, und schlägt fehl, wo Programmcode `Store::open` selbst aufruft oder den Grund eines Fehlschlags mit `.ok()` wegwirft.
+`DataPlace::at` (nicht öffentlich) ist die einzige Stelle im Programm, die den Speicher eines Laufs öffnet; hinein führen genau zwei Türen, `of_program` (ein Aufrufer: das Fenster) und `of_embedded` (ein Aufrufer im Programmcode: der Start des Kerns). Keine Funktion macht aus einem Ort stillschweigend "Speicher oder keiner"; wer einen Ort bekommt, sagt für jeden der drei Zustände, was er tut. Ein Quelltext-Test (`data_place::tests::no_production_code_opens_the_store_but_here`) geht durch alle Quellen aller Crates, auch in Unterverzeichnissen, und schlägt fehl, wo Programmcode `Store::open` selbst aufruft oder den Grund eines Fehlschlags mit `.ok()` wegwirft.
 
 **Nicht benutzbar heißt: Alles Strenge steht in Zweifel.** Für die Dauer des Laufs gilt:
 

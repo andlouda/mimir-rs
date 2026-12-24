@@ -60,3 +60,22 @@ fn the_notice_stands_whenever_nothing_newer_is_said_and_is_not_clicked_away(
         assert_eq!(workspace.standing_notice(), Some(SAID));
     });
 }
+
+/// Finding SO-3: an environment that names no home gave the program "no
+/// place", and nothing was said. Fails where `main` would get anything but
+/// an unusable place for such paths, or where there are no words for it.
+#[test]
+fn an_environment_without_a_home_is_an_unusable_place_with_words() {
+    use mimir_core::data_place::{Damage, DataPlace};
+
+    let paths = mimir_ui::places::Paths::from_environment(|_| None);
+    assert_eq!(paths.data, None);
+    let place = DataPlace::of_program(paths.data.as_deref());
+    let unusable = place.unusable().expect("never `no place` in the program");
+    assert_eq!(unusable.damage, Damage::NoDirectory);
+    for locale in ["en", "de"] {
+        let said = mimir_ui::text("notice.data_unnamed", locale);
+        assert!(said.contains("HOME") && !said.starts_with("notice."), "{said}");
+    }
+    assert!(mimir_ui::data_notice::standing(unusable).contains("HOME"));
+}

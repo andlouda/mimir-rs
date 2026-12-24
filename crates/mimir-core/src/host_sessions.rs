@@ -105,7 +105,7 @@ impl HostSessions {
     /// Opens the remembered sessions below the data directory of the core.
     #[cfg(test)]
     pub(crate) fn open(data: Option<&std::path::Path>) -> Self {
-        Self::of(DataPlace::at(data))
+        Self::of(DataPlace::of_embedded(data))
     }
 
     /// The remembered sessions in the place of the entries of this run.
@@ -122,7 +122,7 @@ impl HostSessions {
     fn store(&self) -> Option<&Arc<Store>> {
         match &self.place {
             DataPlace::Open(store) => Some(store),
-            DataPlace::NoPlace | DataPlace::Unusable(_) => None,
+            DataPlace::NoPlace(_) | DataPlace::Unusable(_) => None,
         }
     }
 
@@ -146,7 +146,7 @@ impl HostSessions {
     fn read(&self) -> Option<(Vec<(String, Remembered)>, bool)> {
         let store = match &self.place {
             // Nothing was ever kept: there are none.
-            DataPlace::NoPlace => return Some((Vec::new(), false)),
+            DataPlace::NoPlace(_) => return Some((Vec::new(), false)),
             DataPlace::Unusable(_) => return None,
             DataPlace::Open(store) => store,
         };
