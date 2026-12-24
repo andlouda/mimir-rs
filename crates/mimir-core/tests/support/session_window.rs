@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +15,9 @@ use mimir_core::access::{
     Role, Service, Verdict,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
-use mimir_proto::control::{AgentSessionInfo, Levels, PaneInfo, RefusalCode, ServerMessage, Tool};
+use mimir_proto::control::{
+    AgentSessionInfo, Levels, PaneInfo, RefusalCode, ServerMessage, Tool, THIS_MACHINE,
+};
 use mimir_proto::{AgentKind, AgentState, PaneAgent, PaneId};
 use tokio::time::timeout;
 
@@ -69,9 +72,9 @@ impl AuditSink for Log {
 /// A window with the panes 1, 2 and 3 that knows two earlier sessions. It
 /// carries nothing out: it remembers what it was asked.
 pub struct Window {
-    /// What it says the earlier sessions are.
+    /// What it says the earlier sessions are, to a client and to the gate.
     pub sessions: Mutex<Result<Carried, Refusal>>,
-    /// What it would answer to `resume_agent_session`, were it ever asked.
+    /// What it answers to `resume_agent_session`.
     pub resumed: Mutex<Carried>,
     /// What the user answers.
     pub says: Mutex<Verdict>,
@@ -79,8 +82,14 @@ pub struct Window {
     pub carried: Mutex<Vec<Tool>>,
     /// The questions it was told to ask, each with what it offered.
     pub questions: Mutex<Vec<(Confirmation, Offer)>>,
+    /// How often the gate looked at the sessions itself.
+    pub looks: AtomicUsize,
     /// What the user does while a question stands.
     pub meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Whether it can show the user the line that resuming runs.
+    pub shows_line: Mutex<bool>,
+    /// The sessions it was asked to show the line of: profile, project, id.
+    pub lines_asked: Mutex<Vec<[String; 3]>>,
 }
 
 impl Window {
@@ -95,7 +104,10 @@ impl Window {
             says: Mutex::new(Verdict::Once),
             carried: Mutex::new(Vec::new()),
             questions: Mutex::new(Vec::new()),
+            looks: AtomicUsize::new(0),
             meanwhile: Mutex::new(None),
+            shows_line: Mutex::new(true),
+            lines_asked: Mutex::new(Vec::new()),
         }
     }
 
@@ -105,6 +117,10 @@ impl Window {
 
     pub fn questions(&self) -> Vec<(Confirmation, Offer)> {
         self.questions.lock().unwrap().clone()
+    }
+
+    pub fn looks(&self) -> usize {
+        self.looks.load(Ordering::SeqCst)
     }
 
     pub fn lists(&self, sessions: Result<Carried, Refusal>) {
@@ -125,6 +141,20 @@ impl Executor for Window {
         };
         self.carried.lock().unwrap().push(tool);
         Box::pin(async move { answer })
+    }
+
+    /// The look of the gate before a session is resumed: counted, and not
+    /// among what was carried out.
+    fn agent_sessions(&self, _profile: String) -> Reply<'_, Result<Carried, Refusal>> {
+        self.looks.fetch_add(1, Ordering::SeqCst);
+        let answer = self.sessions.lock().unwrap().clone();
+        Box::pin(async move { answer })
+    }
+
+    fn shows_resume_line(&self, session: [String; 3]) -> Reply<'_, bool> {
+        self.lines_asked.lock().unwrap().push(session);
+        let shows = *self.shows_line.lock().unwrap();
+        Box::pin(async move { shows })
     }
 
     /// The gate asks with what the question offers (`confirm_offer`).
@@ -169,12 +199,26 @@ pub fn info(project: &str, session: &str, pane: Option<u64>) -> AgentSessionInfo
     }
 }
 
+/// A list of the window with no older sessions beyond it.
 pub fn listing(sessions: Vec<AgentSessionInfo>) -> Carried {
+    listing_with(sessions, 0, false)
+}
+
+pub fn listing_with(sessions: Vec<AgentSessionInfo>, more: u32, marks_unknown: bool) -> Carried {
     Carried::AgentSessions {
         connected: true,
         readable: true,
         sessions,
-        more: 3,
+        more,
+        marks_unknown,
+    }
+}
+
+/// Whether an answer says that there are sessions beyond the ones listed.
+pub fn more_of(answer: &ServerMessage) -> bool {
+    match answer {
+        ServerMessage::AgentSessions { more, .. } => *more,
+        other => panic!("not a list of sessions: {other:?}"),
     }
 }
 
@@ -267,4 +311,12 @@ pub fn code_of(answer: &ServerMessage) -> RefusalCode {
         ServerMessage::Refused { code, .. } => *code,
         other => panic!("not a refusal: {other:?}"),
     }
+}
+
+/// What a client is told for a session that is not there.
+pub async fn refusal_for_a_missing_session() -> ServerMessage {
+    let setup = setup(ALL);
+    let answer = call(&setup, resume(THIS_MACHINE, PROJECT, "ffffffff-0000")).await;
+    assert_eq!(code_of(&answer), RefusalCode::Invalid);
+    answer
 }

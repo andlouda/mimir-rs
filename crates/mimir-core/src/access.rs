@@ -268,10 +268,11 @@
 //!
 //! # Earlier sessions of an agent
 //!
-//! `list_agent_sessions` (level 1) takes a profile or [`THIS_MACHINE`].
-//! `resume_agent_session` is held back: every call of it is refused. Why,
-//! and what of the list is kept from clients, is said and decided in one
-//! place: `past_sessions`.
+//! `list_agent_sessions` (level 1) and `resume_agent_session` (level 4,
+//! asked every time with once and no, on a host and on this machine alike,
+//! and no developer mode lets it through) take a profile or
+//! [`THIS_MACHINE`]. What of them is kept from clients, and why, is said
+//! and decided in one place: `past_sessions`.
 //!
 //! # Arranging the window
 //!
@@ -1540,13 +1541,15 @@ pub enum Carried {
     /// The earlier sessions of Claude Code on a host, the one changed last
     /// first, as a client may know them: what the listing of the files
     /// says, never what stands in a file. The window names every pane that
-    /// shows one; the gate leaves out what could be the session of an
-    /// isolated pane.
+    /// shows one; the gate leaves out the session of a pane kept from
+    /// clients. `marks_unknown`: the core could not tell which sessions
+    /// ran isolated (the vault is locked); a client is told none then.
     AgentSessions {
         connected: bool,
         readable: bool,
         sessions: Vec<AgentSessionInfo>,
         more: u32,
+        marks_unknown: bool,
     },
     /// The pane of an earlier session that was resumed: whether the
     /// command stands in its input (`typed`), and whether a pane showed
@@ -1600,6 +1603,21 @@ pub trait Executor: Send + Sync + 'static {
     /// `Carried::Changed`, saying what changed or `Change::Nothing` where
     /// the window found it so already; `Carried::Done` says nothing of it.
     fn carry_out(&self, tool: Tool) -> Reply<'_, Result<Carried, Refusal>>;
+
+    /// The list `Tool::ListAgentSessions` gets (`Carried::AgentSessions`),
+    /// for the gate's own look before `Tool::ResumeAgentSession`
+    /// (`past_sessions`); nothing of it goes to a client.
+    fn agent_sessions(&self, profile: String) -> Reply<'_, Result<Carried, Refusal>> {
+        self.carry_out(Tool::ListAgentSessions { profile })
+    }
+
+    /// Whether the window can show the user, in the question before
+    /// `Tool::ResumeAgentSession`, the exact line that resuming this
+    /// session runs. Unless the window says so it cannot, and the call is
+    /// refused before anyone is asked.
+    fn shows_resume_line(&self, _session: [String; 3]) -> Reply<'_, bool> {
+        Box::pin(async { false })
+    }
 
     /// Asks the user in Mimir's own window. `false` also if the window
     /// cannot ask.
@@ -1736,11 +1754,6 @@ struct State {
     /// isolated one, also where only its missing seal makes it one, and
     /// where its entry is gone ([`ProfileStanding::keeps_from_clients`]).
     pane_profiles: BTreeMap<u64, String>,
-    /// The panes the user isolated at any time of this run, also closed or
-    /// released ones, and the profile each of them had when it was closed:
-    /// what `past_sessions` keeps the earlier sessions of a machine by.
-    once_isolated: BTreeSet<u64>,
-    once_profiles: BTreeMap<u64, String>,
     /// The panes without a known session in which the user lets simple
     /// commands run unasked, and where each runs. In memory only: the
     /// switch of a pane whose session is known is an entry of the store
@@ -2058,8 +2071,6 @@ impl Gate {
                 seals: Seals::none(),
                 held: BTreeMap::new(),
                 pane_profiles: BTreeMap::new(),
-                once_isolated: BTreeSet::new(),
-                once_profiles: BTreeMap::new(),
                 simple: BTreeMap::new(),
                 sessions: BTreeMap::new(),
                 ended_switches: BTreeSet::new(),
@@ -2167,7 +2178,6 @@ impl Gate {
                     // Nor what the user is being asked right now.
                     *state.isolations.entry(*pane).or_default() += 1;
                     state.isolated.insert(*pane);
-                    state.once_isolated.insert(*pane);
                 } else {
                     state.isolated.remove(pane);
                 }
@@ -2448,11 +2458,7 @@ impl Gate {
         state.own_sets.remove(&pane);
         state.isolated.remove(&pane);
         state.held.remove(&pane);
-        if let Some(profile) = state.pane_profiles.remove(&pane) {
-            if state.once_isolated.contains(&pane) {
-                state.once_profiles.insert(pane, profile);
-            }
-        }
+        state.pane_profiles.remove(&pane);
         state.pane_allowed.retain(|allowed| allowed.pane != pane);
         state.isolations.remove(&pane);
         state.client_panes.remove(&pane);
@@ -4090,10 +4096,7 @@ impl Gate {
         self.count_call(&record).await?;
 
         // Steps 1 to 4.
-        let checked = self.check(&tool).await;
-        // No client resumes an earlier session, whatever else holds.
-        let checked = checked.and_then(|()| past_sessions::held_back(&tool));
-        let checked = checked.and_then(|()| valid(&tool));
+        let checked = self.check(&tool).await.and_then(|()| valid(&tool));
         if let Err(refusal) = checked {
             self.note(&record, AuditOutcome::Refused(refusal.code))
                 .await;
@@ -4103,6 +4106,15 @@ impl Gate {
         // log says from here on whether the new pane gets one.
         let tool = with_clean_name(tool);
         record.named = names_at_creation(&tool);
+
+        // Step 4a: an earlier session that is not there, or that a client
+        // may not know of, is refused before anything is recorded as
+        // allowed or asked.
+        if let Err(refusal) = self.past_session_there(&tool).await {
+            self.note(&record, AuditOutcome::Refused(refusal.code))
+                .await;
+            return Err(refusal);
+        }
 
         // Step 4b: an address is made and judged before anything is
         // recorded as allowed or asked.
@@ -4252,8 +4264,18 @@ impl Gate {
                 });
                 // Counted here and not by the call: a client that leaves
                 // while its panes open would otherwise open any number.
-                if let (Some(by), Ok(Carried::Opened { pane })) = (opener, &carried) {
-                    count_pane(&state, by, *pane);
+                let opened = match &carried {
+                    Ok(Carried::Opened { pane }) => Some(*pane),
+                    // A session a pane showed already opened none.
+                    Ok(Carried::Resumed {
+                        pane,
+                        was_open: false,
+                        ..
+                    }) => Some(*pane),
+                    _ => None,
+                };
+                if let (Some(by), Some(pane)) = (opener, opened) {
+                    count_pane(&state, by, pane);
                 }
                 carried
             }),
@@ -4568,8 +4590,9 @@ impl Gate {
         // switched them off, isolated the pane or closed it while a
         // question stood or the remotes were looked up.
         self.check(&tool).await?;
-        // And once more that no client resumes an earlier session.
-        past_sessions::held_back(&tool)?;
+        // And the earlier session a call resumes: its pane may have been
+        // isolated since.
+        self.past_session_there(&tool).await?;
         if let Some((verdict, words, sets, isolations)) = answered {
             // Only now is a permission kept: one for a pane that was
             // isolated while the question stood would outlast the isolation.
@@ -4611,9 +4634,8 @@ impl Gate {
             Tool::ListFolders {} => Expected::Folders,
             Tool::CreateFolder { .. } => Expected::FolderCreated,
             Tool::ListForwards {} => Expected::Forwards,
-            Tool::ListAgentSessions { profile } => Expected::AgentSessions(profile.clone()),
-            // Held back; an answer to it is passed on to nobody.
-            Tool::ResumeAgentSession { .. } => Expected::Nothing,
+            Tool::ListAgentSessions { .. } => Expected::AgentSessions,
+            Tool::ResumeAgentSession { .. } => Expected::Resumed,
             Tool::EndHostSession { .. } | Tool::AddForward { .. } | Tool::RemoveForward { .. } => {
                 Expected::Done
             }
@@ -4820,26 +4842,27 @@ impl Gate {
                     .collect();
                 Ok(ServerMessage::Forwards { id, forwards })
             }
-            // Only sessions named in the one form, and whole or none:
-            // looked up after the window has answered.
-            (
-                Expected::AgentSessions(profile),
-                Carried::AgentSessions {
-                    connected,
-                    readable,
-                    sessions,
-                    more,
-                },
-            ) if past_sessions::sessions_fit(&sessions) => {
-                let (sessions, more) = self.told_sessions(&profile, sessions, more);
-                Ok(ServerMessage::AgentSessions {
-                    id,
-                    connected,
-                    readable,
-                    sessions,
-                    more,
-                })
+            // Only sessions named in the one form, and none that a pane
+            // kept from clients shows: looked up after the window has
+            // answered.
+            (Expected::AgentSessions, listed @ Carried::AgentSessions { .. }) => {
+                self.told_sessions(id, listed)
             }
+            // The pane of the session, unless it is kept from clients by
+            // now. A pane that was open already had nothing typed into it.
+            (
+                Expected::Resumed,
+                Carried::Resumed {
+                    pane,
+                    typed,
+                    was_open,
+                },
+            ) if !self.is_isolated(pane) && !(typed && was_open) => Ok(ServerMessage::Resumed {
+                id,
+                pane,
+                typed,
+                was_open,
+            }),
             // Anything else is not passed on, least of all the content of
             // another pane than the one that was asked for.
             _ => Err(fixed(RefusalCode::Busy, WRONG_ANSWER)),
@@ -6839,10 +6862,10 @@ enum Expected {
     Record(u64),
     /// The port forwards.
     Forwards,
-    /// The earlier sessions of an agent on the host of this profile.
-    AgentSessions(String),
-    /// No answer of the window is passed on.
-    Nothing,
+    /// The earlier sessions of an agent on a host.
+    AgentSessions,
+    /// The pane of an earlier session that was resumed.
+    Resumed,
 }
 
 /// A refusal with one of the fixed sentences of this module.

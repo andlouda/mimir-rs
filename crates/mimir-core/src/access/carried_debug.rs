@@ -85,12 +85,14 @@ impl fmt::Debug for Carried {
                 readable,
                 sessions,
                 more,
+                marks_unknown,
             } => formatter
                 .debug_struct("AgentSessions")
                 .field("connected", connected)
                 .field("readable", readable)
                 .field("count", &sessions.len())
                 .field("more", more)
+                .field("marks_unknown", marks_unknown)
                 .finish(),
             Carried::Resumed {
                 pane,

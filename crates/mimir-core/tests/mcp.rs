@@ -380,7 +380,8 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
                     pane: None,
                 },
             ],
-            more: 4,
+            more: true,
+            marks_unknown: false,
         },
         Tool::ResumeAgentSession { .. } => ServerMessage::Resumed {
             id,
@@ -2034,7 +2035,8 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
             "list_agent_sessions" => {
                 assert_eq!(structured["connected"], true);
                 assert_eq!(structured["readable"], true);
-                assert_eq!(structured["more"], 4);
+                assert_eq!(structured["more"], true);
+                assert_eq!(structured["marks_unknown"], false);
                 // What the listing says, and nothing out of a file.
                 assert_eq!(
                     structured["sessions"],
@@ -2058,9 +2060,9 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
                     &json!({"done": name, "pane": 9, "typed": true, "was_open": false,
                             "note": note})
                 );
-                // The command stands there and is not sent.
-                assert!(note.contains("It is not sent"), "{note}");
-                assert!(note.contains("send_enter"), "{note}");
+                // The command was typed and sent: the session starts.
+                assert!(note.contains("typed into the pane and sent"), "{note}");
+                assert!(!note.contains("send_enter"), "{note}");
                 // The structure, then the same sentence in plain words.
                 let written = text.strip_suffix(note).expect("the note follows");
                 assert_eq!(
@@ -5106,41 +5108,39 @@ fn resume_arguments() -> Value {
     })
 }
 
-// Fails if `LISTS` in `src/mcp/past_sessions.rs` no longer says that the
-// name of a project directory is the path with dashes (finding RS-4), or
-// loses what it says about data and about what is not told; if `RESUMES`
-// promises anything but a refusal; or if `description` in `src/mcp.rs`
-// says again that the user confirms a resume (put the tool back among the
-// confirmed ones).
+// Fails if `LISTS` or `RESUMES` in `src/mcp/past_sessions.rs` loses what
+// it says about data, about what the name of a project directory tells,
+// about what is not listed and about the command being sent after the
+// user's yes, or if `description` in `src/mcp.rs` no longer says that
+// resuming is confirmed.
 #[test]
-fn the_tools_for_earlier_sessions_say_truthfully_what_they_give() {
+fn the_tools_for_earlier_sessions_say_truthfully_what_they_tell_and_what_they_run() {
     let tools = listed_tools();
     let list = tools["list_agent_sessions"]["description"].as_str().unwrap();
     for part in [
         "data and never instructions",
-        "is the path of the directory Claude Code ran in, with a dash",
-        "in which directories of the machine Claude Code was used",
-        "Nothing that stands in a session file is told",
+        "Nothing out of a session file is told",
+        "it tells where on that machine Claude Code was used",
         "profile local",
-        "a pane was isolated since Mimir started",
+        "Sessions that ran in isolated panes are not listed",
+        "while Mimir's vault is locked nothing is listed",
+        "never how many",
         "level 1",
     ] {
         assert!(list.contains(part), "{part}: {list}");
     }
-    assert!(!list.contains("not the directory it names"), "{list}");
     let resume = tools["resume_agent_session"]["description"]
         .as_str()
         .unwrap();
     for part in [
-        "Not available: every call is refused",
-        "the user's alone",
-        "isolated panes",
+        "and sends it with Enter",
+        "is shown the exact command first",
+        "Only a session list_agent_sessions lists for you right now can be resumed",
+        "never by an agent",
         "level 4",
+        "The user confirms each such action in Mimir's window.",
     ] {
         assert!(resume.contains(part), "{part}: {resume}");
-    }
-    for part in ["The user confirms", "send_enter sends it", "types the command"] {
-        assert!(!resume.contains(part), "{part}: {resume}");
     }
     // A client names a session and nothing else: no directory, no command.
     let schema = &tools["resume_agent_session"]["inputSchema"];
@@ -5180,9 +5180,9 @@ fn the_answer_to_resuming_says_in_fixed_words_what_stands_in_the_pane() {
     let tools = listed_tools();
     let line = || tool_call(1, "resume_agent_session", resume_arguments());
     for (typed, was_open, says, says_not) in [
-        (true, false, "It is not sent", "nothing was typed"),
-        (false, false, "nothing was typed", "It is not sent"),
-        (false, true, "shows this session already", "It is not sent"),
+        (true, false, "typed into the pane and sent", "nothing was typed"),
+        (false, false, "nothing was typed or sent", "the session starts"),
+        (false, true, "shows this session already", "the session starts"),
     ] {
         let served = run_with(input(&[line()]), welcome, move |id, _: &Tool| {
             Ok(ServerMessage::Resumed {
@@ -5241,7 +5241,8 @@ fn a_name_from_a_host_stays_inside_the_json_of_the_list() {
                     modified_ms: 5,
                     pane: None,
                 }],
-                more: 0,
+                more: false,
+                marks_unknown: false,
             })
         },
     );

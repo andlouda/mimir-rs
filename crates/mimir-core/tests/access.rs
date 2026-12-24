@@ -316,6 +316,18 @@ impl Executor for Window {
         Box::pin(async move { told })
     }
 
+    /// The earlier sessions the gate looks at before it lets one be
+    /// resumed. Not remembered among what the window was asked: it is a
+    /// look, like the one at the shell.
+    fn agent_sessions(&self, _profile: String) -> Reply<'_, Result<Carried, Refusal>> {
+        Box::pin(async { Ok(agent_sessions()) })
+    }
+
+    /// This window can show the user the line that resuming runs.
+    fn shows_resume_line(&self, _session: [String; 3]) -> Reply<'_, bool> {
+        Box::pin(async { true })
+    }
+
     fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
         self.remember(Asked::Panes);
         let panes = self.panes.lock().unwrap().clone();
@@ -419,6 +431,7 @@ fn agent_sessions() -> Carried {
             pane: None,
         }],
         more: 0,
+        marks_unknown: false,
     }
 }
 
@@ -753,14 +766,6 @@ fn every_tool(pane: u64) -> Vec<Tool> {
     ];
     tools.extend(tools_on(pane));
     tools
-}
-
-/// Whether the gate holds this tool back: every call of it is refused,
-/// whatever is switched on (`docs/SPEC.md`, "`resume_agent_session` ist für
-/// Clients zurückgehalten"). `tests/agent_session_tools.rs` holds that no
-/// way lets it through.
-fn held_back(tool: &Tool) -> bool {
-    matches!(tool, Tool::ResumeAgentSession { .. })
 }
 
 #[test]
@@ -1169,12 +1174,7 @@ async fn each_level_has_its_own_switch() {
             let name = tool.name();
             let needs = tool.level();
             let answer = call(&alone, tool.clone()).await;
-            if needs == level && held_back(&tool) {
-                // Its level lets it as far as the one refusal it gets.
-                assert_eq!(refused(&answer).0, RefusalCode::Barred, "{name}");
-                let answer = call(&without, tool).await;
-                assert_eq!(refused(&answer).0, RefusalCode::Level, "{name}");
-            } else if needs == level {
+            if needs == level {
                 assert!(
                     !matches!(answer, ServerMessage::Refused { .. }),
                     "{name} with only {level:?}: {answer:?}"
@@ -1751,16 +1751,10 @@ async fn the_user_is_asked_for_every_call_of_level_four_and_for_no_other() {
     let mut expected = Vec::new();
 
     for tool in every_tool(2) {
-        let name = tool.name();
-        if held_back(&tool) {
-            // Refused before anybody is asked.
-            let answer = call(&setup, tool).await;
-            assert_eq!(refused(&answer).0, RefusalCode::Barred, "{name}");
-            continue;
-        }
         if tool.level() == Level::Run {
             expected.push(question(tool.clone()));
         }
+        let name = tool.name();
         let answer = call(&setup, tool).await;
         assert!(
             !matches!(answer, ServerMessage::Refused { .. }),
@@ -1772,9 +1766,9 @@ async fn the_user_is_asked_for_every_call_of_level_four_and_for_no_other() {
     // with a line break, a connection to a host, and opening or ending a
     // session there. The key Down is not asked about.
     // And a command, which is a chain here, a name for a pane and a name
-    // for a folder, and a port forward opened to a host. Resuming an
-    // earlier session of an agent is not among them: it is held back.
-    assert_eq!(expected.len(), 11);
+    // for a folder, and a port forward opened to a host. And resuming an
+    // earlier session of an agent (24 December 2026).
+    assert_eq!(expected.len(), 12);
     assert_eq!(setup.window.questions(), expected);
     // A yes holds for one call: the same call again is asked about again.
     call(&setup, Tool::SendEnter { pane: 2 }).await;
@@ -2118,14 +2112,8 @@ async fn a_log_that_cannot_be_written_stops_the_call_before_the_window() {
 
     for tool in every_tool(2) {
         let name = tool.name();
-        // What is held back is refused for that, log or no log.
-        let code = if held_back(&tool) {
-            RefusalCode::Barred
-        } else {
-            RefusalCode::Busy
-        };
         let answer = call(&setup, tool).await;
-        assert_eq!(refused(&answer).0, code, "{name}");
+        assert_eq!(refused(&answer).0, RefusalCode::Busy, "{name}");
     }
 
     // The user was not asked and nothing was carried out.

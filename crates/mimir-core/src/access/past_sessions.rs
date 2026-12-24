@@ -1,35 +1,49 @@
 //! The earlier sessions of an agent at the gate (`docs/SPEC.md`,
 //! "Werkzeuge für frühere Sitzungen" and "Isolierte Panes und frühere
-//! Sitzungen"): that no client resumes one, and what `list_agent_sessions`
-//! passes on to a client.
+//! Sitzungen"): what `list_agent_sessions` passes on to a client, and which
+//! session `resume_agent_session` may resume.
 //!
-//! A session file stays when its pane goes, and which file of a directory
-//! belongs to which pane cannot be told for certain. Mimir does not mark
-//! which session ever ran in an isolated pane. So:
+//! Two layers keep a session from clients, in the list and for resuming
+//! alike and with the answer a session gets that is not there:
 //!
-//! - `resume_agent_session` is held back: every call is refused
-//!   ([`held_back`]), whoever asks and whatever the user allowed. A client
-//!   that could resume could read what was said in isolation.
-//! - `list_agent_sessions` tells a client no session of a machine on which
-//!   a pane was isolated in this run, be it closed or released since, or
-//!   on which a pane is kept from clients right now (a seal, a server
-//!   profile), and none where a pane kept from clients shows a session of
-//!   the list. The list is whole or empty: the gate never takes single
-//!   sessions out, so neither its length nor `more` says how many are kept
-//!   from a client (finding RS-10 of the review).
+//! - The core, which the window asks as a client, leaves out every session
+//!   that ran in an isolated pane (it keeps a record of such panes and
+//!   knows their sessions by a keyed fingerprint), every session it cannot
+//!   decide yet, and all of them while the vault that holds the key is
+//!   locked (`marks_unknown`). The gate knows nothing of those marks.
+//! - The gate, here, leaves out every session shown by a pane that is kept
+//!   from clients right now (isolated by the user, held back by a seal or
+//!   a server profile): the whole session, not only the number of its
+//!   pane. It looks after the window has answered, so a pane isolated
+//!   meanwhile takes its session along.
+//!
+//! A client learns that there are sessions beyond the ones it is told
+//! (`more`), never how many and never which: one hidden session and five
+//! give the same answer (finding RS-10 of the review).
+//!
+//! `resume_agent_session` resumes only what the list would tell this
+//! client right now, and only if the window can show the user the very
+//! line that will run: resuming sends that line with Enter, and nobody
+//! says yes to a line they have not seen.
 //!
 //! Nothing here reads a session file, and no name of a project or id of a
 //! session goes into a refusal or the log.
 
 use std::collections::BTreeSet;
 
-use mimir_proto::control::{AgentSessionInfo, RefusalCode, Tool, THIS_MACHINE};
+use mimir_proto::control::{AgentSessionInfo, RefusalCode, ServerMessage, Tool, THIS_MACHINE};
 use mimir_proto::{is_agent_session_id, MAX_PAST_SESSIONS};
 
-use super::{fixed, Gate, Refusal};
+use super::{fixed, from_executor, Carried, Gate, Refusal, WRONG_ANSWER};
 use crate::audit::is_profile_id;
 use crate::host::plain_name;
 use crate::pane_name;
+
+/// What `resume_agent_session` is told for a session that is not in the
+/// list of its host, and for one that is kept from clients: one sentence
+/// for both, so that the two cannot be told apart.
+pub(super) const NO_SUCH_SESSION: &str = "There is no such earlier session to resume: \
+     list_agent_sessions says which there are on this host.";
 
 /// What a call is told that names an earlier session by anything but the
 /// name of its project directory and its id.
@@ -69,88 +83,118 @@ pub(super) fn sessions_fit(sessions: &[AgentSessionInfo]) -> bool {
             .all(|session| plain_name(&session.project) && is_agent_session_id(&session.session))
 }
 
-/// What every call of `resume_agent_session` is told.
-pub(super) const RESUME_HELD_BACK: &str = "resume_agent_session is not available until sessions \
-     of isolated panes can be marked: the user resumes a session on Mimir's page of sessions.";
+/// What `resume_agent_session` is told for a session whose line the window
+/// cannot show the user: the core has not read where it ran. The session
+/// is one the client was told of, so this tells it nothing new.
+pub(super) const NO_LINE_TO_SHOW: &str = "Mimir has not read where this session ran and cannot \
+     show the user what would run: the user resumes it on Mimir's page of sessions.";
 
-/// Refuses `resume_agent_session`, always; every other tool passes.
-///
-/// The one place that holds the tool back. Before it may be lifted, Mimir
-/// has to mark for good which sessions were ever seen in an isolated pane
-/// (a sealed entry of the store, certain only with hooks) and keep those
-/// from clients, and the owner has to say so (`docs/BLOCKED.md`, "Prüfung
-/// RS-4 und RS-10 (Pforte)", 2.). Then the gate needs again what it had: a
-/// look at the list of the window before the question and after the yes.
-pub(super) fn held_back(tool: &Tool) -> Result<(), Refusal> {
-    match tool {
-        Tool::ResumeAgentSession { .. } => Err(fixed(RefusalCode::Barred, RESUME_HELD_BACK)),
-        _ => Ok(()),
-    }
-}
-
-/// Where a pane is, seen from the host that was asked about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Place {
-    /// On the host that was asked about.
-    Here,
-    /// On another one.
-    Elsewhere,
-    /// On an SSH host, and the gate was not told which: it counts for
-    /// every host.
-    Unknown,
-}
-
-/// Whether every session of the host asked about is kept from clients:
-/// one of the panes kept from them right now (`hidden`), or one of those
-/// that were isolated at any time of this run (`once`), is or was on it.
-pub(super) fn keeps_all(
+/// The sessions of a list of the window as a client is told them, and
+/// whether there are more than those: the list without every session that
+/// a pane of `hidden` shows; "more" if the window counted older ones or
+/// anything was left out here. Where the core could not tell which
+/// sessions ran isolated (`marks_unknown`), none is told, and nothing is
+/// said of more.
+pub(super) fn told(
     hidden: &BTreeSet<u64>,
-    once: &BTreeSet<u64>,
-    place: impl Fn(u64) -> Place,
-) -> bool {
-    hidden
-        .iter()
-        .chain(once)
-        .any(|pane| place(*pane) != Place::Elsewhere)
+    sessions: Vec<AgentSessionInfo>,
+    more: u32,
+    marks_unknown: bool,
+) -> (Vec<AgentSessionInfo>, bool) {
+    if marks_unknown {
+        return (Vec::new(), false);
+    }
+    let listed = sessions.len();
+    let told: Vec<AgentSessionInfo> = sessions
+        .into_iter()
+        .filter(|session| !session.pane.is_some_and(|pane| hidden.contains(&pane)))
+        .collect();
+    let left_out = told.len() < listed;
+    (told, more > 0 || left_out)
 }
 
 impl Gate {
-    /// The sessions of a list of the window as a client is told them, with
-    /// how many more there are: the list as it is, or none and 0 (see the
-    /// top of this file). Looked up after the window has answered: a pane
-    /// the user isolated meanwhile empties the list as well.
-    pub(super) fn told_sessions(
-        &self,
-        profile: &str,
-        sessions: Vec<AgentSessionInfo>,
-        more: u32,
-    ) -> (Vec<AgentSessionInfo>, u32) {
-        let local = profile == THIS_MACHINE;
-        // Not with the state locked: it is locked again in there.
-        let hidden = self.hidden_panes();
-        let (once, mut profiles) = {
-            let state = self.state();
-            (state.once_isolated.clone(), state.once_profiles.clone())
+    /// The answer to `list_agent_sessions` out of what the window gave
+    /// (`Carried::AgentSessions`; anything else, and a list that names a
+    /// session in another form than the one, is no answer). The panes kept
+    /// from clients are looked up now, after the window has answered.
+    pub(super) fn told_sessions(&self, id: u64, listed: Carried) -> Result<ServerMessage, Refusal> {
+        let Carried::AgentSessions {
+            connected,
+            readable,
+            sessions,
+            more,
+            marks_unknown,
+        } = listed
+        else {
+            return Err(fixed(RefusalCode::Busy, WRONG_ANSWER));
         };
-        profiles.extend(self.state().pane_profiles.clone());
-        let agents = self.agents.borrow();
-        let place = |pane: u64| match profiles.get(&pane) {
-            Some(of_pane) if !local && of_pane == profile => Place::Here,
-            Some(_) => Place::Elsewhere,
-            // No profile was noted for it. The window says it is on an SSH
-            // host: which one is not known.
-            None if agents.remote.contains(&pane) => Place::Unknown,
-            None if local => Place::Here,
-            None => Place::Elsewhere,
+        if !sessions_fit(&sessions) {
+            return Err(fixed(RefusalCode::Busy, WRONG_ANSWER));
+        }
+        let (sessions, more) = told(&self.hidden_panes(), sessions, more, marks_unknown);
+        Ok(ServerMessage::AgentSessions {
+            id,
+            connected,
+            readable,
+            sessions,
+            more,
+            marks_unknown,
+        })
+    }
+
+    /// Whether the session a `resume_agent_session` names is one a client
+    /// may resume right now: it is in the list of its host as a client is
+    /// told it at this moment ([`told`]), and, unless a pane shows it
+    /// already (then nothing runs), the window can show the user the line
+    /// that will run. Every other tool passes. The window is asked for the
+    /// list as for `list_agent_sessions`
+    /// ([`super::Executor::agent_sessions`]); an answer that is no list of
+    /// sessions is no session.
+    ///
+    /// A session that is not there, one the core left out (it ran
+    /// isolated, it cannot be decided yet, the vault is locked) and one a
+    /// pane kept from clients shows get the same refusal.
+    pub(super) async fn past_session_there(&self, tool: &Tool) -> Result<(), Refusal> {
+        let Tool::ResumeAgentSession {
+            profile,
+            project,
+            session,
+            ..
+        } = tool
+        else {
+            return Ok(());
         };
-        let kept = |pane: u64| hidden.contains(&pane) || once.contains(&pane);
-        let shown_by_kept = sessions
+        let missing = || fixed(RefusalCode::Invalid, NO_SUCH_SESSION);
+        let listing = self.executor.agent_sessions(profile.clone());
+        let listed = listing.await.map_err(from_executor)?;
+        let Carried::AgentSessions {
+            sessions,
+            more,
+            marks_unknown,
+            ..
+        } = listed
+        else {
+            return Err(missing());
+        };
+        if !sessions_fit(&sessions) {
+            return Err(missing());
+        }
+        let (sessions, _) = told(&self.hidden_panes(), sessions, more, marks_unknown);
+        let Some(found) = sessions
             .iter()
-            .any(|session| session.pane.is_some_and(kept));
-        if shown_by_kept || keeps_all(&hidden, &once, place) {
-            (Vec::new(), 0)
+            .find(|listed| listed.project == *project && listed.session == *session)
+        else {
+            return Err(missing());
+        };
+        if found.pane.is_some() {
+            return Ok(());
+        }
+        let named = [profile.clone(), project.clone(), session.clone()];
+        if self.executor.shows_resume_line(named).await {
+            Ok(())
         } else {
-            (sessions, more)
+            Err(fixed(RefusalCode::Invalid, NO_LINE_TO_SHOW))
         }
     }
 }
@@ -174,51 +218,50 @@ mod tests {
         panes.iter().copied().collect()
     }
 
-    // Fails if `held_back` lets `Tool::ResumeAgentSession` pass, or
-    // refuses with another code or sentence.
+    // Fails if `told` keeps the entry of a session that a hidden pane shows
+    // and only takes its pane away, or drops a session no hidden pane
+    // shows (a machine with an isolated pane would lose its whole list
+    // again, which the owner rejected).
     #[test]
-    fn resuming_is_held_back_and_nothing_else_is() {
-        let resume = Tool::ResumeAgentSession {
-            profile: THIS_MACHINE.to_owned(),
-            project: "-home-u-proj".to_owned(),
-            session: SESSION.to_owned(),
-            name: None,
-        };
-        let refused = held_back(&resume).unwrap_err();
-        assert_eq!(refused.code, RefusalCode::Barred);
-        assert_eq!(refused.message, RESUME_HELD_BACK);
-        let list = Tool::ListAgentSessions {
-            profile: THIS_MACHINE.to_owned(),
-        };
-        assert_eq!(held_back(&list), Ok(()));
-        assert_eq!(held_back(&Tool::ListPanes {}), Ok(()));
+    fn only_the_session_a_hidden_pane_shows_is_left_out() {
+        let listed = vec![
+            session("-a", Some(4)),
+            session("-b", Some(5)),
+            session("-c", None),
+        ];
+
+        let (told_now, more) = told(&hidden(&[4, 9]), listed.clone(), 0, false);
+
+        assert_eq!(told_now, [session("-b", Some(5)), session("-c", None)]);
+        assert!(more);
+        // No pane is hidden: the list as it is, and nothing more.
+        assert_eq!(told(&hidden(&[]), listed.clone(), 0, false), (listed, false));
     }
 
-    // Fails if `keeps_all` no longer looks at `once` (drop `.chain(once)`):
-    // a pane that was isolated and is closed or released would hide
-    // nothing.
+    // Fails if `told` says how many were left out, in `more` or anywhere
+    // (finding RS-10): one hidden session and five give the same answer.
     #[test]
-    fn a_pane_isolated_at_any_time_of_the_run_keeps_every_session_of_its_host() {
-        let none = hidden(&[]);
-        assert!(keeps_all(&none, &hidden(&[4]), |_| Place::Here));
-        assert!(keeps_all(&hidden(&[4]), &none, |_| Place::Here));
-        assert!(!keeps_all(&none, &none, |_| Place::Here));
+    fn one_hidden_session_and_five_give_the_same_answer() {
+        let open = session("-open", None);
+        let one = vec![open.clone(), session("-x", Some(1))];
+        let mut five = vec![open.clone()];
+        five.extend((1..=5).map(|pane| session("-x", Some(pane))));
+
+        let of_one = told(&hidden(&[1]), one, 0, false);
+        let of_five = told(&hidden(&[1, 2, 3, 4, 5]), five, 0, false);
+
+        assert_eq!(of_one, of_five);
+        assert_eq!(of_one, (vec![open.clone()], true));
+        // Older sessions beyond the list say the same "more".
+        assert_eq!(told(&hidden(&[]), vec![open.clone()], 7, false), of_one);
     }
 
-    // Fails if `keeps_all` counts a pane that is elsewhere (an isolated
-    // pane on one host would empty the list of every other), or skips one
-    // whose host nobody named.
+    // Fails if `told` passes sessions on although the core could not tell
+    // which of them ran isolated (drop the `if marks_unknown`).
     #[test]
-    fn a_kept_pane_counts_for_its_own_host_and_one_nobody_named_for_every_host() {
-        let none = hidden(&[]);
-        assert!(!keeps_all(&hidden(&[4]), &hidden(&[5]), |_| Place::Elsewhere));
-        assert!(keeps_all(&none, &hidden(&[5]), |_| Place::Unknown));
-        let place = |pane: u64| match pane {
-            4 => Place::Elsewhere,
-            _ => Place::Here,
-        };
-        assert!(!keeps_all(&hidden(&[4]), &none, place));
-        assert!(keeps_all(&hidden(&[4]), &hidden(&[6]), place));
+    fn while_the_marks_cannot_be_told_no_session_is_told() {
+        let listed = vec![session("-a", None), session("-b", Some(5))];
+        assert_eq!(told(&hidden(&[]), listed, 3, true), (Vec::new(), false));
     }
 
     // Fails if `wrong_in` drops one of its arms, or if `sessions_fit`
