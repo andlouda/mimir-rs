@@ -53,6 +53,8 @@ use crate::remote_hooks::{
 };
 use crate::sessions_on_host::parse_session_details;
 use crate::spawn;
+
+use crate::shell_history::before_shell;
 use crate::ssh_keys::RuntimeDir;
 use crate::tmux::{check_session, ServerGate, Tmux, TmuxCommand, TmuxError};
 use mimir_proto::ssh::{
@@ -130,20 +132,9 @@ case "${shell##*/}" in
   fish) exec "$shell" --no-config -i ;;
   *) exec /bin/sh -i ;;
 esac"#;
-/// Puts the words after them into an environment in which the shell keeps
-/// its history in no file (`docs/SPEC.md`, "Kein gemeinsamer Verlauf der
-/// Shell"; owner's decision D6): bash, sh and zsh read and write none while
-/// `HISTFILE` is empty, and fish keeps its history in memory only while
-/// `fish_history` is empty. `env` sets them for whatever shell follows,
-/// also behind an environment made anew ([`afresh`]), where they stand
-/// inside it. For the shell of a pane that begins isolated: a shell that
-/// shares its history file with the user's other shells would give their
-/// commands to a client that presses the arrow key up in another pane.
-/// `env` by its path: the `PATH` of a host's shell may not name it (found
-/// by the lead: hosts with a `PATH` of their own lost every Server pane).
-const NO_HISTORY: [&str; 3] = ["/usr/bin/env", "HISTFILE=", "fish_history="];
 /// The user's shell on the host as a login shell, as `sshd` starts one:
-/// for a shell that has to start behind [`NO_HISTORY`].
+/// for a shell that has to start without a history file
+/// ([`before_shell`]).
 const LOGIN_SHELL: &str = r#"exec "${SHELL:-/bin/sh}" -l"#;
 /// The most a file with the user's own shell settings may hold.
 pub const MAX_SHELL_SETTINGS: usize = 64 << 10;
@@ -1760,11 +1751,13 @@ impl SshHost {
         })
     }
 
-    /// Whether the panes of this host begin isolated: the profile is a
-    /// server (`docs/SPEC.md`, "Wofür ein Profil ist"). Their shells keep
-    /// their history in no file ([`NO_HISTORY`]).
-    fn begins_isolated(&self) -> bool {
-        self.profile.purpose == Some(SshPurpose::Server)
+    /// Whether the pane of this start is isolated when its shell starts:
+    /// the profile is a server, whose panes all begin so (`docs/SPEC.md`,
+    /// "Wofür ein Profil ist"), or the user had isolated the pane of the
+    /// session ([`SessionSpec::isolated`]). Its shell keeps its history in
+    /// no file ([`before_shell`]).
+    fn starts_isolated(&self, spec: &SessionSpec) -> bool {
+        self.profile.purpose == Some(SshPurpose::Server) || spec.isolated
     }
 
     /// A program in a terminal on the host, at the place that was taken
@@ -1791,14 +1784,11 @@ impl SshHost {
         mark: Option<&PaneMark>,
     ) -> Result<Session, HostError> {
         // The shell of the pane is started the way the profile says, and
-        // without a history file where the pane begins isolated. A program
+        // without a history file where the pane is isolated. A program
         // that was named is started as it was named, and a session that is
         // there already has its shell.
-        spec.command = shell_program(
-            spec.command.take(),
-            self.profile.shell,
-            self.begins_isolated(),
-        );
+        let isolated = self.starts_isolated(&spec);
+        spec.command = shell_program(spec.command.take(), self.profile.shell, isolated);
         // Only a mark of the one form reaches the host, whoever made it. A
         // shell without one cannot be found again, which is no harm.
         let mark = mark.and_then(|mark| PaneMark::parse(mark.as_str()));
@@ -1900,7 +1890,7 @@ impl SshHost {
         // The bash that only starts the shell reads no settings either:
         // one that is run through `sshd` without a terminal of its own
         // would read `~/.bashrc` of the host otherwise.
-        let isolated = self.begins_isolated();
+        let isolated = self.starts_isolated(&spec);
         let own = |script: &str, word: &str| own_program(script, word, isolated);
         let Some(session) = spec.session.clone() else {
             let command = own(OWN_SHELL, settings);
@@ -3456,14 +3446,14 @@ fn option(options: &mut Vec<OsString>, name: &str, value: &str) {
 /// What the shell of a pane on a host starts with: a program that was
 /// named as it was named; else the clean shell where the profile says so;
 /// else the host's own start (`None`). Where the pane begins `isolated`,
-/// the shell keeps its history in no file ([`NO_HISTORY`]): the clean
+/// the shell keeps its history in no file ([`before_shell`]): the clean
 /// shell behind it, and the host's own start as the login shell behind it.
 pub(crate) fn shell_program(
     command: Option<Vec<String>>,
     shell: SshShell,
     isolated: bool,
 ) -> Option<Vec<String>> {
-    let quiet: &[&str] = if isolated { &NO_HISTORY } else { &[] };
+    let quiet: &[&str] = before_shell(isolated);
     match (command, shell) {
         (Some(command), _) => Some(command),
         (None, SshShell::Clean) => {
@@ -3488,11 +3478,11 @@ pub(crate) fn shell_program(
 
 /// The bash with the user's own settings, started by `script` with `word`
 /// in an environment made anew, and where the pane begins `isolated`
-/// without a history file ([`NO_HISTORY`]). The bash that only starts it
+/// without a history file ([`before_shell`]). The bash that only starts it
 /// reads no settings either: one that is run through `sshd` without a
 /// terminal of its own would read `~/.bashrc` of the host otherwise.
 fn own_program(script: &str, word: &str, isolated: bool) -> Vec<String> {
-    let quiet: &[&str] = if isolated { &NO_HISTORY } else { &[] };
+    let quiet: &[&str] = before_shell(isolated);
     let words: Vec<&str> = quiet
         .iter()
         .copied()
@@ -3950,6 +3940,7 @@ pub(crate) fn quoted(word: &str) -> Result<String, HostError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell_history::NO_HISTORY;
 
     /// Every process this module starts is made in one of these places,
     /// which give an `ssh` the environment its client allows
@@ -4468,6 +4459,7 @@ mod tests {
                     rows: 24,
                 },
                 scrollback: 100,
+                isolated: false,
             };
             match host.open_with_mark(&place, spec, None) {
                 Err(HostError::Spawn(said)) => assert_eq!(said, MASTER_GONE),

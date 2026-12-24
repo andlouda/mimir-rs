@@ -384,3 +384,193 @@ pub(crate) fn info(entry: &Entry<KeyEntry>) -> Option<SshKeyInfo> {
         install_command: install,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use mimir_proto::ssh::{SshProfile, SshPurpose};
+    use mimir_proto::Response;
+
+    use super::*;
+    use crate::profiles::{Profiles, Vouch, KIND as PROFILE};
+    use crate::seal::Seals;
+
+    /// An open vault with a key of Mimir's, and a profile that logs in
+    /// with it, saved by the user and sealed. The key is random and made
+    /// here: no key material stands in this file.
+    struct Places {
+        directory: tempfile::TempDir,
+        store: Arc<Store>,
+        vault: Arc<Vault>,
+        runtime: RuntimeDir,
+        log: Arc<AuditLog>,
+        profiles: Profiles,
+        profile: SshProfile,
+    }
+
+    fn places() -> Places {
+        let directory = tempfile::tempdir().unwrap();
+        let data = directory.path().join("data");
+        let vault = Arc::new(Vault::open(&directory.path().join("vault")));
+        vault
+            .set_up(&Secret::new(b"not-a-real-master-password".to_vec()))
+            .unwrap();
+        let store = Arc::new(Store::open(&data).unwrap());
+        let key = KeyStore::new(&store)
+            .create_vault_key("Test", &*vault)
+            .unwrap();
+        let profiles =
+            Profiles::open(Some(data.as_path())).sealed_by(Seals::of_vault(vault.clone()));
+        let saved = profiles.save(&SshProfile {
+            name: "Build box".to_owned(),
+            host: "10.0.0.5".to_owned(),
+            user: "dev".to_owned(),
+            purpose: Some(SshPurpose::Server),
+            login: SshLogin::VaultKey {
+                key: key.id,
+                ignore_forward_agent: false,
+            },
+            ..SshProfile::default()
+        });
+        let Response::ProfileSaved { profile } = saved else {
+            panic!("not saved: {saved:?}");
+        };
+        Places {
+            runtime: RuntimeDir::open(&directory.path().join("run")).unwrap(),
+            log: Arc::new(AuditLog::open(&directory.path().join("log")).unwrap()),
+            directory,
+            store,
+            vault,
+            profiles,
+            profile: *profile,
+        }
+    }
+
+    impl Places {
+        /// What vouches for the profile as a use reads it now.
+        fn vouch(&self) -> Vouch {
+            match self.profiles.get(&self.profile.id) {
+                Ok(used) => {
+                    assert!(used.unverified().is_none(), "the profile is sealed");
+                    used.vouch()
+                }
+                Err(refused) => panic!("no profile: {refused:?}"),
+            }
+        }
+
+        fn login(&self, vouch: Option<Vouch>) -> KeyLogin {
+            // Nobody listens: the vault is open, so nothing is told.
+            let (events, _) = mpsc::channel(4);
+            let places = KeyPlaces {
+                store: Some(self.store.clone()),
+                vault: Some(self.vault.clone()),
+                runtime: Some(self.runtime.clone()),
+                log: Some(self.log.clone()),
+                events,
+                patience: Duration::from_millis(200),
+                vouch,
+            };
+            KeyLogin::new(&self.profile.id, PaneId(1), &self.profile.login, places)
+                .expect("a login with a key of Mimir's")
+        }
+
+        /// How much lies in the directory of the short-lived files.
+        fn left(&self) -> usize {
+            std::fs::read_dir(self.runtime.path()).unwrap().count()
+        }
+
+        fn used(&self) -> usize {
+            let read = self.log.recent(100).unwrap();
+            read.entries
+                .iter()
+                .filter(|entry| entry.tool == "login_key_used")
+                .count()
+        }
+
+        /// The login is refused because the profile does not vouch, and it
+        /// leaves nothing: no agent and no file of one, and no word in the
+        /// log that the key was used.
+        async fn refuses(&self, vouch: Option<Vouch>, what: &str) {
+            let login = self.login(vouch);
+            let prepared = login.prepare(Some(false)).await;
+            assert_eq!(
+                prepared.err(),
+                Some(KeyLoginProblem::ProfileUnconfirmed),
+                "{what}"
+            );
+            assert_eq!(
+                login.failure(),
+                Some(KeyLoginProblem::ProfileUnconfirmed),
+                "{what}"
+            );
+            assert_eq!(self.left(), 0, "{what}: something stayed behind");
+            assert_eq!(self.used(), 0, "{what}");
+        }
+    }
+
+    /// `docs/SPEC.md`, "Dein eigenes Verbinden mit einem Profil ohne
+    /// gültiges Siegel": the key of a login leaves the vault while the
+    /// profile vouches for it, and is there for that login alone.
+    #[tokio::test]
+    async fn a_key_is_made_ready_while_its_profile_vouches_and_goes_with_the_login() {
+        let places = places();
+        let login = places.login(Some(places.vouch()));
+
+        let prepared = login.prepare(Some(false)).await;
+
+        assert_eq!(login.failure(), None);
+        let Ok(held) = prepared else {
+            panic!("the key was not made ready");
+        };
+        assert!(matches!(&held, KeyHeld::Agent { agent, .. } if agent.holds_key()));
+        assert_eq!((places.left(), places.used()), (1, 1));
+        drop(held);
+        assert_eq!(places.left(), 0, "nothing stays behind");
+    }
+
+    /// Without the look at the vouch in `prepare` each of these would get
+    /// the key.
+    #[tokio::test]
+    async fn a_key_is_refused_once_its_profile_does_not_vouch_and_nothing_is_left() {
+        // A caller that brings nothing that vouches.
+        let places = places();
+        places.refuses(None, "nothing vouches").await;
+
+        // Changed after it was read, also by the user: the login under way
+        // is one to the host of before.
+        let read = places.vouch();
+        let changed = places.profiles.save(&SshProfile {
+            host: "10.0.0.6".to_owned(),
+            ..places.profile.clone()
+        });
+        assert!(
+            matches!(changed, Response::ProfileSaved { .. }),
+            "{changed:?}"
+        );
+        places
+            .refuses(Some(read), "changed after it was read")
+            .await;
+
+        // Its seal is gone, although nothing in it changed.
+        let read = places.vouch();
+        assert!(places.profiles.seals().unseal(PROFILE, &places.profile.id));
+        places.refuses(Some(read), "without its seal").await;
+        assert!(places.directory.path().is_dir());
+    }
+
+    /// The file was changed outside the window after the profile was read,
+    /// while its seal stands: the case the vouch is there for.
+    #[tokio::test]
+    async fn a_key_is_refused_for_a_profile_changed_outside_after_it_was_read() {
+        let places = places();
+        let read = places.vouch();
+        let turned = SshProfile {
+            host: "192.0.2.66".to_owned(),
+            ..places.profile.clone()
+        };
+        places
+            .store
+            .put(PROFILE, &places.profile.id, &turned)
+            .unwrap();
+        places.refuses(Some(read), "changed outside").await;
+    }
+}

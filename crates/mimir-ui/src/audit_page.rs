@@ -411,14 +411,15 @@ pub fn left_text(count: usize) -> String {
 }
 
 /// The mark of what became of a call: a tick for one that was carried out,
-/// a cross for one that was refused, an open ring for one that passed the
-/// checks and of which nothing more is known yet. They are the marks of
-/// agents, so that a state has one shape everywhere in Mimir.
+/// a cross for one that was not (refused, or its client left before), an
+/// open ring for one that passed the checks and of which nothing more is
+/// known. They are the marks of agents, so that a state has one shape
+/// everywhere in Mimir.
 pub fn outcome_mark(outcome: &LogOutcome) -> &'static str {
     match outcome {
         LogOutcome::Done => AgentState::Done.mark(),
-        LogOutcome::Refused(_) => AgentState::Failed.mark(),
-        LogOutcome::Allowed => AgentState::Working.mark(),
+        LogOutcome::Refused(_) | LogOutcome::ClientLeft => AgentState::Failed.mark(),
+        LogOutcome::Allowed | LogOutcome::Unknown => AgentState::Working.mark(),
         LogOutcome::Asked => AgentState::Waiting.mark(),
     }
 }
@@ -524,6 +525,7 @@ pub fn tool_text(entry: &LogRow) -> String {
         "vault_locked_suspend" => "audit.tool_vault_locked_suspend",
         "vault_auto_lock_changed" => "audit.tool_vault_auto_lock_changed",
         "vault_locked_screen" => "audit.tool_vault_locked_screen",
+        "vault_locked_key_replaced" => "audit.tool_vault_locked_key_replaced",
         "vault_record_key_swapped" => "audit.tool_vault_record_key_swapped",
         "vault_record_key_orphaned" => "audit.tool_vault_record_key_orphaned",
         "vault_seals_unreadable" => "audit.tool_vault_seals_unreadable",
@@ -917,7 +919,10 @@ impl AuditPage {
             match entry.outcome {
                 LogOutcome::Refused(_) => refused += 1,
                 LogOutcome::Done => done += 1,
-                LogOutcome::Allowed | LogOutcome::Asked => {}
+                LogOutcome::Allowed
+                | LogOutcome::Asked
+                | LogOutcome::ClientLeft
+                | LogOutcome::Unknown => {}
             }
             if !fits(entry, self.filter, &needle) {
                 continue;

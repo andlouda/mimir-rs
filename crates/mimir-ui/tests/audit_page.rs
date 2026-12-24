@@ -3243,6 +3243,46 @@ fn an_entry_written_before_a_question_the_user_did_not_confirm_reads_asked() {
     assert!(!passes(&rows[0], AuditFilter::Done, ""));
 }
 
+/// The rest of finding G13: what became of a call whose client left is said
+/// in words, in both languages, and counted neither as refused nor as
+/// carried out.
+#[test]
+fn a_call_whose_client_left_says_so_in_words() {
+    let row = |outcome| {
+        entry(
+            at(14, 0, 0),
+            "claude-code",
+            "open_pane",
+            None,
+            Some(2),
+            outcome,
+        )
+    };
+    for (outcome, key, english) in [
+        (
+            LogOutcome::ClientLeft,
+            "ai.outcome_client_left",
+            "not carried out: client had left",
+        ),
+        (
+            LogOutcome::Unknown,
+            "ai.outcome_unknown",
+            "unknown whether carried out",
+        ),
+    ] {
+        let mut rows = vec![row(LogOutcome::Allowed), row(outcome)];
+        audit_page::mark_asked(&mut rows);
+        // Nobody was asked.
+        assert_eq!(rows[0].outcome, LogOutcome::Allowed);
+        assert_eq!(audit_page::line_of(&rows[1], None).outcome, english);
+        assert_eq!(mimir_ui::text(key, "en"), english);
+        let german = mimir_ui::text(key, "de");
+        assert!(german != key && german != english, "{german}");
+        assert!(!passes(&rows[1], AuditFilter::Refused, ""));
+        assert!(!passes(&rows[1], AuditFilter::Done, ""));
+    }
+}
+
 #[test]
 fn a_row_of_a_port_forward_says_both_ports_and_the_profile() {
     let opened = LogRow {

@@ -708,6 +708,87 @@ fn reopen_request(session: &str, directory: Option<&str>) -> Request {
         directory: directory.map(str::to_owned),
         columns: 80,
         rows: 24,
+        isolated: false,
+    }
+}
+
+/// The rest of owner's decision D6 (docs/SPEC.md, "Kein gemeinsamer Verlauf
+/// der Shell"), with a real bash and a home of its own: the shell of a pane
+/// that was isolated in the last run and is opened anew reads no history
+/// file and writes none. The same pane without isolation does both, so the
+/// test would see it.
+///
+/// On the old code the isolated pane did both as well: `ReopenPane` did not
+/// know that it was isolated.
+#[tokio::test]
+async fn the_shell_of_an_isolated_pane_opened_anew_reads_and_writes_no_history_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let home = test_directory(&server, "home");
+    let history = PathBuf::from(&home).join(".bash_history");
+    let before = "echo from-another-shell\n";
+    let shell = server.directory.path().join("guarded-bash");
+    std::fs::write(
+        &shell,
+        format!(
+            "#!/bin/sh\n{WATCHDOG}\nHOME='{home}'; export HOME\nexec bash --norc --noprofile\n"
+        ),
+    )
+    .expect("the shell is written");
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755))
+        .expect("the shell can be started");
+    let (core, events) = core_with_shell(&server, &shell);
+    drain(events);
+
+    for (session, isolated) in [("pane-1", true), ("pane-2", false)] {
+        std::fs::write(&history, before).expect("the history of another shell");
+        let request = Request::ReopenPane {
+            session: session.to_owned(),
+            directory: None,
+            columns: 80,
+            rows: 24,
+            isolated,
+        };
+        let reopened = timeout(PATIENCE, core.request(request))
+            .await
+            .expect("answers in time");
+        let Response::PaneReopened { pane, .. } = reopened else {
+            panic!("not opened: {reopened:?}");
+        };
+        // What the shell knows of the commands of others.
+        let typed = Request::Input {
+            pane,
+            bytes: b"history; echo typed-$((40 + 2))\n".to_vec(),
+        };
+        assert_eq!(core.request(typed).await, Response::Done);
+        let shown = screen_shows(&core, pane, "typed-42").await;
+        assert_eq!(
+            shown.contains("from-another-shell"),
+            !isolated,
+            "{session}: {shown}"
+        );
+        // It ends as a shell does when the user leaves it: now it would
+        // write.
+        let typed = Request::Input {
+            pane,
+            bytes: b"exit\n".to_vec(),
+        };
+        assert_eq!(core.request(typed).await, Response::Done);
+        for _ in 0..200 {
+            if !sessions(&core).await.iter().any(|name| name == session) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!sessions(&core).await.iter().any(|name| name == session));
+        let after = std::fs::read_to_string(&history).expect("the file is there");
+        if isolated {
+            assert_eq!(after, before, "{session}");
+        } else {
+            assert!(after.contains("typed-$((40 + 2))"), "{session}: {after}");
+        }
     }
 }
 

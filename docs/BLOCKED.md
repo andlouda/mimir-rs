@@ -145,6 +145,43 @@ Grundlage: `target/m2/review-findings-5.md`. SPEC: "Stufe 3 fragt, wo das Pane n
 
 Geändertes festgelegtes Verhalten, deshalb geänderte Tests: `tests/typed_input.rs` (`text_at_a_proven_prompt_…` verlangt jetzt die Einfügung, `text_for_a_program_that_takes_pasted_text_…` ersetzt durch `that_a_program_takes_pasted_text_lets_nothing_in_unasked`, zwei weitere beweisen den Prompt dazu); `tests/run_command.rs` und `tests/access.rs` (das Testfenster ist jetzt eine Shell, die Einfügungen nimmt; ein Tab im Text braucht Stufe 4; Tab fragt; das Log-Beispiel nimmt die Taste Links); `tests/typed_input_pty.rs` (derselbe Dialog ohne erkannten Agenten fragt jetzt auch), `control_wire.rs` (Tab im Text ist Stufe 4), `tests/mcp.rs` (Satz der Ablehnung). Per Mutation gesehen: Tab auf die Liste gesetzt, Einfüge-Modus wieder als Beweis genommen; je ein Test scheitert.
 
+## Eine Liste für die Sperre, Rest von D6, Rest von G13, Test der Bürgschaft: Entscheidungen beim Bau (23. Dezember 2026)
+
+Spezifikation zuerst geändert ("Jede Sperre löscht alles", "Kein gemeinsamer Verlauf der Shell", "Der Client geht mitten im Aufruf").
+
+**A. Struktur zu M9: was bei einer Sperre geht.**
+
+1. **Eine Liste, eine Stelle.** Was im Fenster Inhalt des Tresors hält, erfüllt `HoldsVaultContent` (`mimir-ui/src/vault_content.rs`) und steht in `Workspace::vault_holders`: Zwischenablage, Seite "Verlauf", Seite Tresor, Seite SSH. Nur `forget_what_the_vault_gave` geht die Liste durch, gerufen nur, wo `Event::VaultLocked` ankommt.
+2. **Gefunden: Drei Sperren erreichten das Fenster nie.** Der Kern meldete nur Sperren, die er selbst auslöste. Der Tresor sperrt sich aber auch selbst: vor dem Löschen, wenn sein Schlüssel im Speicher nicht mehr passt (`still_open`) und wenn ein neuer Schlüssel weder bewiesen noch zurückgenommen werden kann. Jetzt hört der Kern am Tresor selbst (`vault_lock::LockTeller` über `tell_on_lock`). Neuer Grund `key_replaced`, neues Wort im Log `vault_locked_key_replaced`, neue Meldung.
+3. **Gefunden: Die Namen aus einer Exportdatei blieben auf der Seite Tresor** auch nach dem Wechsel des Zustands im Speicher. Sie gehen jetzt bei der Sperre und bei jedem Wechsel.
+4. **Getippte Passwörter auf der Seite SSH** (nicht aus dem Tresor, noch nicht gespeichert): **Entscheidung:** werden bei jeder Sperre geleert, auch auf der verdeckten Seite, und die Meldungszeile sagt es. Grund: Sperrt sich der Tresor selbst, ist vielleicht niemand am Rechner; neu tippen ist billig. Der Rest des Formulars bleibt. Auch der Suchtext der Seite "Verlauf" geht.
+5. **Bewusst nicht in der Liste:** die Seite "KI". Was die Siegel über Muster und isolierte Sitzungen sagen, behält der Kern absichtlich über eine Sperre (`Seals::remembered`); die Seite liest das Tor bei jeder Sperre neu.
+6. **Löschen des Tresors:** Weil das Fenster jetzt auch von der Sperre davor hört, liest es den Zustand dazwischen ("gesperrt"). Die Seite Tresor nimmt das nicht als Antwort auf das Löschen.
+7. **Was der Test sieht und was nicht** (`tests/vault_holders.rs`): Er liest den Quelltext. Jede gezeichnete Ansicht ist ein Halter oder steht mit Grund in einer Liste; jede Datei, die `SecretText`, `RecordEntry` und Ähnliches nennt, gehört einem Halter oder steht mit Grund in einer Liste; jeder Halter steht in `vault_holders`. Er sieht nicht: eine bestehende Ansicht, die Inhalt des Tresors als gewöhnlichen Text zu halten beginnt, und Kopien außerhalb (gezeichnete Bilder, Verwalter der Zwischenablage).
+
+**B. Rest von D6.**
+
+1. `ReopenPane` und `OpenSshPane` haben ein Feld `isolated` (weggelassen, wenn aus). Es sagt nur, wie eine neu gemachte Shell startet; wer das Pane erreicht, entscheidet weiter das Tor. `SessionSpec::isolated` trägt es zu beiden Hosts, der Mechanismus steht an einer Stelle (`shell_history.rs`).
+2. Isoliert heißt hier: Der Eintrag der letzten Liste sagt es, oder ein lesbares Siegel. Ein Pane, das nur wartet, bis der Tresor sein Siegel prüft, startet mit Verlauf wie immer: Sonst hätte nach jedem Neustart mit Tresor kein lokales Pane mehr einen Verlauf.
+3. Ein isoliertes lokales Pane, das zu seiner verlorenen Sitzung zurückkehrt, fragt jetzt mit `ReopenPane` (vorher `OpenPane`), im gemerkten Verzeichnis.
+4. **Kein Weg im Fenster öffnet ein Pane "von Anfang an isoliert"**, außer dem eines Server-Profils. Nicht gebaut; der Hinweis nennt deshalb nur, was der Nutzer selbst eingeben kann (`unset HISTFILE`, in fish `set -g fish_history ''`). Vorschlag: eine Handlung "Neues isoliertes Pane".
+5. Der Hinweis steht einmal beim Isolieren in der Meldungszeile (Tastenkürzel, Seite "KI", "Isoliert lassen"), nicht für Panes, deren Shell ohne Verlauf begann, und nicht für Server.
+6. Grenze: Läuft eine Sitzung beim Start noch und endet genau, bevor das Pane sie erreicht, macht tmux eine neue Shell mit Verlauf (`OpenPane`). Nicht behandelt.
+
+**C. Rest von G13.**
+
+1. **Frage:** Eintrag beim Verwerfen, oder den Aufruf zu Ende führen? **Entscheidung:** beides, je nachdem, wie weit er war. Vor der Übergabe an das Fenster: `client_left`, nichts wurde ausgeführt. Danach wartet das Tor ohne den Client höchstens 60 Sekunden auf die Antwort und schreibt, was sie sagt; das Fenster führt einen übergebenen Aufruf ohnehin aus, verwerfen hieße nur, es nicht zu wissen. Kommt keine Antwort: `unknown`. Eine offene Frage bleibt `not_confirmed`.
+2. **Struktur:** Wer `allowed` schreibt, bekommt einen `OpenCall`; dessen Verwerfen ist der einzige Weg zum zweiten Eintrag.
+3. **Dabei gefunden:** Ein Client, der ging, während sein Pane aufging, umging die Grenze von acht Panes (gezählt wurde erst nach der Antwort). Gezählt wird jetzt beim Ausführen.
+4. **Derselbe Fehler anderswo gesucht:** Der Hook-Server und der Server des Passwort-Helfers verwerfen beim Gehen der Gegenseite nichts; ihre Einträge stehen vor der Wirkung. Für den Helfer hält ein Test das fest.
+5. Offen: Antwortet das Fenster 30 Sekunden lang nicht, steht wie bisher `refused` mit `busy` im Log, obwohl es den Aufruf danach noch ausführen könnte. Und: Ein Client, der bei offener Frage geht, kann sie sofort neu stellen; die 30 Sekunden Ruhe gelten nur nach einem Nein oder nach Zeitablauf.
+
+**D.** Tests für die Bürgschaft in `KeyLogin::prepare` und für `PaneProfileRestricted`; kein Verhalten geändert.
+
+**Geänderte bestehende Tests:** `workspace_panes.rs`: `the_gone_panes_of_a_layout_…` und `a_pane_that_was_isolated_comes_back_anew_…` prüfen das neue Feld; `an_isolated_pane_is_not_switched` verlangt jetzt den genauen Satz (sonst genügte ihm der neue Hinweis). `workspace_hosts.rs`: `a_pane_on_a_host_that_was_isolated_…` prüft das Feld. `vault_lock.rs`: Liste der Wörter um eins länger. Sonst nur `isolated: false` in Anfragen und `SessionSpec`. `hooks_ssh.rs::forged_lines_are_dropped_logged_…` wartet jetzt bis zu fünf Sekunden auf den Eintrag `busy`, statt das Log einmal gleich nach der Zählung zu lesen: Der Eintrag entsteht abseits der Laufzeit, und unter Last kam er einmal zu spät. Verlangt wird dasselbe.
+
+**Beobachtet, nicht geprüft:** Der Kern lehnt `OpenPane` und `ReopenPane` ab, solange ein Pane die Sitzung zeigt, und vergisst die Sitzung erst beim Schließen des Panes. Der Weg "Enter" eines verlorenen lokalen Panes schließt das alte aber erst nach der Antwort. Vielleicht scheitert er deshalb im echten Kern (die Tests des Fensters haben einen Stellvertreter). War vorher schon so.
+
 ## Installation je Nutzer: Entscheidungen beim Bau (23. Dezember 2026)
 
 Vorgabe des Eigentümers: "nach best practise von linux installiert … pro User. Sicherhit und Stabilitaet". Umfang in `docs/SPEC.md`, "Installation je Nutzer"; Bedienung in `docs/INSTALL.md`.

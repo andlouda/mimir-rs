@@ -327,6 +327,7 @@ async fn pane_with_an_agent(
         columns: 100,
         rows: 30,
         for_client: false,
+        isolated: false,
     };
     let opened = timeout(PATIENCE, core.request(request)).await;
     let Ok(Response::PaneOpened { pane }) = opened else {
@@ -455,6 +456,7 @@ async fn pane_on_host(
         columns: 100,
         rows: 30,
         for_client: false,
+        isolated: false,
     };
     let opened = timeout(PATIENCE, core.request(request)).await;
     let Ok(Response::PaneOpened { pane }) = opened else {
@@ -611,6 +613,7 @@ async fn the_directory_of_a_pane_on_a_host_follows_cd_with_and_without_tmux() {
             columns: 100,
             rows: 30,
             for_client: false,
+            isolated: false,
         };
         let opened = timeout(PATIENCE, core.request(request)).await;
         let Ok(Response::PaneOpened { pane }) = opened else {

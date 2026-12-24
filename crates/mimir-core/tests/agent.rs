@@ -1605,6 +1605,7 @@ async fn pane_on_host(
             columns: 80,
             rows: 24,
             for_client: false,
+            isolated: false,
         })
         .await;
     let Response::PaneOpened { pane } = opened else {

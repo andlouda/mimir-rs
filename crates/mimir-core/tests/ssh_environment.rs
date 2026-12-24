@@ -124,6 +124,7 @@ fn the_inner_run_with_a_planted_agent() {
                 directory: None,
                 size: SIZE,
                 scrollback: 100,
+                isolated: false,
             });
             let _ = host.sessions().await;
             // The terminals write their line when their `ssh` has run.

@@ -34,6 +34,7 @@ pub mod test_interface;
 pub mod text_field;
 pub mod theme;
 pub mod triggers;
+pub mod vault_content;
 pub mod vault_page;
 pub mod workspace;
 

@@ -69,7 +69,9 @@
 //! `disconnect_all`, on `close` and when the server is dropped. The gate has
 //! to tolerate being cancelled at every `await`: what it has not done by
 //! then must stay undone, and what it shows the user must go away with its
-//! future.
+//! future. What it had begun to carry out by then is not undone: the gate
+//! waits for its answer without the client and writes into the log what
+//! became of it (`crate::access`, step 8 of the way of a call).
 //!
 //! Closing the writing side alone counts as gone: a client that wants its
 //! answers keeps its side open until it has them.

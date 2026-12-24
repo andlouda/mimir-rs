@@ -359,6 +359,7 @@ fn events() {
             columns: 80,
             rows: 24,
             for_client: false,
+            isolated: false,
         }),
         json!({
             "type": "open_ssh_pane",
@@ -382,6 +383,7 @@ fn events() {
             columns: 80,
             rows: 24,
             for_client: false,
+            isolated: false,
         }
     );
     // A pane for an AI client says so; the core opens it only with the
@@ -393,6 +395,7 @@ fn events() {
             columns: 80,
             rows: 24,
             for_client: true,
+            isolated: false,
         }),
         json!({
             "type": "open_ssh_pane",
@@ -402,6 +405,38 @@ fn events() {
             "for_client": true
         })
     );
+    // An isolated pane says so where its shell may be made anew, on a host
+    // and on this machine; left out, it is none.
+    assert_eq!(
+        as_json(&Request::OpenSshPane {
+            profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            session: Some("mimir-01234567-0123456789ab".to_owned()),
+            columns: 80,
+            rows: 24,
+            for_client: false,
+            isolated: true,
+        })["isolated"],
+        json!(true)
+    );
+    let reopen = |isolated| Request::ReopenPane {
+        session: "pane-1".to_owned(),
+        directory: None,
+        columns: 80,
+        rows: 24,
+        isolated,
+    };
+    let plain = json!({
+        "type": "reopen_pane",
+        "session": "pane-1",
+        "columns": 80,
+        "rows": 24
+    });
+    assert_eq!(as_json(&reopen(false)), plain);
+    assert_eq!(
+        serde_json::from_value::<Request>(plain).unwrap(),
+        reopen(false)
+    );
+    assert_eq!(as_json(&reopen(true))["isolated"], json!(true));
     assert_eq!(
         as_json(&Response::HostSessions {
             sessions: vec![mimir_proto::HostSession {

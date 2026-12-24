@@ -394,6 +394,41 @@ fn a_refusal_is_written_with_the_word_it_has_on_the_wire() {
     assert_eq!(recent.damaged, 0);
 }
 
+/// The rest of finding G13: the two outcomes of a call whose client left
+/// have words of their own and stand without a code, as every outcome that
+/// is no refusal.
+#[test]
+fn a_call_whose_client_left_is_written_and_read_with_its_own_word() {
+    let setup = setup();
+    let outcomes = [
+        (AuditOutcome::ClientLeft, "client_left"),
+        (AuditOutcome::Unknown, "unknown"),
+    ];
+    for (outcome, _) in outcomes {
+        setup
+            .log
+            .record(&AuditEntry {
+                outcome,
+                ..done(START)
+            })
+            .unwrap();
+    }
+
+    for ((_, word), line) in outcomes.iter().zip(&all_lines(&setup.root)) {
+        let line = parsed(line);
+        assert_eq!(line["outcome"], *word);
+        assert!(line.get("code").is_none(), "{line}");
+    }
+    let recent = setup.log.recent(100).unwrap();
+    assert_eq!(recent.damaged, 0);
+    let read: Vec<ReadOutcome> = recent
+        .entries
+        .into_iter()
+        .map(|entry| entry.outcome)
+        .collect();
+    assert_eq!(read, [ReadOutcome::ClientLeft, ReadOutcome::Unknown]);
+}
+
 #[test]
 fn every_tool_and_every_role_is_taken() {
     let setup = setup();

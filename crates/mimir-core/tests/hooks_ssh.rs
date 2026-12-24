@@ -353,6 +353,7 @@ impl Setup {
             columns: 250,
             rows: 30,
             for_client: false,
+            isolated: false,
         };
         let Response::PaneOpened { pane } = self.request(request).await else {
             panic!("no pane");
@@ -1226,7 +1227,17 @@ async fn forged_lines_are_dropped_logged_and_never_reach_another_profile() {
     assert_eq!(setup.hooks_of(&two).await.dropped, 0);
     setup.agent_until(pane_one, working).await;
 
-    let log = setup.hook_log();
+    // The count is there before the entry about it: the log is written away
+    // from the runtime.
+    let mut log = setup.hook_log();
+    for _ in 0..50 {
+        let busy = ReadOutcome::Refused("busy".to_owned());
+        if log.iter().any(|entry| entry.outcome == busy) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        log = setup.hook_log();
+    }
     let of_one = |tool: &str, code: &str| {
         log.iter().any(|entry| {
             entry.role == "hook"

@@ -61,17 +61,21 @@
 //!   and every other entry of the setting is deleted with its seal
 //!   ([`save_auto_lock`]), so that nothing old or planted counts beside it.
 
+use std::collections::HashMap;
 use std::io::Read;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use std::sync::Arc;
-
-use mimir_proto::{VaultAutoLock, VaultAutoLockHeld, VaultAutoLockWhy, VaultLockReason};
+use mimir_proto::{Event, VaultAutoLock, VaultAutoLockHeld, VaultAutoLockWhy, VaultLockReason};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
 
-use crate::audit::{AuditEntry, AuditOutcome, USER};
+use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, USER};
 use crate::seal::{Reading, Seals};
+use crate::secrets::{HeldCopy, Vault};
 use crate::store::{Store, StoreError};
 
 /// The kind of the entries of the settings.
@@ -499,6 +503,83 @@ pub(crate) fn vault_entry(tool: &'static str) -> AuditEntry {
     }
 }
 
+/// Tells the window of every lock of the vault, and the log of hooks of
+/// every one the user did not ask for.
+///
+/// It listens to the vault itself ([`Vault::tell_on_lock`]) and not to
+/// whoever asks for a lock: the vault also locks itself, when its key does
+/// not fit it any more and when it is deleted, and those locks reached
+/// neither the window nor the log while the core told of its own locks
+/// only (the class of finding M9 of the third review).
+pub(crate) struct LockTeller {
+    events: mpsc::Sender<Event>,
+    log: Option<Arc<AuditLog>>,
+    runtime: Handle,
+    /// Why the threads that are locking right now do so. The vault calls
+    /// its listeners on the thread that locks.
+    because: Mutex<HashMap<ThreadId, VaultLockReason>>,
+}
+
+impl LockTeller {
+    /// Listens to this vault for as long as what it gives back lives. Must
+    /// be called on a tokio runtime.
+    pub(crate) fn listen(
+        vault: &Vault,
+        events: mpsc::Sender<Event>,
+        log: Option<Arc<AuditLog>>,
+    ) -> Arc<Self> {
+        let teller = Arc::new(Self {
+            events,
+            log,
+            runtime: Handle::current(),
+            because: Mutex::new(HashMap::new()),
+        });
+        let weak: Weak<Self> = Arc::downgrade(&teller);
+        let listener: Weak<dyn HeldCopy> = weak;
+        vault.tell_on_lock(listener);
+        teller
+    }
+
+    fn reasons(&self) -> MutexGuard<'_, HashMap<ThreadId, VaultLockReason>> {
+        self.because.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Does `work`; a lock of the vault it makes on this thread is told
+    /// with this reason.
+    pub(crate) fn because<T>(&self, why: VaultLockReason, work: impl FnOnce() -> T) -> T {
+        let thread = std::thread::current().id();
+        self.reasons().insert(thread, why);
+        let done = work();
+        self.reasons().remove(&thread);
+        done
+    }
+}
+
+impl HeldCopy for LockTeller {
+    /// Quick: what is told and written goes to tasks of their own.
+    fn end(&self) {
+        let known = self.reasons().get(&std::thread::current().id()).copied();
+        // Nobody said why: the vault locked itself.
+        let why = known.unwrap_or(VaultLockReason::KeyReplaced);
+        let events = self.events.clone();
+        self.runtime.spawn(async move {
+            let _ = events.send(Event::VaultLocked { why }).await;
+        });
+        let tool = match why {
+            VaultLockReason::Asked => return,
+            VaultLockReason::Idle => "vault_locked_idle",
+            VaultLockReason::Suspend => "vault_locked_suspend",
+            VaultLockReason::ScreenLock => "vault_locked_screen",
+            VaultLockReason::KeyReplaced => "vault_locked_key_replaced",
+        };
+        if let Some(log) = self.log.clone() {
+            self.runtime.spawn_blocking(move || {
+                let _ = log.record(&vault_entry(tool));
+            });
+        }
+    }
+}
+
 /// Whether a time without use of these minutes has passed at `now` for a
 /// vault last used at `used`: the one rule, for the tests and the core.
 pub fn idle_over(used: Instant, now: Instant, choice: VaultAutoLock) -> bool {
@@ -533,7 +614,6 @@ pub fn limit_of(choice: VaultAutoLock) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audit::{AuditLog, AuditSink};
 
     const SECOND: Duration = Duration::from_secs(1);
 
@@ -948,6 +1028,7 @@ mod tests {
             "vault_locked_idle",
             "vault_locked_suspend",
             "vault_locked_screen",
+            "vault_locked_key_replaced",
             "vault_auto_lock_changed",
             crate::record::KEY_SWAPPED_WORD,
             crate::record::KEY_ORPHANED_WORD,

@@ -420,6 +420,11 @@ pub enum LogOutcome {
     Done,
     /// With the refusal code as the log has it, e.g. "level".
     Refused(String),
+    /// The client left before anything was carried out.
+    ClientLeft,
+    /// It was being carried out and no answer came any more: whether it
+    /// was carried out is not known.
+    Unknown,
 }
 
 /// What the page asks of its owner.
@@ -597,6 +602,8 @@ pub fn outcome_text(outcome: &LogOutcome) -> String {
         LogOutcome::Allowed => return t!("ai.outcome_allowed").into_owned(),
         LogOutcome::Asked => return t!("ai.outcome_asked").into_owned(),
         LogOutcome::Done => return t!("ai.outcome_done").into_owned(),
+        LogOutcome::ClientLeft => return t!("ai.outcome_client_left").into_owned(),
+        LogOutcome::Unknown => return t!("ai.outcome_unknown").into_owned(),
         LogOutcome::Refused(code) => code.as_str(),
     };
     match code {

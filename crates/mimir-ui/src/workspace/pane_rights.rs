@@ -81,9 +81,7 @@ impl Workspace {
             AiPageEvent::PaneIsolationToggled(pane) => {
                 let pane = PaneId(*pane);
                 if self.panes.contains_key(&pane) {
-                    // What the user decides is no longer provisional.
-                    self.unclaimed.remove(&pane);
-                    self.set_isolated(pane, !self.isolated.contains(&pane), cx);
+                    self.isolate_by_user(pane, !self.isolated.contains(&pane), cx);
                 }
                 true
             }

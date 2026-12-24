@@ -42,6 +42,8 @@ use crate::pane_mark::PaneMark;
 use crate::pty::{ProcessNumber, Pty, PtyCommand, PtyError, PtyEvent, PtySize};
 use crate::remote_hooks::{HookSender, HostSettings};
 use crate::spawn;
+
+use crate::shell_history::before_shell;
 use crate::tmux::{check_session, ServerGate, Tmux, TmuxCommand, TmuxError};
 
 /// How long tmux gets to answer a question about its sessions.
@@ -116,6 +118,12 @@ pub struct SessionSpec {
     pub size: PtySize,
     /// Rows of history the host keeps for a session.
     pub scrollback: usize,
+    /// The pane is isolated when this starts: the user's shell, where that
+    /// is what starts, reads and writes no history file (`docs/SPEC.md`,
+    /// "Kein gemeinsamer Verlauf der Shell"). Every host keeps to it the
+    /// same way (`crate::shell_history`); a program that is named is
+    /// started as it was named.
+    pub isolated: bool,
 }
 
 /// What a pane on this machine carries in the environment of its program
@@ -683,6 +691,13 @@ impl LocalHost {
                 .map(PathBuf::from)
                 .filter(|home| home.is_dir())
         });
+        // The user's shell of an isolated pane keeps its history in no
+        // file: the shell of the settings behind the words that say so.
+        if spec.isolated && spec.command.is_none() {
+            let shell = self.shell.to_string_lossy().into_owned();
+            let words = before_shell(true).iter().map(|word| (*word).to_owned());
+            spec.command = Some(words.chain([shell]).collect());
+        }
         match spec.session.clone() {
             Some(session) => self.open_in_tmux(&session, spec, hooks),
             None => self.open_plain(spec, hooks),

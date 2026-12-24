@@ -1742,6 +1742,7 @@ fn takes_up_on_build_box() -> Request {
         columns: 80,
         rows: 24,
         for_client: false,
+        isolated: false,
     }
 }
 

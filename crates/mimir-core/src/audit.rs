@@ -56,6 +56,11 @@
 //! stands behind a refusal and nowhere else, as
 //! `RefusalCode` is written on the wire.
 //!
+//! `outcome` is `allowed` (the call is carried out now), and then, in a
+//! second entry, `done`, `refused`, `client_left` (the client left before
+//! anything was carried out) or `unknown` (it was being carried out and no
+//! answer came any more).
+//!
 //! `address` is the one place where the text of a call stands, because the
 //! user has to be able to check which address an AI client had opened: the
 //! address that was opened, or the address that was refused (then cleaned
@@ -213,7 +218,8 @@ pub const RECORD_ACTIONS: [&str; 6] = [
 /// user exports it into a file or imports such a file into it
 /// (`docs/SPEC.md`, "Export und Import"), and for its lock ("Selbstsperre
 /// des Tresors"): a wrong master password (each one), a lock after the
-/// time without use, after a suspend or on a screen lock, and the user's
+/// time without use, after a suspend, on a screen lock or because its key
+/// does not fit any more, and the user's
 /// choice of that time; what the check of the record's public key
 /// found at an opening (`crate::record::KEY_SWAPPED_WORD`,
 /// `crate::record::KEY_ORPHANED_WORD`); and after an opening, that the key
@@ -231,13 +237,14 @@ pub const RECORD_ACTIONS: [&str; 6] = [
 /// `docs/SPEC.md`, "Tresor ohne Schutz des Speichers"). They belong to the
 /// role [`USER`] alone and name nothing: no path, no secret, no name of
 /// one, nothing that was typed.
-pub const VAULT_ACTIONS: [&str; 14] = [
+pub const VAULT_ACTIONS: [&str; 15] = [
     "vault_exported",
     "vault_imported",
     "vault_master_wrong",
     "vault_locked_idle",
     "vault_locked_suspend",
     "vault_locked_screen",
+    "vault_locked_key_replaced",
     "vault_auto_lock_changed",
     "vault_record_key_swapped",
     "vault_record_key_orphaned",
@@ -381,6 +388,13 @@ pub enum AuditOutcome {
     /// It was carried out.
     Done,
     Refused(RefusalCode),
+    /// The client left before the call was handed on: nothing of it was
+    /// carried out.
+    ClientLeft,
+    /// It was being carried out, and no answer came any more (the client
+    /// had left and the window did not answer, or Mimir ended): whether it
+    /// was carried out is not known.
+    Unknown,
 }
 
 /// Why an entry could not be written.
@@ -588,6 +602,8 @@ fn outcome_words(outcome: AuditOutcome) -> Option<(&'static str, String)> {
             let word = wire_word(code)?;
             ("refused", format!(r#","code":"{word}""#))
         }
+        AuditOutcome::ClientLeft => ("client_left", String::new()),
+        AuditOutcome::Unknown => ("unknown", String::new()),
     })
 }
 
@@ -618,6 +634,10 @@ pub enum ReadOutcome {
     Done,
     /// With the code as it stands in the line.
     Refused(String),
+    /// See [`AuditOutcome::ClientLeft`].
+    ClientLeft,
+    /// See [`AuditOutcome::Unknown`].
+    Unknown,
 }
 
 /// Why the log could not be opened or read. The messages name the path,
@@ -1294,6 +1314,8 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         ("allowed", None) => ReadOutcome::Allowed,
         ("done", None) => ReadOutcome::Done,
         ("refused", Some(code)) => ReadOutcome::Refused(word(code)?),
+        ("client_left", None) => ReadOutcome::ClientLeft,
+        ("unknown", None) => ReadOutcome::Unknown,
         _ => return None,
     };
     Some(ReadEntry {

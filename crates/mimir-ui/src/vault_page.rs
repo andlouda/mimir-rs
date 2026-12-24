@@ -310,6 +310,7 @@ use crate::theme::{
     self, m, AgentState, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_LINE, RADIUS, ROW_HEIGHT,
     SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, WAITING,
 };
+use crate::vault_content::HoldsVaultContent;
 
 actions!(
     vault_page,
@@ -1520,6 +1521,30 @@ pub struct VaultPage {
 
 impl EventEmitter<VaultPageEvent> for VaultPage {}
 
+impl HoldsVaultContent for VaultPage {
+    const NAME: &'static str = "vault";
+
+    /// Everything typed goes at once, and what an import had read of an
+    /// export file. The form and the words of the page follow with the new
+    /// state, which the owner reads next ([`VaultPage::set_view`]); that
+    /// state says itself that the vault is locked.
+    fn vault_locked(&mut self, cx: &mut Context<Self>) -> bool {
+        self.clear_typed(cx);
+        self.yes = false;
+        self.forget_the_import();
+        cx.notify();
+        false
+    }
+
+    fn holds_vault_content(&self, cx: &App) -> bool {
+        self.holds.is_some()
+            || self
+                .fields()
+                .iter()
+                .any(|field| !field.read(cx).text().is_empty())
+    }
+}
+
 impl VaultPage {
     pub fn new(view: VaultView, cx: &mut Context<Self>) -> Self {
         let (master, master_changes) = typed_field(true, cx);
@@ -1656,6 +1681,15 @@ impl VaultPage {
             cx.notify();
             return;
         }
+        // A vault that is being deleted is locked first, and the owner
+        // reads the state at every lock: that is not the answer yet.
+        if self.sent
+            && self.view.status == Some(VaultStatus::Locked)
+            && matches!(&self.form, Some(opened) if opened.form == Form::DeleteVault)
+        {
+            cx.notify();
+            return;
+        }
         // Whatever was asked, this is the answer.
         let answered = std::mem::take(&mut self.sent);
         if another_status {
@@ -1663,6 +1697,7 @@ impl VaultPage {
             // so was the form.
             let form = self.form.take().map(|opened| opened.form);
             self.clear_typed(cx);
+            self.forget_the_import();
             self.said = None;
             self.yes = false;
             self.key_asked = false;
@@ -2118,9 +2153,7 @@ impl VaultPage {
         self.sent = false;
         self.said = None;
         self.yes = false;
-        self.holds = None;
-        self.reading_from = None;
-        self.replace.clear();
+        self.forget_the_import();
         self.clear_typed(cx);
     }
 
@@ -2844,6 +2877,14 @@ impl VaultPage {
         }
     }
 
+    /// What an import read of an export file, the path it was read from,
+    /// and what the user chose for it.
+    fn forget_the_import(&mut self) {
+        self.holds = None;
+        self.reading_from = None;
+        self.replace.clear();
+    }
+
     /// Empties every masked field, also those that are not shown: all but
     /// the one for a name or a path, which is no secret.
     fn clear_secrets(&self, cx: &mut Context<Self>) {
@@ -3080,9 +3121,7 @@ impl VaultPage {
         self.said = None;
         self.yes = false;
         // What an earlier import read and chose is not this one's.
-        self.holds = None;
-        self.reading_from = None;
-        self.replace.clear();
+        self.forget_the_import();
         let uses_key = self.uses_key(&form);
         self.form = Some(Opened { form, from });
         if uses_key {
