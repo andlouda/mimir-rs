@@ -115,7 +115,8 @@ opt-level = 3
 # As in the tests, which are debug builds: arithmetic that would panic in a
 # test panics in the installed program too, instead of wrapping silently.
 # A wrapped length or count in a security decision is worse than a pane
-# that ends.
+# that ends. For the crates of this workspace only: see
+# `[profile.release.package."*"]` below.
 overflow-checks = true
 # Stated because code depends on it: `catch_unwind` and joined threads keep
 # one failing part from taking the program down (mimir-core `core.rs`,
@@ -138,6 +139,18 @@ debug-assertions = false
 lto = false
 codegen-units = 16
 incremental = false
+
+# Every package that is not of this workspace: no overflow checks, as their
+# authors ship and test them (cargo's default for a release build, written
+# out). Decision of 25 December 2026 (RC-1 of the review; docs/SPEC.md,
+# "Release-Build"): the terminal library, its parser and the text shaping
+# under GPUI read what a pane prints. A counter that wraps harmlessly there
+# must not become a panic that a host or an agent can reach by printing:
+# the panic would be on the thread that feeds the terminal, and the window
+# and every session without tmux would end with it. Mimir's own arithmetic
+# on outside numbers is checked (above) and written to saturate or refuse.
+[profile.release.package."*"]
+overflow-checks = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
