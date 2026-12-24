@@ -32,7 +32,7 @@ def fail(r):
         say("deny", "ssh_files")
     if o == "bar":
         say("deny", "bar")
-    if B is not None and A and o in ("hidden_glob", "own_directory", "hook_files"):
+    if B is not None and (o in ("program_unreadable", "too_long") or A and o in ("hidden_glob", "own_directory", "hook_files", "dot_globs")):
         say("deny", o)
     say("ask", o if o in ("hidden_glob", "program_unreadable", "too_long") else r)
 def away(r):
@@ -654,7 +654,7 @@ def eg(s):
     return s
 def fm(v):
     return {z for u in (v, jn(v)) for y in (u, dc(u), nv(u), nv(dc(u))) for z in (y, eg(y))}
-RK = ("deny", "hidden_glob", "own_directory", "hook_files", "undecided")
+RK = ("deny", "hidden_glob", "own_directory", "hook_files", "dot_globs", "undecided")
 def vd(v, h=False):
     del GL[:]
     del HV[:]
@@ -671,7 +671,7 @@ def vd(v, h=False):
         if rl(w):
             G.add("own_directory")
         if g4(s):
-            G.add("undecided")
+            G.add("dot_globs")
         if h:
             k = dr(s)
             if k == "deny":
@@ -683,7 +683,7 @@ def vd(v, h=False):
                 G.add("undecided")
                 continue
             if any(map(gd, b)):
-                G.add("undecided")
+                G.add("dot_globs")
             n = max(map(wd, b))
             if n == 2 or any(wd("/".join(cc(z))) == 2 for z in b):
                 return "deny"

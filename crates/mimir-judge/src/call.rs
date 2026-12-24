@@ -441,6 +441,9 @@ const REACHES: [command::Pattern; 4] = [
     command::Pattern::HiddenGlob,
     command::Pattern::OwnDirectory,
     command::Pattern::HookFiles,
+    // From then on a plain `*` can be `.ssh` (finding L3 of the third
+    // review of the judge, 24 December 2026).
+    command::Pattern::DotGlobs,
 ];
 
 /// The question a call is asked, of all that were found for it: one of
@@ -685,7 +688,11 @@ pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> V
         }
     }
     match (usual.decision, usual.rule) {
-        (Decision::Ask, rule @ ("hidden_glob" | "own_directory" | "hook_files")) => may_reach(rule),
+        (Decision::Ask, rule @ ("hidden_glob" | "own_directory" | "hook_files" | "dot_globs")) => {
+            may_reach(rule)
+        }
+        // Too long to be read, and no barred name written out in it.
+        (Decision::Ask, "too_long") => Verdict::deny("too_long"),
         // Braces beyond counting, in a path.
         (Decision::Ask, "undecided") if autonomous => Verdict::NONE,
         // Every other danger is no decision on such a host, for a path as

@@ -26,8 +26,8 @@ sub fail_ {
     my $is = $o // q{};
     say_(q{deny}, q{ssh_files}) if $is eq q{deny};
     say_(q{deny}, q{bar}) if $is eq q{bar};
-    say_(q{deny}, $is) if $B and $A and ($is eq q{hidden_glob} or $is eq q{own_directory} or $is eq q{hook_files});
-    say_(q{ask}, $is eq q{hidden_glob} ? $is : $r);
+    say_(q{deny}, $is) if $B and ($is =~ /\A(?:program_unreadable|too_long)\z/ or ($A and $is =~ /\A(?:hidden_glob|own_directory|hook_files|dot_globs)\z/));
+    say_(q{ask}, $is =~ /\A(?:hidden_glob|program_unreadable|too_long)\z/ ? $is : $r);
 }
 sub away_ {
     my ($r) = @_;
@@ -662,8 +662,8 @@ sub eo_ {
 }
 my $GL = 0;
 my $HV = 0;
-my @RK = qw(deny hidden_glob own_directory hook_files undecided);
-sub eg_ { my ($s) = @_; for (1 .. 8) { return $s unless $s =~ s/([?*+\@\x21])\(([^()]*)\)/eo_($1, $2)/ge; } $GL = 1 if $s =~ /[?*+\@\x21]\([^()]*\)/; return $s; }
+my @RK = qw(deny hidden_glob own_directory hook_files dot_globs undecided);
+sub eg_ { my ($s) = @_; for (1 .. 8) { return $s unless $s =~ s/([?*+\@\x21]|(?<=[A-Za-z0-9_.\/~-]))\(([^()]*)\)/eo_($1, $2)/ge; } $GL = 1 if $s =~ /(?:[?*+\@\x21]|(?<=[A-Za-z0-9_.\/~-]))\([^()]*\)/; return $s; }
 sub fm_ {
     my ($v) = @_;
     my %f;
@@ -709,7 +709,7 @@ sub vd_ {
         my @w = ws_($q);
         return q{deny} if si_(@w);
         $g{own_directory} = 1 if rl_(@w);
-        $g{undecided} = 1 if g4_($q);
+        $g{dot_globs} = 1 if g4_($q);
         if ($h) {
             my $k = dr_($q);
             return $k if ($k // q{}) eq q{deny};
@@ -722,7 +722,7 @@ sub vd_ {
                 next;
             }
             for my $x (@$e) {
-                $g{undecided} = 1 if gd_($x);
+                $g{dot_globs} = 1 if gd_($x);
                 my $n = wd_($x);
                 return q{deny} if $n == 2 or wd_(join(q{/}, cc_($x))) == 2;
                 $g{hidden_glob} = 1 if $n;
