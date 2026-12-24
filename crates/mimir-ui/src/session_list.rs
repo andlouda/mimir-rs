@@ -31,13 +31,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use mimir_core::open_sessions::of_this_device;
+pub use mimir_core::open_sessions::{is_sound_directory, OpenSession, MAX_DIRECTORY_BYTES};
 use mimir_core::seal::Seals;
 use mimir_core::store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::layout::{self, Kept, Layout, LayoutError, PanelPlace, WindowPlace, PANEL, WINDOW};
-use crate::pane_names::SessionKey;
 use crate::split::Node;
 use crate::theme;
 
@@ -53,56 +54,6 @@ const ARRANGEMENT: &str = "arrangement";
 /// How many numbered names beside a taken-over file are tried before the
 /// takeover gives up and leaves the old file where it is.
 const MAX_TAKEN_OVER_NAMES: u32 = 1000;
-
-/// One entry of the list, as it is on disk. A field more or less makes the
-/// entry one that is not used.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OpenSession {
-    /// The id of the SSH profile of the host; `None` for a session on this
-    /// machine.
-    pub profile: Option<String>,
-    /// The name of the tmux session.
-    pub session: String,
-    /// Whether its pane is isolated, or was when it went.
-    pub isolated: bool,
-    /// Where the shell of a session on this machine works, as far as it
-    /// is known: the path, never anything in it. A session on a host has
-    /// none, and an entry written before 22 December 2026 has none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub directory: Option<String>,
-}
-
-/// The most bytes of a directory that is kept, as the core tells one.
-pub const MAX_DIRECTORY_BYTES: usize = 4096;
-
-/// Whether a directory can be one the core told: an absolute path of at
-/// most [`MAX_DIRECTORY_BYTES`] without control characters. What is read
-/// from the disk is data; any other is not used.
-pub fn is_sound_directory(directory: &str) -> bool {
-    directory.starts_with('/')
-        && directory.len() <= MAX_DIRECTORY_BYTES
-        && !directory.chars().any(char::is_control)
-}
-
-impl OpenSession {
-    /// Whether the entry can be one of Mimir's: the same rules as the key
-    /// of a pane's name, and a directory only on this machine and only one
-    /// the core could have told.
-    fn is_sound(&self) -> bool {
-        let directory = match (&self.profile, &self.directory) {
-            (_, None) => true,
-            (None, Some(directory)) => is_sound_directory(directory),
-            (Some(_), Some(_)) => false,
-        };
-        directory
-            && SessionKey {
-                profile: self.profile.clone(),
-                session: self.session.clone(),
-            }
-            .is_sound()
-    }
-}
 
 /// The arrangement of the panes in the geometry file: the panes named by
 /// the ids of their entries.
@@ -122,20 +73,6 @@ pub const GEOMETRY_FILE: &str = "geometry.json";
 /// `layout.json` of before, with the state of programs.
 pub fn geometry_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     layout::layout_path(variable).map(|old| old.with_file_name(GEOMETRY_FILE))
-}
-
-/// The live, sound entries of this device, with their ids and when they
-/// were last changed.
-fn own_entries(store: &Store) -> Result<Vec<(String, u64, OpenSession)>, StoreError> {
-    let listing = store.list::<OpenSession>(KIND)?;
-    Ok(listing
-        .live()
-        .filter(|entry| entry.device == store.device())
-        .filter_map(|entry| {
-            let value = entry.value.as_ref().filter(|value| value.is_sound())?;
-            Some((entry.id.clone(), entry.modified, value.clone()))
-        })
-        .collect())
 }
 
 /// The geometry file as a JSON object, if it is one of this version: `None`
@@ -218,7 +155,7 @@ pub fn load(geometry: &Path, store: Option<&Store>) -> (Kept, Option<LayoutError
     let Some(store) = store else {
         return (kept, refused);
     };
-    let sessions = match own_entries(store) {
+    let sessions = match of_this_device(store) {
         Ok(sessions) => sessions,
         Err(error) => {
             // Without the list no pane can be named; the window and the
@@ -367,7 +304,7 @@ pub fn save_sealed(
 /// of them reaches AI clients only while that entry carries its seal, or
 /// while there is no vault (`mimir_core::access::Gate::hold_pane`).
 pub fn not_isolated_entries(store: &Store) -> HashMap<String, String> {
-    let Ok(mut own) = own_entries(store) else {
+    let Ok(mut own) = of_this_device(store) else {
         return HashMap::new();
     };
     own.sort_by(|a, b| (b.1, &b.0).cmp(&(a.1, &a.0)));
@@ -401,7 +338,7 @@ fn write_kept(
     let mut whole = serde_json::Map::new();
     whole.insert("version".to_owned(), Value::from(GEOMETRY_VERSION));
     if let Some(layout) = &kept.layout {
-        let mut own = own_entries(store).map_err(failed)?;
+        let mut own = of_this_device(store).map_err(failed)?;
         // The one changed last counts; on a tie the larger id, so that every
         // run picks the same one.
         own.sort_by(|a, b| (b.1, &b.0).cmp(&(a.1, &a.0)));

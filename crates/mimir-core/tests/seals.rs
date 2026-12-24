@@ -22,6 +22,7 @@ use mimir_core::seal::{
     PROFILE_SEALED, SESSION_KIND,
 };
 use mimir_core::secrets::{Secret, Vault};
+use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::control::{Levels, PaneInfo, ProfileInfo, RefusalCode, ServerMessage, Tool};
 use mimir_proto::ssh::{
@@ -125,7 +126,7 @@ impl Setup {
             SESSION_KIND,
             DANGER_KIND,
         ] {
-            let listing = self.store.list::<serde_json::Value>(kind).unwrap();
+            let listing = self.store.raw_list::<serde_json::Value>(kind).unwrap();
             for entry in listing.entries {
                 all.push((kind.to_owned(), entry.id, entry.modified, entry.value));
             }
@@ -481,14 +482,14 @@ fn an_older_version_put_back_grants_nothing() {
     assert!(setup.gate.set_developer(DEVELOPER_ON));
     let id = setup
         .store
-        .list::<serde_json::Value>(DEVELOPER_KIND)
+        .raw_list::<serde_json::Value>(DEVELOPER_KIND)
         .unwrap()
         .entries[0]
         .id
         .clone();
     let older = setup
         .store
-        .get::<serde_json::Value>(DEVELOPER_KIND, &id)
+        .raw_get::<serde_json::Value>(DEVELOPER_KIND, &id)
         .unwrap()
         .unwrap()
         .value
@@ -825,7 +826,7 @@ fn taking_a_session_away_isolates_it_and_is_logged() {
 
     let stored = setup
         .store
-        .get::<serde_json::Value>(SESSION_KIND, &entry)
+        .raw_get::<serde_json::Value>(SESSION_KIND, &entry)
         .unwrap()
         .unwrap()
         .value
@@ -853,7 +854,7 @@ fn taking_a_rule_away_deletes_it() {
     assert!(setup.gate.discard(SealedKind::Rule, &id));
     let entry = setup
         .store
-        .get::<serde_json::Value>(RULE_KIND, &id)
+        .raw_get::<serde_json::Value>(RULE_KIND, &id)
         .unwrap()
         .unwrap();
     assert!(entry.deleted.is_some());
@@ -1441,7 +1442,7 @@ fn a_rule_whose_seal_cannot_be_dropped_is_not_deleted() {
     let rule = setup.gate.rules()[0].clone();
     let copy = setup
         .store
-        .get::<serde_json::Value>(RULE_KIND, &rule.id)
+        .raw_get::<serde_json::Value>(RULE_KIND, &rule.id)
         .unwrap()
         .unwrap()
         .value
@@ -1555,7 +1556,7 @@ fn a_session_removed_outside_the_window_is_kept_isolated_or_let_go_on_the_page()
     assert!(setup.gate.discard(SealedKind::SessionRemoved, &entry));
     let stored = setup
         .store
-        .get::<serde_json::Value>(SESSION_KIND, &entry)
+        .raw_get::<serde_json::Value>(SESSION_KIND, &entry)
         .unwrap()
         .unwrap()
         .value

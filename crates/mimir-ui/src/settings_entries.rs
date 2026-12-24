@@ -22,6 +22,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mimir_core::store::{Store, StoreError};
+use mimir_core::vault_lock::{unsealed_settings, SETTING_KIND};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -30,7 +31,7 @@ use crate::startup::Settings;
 use crate::theme::TextSize;
 
 /// The kind of the entries of the settings.
-pub const KIND: &str = "setting";
+pub const KIND: &str = SETTING_KIND;
 /// The settings there are, by the keys they had in `settings.json`.
 pub const KEYS: [&str; 3] = [RENDERING, PERSISTENCE, TEXT_SIZE];
 const RENDERING: &str = "rendering";
@@ -70,13 +71,9 @@ impl SettingsEntries {
     /// The entry that counts for each setting that has one: its id and its
     /// value.
     fn current(&self) -> Result<HashMap<&'static str, (String, Value)>, StoreError> {
-        let listing = self.store.list::<SettingValue>(KIND)?;
         let mut found: HashMap<&'static str, (String, u64, Value)> = HashMap::new();
-        for entry in listing.live() {
-            let Some(value) = &entry.value else {
-                continue;
-            };
-            let Some(key) = KEYS.into_iter().find(|key| *key == value.key) else {
+        for entry in unsealed_settings(&self.store)? {
+            let Some(key) = KEYS.into_iter().find(|key| *key == entry.key) else {
                 continue;
             };
             if OF_THE_DEVICE.contains(&key) && entry.device != self.store.device() {
@@ -86,7 +83,7 @@ impl SettingsEntries {
                 .get(key)
                 .is_none_or(|(id, modified, _)| (entry.modified, &entry.id) > (*modified, id));
             if newer {
-                found.insert(key, (entry.id.clone(), entry.modified, value.value.clone()));
+                found.insert(key, (entry.id, entry.modified, entry.value));
             }
         }
         Ok(found

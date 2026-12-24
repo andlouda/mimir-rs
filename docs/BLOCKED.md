@@ -16,6 +16,40 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
 
+## Fünfte Prüfung, Rest von P10, P11 und P13: Entscheidungen beim Bau (23. Dezember 2026)
+
+Selbst entschieden nach "Sicherheit und Stabilität zuerst"; geschrieben, vom Schreiber nicht gebaut und nicht getestet. SPEC: "Wie Mimir Programme startet", "Woher der neue Fingerabdruck kommt", "Kein roher Leser außerhalb des Kerns". Damit sind in "Fünfte Prüfung, Kern (P8 bis P13)" Punkt 1 (der offene Teil zu GPUI), Punkt 6 und Punkt 10 erledigt.
+
+**P10, Links**
+
+1. GPUI 0.3.0 startet unter Linux zuerst einen Prozess (`gpui_platform_linux`, `run_open_commands` mit den Startern aus `open` 5.4.5) und fragt das Portal nur, wenn alle scheitern. Deshalb ersetzt, nicht belassen.
+2. Es bleiben zwei Starter, `xdg-open` und `gio open`. Weggefallen sind `gnome-open`, die Starter von KDE und das Portal als letzter Ausweg.
+3. **Preis unter Wayland:** GPUI gab dem Browser ein Aktivierungs-Token mit; dafür hat es keine öffentliche Funktion. Der Browser kommt je nach Desktop nicht mehr von selbst nach vorn.
+4. Scheitern beide Starter, sagt das Fenster nichts, wie bisher. Vorschlag: eine Zeile dafür.
+5. Der Browser bekommt nicht mehr die Vulkan-Wahl für Mimirs Fenster. Das war ein Fehler: Er zeichnete auf dem Pi ebenfalls in Software.
+
+**P11, Fingerabdruck**
+
+1. `KnownHostsCommand` trägt: `ssh` übergibt Namen und Schlüssel selbst, gehashte Namen stören nicht, und die Option gilt nur für das eine `ssh`. Grundlage sind `man ssh_config` von OpenSSH 9.2 und Kenntnis des Quelltextes von OpenSSH; der Quelltext lag beim Schreiben nicht vor.
+2. Die Gefahr ist, dass `ssh` abbricht, wenn das Programm nicht mit 0 endet. Deshalb liegt eine Shell davor, die immer mit 0 endet.
+3. Ob `ssh` die Option kennt, sagt `ssh -G` mit genau dieser Option, nicht die Versionsnummer.
+4. Jede neue Verbindung kostet zwei Aufrufe von `ssh -G` und einen Start von `mimir` mehr. Auf dem Pi nicht gemessen.
+5. Ohne übergebenen Schlüssel gibt es über einen Sprung-Host keinen Fingerabdruck des Zielhosts und kein Entfernen in der App. Das trifft, wer ein eigenes `KnownHostsCommand` oder ein `ssh` vor 8.5 benutzt; ihm bleibt der Weg von Hand.
+6. Das `ssh` zum Sprung-Host bekommt die Option nicht. Sein geänderter Schlüssel steht weiter als "So steht es im Terminal" da: Er wird geprüft, bevor der Sprung-Host etwas schreiben kann.
+
+**P13, Leser**
+
+1. Beim Bau gefunden: Die Selbstsperre des Tresors ist versiegelt, liegt aber in derselben Art wie die übrigen Einstellungen. Das Fenster bekommt sie jetzt nicht mehr zu lesen.
+2. Offene Sitzungen geben ein Recht ("nicht isoliert") und werden trotzdem vom Fenster gebraucht. Ihr einziger Leser liegt jetzt im Kern und prüft die Form; das Siegel prüft weiter die Freigabeprüfung.
+3. Der Zugang für Tests ist ein Trait mit eigenem Namen und eigenen Methoden (`raw_get`, `raw_list`), bewacht von einem Quelltexttest. Der Compiler verbietet ihn im Programmcode nicht.
+
+**Geänderte Tests**
+
+- `mimir-ui/tests/workspace_pages.rs` (ein Test) und `workspace_panes.rs` (drei): Ein gewählter Link geht an Mimirs eigenen Öffner statt an GPUI; zwei prüfen dazu, dass GPUI nichts bekommt.
+- `spawn.rs::the_window_starts_no_process_itself`: verbietet auch die startenden Funktionen von GPUI. Kommentarzeilen zählen nicht mehr.
+- `mimir-proto/tests/ssh_wire.rs`, `mimir-core/tests/connect_failure.rs`, `tests/ssh.rs` (zwei), `mimir-ui/tests/connect_failure.rs`, `workspace_hosts.rs`, `known_hosts_page.rs`: neues Feld `told_by`.
+- `mimir-core/tests/` `store.rs`, `access.rs`, `open_links.rs`, `pane_level.rs`, `pane_numbers.rs`, `pane_switch.rs`, `record.rs`, `seals.rs`, `ssh_keys.rs` und `mimir-ui/tests/` `session_list.rs`, `settings_entries.rs`: nur der Name der Methode (`raw_get`, `raw_list`). `support/workspace.rs`: `list_plain`.
+
 ## Freigabe-Sets und Hook-Modus "nur sperren": Entscheidungen beim Bau (23. Dezember 2026)
 
 **Freigabe-Sets**

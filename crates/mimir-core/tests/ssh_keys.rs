@@ -18,6 +18,7 @@ use mimir_core::ssh_keys::{
     is_safe_for_ssh, keygen_failure, runtime_path, seed_secret_id, HandleFile, HardwareKeygen,
     KeyEntry, KeyError, KeyKind, KeyStore, KeyType, PublicKey, RuntimeDir, KIND, SK_ED25519,
 };
+use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 
 // Secrets in memory, so that no test needs a vault with its key work.
@@ -420,7 +421,7 @@ fn deleting_a_key_takes_its_secret_and_leaves_a_mark() {
     assert_eq!(vault.count(), 0);
     assert!(keys.list().unwrap().is_empty());
     assert!(matches!(keys.get(&made.id), Err(KeyError::NoSuchKey)));
-    let marked = store.get::<KeyEntry>(KIND, &made.id).unwrap().unwrap();
+    let marked = store.raw_get::<KeyEntry>(KIND, &made.id).unwrap().unwrap();
     assert!(marked.deleted.is_some());
     assert!(!keys.delete(&made.id, &vault).unwrap());
 }

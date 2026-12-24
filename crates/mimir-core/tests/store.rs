@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use mimir_core::store::testing::RawStore;
 use mimir_core::store::{Entry, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -100,7 +101,7 @@ fn is_id(text: &str) -> bool {
 /// The entry, which has to be there and readable.
 fn stored(store: &Store, id: &str) -> Entry<Profile> {
     store
-        .get(KIND, id)
+        .raw_get(KIND, id)
         .expect("the entry can be read")
         .expect("the entry is there")
 }
@@ -141,7 +142,7 @@ fn what_is_put_is_what_is_got() {
         }
     );
     assert_eq!(
-        setup.store.get::<Profile>(KIND, FIRST).unwrap(),
+        setup.store.raw_get::<Profile>(KIND, FIRST).unwrap(),
         Some(written)
     );
 }
@@ -157,7 +158,7 @@ fn putting_again_replaces_the_value_and_nothing_else_is_kept_of_the_old_one() {
     let entry = stored(&setup.store, FIRST);
     assert_eq!(entry.value, Some(profile("new")));
     assert_eq!(entry.modified, 2_000);
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
     assert_eq!(ids(&listing.entries), [FIRST]);
 }
 
@@ -398,7 +399,7 @@ fn entries_are_listed_in_the_order_of_their_ids() {
         setup.store.put(KIND, id, &profile(id)).unwrap();
     }
 
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
 
     assert_eq!(ids(&listing.entries), [FIRST, SECOND, THIRD]);
     assert_eq!(listing.entries[2].value, Some(profile(THIRD)));
@@ -412,8 +413,8 @@ fn every_kind_has_its_own_entries() {
     setup.store.put("notes", FIRST, &profile("two")).unwrap();
     setup.store.put("notes", SECOND, &profile("three")).unwrap();
 
-    let profiles = setup.store.list::<Profile>("profiles").unwrap();
-    let notes = setup.store.list::<Profile>("notes").unwrap();
+    let profiles = setup.store.raw_list::<Profile>("profiles").unwrap();
+    let notes = setup.store.raw_list::<Profile>("notes").unwrap();
 
     assert_eq!(ids(&profiles.entries), [FIRST]);
     assert_eq!(profiles.entries[0].value, Some(profile("one")));
@@ -425,11 +426,11 @@ fn every_kind_has_its_own_entries() {
 fn a_kind_nobody_wrote_is_empty_and_reading_it_makes_nothing() {
     let setup = setup();
 
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
 
     assert!(listing.entries.is_empty());
     assert!(listing.damaged.is_empty());
-    assert_eq!(setup.store.get::<Profile>(KIND, FIRST).unwrap(), None);
+    assert_eq!(setup.store.raw_get::<Profile>(KIND, FIRST).unwrap(), None);
     assert_eq!(tree(&setup.root), ["device"]);
 }
 
@@ -537,8 +538,8 @@ fn a_damaged_file_is_reported_and_does_not_hide_the_good_ones() {
     for (what, content) in damaged_ones {
         std::fs::write(&file, content).unwrap();
 
-        let listing = setup.store.list::<Profile>(KIND).unwrap();
-        let got = setup.store.get::<Profile>(KIND, SECOND);
+        let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
+        let got = setup.store.raw_get::<Profile>(KIND, SECOND);
 
         assert_eq!(ids(&listing.entries), [FIRST, THIRD], "with {what}");
         assert_eq!(
@@ -557,14 +558,14 @@ fn a_damaged_file_is_reported_and_does_not_hide_the_good_ones() {
 
     // Bytes that are no text at all.
     std::fs::write(&file, [0xff, 0xfe, b'{', 0x00]).unwrap();
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
     assert_eq!(ids(&listing.entries), [FIRST, THIRD]);
     assert_eq!(listing.damaged.len(), 1);
 
     // The whole entry, for comparison: the table above is about its
     // changes, not about the file it starts from.
     std::fs::write(&file, &entire).unwrap();
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
     assert_eq!(ids(&listing.entries), [FIRST, SECOND, THIRD]);
     assert!(listing.damaged.is_empty(), "{:?}", listing.damaged);
 }
@@ -584,12 +585,12 @@ fn a_file_over_one_mebibyte_is_damaged_and_one_at_the_limit_is_read() {
     content.push(b' ');
     std::fs::write(&file, &content).unwrap();
 
-    let got = setup.store.get::<Profile>(KIND, FIRST);
+    let got = setup.store.raw_get::<Profile>(KIND, FIRST);
     assert!(
         matches!(&got, Err(StoreError::Damaged { path, .. }) if *path == file),
         "{got:?}"
     );
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
     assert_eq!(ids(&listing.entries), [SECOND]);
     assert_eq!(listing.damaged.len(), 1, "{:?}", listing.damaged);
     assert_eq!(listing.damaged[0].file, file);
@@ -602,8 +603,8 @@ fn a_directory_in_place_of_an_entry_is_damaged() {
     let file = entry_file(&setup.root, SECOND);
     std::fs::create_dir(&file).unwrap();
 
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
-    let got = setup.store.get::<Profile>(KIND, SECOND);
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
+    let got = setup.store.raw_get::<Profile>(KIND, SECOND);
 
     assert_eq!(ids(&listing.entries), [FIRST]);
     assert_eq!(listing.damaged.len(), 1, "{:?}", listing.damaged);
@@ -624,8 +625,8 @@ fn a_link_in_place_of_an_entry_is_not_followed() {
     let file = entry_file(&setup.root, SECOND);
     std::os::unix::fs::symlink(&outside, &file).unwrap();
 
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
-    let got = setup.store.get::<Profile>(KIND, SECOND);
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
+    let got = setup.store.raw_get::<Profile>(KIND, SECOND);
 
     assert_eq!(ids(&listing.entries), [FIRST]);
     assert_eq!(listing.damaged.len(), 1, "{:?}", listing.damaged);
@@ -651,7 +652,7 @@ fn a_json_file_whose_name_is_no_id_is_damaged() {
         std::fs::write(directory.join(name), &whole).unwrap();
     }
 
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
 
     assert_eq!(ids(&listing.entries), [FIRST]);
     let mut expected: Vec<PathBuf> = names.iter().map(|name| directory.join(name)).collect();
@@ -691,12 +692,12 @@ fn what_an_interrupted_write_left_is_no_entry() {
     std::fs::write(directory.join(SECOND), &whole).unwrap();
     std::fs::create_dir(directory.join("backup")).unwrap();
 
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
 
     assert_eq!(ids(&listing.entries), [FIRST]);
     assert!(listing.damaged.is_empty(), "{:?}", listing.damaged);
-    assert_eq!(setup.store.get::<Profile>(KIND, SECOND).unwrap(), None);
-    assert_eq!(setup.store.get::<Profile>(KIND, THIRD).unwrap(), None);
+    assert_eq!(setup.store.raw_get::<Profile>(KIND, SECOND).unwrap(), None);
+    assert_eq!(setup.store.raw_get::<Profile>(KIND, THIRD).unwrap(), None);
     // The store still writes beside them.
     setup.store.put(KIND, SECOND, &profile("two")).unwrap();
     assert_eq!(stored(&setup.store, SECOND).value, Some(profile("two")));
@@ -758,7 +759,7 @@ fn a_deleted_entry_is_still_listed_but_not_live() {
 
     setup.store.delete(KIND, SECOND).unwrap();
 
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
     assert_eq!(ids(&listing.entries), [FIRST, SECOND, THIRD]);
     assert_eq!(listing.entries[1].deleted, Some(1_000));
     assert_eq!(listing.entries[1].value, None);
@@ -787,7 +788,7 @@ fn putting_after_deleting_revives_the_entry() {
             value: Some(profile("again")),
         }
     );
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
     assert_eq!(listing.live().count(), 1);
 }
 
@@ -798,7 +799,7 @@ fn deleting_what_was_never_there_writes_nothing() {
     let deleted = setup.store.delete(KIND, FIRST).unwrap();
 
     assert!(!deleted);
-    assert_eq!(setup.store.get::<Profile>(KIND, FIRST).unwrap(), None);
+    assert_eq!(setup.store.raw_get::<Profile>(KIND, FIRST).unwrap(), None);
     assert_eq!(tree(&setup.root), ["device"]);
 }
 
@@ -831,7 +832,7 @@ fn deleting_a_damaged_entry_puts_the_mark_in_its_place() {
     let entry = stored(&setup.store, FIRST);
     assert_eq!(entry.deleted, Some(2_000));
     assert_eq!(entry.value, None);
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
     assert!(listing.damaged.is_empty(), "{:?}", listing.damaged);
 }
 
@@ -922,7 +923,7 @@ fn a_kind_of_the_documented_form_is_taken() {
     ] {
         let written = setup.store.put(kind, FIRST, &profile("one"));
         assert!(written.is_ok(), "{kind:?}: {:?}", written.err());
-        let listing = setup.store.list::<Profile>(kind).unwrap();
+        let listing = setup.store.raw_list::<Profile>(kind).unwrap();
         assert_eq!(ids(&listing.entries), [FIRST], "{kind:?}");
     }
 }
@@ -987,7 +988,7 @@ fn a_kind_that_is_no_kind_never_touches_the_disk() {
         );
         assert!(
             matches!(
-                setup.store.get::<Profile>(kind, FIRST),
+                setup.store.raw_get::<Profile>(kind, FIRST),
                 Err(StoreError::InvalidKind)
             ),
             "get with {shown:?}"
@@ -1001,7 +1002,7 @@ fn a_kind_that_is_no_kind_never_touches_the_disk() {
         );
         assert!(
             matches!(
-                setup.store.list::<Profile>(kind),
+                setup.store.raw_list::<Profile>(kind),
                 Err(StoreError::InvalidKind)
             ),
             "list with {shown:?}"
@@ -1053,7 +1054,7 @@ fn an_id_that_is_no_id_never_touches_the_disk() {
         );
         assert!(
             matches!(
-                setup.store.get::<Profile>(KIND, id),
+                setup.store.raw_get::<Profile>(KIND, id),
                 Err(StoreError::InvalidId)
             ),
             "get with {shown:?}"
@@ -1121,8 +1122,8 @@ fn a_value_can_be_read_in_every_form_it_has() {
     let setup = setup();
     setup.store.put(KIND, FIRST, &profile("one")).unwrap();
 
-    let as_json = setup.store.get::<Value>(KIND, FIRST).unwrap().unwrap();
-    let as_numbers = setup.store.get::<BTreeMap<String, u32>>(KIND, FIRST);
+    let as_json = setup.store.raw_get::<Value>(KIND, FIRST).unwrap().unwrap();
+    let as_numbers = setup.store.raw_get::<BTreeMap<String, u32>>(KIND, FIRST);
 
     assert_eq!(
         as_json.value,
@@ -1142,7 +1143,7 @@ fn a_second_store_on_the_same_directory_sees_what_the_first_wrote() {
     let setup = setup();
     let second = Store::open(&setup.root).unwrap();
     assert_eq!(second.device(), setup.store.device());
-    assert!(second.list::<Profile>(KIND).unwrap().entries.is_empty());
+    assert!(second.raw_list::<Profile>(KIND).unwrap().entries.is_empty());
 
     setup.store.put(KIND, FIRST, &profile("one")).unwrap();
     assert_eq!(stored(&second, FIRST).value, Some(profile("one")));
@@ -1151,14 +1152,14 @@ fn a_second_store_on_the_same_directory_sees_what_the_first_wrote() {
     assert_eq!(stored(&setup.store, FIRST).value, Some(profile("two")));
 
     second.delete(KIND, FIRST).unwrap();
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
     assert_eq!(ids(&listing.entries), [FIRST]);
     assert_eq!(listing.live().count(), 0);
 
     // Nothing is remembered: a change made by hand is seen as well.
     std::fs::remove_file(entry_file(&setup.root, FIRST)).unwrap();
-    assert_eq!(setup.store.get::<Profile>(KIND, FIRST).unwrap(), None);
-    assert!(second.list::<Profile>(KIND).unwrap().entries.is_empty());
+    assert_eq!(setup.store.raw_get::<Profile>(KIND, FIRST).unwrap(), None);
+    assert!(second.raw_list::<Profile>(KIND).unwrap().entries.is_empty());
 }
 
 #[test]
@@ -1181,7 +1182,7 @@ fn writers_at_the_same_time_leave_one_whole_entry() {
             for _ in 0..100 {
                 let entry = setup
                     .store
-                    .get::<Profile>(KIND, FIRST)
+                    .raw_get::<Profile>(KIND, FIRST)
                     .expect("a whole entry");
                 assert!(entry.is_some_and(|entry| entry.value.is_some()));
             }
@@ -1193,7 +1194,7 @@ fn writers_at_the_same_time_leave_one_whole_entry() {
         last.name == "writer-0-round-9" || last.name == "writer-1-round-9",
         "{last:?}"
     );
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
     assert!(listing.damaged.is_empty(), "{:?}", listing.damaged);
     let entry = format!("{KIND}/{FIRST}.json");
     assert_eq!(tree(&setup.root), ["device", KIND, entry.as_str()]);
@@ -1236,9 +1237,9 @@ fn no_error_shows_what_is_in_a_file() {
 
         let error = setup
             .store
-            .get::<Profile>(KIND, SECOND)
+            .raw_get::<Profile>(KIND, SECOND)
             .expect_err("the file is damaged");
-        let listing = setup.store.list::<Profile>(KIND).unwrap();
+        let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
 
         let shown = format!("{error} | {error:?}");
         assert!(!shown.contains(SECRET), "{shown}");
@@ -1298,7 +1299,7 @@ fn an_old_deletion_mark_of_this_device_goes_and_everything_else_stays() {
     for stays in [SECOND, THIRD, theirs, ahead, damaged] {
         assert!(entry_file(&setup.root, stays).exists(), "{stays}");
     }
-    let listing = setup.store.list::<Profile>(KIND).unwrap();
+    let listing = setup.store.raw_list::<Profile>(KIND).unwrap();
     assert_eq!(listing.live().count(), 1);
     // Once more there is nothing to do, nor for a kind nobody wrote.
     assert_eq!(setup.store.purge_marks(KIND, AGE).unwrap(), 0);

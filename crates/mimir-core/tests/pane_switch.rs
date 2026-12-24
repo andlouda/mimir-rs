@@ -18,6 +18,7 @@ use mimir_core::access::{
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::seal::{MemorySeals, SealState, Seals, PROFILE_KIND, SESSION_KIND};
+use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::control::{
     Levels, PaneInfo, PaneRights, RefusalCode, ServerMessage, SetInfo, Tool,
@@ -162,7 +163,7 @@ impl Setup {
     /// The live entries of the switches, with their ids.
     fn kept(&self) -> Vec<(String, Value)> {
         self.store
-            .list::<Value>(SWITCH_KIND)
+            .raw_list::<Value>(SWITCH_KIND)
             .unwrap()
             .live()
             .map(|entry| (entry.id.clone(), entry.value.clone().unwrap()))

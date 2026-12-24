@@ -13,16 +13,14 @@
 //! Nothing in here knows a window, so it is tested without one; the store
 //! is handed in.
 
+use mimir_core::open_sessions::is_sound_key;
 // The one rule for a name, the same for a name a client gives.
 pub use mimir_core::pane_name::{accepted, is_refused, normalized, NameRefusal, MAX_NAME_CHARS};
-use mimir_core::store::{Store, StoreError};
+use mimir_core::store::{PlainKind, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
 /// The kind of the entries in the store.
-pub const KIND: &str = "pane_name";
-/// The most characters a session or a profile id read from the disk may
-/// have. Mimir's own are far shorter; anything longer is not one of them.
-const MAX_KEY_CHARS: usize = 256;
+pub const KIND: &str = PlainKind::PANE_NAME.name();
 
 /// The session a name belongs to: its name, and the SSH profile of its
 /// host. `profile` is `None` for a session on this machine.
@@ -53,12 +51,7 @@ impl SessionKey {
     /// profile id that are not empty, not too long and free of characters
     /// a name refuses.
     pub(crate) fn is_sound(&self) -> bool {
-        let sound = |text: &str| {
-            !text.is_empty()
-                && text.chars().count() <= MAX_KEY_CHARS
-                && !text.chars().any(is_refused)
-        };
-        sound(&self.session) && self.profile.as_deref().is_none_or(sound)
+        is_sound_key(self.profile.as_deref(), &self.session)
     }
 }
 
@@ -118,7 +111,7 @@ impl PaneNames {
     /// The live entries that are sound, with their ids and when they were
     /// last changed. A store that cannot be listed has none.
     fn sound_entries(&self) -> Result<Vec<(String, u64, SessionKey, String)>, StoreError> {
-        let listing = self.store.list::<NameValue>(KIND)?;
+        let listing = self.store.list_plain::<NameValue>(PlainKind::PANE_NAME)?;
         Ok(listing
             .live()
             .filter_map(|entry| {
@@ -153,7 +146,7 @@ impl PaneNames {
         }
         let mut same: Vec<(String, u64)> = self
             .store
-            .list::<NameValue>(KIND)?
+            .list_plain::<NameValue>(PlainKind::PANE_NAME)?
             .live()
             .filter(|entry| {
                 entry
@@ -185,7 +178,7 @@ impl PaneNames {
     /// Removes the name of a session: every entry for it gets a deletion
     /// mark. A session without a name is no error.
     pub fn remove(&self, key: &SessionKey) -> Result<(), StoreError> {
-        let listing = self.store.list::<NameValue>(KIND)?;
+        let listing = self.store.list_plain::<NameValue>(PlainKind::PANE_NAME)?;
         for entry in listing.live() {
             if entry
                 .value
@@ -236,7 +229,7 @@ mod tests {
     fn entries(directory: &std::path::Path) -> Vec<mimir_core::store::Entry<serde_json::Value>> {
         Store::open(directory)
             .expect("the store opens")
-            .list::<serde_json::Value>(KIND)
+            .list_plain::<serde_json::Value>(PlainKind::PANE_NAME)
             .expect("the kind can be listed")
             .entries
     }

@@ -2631,7 +2631,7 @@ fn kept_name(
 fn name_entries(directory: &std::path::Path) -> Vec<mimir_core::store::Entry<serde_json::Value>> {
     mimir_core::store::Store::open(directory)
         .expect("the store opens")
-        .list::<serde_json::Value>(mimir_ui::pane_names::KIND)
+        .list_plain::<serde_json::Value>(mimir_core::store::PlainKind::PANE_NAME)
         .expect("the names can be listed")
         .entries
 }

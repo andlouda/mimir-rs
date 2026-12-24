@@ -37,6 +37,7 @@ pub mod last_ways;
 mod lineage;
 pub mod mcp;
 pub mod open_link;
+pub mod open_sessions;
 pub mod other_keys;
 mod pace;
 mod pane;

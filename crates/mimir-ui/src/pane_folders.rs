@@ -21,15 +21,15 @@
 
 use std::collections::HashSet;
 
-use mimir_core::store::{Store, StoreError};
+use mimir_core::store::{PlainKind, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
 use crate::pane_names::{normalized, KeepError, SessionKey};
 
 /// The kind of the entries of the folders.
-pub const FOLDER_KIND: &str = "folder";
+pub const FOLDER_KIND: &str = PlainKind::FOLDER.name();
 /// The kind of the entries that put the pane of a session into a folder.
-pub const MEMBER_KIND: &str = "pane_folder";
+pub const MEMBER_KIND: &str = PlainKind::PANE_FOLDER.name();
 
 /// A folder as the sidebar shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +100,7 @@ impl PaneFolders {
     /// by their ids, so that two windows that wrote the same place at once
     /// still agree.
     pub fn folders(&self) -> Result<Vec<Folder>, StoreError> {
-        let listing = self.store.list::<FolderValue>(FOLDER_KIND)?;
+        let listing = self.store.list_plain::<FolderValue>(PlainKind::FOLDER)?;
         let mut sound: Vec<(u64, Folder)> = listing
             .live()
             .filter_map(|entry| {
@@ -122,7 +122,7 @@ impl PaneFolders {
 
     /// The place a new folder gets: after every other one.
     fn next_position(&self) -> Result<u64, StoreError> {
-        let listing = self.store.list::<FolderValue>(FOLDER_KIND)?;
+        let listing = self.store.list_plain::<FolderValue>(PlainKind::FOLDER)?;
         Ok(listing
             .live()
             .filter_map(|entry| entry.value.as_ref().map(|value| value.position))
@@ -164,7 +164,7 @@ impl PaneFolders {
         if !is_folder_id(id) || !is_sound_name(name) {
             return Err(KeepError::Refused);
         }
-        let Some(entry) = self.store.get::<FolderValue>(FOLDER_KIND, id)? else {
+        let Some(entry) = self.store.get_plain::<FolderValue>(PlainKind::FOLDER, id)? else {
             return Err(KeepError::Refused);
         };
         let Some(old) = entry.value else {
@@ -183,7 +183,7 @@ impl PaneFolders {
     /// it. A folder that is not named keeps the place it had, and one that
     /// is named but not there is not made.
     pub fn reorder(&self, ids: &[String]) -> Result<(), StoreError> {
-        let listing = self.store.list::<FolderValue>(FOLDER_KIND)?;
+        let listing = self.store.list_plain::<FolderValue>(PlainKind::FOLDER)?;
         for (position, id) in ids.iter().enumerate() {
             let position = u64::try_from(position).unwrap_or(u64::MAX);
             let entry = listing
@@ -210,7 +210,9 @@ impl PaneFolders {
         if !is_folder_id(id) {
             return Ok(());
         }
-        let members = self.store.list::<MemberValue>(MEMBER_KIND)?;
+        let members = self
+            .store
+            .list_plain::<MemberValue>(PlainKind::PANE_FOLDER)?;
         for entry in members.live() {
             if entry.value.as_ref().is_some_and(|value| value.folder == id) {
                 self.store.delete(MEMBER_KIND, &entry.id)?;
@@ -224,7 +226,9 @@ impl PaneFolders {
     /// the key and the folder pass the rules. Whether the folder is there
     /// is not looked at here.
     fn sound_members(&self) -> Result<Vec<(String, u64, SessionKey, String)>, StoreError> {
-        let listing = self.store.list::<MemberValue>(MEMBER_KIND)?;
+        let listing = self
+            .store
+            .list_plain::<MemberValue>(PlainKind::PANE_FOLDER)?;
         Ok(listing
             .live()
             .filter_map(|entry| {
@@ -268,7 +272,9 @@ impl PaneFolders {
         if !there {
             return Err(KeepError::Refused);
         }
-        let listing = self.store.list::<MemberValue>(MEMBER_KIND)?;
+        let listing = self
+            .store
+            .list_plain::<MemberValue>(PlainKind::PANE_FOLDER)?;
         let mut same: Vec<(String, u64)> = listing
             .live()
             .filter(|entry| {
@@ -301,7 +307,9 @@ impl PaneFolders {
     /// Takes the pane of a session out of its folder: every entry for it
     /// gets a deletion mark. A session in no folder is no error.
     pub fn remove_member(&self, key: &SessionKey) -> Result<(), StoreError> {
-        let listing = self.store.list::<MemberValue>(MEMBER_KIND)?;
+        let listing = self
+            .store
+            .list_plain::<MemberValue>(PlainKind::PANE_FOLDER)?;
         for entry in listing.live() {
             if entry
                 .value
@@ -350,11 +358,11 @@ mod tests {
 
     fn entries(
         directory: &std::path::Path,
-        kind: &str,
+        kind: PlainKind,
     ) -> Vec<mimir_core::store::Entry<serde_json::Value>> {
         Store::open(directory)
             .expect("the store opens")
-            .list::<serde_json::Value>(kind)
+            .list_plain::<serde_json::Value>(kind)
             .expect("the kind can be listed")
             .entries
     }
@@ -391,7 +399,7 @@ mod tests {
         );
         // Every folder is an entry of its own, with its id as the name of
         // its file.
-        let all = entries(directory.path(), FOLDER_KIND);
+        let all = entries(directory.path(), PlainKind::FOLDER);
         assert_eq!(all.len(), 3);
         assert_eq!(all[0].value.as_ref().unwrap().as_object().unwrap().len(), 2);
     }
@@ -407,7 +415,7 @@ mod tests {
                 "{name:?}"
             );
         }
-        assert!(entries(directory.path(), FOLDER_KIND).is_empty());
+        assert!(entries(directory.path(), PlainKind::FOLDER).is_empty());
         let folder = kept.create("a").expect("made");
         assert!(matches!(
             kept.rename(&folder.id, ""),
@@ -435,12 +443,12 @@ mod tests {
         assert_eq!(kept.member(&here).as_deref(), Some(first.id.as_str()));
         kept.put_member(&here, &second.id).expect("moved");
         assert_eq!(kept.member(&here).as_deref(), Some(second.id.as_str()));
-        assert_eq!(entries(directory.path(), MEMBER_KIND).len(), 2);
+        assert_eq!(entries(directory.path(), PlainKind::PANE_FOLDER).len(), 2);
 
         kept.remove_member(&here).expect("taken out");
         assert_eq!(kept.member(&here), None);
         assert_eq!(kept.member(&there).as_deref(), Some(first.id.as_str()));
-        let marks = entries(directory.path(), MEMBER_KIND)
+        let marks = entries(directory.path(), PlainKind::PANE_FOLDER)
             .into_iter()
             .filter(|entry| entry.deleted.is_some())
             .count();
@@ -469,11 +477,11 @@ mod tests {
         assert_eq!(names(&kept), ["stays"]);
         assert_eq!(kept.member(&one), None);
         assert_eq!(kept.member(&two).as_deref(), Some(stays.id.as_str()));
-        let folder_marks = entries(directory.path(), FOLDER_KIND)
+        let folder_marks = entries(directory.path(), PlainKind::FOLDER)
             .into_iter()
             .filter(|entry| entry.deleted.is_some())
             .count();
-        let member_marks = entries(directory.path(), MEMBER_KIND)
+        let member_marks = entries(directory.path(), PlainKind::PANE_FOLDER)
             .into_iter()
             .filter(|entry| entry.deleted.is_some())
             .count();

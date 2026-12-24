@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_ui::session_list::TakeOver;
 use mimir_ui::settings_entries::{take_over, SettingsEntries, KEYS, KIND};
@@ -44,7 +45,7 @@ fn store(places: &Places) -> Arc<Store> {
 
 /// Every live entry of the settings: key, value, id and time.
 fn entries(store: &Store) -> Vec<(String, Value, String, u64)> {
-    let listing = store.list::<Value>(KIND).expect("listed");
+    let listing = store.raw_list::<Value>(KIND).expect("listed");
     assert!(listing.damaged.is_empty(), "{:?}", listing.damaged);
     let mut found: Vec<_> = listing
         .live()
