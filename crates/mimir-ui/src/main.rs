@@ -176,7 +176,10 @@ fn main() -> ExitCode {
         paths.record.clone(),
     ];
     drop(only_run.sweep(own.into_iter().flatten().collect()));
-    let settings_file = paths.settings.clone();
+    // Not while the data directory does not open: such a run has the
+    // defaults and writes no setting anywhere.
+    let settings_file =
+        mimir_ui::data_notice::settings_file_of_before(&place, paths.settings.clone());
     // The settings are entries. The settings file of before is taken over
     // once; while that fails, this run reads and writes the file as before
     // and the next start tries again.
@@ -215,7 +218,7 @@ fn main() -> ExitCode {
     }
     // A file that is refused here is never written by this run: what the
     // user had in it would be lost.
-    let mut settings_refused = false;
+    let mut settings_refused = place.unusable().is_some();
     let settings = match &kept_settings {
         Some(entries) => {
             // Every setting gets a file of its own to be changed by hand. A

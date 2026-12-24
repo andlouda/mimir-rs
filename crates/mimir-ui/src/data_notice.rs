@@ -51,3 +51,20 @@ pub fn record_not_followed(status: &mimir_proto::RecordStatus) -> Option<String>
         .into_owned(),
     )
 }
+
+/// The settings file of before as this run may read and write it: not at
+/// all while the data directory does not open (finding SO-15 of the review
+/// of 25 December 2026). The settings are entries in that directory; a
+/// file such a run wrote would be taken over above them at the next start,
+/// and anybody of the user's can put one there. The run has the defaults
+/// and keeps no setting.
+pub fn settings_file_of_before(
+    place: &mimir_core::data_place::DataPlace,
+    file: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    match place {
+        mimir_core::data_place::DataPlace::Unusable(_) => None,
+        mimir_core::data_place::DataPlace::Open(_)
+        | mimir_core::data_place::DataPlace::NoPlace(_) => file,
+    }
+}

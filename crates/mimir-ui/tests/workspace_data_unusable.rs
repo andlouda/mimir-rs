@@ -98,28 +98,33 @@ fn without_a_kept_list_no_session_is_isolated_for_lack_of_a_name(cx: &mut TestAp
     assert!(layout_of(&mut setup).isolated.is_empty());
 }
 
-/// Fails where `Workspace::notice` does not fall back to the standing
-/// notice, or where `dismiss_notice` takes it away.
+/// Finding SO-16 of the review of 25 December 2026: the standing notice
+/// was the last in line, and any failure, notice or note hid it. Fails
+/// where it has no bar of its own (`standing_bar` in `render`), and where
+/// `dismiss_notice` or another notice takes it away.
 #[gpui::test]
-fn the_notice_stands_whenever_nothing_newer_is_said_and_is_not_clicked_away(
-    cx: &mut TestAppContext,
-) {
+fn the_standing_notice_has_a_bar_of_its_own_and_is_not_clicked_away(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     setup.workspace.update(setup.cx, |workspace, cx| {
         assert_eq!(workspace.standing_notice(), None);
         workspace.stand_on_unusable_data(SAID.to_owned(), cx);
-        assert_eq!(workspace.notice(), Some(SAID));
-        assert!(workspace.notice_is_failure());
-        // Something newer is read first, and clicked away.
+        // Something else is said beside it, and clicked away alone.
         workspace.show_notice("newer".to_owned(), cx);
         assert_eq!(workspace.notice(), Some("newer"));
+        assert_eq!(workspace.standing_notice(), Some(SAID));
         workspace.dismiss_notice(cx);
-        assert_eq!(workspace.notice(), Some(SAID));
-        // The standing one is not.
         workspace.dismiss_notice(cx);
-        assert_eq!(workspace.notice(), Some(SAID));
+        assert_eq!(workspace.notice(), None);
         assert_eq!(workspace.standing_notice(), Some(SAID));
     });
+    setup.cx.run_until_parked();
+    // Both bars are in the window at once.
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.show_notice("newer".to_owned(), cx);
+    });
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("standing-notice").is_some());
+    assert!(setup.cx.debug_bounds("notice").is_some());
 }
 
 /// Finding SO-3: an environment that names no home gave the program "no
@@ -168,4 +173,27 @@ fn a_stored_record_level_that_is_not_followed_is_said_at_the_start() {
     let actions = mimir_ui::text("hooks.record_actions", "en");
     assert!(said.contains(&off) && said.contains(&actions), "{said}");
     assert!(!said.starts_with("notice."));
+}
+
+/// Finding SO-15: a run on an unusable data directory still read and wrote
+/// the settings file of before, which the next start takes over above the
+/// entries. Fails where `settings_file_of_before` hands the file to such a
+/// run.
+#[test]
+fn an_unusable_run_has_no_settings_file_of_before() {
+    use mimir_core::data_place::DataPlace;
+    use std::path::PathBuf;
+
+    let file = Some(PathBuf::from("/home/u/.config/mimir-rs/settings.json"));
+    let unusable = DataPlace::of_program(None);
+    assert_eq!(
+        mimir_ui::data_notice::settings_file_of_before(&unusable, file.clone()),
+        None
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let open = DataPlace::of_program(Some(directory.path()));
+    assert_eq!(
+        mimir_ui::data_notice::settings_file_of_before(&open, file.clone()),
+        file
+    );
 }
