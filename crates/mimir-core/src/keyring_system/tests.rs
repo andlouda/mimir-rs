@@ -32,3 +32,42 @@ fn a_thread_that_died_is_a_refusal_and_not_a_slow_keyring() {
         Err(KeyringError::Slow)
     ));
 }
+
+/// Finding KR-L1: what an error reply means follows from its name, whatever
+/// shape zbus gives it.
+///
+/// Would fail if: `kind_of_name` lost one of the names, or took a keyring
+/// that died in the middle of a call (`NoReply`) for a slow one.
+#[test]
+fn an_error_reply_is_judged_by_its_name() {
+    let bus = |word: &str| client::kind_of_name(&format!("org.freedesktop.DBus.Error.{word}"));
+    for word in [
+        "ServiceUnknown",
+        "NameHasNoOwner",
+        "NoReply",
+        "Spawn.ServiceNotFound",
+        "Spawn.ChildExited",
+    ] {
+        assert_eq!(bus(word), KeyringError::Missing, "{word}");
+    }
+    assert_eq!(bus("TimedOut"), KeyringError::Slow);
+    assert_eq!(bus("AccessDenied"), KeyringError::Refused);
+    assert_eq!(bus("UnknownObject"), KeyringError::Refused);
+    assert_eq!(
+        client::kind_of_name("org.freedesktop.Secret.Error.IsLocked"),
+        KeyringError::Locked
+    );
+    assert_eq!(
+        client::kind_of_name("org.example.ServiceUnknown"),
+        KeyringError::Refused
+    );
+    assert!(client::is_gone_name(
+        "org.freedesktop.DBus.Error.UnknownObject"
+    ));
+    assert!(client::is_gone_name(
+        "org.freedesktop.Secret.Error.NoSuchObject"
+    ));
+    assert!(!client::is_gone_name(
+        "org.freedesktop.DBus.Error.AccessDenied"
+    ));
+}
