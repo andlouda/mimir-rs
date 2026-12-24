@@ -36,6 +36,8 @@ struct Files {
     slow: Duration,
     /// Whether reading finds the connection gone.
     reads_fail: bool,
+    /// How long the host takes to say whether a directory is there.
+    directory_slow: Duration,
     listings: AtomicUsize,
     /// Every reading that was asked for: the place and how much.
     reads: Mutex<Vec<(String, u64)>>,
@@ -50,6 +52,7 @@ impl Files {
             gone: Vec::new(),
             slow: Duration::ZERO,
             reads_fail: false,
+            directory_slow: Duration::ZERO,
             listings: AtomicUsize::new(0),
             reads: Mutex::new(Vec::new()),
         }
@@ -97,7 +100,10 @@ impl Host for Files {
     }
 
     fn is_directory<'a>(&'a self, path: &'a str) -> Answer<'a, Option<bool>> {
-        Box::pin(async move { Some(!self.gone.iter().any(|gone| gone == path)) })
+        Box::pin(async move {
+            tokio::time::sleep(self.directory_slow).await;
+            Some(!self.gone.iter().any(|gone| gone == path))
+        })
     }
 
     fn list_files_one_below<'a>(
@@ -447,8 +453,9 @@ async fn a_session_that_a_pane_shows_is_listed_with_that_pane() {
 }
 
 // Fails if `resume_line` in `past_sessions.rs` builds the line from
-// anything but the directory the file names and the id, or reads less or
-// more of the file than `RESUME_END_BYTES`.
+// anything but the directory the file names and the id, or reads another
+// end of the file first than the list did (`SUMMARY_END_BYTES`; finding
+// RS-9: what is typed is what the row showed).
 #[tokio::test]
 async fn the_line_changes_into_the_directory_of_the_session_and_resumes_it() {
     let host =
@@ -464,7 +471,7 @@ async fn the_line_changes_into_the_directory_of_the_session_and_resumes_it() {
         host.reads(),
         [(
             format!(".claude/projects/{PROJECT}/{ID}.jsonl"),
-            RESUME_END_BYTES
+            SUMMARY_END_BYTES
         )]
     );
 }
@@ -599,4 +606,53 @@ async fn a_host_that_cannot_be_asked_right_now_may_be_asked_again() {
     let line = resume_line(&slow, PROJECT, ID).await;
     assert!(matches!(line, Err(NoLine::NotYet(_))), "{line:?}");
     assert!(began.elapsed() <= RESUME_PATIENCE + Duration::from_secs(1));
+}
+
+// Fails if `resume_line` reads the long end of the file although the short
+// one names the directory (drop `directory.is_none()`), so that a
+// directory further up could be typed in the place of the one shown; or
+// if it never reads more where the short end names none (finding RS-9).
+#[tokio::test]
+async fn more_of_a_file_is_read_only_where_the_end_the_list_read_names_no_directory() {
+    let place = format!(".claude/projects/{PROJECT}/{ID}.jsonl");
+    // The directory stands at the start, and after it more than the list
+    // reads of lines that name none.
+    let filler = "{\"type\":\"assistant\"}\n".repeat(20_000);
+    assert!(filler.len() as u64 > SUMMARY_END_BYTES);
+    let long = session_in("/home/u/proj", "hello") + &filler;
+    let host = Files::new().with(PROJECT, &file_name(ID), 5, &long);
+
+    let line = resume_line(&host, PROJECT, ID).await;
+
+    assert_eq!(line, Ok(format!("cd '/home/u/proj' && claude --resume {ID}")));
+    assert_eq!(
+        host.reads(),
+        [(place.clone(), SUMMARY_END_BYTES), (place.clone(), RESUME_END_BYTES)]
+    );
+
+    // The end names one directory of the project and the start another
+    // one of the same project name: the one of the end is typed, as the
+    // row showed it, and nothing more is read.
+    let two = session_in("/home/u.proj", "old") + &filler + &session_in("/home/u/proj", "new");
+    let host = Files::new().with(PROJECT, &file_name(ID), 5, &two);
+    let line = resume_line(&host, PROJECT, ID).await;
+    assert_eq!(line, Ok(format!("cd '/home/u/proj' && claude --resume {ID}")));
+    assert_eq!(host.reads(), [(place, SUMMARY_END_BYTES)]);
+}
+
+// Fails if `resume_line` asks whether the directory is there without
+// `timeout(DIRECTORY_PATIENCE, ..)`: a directory on a mount that does not
+// answer would hold the line up, try after try (finding RS-11).
+#[tokio::test(start_paused = true)]
+async fn a_host_that_is_slow_to_say_whether_the_directory_is_there_holds_nothing_up() {
+    let mut host =
+        Files::new().with(PROJECT, &file_name(ID), 5, &session_in("/home/u/proj", "x"));
+    host.directory_slow = Duration::from_secs(3600);
+    let began = Instant::now();
+
+    let line = resume_line(&host, PROJECT, ID).await;
+
+    // It could not tell in time: the line is typed, and the shell says it.
+    assert_eq!(line, Ok(format!("cd '/home/u/proj' && claude --resume {ID}")));
+    assert!(began.elapsed() <= DIRECTORY_PATIENCE + Duration::from_secs(1));
 }

@@ -55,9 +55,14 @@ pub(crate) const LISTING_PATIENCE: Duration = Duration::from_secs(30);
 /// is resumed in, at the moment it is resumed: as much as the agent panel
 /// reads of a session.
 pub(crate) const RESUME_END_BYTES: u64 = crate::agent::SESSION_END_BYTES;
-/// How long a host gets to hand over that end, and to say whether the
-/// directory is there.
+/// How long a host gets to hand over that end.
 pub(crate) const RESUME_PATIENCE: Duration = Duration::from_secs(20);
+/// How long a host gets to say whether the directory of a session is
+/// still there. The path comes out of a session file; on a mount that
+/// does not answer, looking at it would hold everything up (finding RS-11
+/// of the review of the earlier sessions). No answer in time is "cannot
+/// tell", and the shell says it at the `cd`.
+pub(crate) const DIRECTORY_PATIENCE: Duration = Duration::from_secs(2);
 
 /// The session a pane shows right now: the file its agent writes into.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,25 +243,31 @@ pub(crate) async fn resume_line(
     let Some(file) = file_of(project, session) else {
         return Err(NoLine::Never("this names no session of an agent"));
     };
+    // First the very end the list read, so that the directory typed is the
+    // one the row showed as long as the file is what it was (finding
+    // RS-9); more of the file only where that end names none and the file
+    // is longer.
     let asked = async {
-        let Some(end) = host.read_file_end(&file, RESUME_END_BYTES).await? else {
+        let Some(end) = host.read_file_end(&file, SUMMARY_END_BYTES).await? else {
             return Ok(None);
         };
-        let Some(directory) = resume_directory(&end, project) else {
-            return Ok(Some(Err(NoLine::Never(
-                "the session names no directory that Mimir starts it in",
-            ))));
-        };
-        // A host that cannot tell is not asked twice: the shell will say.
-        if host.is_directory(&directory).await == Some(false) {
-            return Ok(Some(Err(NoLine::Never(
-                "the directory of the session is not there any more",
-            ))));
+        let mut directory = resume_directory(&end, project);
+        let whole = (end.len() as u64) < SUMMARY_END_BYTES;
+        if directory.is_none() && !whole {
+            let Some(more) = host.read_file_end(&file, RESUME_END_BYTES).await? else {
+                return Ok(None);
+            };
+            directory = resume_directory(&more, project);
         }
-        Ok::<_, HostError>(Some(Ok(directory)))
+        Ok::<_, HostError>(Some(directory))
     };
     let directory = match timeout(RESUME_PATIENCE, asked).await {
-        Ok(Ok(Some(found))) => found?,
+        Ok(Ok(Some(Some(directory)))) => directory,
+        Ok(Ok(Some(None))) => {
+            return Err(NoLine::Never(
+                "the session names no directory that Mimir starts it in",
+            ))
+        }
         Ok(Ok(None)) => return Err(NO_SESSION),
         Ok(Err(HostError::NotSupported(_))) => {
             return Err(NoLine::Never("this host lets no files be read"))
@@ -264,6 +275,14 @@ pub(crate) async fn resume_line(
         Ok(Err(_)) => return Err(NoLine::NotYet("the host could not be asked for the session")),
         Err(_) => return Err(NoLine::NotYet("the host did not hand over the session in time")),
     };
+    // A host that cannot tell, or does not in time, is not asked twice:
+    // the shell will say.
+    let there = timeout(DIRECTORY_PATIENCE, host.is_directory(&directory)).await;
+    if matches!(there, Ok(Some(false))) {
+        return Err(NoLine::Never(
+            "the directory of the session is not there any more",
+        ));
+    }
     let Ok(word) = quoted(&directory) else {
         return Err(NoLine::Never(
             "the session names no directory that Mimir starts it in",

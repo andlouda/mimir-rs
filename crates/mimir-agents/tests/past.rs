@@ -87,8 +87,10 @@ fn only_a_name_in_the_form_of_a_session_gives_an_id() {
 }
 
 // Fails if `is_resumable_directory` in `src/past.rs` stops asking for an
-// absolute path, for the length, or for `is_hidden` (which names the
-// control characters too).
+// absolute path, for the length, or for `misleads` (which names the
+// control and the hidden characters too; with `is_hidden` in its place the
+// blanks and the letters from right to left below would pass: finding
+// RS-9).
 #[test]
 fn a_directory_is_resumable_only_as_an_absolute_path_of_clean_text() {
     assert!(is_resumable_directory("/home/u/proj"));
@@ -112,6 +114,13 @@ fn a_directory_is_resumable_only_as_an_absolute_path_of_clean_text() {
     assert!(!is_resumable_directory("/home/u/\u{202e}jorp"));
     assert!(!is_resumable_directory("/home/u/\u{200b}proj"));
     assert!(!is_resumable_directory("/home/u/\u{2028}proj"));
+    // What looks like a plain blank and is another character to a shell,
+    // and letters written from right to left, which show the path in
+    // another order than it is typed.
+    assert!(!is_resumable_directory("/home/u/my\u{a0}proj"));
+    assert!(!is_resumable_directory("/home/u/my\u{3000}proj"));
+    assert!(!is_resumable_directory("/home/u/\u{5e9}\u{5dc}\u{5d5}\u{5dd}"));
+    assert!(!is_resumable_directory("/home/u/\u{645}\u{634}\u{631}\u{648}\u{639}"));
 
     let longest = format!("/{}", "a".repeat(MAX_RESUME_DIRECTORY_BYTES - 1));
     assert!(is_resumable_directory(&longest));

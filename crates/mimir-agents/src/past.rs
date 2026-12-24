@@ -26,7 +26,7 @@
 //! followed. The Go version read the title, the first prompt and the cost
 //! of a session too (`agentsvc/offline.go`); none of that is here yet.
 
-use mimir_proto::hidden::is_hidden;
+use mimir_proto::hidden::misleads;
 use mimir_proto::{is_agent_session_id, MAX_PAST_PROMPT_CHARS};
 use serde::Deserialize;
 use serde_json::Value;
@@ -71,15 +71,18 @@ pub fn session_file_name(id: &str) -> Option<String> {
 }
 
 /// Whether a directory is one a session is resumed in: an absolute path of
-/// at most [`MAX_RESUME_DIRECTORY_BYTES`] bytes without a control
-/// character (a line break typed into a shell is Enter) and without a
-/// character that hides or turns the writing around
-/// ([`mimir_proto::hidden::is_hidden`]): the user reads the line before
-/// sending it, and it has to be what it looks like.
+/// at most [`MAX_RESUME_DIRECTORY_BYTES`] bytes without a character that
+/// misleads whoever reads it ([`mimir_proto::hidden::misleads`]): no
+/// control character (a line break typed into a shell is Enter), none
+/// that hides or turns the writing around, no blank that is not the plain
+/// one, no letter written from right to left. The user reads the line
+/// before sending it, and it has to be what it looks like (finding RS-9
+/// of the review of the earlier sessions). A directory with such a name
+/// is not resumed by Mimir; the user types that line themselves.
 pub fn is_resumable_directory(directory: &str) -> bool {
     directory.starts_with('/')
         && directory.len() <= MAX_RESUME_DIRECTORY_BYTES
-        && !directory.chars().any(is_hidden)
+        && !directory.chars().any(misleads)
 }
 
 /// The one field of a line that names where the session ran. A field may
