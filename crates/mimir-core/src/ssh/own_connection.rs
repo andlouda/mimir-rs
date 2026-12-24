@@ -15,6 +15,17 @@
 //!   says which process began to listen on it (`SO_PEERCRED`): it has to be
 //!   the `ssh` Mimir started. The master that goes into the background is a
 //!   copy of that `ssh` and answers on the socket it opened.
+//! - **Made for this login.** A number is not a process: the kernel goes on
+//!   naming the number of whoever began to listen after that process is
+//!   gone, and numbers come round again. A socket made long before, by a
+//!   process that had the number the `ssh` of the login has now, can be
+//!   linked to the path of the login (`link(2)`) once that path is known
+//!   (review of the patch, S1). So the name the listener was *bound* with
+//!   counts too ([`bound_for`]): OpenSSH binds at the path of the login, a
+//!   dot and 16 random letters and digits, and links that to the path. A
+//!   socket keeps the name it was bound with and cannot be bound again, and
+//!   the path of a login has an end nobody knew before its `ssh` ran: what
+//!   was made earlier cannot have that name.
 //! - **The same one, every time.** No call is given the path of the socket.
 //!   It gets a path that leads to the file that was opened then
 //!   ([`OwnConnection::way`]): `/proc/<holder>/fd/1`, where the holder is a
@@ -54,6 +65,25 @@ pub(super) const NO_CONNECTION: &str = "none";
 /// How often the path of a login is looked at while its `ssh` runs: often
 /// enough to see the socket while the `ssh` that opened it is still there.
 const LOOK_EVERY: Duration = Duration::from_millis(50);
+
+/// How many random characters OpenSSH puts behind the path of a socket and
+/// a dot for the name it binds its listener with, before it links that to
+/// the path (`mux.c`, `muxserver_listen`: letters and digits). Seen with
+/// OpenSSH 9.2; a version that names it otherwise proves nothing here, and
+/// its logins end as not provable.
+const BOUND_END: usize = 16;
+
+/// Whether a listener bound with the name `bound` is one OpenSSH makes for a
+/// login whose socket is to stand at `path`: exactly the path, a dot and
+/// [`BOUND_END`] letters or digits.
+fn bound_for(path: &Path, bound: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let (path, bound) = (path.as_os_str().as_bytes(), bound.as_os_str().as_bytes());
+    bound
+        .strip_prefix(path)
+        .and_then(|rest| rest.strip_prefix(b"."))
+        .is_some_and(|end| end.len() == BOUND_END && end.iter().all(u8::is_ascii_alphanumeric))
+}
 
 /// How a login ends whose connection is not Mimir's: as `ssh` ends when it
 /// failed itself.
@@ -210,6 +240,16 @@ async fn look(path: &Path, maker: Option<u32>) -> Found {
             && peer.pid().and_then(|pid| u32::try_from(pid).ok()) == maker
     });
     if !ours {
+        return Found::Foreign;
+    }
+    // The name the listener was bound with, as the kernel says it for the
+    // socket that was reached: not the name it was reached by.
+    let made_for_this_login = master
+        .peer_addr()
+        .ok()
+        .and_then(|bound| bound.as_pathname().map(|bound| bound_for(path, bound)))
+        .unwrap_or(false);
+    if !made_for_this_login {
         return Found::Foreign;
     }
     Found::Own(OwnConnection {

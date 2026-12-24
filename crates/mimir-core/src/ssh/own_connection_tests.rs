@@ -8,6 +8,18 @@ fn me() -> Option<u32> {
     Some(std::process::id())
 }
 
+/// A listener as OpenSSH makes the one of a master: bound at the path, a dot
+/// and 16 random characters, linked to the path, and the first name taken
+/// away (`mux.c`).
+fn master_at(path: &Path) -> UnixListener {
+    let mut bound = path.as_os_str().to_owned();
+    bound.push(".Ab3dEf6hIj9lMn2p");
+    let listener = UnixListener::bind(&bound).unwrap();
+    std::fs::hard_link(&bound, path).unwrap();
+    std::fs::remove_file(&bound).unwrap();
+    listener
+}
+
 fn login(name: &str, path: &Path, ssh: Option<u32>) -> Login {
     Login {
         name: name.to_owned(),
@@ -45,7 +57,7 @@ async fn a_socket_counts_only_if_the_ssh_of_the_login_listens_on_it() {
     let path = place.path().join("s");
     assert!(matches!(look(&path, me()).await, Found::Nothing));
 
-    let _listener = UnixListener::bind(&path).unwrap();
+    let _listener = master_at(&path);
     assert!(matches!(look(&path, me()).await, Found::Own(_)));
     // Another process than the one Mimir started, or one nobody knows.
     let other = std::process::id() + 1;
@@ -64,13 +76,87 @@ async fn a_socket_counts_only_if_the_ssh_of_the_login_listens_on_it() {
     assert!(matches!(look(&left, me()).await, Found::Foreign));
 }
 
+/// Review of the patch, S1: the kernel names the number of the process that
+/// began to listen, also long after that process is gone. A listener made
+/// earlier under the number the `ssh` of a login has now, and linked to the
+/// path of that login once it is known, passed for the socket of the login.
+/// Here this process is both: the one that listened and the "ssh".
+///
+/// Fails where `look` does not ask with which name the listener was bound
+/// (`bound_for`): every case here has the right process number and user.
+#[tokio::test]
+async fn a_listener_made_before_the_login_and_linked_to_its_path_is_anothers() {
+    let place = tempfile::tempdir().unwrap();
+    let path = place.path().join("s");
+
+    // Made somewhere else, linked into place.
+    let elsewhere = place.path().join("made-earlier");
+    let _old = UnixListener::bind(&elsewhere).unwrap();
+    std::fs::hard_link(&elsewhere, &path).unwrap();
+    assert!(matches!(look(&path, me()).await, Found::Foreign));
+    std::fs::remove_file(&path).unwrap();
+
+    // Bound at the path itself: `ssh` never does that.
+    let _direct = UnixListener::bind(&path).unwrap();
+    assert!(matches!(look(&path, me()).await, Found::Foreign));
+    std::fs::remove_file(&path).unwrap();
+
+    // Names that are nearly the one of this login.
+    for (number, end) in [
+        ".Ab3dEf6hIj9lMn2",   // one short
+        ".Ab3dEf6hIj9lMn2pq", // one long
+        ".Ab3dEf6hIj9lMn2-",  // not a letter or digit
+        "-Ab3dEf6hIj9lMn2p",  // no dot
+        "x.Ab3dEf6hIj9lMn2p", // the socket of another login
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut bound = path.as_os_str().to_owned();
+        bound.push(end);
+        let _near = UnixListener::bind(&bound).unwrap();
+        std::fs::hard_link(&bound, &path).unwrap();
+        assert!(
+            matches!(look(&path, me()).await, Found::Foreign),
+            "{number}: {end}"
+        );
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    // The one this login's `ssh` makes.
+    let _master = master_at(&path);
+    assert!(matches!(look(&path, me()).await, Found::Own(_)));
+}
+
+#[test]
+fn only_the_name_openssh_binds_for_a_login_counts() {
+    let path = Path::new("/run/user/1000/mimir-rs/ssh/0123456789abcd00deadbeef");
+    let with = |end: &str| {
+        let mut bound = path.as_os_str().to_owned();
+        bound.push(end);
+        bound_for(path, Path::new(&bound))
+    };
+    assert!(with(".0123456789abcdEF"));
+    assert!(with(".zzzzzzzzzzzzzzzz"));
+    assert!(!with(""));
+    assert!(!with("."));
+    assert!(!with(".0123456789abcdE"));
+    assert!(!with(".0123456789abcdEFG"));
+    assert!(!with(".0123456789abcd/F"));
+    assert!(!with(".0123456789abcd\u{e4}"));
+    assert!(!with("/0123456789abcdEF"));
+    // Never a name that only ends like it.
+    assert!(!bound_for(path, Path::new("/tmp/x.0123456789abcdEF")));
+    assert!(!bound_for(path, Path::new("s.0123456789abcdEF")));
+}
+
 /// Finding R11: whoever exchanges the socket at its path is never reached.
 /// Fails where `way` gives the path of the socket.
 #[tokio::test]
 async fn the_way_leads_to_the_socket_that_was_proved_whatever_stands_at_its_path() {
     let place = tempfile::tempdir().unwrap();
     let path = place.path().join("s");
-    let master = UnixListener::bind(&path).unwrap();
+    let master = master_at(&path);
     let own = proved(&path).await;
     assert!(own.at_its_path());
     drain(&master);
@@ -128,7 +214,7 @@ async fn a_login_whose_socket_is_its_own_is_kept_until_it_is_forgotten() {
         Some(PtyEvent::Output(b"a question".to_vec()))
     );
     assert!(of(name, 0).is_none());
-    let _master = UnixListener::bind(&path).unwrap();
+    let _master = master_at(&path);
     says.send(PtyEvent::Exited(Exit::Code(0))).await.unwrap();
     assert_eq!(heard.recv().await, Some(PtyEvent::Exited(Exit::Code(0))));
     assert_eq!(heard.recv().await, None);
