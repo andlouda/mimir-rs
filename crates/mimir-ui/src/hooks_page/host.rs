@@ -149,6 +149,11 @@ pub fn host_state_text_for(
 /// on, on but not reaching Mimir (and why, and that Claude Code asks for
 /// every checked call meanwhile), or off.
 pub fn host_checking_text(checking: &HostChecking) -> (&'static str, String) {
+    // Switched on and reachable, but the host has no checking entry:
+    // nothing checks there (finding S4).
+    if let Some(said) = super::check_entry::not_set_up_text(checking) {
+        return said;
+    }
     match checking.state {
         CheckState::On => (ON_MARK, t!("hooks.host_checking_on").into_owned()),
         CheckState::Off => (MISSING_MARK, t!("hooks.host_checking_off").into_owned()),
@@ -596,16 +601,28 @@ impl HooksPage {
                     marked(mark, state).debug_selector(move || selector),
                 ),
             );
+            // What stands on the host against what the profile says: the
+            // rows below are the profile's wish until this row says that
+            // the host has it (finding S4).
+            let (mark, state) = super::check_entry::entry_text(checking.entry);
+            let selector = name("entry");
+            stops.push(
+                blocks,
+                false,
+                value_row(
+                    t!("hooks.entry").into_owned(),
+                    marked(mark, state).debug_selector(move || selector),
+                ),
+            );
             // What the hook does at all.
             let selector = name("mode");
+            let mode = super::check_entry::as_wish(checking.entry, mode_text(checking.mode));
             stops.push(
                 blocks,
                 false,
                 value_row(
                     t!("hooks.mode").into_owned(),
-                    div()
-                        .child(mode_text(checking.mode))
-                        .debug_selector(move || selector),
+                    div().child(mode).debug_selector(move || selector),
                 ),
             );
             // What the hook does while Mimir cannot be reached.
@@ -616,7 +633,10 @@ impl HooksPage {
                 value_row(
                     t!("hooks.agents").into_owned(),
                     div()
-                        .child(agents_text(checking.agents))
+                        .child(super::check_entry::as_wish(
+                            checking.entry,
+                            agents_text(checking.agents),
+                        ))
                         .debug_selector(move || selector),
                 ),
             );
@@ -982,6 +1002,17 @@ impl HooksPage {
                             let selector = name("plan-checking");
                             move || selector
                         }),
+                ))
+            })
+            // How the hook this plan writes decides, and that the bar list
+            // is written with it: in words, not only in the JSON above.
+            .when_some(super::check_entry::plan_mode_text(plan), |block, mode| {
+                block.child(value_row(
+                    t!("hooks.host_plan_mode").into_owned(),
+                    div().child(mode).debug_selector({
+                        let selector = name("plan-mode");
+                        move || selector
+                    }),
                 ))
             })
             .when(

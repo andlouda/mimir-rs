@@ -3148,6 +3148,8 @@ fn build_box_plan() -> HostHooksPlan {
         hooks_after: Some(r#"{"Stop":[]}"#.to_owned()),
         file_after: HostFileAfter::Written,
         checking: false,
+        checking_mode: None,
+        bar_rules: None,
         permissions_before: None,
         permissions_after: None,
         recording: None,

@@ -51,7 +51,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mimir_proto::control::RefusalCode;
-use mimir_proto::ssh::HostAgents;
+use mimir_proto::ssh::{HookMode, HostAgents};
 use mimir_proto::{
     HookSenderKind, HostFileAfter, HostFileProblem, HostFileReadOnly, HostHookEntry,
     HostHooksChange, HostHooksPlan, HostHooksProblem, HostSettingsFile, RecordLevel,
@@ -70,6 +70,10 @@ use crate::core::CoreLink;
 use crate::hook_server::{self, Line};
 use crate::hooks::{self, HookEventName};
 use crate::pane_mark::PaneMark;
+
+mod entry;
+
+pub use entry::{CheckParts, SeenChecks, WantedCheck};
 
 /// The directory below the home on the host that holds the sockets of this
 /// instance.
@@ -398,87 +402,49 @@ pub fn is_mimirs_check(handler: &Value) -> bool {
 
 /// Whether Mimir's checking hook is in the hooks of a host, in a group of
 /// `PreToolUse` with the matcher of [`crate::guard::MATCHER`]: with this
-/// checker, kind of agents and directory of sockets exactly, or without one
-/// with any checker, kind and directory, but otherwise word for word as
-/// [`check_command`] writes it today ([`is_whole_check`]; finding P14 of the
-/// fifth review: an entry that only began like it counted); with nothing
-/// beside it that could take its word away
+/// checker, kind of agents and directory of sockets exactly and without a
+/// bar list ([`is_checking_on_with`] for an entry with one), or without a
+/// checker with any checker, kind, directory and list, but otherwise word
+/// for word as [`check_command_with`] writes it today ([`is_whole_check`];
+/// finding P14 of the fifth review: an entry that only began like it
+/// counted); with nothing beside it that could take its word away
 /// ([`claude_hooks::is_plain_checking_handler`]), and with a timeout that
 /// gives the shell around the checker time to answer
 /// ([`claude_hooks::gives_the_checker_time`]). An entry of an older form or
 /// of an earlier script is not: a setup replaces it.
 pub fn is_checking_on(hooks: &Value, checker: Option<(&HookSender, HostAgents, &str)>) -> bool {
-    let fits = |command: &str| match checker {
+    match checker {
         Some((checker, agents, directory)) => {
-            check_command(checker, agents, directory).as_deref() == Some(command)
+            is_checking_on_with(hooks, checker, agents, directory, None)
         }
-        None => is_whole_check(command),
-    };
-    hooks
-        .get("PreToolUse")
-        .and_then(Value::as_array)
-        .is_some_and(|groups| {
-            groups.iter().any(|group| {
-                group.get("matcher").and_then(Value::as_str) == Some(crate::guard::MATCHER)
-                    && group
-                        .get("hooks")
-                        .and_then(Value::as_array)
-                        .is_some_and(|handlers| {
-                            handlers.iter().any(|handler| {
-                                is_mimirs_check(handler)
-                                    && handler
-                                        .get("command")
-                                        .and_then(Value::as_str)
-                                        .is_some_and(fits)
-                                    && claude_hooks::is_plain_checking_handler(handler)
-                                    && claude_hooks::gives_the_checker_time(handler)
-                            })
-                        })
-            })
-        })
+        None => entry::sound_checks(hooks)
+            .into_iter()
+            .any(is_whole_check),
+    }
 }
 
-/// Whether a command is one [`check_command`] writes today, for whichever
-/// checker, kind of agents and directory it names: those are read from its
-/// first word behind the shell and from its last one, and the command is
-/// then compared whole.
+/// [`is_checking_on`] for exactly the entry a setup writes for this mode:
+/// `bar` is the bar list of a host whose hook decides nothing else, `None`
+/// for the usual mode. Until 24 December 2026 an entry was only ever
+/// compared with the command without a list, so a correct "only bar" entry
+/// would have counted as "not on" (finding S4 of the second review of that
+/// day).
+pub fn is_checking_on_with(
+    hooks: &Value,
+    checker: &HookSender,
+    agents: HostAgents,
+    directory: &str,
+    bar: Option<&[Vec<String>]>,
+) -> bool {
+    check_command_with(checker, agents, directory, bar)
+        .is_some_and(|wanted| entry::sound_checks(hooks).contains(&wanted.as_str()))
+}
+
+/// Whether a command is one [`check_command_with`] writes today, for
+/// whichever checker, kind of agents, directory and bar list it names
+/// ([`entry::parts_of`]).
 fn is_whole_check(command: &str) -> bool {
-    // A bar list stands last; it is one only if it reads back the same.
-    let command = match command.rsplit_once(' ') {
-        Some((before, last)) => {
-            let word = last
-                .strip_prefix('\'')
-                .and_then(|rest| rest.strip_suffix('\''))
-                .unwrap_or(last);
-            match mimir_judge::bar::from_word(word) {
-                Some(_) if shell_word(word) == last => before,
-                _ => command,
-            }
-        }
-        None => command,
-    };
-    let Some(run) = command.strip_prefix(&check_prefix()) else {
-        return false;
-    };
-    let (Some((path, _)), Some((_, last))) = (run.split_once(' '), run.rsplit_once(' ')) else {
-        return false;
-    };
-    // The directory is quoted where it has a character a shell knows.
-    let directory = last
-        .strip_prefix('\'')
-        .and_then(|rest| rest.strip_suffix('\''))
-        .unwrap_or(last);
-    [HookSenderKind::Perl, HookSenderKind::Python3]
-        .into_iter()
-        .any(|kind| {
-            let checker = HookSender {
-                kind,
-                path: path.to_owned(),
-            };
-            HostAgents::ALL.into_iter().any(|agents| {
-                check_command(&checker, agents, directory).as_deref() == Some(command)
-            })
-        })
+    entry::parts_of(command).is_some()
 }
 
 /// The hooks with Mimir's checking hook for this checker, kind of agents
@@ -1329,10 +1295,26 @@ pub fn plan_recorded(
             hooks_before: shown(&before_hooks),
             hooks_after: shown(&after_hooks),
             file_after,
+            // "Only bar" checks as well: the same hook and the same deny
+            // rules are written (finding S4; the row was missing for it).
             checking: matches!(
                 (change, checking),
-                (HostHooksChange::SetUp, Checking::With(..))
+                (
+                    HostHooksChange::SetUp,
+                    Checking::With(..) | Checking::OnlyBar(..)
+                )
             ),
+            checking_mode: match (change, checking) {
+                (HostHooksChange::SetUp, Checking::With(..)) => Some(HookMode::AskAtDangers),
+                (HostHooksChange::SetUp, Checking::OnlyBar(..)) => Some(HookMode::OnlyBar),
+                _ => None,
+            },
+            bar_rules: match (change, checking) {
+                (HostHooksChange::SetUp, Checking::OnlyBar(_, _, bar)) => {
+                    Some(entry::rules_written(bar))
+                }
+                _ => None,
+            },
             permissions_before: shown(&before_permissions),
             permissions_after: shown(&after_permissions),
             recording: match (change, recording) {

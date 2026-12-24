@@ -743,6 +743,9 @@ pub struct SshHost {
     /// The level of the record of the agents of this host, as the profile
     /// says (`RecordLevel` as its index in `RecordLevel::ALL`).
     record_on: AtomicU8,
+    /// What the core last read of Mimir's checking hook in the settings
+    /// file of this host (`seen_checks.rs`); `None` while nothing is known.
+    seen_checks: std::sync::Mutex<Option<remote_hooks::SeenChecks>>,
     /// What a socket for the hooks of this host needs on this machine;
     /// without it no hook of the host reaches Mimir.
     serving: Option<HookServing>,
@@ -978,6 +981,7 @@ impl SshHost {
             agents_autonomous,
             mode,
             record_on,
+            seen_checks: std::sync::Mutex::new(None),
             serving: None,
             agent_forward: Mutex::new(None),
             hook_turn: Mutex::new(()),
@@ -1226,6 +1230,10 @@ impl SshHost {
             };
         };
         let outcome = self.forward_over(carrier).await;
+        // What the settings file of the host holds of the checking hook,
+        // read on every new connection: the pages compare it with what the
+        // profile says instead of showing the profile's wish (finding S4).
+        self.look_at_checks().await;
         let mut forwarding = self.forwarding();
         forwarding.carrier = Some(carrier);
         forwarding.master = Some(master);
@@ -4217,6 +4225,8 @@ pub(crate) fn quoted(word: &str) -> Result<String, HostError> {
     }
     Ok(format!("'{}'", word.replace('\'', r"'\''")))
 }
+
+mod seen_checks;
 
 #[cfg(test)]
 #[path = "ssh_probe_tests.rs"]

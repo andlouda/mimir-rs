@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 
 pub mod control;
 pub mod hidden;
+pub mod host_check;
 pub mod ssh;
+
+pub use host_check::HostCheckEntry;
 
 /// Names a pane for as long as the core runs. Never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1314,6 +1317,15 @@ pub struct HostHooksPlan {
     /// of the message when it is false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checking: bool,
+    /// How the checking hook this setup writes decides; `None` where the
+    /// plan writes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checking_mode: Option<crate::ssh::HookMode>,
+    /// How many rules the bar list has that this setup writes into the
+    /// entry, so that it holds while Mimir is away; `None` where the entry
+    /// carries no list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bar_rules: Option<u32>,
     /// The member `permissions` before and after, as JSON; `None` for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions_before: Option<String>,
@@ -1367,6 +1379,14 @@ pub struct HostChecking {
     /// What the hook does there, as its profile says.
     #[serde(default, skip_serializing_if = "crate::ssh::HookMode::is_default")]
     pub mode: crate::ssh::HookMode,
+    /// What stands on the host against that: `mode`, `agents` and the
+    /// switch are the wish of the profile, this is what the core last read
+    /// there. Left out where nothing is known.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::host_check::HostCheckEntry::is_default"
+    )]
+    pub entry: crate::host_check::HostCheckEntry,
 }
 
 /// What the checking hook decided for the agent of one pane in this run:

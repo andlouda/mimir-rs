@@ -41,6 +41,8 @@ use super::Workspace;
 use crate::hooks_page::{HooksTag, HostOutcome, HostView};
 use crate::theme;
 
+mod entries;
+
 /// What the window knows about the hooks of one host besides what the
 /// core lists: the file it read there, a plan, and what came of the last
 /// write.
@@ -139,16 +141,30 @@ impl Workspace {
     pub(super) fn ask_checks(&mut self, cx: &mut Context<Self>) {
         let checks = self.client.send(Request::ListChecks {});
         cx.spawn(async move |this, cx| {
-            let panes = match checks.await {
-                Response::Checks { panes, .. } => panes,
-                _ => Vec::new(),
+            let (hosts, panes) = match checks.await {
+                Response::Checks { hosts, panes } => (hosts, panes),
+                _ => (Vec::new(), Vec::new()),
             };
             let _ = this.update(cx, |this, cx| {
                 let pane_checks: HashMap<PaneId, PaneChecks> =
                     panes.into_iter().map(|seen| (seen.pane, seen)).collect();
-                if pane_checks != this.host_hooks.pane_checks {
+                // How the checking hook of each host stands comes with the
+                // same answer, and with it how the entry on the host stands
+                // against its profile.
+                let host_checks: HashMap<String, HostChecking> = hosts
+                    .into_iter()
+                    .map(|checking| (checking.profile.clone(), checking))
+                    .collect();
+                let hosts_changed = host_checks != this.host_hooks.checks;
+                let panes_changed = pane_checks != this.host_hooks.pane_checks;
+                if hosts_changed {
+                    this.host_hooks.checks = host_checks;
+                }
+                if panes_changed {
                     this.host_hooks.pane_checks = pane_checks;
                     this.update_sidebar(cx);
+                }
+                if hosts_changed || panes_changed {
                     this.tell_host_hooks(cx);
                     cx.notify();
                 }
@@ -221,6 +237,9 @@ impl Workspace {
                     this.offer_hooks(&profile, cx);
                 }
                 this.tell_host_hooks(cx);
+                // The core has just read the file on the host: how its
+                // checking entry stands against the profile may be new.
+                this.ask_checks(cx);
                 cx.notify();
             });
         })
@@ -634,10 +653,12 @@ impl Workspace {
             let checks = self.host_hooks.pane_checks.clone();
             let agents = self.agents_by_host();
             let only_bar = self.only_bar_hosts();
+            let entries = self.check_entries_by_host();
             page.update(cx, |page, cx| {
                 page.set_host_hooks(by_host, cx);
                 page.set_host_agents(agents, cx);
                 page.set_only_bar(only_bar, cx);
+                page.set_check_entries(entries, cx);
                 page.set_checks(checks, cx);
             });
         }

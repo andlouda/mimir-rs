@@ -924,6 +924,8 @@ fn vm_plan(change: HostHooksChange) -> HostHooksPlan {
         hooks_after: Some(r#"{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}"#.into()),
         file_after: HostFileAfter::Written,
         checking: false,
+        checking_mode: None,
+        bar_rules: None,
         permissions_before: None,
         permissions_after: None,
         recording: None,
@@ -1976,6 +1978,7 @@ fn a_timeout_without_its_kill_option_on_the_host_is_named_on_the_page() {
         checker: Some(HookSenderKind::Perl),
         agents: mimir_proto::ssh::HostAgents::Autonomous,
         mode: Default::default(),
+        entry: Default::default(),
     };
     let (mark, said) = hooks_page::host_checking_text(&checking);
     assert_ne!(mark, ON_MARK);

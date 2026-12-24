@@ -155,6 +155,8 @@ fn what_the_core_says_about_the_hooks_of_a_host_has_exactly_this_form() {
         hooks_after: None,
         file_after: HostFileAfter::Restored,
         checking: false,
+        checking_mode: None,
+        bar_rules: None,
         permissions_before: None,
         permissions_after: None,
         recording: None,
