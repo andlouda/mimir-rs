@@ -666,6 +666,7 @@ impl Core {
                 directory: listener.path().parent()?.to_owned(),
                 device: device?,
                 store: store.clone(),
+                modes: Arc::default(),
             })
         });
         let record_local = store

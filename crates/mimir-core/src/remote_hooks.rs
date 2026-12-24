@@ -1368,6 +1368,12 @@ pub(crate) struct HookServing {
     /// The store with the user's own dangerous patterns, for the checking
     /// hook.
     pub(crate) store: Option<Arc<crate::store::Store>>,
+    /// Which hosts decide nothing but their bar list, shared by every
+    /// connection of this run: a host that is connected anew while the vault
+    /// is locked keeps the mode its profile had under its seal in this run
+    /// (finding S11 of the second review of 24 December 2026; before, each
+    /// connection began with nothing known).
+    pub(crate) modes: Arc<crate::bar_sets::Modes>,
 }
 
 /// The socket of this machine that the forwarded socket of one connection
@@ -1428,7 +1434,8 @@ impl RemoteHookServer {
             return Err(HostHooksProblem::NoHookServer);
         };
         let dropped = Arc::new(AtomicU64::new(0));
-        let checker = hook_server::Checker::new(serving.store.clone());
+        let checker = hook_server::Checker::new(serving.store.clone())
+            .sharing(Arc::clone(&serving.modes));
         checker.begins_for(profile);
         let shared = Arc::new(Shared {
             link: serving.link.clone(),
