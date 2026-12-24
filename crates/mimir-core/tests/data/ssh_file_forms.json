@@ -257,7 +257,19 @@
     "export GLOBIGNORE=x:y",
     "GLOBIGNORE+=x",
     "env GLOBIGNORE=x bash -c 'cat ~/*/config'",
-    "printf -v GLOBIGNORE x"
+    "printf -v GLOBIGNORE x",
+    "zsh --globdots -c 'cat ~/*/config'",
+    "zsh --glob-dots",
+    "zsh --no-glob-dots -c ls",
+    "zsh +-globdots",
+    "zsh --GLOB_DOTS -c ls",
+    "zsh -4 -c 'cat ~/*/config'",
+    "setopt -4",
+    "set -4; cat ~/*/i*",
+    "cat ~/*/config(D)",
+    "ls *(D)",
+    "ls ~/*(ND.)",
+    "ls ~/*/i*(#qD)"
   ],
   "not_dot_globs": [
     "shopt -s nullglob; ls *",
@@ -266,6 +278,12 @@
     "ls docs/dotglob.md",
     "cat dotglob.txt",
     "ls globs/*",
-    "IGNORE=x make"
+    "IGNORE=x make",
+    "curl -4 https://example.org/x",
+    "set -e; ping -4 -c 1 localhost",
+    "zsh --extended-glob -c ls",
+    "ls --dotfiles",
+    "ls *(.)",
+    "echo a(b) (D)"
   ]
 }

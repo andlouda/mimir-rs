@@ -223,7 +223,20 @@ def rl(ws):
         b = x
     return d and m
 def gd(x):
-    return re.search(r"(?:\A|=)GLOBIGNORE\+*(?:=|\Z)", x) is not None or re.match(r"(?i)(?:[-+][a-z]*|(?:no)?)(?:dotglob|globdots)\Z", x.replace("_", "")) is not None
+    y = x.replace("_", "")
+    if y[:2] in ("--", "+-"):
+        y = y[:2] + y[2:].replace("-", "")
+    return re.search(r"(?:\A|=)GLOBIGNORE\+*(?:=|\Z)", x) is not None or re.match(r"(?i)(?:[-+]-(?:no)?|[-+][a-z]*|(?:no)?)(?:dotglob|globdots)\Z", y) is not None
+def g4(s):
+    if re.search(r"[^\s$;|&<>(]\([^()\s]*D[^()\s]*\)(?=[\s;|&)<>]|\Z)", s):
+        return True
+    for u in re.split(r"[;|&<>()`${}\x21\n\r]+", s):
+        z = False
+        for x in u.split():
+            if z and re.match(r"[-+][A-Za-z0-9]*4[A-Za-z0-9]*\Z", x):
+                return True
+            z = z or x.split("/")[-1] in ("zsh", "set", "setopt", "unsetopt")
+    return False
 def br(w):
     a = [re.sub(r"\{([^{},]*)\}", lambda m: "*" if ".." in m.group(1) else m.group(0), w)]
     d = []
@@ -273,6 +286,8 @@ def vd(v):
             return "deny"
         if rl(w):
             g = g or "own_directory"
+        if g4(s):
+            g = g or "undecided"
         for x in w:
             b = br(x)
             if b is None:

@@ -2258,3 +2258,11 @@ Geschrieben in einer eigenen Arbeitskopie, ohne `cargo` (Regel für Schreiber): 
 **Entscheidung:** In beiden Skripten schreibt nur noch `out`, mit einem einzigen Systemaufruf (`os.write`, `syswrite`), und nur der erste Aufruf. Ein zweiter Aufruf (aus dem Wecker heraus, während der erste noch läuft) kehrt zurück, ohne zu schreiben; der erste schreibt danach zu Ende. Die erste Antwort gilt, weil sie die ist, die rechtzeitig fertig war. Geprüft an einer Wegwerfkopie der Funktion unter `/tmp` (python3, perl): Ein Wecker mitten in `out` ergibt eine Zeile.
 
 **Test:** `tests/guard_scripts.rs::each_script_has_one_place_that_writes_and_it_writes_once` liest die Texte. Ein Test, der den Augenblick wirklich trifft, wäre ein Wettlauf und damit wackelig; deshalb hält der Test die Struktur fest (eine Stelle, ein Aufruf, Riegel davor).
+
+### R32: `zsh --globdots`, `-4` und `(D)`
+
+**Frage:** Welche Schreibweisen kennt zsh für `GLOB_DOTS` außer dem Namen hinter `setopt` und `-o`? zsh ist auf diesem Rechner nicht installiert; die Antwort stammt aus dem Handbuch von zsh ("Invocation": lange Optionen `--option-name`, Bindestriche im Namen zählen nicht, `+-name` schaltet aus; "Options": `GLOB_DOTS (-4)`; "Glob Qualifiers": `D`).
+
+**Entscheidung:** Alle drei fragen (`dot_globs`, in den Skripten unentschieden), im Kern und in beiden Skripten gleich und in der gemeinsamen Liste: die lange Form, der Buchstabe `-4` (nur hinter `zsh`, `set`, `setopt`, `unsetopt` im selben Befehl, weil `curl -4` und `ping -4` etwas anderes meinen) und ein Wort, das auf `(…D…)` endet. Großzügig gelesen: `f(D)` in einem Text fragt auch.
+
+**Ungeprüft:** ob zsh das wirklich so liest. Ein Test mit zsh fehlt und braucht das Paket.

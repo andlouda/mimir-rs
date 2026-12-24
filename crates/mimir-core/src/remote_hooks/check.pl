@@ -325,7 +325,20 @@ sub gd_ {
     my ($x) = @_;
     return 1 if $x =~ /(?:\A|=)GLOBIGNORE\+*(?:=|\z)/;
     $x =~ tr/_//d;
-    return $x =~ /\A(?:[-+][a-z]*|(?:no)?)(?:dotglob|globdots)\z/i;
+    $x = substr($x, 0, 2) . (substr($x, 2) =~ tr/-//dr) if $x =~ /\A[-+]-/;
+    return $x =~ /\A(?:[-+]-(?:no)?|[-+][a-z]*|(?:no)?)(?:dotglob|globdots)\z/i;
+}
+sub g4_ {
+    return 1 if $_[0] =~ /[^\s\x24;|&<>(]\([^()\s]*D[^()\s]*\)(?=[\s;|&)<>]|\z)/;
+    for my $u (split /[;|&<>()`\x24\x7b\x7d\x21\n\r]+/, $_[0]) {
+        my $z = 0;
+        for my $x (split q{ }, $u) {
+            return 1 if $z and $x =~ /\A[-+][A-Za-z0-9]*4[A-Za-z0-9]*\z/;
+            my @p = split m{/}, $x, -1;
+            $z = 1 if ($p[-1] // q{}) =~ /\A(?:zsh|set|setopt|unsetopt)\z/;
+        }
+    }
+    return 0;
 }
 sub vd_ {
     my ($v) = @_;
@@ -337,6 +350,7 @@ sub vd_ {
         my @w = ws_($q);
         return q{deny} if si_(@w);
         $g ||= q{own_directory} if rl_(@w);
+        $g ||= q{undecided} if g4_($q);
         for my $w (@w) {
             my $e = br_($w);
             unless ($e) {
