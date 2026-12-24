@@ -1008,6 +1008,10 @@ pub struct Workspace {
     /// ([`Event::CoreFailed`]): for good, and its panes keep what they
     /// showed.
     core_failed: Option<String>,
+    /// What the window says once the core has not taken a turn for so long
+    /// that the watch over the vault locked it for the rest of the run
+    /// ([`Event::CoreStalled`]): until Mimir ends, not to be clicked away.
+    core_stalled: Option<String>,
     /// The panes that did not take what was typed, with the number of the
     /// last input the core refused for them (`held_input`).
     input_held: HashMap<PaneId, u64>,
@@ -1252,6 +1256,7 @@ impl Workspace {
             logged_in: HashMap::new(),
             login_tests: HashSet::new(),
             core_failed: None,
+            core_stalled: None,
             input_held: HashMap::new(),
             inputs_sent: 0,
             names: HashMap::new(),
@@ -2681,13 +2686,14 @@ impl Workspace {
     pub fn notice(&self) -> Option<&str> {
         self.core_failed
             .as_deref()
+            .or(self.core_stalled.as_deref())
             .or(self.notice.as_deref())
             .or(self.note.as_deref())
     }
 
     /// Whether what the window says is about something that went wrong.
     pub fn notice_is_failure(&self) -> bool {
-        self.core_failed.is_some() || self.notice.is_some()
+        self.core_failed.is_some() || self.core_stalled.is_some() || self.notice.is_some()
     }
 
     /// Tells the user about something that went wrong.
@@ -2713,6 +2719,16 @@ impl Workspace {
                 // The core locked the vault before it said this. Should
                 // that word be missing, the window lets go all the same:
                 // it stays as it is for good, and nothing locks any more.
+                self.forget_what_the_vault_gave(cx);
+                cx.emit(WorkspaceEvent::VaultChanged);
+                cx.notify();
+            }
+            // The core hangs, and the vault is locked for the rest of the
+            // run (`docs/SPEC.md`, "Ein Kern, der hängt"). The lock itself
+            // came as its own event before this one; should that word be
+            // missing, the window lets go all the same.
+            Event::CoreStalled {} => {
+                self.core_stalled = Some(t!("notice.core_stalled").into_owned());
                 self.forget_what_the_vault_gave(cx);
                 cx.emit(WorkspaceEvent::VaultChanged);
                 cx.notify();

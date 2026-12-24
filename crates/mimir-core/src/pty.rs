@@ -175,7 +175,13 @@ impl Pty {
         // Mimir's end as closed on exec only after opening it, and a
         // program started between the two would take that end along
         // (`crate::spawn`).
-        let turn = crate::spawn::turn();
+        // The turn has a deadline and is refused on the core's own task: a
+        // start that does not come back holds neither the core nor, for
+        // good, whoever starts the next program (finding R2 of the audit of
+        // robustness).
+        let turn = crate::spawn::turn().map_err(|refused| PtyError::Open(refused.into()))?;
+        #[cfg(test)]
+        crate::spawn::held::wait(&command.program);
         let (pty, pts) = pty_process::open().map_err(PtyError::Open)?;
         pty.resize(size.into()).map_err(PtyError::Open)?;
         // A new terminal erases single bytes; Mimir only speaks UTF-8.

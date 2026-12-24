@@ -2782,3 +2782,38 @@ Offen, je eine Zeile:
 - KR-L10: Auch ohne ein Profil mit Schlüsselbund fragt Mimir mit der Profilliste den Sitzungsbus (nicht den Schlüsselbund), wem der Name gehört; der Satz in den Einstellungen könnte das genauer sagen.
 - Ein nicht benutzter Schlüsselbund wird beim Löschen eines Profils, dessen Siegel nicht zählt, übersprungen wie einer, der nicht antwortet (Punkt 2 der "Weiteren Entscheidungen beim Bau").
 - Den Lauf von Hand (`e2e/keyring-gnome-manual.sh`) hat noch niemand gemacht; ob `gnome-keyring-daemon` in der Sandbox ohne weitere Dateien aus `/etc` startet, zeigt er.
+
+## Ein Kern, der hängt (w-watch-touch, 25. Dezember 2026; Befunde R2, R4, R5 der Prüfung der Robustheit)
+
+Geschrieben ohne `cargo`, ohne `rustc`, ohne `rustfmt`: **weder übersetzt noch getestet noch formatiert.** Basis: `main` bei 3b42ac2.
+
+Entscheidungen beim Bau (jeweils nach "Sicherheit und Stabilität zuerst"):
+
+1. **Blicke zählen statt Uhren vergleichen.** Die Wache nennt den Kern hängend, wenn sein Rundenzähler sechs eigene Blicke lang steht, nicht, wenn ein Zeitstempel älter als 30 Sekunden ist. Grund: Nach Ruhezustand, `SIGSTOP` oder unter Last, die den ganzen Prozess anhält, wäre ein Zeitstempel alt, ohne dass der Kern hängt; eine Sperre für den Rest des Laufs wäre dann ein Ärgernis ohne Gewinn. Der Preis: Ein Kern, der genau im Takt der Blicke je eine Runde schafft, gilt als lebendig. Das ist er auch.
+2. **Ein hängender Kern sperrt für den Rest des Laufs**, auch wenn er später wieder antwortet. Die Alternative (wieder öffnen lassen, sobald der Kern antwortet) hieße, dass ein Programm, das den Kern nach Belieben anhalten kann, das Sperren beliebig oft verzögert. Der Nutzer startet neu; Sitzungen in tmux bleiben.
+3. **Eigenes Ereignis `core_stalled`** statt `core_failed`: Die Panes leben noch, die KI-Clients werden nicht getrennt (der Kern beantwortet sie ohnehin nicht, solange er hängt, und danach gelten die Regeln wie immer). Die Meldung steht dauerhaft und lässt sich nicht wegklicken, wie bei `core_failed`.
+4. **Ablehnen statt hängen an der einen Startstelle.** `spawn::turn` lehnt auf der Aufgabe des Kerns ab (Marke je Thread, gesetzt um jeden Poll der Schleife). Damit kann ein Start, der später versehentlich wieder auf diese Aufgabe gerät, den Kern nicht anhalten; er scheitert mit einem Grund, und ein Test, der die Funktion benutzt, fällt auf. Gelesen wurden dafür alle Aufrufer der Startfunktionen: Auf der Aufgabe des Kerns lagen nur `open_pane` (zwei Aufrufer) und `make_hardware_key`. Das Ende des Kerns (`finish`) läuft außerhalb der Marke und darf weiter `ssh -O exit` starten.
+5. **Eine Reihe für lokale Starts** (ein Task, 64 Plätze, danach `busy`), damit Panes ihre Nummern in der Reihenfolge der Anfragen bekommen, obwohl der Start nicht mehr auf der Aufgabe des Kerns läuft.
+6. **Ein Start nach der Frist wird beendet** (`Session::end`), samt seiner tmux-Sitzung: Niemand wartet mehr auf ihn, und ein Pane ohne Fenster wäre ein Programm, das der Nutzer nicht sieht. Winzige Lücke: Kommt der Start genau zwischen dem Blick auf "aufgegeben" und seiner Rückgabe, wird die Sitzung nur losgelassen; in tmux bleibt sie dann als Sitzung ohne Pane sichtbar.
+7. **Ein Verzeichnis, das nach 5 Sekunden nicht geantwortet hat, zählt als fort** (vorher: ohne Frist; wo der Host nichts sagen konnte, wurde es versucht). Der Thread, der `stat` ruft, bleibt bis zur Antwort des Dateisystems belegt; das ist begrenzt durch die Zahl der Threads der Laufzeit und nicht anders zu haben.
+8. **`block_in_place` nur auf der Laufzeit mit mehreren Threads** und nur, wenn die Sperre fürs Starten gerade vergeben ist: Auf der Laufzeit mit einem Thread (die Tests) würde der Aufruf mit einer Panik enden.
+9. **Der Halt für Tests liegt im Elternprozess** (`spawn::held`, nur unter `cfg(test)`), nicht in einem `pre_exec`: Das wäre `unsafe`, und Mimir hat kein `unsafe`. Aus Sicht des Aufrufers ist es dasselbe: `spawn` der Standardbibliothek kehrt erst zurück, wenn das Kind `exec` gerufen hat.
+10. **R5:** Die Wartezeit nach falschen Master-Passwörtern zählt für die Fehlversuche dieses Laufs zusätzlich nach `Instant`. Nur für `Vault::open`; `open_with_clock` (die Uhr der Tests ist dort die einzige) bleibt, wie es war, damit die bestehenden Tests der Wartezeit dasselbe prüfen wie bisher. Die Löschvermerke nach 182 Tagen (zweiter Teil von R5) sind nicht angefasst: Dafür gibt es keine Uhr, die einen Neustart überlebt und sich nicht stellen lässt.
+11. **R4 (stehende Meldung bei voller Platte) ist nicht gebaut.** Es braucht einen Grund in `AuditError` (heute ein leerer Typ) und eine Stelle in `audit.rs`, an der gleichzeitig ein anderer Schreiber arbeitet (`w-audit-chain`); die Wache aus diesem Zweig wäre der richtige Ort, das Ergebnis zu melden (ein Merker je Protokoll, den `append` bei `ENOSPC`, `EDQUOT`, `EROFS` setzt und ein gelungener Eintrag löscht; die Wache sagt es dem Fenster einmal je Wechsel als `log_unwritable` mit dem Verzeichnis). Offen.
+
+Geänderte bestehende Tests, mit Grund:
+
+- `spawn.rs`, `a_program_is_not_started_while_a_terminal_is_opened`: `turn()` gibt jetzt ein `Result` zurück (Frist, Ablehnung auf der Aufgabe des Kerns); der Test nimmt es mit `.unwrap()`. Was er prüft, ist unverändert.
+- `core/failed_tests.rs`: `next_seen` und `Seen` werden jetzt aus `vault_watch` und `screen_lock` eingeführt, weil die Funktion dorthin gezogen ist. Inhalt unverändert.
+
+Was sich für bestehende Tests ändern kann, ohne dass ich es laufen sehen konnte:
+
+- `OpenPane` und `MakeHardwareSshKey` werden einen Schritt später beantwortet (Start abseits, dann Nachricht an den Kern). Ein Test, der mit `core.send(OpenPane)` ohne Warten weitere Anfragen hinterherschickt und sich darauf verlässt, dass das Pane bei deren Bearbeitung schon da ist, sieht jetzt die alte Lage.
+- Jeder Kern startet einen Thread für die Wache (er endet mit dem Kern). Ein Test, der den einzigen Thread seiner Laufzeit länger als 30 Sekunden am Stück blockiert, während ein Tresor offen ist, findet den Tresor danach für den Lauf gesperrt.
+- Unter angehaltener Testzeit (`start_paused`) tickt die Runde des Kerns wie bisher alle 5 Sekunden der Testzeit; die Wache selbst läuft in echter Zeit.
+
+Offen, je eine Zeile:
+
+- Die Fristen (20 Sekunden für einen Start, 10 für die Sperre, 5 für ein Verzeichnis, 30 bis zum hängenden Kern) sind gewählt, nicht gemessen.
+- Ein Start auf einem Arbeiter der Laufzeit (die Schritte eines SSH-Panes, Seitenkanal, tmux-Fragen) kann weiterhin seinen Thread festhalten, wenn `ssh` oder `tmux` selbst auf einem Dateisystem liegt, das nicht antwortet; der Kern und die Wache sind davon nicht mehr betroffen.
+- `core_stalled` trennt die KI-Clients nicht und schaltet den Zugang nicht ab (anders als `core_failed`); bei gesperrtem Tresor gibt die Schranke ohnehin weniger.

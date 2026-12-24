@@ -2846,6 +2846,13 @@ pub enum Event {
     /// over. Nothing is started anew; the window says so and keeps what it
     /// shows. It carries nothing. Goes to the window only.
     CoreFailed {},
+    /// The core's task has taken no turn for so long that it counts as
+    /// hanging (`docs/SPEC.md`, "Ein Kern, der hängt"): said by the watch
+    /// over the vault, from a thread of its own, after it locked the vault
+    /// for the rest of the run. The panes are still there, and the core may
+    /// answer again later; the vault stays locked until Mimir is started
+    /// anew. Said once. It carries nothing. Goes to the window only.
+    CoreStalled {},
     /// A PIN goes to the hardware key right now, for the request that is
     /// at the key: the key blinks and waits to be touched. Said once for
     /// every time, so a request that asks the key twice says it twice. It
