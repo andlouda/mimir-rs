@@ -736,3 +736,32 @@ async fn a_list_is_asked_for_once_and_made_anew_after_a_change() {
     assert_eq!(delete(&keyring, NAME).await, Ok(true));
     assert_eq!(entries(&keyring).await, Ok(Vec::new()));
 }
+
+/// Finding VK-L2: an item that is gone by the time its attributes are read
+/// (deleted between the search and the read) is skipped. The entries that
+/// are there are still read and listed.
+///
+/// Would fail if: `Client::items_of` or `Client::entries` gave up on the
+/// first item whose attributes cannot be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_item_that_is_gone_since_the_search_fails_neither_the_read_nor_the_list() {
+    let Some(bus) = private_bus().await else {
+        return;
+    };
+    let service = serve(&bus).await;
+    {
+        let mut state = service.state();
+        state.ghosts = vec![format!("{}/gone", secret_service::COLLECTION)];
+        state.plant(LABEL, &[("application", MARK), ("id", NAME)], WORD);
+    }
+    let keyring = keyring(&bus);
+    assert_eq!(get(&keyring, NAME).await, Ok(Some(WORD.to_vec())));
+    assert_eq!(
+        entries(&keyring).await,
+        Ok(vec![KeyringItem {
+            id: NAME.to_owned(),
+            label: LABEL.to_owned(),
+        }])
+    );
+    assert_eq!(delete(&keyring, NAME).await, Ok(true));
+}

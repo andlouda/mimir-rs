@@ -676,6 +676,22 @@ impl<'a> Client<'a> {
             .map_err(|_| KeyringError::Refused)
     }
 
+    /// The attributes of an item of a search, or `None` for an item that
+    /// cannot be read: one that was deleted since the search found it, or
+    /// that the keyring does not show. Such an item is skipped; it does
+    /// not fail the whole read or list (finding VK-L2). A keyring that is
+    /// gone or too slow is still said as that.
+    async fn attributes_if_there(
+        &self,
+        item: &str,
+    ) -> Result<Option<HashMap<String, String>>, KeyringError> {
+        match self.attributes(item).await {
+            Ok(attributes) => Ok(Some(attributes)),
+            Err(gone @ (KeyringError::Slow | KeyringError::Missing)) => Err(gone),
+            Err(_) => Ok(None),
+        }
+    }
+
     /// The attributes of an item. They can be read while it is locked.
     async fn attributes(&self, item: &str) -> Result<HashMap<String, String>, KeyringError> {
         let value = self.property(item, ITEM_INTERFACE, "Attributes").await?;
@@ -713,7 +729,9 @@ impl<'a> Client<'a> {
             if self.left().is_zero() {
                 return Err(KeyringError::Slow);
             }
-            let attributes = self.attributes(item.as_str()).await?;
+            let Some(attributes) = self.attributes_if_there(item.as_str()).await? else {
+                continue;
+            };
             let ours = attributes.get(APPLICATION).map(String::as_str) == Some(application)
                 && attributes.get(ID).map(String::as_str) == Some(id);
             if ours {
@@ -733,7 +751,9 @@ impl<'a> Client<'a> {
             if self.left().is_zero() {
                 return Err(KeyringError::Slow);
             }
-            let attributes = self.attributes(item.as_str()).await?;
+            let Some(attributes) = self.attributes_if_there(item.as_str()).await? else {
+                continue;
+            };
             if attributes.get(APPLICATION).map(String::as_str) != Some(application) {
                 continue;
             }

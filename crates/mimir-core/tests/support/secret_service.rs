@@ -196,6 +196,9 @@ pub struct State {
     pub public_value: Option<Vec<u8>>,
     /// It answers no call at all.
     pub silent: bool,
+    /// Items a search still returns although they are gone: asking for
+    /// their properties is an error.
+    pub ghosts: Vec<String>,
     /// Every call it got: `Interface.Member`, in order.
     pub calls: Vec<String>,
     /// Every algorithm `OpenSession` was asked for.
@@ -419,6 +422,7 @@ fn decide(
                             .all(|(name, value)| item.attributes.get(name) == Some(value))
                 })
                 .map(|item| item.path.clone())
+                .chain(state.ghosts.iter().cloned())
                 .collect();
             if state.locked {
                 Reply::Found(Vec::new(), found)
