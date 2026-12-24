@@ -21,7 +21,10 @@ rust-version = "1.100"
 # Internal crates are added here as soon as another crate uses them.
 [workspace.dependencies]
 mimir-agents = { path = "crates/mimir-agents" }
-mimir-core = { path = "crates/mimir-core" }
+# Without default features here: the program switches the system
+# keyring on with a feature of its own (`mimir-ui`, `system-keyring`), so
+# that a build for a system without one leaves it out in one place.
+mimir-core = { path = "crates/mimir-core", default-features = false }
 mimir-judge = { path = "crates/mimir-judge" }
 mimir-proto = { path = "crates/mimir-proto" }
 mimir-term = { path = "crates/mimir-term" }
@@ -76,6 +79,16 @@ notify-rust = "=4.19.0"
 # features (its own executor, proxy, service): no crate that is not in
 # Cargo.lock already.
 zbus = "=6.7.0"
+# The encrypted session of the Secret Service API
+# (`dh-ietf1024-sha256-aes128-cbc-pkcs7`), for the system keyring as a
+# second source of secrets (docs/SPEC.md, "Der System-Schlüsselbund als
+# zweite Quelle"): AES-128 in CBC mode with PKCS#7 padding, and the modular
+# power of the key exchange. No crate that is not in Cargo.lock already:
+# all three come with ctap-hid-fido2 (the hardware key of the vault) and
+# with GPUI's own keyring client, in these versions. See docs/VERSIONS.md.
+aes = { version = "=0.9.4", features = ["zeroize"] }
+cbc = { version = "=0.2.1", features = ["alloc", "block-padding", "zeroize"] }
+num-bigint = { version = "=0.4.8", default-features = false, features = ["std"] }
 
 # Debug builds are what the tests run, and there are many of them: every
 # file under a crate's `tests/` is a program of its own that is linked

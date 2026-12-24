@@ -112,6 +112,7 @@ fn read_done(time: u64) -> ReadEntry {
         host_key: None,
         way: None,
         count: None,
+        keyring: None,
         local_port: None,
         remote_port: None,
         ssh_key: None,
@@ -545,6 +546,7 @@ fn what_is_read_back_is_what_was_written() {
                     host_key: None,
                     way: None,
                     count: None,
+                    keyring: None,
                     local_port: None,
                     remote_port: None,
                     ssh_key: None,
@@ -567,6 +569,7 @@ fn what_is_read_back_is_what_was_written() {
                     host_key: None,
                     way: None,
                     count: None,
+                    keyring: None,
                     local_port: None,
                     remote_port: None,
                     ssh_key: None,
@@ -589,6 +592,7 @@ fn what_is_read_back_is_what_was_written() {
                     host_key: None,
                     way: None,
                     count: None,
+                    keyring: None,
                     local_port: None,
                     remote_port: None,
                     ssh_key: None,
@@ -3119,4 +3123,61 @@ fn a_port_stands_only_beside_a_forward_and_only_as_a_port_it_may_be() {
     let recent = setup.log.recent(10).unwrap();
     assert_eq!(recent.entries.len(), 1);
     assert_eq!(recent.damaged, lines.len());
+}
+
+// The program that answered as the system's keyring (`docs/SPEC.md`, "Der
+// System-Schlüsselbund als zweite Quelle"; finding KR-M1).
+
+/// It stands beside a secret given to a login and beside a keyring that was
+/// not used, is read back, and stands nowhere else.
+///
+/// Would fail if: `encode_with` left it out, `decode` did not know it, or
+/// `keyring_fits` let it stand beside anything.
+#[test]
+fn the_program_of_a_keyring_stands_beside_its_own_words_alone() {
+    let setup = setup();
+    let program = "/usr/bin/gnome-keyring-daemon";
+    setup
+        .log
+        .record_with_keyring(&login_given(START), program)
+        .unwrap();
+    let not_used = AuditEntry {
+        role: mimir_core::audit::USER,
+        client: "window".to_owned(),
+        tool: mimir_core::audit::KEYRING_FROM_PANE,
+        pane: None,
+        profile: None,
+        outcome: AuditOutcome::Refused(RefusalCode::Barred),
+        ..login_given(START + 1)
+    };
+    setup
+        .log
+        .record_with_keyring(&not_used, "not-a-\"keyring")
+        .unwrap();
+    let read = setup.log.recent(10).unwrap();
+    assert_eq!(read.damaged, 0);
+    assert_eq!(read.entries[0].keyring.as_deref(), Some(program));
+    assert_eq!(read.entries[1].keyring.as_deref(), Some("not-a-\"keyring"));
+
+    // A keyring that was not used is no entry without who it was, and the
+    // program stands beside no other word and in no other form.
+    assert!(setup.log.record(&not_used).is_err());
+    assert!(setup
+        .log
+        .record_with_keyring(&done(START), program)
+        .is_err());
+    assert!(setup
+        .log
+        .record_with_keyring(&key_used(START), program)
+        .is_err());
+    for odd in ["", "/bin/a\nb", &"x".repeat(257)] {
+        assert!(
+            setup
+                .log
+                .record_with_keyring(&login_given(START), odd)
+                .is_err(),
+            "{odd:?}"
+        );
+    }
+    assert_eq!(setup.log.recent(10).unwrap().entries.len(), 2);
 }

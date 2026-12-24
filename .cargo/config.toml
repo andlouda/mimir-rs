@@ -10,5 +10,18 @@
 # the variables gone, nothing a test starts can reach it, whatever the test
 # forgets (`crates/mimir-core/tests/ssh_environment.rs`). A test that needs
 # an agent starts a throwaway one and names its socket itself.
+#
+# Nor the user's session bus, by the same reasoning: behind it are the
+# keyring of the user (Secret Service), the desktop notices and every other
+# service of the desktop. Unsetting `DBUS_SESSION_BUS_ADDRESS` would not be
+# enough: a D-Bus client that finds no address falls back to
+# `$XDG_RUNTIME_DIR/bus`, which is the real bus. So the variable names an
+# address with nothing behind it, and every client that asks for "the
+# session bus" fails to connect, whatever the test forgets
+# (`crates/mimir-core/tests/session_bus.rs`). A test that needs a bus starts
+# a throwaway `dbus-daemon` and hands its address over itself. `cargo run`
+# is started the same way: a Mimir started through cargo reaches neither a
+# keyring nor the notices; the installed program and `target/preview` are
+# not started through cargo.
 [target.'cfg(unix)']
-runner = ["sh", "-c", "ulimit -v 4194304 && unset SSH_AUTH_SOCK SSH_AGENT_PID && exec \"$0\" \"$@\""]
+runner = ["sh", "-c", "ulimit -v 4194304 && unset SSH_AUTH_SOCK SSH_AGENT_PID && DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/mimir-tests-have-no-session-bus && export DBUS_SESSION_BUS_ADDRESS && exec \"$0\" \"$@\""]

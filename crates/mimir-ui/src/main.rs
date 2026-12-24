@@ -305,6 +305,20 @@ fn main() -> ExitCode {
     if options.reaches_hardware_key() {
         core_options.hardware_key = Some(Box::new(UsbKey::new()));
     }
+    // The keyring of the desktop session, as the second source of secrets
+    // a profile may name (`docs/SPEC.md`, "Der System-Schlüsselbund als
+    // zweite Quelle"). Nothing is asked of it here: whether one answers is
+    // found out when a page asks, and a desktop without one simply has no
+    // such source. A run that a test drives gets none: the user's keyring
+    // is not the test's.
+    #[cfg(feature = "system-keyring")]
+    {
+        if options.test_socket.is_none() {
+            core_options.keyring = Some(Box::new(
+                mimir_core::keyring_system::SystemKeyring::of_session(),
+            ));
+        }
+    }
     // logind on the system bus says when the screen is locked or the
     // machine goes to sleep, and the core locks the vault then. A run that
     // a test drives does not listen: the user's own screen lock is not the

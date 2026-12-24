@@ -25,6 +25,8 @@ Eine Version zu heben ist eine eigene, bewusste Änderung: hier, in `Cargo.toml`
 | Siegel über Rechte-Einträge | `subtle` | 2.6.1 | Seit 22. Dezember 2026 (`docs/SPEC.md`, "Siegel über Einträge, die Rechte geben oder etwas verbergen"). Ohne Standard-Features. Vergleicht ein Siegel mit dem im Siegelverzeichnis in fester Zeit (`ConstantTimeEq`). Grund: die verbreitete Umsetzung, schon im Baum über `ed25519-dalek`; löst offline auf. |
 | Base64 der SSH-Schlüssel | `base64` | 0.22.1 | Seit 21. Dezember 2026, nur `alloc`. Strenges Lesen (kanonisches Auffüllen) der Zeile eines öffentlichen Schlüssels und der Fingerabdruck ohne `=`. War schon im `Cargo.lock`. |
 | Gehashte Namen in `known_hosts` vergleichen | `sha1_smol` | 1.0.1 | Seit 22. Dezember 2026, ohne Features. Nur für den Vergleich gehashter Namen beim Import der bekannten Hosts der Go-Version (HMAC-SHA1, wie OpenSSH die Namen hasht; `docs/BLOCKED.md`, "Gehashte Einträge in `known_hosts` importieren?"), nie für ein Geheimnis oder eine Signatur. Ohne Abhängigkeiten, war schon im `Cargo.lock`. |
+| Verschlüsselte Sitzung mit dem System-Schlüsselbund | `aes`, `cbc`, `num-bigint` | 0.9.4, 0.2.1, 0.4.8 | Seit 24. Dezember 2026 (`docs/SPEC.md`, "Der System-Schlüsselbund als zweite Quelle"), nur mit dem Feature `system-keyring` von `mimir-core`. AES-128-CBC mit PKCS#7 (`cbc` mit `alloc`, `block-padding`, `zeroize`; `aes` mit `zeroize`) und die modulare Potenz des Schlüsselaustauschs (`num-bigint` nur mit `std`). Alle drei standen schon im `Cargo.lock` (über `ctap-hid-fido2` und `oo7`), in diesen Versionen. Nicht gebaut geprüft: siehe `docs/BLOCKED.md`, "System-Schlüsselbund: eigener Client über zbus". |
+| System-Schlüsselbund (Secret Service) | `zbus` | 6.7.0 | Dieselbe gepinnte Version wie für logind, ohne tokio-Feature. Mimirs eigener Client, keine Crate dafür. |
 
 ## Festgelegt, noch nicht eingetragen
 
@@ -88,7 +90,7 @@ sha2 = "=0.11.3"
 | PTY | `pty-process` | PTY-Modul von `alacritty_terminal` | Hängt am eigenen Ereignis-Thread von Alacritty. Der Kern braucht die rohen Bytes für Mitschnitt und Clients. |
 | PTY | `pty-process` | `rustix-openpty` 0.2.0 | Öffnet nur das PTY. Der Start des Kindes bräuchte eigenen `unsafe`-Code. |
 | Datenbank | `rusqlite` | `sqlx` 0.9.1 | Viel größer, baut auf dem Pi deutlich länger, bringt hier keinen Vorteil. |
-| Schlüsselbund | `oo7` | `keyring`, `secret-service` | GPUI bringt `oo7` schon mit; die anderen wären ein zweiter Weg zum selben Dienst. |
+| Schlüsselbund | eigener Client über `zbus` (seit 24. Dezember 2026) | `oo7`, `keyring`, `secret-service` | `oo7` fällt still auf `plain` und in einer Sandbox auf eine Datei zurück und ist hier mit `async-std` gebaut; `secret-service` und `keyring` haben keine eigenen Fristen und entscheiden das Entsperren selbst. Mimir braucht vier Fehlerarten, Fristen für jeden Schritt und nie einen stillen Rückfall (`docs/BLOCKED.md`, "System-Schlüsselbund: eigener Client über zbus"). |
 | SSH-Krypto | `aws-lc-rs` | `ring` | Mit `ring` gingen RSA-Schlüssel alter Hosts nicht. |
 
 ## Noch nicht festgelegt

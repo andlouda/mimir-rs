@@ -52,20 +52,58 @@ tree_before="$(ci/tree-hash.sh || true)"
 # installed: said here, because the test itself cannot say it. Such a check
 # is `partial`, and its commit is not installed.
 extent=whole
-for program in tmux git ssh ssh-add ssh-keygen sshd python3 perl script flock timeout; do
+for program in tmux git ssh ssh-add ssh-keygen sshd python3 perl script flock timeout dbus-daemon; do
   if ! command -v "$program" >/dev/null 2>&1; then
     echo "check: $program is not installed; the tests that need it do not run"
     extent=partial
   fi
 done
 
+# A test that checked nothing because something is missing says so in this
+# file (crates/mimir-core/tests/support/secret_service.rs), and the summary
+# below counts and names what is in it: a test that passes prints nothing
+# that reaches this output. Where dbus-daemon is installed, a test of the
+# keyring client that skips anyway is a failure.
+MIMIR_SKIPS="$PWD/target/check-skips.log"
+export MIMIR_SKIPS
+mkdir -p target
+: >"$MIMIR_SKIPS"
+if command -v dbus-daemon >/dev/null 2>&1; then
+  export MIMIR_REQUIRE_DBUS=1
+fi
+
+# The test programs of mimir-core that are empty without the feature
+# `system-keyring`, or that hold more with it.
+KEYRING_TESTS=(--test keyring_system --test keyring_lists --test keyring_owner
+  --test keyring_real --test session_bus)
+
 "$cargo" fmt --all --check
 nice -n 10 "$cargo" clippy --workspace --all-targets --jobs "$JOBS" -- -D warnings
+# What is behind the feature `system-keyring` is off by default and would be
+# compiled by nobody above: once more with it, for the program and for the
+# core with its tests. The features of the workspace stay as they are, so
+# that nothing else is built a second time.
+KEYRING=(--workspace --features mimir-ui/system-keyring)
+nice -n 10 "$cargo" clippy "${KEYRING[@]}" --lib --bins --jobs "$JOBS" -- -D warnings
+nice -n 10 "$cargo" clippy "${KEYRING[@]}" "${KEYRING_TESTS[@]}" --jobs "$JOBS" -- -D warnings
 # The summary lines of all test programs, and every failure: a failed test,
 # and a test program that ended without saying so (a signal, an allocation
 # that failed, a stack overflow), which names no test. The whole output stays
 # in target/check-tests.log for a closer look.
-nice -n 10 "$cargo" test --workspace --jobs "$JOBS" --no-fail-fast 2>&1 \
+# The second and third run are the tests of the system keyring, with its
+# feature: its test programs, and its tests inside the core. A run that
+# fails does not keep the others from running; what failed is counted from
+# what all of them print, and a run that did not even build prints an error
+# and no result, which `built` tells.
+{
+  built=0
+  nice -n 10 "$cargo" test --workspace --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
+  nice -n 10 "$cargo" test "${KEYRING[@]}" "${KEYRING_TESTS[@]}" \
+    --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
+  nice -n 10 "$cargo" test "${KEYRING[@]}" --lib \
+    --jobs "$JOBS" --no-fail-fast -- keyring lineage 2>&1 || built=$?
+  exit "$built"
+} \
   | tee target/check-tests.log \
   | awk '
       /^test result:/ { passed += $4; failed += $6; ignored += $8 }
@@ -81,6 +119,12 @@ nice -n 10 "$cargo" test --workspace --jobs "$JOBS" --no-fail-fast 2>&1 \
         printf "\n"
         exit failed > 0 || started != ended
       }'
+
+# What passed without having checked anything, by its own word.
+if [ -s "$MIMIR_SKIPS" ]; then
+  echo "tests: $(wc -l <"$MIMIR_SKIPS") skipped, counted as passed above:"
+  sort "$MIMIR_SKIPS" | uniq -c
+fi
 
 # The stamp: this tree passed. ci/install-local.sh installs only a commit
 # whose tree is among the last twenty and was checked whole; a check that ran

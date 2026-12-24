@@ -3515,8 +3515,10 @@ dependencies = [
 name = "mimir-core"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "argon2",
  "base64 0.22.1",
+ "cbc",
  "chacha20poly1305",
  "ctap-hid-fido2",
  "curve25519-dalek",
@@ -3525,6 +3527,7 @@ dependencies = [
  "mimir-judge",
  "mimir-proto",
  "mimir-term",
+ "num-bigint",
  "pty-process",
  "rustix",
  "serde",

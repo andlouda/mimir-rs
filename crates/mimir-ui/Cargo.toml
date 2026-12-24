@@ -20,6 +20,19 @@ tokio.workspace = true
 pulldown-cmark.workspace = true
 zeroize.workspace = true
 
+[features]
+# The system keyring is not in the program by default yet (finding VK-M4):
+# its client has spoken only to a stand-in so far. It is switched on here,
+# with `default = ["system-keyring"]`, once the manual run against a real
+# throwaway keyring has passed (`e2e/keyring-gnome-manual.sh`). Until then:
+# `cargo build -p mimir-ui --features system-keyring`.
+default = []
+# The system keyring of the desktop session as a second source of secrets
+# (docs/SPEC.md, "Der System-Schlüsselbund als zweite Quelle"). Never
+# needed to run: without a keyring on the desktop the choice is not
+# offered.
+system-keyring = ["mimir-core/system-keyring"]
+
 [[bin]]
 name = "mimir"
 path = "src/main.rs"
