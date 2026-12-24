@@ -12,8 +12,9 @@
 //!   session. A subagent in the background that outlives the prompt is not
 //!   counted from then on; its stop counts nothing below 0.
 //! - **At the notice that the agent sits idle at its prompt**, if no event
-//!   of the pane came for [`QUIET_MS`] before it, nothing is counted as
-//!   running any more, with or without ids.
+//!   of the pane came for [`QUIET_MS`] before it and no question to the
+//!   user is open, nothing is counted as running any more, with or
+//!   without ids.
 //! - **At every round** ([`seen_at`]) a wait for subagents that no event
 //!   has touched for [`SUBAGENTS_QUIET_MS`] is told as "unknown".
 //! - **At every round that reads the session file anyway** (an SSH host,
@@ -52,8 +53,11 @@ pub(super) fn heal(kept: &mut HookState, event: &HookEvent, now_ms: u64) {
             kept.counted = 0;
             kept.lost = 0;
         }
+        // Never while a question is open (review finding AS-3): ten quiet
+        // minutes are then the user being away, not a lost line.
         HookEventName::Notification
             if event.notification_type.as_deref() == Some(calls::IDLE)
+                && kept.calls.asking().is_none()
                 && kept.turn_ended
                 && now_ms.saturating_sub(kept.last_ms) >= QUIET_MS =>
         {

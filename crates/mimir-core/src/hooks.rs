@@ -594,11 +594,9 @@ fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> 
     let subagents_run = kept.subagent_count() > 0;
     kept.calls.take(event, remote, subagents_run);
     change_beneath(&mut kept, event, now_ms, remote);
-    // Done and no turn open: the agent sits at its prompt, and nothing of
-    // it can ask. What a lost line left open goes here.
-    if kept.state == Some(AgentState::Done) && !kept.turn_ended {
-        kept.calls.clear();
-    }
+    // A question that is still open stands over whatever the agent does
+    // beneath it, "done" included: a pane whose dialog is open is never
+    // shown as working or done (review finding AS-3).
     kept.cover();
     kept
 }

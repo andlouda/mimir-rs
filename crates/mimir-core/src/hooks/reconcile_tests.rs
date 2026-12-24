@@ -198,3 +198,37 @@ fn hooks_that_say_working_are_checked_against_a_file_that_has_ended() {
         (AgentState::Waiting, Some(WaitsFor::Permission))
     );
 }
+
+// Review finding AS-3. Fails if `heal` clears the counts at `idle_prompt`
+// while a question is open (without `kept.calls.asking().is_none()`), or
+// if the idle notice ends a question in `Calls::take`: the wait would
+// vanish for the user who was away longest.
+#[test]
+fn idle_after_a_long_silence_never_ends_an_open_question() {
+    use HookEventName as E;
+    // The turn of the manager ended; its subagent asks; the user is away.
+    let kept = after(&[
+        (remote(E::UserPromptSubmit), 1_000),
+        (remote(E::SubagentStart), 2_000),
+        (remote(E::Stop), 3_000),
+        (remote(E::PreToolUse), 4_000),
+        (remote(E::PermissionRequest), 4_001),
+        (idle(), 4_001 + QUIET_MS),
+    ]);
+    assert_eq!(
+        told(&kept),
+        (Some(AgentState::Waiting), 1, Some(WaitsFor::Permission))
+    );
+    // The same for an agent without subagents: idle says "done" beneath,
+    // and the question stands over it.
+    let kept = after(&[
+        (remote(E::UserPromptSubmit), 1_000),
+        (remote(E::PreToolUse), 2_000),
+        (remote(E::PermissionRequest), 2_001),
+        (idle(), 2_001 + QUIET_MS),
+    ]);
+    assert_eq!(
+        (kept.state, kept.waits_for),
+        (Some(AgentState::Waiting), Some(WaitsFor::Permission))
+    );
+}

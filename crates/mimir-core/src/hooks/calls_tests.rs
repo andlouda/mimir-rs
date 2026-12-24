@@ -254,8 +254,8 @@ fn without_ids_a_wait_ends_only_when_fewer_calls_are_open_than_questions() {
     assert_eq!(told(&kept), WORKS);
 }
 
-// Fails without the clearing at "done" in `change`: a question whose end
-// was lost would outlive the turn.
+// Fails without the clearing in `Calls::turn_ended`: a question whose end
+// was lost would outlive the turn of an agent that runs nothing else.
 #[test]
 fn nothing_asks_once_the_agent_sits_at_its_prompt() {
     use HookEventName as E;

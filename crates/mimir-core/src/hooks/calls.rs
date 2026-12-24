@@ -167,8 +167,9 @@ impl Calls {
                 Some(kind) if ASKING_INPUT.contains(&kind) => {
                     self.noticed(WaitsFor::Input, counting);
                 }
-                // Idle at its prompt: as at the end of its turn.
-                Some(IDLE) => self.turn_ended(subagents_run),
+                // Idle at its prompt ends no question (review finding
+                // AS-3): everything may be quiet because everything waits
+                // for the user.
                 _ => {}
             },
             HookEventName::Stop => self.turn_ended(subagents_run),
