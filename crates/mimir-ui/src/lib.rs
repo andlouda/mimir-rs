@@ -15,6 +15,7 @@ pub mod hooks_page;
 pub mod import_words;
 pub mod inbox;
 pub mod install_files;
+pub mod isolation_marks;
 pub mod keyring_words;
 pub mod known_hosts_page;
 pub mod layout;

@@ -34,6 +34,7 @@ use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending::{self, EndSignal};
 use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::install_files;
+use mimir_ui::isolation_marks::{self, Outcome};
 use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
 use mimir_ui::link_opener::SystemLinkOpener;
 use mimir_ui::only_run::OnlyRun;
@@ -1488,32 +1489,62 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     }
                 }
             };
+            // What the user said about the isolation of each pane, so that
+            // an answer of the core counts only for the latest word.
+            let isolation_turns = Rc::new(RefCell::new(isolation_marks::Turns::default()));
             cx.subscribe(&workspace, move |emitter, event: &WorkspaceEvent, cx| {
                 match event {
                     WorkspaceEvent::Empty => cx.quit(),
                     // The gate knows of an isolation before the next call.
+                    // That one was lifted it hears once the core has
+                    // written the mark that closes what the pane showed
+                    // and what its agents did until then
+                    // (`mimir_ui::isolation_marks`).
                     WorkspaceEvent::Isolated { pane, isolated } => {
-                        if let Some(access) = &access {
-                            let change = UserChange::Isolated {
-                                pane: pane.0,
-                                isolated: *isolated,
-                            };
-                            gate_work.change(&access.gate, change, shows_it());
+                        let (pane, isolated) = (*pane, *isolated);
+                        let gate_change = UserChange::Isolated {
+                            pane: pane.0,
+                            isolated,
+                        };
+                        if let (Some(access), true) = (&access, isolated) {
+                            gate_work.change(&access.gate, gate_change.clone(), shows_it());
                         }
-                        // `send` queues the request at once; nobody needs
-                        // its answer.
-                        drop(sealer.send(Request::SealRecord {
-                            pane: *pane,
-                            isolated: *isolated,
-                        }));
+                        let turn = isolation_turns.borrow_mut().next(pane);
+                        // `send` queues the request at once.
+                        let written = sealer.send(Request::SealRecord { pane, isolated });
                         // Kept with the session on its host, also by a run
                         // that keeps no list of sessions.
-                        if emitter.read(cx).is_isolation_kept(*pane, *isolated) {
-                            drop(sealer.send(Request::KeepIsolation {
-                                pane: *pane,
-                                isolated: *isolated,
-                            }));
+                        if emitter.read(cx).is_isolation_kept(pane, isolated) {
+                            drop(sealer.send(Request::KeepIsolation { pane, isolated }));
                         }
+                        let turns = isolation_turns.clone();
+                        let (access, work, after) = (access.clone(), gate_work.clone(), shows_it());
+                        let window = emitter.downgrade();
+                        cx.spawn(async move |cx: &mut AsyncApp| {
+                            let response = written.await;
+                            let latest = turns.borrow().is_latest(pane, turn);
+                            match isolation_marks::outcome(isolated, latest, &response) {
+                                Outcome::Open => {
+                                    if let Some(access) = &access {
+                                        work.change(&access.gate, gate_change, after);
+                                    }
+                                }
+                                Outcome::Overtaken => {}
+                                // The pane stays isolated at the gate; the
+                                // window isolates it again and says why.
+                                Outcome::NotLifted { code, message } => {
+                                    let _ = window.update(cx, |workspace, cx| {
+                                        workspace.isolation_not_lifted(pane, code, &message, cx);
+                                    });
+                                }
+                                Outcome::NotWritten { code, message } => {
+                                    let _ = window.update(cx, |workspace, cx| {
+                                        workspace.isolation_not_written(pane, code, &message, cx);
+                                    });
+                                }
+                            }
+                        })
+                        .detach();
                     }
                     // The user switched simple AI commands of a pane: the
                     // gate decides and logs it; the refresh below shows

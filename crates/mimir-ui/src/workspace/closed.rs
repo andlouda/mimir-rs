@@ -18,7 +18,7 @@
 
 use mimir_core::CLOSED_TAIL;
 use mimir_proto::control::PaneInfo;
-use mimir_proto::PaneId;
+use mimir_proto::{ErrorCode, PaneId};
 use rust_i18n::t;
 
 use super::Workspace;
@@ -61,6 +61,52 @@ impl Workspace {
         }
         self.panes.get(&pane)?;
         Some(self.described_with_isolation(pane, t!("pane.shell").into_owned()))
+    }
+
+    /// The core could not write the mark of a lifted isolation: the pane
+    /// is isolated again, as it still is at the gate, and the user is told
+    /// why (`crate::isolation_marks`, finding I4 of the audit of the
+    /// isolation). A pane that is gone by now is none to isolate.
+    pub fn isolation_not_lifted(
+        &mut self,
+        pane: PaneId,
+        code: ErrorCode,
+        message: &str,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if !self.panes.contains_key(&pane) {
+            return;
+        }
+        self.isolate_by_user(pane, true, cx);
+        let reason = crate::refusal::reason(code, message);
+        let said = t!(
+            "notice.isolation_not_lifted",
+            pane = pane.0,
+            reason = reason
+        );
+        self.show_notice(said.into_owned(), cx);
+    }
+
+    /// The core could not write down that a pane is isolated: the pane is
+    /// isolated all the same, and the user is told that the mark holds for
+    /// this run alone.
+    pub fn isolation_not_written(
+        &mut self,
+        pane: PaneId,
+        code: ErrorCode,
+        message: &str,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if !self.panes.contains_key(&pane) {
+            return;
+        }
+        let reason = crate::refusal::reason(code, message);
+        let said = t!(
+            "notice.isolation_not_written",
+            pane = pane.0,
+            reason = reason
+        );
+        self.show_notice(said.into_owned(), cx);
     }
 
     /// An isolated pane as the gate is handed it: its number, so that it
