@@ -1,13 +1,14 @@
-//! The installation of this user: the script that makes it
-//! (`ci/install-local.sh`, through its own test script), and the reader of
-//! the manifest it writes.
+//! The installation of this user, as Mimir reads it: the manifest, and what
+//! became of its files. What makes the installation is tested beside it
+//! (`src/installer/installer_tests.rs`) and as a whole, script and program together,
+//! by `crates/mimir-ui/tests/install_files.rs`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use mimir_core::installed::{
-    self, look, parse, read_manifest, FileState, Installation, Installed, RunningProgram,
+    self, look, parse, read_manifest, FileState, Installation, Installed, Layout, ManifestProblem, RunningProgram,
     WhereToLook,
 };
 
@@ -59,6 +60,7 @@ impl Home {
     fn look(&self, program: &str, image: &str) -> Installed {
         look(&WhereToLook {
             directory: self.directory(),
+            targets: vec![self.path("mimir"), self.path("mimir-hook")],
             program: Some(self.path(program)),
             image: self.path(image),
         })
@@ -87,51 +89,141 @@ fn manifest_of(program: &Path, hook: &Path) -> String {
     )
 }
 
-/// Runs the test script of the installer, and reads the manifest it wrote:
-/// both sides agree on its form.
-#[test]
-fn the_installer_passes_its_own_tests_and_its_manifest_is_read() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/install-local.test.sh");
-    let kept = tempfile::tempdir().expect("a temporary directory");
-    let output = Command::new("bash")
-        .arg(&script)
-        .env(
-            "MIMIR_TEST_MANIFEST_TO",
-            kept.path().join(installed::MANIFEST),
-        )
-        .stdin(Stdio::null())
-        .output()
-        .expect("bash runs");
-    let said = String::from_utf8_lossy(&output.stdout);
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{said}\n{errors}");
+    /// Runs [`WRITE_SETTINGS`] as the host would, below a home made for the
+    /// test, with `cp` as the body of a function in the place of that
+    /// program. Gives back the exit code.
+    fn write_settings_as(
+        home: &Path,
+        old: Option<&[u8]>,
+        new: &[u8],
+        cp: Option<&str>,
+        backup: &str,
+    ) -> i32 {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        // The script looks in the places of the system first; a function
+        // of the shell goes before those.
+        let script = match cp {
+            Some(body) => format!("cp() {{ {body}; }}; {WRITE_SETTINGS}"),
+            None => WRITE_SETTINGS.to_owned(),
+        };
+        assert!(std::fs::metadata(home).unwrap().permissions().mode() & 0o022 == 0);
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .arg("mimir")
+            .args([".claude", "settings.json"])
+            .arg(old.map_or_else(|| "none".to_owned(), |bytes| bytes.len().to_string()))
+            .arg(new.len().to_string())
+            .arg(backup)
+            .env("HOME", home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut input = old.unwrap_or_default().to_vec();
+        input.extend_from_slice(new);
+        // A script that refuses reads nothing.
+        let _ = child.stdin.take().unwrap().write_all(&input);
+        child.wait().unwrap().code().unwrap()
+    }
 
-    let manifest = read_manifest(kept.path())
-        .expect("the manifest of the installer is taken")
-        .expect("the manifest was kept");
-    let names: Vec<String> = manifest
-        .files
-        .iter()
-        .map(|file| {
-            file.path
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    assert_eq!(
-        names,
-        [
-            "mimir",
-            "mimir-hook",
-            "io.github.andlouda.Mimir.desktop",
-            "io.github.andlouda.Mimir.svg",
-            "io.github.andlouda.Mimir.metainfo.xml",
-        ]
-    );
-    assert!(manifest.installed_at > 1_700_000_000);
-}
+    fn write_settings(home: &Path, old: Option<&[u8]>, new: &[u8], cp: Option<&str>) -> i32 {
+        write_settings_as(home, old, new, cp, "replace")
+    }
+
+    /// Finding M10 of the council: the second write put a file with
+    /// Mimir's entries in the place of the one from before Mimir.
+    #[test]
+    fn the_backup_from_before_mimir_stays_through_every_later_write() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let backup = home.join(".claude/settings.json.mimir-backup");
+        assert_eq!(write_settings(home, None, b"before", None), 0);
+        assert!(!backup.exists());
+        assert_eq!(write_settings(home, Some(b"before"), b"ours", None), 0);
+        assert_eq!(std::fs::read(&backup).unwrap(), b"before");
+        let keep = |old: &[u8], new: &[u8]| write_settings_as(home, Some(old), new, None, "keep");
+        assert_eq!(keep(b"ours", b"ours again"), 0);
+        assert_eq!(std::fs::read(&backup).unwrap(), b"before");
+        // Without one there is a copy of the old file at least.
+        std::fs::remove_file(&backup).unwrap();
+        assert_eq!(keep(b"ours again", b"after"), 0);
+        assert_eq!(std::fs::read(&backup).unwrap(), b"ours again");
+        assert_eq!(
+            names_in_claude(home),
+            ["settings.json", "settings.json.mimir-backup"]
+        );
+    }
+
+    /// The names in `~/.claude` below this home, sorted.
+    fn names_in_claude(home: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(home.join(".claude"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Findings M16 and V6 of the council.
+    #[test]
+    fn the_settings_are_written_only_where_nobody_else_writes_and_leave_nothing_beside() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let claude = home.join(".claude");
+        let file = claude.join("settings.json");
+        let mode = |bits: u32| {
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(bits)).unwrap();
+        };
+        // Made anew, for the user alone.
+        assert_eq!(write_settings(home, None, b"{\"a\":1}", None), 0);
+        assert_eq!(std::fs::read(&file).unwrap(), b"{\"a\":1}");
+        let made = std::fs::metadata(&claude).unwrap().permissions().mode();
+        assert_eq!(made & 0o777, 0o700);
+        // Writable for everyone: refused, and nothing is written.
+        for bits in [0o777, 0o1777, 0o702] {
+            mode(bits);
+            assert_eq!(
+                write_settings(home, Some(b"{\"a\":1}"), b"{}", None),
+                50,
+                "{bits:o}"
+            );
+            assert_eq!(std::fs::read(&file).unwrap(), b"{\"a\":1}");
+            assert_eq!(names_in_claude(home), ["settings.json"]);
+        }
+        // Readable for others, as Claude Code makes it, is no reason.
+        mode(0o755);
+        assert_eq!(write_settings(home, Some(b"{\"a\":1}"), b"{}", None), 0);
+        assert_eq!(std::fs::read(&file).unwrap(), b"{}");
+        // Nothing but the file and its backup is left.
+        assert_eq!(
+            names_in_claude(home),
+            ["settings.json", "settings.json.mimir-backup"]
+        );
+    }
+
+    /// Findings M16 and V6 of the council: what Claude Code writes into the
+    /// file while Mimir prepares the new one was overwritten.
+    #[test]
+    fn a_settings_file_that_changes_while_the_new_one_is_prepared_is_not_overwritten() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let file = home.join(".claude/settings.json");
+        std::fs::create_dir(home.join(".claude")).unwrap();
+        std::fs::write(&file, b"{}").unwrap();
+        // `cp` runs between the two comparisons: here it is also the
+        // program that writes the file meanwhile.
+        let meanwhile = "command cp \"$@\"; printf changed >| \"$f\"";
+        assert_eq!(
+            write_settings(home, Some(b"{}"), b"{\"b\":2}", Some(meanwhile)),
+            48
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"changed");
+        assert_eq!(names_in_claude(home), ["settings.json"]);
+    }
 
 #[test]
 fn an_installation_that_is_as_it_was_installed_fits() {
@@ -181,24 +273,110 @@ fn without_a_manifest_nothing_is_installed_and_a_bad_one_is_said() {
     assert_eq!(home.look("mimir", "mimir"), Installed::Nothing);
 
     home.write_manifest("{");
-    assert!(matches!(
+    assert_eq!(
         home.look("mimir", "mimir"),
-        Installed::Unreadable(_)
-    ));
+        Installed::Unreadable(ManifestProblem::NotTheForm)
+    );
     // A manifest that is too large is not read to its end.
     home.write_manifest(&format!("{}{}", home.manifest(), " ".repeat(64 * 1024)));
-    assert!(matches!(
+    assert_eq!(
         home.look("mimir", "mimir"),
-        Installed::Unreadable(_)
-    ));
+        Installed::Unreadable(ManifestProblem::TooLarge)
+    );
     // A link in its place is not followed.
     std::fs::remove_file(&manifest).unwrap();
     home.write("elsewhere.json", &home.manifest(), 0o600);
     std::os::unix::fs::symlink(home.path("elsewhere.json"), &manifest).unwrap();
-    assert!(matches!(
+    assert_eq!(
         home.look("mimir", "mimir"),
-        Installed::Unreadable(_)
-    ));
+        Installed::Unreadable(ManifestProblem::CannotBeRead)
+    );
+}
+
+/// Fails if `look` reads what a manifest names before it compares the names
+/// with the files an installation has (finding R29 of the seventh review):
+/// a forged manifest could have Mimir read any file of the user.
+#[test]
+fn a_manifest_that_names_another_file_is_not_taken() {
+    let home = Home::new();
+    home.write("private", "abc", 0o755);
+    let foreign = manifest_of(&home.path("mimir"), &home.path("private"));
+    // Its form is right: only the name gives it away.
+    assert!(parse(foreign.as_bytes()).is_ok());
+    home.write_manifest(&foreign);
+    let refused = Installed::Unreadable(ManifestProblem::OtherFiles);
+    assert_eq!(home.look("mimir", "mimir"), refused);
+    // Nor one in another order, nor one with a file less.
+    home.write_manifest(&manifest_of(&home.path("mimir-hook"), &home.path("mimir")));
+    assert_eq!(home.look("mimir", "mimir"), refused);
+    let mut place = WhereToLook {
+        directory: home.directory(),
+        targets: vec![home.path("mimir"), home.path("mimir-hook")],
+        program: None,
+        image: home.path("mimir"),
+    };
+    place.targets.push(home.path("third"));
+    home.write_manifest(&home.manifest());
+    assert_eq!(look(&place), refused);
+}
+
+/// Fails if the running program is compared by its written path alone: the
+/// system names it by its real one (finding R29 of the seventh review).
+#[test]
+fn a_home_that_is_reached_through_a_link_is_the_same_home() {
+    let home = Home::new();
+    let outside = tempfile::tempdir().expect("a temporary directory");
+    let link = outside.path().join("home");
+    std::os::unix::fs::symlink(home.root.path(), &link).unwrap();
+    let (program, hook) = (link.join("mimir"), link.join("mimir-hook"));
+    home.write_manifest(&manifest_of(&program, &hook));
+    let running = |started_from: PathBuf| {
+        let found = look(&WhereToLook {
+            directory: link.join(installed::DIRECTORY),
+            targets: vec![program.clone(), hook.clone()],
+            program: Some(started_from),
+            image: home.path("mimir"),
+        });
+        match found {
+            Installed::Here(installation) => installation.running,
+            other => panic!("no installation: {other:?}"),
+        }
+    };
+    let real = home.root.path().canonicalize().unwrap();
+    assert_eq!(running(real.join("mimir")), RunningProgram::Installed);
+    assert_eq!(running(real.join("other")), RunningProgram::Elsewhere);
+}
+
+/// The one list of the installed files, with their rights: none may be
+/// written by group or others, none has a special bit.
+#[test]
+fn the_files_of_an_installation_come_from_the_environment() {
+    let layout = Layout::of(|name| (name == "HOME").then(|| "/h".to_owned())).unwrap();
+    let files: Vec<(String, u32)> = layout
+        .targets()
+        .iter()
+        .map(|target| (target.path.display().to_string(), target.mode))
+        .collect();
+    let data = "/h/.local/share";
+    let expected = [
+        ("/h/.local/bin/mimir".to_owned(), 0o755),
+        ("/h/.local/bin/mimir-hook".to_owned(), 0o755),
+        (
+            format!("{data}/applications/io.github.andlouda.Mimir.desktop"),
+            0o644,
+        ),
+        (
+            format!("{data}/icons/hicolor/scalable/apps/io.github.andlouda.Mimir.svg"),
+            0o644,
+        ),
+        (
+            format!("{data}/metainfo/io.github.andlouda.Mimir.metainfo.xml"),
+            0o644,
+        ),
+    ];
+    assert_eq!(files, expected);
+    assert_eq!(layout.directory(), Path::new(data).join(installed::DIRECTORY));
+    assert_eq!(Layout::of(|_| None), None);
 }
 
 #[test]

@@ -17,7 +17,7 @@ use mimir_core::access::{AccessSettings, Gate, PaneSession, SealedKind, UserChan
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
 use mimir_core::control::{ControlServer, Handler};
-use mimir_core::installed::WhereToLook;
+use mimir_core::installed::{Layout, WhereToLook};
 use mimir_core::instance::{self, Instance};
 use mimir_core::ssh::SshClient;
 use mimir_core::usb_key::UsbKey;
@@ -647,7 +647,7 @@ fn main() -> ExitCode {
             places,
             instance: instance::current().name().map(str::to_owned),
             production,
-            installation: paths.installation.clone().map(WhereToLook::of_this_process),
+            installation: Layout::of(variable).map(WhereToLook::of_this_process),
         },
         text_size: settings.text_size,
         settings_refused,

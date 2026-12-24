@@ -14,11 +14,11 @@ use gpui::{
     point, px, rgb, size, AppContext as _, Bounds, Entity, Focusable, Hsla, Modifiers, Pixels,
     ScrollDelta, ScrollEvent, TestAppContext, VisualContext, VisualTestContext,
 };
-use mimir_core::installed::{FileState, Installed, RunningProgram, WhereToLook};
+use mimir_core::installed::{FileState, Installed, ManifestProblem, RunningProgram, WhereToLook};
 use mimir_ui::page::{self, BAND_HEIGHT, RAIL_WIDTH, WIDE_FROM};
 use mimir_ui::settings_page::{
-    self, file_state_key, place_key, running_key, Place, PlaceKind, SettingsInfo, SettingsPage,
-    SettingsPageEvent,
+    self, file_state_key, manifest_problem_key, place_key, running_key, Place, PlaceKind,
+    SettingsInfo, SettingsPage, SettingsPageEvent,
 };
 use mimir_ui::shortcuts;
 use mimir_ui::startup::{Persistence, Rendering};
@@ -996,6 +996,7 @@ fn installed_in(root: &std::path::Path) -> SettingsInfo {
     SettingsInfo {
         installation: Some(WhereToLook {
             directory: root.to_owned(),
+            targets: vec![program.clone()],
             program: Some(program.clone()),
             image: program,
         }),
@@ -1086,6 +1087,25 @@ fn every_state_of_an_installation_has_its_own_words_in_both_languages() {
         texts.sort();
         texts.dedup();
         assert_eq!(texts.len(), count, "{locale}: {texts:?}");
+    }
+}
+
+/// The core gives a code and the page has the sentence: a code without a
+/// text in one of the languages fails here, and so does a page that shows a
+/// word of the core (finding R17 of the seventh review).
+#[test]
+fn every_reason_against_a_manifest_has_its_own_words_in_both_languages() {
+    for locale in ["en", "de"] {
+        let mut texts: Vec<String> = ManifestProblem::ALL
+            .iter()
+            .map(|problem| mimir_ui::text(&manifest_problem_key(*problem), locale))
+            .collect();
+        for text in &texts {
+            assert!(!text.contains("settings."), "{locale}: {text}");
+        }
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), ManifestProblem::ALL.len(), "{locale}");
     }
 }
 

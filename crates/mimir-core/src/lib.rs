@@ -7,6 +7,7 @@ pub mod askpass;
 pub mod audit;
 pub mod bar_sets;
 pub mod claude_hooks;
+mod closed_codes;
 pub mod connect_failure;
 pub mod control;
 mod core;
