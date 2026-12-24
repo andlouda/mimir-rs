@@ -1035,8 +1035,8 @@ eval {
     my $jb = (defined $jw and not pk_($jw)) ? 1 : 0;
     $jw = undef if $jb;
     $J = th_($jw) if defined $jw;
-    fail_(q{unreadable}) if $jb;
     $o = off_($t) unless $o eq q{deny};
+    fail_(q{unreadable}) if $jb;
     unless (length $p) {
         fail_(q{mimir_unreachable}) if hs_();
         away_(q{mimir_unreachable});

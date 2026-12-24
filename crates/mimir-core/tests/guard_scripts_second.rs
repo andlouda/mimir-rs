@@ -198,3 +198,51 @@ fn a_tail_that_is_not_read_hides_no_denial_on_a_host_with_only_a_bar_list() {
         assert!(reason.contains("(rule hidden_glob)"), "{reason}");
     }
 }
+
+/// Finding K11: a working directory the script does not accept (an agent
+/// brings one about with `mkdir` and `cd` into a name with a tab) ended
+/// the script with `ask unreadable` before its rule had read the call.
+/// What the rule denies without a name written out was a question, and so
+/// was what the bar list of the host denies.
+///
+/// The production change this fails for: asking for the directory before
+/// `off` has read the call.
+#[test]
+fn a_working_directory_that_is_none_is_asked_about_after_the_rule_has_read_the_call() {
+    let place = tempfile::tempdir().unwrap();
+    let gone = place.path().join("gone.sock");
+    let bar = vec![vec!["terraform".to_owned()]];
+    for checker in checkers() {
+        for directory in ["/a\tb", "relative/place", ""] {
+            for (command, with_bar, decision, rule) in [
+                ("ls", false, "ask", "unreadable"),
+                ("cat ~/.s?h/id*", false, "deny", "ssh_files"),
+                ("cat ~/.*/config", false, "ask", "hidden_glob"),
+                ("ls", true, "ask", "unreadable"),
+                ("terraform destroy", true, "deny", "bar"),
+                (
+                    "sed -i d ~/.claude/settings.json",
+                    true,
+                    "deny",
+                    "hook_files",
+                ),
+            ] {
+                let input = event(Some(directory), "Bash", &json!({ "command": command }));
+                let output = run_away(
+                    &checker,
+                    HostAgents::Autonomous,
+                    with_bar.then_some(&bar[..]),
+                    &gone,
+                    &input,
+                );
+                let (said, reason) = told(&output).expect("a decision");
+                let case = format!("{:?} {directory:?} {command}", checker.kind);
+                assert_eq!(said, decision, "{case}");
+                assert!(
+                    reason.contains(&format!("(rule {rule})")),
+                    "{case}: {reason}"
+                );
+            }
+        }
+    }
+}

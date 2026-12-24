@@ -845,9 +845,9 @@ Jw = e.get("cwd")
 Jb = Jw is not None and not pk(Jw)
 Jw = None if Jb else Jw
 J = None if Jw is None else th(Jw)
-Jb and fail("unreadable")
 if o == "undecided":
     o = off(t)
+Jb and fail("unreadable")
 p or (fail if hs() else away)("mimir_unreachable")
 M = os.environ.get("MIMIR_PANE_MARK", "")
 def ak(l):

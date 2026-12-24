@@ -269,7 +269,7 @@ fn run(seams: &Seams, begun: Instant) -> Verdict {
     // (finding R3 of the seventh review). A working directory that is
     // there and is none is not "no directory": the call is asked about, as
     // the core asks about a line with one (finding J16 of the review of 24
-    // December 2026).
+    // December 2026), after the judge has read it without a directory.
     let directory = match event.get(call::DIRECTORY) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(directory)) if call::is_directory(directory) => {
@@ -303,14 +303,21 @@ fn run(seams: &Seams, begun: Instant) -> Verdict {
     if !homes.is_empty() && spells_what_is_refused(&call) {
         let _ = FIRST.set(Verdict::deny("ssh_files"));
     }
-    if let Err(unreadable) = directory {
-        return unreadable;
-    }
     if let Some(longer) = seams.slow_judge {
         std::thread::sleep(longer);
     }
     // Then the judge, before anything is asked of anybody.
     let own = *OWN.get_or_init(|| call::verdict(&call, &[]));
+    // A working directory that is none: the call was judged without one,
+    // by what it spells, and is asked about at least; nobody is sent a
+    // line a core would call unreadable. Before, the judge did not run at
+    // all for such a call, and what it denies without a name written out
+    // (`cat ~/.s?h/id*`) was a question: an agent brings such a directory
+    // about with `mkdir` and `cd` (finding K11 of the review of the second
+    // pass).
+    if let Err(unreadable) = directory {
+        return own.or_stricter(unreadable);
+    }
 
     let mark = std::env::var(super::MARK_VARIABLE)
         .ok()

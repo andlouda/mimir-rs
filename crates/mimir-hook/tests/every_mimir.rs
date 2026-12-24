@@ -555,7 +555,8 @@ fn a_call_that_keeps_the_judge_busy_is_still_denied_for_a_name_written_out() {
 /// directory unreadable.
 ///
 /// The production change this fails for: judging such a call as if its
-/// event named no directory.
+/// event named no directory, or not judging it at all before it is asked
+/// about (finding K11).
 #[test]
 fn a_working_directory_that_is_none_makes_claude_code_ask() {
     let runtime = tempfile::tempdir().unwrap();
@@ -573,6 +574,21 @@ fn a_working_directory_that_is_none_makes_claude_code_ask() {
             "deny",
             "{directory:?}"
         );
+        // And so is what the judge refuses without a name written out
+        // (finding K11 of the review of the second pass: the judge did
+        // not run for such a call, and this was a question; an agent
+        // brings such a directory about with `mkdir` and `cd`), and what
+        // it asks about keeps its rule.
+        let event = event_in(directory, "cat ~/.s?h/id*");
+        let (output, _) = check(runtime.path(), None, &event);
+        assert_eq!(
+            told(&output).expect("a decision").0,
+            "deny",
+            "{directory:?}"
+        );
+        let event = event_in(directory, "rm -rf build");
+        let (output, _) = check(runtime.path(), None, &event);
+        assert_eq!(told(&output).expect("a decision").0, "ask");
     }
     // A directory that is no text at all.
     let mut odd: Value = serde_json::from_slice(&event("ls")).unwrap();
