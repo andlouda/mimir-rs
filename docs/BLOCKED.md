@@ -96,6 +96,15 @@ Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
 - **Ohne Siegel.** Wer die Dateien des Nutzers schreiben kann, kann die Angabe löschen; dann gilt, was vor dieser Änderung galt. Mit Tresor hält das erste Fenster seine Sitzungen weiter versiegelt.
 - **Rest:** Zwischen dem Öffnen des Panes und der Meldung `pane_was_isolated` kann ein Augenblick liegen, wenn die Warteschlange zum Fenster voll ist.
 
+**R3 (c), Rechte ohne Tresor: wartet auf dein Wort**
+
+- **Frage:** Sollen Einträge, die Rechte geben, ohne Tresor weiter gelten, wie sie gespeichert sind? Ein Agent kann sich dann eine Regel oder den Entwicklermodus selbst schreiben.
+- **Entscheidung bis dahin (Sicherheit zuerst):** Nein. Was nicht aus dem Fenster kommt, wartet einmal auf deine Bestätigung, je geändertem Eintrag, nicht bei jedem Start.
+- **Ehrliche Grenze:** Ohne Geheimnis lässt sich ein fremder Eintrag nicht sicher von deinem unterscheiden. Die gemerkte Prüfsumme ist so stark wie die Dateirechte des Verzeichnisses. SPEC und die Seite "KI" sagen das; wirklich schützt nur ein Tresor.
+- **Preis:** Wer keinen Tresor hat, bestätigt nach diesem Update jeden vorhandenen Eintrag einmal, und jede Übernahme aus der Go-Version. Die Alternative (Vorhandenes beim ersten Start still übernehmen) hieße, dass das Löschen des Verzeichnisses der Prüfsummen alles freigibt.
+- **Mitgefunden und behoben:** Nach dem Ende eines Tresors zählte eine im Fenster neu angelegte Regel oder ein geschalteter Entwicklermodus nicht (`Gate::sealed_now` nahm das Wort zurück, statt es zu merken), und eine gemerkte Sitzung, die auf Bestätigung wartet, ließ sich ohne Pane ohne Tresor trotzdem von Clients öffnen.
+- **Geänderter Test:** `seal.rs`, `without_a_vault_there_ever_was_entries_count_as_stored_at_every_start` hielt das bisherige Verhalten fest; er heißt jetzt `…_a_copied_entry_waits_until_it_is_confirmed` und verlangt das Ja vorher.
+
 ## Sechste Prüfung (Q1 bis Q15): Entscheidungen beim Bau (ab 23. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.

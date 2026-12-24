@@ -3246,9 +3246,9 @@ impl Gate {
         match seals.reading() {
             Reading::Unsealed => true,
             Reading::Withheld(_) => false,
-            // Written whole by the user now: it waits no longer.
-            Reading::Held(_) => seals.unseal(kind, id),
-            Reading::Open(_) => serde_json::to_value(written)
+            // Without a vault: written whole by the user now, it waits no
+            // longer, with what it says.
+            Reading::Held(_) | Reading::Open(_) => serde_json::to_value(written)
                 .is_ok_and(|content| seals.seal_written(kind, id, &content)),
         }
     }

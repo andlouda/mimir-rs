@@ -270,6 +270,7 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
         PlaceKind::AwaitsConfirmation,
         kept(mimir_core::seal::HELD_KIND),
     );
+    place(PlaceKind::KnownEntries, kept(mimir_core::seal::KNOWN_KIND));
     place(PlaceKind::RecordLevel, kept(mimir_core::record::LEVEL_KIND));
     place(PlaceKind::Device, kept("device"));
     // Beside the geometry, in every run that has a place for it.

@@ -83,6 +83,10 @@ use crate::secrets::{HeldCopy, Layout, Secret, SecretId, Vault, VaultState};
 use crate::store::{Store, StoreError};
 use crate::vault_seen::VaultSeen;
 
+mod known;
+
+pub use known::KNOWN_KIND;
+
 /// The name of the key of the seals in the vault.
 pub const KEY_NAME: &str = "mimir-seal-key";
 /// The name of the index of the seals in the vault.
@@ -795,7 +799,9 @@ pub enum Reading {
     /// note of their own ([`Seals::hold`]; finding N6 of the fourth review),
     /// and, once a vault ended here or the notes do not read, every one
     /// that gives a right until the user's word in this run
-    /// ([`HeldEntries`]; finding P9 of the fifth review).
+    /// ([`HeldEntries`]; finding P9 of the fifth review). Where there never
+    /// was a vault, every one the user did not write or confirm in the
+    /// window ([`known`]).
     Held(Arc<HeldEntries>),
     /// The restrictive reading: nothing counts as sealed, for this reason.
     Withheld(SealState),
@@ -1056,7 +1062,11 @@ struct Inner {
 ///   wrote or confirmed it, with the content it had then, which is kept in
 ///   memory alone. The same holds where the notes do not read: what waits
 ///   is not known then, so everything does (finding P9 of the fifth
-///   review). Who never had a vault keeps every entry as it is stored.
+///   review).
+///
+/// Who never had a vault: every entry that gives a right and that the user
+/// neither wrote nor confirmed in the window as it stands ([`known`];
+/// finding R3, part c, of the seventh review).
 #[derive(Debug, Default, Clone)]
 pub struct HeldEntries {
     /// Kind and id of each, and the id of its note.
@@ -1065,12 +1075,15 @@ pub struct HeldEntries {
     /// Set once a vault ended: what the user said yes to in this run, by
     /// kind and id, with the part a seal would be made over.
     run: Option<BTreeMap<(String, String), Value>>,
+    /// No vault ever was here: what the user wrote or confirmed is noted in
+    /// the store and holds over a restart ([`known`]).
+    noted: bool,
 }
 
 impl HeldEntries {
     /// Whether nothing waits, whatever is stored.
     fn is_empty(&self) -> bool {
-        self.notes.is_empty() && self.run.is_none()
+        self.notes.is_empty() && self.run.is_none() && !self.noted
     }
 
     /// Whether this entry waits by a note of its own.
@@ -1084,7 +1097,12 @@ impl HeldEntries {
             Some(said) if GRANTING_KINDS.contains(&kind) => {
                 said.get(&(kind.to_owned(), id.to_owned())) == Some(&sealed_content(kind, value))
             }
-            _ => !self.has(kind, id),
+            _ if self.has(kind, id) => false,
+            _ if self.noted && GRANTING_KINDS.contains(&kind) => self
+                .store
+                .as_ref()
+                .is_some_and(|store| known::is_known(store, kind, id, value)),
+            _ => true,
         }
     }
 }
@@ -1376,10 +1394,12 @@ impl Seals {
         };
         let (kind, entry) = ENDED_NOTE;
         let noted = notes.remove(&(kind.to_owned(), entry.to_owned())).is_some();
+        let after_vault = noted || unread || ended;
         *lock(&inner.held) = Arc::new(HeldEntries {
             notes,
             store: Some(Arc::clone(store)),
-            run: (noted || unread || ended).then(BTreeMap::new),
+            run: after_vault.then(BTreeMap::new),
+            noted: !after_vault,
         });
     }
 
@@ -1493,6 +1513,20 @@ impl Seals {
         let mut held = lock(&inner.held);
         let place = (kind.to_owned(), id.to_owned());
         let note = held.notes.get(&place).cloned();
+        // With a vault its seal says it, and no note is written beside it.
+        let noted = held.noted
+            && held.run.is_none()
+            && GRANTING_KINDS.contains(&kind)
+            && inner.vault.state() == VaultState::NotSetUp;
+        if noted {
+            let kept = held
+                .store
+                .as_ref()
+                .is_some_and(|store| known::keep(store, kind, id, content));
+            if !kept {
+                return false;
+            }
+        }
         if note.is_none() && held.run.is_none() {
             return true;
         }
@@ -1724,7 +1758,7 @@ impl Seals {
             // same rule as with a vault ([`decide`]).
             Reading::Held(held) => {
                 let follows = !grants || before.is_none_or(|before| held.counts(kind, id, before));
-                if held.run.is_some() && follows {
+                if (held.run.is_some() || held.noted) && follows {
                     let _ = self.release_held(kind, id, Some(content));
                 }
             }
@@ -2699,10 +2733,11 @@ mod tests {
         assert_eq!(held(&remove, true), expected);
     }
 
-    /// Who never had a vault keeps today's behaviour: every entry counts as
-    /// it is stored, at every start, and only a copied one waits.
+    /// Who never had a vault is asked once about an entry, and not at every
+    /// start; one copied from another instance waits even though the window
+    /// wrote it.
     #[test]
-    fn without_a_vault_there_ever_was_entries_count_as_stored_at_every_start() {
+    fn without_a_vault_there_ever_was_a_copied_entry_waits_until_it_is_confirmed() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(directory.path()).unwrap());
         let rule = serde_json::json!({"tool": "focus_pane"});
@@ -2720,8 +2755,12 @@ mod tests {
         };
         let seals = Seals::new(MemorySeals::not_set_up());
         seals.load_held(&store, false);
-        assert!(matches!(seals.reading(), Reading::Unsealed));
-        assert!(counts(&seals, own) && counts(&seals, copied));
+        assert_eq!(seals.state(), SealState::NoVault);
+        for id in [own, copied] {
+            assert!(!counts(&seals, id), "nobody said yes to it");
+            assert!(seals.seal_written(crate::access::RULE_KIND, id, &rule));
+            assert!(counts(&seals, id));
+        }
         let waits = vec![(crate::access::RULE_KIND.to_owned(), copied.to_owned())];
         assert!(seals.hold(&store, waits));
         let next = Seals::new(MemorySeals::not_set_up());
@@ -2729,7 +2768,7 @@ mod tests {
         assert_eq!(next.state(), SealState::NoVault);
         assert!(counts(&next, own) && !counts(&next, copied));
         assert!(next.seal_written(crate::access::RULE_KIND, copied, &rule));
-        assert!(matches!(next.reading(), Reading::Unsealed));
+        assert!(counts(&next, copied));
     }
 
     /// Once a vault ended, what the window writes counts for the run it was

@@ -887,6 +887,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::ApprovalSets,
         PlaceKind::PaneSets,
         PlaceKind::AwaitsConfirmation,
+        PlaceKind::KnownEntries,
         PlaceKind::EndMissed,
         PlaceKind::RecordLevel,
         PlaceKind::HookLog,

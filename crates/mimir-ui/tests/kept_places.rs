@@ -1271,8 +1271,9 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // per user of 23 December 2026, and one with the lock of a run
     // (finding S1). Two came with the sets of approvals: the sets, and which
     // are on in a pane. One came with finding R6 of the seventh review: the
-    // note of an end that was missed.
-    assert_eq!(PlaceKind::ALL.len(), 44);
+    // note of an end that was missed. One came with finding R3: which
+    // entries the user wrote or confirmed without a vault.
+    assert_eq!(PlaceKind::ALL.len(), 45);
     let sets = place(PlaceKind::ApprovalSets, "/d/mimir-rs/approval_set");
     assert!(sets.holds(Path::new("/d/mimir-rs/approval_set/ab.json")));
     let chosen = place(PlaceKind::PaneSets, "/d/mimir-rs/pane_sets");

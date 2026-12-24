@@ -6008,8 +6008,14 @@ impl Workspace {
     /// not read in this run every session without a pane is.
     fn client_may_reach(&self, session: &str) -> bool {
         let held = self.held_sessions.get(session).is_some_and(|entry| {
-            self.ai_state.seals != Some(mimir_core::seal::SealState::NoVault)
-                && !self.ai_state.released_sessions.contains(entry)
+            let waits = self.ai_state.unconfirmed.iter().any(|waiting| {
+                waiting.kind == mimir_core::access::SealedKind::Session && waiting.id == *entry
+            });
+            // Without a vault every session is released but those that wait
+            // for the user's word.
+            waits
+                || (self.ai_state.seals != Some(mimir_core::seal::SealState::NoVault)
+                    && !self.ai_state.released_sessions.contains(entry))
         });
         !self.sessions.values().any(|shown| shown == session)
             && !self.opening.contains(session)
