@@ -38,6 +38,7 @@
 
 use std::fmt;
 
+use crate::bar;
 use crate::names;
 
 /// The most bytes a command of `run_command` may have.
@@ -338,6 +339,52 @@ pub fn judge(command: &str, own: &[Vec<String>]) -> Judgment {
         compound,
         words,
     }
+}
+
+/// Whether a command is on a bar list ([`crate::bar`]): some command that the
+/// readings of [`judge`] find in it, behind wrappers, chains, quotes and nested
+/// shells, is named by one of the rules, or text is piped into a shell and
+/// [`bar::PIPE`] is among them. Escapes are written out and variables left out
+/// as well, as the scripts on a host do. What nests too deep to be read is
+/// barred where the name of a barred program is written out in it.
+pub(crate) fn is_barred(command: &str, bar: &[Vec<String>]) -> bool {
+    if bar.is_empty() {
+        return false;
+    }
+    let decoded = decode_escapes(command);
+    let forms = [
+        command.to_owned(),
+        without_variables(command),
+        without_variables(&decoded),
+        decoded,
+    ];
+    let pipe = bar
+        .iter()
+        .any(|rule| rule.len() == 1 && rule[0] == bar::PIPE);
+    forms.iter().enumerate().any(|(at, form)| {
+        if forms[..at].contains(form) {
+            return false;
+        }
+        let mut found = Found {
+            bar,
+            ..Found::default()
+        };
+        let strict = lex(form);
+        let flat = flatten(form);
+        for segment in strict.segments.iter().chain(flat.iter()) {
+            judge_segment(segment, &[], 0, &mut found);
+        }
+        let into_shell = found
+            .dangers
+            .contains(&Danger::Pattern(Pattern::PipeToShell))
+            || ((form.contains("<(") || form.contains("<<"))
+                && strict
+                    .segments
+                    .iter()
+                    .chain(flat.iter())
+                    .any(|segment| runs_shell(&segment.words)));
+        found.barred || (pipe && into_shell) || (found.too_deep && bar::spells_a_bar(form, bar))
+    })
 }
 
 /// Judges a line as it stands on the screen at the cursor, before Enter is
@@ -947,7 +994,7 @@ fn ends_key(line: &str) -> bool {
 
 /// What one judgment collects on its way.
 #[derive(Default)]
-struct Found {
+struct Found<'a> {
     refused: bool,
     dangers: Vec<Danger>,
     too_deep: bool,
@@ -957,9 +1004,13 @@ struct Found {
     /// How many commands were looked at; beyond [`MAX_STEPS`] the rest is
     /// taken for too deep.
     steps: usize,
+    /// The bar list the commands are held against ([`is_barred`]); empty for
+    /// every other judgment.
+    bar: &'a [Vec<String>],
+    barred: bool,
 }
 
-impl Found {
+impl Found<'_> {
     /// Takes what a reading of names came to: refused, or a question.
     fn take(&mut self, named: Named) {
         match named {
@@ -1399,6 +1450,11 @@ fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut 
     let program = base_name(&words[0]);
     let arguments = &words[1..];
 
+    // The bar list of a host.
+    found.barred |= found
+        .bar
+        .iter()
+        .any(|rule| bar::names(rule, program, arguments));
     // The user's own patterns: a command that begins with their words,
     // the program compared by its name.
     for pattern in own {

@@ -302,6 +302,11 @@ pub enum PlaceKind {
     /// The highest levels of panes, one entry for each session whose pane
     /// has one of its own.
     PaneLevels,
+    /// The sets of approvals the user made, one entry each.
+    ApprovalSets,
+    /// Which sets of approvals the user chose for panes, one entry for each
+    /// session.
+    PaneSets,
     /// Which rights entries wait for a confirmation since a vault ended.
     AwaitsConfirmation,
     /// The level of the record of the agents for this machine, as one
@@ -348,7 +353,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 41] = [
+    pub const ALL: [PlaceKind; 43] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -379,6 +384,8 @@ impl PlaceKind {
         PlaceKind::DeveloperMode,
         PlaceKind::PaneSwitches,
         PlaceKind::PaneLevels,
+        PlaceKind::ApprovalSets,
+        PlaceKind::PaneSets,
         PlaceKind::AwaitsConfirmation,
         PlaceKind::RecordLevel,
         PlaceKind::HookLog,
@@ -426,6 +433,8 @@ impl PlaceKind {
             | PlaceKind::DeveloperMode
             | PlaceKind::PaneSwitches
             | PlaceKind::PaneLevels
+            | PlaceKind::ApprovalSets
+            | PlaceKind::PaneSets
             | PlaceKind::AwaitsConfirmation
             | PlaceKind::RecordLevel
             | PlaceKind::HookLog
@@ -524,6 +533,8 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::DeveloperMode => "settings.place_developer_mode",
         PlaceKind::PaneSwitches => "settings.place_pane_switches",
         PlaceKind::PaneLevels => "settings.place_pane_levels",
+        PlaceKind::ApprovalSets => "settings.place_approval_sets",
+        PlaceKind::PaneSets => "settings.place_pane_sets",
         PlaceKind::AwaitsConfirmation => "settings.place_awaits_confirmation",
         PlaceKind::RecordLevel => "settings.place_record_level",
         PlaceKind::HookLog => "settings.place_hook_log",

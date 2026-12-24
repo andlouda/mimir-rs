@@ -143,8 +143,8 @@ use gpui::{
     MouseDownEvent, ScrollHandle, Stateful, Subscription, Window,
 };
 use mimir_proto::ssh::{
-    HostAgents, OtherKeysAnswer, SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshKeyInfo,
-    SshKeyKind, SshLogin, SshProblem, SshProfile, SshPurpose, SshShell, SSH_PORT,
+    HookMode, HostAgents, OtherKeysAnswer, SshAuth, SshField, SshFieldProblem, SshJump, SshKey,
+    SshKeyInfo, SshKeyKind, SshLogin, SshProblem, SshProfile, SshPurpose, SshShell, SSH_PORT,
 };
 use mimir_proto::{
     ForwardProblem, PortForward, RecordLevel, SecretText, FORWARD_BIND, FORWARD_DEFAULT_HOST,
@@ -682,6 +682,12 @@ enum Switch {
     /// The agents on this host work on their own ("Wenn Mimir fehlt"):
     /// off is personal agents, the default.
     Autonomous,
+    /// The hook decides nothing but its bar list ("Was der prüfende Hook auf
+    /// einem Host tut").
+    OnlyBar,
+    /// The set of approvals that comes with Mimir is on in the panes of this
+    /// host ("Freigabe-Sets").
+    ReviewSet,
     /// Record what the agents on this host do ("Aufzeichnung der Agenten"):
     /// on by default, at the level of what was done.
     Record,
@@ -710,6 +716,8 @@ impl Switch {
             Switch::Hooks => "ssh-switch-hooks",
             Switch::HooksCheck => "ssh-switch-hooks-check",
             Switch::Autonomous => "ssh-switch-autonomous",
+            Switch::OnlyBar => "ssh-switch-only-bar",
+            Switch::ReviewSet => "ssh-switch-review-set",
             Switch::Record => "ssh-switch-record",
             Switch::RecordPrompts => "ssh-switch-record-prompts",
             Switch::Keyring => "ssh-switch-keyring",
@@ -726,6 +734,8 @@ impl Switch {
             Switch::Hooks => t!("ssh.hooks").into_owned(),
             Switch::HooksCheck => t!("ssh.hooks_check").into_owned(),
             Switch::Autonomous => t!("ssh.autonomous").into_owned(),
+            Switch::OnlyBar => t!("ssh.hooks_only_bar").into_owned(),
+            Switch::ReviewSet => t!("ssh.review_set").into_owned(),
             Switch::Record => t!("ssh.record").into_owned(),
             Switch::RecordPrompts => t!("ssh.record_prompts").into_owned(),
             Switch::IgnoreForward => t!("ssh_keys.ignore_forward").into_owned(),
@@ -1171,6 +1181,11 @@ struct Draft {
     /// The answer kept about other keys of the user's settings; `None`:
     /// asked every time.
     other_keys: Option<OtherKeysAnswer>,
+    /// The sets of approvals that are on in the panes of the host.
+    approval_sets: Vec<String>,
+    /// What the checking hook of the host does, and its bar list.
+    hooks_mode: HookMode,
+    bar_set: Option<String>,
 }
 
 impl Draft {
@@ -1188,6 +1203,9 @@ impl Draft {
                 }
             ),
             other_keys: profile.other_keys,
+            approval_sets: profile.approval_sets.clone(),
+            hooks_mode: profile.hooks_mode,
+            bar_set: profile.bar_set.clone(),
             id: profile.id.clone(),
             auth: profile.auth,
             jump: profile.jump.is_some(),
@@ -2054,6 +2072,9 @@ impl SshPage {
             // Kept only for a login with a chosen key; the core holds the
             // same rule.
             other_keys: draft.other_keys.filter(|_| draft.chosen_key()),
+            approval_sets: draft.approval_sets.clone(),
+            hooks_mode: draft.hooks_mode,
+            bar_set: draft.bar_set.clone(),
         })
     }
 
@@ -2420,6 +2441,14 @@ impl SshPage {
             Switch::Hooks => draft.reports_hooks(),
             Switch::HooksCheck => draft.reports_hooks() && draft.hooks_check,
             Switch::Autonomous => draft.agents == HostAgents::Autonomous,
+            Switch::OnlyBar => draft.hooks_mode == HookMode::OnlyBar,
+            Switch::ReviewSet => {
+                draft.purpose != Some(SshPurpose::Server)
+                    && draft
+                        .approval_sets
+                        .iter()
+                        .any(|set| set == mimir_core::sets::REVIEW)
+            }
             // A server records nothing: it has no hooks.
             Switch::Record => {
                 draft.hooks_record != RecordLevel::Off && draft.purpose != Some(SshPurpose::Server)
@@ -2449,7 +2478,9 @@ impl SshPage {
             // Checking needs the hooks that report: it uses their way.
             Switch::HooksCheck => self.is_on(Switch::Hooks),
             // What the agents are matters for the checking hook alone.
-            Switch::Autonomous => self.is_on(Switch::HooksCheck),
+            Switch::Autonomous | Switch::OnlyBar => self.is_on(Switch::HooksCheck),
+            // No AI client reaches a server.
+            Switch::ReviewSet => purpose != Some(SshPurpose::Server),
             // Prompts are recorded only where what was done is.
             Switch::RecordPrompts => self.is_on(Switch::Record),
             // Only a key in the vault has an agent that could be forwarded.
@@ -2503,6 +2534,21 @@ impl SshPage {
             Switch::HooksCheck => {
                 if draft.hooks {
                     draft.hooks_check = !draft.hooks_check;
+                }
+            }
+            Switch::OnlyBar => {
+                draft.hooks_mode = match draft.hooks_mode {
+                    HookMode::AskAtDangers => HookMode::OnlyBar,
+                    HookMode::OnlyBar => HookMode::AskAtDangers,
+                };
+            }
+            Switch::ReviewSet => {
+                let review = mimir_core::sets::REVIEW;
+                let before = draft.approval_sets.len();
+                // Sets of the user's that the profile names stay.
+                draft.approval_sets.retain(|set| set != review);
+                if draft.approval_sets.len() == before {
+                    draft.approval_sets.push(review.to_owned());
                 }
             }
             Switch::Autonomous => {
@@ -4576,6 +4622,12 @@ impl SshPage {
         )
         .into_owned();
         self.switch_block(blocks, Switch::Autonomous, Some(help), window, cx);
+        // Beside what the agents are, because that decides what a bar does
+        // where nobody is there to answer. Shown once the hooks check.
+        if self.is_on(Switch::HooksCheck) {
+            let help = t!("ssh.hooks_only_bar_help").into_owned();
+            self.switch_block(blocks, Switch::OnlyBar, Some(help), window, cx);
+        }
         // The record of the agents ("Aufzeichnung der Agenten"): what was
         // done by default; prompts and answers only after the question
         // with the warning, as the page Hooks asks it.
@@ -4979,6 +5031,10 @@ impl SshPage {
         let layout_hint = (!draft.tmux).then(|| t!("ssh.layout_needs_tmux").into_owned());
         self.switch_block(blocks, Switch::LayoutOnHost, layout_hint, window, cx);
         self.switch_block(blocks, Switch::ClipboardWrite, None, window, cx);
+        if self.is_available(Switch::ReviewSet) {
+            let help = t!("ssh.review_set_help").into_owned();
+            self.switch_block(blocks, Switch::ReviewSet, Some(help), window, cx);
+        }
 
         self.hooks_blocks(blocks, &draft, window, cx);
 

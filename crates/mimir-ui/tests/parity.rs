@@ -751,6 +751,13 @@ fn the_switches_at_a_pane_on_the_page_ai_are_the_users_alone() {
         AiPageEvent::PaneSimpleToggled(1),
         AiPageEvent::PanePermissionsTaken(1),
         AiPageEvent::PaneLevelChosen(1, mimir_proto::control::Level::Read),
+        AiPageEvent::PaneSetToggled {
+            pane: 1,
+            set: "review_read_only".to_owned(),
+            on: true,
+        },
+        AiPageEvent::SetAdded("MR review".to_owned()),
+        AiPageEvent::SetRemoved("0123456789abcdef0123456789abcdef".to_owned()),
     ] {
         assert!(matches!(
             parity(triggers::ai_page_event(&event)),

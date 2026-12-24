@@ -513,6 +513,12 @@ pub fn tool_text(entry: &LogRow) -> String {
         "pane_level_navigate" => "audit.tool_pane_level_navigate",
         "pane_level_write" => "audit.tool_pane_level_write",
         "pane_level_all" => "audit.tool_pane_level_all",
+        "approval_set_on" => "audit.tool_approval_set_on",
+        "approval_set_off" => "audit.tool_approval_set_off",
+        "approval_set_saved" => "audit.tool_approval_set_saved",
+        "approval_set_removed" => "audit.tool_approval_set_removed",
+        "approval_set_imported" => "audit.tool_approval_set_imported",
+        "approval_set_confirmed" => "audit.tool_approval_set_confirmed",
         "record_deleted" => "audit.tool_record_deleted",
         "record_plain_sealed" => "audit.tool_record_plain_sealed",
         "record_plain_removed" => "audit.tool_record_plain_removed",
@@ -687,10 +693,24 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                 outcome_text(&entry.outcome),
                 t!("audit.allowed_by_bracketed_paste")
             ),
-            Some(rule) => format!(
+            Some(by) => format!(
                 "{} {}",
                 outcome_text(&entry.outcome),
-                t!("audit.allowed_by_rule", rule = as_data(rule))
+                match mimir_core::sets::read_allowed_by(by) {
+                    Some((mimir_core::sets::REVIEW, Some(rule))) => {
+                        t!("audit.allowed_by_review", rule = as_data(rule))
+                    }
+                    Some((set, Some(rule))) => {
+                        t!(
+                            "audit.allowed_by_set",
+                            set = as_data(set),
+                            rule = as_data(rule)
+                        )
+                    }
+                    Some((mimir_core::sets::REVIEW, None)) => t!("audit.about_review"),
+                    Some((set, None)) => t!("audit.about_set", set = as_data(set)),
+                    None => t!("audit.allowed_by_rule", rule = as_data(by)),
+                }
             ),
             None => outcome_text(&entry.outcome),
         },

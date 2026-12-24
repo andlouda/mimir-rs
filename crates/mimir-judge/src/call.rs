@@ -6,6 +6,7 @@ use std::fmt;
 
 use serde_json::{json, Map, Value};
 
+use crate::bar;
 use crate::command;
 
 /// The tools the hook checks, as Claude Code names them, in the order of
@@ -29,7 +30,7 @@ pub const MAX_INPUT: usize = 8 << 20;
 /// Every word a verdict may name as its rule. The first stand for the
 /// classes of [`command::judge`]; the others say why a call could not be
 /// judged.
-pub const RULES: [&str; 29] = [
+pub const RULES: [&str; 30] = [
     // Refused: SSH files.
     "ssh_files",
     // The dangers.
@@ -78,6 +79,8 @@ pub const RULES: [&str; 29] = [
     // killed, ended with a code other than 0, said nothing or something
     // else): the shell around it asks ([`CHECK_SHELL`]).
     "checker_failed",
+    // On the bar list of the host ([`verdict_only_bar`]).
+    "bar",
 ];
 
 /// What the hook tells Claude Code. There is no "allow".
@@ -321,9 +324,83 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
         .map_or(Verdict::NONE, |pattern| Verdict::ask(pattern.word()))
 }
 
+/// The verdict on a call on a host whose hook decides nothing but its bar
+/// list (`docs/SPEC.md`, "Was der prüfende Hook auf einem Host tut").
+///
+/// - What names SSH files or Mimir's directories is denied, as in [`verdict`].
+/// - A command on the bar list is denied.
+/// - What can stand for such files without naming them (a wildcard behind a
+///   dot, Mimir's directory in two steps) is asked about; where nobody is
+///   there to answer (`autonomous`) it is denied: this protection does not
+///   depend on the mode.
+/// - What cannot be read to its end is asked about, and where nobody is there
+///   it is no decision: the bar was looked for by the names written out in
+///   it.
+/// - Everything else is no decision, every other danger too.
+pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> Verdict {
+    let may_reach = |rule: &str| {
+        if autonomous {
+            Verdict::deny(rule)
+        } else {
+            Verdict::ask(rule)
+        }
+    };
+    let usual = verdict(call, &[]);
+    if usual.decision == Decision::Deny {
+        return usual;
+    }
+    if let Some(command) = call.field("command") {
+        let barred = if command.len() > MAX_CHECK_LINE {
+            bar::spells_a_bar(command, bar)
+        } else {
+            bar::bars(command, bar)
+        };
+        if barred {
+            return Verdict::deny("bar");
+        }
+        if command.len() <= MAX_CHECK_LINE {
+            let words: Vec<&str> = command::judge(command, &[])
+                .dangers
+                .iter()
+                .map(command::Danger::word)
+                .collect();
+            if let Some(rule) = ["hidden_glob", "own_directory"]
+                .into_iter()
+                .find(|rule| words.contains(rule))
+            {
+                return may_reach(rule);
+            }
+            if words.contains(&"undecided") {
+                return if autonomous {
+                    Verdict::NONE
+                } else {
+                    Verdict::ask("undecided")
+                };
+            }
+            return Verdict::NONE;
+        }
+    }
+    match (usual.decision, usual.rule) {
+        (Decision::Ask, "hidden_glob") => may_reach("hidden_glob"),
+        // Braces beyond counting, in a path.
+        (Decision::Ask, "undecided") if autonomous => Verdict::NONE,
+        // A call that is no call (Bash without its command), one that is too
+        // long: a failure, asked about on every host.
+        _ => usual,
+    }
+}
+
 /// The reason Claude is given, in fixed words with the rule.
 pub fn reason(verdict: &Verdict) -> String {
     match verdict.decision {
+        Decision::Deny if verdict.rule == "bar" => format!(
+            "Mimir blocks this call: the user bars this kind of command on this host (rule {}). Do not look for another way to do it; tell the user.",
+            verdict.rule
+        ),
+        Decision::Deny if verdict.rule != "ssh_files" => format!(
+            "Mimir blocks this call: it can reach SSH files or directories of Mimir (rule {}). Write the path out, or tell the user.",
+            verdict.rule
+        ),
         Decision::Deny => format!(
             "Mimir blocks this call: it names SSH keys or SSH directories (rule {}). Do not look for another way to reach them; tell the user.",
             verdict.rule

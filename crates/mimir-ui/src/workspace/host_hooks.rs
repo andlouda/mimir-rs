@@ -586,6 +586,28 @@ impl Workspace {
         agents
     }
 
+    /// The hosts of the panes whose profile has the checking hook decide
+    /// nothing but its bar list, by their names in the sidebar.
+    fn only_bar_hosts(&self) -> std::collections::BTreeSet<String> {
+        self.panes_by_host()
+            .into_iter()
+            .skip(1)
+            .filter(|(_, panes)| {
+                panes
+                    .iter()
+                    .find_map(|pane| {
+                        let id = self.pane_profiles.get(pane)?;
+                        self.profiles.iter().find(|known| &known.id == id)
+                    })
+                    .is_some_and(|profile| {
+                        profile.checks_tool_calls()
+                            && profile.hooks_mode == mimir_proto::ssh::HookMode::OnlyBar
+                    })
+            })
+            .map(|(host, _)| host)
+            .collect()
+    }
+
     /// How the hooks of this machine stand, once the core has said whether
     /// it serves their socket. This machine has no switch: serving the
     /// socket stands for it. Where Mimir's own settings file and the
@@ -611,9 +633,11 @@ impl Workspace {
         if let Some((page, _)) = &self.overview {
             let checks = self.host_hooks.pane_checks.clone();
             let agents = self.agents_by_host();
+            let only_bar = self.only_bar_hosts();
             page.update(cx, |page, cx| {
                 page.set_host_hooks(by_host, cx);
                 page.set_host_agents(agents, cx);
+                page.set_only_bar(only_bar, cx);
                 page.set_checks(checks, cx);
             });
         }

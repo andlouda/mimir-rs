@@ -89,6 +89,41 @@ impl HostAgents {
     }
 }
 
+/// What the checking hook does with the tool calls of the agents on a host
+/// (`docs/SPEC.md`, "Was der prüfende Hook auf einem Host tut"). SSH files and
+/// Mimir's own directories are denied in both. The word travels in the hook
+/// entry Mimir writes into the settings file on the host. It says nothing
+/// about what a client of the control interface may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookMode {
+    /// Every danger is asked about. The default.
+    #[default]
+    AskAtDangers,
+    /// The user trusts the rules of Claude Code itself: what the bar list of
+    /// the host names is denied, and there is no decision about the rest.
+    OnlyBar,
+}
+
+impl HookMode {
+    /// Both, the default first.
+    pub const ALL: [HookMode; 2] = [HookMode::AskAtDangers, HookMode::OnlyBar];
+
+    /// Whether this is the default, which a profile leaves out of its
+    /// message.
+    pub fn is_default(&self) -> bool {
+        *self == HookMode::default()
+    }
+
+    /// The word as it stands on the wire and in files.
+    pub fn word(self) -> &'static str {
+        match self {
+            HookMode::AskAtDangers => "ask_at_dangers",
+            HookMode::OnlyBar => "only_bar",
+        }
+    }
+}
+
 /// The way the login to the host of a profile goes ("Anmeldung",
 /// `docs/SPEC.md`, "SSH-Schlüssel: auf dem Hardware-Schlüssel und im
 /// Tresor"). Of the four ways the window offers, two are this one value:
@@ -263,6 +298,20 @@ pub struct SshProfile {
     /// then, so that a profile without it reads as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_keys: Option<OtherKeysAnswer>,
+    /// The sets of approvals that are on in the panes of this host where the
+    /// user chose nothing else for the pane ("Freigabe-Sets"), by their ids.
+    /// Left out of the message where there is none, so that a profile without
+    /// it reads as before and its seal stands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approval_sets: Vec<String>,
+    /// What the checking hook of this host does. Left out of the message at
+    /// the default.
+    #[serde(default, skip_serializing_if = "HookMode::is_default")]
+    pub hooks_mode: HookMode,
+    /// The bar list for [`HookMode::OnlyBar`], by the id of its entry.
+    /// `None`: the one that comes with Mimir.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bar_set: Option<String>,
 }
 
 /// The answer to the question that a login with a chosen key asks where
@@ -345,6 +394,9 @@ impl Default for SshProfile {
             agents: Default::default(),
             login: SshLogin::Configured,
             other_keys: None,
+            approval_sets: Vec::new(),
+            hooks_mode: HookMode::default(),
+            bar_set: None,
         }
     }
 }

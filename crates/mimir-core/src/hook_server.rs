@@ -226,6 +226,8 @@ pub(crate) struct Checker {
     /// ([`seal::for_process`]), set by the core that has the vault.
     seals: Option<Seals>,
     rate: std::sync::Mutex<CheckRate>,
+    /// Which hosts decide nothing but their bar list.
+    modes: Arc<crate::bar_sets::Modes>,
 }
 
 impl Checker {
@@ -234,7 +236,21 @@ impl Checker {
             store,
             seals: None,
             rate: std::sync::Mutex::new(CheckRate::default()),
+            modes: Arc::default(),
         }
+    }
+
+    /// Reads the mode of a host whose connection begins, so that a vault that
+    /// locks before its first check does not change it
+    /// ([`crate::bar_sets::Modes`]).
+    pub(crate) fn begins_for(&self, profile: &str) {
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        let modes = Arc::clone(&self.modes);
+        let seals = self.seals.clone().unwrap_or_else(seal::for_process);
+        let profile = profile.to_owned();
+        tokio::task::spawn_blocking(move || drop(modes.of(&store, &seals, &profile)));
     }
 
     /// A checker that reads the patterns with these seals, for tests.
@@ -268,7 +284,27 @@ impl Checker {
     /// patterns as they hold now: where it cannot be said which hold, a
     /// command is asked about (`patterns_unknown`, finding M4 of the third
     /// review). Nothing is written or told here.
-    pub(crate) async fn judge(&self, call: Call) -> Verdict {
+    ///
+    /// On a host whose profile says "only bar" the user's patterns are no part
+    /// of it: what is on the bar list is denied, and nothing else is decided
+    /// ([`guard::verdict_only_bar`]). `profile` is the host the check came
+    /// from; this machine always has the usual mode.
+    pub(crate) async fn judge(&self, call: Call, profile: Option<&str>) -> Verdict {
+        if let (Some(store), Some(profile)) = (&self.store, profile) {
+            let (store, modes) = (Arc::clone(store), Arc::clone(&self.modes));
+            let seals = self.seals.clone().unwrap_or_else(seal::for_process);
+            let profile = profile.to_owned();
+            let mode = tokio::task::spawn_blocking(move || modes.of(&store, &seals, &profile));
+            if let Ok(Some(mode)) = mode.await {
+                return guard::only_bar_within(
+                    call,
+                    mode.bar,
+                    mode.autonomous,
+                    guard::JUDGE_PATIENCE,
+                )
+                .await;
+            }
+        }
         let reading = self.patterns().await;
         guard::verdict_within(call, reading, guard::JUDGE_PATIENCE).await
     }
@@ -295,7 +331,7 @@ impl Checker {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take(pane, std::time::Instant::now());
         let verdict = if room {
-            self.judge(call).await
+            self.judge(call, profile).await
         } else {
             Verdict::ask("rate")
         };
@@ -793,24 +829,27 @@ mod tests {
         let store = Arc::new(Store::open(place.path()).unwrap());
         let locked = Checker::with_seals(Some(store.clone()), Seals::new(MemorySeals::locked()));
         assert_eq!(
-            locked.judge(bash("terraform apply")).await,
+            locked.judge(bash("terraform apply"), None).await,
             Verdict::ask("patterns_unknown")
         );
         // A denial stays a denial, and a file tool is not judged by
         // patterns.
         assert_eq!(
-            locked.judge(bash("cat ~/.ssh/id_ed25519")).await,
+            locked.judge(bash("cat ~/.ssh/id_ed25519"), None).await,
             Verdict::deny("ssh_files")
         );
         let read = Call {
             tool: "Read",
             fields: vec![("file_path", "/srv/notes.txt".to_owned())],
         };
-        assert_eq!(locked.judge(read).await, Verdict::NONE);
+        assert_eq!(locked.judge(read, None).await, Verdict::NONE);
 
         // With the seals open and read, nothing is in doubt.
         let open = Checker::with_seals(Some(store), Seals::new(MemorySeals::open()));
-        assert_eq!(open.judge(bash("terraform apply")).await, Verdict::NONE);
+        assert_eq!(
+            open.judge(bash("terraform apply"), None).await,
+            Verdict::NONE
+        );
     }
 
     /// The same where the key or the index of the seals is gone after an
@@ -827,7 +866,7 @@ mod tests {
         vault.unlock();
         let checker = Checker::with_seals(Some(store), seals);
         assert_eq!(
-            checker.judge(bash("ls")).await,
+            checker.judge(bash("ls"), None).await,
             Verdict::ask("patterns_unknown")
         );
     }

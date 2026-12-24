@@ -146,10 +146,13 @@ pub const SESSION_NOT_SEALED: &[(&str, &str)] = &[(
 pub const PROFILE_SEALED: &[&str] = &[
     "agent_host",
     "agents",
+    "approval_sets",
     "auth",
+    "bar_set",
     "clipboard_write",
     "hooks",
     "hooks_check",
+    "hooks_mode",
     "hooks_record",
     "host",
     "jump",
@@ -164,6 +167,13 @@ pub const PROFILE_SEALED: &[&str] = &[
     "shell_settings",
     "user",
 ];
+/// Those of [`PROFILE_SEALED`] that came after profiles had been sealed, and
+/// that say nothing where they are left out. The seal is made over such a
+/// field only where the entry sets it: a profile without one keeps the seal
+/// it has, and one it is put into, taken out of or changed in has none. The
+/// seals of the forms of before never cover a profile that sets one
+/// ([`Opened::cover`]).
+const PROFILE_SEALED_WHERE_SET: &[&str] = &["approval_sets", "bar_set", "hooks_mode"];
 /// The fields of an SSH profile outside its seal, each with why it grants
 /// nothing: the window changes them on its own (an offer declined) without
 /// the profile losing its seal.
@@ -248,7 +258,11 @@ fn sealed_fields(kind: &str) -> Option<&'static [&'static str]> {
 /// N9 of the fourth review), and the digest of Mimir's file of known
 /// hosts, which is kept nowhere else. The levels of panes as well
 /// (`crate::access::PANE_LEVEL_KIND`): a lower level only takes rights
-/// away, so one that was removed or raised outside the window holds on.
+/// away, so one that was removed or raised outside the window holds on. And
+/// which sets of approvals the user chose for a pane: a choice can be less
+/// than what the profile of its host says, so one that was removed outside
+/// the window keeps every set of the pane off (`crate::access`). And the bar
+/// lists of hosts, which only take away (`crate::bar_sets`).
 fn keeps_content(kind: &str) -> bool {
     [
         PATTERN_KIND,
@@ -256,6 +270,8 @@ fn keeps_content(kind: &str) -> bool {
         LEVEL_KIND,
         crate::vault_lock::SETTING_KIND,
         KNOWN_HOSTS_KIND,
+        crate::sets::PANE_SETS_KIND,
+        crate::bar_sets::BAR_KIND,
     ]
     .contains(&kind)
 }
@@ -674,6 +690,7 @@ impl Opened {
         if self.fits(kind, id, &sealed_content(kind, content)) {
             Some(Cover::Whole)
         } else if kind == PROFILE_KIND
+            && !sets_a_later_field(content)
             && self.fits(kind, id, &picked(PROFILE_SEALED_EARLIER, content))
         {
             Some(Cover::Earlier)
@@ -700,7 +717,9 @@ impl Opened {
     /// ([`PROFILE_SEALED_BEFORE`]). Such a seal grants nothing: it only
     /// tells the page "AI" why a profile waits for a confirmation.
     pub fn holds_older(&self, kind: &str, id: &str, content: &Value) -> bool {
-        kind == PROFILE_KIND && self.fits(kind, id, &picked(PROFILE_SEALED_BEFORE, content))
+        kind == PROFILE_KIND
+            && !sets_a_later_field(content)
+            && self.fits(kind, id, &picked(PROFILE_SEALED_BEFORE, content))
     }
 
     /// Whether the index holds a seal for this entry at all.
@@ -1104,6 +1123,8 @@ const GRANTING_KINDS: &[&str] = &[
     PROFILE_KIND,
     SESSION_KIND,
     crate::access::SWITCH_KIND,
+    crate::sets::SET_KIND,
+    crate::sets::PANE_SETS_KIND,
 ];
 
 impl HeldCopy for Inner {
@@ -1904,7 +1925,12 @@ type Remembered = BTreeMap<&'static str, Vec<(String, Value)>>;
 
 /// The kinds whose kept content makes Mimir stricter (of the sessions, those
 /// kept isolated): what a run remembers and what new seals begin with.
-const STRICT_KINDS: [&str; 3] = [PATTERN_KIND, SESSION_KIND, LEVEL_KIND];
+const STRICT_KINDS: [&str; 4] = [
+    PATTERN_KIND,
+    SESSION_KIND,
+    LEVEL_KIND,
+    crate::bar_sets::BAR_KIND,
+];
 
 fn remember(opened: &Opened) -> Remembered {
     STRICT_KINDS
@@ -1942,6 +1968,9 @@ struct Strict {
     /// is none, as before there were levels of panes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     levels: Vec<(String, Value)>,
+    /// Id and content of every sealed bar list of a host, left out likewise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bars: Vec<(String, Value)>,
 }
 
 /// Writes [`STRICT_NAME`] where it says something else than the index, or
@@ -1960,6 +1989,7 @@ fn write_strict(vault: &dyn SealVault, index: &Index) {
         patterns: of(PATTERN_KIND),
         sessions: of(SESSION_KIND),
         levels: of(LEVEL_KIND),
+        bars: of(crate::bar_sets::BAR_KIND),
     };
     strict
         .sessions
@@ -1970,7 +2000,10 @@ fn write_strict(vault: &dyn SealVault, index: &Index) {
     let same = match vault.get(STRICT_NAME) {
         Ok(Some(before)) => before.as_slice() == bytes.as_slice(),
         Ok(None) => {
-            strict.patterns.is_empty() && strict.sessions.is_empty() && strict.levels.is_empty()
+            strict.patterns.is_empty()
+                && strict.sessions.is_empty()
+                && strict.levels.is_empty()
+                && strict.bars.is_empty()
         }
         Err(VaultUnreadable) => false,
     };
@@ -1988,6 +2021,7 @@ fn read_strict(vault: &dyn SealVault) -> Option<Remembered> {
             (PATTERN_KIND, strict.patterns),
             (SESSION_KIND, strict.sessions),
             (LEVEL_KIND, strict.levels),
+            (crate::bar_sets::BAR_KIND, strict.bars),
         ])
     })
 }
@@ -2131,11 +2165,22 @@ pub fn sealed_content(kind: &str, value: &Value) -> Value {
     }
 }
 
-/// These fields of a value, each as it is or null where it is missing.
+/// Whether a profile sets a field its seals of before could not cover.
+fn sets_a_later_field(profile: &Value) -> bool {
+    PROFILE_SEALED_WHERE_SET
+        .iter()
+        .any(|name| profile.get(*name).is_some_and(|field| !field.is_null()))
+}
+
+/// These fields of a value, each as it is or null where it is missing; one of
+/// [`PROFILE_SEALED_WHERE_SET`] is left out where it is missing.
 fn picked(fields: &[&str], value: &Value) -> Value {
     let mut picked = serde_json::Map::new();
     for name in fields {
         let field = value.get(*name).cloned().unwrap_or(Value::Null);
+        if field.is_null() && PROFILE_SEALED_WHERE_SET.contains(name) {
+            continue;
+        }
         picked.insert((*name).to_owned(), field);
     }
     Value::Object(picked)

@@ -336,6 +336,26 @@ pub fn socket_directory(home: &str) -> String {
 /// for a directory that is not absolute, holds a blank, a control
 /// character, `:`, a quote or an exclamation mark, or is longer than a
 /// checker's path may be.
+///
+/// With a bar list ([`HookMode::OnlyBar`]) that list is the last word
+/// ([`mimir_judge::bar::to_word`]), so that it holds while Mimir is away; the
+/// script then decides nothing but the bar and the files it always denies.
+/// Without one the command is, to the byte, the one of before there were
+/// lists.
+pub fn check_command_with(
+    checker: &HookSender,
+    agents: HostAgents,
+    directory: &str,
+    bar: Option<&[Vec<String>]>,
+) -> Option<String> {
+    let command = check_command(checker, agents, directory)?;
+    Some(match bar {
+        Some(bar) => format!("{command} {}", shell_word(&mimir_judge::bar::to_word(bar))),
+        None => command,
+    })
+}
+
+/// [`check_command_with`] without a bar list.
 pub fn check_command(checker: &HookSender, agents: HostAgents, directory: &str) -> Option<String> {
     if !plain_program_path(&checker.path) {
         return None;
@@ -423,6 +443,20 @@ pub fn is_checking_on(hooks: &Value, checker: Option<(&HookSender, HostAgents, &
 /// first word behind the shell and from its last one, and the command is
 /// then compared whole.
 fn is_whole_check(command: &str) -> bool {
+    // A bar list stands last; it is one only if it reads back the same.
+    let command = match command.rsplit_once(' ') {
+        Some((before, last)) => {
+            let word = last
+                .strip_prefix('\'')
+                .and_then(|rest| rest.strip_suffix('\''))
+                .unwrap_or(last);
+            match mimir_judge::bar::from_word(word) {
+                Some(_) if shell_word(word) == last => before,
+                _ => command,
+            }
+        }
+        None => command,
+    };
     let Some(run) = command.strip_prefix(&check_prefix()) else {
         return false;
     };
@@ -457,7 +491,20 @@ pub fn add_checking(
     agents: HostAgents,
     directory: &str,
 ) -> Result<Value, EditError> {
-    let command = check_command(checker, agents, directory).ok_or(EditError::TargetEmpty)?;
+    add_checking_with(hooks, checker, agents, directory, None)
+}
+
+/// [`add_checking`] with the bar list of a host whose hook decides nothing
+/// else ([`check_command_with`]).
+pub fn add_checking_with(
+    hooks: &Value,
+    checker: &HookSender,
+    agents: HostAgents,
+    directory: &str,
+    bar: Option<&[Vec<String>]>,
+) -> Result<Value, EditError> {
+    let command =
+        check_command_with(checker, agents, directory, bar).ok_or(EditError::TargetEmpty)?;
     let mut new = remove_checking(hooks);
     if new.is_null() {
         new = Value::Object(Map::new());
@@ -1076,6 +1123,9 @@ pub enum Checking<'a> {
     /// Also checking, with this checker on the host, for agents of this
     /// kind.
     With(&'a HookSender, HostAgents),
+    /// The same, deciding nothing but this bar list
+    /// ([`mimir_proto::ssh::HookMode::OnlyBar`]).
+    OnlyBar(&'a HookSender, HostAgents, &'a [Vec<String>]),
     /// Checking is wanted, but the host has no checker.
     NoChecker,
 }
@@ -1165,15 +1215,19 @@ pub fn plan_recorded(
                     remove_checking(&reporting),
                     without_rules(&before_permissions),
                 ),
-                Checking::With(checker, agents) => (
+                Checking::With(checker, agents) | Checking::OnlyBar(checker, agents, _) => (
                     {
+                        let bar = match checking {
+                            Checking::OnlyBar(_, _, bar) => Some(bar),
+                            _ => None,
+                        };
                         let directory = socket_directory(&settings.home);
                         if check_command(checker, agents, &directory).is_none()
                             && plain_program_path(&checker.path)
                         {
                             return Err(PlanError::HomeUnusable);
                         }
-                        add_checking(&reporting, checker, agents, &directory)
+                        add_checking_with(&reporting, checker, agents, &directory, bar)
                             .map_err(|_| PlanError::NotEditable)?
                     },
                     crate::guard::add_deny_rules(&before_permissions)
@@ -1374,12 +1428,14 @@ impl RemoteHookServer {
             return Err(HostHooksProblem::NoHookServer);
         };
         let dropped = Arc::new(AtomicU64::new(0));
+        let checker = hook_server::Checker::new(serving.store.clone());
+        checker.begins_for(profile);
         let shared = Arc::new(Shared {
             link: serving.link.clone(),
             log: Arc::clone(&serving.log),
             profile: profile.to_owned(),
             dropped: Arc::clone(&dropped),
-            checker: hook_server::Checker::new(serving.store.clone()),
+            checker,
         });
         let task = tokio::spawn(serve(listener, shared));
         Ok(Self {
@@ -2170,6 +2226,17 @@ mod tests {
             // It never says allow; it asks when it cannot tell.
             assert!(!script.contains("allow\""));
             assert!(!script.contains("allow}"));
+            // The bar list of a host, and the reasons for its denials.
+            for verdict in [
+                crate::guard::Verdict::deny("bar"),
+                crate::guard::Verdict::deny("hidden_glob"),
+            ] {
+                let reason = crate::guard::reason(&verdict)
+                    .replace("(rule bar)", "(rule %s)")
+                    .replace("(rule hidden_glob)", "(rule %s)");
+                assert!(script.contains(&reason), "{reason}");
+            }
+            assert!(script.contains(mimir_judge::bar::PIPE.trim_start_matches('@')));
             for rule in [
                 "mimir_unreachable",
                 "mimir_late",
@@ -2296,6 +2363,45 @@ mod tests {
                 Checking::With(&python(), HostAgents::Personal)
             ),
             Err(PlanError::HomeUnusable)
+        );
+    }
+
+    #[test]
+    fn the_bar_list_of_a_host_is_the_last_word_and_the_entry_without_one_is_as_before() {
+        let bar = mimir_judge::bar::destructive();
+        for checker in [python(), perl()] {
+            for agents in HostAgents::ALL {
+                let plain = check_command(&checker, agents, DIRECTORY).unwrap();
+                assert_eq!(
+                    check_command_with(&checker, agents, DIRECTORY, None),
+                    Some(plain.clone())
+                );
+                let with = check_command_with(&checker, agents, DIRECTORY, Some(&bar)).unwrap();
+                let word = with.strip_prefix(&format!("{plain} ")).unwrap();
+                assert!(word.starts_with("'bar=rm,rmdir,"), "{word}");
+                assert!(!word.contains([' ', '!', '"', '$', '`', '\\']), "{word}");
+                assert!(is_whole_check(&with));
+                // A list that is none of Mimir's is no entry of Mimir's.
+                for odd in [
+                    format!("{plain} 'bar='"),
+                    format!("{plain} 'bar=rm;x'"),
+                    format!("{plain} bar=rm bar=rm"),
+                ] {
+                    assert!(!is_whole_check(&odd), "{}", &odd[plain.len()..]);
+                }
+            }
+        }
+        let hooks = add_checking_with(
+            &Value::Null,
+            &python(),
+            HostAgents::Autonomous,
+            DIRECTORY,
+            Some(&bar),
+        )
+        .unwrap();
+        assert!(is_checking_on(&hooks, None));
+        assert!(
+            remove_checking(&hooks).is_null() || claude_hooks::is_empty(&remove_checking(&hooks))
         );
     }
 

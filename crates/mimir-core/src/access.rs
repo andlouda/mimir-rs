@@ -138,6 +138,17 @@
 //! pane that covers it as well; switching it is logged as the user's
 //! ([`SIMPLE_ON`], [`SIMPLE_OFF`]).
 //!
+//! # Sets of approvals
+//!
+//! The user may bundle rules for commands under a name and switch the bundle
+//! on for a pane (`docs/SPEC.md`, "Freigabe-Sets"; `access/sets.rs`). A set is
+//! asked last, after rules, permissions and before the switch of the pane, and
+//! only for a command a rule may cover at all; the entry in the log names the
+//! set and the rule. It counts only with its seal, and so does the choice
+//! for the pane. Only the window makes, changes and switches sets.
+//! `list_pane_rights` tells the names of those that are on and how many rules
+//! each has, never a rule.
+//!
 //! # The highest level of a pane
 //!
 //! The user may give a pane a highest level of its own (owner's decision D7
@@ -359,7 +370,15 @@ use crate::pace::{Limit, Pace};
 use crate::pane_name;
 use crate::profiles::ForClients;
 use crate::seal::{self, Reading, SealState, Seals, Verified};
+use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
+
+mod sets;
+
+pub use sets::{
+    ListedSet, PaneSets, SetOffered, SET_CONFIRMED, SET_IMPORTED, SET_OFF, SET_ON, SET_REMOVED,
+    SET_SAVED,
+};
 
 /// The most bytes the text of a `Tool::WriteText` may have.
 pub const MAX_TEXT: usize = 64 << 10;
@@ -627,6 +646,9 @@ pub enum Verdict {
     /// A rule: commands that begin with the first so many words the
     /// question offered, in every pane that is not isolated. Stored.
     CommandAlways(usize),
+    /// The same as a rule in a set of approvals that is on in the pane: the
+    /// one at this place among those the question named ([`Check::sets`]).
+    CommandIntoSet { words: usize, set: usize },
 }
 
 /// Which answers a question offers.
@@ -651,10 +673,18 @@ impl Offer {
     pub fn offers(self, verdict: Verdict) -> bool {
         match (self, verdict) {
             (_, Verdict::Once | Verdict::Refuse) => true,
-            (Offer::Command, Verdict::CommandForPane(words) | Verdict::CommandAlways(words)) => {
-                words >= 1
-            }
-            (_, Verdict::CommandForPane(_) | Verdict::CommandAlways(_)) => false,
+            (
+                Offer::Command,
+                Verdict::CommandForPane(words)
+                | Verdict::CommandAlways(words)
+                | Verdict::CommandIntoSet { words, .. },
+            ) => words >= 1,
+            (
+                _,
+                Verdict::CommandForPane(_)
+                | Verdict::CommandAlways(_)
+                | Verdict::CommandIntoSet { .. },
+            ) => false,
             (Offer::Command, _) => false,
             (Offer::Once, _) => false,
             (Offer::Host, Verdict::Always) => true,
@@ -1221,6 +1251,9 @@ pub struct Check {
     /// The beginning a permission or a rule may be given for: the words
     /// [`Offer::Command`] offers. Empty where it offers none.
     pub words: Vec<String>,
+    /// The user's sets of approvals that are on in the pane: such a rule can
+    /// go into one of them. Empty where `words` is.
+    pub sets: Vec<SetOffered>,
 }
 
 impl fmt::Debug for Check {
@@ -1235,6 +1268,7 @@ impl fmt::Debug for Check {
             )
             .field("shown", &self.shown.as_ref().map(String::len))
             .field("words", &self.words.len())
+            .field("sets", &self.sets.len())
             .finish()
     }
 }
@@ -1689,6 +1723,9 @@ struct State {
     /// The highest level the user gave panes whose session is not known, or
     /// whose entry could not be written: for this run only.
     own_levels: BTreeMap<u64, Level>,
+    /// The sets of approvals the user chose for panes whose session is not
+    /// known, or whose entry could not be written: for this run only.
+    own_sets: BTreeMap<u64, BTreeSet<String>>,
     /// The session each pane shows, by its host and its name
     /// ([`Gate::set_pane_place`]): known before `sessions`.
     places: BTreeMap<u64, SessionPlace>,
@@ -1732,6 +1769,12 @@ enum Taken {
     Rule(String),
     /// This pane has at most this level.
     Level(u64, Level),
+    /// This set of approvals is off in this pane.
+    PaneSet(u64, String),
+    /// The set with this id allows nothing.
+    Set(String),
+    /// The rule with this word in this set allows nothing.
+    SetRule(String, String),
 }
 
 impl State {
@@ -1784,6 +1827,12 @@ pub enum UserChange {
     },
     /// [`Gate::remove_rule`]
     RuleRemoved(String),
+    /// [`Gate::set_pane_set`]
+    PaneSet { pane: u64, set: String, on: bool },
+    /// [`Gate::remove_set`]
+    SetRemoved(String),
+    /// [`Gate::remove_set_rule`]
+    SetRuleRemoved { set: String, rule: String },
     /// [`Gate::forget_pane`]
     PaneForgotten(u64),
 }
@@ -1926,6 +1975,7 @@ impl Gate {
                 sessions: BTreeMap::new(),
                 ended_switches: BTreeSet::new(),
                 own_levels: BTreeMap::new(),
+                own_sets: BTreeMap::new(),
                 places: BTreeMap::new(),
                 opened: HashMap::new(),
                 opened_all: VecDeque::new(),
@@ -2037,6 +2087,13 @@ impl Gate {
                 None
             }
             UserChange::RuleRemoved(id) => Some(Taken::Rule(id.clone())),
+            UserChange::PaneSet { pane, set, on } => {
+                (!on).then(|| Taken::PaneSet(*pane, set.clone()))
+            }
+            UserChange::SetRemoved(id) => Some(Taken::Set(id.clone())),
+            UserChange::SetRuleRemoved { set, rule } => {
+                Some(Taken::SetRule(set.clone(), rule.clone()))
+            }
             UserChange::PaneForgotten(pane) => {
                 dropped = Self::forget_in(&mut state, *pane);
                 None
@@ -2071,6 +2128,7 @@ impl Gate {
                     if self.take_switch(pane) {
                         self.note_simple(pane, false);
                     }
+                    self.drop_sets_of(pane);
                 }
                 true
             }
@@ -2098,6 +2156,9 @@ impl Gate {
                 true
             }
             UserChange::RuleRemoved(id) => self.remove_rule(&id),
+            UserChange::PaneSet { pane, set, on } => self.set_pane_set(pane, &set, on),
+            UserChange::SetRemoved(id) => self.remove_set(&id),
+            UserChange::SetRuleRemoved { set, rule } => self.remove_set_rule(&set, &rule),
             UserChange::PaneForgotten(pane) => {
                 if begun.dropped {
                     self.note_simple(pane, false);
@@ -2238,6 +2299,7 @@ impl Gate {
         state.sessions.remove(&pane);
         state.places.remove(&pane);
         state.own_levels.remove(&pane);
+        state.own_sets.remove(&pane);
         state.isolated.remove(&pane);
         state.held.remove(&pane);
         state.pane_profiles.remove(&pane);
@@ -2460,6 +2522,7 @@ impl Gate {
             {
                 self.state().simple.remove(&pane);
             }
+            self.settle_pane_sets(pane, &session, &store);
         }
         self.ring();
     }
@@ -2478,6 +2541,9 @@ impl Gate {
         }
         self.end_levels(&store, |level| {
             level.profile.as_deref() == profile && level.session == session
+        });
+        self.end_pane_sets(&store, |_, sets| {
+            sets.profile.as_deref() == profile && sets.session == session
         });
     }
 
@@ -2501,6 +2567,7 @@ impl Gate {
         let _turn = self.switching();
         self.end_switches(&store, |kept| gone(&kept.profile, &kept.session));
         self.end_levels(&store, |level| gone(&level.profile, &level.session));
+        self.end_pane_sets(&store, |_, sets| gone(&sets.profile, &sets.session));
     }
 
     /// Notes which session a pane shows, by the profile of its host (`None`
@@ -3471,6 +3538,7 @@ impl Gate {
                     )
                 }),
         );
+        found.extend(sets::unconfirmed_sets(&store, &reading));
         found.extend(unconfirmed_profiles(&store, &reading));
         let removed = removed_sessions(&store, &reading);
         found.extend(
@@ -3576,6 +3644,8 @@ impl Gate {
                 seals.unseal(DANGER_KIND, id)
             }
             SealedKind::PaneLevel => seals.seal_written(PANE_LEVEL_KIND, id, &now.content),
+            SealedKind::ApprovalSet => seals.seal_written(SET_KIND, id, &now.content),
+            SealedKind::PaneSets => seals.seal_written(PANE_SETS_KIND, id, &now.content),
             // The user says the change was theirs: the entry as the page
             // showed it is sealed, or the seal of one that is gone goes.
             SealedKind::PaneLevelRemoved => {
@@ -3694,6 +3764,8 @@ impl Gate {
                 }
             }
             SealedKind::PaneLevel => self.delete_with_seal(&store, PANE_LEVEL_KIND, id),
+            SealedKind::ApprovalSet => self.delete_with_seal(&store, SET_KIND, id),
+            SealedKind::PaneSets => self.discard_pane_sets(&store, id),
             // Kept: what its seal keeps goes back into the store.
             SealedKind::PaneLevelRemoved => {
                 let kept = match seals.reading() {
@@ -4213,6 +4285,10 @@ impl Gate {
                 .as_ref()
                 .map(|judged| judged.check.words.clone())
                 .unwrap_or_default();
+            let sets = judged
+                .as_ref()
+                .map(|judged| judged.check.sets.clone())
+                .unwrap_or_default();
             let question = Confirmation {
                 client: client.clone(),
                 tool: tool.clone(),
@@ -4236,6 +4312,9 @@ impl Gate {
                 Verdict::CommandForPane(count) | Verdict::CommandAlways(count) => {
                     count <= words.len()
                 }
+                Verdict::CommandIntoSet { words: count, set } => {
+                    count <= words.len() && set < sets.len()
+                }
                 _ => true,
             };
             let verdict = if offer.offers(verdict) && fits {
@@ -4246,18 +4325,18 @@ impl Gate {
             if verdict == Verdict::Refuse {
                 return Err(fixed(RefusalCode::NotConfirmed, NOT_CONFIRMED));
             }
-            answered = Some((verdict, words, isolations));
+            answered = Some((verdict, words, sets, isolations));
         }
         // Right before the call is carried out, on every path: access, the
         // level and the pane are looked at once more. The user may have
         // switched them off, isolated the pane or closed it while a
         // question stood or the remotes were looked up.
         self.check(&tool).await?;
-        if let Some((verdict, words, isolations)) = answered {
+        if let Some((verdict, words, sets, isolations)) = answered {
             // Only now is a permission kept: one for a pane that was
             // isolated while the question stood would outlast the isolation.
             let opening = opening.as_ref();
-            self.keep(record, &tool, opening, verdict, &words, isolations);
+            self.keep(record, &tool, opening, verdict, &words, &sets, isolations);
             // And what the user said yes to: the line, or the waiting
             // shell.
             self.still_as_asked(&tool, line_asked.as_deref()).await?;
@@ -4603,6 +4682,7 @@ impl Gate {
     /// was checked once more. Nothing is kept if the pane was isolated since
     /// the question was put (`isolations` is what [`Gate::isolations`] said
     /// then), also if it is not isolated any more.
+    #[allow(clippy::too_many_arguments)]
     fn keep(
         &self,
         record: &Record,
@@ -4610,6 +4690,7 @@ impl Gate {
         opening: Option<&Opening>,
         verdict: Verdict,
         words: &[String],
+        sets: &[SetOffered],
         isolations: u64,
     ) {
         if self.isolations(tool) != isolations {
@@ -4628,6 +4709,13 @@ impl Gate {
                     Some(opening) => Allows::Host(opening.host.clone()),
                     None => Allows::Tool(tool.name().to_owned()),
                 });
+                return;
+            }
+            // Only into a set the question named.
+            Verdict::CommandIntoSet { words: count, set } => {
+                if let Some(set) = sets.get(set) {
+                    let _ = self.add_set_rule(&set.id, &words[..count]);
+                }
                 return;
             }
             Verdict::CommandForPane(count) => InPane::Command(words[..count].to_vec()),
@@ -4703,6 +4791,11 @@ impl Gate {
             if ruled.is_some() {
                 return ruled;
             }
+            // A set of approvals that is on in this pane.
+            let by_set = self.set_that_covers(*pane, &judged.words);
+            if by_set.is_some() {
+                return by_set;
+            }
             // The user lets simple commands run unasked in this pane.
             return self
                 .simple_commands_unasked(*pane)
@@ -4767,11 +4860,17 @@ impl Gate {
                 } else {
                     Vec::new()
                 };
+                let sets = if words.is_empty() {
+                    Vec::new()
+                } else {
+                    self.sets_to_offer(*pane)
+                };
                 Ok(Some(Judged {
                     check: Check {
                         dangers: judgment.dangers.clone(),
                         shown: None,
                         words,
+                        sets,
                     },
                     may_rule,
                     only_remote: !doubtful
@@ -5191,6 +5290,7 @@ impl Gate {
         let unasked = self.simple_commands_panes();
         let given = self.pane_permissions();
         let levels = self.pane_levels();
+        let (approval_sets, mut sets_on) = self.sets_for_clients();
         let total = all.len();
         let panes: Vec<PaneRights> = all
             .into_iter()
@@ -5203,6 +5303,7 @@ impl Gate {
                 permissions: given
                     .get(&pane)
                     .map_or(0, |given| u32::try_from(given.len()).unwrap_or(u32::MAX)),
+                approval_sets: sets_on.remove(&pane).unwrap_or_default(),
             })
             .collect();
         let isolated = u32::try_from(total - panes.len()).unwrap_or(u32::MAX);
@@ -5210,6 +5311,7 @@ impl Gate {
             id,
             panes,
             isolated,
+            approval_sets,
         })
     }
 
@@ -5688,6 +5790,11 @@ pub enum SealedKind {
     /// changed outside the window while its seal stands: the lower of the
     /// two holds.
     PaneLevelRemoved,
+    /// A set of approvals without its seal: it allows nothing.
+    ApprovalSet,
+    /// The sets the user chose for the pane that shows a session, without
+    /// their seal: none is on there.
+    PaneSets,
 }
 
 /// An entry the page "AI" lists for the user to confirm or take away.
@@ -5755,6 +5862,8 @@ impl Unconfirmed {
             SealedKind::Session | SealedKind::SessionRemoved => seal::SESSION_KIND,
             SealedKind::Pattern | SealedKind::PatternRemoved => DANGER_KIND,
             SealedKind::PaneLevel | SealedKind::PaneLevelRemoved => PANE_LEVEL_KIND,
+            SealedKind::ApprovalSet => SET_KIND,
+            SealedKind::PaneSets => PANE_SETS_KIND,
         };
         let content = seal::sealed_content(sealed_kind, value);
         let profile = (sealed_kind == seal::PROFILE_KIND).then(|| ProfileShown::of(&content));
@@ -6362,6 +6471,7 @@ impl Judged {
                 dangers,
                 shown,
                 words: Vec::new(),
+                sets: Vec::new(),
             },
             may_rule: false,
             only_remote: false,

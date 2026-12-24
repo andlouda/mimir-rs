@@ -1583,7 +1583,11 @@ impl Workspace {
         }
         // So does the mark of a pane with a lower level of its own, which
         // hangs on the switches of the levels as well.
-        if before.pane_levels != state.pane_levels || before.levels != state.levels {
+        // And the mark of a pane with sets of approvals on.
+        if before.pane_levels != state.pane_levels
+            || before.levels != state.levels
+            || before.pane_sets != state.pane_sets
+        {
             self.update_sidebar(cx);
             cx.notify();
         }
@@ -5428,8 +5432,8 @@ impl Workspace {
     /// The tags of a pane in the header and the sidebar, in their order:
     /// "Server" first for a pane of a server, then "isolated" for an
     /// isolated pane (neither ever gives way), then the highest level of the
-    /// pane where it is lower than the switches of the levels, then those of
-    /// its agent with what the checking hook decided, tmux and the host
+    /// pane where it is lower than the switches of the levels, then that sets
+    /// of approvals are on, then those of its agent with what the checking hook decided, tmux and the host
     /// where one is given. The mark of simple commands that run unasked and the load
     /// are added where they stand.
     fn pane_tags(&self, pane: PaneId, host: Option<&str>) -> Vec<tags::Tag> {
@@ -5445,11 +5449,25 @@ impl Workspace {
             .lower_level(pane.0)
             .filter(|_| reached)
             .and_then(tags::level_tag);
+        // The gate names no pane here that a client does not reach. Below
+        // level 4 no command runs, so a set says nothing either.
+        let runs = self
+            .ai_state
+            .pane_levels
+            .get(&pane.0)
+            .is_none_or(|highest| *highest == mimir_proto::control::Level::Run);
+        let sets = self
+            .ai_state
+            .pane_sets
+            .get(&pane.0)
+            .filter(|_| reached && runs)
+            .and_then(|sets| tags::sets_tag(sets.on.len()));
         server
             .into_iter()
             .chain(isolated)
             .chain(withheld)
             .chain(level)
+            .chain(sets)
             .chain(tags::with_check_tag(
                 tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), host),
                 self.host_hooks.pane_checks.get(&pane),

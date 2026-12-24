@@ -13,7 +13,7 @@ use gpui::{
     WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
-use mimir_core::access::{AccessSettings, PaneSession, SealedKind, UserChange};
+use mimir_core::access::{AccessSettings, Gate, PaneSession, SealedKind, UserChange};
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
 use mimir_core::control::{ControlServer, Handler};
@@ -965,6 +965,40 @@ fn control_handler(
     })
 }
 
+/// Makes, confirms, takes from a file or writes into one a set of approvals,
+/// as the user asked on the page "AI". What the window says about it; `None`
+/// where the page itself shows what came of it. Reads and writes the disk:
+/// not for the window's thread.
+fn change_sets(gate: &Gate, event: &AiPageEvent) -> Option<String> {
+    use mimir_core::sets;
+    let failed = match event {
+        AiPageEvent::SetAdded(name) => gate
+            .add_set(name)
+            .is_none()
+            .then(|| t!("notice.set_failed")),
+        AiPageEvent::SetConfirmed(id, shown) => {
+            (!gate.confirm_set(id, shown)).then(|| t!("notice.set_failed"))
+        }
+        AiPageEvent::SetImportRequested(path) => {
+            let taken = sets::read_file(path).and_then(|bytes| gate.import_set(&bytes));
+            taken.is_none().then(|| t!("notice.set_import_failed"))
+        }
+        AiPageEvent::SetExportRequested(id, path) => {
+            let written = gate
+                .export_set(id)
+                .is_some_and(|bytes| sets::write_file(path, &bytes).is_ok());
+            // Nothing on the page tells of a file that was written.
+            Some(if written {
+                t!("notice.set_exported")
+            } else {
+                t!("notice.set_export_failed")
+            })
+        }
+        _ => None,
+    };
+    failed.map(|said| said.into_owned())
+}
+
 /// Opens the window and hands the core's events to its workspace until
 /// either is gone.
 async fn run(cx: &mut AsyncApp, start: Start) {
@@ -1454,6 +1488,49 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                         highest: *highest,
                                     };
                                     gate_work.change(&access.gate, change, shows_it());
+                                }
+                                // Sets of approvals: what takes a right
+                                // away holds at once, the rest once the
+                                // gate has kept and logged it.
+                                AiPageEvent::PaneSetToggled { pane, set, on } => {
+                                    let change = UserChange::PaneSet {
+                                        pane: *pane,
+                                        set: set.clone(),
+                                        on: *on,
+                                    };
+                                    gate_work.change(&access.gate, change, shows_it());
+                                }
+                                AiPageEvent::SetRemoved(id) => {
+                                    let change = UserChange::SetRemoved(id.clone());
+                                    gate_work.change(&access.gate, change, shows_it());
+                                }
+                                AiPageEvent::SetRuleRemoved { set, rule } => {
+                                    let change = UserChange::SetRuleRemoved {
+                                        set: set.clone(),
+                                        rule: rule.clone(),
+                                    };
+                                    gate_work.change(&access.gate, change, shows_it());
+                                }
+                                AiPageEvent::SetAdded(_)
+                                | AiPageEvent::SetConfirmed(..)
+                                | AiPageEvent::SetImportRequested(_)
+                                | AiPageEvent::SetExportRequested(..) => {
+                                    let (gate, event) = (access.gate.clone(), event.clone());
+                                    let after = shows_it();
+                                    let (tell, told) = oneshot::channel();
+                                    gate_work.push(move || {
+                                        let _ = tell.send(change_sets(&gate, &event));
+                                        after();
+                                    });
+                                    let workspace = emitter.downgrade();
+                                    cx.spawn(async move |cx: &mut AsyncApp| {
+                                        if let Ok(Some(said)) = told.await {
+                                            let _ = workspace.update(cx, |workspace, cx| {
+                                                workspace.show_notice(said, cx);
+                                            });
+                                        }
+                                    })
+                                    .detach();
                                 }
                                 // Kept and logged by the gate; it holds
                                 // from the next check on.

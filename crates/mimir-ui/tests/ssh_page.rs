@@ -36,9 +36,9 @@ const JUMP_PASSWORD: &str = "not-a-real-jump-password";
 
 /// The window of the tests: wide enough for the rail, tall enough for the
 /// whole editor.
-const WIDE: (f32, f32) = (mimir_ui::page::WIDE_FROM + 100., 2400.);
+const WIDE: (f32, f32) = (mimir_ui::page::WIDE_FROM + 100., 2600.);
 /// As tall, and too narrow for the rail: the notes follow the content.
-const NARROW: (f32, f32) = (mimir_ui::page::WIDE_FROM - 600., 2400.);
+const NARROW: (f32, f32) = (mimir_ui::page::WIDE_FROM - 600., 2600.);
 /// How wide a hairline is, in logical pixels.
 const HAIRLINE: f32 = 1.;
 
@@ -107,6 +107,9 @@ fn lab() -> SshProfile {
         agents: Default::default(),
         login: Default::default(),
         other_keys: None,
+        approval_sets: Vec::new(),
+        hooks_mode: Default::default(),
+        bar_set: None,
     }
 }
 
@@ -2159,6 +2162,12 @@ fn tab_reaches_every_switch_and_action_and_goes_round(cx: &mut TestAppContext) {
     let profile = draft(&page, cx);
     assert!(profile.tmux && profile.agent_host && profile.layout_on_host);
     assert!(profile.clipboard_write);
+    // Then the switch for the set of approvals that comes with Mimir, on
+    // and off again.
+    cx.simulate_keystrokes("tab space");
+    assert_eq!(draft(&page, cx).approval_sets.len(), 1);
+    cx.simulate_keystrokes("space");
+    assert!(draft(&page, cx).approval_sets.is_empty());
     // Then the switch for the hooks of the host, in a group of its own. A
     // new profile has no action to set them up yet: it is not saved.
     cx.simulate_keystrokes("tab space");

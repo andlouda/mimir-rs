@@ -1,0 +1,718 @@
+//! Sets of approvals (`docs/SPEC.md`, "Freigabe-Sets"): a set lets exactly
+//! its rules through, in the panes it is on in; nothing the judge refuses or
+//! asks about every time; nothing without its seal or with the vault locked;
+//! and the log names the set and the rule. The vault is a place in memory
+//! that the test opens and locks; the store is a real one.
+
+use std::sync::{Arc, Mutex};
+
+use mimir_core::access::{
+    AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, Offer, PaneSession, Refusal,
+    Reply, Role, SealedKind, Service, UserChange, Verdict,
+};
+use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
+use mimir_core::command;
+use mimir_core::seal::{MemorySeals, Seals, PROFILE_KIND};
+use mimir_core::sets::{
+    review, ApprovalSet, SetRule, SetValue, Shape, MAX_FILE, PANE_SETS_KIND, REVIEW, SET_KIND,
+};
+use mimir_core::store::Store;
+use mimir_proto::control::{Levels, PaneInfo, ServerMessage, Tool};
+use mimir_proto::ssh::{SshProfile, SshPurpose};
+use serde_json::{json, Value};
+
+const PROFILE: &str = "0123456789abcdef0123456789abcdef";
+const MADE: u64 = 1_700_000_000;
+
+#[derive(Default)]
+struct Log {
+    entries: Mutex<Vec<AuditEntry>>,
+    broken: Mutex<bool>,
+}
+
+impl AuditSink for Log {
+    fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
+        if *self.broken.lock().unwrap() {
+            return Err(AuditError);
+        }
+        self.entries.lock().unwrap().push(entry.clone());
+        Ok(())
+    }
+}
+
+/// The panes 1 to 3, whose shells wait at their prompt; its user answers
+/// what the test says.
+struct Window {
+    answer: Mutex<Verdict>,
+    questions: Mutex<Vec<Confirmation>>,
+}
+
+impl Executor for Window {
+    fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
+        let panes = (1..=3)
+            .map(|pane| PaneInfo {
+                pane,
+                title: String::new(),
+                host: String::new(),
+                active: false,
+                minimized: false,
+                zoomed: false,
+                name: None,
+                agent: None,
+                tmux: true,
+                folder: None,
+                simple_commands_unasked: false,
+            })
+            .collect();
+        Box::pin(async move { Ok(panes) })
+    }
+
+    fn carry_out(&self, _tool: Tool) -> Reply<'_, Result<Carried, Refusal>> {
+        Box::pin(async { Ok(Carried::Done) })
+    }
+
+    fn confirm(&self, _question: Confirmation) -> Reply<'_, bool> {
+        Box::pin(async { true })
+    }
+
+    fn confirm_offer(&self, question: Confirmation, _offer: Offer) -> Reply<'_, Verdict> {
+        self.questions.lock().unwrap().push(question);
+        let answer = *self.answer.lock().unwrap();
+        Box::pin(async move { answer })
+    }
+
+    fn shell_waits(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        Box::pin(async { Some(true) })
+    }
+}
+
+struct Setup {
+    gate: Gate,
+    window: Arc<Window>,
+    place: Arc<MemorySeals>,
+    seals: Seals,
+    store: Arc<Store>,
+    log: Arc<Log>,
+    directory: tempfile::TempDir,
+}
+
+fn started(
+    window: &Arc<Window>,
+    log: &Arc<Log>,
+    seals: &Seals,
+    store: &Arc<Store>,
+    directory: &tempfile::TempDir,
+) -> Gate {
+    let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
+    gate.set_settings(AccessSettings {
+        enabled: true,
+        levels: Levels {
+            read: true,
+            navigate: true,
+            write: true,
+            run: true,
+        },
+    });
+    gate.use_seals(seals.clone());
+    gate.use_store(store.clone(), directory.path().to_owned());
+    gate
+}
+
+/// With the vault open, and pane 1 in a session on this machine.
+fn setup() -> Setup {
+    let directory = tempfile::tempdir().unwrap();
+    let window = Arc::new(Window {
+        answer: Mutex::new(Verdict::Once),
+        questions: Mutex::new(Vec::new()),
+    });
+    let log = Arc::new(Log::default());
+    let place = MemorySeals::open();
+    let seals = Seals::new(place.clone());
+    let store = Arc::new(Store::open(directory.path()).unwrap());
+    let gate = started(&window, &log, &seals, &store, &directory);
+    gate.set_pane_session(1, here("pane-1", MADE));
+    Setup {
+        gate,
+        window,
+        place,
+        seals,
+        store,
+        log,
+        directory,
+    }
+}
+
+impl Setup {
+    fn restart(&mut self) {
+        for pane in 1..=3 {
+            self.gate.forget_pane(pane);
+        }
+        self.gate = started(
+            &self.window,
+            &self.log,
+            &self.seals,
+            &self.store,
+            &self.directory,
+        );
+    }
+
+    async fn call(&self, tool: Tool) -> ServerMessage {
+        let client = ClientInfo {
+            role: Role::Test,
+            name: "test".to_owned(),
+        };
+        self.gate.call(&client, 1, tool).await
+    }
+
+    /// Whether this command runs in this pane without a question.
+    async fn unasked(&self, pane: u64, command: &str) -> bool {
+        let before = self.window.questions.lock().unwrap().len();
+        let answer = self
+            .call(Tool::RunCommand {
+                pane,
+                command: command.to_owned(),
+            })
+            .await;
+        matches!(answer, ServerMessage::Done { .. })
+            && self.window.questions.lock().unwrap().len() == before
+    }
+
+    /// What the log says let the calls through, in order.
+    fn let_through_by(&self) -> Vec<String> {
+        self.log
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.tool == "run_command")
+            .filter_map(|entry| entry.allowed_by.clone())
+            .collect()
+    }
+
+    /// The live entries of a kind, with their ids.
+    fn kept(&self, kind: &str) -> Vec<(String, Value)> {
+        self.store
+            .list::<Value>(kind)
+            .unwrap()
+            .live()
+            .map(|entry| (entry.id.clone(), entry.value.clone().unwrap()))
+            .collect()
+    }
+
+    /// A set of the user's with these beginnings.
+    fn own_set(&self, name: &str, beginnings: &[&str]) -> String {
+        let id = self.gate.add_set(name).expect("a set");
+        for beginning in beginnings {
+            assert!(self.gate.add_set_rule(&id, &words(beginning)));
+        }
+        id
+    }
+}
+
+fn here(session: &str, created: u64) -> PaneSession {
+    PaneSession {
+        profile: None,
+        session: session.to_owned(),
+        created,
+    }
+}
+
+fn on_host(session: &str, created: u64) -> PaneSession {
+    PaneSession {
+        profile: Some(PROFILE.to_owned()),
+        ..here(session, created)
+    }
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_owned).collect()
+}
+
+/// Whether the set that comes with Mimir covers a command, by the way of the
+/// gate: judged first.
+fn review_covers(line: &str) -> bool {
+    let judgment = command::judge(line, &[]);
+    judgment.may_be_ruled() && review().rule_for(&judgment.words).is_some()
+}
+
+#[test]
+fn the_set_that_comes_with_mimir_reads_below_the_directory_and_nothing_else() {
+    for line in [
+        "ls",
+        "ls -la src",
+        "ls -l --color=auto src/main.rs",
+        "pwd",
+        "cat Cargo.toml",
+        "cat -n src/lib.rs src/main.rs",
+        "cat ./README.md",
+        "head -n 20 src/lib.rs",
+        "head -20 src/lib.rs",
+        "tail -f log/build.txt",
+        "wc -l src/lib.rs",
+        "grep -n TODO src/lib.rs",
+        "grep -in TODO src/lib.rs",
+        "grep -n \"fn main\" src/main.rs",
+        "rg --no-config -n TODO src",
+        "diff -u old.txt new.txt",
+    ] {
+        assert!(review_covers(line), "{line}");
+    }
+    for line in [
+        // Out of the directory, or hidden.
+        "cat /etc/passwd",
+        "cat ../secret",
+        "cat src/../../secret",
+        "cat ~/notes",
+        "cat .env",
+        "ls src/.git",
+        "head -n 5 .bash_history",
+        // Written out by the shell into who knows what.
+        "cat *",
+        "grep TODO src/*.rs",
+        "cat src/{a,b}",
+        "cat $HOME/x",
+        // Options that run a program, write, or read a list of files.
+        "rg --pre ./x TODO",
+        "rg --no-config --pre ./x TODO",
+        "rg --no-config --pre=./x TODO",
+        "rg --no-config --hostname-bin ./x TODO",
+        "rg --no-config -z TODO",
+        "rg --no-config --hidden TODO",
+        "rg TODO src",
+        "grep -f /dev/zero x",
+        "grep -f patterns x",
+        "grep -r TODO src",
+        "wc --files0-from=list",
+        "diff -l a b",
+        "diff --to-file=x a",
+        "ls --hyperlink=always",
+        "tail --pid=1 x",
+        "cat -",
+        // An abbreviated option is not the option.
+        "ls --col src",
+        // Other programs, and git, which the repository can make run some.
+        "sort -o out in",
+        "find . -exec ls ;",
+        "find . -name x",
+        "less x",
+        "/bin/ls",
+        "./ls",
+        "git status",
+        "git diff",
+        "git log -p",
+        "git --no-pager log --oneline",
+        // Never simple.
+        "ls; ls",
+        "ls | cat",
+        "cat x > y",
+        "env ls",
+        "xargs ls",
+        "cat ~/.ssh/config",
+    ] {
+        assert!(!review_covers(line), "{line}");
+    }
+}
+
+#[test]
+fn a_set_with_a_rule_that_cannot_be_is_no_set() {
+    let rule = |id: &str, beginning: &str| SetRule {
+        id: id.to_owned(),
+        words: words(beginning),
+        only: None,
+    };
+    let set = |rules: Vec<SetRule>| SetValue {
+        name: "MR review".to_owned(),
+        rules,
+        ..SetValue::default()
+    };
+    assert!(set(vec![rule("diff", "git diff")]).is_sound());
+    for bad in [
+        rule("rm", "rm"),
+        rule("sudo", "sudo ls"),
+        rule("ssh", "ssh host"),
+        rule("env", "env"),
+        rule("bash", "bash -c"),
+        rule("config", "git -c"),
+        rule("sed", "sed"),
+        rule("keys", "cat .ssh"),
+        rule("Upper", "ls"),
+        rule("a:b", "ls"),
+        rule("", "ls"),
+        rule("none", ""),
+        SetRule {
+            only: Some(Shape {
+                options: vec!["n".to_owned()],
+                paths: true,
+            }),
+            ..rule("shape", "ls")
+        },
+    ] {
+        assert!(
+            !set(vec![rule("ls", "ls"), bad.clone()]).is_sound(),
+            "{bad:?}"
+        );
+    }
+    // Two rules of one name could not be told apart in the log.
+    assert!(!set(vec![rule("ls", "ls"), rule("ls", "pwd")]).is_sound());
+    assert!(review().set.is_sound());
+}
+
+#[test]
+fn a_file_with_a_set_reads_whole_or_not_at_all_and_never_confirmed() {
+    let bytes = review().set.to_file();
+    let read = SetValue::from_file(&bytes).expect("its own file");
+    assert!(read.unconfirmed);
+    assert_eq!(read.rules, review().set.rules);
+    // Unconfirmed it allows nothing.
+    let waiting = ApprovalSet {
+        id: PROFILE.to_owned(),
+        set: read,
+    };
+    assert_eq!(waiting.rule_for(&words("ls")), None);
+
+    let mut file: Value = serde_json::from_slice(&bytes).unwrap();
+    file["unconfirmed"] = json!(false);
+    assert_eq!(
+        SetValue::from_file(&serde_json::to_vec(&file).unwrap()),
+        None,
+        "a file cannot say that it is confirmed"
+    );
+    let planted = json!({
+        "mimir_approval_set": 1,
+        "name": "x",
+        "rules": [{"id": "ls", "words": ["ls"]}, {"id": "rm", "words": ["rm"]}],
+    });
+    assert_eq!(
+        SetValue::from_file(&serde_json::to_vec(&planted).unwrap()),
+        None
+    );
+    assert_eq!(SetValue::from_file(&vec![b' '; MAX_FILE + 1]), None);
+    assert_eq!(SetValue::from_file(b"ls\n"), None);
+}
+
+#[tokio::test]
+async fn a_set_lets_exactly_its_rules_through_in_its_pane_and_the_log_names_both() {
+    let setup = setup();
+    assert!(!setup.unasked(1, "ls src").await, "off until switched on");
+    assert!(setup.gate.set_pane_set(1, REVIEW, true));
+    assert!(setup.unasked(1, "ls src").await);
+    assert!(!setup.unasked(2, "ls src").await, "in this pane alone");
+    // What is in no rule, and what no rule may cover.
+    for command in ["git status", "ls ..", "ls; ls", "rm x", "ls > x"] {
+        assert!(!setup.unasked(1, command).await, "{command}");
+    }
+
+    let own = setup.own_set("MR review", &["git diff"]);
+    assert!(setup.gate.set_pane_set(1, &own, true));
+    assert!(setup.unasked(1, "git diff main").await);
+    assert!(!setup.unasked(1, "git status").await);
+    // Both are on: the first one is on still.
+    assert!(setup.unasked(1, "ls").await);
+
+    let by = setup.let_through_by();
+    let review_ls = format!("set:{REVIEW}:ls");
+    let own_diff = format!("set:{own}:git_diff");
+    for (says, times) in [(&review_ls, 4), (&own_diff, 2)] {
+        // The entry before and the one after each call.
+        assert_eq!(
+            by.iter().filter(|one| *one == says).count(),
+            times,
+            "{by:?}"
+        );
+    }
+    // Switched off it asks again.
+    assert!(!setup.gate.set_pane_set(1, REVIEW, false));
+    assert!(!setup.unasked(1, "ls src").await);
+    assert!(setup.unasked(1, "git diff").await);
+}
+
+#[tokio::test]
+async fn a_set_raises_no_level_and_does_not_outlast_an_isolation() {
+    use mimir_proto::control::Level;
+    let setup = setup();
+    assert!(setup.gate.set_pane_set(1, REVIEW, true));
+    setup.gate.set_pane_level(1, Level::Write);
+    assert!(!setup.unasked(1, "ls").await);
+    assert!(setup.gate.set_pane_level(1, Level::Run));
+    assert!(setup.unasked(1, "ls").await);
+
+    setup.gate.set_isolated(1, true);
+    assert!(!setup.unasked(1, "ls").await);
+    assert!(setup.gate.pane_sets().is_empty());
+    assert!(
+        !setup.gate.set_pane_set(1, REVIEW, true),
+        "not while isolated"
+    );
+    setup.gate.set_isolated(1, false);
+    assert!(
+        !setup.unasked(1, "ls").await,
+        "it does not come back by itself"
+    );
+}
+
+#[tokio::test]
+async fn a_set_that_goes_off_or_goes_away_allows_nothing_from_the_moment_of_the_click() {
+    let setup = setup();
+    let own = setup.own_set("MR review", &["git diff", "git status"]);
+    assert!(setup.gate.set_pane_set(1, &own, true));
+    for change in [
+        UserChange::SetRuleRemoved {
+            set: own.clone(),
+            rule: "git_diff".to_owned(),
+        },
+        UserChange::PaneSet {
+            pane: 1,
+            set: own.clone(),
+            on: false,
+        },
+    ] {
+        // Begun and not written yet: the log or the disk may keep it waiting.
+        let begun = setup.gate.begin(change);
+        assert!(!setup.unasked(1, "git diff").await);
+        setup.gate.finish(begun);
+        assert!(!setup.unasked(1, "git diff").await);
+    }
+    assert!(setup.gate.set_pane_set(1, &own, true));
+    assert!(setup.unasked(1, "git status").await);
+    let begun = setup.gate.begin(UserChange::SetRemoved(own.clone()));
+    assert!(!setup.unasked(1, "git status").await);
+    assert!(setup.gate.finish(begun));
+    assert!(!setup.unasked(1, "git status").await);
+    // A copy of the file put back has no seal.
+    assert!(setup.kept(SET_KIND).is_empty());
+}
+
+#[tokio::test]
+async fn with_the_vault_locked_no_set_allows_anything_and_none_can_be_changed() {
+    let setup = setup();
+    let own = setup.own_set("MR review", &["git diff"]);
+    assert!(setup.gate.set_pane_set(1, REVIEW, true));
+    assert!(setup.gate.set_pane_set(1, &own, true));
+    setup.place.lock();
+    assert!(
+        !setup.unasked(1, "ls").await,
+        "nor the one that comes with Mimir"
+    );
+    assert!(!setup.unasked(1, "git diff").await);
+    assert!(setup.gate.pane_sets().is_empty());
+    assert_eq!(setup.gate.add_set("Another"), None);
+    assert!(!setup.gate.add_set_rule(&own, &words("git status")));
+    assert!(!setup.gate.set_pane_set(2, REVIEW, true));
+    assert!(!setup.gate.remove_set(&own));
+    // Open again everything is as it was.
+    setup.place.unlock();
+    assert!(setup.unasked(1, "ls").await);
+    assert!(setup.unasked(1, "git diff").await);
+}
+
+#[tokio::test]
+async fn a_set_or_a_choice_changed_outside_the_window_allows_nothing_until_it_is_confirmed() {
+    let setup = setup();
+    let own = setup.own_set("MR review", &["git diff"]);
+    assert!(setup.gate.set_pane_set(1, &own, true));
+
+    // A rule planted into the set.
+    let mut planted = setup.kept(SET_KIND)[0].1.clone();
+    planted["rules"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "make", "words": ["make"]}));
+    setup.store.put(SET_KIND, &own, &planted).unwrap();
+    assert!(!setup.unasked(1, "make").await);
+    assert!(!setup.unasked(1, "git diff").await, "nor what was in it");
+    // A change of the window over it does not seal it on the way.
+    assert!(!setup.gate.add_set_rule(&own, &words("git status")));
+    let listed = setup.gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == SealedKind::ApprovalSet)
+        .expect("listed");
+    assert!(shown.what.contains("make"), "{}", shown.what);
+    assert!(setup.gate.confirm(shown));
+    assert!(setup.unasked(1, "make").await);
+
+    // A choice planted for another pane.
+    setup.gate.set_pane_session(2, here("pane-2", MADE));
+    let id = Store::new_id().unwrap();
+    let choice = json!({
+        "profile": null, "session": "pane-2", "created": MADE, "sets": [REVIEW],
+    });
+    setup.store.put(PANE_SETS_KIND, &id, &choice).unwrap();
+    assert!(!setup.unasked(2, "ls").await);
+    assert!(setup
+        .gate
+        .unconfirmed()
+        .iter()
+        .any(|entry| entry.kind == SealedKind::PaneSets && entry.id == id));
+}
+
+/// The profile of a host, sealed as the window's save does, with this set
+/// for its panes.
+fn agent_host(sets: &[&str]) -> SshProfile {
+    SshProfile {
+        id: PROFILE.to_owned(),
+        host: "10.0.0.5".to_owned(),
+        user: "dev".to_owned(),
+        purpose: Some(SshPurpose::AgentHost),
+        agent_host: true,
+        approval_sets: sets.iter().map(|set| (*set).to_owned()).collect(),
+        ..SshProfile::default()
+    }
+}
+
+#[tokio::test]
+async fn the_sets_of_a_profile_are_on_in_its_panes_until_the_user_chooses_otherwise() {
+    let mut setup = setup();
+    let profile = agent_host(&[REVIEW]);
+    setup.store.put(PROFILE_KIND, PROFILE, &profile).unwrap();
+    let show = |setup: &Setup| {
+        setup.gate.set_pane_profile(2, PROFILE.to_owned());
+        setup.gate.set_pane_session(2, on_host("work", MADE));
+    };
+    show(&setup);
+    assert!(!setup.unasked(2, "ls").await, "without its seal nothing");
+    let content = serde_json::to_value(&profile).unwrap();
+    assert!(setup.seals.seal_written(PROFILE_KIND, PROFILE, &content));
+    assert!(setup.unasked(2, "ls").await);
+    assert!(setup.gate.pane_sets()[&2].by_profile);
+
+    // Off in this pane, and so it stays over a restart.
+    assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+    assert!(!setup.unasked(2, "ls").await);
+    setup.restart();
+    show(&setup);
+    assert!(!setup.unasked(2, "ls").await);
+    // Whoever removes the entry does not switch the sets back on: its seal
+    // says that the user chose something.
+    let (id, _) = setup.kept(PANE_SETS_KIND).remove(0);
+    setup.store.delete(PANE_SETS_KIND, &id).unwrap();
+    assert!(!setup.unasked(2, "ls").await);
+    // The pane is gone for good: its choice goes with it.
+    setup.gate.end_switch(2, Some(PROFILE), "work");
+    assert!(setup.unasked(2, "ls").await);
+}
+
+/// The seal of a profile without the fields that came later is the one it
+/// had before there were such fields, and a field put in beside it breaks it.
+#[test]
+fn a_profile_sealed_before_there_were_sets_keeps_its_seal_and_no_set_can_be_put_in() {
+    let plain = serde_json::to_value(agent_host(&[])).unwrap();
+    let sealed = mimir_core::seal::sealed_content(PROFILE_KIND, &plain);
+    for later in ["approval_sets", "hooks_mode", "bar_set"] {
+        assert_eq!(sealed.get(later), None, "{later}");
+        assert_eq!(plain.get(later), None, "{later}");
+    }
+    let setup = setup();
+    assert!(setup.seals.seal_written(PROFILE_KIND, PROFILE, &plain));
+    let mimir_core::seal::Reading::Open(opened) = setup.seals.reading() else {
+        panic!("open");
+    };
+    assert!(opened.holds(PROFILE_KIND, PROFILE, &plain));
+    let with = serde_json::to_value(agent_host(&[REVIEW])).unwrap();
+    assert!(!opened.holds(PROFILE_KIND, PROFILE, &with));
+    let mut mode = plain.clone();
+    mode["hooks_mode"] = json!("only_bar");
+    assert!(!opened.holds(PROFILE_KIND, PROFILE, &mode));
+}
+
+#[tokio::test]
+async fn an_answer_puts_the_beginning_into_a_set_that_is_on_in_the_pane() {
+    let setup = setup();
+    let own = setup.own_set("MR review", &[]);
+    assert!(setup.gate.set_pane_set(1, REVIEW, true));
+    assert!(!setup.unasked(1, "git diff main").await);
+    let offered = |setup: &Setup| {
+        let questions = setup.window.questions.lock().unwrap();
+        questions.last().unwrap().check.clone().unwrap().sets
+    };
+    assert!(offered(&setup).is_empty(), "not the one of Mimir");
+
+    assert!(setup.gate.set_pane_set(1, &own, true));
+    *setup.window.answer.lock().unwrap() = Verdict::CommandIntoSet { words: 2, set: 0 };
+    assert!(!setup.unasked(1, "git diff main").await);
+    let sets = offered(&setup);
+    assert_eq!((sets.len(), sets[0].name.as_str()), (1, "MR review"));
+    assert!(setup.unasked(1, "git diff other").await);
+    // A set the question did not name is no answer to it.
+    *setup.window.answer.lock().unwrap() = Verdict::CommandIntoSet { words: 1, set: 7 };
+    let answer = setup
+        .call(Tool::RunCommand {
+            pane: 1,
+            command: "make all".to_owned(),
+        })
+        .await;
+    assert!(matches!(answer, ServerMessage::Refused { .. }));
+}
+
+#[tokio::test]
+async fn a_set_from_a_file_is_off_until_the_user_confirmed_what_was_shown() {
+    let setup = setup();
+    let id = setup.gate.import_set(&review().set.to_file()).unwrap();
+    assert!(!setup.gate.set_pane_set(1, &id, true));
+    let shown = setup
+        .gate
+        .sets()
+        .into_iter()
+        .find(|listed| listed.set.id == id)
+        .unwrap();
+    assert!(!shown.counts);
+    let mut other = shown.set.set.clone();
+    other.rules.pop();
+    assert!(!setup.gate.confirm_set(&id, &other), "not what was shown");
+    assert!(setup.gate.confirm_set(&id, &shown.set.set));
+    assert!(setup.gate.set_pane_set(1, &id, true));
+    assert!(setup.unasked(1, "ls").await);
+}
+
+#[tokio::test]
+async fn no_set_is_switched_on_or_made_without_its_entry_in_the_log() {
+    let setup = setup();
+    *setup.log.broken.lock().unwrap() = true;
+    assert!(!setup.gate.set_pane_set(1, REVIEW, true));
+    assert_eq!(setup.gate.add_set("MR review"), None);
+    *setup.log.broken.lock().unwrap() = false;
+    assert!(setup.gate.pane_sets().is_empty());
+    assert!(setup.kept(SET_KIND).is_empty());
+
+    assert!(setup.gate.set_pane_set(1, REVIEW, true));
+    let entries = setup.log.entries.lock().unwrap();
+    let last = entries.last().unwrap();
+    assert_eq!(
+        (last.role, last.tool, last.pane, last.allowed_by.as_deref()),
+        (
+            "user",
+            "approval_set_on",
+            Some(1),
+            Some("set:review_read_only")
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_client_reads_the_names_of_the_sets_and_no_tool_changes_one() {
+    let setup = setup();
+    let own = setup.own_set("MR review", &["git diff"]);
+    assert!(setup.gate.set_pane_set(1, &own, true));
+    let answer = setup.call(Tool::ListPaneRights {}).await;
+    let ServerMessage::PaneRights {
+        panes,
+        approval_sets,
+        ..
+    } = &answer
+    else {
+        panic!("{answer:?}");
+    };
+    let mine = panes.iter().find(|rights| rights.pane == 1).unwrap();
+    assert_eq!(mine.approval_sets, ["MR review"]);
+    assert!(approval_sets
+        .iter()
+        .any(|set| set.name == "MR review" && set.rules == 1));
+    let wire = serde_json::to_string(&answer).unwrap();
+    assert!(!wire.contains("git"), "no rule: {wire}");
+    for name in Tool::NAMES {
+        assert!(
+            !name.contains("approval") && !name.contains("_set_"),
+            "{name}"
+        );
+    }
+}

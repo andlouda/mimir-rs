@@ -809,6 +809,9 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         seals: None,
         pane_permissions: Default::default(),
         pane_levels: Default::default(),
+        // Names and rules of sets and pane numbers, no entry of the log.
+        sets: Vec::new(),
+        pane_sets: Default::default(),
         unconfirmed: Vec::new(),
         withheld_panes: Default::default(),
         // Session names and ids of entries, no entry of the log.
@@ -2898,5 +2901,122 @@ fn the_developer_switch_calls_the_vault_locked_only_when_it_is(cx: &mut TestAppC
         cx.run_until_parked();
         assert!(shown(cx, "ai-developer-waits-seals"), "{seals:?}");
         assert!(!shown(cx, "ai-developer-waits"), "{seals:?}");
+    }
+}
+
+// ---- "Freigabe-Sets" ----------------------------------------------------
+
+const OWN_SET: &str = "00112233445566778899aabbccddeeff";
+
+/// The set that comes with Mimir and one of the user's, which `waits` for a
+/// confirmation or counts.
+fn with_sets(waits: bool, seals: mimir_core::seal::SealState) -> AiState {
+    use mimir_core::access::ListedSet;
+    use mimir_core::sets::{review, ApprovalSet, SetValue};
+    let mut set = SetValue::named("MR review").unwrap();
+    assert!(set.add_beginning(&["git".to_owned(), "diff".to_owned()]));
+    set.unconfirmed = waits;
+    AiState {
+        sets: vec![
+            ListedSet {
+                set: review(),
+                counts: true,
+            },
+            ListedSet {
+                set: ApprovalSet {
+                    id: OWN_SET.to_owned(),
+                    set,
+                },
+                counts: !waits,
+            },
+        ],
+        ..with_seals(seals)
+    }
+}
+
+const VAULT_OPEN: mimir_core::seal::SealState = mimir_core::seal::SealState::Open {
+    rollback_checked: true,
+};
+
+/// Every rule is shown, the page asks for what was pressed and changes
+/// nothing itself, and everything fits in a narrow window.
+#[gpui::test]
+fn the_sets_are_shown_with_their_rules_and_switched_at_the_panes(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, with_sets(false, VAULT_OPEN));
+    page.update(cx, |page, cx| {
+        page.set_panes(
+            vec![
+                pane_row(1, PaneReach::Reached),
+                pane_row(2, PaneReach::Isolated),
+            ],
+            cx,
+        )
+    });
+    for width in [NARROW, USUAL, WIDE] {
+        cx.simulate_resize(size(px(width), px(30000.)));
+        for part in ["ai-set-0-rule-0", "ai-set-0-rule-8", "ai-set-1-rule-0"] {
+            assert!(shown(cx, part), "{part} at {width}");
+        }
+        let switch = bounds(cx, "ai-pane-1-set-1");
+        assert!(f32::from(switch.right()) <= width, "{switch:?} at {width}");
+        assert!(!shown(cx, "ai-pane-2-set-0"), "no AI reaches it");
+    }
+    click(cx, "ai-pane-1-set-1");
+    click(cx, "ai-set-rule-remove");
+    click(cx, "ai-set-remove-1");
+    assert!(!shown(cx, "ai-set-remove-0"), "the one of Mimir stays");
+    assert_eq!(
+        *events.borrow(),
+        [
+            AiPageEvent::PaneSetToggled {
+                pane: 1,
+                set: OWN_SET.to_owned(),
+                on: true,
+            },
+            AiPageEvent::SetRuleRemoved {
+                set: OWN_SET.to_owned(),
+                rule: "git_diff".to_owned(),
+            },
+            AiPageEvent::SetRemoved(OWN_SET.to_owned()),
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_new_set_gets_the_name_that_was_typed_and_one_from_a_file_waits_for_a_yes(
+    cx: &mut TestAppContext,
+) {
+    let state = with_sets(true, VAULT_OPEN);
+    let waiting = state.sets[1].set.set.clone();
+    let (page, cx, events) = open(cx, state);
+    page.update(cx, |page, cx| {
+        page.set_panes(vec![pane_row(1, PaneReach::Reached)], cx)
+    });
+    cx.simulate_resize(size(px(USUAL), px(30000.)));
+    assert!(shown(cx, "ai-pane-1-set-0"));
+    assert!(!shown(cx, "ai-pane-1-set-1"), "not to be switched on yet");
+    click(cx, "ai-set-add-field");
+    cx.simulate_input("Mine");
+    click(cx, "ai-set-add");
+    click(cx, "ai-set-confirm-1");
+    assert_eq!(
+        *events.borrow(),
+        [
+            AiPageEvent::SetAdded("Mine".to_owned()),
+            AiPageEvent::SetConfirmed(OWN_SET.to_owned(), Box::new(waiting)),
+        ]
+    );
+}
+
+#[gpui::test]
+fn with_the_vault_locked_the_sets_are_read_only(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, with_sets(false, mimir_core::seal::SealState::Locked));
+    page.update(cx, |page, cx| {
+        page.set_panes(vec![pane_row(1, PaneReach::Reached)], cx)
+    });
+    cx.simulate_resize(size(px(USUAL), px(30000.)));
+    assert!(shown(cx, "ai-sets-wait") && shown(cx, "ai-set-1-rule-0"));
+    for action in ["ai-pane-1-set-0", "ai-set-remove-1", "ai-set-add"] {
+        assert!(!shown(cx, action), "{action}");
     }
 }

@@ -40,8 +40,8 @@ use crate::claude_hooks::EditError;
 use crate::pane_mark::PaneMark;
 
 pub use mimir_judge::call::{
-    hook_output, judged_fields, reason, verdict, Call, Decision, Verdict, MAX_CHECK_LINE,
-    MAX_INPUT, RULES, TOOLS,
+    hook_output, judged_fields, reason, verdict, verdict_only_bar, Call, Decision, Verdict,
+    MAX_CHECK_LINE, MAX_INPUT, RULES, TOOLS,
 };
 
 /// The matcher of the group of the checking hook: letters and `|` only,
@@ -332,6 +332,21 @@ pub fn verdict_on(call: &Call, reading: &PatternReading) -> Verdict {
 /// which hold cannot be left behind on the way.
 pub async fn verdict_within(call: Call, reading: PatternReading, patience: Duration) -> Verdict {
     let work = tokio::task::spawn_blocking(move || verdict_on(&call, &reading));
+    match tokio::time::timeout(patience, work).await {
+        Ok(Ok(verdict)) => verdict,
+        _ => Verdict::ask("late"),
+    }
+}
+
+/// [`verdict_only_bar`] away from the runtime, within `patience`, as
+/// [`verdict_within`].
+pub async fn only_bar_within(
+    call: Call,
+    bar: Vec<Vec<String>>,
+    autonomous: bool,
+    patience: Duration,
+) -> Verdict {
+    let work = tokio::task::spawn_blocking(move || verdict_only_bar(&call, &bar, autonomous));
     match tokio::time::timeout(patience, work).await {
         Ok(Ok(verdict)) => verdict,
         _ => Verdict::ask("late"),

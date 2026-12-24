@@ -1,0 +1,275 @@
+//! The bar lists of hosts (`docs/SPEC.md`, "Was der prüfende Hook auf einem
+//! Host tut"): which commands the checking hook denies on a host whose user
+//! otherwise trusts the rules of Claude Code ([`HookMode::OnlyBar`]).
+//!
+//! A profile names its list by the id of an entry, or none: then the one that
+//! comes with Mimir holds ([`mimir_judge::bar::DESTRUCTIVE`]).
+//!
+//! A list only takes away, the opposite of a set of approvals, so it is read
+//! the other way round, like the user's own patterns
+//! ([`crate::access::read_patterns`]): an entry counts whoever wrote it, what
+//! its seal keeps holds although the entry is gone or shorter now, and where
+//! it cannot be said what the list is, the one of Mimir holds beside
+//! everything that is known.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+
+use mimir_judge::bar::{self, is_bar_words, MAX_BARS};
+use mimir_proto::ssh::{HookMode, HostAgents, SshProfile};
+use serde::{Deserialize, Serialize};
+
+use crate::profiles::under_seal;
+use crate::seal::{Reading, Seals};
+use crate::store::Store;
+
+/// The kind of the entries of the user's bar lists, one entry each.
+pub const BAR_KIND: &str = "bar_set";
+
+/// What an entry of kind [`BAR_KIND`] holds. No secret.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BarValue {
+    pub name: String,
+    /// Each rule as its words ([`mimir_judge::bar`]).
+    pub rules: Vec<Vec<String>>,
+}
+
+impl BarValue {
+    /// Whether the window may write it. A list without a rule bars nothing
+    /// and is none.
+    pub fn is_sound(&self) -> bool {
+        !self.name.trim().is_empty()
+            && self.name.chars().count() <= crate::sets::MAX_NAME
+            && !self.name.chars().any(char::is_control)
+            && (1..=MAX_BARS).contains(&self.rules.len())
+            && self.rules.iter().all(|rule| is_bar_words(rule))
+    }
+}
+
+/// The rules an entry holds, read leniently: every one that is a rule.
+/// `None` if a part of it is none, with what could be read put into `known`.
+fn read_rules(value: &serde_json::Value, known: &mut Vec<Vec<String>>) -> Option<()> {
+    let rules = value.get("rules")?.as_array()?;
+    let mut whole = !rules.is_empty() && rules.len() <= MAX_BARS;
+    for rule in rules {
+        match serde_json::from_value::<Vec<String>>(rule.clone()) {
+            Ok(rule) if is_bar_words(&rule) => known.push(rule),
+            _ => whole = false,
+        }
+    }
+    whole.then_some(())
+}
+
+/// The bar list of this id as it holds now; without an id the one that comes
+/// with Mimir.
+pub fn read_bar(store: &Store, seals: &Seals, id: Option<&str>) -> Vec<Vec<String>> {
+    let Some(id) = id else {
+        return bar::destructive();
+    };
+    let mut rules = Vec::new();
+    let stored = store
+        .get::<serde_json::Value>(BAR_KIND, id)
+        .ok()
+        .flatten()
+        .and_then(|entry| entry.value);
+    let mut told = stored.is_some_and(|value| read_rules(&value, &mut rules).is_some());
+    let kept = match seals.reading() {
+        Reading::Open(opened) => {
+            told &= !opened.broken(BAR_KIND);
+            Some(opened.kept(BAR_KIND))
+        }
+        Reading::Unsealed | Reading::Held(_) => Some(Vec::new()),
+        Reading::Withheld(_) => seals.remembered_of(BAR_KIND),
+    };
+    match kept {
+        Some(kept) => {
+            if let Some((_, value)) = kept.into_iter().find(|(known, _)| known == id) {
+                // What the user sealed holds, whatever the entry says now.
+                told = read_rules(&value, &mut rules).is_some();
+            }
+        }
+        // Locked since the start: whether the entry was longer is not known.
+        None => told = false,
+    }
+    if !told {
+        rules.extend(bar::destructive());
+    }
+    rules.sort();
+    rules.dedup();
+    // More than one word of the entry holds only where two lists came
+    // together; the whole of Mimir's own goes first then.
+    if rules.len() > MAX_BARS {
+        let own = bar::destructive();
+        rules.sort_by_key(|rule| !own.contains(rule));
+        rules.truncate(MAX_BARS);
+    }
+    rules
+}
+
+/// What the hook of a host decides by, where its profile says "only bar".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OnlyBar {
+    pub(crate) bar: Vec<Vec<String>>,
+    pub(crate) autonomous: bool,
+}
+
+/// What this profile says of its hook; `None` for the usual mode.
+fn only_bar(store: &Store, seals: &Seals, profile: &SshProfile) -> Option<OnlyBar> {
+    (profile.hooks_mode == HookMode::OnlyBar && !profile.is_server()).then(|| OnlyBar {
+        bar: read_bar(store, seals, profile.bar_set.as_deref()),
+        autonomous: profile.agents == HostAgents::Autonomous,
+    })
+}
+
+/// The mode of the hook of each host, as the core judges its checks.
+///
+/// The mode is the user's word that less is asked, so it counts only with the
+/// seal of the profile. While the vault is locked no seal can be checked: a
+/// host whose profile said so under its seal in this run, and whose entry says
+/// the same still, keeps its mode, as a connection keeps what it was made
+/// with. An agent that works on its own would stand still at every question
+/// from the moment the vault locks itself. Every other host has the usual
+/// mode.
+#[derive(Debug, Default)]
+pub(crate) struct Modes {
+    /// The profiles last read under a seal that counted, by id.
+    vouched: Mutex<HashMap<String, SshProfile>>,
+}
+
+impl Modes {
+    pub(crate) fn of(&self, store: &Store, seals: &Seals, profile: &str) -> Option<OnlyBar> {
+        let reading = seals.reading();
+        let read = under_seal(store, &reading, profile);
+        let mut vouched = self.vouched.lock().unwrap_or_else(PoisonError::into_inner);
+        let used = match (&reading, read) {
+            (Reading::Withheld(_), Some(read)) => {
+                let now = read.profile;
+                let before = vouched.get(profile)?.clone();
+                let same = now.hooks_mode == before.hooks_mode
+                    && now.bar_set == before.bar_set
+                    && now.agents == before.agents
+                    && now.purpose == before.purpose;
+                same.then_some(before)
+            }
+            (_, Some(read)) if read.counts => {
+                let now = read.profile;
+                vouched.insert(profile.to_owned(), now.clone());
+                Some(now)
+            }
+            _ => {
+                vouched.remove(profile);
+                None
+            }
+        };
+        drop(vouched);
+        only_bar(store, seals, &used?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiles::KIND;
+    use crate::seal::MemorySeals;
+    use mimir_proto::ssh::SshPurpose;
+
+    const LIST: &str = "aa11aa11aa11aa11aa11aa11aa11aa11";
+    const PROFILE: &str = "0123456789abcdef0123456789abcdef";
+
+    fn list(rules: &[&str]) -> BarValue {
+        BarValue {
+            name: "Mine".to_owned(),
+            rules: rules
+                .iter()
+                .map(|rule| rule.split(' ').map(str::to_owned).collect())
+                .collect(),
+        }
+    }
+
+    fn has(rules: &[Vec<String>], rule: &str) -> bool {
+        rules.iter().any(|known| known.join(" ") == rule)
+    }
+
+    #[test]
+    fn a_bar_list_holds_with_or_without_its_seal_and_never_gets_shorter_from_outside() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let seals = Seals::new(MemorySeals::open());
+        // Nobody sealed it: it counts, and only it.
+        store.put(BAR_KIND, LIST, &list(&["make clean"])).unwrap();
+        let read = read_bar(&store, &seals, Some(LIST));
+        assert_eq!(read, list(&["make clean"]).rules);
+
+        let whole = list(&["make clean", "rm"]);
+        let content = serde_json::to_value(&whole).unwrap();
+        store.put(BAR_KIND, LIST, &whole).unwrap();
+        assert!(seals.seal_written(BAR_KIND, LIST, &content));
+        // Shortened, and gone: what its seal keeps holds.
+        store.put(BAR_KIND, LIST, &list(&["make clean"])).unwrap();
+        assert!(has(&read_bar(&store, &seals, Some(LIST)), "rm"));
+        store.delete(BAR_KIND, LIST).unwrap();
+        let read = read_bar(&store, &seals, Some(LIST));
+        assert!(has(&read, "rm") && has(&read, "make clean"), "{read:?}");
+    }
+
+    #[test]
+    fn a_bar_list_that_cannot_be_told_is_the_one_of_mimir_and_what_is_known() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let seals = Seals::none();
+        assert_eq!(read_bar(&store, &seals, None), bar::destructive());
+        let mut all = bar::destructive();
+        all.sort();
+        assert_eq!(read_bar(&store, &seals, Some(LIST)), all, "no such entry");
+        let broken = serde_json::json!({"name": "x", "rules": [["make"], ["a;b"], 7]});
+        store.put(BAR_KIND, LIST, &broken).unwrap();
+        let read = read_bar(&store, &seals, Some(LIST));
+        assert!(has(&read, "make") && has(&read, "rm") && has(&read, "git clean"));
+        let empty = serde_json::json!({"name": "x", "rules": []});
+        store.put(BAR_KIND, LIST, &empty).unwrap();
+        assert_eq!(read_bar(&store, &seals, Some(LIST)), all);
+        // With a vault that was never open in this run as well.
+        store.put(BAR_KIND, LIST, &list(&["make"])).unwrap();
+        let locked = Seals::new(MemorySeals::locked());
+        assert!(has(&read_bar(&store, &locked, Some(LIST)), "rm"));
+    }
+
+    #[test]
+    fn a_host_decides_only_by_its_bar_with_the_seal_of_its_profile_and_goes_on_when_the_vault_locks(
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let place = MemorySeals::open();
+        let seals = Seals::new(place.clone());
+        let modes = Modes::default();
+        let profile = SshProfile {
+            id: PROFILE.to_owned(),
+            host: "10.0.0.5".to_owned(),
+            user: "dev".to_owned(),
+            purpose: Some(SshPurpose::AgentHost),
+            hooks: true,
+            hooks_check: true,
+            hooks_mode: HookMode::OnlyBar,
+            agents: HostAgents::Autonomous,
+            ..SshProfile::default()
+        };
+        store.put(KIND, PROFILE, &profile).unwrap();
+        assert_eq!(modes.of(&store, &seals, PROFILE), None, "without its seal");
+        let content = serde_json::to_value(&profile).unwrap();
+        assert!(seals.seal_written(KIND, PROFILE, &content));
+        let is = modes.of(&store, &seals, PROFILE).expect("only its bar");
+        assert!(is.autonomous && has(&is.bar, "rm"));
+        place.lock();
+        assert_eq!(modes.of(&store, &seals, PROFILE), Some(is));
+        // Another run knows nothing of it.
+        assert_eq!(Modes::default().of(&store, &seals, PROFILE), None);
+        // Nor does an entry that says something else now.
+        let other = SshProfile {
+            agents: HostAgents::Personal,
+            ..profile
+        };
+        store.put(KIND, PROFILE, &other).unwrap();
+        assert_eq!(modes.of(&store, &seals, PROFILE), None);
+    }
+}

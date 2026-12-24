@@ -266,6 +266,31 @@ pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
             .then_some(profile.other_keys)
             .flatten(),
         login,
+        // What is no id of a set is left out: it could switch nothing on. A
+        // server has no AI clients and no hooks.
+        approval_sets: if profile.is_server() {
+            Vec::new()
+        } else {
+            let mut sets: Vec<String> = profile
+                .approval_sets
+                .iter()
+                .filter(|set| crate::sets::is_set_id(set))
+                .cloned()
+                .collect();
+            sets.sort();
+            sets.dedup();
+            sets.truncate(crate::sets::MAX_PANE_SETS);
+            sets
+        },
+        hooks_mode: if profile.checks_tool_calls() {
+            profile.hooks_mode
+        } else {
+            Default::default()
+        },
+        bar_set: profile
+            .bar_set
+            .clone()
+            .filter(|set| crate::audit::is_profile_id(set) && profile.checks_tool_calls()),
     })
 }
 
@@ -498,6 +523,9 @@ fn from_go(entry: &Value) -> Result<ImportedProfile, SkipReason> {
         // The Go version had no keys of Mimir's.
         login: SshLogin::Configured,
         other_keys: None,
+        approval_sets: Vec::new(),
+        hooks_mode: Default::default(),
+        bar_set: None,
     };
     match check(&profile) {
         Ok(profile) => Ok(ImportedProfile {

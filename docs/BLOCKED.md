@@ -16,6 +16,34 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
 
+## Freigabe-Sets und Hook-Modus "nur sperren": Entscheidungen beim Bau (23. Dezember 2026)
+
+**Freigabe-Sets**
+
+- **Git fehlt im mitgelieferten Set "Review, nur lesen".** Auch lesende Git-Befehle können Programme starten, die `.git/config` nennt: `core.fsmonitor` und `filter.<name>.clean` (status, diff, blame), externe Diffs und `textconv`, `gpg.program` über das Log-Format, der Transport eines unvollständigen Klons. `--no-ext-diff` und `--no-textconv` schalten nur einen Teil davon ab, `git -c` hält der Prüfer mit Absicht für nicht einfach, und `--no-lazy-fetch` kennt das Git von Debian 12 nicht. Nachgesehen habe ich das nicht am Quelltext von Git (kein Netz); im Zweifel bleibt es draußen. **Folge für den Eigentümer:** `git diff` und `git status` legt man mit einer Antwort in ein eigenes Set. Das ist dieselbe Freiheit wie "Gleicher Anfang: immer", nur je Pane.
+- **`rg` nur als `rg --no-config`**, weil `RIPGREP_CONFIG_PATH` ein `--pre` einschleusen kann. `grep -r` und `diff -r` fehlen, weil sie versteckte Dateien (`.env`) mitlesen. Platzhalter fragen: In einem fremden Repository kann eine Datei wie eine Option heißen.
+- **Das mitgelieferte Set ist Teil des Programms, kein Eintrag.** Von außen lässt es sich nicht ändern. Bei gesperrtem Tresor gilt es trotzdem nicht, weil die Wahl für das Pane versiegelt ist.
+- **Die Wahl für ein Pane tritt an die Stelle der Sets des Profils**, auch eine leere. Fehlt ihr Eintrag, während das Siegel steht, ist nichts an.
+- **Isolieren nimmt die Sets weg** und bringt sie nicht zurück, wie beim Schalter für einfache Befehle.
+- **Kein neues Werkzeug:** `list_pane_rights` nennt Namen und Anzahl.
+- **Keine Shell als Regel eines Sets.** Die alte Freigaberegel lässt `bash` als Anfang zu (`is_rule_words`); das ist unverändert und sollte geprüft werden.
+
+**Siegel der Profile:** Neue Felder gehen nur dort in das Siegel ein, wo sie gesetzt sind. Sonst hätte jedes Profil nach dem Update als Server gegolten.
+
+**Hook-Modus "nur sperren"**
+
+- `hidden_glob` und `own_directory`: fragen; mit autonomen Agenten verweigern. Der Schutz der SSH-Dateien hängt nicht am Modus.
+- `undecided`: fragen; mit autonomen Agenten keine Entscheidung, außer ein gesperrtes Programm steht ausgeschrieben darin.
+- Eigene Gefahrenmuster gelten in diesem Modus nicht: Der Eigentümer will dort nur die Liste.
+- Bei `git` zählt der Unterbefehl, sonst sperrte `git commit -m clean`.
+- Sperrt sich der Tresor, behält ein verbundener Host seinen Modus; ein unbeaufsichtigter Agent bliebe sonst an jeder Frage stehen.
+
+**Offen**
+
+- Eigene Sperrlisten liest der Kern (`bar_set`), das Fenster kann sie noch nicht anlegen oder ändern. Bis dahin gilt die mitgelieferte.
+- Das SSH-Profil kann im Fenster nur das mitgelieferte Set nennen, eigene Sets noch nicht.
+- `permission_mode` steht laut `docs/PROBE-RESULTS.md` in der Eingabe des Hooks, Mimirs Skripte schicken es aber nicht mit. Übersicht und Aufzeichnung zeigen es deshalb nicht je Agent; die Seite "Hooks" sagt in Worten, was "nur sperren" mit `bypassPermissions` heißt.
+
 ## Geänderte Tests ab dem 24. Dezember 2026
 
 Jeder geänderte bestehende Test mit seinem Grund; keiner wurde gelöscht, abgeschwächt oder übersprungen.
@@ -28,6 +56,8 @@ Jeder geänderte bestehende Test mit seinem Grund; keiner wurde gelöscht, abges
 - `mimir-ui/tests/question_bar.rs::a_question_to_a_window_the_user_does_not_look_at_is_told_on_the_desktop` (Befund C8): nur ein Kommentar.
 
 - `mimir-core/tests/run_command.rs::the_developer_mode_with_ssh_lets_only_what_reaches_another_machine_through` und `simple_commands.rs::a_command_that_reaches_another_machine_follows_the_developer_mode` (Befund G5): legen vorher ein Profil für `host` an, weil die Regel enger ist.
+
+- Freigabe-Sets und Hook-Modus: neue Felder in `mcp.rs`, `pane_switch.rs`, `seals.rs`, `ssh_profile.rs` (mimir-core), `control_wire.rs`, `ssh_wire.rs` (mimir-proto), `access.rs`, `hooks_page.rs`, `parity.rs`, `settings_page.rs`, `ssh_page.rs` (mimir-ui); erwartete Werte kommen nur dazu. `kept_places.rs`: zwei neue Orte, deshalb 43 statt 41. `ssh_page.rs`: Das Fenster des Tests ist 200 Pixel höher, weil zwei Schalter dazukamen, und Tab erreicht einen davon mehr.
 
 ## Rest der Befunde des Rats (23. Dezember 2026, geschrieben ohne `cargo`; übersetzt und getestet vom Lead)
 

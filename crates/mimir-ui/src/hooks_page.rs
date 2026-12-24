@@ -88,8 +88,8 @@ mod record;
 
 pub use host::{
     agents_text, agents_word, file_after_text, forward_text, host_checking_text, host_file_text,
-    host_outcome_text, host_state_text, host_state_text_for, host_tag_text, plan_socket_text,
-    problem_text, reporting_set_up, sender_text, HooksTag, HostOutcome, HostView,
+    host_outcome_text, host_state_text, host_state_text_for, host_tag_text, mode_text,
+    plan_socket_text, problem_text, reporting_set_up, sender_text, HooksTag, HostOutcome, HostView,
 };
 pub use record::{record_level_text, three_switches_text};
 

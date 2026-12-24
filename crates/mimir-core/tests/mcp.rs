@@ -15,7 +15,7 @@ use std::time::Duration;
 use mimir_core::mcp::{serve, socket_path, Connection, SocketConnection};
 use mimir_proto::control::{
     AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, Level, Levels, NamedKey, PaneInfo,
-    PaneRights, ReadWhat, RefusalCode, ServerMessage, Side, Tool, ToolAccess, WaitUntil,
+    PaneRights, ReadWhat, RefusalCode, ServerMessage, SetInfo, Side, Tool, ToolAccess, WaitUntil,
     WaitingInfo, MAX_LINE, MAX_READ_LINES, PROTOCOL,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor};
@@ -335,15 +335,21 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
                     highest: None,
                     simple_commands_unasked: true,
                     permissions: 2,
+                    approval_sets: vec!["MR review".to_owned()],
                 },
                 PaneRights {
                     pane: 2,
                     highest: Some(Level::Write),
                     simple_commands_unasked: false,
                     permissions: 0,
+                    approval_sets: Vec::new(),
                 },
             ],
             isolated: 1,
+            approval_sets: vec![SetInfo {
+                name: "MR review".to_owned(),
+                rules: 2,
+            }],
         },
         Tool::ReadRecord { pane, .. } => ServerMessage::Record {
             id,
@@ -1915,12 +1921,17 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
                 assert_eq!(
                     structured["panes"],
                     json!([
-                        {"pane": 1, "simple_commands_unasked": true, "permissions": 2},
+                        {"pane": 1, "simple_commands_unasked": true, "permissions": 2,
+                         "approval_sets": ["MR review"]},
                         {"pane": 2, "highest": 3, "simple_commands_unasked": false,
                          "permissions": 0},
                     ])
                 );
                 assert_eq!(structured["isolated"], 1);
+                assert_eq!(
+                    structured["approval_sets"],
+                    json!([{"name": "MR review", "rules": 2}])
+                );
                 let note = structured["note"].as_str().expect("a note");
                 assert!(note.contains("Isolated panes are not listed"), "{note}");
                 assert!(note.contains("only the user can change it"), "{note}");

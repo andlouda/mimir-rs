@@ -374,7 +374,8 @@ const CLIENT_ONLY: &[ClientOnly] = &[
     ClientOnly {
         tool: "list_pane_rights",
         reason: "Reads for the panes a client may see what the page AI shows the user at \
-                 each pane, without which permissions were given; it switches nothing.",
+                 each pane, without which permissions were given, and which sets of approvals \
+                 are on, without their rules; it switches nothing.",
     },
 ];
 
@@ -957,6 +958,15 @@ const ALL: &[Trigger] = &[
     entry("event:AiPageEvent.PaneSimpleToggled", RIGHTS),
     entry("event:AiPageEvent.PanePermissionsTaken", RIGHTS),
     entry("event:AiPageEvent.PaneLevelChosen", RIGHTS),
+    // Sets of approvals: making, changing and switching one gives a right,
+    // so no client may (docs/SPEC.md, "Freigabe-Sets").
+    entry("event:AiPageEvent.PaneSetToggled", RIGHTS),
+    entry("event:AiPageEvent.SetAdded", RIGHTS),
+    entry("event:AiPageEvent.SetImportRequested", RIGHTS),
+    entry("event:AiPageEvent.SetExportRequested", RIGHTS),
+    entry("event:AiPageEvent.SetConfirmed", RIGHTS),
+    entry("event:AiPageEvent.SetRemoved", RIGHTS),
+    entry("event:AiPageEvent.SetRuleRemoved", RIGHTS),
     entry("event:AiPageEvent.DeveloperChanged", RIGHTS),
     // Seals over rights entries: confirming one grants a right, so no
     // client may (docs/SPEC.md, "Siegel über Einträge").
@@ -1417,6 +1427,15 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
         }
         AiPageEvent::PaneSimpleToggled(_) => on_list!("event:AiPageEvent.PaneSimpleToggled"),
         AiPageEvent::PaneLevelChosen(_, _) => on_list!("event:AiPageEvent.PaneLevelChosen"),
+        AiPageEvent::PaneSetToggled { .. } => on_list!("event:AiPageEvent.PaneSetToggled"),
+        AiPageEvent::SetAdded(_) => on_list!("event:AiPageEvent.SetAdded"),
+        AiPageEvent::SetImportRequested(_) => on_list!("event:AiPageEvent.SetImportRequested"),
+        AiPageEvent::SetExportRequested(..) => {
+            on_list!("event:AiPageEvent.SetExportRequested")
+        }
+        AiPageEvent::SetConfirmed(..) => on_list!("event:AiPageEvent.SetConfirmed"),
+        AiPageEvent::SetRemoved(_) => on_list!("event:AiPageEvent.SetRemoved"),
+        AiPageEvent::SetRuleRemoved { .. } => on_list!("event:AiPageEvent.SetRuleRemoved"),
         AiPageEvent::PanePermissionsTaken(_) => {
             on_list!("event:AiPageEvent.PanePermissionsTaken")
         }

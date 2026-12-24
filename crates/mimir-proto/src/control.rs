@@ -1243,6 +1243,21 @@ pub struct PaneRights {
     /// How many permissions the user gave for this pane alone. Which is
     /// not told.
     pub permissions: u32,
+    /// The names of the sets of approvals the user has on there
+    /// (`docs/SPEC.md`, "Freigabe-Sets"). What they allow is not told. Left
+    /// out where there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approval_sets: Vec<String>,
+}
+
+/// A set of approvals as `Tool::ListPaneRights` tells it: its name and how
+/// many rules it has, never which.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetInfo {
+    /// What the user calls it: data.
+    pub name: String,
+    pub rules: u32,
 }
 
 /// The agent of a pane and what it does, as `Tool::ListPanes` tells it:
@@ -1860,6 +1875,10 @@ pub enum ServerMessage {
         id: u64,
         panes: Vec<PaneRights>,
         isolated: u32,
+        /// The sets of approvals that exist and count. Left out where there
+        /// is none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        approval_sets: Vec<SetInfo>,
     },
     /// The answer to `Tool::ListForwards`: the forwards that stand, by
     /// profile and port.
