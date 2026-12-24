@@ -70,7 +70,15 @@ fn what_cannot_be_read_is_barred_by_the_names_written_out_in_it() {
     assert_eq!(on(&braces, true), Verdict::NONE);
     assert_eq!(on(&format!("{braces}; rm x"), true), Verdict::deny("bar"));
     let long = "x".repeat(guard::MAX_CHECK_LINE + 1);
-    assert_eq!(on(&format!("echo {long}"), true), Verdict::ask("too_long"));
+    // Since 24 December 2026 (finding L2 of the third review of the judge)
+    // a command that is too long to be read is denied on such a host,
+    // personal or autonomous, and never merely asked about: on an
+    // autonomous one a question is no decision (`docs/BLOCKED.md`,
+    // "Geänderte Tests ab dem 24. Dezember 2026").
+    assert_eq!(on(&format!("echo {long}"), true), Verdict::deny("too_long"));
+    assert_eq!(on(&format!("echo {long}"), false), Verdict::deny("too_long"));
+    let field = "x".repeat(guard::MAX_FIELD);
+    assert_eq!(on(&format!("echo {field}"), true), Verdict::deny("too_long"));
     assert_eq!(on(&format!("rm {long}"), true), Verdict::deny("bar"));
 }
 

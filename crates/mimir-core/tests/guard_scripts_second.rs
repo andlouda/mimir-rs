@@ -314,3 +314,102 @@ fn the_scripts_take_no_wildcard_in_a_bin_of_a_project_for_the_program_of_the_hoo
         }
     }
 }
+
+/// Findings L1 and S1 to S3 of the reviews of 24 December 2026: the
+/// program of a command. The scripts read a command a second time, as a
+/// shell splits it (`sx`), follow it to its programs by one routine (`wk`)
+/// and deny, on a host that decides only its bar list, a command whose
+/// program is not written out. The same list holds the judge
+/// (`mimir-judge/tests/program.rs`).
+///
+/// The production change this fails for: `pw` taking a word with a
+/// variable, a wildcard, braces or a backslash for a program; `wk` not
+/// following a wrapper; `sx` taking a comment, a here-document, arithmetic
+/// or the pattern of a `case` for a command; or `off` returning
+/// `program_unreadable` behind a word that is no denial.
+#[test]
+fn a_program_that_is_not_written_out_is_denied_where_only_the_bar_decides() {
+    let place = tempfile::tempdir().unwrap();
+    let gone = place.path().join("gone.sock");
+    let bar = mimir_judge::bar::destructive();
+    let all: Value = serde_json::from_str(include_str!("data/bar_cases.json")).unwrap();
+    let unreadable = all["unreadable"].as_array().expect("the list");
+    let readable = all["readable"].as_array().expect("the list");
+    assert!(unreadable.len() >= 40 && readable.len() >= 40);
+    for checker in checkers() {
+        for agents in [HostAgents::Personal, HostAgents::Autonomous] {
+            for command in unreadable {
+                let input = event(Some("/home/dev/project"), "Bash", &json!({ "command": command }));
+                let output = run_away(&checker, agents, Some(&bar[..]), &gone, &input);
+                let (decision, reason) =
+                    told(&output).unwrap_or_else(|| panic!("{:?} {command}", checker.kind));
+                assert_eq!(decision, "deny", "{:?} {command}", checker.kind);
+                assert!(reason.contains("(rule program_unreadable)"), "{command}: {reason}");
+                assert_eq!(
+                    reason,
+                    mimir_core::guard::reason(&mimir_core::guard::Verdict::deny(
+                        "program_unreadable"
+                    ))
+                );
+            }
+            for command in readable {
+                let input = event(Some("/home/dev/project"), "Bash", &json!({ "command": command }));
+                let output = run_away(&checker, agents, Some(&bar[..]), &gone, &input);
+                assert_eq!(told(&output), None, "{:?} {command}", checker.kind);
+            }
+        }
+        // With a usual entry a personal host asks by that rule, and an
+        // autonomous one, which has no rule for any program, as before.
+        for command in unreadable {
+            let input = event(Some("/home/dev/project"), "Bash", &json!({ "command": command }));
+            let output = run_away(&checker, HostAgents::Personal, None, &gone, &input);
+            let (decision, reason) = told(&output).expect("a decision");
+            assert_eq!(decision, "ask", "{:?} {command}", checker.kind);
+            assert!(reason.contains("(rule program_unreadable)"), "{command}: {reason}");
+        }
+    }
+}
+
+/// Finding L2: one bound for a judged field in the judge and in both
+/// scripts; beyond it a host that decides only its bar list denies, and
+/// every other one asks. Before, the scripts read no pattern beyond 16 KiB
+/// and said "no decision" on an autonomous host with a bar list.
+///
+/// The production change this fails for: a script reading on beyond the
+/// bound, another bound in one of them, or `too_long` answered with
+/// nothing where nobody is there.
+#[test]
+fn a_command_over_the_bound_of_a_field_is_never_no_decision_in_the_scripts() {
+    let place = tempfile::tempdir().unwrap();
+    let gone = place.path().join("gone.sock");
+    let bar = vec![vec!["terraform".to_owned()]];
+    let all: Value = serde_json::from_str(FORMS).unwrap();
+    let cases = all["too_long"].as_array().expect("the list");
+    assert!(cases.len() >= 6);
+    for checker in checkers() {
+        for case in cases {
+            let pad = usize::try_from(case["pad"].as_u64().unwrap()).unwrap();
+            let command = format!(": {}; {}", "x".repeat(pad), case["command"].as_str().unwrap());
+            let input = event(case["cwd"].as_str(), "Bash", &json!({ "command": command }));
+            for agents in [HostAgents::Personal, HostAgents::Autonomous] {
+                let output = run_away(&checker, agents, Some(&bar[..]), &gone, &input);
+                match told(&output) {
+                    None => assert_eq!(case["decision"], "none", "{:?} {case}", checker.kind),
+                    Some((decision, reason)) => {
+                        assert_eq!(case["decision"], decision, "{:?} {case}", checker.kind);
+                        let rule = format!("(rule {})", case["rule"].as_str().unwrap());
+                        assert!(reason.contains(&rule), "{:?} {case}: {reason}", checker.kind);
+                    }
+                }
+            }
+            // A usual entry on an autonomous host: asked about, where
+            // before nothing was said.
+            if case["rule"] == "too_long" {
+                let output = run_away(&checker, HostAgents::Autonomous, None, &gone, &input);
+                let (decision, reason) = told(&output).expect("a decision");
+                assert_eq!(decision, "ask", "{:?} {case}", checker.kind);
+                assert!(reason.contains("(rule too_long)"), "{reason}");
+            }
+        }
+    }
+}

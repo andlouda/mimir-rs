@@ -51,7 +51,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mimir_proto::control::RefusalCode;
-use mimir_proto::ssh::HostAgents;
+use mimir_proto::ssh::{HookMode, HostAgents};
 use mimir_proto::{
     HookSenderKind, HostFileAfter, HostFileProblem, HostFileReadOnly, HostHookEntry,
     HostHooksChange, HostHooksPlan, HostHooksProblem, HostSettingsFile, RecordLevel,
@@ -70,6 +70,10 @@ use crate::core::CoreLink;
 use crate::hook_server::{self, Line};
 use crate::hooks::{self, HookEventName};
 use crate::pane_mark::PaneMark;
+
+mod entry;
+
+pub use entry::{CheckParts, SeenChecks, WantedCheck};
 
 /// The directory below the home on the host that holds the sockets of this
 /// instance.
@@ -204,11 +208,11 @@ const PREVIOUS_HOOK_SCRIPT: &str = r##"cat >/dev/null 2>&1; m=${MIMIR_PANE_MARK-
 /// The sender in perl: one line from its input, at most 4096 bytes, to the
 /// socket named as its argument, and one byte of answer awaited. Two
 /// seconds at most (`alarm`); every failure ends it quietly.
-const PERL_SEND: &str = "use IO::Socket::UNIX; alarm 2; my $l = <STDIN>; exit 0 unless defined $l && length($l) <= 4096; my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 0; print {$s} $l; shutdown($s, 1); my $b; sysread($s, $b, 1); exit 0;";
+pub(crate) const PERL_SEND: &str = "use IO::Socket::UNIX; alarm 2; my $l = <STDIN>; exit 0 unless defined $l && length($l) <= 4096; my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 0; print {$s} $l; shutdown($s, 1); my $b; sysread($s, $b, 1); exit 0;";
 
 /// The same in Python, started isolated from the user's site and
 /// variables (`-I`).
-const PYTHON_SEND: &str = "import signal, socket, sys; signal.alarm(2); l = sys.stdin.buffer.readline(4097); s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(sys.argv[1]); s.sendall(l[:4096]); s.shutdown(socket.SHUT_WR); s.recv(1)";
+pub(crate) const PYTHON_SEND: &str = "import signal, socket, sys; signal.alarm(2); l = sys.stdin.buffer.readline(4097); s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(sys.argv[1]); s.sendall(l[:4096]); s.shutdown(socket.SHUT_WR); s.recv(1)";
 
 /// What the recording hook on a host runs: `/bin/sh` hands its words to the
 /// reader, unless the pane is of another instance than the entry (as
@@ -278,7 +282,7 @@ const EXEC_SHELL: &str = r#"exec "$@""#;
 /// that the rule has nothing against the call: only then does a `none` from
 /// the socket, or of an autonomous host without Mimir, stand. Both scripts
 /// have the same functions by the same names (`gp` is `gp_` in perl).
-const CHECK_PYTHON: &str = include_str!("remote_hooks/check.py");
+pub(crate) const CHECK_PYTHON: &str = include_str!("remote_hooks/check.py");
 
 /// The same in perl, which needs its core modules `IO::Socket::UNIX` and
 /// `JSON::PP` (Debian keeps the latter out of `perl-base`; without it perl
@@ -286,7 +290,7 @@ const CHECK_PYTHON: &str = include_str!("remote_hooks/check.py");
 /// loads what it `use`s while it compiles, so its alarm is armed in a
 /// `BEGIN` block in front of them; an alarm before `$SIG{ALRM}` is set ends
 /// it without output, which the shell turns into "ask".
-const CHECK_PERL: &str = include_str!("remote_hooks/check.pl");
+pub(crate) const CHECK_PERL: &str = include_str!("remote_hooks/check.pl");
 
 /// The name `$0` of the shell of the checking hook on a host. An instance
 /// with a name carries it here, as in the names of the other two hooks: by
@@ -398,87 +402,49 @@ pub fn is_mimirs_check(handler: &Value) -> bool {
 
 /// Whether Mimir's checking hook is in the hooks of a host, in a group of
 /// `PreToolUse` with the matcher of [`crate::guard::MATCHER`]: with this
-/// checker, kind of agents and directory of sockets exactly, or without one
-/// with any checker, kind and directory, but otherwise word for word as
-/// [`check_command`] writes it today ([`is_whole_check`]; finding P14 of the
-/// fifth review: an entry that only began like it counted); with nothing
-/// beside it that could take its word away
+/// checker, kind of agents and directory of sockets exactly and without a
+/// bar list ([`is_checking_on_with`] for an entry with one), or without a
+/// checker with any checker, kind, directory and list, but otherwise word
+/// for word as [`check_command_with`] writes it today ([`is_whole_check`];
+/// finding P14 of the fifth review: an entry that only began like it
+/// counted); with nothing beside it that could take its word away
 /// ([`claude_hooks::is_plain_checking_handler`]), and with a timeout that
 /// gives the shell around the checker time to answer
 /// ([`claude_hooks::gives_the_checker_time`]). An entry of an older form or
 /// of an earlier script is not: a setup replaces it.
 pub fn is_checking_on(hooks: &Value, checker: Option<(&HookSender, HostAgents, &str)>) -> bool {
-    let fits = |command: &str| match checker {
+    match checker {
         Some((checker, agents, directory)) => {
-            check_command(checker, agents, directory).as_deref() == Some(command)
+            is_checking_on_with(hooks, checker, agents, directory, None)
         }
-        None => is_whole_check(command),
-    };
-    hooks
-        .get("PreToolUse")
-        .and_then(Value::as_array)
-        .is_some_and(|groups| {
-            groups.iter().any(|group| {
-                group.get("matcher").and_then(Value::as_str) == Some(crate::guard::MATCHER)
-                    && group
-                        .get("hooks")
-                        .and_then(Value::as_array)
-                        .is_some_and(|handlers| {
-                            handlers.iter().any(|handler| {
-                                is_mimirs_check(handler)
-                                    && handler
-                                        .get("command")
-                                        .and_then(Value::as_str)
-                                        .is_some_and(fits)
-                                    && claude_hooks::is_plain_checking_handler(handler)
-                                    && claude_hooks::gives_the_checker_time(handler)
-                            })
-                        })
-            })
-        })
+        None => entry::sound_checks(hooks)
+            .into_iter()
+            .any(is_whole_check),
+    }
 }
 
-/// Whether a command is one [`check_command`] writes today, for whichever
-/// checker, kind of agents and directory it names: those are read from its
-/// first word behind the shell and from its last one, and the command is
-/// then compared whole.
+/// [`is_checking_on`] for exactly the entry a setup writes for this mode:
+/// `bar` is the bar list of a host whose hook decides nothing else, `None`
+/// for the usual mode. Until 24 December 2026 an entry was only ever
+/// compared with the command without a list, so a correct "only bar" entry
+/// would have counted as "not on" (finding S4 of the second review of that
+/// day).
+pub fn is_checking_on_with(
+    hooks: &Value,
+    checker: &HookSender,
+    agents: HostAgents,
+    directory: &str,
+    bar: Option<&[Vec<String>]>,
+) -> bool {
+    check_command_with(checker, agents, directory, bar)
+        .is_some_and(|wanted| entry::sound_checks(hooks).contains(&wanted.as_str()))
+}
+
+/// Whether a command is one [`check_command_with`] writes today, for
+/// whichever checker, kind of agents, directory and bar list it names
+/// ([`entry::parts_of`]).
 fn is_whole_check(command: &str) -> bool {
-    // A bar list stands last; it is one only if it reads back the same.
-    let command = match command.rsplit_once(' ') {
-        Some((before, last)) => {
-            let word = last
-                .strip_prefix('\'')
-                .and_then(|rest| rest.strip_suffix('\''))
-                .unwrap_or(last);
-            match mimir_judge::bar::from_word(word) {
-                Some(_) if shell_word(word) == last => before,
-                _ => command,
-            }
-        }
-        None => command,
-    };
-    let Some(run) = command.strip_prefix(&check_prefix()) else {
-        return false;
-    };
-    let (Some((path, _)), Some((_, last))) = (run.split_once(' '), run.rsplit_once(' ')) else {
-        return false;
-    };
-    // The directory is quoted where it has a character a shell knows.
-    let directory = last
-        .strip_prefix('\'')
-        .and_then(|rest| rest.strip_suffix('\''))
-        .unwrap_or(last);
-    [HookSenderKind::Perl, HookSenderKind::Python3]
-        .into_iter()
-        .any(|kind| {
-            let checker = HookSender {
-                kind,
-                path: path.to_owned(),
-            };
-            HostAgents::ALL.into_iter().any(|agents| {
-                check_command(&checker, agents, directory).as_deref() == Some(command)
-            })
-        })
+    entry::parts_of(command).is_some()
 }
 
 /// The hooks with Mimir's checking hook for this checker, kind of agents
@@ -541,11 +507,11 @@ pub fn remove_checking(hooks: &Value) -> Value {
 /// sends nothing; it never prints, always ends with 0, within two seconds.
 /// No single quote and no exclamation mark: one word in single quotes for
 /// any shell.
-const RECORD_PYTHON: &str = r#"import json, os, re, signal, socket, sys; sys.excepthook = lambda k, v, b: os._exit(0); signal.signal(signal.SIGALRM, lambda n, f: os._exit(0)); signal.alarm(2); p = os.environ.get("MIMIR_HOOK_SOCKET", ""); m = os.environ.get("MIMIR_PANE_MARK", ""); (p and re.fullmatch("[0-9a-f]{32}", m)) or os._exit(0); L = sys.argv[1:2] == ["prompts"]; S = {"Bash": "command", "Read": "file_path", "Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path", "Glob": "pattern", "Grep": "pattern", "WebFetch": "url", "WebSearch": "query", "Task": "description", "Agent": "description"}; d = sys.stdin.buffer.read(8388609); len(d) <= 8388608 or os._exit(0); e = json.loads(d); type(e) is dict or os._exit(0); n = e.get("hook_event_name"); (n in ("SessionStart", "SessionEnd", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "SubagentStart", "SubagentStop") or (L and n in ("UserPromptSubmit", "Stop"))) or os._exit(0); f = lambda v, x: v if type(v) is str and re.fullmatch(x, v) else None; s = lambda v, k: v[:k] if type(v) is str and v else None; r = {"event": n}; t = f(e.get("tool_name"), "[A-Za-z0-9_.-]{1,48}"); t and r.update(tool_name=t); i = e.get("tool_input"); v = s(i.get(S.get(t, "")), 1024) if type(i) is dict else None; v and r.update(subject=v); W = {"tool_use_id": "[A-Za-z0-9_-]{1,64}", "agent_id": "[A-Za-z0-9_-]{1,64}", "agent_type": "[A-Za-z0-9_.:-]{1,64}", "session_id": "[A-Za-z0-9-]{1,64}", "source": "[a-z_]{1,32}", "reason": "[a-z_]{1,32}"}; [r.update({k: e[k]}) for k in W if f(e.get(k), W[k])]; u = e.get("duration_ms"); type(u) is int and 0 <= u <= 1000000000000 and r.update(duration_ms=u); x = s(e.get("prompt") if n == "UserPromptSubmit" else e.get("last_assistant_message") if n in ("Stop", "SubagentStop") else None, 4096); L and x and r.update(text=x); l = (json.dumps({"v": 1, "mark": m, "record": r}, ensure_ascii=False) + "\n").encode(); len(l) <= 32768 or os._exit(0); c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); c.settimeout(1.5); c.connect(p); c.sendall(l); c.shutdown(socket.SHUT_WR); c.recv(1)"#;
+pub(crate) const RECORD_PYTHON: &str = r#"import json, os, re, signal, socket, sys; sys.excepthook = lambda k, v, b: os._exit(0); signal.signal(signal.SIGALRM, lambda n, f: os._exit(0)); signal.alarm(2); p = os.environ.get("MIMIR_HOOK_SOCKET", ""); m = os.environ.get("MIMIR_PANE_MARK", ""); (p and re.fullmatch("[0-9a-f]{32}", m)) or os._exit(0); L = sys.argv[1:2] == ["prompts"]; S = {"Bash": "command", "Read": "file_path", "Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path", "Glob": "pattern", "Grep": "pattern", "WebFetch": "url", "WebSearch": "query", "Task": "description", "Agent": "description"}; d = sys.stdin.buffer.read(8388609); len(d) <= 8388608 or os._exit(0); e = json.loads(d); type(e) is dict or os._exit(0); n = e.get("hook_event_name"); (n in ("SessionStart", "SessionEnd", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "SubagentStart", "SubagentStop") or (L and n in ("UserPromptSubmit", "Stop"))) or os._exit(0); f = lambda v, x: v if type(v) is str and re.fullmatch(x, v) else None; s = lambda v, k: v[:k] if type(v) is str and v else None; r = {"event": n}; t = f(e.get("tool_name"), "[A-Za-z0-9_.-]{1,48}"); t and r.update(tool_name=t); i = e.get("tool_input"); v = s(i.get(S.get(t, "")), 1024) if type(i) is dict else None; v and r.update(subject=v); W = {"tool_use_id": "[A-Za-z0-9_-]{1,64}", "agent_id": "[A-Za-z0-9_-]{1,64}", "agent_type": "[A-Za-z0-9_.:-]{1,64}", "session_id": "[A-Za-z0-9-]{1,64}", "source": "[a-z_]{1,32}", "reason": "[a-z_]{1,32}"}; [r.update({k: e[k]}) for k in W if f(e.get(k), W[k])]; u = e.get("duration_ms"); type(u) is int and 0 <= u <= 1000000000000 and r.update(duration_ms=u); x = s(e.get("prompt") if n == "UserPromptSubmit" else e.get("last_assistant_message") if n in ("Stop", "SubagentStop") else None, 4096); L and x and r.update(text=x); l = (json.dumps({"v": 1, "mark": m, "record": r}, ensure_ascii=False) + "\n").encode(); len(l) <= 32768 or os._exit(0); c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); c.settimeout(1.5); c.connect(p); c.sendall(l); c.shutdown(socket.SHUT_WR); c.recv(1)"#;
 
 /// The same in perl, with its core modules `IO::Socket::UNIX` and
 /// `JSON::PP`: the same checker as for the checking hook.
-const RECORD_PERL: &str = r#"use IO::Socket::UNIX; use JSON::PP; $SIG{PIPE} = q{IGNORE}; $SIG{ALRM} = sub { exit 0 }; alarm 2; my $p = $ENV{MIMIR_HOOK_SOCKET} // q{}; my $m = $ENV{MIMIR_PANE_MARK} // q{}; exit 0 unless length $p and $m =~ /\A[0-9a-f]{32}\z/; my $L = (($ARGV[0] // q{}) eq q{prompts}); my %S = (Bash => q{command}, Read => q{file_path}, Edit => q{file_path}, Write => q{file_path}, MultiEdit => q{file_path}, NotebookEdit => q{notebook_path}, Glob => q{pattern}, Grep => q{pattern}, WebFetch => q{url}, WebSearch => q{query}, Task => q{description}, Agent => q{description}); my %W = (tool_use_id => qr/\A[A-Za-z0-9_-]{1,64}\z/, agent_id => qr/\A[A-Za-z0-9_-]{1,64}\z/, agent_type => qr/\A[A-Za-z0-9_.:-]{1,64}\z/, session_id => qr/\A[A-Za-z0-9-]{1,64}\z/, source => qr/\A[a-z_]{1,32}\z/, reason => qr/\A[a-z_]{1,32}\z/); my %A = map { $_ => 1 } qw(SessionStart SessionEnd PostToolUse PostToolUseFailure PermissionRequest SubagentStart SubagentStop); my %P = map { $_ => 1 } qw(UserPromptSubmit Stop); eval { binmode STDIN; my $in = q{}; while (length($in) <= 8388608) { my $got = read(STDIN, $in, 65536, length $in); last unless $got; } exit 0 if length($in) > 8388608; my $e = JSON::PP->new->utf8->decode($in); exit 0 unless ref($e) eq q{HASH}; my $n = $e->{hook_event_name}; exit 0 unless defined $n and not ref $n and ($A{$n} or ($L and $P{$n})); my $s = sub { my ($v, $k) = @_; (defined $v and not ref $v and length $v) ? substr($v, 0, $k) : undef }; my %r = (event => $n); my $t = $e->{tool_name}; if (defined $t and not ref $t and $t =~ /\A[A-Za-z0-9_.-]{1,48}\z/) { $r{tool_name} = $t; my $i = $e->{tool_input}; if (exists $S{$t} and ref($i) eq q{HASH}) { my $v = $s->($i->{$S{$t}}, 1024); $r{subject} = $v if defined $v; } } for my $k (keys %W) { my $v = $e->{$k}; $r{$k} = $v if defined $v and not ref $v and $v =~ $W{$k}; } my $u = $e->{duration_ms}; $r{duration_ms} = 0 + $u if defined $u and not ref $u and $u =~ /\A[0-9]{1,13}\z/ and $u <= 1000000000000; if ($L) { my $x = $n eq q{UserPromptSubmit} ? $e->{prompt} : ($n eq q{Stop} or $n eq q{SubagentStop}) ? $e->{last_assistant_message} : undef; $x = $s->($x, 4096); $r{text} = $x if defined $x; } my $l = JSON::PP->new->utf8->canonical->encode({v => 1, mark => $m, record => \%r}) . qq{\n}; exit 0 if length($l) > 32768; my $c = IO::Socket::UNIX->new(Peer => $p, Timeout => 1) or exit 0; print {$c} $l; shutdown($c, 1); my $b; sysread($c, $b, 1); 1; }; exit 0;"#;
+pub(crate) const RECORD_PERL: &str = r#"use IO::Socket::UNIX; use JSON::PP; $SIG{PIPE} = q{IGNORE}; $SIG{ALRM} = sub { exit 0 }; alarm 2; my $p = $ENV{MIMIR_HOOK_SOCKET} // q{}; my $m = $ENV{MIMIR_PANE_MARK} // q{}; exit 0 unless length $p and $m =~ /\A[0-9a-f]{32}\z/; my $L = (($ARGV[0] // q{}) eq q{prompts}); my %S = (Bash => q{command}, Read => q{file_path}, Edit => q{file_path}, Write => q{file_path}, MultiEdit => q{file_path}, NotebookEdit => q{notebook_path}, Glob => q{pattern}, Grep => q{pattern}, WebFetch => q{url}, WebSearch => q{query}, Task => q{description}, Agent => q{description}); my %W = (tool_use_id => qr/\A[A-Za-z0-9_-]{1,64}\z/, agent_id => qr/\A[A-Za-z0-9_-]{1,64}\z/, agent_type => qr/\A[A-Za-z0-9_.:-]{1,64}\z/, session_id => qr/\A[A-Za-z0-9-]{1,64}\z/, source => qr/\A[a-z_]{1,32}\z/, reason => qr/\A[a-z_]{1,32}\z/); my %A = map { $_ => 1 } qw(SessionStart SessionEnd PostToolUse PostToolUseFailure PermissionRequest SubagentStart SubagentStop); my %P = map { $_ => 1 } qw(UserPromptSubmit Stop); eval { binmode STDIN; my $in = q{}; while (length($in) <= 8388608) { my $got = read(STDIN, $in, 65536, length $in); last unless $got; } exit 0 if length($in) > 8388608; my $e = JSON::PP->new->utf8->decode($in); exit 0 unless ref($e) eq q{HASH}; my $n = $e->{hook_event_name}; exit 0 unless defined $n and not ref $n and ($A{$n} or ($L and $P{$n})); my $s = sub { my ($v, $k) = @_; (defined $v and not ref $v and length $v) ? substr($v, 0, $k) : undef }; my %r = (event => $n); my $t = $e->{tool_name}; if (defined $t and not ref $t and $t =~ /\A[A-Za-z0-9_.-]{1,48}\z/) { $r{tool_name} = $t; my $i = $e->{tool_input}; if (exists $S{$t} and ref($i) eq q{HASH}) { my $v = $s->($i->{$S{$t}}, 1024); $r{subject} = $v if defined $v; } } for my $k (keys %W) { my $v = $e->{$k}; $r{$k} = $v if defined $v and not ref $v and $v =~ $W{$k}; } my $u = $e->{duration_ms}; $r{duration_ms} = 0 + $u if defined $u and not ref $u and $u =~ /\A[0-9]{1,13}\z/ and $u <= 1000000000000; if ($L) { my $x = $n eq q{UserPromptSubmit} ? $e->{prompt} : ($n eq q{Stop} or $n eq q{SubagentStop}) ? $e->{last_assistant_message} : undef; $x = $s->($x, 4096); $r{text} = $x if defined $x; } my $l = JSON::PP->new->utf8->canonical->encode({v => 1, mark => $m, record => \%r}) . qq{\n}; exit 0 if length($l) > 32768; my $c = IO::Socket::UNIX->new(Peer => $p, Timeout => 1) or exit 0; print {$c} $l; shutdown($c, 1); my $b; sysread($c, $b, 1); 1; }; exit 0;"#;
 
 /// What every command of Mimir's recording hook on a host starts with, as
 /// [`check_prefix`] for the checking one.
@@ -1359,10 +1325,26 @@ pub fn plan_recorded(
             hooks_before: shown(&before_hooks),
             hooks_after: shown(&after_hooks),
             file_after,
+            // "Only bar" checks as well: the same hook and the same deny
+            // rules are written (finding S4; the row was missing for it).
             checking: matches!(
                 (change, checking),
-                (HostHooksChange::SetUp, Checking::With(..))
+                (
+                    HostHooksChange::SetUp,
+                    Checking::With(..) | Checking::OnlyBar(..)
+                )
             ),
+            checking_mode: match (change, checking) {
+                (HostHooksChange::SetUp, Checking::With(..)) => Some(HookMode::AskAtDangers),
+                (HostHooksChange::SetUp, Checking::OnlyBar(..)) => Some(HookMode::OnlyBar),
+                _ => None,
+            },
+            bar_rules: match (change, checking) {
+                (HostHooksChange::SetUp, Checking::OnlyBar(_, _, bar)) => {
+                    Some(entry::rules_written(bar))
+                }
+                _ => None,
+            },
             permissions_before: shown(&before_permissions),
             permissions_after: shown(&after_permissions),
             recording: match (change, recording) {
@@ -1398,6 +1380,12 @@ pub(crate) struct HookServing {
     /// The store with the user's own dangerous patterns, for the checking
     /// hook.
     pub(crate) store: Option<Arc<crate::store::Store>>,
+    /// Which hosts decide nothing but their bar list, shared by every
+    /// connection of this run: a host that is connected anew while the vault
+    /// is locked keeps the mode its profile had under its seal in this run
+    /// (finding S11 of the second review of 24 December 2026; before, each
+    /// connection began with nothing known).
+    pub(crate) modes: Arc<crate::bar_sets::Modes>,
 }
 
 /// The socket of this machine that the forwarded socket of one connection
@@ -1458,7 +1446,8 @@ impl RemoteHookServer {
             return Err(HostHooksProblem::NoHookServer);
         };
         let dropped = Arc::new(AtomicU64::new(0));
-        let checker = hook_server::Checker::new(serving.store.clone());
+        let checker = hook_server::Checker::new(serving.store.clone())
+            .sharing(Arc::clone(&serving.modes));
         checker.begins_for(profile);
         let shared = Arc::new(Shared {
             link: serving.link.clone(),
@@ -2270,14 +2259,23 @@ mod tests {
             assert!(!script.contains("allow\""));
             assert!(!script.contains("allow}"));
             // The bar list of a host, and the reasons for its denials.
+            // The production change this fails for: a reason of the judge
+            // for a denial that a script words another way, or the two new
+            // denials of a host that decides only its bar list
+            // (`program_unreadable`, `too_long`) missing in one of them.
             for verdict in [
                 crate::guard::Verdict::deny("bar"),
                 crate::guard::Verdict::deny("hidden_glob"),
+                crate::guard::Verdict::deny("program_unreadable"),
+                crate::guard::Verdict::deny("too_long"),
             ] {
                 let reason = crate::guard::reason(&verdict)
                     .replace("(rule bar)", "(rule %s)")
-                    .replace("(rule hidden_glob)", "(rule %s)");
+                    .replace("(rule hidden_glob)", "(rule %s)")
+                    .replace("(rule program_unreadable)", "(rule %s)")
+                    .replace("(rule too_long)", "(rule %s)");
                 assert!(script.contains(&reason), "{reason}");
+                assert!(script.contains(verdict.rule), "{}", verdict.rule);
             }
             assert!(script.contains(mimir_judge::bar::PIPE.trim_start_matches('@')));
             for rule in [
@@ -2300,6 +2298,9 @@ mod tests {
             // The bounds of the guard.
             assert!(script.contains(&crate::guard::MAX_INPUT.to_string()));
             assert!(script.contains(&(crate::guard::MAX_CHECK_LINE + 1).to_string()));
+            // One bound for a judged field, in the judge and in both
+            // scripts (finding L2 of the third review of the judge).
+            assert!(script.contains(&format!("> {}", crate::guard::MAX_FIELD)));
             // The reasons Claude is given are the guard's.
             // A rule the guard knows: an unknown word would be read as
             // "unreadable" and stand in the reason in its place.

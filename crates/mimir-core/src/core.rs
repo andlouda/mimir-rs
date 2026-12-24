@@ -710,6 +710,7 @@ impl Core {
                 directory: listener.path().parent()?.to_owned(),
                 device: device?,
                 store: store.clone(),
+                modes: Arc::default(),
             })
         });
         let record_local = store
@@ -3583,6 +3584,7 @@ impl State {
                             checker: state.checker.map(|checker| checker.kind),
                             agents: host.agents(),
                             mode: host.hook_mode(),
+                            entry: host.check_entry().await,
                         });
                     }
                     let _ = reply.send(Response::Checks {
@@ -5541,6 +5543,9 @@ async fn read_on_host(host: &SshHost) -> Result<(HostSettings, Option<HookSender
         .read_claude_settings()
         .await
         .map_err(|failure| error(ErrorCode::Unavailable, failure.to_string()))?;
+    // What the file holds of the checking hook is what the pages compare
+    // with the profile (finding S4).
+    host.note_checks(&settings);
     let sender = host.hook_sender().await.ok().flatten();
     Ok((settings, sender))
 }
@@ -5692,6 +5697,8 @@ async fn carry_out(
             };
             return error(code, failure.to_string());
         }
+        // Read back, never assumed: what stands there now.
+        host.look_at_checks().await;
     }
     // The switch of the profile: on after a setup, off after a removal.
     let profiles = profiles.clone();

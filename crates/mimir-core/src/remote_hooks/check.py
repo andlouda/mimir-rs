@@ -1,5 +1,6 @@
 import _signal; _signal.alarm(3); import errno, json, os, pwd, re, select, signal, socket, sys
-R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s).", "bar": "Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.", "may": "Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user.", "hook": "Mimir blocks this call: it can change the settings or the program of the checking hook (rule %s). Do not look for another way to do it; tell the user."}
+R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s).", "bar": "Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.", "may": "Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user.", "hook": "Mimir blocks this call: it can change the settings or the program of the checking hook (rule %s). Do not look for another way to do it; tell the user.", "plain": "Mimir blocks this call: it cannot tell which program this command runs (rule %s). Write the name of the program out plainly: no variable, wildcard, brace, backslash or substitution in it.", "long": "Mimir blocks this call: it is too long to be read (rule %s). Split it into shorter commands, or tell the user."}
+RM = {"ssh_files": "deny", "bar": "bar", "hook_files": "hook", "program_unreadable": "plain", "too_long": "long"}
 A = sys.argv[1:2] == ["autonomous"]
 H = (sys.argv[3:4] or [""])[0]
 B = [x.split(":") for x in H[4:].split(",")] if H[:4] == "bar=" else None
@@ -25,15 +26,15 @@ def out(x):
 def none():
     out("none")
 def say(d, r):
-    out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d if d == "ask" or r == "ssh_files" else "bar" if r == "bar" else "hook" if r == "hook_files" else "may"] % r}}))
+    out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d if d == "ask" else RM.get(r, "may")] % r}}))
 def fail(r):
     if o == "deny":
         say("deny", "ssh_files")
     if o == "bar":
         say("deny", "bar")
-    if B is not None and A and o in ("hidden_glob", "own_directory", "hook_files"):
+    if B is not None and (o in ("program_unreadable", "too_long") or A and o in ("hidden_glob", "own_directory", "hook_files", "dot_globs")):
         say("deny", o)
-    say("ask", "hidden_glob" if o == "hidden_glob" else r)
+    say("ask", o if o in ("hidden_glob", "program_unreadable", "too_long") else r)
 def away(r):
     if A and o is None or B is not None and (o in (None, "variables") or A and o == "undecided"):
         none()
@@ -49,6 +50,8 @@ T = "(?=" + X + r"|[*?\[-]|\Z)"
 LT = re.compile(r"(?:\A|" + X + r")(?:\.ssh" + Y + r"|id_(?:rsa|dsa|ecdsa|ed25519)(?=" + X + r"|[.*?\[_-]|\Z)|ssh-(?:keygen|add|agent|keyscan|copy-id)" + Y + r"|ssh_host_[A-Za-z0-9_.-]{0,64}_key(?=" + X + r"|\.|\Z)|\." + O + T + "|" + O + r"-(?:[A-Za-z0-9_-]{0,64}-)?record" + Y + r")|(?:\A|[" + V + r"])(?:share|state|\.?config|\.?cache|XDG_(?:DATA|STATE|CONFIG)_HOME|XDG_RUNTIME_DIR|[0-9]{1,32})\}?/" + O + T + r"|etc/ssh" + Y + r"|(?i:identityfile|certificatefile|\.p(?:em|pk)" + Y + ")")
 def dq(s):
     return re.sub(r"[\x27\x22\\]", "", s)
+def qb(s):
+    return re.sub(r"\\\]|\x27[^\x27]*\x27|\x22[^\x22]*\x22", lambda m: m.group(0).replace("]", "\x02"), s)
 def pk(x):
     return type(x) is str and x[:1] == "/" and len(x.encode("utf-8", "replace")) <= 4096 and not re.search(r"[\x00-\x1f\x7f-\x9f]", x)
 def th(s):
@@ -82,8 +85,11 @@ def si(ws):
         else:
             n = int(re.split("[=/]", x)[-1] in S)
     return False
+RH = re.compile(r"(\brsync\b[^;|&()`\n]*?\s(?:-e[ \t]+|--rsh[ \t=]))ssh(?=[ \t]+-)")
+def rh(s):
+    return RH.sub(r"\1rsh", s)
 def lt(v):
-    v = dq(v)
+    v = dq(rh(v))
     return LT.search(v) is not None or si(W(v))
 L = "abcdefghijklmnopqrstuvwxyz"
 N = "0123456789"
@@ -244,7 +250,7 @@ def rl(ws):
     for x in ws:
         C = x.rstrip("/").split("/")
         z = C[-1]
-        d = d or (C[-2:-1] == ["user"] and z.isdigit()) or ((z.strip("${}") in U or ug(z.strip("${}"))) and (len(C) > 1 or "$" in x or b in ("cd", "pushd")))
+        d = d or (C[-2:-1] == ["user"] and z.isdigit()) or ((z.strip("${}") in U or ug(z.strip("${}"))) and (len(C) > 1 or "$" in x or b in ("cd", "pushd", "chdir")))
         m = m or dn(re.sub(r"\A(?:\./)+", "", x).split("/")[0], O)
         b = x
     return d and m
@@ -400,7 +406,7 @@ def bs():
         elif st[0] and not x[:1] == "-":
             st[0] = False
             en(x)
-        elif x.split("/")[-1] in ("cd", "pushd"):
+        elif x.split("/")[-1] in ("cd", "pushd", "chdir"):
             st[0] = True
         elif x == "-C" or x in DO:
             st[1] = True
@@ -633,14 +639,14 @@ def ch(m):
 def dc(s):
     return re.sub(r"\\(?:[xX]([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3}))", ch, s)
 def nv(s):
-    return re.sub(r"\$(?:\{[^}]*(?:\}|\Z)|[A-Za-z0-9_]+|(?=[\x27\x22]))", "", s)
+    return re.sub(r"\$(?:\{[^}]*(?:\}|\Z)|[A-Za-z_][A-Za-z0-9_]*|[0-9@*\x21]|(?=[\x27\x22]))", "", s)
 def eo(m):
     k = m.group(1)
     a = m.group(2).split("|")
-    if k == "@":
+    if k in ("@", ""):
         return a[0] if len(a) < 2 else "{" + ",".join(a) + "}"
     return "{," + ",".join(a) + "}" if k == "?" else "*"
-EG = re.compile(r"([?*+@\x21])\(([^()]*)\)")
+EG = re.compile(r"([?*+@\x21]|(?<=[A-Za-z0-9_./~-]))\(([^()]*)\)")
 GL = []
 def eg(s):
     for n in range(8):
@@ -653,10 +659,8 @@ def eg(s):
     return s
 def fm(v):
     return {z for u in (v, jn(v)) for y in (u, dc(u), nv(u), nv(dc(u))) for z in (y, eg(y))}
-RK = ("deny", "hidden_glob", "own_directory", "hook_files", "undecided")
+RK = ("deny", "hidden_glob", "own_directory", "hook_files", "dot_globs", "undecided")
 def vd(v, h=False):
-    if len(v) > 16384:
-        return "undecided"
     del GL[:]
     del HV[:]
     F = fm(v)
@@ -665,14 +669,14 @@ def vd(v, h=False):
     for s in F:
         if h and hf(s):
             G.add("hook_files")
-        s = dq(s)
+        s = dq(qb(rh(s)))
         w = W(s)
         if re.search("(?i)identityfile|certificatefile", s) or si(w):
             return "deny"
         if rl(w):
             G.add("own_directory")
         if g4(s):
-            G.add("undecided")
+            G.add("dot_globs")
         if h:
             k = dr(s)
             if k == "deny":
@@ -684,7 +688,7 @@ def vd(v, h=False):
                 G.add("undecided")
                 continue
             if any(map(gd, b)):
-                G.add("undecided")
+                G.add("dot_globs")
             n = max(map(wd, b))
             if n == 2 or any(wd("/".join(cc(z))) == 2 for z in b):
                 return "deny"
@@ -698,15 +702,19 @@ def vd(v, h=False):
         if k in G:
             return k
     return None
-Q = ("sudo", "doas", "pkexec", "run0", "env", "nice", "ionice", "nohup", "timeout", "command", "builtin", "exec", "time", "xargs", "watch", "stdbuf", "setsid", "flock", "chroot", "strace", "ltrace", "unbuffer", "systemd-run", "nsenter", "unshare", "busybox", "noglob", "nocorrect", "chrt", "taskset", "setpriv", "setarch", "script", "parallel", "fakeroot", "runuser", "dbus-run-session", "xvfb-run", "sg", "su", "eval", "ssh", "slogin", "autossh", "mosh")
+Q = ("sudo", "doas", "pkexec", "run0", "env", "nice", "ionice", "nohup", "timeout", "command", "builtin", "exec", "time", "xargs", "watch", "stdbuf", "setsid", "flock", "chroot", "strace", "ltrace", "unbuffer", "systemd-run", "nsenter", "unshare", "busybox", "noglob", "nocorrect", "chrt", "taskset", "setpriv", "setarch", "script", "parallel", "fakeroot", "runuser", "dbus-run-session", "xvfb-run", "sg", "su", "toybox", "sshpass", "torsocks", "proxychains", "proxychains4", "tsocks", "firejail", "prlimit", "linux32", "linux64", "chronic", "eatmydata", "faketime", "eval", "ssh", "slogin", "autossh", "mosh")
 E = ("sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "tcsh")
 KW = ("{", "}", "\x21", "if", "then", "else", "elif", "do", "while", "until", "time", "coproc")
-GV = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env")
+GV = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source")
+IT = ("python", "python3", "perl", "ruby", "node", "nodejs", "php", "lua")
 def bn(x):
     return x.split("/")[-1]
 def fp(w):
+    t = False
     for i, x in enumerate(w):
-        if x not in KW and not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", x):
+        if x in KW or AS.match(x):
+            t = x == "time"
+        elif not (t and x in ("-p", "--")):
             return i
     return len(w)
 def wr(p, a):
@@ -729,6 +737,8 @@ def ps(w):
                     for k in range(j + 2, len(w)):
                         yield w, k
 def ha(n, a):
+    if n == "@deleted_ref":
+        return any(x[:1] == ":" and len(x) > 1 for x in a)
     for x in a:
         if x == n:
             return True
@@ -738,7 +748,7 @@ def ha(n, a):
         elif len(n) == 2 and n[0] == "-" and n[1] not in "-":
             if x[:1] == "-" and not x[:2] == "--" and n[1] in x:
                 return True
-        elif n[:2] == "--" and x[:2] == "--" and len(x) > 3 and (n.startswith(x) or x.startswith(n + "=")):
+        elif n[:2] == "--" and x[:2] == "--" and len(x) > 2 and (n.startswith(x.split("=")[0]) or x.startswith(n + "=")):
             return True
     return False
 def nb(r, w, j):
@@ -757,7 +767,7 @@ def nb(r, w, j):
         r = r[1:]
     return all(ha(n, a) for n in r)
 QV = ("timeout", "flock", "chroot", "sg", "setarch")
-def rs(w):
+def rs(w, it=False):
     n = len(w)
     R = [False] * (n + 1)
     P = [n] * (n + 1)
@@ -765,12 +775,12 @@ def rs(w):
     for i in range(n - 1, -1, -1):
         x = w[i]
         C[i] = C[i + 1] or re.match(r"-[A-Za-z0-9]*c", x) is not None
-        P[i] = P[i + 1] if x in KW or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", x) else i
+        P[i] = P[i + 1] if x in KW or AS.match(x) or (x in ("-p", "--") and i and w[i - 1] == "time") else i
         k = P[i]
         if k == n:
             continue
         p = bn(w[k])
-        if p in ("source", ".") or (p in E and not C[k + 1]):
+        if p in ("source", ".") or (p in E and not C[k + 1]) or (it and p in IT and all(y == "-" or re.match(r"-[^ceEmnpr]+\Z", y) for y in w[k + 1:])):
             R[i] = True
         elif p in Q or p in E:
             v = int(p in QV)
@@ -791,6 +801,365 @@ def rs(w):
                 else:
                     break
     return R[0]
+KS = ("{", "}", "\x21", "if", "then", "else", "elif", "do", "while", "until", "coproc")
+AS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
+PC = "[A-Za-z0-9_.+:,@-]"
+PN = re.compile(r"\x22\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})((?:/" + PC + r"+)+)\x22\Z")
+PQ = re.compile("\x27((?:" + PC + "|/)*)\x27|\x22((?:" + PC + "|/)*)\x22")
+PP = re.compile("~?(?:" + PC + r"|/)+\Z")
+PT = {"time": ("pavq", "fo", "portability append verbose quiet", "format output", 0, ""), "exec": ("cl", "a", "", "", 0, ""), "command": ("p", "", "", "", 0, "vV"), "builtin": ("", "", "", "", 0, ""), "nohup": ("", "", "", "", 0, ""), "env": ("i0v", "uC", "ignore-environment null debug list-signal-handling block-signal default-signal ignore-signal", "unset chdir", 0, ""), "xargs": ("0rtpxo", "adEILnPs", "null no-run-if-empty verbose interactive exit open-tty show-limits eof replace max-lines", "arg-file delimiter max-args max-procs max-chars process-slot-var", 0, ""), "sudo": ("AbEHiKknPSsBN", "CDghpRrTtUu", "askpass background preserve-env set-home login remove-timestamp reset-timestamp non-interactive preserve-groups stdin shell bell no-update", "close-from chdir group host prompt chroot role command-timeout type other-user user", 0, "elVv"), "doas": ("Lns", "aCu", "", "", 0, ""), "nice": ("0123456789", "n", "", "adjustment", 0, ""), "timeout": ("v", "ks", "foreground preserve-status verbose", "kill-after signal", 1, ""), "stdbuf": ("", "ioe", "", "input output error", 0, ""), "setsid": ("cfw", "", "ctty fork wait", "", 0, "")}
+RO2 = re.compile(r"&>>?|<<<|<<-?|<>|<&|>>|>&|>\||[<>]")
+HW = re.compile(r"[ \t]*((?:[^\s;|&<>()\x27\x22\\]|\\.|\x27[^\x27]*\x27|\x22[^\x22]*\x22)*)")
+def me(s, i, a="("):
+    b = ")" if a == "(" else "}"
+    d = 0
+    n = len(s)
+    while i < n:
+        x = s[i]
+        if x == "\\":
+            i += 2
+            continue
+        if x == "\x27":
+            j = s.find(x, i + 1)
+            i = n if j < 0 else j + 1
+            continue
+        if x == "\x22":
+            i += 1
+            while i < n and not s[i] == x:
+                i += 2 if s[i] == "\\" else 1
+        elif x == a:
+            d += 1
+        elif x == b:
+            d -= 1
+            if not d:
+                return i + 1
+        i += 1
+    return n
+def ar(s, i):
+    j = me(s, i + 1)
+    if not (s[i:i + 3] == "$((" and s[j - 2:j] == "))" and j - 2 >= i + 3):
+        return None
+    d = 0
+    for x in s[i + 3:j - 2]:
+        d += (x == "(") - (x == ")")
+        if d < 0:
+            return None
+    return j
+def ns(s, N):
+    i = 0
+    n = len(s)
+    while i < n:
+        x = s[i]
+        if x == "\\":
+            i += 2
+        elif x == "`":
+            j = i + 1
+            while j < n and not s[j] == x:
+                j += 2 if s[j] == "\\" else 1
+            N.append(s[i + 1:j])
+            i = j + 1
+        elif x == "$" and s[i + 1:i + 2] == "(":
+            j = ar(s, i)
+            if j is None:
+                j = me(s, i + 1)
+                N.append(s[i + 2:j - 1] if s[j - 1:j] == ")" else s[i + 2:j])
+            else:
+                ns(s[i + 3:j - 2], N)
+            i = j
+        else:
+            i += 1
+def sx(s):
+    C = []
+    N = []
+    H = []
+    v = {"w": [], "t": "", "r": "", "h": False, "g": False, "p": False}
+    def ew():
+        if v["h"]:
+            v["g"] or v["w"].append((v["t"], v["r"]))
+            v["g"] = False
+        v["t"] = v["r"] = ""
+        v["h"] = False
+    def ec(k, e):
+        ew()
+        v["g"] = False
+        if v["w"]:
+            C.append([v["w"], v["p"], k, e])
+        v["w"] = []
+        v["p"] = False
+    def ad(a, b):
+        v["t"] += a
+        v["r"] += b
+        v["h"] = True
+    dp = 0
+    i = 0
+    n = len(s)
+    while i < n:
+        x = s[i]
+        y = s[i + 1:i + 2]
+        if x == "\x27":
+            j = s.find(x, i + 1)
+            j = n if j < 0 else j
+            ad(s[i + 1:j], s[i:j + 1])
+            i = j + 1
+        elif x == "\x22":
+            j = i + 1
+            u = ""
+            while j < n and not s[j] == x:
+                if s[j] == "\\" and j + 1 < n:
+                    if s[j + 1] in "$`\x22\\":
+                        u += s[j + 1]
+                    elif not s[j + 1] == "\n":
+                        u += s[j:j + 2]
+                    j += 2
+                elif s[j] == "$" and s[j + 1:j + 2] == "(":
+                    k = me(s, j + 1)
+                    u += s[j:k]
+                    j = k
+                else:
+                    u += s[j]
+                    j += 1
+            ns(s[i + 1:j], N)
+            ad(u, s[i:j + 1])
+            i = j + 1
+        elif x == "\\":
+            if y == "\n":
+                i += 2
+            else:
+                ad(y, s[i:i + 2])
+                i += 2
+        elif x == "$" and y == "\x27":
+            j = i + 2
+            while j < n and not s[j] == y:
+                j += 2 if s[j] == "\\" else 1
+            ad(s[i + 2:j], s[i:j + 1])
+            i = j + 1
+        elif x == "$" and y in ("(", "{"):
+            j = me(s, i + 1, y)
+            ns(s[i:j] if y == "(" else s[i + 2:j], N)
+            ad(s[i:j], s[i:j])
+            i = j
+        elif x == "`":
+            j = i + 1
+            while j < n and not s[j] == x:
+                j += 2 if s[j] == "\\" else 1
+            N.append(s[i + 1:j])
+            ad(s[i:j + 1], s[i:j + 1])
+            i = j + 1
+        elif x in "<>" and y == "(":
+            j = me(s, i + 1)
+            N.append(s[i + 2:j - 1] if s[j - 1:j] == ")" else s[i + 2:j])
+            ad(s[i:j], s[i:j])
+            i = j
+        elif x in "<>" or (x == "&" and y == ">"):
+            if v["h"] and re.match(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})\Z", v["r"]):
+                v["h"] = False
+            ew()
+            m = RO2.match(s, i)
+            i = m.end()
+            if m.group(0) in ("<<", "<<-"):
+                k = HW.match(s, i)
+                i = k.end()
+                H.append((dq(k.group(1)), m.group(0) == "<<-", not dq(k.group(1)) == k.group(1)))
+            else:
+                v["g"] = True
+        elif x == "#" and not v["h"]:
+            j = s.find("\n", i)
+            i = n if j < 0 else j
+        elif x in " \t":
+            ew()
+            i += 1
+        elif x in "\n\r;":
+            ec(0, x)
+            i += 1
+            if x == "\n":
+                for d, st, q in H:
+                    b = i
+                    while i < n:
+                        j = s.find("\n", i)
+                        j = n if j < 0 else j
+                        l = s[i:j]
+                        i = min(j + 1, n)
+                        if (l.lstrip("\t") if st else l) == d:
+                            break
+                    q or ns(s[b:i], N)
+                del H[:]
+        elif x == "&":
+            ec(0, x)
+            i += 2 if y == "&" else 1
+        elif x == "|":
+            ec(0, "" if y == "|" else x)
+            v["p"] = not y == "|"
+            i += 2 if y in ("|", "&") else 1
+        elif x == "(":
+            if v["h"] and v["r"][-1:] == "=":
+                j = me(s, i)
+                ns(s[i:j], N)
+                ad(s[i:j], s[i:j])
+                i = j
+            else:
+                ec(0, x)
+                dp += 1
+                i += 1
+        elif x == ")":
+            if dp:
+                ec(0, x)
+                dp -= 1
+            else:
+                ec(1, x)
+                k = len(C) - 1
+                while k >= 0 and (C[k][2] or C[k][3] == "|"):
+                    C[k][2] = 1
+                    k -= 1
+            i += 1
+        else:
+            ad(x, x)
+            i += 1
+    ec(0, "")
+    return C, N
+def pw(r):
+    if r in ("[", "[[", "$"):
+        return r
+    m = PN.match(r)
+    if m:
+        return m.group(1)
+    t = PQ.sub(lambda m: m.group(1) or m.group(2) or "", r)
+    return t if PP.match(t) else None
+def po(W, i, p):
+    f, v, lf, lv, k, z = PT[p]
+    lf = lf.split()
+    lv = lv.split()
+    n = len(W)
+    j = i + 1
+    while j < n:
+        x = W[j][0]
+        if x == "--":
+            j += 1
+            break
+        if p == "env" and x == "-":
+            j += 1
+            continue
+        if x[:2] == "--":
+            a, q, b = x[2:].partition("=")
+            if p == "env" and "split-string".startswith(a):
+                return " ".join(([b] if q else []) + [y[0] for y in W[j + 1:]])
+            m = [a] if a in lf + lv else [y for y in lf + lv if y.startswith(a)]
+            if not len(m) == 1:
+                return -2
+            j += 1 if q or m[0] in lf else 2
+        elif x[:1] == "-" and len(x) > 1:
+            g = 1
+            for c, y in enumerate(x[1:]):
+                if p == "xargs" and y in "eil":
+                    break
+                if y in z:
+                    return -1
+                if p == "env" and y == "S":
+                    return " ".join(([x[c + 2:]] if x[c + 2:] else []) + [u[0] for u in W[j + 1:]])
+                if y in v:
+                    g = 1 if x[c + 2:] else 2
+                    break
+                if y not in f:
+                    return -2
+            j += g
+        else:
+            break
+    while p in ("env", "sudo") and j < n and AS.match(W[j][0]):
+        j += 1
+    j += k
+    return j if j < n else -1
+def wk(W, i, X):
+    n = len(W)
+    while i < n:
+        X["s"] += 1
+        if X["s"] > 64:
+            X["u"] = True
+            return
+        while i < n and (W[i][1] in KS or AS.match(W[i][1])):
+            i += 1
+        if i >= n:
+            return
+        p = pw(W[i][1])
+        if p is None:
+            X["u"] = True
+            return
+        p = bn(p)
+        X["p"].append(i)
+        a = [x[0] for x in W[i + 1:]]
+        if p in PT:
+            j = po(W, i, p)
+            if type(j) is str:
+                X["n"].append(j)
+                return
+            if j < 0:
+                X["u"] = X["u"] or j == -2
+                return
+            i = j
+        elif p in ("busybox", "toybox") and a and not a[0][:1] == "-":
+            i += 1
+        elif p == "eval":
+            X["n"].append(" ".join(a))
+            return
+        elif p in E or p == "su":
+            c = False
+            j = 0
+            while j < len(a):
+                x = a[j]
+                j += 1
+                if c and x in ("-o", "+o", "-O", "+O"):
+                    j += 1
+                elif c and not (x[:1] in ("-", "+") and len(x) > 1):
+                    X["n"].append(x)
+                    return
+                elif re.match(r"-[A-Za-z]*c[A-Za-z]*\Z", x) or (p == "su" and x == "--command"):
+                    c = True
+                elif p == "su" and x[:10] == "--command=":
+                    X["n"].append(x[10:])
+                    return
+            return
+        elif p == "find":
+            for j in range(len(a) - 1):
+                if a[j] in ("-exec", "-execdir", "-ok", "-okdir"):
+                    wk(W, i + j + 2, X)
+            return
+        elif p in Q and p not in S and not p == "slogin":
+            k = int(p in QV)
+            o = False
+            for j in range(i + 1, n):
+                x = W[j][0]
+                if x[:1] == "-":
+                    o = True
+                elif o or x[:1] in N:
+                    o = False
+                    wk(W, j, X)
+                elif k:
+                    k -= 1
+                else:
+                    wk(W, j, X)
+                    break
+            return
+        else:
+            return
+def sj(s, X, d=0):
+    if d > 6:
+        X["u"] = True
+        return
+    C, M = sx(s)
+    for w, pi, k, e in C:
+        if k:
+            continue
+        Y = {"s": 0, "u": False, "p": [], "n": M}
+        wk(w, 0, Y)
+        X["u"] = X["u"] or Y["u"]
+        T = [x[0] for x in w]
+        if B and any(nb(r, T, j) for j in Y["p"] for r in B):
+            X["b"] = True
+    X["c"] += len(M) + len(C)
+    if X["c"] > 4096:
+        X["u"] = True
+        return
+    for z in M:
+        sj(z, X, d + 1)
+RX = re.compile("(?:(?<\x21[^\\s;|&()])[0-9]+)?(?<\x21[<>])(?:&>>?|>>?[&|]?|<>?&?)(?\x21[<>(])[ \\t]*[^\\s;|&<>()`$\x7b\x7d\x21]*")
 def lb(v):
     f = set()
     for u in (v, jn(v)):
@@ -800,11 +1169,11 @@ def lb(v):
         s = dq(s)
         m = ["@pipe_to_shell"] in B
         h = m and ("<(" in s or "<<" in s)
-        for g in re.finditer(r"(\|&?)?([^;|&<>()`$\x7b\x7d\x21\n\r]+)", s.replace("||", ";")):
+        for g in re.finditer(r"(\|&?)?([^;|&<>()`$\x7b\x7d\x21\n\r]+)", re.sub(r"(\|&?)(?:\s*[(\x7b])+", r"\1", RX.sub(" ", s.replace("||", ";")))):
             w = g.group(2).split()
             if not w:
                 continue
-            if m and (g.group(1) or h) and rs(w):
+            if m and ((g.group(1) and rs(w, True)) or (h and rs(w))):
                 return True
             if any(nb(r, u, j) for u, j in ps(w) for r in B):
                 return True
@@ -813,11 +1182,18 @@ def off(t):
     if J is not None and dp(J):
         return "deny"
     r = [vd(v, t == "Bash") for v in c.values()] + [fr(t), "hook_files" if t in ("Edit", "Write", "MultiEdit", "NotebookEdit") and any(hw(v) == 2 for v in list(c.values()) + list(cw.values())) else None]
-    if B is not None and t == "Bash" and lb(c.get("command", "")):
+    X = {"u": False, "b": False, "c": 0}
+    if t == "Bash":
+        sj(c.get("command", ""), X)
+    if B is not None and t == "Bash" and (X["b"] or lb(c.get("command", ""))):
         return "deny" if "deny" in r else "bar"
+    if X["u"] and B is not None and "deny" not in r:
+        return "program_unreadable"
     for k in RK:
         if k in r:
             return k
+    if X["u"] and not A:
+        return "program_unreadable"
     return "variables" if t == "Bash" and re.search("[$`]", c.get("command", "")) else None
 p = os.environ.get("MIMIR_HOOK_SOCKET", "")
 D = (sys.argv[2:3] or [""])[0]
@@ -832,7 +1208,8 @@ def hs():
 F = {"Bash": ["command"], "Read": ["file_path"], "Edit": ["file_path"], "Write": ["file_path"], "MultiEdit": ["file_path"], "NotebookEdit": ["notebook_path"], "Glob": ["pattern", "path"], "Grep": ["path", "glob"]}
 d = sys.stdin.buffer.read(8388609)
 len(d) <= 8388608 or say("ask", "too_long")
-e = json.loads(d)
+e = json.loads(d.decode("utf-8"), parse_constant=int)
+json.dumps(e, ensure_ascii=False).encode("utf-8")
 type(e) is dict or say("ask", "check_failed")
 t = e.get("tool_name")
 type(t) is str or say("ask", "check_failed")
@@ -840,7 +1217,9 @@ t in F or none()
 i = e.get("tool_input")
 type(i) is dict or say("ask", "check_failed")
 c = {k: i[k] for k in F[t] if type(i.get(k)) is str}
+t == "Bash" and "command" not in c and say("ask", "unreadable")
 o = "deny" if any(lt(v) or lt(jn(v)) for v in c.values()) else "undecided"
+TL = any(len(v.encode("utf-8")) > 16384 for v in c.values())
 def hl():
     try:
         r, w = os.pipe()
@@ -871,7 +1250,7 @@ Jb = Jw is not None and not pk(Jw)
 Jw = None if Jb else Jw
 J = None if Jw is None else th(Jw)
 if o == "undecided":
-    o = off(t)
+    o = "too_long" if TL else off(t)
 Jb and fail("unreadable")
 p or (fail if hs() else away)("mimir_unreachable")
 M = os.environ.get("MIMIR_PANE_MARK", "")
@@ -902,6 +1281,7 @@ if a is None:
     a = ak(l)
 o == "deny" and say("deny", "ssh_files")
 o == "bar" and say("deny", "bar")
+B is not None and o in ("program_unreadable", "too_long") and say("deny", o)
 a or fail("mimir_unreadable")
 if a == b"none\n":
     none() if o in (None, "variables") or B is not None and A and o == "undecided" else fail("undecided")

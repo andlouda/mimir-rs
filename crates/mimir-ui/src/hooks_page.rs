@@ -83,6 +83,7 @@ use mimir_core::claude_hooks::{
 use rust_i18n::t;
 use serde_json::Value;
 
+pub mod check_entry;
 mod host;
 mod record;
 

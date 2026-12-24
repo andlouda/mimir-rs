@@ -243,6 +243,18 @@ pub const CHECK_ACTIONS: [&str; 4] = [
     "hooks_mimir_checking_on",
     "hooks_mimir_checking_off",
 ];
+/// Two more words for what the window found when it held the program of the
+/// checking hook of this machine against what was installed
+/// (`crate::hook_program`; finding L9 of the review of the third pass of the
+/// judge, 24 December 2026): the file was replaced and put back between two
+/// looks, and the record of the installation cannot be read, so that the
+/// program counts as not checking. A list of its own beside
+/// [`CHECK_ACTIONS`]; like those, the words belong to the role [`USER`]
+/// alone.
+pub const HOOK_PROGRAM_EVENTS: [&str; 2] = [
+    crate::hook_program::LOGGED_PUT_BACK,
+    crate::hook_program::LOGGED_RECORD_UNREADABLE,
+];
 /// The words of the entries for what the user did with the record of the
 /// agents (`crate::record`): deleted it (with the pane or the profile, or
 /// neither for all of it), set the level for this machine, or sealed or
@@ -1330,6 +1342,7 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
             || HOST_HOOK_ACTIONS.contains(&tool)
             || (HOST_KEY_ACTIONS.contains(&tool) && entry.profile.is_some())
             || CHECK_ACTIONS.contains(&tool)
+            || HOOK_PROGRAM_EVENTS.contains(&tool)
             || RECORD_ACTIONS.contains(&tool)
             || VAULT_ACTIONS.contains(&tool)
             || SEAL_ACTIONS.contains(&tool)

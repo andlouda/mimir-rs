@@ -603,8 +603,13 @@ pub struct OverviewPage {
     /// What the agents of each SSH host whose hooks check are, by the
     /// name of the host ("Wenn Mimir fehlt").
     host_agents: std::collections::BTreeMap<String, mimir_proto::ssh::HostAgents>,
-    /// The hosts whose checking hook decides nothing but its bar list.
+    /// The hosts whose checking hook decides nothing but its bar list, as
+    /// their profiles say.
     only_bar: std::collections::BTreeSet<String>,
+    /// How the checking entry on each host stands against its profile, as
+    /// the core said last, by the name of the host. A host that is not in
+    /// it was not read.
+    check_entries: std::collections::BTreeMap<String, mimir_proto::HostCheckEntry>,
     /// What the checking hook decided for the agent of each pane: said in
     /// the column "waits for" beside what the agent waits for.
     checks: std::collections::HashMap<PaneId, PaneChecks>,
@@ -624,6 +629,7 @@ impl OverviewPage {
             host_hooks: Vec::new(),
             host_agents: std::collections::BTreeMap::new(),
             only_bar: std::collections::BTreeSet::new(),
+            check_entries: std::collections::BTreeMap::new(),
             checks: std::collections::HashMap::new(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -712,6 +718,21 @@ impl OverviewPage {
         }
     }
 
+    /// Tells the page how the checking entry on each host stands against
+    /// its profile: a host that still has the old entry says so in its tag
+    /// instead of what the profile wishes (finding S4 of the second review
+    /// of 24 December 2026).
+    pub fn set_check_entries(
+        &mut self,
+        entries: std::collections::BTreeMap<String, mimir_proto::HostCheckEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.check_entries != entries {
+            self.check_entries = entries;
+            cx.notify();
+        }
+    }
+
     /// Tells the page what the agents of each host whose hooks check are;
     /// its tag says it beside how the hooks stand.
     pub fn set_host_agents(
@@ -756,6 +777,7 @@ impl OverviewPage {
             .map(|(place, (host, hooks))| {
                 let agents = self.host_agents.get(host).copied();
                 let only_bar = self.only_bar.contains(host);
+                let entry = self.check_entries.get(host).copied().unwrap_or_default();
                 let host = as_data(host);
                 let state = match agents {
                     Some(agents) => t!(
@@ -766,11 +788,8 @@ impl OverviewPage {
                     .into_owned(),
                     None => hooks.text(),
                 };
-                let state = if only_bar {
-                    t!("overview.host_hooks_only_bar", state = state).into_owned()
-                } else {
-                    state
-                };
+                let state =
+                    crate::hooks_page::check_entry::overview_state(state, entry, only_bar);
                 let tag = crate::tags::Tag {
                     text: t!("overview.host_hooks", host = host, state = state).into_owned(),
                     look: crate::tags::TagLook::Quiet,

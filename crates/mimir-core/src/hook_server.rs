@@ -48,7 +48,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::access::{read_patterns, PatternReading};
+use crate::access::PatternReading;
 use crate::access_server::remove_socket;
 use crate::agent::Root;
 use crate::audit::{
@@ -63,6 +63,8 @@ use crate::pane_mark::PaneMark;
 use crate::record::{self, RecordLine, RecordSite};
 use crate::seal::{self, Seals};
 use crate::store::Store;
+
+mod reading;
 
 /// Hooks served at once. A further one is answered with [`turn_away`]: a
 /// check is asked, the line of an event is lost.
@@ -228,6 +230,9 @@ pub(crate) struct Checker {
     rate: std::sync::Mutex<CheckRate>,
     /// Which hosts decide nothing but their bar list.
     modes: Arc<crate::bar_sets::Modes>,
+    /// The deadline of what is read from the store for a check
+    /// ([`reading`]).
+    readings: reading::Readings,
 }
 
 impl Checker {
@@ -237,7 +242,14 @@ impl Checker {
             seals: None,
             rate: std::sync::Mutex::new(CheckRate::default()),
             modes: Arc::default(),
+            readings: reading::Readings::default(),
         }
+    }
+
+    /// The same checker with the modes of the hosts every connection of
+    /// this run shares (`HookServing::modes` in `crate::remote_hooks`).
+    pub(crate) fn sharing(self, modes: Arc<crate::bar_sets::Modes>) -> Self {
+        Self { modes, ..self }
     }
 
     /// Reads the mode of a host whose connection begins, so that a vault that
@@ -262,22 +274,16 @@ impl Checker {
         }
     }
 
-    /// The user's own patterns as they hold now, read with the seals
-    /// ([`read_patterns`], the one reading the gate uses too), away from
-    /// the runtime. Without a store there are none, and nothing is in
-    /// doubt; a reading that does not end is in doubt.
-    async fn patterns(&self) -> PatternReading {
-        let Some(store) = &self.store else {
-            return PatternReading::default();
-        };
-        let store = Arc::clone(store);
-        let seals = self.seals.clone().unwrap_or_else(seal::for_process);
-        tokio::task::spawn_blocking(move || read_patterns(&store, &seals))
-            .await
-            .unwrap_or_else(|_| PatternReading {
-                patterns: Vec::new(),
-                doubtful: true,
-            })
+    /// The same checker with these readings, for the tests of their
+    /// deadline.
+    #[cfg(test)]
+    pub(crate) fn reading(self, readings: reading::Readings) -> Self {
+        Self { readings, ..self }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn readings(&self) -> &reading::Readings {
+        &self.readings
     }
 
     /// The verdict on a call by the rules of the core and the user's own
@@ -290,23 +296,33 @@ impl Checker {
     /// ([`guard::verdict_only_bar`]). `profile` is the host the check came
     /// from; this machine always has the usual mode.
     pub(crate) async fn judge(&self, call: Call, profile: Option<&str>) -> Verdict {
-        if let (Some(store), Some(profile)) = (&self.store, profile) {
-            let (store, modes) = (Arc::clone(store), Arc::clone(&self.modes));
-            let seals = self.seals.clone().unwrap_or_else(seal::for_process);
-            let profile = profile.to_owned();
-            let mode = tokio::task::spawn_blocking(move || modes.of(&store, &seals, &profile));
-            if let Ok(Some(mode)) = mode.await {
-                return guard::only_bar_within(
-                    call,
-                    mode.bar,
-                    mode.autonomous,
-                    guard::JUDGE_PATIENCE,
-                )
-                .await;
+        // Without a store there are no patterns and no modes, and nothing
+        // is in doubt. With one, both are read within one deadline; a store
+        // that does not answer in time is patterns in doubt
+        // ([`reading::Readings::read`], finding S11).
+        let by = match &self.store {
+            None => reading::JudgedBy::Patterns(PatternReading::default()),
+            Some(store) => {
+                let seals = self.seals.clone().unwrap_or_else(seal::for_process);
+                self.readings
+                    .read(
+                        Arc::clone(store),
+                        seals,
+                        Arc::clone(&self.modes),
+                        profile.map(str::to_owned),
+                    )
+                    .await
+            }
+        };
+        match by {
+            reading::JudgedBy::OnlyBar(mode) => {
+                guard::only_bar_within(call, mode.bar, mode.autonomous, guard::JUDGE_PATIENCE)
+                    .await
+            }
+            reading::JudgedBy::Patterns(read) => {
+                guard::verdict_within(call, read, guard::JUDGE_PATIENCE).await
             }
         }
-        let reading = self.patterns().await;
-        guard::verdict_within(call, reading, guard::JUDGE_PATIENCE).await
     }
 
     /// The verdict on a call for a pane (`None`: no pane proven), written

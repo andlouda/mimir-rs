@@ -26,6 +26,9 @@ pub const TOOLS: [&str; 8] = [
 /// The most bytes of one line of a check, without its line break
 /// ([`Limit::Length`]).
 pub const MAX_CHECK_LINE: usize = Limit::Length.bound();
+/// The most bytes of one judged field of a call that are read to their end
+/// ([`Limit::Field`]), in the judge and in both scripts of a host.
+pub const MAX_FIELD: usize = Limit::Field.bound();
 /// The name of the working directory of a call among its fields
 /// ([`Call::in_directory`]), and of its place in a line
 /// ([`Call::check_line`]): `cwd`, as Claude Code calls it in its events.
@@ -58,7 +61,7 @@ pub const MAX_INPUT: usize = 8 << 20;
 /// Every word a verdict may name as its rule. The first stand for the
 /// classes of [`command::judge`]; the others say why a call could not be
 /// judged.
-pub const RULES: [&str; 33] = [
+pub const RULES: [&str; 34] = [
     // Refused: SSH files.
     "ssh_files",
     // The dangers.
@@ -115,6 +118,9 @@ pub const RULES: [&str; 33] = [
     "checker_failed",
     // On the bar list of the host ([`verdict_only_bar`]).
     "bar",
+    // The program of the command is not written out
+    // ([`command::Pattern::ProgramUnreadable`]).
+    "program_unreadable",
 ];
 
 /// What the hook tells Claude Code. There is no "allow".
@@ -431,10 +437,13 @@ pub fn is_directory(directory: &str) -> bool {
 /// The questions that are a denial where nobody is there to answer
 /// ([`verdict_only_bar`]), the strongest first. The scripts of the checking
 /// hook on a host return what they found in this order as well (`RK`).
-const REACHES: [command::Pattern; 3] = [
+const REACHES: [command::Pattern; 4] = [
     command::Pattern::HiddenGlob,
     command::Pattern::OwnDirectory,
     command::Pattern::HookFiles,
+    // From then on a plain `*` can be `.ssh` (finding L3 of the third
+    // review of the judge, 24 December 2026).
+    command::Pattern::DotGlobs,
 ];
 
 /// The question a call is asked, of all that were found for it: one of
@@ -544,19 +553,26 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
     if directory.is_some_and(command::directory_is_protected) {
         return Verdict::deny("ssh_files");
     }
+    if call.tool == "Bash" && call.field("command").is_none() {
+        return Verdict::ask("unreadable");
+    }
+    // One bound for every judged field, the same in both scripts of a host
+    // ([`Limit::Field`]). Not read to its end, but a name written out in it
+    // stands: padding never makes a question of a denial.
+    if call.judged().any(|(_, value)| value.len() > MAX_FIELD) {
+        return if call
+            .judged()
+            .any(|(_, value)| command::spells_barred_name(value))
+        {
+            Verdict::deny("ssh_files")
+        } else {
+            Verdict::ask("too_long")
+        };
+    }
     if call.tool == "Bash" {
         let Some(command) = call.field("command") else {
             return Verdict::ask("unreadable");
         };
-        if command.len() > MAX_CHECK_LINE {
-            // Not read to its end, but a name written out in it stands:
-            // padding never makes a question of a denial.
-            return if command::spells_barred_name(command) {
-                Verdict::deny("ssh_files")
-            } else {
-                Verdict::ask("too_long")
-            };
-        }
         let judgment = command::judge_at(command, own, &place);
         if judgment.refused {
             return Verdict::deny("ssh_files");
@@ -610,9 +626,13 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
 ///   hook itself stands in (without which the bar list holds nothing), is
 ///   asked about; where nobody is there to answer (`autonomous`) it is
 ///   denied: this protection does not depend on the mode.
-/// - What cannot be read to its end is asked about, and where nobody is there
-///   it is no decision: the bar was looked for by the names written out in
-///   it.
+/// - A command whose program is not written out
+///   ([`command::Pattern::ProgramUnreadable`]) is denied: the bar list
+///   compares names, and there is none to compare.
+/// - A field that is too long to be read ([`MAX_FIELD`]) is denied where no
+///   barred name is written out in it: never "no decision".
+/// - Braces beyond counting are asked about, and where nobody is there
+///   they are no decision: the bar was looked for by the names written out.
 /// - Everything else is no decision, every other danger too.
 pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> Verdict {
     let may_reach = |rule: &str| {
@@ -627,7 +647,7 @@ pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> V
         return usual;
     }
     if let Some(command) = call.field("command") {
-        let barred = if command.len() > MAX_CHECK_LINE {
+        let barred = if command.len() > MAX_FIELD {
             bar::spells_a_bar(command, bar)
         } else {
             bar::bars(command, bar)
@@ -635,7 +655,7 @@ pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> V
         if barred {
             return Verdict::deny("bar");
         }
-        if command.len() <= MAX_CHECK_LINE {
+        if command.len() <= MAX_FIELD {
             let homes = call.homes();
             let place = Place {
                 directory: call.directory(),
@@ -647,6 +667,9 @@ pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> V
                 .iter()
                 .map(command::Danger::word)
                 .collect();
+            if words.contains(&"program_unreadable") {
+                return Verdict::deny("program_unreadable");
+            }
             if let Some(rule) = REACHES
                 .into_iter()
                 .map(command::Pattern::word)
@@ -665,14 +688,18 @@ pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> V
         }
     }
     match (usual.decision, usual.rule) {
-        (Decision::Ask, rule @ ("hidden_glob" | "own_directory" | "hook_files")) => may_reach(rule),
+        (Decision::Ask, rule @ ("hidden_glob" | "own_directory" | "hook_files" | "dot_globs")) => {
+            may_reach(rule)
+        }
+        // Too long to be read, and no barred name written out in it.
+        (Decision::Ask, "too_long") => Verdict::deny("too_long"),
         // Braces beyond counting, in a path.
         (Decision::Ask, "undecided") if autonomous => Verdict::NONE,
         // Every other danger is no decision on such a host, for a path as
         // for a command.
         (Decision::Ask, "other_terminal") => Verdict::NONE,
-        // A call that is no call (Bash without its command), one that is too
-        // long: a failure, asked about on every host.
+        // A call that is no call (Bash without its command): a failure,
+        // asked about on every host.
         _ => usual,
     }
 }
@@ -686,6 +713,14 @@ pub fn reason(verdict: &Verdict) -> String {
         ),
         Decision::Deny if verdict.rule == "hook_files" => format!(
             "Mimir blocks this call: it can change the settings or the program of the checking hook (rule {}). Do not look for another way to do it; tell the user.",
+            verdict.rule
+        ),
+        Decision::Deny if verdict.rule == "program_unreadable" => format!(
+            "Mimir blocks this call: it cannot tell which program this command runs (rule {}). Write the name of the program out plainly: no variable, wildcard, brace, backslash or substitution in it.",
+            verdict.rule
+        ),
+        Decision::Deny if verdict.rule == "too_long" => format!(
+            "Mimir blocks this call: it is too long to be read (rule {}). Split it into shorter commands, or tell the user.",
             verdict.rule
         ),
         Decision::Deny if verdict.rule != "ssh_files" => format!(

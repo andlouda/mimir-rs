@@ -253,7 +253,9 @@ impl Bases {
             self.enter(word, false);
             return;
         }
-        if matches!(super::base_name(word), "cd" | "pushd") {
+        // `chdir` is `cd` in zsh (finding L12 of the third review of the
+        // judge, 24 December 2026).
+        if matches!(super::base_name(word), "cd" | "pushd" | "chdir") {
             self.changes = true;
         } else if word == "-C" || DIRECTORY_OPTIONS.contains(&word) {
             self.option = true;
