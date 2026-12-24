@@ -302,10 +302,18 @@ pub(crate) struct SeenAgent {
 /// Binds the state of a pane to the agent a round found there. False if
 /// the state is another process's and must go.
 ///
-/// A count of inner sessions is taken back if the round saw the agent
-/// alone and began after the last of them started (`round_began_ms`): a
-/// round that listed the processes before that start says nothing of it.
-pub(crate) fn at_round(kept: &mut HookState, seen: SeenAgent, round_began_ms: u64) -> bool {
+/// `asked_ms` is when the question was asked whose answer this is (review
+/// finding AS-1: a slow host answers a question that is up to half a
+/// minute old). An answer to a question older than the state says nothing
+/// of it: the process it names may be the agent before this one. A count
+/// of inner sessions is taken back if the answer saw the agent alone and
+/// its question was asked after the last of them started: a listing of
+/// the processes from before that start says nothing of it.
+pub(crate) fn at_round(kept: &mut HookState, seen: SeenAgent, asked_ms: u64) -> bool {
+    if asked_ms < kept.born_ms {
+        return true;
+    }
+    let round_began_ms = asked_ms;
     match kept.bound {
         Some(bound) if bound != seen.process => return false,
         _ => kept.bound = Some(seen.process),

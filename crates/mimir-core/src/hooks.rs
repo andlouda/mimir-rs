@@ -360,6 +360,9 @@ pub(crate) struct HookState {
     pub(crate) lost: u32,
     /// The session the lines of an SSH host name, once one named one
     /// ([`bound::named_session`]). Never shown or logged.
+    /// When the first event of this state came: an answer of a host to a
+    /// question older than that says nothing of it ([`bound::at_round`]).
+    pub(crate) born_ms: u64,
     pub(crate) host_session: Option<String>,
     /// The Claude Code process whose hooks told the kept session, on this
     /// machine, once the hook server named one ([`bound::is_inner`]).
@@ -388,6 +391,7 @@ impl HookState {
             inner: 0,
             inner_since_ms: 0,
             lost: 0,
+            born_ms: 0,
             host_session: None,
             sender: None,
             own_ms: 0,
@@ -632,6 +636,9 @@ pub(crate) fn apply_remote(
 /// are open and which of them ask the user ([`calls`]), what the agent
 /// does beneath that ([`change_beneath`]), and the question over it.
 fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> HookState {
+    if kept.born_ms == 0 {
+        kept.born_ms = now_ms;
+    }
     kept.uncover();
     // Before the counts are healed: whether subagents ran is what a prompt
     // has to know to tell that its reset may be wrong (finding AS-2).

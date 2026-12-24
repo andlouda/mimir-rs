@@ -143,6 +143,10 @@ pub(crate) struct InPane {
     /// agent below the first process of the pane: what the hook state of
     /// the pane is bound to ([`crate::hooks::bound`]).
     pub(crate) seen: crate::hooks::bound::SeenAgent,
+    /// When the host was asked the question this is the answer to, in
+    /// milliseconds since the Unix epoch ([`rounds`]): the answer of a
+    /// slow host is older than the round that takes it in.
+    pub(crate) asked_ms: u64,
 }
 
 /// What the last round over all panes found in a pane, for the question
@@ -648,6 +652,7 @@ async fn in_pane(
             },
             remembered,
             seen,
+            asked_ms: 0,
         };
     }
     let remembered = session_state(host, agent.kind, directory.as_deref(), known)
@@ -677,6 +682,7 @@ async fn in_pane(
         },
         remembered,
         seen,
+        asked_ms: 0,
     }
 }
 

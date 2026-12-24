@@ -26,26 +26,27 @@ pub(super) struct AgentMore {
     /// The ends of the session files that the panels read, in memory
     /// only; they go with their pane.
     ends: agent::appended::Ends,
-    /// When the round that runs, or ran last, began.
-    round_began_ms: u64,
     /// When the last round was taken in; 0 before the first.
     round_ended_ms: u64,
 }
 
 impl State {
     /// A round begins: the questions to the hosts it goes on with.
-    pub(super) fn round_begins(&mut self) -> agent::rounds::Turns {
-        self.agent_more.round_began_ms = now_ms();
+    pub(super) fn round_begins(&self) -> agent::rounds::Turns {
         self.agent_more.turns.clone()
     }
 
     /// A round found these agents: the hook state of each pane is bound
     /// to the agent process found there, and the state of another process
     /// goes ([`hooks::bound::at_round`]).
-    pub(super) fn round_found(&mut self, found: &[agent::InPane]) {
-        let began = self.agent_more.round_began_ms;
+    ///
+    /// And what the answer says of each agent is set right by what its
+    /// hooks say now ([`hooks::reconcile::tell_now`]; review finding
+    /// AS-1): the answer may be older than a question the pane shows.
+    pub(super) fn round_found(&mut self, found: &mut [agent::InPane]) {
         self.agent_more.round_ended_ms = now_ms();
-        for one in found {
+        for one in found.iter() {
+            let began = one.asked_ms;
             if one.agent.kind != mimir_proto::AgentKind::ClaudeCode {
                 continue;
             }
@@ -57,6 +58,10 @@ impl State {
             if !stays {
                 self.hook_states.remove(&pane);
             }
+        }
+        for one in found.iter_mut() {
+            let hooked = self.hooked_now(one.agent.pane);
+            hooks::reconcile::tell_now(&mut one.agent, hooked, one.remembered.as_ref());
         }
     }
 

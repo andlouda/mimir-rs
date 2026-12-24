@@ -168,7 +168,7 @@ fn bound_remote(events: &[HookEvent]) -> Option<HookState> {
                 process: 77,
                 alone: true,
             };
-            assert!(at_round(kept.as_mut().expect("kept"), seen, 0));
+            assert!(at_round(kept.as_mut().expect("kept"), seen, 1000));
         }
     }
     kept
@@ -215,7 +215,12 @@ fn a_round_binds_the_state_to_the_agent_process_and_heals_the_count_of_inner_ses
     let seen = |process: u32, alone: bool| SeenAgent { process, alone };
     let mut kept = apply_remote(None, &remote(E::UserPromptSubmit), 1000).unwrap();
     assert_eq!(kept.bound, None);
-    assert!(at_round(&mut kept, seen(77, true), 900));
+    // The answer to a question from before the state says nothing of it
+    // (review finding AS-1): the process it names may be the agent before
+    // this one. Fails without `asked_ms < kept.born_ms` in `at_round`.
+    assert!(at_round(&mut kept, seen(66, true), 900));
+    assert_eq!(kept.bound, None);
+    assert!(at_round(&mut kept, seen(77, true), 1000));
     assert_eq!(kept.bound, Some(77));
     // A session made shorter starts again without having ended: counted
     // as an inner one at first.

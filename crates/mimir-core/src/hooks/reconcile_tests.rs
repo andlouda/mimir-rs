@@ -232,3 +232,77 @@ fn idle_after_a_long_silence_never_ends_an_open_question() {
         (Some(AgentState::Waiting), Some(WaitsFor::Permission))
     );
 }
+
+// Review finding AS-1. Fails if the core tells what the answer of a host
+// says of the hooks as it is (without `tell_now` in `State::round_found`):
+// a host that needs eight seconds was asked while the hooks said
+// "working"; the question to the user came meanwhile, and the old answer
+// put the lamp out while the dialog was open.
+#[test]
+fn an_old_answer_of_a_slow_host_does_not_overwrite_what_the_hooks_say_now() {
+    use super::tell_now;
+    use crate::agent::Remembered;
+    use mimir_proto::{AgentKind, AgentStamp, PaneAgent, PaneId};
+    use HookEventName as E;
+
+    // What the answer says: asked at t=0, the hooks said "working".
+    let answered = |state: AgentState, waits_for: Option<WaitsFor>| PaneAgent {
+        pane: PaneId(1),
+        kind: AgentKind::ClaudeCode,
+        directory: None,
+        state,
+        running: None,
+        from_hooks: true,
+        subagents: 0,
+        waits_for,
+    };
+    // t=3: the agent asks for a permission.
+    let asks = after(&[
+        (remote(E::UserPromptSubmit), 1_000),
+        (remote(E::PreToolUse), 2_000),
+        (remote(E::PermissionRequest), 3_000),
+    ]);
+    // t=8: the answer to the question of t=0 comes.
+    let mut agent = answered(AgentState::Working, None);
+    tell_now(&mut agent, seen_at(&asks, 8_000), None);
+    assert_eq!(
+        (agent.state, agent.waits_for),
+        (AgentState::Waiting, Some(WaitsFor::Permission))
+    );
+    // The other way round: asked while it waited, answered since.
+    let works = after(&[(remote(E::UserPromptSubmit), 1_000)]);
+    let mut agent = answered(AgentState::Waiting, Some(WaitsFor::Permission));
+    tell_now(&mut agent, seen_at(&works, 8_000), None);
+    assert_eq!((agent.state, agent.waits_for), (AgentState::Working, None));
+    // The hooks say nothing any more (the session ended since): the
+    // answer tells what it read of the file, or that nothing is known.
+    let file = Remembered {
+        stamp: AgentStamp {
+            file: "s.jsonl".to_owned(),
+            size: 1,
+            modified_ms: 1,
+        },
+        state: AgentState::Done,
+        running: None,
+        subagents: 0,
+        unsettled: false,
+        quiet: 0,
+    };
+    let mut agent = answered(AgentState::Waiting, Some(WaitsFor::Permission));
+    tell_now(&mut agent, None, Some(&file));
+    assert_eq!(
+        (agent.state, agent.waits_for, agent.from_hooks),
+        (AgentState::Done, None, false)
+    );
+    let mut agent = answered(AgentState::Working, None);
+    tell_now(&mut agent, None, None);
+    assert_eq!((agent.state, agent.from_hooks), (AgentState::Unknown, false));
+    // An agent of another kind has no hooks: nothing of it changes.
+    let mut other = PaneAgent {
+        kind: AgentKind::OpenCode,
+        from_hooks: false,
+        ..answered(AgentState::Working, None)
+    };
+    tell_now(&mut other, seen_at(&asks, 8_000), None);
+    assert_eq!(other.state, AgentState::Working);
+}

@@ -3936,7 +3936,7 @@ impl State {
         found.sort_by_key(|one| one.agent.pane);
         // The hook state of a pane belongs to the agent process the round
         // found there; that of another process goes.
-        self.round_found(&found);
+        self.round_found(&mut found);
         // What is remembered is what this round read and nothing from
         // before it: an agent that ended, a session that is not the newest
         // any more and a host that did not answer leave nothing behind.

@@ -29,7 +29,7 @@
 //! the answer of the user or by the end of the turn ([`super::calls`]).
 //! In doubt the pane says "waits for you".
 
-use mimir_proto::{AgentState, WaitsFor};
+use mimir_proto::{AgentState, PaneAgent, WaitsFor};
 
 use super::{calls, HookEvent, HookEventName, HookState};
 use crate::agent::Hooked;
@@ -123,6 +123,54 @@ pub(crate) fn against_file(
     } else {
         told
     }
+}
+
+/// What a round tells of the agent of a pane when its answer is taken in:
+/// the hooks as they stand **now** (`hooked`), not as they stood when the
+/// host was asked (review finding AS-1). The answer of a slow host is up
+/// to half a minute old; a question that came in meanwhile must not be
+/// overwritten by it, nor one that was answered meanwhile be shown on.
+///
+/// `agent` is what the answer says, `file` what it read of the session
+/// (`None` if it read none). Only for Claude Code, whose hooks they are.
+/// Without hook state now, an answer that told the hooks' state tells the
+/// file's, or "unknown" where no file was read.
+pub(crate) fn tell_now(
+    agent: &mut PaneAgent,
+    hooked: Option<Hooked>,
+    file: Option<&crate::agent::Remembered>,
+) {
+    if agent.kind != mimir_proto::AgentKind::ClaudeCode {
+        return;
+    }
+    let Some(hooked) = hooked else {
+        if agent.from_hooks {
+            agent.from_hooks = false;
+            agent.waits_for = None;
+            agent.state = file.map_or(AgentState::Unknown, |file| file.state);
+            agent.running = file.and_then(|file| file.running.clone());
+            agent.subagents = file.map_or(0, |file| file.subagents);
+        }
+        return;
+    };
+    // The file is believed beside the hooks only where it is the source
+    // of the tool as well (an SSH host), as when the host was asked.
+    let read = file.filter(|_| hooked.tool_from_file);
+    let says = read.map(|file| FileSays {
+        state: file.state,
+        quiet_rounds: file.quiet,
+    });
+    let (state, waits_for) = against_file(&hooked, says);
+    let running = if hooked.tool_from_file {
+        read.and_then(|file| file.running.clone())
+    } else {
+        hooked.running.clone()
+    };
+    agent.state = state;
+    agent.waits_for = waits_for;
+    agent.running = running.filter(|_| state == AgentState::Working);
+    agent.subagents = hooked.subagents.min(64);
+    agent.from_hooks = true;
 }
 
 #[cfg(test)]

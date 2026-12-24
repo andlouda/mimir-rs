@@ -57,6 +57,9 @@ struct Asking {
     /// The panes it asks about.
     panes: Vec<PaneId>,
     began: Instant,
+    /// The same moment by the clock of the machine, in milliseconds since
+    /// the Unix epoch: what is handed on with the answer.
+    asked_ms: u64,
     /// What it came to, once it is over and a round has looked.
     come: Option<Answered>,
 }
@@ -127,6 +130,7 @@ pub(crate) async fn asked(hosts: Vec<OnHost>, patience: Duration, turns: &Turns)
             task,
             panes: about,
             began: Instant::now(),
+            asked_ms: crate::hook_server::now_ms(),
             come: None,
         });
         waited.push(key);
@@ -194,9 +198,14 @@ pub(crate) async fn asked(hosts: Vec<OnHost>, patience: Duration, turns: &Turns)
                 if in_time && under_way.is_empty() {
                     turns.slow.remove(key);
                 }
+                let asked_ms = newest.asked_ms;
                 found.extend(
                     agents
                         .into_iter()
+                        .map(|mut one| {
+                            one.asked_ms = asked_ms;
+                            one
+                        })
                         // A pane this round did not ask about (its first
                         // process is gone since) is not in its answer.
                         .filter(|one: &InPane| asked_panes.contains(&one.agent.pane)),
