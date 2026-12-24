@@ -9,11 +9,14 @@
 //! shell that waits at its prompt as its host can prove.
 
 use std::collections::HashSet;
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use mimir_agents::project_directory_name;
 use mimir_proto::{ErrorCode, PaneId, Request, Response};
 use tokio::sync::oneshot;
+use tokio::time::timeout;
 
 use super::{error, stopped, unknown, Envelope, State};
 use crate::agent;
@@ -59,6 +62,15 @@ impl IsolatedPanes {
         panes.contains(&pane)
     }
 }
+
+/// How long everything may take that one request to type the line asks of
+/// a host: whether the shell waits, the session file, whether the shell
+/// still waits. Each of them has a time of its own, and together they
+/// could take more than half a minute; whoever asked may have given up by
+/// then (finding RS-5 of the review of the earlier sessions).
+const TYPE_PATIENCE: Duration = Duration::from_secs(15);
+/// What is said where the host did not answer within that time.
+const TOO_LATE: &str = "the host did not answer in time: nothing was typed";
 
 /// The host whose sessions are asked for.
 enum Asked {
@@ -210,25 +222,26 @@ impl State {
         };
         let back = self.back.clone();
         tokio::spawn(async move {
-            if let Err(refused) = waits(host.as_ref(), root.clone()).await {
-                let _ = reply.send(refused);
-                return;
-            }
-            let line = match past_sessions::resume_line(host.as_ref(), &project, &session).await {
+            // Everything that is asked of the host before the line is
+            // typed, within one time.
+            let asking = async {
+                waits(host.as_ref(), root.clone()).await?;
+                let line = past_sessions::resume_line(host.as_ref(), &project, &session)
+                    .await
+                    .map_err(|none| match none {
+                        NoLine::Never(why) => error(ErrorCode::Invalid, why),
+                        NoLine::NotYet(why) => error(ErrorCode::Unavailable, why),
+                    })?;
+                waits(host.as_ref(), root).await?;
+                Ok(line)
+            };
+            let line = match asked_in_time(asking).await {
                 Ok(line) => line,
-                Err(NoLine::Never(why)) => {
-                    let _ = reply.send(error(ErrorCode::Invalid, why));
-                    return;
-                }
-                Err(NoLine::NotYet(why)) => {
-                    let _ = reply.send(error(ErrorCode::Unavailable, why));
+                Err(refused) => {
+                    let _ = reply.send(refused);
                     return;
                 }
             };
-            if let Err(refused) = waits(host.as_ref(), root).await {
-                let _ = reply.send(refused);
-                return;
-            }
             if kept_from_asker() {
                 let _ = reply.send(unknown(pane));
                 return;
@@ -259,6 +272,19 @@ impl State {
     }
 }
 
+/// What asking the host gave, if it came within [`TYPE_PATIENCE`]; else
+/// the answer that says nothing was typed and that asking again may do.
+/// The line is typed right after this, or not at all: no answer of a slow
+/// host makes a line appear long after it was asked for (finding RS-5).
+async fn asked_in_time<T>(
+    asking: impl Future<Output = Result<T, Response>>,
+) -> Result<T, Response> {
+    match timeout(TYPE_PATIENCE, asking).await {
+        Ok(asked) => asked,
+        Err(_) => Err(error(ErrorCode::Unavailable, TOO_LATE)),
+    }
+}
+
 /// Whether the shell of a pane waits at its prompt, as its host can prove.
 /// Where it does not, or nobody can tell, the answer that says nothing
 /// was typed: nothing is typed into a program that is not the shell at
@@ -272,5 +298,48 @@ async fn waits(host: &dyn Host, root: agent::Root) -> Result<(), Response> {
         Some(true) => Ok(()),
         Some(false) => Err(error(ErrorCode::Unavailable, DOES_NOT_WAIT)),
         None => Err(error(ErrorCode::Unavailable, CANNOT_TELL)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Fails if `asked_in_time` waits for the host without
+    // `timeout(TYPE_PATIENCE, ..)`, or answers a host that was too slow
+    // with a code that tells the window to stop asking (finding RS-5).
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_takes_too_long_gets_no_line_typed_late() {
+        let began = tokio::time::Instant::now();
+        let slow = async {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            Ok("a line".to_owned())
+        };
+
+        let asked = asked_in_time(slow).await;
+
+        assert!(
+            matches!(&asked, Err(Response::Error { code: ErrorCode::Unavailable, .. })),
+            "{asked:?}"
+        );
+        let took = began.elapsed();
+        assert!(took >= TYPE_PATIENCE && took < TYPE_PATIENCE + Duration::from_secs(1));
+        // What comes in time is handed on as it is.
+        assert_eq!(asked_in_time(async { Ok(7) }).await, Ok(7));
+        let refused = error(ErrorCode::Invalid, "no");
+        assert_eq!(asked_in_time(async { Err::<u8, _>(refused.clone()) }).await, Err(refused));
+    }
+
+    // Fails if `IsolatedPanes::note` no longer forgets a pane whose
+    // isolation ended (finding RS-3).
+    #[test]
+    fn an_isolation_is_noted_until_it_ends() {
+        let panes = IsolatedPanes::default();
+        let shared = panes.clone();
+        assert!(!panes.holds(PaneId(3)));
+        panes.note(PaneId(3), true);
+        assert!(shared.holds(PaneId(3)) && !shared.holds(PaneId(4)));
+        shared.note(PaneId(3), false);
+        assert!(!panes.holds(PaneId(3)));
     }
 }
