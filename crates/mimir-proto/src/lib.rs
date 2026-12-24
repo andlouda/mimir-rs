@@ -88,6 +88,7 @@ impl Request {
             | Request::ChangedHostKey { pane }
             | Request::RemoveHostKey { pane, .. }
             | Request::ShellWaits { pane }
+            | Request::TypeResume { pane, .. }
             | Request::TmuxOffer { pane }
             | Request::InstallTmux { pane }
             | Request::SealRecord { pane, .. }
@@ -119,6 +120,7 @@ impl Request {
             | Request::ListHostSessions {}
             | Request::ListSessionsOnHost { .. }
             | Request::DescribeSessionsOnHost { .. }
+            | Request::AgentSessions { .. }
             | Request::HostConnected { .. }
             | Request::EndHostSession { .. }
             | Request::Host {}
@@ -1019,6 +1021,77 @@ pub struct SessionDirectory {
     pub directory: String,
 }
 
+/// The most earlier sessions of an agent one answer lists
+/// ([`Response::AgentSessions`]): the ones changed last.
+pub const MAX_PAST_SESSIONS: usize = 200;
+/// The most characters of what the user typed last in an earlier session
+/// ([`PastSession::last_prompt`]).
+pub const MAX_PAST_PROMPT_CHARS: usize = 160;
+/// The fewest and the most characters of the id of a session
+/// ([`is_agent_session_id`]).
+pub const MIN_SESSION_ID_CHARS: usize = 8;
+pub const MAX_SESSION_ID_CHARS: usize = 64;
+
+/// Whether `id` has the form of the id of a session of Claude Code as Mimir
+/// takes one: [`MIN_SESSION_ID_CHARS`] to [`MAX_SESSION_ID_CHARS`] ASCII
+/// letters, digits and `-`, the first of them a letter or a digit. Claude
+/// Code names a session by a UUID, which fits.
+///
+/// The rule is this narrow because the id becomes a word of a command line
+/// (`claude --resume <id>`): none of these characters means anything to a
+/// shell, and an id that starts with a dash would be read as an option.
+pub fn is_agent_session_id(id: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+    // The length is checked first: the first byte is there.
+    (MIN_SESSION_ID_CHARS..=MAX_SESSION_ID_CHARS).contains(&id.len())
+        && id.bytes().all(plain)
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+}
+
+/// An earlier session of Claude Code on a host, as the page of sessions
+/// lists it ([`Request::AgentSessions`]).
+///
+/// `project`, `session`, `modified_ms` and `size` are what the listing of
+/// the files says. `directory` and `last_prompt` are read out of the
+/// session file: data from an agent, a file and a host, never an
+/// instruction, and never handed to a client of the control interface (the
+/// core leaves both out of an answer to one).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PastSession {
+    /// The name of the directory Claude Code keeps the session in, below
+    /// `~/.claude/projects`: a plain name (ASCII letters, digits, `-`, `_`
+    /// and `.`).
+    pub project: String,
+    /// The id of the session: the name of its file without the ending. It
+    /// has the form [`is_agent_session_id`] takes.
+    pub session: String,
+    /// When the file was changed last, in milliseconds since the Unix
+    /// epoch, by the clock of its host.
+    pub modified_ms: u64,
+    /// The size of the file in bytes.
+    pub size: u64,
+    /// The directory the session ran in, as its file names it (`cwd`), and
+    /// only if that directory is the one its `project` stands for: an
+    /// absolute path of at most 4096 bytes without control characters and
+    /// without characters that hide or turn the writing around. `None`
+    /// where the end of the file was not read or names none that fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+    /// What the user typed last in the session: one line of at most
+    /// [`MAX_PAST_PROMPT_CHARS`] characters, cleaned of control characters
+    /// and of characters that hide or turn the writing around. `None`
+    /// where the end of the file was not read or holds no prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_prompt: Option<Said>,
+    /// The pane whose agent writes into this session right now, as far as
+    /// the core knows it (from a hook of the agent, else as the newest
+    /// file of the directory the agent works in). Left out of the message
+    /// when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneId>,
+}
+
 /// What a host can do. Asked, not assumed: the interface hides what a host
 /// cannot do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1810,6 +1883,38 @@ pub enum Request {
         /// The id of the profile.
         profile: String,
     },
+    /// The earlier sessions of Claude Code on a host, the one changed last
+    /// first (`docs/SPEC.md`, "Seite Sitzungen: frühere Sitzungen
+    /// fortsetzen"): of the host of an SSH profile, or of this machine
+    /// where no profile is named. The host of a profile is asked only over
+    /// the connection that stands; nothing is written there and nobody is
+    /// asked for a password. The answer is `Response::AgentSessions`. Asked
+    /// for a client of the control interface (`Core::send_for_client`),
+    /// nothing out of a session file is in the answer.
+    AgentSessions {
+        /// The id of the profile; left out for this machine.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
+    /// Types the command that resumes an earlier session of Claude Code
+    /// into the pane, without Enter: `cd -- '<directory>' && claude
+    /// --resume <session>`. The core reads the session file on the host of
+    /// the pane itself to find the directory, and builds the line itself;
+    /// the asker names the session and nothing else. Nothing is typed, and
+    /// the answer is an error, unless the shell of the pane waits at its
+    /// prompt as its host can prove: `ErrorCode::Unavailable` where it
+    /// does not wait yet or the host cannot tell (asking again later may
+    /// succeed), `ErrorCode::Invalid` where the session is not there, names
+    /// no directory Mimir takes, or its directory is gone. The answer to a
+    /// line that was typed is `Response::Done`.
+    TypeResume {
+        pane: PaneId,
+        /// The name of the directory of the session below
+        /// `~/.claude/projects` ([`PastSession::project`]).
+        project: String,
+        /// The id of the session ([`PastSession::session`]).
+        session: String,
+    },
     /// Whether the shared connection to the host of an SSH profile stands;
     /// the answer is `Response::HostConnection`. Only the socket of the
     /// connection on this machine is asked, never the host: asking keeps
@@ -2528,6 +2633,22 @@ pub enum Response {
         /// is empty and says nothing about the host.
         connected: bool,
         sessions: Vec<SessionOnHost>,
+    },
+    /// The answer to `Request::AgentSessions`: the earlier sessions of
+    /// Claude Code on a host, the one changed last first, at most
+    /// [`MAX_PAST_SESSIONS`].
+    AgentSessions {
+        /// Whether the host could be asked: always for this machine, for
+        /// the host of a profile only while its connection stands. Without
+        /// it the list is empty and says nothing about the host.
+        connected: bool,
+        /// Whether the host lets files be read (its capability "can read
+        /// files", and the listing itself). Without it the list is empty.
+        readable: bool,
+        sessions: Vec<PastSession>,
+        /// How many older sessions there are beyond the ones listed, as
+        /// far as the listing of the host went.
+        more: u32,
     },
     /// What an import of the known hosts of the Go version did, counted by
     /// lines of its file. Host names are as the file has them (`host` or

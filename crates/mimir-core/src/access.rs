@@ -351,8 +351,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, PaneInfo, PaneRights, ProfileInfo,
-    ReadWhat, RecordInfo, RefusalCode, ServerMessage, Tool, ToolAccess, WaitUntil, WaitingInfo,
+    AgentInfo, AgentSessionInfo, AgentStatus, Change, FolderInfo, Level, Levels, PaneInfo,
+    PaneRights, ProfileInfo, ReadWhat, RecordInfo, RefusalCode, ServerMessage, Tool, ToolAccess, WaitUntil, WaitingInfo,
     MAX_AGENT_DIRECTORY, MAX_PART_WIDTH, MAX_READ_LINES, MAX_RECORD_ENTRIES, MAX_RESIZE_PERCENT,
     MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
@@ -1518,6 +1518,25 @@ pub enum Carried {
     },
     /// The port forwards of the profiles that stand.
     Forwards(Vec<PortForward>),
+    /// The earlier sessions of Claude Code on a host, the one changed last
+    /// first, as a client may know them: what the listing of the files
+    /// says, never what stands in a file. The window names every pane that
+    /// shows one; the gate leaves out what could be the session of an
+    /// isolated pane.
+    AgentSessions {
+        connected: bool,
+        readable: bool,
+        sessions: Vec<AgentSessionInfo>,
+        more: u32,
+    },
+    /// The pane of an earlier session that was resumed: whether the
+    /// command stands in its input (`typed`), and whether a pane showed
+    /// the session already (`was_open`; nothing was opened or typed then).
+    Resumed {
+        pane: u64,
+        typed: bool,
+        was_open: bool,
+    },
 }
 
 impl fmt::Debug for Carried {
@@ -1591,6 +1610,30 @@ impl fmt::Debug for Carried {
             Carried::Forwards(forwards) => formatter
                 .debug_struct("Forwards")
                 .field("count", &forwards.len())
+                .finish(),
+            // The names of their directories come from a host: how many,
+            // not which.
+            Carried::AgentSessions {
+                connected,
+                readable,
+                sessions,
+                more,
+            } => formatter
+                .debug_struct("AgentSessions")
+                .field("connected", connected)
+                .field("readable", readable)
+                .field("count", &sessions.len())
+                .field("more", more)
+                .finish(),
+            Carried::Resumed {
+                pane,
+                typed,
+                was_open,
+            } => formatter
+                .debug_struct("Resumed")
+                .field("pane", pane)
+                .field("typed", typed)
+                .field("was_open", was_open)
                 .finish(),
         }
     }

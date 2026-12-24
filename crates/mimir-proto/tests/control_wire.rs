@@ -84,6 +84,8 @@ fn place(tool: &Tool) -> usize {
         Tool::SetWidth { .. } => 46,
         Tool::MovePane { .. } => 47,
         Tool::ListPaneRights {} => 48,
+        Tool::ListAgentSessions { .. } => 49,
+        Tool::ResumeAgentSession { .. } => 50,
     }
 }
 
@@ -336,6 +338,21 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
             r#"{"type":"move_pane","pane":3,"beside":1,"side":"above"}"#,
         ),
         (Tool::ListPaneRights {}, r#"{"type":"list_pane_rights"}"#),
+        (
+            Tool::ListAgentSessions {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            },
+            r#"{"type":"list_agent_sessions","profile":"0123456789abcdef0123456789abcdef"}"#,
+        ),
+        (
+            Tool::ResumeAgentSession {
+                profile: THIS_MACHINE.to_owned(),
+                project: "-home-u-proj".to_owned(),
+                session: "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e".to_owned(),
+                name: None,
+            },
+            r#"{"type":"resume_agent_session","profile":"local","project":"-home-u-proj","session":"0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e"}"#,
+        ),
     ]
 }
 
@@ -816,6 +833,23 @@ fn the_level_of_every_tool() {
             },
             Level::Navigate,
         ),
+        // The earlier sessions of an agent are read like the sessions
+        // without a pane; resuming one opens a pane and types into it.
+        (
+            Tool::ListAgentSessions {
+                profile: THIS_MACHINE.to_owned(),
+            },
+            Level::Read,
+        ),
+        (
+            Tool::ResumeAgentSession {
+                profile: THIS_MACHINE.to_owned(),
+                project: "-home-u-proj".to_owned(),
+                session: "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e".to_owned(),
+                name: Some("resumed".to_owned()),
+            },
+            Level::Run,
+        ),
     ];
 
     // No variant is missing from the table.
@@ -881,6 +915,10 @@ fn the_pane_a_tool_touches() {
             | Tool::CurrentAccess {}
             // It tells of every pane at once and names none.
             | Tool::ListPaneRights {}
+            // An earlier session is named by its host, its project and its
+            // id; the pane it gets is a new one.
+            | Tool::ListAgentSessions { .. }
+            | Tool::ResumeAgentSession { .. }
             // A forward belongs to a profile, not to a pane.
             | Tool::ListForwards {}
             | Tool::AddForward { .. }
@@ -2492,7 +2530,10 @@ fn the_tools_that_arrange_the_window_take_their_words_and_nothing_more() {
             &format!(r#"{{"type":"show_page","page":"{}"}}"#, page.word()),
         );
     }
-    assert_eq!(Page::ALL.map(Page::word), ["settings", "ssh", "log"]);
+    assert_eq!(
+        Page::ALL.map(Page::word),
+        ["settings", "ssh", "log", "sessions"]
+    );
     assert_eq!(
         WindowPart::ALL.map(WindowPart::word),
         ["sidebar", "agent_panel"]

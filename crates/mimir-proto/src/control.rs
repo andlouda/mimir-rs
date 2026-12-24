@@ -181,11 +181,16 @@ pub enum Page {
     /// The audit log. It is shown to the user; nothing of it goes to the
     /// client.
     Log,
+    /// The earlier sessions of Claude Code (`docs/SPEC.md`, "Seite
+    /// Sitzungen: frühere Sitzungen fortsetzen"). It is shown to the user;
+    /// nothing of it goes to the client: what a client may know of them is
+    /// what `Tool::ListAgentSessions` answers.
+    Sessions,
 }
 
 impl Page {
     /// Every page, in the order of the variants.
-    pub const ALL: [Page; 3] = [Page::Settings, Page::Ssh, Page::Log];
+    pub const ALL: [Page; 4] = [Page::Settings, Page::Ssh, Page::Log, Page::Sessions];
 
     /// The page as it stands on the wire.
     pub fn word(self) -> &'static str {
@@ -193,6 +198,7 @@ impl Page {
             Page::Settings => "settings",
             Page::Ssh => "ssh",
             Page::Log => "log",
+            Page::Sessions => "sessions",
         }
     }
 }
@@ -222,7 +228,9 @@ impl WindowPart {
 
 /// What `Tool::ListHostSessions`, `Tool::OpenHostSession` and
 /// `Tool::EndHostSession` take in the place of the id of a profile for the
-/// sessions on Mimir's own tmux server of this machine. An id of a profile
+/// sessions on Mimir's own tmux server of this machine, and
+/// `Tool::ListAgentSessions` and `Tool::ResumeAgentSession` for the earlier
+/// sessions of Claude Code of this machine. An id of a profile
 /// is 32 characters of 0-9 and a-f, so the two are never the same.
 pub const THIS_MACHINE: &str = "local";
 
@@ -701,6 +709,32 @@ pub enum Tool {
     /// for it, never which: no tool reads those. It switches nothing. The
     /// answer is `ServerMessage::PaneRights`.
     ListPaneRights {},
+    /// Returns the earlier sessions of Claude Code on the host of a
+    /// profile, or of this machine ([`THIS_MACHINE`]), the one changed last
+    /// first: for each the name of its project directory, its id, when it
+    /// was changed last and the pane that shows it, if the client may know
+    /// that pane. Nothing out of a session file: not the directory it
+    /// names, not what was typed. A session that could be the one of an
+    /// isolated pane is left out. The answer is
+    /// `ServerMessage::AgentSessions`.
+    ListAgentSessions { profile: String },
+    /// Resumes an earlier session of Claude Code as the page of sessions
+    /// does: a pane on the host of the profile, or on this machine
+    /// ([`THIS_MACHINE`]), with the command that resumes the session typed
+    /// into its shell and not sent. A session that a pane shows already
+    /// gets the keyboard instead. The user confirms it every time. With
+    /// `name` the new pane gets that name, as with `ConnectProfile`. The
+    /// answer is `ServerMessage::Resumed`.
+    ResumeAgentSession {
+        profile: String,
+        /// The name of the project directory, as `ListAgentSessions` gave
+        /// it.
+        project: String,
+        /// The id of the session, as `ListAgentSessions` gave it.
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
 }
 
 /// The text sizes `Tool::SetTextSize` takes, in pixels, from the smallest:
@@ -710,7 +744,7 @@ pub const TEXT_SIZES: [u32; 5] = [12, 14, 16, 18, 20];
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 49] = [
+    pub const NAMES: [&'static str; 51] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -760,6 +794,8 @@ impl Tool {
         "set_width",
         "move_pane",
         "list_pane_rights",
+        "list_agent_sessions",
+        "resume_agent_session",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -814,6 +850,8 @@ impl Tool {
             Tool::SetWidth { .. } => "set_width",
             Tool::MovePane { .. } => "move_pane",
             Tool::ListPaneRights {} => "list_pane_rights",
+            Tool::ListAgentSessions { .. } => "list_agent_sessions",
+            Tool::ResumeAgentSession { .. } => "resume_agent_session",
         }
     }
 
@@ -867,6 +905,11 @@ impl Tool {
     /// the width of the sidebar or the agent panel and moving a pane only
     /// arrange the window, as the pointer and the keys do: `Level::Navigate`.
     /// Nothing of a page goes to the client, and no pane ends.
+    ///
+    /// Which earlier sessions of an agent there are is read like the
+    /// sessions without a pane: `Level::Read`. Resuming one opens a pane
+    /// and puts a command into it: `Level::Run`, asked every time, like
+    /// `OpenHostSession`.
     pub fn level(&self) -> Level {
         match self {
             Tool::ListPanes {}
@@ -880,6 +923,7 @@ impl Tool {
             | Tool::CurrentAccess {}
             | Tool::ReadRecord { .. }
             | Tool::ListPaneRights {}
+            | Tool::ListAgentSessions { .. }
             | Tool::ListForwards {} => Level::Read,
             Tool::FocusPane { .. }
             | Tool::OpenPane { .. }
@@ -918,6 +962,7 @@ impl Tool {
             | Tool::EndHostSession { .. }
             | Tool::NamePane { .. }
             | Tool::RenameFolder { .. }
+            | Tool::ResumeAgentSession { .. }
             | Tool::AddForward { .. } => Level::Run,
         }
     }
@@ -949,6 +994,8 @@ impl Tool {
             | Tool::ShowAgentOverview {}
             | Tool::CurrentAccess {}
             | Tool::ListPaneRights {}
+            | Tool::ListAgentSessions { .. }
+            | Tool::ResumeAgentSession { .. }
             | Tool::ListForwards {}
             | Tool::AddForward { .. }
             | Tool::RemoveForward { .. }
@@ -1102,6 +1149,13 @@ impl Tool {
             },
             "current_access" => Tool::CurrentAccess {},
             "list_pane_rights" => Tool::ListPaneRights {},
+            "list_agent_sessions" => Tool::ListAgentSessions { profile: empty() },
+            "resume_agent_session" => Tool::ResumeAgentSession {
+                profile: empty(),
+                project: empty(),
+                session: empty(),
+                name: None,
+            },
             "read_record" => Tool::ReadRecord {
                 pane: 0,
                 limit: None,
@@ -1424,6 +1478,30 @@ pub struct AgentInfo {
     /// hide or turn the writing around. It comes from a host: data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directory: Option<String>,
+}
+
+/// An earlier session of Claude Code as a client is told about it
+/// (`Tool::ListAgentSessions`): what the listing of the files of its host
+/// says, and nothing that stands in the session file. Not the directory
+/// the session ran in and not what was typed: both are read out of the
+/// file, and nothing out of a session file has a place here (see
+/// [`AgentInfo`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSessionInfo {
+    /// The name of the directory the session is kept in, as
+    /// `Tool::ResumeAgentSession` takes it: a plain name. It comes from a
+    /// host: data.
+    pub project: String,
+    /// The id of the session, as `Tool::ResumeAgentSession` takes it.
+    pub session: String,
+    /// When its file was changed last, in milliseconds since the Unix
+    /// epoch, by the clock of its host.
+    pub modified_ms: u64,
+    /// The pane that shows the session right now, if there is one and the
+    /// client may know it. Missing otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<u64>,
 }
 
 /// A folder of the sidebar as a client is told about it: its id, the name
@@ -1897,6 +1975,30 @@ pub enum ServerMessage {
     /// The answer to `Tool::ListForwards`: the forwards that stand, by
     /// profile and port.
     Forwards { id: u64, forwards: Vec<PortForward> },
+    /// The answer to `Tool::ListAgentSessions`: the earlier sessions of
+    /// Claude Code, the one changed last first. `connected` is false if
+    /// the host could not be asked, `readable` if it lets no files be
+    /// read; with either the list is empty and says nothing. `more`: how
+    /// many older ones there are beyond the list.
+    AgentSessions {
+        id: u64,
+        connected: bool,
+        readable: bool,
+        sessions: Vec<AgentSessionInfo>,
+        more: u32,
+    },
+    /// The answer to `Tool::ResumeAgentSession`: the pane of the session.
+    /// `typed` says that the command that resumes it stands in the input
+    /// of the pane, not sent; it is false where the shell of the pane did
+    /// not wait at its prompt in time, and then nothing was typed.
+    /// `was_open`: a pane showed the session already and got the keyboard;
+    /// nothing was opened or typed.
+    Resumed {
+        id: u64,
+        pane: u64,
+        typed: bool,
+        was_open: bool,
+    },
     /// The call was not carried out. `id` is missing only where no call
     /// could be told: for a refused `Hello` or a line that is no message.
     /// `level`: with `RefusalCode::Level`, the level the call needs;
