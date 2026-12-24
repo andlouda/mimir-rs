@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use mimir_ui::start_checks::{changes_for, screen, Screen};
+use mimir_ui::start_checks::{
+    changes_for, look, runtime_directory, screen, Looked, NoRuntime, Screen,
+};
 
 fn looked_up(
     variables: &'static [(&'static str, &'static str)],
@@ -175,6 +177,144 @@ fn the_program_started_without_a_display_ends_at_once_and_takes_nothing() {
         assert_eq!(said.trim_end(), format!("mimir: {wanted}"), "{locale}");
         // Nothing was taken or left: both directories are as they were.
         for directory in [&home, &RUNTIME] {
+            let left: Vec<_> = std::fs::read_dir(directory).unwrap().collect();
+            assert!(left.is_empty(), "{locale}: {left:?}");
+        }
+    }
+}
+
+// The private directory of the login (`docs/SPEC.md`, "Start ohne
+// Laufzeitverzeichnis"; finding P4 of the audit of 25 December 2026).
+
+const MINE: Looked = Looked {
+    is_directory: true,
+    owner: 1000,
+    mode: 0o700,
+};
+
+/// Fails if `runtime_directory` in `src/start_checks.rs` lets one of
+/// these through: the sockets of Mimir would then lie where somebody else
+/// reaches them, or the run would start without SSH and say nothing.
+#[test]
+fn only_a_directory_of_the_user_alone_is_the_private_directory_of_the_login() {
+    let named = looked_up(&[RUNTIME]);
+    let path = PathBuf::from("/run/user/1000");
+    let found = |looked: Option<Looked>| runtime_directory(named, move |_| looked, Some(1000));
+
+    assert_eq!(found(Some(MINE)), Ok(path.clone()));
+    assert_eq!(found(None), Err(NoRuntime::NotADirectory(path.clone())));
+    let file = Looked {
+        is_directory: false,
+        ..MINE
+    };
+    assert_eq!(found(Some(file)), Err(NoRuntime::NotADirectory(path.clone())));
+    let foreign = Looked { owner: 0, ..MINE };
+    assert_eq!(found(Some(foreign)), Err(NoRuntime::Foreign(path.clone())));
+    for mode in [0o750, 0o705, 0o701, 0o710, 0o777, 0o1777] {
+        let open = Looked { mode, ..MINE };
+        assert_eq!(
+            found(Some(open)),
+            Err(NoRuntime::Open(path.clone())),
+            "{mode:o}"
+        );
+    }
+    // Who runs this is not known: nothing can be compared.
+    assert_eq!(
+        runtime_directory(named, |_| Some(MINE), None),
+        Err(NoRuntime::UserUnknown)
+    );
+
+    // Not named at all, empty, or not absolute.
+    for variables in [
+        looked_up(&[]),
+        looked_up(&[("XDG_RUNTIME_DIR", "")]),
+        looked_up(&[("XDG_RUNTIME_DIR", "run/user/1000")]),
+    ] {
+        assert_eq!(
+            runtime_directory(variables, |_| Some(MINE), Some(1000)),
+            Err(NoRuntime::NotNamed)
+        );
+    }
+}
+
+/// A link at the place of the directory is no directory: what it points
+/// to is somebody else's choice.
+#[test]
+fn a_link_is_not_taken_for_the_directory() {
+    let place = tempfile::tempdir().unwrap();
+    let real = place.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = place.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(look(&real).is_some_and(|found| found.is_directory));
+    assert!(look(&link).is_some_and(|found| !found.is_directory));
+    assert_eq!(look(&place.path().join("nothing")), None);
+}
+
+/// Starts the program with a display named and this runtime directory (or
+/// none); what it printed and how it ended.
+fn started_with_runtime(home: &Path, runtime: Option<&Path>, language: &str) -> (Option<i32>, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mimir"));
+    command
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("LANG", language)
+        // A display is named, so that this is about the directory. Nothing
+        // listens there, and the program must not get as far as asking.
+        .env("DISPLAY", ":4094")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    if let Some(runtime) = runtime {
+        command.env("XDG_RUNTIME_DIR", runtime);
+    }
+    let mut child = command.spawn().expect("the program starts");
+    let code = ended_within(&mut child, Duration::from_secs(30));
+    let mut said = String::new();
+    {
+        use std::io::Read as _;
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut said)
+            .unwrap();
+    }
+    (code, said)
+}
+
+/// The program itself, in a login without a private directory, or with
+/// one others may enter: it ends at once, says why and what to do in the
+/// language of the user, and has taken nothing. Never the half state of
+/// before (a window whose every SSH pane fails).
+///
+/// Fails without the check of `start_checks::runtime_directory` at the
+/// start of `main` (`src/main.rs`).
+#[test]
+fn the_program_started_without_a_private_directory_ends_at_once_and_says_what_to_do() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for (language, locale) in [("de_DE.UTF-8", "de"), ("en_US.UTF-8", "en")] {
+        let place = tempfile::tempdir().unwrap();
+        let home = place.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let what_to_do = mimir_ui::text("cli.runtime_what_to_do", locale);
+
+        let (code, said) = started_with_runtime(&home, None, language);
+        assert_eq!(code, Some(1), "{locale}: {said}");
+        let wanted = mimir_ui::text("cli.runtime_not_named", locale);
+        assert_eq!(said.trim_end(), format!("mimir: {wanted}\n{what_to_do}"), "{locale}");
+
+        let open = place.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (code, said) = started_with_runtime(&home, Some(&open), language);
+        assert_eq!(code, Some(1), "{locale}: {said}");
+        let wanted = mimir_ui::text("cli.runtime_open", locale)
+            .replace("%{path}", &open.display().to_string());
+        assert_eq!(said.trim_end(), format!("mimir: {wanted}\n{what_to_do}"), "{locale}");
+
+        for directory in [&home, &open] {
             let left: Vec<_> = std::fs::read_dir(directory).unwrap().collect();
             assert!(left.is_empty(), "{locale}: {left:?}");
         }

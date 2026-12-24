@@ -38,7 +38,7 @@ use mimir_ui::places::{listen_for_hooks, listen_for_logins, KeptIn, Paths, Runni
 use mimir_ui::session_list::{self, Hosts, KeepAt, TakeOver};
 use mimir_ui::settings_entries::{self, SettingsEntries};
 use mimir_ui::settings_page::SettingsInfo;
-use mimir_ui::start_checks::{self, Screen as Display};
+use mimir_ui::start_checks::{self, NoRuntime, Screen as Display};
 use mimir_ui::started_with::{self, StartEnvironment, StartedWith, VaultShut};
 use mimir_ui::startup::{
     self, choose_render_path, parse_arguments, tmux_socket, Command, Graphics, Persistence,
@@ -154,6 +154,26 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
         Display::Wayland | Display::X11 | Display::X11Instead(_) => {}
+    }
+    // The same for the private directory of this login (`docs/SPEC.md`,
+    // "Start ohne Laufzeitverzeichnis"): without it there is no SSH, no
+    // access of AI clients, no hooks and no password helper. A run that
+    // would lack all of that silently does not start, and says what to do.
+    let own_user = std::fs::metadata("/proc/self").ok().map(|own| own.uid());
+    if let Err(problem) = start_checks::runtime_directory(variable, start_checks::look, own_user) {
+        let shown = |path: &Path| path.display().to_string();
+        let reason = match &problem {
+            NoRuntime::NotNamed => t!("cli.runtime_not_named"),
+            NoRuntime::NotADirectory(path) => {
+                t!("cli.runtime_not_a_directory", path = shown(path))
+            }
+            NoRuntime::Foreign(path) => t!("cli.runtime_foreign", path = shown(path)),
+            NoRuntime::Open(path) => t!("cli.runtime_open", path = shown(path)),
+            NoRuntime::UserUnknown => t!("cli.runtime_user_unknown"),
+        };
+        eprintln!("mimir: {reason}");
+        eprintln!("{}", t!("cli.runtime_what_to_do"));
+        return ExitCode::FAILURE;
     }
     // What the user has to be told once the window is there.
     let mut notices: Vec<String> = Vec::new();

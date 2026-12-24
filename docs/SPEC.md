@@ -335,6 +335,14 @@ Keiner liest den Index, zeigt oder filtert eine Datei, signiert oder führt zusa
 - Nennt `WAYLAND_DISPLAY` einen Socket, den es nicht gibt (GPUI endete daran mit einem Absturz): Ist `DISPLAY` gesetzt, läuft das Fenster unter X11, und eine Meldung sagt es; sonst endet der Start wie ohne Anzeige, mit dem Pfad im Satz.
 - Öffnet das Fenster aus einem anderen Grund nicht (`cli.no_window`), endet das Programm mit Status 1 statt 0.
 
+### Start ohne Laufzeitverzeichnis
+
+(Befund P4 der Prüfung vom 25. Dezember 2026.) Alles, was zu einer Anmeldung gehört und mit ihr endet, liegt im privaten Verzeichnis dieser Anmeldung, `XDG_RUNTIME_DIR`: der Steuersocket, die Sockets der Hooks und des Passwort-Helfers, die geteilten SSH-Verbindungen, die Dateien der SSH-Schlüssel für die Dauer einer Anmeldung. Ohne dieses Verzeichnis startete Mimir bisher trotzdem; lokale Panes gingen, jedes SSH-Pane scheiterte mit einem englischen Satz des Kerns, und KI-Zugang, Hooks und Passwort-Helfer waren still aus.
+
+- **Mimir startet ohne dieses Verzeichnis nicht.** Geprüft wird vor allem anderen, gleich nach der Anzeige: `XDG_RUNTIME_DIR` ist gesetzt und ein absoluter Pfad; dort liegt ein Verzeichnis (ein Link zählt nicht); es gehört dem Nutzer, der Mimir ausführt; niemand sonst darf hinein (keine Rechte für Gruppe und andere). Fehlt eines davon, oder lässt sich der eigene Nutzer nicht feststellen, endet `mimir` mit Status 1, einem Satz, der sagt, was fehlt, und einem zweiten, der sagt, was zu tun ist, beide in der Sprache des Nutzers. Nichts wurde bis dahin gelesen, gebunden oder gesperrt.
+- **Kein Ersatzverzeichnis, mit Absicht.** Erwogen und verworfen: ein Verzeichnis mit 0700 unter dem Datenverzeichnis (liegt auf einer Platte, die zwischen Rechnern geteilt oder synchronisiert sein kann; überlebt die Anmeldung, so dass Sockets beendeter Verbindungen liegen bleiben; der Pfad kann für einen Unix-Socket zu lang sein) und eines unter `/tmp` (muss an einem Ort angelegt werden, an den jeder schreibt). Die Ablehnung ist der sicherere Weg, und der Nutzer hat mit einer Zeile ein richtiges Verzeichnis: sich so anmelden, dass das System es anlegt, oder selbst eines anlegen und die Variable setzen.
+- `mimir mcp`, der Passwort-Helfer und `install-files` sind davon nicht berührt: Sie prüfen wie bisher selbst, was sie brauchen.
+
 ### Stabilität im Betrieb
 
 Festgelegt am 23. Dezember 2026 nach den Befunden S1 bis S9, M11, M13 und V8 des Rats; Entscheidungen in `docs/BLOCKED.md`, "Stabilität im Betrieb: Entscheidungen beim Bau".

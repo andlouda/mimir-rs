@@ -2844,3 +2844,9 @@ Offen:
 2. **Kein Lauf ohne Fenster, auch nicht im Testmodus.** Die Aufgabe ließ es dem Testmodus offen; kein Test braucht es.
 3. **Rückfall auf X11**, wenn der Wayland-Socket fehlt und `DISPLAY` gesetzt ist: Der Socket wird nur auf Dasein geprüft, nicht ob jemand antwortet. Ein Socket, an dem niemand mehr hört, führt weiter zu GPUIs Absturz.
 4. Der Test `the_program_started_without_a_display_ends_at_once_and_takes_nothing` startet das gebaute Programm und wartet höchstens 30 Sekunden (ohne die Prüfung endete es nie; die Frist ist nur das Netz, kein Maß).
+
+### Start ohne Laufzeitverzeichnis (P4)
+
+1. **Ablehnen statt Ersatzverzeichnis.** Die Aufgabe ließ die Wahl; der Prüfer schlug einen Rückfall nach `/tmp/mimir-rs-<uid>` vor. Gewählt ist die Ablehnung beim Start mit einem Satz, was zu tun ist. Gründe stehen in SPEC ("Start ohne Laufzeitverzeichnis"): Ein Ersatz unter den Daten liegt auf einer Platte, die geteilt oder synchronisiert sein kann, überlebt die Anmeldung und kann den Pfad eines Sockets sprengen; einer unter `/tmp` entsteht dort, wo jeder schreibt. Preis: In einer Anmeldung ohne `pam_systemd` (`su -`, manche Container) startet Mimir nicht mehr, auch nicht für lokale Panes. Das ist eine Einschränkung gegenüber "lokale Panes gingen trotzdem" und gehört dem Eigentümer gesagt: Wer Mimir dort braucht, legt ein Verzeichnis an und setzt die Variable.
+2. **Geprüft wird auch ein gesetztes Verzeichnis** (Eigentümer, Rechte, kein Link). Ein `XDG_RUNTIME_DIR` mit Rechten für Gruppe oder andere wird abgelehnt; systemd legt es mit 0700 an. Wer es von Hand weiter geöffnet hat, bekommt den Satz dazu.
+3. Der Kern und `places.rs` rechnen weiter mit "kein Laufzeitverzeichnis" (`Option`): Sie werden auch aus Tests und von `mimir mcp` benutzt. Nur das Fenster-Programm startet nicht mehr ohne.

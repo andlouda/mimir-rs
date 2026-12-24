@@ -93,3 +93,75 @@ pub fn changes_for(
         _ => (Vec::new(), Vec::new()),
     }
 }
+
+/// What is at the path of the runtime directory, as far as the check
+/// needs it. Of the path itself, never of what a link there points to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Looked {
+    pub is_directory: bool,
+    /// The number of the user who owns it.
+    pub owner: u32,
+    /// Its permission bits.
+    pub mode: u32,
+}
+
+/// Looks at a path without following a link at its end.
+pub fn look(path: &Path) -> Option<Looked> {
+    use std::os::unix::fs::MetadataExt as _;
+    let found = std::fs::symlink_metadata(path).ok()?;
+    Some(Looked {
+        is_directory: found.file_type().is_dir(),
+        owner: found.uid(),
+        mode: found.mode() & 0o7777,
+    })
+}
+
+/// Why this login has no private directory Mimir can use
+/// (`docs/SPEC.md`, "Start ohne Laufzeitverzeichnis"; finding P4 of the
+/// audit of 25 December 2026).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoRuntime {
+    /// `XDG_RUNTIME_DIR` is not set, is empty or is no absolute path.
+    NotNamed,
+    /// It names something that is not there or is no directory (a link
+    /// counts as none).
+    NotADirectory(PathBuf),
+    /// The directory belongs to another user.
+    Foreign(PathBuf),
+    /// Others may enter, read or write it.
+    Open(PathBuf),
+    /// Who runs this process could not be found out, so nothing could be
+    /// compared. Not knowing is no reason to go on.
+    UserUnknown,
+}
+
+/// The private directory of this login: `XDG_RUNTIME_DIR`, if it is a
+/// directory of this user's alone. Everything that goes with a login
+/// lives below it: the control socket, the sockets of hooks and of the
+/// password helper, the shared SSH connections and the files of SSH keys.
+///
+/// There is no fallback on purpose. A directory below the data would lie
+/// on a disk that may be shared between machines or synced, would outlive
+/// the login (stale sockets of connections that are gone), and its path
+/// may be too long for a socket; a directory in `/tmp` has to be made in a
+/// place every user writes to. A run without the directory used to start
+/// and fail later, pane by pane, in the core's English. It does not start.
+pub fn runtime_directory(
+    variable: impl Fn(&str) -> Option<String>,
+    look: impl Fn(&Path) -> Option<Looked>,
+    user: Option<u32>,
+) -> Result<PathBuf, NoRuntime> {
+    let named = variable(RUNTIME)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or(NoRuntime::NotNamed)?;
+    let user = user.ok_or(NoRuntime::UserUnknown)?;
+    match look(&named) {
+        Some(found) if !found.is_directory => Err(NoRuntime::NotADirectory(named)),
+        None => Err(NoRuntime::NotADirectory(named)),
+        Some(found) if found.owner != user => Err(NoRuntime::Foreign(named)),
+        Some(found) if found.mode & 0o077 != 0 => Err(NoRuntime::Open(named)),
+        Some(_) => Ok(named),
+    }
+}
