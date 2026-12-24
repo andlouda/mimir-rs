@@ -296,7 +296,8 @@ impl Terminal {
         // something stands there.
         let bottom = self.screen_lines() as i32 - 1;
         let top = -(self.history_size() as i32);
-        let empty = |line: i32| self.row_text(line).trim().is_empty();
+        // Also a row that holds nothing but what is not to be seen.
+        let empty = |line: i32| self.row_holds_nothing(line);
         let last = (top..=bottom).rev().find(|line| !empty(*line));
         let cursor = self.term.grid().cursor.point.line.0;
         let first = last.map_or(top, |line| line + 1).max(cursor);
@@ -969,9 +970,11 @@ impl Terminal {
         self.text_between(GridPoint::new(line, 0), GridPoint::new(line, end))
     }
 
-    /// The line the cursor stands in, as the screen shows it: the rows the
-    /// pane width broke it into joined again, without trailing blanks. What
-    /// a program in the pane would run on Enter, prompt included.
+    /// The line the cursor stands in: the rows the pane width broke it into
+    /// joined again, without trailing blanks. What a program in the pane
+    /// would run on Enter, prompt included, and with everything the cells
+    /// hold, also what a program conceals there: the core judges a command
+    /// by this line and must not overlook a part of it.
     pub fn line_at_cursor(&self) -> String {
         let cursor = self.cursor().line;
         let top = -(self.history_size() as i32);
@@ -985,7 +988,7 @@ impl Terminal {
             last += 1;
         }
         let end = self.columns() - 1;
-        self.text_between(GridPoint::new(first, 0), GridPoint::new(last, end))
+        self.raw_text_between(GridPoint::new(first, 0), GridPoint::new(last, end))
     }
 
     /// Everything from the oldest scrollback row to the last row with content.

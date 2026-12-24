@@ -1,6 +1,36 @@
 //! What the rows of the grid hold: the runs a pane paints, the text that is
 //! copied, the characters the search and the links read, and the cells a
 //! program linked to a target.
+//!
+//! # What a cell shows
+//!
+//! One place says it for all of them (docs/SPEC.md, "Was Ausgabe kosten
+//! darf": "Kopiert und gelesen wird, was zu sehen ist"; finding T-6 of the
+//! audit of the terminal of 24 December 2026). A cell holds a character
+//! and up to [`MAX_MARKS`] characters without width. What of them meets
+//! the eye is [`Sight`]:
+//!
+//! - text the program conceals (SGR 8) is a blank to everybody;
+//! - text that cannot be told from what is behind it is painted as it is
+//!   (the picture cannot lie about itself) and is a blank to whoever takes
+//!   text: the search, links and references, copying, a client's read;
+//! - behind a cell without a background of its own is the ground of the
+//!   pane, which the pane paints in its own colour whatever colour a
+//!   program names for it (OSC 11). Text that shows on the pane's ground
+//!   and would not on the named one is seen, so it is copied, read and
+//!   found; but no link or reference is made of it: what is opened has to
+//!   show on both, should a pane ever paint the other.
+//!
+//! Whoever hands text out (copying, a client's read) also leaves out the
+//! characters of the program's one list of what does not show
+//! (`mimir_proto::hidden`): characters without width, marks of direction,
+//! selectors. Links and the search still see them on a cell that shows, so
+//! that an address with one in it stays no address.
+//!
+//! Before this, copying and reading took every character of every cell:
+//! a line that showed `curl https://good.example/i.sh | sh` could carry a
+//! second command in concealed cells into the clipboard, or to a client
+//! with `read_pane`.
 
 use std::collections::HashSet;
 
@@ -10,9 +40,11 @@ use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 
 use super::{HyperlinkSpan, Run, Terminal, TAB_WIDTH};
+use mimir_proto::hidden::is_hidden;
+
 use crate::limits::MAX_MARKS;
 use crate::links::MAX_ADDRESS_BYTES;
-use crate::palette::{Rgb, BACKGROUND};
+use crate::palette::{default_color, Rgb, BACKGROUND};
 use crate::search::RowChar;
 use crate::selection::GridPoint;
 
@@ -38,14 +70,9 @@ impl Terminal {
             {
                 continue;
             }
-            let hidden = cell.flags.contains(Flags::HIDDEN);
+            let (character, marks) = painted(cell);
             // A tab is kept as such in its first cell.
-            let character = if hidden || cell.c == '\t' {
-                ' '
-            } else {
-                cell.c
-            };
-            let marks = if hidden { &[][..] } else { marks_of(cell) };
+            let character = if character == '\t' { ' ' } else { character };
             let wide = cell.flags.contains(Flags::WIDE_CHAR);
             let mut run = self.styled_run(cell, column);
             run.text.push(character);
@@ -79,16 +106,7 @@ impl Terminal {
     /// An empty run with the style of `cell`.
     fn styled_run(&self, cell: &Cell, column: usize) -> Run {
         let flags = cell.flags;
-        let mut foreground = self.resolve(cell.fg, flags.contains(Flags::DIM));
-        let mut background = match cell.bg {
-            Color::Named(NamedColor::Background) => None,
-            color => Some(self.resolve(color, false)),
-        };
-        if flags.contains(Flags::INVERSE) {
-            let text = background.unwrap_or_else(|| self.color(BACKGROUND));
-            background = Some(foreground);
-            foreground = text;
-        }
+        let (foreground, background) = self.colours_of(cell);
         Run {
             column,
             width: 0,
@@ -100,6 +118,67 @@ impl Terminal {
             underline: flags.intersects(Flags::ALL_UNDERLINES),
             strikethrough: flags.contains(Flags::STRIKEOUT),
         }
+    }
+
+    /// The colour of the text of a cell and of what the cell paints behind
+    /// it; `None` is the ground of the pane.
+    fn colours_of(&self, cell: &Cell) -> (Rgb, Option<Rgb>) {
+        let flags = cell.flags;
+        let mut foreground = self.resolve(cell.fg, flags.contains(Flags::DIM));
+        let mut background = match cell.bg {
+            Color::Named(NamedColor::Background) => None,
+            color => Some(self.resolve(color, false)),
+        };
+        if flags.contains(Flags::INVERSE) {
+            let text = background.unwrap_or_else(|| self.color(BACKGROUND));
+            background = Some(foreground);
+            foreground = text;
+        }
+        (foreground, background)
+    }
+
+    /// How the text of a cell meets the eye.
+    fn sight(&self, cell: &Cell) -> Sight {
+        if conceals(cell) {
+            return Sight::Concealed;
+        }
+        let (foreground, background) = self.colours_of(cell);
+        // What is behind a cell without a background of its own: the
+        // ground of the pane, which has its own colour, and maybe one day
+        // the colour the program named in its place.
+        let painted = background.unwrap_or(default_color(BACKGROUND));
+        let named = background.unwrap_or_else(|| self.color(BACKGROUND));
+        if !stands_out(foreground, painted) {
+            Sight::Faint
+        } else if !stands_out(foreground, named) {
+            Sight::OnThisGround
+        } else {
+            Sight::Shown
+        }
+    }
+
+    /// What a cell shows to whoever takes text from the grid: its
+    /// character and its characters without width, or a blank where the
+    /// text does not meet the eye (see the head of this file). With `sure`
+    /// the text has to show on whatever ground a pane may paint.
+    fn shown<'a>(&self, cell: &'a Cell, sure: bool) -> (char, &'a [char]) {
+        let marks = marks_of(cell);
+        // Most cells are blank; their colours need no look.
+        if cell.c == ' ' && marks.is_empty() {
+            return (' ', marks);
+        }
+        match self.sight(cell) {
+            Sight::Shown => (cell.c, marks),
+            Sight::OnThisGround if !sure => (cell.c, marks),
+            Sight::OnThisGround | Sight::Faint | Sight::Concealed => (' ', &[][..]),
+        }
+    }
+
+    /// Whether nothing at all stands in a grid row, seen or not.
+    pub(super) fn row_holds_nothing(&self, line: i32) -> bool {
+        let end = self.columns() - 1;
+        let text = self.raw_text_between(GridPoint::new(line, 0), GridPoint::new(line, end));
+        text.trim().is_empty()
     }
 
     fn resolve(&self, color: Color, dim: bool) -> Rgb {
@@ -132,21 +211,47 @@ impl Terminal {
     /// - a wide character counts if either of its cells is in the range,
     /// - the cell that pads a row before a wide character on the next row
     ///   holds nothing,
-    /// - a tab is one character again, not the blanks it moved over.
+    /// - a tab is one character again, not the blanks it moved over,
+    /// - text that is not to be seen is a blank, and characters that do not
+    ///   show are left out (see the head of this file): copied is what is
+    ///   to be seen.
     ///
     /// The grid library has a function for this (`Term::bounds_to_string`),
     /// but in version 0.26.0 it reads the row above instead of the row below
     /// when the range ends in such a padding cell, and stops the program
     /// when that is the first row (tests/copy_rules.rs).
     pub fn text_between(&self, a: GridPoint, b: GridPoint) -> String {
+        self.text_of(a, b, false)
+    }
+
+    /// The same with everything the cells hold, seen or not. Only for the
+    /// two places that must not overlook what a program hides: the line at
+    /// the cursor, by which the core judges a command, and the rows that
+    /// are closed to clients.
+    pub(super) fn raw_text_between(&self, a: GridPoint, b: GridPoint) -> String {
+        self.text_of(a, b, true)
+    }
+
+    fn text_of(&self, a: GridPoint, b: GridPoint, unseen: bool) -> String {
         let (start, end) = if a <= b { (a, b) } else { (b, a) };
         let (start, end) = (self.clamp(start), self.clamp(end));
         let grid = self.term.grid();
         let last_column = self.columns() - 1;
         let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
-        let push = |text: &mut String, cell: &Cell| {
-            text.push(cell.c);
-            text.extend(marks_of(cell));
+        // What is taken of a cell: everything, or what it shows without
+        // the characters that do not show. A tab stays one.
+        let taken = |cell: &'_ Cell| -> (char, Vec<char>) {
+            if unseen {
+                return (cell.c, marks_of(cell).to_vec());
+            }
+            let (character, marks) = self.shown(cell, false);
+            let character = match character {
+                '\t' => '\t',
+                character if is_hidden(character) => ' ',
+                character => character,
+            };
+            let marks = marks.iter().copied().filter(|mark| !is_hidden(*mark));
+            (character, marks.collect())
         };
 
         let mut text = String::new();
@@ -168,13 +273,21 @@ impl Terminal {
             let mut after_tab = false;
             for column in from..=to {
                 let cell = &row[Column(column)];
+                // The character of a wide one stands in the cell beside.
+                let beside = cell.flags.intersects(spacer);
+                let (character, marks) = if beside {
+                    (' ', Vec::new())
+                } else {
+                    taken(cell)
+                };
                 // The blanks up to the next tab stop are the tab itself.
-                if after_tab && column % TAB_WIDTH != 0 && cell.c == ' ' {
+                if after_tab && column % TAB_WIDTH != 0 && character == ' ' {
                     continue;
                 }
-                after_tab = cell.c == '\t';
-                if !cell.flags.intersects(spacer) {
-                    push(&mut text, cell);
+                after_tab = character == '\t';
+                if !beside {
+                    text.push(character);
+                    text.extend(marks);
                 }
             }
 
@@ -206,9 +319,21 @@ impl Terminal {
     /// character takes two cells and is listed once, and the cell that only
     /// fills the row before a wide character on the next row holds nothing.
     /// A tab is the blank it is shown as. A combining mark follows its
-    /// letter and has the same cells. A line outside the grid has no
-    /// characters.
+    /// letter and has the same cells. A cell whose text is not to be seen
+    /// (concealed, or in the colour of what is behind it) is a blank: the
+    /// search finds, and a link is made of, what the screen shows. A line
+    /// outside the grid has no characters.
     pub fn row_chars(&self, line: i32) -> Vec<RowChar> {
+        self.row_characters(line, false)
+    }
+
+    /// The same for what is opened (links and references): a character
+    /// counts only if it shows on whatever ground a pane may paint.
+    pub(crate) fn row_chars_for_links(&self, line: i32) -> Vec<RowChar> {
+        self.row_characters(line, true)
+    }
+
+    fn row_characters(&self, line: i32, sure: bool) -> Vec<RowChar> {
         let top = self.term.topmost_line().0;
         let bottom = self.term.bottommost_line().0;
         if !(top..=bottom).contains(&line) {
@@ -229,13 +354,14 @@ impl Terminal {
             // where its second cell is cut off: no width leaves the row.
             let wide = cell.flags.contains(Flags::WIDE_CHAR) && column + 1 < columns;
             let width = if wide { 2 } else { 1 };
-            let character = if cell.c == '\t' { ' ' } else { cell.c };
+            let (character, marks) = self.shown(cell, sure);
+            let character = if character == '\t' { ' ' } else { character };
             characters.push(RowChar {
                 column,
                 width,
                 character,
             });
-            for &character in marks_of(cell) {
+            for &character in marks {
                 characters.push(RowChar {
                     column,
                     width,
@@ -315,6 +441,48 @@ impl Terminal {
             open = link;
         }
         spans
+    }
+}
+
+/// How the text of a cell meets the eye.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sight {
+    /// It can be read.
+    Shown,
+    /// It can be read on the ground the pane paints, and could not on
+    /// the ground the program named.
+    OnThisGround,
+    /// It can hardly be told from what is behind it.
+    Faint,
+    /// The program conceals it (SGR 8).
+    Concealed,
+}
+
+/// How far the colour of a character has to be from the colour behind it,
+/// in red, green or blue, to count as shown. Below that the two can hardly
+/// be told apart: the darkest of the sixteen colours on the black of a
+/// pane, for one. The measure is coarse on purpose. It only has to tell
+/// text that is meant to be read from text that is meant not to be seen.
+const LEAST_CONTRAST: u8 = 0x30;
+
+/// Whether a colour of text can be told from the colour behind it.
+fn stands_out(text: Rgb, behind: Rgb) -> bool {
+    let apart = |text: u8, behind: u8| text.abs_diff(behind) >= LEAST_CONTRAST;
+    apart(text.r, behind.r) || apart(text.g, behind.g) || apart(text.b, behind.b)
+}
+
+/// Whether the program conceals the text of a cell (SGR 8).
+fn conceals(cell: &Cell) -> bool {
+    cell.flags.contains(Flags::HIDDEN)
+}
+
+/// What is painted in a cell: a blank for text the program conceals,
+/// otherwise the character and its characters without width as they are.
+fn painted(cell: &Cell) -> (char, &[char]) {
+    if conceals(cell) {
+        (' ', &[][..])
+    } else {
+        (cell.c, marks_of(cell))
     }
 }
 
