@@ -27,6 +27,16 @@ Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
 - **Gleiche Klasse, mitbehoben:** Endete der Beobachter von logind, galt eine Bildschirmsperre weiter als gehört, und "nur bei Bildschirmsperre und Ruhezustand" hielt den Tresor offen. Ein Kern, der ohne Meldung endet, ließ das Fenster ohne ein Wort zurück.
 - **Geänderter Test:** `vault_holders.rs` erlaubt jetzt zwei Stellen, die `forget_what_the_vault_gave` rufen (Sperre und Ausfall), und verlangt beide.
 
+**R9 und R10, abgelehnte Eingabe** (ein Commit, weil beide am selben Riegel hängen)
+
+- **Drei Riegel bleiben, einer je Warteschlange.** Vorgeschlagen war einer am Eingang. Nur die Warteschlange selbst weiß, ob sie leer ist; ein gemeinsamer Riegel ginge auf, sobald die erste leer ist. Behoben ist die Ursache: Der Zeitstempel entsteht am Eingang und reist mit.
+- **Fünf Sekunden Grenze nur für Clients.** Ein Aufruf eines Clients ist für sich ganz, und er hat jede Ablehnung als Antwort bekommen. Beim Nutzer hieße eine Grenze, dass nach fünf Sekunden Tippen das Ende einer Zeile ohne ihre Mitte ankommt.
+- **Auch `write_text` wird abgelehnt**, nicht nur Taste, Befehl und Enter: Text an einer halben Zeile ist genauso falsch, und Text mit Steuerzeichen ist ein Enter.
+- **Zweimal geprüft:** im Fenster (mit einer Antwort, die den Grund sagt) und im Kern (für den Moment, in dem die Ablehnung noch auf dem Weg ins Fenster ist).
+- **Preis:** Tippt der Nutzer nicht weiter, bleibt das Pane für Clients zu. Die Zeile im Pane sagt es.
+- **Mitbehoben:** "Schlüssel auf einen Host bringen" fügte in ein Pane ein, ohne die Ablehnung zu vermerken.
+- **Geänderte Tests:** Aufrufe in `input_latch.rs` und `pane.rs` tragen jetzt den Zeitstempel; was sie verlangen, ist gleich.
+
 ## Sechste Prüfung (Q1 bis Q15): Entscheidungen beim Bau (ab 23. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.

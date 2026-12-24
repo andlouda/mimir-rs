@@ -4,7 +4,9 @@
 //! The core refuses input for a pane whose way has stalled, and everything
 //! that is typed after it, so that no command arrives with a hole in it.
 //! The user has to see that where they type: a line over the lower part of
-//! the terminal, until something typed is taken again.
+//! the terminal, until something typed is taken again. Until then nothing an
+//! AI client sends goes into that pane either: the beginning of the user's
+//! line stands there, and an Enter would run it.
 
 use gpui::{div, prelude::*, relative, rgb, Context, FontWeight, Stateful};
 use mimir_proto::{ErrorCode, PaneId, Request, Response};
@@ -68,7 +70,7 @@ impl Workspace {
         }
     }
 
-    /// Whether the pane says that input was not taken. For tests.
+    /// Whether the pane says that input of the user's was not taken.
     pub fn says_input_is_held(&self, pane: PaneId) -> bool {
         self.input_held.contains_key(&pane)
     }

@@ -25,7 +25,7 @@ use crate::hooks::{self, HookEvent, HookEventName, HookState};
 use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
 use crate::host_keys;
 use crate::host_sessions::{self, HostSessions};
-use crate::input_latch::InputLatch;
+use crate::input_latch::{InputLatch, InputSource, Stamp};
 use crate::key_login::{KeyLogin, KeyPlaces};
 use crate::keyring::{Keyring, KeyringBackend};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
@@ -349,7 +349,9 @@ struct LoginWord {
 }
 
 enum Envelope {
-    Request(Request, oneshot::Sender<Response>),
+    /// With whose it is and when it came, for what of it is input
+    /// (`crate::input_latch`).
+    Request(Request, Stamp, oneshot::Sender<Response>),
     /// A profile was read from the disk for a pane on its host; the core
     /// goes on with it where it left the request.
     OpenOnHost {
@@ -922,7 +924,26 @@ impl Core {
     /// awaits the responses. If too many requests are waiting already, the
     /// response is an error.
     pub fn send(&self, request: Request) -> impl Future<Output = Response> + Send + 'static {
-        let queued = self.queue(request);
+        self.send_from(InputSource::User, request)
+    }
+
+    /// The same for a request that carries out what a client of the control
+    /// interface asked for. What of it is input for a pane is held apart
+    /// from the user's, and waits for the user where the beginning of a
+    /// line of theirs is left in the pane (`crate::input_latch`).
+    pub fn send_for_client(
+        &self,
+        request: Request,
+    ) -> impl Future<Output = Response> + Send + 'static {
+        self.send_from(InputSource::Client, request)
+    }
+
+    fn send_from(
+        &self,
+        source: InputSource,
+        request: Request,
+    ) -> impl Future<Output = Response> + Send + 'static {
+        let queued = self.queue(request, Stamp::now(source));
         async move {
             match queued {
                 Ok(response) => response.await.unwrap_or_else(|_| stopped()),
@@ -934,7 +955,11 @@ impl Core {
     /// Puts a request into the queue of the core, or says why not. Input
     /// for a pane that follows input there was no room for is refused with
     /// it, also when there is room again (`crate::input_latch`).
-    fn queue(&self, request: Request) -> Result<oneshot::Receiver<Response>, Response> {
+    fn queue(
+        &self,
+        request: Request,
+        stamp: Stamp,
+    ) -> Result<oneshot::Receiver<Response>, Response> {
         let input_for = match &request {
             Request::Input { pane, .. }
             | Request::Paste { pane, .. }
@@ -948,20 +973,23 @@ impl Core {
         if let Some(pane) = input_for {
             let drained = self.envelopes.capacity() == self.envelopes.max_capacity();
             if let Some(latch) = held.get_mut(&pane) {
-                if !latch.lets_in(drained, tokio::time::Instant::now()) {
+                if !latch.lets_in(drained, stamp) {
                     return Err(pane::input_held());
                 }
-                held.remove(&pane);
+                if latch.is_open() {
+                    held.remove(&pane);
+                }
             }
         }
         let (reply, response) = oneshot::channel();
-        match self.envelopes.try_send(Envelope::Request(request, reply)) {
+        match self
+            .envelopes
+            .try_send(Envelope::Request(request, stamp, reply))
+        {
             Ok(()) => Ok(response),
             Err(mpsc::error::TrySendError::Full(_)) => {
                 if let Some(pane) = input_for {
-                    held.entry(pane)
-                        .or_default()
-                        .refused(tokio::time::Instant::now());
+                    held.entry(pane).or_default().refused(stamp);
                 }
                 Err(error(
                     ErrorCode::Busy,
@@ -975,10 +1003,11 @@ impl Core {
     /// Sends a request and waits for its response. Waits, too, while many
     /// requests are queued already.
     pub async fn request(&self, request: Request) -> Response {
+        let stamp = Stamp::now(InputSource::User);
         let (reply, response) = oneshot::channel();
         if self
             .envelopes
-            .send(Envelope::Request(request, reply))
+            .send(Envelope::Request(request, stamp, reply))
             .await
             .is_err()
         {
@@ -1588,7 +1617,7 @@ async fn serve(
             continue;
         };
         match next {
-            Some(Envelope::Request(request, reply)) => state.handle(request, reply),
+            Some(Envelope::Request(request, stamp, reply)) => state.handle(request, stamp, reply),
             Some(Envelope::OpenOnHost {
                 profile,
                 session,
@@ -1754,7 +1783,7 @@ async fn finish(mut state: State) {
 impl State {
     /// Answers a request, or hands it to the pane that answers it. Never
     /// waits, so that one pane cannot hold up the others.
-    fn handle(&mut self, request: Request, reply: oneshot::Sender<Response>) {
+    fn handle(&mut self, request: Request, stamp: Stamp, reply: oneshot::Sender<Response>) {
         let (pane, command) = match request {
             Request::OpenPane {
                 command,
@@ -1815,7 +1844,14 @@ impl State {
                 }
                 return;
             }
-            Request::Input { pane, bytes } => (pane, Command::Input { bytes, reply }),
+            Request::Input { pane, bytes } => (
+                pane,
+                Command::Input {
+                    bytes,
+                    stamp,
+                    reply,
+                },
+            ),
             Request::Paste {
                 pane,
                 text,
@@ -1834,6 +1870,7 @@ impl State {
                         text,
                         confirmed,
                         marked_only: false,
+                        stamp,
                         reply,
                     },
                 )
@@ -1852,6 +1889,7 @@ impl State {
                         text,
                         confirmed: false,
                         marked_only: true,
+                        stamp,
                         reply,
                     },
                 )
@@ -4463,7 +4501,10 @@ impl State {
             };
             let (typed, done) = oneshot::channel();
             let input = Request::Input { pane, bytes };
-            if back.send(Envelope::Request(input, typed)).await.is_err() {
+            // The user's yes types it now.
+            let stamp = Stamp::now(InputSource::User);
+            let typing = back.send(Envelope::Request(input, stamp, typed));
+            if typing.await.is_err() {
                 let _ = reply.send(stopped());
                 return;
             }
@@ -4551,7 +4592,9 @@ impl State {
                 // It is one line; were it not, nothing would be typed.
                 confirmed: false,
             };
-            if back.send(Envelope::Request(paste, typed)).await.is_ok() {
+            let stamp = Stamp::now(InputSource::User);
+            let typing = back.send(Envelope::Request(paste, stamp, typed));
+            if typing.await.is_ok() {
                 let _ = done.await;
             }
             let _ = reply.send(Response::Uploaded { path });

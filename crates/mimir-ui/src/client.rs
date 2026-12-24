@@ -13,10 +13,21 @@ pub trait CoreClient: 'static {
     /// Requests reach the core in the order of the calls, whether or not
     /// anyone awaits the responses.
     fn send(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>>;
+
+    /// The same for what a client of the control interface asked for: the
+    /// core holds its input apart from the user's. A core that makes no
+    /// difference takes it as any other request.
+    fn send_for_client(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>> {
+        self.send(request)
+    }
 }
 
 impl CoreClient for mimir_core::Core {
     fn send(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>> {
         Box::pin(mimir_core::Core::send(self, request))
+    }
+
+    fn send_for_client(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>> {
+        Box::pin(mimir_core::Core::send_for_client(self, request))
     }
 }

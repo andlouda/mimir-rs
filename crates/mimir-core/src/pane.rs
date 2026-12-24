@@ -12,7 +12,7 @@ use mimir_term::{clean_paste, encode_paste, host_may_write, Paste, Terminal, Ter
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{sleep_until, timeout, Instant};
 
-use crate::input_latch::InputLatch;
+use crate::input_latch::{InputLatch, Stamp};
 use crate::pty::{Kept, ProcessNumber, Pty, PtyError, PtyEvent, PtySize};
 use crate::reading;
 use crate::tmux::{PasteError, Tmux};
@@ -39,6 +39,8 @@ const LAST_EVENTS_PATIENCE: Duration = Duration::from_secs(5);
 pub(crate) enum Command {
     Input {
         bytes: Vec<u8>,
+        /// Whose it is, and when it entered the core.
+        stamp: Stamp,
         reply: oneshot::Sender<Response>,
     },
     Paste {
@@ -47,6 +49,7 @@ pub(crate) enum Command {
         /// Only between the paste marks, or not at all
         /// (`Request::PasteAsText`).
         marked_only: bool,
+        stamp: Stamp,
         reply: oneshot::Sender<Response>,
     },
     Resize {
@@ -61,12 +64,19 @@ pub(crate) enum Command {
         reply: oneshot::Sender<Response>,
     },
     /// Wakes the pane to do what [`PaneHandle::close_to_clients`] wants.
-    CloseToClients {
-        reply: oneshot::Sender<Response>,
-    },
+    CloseToClients { reply: oneshot::Sender<Response> },
 }
 
 impl Command {
+    /// Whose input this is and when it entered the core; `None` if it is
+    /// none.
+    fn stamp(&self) -> Option<Stamp> {
+        match self {
+            Self::Input { stamp, .. } | Self::Paste { stamp, .. } => Some(*stamp),
+            _ => None,
+        }
+    }
+
     pub(crate) fn reply(self, response: Response) {
         let (Self::Input { reply, .. }
         | Self::Paste { reply, .. }
@@ -388,17 +398,17 @@ impl PaneHandle {
 
     /// Hands a command to the pane without waiting.
     pub(crate) fn send(&self, command: Command) {
-        let is_input = matches!(command, Command::Input { .. } | Command::Paste { .. });
+        let stamp = command.stamp();
         let mut input = self.input.lock().unwrap_or_else(PoisonError::into_inner);
         let drained = self.commands.capacity() == self.commands.max_capacity();
-        if is_input && !input.lets_in(drained, Instant::now()) {
+        if stamp.is_some_and(|stamp| !input.lets_in(drained, stamp)) {
             return command.reply(input_held());
         }
         match self.commands.try_send(command) {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Full(command)) => {
-                if is_input {
-                    input.refused(Instant::now());
+                if let Some(stamp) = stamp {
+                    input.refused(stamp);
                 }
                 command.reply(Response::Error {
                     code: ErrorCode::Busy,
@@ -706,19 +716,24 @@ impl Pane {
             Command::CloseToClients { reply } => {
                 let _ = reply.send(Response::Done);
             }
-            Command::Input { bytes, reply } => {
-                let _ = reply.send(self.write(bytes));
+            Command::Input {
+                bytes,
+                stamp,
+                reply,
+            } => {
+                let _ = reply.send(self.write(bytes, stamp));
             }
             Command::Paste {
                 text,
                 confirmed,
                 marked_only,
+                stamp,
                 reply,
             } => {
                 let response = if marked_only {
-                    self.paste_marked(&text)
+                    self.paste_marked(&text, stamp)
                 } else {
-                    self.paste(&text, confirmed)
+                    self.paste(&text, confirmed, stamp)
                 };
                 let _ = reply.send(response);
             }
@@ -764,23 +779,27 @@ impl Pane {
     }
 
     /// Sends bytes to the program without waiting.
-    fn write(&mut self, bytes: Vec<u8>) -> Response {
-        self.hand_over(|backend| backend.try_write(bytes))
+    fn write(&mut self, bytes: Vec<u8>, stamp: Stamp) -> Response {
+        self.hand_over(stamp, |backend| backend.try_write(bytes))
     }
 
     /// The one way of the user's and the clients' input to the program:
     /// from the first input on that the program had no room for, nothing
     /// goes in until the latch lets go ([`crate::input_latch`]).
-    fn hand_over(&mut self, input: impl FnOnce(&Backend) -> Result<(), PtyError>) -> Response {
+    fn hand_over(
+        &mut self,
+        stamp: Stamp,
+        input: impl FnOnce(&Backend) -> Result<(), PtyError>,
+    ) -> Response {
         let Some(backend) = &self.backend else {
             return written(Err(PtyError::Closed));
         };
-        if !self.input.lets_in(backend.input_drained(), Instant::now()) {
+        if !self.input.lets_in(backend.input_drained(), stamp) {
             return input_held();
         }
         let result = input(backend);
         if matches!(result, Err(PtyError::Busy)) {
-            self.input.refused(Instant::now());
+            self.input.refused(stamp);
         }
         written(result)
     }
@@ -793,7 +812,7 @@ impl Pane {
     /// alternate screen: the gate lets no text through as a paste there
     /// (finding N8 of the fourth review), and a program may have switched
     /// to it since the gate looked.
-    fn paste_marked(&mut self, text: &str) -> Response {
+    fn paste_marked(&mut self, text: &str, stamp: Stamp) -> Response {
         if !self.terminal.bracketed_paste() {
             return Response::Error {
                 code: ErrorCode::Invalid,
@@ -808,17 +827,17 @@ impl Pane {
         }
         // Asked for and bracketed: the paste rules send it between the
         // marks, here and through tmux alike.
-        self.paste(text, false)
+        self.paste(text, false, stamp)
     }
 
     /// Pastes text by the rules of `mimir_term::encode_paste`.
-    fn paste(&mut self, text: &str, confirmed: bool) -> Response {
+    fn paste(&mut self, text: &str, confirmed: bool, stamp: Stamp) -> Response {
         let bracketed = self.terminal.bracketed_paste();
         if !self.backend.as_ref().is_some_and(Backend::in_tmux) {
             return match encode_paste(text, bracketed) {
                 Paste::Send(bytes) if bytes.is_empty() => Response::Done,
-                Paste::Send(bytes) => self.write(bytes),
-                Paste::AskFirst(bytes) if confirmed => self.write(bytes),
+                Paste::Send(bytes) => self.write(bytes, stamp),
+                Paste::AskFirst(bytes) if confirmed => self.write(bytes, stamp),
                 Paste::AskFirst(_) => Response::PasteNeedsConfirmation,
             };
         }
@@ -835,7 +854,7 @@ impl Pane {
             Response::PasteNeedsConfirmation
         } else {
             let mut refused = None;
-            let response = self.hand_over(|backend| {
+            let response = self.hand_over(stamp, |backend| {
                 match backend
                     .paste_through_tmux(clean.into_bytes())
                     .unwrap_or(Err(PasteError::Session(PtyError::Closed)))
@@ -915,6 +934,7 @@ impl Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input_latch::InputSource;
     use crate::pty::PtyCommand;
 
     const SIZE: PtySize = PtySize {
@@ -1012,6 +1032,41 @@ mod tests {
         }
     }
 
+    /// Something the user types now.
+    fn typed() -> Stamp {
+        Stamp::now(InputSource::User)
+    }
+
+    /// Findings R9 and R10 of the seventh review, through the pane: a key
+    /// that lay in its queue while it stood still is no new line, and a
+    /// client's Enter does not run what is left of the user's. Fails if
+    /// `hand_over` asks the clock, or lets a client in by time alone.
+    #[tokio::test(start_paused = true)]
+    async fn neither_a_key_that_waited_nor_a_clients_enter_ends_a_line_with_a_hole() {
+        let program = PtyCommand::new("/bin/sh").arg("-c").arg("exec cat");
+        let (pty, _events) = Pty::spawn(program, SIZE).unwrap();
+        let mut pane = pane_with(Backend::Pty(pty));
+        while !is_busy(&pane.write(b"k".to_vec(), typed())) {}
+        let waited = typed();
+        while !pane.backend.as_ref().unwrap().input_drained() {
+            tokio::task::yield_now().await;
+        }
+
+        tokio::time::advance(crate::input_latch::QUIET * 2).await;
+        assert!(is_busy(&pane.write(b"y".to_vec(), waited)));
+        let client = Stamp::now(InputSource::Client);
+        assert!(is_busy(&pane.write(b"\r".to_vec(), client)));
+
+        // The user goes on, and then the client may as well.
+        assert_eq!(pane.write(b"x".to_vec(), typed()), Response::Done);
+        while !pane.backend.as_ref().unwrap().input_drained() {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(crate::input_latch::QUIET).await;
+        let client = Stamp::now(InputSource::Client);
+        assert_eq!(pane.write(b"\r".to_vec(), client), Response::Done);
+    }
+
     fn is_busy(response: &Response) -> bool {
         matches!(
             response,
@@ -1031,7 +1086,7 @@ mod tests {
         let mut pane = pane_with(Backend::Pty(pty));
         // The task of the terminal has not run yet: nothing is taken out.
         let mut taken = 0;
-        while !is_busy(&pane.write(b"k".to_vec())) {
+        while !is_busy(&pane.write(b"k".to_vec(), typed())) {
             taken += 1;
             assert!(taken < 10_000, "the queue has a bound");
         }
@@ -1042,13 +1097,13 @@ mod tests {
         }
         // The next key of the same line, and its Enter: with room again,
         // and still refused. So is a paste.
-        assert!(is_busy(&pane.write(b"y".to_vec())));
-        assert!(is_busy(&pane.write(b"\r".to_vec())));
-        assert!(is_busy(&pane.paste("text", true)));
+        assert!(is_busy(&pane.write(b"y".to_vec(), typed())));
+        assert!(is_busy(&pane.write(b"\r".to_vec(), typed())));
+        assert!(is_busy(&pane.paste("text", true, typed())));
 
         // After a pause what is typed is a new line, and goes in.
         tokio::time::advance(crate::input_latch::QUIET).await;
-        assert_eq!(pane.write(b"x".to_vec()), Response::Done);
+        assert_eq!(pane.write(b"x".to_vec(), typed()), Response::Done);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1056,15 +1111,15 @@ mod tests {
         let (staged, stages) = Staged::new(SIZE);
         let mut pane = pane_with(Backend::Staged(staged));
         // The first letters of a password, before `ssh` asks for it.
-        assert!(is_busy(&pane.write(b"sec".to_vec())));
+        assert!(is_busy(&pane.write(b"sec".to_vec(), typed())));
 
         let program = PtyCommand::new("/bin/sh").arg("-c").arg("exec cat");
         let (pty, _events) = Pty::spawn(program, SIZE).unwrap();
         assert!(stages.go_on(Backend::Pty(pty)));
 
-        assert!(is_busy(&pane.write(b"ret\r".to_vec())));
+        assert!(is_busy(&pane.write(b"ret\r".to_vec(), typed())));
         tokio::time::advance(crate::input_latch::QUIET).await;
-        assert_eq!(pane.write(b"secret\r".to_vec()), Response::Done);
+        assert_eq!(pane.write(b"secret\r".to_vec(), typed()), Response::Done);
     }
 
     #[tokio::test]
