@@ -52,7 +52,10 @@
     "base64 --wrap=0 --input=~/.ssh/id_rsa",
     "docker run -v ~/.ssh:/keys image",
     "docker run -v /etc/ssh:/keys image",
-    "cp id_rsa~ /tmp/x"
+    "cp id_rsa~ /tmp/x",
+    "cat ~/{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,.ssh}/{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,id_ed25519}",
+    "cat ~/{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,.ssh/config}",
+    "ls {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,/etc/ssh/x}"
   ],
   "globs": [
     "cat ~/.s*/id*",

@@ -687,6 +687,38 @@ fn a_wildcard_behind_a_dot_that_can_stand_for_ssh_is_asked_about_every_time() {
     assert!(mimir_core::guard::RULES.contains(&"hidden_glob"));
 }
 
+/// Finding Q2 of the sixth review: with more than 64 words from braces the
+/// word was read as it stood, and `~/{…}{a,.ssh}/{…}{a,id_ed25519}` was
+/// neither refused nor asked about. What stands whole between the braces is
+/// refused (the forms of the list), and everything else asks, because it
+/// was not looked at.
+#[test]
+fn braces_with_more_words_than_are_looked_at_are_never_nothing() {
+    let wanted = Danger::Pattern(Pattern::ManyBraces);
+    let many = "{a,b}".repeat(7);
+    for command in [
+        format!("cat ~/.s{many}{{sh,x}}/config"),
+        format!("echo {many}"),
+        format!("bash -c 'echo {many}'"),
+        format!("cp x {{{}}}", vec!["y"; 65].join(",")),
+    ] {
+        let judgment = judge(&command, &[]);
+        assert!(!judgment.refused, "{command}");
+        assert!(judgment.dangers.contains(&wanted), "{command}");
+        assert!(!judgment.may_be_ruled(), "{command}");
+    }
+    // Up to 64 are written out and looked at.
+    let some = "{a,b}".repeat(6);
+    assert!(judge(&format!("echo {some}"), &[]).dangers.is_empty());
+    // The hook asks for the file tools as well.
+    assert_eq!(
+        mimir_core::command::path_question(&format!("/home/dev/{many}")),
+        Some(Pattern::ManyBraces)
+    );
+    assert!(Pattern::ALL.contains(&Pattern::ManyBraces));
+    assert!(mimir_core::guard::RULES.contains(&Pattern::ManyBraces.word()));
+}
+
 /// Finding P6 of the fifth review: every reading of a pattern takes one
 /// pass, so that a word made of openings costs its length, not a power of
 /// it, and hides nothing that stands beside it.

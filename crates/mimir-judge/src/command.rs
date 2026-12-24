@@ -99,11 +99,15 @@ pub enum Pattern {
     /// (`~/.*/config`, `~/.???`): decision of the owner of 23 December 2026,
     /// asked every time, neither refused nor let through.
     HiddenGlob,
+    /// Braces that write out more words than are looked at
+    /// ([`MAX_BRACE_WORDS`]): what the command names cannot be said, so it
+    /// is asked about every time (finding Q2 of the sixth review).
+    ManyBraces,
 }
 
 impl Pattern {
     /// Every fixed pattern, in the order the page "AI" lists them.
-    pub const ALL: [Pattern; 11] = [
+    pub const ALL: [Pattern; 12] = [
         Pattern::RecursiveRoot,
         Pattern::Delete,
         Pattern::Disk,
@@ -115,6 +119,7 @@ impl Pattern {
         Pattern::Sudo,
         Pattern::MimirVariables,
         Pattern::HiddenGlob,
+        Pattern::ManyBraces,
     ];
 
     /// The pattern as one fixed word, for the page and the translations.
@@ -131,6 +136,8 @@ impl Pattern {
             Pattern::Sudo => "sudo",
             Pattern::MimirVariables => "mimir_variables",
             Pattern::HiddenGlob => "hidden_glob",
+            // As the scripts of a host call it.
+            Pattern::ManyBraces => "undecided",
         }
     }
 }
@@ -322,6 +329,9 @@ pub fn spells_barred_name(text: &str) -> bool {
 enum Named {
     /// Not at all.
     Nothing,
+    /// It has more words than are looked at: asked every time
+    /// ([`Pattern::ManyBraces`]).
+    Untold,
     /// A wildcard behind a dot can stand for `.ssh`, among many other
     /// names: asked every time ([`Pattern::HiddenGlob`]).
     Possibly,
@@ -444,7 +454,8 @@ fn names_watched_variables(text: &str) -> bool {
             segments
                 .iter()
                 .flat_map(|segment| segment.words.iter().chain(segment.targets.iter()))
-                .flat_map(|word| expand_braces(word))
+                // One with too many words is asked about in any case.
+                .flat_map(|word| expand_braces(word).unwrap_or_else(|| vec![word.clone()]))
                 .collect()
         };
         let strict = words(&lex(form).segments);
@@ -636,11 +647,15 @@ pub fn path_names_ssh_files(path: &str) -> bool {
     word_named(path) == Named::Protected
 }
 
-/// Whether a path has a wildcard behind a dot that can stand for `.ssh`
-/// without naming it ([`Pattern::HiddenGlob`]): the question the hook asks
-/// where [`path_names_ssh_files`] does not refuse.
-pub fn path_has_hidden_glob(path: &str) -> bool {
-    word_named(path) == Named::Possibly
+/// What a path is asked about where [`path_names_ssh_files`] does not
+/// refuse it: a wildcard behind a dot that can stand for `.ssh` without
+/// naming it, or braces with more words than are looked at.
+pub fn path_question(path: &str) -> Option<Pattern> {
+    match word_named(path) {
+        Named::Possibly => Some(Pattern::HiddenGlob),
+        Named::Untold => Some(Pattern::ManyBraces),
+        Named::Nothing | Named::Protected => None,
+    }
 }
 
 /// How many words of a simple command the question offers for "commands
@@ -843,6 +858,7 @@ impl Found {
     fn take(&mut self, named: Named) {
         match named {
             Named::Nothing => {}
+            Named::Untold => self.dangers.push(Danger::Pattern(Pattern::ManyBraces)),
             Named::Possibly => self.dangers.push(Danger::Pattern(Pattern::HiddenGlob)),
             Named::Protected => self.refused = true,
         }
@@ -1227,7 +1243,7 @@ fn judge_segment(segment: &Segment, own: &[Vec<String>], depth: usize, found: &m
         let written: Vec<String> = segment
             .words
             .iter()
-            .flat_map(|word| expand_braces(word))
+            .flat_map(|word| expand_braces(word).unwrap_or_else(|| vec![word.clone()]))
             .collect();
         if written != segment.words {
             judge_words(&written, own, depth, found);
@@ -1645,11 +1661,18 @@ fn names_key_option(value: &str) -> bool {
 /// `.+(s)h`), and a brace range (`{s..s}`, `{1..9}`) as `*`: it stands for
 /// any run of characters it can be written out to.
 fn word_named(word: &str) -> Named {
-    strongest(
-        expand_braces(&ranges_as_wildcards(&extglob_as_braces(word)))
-            .iter()
-            .map(|written| written_named(written)),
-    )
+    let word = ranges_as_wildcards(&extglob_as_braces(word));
+    match expand_braces(&word) {
+        Some(written) => strongest(written.iter().map(|written| written_named(written))),
+        // Too many to write out: every piece between the braces and their
+        // commas is looked at, which finds a name that stands there whole,
+        // and what they make together is asked about.
+        None => strongest(
+            word.split(['{', '}', ','])
+                .map(written_named)
+                .chain([Named::Untold]),
+        ),
+    }
 }
 
 /// A text with each brace range of a shell (`{a..z}`, `{1..20}`,
@@ -1918,14 +1941,14 @@ fn names_key(name: &str) -> bool {
         })
 }
 
-/// The most words the braces of one word are written out to. A word with
-/// more is looked at as it stands.
+/// The most words the braces of one word are written out to. One with more
+/// is looked at in its pieces and asked about ([`word_named`]).
 const MAX_BRACE_WORDS: usize = 64;
 
 /// A word as a shell writes out its braces with commas (`a{b,c}d` gives
-/// `abd` and `acd`), nested ones too. A word without such braces, or one
-/// that would give more than [`MAX_BRACE_WORDS`], comes back alone.
-fn expand_braces(word: &str) -> Vec<String> {
+/// `abd` and `acd`), nested ones too. A word without such braces comes back
+/// alone; `None` for one that would give more than [`MAX_BRACE_WORDS`].
+fn expand_braces(word: &str) -> Option<Vec<String>> {
     let mut done = Vec::new();
     let mut open = vec![word.to_owned()];
     while let Some(next) = open.pop() {
@@ -1939,10 +1962,10 @@ fn expand_braces(word: &str) -> Vec<String> {
             None => done.push(next),
         }
         if open.len() + done.len() > MAX_BRACE_WORDS {
-            return vec![word.to_owned()];
+            return None;
         }
     }
-    done
+    Some(done)
 }
 
 /// The first braces of a word that hold a comma at their own depth: what

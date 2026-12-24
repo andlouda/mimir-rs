@@ -61,8 +61,10 @@ pub const RULES: [&str; 26] = [
     "mimir_unreachable",
     "mimir_late",
     "mimir_unreadable",
-    // The tiny rule of the scripts on a host cannot decide a call (a
-    // variable, a substitution, too long), and whoever listens at the
+    // Braces with more words than are looked at, in the core as in the
+    // scripts on a host ([`command::Pattern::ManyBraces`]). And: the tiny
+    // rule of the scripts cannot decide a call (a variable, a
+    // substitution, too long), and whoever listens at the
     // socket said "none": that does not lift the question.
     "undecided",
     "check_failed",
@@ -305,16 +307,12 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
     {
         return Verdict::deny("ssh_files");
     }
-    // A wildcard behind a dot that can stand for `.ssh` without naming it:
-    // asked about, as in a command.
-    if call
-        .fields
+    // What can stand for one without naming it is asked about, as in a
+    // command.
+    call.fields
         .iter()
-        .any(|(_, value)| command::path_has_hidden_glob(value))
-    {
-        return Verdict::ask(command::Pattern::HiddenGlob.word());
-    }
-    Verdict::NONE
+        .find_map(|(_, value)| command::path_question(value))
+        .map_or(Verdict::NONE, |pattern| Verdict::ask(pattern.word()))
 }
 
 /// The reason Claude is given, in fixed words with the rule.

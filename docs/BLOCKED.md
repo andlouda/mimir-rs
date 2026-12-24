@@ -28,6 +28,8 @@ Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.
 - **Grenze:** Liegt `XDG_RUNTIME_DIR` woanders als `/run/user/<uid>`, findet der Prüfer ohne die Variable kein Mimir; sein eigenes Urteil bleibt. Die Variable zu übernehmen gäbe sie dem Agenten in die Hand.
 - **Geänderte Tests** (`crates/mimir-hook/tests/check.rs`): `without_the_socket_of_a_pane_nothing_is_decided` heißt jetzt `…_the_rules_hold_all_the_same` und verlangt das Gegenteil; `with_mimir_away_…_an_ssh_file_too` verlangt für die SSH-Datei jetzt `deny` statt `ask`. `tests/instance.rs` erlaubt den Namen `mimir-rs` in `mimir-judge/src/names.rs` statt in `mimir-hook/src/main.rs`.
 
+**Q2, zu viele Klammern:** Über 64 Wörter wird jedes Stück zwischen Klammern und Kommas für sich angesehen (steht dort ein geschützter Name ganz, wird abgelehnt), und sonst wird jedes Mal gefragt (Regel `undecided`, wie in den Skripten). Ein Name, der sich erst aus zwei Klammern zusammensetzt (`.s{sh,x}`), wird also gefragt, nicht abgelehnt: Um ihn zu finden, müsste Mimir alles ausschreiben.
+
 ## Fünfte Prüfung, Kern (P8 bis P13): Entscheidungen beim Bau (23. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-5.md`. SPEC: "Wie Mimir Programme startet", "Seite 'Bekannte Hosts' und ein geänderter Host-Schlüssel", "Siegel über Einträge, die Rechte geben oder etwas verbergen", "Zweiter Zeuge: die Tresor-Marke".
@@ -121,7 +123,7 @@ Selbst entschieden (nach "Sicherheit und Stabilität zuerst"):
 
 - Das Skript, das den Prüfer eines Hosts sucht (`HOOK_CHECKER` in `ssh.rs`), läuft mit der Umgebung der Anmeldung. Hat ein Host `JSON::PP` nur über `PERL5LIB` oder einen Interpreter, der `LD_LIBRARY_PATH` braucht, wird das Prüfen angeboten, und jeder Aufruf fragt (`checker_failed`). Sicher, aber verwirrend; das Skript sollte denselben `env -i` benutzen.
 - Ein Glob, der für `.mimir-rs` stehen kann, ohne es zu nennen (`mv ~/.m* ~/x`), läuft ohne Frage; `~/.*` fragt schon.
-- Mehr als 64 Wörter aus geschweiften Klammern liest der Kern wie bisher unausgeschrieben; nur die Skripte fragen dann.
+- Mehr als 64 Wörter aus geschweiften Klammern liest der Kern wie bisher unausgeschrieben; nur die Skripte fragen dann. (Behoben mit Q2 der sechsten Prüfung, oben.)
 
 ## Fünfte Prüfung, P1 und P3: Was am Prompt ohne Frage hineingeht (23. Dezember 2026, Nacht)
 
