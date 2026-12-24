@@ -106,6 +106,9 @@ lock="$(sum_of "$ROOT/Cargo.lock")"
 compiler="$(/usr/bin/env -i "${made_up[@]}" "$CARGO_PLACE/bin/rustc" -vV 2>/dev/null || true)"
 rustc_release="$(sed -n '1p' <<<"$compiler")"
 rustc_host="$(sed -n 's/^host: //p' <<<"$compiler")"
+if [ -z "$rustc_release" ] || [ -z "$rustc_host" ]; then
+  echo "ci/build-release.sh: the compiler did not say which it is; the stamp says 'unknown' for it" >&2
+fi
 # What a check on this machine cannot have proven: the login shells of
 # ci/test-programs.txt (class `extra`) that are not installed here. A check
 # counts as whole without them; the stamp says so beside the programs.
