@@ -643,6 +643,8 @@ const LINE_CHANGED: &str = "The line at the cursor changed while the user was as
      the user confirmed is not what would run. Nothing was sent; ask again.";
 const NOT_AT_PROMPT: &str = "The shell of this pane does not wait at its prompt, or Mimir cannot \
      tell; write the text with write_text and send Enter with send_enter instead.";
+const PROMPT_GONE: &str = "The shell of this pane no longer waits at its prompt for this, or Mimir \
+     cannot tell any more. Nothing was sent; call again, and the user is asked.";
 
 /// What the user answers to a question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4689,6 +4691,18 @@ impl Gate {
             | Tool::SetWidth { .. }
             | Tool::MovePane { .. } => Expected::Done,
         };
+        // Text or a key of level 3 that nobody was asked about goes in on a
+        // proof, and since the proof was made the log was written (which
+        // may wait for another Mimir) and the pane looked up: a program
+        // that started in the pane meanwhile, an agent's dialog for one,
+        // would get the key or the paste. The proof is made once more, as
+        // `still_as_asked` does after a question, right before the window
+        // is told (finding L1 of the audit of 24 December 2026).
+        if let Some(way) = unasked {
+            if self.unasked(&tool).await != Some(way) {
+                return Err(fixed(RefusalCode::Invalid, PROMPT_GONE));
+            }
+        }
         // What the window says it changed is held against the call as the
         // window got it.
         let asked = matches!(expected, Expected::Done).then(|| tool.clone());
