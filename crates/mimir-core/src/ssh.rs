@@ -4903,12 +4903,20 @@ mod tests {
     }
 
     /// Finding R34 of the seventh review: the line reaches the program as it
-    /// was meant through every login shell this machine has. fish took one
-    /// of two backslashes away, and a word that ends with one took the quote
+    /// was meant through every login shell. fish took one of two
+    /// backslashes away, and a word that ends with one took the quote
     /// behind it along.
     ///
-    /// Fails on a machine with fish or tcsh where `quoted` leaves a
-    /// backslash or a `!` inside the quotes.
+    /// The shells are the ones of `ci/test-programs.txt`, found by its
+    /// rule; one that is missing is a skip that is counted, and a failure
+    /// where every test must run (finding TQ-7: before, a shell that was
+    /// not installed was passed over in silence, and neither the
+    /// development machine nor CI had fish, zsh, csh or tcsh, so the rule
+    /// had only ever met `sh`, `dash` and `bash`).
+    ///
+    /// Fails for fish where `quoted` leaves a backslash inside the quotes,
+    /// and for csh and tcsh where it leaves a `!` inside them (take `'\\'`
+    /// or `'!'` out of the `matches!` in `quoted`).
     #[test]
     fn every_login_shell_hands_a_word_on_as_it_is() {
         let words = [
@@ -4923,22 +4931,39 @@ mod tests {
         ];
         let line = remote_command("printf \"[%s]\" \"$@\"", &words).unwrap();
         let expected: String = words.iter().map(|word| format!("[{word}]")).collect();
-        let mut tried = 0;
-        for shell in [
-            "sh", "dash", "bash", "zsh", "ksh", "mksh", "fish", "tcsh", "csh",
-        ] {
-            let started = std::process::Command::new(shell)
+        // The shell every machine has, and then the others with the words
+        // that stand before `-c`.
+        let no_words: &[&str] = &[];
+        let mut shells: Vec<(String, &[&str])> = vec![("/bin/sh".to_owned(), no_words)];
+        let others: [(&str, &[&str]); 9] = [
+            ("dash", &[]),
+            ("bash", &[]),
+            ("busybox", &["sh"]),
+            ("zsh", &[]),
+            ("ksh", &[]),
+            ("mksh", &[]),
+            ("fish", &[]),
+            ("tcsh", &[]),
+            ("csh", &[]),
+        ];
+        for (program, before) in others {
+            if let Some(path) = mimir_testkit::programs::need(program) {
+                shells.push((path.to_string_lossy().into_owned(), before));
+            }
+        }
+        for (shell, before) in shells {
+            let output = std::process::Command::new(&shell)
+                .args(before)
                 .args(["-c", &line])
                 .env("HOME", "/nonexistent")
-                .output();
-            let Ok(output) = started else {
-                eprintln!("skipped: no {shell} here");
-                continue;
-            };
-            tried += 1;
-            assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{shell}");
+                .output()
+                .unwrap_or_else(|error| panic!("{shell}: {error}"));
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "{shell} {before:?}"
+            );
         }
-        assert!(tried >= 1);
     }
 
     #[test]
