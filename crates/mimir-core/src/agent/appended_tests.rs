@@ -172,7 +172,10 @@ async fn a_join_that_added_less_than_the_file_grew_by_is_read_whole() {
     const WHOLE: u64 = 4 << 20;
     let bounds = (WHOLE, 2 << 20, 512 << 10);
     // A long result whose end is the same both times it is written.
-    let same_end = vec![b'r'; 2 * OVERLAP_BYTES];
+    // (Lines unlike one another, so that the place is found exactly
+    // once in what is read: the later one.)
+    let same_end = lines(900_000, 900_080);
+    assert!(same_end.len() >= 2 * OVERLAP_BYTES);
     let mut first = lines(0, 100);
     first.extend(&same_end);
     let host = Grows {
