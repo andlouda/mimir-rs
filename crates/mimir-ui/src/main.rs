@@ -38,6 +38,7 @@ use mimir_ui::places::{listen_for_hooks, listen_for_logins, KeptIn, Paths, Runni
 use mimir_ui::session_list::{self, Hosts, KeepAt, TakeOver};
 use mimir_ui::settings_entries::{self, SettingsEntries};
 use mimir_ui::settings_page::SettingsInfo;
+use mimir_ui::started_with::{self, StartEnvironment, StartedWith, VaultShut};
 use mimir_ui::startup::{
     self, choose_render_path, parse_arguments, tmux_socket, Command, Graphics, Persistence,
     RenderPath, Settings,
@@ -72,6 +73,11 @@ const VULKAN_DRIVERS: &str = "VK_ICD_FILENAMES";
 const EXIT_USAGE: u8 = 2;
 
 fn main() -> ExitCode {
+    // What this process was started with, as the kernel keeps it
+    // (`docs/SPEC.md`, "Womit dieser Lauf gestartet wurde"). Read before
+    // the next line: a process that is not dumpable cannot read its own
+    // `/proc/self/environ` any more. Nothing is done with it here.
+    let at_start = StartEnvironment::read_now();
     // Before anything else, in every mode of the program (`docs/SPEC.md`,
     // "Mimirs eigener Speicher"): no other process of the user reads this
     // one's memory, and it leaves no core file.
@@ -135,6 +141,26 @@ fn main() -> ExitCode {
     let mut notices: Vec<String> = Vec::new();
     if !hardened.is_whole() {
         notices.push(t!("notice.not_hardened").into_owned());
+    }
+    // What Mimir changes about environments because of how it was started:
+    // the programs it starts inherit no `LD_PRELOAD`, `LD_AUDIT` and
+    // `LD_LIBRARY_PATH`, and its own window loads no implicit Vulkan layer
+    // and none the environment asks for. Here, because no other thread
+    // runs yet and nothing has been started.
+    let start_plan = started_with::plan(|name| {
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    });
+    for (name, value) in &start_plan.own {
+        match value {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        }
+    }
+    // A run that was started with code loaded into it, or that cannot tell,
+    // does not open the vault, and says so for as long as it runs.
+    let vault_shut = at_start.vault_shut();
+    if let Some(shut) = &vault_shut {
+        notices.push(shut.notice());
     }
     // Every place this run keeps something, worked out once: the settings,
     // the window, the core, the logs and the sockets get theirs from here,
@@ -249,6 +275,10 @@ fn main() -> ExitCode {
     // this run, and no password helper is served (`docs/SPEC.md`, "Tresor
     // ohne Schutz des Speichers").
     core_options.memory = hardened;
+    core_options.vault_shut_by_start = vault_shut.as_ref().map(VaultShut::for_the_core);
+    // The programs in the panes draw with what the user set, not with what
+    // was set for this window.
+    core_options.environment.extend(start_plan.for_programs);
     // The sockets of shared SSH connections, where the settings page says.
     core_options.ssh = paths.ssh_sockets.clone().map(SshClient::for_user);
     // What the core keeps lives with the data of the user's programs, and
@@ -708,6 +738,7 @@ fn main() -> ExitCode {
             instance: instance::current().name().map(str::to_owned),
             production,
             installation: Layout::of(variable).map(WhereToLook::of_this_process),
+            started_with: StartedWith::gather(&at_start, this_program(), arguments_given()),
         },
         text_size: settings.text_size,
         settings_refused,
@@ -1844,6 +1875,24 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             });
         });
     }
+}
+
+/// The file of this program, with the numbers of its owner and of the user
+/// who runs it where both can be read, for the settings page.
+fn this_program() -> Option<(PathBuf, Option<(u32, u32)>)> {
+    let program = std::env::current_exe().ok()?;
+    let owner = std::fs::metadata(&program).ok().map(|file| file.uid());
+    let user = std::fs::metadata("/proc/self").ok().map(|own| own.uid());
+    Some((program, owner.zip(user)))
+}
+
+/// The arguments this run was started with, after the name of the program,
+/// for the settings page.
+fn arguments_given() -> Vec<String> {
+    std::env::args_os()
+        .skip(1)
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// The title of the window: the one of its instance, and in a run a test

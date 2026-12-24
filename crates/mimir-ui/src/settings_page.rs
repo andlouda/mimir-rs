@@ -204,6 +204,11 @@ pub struct SettingsInfo {
     /// Where the installation of this user is written down, and what of
     /// this program to compare it with. The page looks there itself.
     pub installation: Option<WhereToLook>,
+    /// What this run was started with: the program and its owner, the
+    /// arguments, the variables that decide what is loaded and where
+    /// things are kept, and the features of the build
+    /// (`docs/SPEC.md`, "Womit dieser Lauf gestartet wurde").
+    pub started_with: crate::started_with::StartedWith,
 }
 
 /// What Mimir holds in the system's keyring, as the core said it
@@ -1116,6 +1121,27 @@ impl SettingsPage {
         children
     }
 
+    /// The section "What this run was started with"
+    /// ([`crate::started_with::rows`]): a name and what stands beside it,
+    /// row by row. What the user should see stands out; what is not there
+    /// steps back.
+    fn started_with(&self) -> Vec<Div> {
+        use crate::started_with::Standing;
+        let title = page::section(t!("settings.started_with").into_owned())
+            .debug_selector(|| "settings-started-with".into());
+        let rows = crate::started_with::rows(&self.info.started_with);
+        let rows = rows.into_iter().enumerate().map(|(index, row)| {
+            let colour = match row.standing {
+                Standing::Plain => TEXT,
+                Standing::Absent => TEXT_FAINT,
+                Standing::Warning => crate::theme::WAITING,
+            };
+            value_row(row.name, row.value, colour)
+                .debug_selector(move || format!("settings-started-{index}"))
+        });
+        std::iter::once(title).chain(rows).collect()
+    }
+
     /// The section about desktop notices: when one is shown, what it says,
     /// where it goes and what is never in it. Read only: it describes what
     /// [`crate::desktop_notice`] does.
@@ -1426,6 +1452,7 @@ impl Render for SettingsPage {
             .children(self.instance(window, cx))
             .children(self.installed_program())
             .children(self.places())
+            .children(self.started_with())
             .children(Self::desktop_notices());
         if !wide {
             // No room for the rail: the notes are the last blocks of the

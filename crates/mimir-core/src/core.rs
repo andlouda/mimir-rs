@@ -183,6 +183,15 @@ pub struct CoreOptions {
     /// says "not hardened" here, and never depends on how the process that
     /// runs it stands.
     pub memory: Hardened,
+    /// Why the vault stays shut in this run because of how the process was
+    /// started (`docs/SPEC.md`, "Womit dieser Lauf gestartet wurde"): it
+    /// was started with a variable that loads code into it (`LD_PRELOAD`,
+    /// `LD_AUDIT`), or that could not be found out. The sentence is the
+    /// core's refusal. Unlike an unprotected memory there is no "open
+    /// anyway": the vault is not opened, not set up and gets no new master
+    /// password until Mimir is started without it. `None`, the default,
+    /// where nothing of the kind is known; the program says what it read.
+    pub vault_shut_by_start: Option<String>,
 }
 
 impl fmt::Debug for CoreOptions {
@@ -215,6 +224,7 @@ impl fmt::Debug for CoreOptions {
             .field("keyring", &self.keyring.is_some())
             .field("screen_lock_bus", &self.screen_lock_bus)
             .field("memory", &self.memory)
+            .field("vault_shut_by_start", &self.vault_shut_by_start)
             .finish()
     }
 }
@@ -272,6 +282,7 @@ impl Default for CoreOptions {
             keyring: None,
             screen_lock_bus: None,
             memory: Hardened::WHOLE,
+            vault_shut_by_start: None,
         }
     }
 }
@@ -890,6 +901,7 @@ impl Core {
         // "Tresor ohne Schutz des Speichers"): the helper's listener is
         // dropped, and `ssh` asks in the pane as for any other profile.
         let memory = options.memory;
+        let shut_by_start = options.vault_shut_by_start.take();
         let askpass = options.askpass.take().filter(|_| memory.is_whole());
         let askpass = askpass.map(|listener| {
             Arc::new(crate::askpass::start(
@@ -960,7 +972,7 @@ impl Core {
             suspend_watched,
             screen_lock_watched: false,
             screen_lock_asked,
-            memory: MemoryGuard::new(memory),
+            memory: MemoryGuard::new(memory, shut_by_start),
         };
         tokio::spawn(run(state, receiver, screen_lock));
         let core = Self {
@@ -1538,13 +1550,18 @@ struct State {
 struct MemoryGuard {
     hardened: Hardened,
     open_anyway: Arc<std::sync::atomic::AtomicBool>,
+    /// Why the way the process was started shuts the vault for this run
+    /// ([`CoreOptions::vault_shut_by_start`]). No choice of the user lifts
+    /// it.
+    shut_by_start: Option<Arc<str>>,
 }
 
 impl MemoryGuard {
-    fn new(hardened: Hardened) -> Self {
+    fn new(hardened: Hardened, shut_by_start: Option<String>) -> Self {
         Self {
             hardened,
             open_anyway: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            shut_by_start: shut_by_start.map(Arc::from),
         }
     }
 
@@ -1563,6 +1580,11 @@ impl MemoryGuard {
     /// before any key is made from what was typed, so that nothing of the
     /// vault is ever in an unprotected memory without that choice.
     fn lets_open(&self) -> Result<(), Response> {
+        // How the process was started comes first, and "open anyway" does
+        // not lift it: code of somebody else's choice may be in here.
+        if let Some(reason) = &self.shut_by_start {
+            return Err(error(ErrorCode::Unavailable, reason.to_string()));
+        }
         if self.view().may_open() {
             Ok(())
         } else {
@@ -1578,6 +1600,11 @@ impl MemoryGuard {
     /// the log of hooks first, and without that entry it does not hold.
     /// Refused where the memory is protected: there is nothing to choose.
     fn open_anyway(&self, log: Option<&AuditLog>) -> Result<(), Response> {
+        // Nothing to choose where the start shuts the vault: the choice
+        // would be logged and change nothing.
+        if let Some(reason) = &self.shut_by_start {
+            return Err(error(ErrorCode::Unavailable, reason.to_string()));
+        }
         if self.hardened.is_whole() {
             return Err(error(
                 ErrorCode::Invalid,

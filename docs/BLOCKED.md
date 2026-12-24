@@ -2817,3 +2817,23 @@ Offen:
 
 - `cargo test --workspace` ohne Feature läuft weiter durch, prüft aber weniger (die Dateien hinter dem Feature sind dann leer). Wer von Hand prüft, nimmt `ci/check.sh`.
 - Dass ohne das Feature nichts als toter Code gemeldet wird (Clippy `--lib --bins`), ist gelesen, nicht übersetzt: jede Funktion, die `shown.rs` und `test_interface.rs` rufen, hat einen zweiten Aufrufer oder ist öffentlich.
+
+### Womit dieser Lauf gestartet wurde (T5)
+
+Entscheidungen beim Bau:
+
+1. **Gelesen wird `/proc/self/environ` vor `harden`**, in der allerersten Zeile von `main`. Ausprobiert (ein Python-Einzeiler mit `prctl(PR_SET_DUMPABLE, 0)`, kein Programm des Projekts): Danach gehört die Datei root, und der Prozess kann sie selbst nicht mehr öffnen. Die Regel "`harden` vor allem anderen" bekommt damit eine Zeile davor, die nur eine Datei des eigenen Prozesses liest.
+2. **Kein "Trotzdem öffnen" bei `LD_PRELOAD`/`LD_AUDIT`.** Beim ungeschützten Speicher darf der Nutzer wählen, weil dort nur ein Risiko von außen entsteht. Hier kann der fremde Code schon im Prozess sein; eine Wahl im Fenster wäre eine Wahl, die dieser Code mitliest oder selbst trifft. Der Weg heraus ist, Mimir ohne die Variable zu starten.
+3. **Unlesbare Start-Umgebung sperrt den Tresor** (im Fehlerfall sperren). Auf einem Rechner ohne `/proc` oder in einer Sandbox, die `/proc/self/environ` verbirgt, öffnet der Tresor damit nie. Offen, ob das jemanden trifft; wenn ja, braucht es eine Entscheidung des Eigentümers, nicht einen stillen Rückfall auf `std::env`.
+4. **`LD_LIBRARY_PATH` schließt den Tresor nicht**, wird aber nicht vererbt und fällt auf der Seite auf: Die Variable lädt keinen Code von selbst, und Wrapper (AppImage, Nix) setzen sie zu Recht.
+5. **Die drei `LD_*`-Variablen erben auch die Shells der Panes nicht** ("so weit sinnvoll" aus der Aufgabe, entschieden als: alle Kinder). Eine Unterscheidung zwischen Mimirs Helfern und der Shell des Nutzers gäbe es nur mit einer zweiten Umgebung im Kern (`host.rs`, `tmux.rs`, `ssh.rs`), und ein Pane, in dem der Nutzer `ssh` tippt, wäre dann wieder mit `LD_PRELOAD` unterwegs. Preis: Wer eine der Variablen in seiner Shell will, setzt sie in deren Startdateien.
+6. **Vulkan:** `VK_LOADER_LAYERS_DISABLE=~implicit~` nur für Mimir selbst, die Panes bekommen den Wert des Nutzers zurück. Name und die Werte `~implicit~`, `~all~` sind im Loader dieses Rechners nachgesehen (`strings /usr/lib/aarch64-linux-gnu/libvulkan.so.1`, Paket 1.3.239.0-1); unter `/usr/share/doc` steht dazu nichts. **Nicht nachgesehen:** ob `VK_LOADER_LAYERS_ENABLE` ein `DISABLE` übersteuert (deshalb wird es für das Fenster entfernt) und ob der Loader `VK_IMPLICIT_LAYER_PATH`/`VK_ADD_IMPLICIT_LAYER_PATH` in dieser Version kennt (entfernt werden sie so oder so). Ein Loader vor 1.3.234 kennt `VK_LOADER_LAYERS_DISABLE` nicht und lädt implizite Layer weiter; Mimir merkt das nicht.
+7. **Die Ablehnung im Kern ist `unavailable` mit einem englischen Satz**, kein neuer Fehlercode: Ein neuer Code hätte `mimir-proto`, `refusal.rs` und die Seite Tresor geändert, die anderen Schreibern gehören. Folge: Die Seite Tresor zeigt beim Versuch den Satz des Kerns auf Englisch; übersetzt steht der Grund in der Meldung beim Start und auf der Einstellungsseite.
+
+Offen:
+
+- **Die Meldung beim Start ist nicht stehend.** Das Fenster hat einen Platz für Meldungen; eine spätere ersetzt sie. Dauerhaft steht der Grund auf der Einstellungsseite (Zeile "Tresor" im neuen Abschnitt). Die Seite Tresor sollte denselben Satz zeigen und das Feld für das Master-Passwort weglassen, wie bei `memory_shut`; das ist eine Änderung an `vault_page.rs` und `VaultLocking` (eigener Befund).
+- **Frage an den Eigentümer:** Soll Mimir eine Installation anbieten, die root gehört (`sudo` einmal, außerhalb von Mimir)? `docs/INSTALL.md` sagt bisher mit Absicht nein. Ohne sie bleibt "jedes Programm des Kontos kann die Programmdatei ersetzen" offen; die Einstellungsseite sagt es jetzt.
+- Vulkan-Treiber (`icd.d`) unter dem Home-Verzeichnis, GL-, Schrift- und Eingabemodule: nicht eingeengt, in SPEC als Grenze genannt.
+- Die Seite selbst (der neue Abschnitt in `settings_page.rs`) hat keinen Test im Fenster; geprüft sind die Zeilen als Daten (`tests/started_with.rs`). Angesehen im gebauten Programm, schmal und breit, hat sie noch niemand.
+- `mimir mcp`, der Passwort-Helfer und `install-files` lesen die Start-Umgebung, tun aber nichts damit: Sie öffnen keinen Tresor.

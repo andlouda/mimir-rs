@@ -94,7 +94,7 @@ Die Vorgaben gelten, wenn die XDG-Variable fehlt oder keinen absoluten Pfad nenn
 
 ## Was es mit Absicht nicht gibt
 
-- keine Installation für alle Nutzer, kein root, kein `sudo`
+- keine Installation für alle Nutzer, kein root, kein `sudo`. Die Grenze davon, ehrlich gesagt (Prüfung vom 25. Dezember 2026, T5): Eine Programmdatei in deinem Home-Verzeichnis kann jedes Programm deines Kontos ersetzen, und `--verify` merkt nur, was sich seit der Installation geändert hat, wenn du es aufrufst. Die Einstellungsseite zeigt unter "Womit dieser Lauf gestartet wurde", wem die laufende Programmdatei gehört. Eine Installation, die root gehört, schließt diesen Weg (nicht aber `LD_PRELOAD` und Ähnliches, siehe dort); Mimir bietet sie nicht an
 - keinen Autostart und keinen Dienst
 - kein Herunterladen: Das Skript nimmt nur, was auf diesem Rechner geprüft und gebaut wurde
 - keine Änderung an `PATH`, an der Shell oder an den Einstellungen von Claude Code

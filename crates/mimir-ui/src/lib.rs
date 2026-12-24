@@ -37,6 +37,7 @@ pub mod shortcuts;
 pub mod sidebar;
 pub mod split;
 pub mod ssh_page;
+pub mod started_with;
 pub mod startup;
 pub mod tags;
 pub mod terminal;
