@@ -110,10 +110,7 @@ fn manual_against_a_real_throwaway_keyring() {
     assert_eq!(keyring.delete(NAME), Ok(true));
     assert_eq!(keyring.delete(OTHER_NAME), Ok(true));
     assert_eq!(keyring.delete(NAME), Ok(false));
-    assert_eq!(
-        keyring.get(NAME).map(|found| found.is_some()),
-        Ok(false)
-    );
+    assert_eq!(keyring.get(NAME).map(|found| found.is_some()), Ok(false));
     assert_eq!(keyring.kept(), Ok(Vec::new()));
     println!("manual keyring test: {rounds} read sessions, all opened");
 }

@@ -566,10 +566,7 @@ async fn a_keyring_that_does_not_answer_is_slow_and_never_piles_threads_up() {
         .collect();
     // All of them are under way before the first one's bound is over.
     while keyring.under_way() < MOST_AT_ONCE {
-        assert!(
-            began.elapsed() < AT_ONCE,
-            "they never started"
-        );
+        assert!(began.elapsed() < AT_ONCE, "they never started");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let asked = Instant::now();
@@ -648,7 +645,10 @@ async fn a_list_never_starts_the_service_of_the_keyring() {
     let program = place.path().join("not-a-keyring");
     std::fs::write(
         &program,
-        format!("#!/bin/sh\necho started >> '{}'\nexit 1\n", started.display()),
+        format!(
+            "#!/bin/sh\necho started >> '{}'\nexit 1\n",
+            started.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -661,7 +661,10 @@ async fn a_list_never_starts_the_service_of_the_keyring() {
     assert_eq!(entries(&keyring).await, Err(KeyringError::Missing));
     assert!(available(&keyring).await);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!started.exists(), "a list started the service of the keyring");
+    assert!(
+        !started.exists(),
+        "a list started the service of the keyring"
+    );
 
     // The connect of a profile that names the keyring may start it.
     let names = {
@@ -828,7 +831,10 @@ async fn a_question_that_got_no_turn_does_not_make_the_keyring_go_away() {
     tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(keyring.lists_under_way(), 1, "the list is still under way");
     let began = Instant::now();
-    assert!(available(&keyring).await, "a refused turn was taken for a no");
+    assert!(
+        available(&keyring).await,
+        "a refused turn was taken for a no"
+    );
     assert!(began.elapsed() < AT_ONCE);
     assert_eq!(hanging.await.unwrap(), Err(KeyringError::Slow));
 }
