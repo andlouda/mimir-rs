@@ -246,13 +246,15 @@ pub const OWN_SECRETS: [&str; 7] = [
     crate::seal::STRICT_NAME,
     crate::record_seal::RECORD_KEY,
     crate::record::ISOLATION_MARKS,
-    crate::isolated_panes::RECORDS_NAME,
+    crate::isolated_panes::HEAD_NAME,
     crate::isolated_panes::KEY_NAME,
 ];
 
-/// Whether this is one of [`OWN_SECRETS`].
+/// Whether this is one of [`OWN_SECRETS`], or a piece of the marks of the
+/// sessions that ran isolated, whose names are many and of one form
+/// (`crate::isolated_panes::marks::is_chunk_name`).
 pub fn is_own(id: &SecretId) -> bool {
-    OWN_SECRETS.contains(&id.as_str())
+    OWN_SECRETS.contains(&id.as_str()) || crate::isolated_panes::marks::is_chunk_name(id.as_str())
 }
 
 /// The directory of entries of a vault that got a new key: this, and 16
