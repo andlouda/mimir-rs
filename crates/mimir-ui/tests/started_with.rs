@@ -337,3 +337,21 @@ fn a_value_is_shown_on_one_line_and_cut_where_it_is_too_long() {
     assert!(shown.len() > MAX_SHOWN_CHARS, "the cut is said: {shown}");
     assert_eq!(shown_value(&"y".repeat(MAX_SHOWN_CHARS)), "y".repeat(MAX_SHOWN_CHARS));
 }
+
+/// Finding NT-L3 of the review of 25 December 2026: the variables of the
+/// dynamic linker were taken away from every pane without a word at the
+/// start. The notice that names them says so, in both languages.
+///
+/// Fails if the sentence leaves `notice.vault_shut_code_loaded`.
+#[test]
+fn the_notice_of_a_start_with_loaded_code_says_that_the_panes_do_not_inherit_it() {
+    for (locale, word) in [("de", "erben"), ("en", "inherit")] {
+        let text = mimir_ui::text("notice.vault_shut_code_loaded", locale);
+        assert!(text.contains("%{variables}"), "{locale}");
+        assert!(text.contains(word), "{locale}: {text}");
+        assert!(text.contains("environment.d"), "{locale}: where it comes from");
+    }
+    rust_i18n::set_locale("en");
+    let said = VaultShut::CodeLoaded(vec!["LD_LIBRARY_PATH"]).notice();
+    assert!(said.contains("LD_LIBRARY_PATH") && !said.contains("%{"), "{said}");
+}
