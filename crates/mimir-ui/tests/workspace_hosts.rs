@@ -781,6 +781,7 @@ fn a_host_key_that_changed_is_said_with_the_fingerprint_and_nothing_to_accept_it
     let failure = ConnectFailure::HostKeyChanged {
         fingerprint: HostKeyFingerprint::parse(fingerprint),
         told_by: mimir_proto::ssh::KeyToldBy::Handed,
+        hop: None,
     };
     not_reached(
         &mut setup,
@@ -842,6 +843,7 @@ fn a_changed_host_key_leads_to_its_old_entry_and_on_to_a_new_connection(cx: &mut
         ConnectFailure::HostKeyChanged {
             fingerprint: Some(sent.clone()),
             told_by: mimir_proto::ssh::KeyToldBy::Handed,
+            hop: None,
         },
     );
     *setup.core.changed_key.borrow_mut() = Some(changed(vec![entry]));
@@ -927,6 +929,7 @@ fn only_a_changed_key_with_its_fingerprint_leads_to_the_old_entry(cx: &mut TestA
         ConnectFailure::HostKeyChanged {
             fingerprint: None,
             told_by: mimir_proto::ssh::KeyToldBy::Terminal,
+            hop: None,
         },
     );
     assert!(painted(&mut setup, "pane-unreached-3"));
@@ -979,6 +982,7 @@ fn the_words_about_a_failed_connection_take_at_most_half_of_a_small_pane(cx: &mu
             "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s",
         ),
         told_by: mimir_proto::ssh::KeyToldBy::Terminal,
+        hop: None,
     };
     not_reached(&mut setup, b"Host key verification failed.\r\n", failure);
     setup.cx.simulate_resize(gpui::size(px(500.), px(320.)));
@@ -1298,6 +1302,14 @@ fn installing_asks_the_core_to_install_tmux_for_that_pane_once(cx: &mut TestAppC
     let mut setup = open_two(cx);
     build_box_without_tmux(&mut setup, Some(apt_offer()));
 
+    // Finding R30 of the seventh review: the offer comes by itself, and a
+    // press that was on its way installs nothing. Fails where
+    // `accept_tmux_offer` does not ask how long the offer has stood.
+    setup.cx.update(|window, _| window.activate_window());
+    setup.cx.run_until_parked();
+    press(&mut setup, "tmux-offer-install");
+    assert_eq!(setup.core.take(), []);
+    let_the_question_be_read(&mut setup);
     press(&mut setup, "tmux-offer-install");
 
     assert_eq!(
@@ -2209,11 +2221,13 @@ fn the_window_tells_the_gate_which_profiles_there_are_by_id_and_name(cx: &mut Te
                 profile: build_box().id,
                 name: "Build box".to_owned(),
                 purpose: None,
+                hops: 0,
             },
             ProfileInfo {
                 profile: staging().id,
                 name: "deploy@staging.example.org".to_owned(),
                 purpose: None,
+                hops: 0,
             },
         ]))
     );
@@ -3716,11 +3730,13 @@ fn the_window_tells_the_gate_what_each_profile_is_for(cx: &mut TestAppContext) {
                 profile: build_box().id,
                 name: "Build box".to_owned(),
                 purpose: Some(mimir_proto::ssh::SshPurpose::Server),
+                hops: 0,
             },
             ProfileInfo {
                 profile: staging().id,
                 name: "deploy@staging.example.org".to_owned(),
                 purpose: Some(mimir_proto::ssh::SshPurpose::AgentHost),
+                hops: 0,
             },
         ]))
     );

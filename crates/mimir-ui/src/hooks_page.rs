@@ -2119,6 +2119,10 @@ pub fn state_text(loaded: &Loaded) -> (&'static str, String) {
             MISSING_MARK,
             format!("{text}; {}", t!("hooks.state_foreign")),
         ),
+        Some(ReadOnly::OpenToOthers(place)) => (
+            MISSING_MARK,
+            format!("{text}; {}", crate::open_place::state(place, false)),
+        ),
         None => (mark, text),
     }
 }
@@ -2204,6 +2208,9 @@ pub fn outcome_text(outcome: &Outcome) -> String {
         Outcome::Edit(error) => edit_error_text(*error),
         Outcome::Save(error) => match error {
             SaveError::Invalid(_) => t!("hooks.error_invalid").into_owned(),
+            SaveError::ReadOnly(ReadOnly::OpenToOthers(place)) => {
+                crate::open_place::save_error(*place)
+            }
             SaveError::ReadOnly(_) => t!("hooks.error_read_only").into_owned(),
             SaveError::FileInvalid(_) => t!("hooks.error_file_invalid").into_owned(),
             SaveError::Changed => t!("hooks.error_changed").into_owned(),

@@ -21,7 +21,7 @@
 //!   fingerprints of the old keys are computed from the files, that of the
 //!   new one from the key `ssh` handed over ([`crate::handed_key`]). Where
 //!   it handed over none, the words on the terminal are marked as such, and
-//!   behind a jump host they do not count for the target. Either way the
+//!   behind a jump host they do not count for what comes after it. Either way the
 //!   user reads it at the host itself and types its end.
 //! - **Mimir's file is Mimir's.** The vault keeps a digest of it under a
 //!   seal ([`check_of`]; finding P8). A write of Mimir's seals the new
@@ -48,15 +48,15 @@ use crate::ssh::SshClient;
 /// A host and its port, as a profile names them.
 pub(crate) type Place = (String, u16);
 
-/// The hosts whose keys `ssh` checks for a profile: the host itself and its
-/// jump host.
+/// The hosts whose keys `ssh` checks for a profile: the host itself and
+/// every one of its jump hosts.
 pub(crate) fn places_of(profile: &SshProfile) -> Vec<Place> {
-    let jump = profile
-        .jump
-        .as_ref()
+    let jumps = profile
+        .jumps
+        .iter()
         .map(|jump| (jump.host.clone(), jump.port));
     std::iter::once((profile.host.clone(), profile.port))
-        .chain(jump)
+        .chain(jumps)
         .collect()
 }
 
@@ -199,7 +199,7 @@ fn refused(code: ErrorCode, message: &str) -> Response {
 }
 
 /// Whether `name` is one `ssh` looks up when it connects a pane with these
-/// places: its host or its jump host. A name that cannot be found out is
+/// places: its host or one of its jump hosts. A name that cannot be found out is
 /// none.
 fn of_the_pane(client: &SshClient, places: &[Place], name: &str) -> bool {
     places.iter().any(|(host, port)| {

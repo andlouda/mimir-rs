@@ -10,8 +10,13 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 pub mod control;
+pub mod copies;
 pub mod hidden;
+pub mod open_place;
 pub mod ssh;
+
+pub use copies::{CopyLeftBehind, CopyToAdjust};
+pub use open_place::{OpenPart, OpenPlace, OpenWhy};
 
 /// Names a pane for as long as the core runs. Never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -272,12 +277,17 @@ impl Drop for SecretText {
 }
 
 /// Which secret of a profile: that of its own login (a password, or the
-/// passphrase of its key), or that of its jump host.
+/// passphrase of its key), or that of one of its jump hosts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SecretSlot {
     Login,
+    /// That of the jump host with the first place for a secret
+    /// (`ssh::SshJump::slot`): the only one there was before the chains.
     Jump,
+    /// That of the jump host with this place, from 2 on: made with
+    /// [`SecretSlot::of_jump`]. A place, not a position in the chain.
+    Hop(u8),
 }
 
 /// Whether the vault of secrets can be used.
@@ -574,6 +584,13 @@ pub enum ProfileRestriction {
     SealsUnreadable,
     /// The profile carries no valid seal: it waits on the page "AI".
     NotConfirmed,
+    /// Only as the reason of a question in a pane
+    /// (`ssh::UnconfirmedWay::why`), never of a restriction: the profile
+    /// counts, and the local file with the user's shell settings it sends to
+    /// the host is not as it was sealed.
+    ShellSettingsChanged,
+    /// The same: that file was never sealed.
+    ShellSettingsNotSealed,
 }
 
 /// Why the vault was locked.
@@ -1242,6 +1259,9 @@ pub enum HostFileReadOnly {
     Link,
     /// The file belongs to another user.
     Foreign,
+    /// Others can change the file, `~/.claude` or the home: they could take
+    /// Mimir's hooks out again. Which of the three, and how Mimir knows.
+    OpenToOthers(OpenPlace),
 }
 
 /// One of Mimir's recommended entries for a host, and whether it is in
@@ -2263,6 +2283,40 @@ pub enum ErrorCode {
     /// user has not chosen to open the vault all the same
     /// (`Request::OpenVaultUnprotected`): the vault is not opened.
     MemoryUnprotected,
+    /// The settings file of Claude Code on a host was not written: it, or
+    /// `~/.claude`, is a link.
+    HostSettingsLink,
+    /// It, its backup or `~/.claude` is not what it should be, or Mimir does
+    /// not understand it well enough to change only its hooks.
+    HostSettingsNotPlain,
+    /// It or `~/.claude` belongs to another user.
+    HostSettingsForeign,
+    /// Others can change it, `~/.claude` or the home.
+    HostSettingsOpen,
+    /// It changed since it was read.
+    HostSettingsChanged,
+    /// The host lacks a program without which it is not written.
+    HostSettingsTools,
+    /// It could not be written and is as it was.
+    HostSettingsNotWritten,
+    /// The connection ended meanwhile: whether it was written is not known.
+    HostSettingsNotKnown,
+    /// The host has no program that could send what its hooks report.
+    HostNoSender,
+    /// The host has no program that could check for its hooks.
+    HostNoChecker,
+    /// The path of the home on the host cannot stand in a checking hook.
+    HostHomeUnusable,
+    /// The log could not take the entry, so nothing was done.
+    LogNotWritten,
+    /// The file is on the host, and the path the host named for it is none
+    /// Mimir types into a pane.
+    UploadPathRefused,
+    /// A profile was not saved: its host, or a jump host in it, is another
+    /// login than before (host, user or port), and the secret kept for the
+    /// one before could not be removed or asked about (a locked vault).
+    /// Saved, the new host would be given that secret.
+    StoredSecretLeft,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2443,6 +2497,16 @@ pub enum Response {
         known: u32,
         /// How many entries of the file are no profile that can be used.
         skipped: u32,
+        /// Profiles of another instance that were not stored as they are,
+        /// each with what is wrong with it: for the user to adjust in the
+        /// form. Never counted in `skipped`. Empty for an import from the
+        /// earlier Mimir.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        to_adjust: Vec<CopyToAdjust>,
+        /// What did not travel with the copies that were stored, for each
+        /// that left something behind.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left_behind: Vec<CopyLeftBehind>,
     },
     /// The sessions of a profile on its host, sorted.
     SessionsOnHost {

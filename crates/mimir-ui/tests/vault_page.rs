@@ -85,6 +85,7 @@ fn row(profile: &str, name: Option<&str>, slot: SecretSlot) -> KeptRow {
         profile: profile.to_owned(),
         name: name.map(str::to_owned),
         slot,
+        hop: None,
     }
 }
 

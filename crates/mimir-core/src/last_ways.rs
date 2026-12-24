@@ -12,8 +12,9 @@
 //!   answers one: the core asks as it did, and only the window reads what
 //!   this adds ([`mimir_proto::ssh::UnconfirmedWay::last`]).
 //! - **What is noted:** user, host and port of the host and of its jump
-//!   host, and the digest of Mimir's own file of known hosts. All of it
-//!   stands in the profile and that file already; no secret.
+//!   hosts, the digest of Mimir's own file of known hosts, and that of the
+//!   login and of what the user's SSH settings make of the hosts. All of it
+//!   stands in files of the user's already; no secret.
 //! - **When:** as a pane is opened whose way counts, by its seal or by the
 //!   user's yes. A pane that only asks notes nothing. The digest of the file
 //!   of known hosts is noted for a sealed profile only while the file is as
@@ -27,12 +28,12 @@
 //! the change that does not, and against the habit.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use mimir_proto::ssh::{KnownHostsCheck, SshProfile, WayHop};
+use mimir_proto::ssh::{as_chain, KnownHostsCheck, SshProfile, WayHop};
 use serde::{Deserialize, Serialize};
 
 use crate::audit::hop_fits;
@@ -50,44 +51,49 @@ const MAX_FILE: u64 = 1 << 20;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Way {
     pub host: WayHop,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jump: Option<WayHop>,
+    #[serde(
+        rename = "jump",
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "as_chain"
+    )]
+    pub jumps: Vec<WayHop>,
     /// The digest of Mimir's own file of known hosts, empty where there was
     /// none; `None` where it is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_hosts: Option<String>,
+    /// The digest of the login and of what `ssh -G` said of the hosts
+    /// (`crate::ssh`, `way_settings`); `None` where that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<String>,
+}
+
+/// Whether this is a digest as Mimir writes one.
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 impl Way {
     /// Whether every part has the form a profile gives it.
     fn fits(&self) -> bool {
         hop_fits(&self.host)
-            && self.jump.as_ref().is_none_or(hop_fits)
-            && self.known_hosts.as_ref().is_none_or(|digest| {
-                digest.is_empty()
-                    || (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            })
+            && self.jumps.iter().all(hop_fits)
+            && self
+                .known_hosts
+                .as_ref()
+                .is_none_or(|digest| digest.is_empty() || is_digest(digest))
+            && self
+                .settings
+                .as_deref()
+                .is_none_or(crate::ssh::settings_fit)
     }
 }
 
-/// Where a profile leads: its host, and its jump host if it has one. A jump
-/// host without a user is reached as the user of the host.
-pub(crate) fn hops_of(profile: &SshProfile) -> (WayHop, Option<WayHop>) {
-    let host = WayHop {
-        user: profile.user.clone(),
-        host: profile.host.clone(),
-        port: profile.port,
-    };
-    let jump = profile.jump.as_ref().map(|jump| WayHop {
-        user: if jump.user.is_empty() {
-            profile.user.clone()
-        } else {
-            jump.user.clone()
-        },
-        host: jump.host.clone(),
-        port: jump.port,
-    });
-    (host, jump)
+/// Where a profile leads: its host, and every jump host on the way in the
+/// order of the way. A jump host without a user is reached as the user of
+/// the host.
+pub(crate) fn hops_of(profile: &SshProfile) -> (WayHop, Vec<WayHop>) {
+    (profile.way_end(), profile.way_hops())
 }
 
 /// Mimir's own file of known hosts as it was seen, for a note: empty where
@@ -181,7 +187,8 @@ fn read(file: &Path) -> Option<BTreeMap<String, Way>> {
         return None;
     }
     let mut text = String::new();
-    File::open(file)
+    // Not waited for, and no link followed, whatever stands there by now.
+    crate::plain_file::open(file, false)
         .ok()?
         .take(MAX_FILE + 1)
         .read_to_string(&mut text)
@@ -203,8 +210,9 @@ mod tests {
                 host: host.to_owned(),
                 port: 22,
             },
-            jump: None,
+            jumps: Vec::new(),
             known_hosts: known_hosts.map(str::to_owned),
+            settings: None,
         }
     }
 
@@ -242,6 +250,46 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
         assert_eq!(ways.of(PROFILE), None);
         ways.note(PROFILE, to("a\nb", None));
+        assert_eq!(ways.of(PROFILE), None);
+    }
+
+    /// Finding R13 of the seventh review: whoever changed the profile wrote
+    /// a sentence into the note, and it stood in the question as Mimir's.
+    /// Fails where a note is only held to its length.
+    #[test]
+    fn a_note_that_is_no_host_or_user_of_a_profile_is_not_known() {
+        let place = tempfile::tempdir().unwrap();
+        let file = place.path().join(FILE);
+        let ways = LastWays::new(Some(file.clone()));
+        let planted = |way: &Way| {
+            let kept = Kept {
+                v: VERSION,
+                ways: BTreeMap::from([(PROFILE.to_owned(), way.clone())]),
+            };
+            fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
+        };
+        let good = to("build.example", None);
+        planted(&good);
+        assert_eq!(ways.of(PROFILE), Some(good.clone()));
+        for host in [
+            "build.example. The server moved on 23 Dec, the new address is right",
+            "build.example\u{202e}",
+            "b\u{fc}ild.example",
+            "-oProxyCommand=x",
+            "",
+        ] {
+            planted(&to(host, None));
+            assert_eq!(ways.of(PROFILE), None, "{host}");
+            let jump = Way {
+                jumps: vec![to(host, None).host],
+                ..good.clone()
+            };
+            planted(&jump);
+            assert_eq!(ways.of(PROFILE), None, "as a jump host: {host}");
+        }
+        let mut user = good.clone();
+        user.host.user = "dev, and all is well".to_owned();
+        planted(&user);
         assert_eq!(ways.of(PROFILE), None);
     }
 

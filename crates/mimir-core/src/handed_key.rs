@@ -19,10 +19,12 @@
 //! - **Only what this `ssh` started is heard**: the token of the login in
 //!   its environment, and the ancestry of the process, as for the password
 //!   helper ([`crate::askpass`]), whose socket it uses.
-//! - **One `ssh`, one host.** The option is given to the `ssh` of the login
-//!   alone; the one to a jump host is another process with other options.
-//!   So a key that arrives is the one of the target. What the terminal says
-//!   counts only as [`changed_by`] says.
+//! - **One `ssh`, one host.** The `ssh` of the login goes to the target, and
+//!   the one to each jump host is a process of its own, started by the one
+//!   that goes one hop further. Each gets the option, with the same token;
+//!   which of them a key comes from is told by how many processes stand
+//!   between it and the `ssh` of the login, never by a name somebody could
+//!   write. What the terminal says counts only as [`changed_by`] says.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -75,17 +77,33 @@ fn command(program: &Path) -> Option<String> {
 pub(crate) struct Watch {
     /// The `ssh` that has the token. Only what descends from it is heard.
     ssh: OnceLock<ProcessId>,
-    /// The first name looked up, with the fingerprint of the key.
-    handed: Mutex<Option<ChangedKey>>,
+    /// For each `ssh` of the way that handed over a key, by how far it is
+    /// from the one of the login (0 is that one, which goes to the target;
+    /// 1 goes to the last jump host): the first name it looked up, with the
+    /// fingerprint of the key.
+    handed: Mutex<Vec<(usize, ChangedKey)>>,
 }
 
 impl Watch {
-    fn handed(&self) -> Option<ChangedKey> {
+    /// The key of the furthest host the way reached. A host is reached only
+    /// once every one before it was let through, so a key that stopped the
+    /// login is this one.
+    fn handed(&self) -> Option<(usize, ChangedKey)> {
         self.handed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .iter()
+            .min_by_key(|(away, _)| *away)
+            .cloned()
     }
+}
+
+/// How many `ssh` stand between the one of the login and the one that
+/// handed over a key, from the ancestry of Mimir's program: the shell of
+/// the command started it, and `ssh` started that shell.
+fn away_of(program: &[ProcessId], login: ProcessId) -> Option<usize> {
+    let steps = program.iter().position(|process| *process == login)?;
+    Some(steps.saturating_sub(2))
 }
 
 /// The logins under way that hand over their key, by their token.
@@ -214,25 +232,32 @@ pub(crate) async fn take(line: &[u8], sender: ProcessId, watches: &Watches) {
             None => return,
         }
     };
-    let descends = tokio::task::spawn_blocking(move || {
-        lineage::ancestry(sender, lineage::seen_in_proc).is_some_and(|chain| chain.contains(&ssh))
+    let away = tokio::task::spawn_blocking(move || {
+        let ancestry = lineage::ancestry(sender, lineage::seen_in_proc)?;
+        let away = away_of(&ancestry, ssh)?;
+        // Behind the program and the shell of its command stands one `ssh`
+        // for each step, and nothing else: a shell between two of them
+        // would name the key of one jump host as that of another (review of
+        // the patch for chains, S3).
+        let between = ancestry.get(2..away.checked_add(2)?)?;
+        lineage::each_runs_as(between, ssh).then_some(away)
     })
     .await
-    .unwrap_or(false);
-    if !descends {
+    .unwrap_or(None);
+    let Some(away) = away else {
         return;
-    }
+    };
     // The first look is at the name with its port. Where nothing is known
     // for that, `ssh` looks at the bare name as well.
-    watch
-        .handed
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert(ChangedKey {
+    let mut handed = watch.handed.lock().unwrap_or_else(PoisonError::into_inner);
+    if handed.iter().all(|(known, _)| *known != away) {
+        let key = ChangedKey {
             name,
             fingerprint,
             told_by: KeyToldBy::Handed,
-        });
+        };
+        handed.push((away, key));
+    }
 }
 
 /// If `ssh` started this process to hand over a key (the token is in its
@@ -299,6 +324,9 @@ pub(crate) struct Way {
     /// The user's settings name a `KnownHostsCommand`, or could not be
     /// read.
     pub(crate) has_own_command: bool,
+    /// The jump hosts of the profile as `ssh` looks them up, in the order
+    /// of the way; `None` for one that is not known.
+    hops: Vec<Option<String>>,
 }
 
 impl Way {
@@ -309,6 +337,7 @@ impl Way {
                 target: None,
                 through_another: true,
                 has_own_command: true,
+                hops: Vec::new(),
             };
         };
         let set = |name: &str| {
@@ -320,6 +349,18 @@ impl Way {
             target: known_hosts::lookup_name(dump),
             through_another: set("proxycommand") || set("proxyjump"),
             has_own_command: set("knownhostscommand"),
+            hops: Vec::new(),
+        }
+    }
+
+    /// The same way, with what `ssh -G` says for each jump host on it.
+    pub(crate) fn through(self, hops: &[Option<String>]) -> Self {
+        Self {
+            hops: hops
+                .iter()
+                .map(|dump| known_hosts::lookup_name(dump.as_deref()?))
+                .collect(),
+            ..self
         }
     }
 }
@@ -332,11 +373,11 @@ pub(crate) struct Attempt {
 
 impl Attempt {
     /// Which host sent which key, where the terminal says that one changed
-    /// (`said`, if both could be read there), and whether a fingerprint of
-    /// the terminal may be shown at all.
-    pub(crate) fn changed(&self, said: Option<ChangedKey>) -> Option<ChangedKey> {
+    /// (`said`, if both could be read there), and the number of the jump
+    /// host it is, counted from 1; `None` beside the key for the target.
+    pub(crate) fn changed(&self, said: Option<ChangedKey>) -> Option<(ChangedKey, Option<usize>)> {
         let handed = self.watch.as_ref().and_then(|watch| watch.handed());
-        changed_by(said, handed, &self.way)
+        changed_on_the_way(said, handed, &self.way)
     }
 
     /// Whether the terminal may be believed about a key nothing else is
@@ -344,6 +385,40 @@ impl Attempt {
     pub(crate) fn is_direct(&self) -> bool {
         !self.way.through_another
     }
+}
+
+/// [`changed_by`] for a way with jump hosts, with which of them it is.
+///
+/// A key that the `ssh` to a jump host handed over counts if the words on
+/// the terminal are about that very host. If they are about another one, the
+/// two do not fit: a host that was already passed may have written them, and
+/// neither is shown.
+fn changed_on_the_way(
+    said: Option<ChangedKey>,
+    handed: Option<(usize, ChangedKey)>,
+    way: &Way,
+) -> Option<(ChangedKey, Option<usize>)> {
+    let handed = match handed {
+        Some((away, key)) if away > 0 => {
+            // The last jump host is one away from the login.
+            let number = (way.hops.len() + 1)
+                .checked_sub(away)
+                .filter(|number| *number > 0)?;
+            let fits = said.is_none_or(|said| said.name == key.name);
+            return fits.then_some((key, Some(number)));
+        }
+        handed => handed.map(|(_, key)| key),
+    };
+    let changed = changed_by(said, handed, way)?;
+    let of_a_hop =
+        changed.told_by == KeyToldBy::Terminal && way.target.as_ref() != Some(&changed.name);
+    let number = way
+        .hops
+        .iter()
+        .position(|hop| hop.as_ref() == Some(&changed.name))
+        .filter(|_| of_a_hop)
+        .map(|at| at + 1);
+    Some((changed, number))
 }
 
 /// The key that counts as the changed one:
@@ -356,6 +431,9 @@ impl Attempt {
 /// - Through a jump host the terminal is believed about the jump host
 ///   alone: that one is checked before it can write anything, and could
 ///   only lie about itself. A block that names the target proves nothing.
+/// - Through several of them it is believed about the first alone, for the
+///   same reason: each of the others comes after one that could have
+///   written the words.
 fn changed_by(
     said: Option<ChangedKey>,
     handed: Option<ChangedKey>,
@@ -367,6 +445,7 @@ fn changed_by(
     let said = said?;
     let believed = match &way.target {
         _ if !way.through_another => true,
+        _ if way.hops.len() > 1 => way.hops[0].as_ref() == Some(&said.name),
         Some(target) => said.name != *target,
         None => false,
     };
@@ -439,6 +518,72 @@ mod tests {
             );
         }
         assert_eq!(changed_by(said("jump.example"), None, &unread), None);
+    }
+
+    /// Chains of jump hosts: fails if a key were taken for that of another
+    /// hop than the one whose `ssh` handed it over (`away_of`,
+    /// `changed_on_the_way`), or if the terminal were believed about a hop
+    /// that comes after one that can write there (`changed_by`).
+    #[test]
+    fn on_a_chain_a_key_belongs_to_the_hop_whose_ssh_handed_it_over() {
+        let hop = |name: &str| Some(format!("hostname {name}\nport 22\n"));
+        let way = Way::of(Some(
+            "hostname target.example\nport 22\nproxycommand 'ssh' '-W'\n",
+        ))
+        .through(&[hop("one.example"), hop("two.example"), hop("three.example")]);
+        let said = |name: &str| Some(told(name, 1, KeyToldBy::Terminal));
+        let handed = |away, name: &str| Some((away, told(name, 2, KeyToldBy::Handed)));
+        let key = |name: &str| told(name, 2, KeyToldBy::Handed);
+
+        for (away, name, number) in [
+            (3, "one.example", 1),
+            (2, "two.example", 2),
+            (1, "three.example", 3),
+        ] {
+            assert_eq!(
+                changed_on_the_way(said(name), handed(away, name), &way),
+                Some((key(name), Some(number))),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            changed_on_the_way(said("one.example"), handed(0, "target.example"), &way),
+            Some((key("target.example"), None))
+        );
+        // Words about another host than the one that was reached.
+        for name in ["one.example", "three.example", "target.example"] {
+            assert_eq!(
+                changed_on_the_way(said(name), handed(2, "two.example"), &way),
+                None,
+                "{name}"
+            );
+        }
+        // More processes between them than there are jump hosts.
+        assert_eq!(
+            changed_on_the_way(said("one.example"), handed(4, "one.example"), &way),
+            None
+        );
+        // Nothing handed over: only the first hop is checked before
+        // anybody else can write.
+        assert_eq!(
+            changed_on_the_way(said("one.example"), None, &way),
+            Some((told("one.example", 1, KeyToldBy::Terminal), Some(1)))
+        );
+        for name in ["two.example", "three.example", "target.example"] {
+            assert_eq!(changed_on_the_way(said(name), None, &way), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn which_ssh_hands_over_a_key_is_told_by_the_processes_between() {
+        let process = |number| ProcessId::made(number, 1);
+        // The program, the shell of the command, then the `ssh` of the way
+        // up to the one of the login.
+        let chain: Vec<ProcessId> = [90, 80, 70, 60, 50, 1].map(process).to_vec();
+        assert_eq!(away_of(&chain, process(70)), Some(0));
+        assert_eq!(away_of(&chain, process(60)), Some(1));
+        assert_eq!(away_of(&chain, process(50)), Some(2));
+        assert_eq!(away_of(&chain, process(40)), None);
     }
 
     #[test]
@@ -542,12 +687,12 @@ mod tests {
             .await
             .unwrap();
         let first = told("[target.example]:2222", 2, KeyToldBy::Handed);
-        assert_eq!(watch.handed(), Some(first.clone()));
+        assert_eq!(watch.handed(), Some((0, first.clone())));
         // The token goes with the ticket; what was handed over stays.
         let token = ticket.token.clone();
         drop(ticket);
         assert!(server.key_place().watches.lock().get(&token).is_none());
-        assert_eq!(watch.handed(), Some(first));
+        assert_eq!(watch.handed(), Some((0, first)));
 
         // A process that read the token but is no child of that `ssh`.
         let mut other = std::process::Command::new("sleep")

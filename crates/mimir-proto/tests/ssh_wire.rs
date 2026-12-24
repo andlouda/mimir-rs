@@ -26,13 +26,14 @@ fn through_a_bastion() -> SshProfile {
         user: "dev".into(),
         auth: SshAuth::Key,
         key_path: "~/.ssh/id_ed25519".into(),
-        jump: Some(SshJump {
+        jumps: vec![SshJump {
             host: "bastion.example.com".into(),
             port: 22,
             user: "jump".into(),
             auth: SshAuth::Agent,
             key_path: String::new(),
-        }),
+            ..SshJump::default()
+        }],
         tmux: true,
         agent_host: true,
         layout_on_host: true,
@@ -149,7 +150,7 @@ fn a_new_profile_asks_the_agent_on_port_22_and_keeps_its_sessions_in_tmux() {
             user: String::new(),
             auth: SshAuth::Agent,
             key_path: String::new(),
-            jump: None,
+            jumps: Vec::new(),
             tmux: true,
             agent_host: false,
             layout_on_host: false,
@@ -182,6 +183,7 @@ fn a_new_jump_host_asks_the_agent_on_port_22() {
             user: String::new(),
             auth: SshAuth::Agent,
             key_path: String::new(),
+            slot: 1,
         }
     );
 }
@@ -525,6 +527,14 @@ fn a_connection_that_was_not_made_travels_as_fixed_words_and_a_checked_fingerpri
         json!({"kind": "key_file", "problem": "too_open"})
     );
     assert_eq!(
+        as_json(&ConnectFailure::ConnectionNotOurs),
+        json!({"kind": "connection_not_ours"})
+    );
+    assert_eq!(
+        as_json(&ConnectFailure::ConnectionNotProved),
+        json!({"kind": "connection_not_proved"})
+    );
+    assert_eq!(
         as_json(&ConnectFailure::PortClosed),
         json!({"kind": "port_closed"})
     );
@@ -533,6 +543,7 @@ fn a_connection_that_was_not_made_travels_as_fixed_words_and_a_checked_fingerpri
     let changed = ConnectFailure::HostKeyChanged {
         fingerprint: HostKeyFingerprint::parse(print),
         told_by: mimir_proto::ssh::KeyToldBy::Handed,
+        hop: None,
     };
     let wire = json!({"kind": "host_key_changed", "fingerprint": print, "told_by": "handed"});
     assert_eq!(as_json(&changed), wire);
@@ -560,6 +571,7 @@ fn a_connection_that_was_not_made_travels_as_fixed_words_and_a_checked_fingerpri
             fingerprint: None,
             // Who does not say where it comes from has it from the terminal.
             told_by: mimir_proto::ssh::KeyToldBy::Terminal,
+            hop: None,
         }
     );
 }
@@ -633,10 +645,12 @@ fn an_unconfirmed_way_and_its_answers_have_one_form() {
     };
     let way = UnconfirmedWay {
         host: hop("dev", "build.example", 2222),
-        jump: Some(hop("", "::1", 22)),
+        jumps: vec![hop("", "::1", 22)],
         why: ProfileRestriction::VaultLocked,
         known_hosts: KnownHostsCheck::Differs,
         last: None,
+        shell_settings: None,
+        shell_diff: None,
     };
     let asked = ConnectFailure::UnconfirmedWay {
         way: Box::new(way.clone()),
@@ -655,8 +669,10 @@ fn an_unconfirmed_way_and_its_answers_have_one_form() {
     let noted = UnconfirmedWay {
         last: Some(LastWay {
             host: hop("dev", "build.example", 2222),
-            jump: None,
+            jumps: Vec::new(),
             same_known_hosts: Some(true),
+            same_settings: None,
+            settings_made_otherwise: false,
         }),
         ..way
     };
@@ -672,6 +688,36 @@ fn an_unconfirmed_way_and_its_answers_have_one_form() {
         noted
     );
     assert_eq!(noted.as_last_time(), Some(false));
+    // The same names, and what the settings make of them (finding R31 of
+    // the seventh review).
+    for (same_settings, as_last_time) in [(None, true), (Some(true), true), (Some(false), false)] {
+        let mut way = noted.clone();
+        way.jumps = Vec::new();
+        if let Some(last) = &mut way.last {
+            last.same_settings = same_settings;
+        }
+        assert_eq!(way.names_as_last_time(), Some(true));
+        assert_eq!(way.as_last_time(), Some(as_last_time), "{same_settings:?}");
+    }
+    // After an update of Mimir or ssh nothing is known of the settings
+    // (review of the patch, S9): still not "as last time", and said on the
+    // wire only then.
+    let mut updated = noted.clone();
+    updated.jumps = Vec::new();
+    if let Some(last) = &mut updated.last {
+        last.same_settings = Some(false);
+        last.settings_made_otherwise = true;
+    }
+    assert_eq!(updated.as_last_time(), Some(false));
+    let wire = serde_json::to_value(&updated).unwrap();
+    assert_eq!(wire["last"]["settings_made_otherwise"], json!(true));
+    assert_eq!(
+        serde_json::from_value::<UnconfirmedWay>(wire).unwrap(),
+        updated
+    );
+    assert!(serde_json::to_value(&noted).unwrap()["last"]
+        .get("settings_made_otherwise")
+        .is_none());
     assert_eq!(hop("dev", "h", 22).to_string(), "dev@h:22");
     assert_eq!(hop("", "::1", 22).to_string(), "[::1]:22");
 
@@ -813,4 +859,56 @@ fn the_field_of_the_kind_is_named_purpose() {
         as_json(&problem),
         json!({"field": "purpose", "problem": "missing"})
     );
+}
+
+/// Chains of jump hosts: one hop is written as it always was, so that the
+/// seal of a profile stands, and several as a list. Fails if a chain had a
+/// second form (`as_chain`): what is sealed in one could be read in another.
+#[test]
+fn a_chain_has_one_form_for_each_length() {
+    let hop = |host: &str, slot| SshJump {
+        host: host.to_owned(),
+        slot,
+        ..SshJump::default()
+    };
+    let with = |jumps| SshProfile {
+        jumps,
+        ..SshProfile::default()
+    };
+    let wire = |slot: Option<u8>, host: &str| {
+        let mut wire = json!({"host": host, "port": 22, "user": "", "auth": "agent",
+                              "key_path": ""});
+        if let Some(slot) = slot {
+            wire["slot"] = json!(slot);
+        }
+        wire
+    };
+    for (profile, expected) in [
+        (with(Vec::new()), json!(null)),
+        (with(vec![hop("a", 1)]), wire(None, "a")),
+        (
+            with(vec![hop("b", 2), hop("a", 1)]),
+            json!([wire(Some(2), "b"), wire(None, "a")]),
+        ),
+    ] {
+        let value = as_json(&profile);
+        assert_eq!(value["jump"], expected);
+        assert_eq!(
+            serde_json::from_value::<SshProfile>(value).unwrap(),
+            profile
+        );
+    }
+    for wrong in [
+        json!([]),
+        json!([wire(None, "a")]),
+        json!("a"),
+        json!([wire(None, "a"), {"host": "b"}]),
+    ] {
+        let mut value = as_json(&with(Vec::new()));
+        value["jump"] = wrong.clone();
+        assert!(
+            serde_json::from_value::<SshProfile>(value).is_err(),
+            "{wrong}"
+        );
+    }
 }

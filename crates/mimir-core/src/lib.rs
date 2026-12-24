@@ -27,6 +27,7 @@ pub mod instance;
 pub mod keyring;
 // The real keyring, once its crate is a dependency (`docs/BLOCKED.md`,
 // "Vault-Export, -Import und Schlüsselbund: Entscheidungen beim Bau").
+mod hop_secrets;
 mod host_keys;
 pub mod host_load;
 mod host_sessions;
@@ -37,15 +38,18 @@ pub mod known_hosts;
 pub mod last_ways;
 mod lineage;
 pub mod mcp;
+mod only_mine;
 pub mod open_link;
 pub mod open_sessions;
 pub mod other_keys;
+pub mod own_shell;
 mod pace;
 mod pane;
 pub mod pane_mark;
 pub mod pane_name;
 pub mod pane_numbers;
 mod patience;
+mod plain_file;
 mod profiles;
 pub mod pty;
 pub mod reading;
@@ -61,6 +65,7 @@ mod sessions_on_host;
 pub mod sets;
 mod spawn;
 
+pub mod settings_refused;
 mod shell_history;
 pub mod ssh;
 pub mod ssh_agent;

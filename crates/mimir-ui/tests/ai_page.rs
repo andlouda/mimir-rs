@@ -2759,7 +2759,7 @@ fn unsealed_profile() -> mimir_core::access::Unconfirmed {
     entry.profile = Some(ProfileShown {
         purpose: Some("agent_host".to_owned()),
         target: "dev@10.6.6.6:2222".to_owned(),
-        jump: Some("hop@10.0.0.1:22".to_owned()),
+        jumps: vec!["hop@10.0.0.1:22".to_owned(), "hop@10.0.0.2:22".to_owned()],
         agents: Some("autonomous".to_owned()),
         also: Vec::new(),
     });
@@ -2804,7 +2804,7 @@ fn a_profile_to_confirm_shows_where_it_leads(cx: &mut TestAppContext) {
     for part in [
         "Agent host",
         "dev@10.6.6.6:2222",
-        "hop@10.0.0.1:22",
+        "hop@10.0.0.1:22 \u{2192} hop@10.0.0.2:22",
         "autonomous",
     ] {
         assert!(line.contains(part), "{part} in {line}");

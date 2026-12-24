@@ -354,6 +354,10 @@ pub fn host_file_text(file: &HostSettingsFile) -> (&'static str, String) {
             MISSING_MARK,
             format!("{text}; {}", t!("hooks.state_foreign")),
         ),
+        Some(HostFileReadOnly::OpenToOthers(place)) => (
+            MISSING_MARK,
+            format!("{text}; {}", crate::open_place::state(place, true)),
+        ),
         None => (mark, text),
     }
 }

@@ -1324,6 +1324,7 @@ impl Executor for Lister {
                 profile: PROFILE.to_owned(),
                 name: "Build box".to_owned(),
                 purpose: Some(SshPurpose::AgentHost),
+                hops: 0,
             }]))
         })
     }
@@ -1625,7 +1626,7 @@ fn every_field_of_a_profile_is_sealed_or_named_with_why_not() {
         user: "dev".to_owned(),
         auth: SshAuth::Key,
         key_path: "~/.ssh/build".to_owned(),
-        jump: Some(SshJump::default()),
+        jumps: vec![SshJump::default()],
         tmux: true,
         agent_host: true,
         layout_on_host: true,
@@ -1775,11 +1776,11 @@ fn a_changed_profile_names_the_fields_that_differ_from_what_was_sealed() {
     let changed = SshProfile {
         host: "10.6.6.6".to_owned(),
         clipboard_write: true,
-        jump: Some(SshJump {
+        jumps: vec![SshJump {
             host: "10.0.0.1".to_owned(),
             key_path: "~/.ssh/other".to_owned(),
             ..SshJump::default()
-        }),
+        }],
         name: "Builds".to_owned(),
         // Outside the seal: no word of it.
         tmux: false,

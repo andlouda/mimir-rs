@@ -42,6 +42,7 @@
 //! [`REMOTE_FRESH`] after an answer.
 
 use crate::agent_panel::{names_another_address, reference_address};
+use crate::answer_rest::{Standing, ANSWER_REST};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme;
 use mimir_proto::ssh::{KnownHostsCheck, OnlyChosenBlocked, OtherKeysAnswer, UnconfirmedWay};
@@ -253,6 +254,8 @@ const MENU_PADDING: f32 = theme::PAD_SMALL;
 // The question before a paste waits for the user: the amber lamp.
 const QUESTION_BACKGROUND: u32 = theme::WAITING_SURFACE;
 const QUESTION_BORDER: u32 = theme::WAITING;
+/// How much of a button shows that does not count yet.
+const PALE: f32 = 0.5;
 /// How often the view scrolls while a drag is held outside the pane.
 const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
 /// How long the remote the owner told holds before the pane asks again:
@@ -421,10 +424,15 @@ struct KeysQuestion {
     offered: Vec<String>,
     /// Why "only the chosen key" cannot be done here, if it cannot.
     blocked: Option<OnlyChosenBlocked>,
+    /// The jump hosts it is about as well, in words; empty for none.
+    at_hops: String,
     /// The answer the keyboard stands on.
     choice: KeysChoice,
     /// "Always for this profile".
     always: bool,
+    /// Since when it is in view: no answer that goes on counts before it
+    /// has stood ([`Standing`]).
+    standing: Standing,
 }
 
 /// The question a pane on a host asks before anything connects where the
@@ -436,6 +444,9 @@ struct WayQuestion {
     /// The keyboard stands on "Connect", not on "Cancel": the key before
     /// was the letter of "Connect".
     connect: bool,
+    /// Since when it is in view: no yes counts before it has stood
+    /// ([`Standing`]).
+    standing: Standing,
 }
 
 impl KeysQuestion {
@@ -688,10 +699,21 @@ impl TerminalView {
         self.keys_question = Some(KeysQuestion {
             offered,
             blocked,
+            at_hops: String::new(),
             choice,
             always: false,
+            standing: Standing::default(),
         });
         cx.notify();
+    }
+
+    /// Names the jump hosts the question about other keys is about as well:
+    /// the answer holds for them too.
+    pub fn keys_asked_at(&mut self, hops: String, cx: &mut Context<Self>) {
+        if let Some(question) = &mut self.keys_question {
+            question.at_hops = hops;
+            cx.notify();
+        }
     }
 
     /// Asks the user, in the pane, whether to connect to where a profile
@@ -702,6 +724,7 @@ impl TerminalView {
         self.way_question = Some(WayQuestion {
             way,
             connect: false,
+            standing: Standing::default(),
         });
         cx.notify();
     }
@@ -712,13 +735,78 @@ impl TerminalView {
         self.way_question.as_ref().map(|question| question.connect)
     }
 
+    /// A question before a login stands in view from now on, if the window
+    /// is the active one. It comes by itself, over whatever was typed or
+    /// clicked: a yes counts only once it has stood
+    /// ([`crate::answer_rest`]). It is drawn anew then.
+    fn mark_login_question_seen(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if window.is_window_active() {
+            self.login_question_seen(cx);
+        }
+    }
+
+    /// The same for a user who is at this window, whatever the desktop says
+    /// of it. Whether a yes counts now.
+    fn login_question_seen(&mut self, cx: &mut Context<Self>) -> bool {
+        let standing = match (&mut self.way_question, &mut self.keys_question) {
+            (Some(question), _) => &mut question.standing,
+            (None, Some(question)) => &mut question.standing,
+            (None, None) => return false,
+        };
+        let now = cx.background_executor().now();
+        let first = standing.seen(now);
+        let counts = standing.takes_yes(now);
+        if first {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(ANSWER_REST).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        counts
+    }
+
+    /// A key or a click was not taken because the question before the login
+    /// had not stood: its rest begins anew, and it is drawn again once that
+    /// is over (review of the patch, S11).
+    fn login_question_disturbed(&mut self, cx: &mut Context<Self>) {
+        let standing = match (&mut self.way_question, &mut self.keys_question) {
+            (Some(question), _) => &mut question.standing,
+            (None, Some(question)) => &mut question.standing,
+            (None, None) => return,
+        };
+        if standing.disturbed(cx.background_executor().now()) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(ANSWER_REST).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+    }
+
+    /// Whether a yes to the question before the login counts now, for its
+    /// buttons: pale until then.
+    fn login_yes_counts(&self, cx: &Context<Self>) -> bool {
+        let now = cx.background_executor().now();
+        match (&self.way_question, &self.keys_question) {
+            (Some(question), _) => question.standing.takes_yes(now),
+            (None, Some(question)) => question.standing.takes_yes(now),
+            (None, None) => false,
+        }
+    }
+
     /// Whether the pane asks something before its login.
     pub fn asks_before_login(&self) -> bool {
         self.keys_question.is_some() || self.way_question.is_some()
     }
 
-    /// Carries out an answer to the question about the way.
+    /// Carries out an answer to the question about the way. A yes counts
+    /// only once the question has stood; "Cancel" always.
     fn answer_way(&mut self, connect: bool, cx: &mut Context<Self>) {
+        if connect && !self.login_question_seen(cx) {
+            self.login_question_disturbed(cx);
+            return;
+        }
         if self.way_question.take().is_some() {
             cx.emit(TerminalViewEvent::WayAnswered { connect });
             cx.notify();
@@ -734,8 +822,14 @@ impl TerminalView {
             .map(|question| (question.choice, question.choices(), question.always))
     }
 
-    /// Carries out an answer to the question about other keys.
+    /// Carries out an answer to the question about other keys. One that
+    /// goes on to the login counts only once the question has stood;
+    /// "Cancel" always.
     fn answer_keys(&mut self, choice: KeysChoice, cx: &mut Context<Self>) {
+        if choice != KeysChoice::Cancel && !self.login_question_seen(cx) {
+            self.login_question_disturbed(cx);
+            return;
+        }
         let Some(question) = self.keys_question.take() else {
             return;
         };
@@ -755,6 +849,12 @@ impl TerminalView {
 
     /// Ticks or clears "always for this profile".
     fn toggle_keys_always(&mut self, cx: &mut Context<Self>) {
+        // What is ticked is kept with the profile: a click that came too
+        // early ticks nothing.
+        if !self.login_question_seen(cx) {
+            self.login_question_disturbed(cx);
+            return;
+        }
         if let Some(question) = &mut self.keys_question {
             question.always = !question.always;
             cx.notify();
@@ -1123,6 +1223,15 @@ impl TerminalView {
                 return;
             }
         }
+        // Before the question has stood no key gets near a yes.
+        let stood = self.asks_before_login() && self.login_question_seen(cx);
+        // And a key that comes before then was typed for something else:
+        // the question stands anew from it, so that whoever goes on typing
+        // past the first rest does not answer with the Enter at the end.
+        // Escape leaves at once and disturbs nothing.
+        if self.asks_before_login() && !stood && keystroke.key != "escape" {
+            self.login_question_disturbed(cx);
+        }
         if let Some(question) = &mut self.way_question {
             // The question comes on its own, also over typing that is under
             // way, and Up or Tab and then Enter is what is typed most into
@@ -1131,7 +1240,8 @@ impl TerminalView {
             // other key leads back to "Cancel" (finding Q9 of the sixth
             // review).
             let modifiers = keystroke.modifiers;
-            let to_connect = modifiers.shift
+            let to_connect = stood
+                && modifiers.shift
                 && !modifiers.control
                 && !modifiers.alt
                 && keystroke
@@ -1158,8 +1268,10 @@ impl TerminalView {
             // the sides move it: Up, Down and Tab are typed into a shell
             // right before Enter, and the question comes on its own.
             let answer = match keystroke.key.as_str() {
-                "enter" => Some(question.choice),
                 "escape" => Some(KeysChoice::Cancel),
+                // What was typed for a shell before the question was seen.
+                _ if !stood => None,
+                "enter" => Some(question.choice),
                 "space" => {
                     question.always = !question.always;
                     None
@@ -1176,7 +1288,13 @@ impl TerminalView {
             };
             match answer {
                 Some(choice) => self.answer_keys(choice, cx),
-                None => self.keys_question = Some(question),
+                // Only what a key can change goes back.
+                None => {
+                    if let Some(asked) = &mut self.keys_question {
+                        asked.choice = question.choice;
+                        asked.always = question.always;
+                    }
+                }
             }
             cx.stop_propagation();
             cx.notify();
@@ -1413,6 +1531,7 @@ impl TerminalView {
     /// keyboard stands on has a frame in the colour of text.
     fn keys_question_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let question = self.keys_question.as_ref()?;
+        let counts = self.login_yes_counts(cx);
         let locale = rust_i18n::locale();
         let mut answers = div().flex().flex_wrap().gap_2();
         for choice in question.choices() {
@@ -1433,6 +1552,10 @@ impl TerminalView {
                     .border_1()
                     .border_color(rgb(if chosen { FOREGROUND } else { QUESTION_BORDER }))
                     .when(chosen, |answer| answer.font_weight(FontWeight::BOLD))
+                    // Pale until it counts.
+                    .when(!counts && choice != KeysChoice::Cancel, |answer| {
+                        answer.opacity(PALE)
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -1499,7 +1622,15 @@ impl TerminalView {
                 div()
                     .debug_selector(|| "keys-offered".into())
                     .pl_2()
-                    .child(crate::ai_page::as_data(path)),
+                    .child(crate::ai_page::as_asked(path)),
+            );
+        }
+        if !question.at_hops.is_empty() {
+            let hops = t!("other_keys.at_hops", hops = question.at_hops.as_str());
+            bar = bar.child(
+                div()
+                    .debug_selector(|| "keys-at-hops".into())
+                    .child(hops.into_owned()),
             );
         }
         bar = bar.child(t!("other_keys.only_means").into_owned());
@@ -1520,13 +1651,14 @@ impl TerminalView {
 
     /// The question about where a profile without a seal that counts leads,
     /// laid over the pane like the question about other keys: why it is
-    /// asked, the host and the jump host, whether that is where the profile
+    /// asked, the host and every jump host, whether that is where the profile
     /// led the last time (with the old way if not), what is wrong with
     /// Mimir's own file of known hosts if something is, and the two answers.
     /// All of these hosts came from a file: data.
     fn way_question_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let question = self.way_question.as_ref()?;
         let way = &question.way;
+        let counts = self.login_yes_counts(cx);
         let mut answers = div().flex().flex_wrap().gap_2();
         for (connect, selector, label) in [
             (true, "way-answer-connect", t!("unconfirmed_way.connect")),
@@ -1541,6 +1673,8 @@ impl TerminalView {
                     .border_1()
                     .border_color(rgb(if chosen { FOREGROUND } else { QUESTION_BORDER }))
                     .when(chosen, |answer| answer.font_weight(FontWeight::BOLD))
+                    // Pale until it counts.
+                    .when(connect && !counts, |answer| answer.opacity(PALE))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -1559,33 +1693,82 @@ impl TerminalView {
             mimir_proto::ProfileRestriction::NotConfirmed => {
                 t!("unconfirmed_way.why_not_confirmed")
             }
+            mimir_proto::ProfileRestriction::ShellSettingsChanged => {
+                t!("unconfirmed_way.why_shell_changed")
+            }
+            mimir_proto::ProfileRestriction::ShellSettingsNotSealed => {
+                t!("unconfirmed_way.why_shell_not_sealed")
+            }
         };
-        let hosts = std::iter::once(("way-host", t!("unconfirmed_way.host"), &way.host)).chain(
-            way.jump
-                .as_ref()
-                .map(|jump| ("way-jump", t!("unconfirmed_way.jump"), jump)),
-        );
+        // The whole way: the yes is one to every host on it.
+        let several = way.jumps.len() > 1;
+        let hosts = std::iter::once((
+            "way-host".to_owned(),
+            t!("unconfirmed_way.host").into_owned(),
+            &way.host,
+        ))
+        .chain(way.jumps.iter().enumerate().map(|(index, jump)| {
+            let number = index + 1;
+            if several {
+                (
+                    format!("way-jump-{number}"),
+                    t!("unconfirmed_way.jump_numbered", number = number).into_owned(),
+                    jump,
+                )
+            } else {
+                (
+                    "way-jump".to_owned(),
+                    t!("unconfirmed_way.jump").into_owned(),
+                    jump,
+                )
+            }
+        }));
         let known_hosts = match way.known_hosts {
             KnownHostsCheck::AsSealed => None,
             KnownHostsCheck::Differs => Some(t!("unconfirmed_way.known_hosts_differ")),
             KnownHostsCheck::NotSealed => Some(t!("unconfirmed_way.known_hosts_not_sealed")),
             KnownHostsCheck::NotChecked => Some(t!("unconfirmed_way.known_hosts_not_checked")),
         };
+        // Where the profile counts the way is not in doubt, and the question
+        // is about the file it sends there.
+        let question_words = if way.shell_settings.is_some() {
+            t!("unconfirmed_way.question_shell")
+        } else {
+            t!("unconfirmed_way.question")
+        };
+        let shell_settings = way.shell_settings.as_deref().map(|path| {
+            div()
+                .debug_selector(|| "way-shell-settings".into())
+                .pl_2()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(t!("unconfirmed_way.shell_settings").into_owned())
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .child(crate::ai_page::as_asked(path)),
+                )
+        });
+        let shell_diff = crate::shell_diff::shown(way);
         // The note of the last time, a second witness and no proof: the
         // change that happens once must not look like every other question.
-        let differs = way.as_last_time() == Some(false);
+        // The names of the hosts, and what the SSH settings and the login
+        // make of them: each says for itself whether it is as it was.
+        let differs = way.names_as_last_time() == Some(false);
         let last = match &way.last {
             None => t!("unconfirmed_way.last_not_known"),
             Some(_) if !differs => t!("unconfirmed_way.last_same"),
             Some(last) => {
-                let host = crate::ai_page::as_data(&last.host.to_string());
-                match &last.jump {
-                    Some(jump) => t!(
+                let host = crate::ai_page::as_asked(&last.host.to_string());
+                if last.jumps.is_empty() {
+                    t!("unconfirmed_way.last_differs", host = host)
+                } else {
+                    t!(
                         "unconfirmed_way.last_differs_jump",
                         host = host,
-                        jump = crate::ai_page::as_data(&jump.to_string())
-                    ),
-                    None => t!("unconfirmed_way.last_differs", host = host),
+                        jump = crate::way::hops_asked(&last.jumps)
+                    )
                 }
             }
         };
@@ -1600,6 +1783,26 @@ impl TerminalView {
                     t!("unconfirmed_way.last_known_hosts_differ")
                 }
             });
+        let last_settings = way.last.as_ref().map(|last| match last.same_settings {
+            Some(true) => (
+                "way-last-settings",
+                t!("unconfirmed_way.last_settings_same"),
+            ),
+            // After an update of Mimir or of `ssh`: not known, and not the
+            // user's settings.
+            Some(false) if last.settings_made_otherwise => (
+                "way-last-settings-updated",
+                t!("unconfirmed_way.last_settings_updated"),
+            ),
+            Some(false) => (
+                "way-last-settings-differ",
+                t!("unconfirmed_way.last_settings_differ"),
+            ),
+            None => (
+                "way-last-settings-not-known",
+                t!("unconfirmed_way.last_settings_not_known"),
+            ),
+        });
         // In a small pane the question scrolls rather than being cut.
         let mut bar = div()
             .id("way-question")
@@ -1621,36 +1824,51 @@ impl TerminalView {
             .child(
                 div()
                     .font_weight(FontWeight::BOLD)
-                    .child(t!("unconfirmed_way.question").into_owned()),
+                    .child(question_words.into_owned()),
             );
         for (selector, label, hop) in hosts {
             bar = bar.child(
                 div()
-                    .debug_selector(move || selector.into())
+                    .debug_selector(move || selector)
                     .pl_2()
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(label.into_owned())
+                    .child(label)
                     .child(
                         div()
                             .font_weight(FontWeight::BOLD)
-                            .child(crate::ai_page::as_data(&hop.to_string())),
+                            .child(crate::ai_page::as_asked(&hop.to_string())),
                     ),
             );
         }
-        bar = bar.child(
-            div()
-                .debug_selector(move || {
-                    if differs {
-                        "way-last-differs".into()
-                    } else {
-                        "way-last".into()
-                    }
-                })
-                .when(differs, |line| line.font_weight(FontWeight::BOLD))
-                .child(last.into_owned()),
-        );
+        let about_shell = shell_settings.is_some();
+        bar = bar.children(shell_settings).children(shell_diff);
+        if !about_shell {
+            bar = bar.child(
+                div()
+                    .debug_selector(move || {
+                        if differs {
+                            "way-last-differs".into()
+                        } else {
+                            "way-last".into()
+                        }
+                    })
+                    .when(differs, |line| line.font_weight(FontWeight::BOLD))
+                    .child(last.into_owned()),
+            );
+        }
+        if let (Some((selector, words)), Some(noted)) = (last_settings, &way.last) {
+            bar = bar.child(
+                div()
+                    .debug_selector(move || selector.into())
+                    .when(
+                        noted.same_settings == Some(false) && !noted.settings_made_otherwise,
+                        |line| line.font_weight(FontWeight::BOLD),
+                    )
+                    .child(words.into_owned()),
+            );
+        }
         bar = bar.child(why.into_owned());
         if let Some(known_hosts) = known_hosts {
             bar = bar.child(
@@ -2599,6 +2817,7 @@ impl Focusable for TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = theme::scale(window);
+        self.mark_login_question_seen(window, cx);
         div()
             .size_full()
             .track_focus(&self.focus_handle)

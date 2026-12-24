@@ -44,11 +44,13 @@ fn kept() -> Vec<KeptRow> {
             profile: "p-build".to_owned(),
             name: Some("Build server".to_owned()),
             slot: SecretSlot::Login,
+            hop: None,
         },
         KeptRow {
             profile: "p-lab".to_owned(),
             name: Some("Lab".to_owned()),
             slot: SecretSlot::Jump,
+            hop: None,
         },
     ]
 }

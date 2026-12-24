@@ -337,6 +337,7 @@ impl Executor for Window {
                 profile: PROFILE.to_owned(),
                 name: PROFILE_NAME.to_owned(),
                 purpose: None,
+                hops: 0,
             }]),
             Tool::ReadAgent { pane } => Carried::Agent {
                 pane: *pane,
@@ -2787,6 +2788,7 @@ async fn the_profiles_are_listed_with_their_ids_and_names_and_nothing_else() {
                 profile: PROFILE.to_owned(),
                 name: PROFILE_NAME.to_owned(),
                 purpose: None,
+                hops: 0,
             }]
         ),
         other => panic!("{other:?}"),
@@ -4985,11 +4987,13 @@ async fn the_list_of_profiles_passes_on_what_each_profile_is_for() {
             profile: PROFILE.to_owned(),
             name: PROFILE_NAME.to_owned(),
             purpose: Some(mimir_proto::ssh::SshPurpose::Server),
+            hops: 0,
         },
         ProfileInfo {
             profile: FOLDER.to_owned(),
             name: "Agents".to_owned(),
             purpose: Some(mimir_proto::ssh::SshPurpose::AgentHost),
+            hops: 0,
         },
     ];
     setup.window.answers(Ok(Carried::Profiles(told.clone())));
@@ -4999,6 +5003,75 @@ async fn the_list_of_profiles_passes_on_what_each_profile_is_for() {
     match answer {
         ServerMessage::Profiles { profiles, .. } => assert_eq!(profiles, told),
         other => panic!("{other:?}"),
+    }
+}
+
+/// Review of the patch for chains, S5: `list_profiles` told a client the
+/// host name of every bastion, more of the network than it learns of the
+/// target. A client learns how many jump hosts there are, from the core's
+/// own read of the profile, and nothing else of them.
+///
+/// Fails where a name of a jump host is in the answer, where the number is
+/// the window's word, or where it is told without the core's own read.
+#[tokio::test]
+async fn a_client_learns_how_many_jump_hosts_a_profile_has_and_none_of_their_names() {
+    use mimir_proto::ssh::{SshJump, SshProfile, SshPurpose};
+    let from_the_window = |hops| {
+        Ok(Carried::Profiles(vec![ProfileInfo {
+            profile: PROFILE.to_owned(),
+            name: PROFILE_NAME.to_owned(),
+            purpose: None,
+            hops,
+        }]))
+    };
+    let hops_told = |answer: &ServerMessage| match answer {
+        ServerMessage::Profiles { profiles, .. } => {
+            profiles.iter().map(|info| info.hops).collect::<Vec<_>>()
+        }
+        other => panic!("{other:?}"),
+    };
+
+    // Without a store the gate has read nothing: no way is told, whatever
+    // the window says.
+    {
+        let setup = setup(ALL);
+        setup.window.answers(from_the_window(4));
+        let answer = call(&setup, Tool::ListProfiles {}).await;
+        assert_eq!(hops_told(&answer), [0]);
+    }
+
+    let setup = setup(ALL);
+    let data = tempfile::tempdir().unwrap();
+    let store = Arc::new(mimir_core::store::Store::open(data.path()).unwrap());
+    let jump = |host: &str, slot| SshJump {
+        host: host.to_owned(),
+        user: "gatekeeper".to_owned(),
+        slot,
+        ..SshJump::default()
+    };
+    let profile = SshProfile {
+        name: PROFILE_NAME.to_owned(),
+        host: "10.0.0.5".to_owned(),
+        user: "dev".to_owned(),
+        agent_host: true,
+        purpose: Some(SshPurpose::AgentHost),
+        jumps: vec![
+            jump("bastion-one.corp.example", 1),
+            jump("bastion-two.corp.example", 2),
+        ],
+        ..SshProfile::default()
+    };
+    store.put(PROFILE_KIND, PROFILE, &profile).unwrap();
+    setup.gate.use_store(store, data.path().to_owned());
+    for said in [0, 5] {
+        setup.window.answers(from_the_window(said));
+        let answer = call(&setup, Tool::ListProfiles {}).await;
+        assert_eq!(hops_told(&answer), [2], "the window said {said}");
+        let line = serde_json::to_string(&answer).unwrap();
+        for kept in ["bastion", "corp.example", "gatekeeper", "via"] {
+            assert!(!line.contains(kept), "{kept}: {line}");
+        }
+        assert!(line.contains(r#""hops":2"#), "{line}");
     }
 }
 

@@ -106,13 +106,17 @@ mod tests {
     use crate::ssh::SshClient;
 
     /// A host of one profile whose `ssh` is a script that writes down how
-    /// it was called and says that no connection stands.
+    /// it was called and says that no connection stands. Before its words
+    /// it writes which socket its `ControlPath` leads to, as device and
+    /// inode: no call names a connection by a path any more, and
+    /// `/proc/<holder>/fd/1` says nothing to a reader.
     fn host(place: &Path, user: &str) -> Arc<SshHost> {
         let program = place.join("ssh");
         // Written by another process: a program this one has open for
         // writing while another test forks cannot be started for a moment.
         let script = format!(
-            "#!/bin/sh\necho \"$*\" >> '{}'\nexit 255\n",
+            "#!/bin/sh\npath=\nfor word; do case $word in ControlPath=*) path=${{word#ControlPath=}};; esac; done\n\
+             echo \"$(stat -L -c %d:%i \"$path\" 2>/dev/null) $*\" >> '{}'\nexit 255\n",
             log(place).display()
         );
         let written = std::process::Command::new("/bin/sh")
@@ -143,12 +147,32 @@ mod tests {
         place.join("calls")
     }
 
-    /// How often the shared connection of a host was told to end.
-    fn told_to_end(place: &Path, host: &SshHost) -> usize {
+    /// How often a shared connection was told to end by the `ssh` of this
+    /// place, whichever it was.
+    fn told_to_end(place: &Path) -> usize {
         std::fs::read_to_string(log(place))
             .unwrap_or_default()
             .lines()
-            .filter(|call| call.contains("-O exit") && call.contains(host.connection_name()))
+            .filter(|call| call.contains("-O exit"))
+            .count()
+    }
+
+    /// The socket of a connection as the script in the place of `ssh`
+    /// writes it: device and inode.
+    fn socket_at(path: &Path) -> String {
+        use std::os::unix::fs::MetadataExt;
+        let found = std::fs::metadata(path).expect("the socket stands");
+        format!("{}:{}", found.dev(), found.ino())
+    }
+
+    /// How often exactly this connection was told to end: the call led to
+    /// this socket. A call that leads nowhere (`ControlPath=none`) or to the
+    /// socket of another host does not count.
+    fn told_to_end_at(place: &Path, socket: &str) -> usize {
+        std::fs::read_to_string(log(place))
+            .unwrap_or_default()
+            .lines()
+            .filter(|call| call.contains("-O exit") && call.starts_with(&format!("{socket} ")))
             .count()
     }
 
@@ -169,22 +193,28 @@ mod tests {
         let place = tempfile::tempdir().unwrap();
         let mut retired = RetiredHosts::new();
         let old = host(place.path(), "before");
+        let new = host(place.path(), "after");
+        // Each has a connection of this run: the one of the old host is to
+        // be told to end, and no other (the names no longer say which; the
+        // review of the patch asked for this proof back).
+        let (_old_master, old_socket) = old.stand_in_connection(0).await;
+        let (_new_master, new_socket) = new.stand_in_connection(0).await;
+        let (old_socket, new_socket) = (socket_at(&old_socket), socket_at(&new_socket));
+        assert_ne!(old_socket, new_socket);
         let pane = Arc::clone(&old);
-        retired.now_in_use(&host(place.path(), "after"));
+        retired.now_in_use(&new);
 
         retired.retire(old);
         tokio::time::sleep(LOOK_EVERY * 2).await;
         assert_eq!(retired.left(), 1, "a pane still uses it");
-        assert_eq!(told_to_end(place.path(), &pane), 0);
+        assert_eq!(told_to_end(place.path()), 0);
 
-        let name = pane.connection_name().to_owned();
         drop(pane);
         until_none_left(&mut retired).await;
-        assert_eq!(
-            told_to_end(place.path(), &host(place.path(), "before")),
-            1,
-            "{name}"
-        );
+        assert_eq!(told_to_end(place.path()), 1);
+        assert_eq!(told_to_end_at(place.path(), &old_socket), 1);
+        assert_eq!(told_to_end_at(place.path(), &new_socket), 0);
+        assert!(new.has_connection(0), "the host in use keeps its own");
     }
 
     #[tokio::test]
@@ -194,12 +224,14 @@ mod tests {
         let first = host(place.path(), "dev");
         let again = host(place.path(), "dev");
         assert_eq!(first.connection_name(), again.connection_name());
+        let (_master, _) = first.stand_in_connection(0).await;
         retired.now_in_use(&again);
 
         retired.retire(first);
 
         until_none_left(&mut retired).await;
-        assert_eq!(told_to_end(place.path(), &again), 0);
+        assert_eq!(told_to_end(place.path()), 0);
+        assert!(again.has_connection(0), "it is the same connection");
     }
 
     #[tokio::test]
@@ -207,11 +239,61 @@ mod tests {
         let place = tempfile::tempdir().unwrap();
         let mut retired = RetiredHosts::new();
         let old = host(place.path(), "before");
+        let (_master, socket) = old.stand_in_connection(0).await;
+        let socket = socket_at(&socket);
         retired.retire(Arc::clone(&old));
 
         tokio::time::timeout(Duration::from_secs(20), retired.end_all())
             .await
             .expect("ended in time");
-        assert_eq!(told_to_end(place.path(), &old), 1);
+        assert_eq!(told_to_end(place.path()), 1);
+        assert_eq!(told_to_end_at(place.path(), &socket), 1);
+    }
+
+    /// Review of the patch, S8: `disconnect` forgot a connection two
+    /// seconds after `-O exit`, also where the master had not ended. A
+    /// master that could not be told to end was then unreachable for the
+    /// rest of the run. Here `ssh` fails at `-O exit` and says of `-O check`
+    /// what the test tells it to.
+    ///
+    /// Fails where `disconnect` forgets a connection whose master still
+    /// answers, or keeps one whose master does not.
+    #[tokio::test]
+    async fn a_master_that_was_not_told_to_end_and_still_answers_is_not_forgotten() {
+        let place = tempfile::tempdir().unwrap();
+        let old = host(place.path(), "before");
+        // Says "it stands" to a check while this file is there.
+        let answers = place.path().join("ssh.answers");
+        let script = std::fs::read_to_string(place.path().join("ssh")).unwrap();
+        let script = script.replace(
+            "exit 255\n",
+            &format!(
+                "case \" $* \" in *\" -O check \"*) [ -e '{}' ] && exit 0;; esac\nexit 255\n",
+                answers.display()
+            ),
+        );
+        let written = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf %s \"$1\" > \"$0.new\" && chmod 700 \"$0.new\" && mv \"$0.new\" \"$0\"",
+            ])
+            .arg(place.path().join("ssh"))
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(written.success());
+        let (_master, socket) = old.stand_in_connection(0).await;
+
+        std::fs::write(&answers, "").unwrap();
+        old.disconnect().await;
+        assert_eq!(told_to_end_at(place.path(), &socket_at(&socket)), 1);
+        assert!(old.has_connection(0), "it still answers");
+        assert!(socket.exists());
+
+        // It answers no more: now nothing is left of it.
+        std::fs::remove_file(&answers).unwrap();
+        old.disconnect().await;
+        assert!(!old.has_connection(0));
+        assert!(!socket.exists(), "what it left behind is taken away");
     }
 }

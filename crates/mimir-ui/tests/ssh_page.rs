@@ -21,7 +21,7 @@ use mimir_proto::ssh::{
     SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshPurpose,
     SshShell,
 };
-use mimir_proto::SecretText;
+use mimir_proto::{SecretSlot, SecretText};
 use mimir_ui::ssh_page::{
     self, address, parse_port, problem_text, KeptSecret, ProfileRow, SaveRequest, SshPage,
     SshPageEvent, SshView,
@@ -84,13 +84,14 @@ fn lab() -> SshProfile {
         user: "ops".into(),
         auth: SshAuth::Key,
         key_path: "~/.ssh/lab".into(),
-        jump: Some(SshJump {
+        jumps: vec![SshJump {
             host: "bastion.example.org".into(),
             port: 2200,
             user: "jump".into(),
             auth: SshAuth::Password,
             key_path: String::new(),
-        }),
+            ..SshJump::default()
+        }],
         tmux: true,
         agent_host: true,
         layout_on_host: true,
@@ -334,7 +335,7 @@ fn the_debug_output_of_a_save_request_does_not_contain_the_secrets() {
     let request = SaveRequest {
         profile: lab(),
         secret: Some(SecretText::new(PASSPHRASE.to_owned())),
-        jump_secret: Some(SecretText::new(JUMP_PASSWORD.to_owned())),
+        jump_secrets: vec![(SecretSlot::Jump, SecretText::new(JUMP_PASSWORD.to_owned()))],
     };
     let event = SshPageEvent::SaveRequested(request.clone());
 
@@ -355,7 +356,7 @@ fn the_debug_output_of_a_save_request_does_not_contain_the_secrets() {
     let without = SaveRequest {
         profile: build_server(),
         secret: None,
-        jump_secret: None,
+        jump_secrets: Vec::new(),
     };
     assert!(format!("{without:?}").contains("secret: None"));
 }
@@ -676,7 +677,7 @@ fn a_jump_host_without_a_user_of_its_own_is_shown_with_the_user_of_the_target(
 ) {
     let (page, cx, _events) = open(cx);
     let mut profile = lab();
-    if let Some(jump) = &mut profile.jump {
+    for jump in &mut profile.jumps {
         jump.user = String::new();
     }
     list(&page, cx, vec![profile]);
@@ -1072,7 +1073,7 @@ fn new_profile_opens_the_editor_with_the_defaults(cx: &mut TestAppContext) {
     assert_eq!(profile.auth, SshAuth::Agent);
     assert!(profile.tmux);
     assert!(!profile.clipboard_write, "the clipboard is asked for");
-    assert_eq!(profile.jump, None);
+    assert!(profile.jumps.is_empty());
     assert_eq!(field(&page, cx, SshField::Port), "22");
     assert_eq!(field(&page, cx, SshField::Name), "");
     assert!(!unsaved(&page, cx));
@@ -1266,14 +1267,14 @@ fn the_jump_switch_shows_and_hides_its_fields(cx: &mut TestAppContext) {
     for hidden in jump_fields {
         assert!(!shown(cx, hidden), "{hidden}");
     }
-    assert_eq!(draft(&page, cx).jump, None);
+    assert!(draft(&page, cx).jumps.is_empty());
 
     click(cx, "ssh-switch-jump");
 
     for there in jump_fields {
         assert!(shown(cx, there), "{there}");
     }
-    assert_eq!(draft(&page, cx).jump, Some(SshJump::default()));
+    assert_eq!(draft(&page, cx).jumps, [SshJump::default()]);
     assert_eq!(field(&page, cx, SshField::JumpPort), "22");
 
     // The jump host has the same choice of a login, with fields of its own.
@@ -1282,7 +1283,7 @@ fn the_jump_switch_shows_and_hides_its_fields(cx: &mut TestAppContext) {
     assert!(shown(cx, "ssh-field-jump-passphrase"));
     assert!(!shown(cx, "ssh-field-key-path"), "the target is as it was");
     type_into(cx, "jump-host", "bastion.example.org");
-    let jump = draft(&page, cx).jump.expect("a jump host");
+    let jump = draft(&page, cx).jumps.remove(0);
     assert_eq!(jump.host, "bastion.example.org");
     assert_eq!(jump.auth, SshAuth::Key);
 
@@ -1292,7 +1293,7 @@ fn the_jump_switch_shows_and_hides_its_fields(cx: &mut TestAppContext) {
         assert!(!shown(cx, hidden), "{hidden}");
     }
     assert!(!shown(cx, "ssh-field-jump-key-path"));
-    assert_eq!(draft(&page, cx).jump, None);
+    assert!(draft(&page, cx).jumps.is_empty());
 }
 
 #[gpui::test]
@@ -1434,7 +1435,7 @@ fn save_asks_for_the_profile_as_it_was_typed(cx: &mut TestAppContext) {
             profile: expected,
             // Nothing was typed: what is kept stays as it is.
             secret: None,
-            jump_secret: None,
+            jump_secrets: Vec::new(),
         })]
     );
     assert_eq!(
@@ -1462,7 +1463,7 @@ fn a_changed_profile_is_saved_under_its_id(cx: &mut TestAppContext) {
     assert_eq!(requests[0].profile, expected);
     assert_eq!(requests[0].profile.id, "p-lab");
     assert_eq!(requests[0].secret, None);
-    assert_eq!(requests[0].jump_secret, None);
+    assert!(requests[0].jump_secrets.is_empty());
 }
 
 #[gpui::test]
@@ -1479,7 +1480,7 @@ fn a_typed_password_travels_with_the_save(cx: &mut TestAppContext) {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].profile.auth, SshAuth::Password);
     assert_eq!(typed_secret(&requests[0].secret), Some(PASSWORD));
-    assert_eq!(requests[0].jump_secret, None);
+    assert!(requests[0].jump_secrets.is_empty());
 }
 
 #[gpui::test]
@@ -1499,7 +1500,10 @@ fn the_passphrase_of_a_key_and_the_secret_of_the_jump_host_travel_too(cx: &mut T
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].profile.key_path, "~/.ssh/id_ed25519");
     assert_eq!(typed_secret(&requests[0].secret), Some(PASSPHRASE));
-    assert_eq!(typed_secret(&requests[0].jump_secret), Some(JUMP_PASSWORD));
+    let [(SecretSlot::Jump, typed)] = &requests[0].jump_secrets[..] else {
+        panic!("one secret of the first jump host: {requests:?}");
+    };
+    assert_eq!(typed.expose(), JUMP_PASSWORD);
 }
 
 #[gpui::test]
@@ -1546,7 +1550,7 @@ fn a_kept_password_is_offered_to_be_forgotten_and_that_needs_a_second_click(
     let (page, cx, events) = open(cx);
     let kept = vec![KeptSecret {
         id: "p-pw".into(),
-        jump: false,
+        slot: SecretSlot::Login,
     }];
     page.update(cx, |page, cx| {
         page.set_profiles(vec![build_server(), with_password()], kept, cx)
@@ -1579,7 +1583,7 @@ fn a_kept_password_is_offered_to_be_forgotten_and_that_needs_a_second_click(
         *events.borrow(),
         [SshPageEvent::ForgetSecretRequested {
             id: "p-pw".into(),
-            jump: false
+            slot: SecretSlot::Login
         }]
     );
     assert_eq!(view(&page, cx), SshView::Editor);
@@ -1591,12 +1595,110 @@ fn a_kept_password_is_offered_to_be_forgotten_and_that_needs_a_second_click(
     assert!(!shown(cx, "ssh-forget") && !shown(cx, "ssh-forget-yes"));
 }
 
+/// Decision of the owner of 24 December 2026: a changed host or user of the
+/// target forgets the stored secret, and the form says so before saving.
+///
+/// Fails where the form says nothing while the fields name another host,
+/// user or port than the profile had (`forgets_on_save`), or says it where
+/// nothing is kept or nothing changed.
+#[gpui::test]
+fn the_form_says_before_saving_that_another_host_or_user_forgets_what_is_kept(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, _events) = open(cx);
+    let kept = vec![KeptSecret {
+        id: "p-pw".into(),
+        slot: SecretSlot::Login,
+    }];
+    page.update(cx, |page, cx| {
+        page.set_profiles(vec![build_server(), with_password()], kept, cx)
+    });
+    click(cx, "ssh-edit-1");
+    assert!(shown(cx, "ssh-forget"));
+    assert!(!shown(cx, "ssh-forgets-on-save"), "nothing changed yet");
+
+    for (field, other, as_it_was) in [
+        ("host", "new.example.org", "old.example.org"),
+        ("user", "root", "admin"),
+        ("port", "2222", "22"),
+    ] {
+        type_into(cx, field, other);
+        cx.run_until_parked();
+        assert!(shown(cx, "ssh-forgets-on-save"), "{field}");
+        type_into(cx, field, as_it_was);
+        cx.run_until_parked();
+        assert!(!shown(cx, "ssh-forgets-on-save"), "{field} as it was");
+    }
+    // What does not say where the login goes forgets nothing.
+    type_into(cx, "name", "Another name");
+    cx.run_until_parked();
+    assert!(!shown(cx, "ssh-forgets-on-save"));
+    // Both languages say it.
+    for locale in ["en", "de"] {
+        let said = mimir_ui::text("ssh.forgotten_on_save", locale);
+        assert!(!said.contains("ssh."), "{locale}");
+    }
+
+    // Nothing kept: nothing to say, whatever is typed.
+    click(cx, "ssh-cancel");
+    click(cx, "ssh-discard");
+    click(cx, "ssh-edit-0");
+    type_into(cx, "host", "elsewhere.example.org");
+    cx.run_until_parked();
+    assert!(!shown(cx, "ssh-forgets-on-save"));
+}
+
+/// Decision of the owner of 24 December 2026: a profile of another instance
+/// that cannot be copied as it is opens in the form, whole, with what is
+/// wrong with it, and the user saves it as a new profile.
+///
+/// Fails where `adjust_copy` drops a jump host, opens the copy under an id,
+/// or shows the form without the problems.
+#[gpui::test]
+fn a_copy_that_could_not_be_taken_over_opens_in_the_form_with_its_problems(
+    cx: &mut TestAppContext,
+) {
+    use mimir_proto::ssh::{SshFieldProblem, SshJump, SshProblem};
+    let (page, cx, _events) = open(cx);
+    let hop = |host: &str, slot| SshJump {
+        host: host.to_owned(),
+        slot,
+        ..SshJump::default()
+    };
+    let copy = SshProfile {
+        id: "an-id-of-the-other-instance".into(),
+        name: "Odd one".into(),
+        host: "not a host".into(),
+        user: "dev".into(),
+        jumps: vec![hop("one.example.org", 1), hop("two.example.org", 2)],
+        ..SshProfile::default()
+    };
+    let problems = vec![SshFieldProblem {
+        field: SshField::Host,
+        problem: SshProblem::Invalid,
+    }];
+    with_window(&page, cx, |page, window, cx| {
+        page.adjust_copy(copy.clone(), problems.clone(), window, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!(view(&page, cx), SshView::Editor);
+    assert_eq!(field(&page, cx, SshField::Host), "not a host");
+    assert_eq!(page.read_with(cx, |page, _| page.problems()), problems);
+    let draft = page
+        .read_with(cx, |page, cx| page.draft(cx))
+        .expect("a draft");
+    assert_eq!(draft.id, "", "a new profile of this instance");
+    let hosts: Vec<&str> = draft.jumps.iter().map(|jump| jump.host.as_str()).collect();
+    assert_eq!(hosts, ["one.example.org", "two.example.org"]);
+}
+
 #[gpui::test]
 fn keeping_the_secret_takes_the_question_back(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx);
     let kept = vec![KeptSecret {
         id: "p-pw".into(),
-        jump: false,
+        slot: SecretSlot::Login,
     }];
     page.update(cx, |page, cx| {
         page.set_profiles(vec![with_password()], kept, cx)
@@ -1621,7 +1723,7 @@ fn a_kept_password_is_no_passphrase_for_another_login(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx);
     let kept = vec![KeptSecret {
         id: "p-pw".into(),
-        jump: false,
+        slot: SecretSlot::Login,
     }];
     page.update(cx, |page, cx| {
         page.set_profiles(vec![with_password()], kept, cx)
@@ -1645,7 +1747,7 @@ fn the_kept_secret_of_a_jump_host_is_forgotten_on_its_own(cx: &mut TestAppContex
     let (page, cx, events) = open(cx);
     let kept = vec![KeptSecret {
         id: "p-lab".into(),
-        jump: true,
+        slot: SecretSlot::Jump,
     }];
     page.update(cx, |page, cx| page.set_profiles(vec![lab()], kept, cx));
     click(cx, "ssh-edit-0");
@@ -1659,7 +1761,7 @@ fn the_kept_secret_of_a_jump_host_is_forgotten_on_its_own(cx: &mut TestAppContex
         *events.borrow(),
         [SshPageEvent::ForgetSecretRequested {
             id: "p-lab".into(),
-            jump: true
+            slot: SecretSlot::Jump
         }]
     );
 }
@@ -2154,9 +2256,9 @@ fn tab_reaches_every_switch_and_action_and_goes_round(cx: &mut TestAppContext) {
     // From the name: host, port, user, the way of the login, the login,
     // then the switches.
     cx.simulate_keystrokes("tab tab tab tab tab tab space");
-    assert_eq!(draft(&page, cx).jump, Some(SshJump::default()));
+    assert_eq!(draft(&page, cx).jumps, [SshJump::default()]);
     cx.simulate_keystrokes("space tab space");
-    assert_eq!(draft(&page, cx).jump, None);
+    assert!(draft(&page, cx).jumps.is_empty());
     assert!(!draft(&page, cx).tmux);
     cx.simulate_keystrokes("space tab space tab space tab space");
     let profile = draft(&page, cx);
@@ -2281,7 +2383,7 @@ fn every_action_is_found_by_its_name(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx);
     let kept = vec![KeptSecret {
         id: "p-pw".into(),
-        jump: false,
+        slot: SecretSlot::Login,
     }];
     page.update(cx, |page, cx| {
         page.set_profiles(vec![build_server(), with_password()], kept, cx)
@@ -2832,7 +2934,7 @@ fn a_profile_with_a_kept_secret_logs_in_the_stored_way(cx: &mut TestAppContext) 
     let (page, cx, _events) = open(cx);
     let kept = vec![KeptSecret {
         id: "p-pw".into(),
-        jump: false,
+        slot: SecretSlot::Login,
     }];
     page.update(cx, |page, cx| {
         page.set_profiles(vec![build_server(), with_password()], kept, cx)
@@ -3074,7 +3176,7 @@ fn duplicate_opens_a_new_profile_with_the_same_settings_and_no_secret(cx: &mut T
     let (page, cx, events) = open(cx);
     let kept = vec![KeptSecret {
         id: "p-lab".into(),
-        jump: false,
+        slot: SecretSlot::Login,
     }];
     page.update(cx, |page, cx| {
         page.set_profiles(vec![build_server(), lab()], kept, cx)

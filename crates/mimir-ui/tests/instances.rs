@@ -324,7 +324,18 @@ async fn copied_profiles_wait_for_the_user_and_their_source_stays_as_it_is() {
         Response::ProfilesImported {
             added: 2,
             known: 0,
-            skipped: 0
+            skipped: 0,
+            to_adjust: Vec::new(),
+            // Decision of the owner of 24 December 2026: what a copy does
+            // not have of its original is said, never dropped without a
+            // word. Only the one that left something behind is named.
+            left_behind: vec![mimir_proto::CopyLeftBehind {
+                name: "Build box".to_owned(),
+                mimir_key: false,
+                hooks: true,
+                sets: false,
+                secret_source: true,
+            }],
         }
     );
     let Response::Profiles { profiles, .. } = ask(&other, Request::ListProfiles {}).await else {
@@ -371,7 +382,9 @@ async fn copied_profiles_wait_for_the_user_and_their_source_stays_as_it_is() {
         Response::ProfilesImported {
             added: 0,
             known: 2,
-            skipped: 0
+            skipped: 0,
+            to_adjust: Vec::new(),
+            left_behind: Vec::new(),
         }
     );
     timeout(PATIENCE, other.stop()).await.unwrap();

@@ -564,6 +564,8 @@ fn way_text(way: &mimir_core::audit::WayDetails) -> String {
         ProfileRestriction::VaultLocked => t!("audit.way_locked"),
         ProfileRestriction::SealsUnreadable => t!("audit.way_unreadable"),
         ProfileRestriction::NotConfirmed => t!("audit.way_not_confirmed"),
+        ProfileRestriction::ShellSettingsChanged => t!("audit.way_shell_changed"),
+        ProfileRestriction::ShellSettingsNotSealed => t!("audit.way_shell_not_sealed"),
     };
     let known_hosts = match way.known_hosts {
         KnownHostsCheck::AsSealed => t!("audit.way_known_hosts_as_sealed"),
@@ -571,20 +573,21 @@ fn way_text(way: &mimir_core::audit::WayDetails) -> String {
         KnownHostsCheck::NotSealed => t!("audit.way_known_hosts_not_sealed"),
         KnownHostsCheck::NotChecked => t!("audit.way_known_hosts_not_checked"),
     };
-    match &way.jump {
-        Some(jump) => t!(
-            "audit.way_jump",
-            host = host,
-            jump = as_data(&jump.to_string()),
-            why = why,
-            known_hosts = known_hosts
-        ),
-        None => t!(
+    if way.jumps.is_empty() {
+        t!(
             "audit.way",
             host = host,
             why = why,
             known_hosts = known_hosts
-        ),
+        )
+    } else {
+        t!(
+            "audit.way_jump",
+            host = host,
+            jump = crate::way::hops(&way.jumps),
+            why = why,
+            known_hosts = known_hosts
+        )
     }
     .into_owned()
 }

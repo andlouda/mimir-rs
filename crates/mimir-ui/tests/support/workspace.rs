@@ -517,6 +517,8 @@ impl CoreClient for FakeCore {
                         added,
                         known: 1,
                         skipped: 2,
+                        to_adjust: Vec::new(),
+                        left_behind: Vec::new(),
                     }
                 }
                 Some(Err(message)) => Response::Error {
@@ -530,6 +532,8 @@ impl CoreClient for FakeCore {
                     added: found.len() as u32,
                     known: 1,
                     skipped: 2,
+                    to_adjust: Vec::new(),
+                    left_behind: Vec::new(),
                 },
                 Some(Err(message)) => Response::Error {
                     code: ErrorCode::Unavailable,

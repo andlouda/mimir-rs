@@ -46,7 +46,7 @@ use crate::ssh::{quoted, upload_directory, SshClient, SshHost, MAX_UPLOAD};
 use crate::ssh_keys::{HardwareKeygen, KeyError as SshKeyError, KeyStore, RuntimeDir};
 use crate::tmux_offer;
 use crate::vault_lock::LockTeller;
-use mimir_proto::ssh::{SshProfile, SshShell};
+use mimir_proto::ssh::SshProfile;
 use mimir_proto::{forward_problem, ForwardProblem};
 use mimir_proto::{
     CheckState, HostChecking, HostFileAfter, HostHooks, HostHooksChange, HostHooksForward,
@@ -321,6 +321,28 @@ struct WaySeen {
     /// Where the profile led the last time, by Mimir's note
     /// (`crate::last_ways`); looked up only where the seal does not count.
     last: Option<crate::last_ways::Way>,
+    /// The digest of the login and of what the user's SSH settings make of
+    /// the way ([`settings_of_way`]); asked only where the seal does not
+    /// count.
+    settings: Option<String>,
+    /// The local file with the user's shell settings, if the shell of the
+    /// profile starts with one, and why it has to be asked about before it
+    /// is sent, if it has.
+    own_shell: Option<(
+        crate::own_shell::Seen,
+        Option<mimir_proto::ProfileRestriction>,
+    )>,
+}
+
+/// What `ssh` makes of the way of a profile, as a digest
+/// (`SshHost::way_settings`). It connects to nothing. `None` where that
+/// could not be asked.
+async fn settings_of_way(
+    client: Option<SshClient>,
+    profile: &mimir_proto::ssh::SshProfile,
+) -> Option<String> {
+    let host = SshHost::new(profile.clone(), client?).ok()?;
+    host.way_settings().await
 }
 
 /// A way to a host as the user is asked about it, where the seal of its
@@ -332,6 +354,10 @@ struct WayAsked {
     profile: serde_json::Value,
     /// Mimir's own file of known hosts, which `ssh` reads on that way.
     known_hosts: KnownHostsSeen,
+    /// What the user's SSH settings make of the way.
+    settings: Option<String>,
+    /// The file with the user's shell settings as it was looked at.
+    own_shell: Option<crate::own_shell::Seen>,
 }
 
 /// The question a pane asks about its way, kept until its answer.
@@ -341,6 +367,9 @@ struct WayQuestion {
     asked: WayAsked,
     /// The way as it was shown, for the entry a yes leaves in the log.
     shown: crate::audit::WayDetails,
+    /// The profile counts, and the question is about the file with the
+    /// user's shell settings.
+    asks_about_shell: bool,
     /// The session the pane was to take up.
     session: Option<String>,
 }
@@ -353,6 +382,8 @@ struct LoginWord {
     /// The question about the way, if it has to be asked: nothing starts
     /// then.
     unconfirmed: Option<mimir_proto::ssh::ConnectFailure>,
+    /// The file with the user's shell settings as it was looked at.
+    own_shell: Option<crate::own_shell::Seen>,
 }
 
 enum Envelope {
@@ -1303,17 +1334,22 @@ fn stopped() -> Response {
 /// digest is noted only while it is as sealed.
 fn way_to_note(
     used: &crate::profiles::ProfileUse,
-    known_hosts: &KnownHostsSeen,
+    WaySeen {
+        known_hosts,
+        settings,
+        ..
+    }: &WaySeen,
 ) -> crate::last_ways::Way {
-    let (host, jump) = crate::last_ways::hops_of(used.profile());
+    let (host, jumps) = crate::last_ways::hops_of(used.profile());
     let shown = used.unverified().is_some();
     let as_sealed = known_hosts.0 == mimir_proto::ssh::KnownHostsCheck::AsSealed;
     crate::last_ways::Way {
         host,
-        jump,
+        jumps,
         known_hosts: (shown || as_sealed)
             .then(|| crate::last_ways::digest_seen(known_hosts))
             .flatten(),
+        settings: settings.clone(),
     }
 }
 
@@ -1710,6 +1746,7 @@ async fn serve(
                     asked,
                     session,
                     shown: _,
+                    asks_about_shell: _,
                 } = *question;
                 state.confirmed_ways.insert(profile.clone(), asked);
                 let way = if test { Way::Test } else { Way::Pane };
@@ -2386,7 +2423,11 @@ impl State {
                 columns,
                 rows,
             } => {
-                let Some(host) = self.pane_hosts.get(&pane).filter(|host| host.chosen_key()) else {
+                let Some(host) = self
+                    .pane_hosts
+                    .get(&pane)
+                    .filter(|host| host.asks_about_keys())
+                else {
                     let _ = reply.send(error(
                         ErrorCode::Invalid,
                         "this pane asked nothing about other keys",
@@ -2421,10 +2462,28 @@ impl State {
                     return;
                 };
                 let back = self.back.clone();
+                let seals = self.profiles.seals().clone();
+                // Where the text of the file is kept for the next question.
+                let texts = self.sources.named(None).ok();
                 tokio::spawn(async move {
                     let (profile, shown) = (question.profile.clone(), question.shown.clone());
+                    // Where the question was about the file with the shell
+                    // settings, the yes is one to what stands in it: it is
+                    // sealed as it was looked at then.
+                    let own_shell = question
+                        .asks_about_shell
+                        .then(|| question.asked.own_shell.clone());
                     let written = tokio::task::spawn_blocking(move || {
-                        log.record_way(crate::hook_server::now_ms(), &profile, &shown)
+                        log.record_way(crate::hook_server::now_ms(), &profile, &shown)?;
+                        if let Some(Some(seen)) = own_shell {
+                            // The text the yes was said to is kept beside
+                            // its seal: the next question about this file
+                            // shows what changed since.
+                            if let (true, Some(texts)) = (seen.seal(&seals, &profile), &texts) {
+                                seen.keep_text(&**texts, &profile);
+                            }
+                        }
+                        Ok::<(), crate::audit::AuditError>(())
                     });
                     if !matches!(written.await, Ok(Ok(()))) {
                         let _ = reply.send(no_way_log());
@@ -2471,13 +2530,59 @@ impl State {
                     stop_hooks(host);
                 }
                 let profiles = self.profiles.clone();
+                let home = self.options.home.clone();
+                let sources = self.sources.clone();
                 tokio::spawn(async move {
                     // The host that is connected gets what a use of the
                     // profile reads, never the entry as it was saved: a
                     // save beside a change by hand is not sealed, and what
                     // it carries counts for nothing here either.
                     let (saved, used) = tokio::task::spawn_blocking(move || {
-                        let saved = profiles.save(&profile);
+                        let before = profiles
+                            .get(&profile.id)
+                            .ok()
+                            .map(crate::profiles::ProfileUse::into_profile);
+                        // The host of the profile where it is another
+                        // login than before, and a jump host that is new at
+                        // its place or another host there, never find the
+                        // secret that was kept for the one before: where
+                        // that cannot be made sure, nothing is saved
+                        // (`crate::hop_secrets`).
+                        // Asked only of a profile that would be saved.
+                        let left = crate::ssh_profile::check(&profile)
+                            .is_ok()
+                            .then(|| {
+                                let cleared = sources_to_clear(&profiles, &sources, &profile.id);
+                                crate::hop_secrets::clear_for_changed_hops(
+                                    &cleared,
+                                    before.as_ref(),
+                                    &profile,
+                                )
+                                .err()
+                            })
+                            .flatten();
+                        let saved = match left {
+                            Some(left) => error(
+                                ErrorCode::StoredSecretLeft,
+                                format!(
+                                    "the profile was not saved: the secret kept for the login \
+                                     that stood there before could not be removed or asked \
+                                     about ({left:?})"
+                                ),
+                            ),
+                            None => profiles.save(&profile),
+                        };
+                        // A jump host that is gone takes its secret along,
+                        // before the window hears of the save: what it
+                        // keeps next is that of a hop the profile has.
+                        if let Response::ProfileSaved { profile } = &saved {
+                            for source in sources_to_clear(&profiles, &sources, &profile.id)
+                                .into_iter()
+                                .flatten()
+                            {
+                                crate::hop_secrets::forget_gone_hops(&*source, profile);
+                            }
+                        }
                         let used = match &saved {
                             Response::ProfileSaved { profile } => Some(
                                 profiles
@@ -2489,6 +2594,18 @@ impl State {
                             ),
                             _ => None,
                         };
+                        // The file with the shell settings the user named.
+                        if let Some(now) = &used {
+                            let seals = profiles.seals();
+                            let texts = sources.named(None).ok();
+                            crate::own_shell::after_save_keeping(
+                                seals,
+                                texts.as_deref(),
+                                home.as_deref(),
+                                before.as_ref(),
+                                now,
+                            );
+                        }
                         (saved, used)
                     })
                     .await
@@ -2539,12 +2656,12 @@ impl State {
                     // of it is left to be found later.
                     if matches!(deleted, Response::Done) {
                         last_ways.forget(&id);
+                        profiles.seals().dropped(crate::own_shell::KIND, &id);
+                        if let Ok(texts) = sources.named(None) {
+                            crate::own_shell::forget_text(&*texts, &id);
+                        }
                         for source in named.into_iter().flatten() {
-                            for slot in [SecretSlot::Login, SecretSlot::Jump] {
-                                if let Some(name) = secret_of(&id, slot) {
-                                    let _ = source.delete(&name);
-                                }
-                            }
+                            crate::hop_secrets::forget_all(&*source, &id);
                         }
                     }
                     deleted
@@ -4679,7 +4796,7 @@ impl State {
             // below a directory without anything unseen is taken.
             let Some(path) = uploaded_path(&path, &to) else {
                 let _ = reply.send(error(
-                    ErrorCode::Invalid,
+                    ErrorCode::UploadPathRefused,
                     "the file is on the host, but the path the host named for it is none \
                      Mimir types into a pane",
                 ));
@@ -4953,7 +5070,11 @@ impl State {
         let remembered = self.host_sessions.clone();
         let back = self.back.clone();
         let client = self.options.ssh.clone();
+        let asked_client = client.clone();
         let last_ways = self.last_ways.clone();
+        let home = self.options.home.clone();
+        // Where the text of a file with shell settings is kept.
+        let texts = self.sources.named(None).ok();
         tokio::spawn(async move {
             let wanted = session.clone();
             let read = tokio::task::spawn_blocking(move || {
@@ -4973,6 +5094,23 @@ impl State {
                     last: profile
                         .unverified()
                         .and_then(|_| last_ways.of(&profile.profile().id)),
+                    settings: None,
+                    // A test of the login starts no shell. A profile whose
+                    // seal does not count has no file.
+                    own_shell: crate::own_shell::file_of(profile.profile(), home.as_deref())
+                        .filter(|_| way != Way::Test)
+                        .map(|file| {
+                            let mut seen = crate::own_shell::Seen::of(file);
+                            let id = &profile.profile().id;
+                            let asks = seen.asks(profiles.seals(), id);
+                            // A changed file is asked about with what
+                            // changed in it.
+                            let changed = mimir_proto::ProfileRestriction::ShellSettingsChanged;
+                            if let (Some(texts), true) = (&texts, asks == Some(changed)) {
+                                seen.compare(profiles.seals(), &**texts, id);
+                            }
+                            (seen, asks)
+                        }),
                 };
                 // A name is a way into a session only if it can be one of
                 // this profile. Whether the session is to be made anew if
@@ -4998,7 +5136,7 @@ impl State {
                     None => Ok((profile, false, false, seen)),
                 }
             });
-            let (profile, known, was_isolated, seen) = match read.await {
+            let (profile, known, was_isolated, mut seen) = match read.await {
                 Ok(Ok((profile, known, was, seen))) => (Box::new(profile), known, was, seen),
                 Ok(Err(response)) => {
                     let _ = reply.send(response);
@@ -5012,6 +5150,11 @@ impl State {
                     return;
                 }
             };
+            // For the question, and for the yes to it: what `ssh` really does
+            // on that way.
+            if profile.unverified().is_some() {
+                seen.settings = settings_of_way(asked_client, profile.profile()).await;
+            }
             let size = PtySize { columns, rows };
             // A core that has stopped answers nothing: the reply goes with
             // the message, and the client hears that.
@@ -5047,22 +5190,35 @@ impl State {
         isolated: bool,
         (once, seen): (Option<mimir_proto::ssh::OtherKeysAnswer>, WaySeen),
     ) -> Response {
-        let noted = way_to_note(&used, &seen.known_hosts);
+        let noted = way_to_note(&used, &seen);
+        let own_shell = seen.own_shell.as_ref().map(|(seen, _)| seen.clone());
         let (unconfirmed, question) = match self.way_question(&used, seen, &taken_up) {
             Some((said, question)) => (Some(said), Some(question)),
             None => (None, None),
         };
         // A pane that only asks has not been anywhere.
         let noted = question.is_none().then_some(noted);
-        let word = LoginWord { once, unconfirmed };
+        let word = LoginWord {
+            once,
+            unconfirmed,
+            own_shell,
+        };
         let opened = self.open_on_host_with(used.clone(), taken_up, size, test, isolated, word);
         if let (Response::PaneOpened { pane }, Some(question)) = (&opened, question) {
             self.way_questions.insert(*pane, question);
         }
-        if let (Response::PaneOpened { .. }, Some(way)) = (&opened, noted) {
+        if let (Response::PaneOpened { .. }, Some(mut way)) = (&opened, noted) {
             let last_ways = self.last_ways.clone();
-            let profile = used.profile().id.clone();
-            tokio::task::spawn_blocking(move || last_ways.note(&profile, way));
+            let profile = used.profile().clone();
+            let client = self.options.ssh.clone();
+            tokio::spawn(async move {
+                // Under a valid seal nothing was asked, and nobody waited
+                // for this.
+                if way.settings.is_none() {
+                    way.settings = settings_of_way(client, &profile).await;
+                }
+                on_disk(move || last_ways.note(&profile.id, way)).await;
+            });
         }
         // The pane says that its profile was read restrictively, and why.
         if let (Response::PaneOpened { pane }, Some(why)) = (&opened, used.unverified()) {
@@ -5084,37 +5240,71 @@ impl State {
     fn way_question(
         &self,
         used: &crate::profiles::ProfileUse,
-        WaySeen { known_hosts, last }: WaySeen,
+        WaySeen {
+            known_hosts,
+            last,
+            settings,
+            own_shell,
+        }: WaySeen,
         taken_up: &Option<(String, bool)>,
     ) -> Option<(mimir_proto::ssh::ConnectFailure, WayQuestion)> {
         use mimir_proto::ssh::{ConnectFailure, LastWay, UnconfirmedWay};
 
-        let why = used.unverified()?.told();
+        // The seal of the profile counts first. Where it does, the file it
+        // sends to the host may still be another one than the user knows.
+        let (own_shell, shell_asks) = own_shell.unzip();
+        let shell_asks = shell_asks.flatten();
+        let why = match used.unverified() {
+            Some(why) => why.told(),
+            None => shell_asks?,
+        };
+        let asks_about_shell = used.unverified().is_none();
         let profile = used.profile();
         let check = known_hosts.0;
         let digest = crate::last_ways::digest_seen(&known_hosts);
         let asked = WayAsked {
             profile: used.vouch().content().clone(),
             known_hosts,
+            settings: settings.clone(),
+            own_shell: own_shell.clone(),
         };
         if self.confirmed_ways.get(&profile.id) == Some(&asked) {
             return None;
         }
-        let (host, jump) = crate::last_ways::hops_of(profile);
+        let (host, jumps) = crate::last_ways::hops_of(profile);
         let way = UnconfirmedWay {
             host,
-            jump,
+            jumps,
             why,
             known_hosts: check,
-            last: last.map(|last| LastWay {
-                same_known_hosts: digest.zip(last.known_hosts).map(|(now, then)| now == then),
-                host: last.host,
-                jump: last.jump,
+            last: last.map(|last| {
+                // The digests, and what each was made with: a Mimir or an
+                // `ssh` that was updated since is not the user's settings.
+                let compared = settings
+                    .as_deref()
+                    .zip(last.settings.as_deref())
+                    .map(|(now, then)| crate::ssh::settings_compared(now, then));
+                LastWay {
+                    same_known_hosts: digest.zip(last.known_hosts).map(|(now, then)| now == then),
+                    same_settings: compared
+                        .map(|compared| compared == crate::ssh::SettingsCompared::Same),
+                    settings_made_otherwise: compared
+                        == Some(crate::ssh::SettingsCompared::MadeOtherwise),
+                    host: last.host,
+                    jumps: last.jumps,
+                }
             }),
+            shell_diff: own_shell
+                .as_ref()
+                .filter(|_| asks_about_shell)
+                .and_then(|seen| seen.difference().cloned()),
+            shell_settings: own_shell
+                .filter(|_| asks_about_shell)
+                .map(|seen| seen.path()),
         };
         let shown = crate::audit::WayDetails {
             host: way.host.clone(),
-            jump: way.jump.clone(),
+            jumps: way.jumps.clone(),
             why,
             known_hosts: check,
         };
@@ -5123,6 +5313,7 @@ impl State {
             profile: profile.id.clone(),
             asked,
             shown,
+            asks_about_shell,
             session: taken_up.as_ref().map(|(name, _)| name.clone()),
         };
         Some((ConnectFailure::UnconfirmedWay { way }, question))
@@ -5136,7 +5327,11 @@ impl State {
         size: PtySize,
         test: bool,
         isolated: bool,
-        LoginWord { once, unconfirmed }: LoginWord,
+        LoginWord {
+            once,
+            unconfirmed,
+            own_shell,
+        }: LoginWord,
     ) -> Response {
         // What vouches for the profile when a stored secret is handed out
         // for a login of this host.
@@ -5229,18 +5424,9 @@ impl State {
             .ssh_hosts
             .get(host.profile_id())
             .is_some_and(|(profile, _)| profile.clipboard_write);
-        // The user's own shell settings, read from their file when the
-        // shell starts. A path that starts with `~/` is below the home.
-        let own_settings = self
-            .ssh_hosts
-            .get(host.profile_id())
-            .filter(|(profile, _)| profile.shell == SshShell::Own)
-            .map(
-                |(profile, _)| match profile.shell_settings.strip_prefix("~/") {
-                    Some(below) => self.options.home.clone().unwrap_or_default().join(below),
-                    None => PathBuf::from(&profile.shell_settings),
-                },
-            );
+        // The user's own shell settings, read again from their file when the
+        // shell starts and sent only if they are what was looked at.
+        let own_settings = own_shell;
         // The mark of the shell of this pane, new for every pane. Without
         // the random source of the system the pane opens without one: its
         // shell cannot be found then, and nothing is ever typed into it.
@@ -5393,7 +5579,7 @@ async fn make_plan(
         checking,
         recording,
     )
-    .map_err(|refused| error(ErrorCode::Invalid, refused.to_string()))
+    .map_err(|refused| error(refused.code(), refused.to_string()))
 }
 
 /// Carries out a plan for the hooks of a host that the user said yes to:
@@ -5473,14 +5659,15 @@ async fn carry_out(
     let logged = tokio::task::spawn_blocking(move || writer.record(&entry)).await;
     if !matches!(logged, Ok(Ok(()))) {
         return error(
-            ErrorCode::Unavailable,
+            ErrorCode::LogNotWritten,
             "the audit log cannot be written: nothing was written on the host",
         );
     }
     if planned.plan.file_after != HostFileAfter::Unchanged {
         let (before, after) = (planned.before.bytes(), planned.after.as_deref());
         if let Err(failure) = host.write_claude_settings(before, after).await {
-            let code = match failure {
+            let code = match &failure {
+                HostError::Settings(why) => why.code(),
                 HostError::Invalid(_) => ErrorCode::Invalid,
                 _ => ErrorCode::Unavailable,
             };
@@ -5626,25 +5813,6 @@ async fn relay_after(
     }
 }
 
-/// Reads the local file with the user's own shell settings.
-async fn read_settings(file: &std::path::Path) -> Result<String, HostError> {
-    let unreadable = |failure: std::io::Error| {
-        HostError::Invalid(format!(
-            "the file with the shell settings cannot be read: {failure}"
-        ))
-    };
-    let size = tokio::fs::metadata(file).await.map_err(unreadable)?.len();
-    if size > crate::ssh::MAX_SHELL_SETTINGS as u64 {
-        return Err(HostError::Invalid(format!(
-            "the file with the shell settings is larger than {} bytes",
-            crate::ssh::MAX_SHELL_SETTINGS
-        )));
-    }
-    let bytes = tokio::fs::read(file).await.map_err(unreadable)?;
-    String::from_utf8(bytes)
-        .map_err(|_| HostError::Invalid("the file with the shell settings is not text".to_owned()))
-}
-
 /// Ends a pane whose step could not start, with the reason in it.
 async fn fail(pane: &mpsc::Sender<PtyEvent>, failure: &HostError) {
     let line = format!("{failure}\r\n").into_bytes();
@@ -5769,7 +5937,7 @@ fn no_data() -> Response {
 /// SSH key: then nothing is done with the key.
 fn no_key_log() -> Response {
     error(
-        ErrorCode::Unavailable,
+        ErrorCode::LogNotWritten,
         "the log of the logins cannot be written, so nothing was done with the key",
     )
 }
@@ -5778,7 +5946,7 @@ fn no_key_log() -> Response {
 /// seal vouches for: then nothing connects.
 fn no_way_log() -> Response {
     error(
-        ErrorCode::Unavailable,
+        ErrorCode::LogNotWritten,
         "the log cannot be written, so your yes does not hold and nothing was connected",
     )
 }
@@ -5863,9 +6031,7 @@ fn vault_state(vault: Option<&Vault>, seen: &crate::vault_seen::VaultSeen) -> Re
         .filter_map(crate::askpass::profile_secret)
         .map(|(profile, slot)| KeptSecret { profile, slot })
         .collect();
-    kept.sort_by(|a, b| {
-        (&a.profile, a.slot != SecretSlot::Login).cmp(&(&b.profile, b.slot != SecretSlot::Login))
-    });
+    kept.sort_by(|a, b| (&a.profile, a.slot.jump()).cmp(&(&b.profile, b.slot.jump())));
     Response::Vault { status, kept }
 }
 
@@ -6693,7 +6859,10 @@ fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Re
     // Profil ist").
     take_over_profiles(
         profiles,
-        imported.profiles.into_iter().map(|found| found.profile),
+        imported
+            .profiles
+            .into_iter()
+            .map(|found| (found.profile, None)),
         imported.skipped.len(),
         Profiles::save_imported,
     )
@@ -6717,9 +6886,11 @@ fn copy_production_profiles(profiles: &Profiles, from: Option<&std::path::Path>)
             "the profiles of the user's own Mimir could not be read",
         );
     };
+    // A copy is taken over whole, or handed to the user to adjust: with
+    // what stayed behind of its original it is never counted away.
     take_over_profiles(
         profiles,
-        copies.into_iter(),
+        copies.into_iter().map(|(copy, left)| (copy, Some(left))),
         damaged,
         Profiles::save_to_be_confirmed,
     )
@@ -6727,9 +6898,15 @@ fn copy_production_profiles(profiles: &Profiles, from: Option<&std::path::Path>)
 
 /// Stores each of these profiles with `save`, unless one like it (the same
 /// name for the same user on the same host and port) is here already.
+///
+/// A candidate that comes with a word about what stayed behind of its
+/// original is a copy from another instance: one that is refused is given
+/// back with its problems instead of being counted as not usable, and what
+/// stayed behind is said for each that was stored
+/// (`mimir_proto::copies`).
 fn take_over_profiles(
     profiles: &Profiles,
-    candidates: impl Iterator<Item = SshProfile>,
+    candidates: impl Iterator<Item = (SshProfile, Option<mimir_proto::CopyLeftBehind>)>,
     mut skipped: usize,
     save: impl Fn(&Profiles, &SshProfile) -> Response,
 ) -> Response {
@@ -6741,20 +6918,31 @@ fn take_over_profiles(
         a.name == b.name && a.host == b.host && a.port == b.port && a.user == b.user
     };
     let (mut added, mut known) = (0, 0);
-    for candidate in candidates {
+    let (mut to_adjust, mut left_behind) = (Vec::new(), Vec::new());
+    for (candidate, left) in candidates {
         if there.iter().any(|profile| same(profile, &candidate)) {
             known += 1;
             continue;
         }
-        match save(profiles, &candidate) {
-            Response::ProfileSaved { profile } => {
+        match (save(profiles, &candidate), left) {
+            (Response::ProfileSaved { profile }, left) => {
                 added += 1;
                 there.push(*profile);
+                left_behind.extend(left.filter(mimir_proto::CopyLeftBehind::any));
             }
-            // A profile that passed the check of its source and not that
-            // of the store is counted with the ones that cannot be used.
-            Response::ProfileRefused { .. } => skipped += 1,
-            other => return other,
+            // A copy that is not stored as it is goes to the user, with
+            // what is wrong with it.
+            (Response::ProfileRefused { problems }, Some(_)) => {
+                to_adjust.push(mimir_proto::CopyToAdjust {
+                    profile: Box::new(candidate),
+                    problems,
+                });
+            }
+            // A profile of the earlier Mimir that passed the check of its
+            // source and not that of the store is counted with the ones
+            // that cannot be used.
+            (Response::ProfileRefused { .. }, None) => skipped += 1,
+            (other, _) => return other,
         }
     }
     let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
@@ -6762,6 +6950,8 @@ fn take_over_profiles(
         added: count(added),
         known: count(known),
         skipped: count(skipped),
+        to_adjust,
+        left_behind,
     }
 }
 
@@ -6862,14 +7052,11 @@ impl LoginPlan {
             Ok(Ok(kept)) => kept,
             _ => return (None, None),
         };
-        let has = |slot| secret_of(&self.profile, slot).is_some_and(|name| kept.contains(&name));
-        let (own, jump) = (has(SecretSlot::Login), has(SecretSlot::Jump));
-        if !own && !jump {
+        let kept = crate::hop_secrets::kept_of(&kept, &self.profile);
+        if kept.is_empty() {
             return (None, None);
         }
-        let found = host
-            .login_hops(place, own, jump, self.home.as_deref())
-            .await;
+        let found = host.login_hops(place, &kept, self.home.as_deref()).await;
         if found.hops.is_empty() {
             return (None, found.withheld);
         }
@@ -6910,7 +7097,7 @@ struct Plan {
     unconfirmed: Option<mimir_proto::ssh::ConnectFailure>,
     /// The local file with the user's own shell settings, if the profile
     /// asks for them: the shell of a new session starts with them.
-    own_settings: Option<PathBuf>,
+    own_settings: Option<crate::own_shell::Seen>,
     /// Whether the pane is to get a session in tmux on the host. Without
     /// one it gets a shell there, and the other fields about the session
     /// say nothing.
@@ -6972,6 +7159,19 @@ async fn run_stages(
     let Some(stands) = stages.unless_closed(host.stands(&place)).await else {
         return;
     };
+    // The question about the file with the user's shell settings is one
+    // about what is sent, not about the way: it is asked also where the
+    // connection stands.
+    let about_shell = matches!(
+        &plan.unconfirmed,
+        Some(mimir_proto::ssh::ConnectFailure::UnconfirmedWay { way })
+            if way.shell_settings.is_some()
+    );
+    if let Some(asked) = plan.unconfirmed.take_if(|_| about_shell) {
+        let failure = HostError::Unreached(asked.clone());
+        let _ = pane.send(PtyEvent::Unreached(asked)).await;
+        return fail(&pane, &failure).await;
+    }
     // A connection that stands is used as it is, without a word.
     if !stands {
         // The way nobody vouches for: the user sees it and says yes, or
@@ -7126,14 +7326,23 @@ async fn run_stages(
     let mark = mark.as_ref().filter(|_| !kept || hooked);
     let opened = match own_settings.filter(|_| !resumed) {
         None => host.open_with_mark(&place, spec, mark),
-        Some(file) => match read_settings(&file).await {
+        Some(seen) => match crate::own_shell::read(seen).await {
             Ok(own) => host.open_with_settings(&place, spec, &own, mark).await,
-            Err(failure) => Err(failure),
+            Err(refused) => Err(HostError::ShellSettings(refused)),
         },
     };
     let opened = match opened {
         Ok(opened) => opened,
-        Err(failure) => return fail(&pane, &failure).await,
+        Err(failure) => {
+            // For the window in the user's language; the pane has the detail.
+            if let HostError::ShellSettings(refused) = &failure {
+                let said = mimir_proto::ssh::ConnectFailure::ShellSettings {
+                    problem: refused.problem,
+                };
+                let _ = pane.send(PtyEvent::Unreached(said)).await;
+            }
+            return fail(&pane, &failure).await;
+        }
     };
     let (backend, mut events) = opened.into_parts();
     // A session that is taken up brings its own picture: tmux clears the
@@ -7368,6 +7577,10 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
 
 #[cfg(test)]
 mod failed_tests;
+
+#[cfg(test)]
+#[path = "core_copies_tests.rs"]
+mod copies_tests;
 
 #[cfg(test)]
 mod tests {
