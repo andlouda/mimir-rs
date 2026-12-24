@@ -78,32 +78,6 @@ impl fmt::Debug for Carried {
                 .debug_struct("Forwards")
                 .field("count", &forwards.len())
                 .finish(),
-            // The names of their directories come from a host: how many,
-            // not which.
-            Carried::AgentSessions {
-                connected,
-                readable,
-                sessions,
-                more,
-                marks_unknown,
-            } => formatter
-                .debug_struct("AgentSessions")
-                .field("connected", connected)
-                .field("readable", readable)
-                .field("count", &sessions.len())
-                .field("more", more)
-                .field("marks_unknown", marks_unknown)
-                .finish(),
-            Carried::Resumed {
-                pane,
-                typed,
-                was_open,
-            } => formatter
-                .debug_struct("Resumed")
-                .field("pane", pane)
-                .field("typed", typed)
-                .field("was_open", was_open)
-                .finish(),
         }
     }
 }

@@ -268,11 +268,10 @@
 //!
 //! # Earlier sessions of an agent
 //!
-//! `list_agent_sessions` (level 1) and `resume_agent_session` (level 4,
-//! asked every time with once and no, on a host and on this machine alike,
-//! and no developer mode lets it through) take a profile or
-//! [`THIS_MACHINE`]. What of them is kept from clients, and why, is said
-//! and decided in one place: `past_sessions`.
+//! `list_agent_sessions` (level 1) and `resume_agent_session` (level 4)
+//! are held back: every call of either is refused with one fixed sentence
+//! after access, level and server profile, and nobody is asked anything
+//! for them. The one guard and the reason are in `past_sessions`.
 //!
 //! # Arranging the window
 //!
@@ -359,10 +358,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
-    AgentInfo, AgentSessionInfo, AgentStatus, Change, FolderInfo, Level, Levels, PaneInfo,
-    PaneRights, ProfileInfo, ReadWhat, RecordInfo, RefusalCode, ServerMessage, Tool, ToolAccess,
-    WaitUntil, WaitingInfo, MAX_AGENT_DIRECTORY, MAX_PART_WIDTH, MAX_READ_LINES,
-    MAX_RECORD_ENTRIES, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
+    AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, PaneInfo, PaneRights, ProfileInfo,
+    ReadWhat, RecordInfo, RefusalCode, ServerMessage, Tool, ToolAccess, WaitUntil, WaitingInfo,
+    MAX_AGENT_DIRECTORY, MAX_PART_WIDTH, MAX_READ_LINES, MAX_RECORD_ENTRIES, MAX_RESIZE_PERCENT,
+    MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::hidden::is_hidden;
 use mimir_proto::{forward_problem, AgentState, PaneAgent, PortForward, FORWARD_DEFAULT_HOST};
@@ -1538,27 +1537,6 @@ pub enum Carried {
     },
     /// The port forwards of the profiles that stand.
     Forwards(Vec<PortForward>),
-    /// The earlier sessions of Claude Code on a host, the one changed last
-    /// first, as a client may know them: what the listing of the files
-    /// says, never what stands in a file. The window names every pane that
-    /// shows one; the gate leaves out the session of a pane kept from
-    /// clients. `marks_unknown`: the core could not tell which sessions
-    /// ran isolated (the vault is locked); a client is told none then.
-    AgentSessions {
-        connected: bool,
-        readable: bool,
-        sessions: Vec<AgentSessionInfo>,
-        more: u32,
-        marks_unknown: bool,
-    },
-    /// The pane of an earlier session that was resumed: whether the
-    /// command stands in its input (`typed`), and whether a pane showed
-    /// the session already (`was_open`; nothing was opened or typed then).
-    Resumed {
-        pane: u64,
-        typed: bool,
-        was_open: bool,
-    },
 }
 
 /// What the user is asked before a call of level `Level::Run` is carried
@@ -1603,21 +1581,6 @@ pub trait Executor: Send + Sync + 'static {
     /// `Carried::Changed`, saying what changed or `Change::Nothing` where
     /// the window found it so already; `Carried::Done` says nothing of it.
     fn carry_out(&self, tool: Tool) -> Reply<'_, Result<Carried, Refusal>>;
-
-    /// The list `Tool::ListAgentSessions` gets (`Carried::AgentSessions`),
-    /// for the gate's own look before `Tool::ResumeAgentSession`
-    /// (`past_sessions`); nothing of it goes to a client.
-    fn agent_sessions(&self, profile: String) -> Reply<'_, Result<Carried, Refusal>> {
-        self.carry_out(Tool::ListAgentSessions { profile })
-    }
-
-    /// Whether the window can show the user, in the question before
-    /// `Tool::ResumeAgentSession`, the exact line that resuming this
-    /// session runs. Unless the window says so it cannot, and the call is
-    /// refused before anyone is asked.
-    fn shows_resume_line(&self, _session: [String; 3]) -> Reply<'_, bool> {
-        Box::pin(async { false })
-    }
 
     /// Asks the user in Mimir's own window. `false` also if the window
     /// cannot ask.
@@ -1995,8 +1958,7 @@ impl InPane {
 
 /// The agents of the panes as the window pushed them last, with their
 /// directories (never told to a client as such), and which panes are not
-/// on this machine. Only [`told_agents`] reads them, and `past_sessions`
-/// for which earlier sessions are kept from clients.
+/// on this machine. Only [`told_agents`] reads them.
 #[derive(Default)]
 struct Agents {
     agents: Vec<PaneAgent>,
@@ -2039,8 +2001,6 @@ pub struct Gate {
     /// When this gate was made, by the clock of the system (the one tmux
     /// dates its sessions by): a session from before may have had a level.
     began: u64,
-    /// Whether `resume_agent_session` is open: it is not (`past_sessions`).
-    resume: past_sessions::ResumeSwitch,
 }
 
 impl Gate {
@@ -2102,7 +2062,6 @@ impl Gate {
             agents: watch::Sender::new(Agents::default()),
             hasher: RandomState::new(),
             began: system_clock(),
-            resume: past_sessions::ResumeSwitch::default(),
         }
     }
 
@@ -4100,7 +4059,7 @@ impl Gate {
 
         // Steps 1 to 4.
         let checked = self.check(&tool).await;
-        let checked = checked.and_then(|()| self.held_back(&tool));
+        let checked = checked.and_then(|()| past_sessions::held_back(&tool));
         if let Err(refusal) = checked.and_then(|()| valid(&tool)) {
             self.note(&record, AuditOutcome::Refused(refusal.code))
                 .await;
@@ -4268,18 +4227,8 @@ impl Gate {
                 });
                 // Counted here and not by the call: a client that leaves
                 // while its panes open would otherwise open any number.
-                let opened = match &carried {
-                    Ok(Carried::Opened { pane }) => Some(*pane),
-                    // A session a pane showed already opened none.
-                    Ok(Carried::Resumed {
-                        pane,
-                        was_open: false,
-                        ..
-                    }) => Some(*pane),
-                    _ => None,
-                };
-                if let (Some(by), Some(pane)) = (opener, opened) {
-                    count_pane(&state, by, pane);
+                if let (Some(by), Ok(Carried::Opened { pane })) = (opener, &carried) {
+                    count_pane(&state, by, *pane);
                 }
                 carried
             }),
@@ -4594,10 +4543,7 @@ impl Gate {
         // switched them off, isolated the pane or closed it while a
         // question stood or the remotes were looked up.
         self.check(&tool).await?;
-        self.held_back(&tool)?;
-        // And the earlier session a call resumes: its pane may have been
-        // isolated since.
-        self.past_session_there(&tool).await?;
+        past_sessions::held_back(&tool)?;
         if let Some((verdict, words, sets, isolations)) = answered {
             // Only now is a permission kept: one for a pane that was
             // isolated while the question stood would outlast the isolation.
@@ -4639,8 +4585,11 @@ impl Gate {
             Tool::ListFolders {} => Expected::Folders,
             Tool::CreateFolder { .. } => Expected::FolderCreated,
             Tool::ListForwards {} => Expected::Forwards,
-            Tool::ListAgentSessions { .. } => Expected::AgentSessions,
-            Tool::ResumeAgentSession { .. } => Expected::Resumed,
+            // Held back: these two have no answer, and nothing leads from
+            // a call of either to the window (`past_sessions`).
+            Tool::ListAgentSessions { .. } | Tool::ResumeAgentSession { .. } => {
+                return Err(fixed(RefusalCode::Barred, past_sessions::HELD_BACK));
+            }
             Tool::EndHostSession { .. } | Tool::AddForward { .. } | Tool::RemoveForward { .. } => {
                 Expected::Done
             }
@@ -4847,27 +4796,6 @@ impl Gate {
                     .collect();
                 Ok(ServerMessage::Forwards { id, forwards })
             }
-            // Only sessions named in the one form, and none that a pane
-            // kept from clients shows: looked up after the window has
-            // answered.
-            (Expected::AgentSessions, listed @ Carried::AgentSessions { .. }) => {
-                self.told_sessions(id, listed)
-            }
-            // The pane of the session, unless it is kept from clients by
-            // now. A pane that was open already had nothing typed into it.
-            (
-                Expected::Resumed,
-                Carried::Resumed {
-                    pane,
-                    typed,
-                    was_open,
-                },
-            ) if !self.is_isolated(pane) && !(typed && was_open) => Ok(ServerMessage::Resumed {
-                id,
-                pane,
-                typed,
-                was_open,
-            }),
             // Anything else is not passed on, least of all the content of
             // another pane than the one that was asked for.
             _ => Err(fixed(RefusalCode::Busy, WRONG_ANSWER)),
@@ -6867,10 +6795,6 @@ enum Expected {
     Record(u64),
     /// The port forwards.
     Forwards,
-    /// The earlier sessions of an agent on a host.
-    AgentSessions,
-    /// The pane of an earlier session that was resumed.
-    Resumed,
 }
 
 /// A refusal with one of the fixed sentences of this module.
@@ -7094,14 +7018,6 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
             if !session_of(profile, session) =>
         {
             NO_SESSION_OF_PROFILE
-        }
-        // An earlier session of an agent: its host, its project and its
-        // id, each in its one form, and a name a pane may have.
-        Tool::ListAgentSessions { .. } | Tool::ResumeAgentSession { .. } => {
-            match past_sessions::wrong_in(tool) {
-                Some(wrong) => wrong,
-                None => return Ok(()),
-            }
         }
         Tool::FoldGroup {
             folder, host, pane, ..

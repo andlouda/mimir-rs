@@ -1593,7 +1593,7 @@ fn title(tool: &Tool) -> &'static str {
         Tool::SetWidth { .. } => "Set the width of the sidebar or the agent panel",
         Tool::MovePane { .. } => "Move a pane beside another one",
         Tool::ListPaneRights {} => "Tell what a client may do in each pane",
-        Tool::ListAgentSessions { .. } => "List the earlier sessions of Claude Code on a host",
+        Tool::ListAgentSessions { .. } => "List earlier sessions (not available)",
         Tool::ResumeAgentSession { .. } => "Resume an earlier session (not available)",
     }
 }
@@ -1963,9 +1963,8 @@ fn hints(tool: &Tool) -> (bool, bool, bool) {
         Tool::OpenHostSession { .. } => (false, false, true),
         // A session that is ended stays ended.
         Tool::EndHostSession { .. } => (false, true, true),
-        // Each call opens another pane and types the command once more,
-        // until a pane shows the session.
-        Tool::ResumeAgentSession { .. } => (false, false, false),
+        // Held back: a call does nothing, as often as it is made.
+        Tool::ResumeAgentSession { .. } => (false, false, true),
         // Each call opens another pane and logs in once more where the
         // connection is not shared.
         Tool::ConnectProfile { .. } => (false, false, false),
@@ -2809,8 +2808,9 @@ fn output_schema(tool: &Tool) -> Value {
             }),
             &["connected", "sessions", "note"],
         ),
-        Tool::ListAgentSessions { .. } => past_sessions::list_output(),
-        Tool::ResumeAgentSession { .. } => past_sessions::resume_output(tool.name()),
+        Tool::ListAgentSessions { .. } | Tool::ResumeAgentSession { .. } => {
+            past_sessions::no_output()
+        }
         Tool::ListProfiles {} => {
             let info = object_schema(
                 json!({
@@ -3042,31 +3042,6 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
             let text = structured.to_string();
             Some((structured, text))
         }
-        (
-            Tool::ListAgentSessions { .. },
-            ServerMessage::AgentSessions {
-                connected,
-                readable,
-                sessions,
-                more,
-                marks_unknown,
-                ..
-            },
-        ) => Some(past_sessions::listed(
-            connected,
-            readable,
-            &sessions,
-            (more, marks_unknown),
-        )),
-        (
-            Tool::ResumeAgentSession { .. },
-            ServerMessage::Resumed {
-                pane,
-                typed,
-                was_open,
-                ..
-            },
-        ) => past_sessions::resumed(tool.name(), pane, typed, was_open),
         // Only of the pane that was waited on.
         (
             Tool::WaitFor { pane, .. },
