@@ -25,7 +25,6 @@ CC0-1.0
 Apache-2.0 AND ISC
 (Apache-2.0 OR MIT) AND BSD-3-Clause
 (MIT OR Apache-2.0) AND Unicode-3.0
-(MIT OR Apache-2.0) AND NCSA
 
 # PROVISIONAL, decision of the owner open (docs/BLOCKED.md, "Lizenzen der
 # Bausteine"): copyleft per file. One package (option-ext, through GPUI's

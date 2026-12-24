@@ -80,7 +80,8 @@ KEYRING_TESTS=(--test keyring_system --test keyring_lists --test keyring_owner
 # What the program is built from: THIRD-PARTY.md has to fit Cargo.lock, and
 # no package may be taken under a licence that ci/licences-allowed.txt does
 # not name. Offline, and before anything is built: a new dependency with a
-# new licence is a decision, and this is where it is asked for.
+# new licence is a decision, and this is where it is asked for. A package of
+# the build that is not fetched fails here too; the check says how to fetch.
 ci/third-party.sh --check
 
 "$cargo" fmt --all --check
@@ -137,6 +138,11 @@ if [ -s "$MIMIR_SKIPS" ]; then
   echo "tests: $(wc -l <"$MIMIR_SKIPS") skipped, counted as passed above:"
   sort "$MIMIR_SKIPS" | uniq -c
 fi
+
+# Once more, now that cargo has fetched what it built: a package that was
+# new and not fetched yet when the check began must not get a stamp with a
+# licence nobody looked at (RC-3 of the review of ci/third-party.sh).
+ci/third-party.sh --check
 
 # The stamp: this tree passed. ci/install-local.sh installs only a commit
 # whose tree is among the last twenty and was checked whole; a check that ran

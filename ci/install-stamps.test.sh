@@ -287,19 +287,45 @@ check "and the home stays empty" is_empty "$H"
 
 # --- What the program is built from ----------------------------------------
 
-# A package that Cargo.lock names and the list does not, and a licence that
-# nobody allowed (finding S1). Both tests fail without the line
-# `ci/third-party.sh --check` in ci/check.sh. The made-up package lies where
-# cargo keeps fetched sources, below the home of this test.
+# Finding S1 and its review (RC-2, RC-3). All of these fail without the
+# lines `ci/third-party.sh --check` in ci/check.sh; the one about the
+# release fails without that line in ci/build-release.sh. The made-up
+# packages lie where cargo keeps fetched sources, below the home of this
+# test.
+crates_io='registry+https://github.com/rust-lang/crates.io-index'
+# A lock in which the made-up crate depends on `planted`, and `planted` on
+# what is named: <dependencies of planted...>
+lock_with() {
+  local dependency
+  {
+    printf 'version = 4\n\n[[package]]\nname = "made-up"\nversion = "0.0.0"\n'
+    printf 'dependencies = [\n "planted",\n]\n'
+    for dependency in "$@"; do
+      printf '\n[[package]]\nname = "%s"\nversion = "1.0.0"\nsource = "%s"\n' \
+        "$dependency" "$crates_io"
+    done
+    printf '\n[[package]]\nname = "planted"\nversion = "1.0.0"\nsource = "%s"\n' "$crates_io"
+    if [ $# -gt 0 ]; then
+      printf 'dependencies = [\n'
+      printf ' "%s",\n' "$@"
+      printf ']\n'
+    fi
+  } >"$REPO/Cargo.lock"
+}
 world
 fake_cargo
 build 1
 planted="$H/.cargo/registry/src/index.crates.io-test/planted-1.0.0"
+lock_with
+run_script check.sh
+check "a new package whose source is not fetched fails the check" [ "$STATUS" -ne 0 ]
+check "because nobody read its licence" said "nobody has read their licence"
+check "and the check says how to fetch it" said "cargo fetch --locked"
+check "the list is not written without it either" \
+  [ "$(clean "$REPO/ci/third-party.sh" >/dev/null 2>&1; echo $?)" = 1 ]
 mkdir -p "$planted"
 printf '[package]\nname = "planted"\nversion = "1.0.0"\nlicense = "MIT OR Apache-2.0"\n' \
   >"$planted/Cargo.toml"
-printf '\n[[package]]\nname = "planted"\nversion = "1.0.0"\nsource = "%s"\n' \
-  'registry+https://github.com/rust-lang/crates.io-index' >>"$REPO/Cargo.lock"
 run_script check.sh
 check "a package that the list does not name fails the check" [ "$STATUS" -ne 0 ]
 check "and the check says which list" said "THIRD-PARTY.md does not fit Cargo.lock"
@@ -308,6 +334,27 @@ run_script check.sh
 check "with the list written anew the check is green" ended_well
 check "the choice of a manifest is the first allowed licence" \
   grep -qxF '| planted | 1.0.0 | MIT OR Apache-2.0 | MIT |  |' "$REPO/THIRD-PARTY.md"
+
+# What a package names for other systems only is not in the list, fetched
+# or not; what it names for Linux is, and has to be fetched.
+{
+  printf '[package]\nname = "planted"\nversion = "1.0.0"\nlicense = "MIT OR Apache-2.0"\n'
+  printf '\n[target."cfg(windows)".dependencies.only-windows]\nversion = "1"\n'
+  printf '\n[target.\047cfg(not(target_os = "linux"))\047.dependencies]\n'
+  printf 'elsewhere = { version = "1", package = "only-elsewhere" }\n'
+} >"$planted/Cargo.toml"
+lock_with only-elsewhere only-windows
+run_script check.sh
+check "packages for other systems change nothing" ended_well
+check "and are not in the list" [ "$(grep -c 'only-' "$REPO/THIRD-PARTY.md")" = 0 ]
+sed -i 's/cfg(windows)/cfg(unix)/' "$planted/Cargo.toml"
+run_script check.sh
+check "the same package named for Linux has to be fetched" said "only-windows 1.0.0"
+check "and fails the check until it is" [ "$STATUS" -ne 0 ]
+
+# A licence nobody allowed, also where the list was written with it: in the
+# check, and before a release is stamped.
+lock_with
 printf '[package]\nname = "planted"\nversion = "1.0.0"\nlicense = "GPL-3.0-only"\n' \
   >"$planted/Cargo.toml"
 run_script check.sh
@@ -316,8 +363,17 @@ clean "$REPO/ci/third-party.sh" >/dev/null 2>&1
 run_script check.sh
 check "a licence that is not allowed fails the check, list or no list" [ "$STATUS" -ne 0 ]
 check "and the check names the package" said "planted 1.0.0: GPL-3.0-only"
-printf '\n[[package]]\nname = "from-git"\nversion = "1.0.0"\nsource = "git+https://example.org/x"\n' \
-  >>"$REPO/Cargo.lock"
+g add -A
+g commit -q -m "a licence nobody allowed"
+run_script build-release.sh
+check "a release with such a package is not stamped" refused
+check "and the build says why" said "planted 1.0.0: GPL-3.0-only"
+check "no stamp lies there" gone "$REPO/target/release/mimir-build.txt"
+{
+  cat "$REPO/Cargo.lock"
+  printf '\n[[package]]\nname = "from-git"\nversion = "1.0.0"\nsource = "git+https://example.org/x"\n'
+} >"$WORK/lock"
+mv "$WORK/lock" "$REPO/Cargo.lock"
 run_script check.sh
 check "a package that is not from crates.io fails the check" said "names a source that is not crates.io"
 

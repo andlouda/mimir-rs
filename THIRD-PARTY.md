@@ -1,28 +1,28 @@
 # What Mimir is built from
 
 Written by `ci/third-party.sh` from `Cargo.lock` and from the manifest of
-every package; not edited by hand. `ci/check.sh` fails when it no longer
-fits, and when a licence is taken that `ci/licences-allowed.txt` does not
-name. The program shows this list on its settings page and prints it with
-`mimir --third-party`.
+every package; not edited by hand. `ci/check.sh` and `ci/build-release.sh`
+fail when it no longer fits, and when a licence is taken that
+`ci/licences-allowed.txt` does not name. The program shows this list from
+its settings page and prints it with `mimir --third-party`.
 
+- These are the packages of a build for Linux (aarch64 and x86-64), and of
+  its tests. What `Cargo.lock` names for other systems only is not here: it
+  is in no program. An optional part of a package counts as taken, so a
+  line can stand here for something that is in no program, never the other
+  way round.
 - **Licence** is what the package's own manifest says.
 - **Taken** is the licence Mimir uses the package under where the manifest
   gives a choice: the first one of `ci/licences-allowed.txt` that is offered.
-- `Cargo.lock` covers every platform and feature. A package for another
-  system is never fetched on a Linux machine and is in no program built
-  there; where no machine has read its manifest yet the line says
-  "not fetched".
-- The licence texts themselves: `ci/third-party.sh --texts`.
+- The licence texts themselves are written by `ci/third-party.sh --texts`;
+  `ci/build-release.sh` puts them beside the programs.
 
 | Crate | Version | Licence | Taken | Note |
 | --- | --- | --- | --- | --- |
 | accesskit | 0.24.1 | MIT OR Apache-2.0 | MIT |  |
 | accesskit_atspi_common | 0.19.1 | MIT OR Apache-2.0 | MIT |  |
 | accesskit_consumer | 0.38.0 | MIT OR Apache-2.0 | MIT |  |
-| accesskit_macos | 0.26.3 | not fetched | not fetched |  |
 | accesskit_unix | 0.22.1 | MIT OR Apache-2.0 | MIT |  |
-| accesskit_windows | 0.34.0 | not fetched | not fetched |  |
 | addr2line | 0.27.1 | Apache-2.0 OR MIT | MIT |  |
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | MIT |  |
 | aead | 0.6.1 | MIT OR Apache-2.0 | MIT |  |
@@ -34,12 +34,10 @@ name. The program shows this list on its settings page and prints it with
 | aligned-vec | 0.6.4 | MIT | MIT |  |
 | alloca | 0.4.0 | MIT | MIT |  |
 | allocator-api2 | 0.2.22 | MIT OR Apache-2.0 | MIT |  |
-| android_system_properties | 0.1.6 | not fetched | not fetched |  |
 | anes | 0.1.6 | MIT OR Apache-2.0 | MIT |  |
 | annotate-snippets | 0.12.18 | MIT OR Apache-2.0 | MIT |  |
 | anstyle | 1.0.15 | MIT OR Apache-2.0 | MIT |  |
 | anyhow | 1.0.105 | MIT OR Apache-2.0 | MIT |  |
-| arbitrary | 1.5.0 | MIT OR Apache-2.0 | MIT |  |
 | arc-swap | 1.9.5 | MIT OR Apache-2.0 | MIT |  |
 | arg_enum_proc_macro | 0.3.4 | MIT | MIT |  |
 | argon2 | 0.6.0 | MIT OR Apache-2.0 | MIT |  |
@@ -89,8 +87,6 @@ name. The program shows this list on its settings page and prints it with
 | blake2 | 0.11.0 | MIT OR Apache-2.0 | MIT |  |
 | block-buffer | 0.12.3 | MIT OR Apache-2.0 | MIT |  |
 | block-padding | 0.4.2 | MIT OR Apache-2.0 | MIT |  |
-| block2 | 0.5.1 | not fetched | not fetched |  |
-| block2 | 0.6.2 | not fetched | not fetched |  |
 | blocking | 1.7.0 | Apache-2.0 OR MIT | MIT |  |
 | borsh | 1.9.0 | MIT OR Apache-2.0 | MIT |  |
 | borsh-derive | 1.9.0 | Apache-2.0 | Apache-2.0 |  |
@@ -107,7 +103,6 @@ name. The program shows this list on its settings page and prints it with
 | calloop-wayland-source | 0.4.2 | MIT | MIT |  |
 | cast | 0.3.0 | MIT OR Apache-2.0 | MIT |  |
 | cbc | 0.2.1 | MIT OR Apache-2.0 | MIT |  |
-| cbindgen | 0.28.0 | not fetched | not fetched |  |
 | cc | 1.15.0 | MIT OR Apache-2.0 | MIT |  |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 | MIT |  |
 | cfg_aliases | 0.2.2 | MIT | MIT |  |
@@ -124,17 +119,11 @@ name. The program shows this list on its settings page and prints it with
 | codespan-reporting | 0.13.1 | Apache-2.0 | Apache-2.0 |  |
 | color_quant | 1.1.0 | MIT | MIT |  |
 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT | MIT |  |
-| console_error_panic_hook | 0.1.7 | not fetched | not fetched |  |
 | const-oid | 0.10.3 | Apache-2.0 OR MIT | MIT |  |
 | const-random | 0.1.20 | MIT OR Apache-2.0 | MIT |  |
 | const-random-macro | 0.1.18 | MIT OR Apache-2.0 | MIT |  |
 | convert_case | 0.10.0 | MIT | MIT |  |
 | convert_case | 0.11.0 | MIT | MIT |  |
-| core-foundation | 0.10.1 | MIT OR Apache-2.0 | MIT |  |
-| core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 | MIT |  |
-| core-graphics | 0.24.0 | not fetched | not fetched |  |
-| core-graphics-types | 0.2.0 | not fetched | not fetched |  |
-| core-text | 21.0.0 | not fetched | not fetched |  |
 | core_detect | 1.0.0 | MIT/Apache-2.0 | MIT |  |
 | core_maths | 0.1.1 | MIT | MIT |  |
 | cosmic-text | 0.19.0 | MIT OR Apache-2.0 | MIT |  |
@@ -150,7 +139,6 @@ name. The program shows this list on its settings page and prints it with
 | crunchy | 0.2.4 | MIT | MIT |  |
 | crypto-common | 0.2.2 | MIT OR Apache-2.0 | MIT |  |
 | ctap-hid-fido2 | 3.6.1 | MIT | MIT |  |
-| ctor | 1.0.15 | not fetched | not fetched |  |
 | ctutils | 0.4.9 | Apache-2.0 OR MIT | MIT |  |
 | cursor-icon | 1.2.0 | MIT OR Apache-2.0 OR Zlib | MIT |  |
 | curve25519-dalek | 5.1.0 | BSD-3-Clause | BSD-3-Clause |  |
@@ -164,13 +152,10 @@ name. The program shows this list on its settings page and prints it with
 | digest | 0.11.3 | MIT OR Apache-2.0 | MIT |  |
 | dirs | 6.0.0 | MIT OR Apache-2.0 | MIT |  |
 | dirs-sys | 0.5.0 | MIT OR Apache-2.0 | MIT |  |
-| dispatch2 | 0.3.1 | not fetched | not fetched |  |
 | displaydoc | 0.2.7 | MIT OR Apache-2.0 | MIT |  |
 | dlib | 0.5.3 | MIT | MIT |  |
 | document-features | 0.2.12 | MIT OR Apache-2.0 | MIT |  |
 | downcast-rs | 1.2.1 | MIT/Apache-2.0 | MIT |  |
-| dunce | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | Apache-2.0 |  |
-| dwrote | 0.11.5 | not fetched | not fetched |  |
 | dyn-clone | 1.0.20 | MIT OR Apache-2.0 | MIT |  |
 | ed25519 | 3.0.0 | Apache-2.0 OR MIT | MIT |  |
 | ed25519-dalek | 3.0.0 | BSD-3-Clause | BSD-3-Clause |  |
@@ -194,7 +179,6 @@ name. The program shows this list on its settings page and prints it with
 | fastrand | 2.5.0 | Apache-2.0 OR MIT | MIT |  |
 | fax | 0.2.7 | MIT | MIT |  |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 | MIT |  |
-| fiat-crypto | 0.3.0 | not fetched | not fetched |  |
 | filedescriptor | 0.8.3 | MIT | MIT |  |
 | find-msvc-tools | 0.1.18 | MIT OR Apache-2.0 | MIT |  |
 | fixedbitset | 0.5.9 | MIT OR Apache-2.0 | MIT |  |
@@ -209,9 +193,6 @@ name. The program shows this list on its settings page and prints it with
 | fontconfig-parser | 0.5.9 | MIT | MIT |  |
 | fontdb | 0.23.0 | MIT | MIT |  |
 | fontdb | 0.24.0 | MIT | MIT |  |
-| foreign-types | 0.5.0 | not fetched | not fetched |  |
-| foreign-types-macros | 0.2.4 | not fetched | not fetched |  |
-| foreign-types-shared | 0.3.1 | not fetched | not fetched |  |
 | form_urlencoded | 1.2.3 | MIT OR Apache-2.0 | MIT |  |
 | freetype-sys | 0.20.1 | MIT | MIT |  |
 | futures | 0.3.34 | MIT OR Apache-2.0 | MIT |  |
@@ -231,12 +212,10 @@ name. The program shows this list on its settings page and prints it with
 | getrandom | 0.4.4 | MIT OR Apache-2.0 | MIT |  |
 | gif | 0.14.2 | MIT OR Apache-2.0 | MIT |  |
 | gimli | 0.34.1 | MIT OR Apache-2.0 | MIT |  |
-| gl_generator | 0.14.0 | not fetched | not fetched |  |
 | glob | 0.3.4 | MIT OR Apache-2.0 | MIT |  |
 | globset | 0.4.22 | Unlicense OR MIT | MIT |  |
 | globwalk | 0.8.1 | MIT | MIT |  |
 | glow | 0.18.0 | MIT OR Apache-2.0 OR Zlib | MIT |  |
-| glutin_wgl_sys | 0.6.1 | not fetched | not fetched |  |
 | gpu-allocator | 0.28.0 | MIT OR Apache-2.0 | MIT |  |
 | gpui | 0.3.0 | Apache-2.0 | Apache-2.0 |  |
 | gpui-macros | 0.3.0 | Apache-2.0 | Apache-2.0 |  |
@@ -244,14 +223,8 @@ name. The program shows this list on its settings page and prints it with
 | gpui_derive_refineable | 0.3.0 | Apache-2.0 | Apache-2.0 |  |
 | gpui_http_client | 0.3.0 | Apache-2.0 | Apache-2.0 |  |
 | gpui_platform | 0.3.0 | Apache-2.0 | Apache-2.0 |  |
-| gpui_platform_apple | 0.3.0 | not fetched | not fetched |  |
-| gpui_platform_ios | 0.3.0 | not fetched | not fetched |  |
 | gpui_platform_linux | 0.3.0 | Apache-2.0 | Apache-2.0 |  |
-| gpui_platform_macos | 0.3.0 | not fetched | not fetched |  |
-| gpui_platform_web | 0.3.0 | not fetched | not fetched |  |
-| gpui_platform_windows | 0.3.0 | not fetched | not fetched |  |
 | gpui_refineable | 0.3.0 | Apache-2.0 | Apache-2.0 |  |
-| gpui_renderer_d3d11 | 0.3.0 | not fetched | not fetched |  |
 | gpui_renderer_wgpu | 0.3.0 | Apache-2.0 | Apache-2.0 |  |
 | gpui_scheduler | 0.3.0 | Apache-2.0 | Apache-2.0 |  |
 | gpui_shared_string | 0.3.0 | Apache-2.0 | Apache-2.0 |  |
@@ -259,16 +232,14 @@ name. The program shows this list on its settings page and prints it with
 | gpui_util | 0.3.0 | Apache-2.0 | Apache-2.0 |  |
 | granit-parser | 1.3.0 | MIT OR Apache-2.0 | MIT |  |
 | half | 2.7.1 | MIT OR Apache-2.0 | MIT |  |
-| harfrust | 0.5.2 | MIT | MIT |  |
 | harfrust | 0.12.0 | MIT | MIT |  |
+| harfrust | 0.5.2 | MIT | MIT |  |
 | hash32 | 0.3.1 | MIT OR Apache-2.0 | MIT |  |
 | hashbrown | 0.14.5 | MIT OR Apache-2.0 | MIT |  |
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 | MIT |  |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 | MIT |  |
 | heapless | 0.9.4 | MIT OR Apache-2.0 | MIT |  |
-| heck | 0.4.1 | not fetched | not fetched |  |
 | heck | 0.5.0 | MIT OR Apache-2.0 | MIT |  |
-| hermit-abi | 0.5.3 | MIT OR Apache-2.0 | MIT |  |
 | hex | 0.4.3 | MIT OR Apache-2.0 | MIT |  |
 | hidapi | 2.6.7 | MIT | MIT | owner to confirm: carries the C code of HIDAPI, with a licence file of its own (etc/hidapi) |
 | hkdf | 0.13.0 | MIT OR Apache-2.0 | MIT |  |
@@ -297,7 +268,6 @@ name. The program shows this list on its settings page and prints it with
 | imgref | 1.12.3 | CC0-1.0 OR Apache-2.0 | Apache-2.0 |  |
 | indexmap | 2.15.0 | Apache-2.0 OR MIT | MIT |  |
 | inout | 0.2.6 | MIT OR Apache-2.0 | MIT |  |
-| interpolate_name | 0.2.4 | MIT | MIT |  |
 | inventory | 0.3.27 | MIT OR Apache-2.0 | MIT |  |
 | is-docker | 0.2.0 | MIT | MIT |  |
 | is-wsl | 0.4.0 | MIT | MIT |  |
@@ -308,26 +278,15 @@ name. The program shows this list on its settings page and prints it with
 | jiff | 0.2.46 | Unlicense OR MIT | MIT |  |
 | jiff-core | 0.1.8 | Unlicense OR MIT | MIT |  |
 | jiff-static | 0.2.46 | Unlicense OR MIT | MIT |  |
-| jiff-tzdb | 0.1.10 | Unlicense OR MIT | MIT |  |
-| jiff-tzdb-platform | 0.1.3 | Unlicense OR MIT | MIT |  |
-| jni-sys | 0.3.1 | not fetched | not fetched |  |
-| jni-sys | 0.4.1 | not fetched | not fetched |  |
-| jni-sys-macros | 0.4.1 | not fetched | not fetched |  |
 | jobserver | 0.1.36 | MIT OR Apache-2.0 | MIT |  |
-| js-sys | 0.3.107 | MIT OR Apache-2.0 | MIT |  |
 | khronos-egl | 6.0.0 | MIT/Apache-2.0 | MIT |  |
-| khronos_api | 3.1.0 | not fetched | not fetched |  |
 | kurbo | 0.13.2 | Apache-2.0 OR MIT | MIT |  |
 | lazy_static | 1.5.1 | MIT OR Apache-2.0 | MIT |  |
 | lebe | 0.5.3 | BSD-3-Clause | BSD-3-Clause |  |
 | libc | 0.2.191 | MIT OR Apache-2.0 | MIT |  |
-| libfuzzer-sys | 0.4.13 | (MIT OR Apache-2.0) AND NCSA | (MIT OR Apache-2.0) AND NCSA |  |
 | libloading | 0.8.9 | ISC | ISC |  |
 | libm | 0.2.16 | MIT | MIT |  |
-| libredox | 0.1.25 | MIT | MIT |  |
 | linebender_resource_handle | 0.1.1 | Apache-2.0 OR MIT | MIT |  |
-| link-section | 0.19.5 | not fetched | not fetched |  |
-| linktime-proc-macro | 0.2.3 | not fetched | not fetched |  |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | MIT |  |
 | litemap | 0.8.3 | Unicode-3.0 | Unicode-3.0 |  |
 | litrs | 1.1.0 | MIT OR Apache-2.0 | MIT |  |
@@ -336,8 +295,6 @@ name. The program shows this list on its settings page and prints it with
 | loop9 | 0.1.5 | MIT | MIT |  |
 | lyon_geom | 1.0.20 | MIT OR Apache-2.0 | MIT |  |
 | lyon_path | 1.0.19 | MIT OR Apache-2.0 | MIT |  |
-| mac-notification-sys | 0.6.16 | not fetched | not fetched |  |
-| mach2 | 0.6.0 | not fetched | not fetched |  |
 | macro_rules_attribute | 0.2.3 | Apache-2.0 OR MIT OR Zlib | MIT |  |
 | macro_rules_attribute-proc_macro | 0.2.3 | Apache-2.0 OR MIT OR Zlib | MIT |  |
 | maybe-rayon | 0.1.1 | MIT | MIT |  |
@@ -349,14 +306,12 @@ name. The program shows this list on its settings page and prints it with
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | MIT |  |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | MIT |  |
 | mio | 1.2.6 | MIT | MIT |  |
-| miow | 0.6.1 | MIT OR Apache-2.0 | MIT |  |
 | moxcms | 0.8.2 | BSD-3-Clause OR Apache-2.0 | Apache-2.0 |  |
 | multiversion | 0.8.1 | MIT OR Apache-2.0 | MIT |  |
 | multiversion-macros | 0.8.1 | MIT OR Apache-2.0 | MIT |  |
 | multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT | MIT |  |
 | naga | 31.0.1 | MIT OR Apache-2.0 | MIT |  |
 | naga-types | 31.0.1 | MIT OR Apache-2.0 | MIT |  |
-| ndk-sys | 0.6.0+11769913 | not fetched | not fetched |  |
 | new_debug_unreachable | 1.0.6 | MIT | MIT |  |
 | no_std_io2 | 0.9.4 | Apache-2.0 OR MIT | MIT |  |
 | nohash-hasher | 0.2.0 | Apache-2.0 OR MIT | MIT |  |
@@ -365,7 +320,6 @@ name. The program shows this list on its settings page and prints it with
 | noop_proc_macro | 0.3.0 | MIT | MIT |  |
 | normpath | 1.5.2 | MIT OR Apache-2.0 | MIT |  |
 | notify-rust | 4.19.0 | MIT OR Apache-2.0 | MIT |  |
-| ntapi | 0.4.3 | Apache-2.0 OR MIT | MIT |  |
 | num | 0.4.3 | MIT OR Apache-2.0 | MIT |  |
 | num-bigint | 0.4.8 | MIT OR Apache-2.0 | MIT |  |
 | num-bigint-dig | 0.9.1 | MIT/Apache-2.0 | MIT |  |
@@ -377,29 +331,6 @@ name. The program shows this list on its settings page and prints it with
 | num-rational | 0.4.2 | MIT OR Apache-2.0 | MIT |  |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 | MIT |  |
 | num_cpus | 1.17.0 | MIT OR Apache-2.0 | MIT |  |
-| objc-sys | 0.3.5 | not fetched | not fetched |  |
-| objc2 | 0.5.3 | not fetched | not fetched |  |
-| objc2 | 0.6.5 | not fetched | not fetched |  |
-| objc2-app-kit | 0.2.2 | not fetched | not fetched |  |
-| objc2-app-kit | 0.3.2 | not fetched | not fetched |  |
-| objc2-core-data | 0.2.2 | not fetched | not fetched |  |
-| objc2-core-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT | MIT |  |
-| objc2-core-graphics | 0.3.2 | not fetched | not fetched |  |
-| objc2-core-image | 0.2.2 | not fetched | not fetched |  |
-| objc2-core-text | 0.3.2 | not fetched | not fetched |  |
-| objc2-core-video | 0.3.2 | Zlib OR Apache-2.0 OR MIT | MIT |  |
-| objc2-encode | 4.1.0 | not fetched | not fetched |  |
-| objc2-foundation | 0.2.2 | not fetched | not fetched |  |
-| objc2-foundation | 0.3.2 | not fetched | not fetched |  |
-| objc2-io-surface | 0.3.2 | not fetched | not fetched |  |
-| objc2-metal | 0.2.2 | not fetched | not fetched |  |
-| objc2-metal | 0.3.2 | not fetched | not fetched |  |
-| objc2-quartz-core | 0.2.2 | not fetched | not fetched |  |
-| objc2-quartz-core | 0.3.2 | not fetched | not fetched |  |
-| objc2-security | 0.3.2 | not fetched | not fetched |  |
-| objc2-ui-kit | 0.3.2 | not fetched | not fetched |  |
-| objc2-uniform-type-identifiers | 0.3.2 | not fetched | not fetched |  |
-| objc2-user-notifications | 0.3.2 | not fetched | not fetched |  |
 | object | 0.40.0 | Apache-2.0 OR MIT | MIT |  |
 | oid-registry | 0.8.1 | MIT OR Apache-2.0 | MIT |  |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 | MIT |  |
@@ -445,8 +376,6 @@ name. The program shows this list on its settings page and prints it with
 | pollster | 0.4.0 | Apache-2.0/MIT | MIT |  |
 | poly1305 | 0.9.1 | Apache-2.0 OR MIT | MIT |  |
 | polycool | 0.4.0 | MIT OR Apache-2.0 | MIT |  |
-| portable-atomic | 1.15.0 | Apache-2.0 OR MIT | MIT |  |
-| portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT | MIT |  |
 | postage | 0.5.0 | MIT | MIT |  |
 | potential_utf | 0.1.6 | Unicode-3.0 | Unicode-3.0 |  |
 | powerfmt | 0.2.1 | MIT OR Apache-2.0 | MIT |  |
@@ -466,29 +395,23 @@ name. The program shows this list on its settings page and prints it with
 | quick-error | 2.0.1 | MIT/Apache-2.0 | MIT |  |
 | quick-xml | 0.41.0 | MIT | MIT |  |
 | quote | 1.0.47 | MIT OR Apache-2.0 | MIT |  |
-| r-efi | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | MIT | owner to confirm: MIT of the choice |
-| r-efi | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | MIT | owner to confirm: MIT of the choice |
+| rand | 0.10.5 | MIT OR Apache-2.0 | MIT |  |
 | rand | 0.8.8 | MIT OR Apache-2.0 | MIT |  |
 | rand | 0.9.5 | MIT OR Apache-2.0 | MIT |  |
-| rand | 0.10.5 | MIT OR Apache-2.0 | MIT |  |
 | rand_chacha | 0.3.1 | MIT OR Apache-2.0 | MIT |  |
 | rand_chacha | 0.9.0 | MIT OR Apache-2.0 | MIT |  |
+| rand_core | 0.10.1 | MIT OR Apache-2.0 | MIT |  |
 | rand_core | 0.6.4 | MIT OR Apache-2.0 | MIT |  |
 | rand_core | 0.9.5 | MIT OR Apache-2.0 | MIT |  |
-| rand_core | 0.10.1 | MIT OR Apache-2.0 | MIT |  |
 | rand_xorshift | 0.5.0 | MIT OR Apache-2.0 | MIT |  |
-| range-alloc | 0.1.5 | not fetched | not fetched |  |
 | rangemap | 1.10.0 | MIT/Apache-2.0 | MIT |  |
 | rav1e | 0.8.1 | BSD-2-Clause | BSD-2-Clause |  |
 | ravif | 0.13.0 | BSD-3-Clause | BSD-3-Clause |  |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | MIT |  |
-| raw-window-metal | 1.1.0 | not fetched | not fetched |  |
 | rayon | 1.12.0 | MIT OR Apache-2.0 | MIT |  |
 | rayon-core | 1.13.0 | MIT OR Apache-2.0 | MIT |  |
 | read-fonts | 0.37.0 | MIT OR Apache-2.0 | MIT |  |
 | read-fonts | 0.41.0 | MIT OR Apache-2.0 | MIT |  |
-| redox_syscall | 0.5.18 | MIT | MIT |  |
-| redox_users | 0.5.3 | not fetched | not fetched |  |
 | ref-cast | 1.0.27 | MIT OR Apache-2.0 | MIT |  |
 | ref-cast-impl | 1.0.27 | MIT OR Apache-2.0 | MIT |  |
 | regex | 1.13.2 | MIT OR Apache-2.0 | MIT |  |
@@ -550,8 +473,8 @@ name. The program shows this list on its settings page and prints it with
 | smol | 2.0.2 | Apache-2.0 OR MIT | MIT |  |
 | smol_str | 0.3.7 | MIT OR Apache-2.0 | MIT |  |
 | socket2 | 0.6.7 | MIT OR Apache-2.0 | MIT |  |
-| spin | 0.9.9 | MIT | MIT |  |
 | spin | 0.10.1 | MIT | MIT |  |
+| spin | 0.9.9 | MIT | MIT |  |
 | spirv | 0.4.0+sdk-1.4.341.0 | Apache-2.0 | Apache-2.0 |  |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | MIT |  |
 | static_assertions | 1.1.0 | MIT OR Apache-2.0 | MIT |  |
@@ -570,7 +493,6 @@ name. The program shows this list on its settings page and prints it with
 | sysinfo | 0.31.4 | MIT | MIT |  |
 | taffy | 0.16.1 | MIT | MIT |  |
 | target-features | 0.1.6 | MIT OR Apache-2.0 | MIT |  |
-| tauri-winrt-notification | 0.8.1 | not fetched | not fetched |  |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 | MIT |  |
 | termcolor | 1.4.1 | Unlicense OR MIT | MIT |  |
 | thiserror | 1.0.69 | MIT OR Apache-2.0 | MIT |  |
@@ -604,13 +526,11 @@ name. The program shows this list on its settings page and prints it with
 | triomphe | 0.1.17 | MIT OR Apache-2.0 | MIT |  |
 | ttf-parser | 0.25.1 | MIT OR Apache-2.0 | MIT |  |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | MIT |  |
-| uds_windows | 1.2.1 | not fetched | not fetched |  |
 | unarray | 0.1.4 | MIT OR Apache-2.0 | MIT |  |
 | unicase | 2.10.0 | MIT OR Apache-2.0 | MIT |  |
 | unicode-bidi | 0.3.18 | MIT OR Apache-2.0 | MIT |  |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | (MIT OR Apache-2.0) AND Unicode-3.0 |  |
 | unicode-linebreak | 0.1.5 | Apache-2.0 | Apache-2.0 |  |
-| unicode-properties | 0.1.3 | not fetched | not fetched |  |
 | unicode-script | 0.5.9 | MIT OR Apache-2.0 | MIT |  |
 | unicode-segmentation | 1.14.0 | MIT OR Apache-2.0 | MIT |  |
 | unicode-vo | 0.1.0 | MIT/Apache-2.0 | MIT |  |
@@ -625,20 +545,14 @@ name. The program shows this list on its settings page and prints it with
 | uuid | 1.29.3 | Apache-2.0 OR MIT | MIT |  |
 | v_frame | 0.3.9 | BSD-2-Clause | BSD-2-Clause |  |
 | version_check | 0.9.5 | MIT/Apache-2.0 | MIT |  |
-| vswhom | 0.1.0 | MIT | MIT |  |
-| vswhom-sys | 0.1.3 | MIT | MIT |  |
 | vte | 0.15.0 | Apache-2.0 OR MIT | MIT |  |
 | wait-timeout | 0.2.1 | MIT/Apache-2.0 | MIT |  |
 | waker-fn | 1.2.0 | Apache-2.0 OR MIT | MIT |  |
 | walkdir | 2.5.1 | Unlicense/MIT | MIT |  |
-| wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | MIT |  |
-| wasip2 | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | MIT |  |
 | wasm-bindgen | 0.2.130 | MIT OR Apache-2.0 | MIT |  |
-| wasm-bindgen-futures | 0.4.80 | MIT OR Apache-2.0 | MIT |  |
 | wasm-bindgen-macro | 0.2.130 | MIT OR Apache-2.0 | MIT |  |
 | wasm-bindgen-macro-support | 0.2.130 | MIT OR Apache-2.0 | MIT |  |
 | wasm-bindgen-shared | 0.2.130 | MIT OR Apache-2.0 | MIT |  |
-| wasm_thread | 0.3.3 | not fetched | not fetched |  |
 | wayland-backend | 0.3.17 | MIT | MIT |  |
 | wayland-client | 0.31.15 | MIT | MIT |  |
 | wayland-cursor | 0.31.14 | MIT | MIT |  |
@@ -647,72 +561,17 @@ name. The program shows this list on its settings page and prints it with
 | wayland-protocols-wlr | 0.3.12 | MIT | MIT |  |
 | wayland-scanner | 0.31.11 | MIT | MIT |  |
 | wayland-sys | 0.31.11 | MIT | MIT |  |
-| web-sys | 0.3.107 | MIT OR Apache-2.0 | MIT |  |
 | web-time | 1.1.0 | MIT OR Apache-2.0 | MIT |  |
 | weezl | 0.1.12 | MIT OR Apache-2.0 | MIT |  |
 | wgpu | 31.0.1 | MIT OR Apache-2.0 | MIT |  |
 | wgpu-core | 31.0.1 | MIT OR Apache-2.0 | MIT |  |
-| wgpu-core-deps-apple | 31.0.1 | not fetched | not fetched |  |
-| wgpu-core-deps-emscripten | 31.0.1 | not fetched | not fetched |  |
 | wgpu-core-deps-linux-android-bsd | 31.0.1 | MIT OR Apache-2.0 | MIT |  |
-| wgpu-core-deps-wasm | 31.0.1 | not fetched | not fetched |  |
-| wgpu-core-deps-windows | 31.0.1 | not fetched | not fetched |  |
 | wgpu-hal | 31.0.1 | MIT OR Apache-2.0 | MIT |  |
 | wgpu-naga-bridge | 31.0.1 | MIT OR Apache-2.0 | MIT |  |
 | wgpu-sync | 31.0.1 | MIT OR Apache-2.0 | MIT |  |
 | wgpu-types | 31.0.1 | MIT OR Apache-2.0 | MIT |  |
-| which | 8.0.7 | MIT | MIT |  |
-| winapi | 0.3.9 | MIT/Apache-2.0 | MIT |  |
-| winapi-i686-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 | MIT |  |
-| winapi-util | 0.1.11 | Unlicense OR MIT | MIT |  |
-| winapi-x86_64-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 | MIT |  |
-| windows | 0.57.0 | MIT OR Apache-2.0 | MIT |  |
-| windows | 0.61.3 | MIT OR Apache-2.0 | MIT |  |
-| windows | 0.62.2 | MIT OR Apache-2.0 | MIT |  |
-| windows-capture | 1.5.0 | MIT | MIT |  |
-| windows-collections | 0.2.0 | MIT OR Apache-2.0 | MIT |  |
-| windows-collections | 0.3.2 | MIT OR Apache-2.0 | MIT |  |
-| windows-core | 0.57.0 | MIT OR Apache-2.0 | MIT |  |
-| windows-core | 0.61.2 | MIT OR Apache-2.0 | MIT |  |
-| windows-core | 0.62.2 | MIT OR Apache-2.0 | MIT |  |
-| windows-future | 0.2.1 | MIT OR Apache-2.0 | MIT |  |
-| windows-future | 0.3.2 | MIT OR Apache-2.0 | MIT |  |
-| windows-implement | 0.57.0 | MIT OR Apache-2.0 | MIT |  |
-| windows-implement | 0.60.2 | MIT OR Apache-2.0 | MIT |  |
-| windows-interface | 0.57.0 | MIT OR Apache-2.0 | MIT |  |
-| windows-interface | 0.59.3 | MIT OR Apache-2.0 | MIT |  |
-| windows-link | 0.1.3 | MIT OR Apache-2.0 | MIT |  |
-| windows-link | 0.2.1 | MIT OR Apache-2.0 | MIT |  |
-| windows-link | 0.101.0 | MIT OR Apache-2.0 | MIT |  |
-| windows-numerics | 0.2.0 | MIT OR Apache-2.0 | MIT |  |
-| windows-numerics | 0.3.1 | MIT OR Apache-2.0 | MIT |  |
-| windows-registry | 0.6.1 | not fetched | not fetched |  |
-| windows-result | 0.1.2 | MIT OR Apache-2.0 | MIT |  |
-| windows-result | 0.3.4 | MIT OR Apache-2.0 | MIT |  |
-| windows-result | 0.4.1 | MIT OR Apache-2.0 | MIT |  |
-| windows-strings | 0.4.2 | MIT OR Apache-2.0 | MIT |  |
-| windows-strings | 0.5.1 | MIT OR Apache-2.0 | MIT |  |
-| windows-sys | 0.52.0 | MIT OR Apache-2.0 | MIT |  |
-| windows-sys | 0.59.0 | MIT OR Apache-2.0 | MIT |  |
-| windows-sys | 0.61.2 | MIT OR Apache-2.0 | MIT |  |
-| windows-sys | 0.101.0 | MIT OR Apache-2.0 | MIT |  |
-| windows-targets | 0.52.6 | MIT OR Apache-2.0 | MIT |  |
-| windows-threading | 0.1.0 | MIT OR Apache-2.0 | MIT |  |
-| windows-threading | 0.2.1 | MIT OR Apache-2.0 | MIT |  |
-| windows-version | 0.1.7 | not fetched | not fetched |  |
-| windows_aarch64_gnullvm | 0.52.6 | MIT OR Apache-2.0 | MIT |  |
-| windows_aarch64_msvc | 0.52.6 | MIT OR Apache-2.0 | MIT |  |
-| windows_i686_gnu | 0.52.6 | MIT OR Apache-2.0 | MIT |  |
-| windows_i686_gnullvm | 0.52.6 | MIT OR Apache-2.0 | MIT |  |
-| windows_i686_msvc | 0.52.6 | MIT OR Apache-2.0 | MIT |  |
-| windows_x86_64_gnu | 0.52.6 | MIT OR Apache-2.0 | MIT |  |
-| windows_x86_64_gnullvm | 0.52.6 | MIT OR Apache-2.0 | MIT |  |
-| windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 | MIT |  |
 | winnow | 0.7.15 | MIT | MIT |  |
 | winnow | 1.0.5 | MIT | MIT |  |
-| winreg | 0.56.0 | MIT | MIT |  |
-| wio | 0.2.2 | not fetched | not fetched |  |
-| wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | MIT |  |
 | writeable | 0.6.4 | Unicode-3.0 | Unicode-3.0 |  |
 | x11 | 2.21.0 | MIT | MIT |  |
 | x11rb | 0.13.2 | MIT OR Apache-2.0 | MIT |  |
@@ -722,7 +581,6 @@ name. The program shows this list on its settings page and prints it with
 | xcursor | 0.3.12 | MIT | MIT |  |
 | xkbcommon | 0.8.0 | MIT | MIT |  |
 | xkeysym | 0.2.1 | MIT OR Apache-2.0 OR Zlib | MIT |  |
-| xml-rs | 0.8.29 | not fetched | not fetched |  |
 | xmlwriter | 0.1.0 | MIT | MIT |  |
 | y4m | 0.8.0 | MIT | MIT |  |
 | yazi | 0.2.2 | Apache-2.0 OR MIT | MIT |  |
@@ -769,16 +627,14 @@ name. The program shows this list on its settings page and prints it with
 
 ## Counted by the licence that is taken
 
-- MIT: 603
-- not fetched: 71
-- Apache-2.0: 28
+- MIT: 532
+- Apache-2.0: 27
 - Unicode-3.0: 22
 - BSD-3-Clause: 10
 - BSD-2-Clause: 4
 - Zlib: 3
 - ISC: 2
 - (Apache-2.0 OR MIT) AND BSD-3-Clause: 1
-- (MIT OR Apache-2.0) AND NCSA: 1
 - (MIT OR Apache-2.0) AND Unicode-3.0: 1
 - Apache-2.0 AND ISC: 1
 - CC0-1.0: 1

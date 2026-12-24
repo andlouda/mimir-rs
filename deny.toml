@@ -9,9 +9,10 @@
 #   cargo deny --locked --offline check sources licenses bans   # no network
 #   cargo deny --locked check advisories                        # fetches the database
 #
-# The licences are checked a second time, offline and in every check, by
-# ci/third-party.sh against ci/licences-allowed.txt; the two lists are kept
-# in step by hand.
+# Licences: ci/licences-allowed.txt is the list that counts. It is the one
+# ci/third-party.sh holds every check and every release build against. The
+# list below repeats it for this tool and is kept in step by hand; where
+# the two differ, this one is wrong.
 
 [graph]
 # What Mimir is built for (CLAUDE.md, "Pflichtplattformen"). Packages for
@@ -34,7 +35,8 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = []
 
 [licenses]
-# As ci/licences-allowed.txt. A new line is a decision of the owner.
+# A copy of ci/licences-allowed.txt (see the head of this file). A new line
+# is a decision of the owner, taken there first.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -50,9 +52,6 @@ exceptions = [
     # PROVISIONAL, decision of the owner open (docs/BLOCKED.md, "Lizenzen
     # der Bausteine"): copyleft per file, through GPUI's font code.
     { allow = ["MPL-2.0"], crate = "option-ext" },
-    # Only where the fuzzing feature of an image decoder is built; never
-    # in the program.
-    { allow = ["NCSA"], crate = "libfuzzer-sys" },
 ]
 
 [bans]

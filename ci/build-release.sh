@@ -51,7 +51,8 @@ refuse_dirty "before the build"
 commit="$(git_here rev-parse --verify 'HEAD^{commit}')"
 # The programs of before go first: what lies there afterwards is of this
 # build, or nothing does.
-rm -f -- "$stamp" "$release/mimir" "$release/mimir-hook"
+rm -f -- "$stamp" "$release/mimir" "$release/mimir-hook" \
+  "$release/mimir-third-party-licenses.txt"
 
 messages="$(mktemp -- "$ROOT/target/build-messages.XXXXXXXX")"
 trap 'rm -f -- "${messages:?}"' EXIT
@@ -142,6 +143,14 @@ refuse_builder_places() { # <program>
 refuse_builder_places mimir
 refuse_builder_places mimir-hook
 
+# What was built is made of what THIRD-PARTY.md names, under licences that
+# are allowed: checked now that everything that was built is fetched, so a
+# dependency nobody looked at gets no stamp (RC-3). The licence and notice
+# texts of all of it go beside the programs: they belong to every copy.
+ci/third-party.sh --check >&2
+ci/third-party.sh --texts >"$release/mimir-third-party-licenses.txt.new"
+mv -f -- "$release/mimir-third-party-licenses.txt.new" "$release/mimir-third-party-licenses.txt"
+
 # What was built has to be what was looked at: nothing changed meanwhile.
 refuse_dirty "after the build"
 now="$(git_here rev-parse --verify 'HEAD^{commit}')"
@@ -160,6 +169,10 @@ hook="$(sum_of "$release/mimir-hook")"
 built_at="$(date +%s)"
 printf 'commit %s\nbuilt_at %s\nmimir %s\nmimir-hook %s\n' \
   "$commit" "$built_at" "$program" "$hook" >"$stamp.new"
+# A line of its own, after the ones the installer reads: the texts that
+# were written for exactly these programs.
+printf 'third-party-licenses %s\n' "$(sum_of "$release/mimir-third-party-licenses.txt")" \
+  >>"$stamp.new"
 mv -f -- "$stamp.new" "$stamp"
 echo "build: $commit"
 echo "build: mimir      $program"
