@@ -261,9 +261,8 @@ fn nothing_asks_once_the_agent_sits_at_its_prompt() {
     use HookEventName as E;
     let kept = after_remote(&[
         remote(E::UserPromptSubmit),
-        remote(E::PreToolUse),
+        // The `PreToolUse` of the call was lost, and so was its end.
         remote(E::PermissionRequest),
-        // The `PostToolUse` was lost.
         remote(E::Stop),
     ]);
     assert_eq!(told(&kept), (Some(AgentState::Done), None));
@@ -297,4 +296,74 @@ fn two_requests_that_name_no_call_are_two_questions() {
     ]);
     assert!(twice.answer_seen(AnswerKeys::of(b"\r")));
     assert_eq!(told(&twice), WORKS);
+}
+
+// Review finding AS-2, sequence a. Fails without `reset_open` in
+// `Calls::closed_counted`: the end of a call that began before the prompt
+// took the question of another call away.
+#[test]
+fn over_ssh_a_call_from_before_the_prompt_does_not_end_a_wait() {
+    use HookEventName as E;
+    let mut events = vec![
+        remote(E::UserPromptSubmit),
+        remote(E::SubagentStart),
+        remote(E::SubagentStart),
+        remote(E::Stop),
+        // Subagent A starts a long tool in the background.
+        remote(E::PreToolUse),
+        // The user sends a new prompt: the counts start at 0.
+        remote(E::UserPromptSubmit),
+        // Subagent B wants to run a command and asks.
+        remote(E::PreToolUse),
+        remote(E::PermissionRequest),
+    ];
+    assert_eq!(told(&after_remote(&events)), WAITS);
+    // The tool of A ends. The dialog of B is open.
+    events.push(remote(E::PostToolUse));
+    assert_eq!(told(&after_remote(&events)), WAITS);
+    events.push(remote(E::PostToolUse));
+    assert_eq!(told(&after_remote(&events)), WAITS);
+    // The answer of the user ends it, and so does the next prompt.
+    let mut kept = after_remote(&events);
+    assert!(kept.answer_seen(AnswerKeys::of(b"\r")));
+    assert_eq!(told(&kept), WORKS);
+    events.push(remote(E::UserPromptSubmit));
+    assert_eq!(told(&after_remote(&events)), WORKS);
+}
+
+// Review finding AS-2, sequence b. Fails without `self.reset_open ||
+// self.counted > 0` in `Calls::turn_ended`: the `Stop` of the manager said
+// "done" while the dialog of its subagent was open.
+#[test]
+fn over_ssh_the_stop_of_the_manager_does_not_end_the_wait_of_a_subagent_it_no_longer_counts() {
+    use HookEventName as E;
+    let mut events = vec![
+        remote(E::UserPromptSubmit),
+        remote(E::SubagentStart),
+        remote(E::Stop),
+        // A new prompt: the subagent in the background is not counted any
+        // more (finding M4).
+        remote(E::UserPromptSubmit),
+        remote(E::PreToolUse),
+        remote(E::PermissionRequest),
+    ];
+    assert_eq!(told(&after_remote(&events)), WAITS);
+    events.push(remote(E::Stop));
+    assert_eq!(told(&after_remote(&events)), WAITS);
+    // Also when the start of the subagent was lost and no prompt reset
+    // anything: its call is still counted at the manager's `Stop`.
+    let lost_start = [
+        remote(E::UserPromptSubmit),
+        remote(E::PreToolUse),
+        remote(E::PermissionRequest),
+        remote(E::Stop),
+    ];
+    assert_eq!(told(&after_remote(&lost_start)), WAITS);
+    // A new session forgets all of it.
+    events.push(remote(E::SessionEnd));
+    events.push(remote(E::SessionStart));
+    assert_eq!(
+        told(&after_remote(&events)),
+        (Some(AgentState::Done), None)
+    );
 }

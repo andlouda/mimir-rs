@@ -589,9 +589,11 @@ pub(crate) fn apply_remote(
 /// does beneath that ([`change_beneath`]), and the question over it.
 fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> HookState {
     kept.uncover();
+    // Before the counts are healed: whether subagents ran is what a prompt
+    // has to know to tell that its reset may be wrong (finding AS-2).
+    let subagents_run = kept.subagent_count() > 0;
     reconcile::heal(&mut kept, event, now_ms);
     kept.last_ms = now_ms;
-    let subagents_run = kept.subagent_count() > 0;
     kept.calls.take(event, remote, subagents_run);
     change_beneath(&mut kept, event, now_ms, remote);
     // A question that is still open stands over whatever the agent does

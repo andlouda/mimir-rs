@@ -104,6 +104,11 @@ pub(crate) struct Calls {
     counted: u32,
     /// The open questions, oldest first, at most [`MAX_OPEN`].
     asks: Vec<Ask>,
+    /// Calls or subagents were under way when a prompt set the counts
+    /// back to 0 (review finding AS-2): the counts say too little from
+    /// then on, so no counted question ends by them. It ends by the
+    /// answer of the user, the next prompt or a new session.
+    reset_open: bool,
 }
 
 impl Calls {
@@ -138,9 +143,15 @@ impl Calls {
     /// the end of its turn.
     pub(super) fn take(&mut self, event: &HookEvent, counting: bool, subagents_run: bool) {
         match event.name {
-            // A prompt of the user and a new session: nothing from before
-            // is open.
-            HookEventName::SessionStart | HookEventName::UserPromptSubmit => self.clear(),
+            // A new session: nothing from before is open.
+            HookEventName::SessionStart => self.clear(),
+            // A prompt of the user: no question from before is open. What
+            // ran in the background runs on, uncounted.
+            HookEventName::UserPromptSubmit => {
+                let open = self.counted > 0 || !self.open.is_empty() || subagents_run;
+                self.clear();
+                self.reset_open = open;
+            }
             HookEventName::PreToolUse => match &event.tool_use_id {
                 Some(id) => self.opened(id, event.agent_id.as_deref()),
                 None if counting => {
@@ -203,6 +214,7 @@ impl Calls {
         self.open.clear();
         self.counted = 0;
         self.asks.clear();
+        self.reset_open = false;
     }
 
     fn opened(&mut self, id: &str, agent: Option<&str>) {
@@ -230,6 +242,11 @@ impl Calls {
     /// question goes only when fewer calls are open than questions.
     fn closed_counted(&mut self) {
         self.counted = self.counted.saturating_sub(1);
+        // The call may be one from before the reset, which was never
+        // counted: the count proves nothing then.
+        if self.reset_open {
+            return;
+        }
         let open = usize::try_from(self.counted).unwrap_or(MAX_OPEN);
         let mut counted = self
             .asks
@@ -331,7 +348,11 @@ impl Calls {
     /// theirs; without subagents nothing is open, also what a lost line
     /// left behind.
     fn turn_ended(&mut self, subagents_run: bool) {
-        if !subagents_run {
+        // The agent's own calls are all over at its `Stop`. A call that
+        // is still counted is somebody else's (a subagent whose start was
+        // lost or reset away), and so may a question be.
+        let others = subagents_run || self.reset_open || self.counted > 0;
+        if !others {
             self.clear();
             return;
         }
