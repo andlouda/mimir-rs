@@ -493,6 +493,14 @@ pub fn tool_text(entry: &LogRow) -> String {
             _ => as_data(&entry.tool),
         };
     }
+    // A client that gave its place among the connections to another.
+    match entry.tool.as_str() {
+        mimir_core::audit::GAVE_WAY => return t!("audit.tool_gave_way").into_owned(),
+        mimir_core::audit::GAVE_WAY_LOSING => {
+            return t!("audit.tool_gave_way_losing").into_owned()
+        }
+        _ => {}
+    }
     if entry.role != mimir_core::audit::USER {
         return as_data(&entry.tool);
     }

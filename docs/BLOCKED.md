@@ -2973,3 +2973,11 @@ Die Begründung des Prüfers, wie sie jetzt als Grenze in der SPEC steht ("Ob de
 Wenn der Eigentümer es doch will: Nebenweg 1 schließen (die Ablehnung für andere Verbindungen erst am Ende vermerken, eine zweite gleiche Frage an die erste anhängen), Nebenweg 2 als Grenze nennen, und die Verbindung nicht blockieren (Antwort "gefragt" sofort, Ergebnis später: eine Änderung des Protokolls).
 
 Der Test der Grenze steht in `tests/question_shown.rs` (`a_no_is_told_at_once_and_differs_from_no_answer_only_in_its_time`).
+
+### GF-M3: Wer seinen Platz abgibt
+
+Gebaut wie vom Prüfer vorgeschlagen, beides zusammen: Ein Client, der nie aufgerufen hat, gibt nach einer Minute Stille ab; einer, der aufgerufen hat, erst nach zehn Minuten; höchstens einer je Minute; ein Eintrag im Audit-Log für jeden (`gave_way`, `gave_way_losing_permissions`). Entscheidungen beim Bau:
+
+1. **Zwei Wörter statt eines Felds:** Ob mit der Verbindung eine Erlaubnis "für dieses Pane" oder das Recht an einer eigenen Weiterleitung wegfällt, sagt das Wort des Eintrags. Ein neues Feld hätte jede Stelle geändert, die einen Eintrag baut.
+2. **"Eine Zeile auf der Seite":** Die Seite Protokoll zeigt die Einträge in Worten. Eine eigene Zeile auf der Seite KI ("ein Client wurde verdrängt") ist nicht gebaut; offen.
+3. Die drei Tests in `tests/access_server.rs` schlafen nicht mehr: Mit Grenzen, bei denen ein Client ohne Aufruf sofort und einer mit Aufruf nie abgibt, entscheidet die Reihenfolge dessen, was der Test getan hat.

@@ -246,3 +246,32 @@ async fn a_forward_the_window_no_longer_knows_as_a_clients_asks() {
     assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
     assert_eq!(questions(&setup).last(), Some(&remove(8080)));
 }
+
+/// Finding GF-M3 of the review: a client that gives its place among the
+/// connections to another is in the log, and the entry says whether
+/// something the user had given to that connection went with it. Fails if
+/// `Gate::note_gave_way` writes nothing, or the same word for both.
+#[tokio::test]
+async fn a_client_that_gave_way_is_logged_with_what_went_with_its_connection() {
+    let setup = setup();
+    assert!(is_done(&call_over(&setup, 1, add(8080)).await));
+
+    setup.gate.gave_way(1, &client());
+    setup.gate.gave_way(2, &client());
+
+    let log = setup.log.0.lock().unwrap();
+    let last: Vec<(&str, &str, &str)> = log
+        .iter()
+        .rev()
+        .take(2)
+        .rev()
+        .map(|entry| (entry.role, entry.client.as_str(), entry.tool))
+        .collect();
+    assert_eq!(
+        last,
+        [
+            ("mcp", "claude-code", "gave_way_losing_permissions"),
+            ("mcp", "claude-code", "gave_way"),
+        ]
+    );
+}

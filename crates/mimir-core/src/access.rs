@@ -1462,6 +1462,14 @@ pub trait Service: Send + Sync + 'static {
     fn left(&self, connection: u64) {
         let _ = connection;
     }
+
+    /// The server is about to end this connection because another client
+    /// needs its place (`crate::access_server`, `seats`). Called before
+    /// `left`: whoever keeps the log says that it happened, and whether
+    /// anything the user had given to the connection goes with it.
+    fn gave_way(&self, connection: u64, client: &ClientInfo) {
+        let _ = (connection, client);
+    }
 }
 
 /// Whether clients are admitted at all, and which levels are switched on.
@@ -5679,6 +5687,10 @@ impl Service for Gate {
 
     fn call<'a>(&'a self, client: &'a ClientInfo, id: u64, tool: Tool) -> Reply<'a, ServerMessage> {
         self.call_from(0, client, id, tool)
+    }
+
+    fn gave_way(&self, connection: u64, client: &ClientInfo) {
+        self.note_gave_way(connection, client);
     }
 
     fn left(&self, connection: u64) {

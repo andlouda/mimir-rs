@@ -96,6 +96,8 @@ struct Gate {
     /// anything.
     greeting: Mutex<Option<ServerMessage>>,
     held: mpsc::UnboundedSender<Held>,
+    /// The connections the server said gave their place, in order.
+    gave_way: Mutex<Vec<u64>>,
 }
 
 impl Gate {
@@ -107,12 +109,17 @@ impl Gate {
             refusal: Mutex::new(None),
             greeting: Mutex::new(None),
             held,
+            gave_way: Mutex::new(Vec::new()),
         };
         (Arc::new(gate), events)
     }
 
     fn asked(&self) -> Vec<Asked> {
         self.asked.lock().unwrap().clone()
+    }
+
+    fn gave_way(&self) -> Vec<u64> {
+        self.gave_way.lock().unwrap().clone()
     }
 
     /// The ids of the calls that reached the gate, in order.
@@ -183,6 +190,10 @@ impl Service for Gate {
         }
         let greeting = self.greeting.lock().unwrap().clone();
         Ok((admitted(role, name), greeting.unwrap_or_else(welcome)))
+    }
+
+    fn gave_way(&self, connection: u64, _client: &ClientInfo) {
+        self.gave_way.lock().unwrap().push(connection);
     }
 
     fn call<'a>(&'a self, client: &'a ClientInfo, id: u64, tool: Tool) -> Reply<'a, ServerMessage> {
@@ -1273,36 +1284,75 @@ async fn a_client_beyond_the_limit_is_told_and_turned_away() {
     assert_eq!(setup.gate.calls(), [1, 1]);
 }
 
+/// Limits under which a client that never called gives way at once and one
+/// that has called never does: what decides is then the order of what the
+/// test did, not how long anything took.
+fn yielding_at_once() -> Limits {
+    Limits {
+        yield_after: Duration::ZERO,
+        yield_after_calls: Duration::from_secs(3600),
+        yield_pause: Duration::ZERO,
+        ..Limits::default()
+    }
+}
+
 /// Finding L5 of the audit of 24 December 2026: a silent client kept its
-/// place for ever, and four of them kept everybody else out. Fails if
-/// `accept` no longer asks `Seats::ask_the_most_silent_to_leave` when no
-/// place is free.
+/// place for ever, and four of them kept everybody else out. Finding GF-M3
+/// of the review: only a client that never made a call gives way after a
+/// short silence; one that has worked keeps its place much longer. Fails
+/// if `accept` no longer asks `Seats::ask_one_to_leave` when no place is
+/// free, or if `Seats` asks a client that has called as soon as one that
+/// has not.
 #[tokio::test]
-async fn the_client_silent_longest_gives_its_place_when_all_are_taken() {
+async fn a_client_that_never_called_gives_its_place_and_one_that_has_called_keeps_it() {
     let setup = serve_with(Limits {
         connections: 2,
-        yield_after: Duration::from_millis(400),
-        ..Limits::default()
+        ..yielding_at_once()
+    });
+    let mut idle = Client::admitted(&setup.path).await;
+    let mut working = Client::admitted(&setup.path).await;
+    // The second one has made a call: it is no longer one that never did.
+    assert_eq!(working.ask(&call(1, LIST)).await, done(1));
+
+    let mut third = Client::admitted(&setup.path).await;
+
+    // The one that never called went without a word, and the gate was told
+    // that it gave way: connection 1.
+    assert!(idle.is_closed().await);
+    assert_eq!(setup.gate.gave_way(), [1]);
+    assert_eq!(working.ask(&call(2, LIST)).await, done(2));
+    assert_eq!(third.ask(&call(1, LIST)).await, done(1));
+
+    // Both that are left have called: nobody gives way for a fourth.
+    let mut fourth = Client::connect(&setup.path).await;
+    assert_refused(&fourth.answer().await, None, "busy");
+    assert!(fourth.is_closed().await);
+    assert_eq!(setup.gate.gave_way(), [1]);
+    assert_eq!(working.ask(&call(3, LIST)).await, done(3));
+}
+
+/// At most one client is asked to give way in the pause: a process that
+/// connects again and again does not empty the places. Fails if
+/// `Seats::ask_one_to_leave` forgets when it last asked.
+#[tokio::test]
+async fn only_one_client_gives_way_within_the_pause() {
+    let setup = serve_with(Limits {
+        connections: 2,
+        yield_pause: Duration::from_secs(3600),
+        ..yielding_at_once()
     });
     let mut first = Client::admitted(&setup.path).await;
     let mut second = Client::admitted(&setup.path).await;
 
-    // Nobody has been silent long enough: turned away as ever.
-    let mut early = Client::connect(&setup.path).await;
-    assert_refused(&early.answer().await, None, "busy");
-    assert!(early.is_closed().await);
+    let _third = Client::admitted(&setup.path).await;
+    let mut fourth = Client::connect(&setup.path).await;
 
-    // The second one calls and is silent again from then; the first one
-    // has said nothing since its hello.
-    sleep(Duration::from_millis(500)).await;
-    assert_eq!(second.ask(&call(1, LIST)).await, done(1));
-
-    let mut third = Client::admitted(&setup.path).await;
-
-    // The first one went without a word; the other two are served.
+    // The first gave way for the third; the second keeps its place although
+    // it never called, and the fourth is turned away.
     assert!(first.is_closed().await);
-    assert_eq!(third.ask(&call(1, LIST)).await, done(1));
-    assert_eq!(second.ask(&call(2, LIST)).await, done(2));
+    assert_refused(&fourth.answer().await, None, "busy");
+    assert_eq!(setup.gate.gave_way(), [1]);
+    assert_eq!(second.ask(&call(1, LIST)).await, done(1));
 }
 
 /// A client inside a call never gives way, however long the call takes.
@@ -1310,14 +1360,14 @@ async fn the_client_silent_longest_gives_its_place_when_all_are_taken() {
 async fn a_client_inside_a_call_keeps_its_place() {
     let mut setup = serve_with(Limits {
         connections: 1,
-        yield_after: Duration::from_millis(100),
-        ..Limits::default()
+        yield_after_calls: Duration::ZERO,
+        ..yielding_at_once()
     });
     let release = setup.gate.hold();
     let mut busy = Client::admitted(&setup.path).await;
     busy.send_line(&call(1, ENTER)).await;
+    // The call has reached the gate and waits there.
     assert_eq!(next_held(&mut setup.held).await, Held::Waiting(1));
-    sleep(Duration::from_millis(300)).await;
 
     let mut late = Client::connect(&setup.path).await;
     assert_refused(&late.answer().await, None, "busy");
@@ -1329,6 +1379,7 @@ async fn a_client_inside_a_call_keeps_its_place() {
         })
         .unwrap();
     assert_eq!(busy.answer().await, done(1));
+    assert_eq!(setup.gate.gave_way(), Vec::<u64>::new());
 }
 
 /// `mimir mcp` finds that Mimir closed its connection before it sends the
@@ -1338,8 +1389,8 @@ async fn a_client_inside_a_call_keeps_its_place() {
 async fn the_adapter_sees_that_its_connection_was_closed_before_it_sends() {
     let setup = serve_with(Limits {
         connections: 1,
-        yield_after: Duration::from_millis(100),
-        ..Limits::default()
+        yield_after_calls: Duration::ZERO,
+        ..yielding_at_once()
     });
     let path = setup.path.clone();
     let mut silent = tokio::task::spawn_blocking(move || {
@@ -1368,7 +1419,8 @@ async fn the_adapter_sees_that_its_connection_was_closed_before_it_sends() {
     .unwrap();
     assert!(answered);
 
-    sleep(Duration::from_millis(200)).await;
+    // The newcomer has its welcome only once the place was given: by then
+    // the server has closed the other connection.
     let mut newcomer = Client::admitted(&setup.path).await;
 
     // The silent one gave its place, and can tell without sending.

@@ -373,6 +373,17 @@ pub const ACCEPTED_EVENTS: [&str; 3] = [
 ];
 /// What stands in `AuditEntry::tool` for the first message of a client.
 pub const HELLO: &str = "hello";
+/// The word of the entry for a client that gave its place among the
+/// connections to another one (`crate::access_server`, `seats`): the
+/// server closed its connection, no call of it was under way.
+pub const GAVE_WAY: &str = "gave_way";
+/// The same where something the user had given to that connection went
+/// with it: a permission "for this pane", or the right to end a forward
+/// it opened without a question.
+pub const GAVE_WAY_LOSING: &str = "gave_way_losing_permissions";
+/// What happened to a client apart from its hello and its calls. Under
+/// the role and the name of the client, with nothing beside them.
+pub const CLIENT_EVENTS: [&str; 2] = [GAVE_WAY, GAVE_WAY_LOSING];
 /// The most characters the name of a client may have.
 pub const MAX_CLIENT_CHARS: usize = 64;
 /// The most bytes the address of a call that opens one may have in the
@@ -1338,7 +1349,7 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
     } else if by_hook {
         HOOK_EVENTS.contains(&tool)
     } else {
-        tool == HELLO || Tool::NAMES.contains(&tool)
+        tool == HELLO || CLIENT_EVENTS.contains(&tool) || Tool::NAMES.contains(&tool)
     } && is_word(tool);
     // An entry of a hook names the event, the pane and, for a hook on an SSH
     // host, the profile of that host (in the form of an id, checked below),

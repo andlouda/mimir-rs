@@ -2158,3 +2158,5 @@ audit.tool_simple_commands_confirmed: "KI-Befehle: einfache ohne Frage, bestäti
 notice.pane_went_keyboard_nowhere: "Das Pane, in dem du getippt hast, ist beendet; jetzt hat kein Pane die Tastatur: Was du tippst, erreicht kein Programm. Klicke ein Pane an oder drücke seine Taste (Alt und seine Ziffer)."
 lift.by_click: "Antworte hier mit einem Klick: Die Tasten für die Fragen der KI-Clients (Strg+Shift+Y, Strg+Shift+N) tun nichts, solange diese Leiste steht."
 lift.question_first: "Oben fragt ein KI-Client etwas. Beantworte das zuerst, mit einem Klick auf seine Knöpfe (seine Tasten tun nichts, solange diese Leiste steht), oder lass dies hier, wie es ist; danach lässt es sich hier bestätigen."
+audit.tool_gave_way: "hat seinen Platz an einen anderen Client abgegeben (alle Plätze waren belegt, und er war still)"
+audit.tool_gave_way_losing: "hat seinen Platz an einen anderen Client abgegeben; was du ihm für ein Pane erlaubt hattest, ist mit der Verbindung weg"

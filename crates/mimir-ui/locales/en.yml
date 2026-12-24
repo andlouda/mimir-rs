@@ -2158,3 +2158,5 @@ audit.tool_simple_commands_confirmed: "AI commands: simple ones unasked, confirm
 notice.pane_went_keyboard_nowhere: "The pane you were typing in has ended, so no pane has the keyboard now: what you type reaches no program. Click a pane or press its key (Alt and its digit)."
 lift.by_click: "Answer here with a click: the keys for the questions of AI clients (Ctrl+Shift+Y, Ctrl+Shift+N) do nothing while this bar stands."
 lift.question_first: "An AI client asks something above. Answer that first, with a click on its buttons (its keys do nothing while this bar stands), or leave this as it is; then it can be confirmed here."
+audit.tool_gave_way: "gave its place to another client (all places were taken, and it had been silent)"
+audit.tool_gave_way_losing: "gave its place to another client; what you had allowed it for a pane went with the connection"

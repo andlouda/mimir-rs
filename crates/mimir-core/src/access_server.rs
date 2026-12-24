@@ -138,9 +138,13 @@ pub enum AccessError {
 const WRITE_PATIENCE: Duration = Duration::from_secs(10);
 /// How long accepting rests after it failed.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
-/// How long an admitted client has to have been silent before it gives its
-/// place to a new one when every place is taken.
+/// How long an admitted client that never made a call has to have been
+/// silent before it gives its place to a new one when every place is taken.
 pub const YIELD_AFTER: Duration = Duration::from_secs(60);
+/// The same for a client that has made calls.
+pub const YIELD_AFTER_CALLS: Duration = Duration::from_secs(600);
+/// The least time between two clients that are asked to give way.
+pub const YIELD_PAUSE: Duration = Duration::from_secs(60);
 /// How long a new client waits for the place a silent one was asked to
 /// give, before it is turned away after all.
 const YIELD_PATIENCE: Duration = Duration::from_secs(2);
@@ -182,13 +186,29 @@ pub struct Limits {
     /// welcome or after an answer. The time a call takes does not count.
     /// `Duration::MAX` is no limit.
     pub idle_patience: Duration,
-    /// How long an admitted client has to have been silent before it gives
-    /// its place to a new one when every place is taken (`seats`). A
-    /// client inside a call never gives way.
+    /// How long an admitted client that never made a call has to have
+    /// been silent before it gives its place to a new one when every place
+    /// is taken (`seats`). A client inside a call never gives way.
     pub yield_after: Duration,
+    /// The same for a client that has made calls: much longer, so that the
+    /// adapter of an agent that thinks keeps its place.
+    pub yield_after_calls: Duration,
+    /// The least time between two clients that are asked to give way.
+    pub yield_pause: Duration,
     /// Where `Connected::since` comes from. `None` is the clock of the
     /// system; tests give their own.
     pub clock: Option<Clock>,
+}
+
+impl Limits {
+    /// When a silent client gives its place, as these limits say.
+    fn yielding(&self) -> seats::Yielding {
+        seats::Yielding {
+            never_called: self.yield_after,
+            after_calls: self.yield_after_calls,
+            pause: self.yield_pause,
+        }
+    }
 }
 
 impl Default for Limits {
@@ -203,6 +223,8 @@ impl Default for Limits {
             hello_patience: Duration::from_secs(5),
             idle_patience: Duration::MAX,
             yield_after: YIELD_AFTER,
+            yield_after_calls: YIELD_AFTER_CALLS,
+            yield_pause: YIELD_PAUSE,
             clock: None,
         }
     }
@@ -216,6 +238,8 @@ impl std::fmt::Debug for Limits {
             .field("hello_patience", &self.hello_patience)
             .field("idle_patience", &self.idle_patience)
             .field("yield_after", &self.yield_after)
+            .field("yield_after_calls", &self.yield_after_calls)
+            .field("yield_pause", &self.yield_pause)
             .field("clock", &self.clock.as_ref().map(|_| "given"))
             .finish()
     }
@@ -513,14 +537,10 @@ async fn accept(listener: UnixListener, shared: Arc<Shared>, mut stopped: watch:
                         let cut = shared.cut.subscribe();
                         connections.spawn(connection(stream, Arc::clone(&shared), cut, slot));
                     }
-                    // Every place is taken: the client that has been
-                    // silent longest gives its own, if it has been silent
-                    // long enough (`seats`).
-                    Err(_)
-                        if shared
-                            .seats
-                            .ask_the_most_silent_to_leave(shared.limits.yield_after) =>
-                    {
+                    // Every place is taken: one client that has been
+                    // silent long enough for what it is gives its own, and
+                    // not more often than the pause allows (`seats`).
+                    Err(_) if shared.seats.ask_one_to_leave(shared.limits.yielding()) => {
                         let (free, shared) = (Arc::clone(&free), Arc::clone(&shared));
                         let cut = shared.cut.subscribe();
                         connections.spawn(async move {
@@ -584,9 +604,13 @@ async fn serve(stream: UnixStream, shared: &Shared) {
         seat.silent();
         let next = tokio::select! {
             next = timeout(shared.limits.idle_patience, next_message(&mut stream)) => next,
-            // Closed without a word, as for a client silent for too long:
-            // no call of it is under way.
-            () = seat.asked_to_leave() => return,
+            // It gives its place: no call of it is under way. The gate
+            // hears of it first, for the log; the connection is closed
+            // without a word, as for a client silent for too long.
+            () = seat.asked_to_leave() => {
+                shared.service.gave_way(listed.connection, &listed.client);
+                return;
+            }
         };
         seat.heard();
         let (id, tool) = match next {
