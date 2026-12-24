@@ -992,7 +992,11 @@ fn a_pane_is_isolated_in_the_window_and_the_window_says_so(cx: &mut TestAppConte
     // The gate is still told that the pane exists: it has to count it.
     assert_eq!(panes_for_the_gate(&mut setup).len(), 2);
 
+    // Ending it is not done at one key press: the window asks first
+    // (finding T2 of the threat model; `workspace_confirm_lift.rs`).
     setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [2]);
+    confirm_lift(&mut setup);
     assert_eq!(isolated(&mut setup), Vec::<u64>::new());
     assert_eq!(
         events.borrow().last(),
@@ -3700,11 +3704,17 @@ fn the_key_asks_the_core_to_let_simple_ai_commands_run_unasked_in_the_active_pan
     let events = told(&mut setup);
 
     setup.cx.dispatch_action(ToggleSimpleCommands);
+    // Not at one key press: the window asks the user first (finding T2).
+    assert_eq!(*events.borrow(), []);
+    confirm_lift(&mut setup);
 
     // The window only asks; the core decides. No mark before it has.
     assert_eq!(
         *events.borrow(),
-        [simple_commands_asked(2, true, PaneSite::Local)]
+        [
+            confirmed_by_key(2, mimir_core::access::Confirmed::SimpleCommandsUnasked),
+            simple_commands_asked(2, true, PaneSite::Local)
+        ]
     );
     assert!(painted_at(&mut setup, "pane-simple-2").is_none());
 
@@ -3757,10 +3767,16 @@ fn the_context_menu_of_a_pane_switches_simple_ai_commands(cx: &mut TestAppContex
         .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     let entry = painted_at(&mut setup, "menu-simple-commands").expect("the entry");
     setup.cx.simulate_click(entry.center(), Modifiers::none());
+    // Not at one click: the window asks the user first (finding T2).
+    assert_eq!(*events.borrow(), []);
+    confirm_lift(&mut setup);
 
     assert_eq!(
         *events.borrow(),
-        [simple_commands_asked(1, true, PaneSite::Local)]
+        [
+            confirmed_by_key(1, mimir_core::access::Confirmed::SimpleCommandsUnasked),
+            simple_commands_asked(1, true, PaneSite::Local)
+        ]
     );
     // The pane's view knows what the core said, for the words of its menu.
     gate_says(&mut setup, &[1], DeveloperMode::default());
@@ -3803,11 +3819,17 @@ fn the_overview_shows_the_switch_and_its_key_switches_the_row_with_the_cursor(
         Some(vec![PaneMark::SimpleCommandsUnasked])
     );
 
-    // The cursor stands on the first row: the key asks for pane 1.
+    // The cursor stands on the first row: the key asks for pane 1, and
+    // the window asks the user first (finding T2).
     setup.cx.simulate_keystrokes("ctrl-shift-x");
+    assert_eq!(*events.borrow(), []);
+    confirm_lift(&mut setup);
     assert_eq!(
         *events.borrow(),
-        [simple_commands_asked(1, true, PaneSite::Local)]
+        [
+            confirmed_by_key(1, mimir_core::access::Confirmed::SimpleCommandsUnasked),
+            simple_commands_asked(1, true, PaneSite::Local)
+        ]
     );
     // The page stays, with the keyboard.
     assert!(overview_has_keyboard(&mut setup));
@@ -4639,6 +4661,7 @@ fn a_pane_with_a_lower_level_is_marked_in_the_header_and_the_sidebar(cx: &mut Te
     assert!(!header_words(&mut setup, 2).contains(&word));
     setup.cx.dispatch_action(ToggleIsolation);
     setup.cx.run_until_parked();
+    confirm_lift(&mut setup);
 
     // It goes when the gate takes the level away.
     gate_says_levels(&mut setup, &[], None);

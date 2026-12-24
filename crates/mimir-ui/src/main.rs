@@ -1516,6 +1516,19 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             }));
                         }
                     }
+                    // The user confirmed in the window that an isolation
+                    // is lifted or simple commands run unasked: the log
+                    // says so and how the yes came, before what follows
+                    // from it.
+                    WorkspaceEvent::Confirmed { pane, what, way } => {
+                        if let Some(access) = &access {
+                            let gate = Arc::clone(&access.gate);
+                            let (pane, what, way) = (pane.0, *what, *way);
+                            gate_work.push(move || {
+                                gate.note_confirmed(pane, what, way);
+                            });
+                        }
+                    }
                     // The user switched simple AI commands of a pane: the
                     // gate decides and logs it; the refresh below shows
                     // what it decided.

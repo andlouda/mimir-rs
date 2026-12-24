@@ -379,6 +379,7 @@ use crate::store::Store;
 
 mod answer_way;
 mod at_click;
+mod confirmed;
 mod held_no;
 mod hops;
 mod lowered;
@@ -388,6 +389,7 @@ mod sets;
 mod taken_over;
 
 pub use answer_way::{AnswerWay, How};
+pub use confirmed::Confirmed;
 use at_click::Click;
 pub use lowered::SEALS_SETTLED;
 use open_call::{Carrying, OpenCall};

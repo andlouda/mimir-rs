@@ -165,6 +165,7 @@ fn the_sidebar_shows_the_branch_or_worktree_of_a_pane_and_its_title_where_none_i
         row_tags(&mut setup, 3)
     );
     setup.cx.dispatch_action(ToggleIsolation);
+    confirm_lift(&mut setup);
 
     // The core cannot say any more: the rows show their titles again.
     *setup.core.branches.borrow_mut() = Vec::new();
@@ -2522,6 +2523,7 @@ fn list_panes_tells_each_agent_by_the_rule_of_read_inbox_and_the_hooks_of_this_m
     // to every client, isolated panes or not (owner's decision D11), so
     // that the difference tells nothing.
     setup.cx.dispatch_action(ToggleIsolation);
+    confirm_lift(&mut setup);
     let told = agents_for_the_gate(&mut setup);
     let states: Vec<Option<AgentState>> = told.iter().map(|(_, agent)| told_state(agent)).collect();
     assert_eq!(
@@ -3594,9 +3596,15 @@ fn an_ssh_pane_is_switched_only_while_the_developer_mode_with_ssh_is_on(cx: &mut
     };
     gate_says(&mut setup, &[], with_ssh);
     setup.cx.dispatch_action(ToggleSimpleCommands);
+    // Not at one key press: the window asks first (finding T2).
+    assert_eq!(*events.borrow(), []);
+    confirm_lift(&mut setup);
     assert_eq!(
         *events.borrow(),
-        [simple_commands_asked(3, true, PaneSite::Ssh)]
+        [
+            confirmed_by_key(3, mimir_core::access::Confirmed::SimpleCommandsUnasked),
+            simple_commands_asked(3, true, PaneSite::Ssh)
+        ]
     );
     gate_says(&mut setup, &[3], with_ssh);
     assert!(painted_at(&mut setup, "pane-simple-3").is_some());

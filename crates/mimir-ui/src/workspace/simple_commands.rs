@@ -74,6 +74,14 @@ impl Workspace {
             cx.notify();
             return;
         }
+        // Letting commands run unasked never happens at one key press or
+        // click: the user confirms it first (`confirm_lift`). Asking again
+        // does.
+        let unasked = mimir_core::access::Confirmed::SimpleCommandsUnasked;
+        if on && !self.lift_is_confirmed(pane, unasked) {
+            self.ask_to_lift(pane, unasked, cx);
+            return;
+        }
         cx.emit(WorkspaceEvent::SimpleCommands { pane, on, site });
     }
 

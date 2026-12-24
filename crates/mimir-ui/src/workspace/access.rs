@@ -1164,6 +1164,12 @@ impl Workspace {
     /// can have read. While the end of its text was not in view, the key for
     /// "yes" goes on in the text instead.
     pub(super) fn allow_ai(&mut self, _: &AllowAi, window: &mut Window, cx: &mut Context<Self>) {
+        // No question of a client stands: the keys answer the bar that
+        // asks before an isolation is lifted (`confirm_lift`), if it does.
+        if self.questions.is_empty() {
+            self.answer_lift(true, AnswerWay::Key, cx);
+            return;
+        }
         if let Some(id) = self.question_drawn.get() {
             if !self.read_on(id, window, cx) {
                 self.answer_question_by(id, Verdict::Once, Some(AnswerWay::Key), window, cx);
@@ -1212,6 +1218,10 @@ impl Workspace {
     }
 
     pub(super) fn refuse_ai(&mut self, _: &RefuseAi, window: &mut Window, cx: &mut Context<Self>) {
+        if self.questions.is_empty() {
+            self.answer_lift(false, AnswerWay::Key, cx);
+            return;
+        }
         if let Some(id) = self.question_drawn.get() {
             self.answer_question_by(id, Verdict::Refuse, Some(AnswerWay::Key), window, cx);
         }

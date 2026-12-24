@@ -154,7 +154,7 @@ pub const USER_ACTIONS: [&str; 6] = [
 /// (`crate::access::Gate::set_pane_level`). They belong to the role
 /// [`USER`] alone, and the entry names the pane. The last two are for a set
 /// of approvals switched on or off in the pane; `allowed_by` says which.
-pub const PANE_ACTIONS: [&str; 8] = [
+pub const PANE_ACTIONS: [&str; 10] = [
     "simple_commands_on",
     "simple_commands_off",
     "pane_level_read",
@@ -163,6 +163,11 @@ pub const PANE_ACTIONS: [&str; 8] = [
     "pane_level_all",
     "approval_set_on",
     "approval_set_off",
+    // What the user confirmed in the window before it widened what AI
+    // clients reach (`crate::access::Confirmed`); `allowed_by` says how the
+    // yes came, one of [`YES_WAYS`].
+    "isolation_lifted",
+    "simple_commands_confirmed",
 ];
 /// The words of the entries the gate writes when the user makes or changes a
 /// set of approvals, removes one, takes one from a file or confirms that one

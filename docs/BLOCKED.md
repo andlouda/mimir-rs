@@ -2911,3 +2911,22 @@ Nicht verborgen bleibt: Ein Ja kommt sofort (der Nutzer ist da). Und `rate_limit
 Empfehlung: A, dazu B als Netz und die Anzeige aus D. Bis zur Antwort gilt D ohne die Anzeige auf der Seite KI (die ist nicht gebaut).
 
 Ungeprüft: ob bestehende Tests des Fensters, die eine Frage mit Taste oder Klick beantworten und danach den Eintrag `done` vergleichen, `allowed_by: None` erwarten; gelesen wurde keiner, der das tut.
+
+### T2: Aufheben einer Isolation und "einfache Befehle ohne Frage" nie auf einen Tastendruck (Vorgabe der Hauptsitzung)
+
+Gebaut: eine Leiste am unteren Rand (`workspace/confirm_lift.rs`), siehe SPEC "Aufheben braucht eine Bestätigung". Entscheidungen beim Bau:
+
+1. **Für jeden Weg, nicht nur die Tasten.** Der Befund nennt Strg+Shift+I und Strg+Shift+X; aufgehoben und freigegeben wird aber auch über das Kontextmenü eines Panes, die Übersicht und die Seite KI. Alle laufen durch `Workspace::isolate_by_user` und `Workspace::toggle_simple_commands_of`, und dort sitzt die Rückfrage: Sonst bliebe ein erzeugter Klick, wo der erzeugte Tastendruck geschlossen ist.
+2. **Die Tasten für Ja und Nein sind die der Fragen** (Strg+Shift+Y, Strg+Shift+N), solange keine Frage eines Clients steht. Grund: keine neue Tastenkombination, und die Leiste nimmt die Tastatur nicht (wie die Fragen). Steht eine Frage eines Clients, gehören die Tasten ihr.
+3. **Dasselbe noch einmal verlangen bestätigt nichts**, es startet die Ruhezeit neu: Zweimal Strg+Shift+I ist kein Ja.
+4. **60 Sekunden**, dann ist die Leiste weg (Nein). Offen, ob das zu kurz ist; die Fragen der Clients haben 120.
+5. **Eigener Eintrag statt eines Felds an `UserChange`:** `Gate::note_confirmed` schreibt `isolation_lifted` oder `simple_commands_confirmed` mit dem Weg des Ja; `UserChange::Isolated` und `UserChange::SimpleCommands` bleiben, wie sie sind (sie werden an vielen Stellen gebaut, auch in Tests).
+6. **Der Kern verlangt die Bestätigung nicht selbst** (`Gate::set_isolated(pane, false)` hebt weiter auf, wenn das Fenster es sagt): Die Bestätigung ist eine Sache des Fensters, wie das Ja zu einer Frage. Ein Programm, das das Fenster steuern kann, steuert auch das. Strenger ginge es nur mit der Berührung des Hardware-Schlüssels (H2, Option A).
+
+Geänderte bestehende Tests, mit Grund (alle: die alte Erwartung "ein Tastendruck oder Klick hebt auf oder schaltet frei" war der Befund; jetzt folgt `confirm_lift`, und wo die Ereignisse des Fensters verglichen werden, steht `Confirmed` vor dem bisherigen):
+
+- `workspace_hosts.rs`: `the_sidebar_shows_the_branch_or_worktree_…`, `list_panes_tells_each_agent_…`, `an_ssh_pane_is_switched_only_while_the_developer_mode_with_ssh_is_on`.
+- `workspace_pages.rs`: `a_pane_is_isolated_in_the_window_and_the_window_says_so`, `a_pane_with_a_lower_level_is_marked_…`, `the_key_asks_the_core_to_let_simple_ai_commands_run_unasked_in_the_active_pane`, `the_context_menu_of_a_pane_switches_simple_ai_commands`, `the_overview_shows_the_switch_and_its_key_switches_the_row_with_the_cursor`.
+- `workspace_panes.rs`: `isolating_a_pane_whose_shell_runs_says_that_its_history_goes_on`, `a_shell_that_began_isolated_is_not_said_to_write_its_history`, `the_user_can_end_the_isolation_of_a_pane_of_a_server`, `an_isolated_pane_says_so_with_a_tag_that_never_gives_way_at_text_sizes_14_and_20`.
+
+Ungeprüft ohne Lauf: ob Strg+Shift+Y das Fenster erreicht, während die Übersicht die Tastatur hat (der Test der Übersicht setzt es voraus; die Fragen der Clients werden dort ebenso beantwortet); ob die Gesamttests (`e2e/`) irgendwo eine Isolation per Taste aufheben (dann fehlt dort jetzt die Bestätigung); die Texte der Leiste in schmalen Fenstern (nicht im gebauten Programm angesehen, weder schmal noch breit; die Leiste ist der des tmux-Angebots nachgebaut).

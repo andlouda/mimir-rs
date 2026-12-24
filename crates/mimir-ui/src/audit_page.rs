@@ -509,6 +509,8 @@ pub fn tool_text(entry: &LogRow) -> String {
         mimir_core::audit::WAY_CONFIRMED => "audit.tool_way_confirmed",
         "simple_commands_on" => "audit.tool_simple_commands_on",
         "simple_commands_off" => "audit.tool_simple_commands_off",
+        "isolation_lifted" => "audit.tool_isolation_lifted",
+        "simple_commands_confirmed" => "audit.tool_simple_commands_confirmed",
         "pane_level_read" => "audit.tool_pane_level_read",
         "pane_level_navigate" => "audit.tool_pane_level_navigate",
         "pane_level_write" => "audit.tool_pane_level_write",

@@ -2656,6 +2656,7 @@ fn isolating_a_pane_whose_shell_runs_says_that_its_history_goes_on(cx: &mut Test
 
     // The isolation ends, and what was said about it with it.
     setup.cx.dispatch_action(ToggleIsolation);
+    confirm_lift(&mut setup);
     assert_eq!(isolated(&mut setup), Vec::<u64>::new());
     assert_eq!(notice_of(&mut setup), None);
 }
@@ -2674,6 +2675,7 @@ fn a_shell_that_began_isolated_is_not_said_to_write_its_history(cx: &mut TestApp
     assert_eq!(setup.active(), Some(PaneId(2)));
 
     setup.cx.dispatch_action(ToggleIsolation);
+    confirm_lift(&mut setup);
     assert_eq!(isolated(&mut setup), Vec::<u64>::new());
     setup.cx.dispatch_action(ToggleIsolation);
     assert_eq!(isolated(&mut setup), [2]);
@@ -2923,6 +2925,7 @@ fn the_user_can_end_the_isolation_of_a_pane_of_a_server(cx: &mut TestAppContext)
 
     setup.cx.simulate_keystrokes("ctrl-shift-i");
     setup.cx.run_until_parked();
+    confirm_lift(&mut setup);
 
     assert_eq!(isolated(&mut setup), Vec::<u64>::new());
     // It still says what it is.
@@ -3149,6 +3152,7 @@ fn an_isolated_pane_says_so_with_a_tag_that_never_gives_way_at_text_sizes_14_and
     // Isolation ended: the tag goes.
     setup.cx.dispatch_action(ToggleIsolation);
     setup.cx.run_until_parked();
+    confirm_lift(&mut setup);
     assert!(!header_words(&mut setup, 2).contains(&ISOLATED_TAG.to_owned()));
     assert!(painted_at(&mut setup, "sidebar-isolated-2").is_none());
 }

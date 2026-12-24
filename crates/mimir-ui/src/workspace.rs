@@ -75,6 +75,7 @@ mod agent;
 mod arrange;
 mod branch;
 mod client_forwards;
+mod confirm_lift;
 mod connection_test;
 mod held_input;
 mod host_clipboard;
@@ -407,6 +408,15 @@ pub enum WorkspaceEvent {
     /// The user isolated a pane or ended its isolation. Whoever lets AI
     /// clients in has to know before the next call.
     Isolated { pane: PaneId, isolated: bool },
+    /// The user said yes to the bar that asks before an isolation is
+    /// lifted or simple commands run unasked (`confirm_lift`), by this
+    /// way: for the audit log. What was confirmed follows as its own
+    /// event.
+    Confirmed {
+        pane: PaneId,
+        what: mimir_core::access::Confirmed,
+        way: mimir_core::access::AnswerWay,
+    },
     /// The user wants simple AI commands to run unasked in a pane (`on`),
     /// or asked again. Only the gate of the core decides, and says so in
     /// the next state of AI access; `site` is where the pane runs.
@@ -851,6 +861,14 @@ pub struct Workspace {
     /// The port forwards an AI client opened (profile and port here) that
     /// nobody has ended or replaced since; see `client_forwards`.
     client_forwards: HashSet<(String, u16)>,
+    /// What the window asks the user to confirm before it widens what AI
+    /// clients reach in a pane; see `confirm_lift`.
+    lifting: Option<confirm_lift::Lift>,
+    /// How many such bars there were: each has its own number.
+    lifts_asked: u64,
+    /// What the user has just confirmed there, for the moment in which the
+    /// window does it.
+    lift_confirmed: Option<(PaneId, mimir_core::access::Confirmed)>,
     /// What that page works with: the two files, Mimir's hook and the
     /// audit log, as the owner said.
     hooks_setup: HooksSetup,
@@ -1207,6 +1225,9 @@ impl Workspace {
             page_pending: None,
             clients_hand: users_place::ClientsHand::default(),
             client_forwards: HashSet::new(),
+            lifting: None,
+            lifts_asked: 0,
+            lift_confirmed: None,
             hooks_setup: HooksSetup::default(),
             vault_state: None,
             vault_shell_settings: Vec::new(),
@@ -2432,6 +2453,13 @@ impl Workspace {
     /// nothing into it: the user is told so, and what to do (docs/SPEC.md,
     /// "Kein gemeinsamer Verlauf der Shell").
     pub(super) fn isolate_by_user(&mut self, pane: PaneId, isolated: bool, cx: &mut Context<Self>) {
+        // Lifting an isolation never happens at one key press or click:
+        // the user confirms it first (`confirm_lift`). Isolating does.
+        let lifted = mimir_core::access::Confirmed::IsolationLifted;
+        if !isolated && self.isolated.contains(&pane) && !self.lift_is_confirmed(pane, lifted) {
+            self.ask_to_lift(pane, lifted, cx);
+            return;
+        }
         // What the user decides is no longer provisional.
         self.unclaimed.remove(&pane);
         if isolated {
@@ -3442,6 +3470,7 @@ impl Workspace {
         self.lifted_by_user.remove(&id);
         self.answered.remove(&id);
         self.asking_to_close.remove(&id);
+        self.lift_gone_with(id);
         let by_client = self.gone_for_client(id);
         let detached = self.detaching.remove(&id);
         // An offer for the host of a pane goes with the pane, and so do
@@ -8285,6 +8314,7 @@ impl Render for Workspace {
             }))
             .child(beside)
             .children(self.question_bar(window, cx))
+            .children(self.lift_bar(window, cx))
             .children(self.tmux_offer_bar(window, cx))
             .children(self.ssh_key_bar(cx))
             .children(self.connection_test_bar(cx))
