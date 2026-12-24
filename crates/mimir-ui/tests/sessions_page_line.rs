@@ -1,8 +1,6 @@
-//! The page "Sessions" since resuming starts the session at once (docs/SPEC.md,
-//! "Seite Sitzungen: frühere Sitzungen fortsetzen", w-resume-3): the row
-//! shows the line that will run, as the core gave it; a row without one asks
-//! first; a session that ran isolated says so and its mark can be lifted,
-//! after a second yes; and the page says when the marks cannot be told.
+//! The page "Sessions" and the line that resuming runs (docs/SPEC.md,
+//! "Seite Sitzungen: frühere Sitzungen fortsetzen"): the row shows the
+//! line as the core gave it, and a row without one asks first.
 //!
 //! Things are found by the names the page gives them. The tests run in
 //! English. Above each test stands the line of the program to revert to
@@ -37,33 +35,23 @@ fn session(id: &str, line: Option<&str>) -> PastSession {
         last_prompt: None,
         pane: None,
         resume_line: line.map(|line| Said::new(line.to_owned())),
-        ran_isolated: false,
+        resume_isolated: false,
     }
 }
 
-fn isolated(id: &str) -> PastSession {
-    PastSession {
-        ran_isolated: true,
-        ..session(id, Some(LINE))
-    }
-}
-
-fn answered(sessions: Vec<PastSession>, marks_unknown: bool) -> Listing {
+fn answered(sessions: Vec<PastSession>) -> Listing {
     Listing::Answered {
         connected: true,
         readable: true,
         sessions,
         more: 0,
         now_ms: NOW,
-        marks_unknown,
-        marks_why: None,
     }
 }
 
 fn open(
     cx: &mut TestAppContext,
     sessions: Vec<PastSession>,
-    marks_unknown: bool,
 ) -> (Entity<SessionsPage>, &mut VisualTestContext, Events) {
     cx.update(sessions_page::init);
     let (page, cx) =
@@ -77,9 +65,7 @@ fn open(
         .detach();
     });
     cx.simulate_resize(size(px(1600.), px(900.)));
-    page.update(cx, |page, cx| {
-        page.set_listing(None, answered(sessions, marks_unknown), cx)
-    });
+    page.update(cx, |page, cx| page.set_listing(None, answered(sessions), cx));
     cx.run_until_parked();
     (page, cx, events)
 }
@@ -124,7 +110,7 @@ fn a_row_shows_the_line_the_core_gave_and_never_one_of_its_own(cx: &mut TestAppC
     assert_eq!(line_text(&with).as_deref(), Some(LINE));
     assert_eq!(line_text(&without), None);
 
-    let (_page, cx, _events) = open(cx, vec![with, without], false);
+    let (_page, cx, _events) = open(cx, vec![with, without]);
 
     assert!(shown(cx, "sessions-line-0"));
     assert!(!shown(cx, "sessions-line-unread-0"));
@@ -139,7 +125,7 @@ fn a_session_that_a_pane_shows_has_no_line_to_run(cx: &mut TestAppContext) {
     let mut running = session(NEWEST, Some(LINE));
     running.pane = Some(PaneId(7));
 
-    let (_page, cx, events) = open(cx, vec![running], false);
+    let (_page, cx, events) = open(cx, vec![running]);
 
     assert!(!shown(cx, "sessions-line-0") && !shown(cx, "sessions-line-unread-0"));
     click(cx, "sessions-resume-0");
@@ -175,7 +161,7 @@ fn a_hostile_line_never_reaches_the_screen_as_it_is() {
 #[gpui::test]
 fn a_row_without_its_line_asks_before_it_starts_anything(cx: &mut TestAppContext) {
     let sessions = vec![session(NEWEST, Some(LINE)), session(OLDER, None)];
-    let (page, cx, events) = open(cx, sessions, false);
+    let (page, cx, events) = open(cx, sessions);
 
     // The line stood there: the click is the yes.
     click(cx, "sessions-resume-0");
@@ -203,107 +189,21 @@ fn a_row_without_its_line_asks_before_it_starts_anything(cx: &mut TestAppContext
     assert!(!shown(cx, "sessions-ask"));
 }
 
-// Fails if `SessionsPage::session_block` no longer shows the mark of a
-// session that ran isolated, or offers lifting for one that has none
-// (`SessionsPage::may_lift`).
-#[gpui::test]
-fn a_session_that_ran_isolated_says_so_and_only_it_offers_lifting(cx: &mut TestAppContext) {
-    let sessions = vec![isolated(NEWEST), session(OLDER, Some(LINE))];
-    let (_page, cx, _events) = open(cx, sessions, false);
-
-    assert!(shown(cx, "sessions-isolated-0") && shown(cx, "sessions-lift-0"));
-    assert!(!shown(cx, "sessions-isolated-1") && !shown(cx, "sessions-lift-1"));
-}
-
-// Fails if `Act::Lift` in `SessionsPage::pressed` emits the wish at once
-// instead of asking, if a no emits it, or if the yes emits it twice.
-#[gpui::test]
-fn lifting_a_mark_asks_and_only_the_yes_sends_it_once(cx: &mut TestAppContext) {
-    let (page, cx, events) = open(cx, vec![isolated(NEWEST)], false);
-    let lift = SessionsPageEvent::LiftRequested {
-        profile: None,
-        project: PROJECT.to_owned(),
-        session: NEWEST.to_owned(),
-    };
-
-    click(cx, "sessions-lift-0");
-    assert_eq!(
-        page.read_with(cx, |page, _| page.asked()),
-        Some(Asked::Lift(0))
-    );
-    assert!(events.borrow().is_empty());
-    click(cx, "sessions-ask-no");
-    assert!(events.borrow().is_empty());
-    assert!(!shown(cx, "sessions-ask"));
-
-    click(cx, "sessions-lift-0");
-    click(cx, "sessions-ask-yes");
-    assert_eq!(*events.borrow(), [lift]);
-    // The question is gone: a second Enter or click finds no yes.
-    assert!(!shown(cx, "sessions-ask-yes"));
-    cx.simulate_keystrokes("enter");
-    assert_eq!(events.borrow().len(), 2, "Enter on the row resumes, it lifts nothing");
-    assert!(matches!(
-        events.borrow()[1],
-        SessionsPageEvent::ResumeRequested { .. }
-    ));
-}
-
-// Fails if `SessionsPage::may_lift` offers lifting while a pane shows the
-// session (drop `session.pane.is_none()`).
-#[gpui::test]
-fn no_mark_is_lifted_while_a_pane_shows_the_session(cx: &mut TestAppContext) {
-    let mut running = isolated(NEWEST);
-    running.pane = Some(PaneId(4));
-
-    let (_page, cx, _events) = open(cx, vec![running], false);
-
-    assert!(shown(cx, "sessions-isolated-0"));
-    assert!(!shown(cx, "sessions-lift-0"));
-}
-
 // Fails if `SessionsPage::set_listing` keeps a question about a row of the
 // list before (drop `self.asked = None`): the yes would be about another
 // session.
 #[gpui::test]
 fn a_new_list_ends_the_question_about_a_row_of_the_old_one(cx: &mut TestAppContext) {
-    let (page, cx, events) = open(cx, vec![isolated(NEWEST)], false);
-    click(cx, "sessions-lift-0");
+    let (page, cx, events) = open(cx, vec![session(NEWEST, None)]);
+    click(cx, "sessions-resume-0");
     assert!(shown(cx, "sessions-ask"));
 
     page.update(cx, |page, cx| {
-        page.set_listing(None, answered(vec![isolated(OLDER)], false), cx)
+        page.set_listing(None, answered(vec![session(OLDER, None)]), cx)
     });
     cx.run_until_parked();
 
     assert!(!shown(cx, "sessions-ask"));
     assert_eq!(page.read_with(cx, |page, _| page.asked()), None);
     assert!(events.borrow().is_empty());
-}
-
-// Fails if `session_blocks` in `src/sessions_page/rows.rs` no longer says
-// that the marks cannot be told (`sessions-marks-unknown`), or says it when
-// they can; and if a refusal to lift is not shown (`set_lift_refused`).
-#[gpui::test]
-fn the_page_says_when_it_cannot_tell_the_marks_and_when_lifting_was_refused(
-    cx: &mut TestAppContext,
-) {
-    let (page, cx, _events) = open(cx, vec![session(NEWEST, Some(LINE))], true);
-    assert!(page.read_with(cx, |page, _| page.marks_unknown()));
-    assert!(shown(cx, "sessions-marks-unknown"));
-    // The page keeps working: the session is there and can be resumed.
-    assert!(shown(cx, "sessions-resume-0"));
-
-    page.update(cx, |page, cx| {
-        page.set_listing(None, answered(vec![isolated(NEWEST)], false), cx)
-    });
-    cx.run_until_parked();
-    assert!(!shown(cx, "sessions-marks-unknown"));
-
-    assert!(!shown(cx, "sessions-lift-refused"));
-    page.update(cx, |page, cx| {
-        page.set_lift_refused("the vault is locked".to_owned(), cx)
-    });
-    cx.run_until_parked();
-    assert!(shown(cx, "sessions-lift-refused"));
 }

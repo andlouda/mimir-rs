@@ -1,10 +1,11 @@
 //! What binds a resume to what the user saw and where it may go
 //! (`docs/SPEC.md`, "Seite Sitzungen: frühere Sitzungen fortsetzen";
 //! findings R3-M1, R3-M2 and R3-M6 of the review of 25 December 2026): the
-//! line that was shown travels with every request, a question without the
-//! line takes no yes, a session that ran isolated comes back isolated, a
-//! wish that waits at a question has its time, and a pane on a host that
-//! took a password is followed by one more pane.
+//! line that was shown travels with every request, a session the core
+//! wants resumed isolated comes back in an isolated pane, the window says
+//! so when the records of isolated panes cannot be kept, a wish that waits
+//! at a question has its time, and a pane on a host that took a password
+//! is followed by one more pane.
 //!
 //! The core is a double. No test waits by the wall clock: the clock of the
 //! window is moved. Above each test stands the line of the program to
@@ -15,14 +16,13 @@ include!("support/workspace.rs");
 
 use std::time::Duration;
 
-use mimir_proto::control::THIS_MACHINE;
-use mimir_proto::{MarksUnknown, PastSession};
+use mimir_proto::PastSession;
 
 const PROJECT: &str = "-home-u-proj";
 const ID: &str = "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e";
 const LINE: &str = "cd '/home/u/proj' && claude --resume 0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e";
 
-fn past(line: Option<&str>, ran_isolated: bool) -> PastSession {
+fn past(line: Option<&str>, resume_isolated: bool) -> PastSession {
     PastSession {
         project: PROJECT.to_owned(),
         session: ID.to_owned(),
@@ -32,19 +32,17 @@ fn past(line: Option<&str>, ran_isolated: bool) -> PastSession {
         last_prompt: None,
         pane: None,
         resume_line: line.map(|line| Said::new(line.to_owned())),
-        ran_isolated,
+        resume_isolated,
     }
 }
 
 /// What the core says of the earlier sessions from now on.
-fn core_lists(setup: &mut Setup, sessions: Vec<PastSession>, why: Option<MarksUnknown>) {
+fn core_lists(setup: &mut Setup, sessions: Vec<PastSession>) {
     *setup.core.past_sessions.borrow_mut() = Some(Response::AgentSessions {
         connected: true,
         readable: true,
         sessions,
         more: 0,
-        marks_unknown: why.is_some(),
-        marks_why: why,
     });
 }
 
@@ -102,15 +100,6 @@ fn names_no_command(text: &str) {
     }
 }
 
-fn resume_tool() -> Tool {
-    Tool::ResumeAgentSession {
-        profile: THIS_MACHINE.to_owned(),
-        project: PROJECT.to_owned(),
-        session: ID.to_owned(),
-        name: None,
-    }
-}
-
 // R3-M1. Fails if `Workspace::type_resume` in
 // `src/workspace/past_sessions.rs` sends the request without `expected`,
 // or with anything but the line the row showed (`resume_terms` in
@@ -123,7 +112,7 @@ fn the_request_to_type_carries_the_line_the_row_showed_as_the_core_gave_it(
     let mut setup = open_two(cx);
     // A line with what a row would write another way when it shows it.
     let odd = "cd '/home/u/my  proj'\\''s' && claude --resume 0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e";
-    core_lists(&mut setup, vec![past(Some(odd), false)], None);
+    core_lists(&mut setup, vec![past(Some(odd), false)]);
 
     resume_on(&mut setup, 0);
     setup.announce(3);
@@ -137,7 +126,7 @@ fn the_request_to_type_carries_the_line_the_row_showed_as_the_core_gave_it(
 #[gpui::test]
 fn a_row_that_showed_no_line_asks_first_and_sends_none(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
-    core_lists(&mut setup, vec![past(None, false)], None);
+    core_lists(&mut setup, vec![past(None, false)]);
 
     resume_on(&mut setup, 0);
     // The page asks before anything opens.
@@ -154,7 +143,7 @@ fn a_row_that_showed_no_line_asks_first_and_sends_none(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_line_that_is_another_by_now_starts_nothing_and_the_notice_says_so(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
-    core_lists(&mut setup, vec![past(Some(LINE), false)], None);
+    core_lists(&mut setup, vec![past(Some(LINE), false)]);
     // The file names another directory by the time the core reads it.
     *setup.core.resume_expects.borrow_mut() =
         Some("cd '/home/u-proj' && claude --resume x".to_owned());
@@ -171,71 +160,13 @@ fn a_line_that_is_another_by_now_starts_nothing_and_the_notice_says_so(cx: &mut 
     names_no_command(&notice);
 }
 
-// R3-M1. Fails if `answer_question` in `src/workspace/access.rs` takes a
-// yes for a resume whose line does not stand in the question (drop the
-// look at `resume_line_unread`).
-#[gpui::test]
-fn a_question_about_a_resume_takes_no_yes_while_its_line_is_not_shown(cx: &mut TestAppContext) {
-    let mut setup = open_two(cx);
-    core_lists(&mut setup, vec![past(None, false)], None);
-    let mut verdict = ask_the_user(&mut setup, 1, resume_tool());
-    let_the_question_be_read(&mut setup);
-    assert!(question(&mut setup)
-        .expect("a question")
-        .contains("cannot show you the line that will run"));
-
-    // The key and the button for yes, as often as one likes.
-    for _ in 0..3 {
-        setup.cx.simulate_keystrokes("ctrl-shift-y");
-        setup.cx.run_until_parked();
-        let at = painted_at(&mut setup, "ai-question-allow").expect("the place of the yes");
-        setup.cx.simulate_click(at.center(), Modifiers::none());
-        setup.cx.run_until_parked();
-        pass(&mut setup, Duration::from_secs(2));
-    }
-    assert_eq!(answered(&mut verdict), None);
-    assert!(question(&mut setup).is_some());
-
-    // A no counts as ever.
-    let at = painted_at(&mut setup, "ai-question-refuse").expect("the no");
-    setup.cx.simulate_click(at.center(), Modifiers::none());
-    setup.cx.run_until_parked();
-    assert_eq!(answered(&mut verdict), Some(false));
-}
-
-// R3-M1. Fails if `Workspace::resume_for_client` in
-// `src/workspace/past_sessions/for_clients.rs` opens a pane for a call
-// whose line was never shown (drop the arm `None if wanted.line.is_none()`).
-#[gpui::test]
-fn no_pane_opens_for_a_clients_resume_whose_line_was_not_shown(cx: &mut TestAppContext) {
-    let mut setup = open_two(cx);
-    core_lists(&mut setup, vec![past(Some(LINE), false)], None);
-    setup.core.take();
-
-    // No question stood for it: the window looked no line up.
-    let answer = carry(&mut setup, resume_tool());
-
-    assert_eq!(
-        answer.map_err(|refusal| refusal.code),
-        Err(RefusalCode::Invalid)
-    );
-    let requests = setup.core.take();
-    assert!(
-        !requests.iter().any(|request| matches!(
-            request,
-            Request::OpenPane { .. } | Request::OpenSshPane { .. } | Request::TypeResume { .. }
-        )),
-        "{requests:?}"
-    );
-}
-
 // R3-M2. Fails if `Workspace::type_resume` no longer isolates the pane of a
 // wish that is to begin isolated (drop `self.set_isolated(pane, true, cx)`),
 // or does so only after the core was asked.
 #[gpui::test]
-fn a_session_that_ran_isolated_comes_back_in_an_isolated_pane(cx: &mut TestAppContext) {
+fn a_session_the_core_wants_isolated_comes_back_in_an_isolated_pane(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
-    core_lists(&mut setup, vec![past(Some(LINE), true)], None);
+    core_lists(&mut setup, vec![past(Some(LINE), true)]);
     // The core does not answer the request to type: what holds when the
     // request is out holds before any answer.
     setup.core.typing_held.set(true);
@@ -253,28 +184,55 @@ fn a_session_that_ran_isolated_comes_back_in_an_isolated_pane(cx: &mut TestAppCo
 }
 
 // R3-M2. Fails if every resume isolates its pane (drop the look at
-// `wanted.isolated`), or if `SessionsPage::resume_terms` no longer says
-// "isolated" while the marks are unknown.
+// `wanted.isolated` in `Workspace::type_resume`), or if the window has a
+// rule of its own beside the core's word (`resume_terms` in
+// `src/sessions_page/records.rs` hands on `resume_isolated` and nothing
+// else).
 #[gpui::test]
-fn a_session_without_the_mark_opens_as_ever_unless_the_marks_are_unknown(
-    cx: &mut TestAppContext,
-) {
+fn a_session_the_core_lets_open_as_ever_is_not_isolated(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
-    core_lists(&mut setup, vec![past(Some(LINE), false)], None);
+    core_lists(&mut setup, vec![past(Some(LINE), false)]);
     resume_on(&mut setup, 0);
     setup.announce(3);
     assert_eq!(typings(&mut setup).len(), 1);
     assert!(isolated(&mut setup).is_empty());
 
-    // The vault is locked: Mimir cannot tell, so the next pane is isolated.
-    core_lists(
-        &mut setup,
-        vec![past(Some(LINE), false)],
-        Some(MarksUnknown::VaultLocked),
-    );
+    // The same session, and now the core says "isolated": the next pane is.
+    core_lists(&mut setup, vec![past(Some(LINE), true)]);
     resume_on(&mut setup, 0);
     setup.announce(4);
     assert_eq!(typings(&mut setup).len(), 1);
+    assert_eq!(isolated(&mut setup), [4]);
+}
+
+// Fails if `handle_sessions_event` in `src/workspace/past_sessions.rs` no
+// longer says in the notice line that the records of isolated panes cannot
+// be kept when a session is resumed meanwhile (drop the look at
+// `records_unusable`), or says it while they can.
+#[gpui::test]
+fn a_resume_while_the_records_cannot_be_kept_says_so(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let unusable = mimir_ui::text("notice.resume_records_unusable", "en");
+    // While the records are kept, a resume says nothing of them.
+    core_lists(&mut setup, vec![past(Some(LINE), false)]);
+    resume_on(&mut setup, 0);
+    setup.announce(3);
+    assert_ne!(notice_of(&mut setup), Some(unusable.clone()));
+
+    // They cannot be kept. The core's word on every row is "isolated"
+    // then; the window adds nothing to it, and says what is the matter.
+    core_lists(&mut setup, vec![past(Some(LINE), true)]);
+    *setup.core.isolated_records.borrow_mut() = Some(Response::IsolatedPaneRecords {
+        records: Vec::new(),
+        more: false,
+        usable: false,
+    });
+    resume_on(&mut setup, 0);
+    setup.announce(4);
+
+    let said = notice_of(&mut setup).expect("a notice");
+    assert_eq!(said, unusable);
+    names_no_command(&said);
     assert_eq!(isolated(&mut setup), [4]);
 }
 
@@ -285,7 +243,7 @@ fn with_a_pane_on_the_build_box<'a>(cx: &'a mut TestAppContext) -> Setup<'a> {
     let id = build_box().id;
     choose_in_sidebar(&mut setup, SidebarEvent::ConnectRequested { profile: id });
     setup.announce(3);
-    core_lists(&mut setup, vec![past(Some(LINE), false)], None);
+    core_lists(&mut setup, vec![past(Some(LINE), false)]);
     setup
 }
 

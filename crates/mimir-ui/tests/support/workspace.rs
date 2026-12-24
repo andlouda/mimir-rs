@@ -70,11 +70,8 @@ struct FakeCore {
     /// type the command that resumes a session; with none left it has
     /// typed.
     resume_answers: RefCell<std::collections::VecDeque<Response>>,
-    /// What the core answers when it is asked to lift the mark of a session
-    /// that ran isolated; without a word it has lifted it.
-    lift_answer: RefCell<Option<Response>>,
     /// What the core says of the panes that run or ran isolated; without a
-    /// word there is none.
+    /// word there is none, and the records can be kept.
     isolated_records: RefCell<Option<Response>>,
     /// The line the session file names "by now": a request to type that
     /// was shown another one (or none) is refused for good, as the core
@@ -836,8 +833,6 @@ impl CoreClient for FakeCore {
                         readable: true,
                         sessions: Vec::new(),
                         more: 0,
-                        marks_unknown: false,
-                        marks_why: None,
                     })
             }
             Request::TypeResume { expected, .. }
@@ -860,11 +855,9 @@ impl CoreClient for FakeCore {
                 Response::IsolatedPaneRecords {
                     records: Vec::new(),
                     more: false,
+                    usable: true,
                 },
             ),
-            Request::LiftIsolatedMark { .. } => {
-                self.lift_answer.borrow().clone().unwrap_or(Response::Done)
-            }
             Request::InstallTmux { .. } => match self.install_fails.borrow().clone() {
                 Some(message) => Response::Error {
                     code: ErrorCode::Unavailable,
@@ -1983,8 +1976,6 @@ fn carried_text(answer: &Result<Carried, Refusal>) -> String {
             Carried::FolderCreated { folder } => folder.clone(),
             Carried::Record { entries, .. } => json(entries),
             Carried::Forwards(forwards) => json(forwards),
-            Carried::AgentSessions { sessions, .. } => json(sessions),
-            Carried::Resumed { pane, .. } => pane.to_string(),
         },
     }
 }

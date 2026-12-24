@@ -32,7 +32,7 @@ fn past(id: &str) -> PastSession {
         pane: None,
         // The row shows the line, so the click is the yes.
         resume_line: Some(Said::new(format!("cd '/home/u/proj' && claude --resume {id}"))),
-        ran_isolated: false,
+        resume_isolated: false,
     }
 }
 
@@ -43,8 +43,6 @@ fn core_lists(setup: &mut Setup, id: &str) {
         readable: true,
         sessions: vec![past(id)],
         more: 0,
-        marks_unknown: false,
-        marks_why: None,
     });
 }
 

@@ -34,7 +34,7 @@ fn session(id: &str, pane: Option<u64>) -> PastSession {
         last_prompt: None,
         pane: pane.map(PaneId),
         resume_line: Some(Said::new(format!("cd '/home/u/proj' && claude --resume {id}"))),
-        ran_isolated: false,
+        resume_isolated: false,
     }
 }
 
@@ -70,8 +70,6 @@ fn list(page: &Entity<SessionsPage>, cx: &mut VisualTestContext, sessions: Vec<P
         sessions,
         more: 0,
         now_ms: NOW,
-        marks_unknown: false,
-        marks_why: None,
     };
     page.update(cx, |page, cx| page.set_listing(None, listing, cx));
     cx.run_until_parked();

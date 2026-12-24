@@ -1,9 +1,9 @@
 //! The workspace and the earlier sessions of Claude Code (docs/SPEC.md,
-//! "Seite Sitzungen: frühere Sitzungen fortsetzen" and "Werkzeuge für
-//! frühere Sitzungen"): how the page is reached, what "Resume" asks of the
-//! core and for how long, what the notice line says when nothing was typed,
-//! and the window's side of `list_agent_sessions` and
-//! `resume_agent_session`.
+//! "Seite Sitzungen: frühere Sitzungen fortsetzen"): how the page is
+//! reached, what "Resume" asks of the core and for how long, what the
+//! notice line says when nothing was typed, and that the window carries
+//! out neither of the two tools for earlier sessions, which the gate holds
+//! back.
 //!
 //! The core here is a stand-in that records requests and answers at once.
 //! Above each test stands the line of the program to revert to see it fail.
@@ -16,7 +16,7 @@ include!("support/workspace.rs");
 
 use std::time::Duration;
 
-use mimir_proto::control::{AgentSessionInfo, THIS_MACHINE};
+use mimir_proto::control::THIS_MACHINE;
 use mimir_proto::PastSession;
 use mimir_ui::sidebar::PageKind;
 use mimir_ui::workspace::ResumePatience;
@@ -38,7 +38,7 @@ fn past(id: &str, pane: Option<u64>) -> PastSession {
         pane: pane.map(PaneId),
         // The row shows the line, so the click is the yes.
         resume_line: Some(Said::new(format!("cd '/home/u/proj' && claude --resume {id}"))),
-        ran_isolated: false,
+        resume_isolated: false,
     }
 }
 
@@ -49,8 +49,6 @@ fn core_lists(setup: &mut Setup, sessions: Vec<PastSession>) {
         readable: true,
         sessions,
         more: 0,
-        marks_unknown: false,
-        marks_why: None,
     });
 }
 
@@ -492,259 +490,6 @@ fn a_host_whose_profile_is_gone_gets_no_pane_and_the_window_says_so(cx: &mut Tes
     names_no_command(&notice);
 }
 
-// Fails if `Workspace::agent_sessions_for_client` asks the core as the
-// user (`send` in the place of `send_for_client`), hands on the directory
-// or what was typed, or leaves out the pane that shows a session.
-#[gpui::test]
-fn the_list_for_a_client_is_asked_as_a_clients_and_names_no_word_of_a_session(
-    cx: &mut TestAppContext,
-) {
-    let mut setup = open_two(cx);
-    // The stand-in answers a client like the user; the window must not
-    // hand on what it should never have been given.
-    core_lists(&mut setup, vec![past(NEWEST, Some(2)), past(OLDER, None)]);
-    setup.core.take();
-
-    let answer = carry(
-        &mut setup,
-        Tool::ListAgentSessions {
-            profile: THIS_MACHINE.to_owned(),
-        },
-    );
-    assert_eq!(
-        answer,
-        Ok(Carried::AgentSessions {
-            connected: true,
-            readable: true,
-            sessions: vec![
-                AgentSessionInfo {
-                    project: PROJECT.to_owned(),
-                    session: NEWEST.to_owned(),
-                    modified_ms: 1_800_000_000_000,
-                    pane: Some(2),
-                },
-                AgentSessionInfo {
-                    project: PROJECT.to_owned(),
-                    session: OLDER.to_owned(),
-                    modified_ms: 1_800_000_000_000,
-                    pane: None,
-                },
-            ],
-            more: 0,
-            marks_unknown: false,
-        })
-    );
-    assert_eq!(
-        *setup.core.for_clients.borrow(),
-        [Request::AgentSessions { profile: None }]
-    );
-    let text = carried_text(&answer);
-    assert!(!text.contains(DIRECTORY), "{text}");
-    assert!(!text.contains(TYPED), "{text}");
-
-    // A profile the window does not have is refused before the core hears
-    // of it.
-    setup.core.take();
-    let unknown = carry(
-        &mut setup,
-        Tool::ListAgentSessions {
-            profile: "ffffffffffffffffffffffffffffffff".to_owned(),
-        },
-    );
-    assert_eq!(
-        unknown.map_err(|refusal| refusal.code),
-        Err(RefusalCode::Invalid)
-    );
-    assert!(asked(&mut setup).is_empty());
-}
-
-/// What the gate asks before the question about a client's resume: whether
-/// the window can show the line. The window keeps the line for the call.
-fn the_gate_asks_for_the_line(setup: &mut Setup, id: &str) -> bool {
-    let (answer, mut shown) = tokio::sync::oneshot::channel();
-    let session = [THIS_MACHINE.to_owned(), PROJECT.to_owned(), id.to_owned()];
-    setup
-        .workspace
-        .update_in(setup.cx, |workspace, window, cx| {
-            workspace.handle_ask(Ask::ResumeLine { session, answer }, window, cx)
-        });
-    setup.cx.run_until_parked();
-    shown.try_recv().expect("the window answered")
-}
-
-fn resume_tool(id: &str) -> Tool {
-    Tool::ResumeAgentSession {
-        profile: THIS_MACHINE.to_owned(),
-        project: PROJECT.to_owned(),
-        session: id.to_owned(),
-        name: None,
-    }
-}
-
-// Fails if `Workspace::resume_for_client` types as the user
-// (`type_resume(.., false, ..)`), answers before the typing has ended, or
-// resumes a session the core does not list for a client.
-#[gpui::test]
-fn a_client_resumes_a_listed_session_in_a_new_pane_and_hears_that_it_was_typed(
-    cx: &mut TestAppContext,
-) {
-    let mut setup = open_two(cx);
-    core_lists(&mut setup, vec![past(NEWEST, None)]);
-    // As the gate does before the question (finding R3-M1: without a line
-    // that was shown no pane opens; see `tests/workspace_resume_bound.rs`).
-    assert!(the_gate_asks_for_the_line(&mut setup, NEWEST));
-    setup.core.take();
-
-    assert_eq!(
-        carry(&mut setup, resume_tool(NEWEST)),
-        Ok(Carried::Resumed {
-            pane: 3,
-            typed: true,
-            was_open: false,
-        })
-    );
-    // The list and the typing went to the core as a client's.
-    assert_eq!(
-        *setup.core.for_clients.borrow(),
-        [
-            Request::AgentSessions { profile: None },
-            typing_of(3, NEWEST)
-        ]
-    );
-    // The user is told that a client did this, without the command.
-    let note = notice_of(&mut setup).expect("the window says what a client did");
-    assert!(!says_a_failure(&mut setup));
-    assert!(note.contains("pane 3"), "{note}");
-    names_no_command(&note);
-
-    // A session the core does not list is none, and nothing opens.
-    setup.core.take();
-    let unlisted = carry(&mut setup, resume_tool(OLDER));
-    assert_eq!(
-        unlisted.map_err(|refusal| refusal.code),
-        Err(RefusalCode::Invalid)
-    );
-    let requests = setup.core.take();
-    assert!(
-        !requests.iter().any(|request| matches!(
-            request,
-            Request::OpenPane { .. } | Request::TypeResume { .. }
-        )),
-        "{requests:?}"
-    );
-}
-
-// Fails if `Workspace::resume_for_client` opens a second pane for a
-// session a pane shows, or answers with the pane of an isolated one (drop
-// the arm with `this.isolated.contains`).
-#[gpui::test]
-fn a_client_is_led_to_the_pane_that_shows_the_session_unless_it_is_isolated(
-    cx: &mut TestAppContext,
-) {
-    let mut setup = open_two(cx);
-    core_lists(&mut setup, vec![past(NEWEST, Some(1))]);
-    setup.core.take();
-
-    assert_eq!(
-        carry(&mut setup, resume_tool(NEWEST)),
-        Ok(Carried::Resumed {
-            pane: 1,
-            typed: false,
-            was_open: true,
-        })
-    );
-    assert_eq!(setup.active(), Some(PaneId(1)));
-    let requests = setup.core.take();
-    assert!(
-        !requests.iter().any(|request| matches!(
-            request,
-            Request::OpenPane { .. } | Request::TypeResume { .. }
-        )),
-        "{requests:?}"
-    );
-
-    // The same session in an isolated pane: not there, for a client.
-    isolate(&mut setup, 1);
-    setup.core.take();
-    let hidden = carry(&mut setup, resume_tool(NEWEST));
-    let unlisted = {
-        core_lists(&mut setup, Vec::new());
-        carry(&mut setup, resume_tool(NEWEST))
-    };
-    assert_eq!(hidden, unlisted);
-    assert_eq!(
-        hidden.map_err(|refusal| refusal.code),
-        Err(RefusalCode::Invalid)
-    );
-    let requests = setup.core.take();
-    assert!(
-        !requests.iter().any(|request| matches!(
-            request,
-            Request::OpenPane { .. } | Request::TypeResume { .. }
-        )),
-        "{requests:?}"
-    );
-}
-
-// Fails if `Workspace::resume_for_client` answers `typed: true` when the
-// window gave up (take the outcome of `type_resume` for granted), or does
-// not answer at all.
-#[gpui::test]
-fn a_client_hears_that_nothing_was_typed_when_the_shell_never_waited(cx: &mut TestAppContext) {
-    let mut setup = open_two(cx);
-    short_patience(&mut setup);
-    core_lists(&mut setup, vec![past(NEWEST, None)]);
-    core_answers_typing(&mut setup, vec![not_yet(); 50]);
-    assert!(the_gate_asks_for_the_line(&mut setup, NEWEST));
-    setup.core.take();
-
-    let (reply, mut answer) = tokio::sync::oneshot::channel();
-    setup
-        .workspace
-        .update_in(setup.cx, |workspace, window, cx| {
-            workspace.handle_ask(Ask::CarryOut(resume_tool(NEWEST), reply), window, cx)
-        });
-    setup.cx.run_until_parked();
-    // The pane is open, and the client still waits for the outcome.
-    assert!(answer.try_recv().is_err());
-    setup.announce(3);
-
-    pass(&mut setup, Duration::from_secs(5));
-    assert_eq!(
-        answer.try_recv().expect("the window answered"),
-        Ok(Carried::Resumed {
-            pane: 3,
-            typed: false,
-            was_open: false,
-        })
-    );
-}
-
-// Fails if the arm for `Tool::ResumeAgentSession` in `question_text` of
-// `src/workspace/access.rs` goes (the question would name only the tool),
-// or shows a name from the host as it came.
-#[gpui::test]
-fn the_question_before_resuming_names_machine_project_and_session(cx: &mut TestAppContext) {
-    let mut setup = with_two_profiles(cx);
-    let _verdict = ask_the_user(&mut setup, 1, resume_tool(NEWEST));
-    let local = question(&mut setup).expect("a question stands");
-    assert!(local.contains("this machine"), "{local}");
-    assert!(local.contains(PROJECT), "{local}");
-    assert!(local.contains(NEWEST), "{local}");
-    // Since the owner's word of 24 December 2026 the line is sent.
-    assert!(local.contains("typed into its shell and sent"), "{local}");
-    // Nothing of ssh for this machine.
-    assert!(!local.contains("ssh"), "{local}");
-
-    for locale in ["en", "de"] {
-        let on_host = mimir_ui::text("question.resume", locale);
-        for part in ["%{client}", "%{session}", "%{project}", "%{profile}"] {
-            assert!(on_host.contains(part), "{locale}: {part}");
-        }
-        assert!(on_host.contains("ssh"), "{locale}");
-    }
-}
-
 // Fails if `Workspace::show_page_without_keyboard` in
 // `src/workspace/arrange.rs` has no arm for `Page::Sessions`, or
 // `client_page_without_keyboard` leaves the page out (Escape would then
@@ -770,4 +515,39 @@ fn a_client_brings_the_page_out_without_the_keyboard(cx: &mut TestAppContext) {
     setup.cx.simulate_keystrokes("escape");
     assert!(!sessions_shown(&mut setup));
     assert_eq!(setup.active(), Some(PaneId(2)));
+}
+
+// Fails if `carry_out` in `src/workspace/access.rs` does anything for
+// `Tool::ListAgentSessions` or `Tool::ResumeAgentSession` but refuse: no
+// question to the core, as a client's or as the user's, no pane, no page.
+// (The gate holds both tools back; this is the window's own second no.)
+#[gpui::test]
+fn the_window_carries_out_neither_tool_for_earlier_sessions(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    core_lists(&mut setup, vec![past(NEWEST, None)]);
+    setup.core.take();
+    let tools = [
+        Tool::ListAgentSessions {
+            profile: THIS_MACHINE.to_owned(),
+        },
+        Tool::ResumeAgentSession {
+            profile: THIS_MACHINE.to_owned(),
+            project: PROJECT.to_owned(),
+            session: NEWEST.to_owned(),
+            name: Some("resumed".to_owned()),
+        },
+    ];
+
+    for tool in tools {
+        let answer = carry(&mut setup, tool);
+        assert!(
+            matches!(&answer, Err(refusal) if refusal.code == RefusalCode::Invalid),
+            "{answer:?}"
+        );
+    }
+
+    assert!(asked(&mut setup).is_empty());
+    assert!(setup.core.for_clients.borrow().is_empty());
+    assert!(!sessions_shown(&mut setup));
+    assert_eq!(notice_of(&mut setup), None);
 }
