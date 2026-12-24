@@ -28,6 +28,9 @@ pub(super) struct AgentMore {
     ends: agent::appended::Ends,
     /// When the last round was taken in; 0 before the first.
     round_ended_ms: u64,
+    /// The panes the window said are isolated: nothing of their sessions
+    /// is kept from one reading to the next (review finding AS-11).
+    isolated: std::collections::HashSet<PaneId>,
 }
 
 impl State {
@@ -87,9 +90,35 @@ impl State {
                 directory: agent.directory.clone(),
                 remembered: self.agent_states.get(&pane).cloned(),
             });
+        // Of an isolated pane no end of a session is kept: its panel reads
+        // the whole end every time.
+        let kept = !self.agent_more.isolated.contains(&pane);
         agent::About {
-            ends: Some((pane, self.agent_more.ends.clone())),
+            ends: kept.then(|| (pane, self.agent_more.ends.clone())),
             saw,
+        }
+    }
+
+    /// The window isolated a pane or lifted its isolation. What was kept
+    /// of the session of a pane that is isolated now is wiped at once.
+    pub(super) fn pane_isolated(&mut self, pane: PaneId, isolated: bool) {
+        if isolated {
+            self.agent_more.isolated.insert(pane);
+            self.forget_agent_more(pane);
+        } else {
+            self.agent_more.isolated.remove(&pane);
+        }
+    }
+
+    /// A prompt of the user came for a pane: the count of its lost lines
+    /// starts anew, with the doubt about its state (review finding AS-14:
+    /// a tag that never goes is one nobody reads).
+    pub(super) fn lost_lines_healed(&mut self, pane: PaneId, event: &hooks::HookEvent) {
+        if event.name != hooks::HookEventName::UserPromptSubmit {
+            return;
+        }
+        if let Some(counts) = self.check_counts.get_mut(&pane) {
+            counts.lost_lines = 0;
         }
     }
 
@@ -98,6 +127,12 @@ impl State {
         if let Ok(mut ends) = self.agent_more.ends.lock() {
             ends.forget(pane);
         }
+    }
+
+    /// A pane is gone: nothing about it stays.
+    pub(super) fn pane_gone(&mut self, pane: PaneId) {
+        self.forget_agent_more(pane);
+        self.agent_more.isolated.remove(&pane);
     }
 
     /// Input is on its way to a pane. If it holds what answers a question

@@ -162,3 +162,42 @@ async fn a_session_that_grows_is_read_whole_once_and_then_by_what_was_appended()
     let asked = host.asked_for.lock().unwrap().clone();
     assert_eq!(&asked[before..], [WHOLE, WHOLE]);
 }
+
+// Review finding AS-10. Fails without `grew_as_listed` in `read`: the
+// file grew by more than the margin, the last bytes of what is kept stand
+// once more further on (two results of a tool that end alike), and the
+// join at that later place left the entries between out.
+#[tokio::test]
+async fn a_join_that_added_less_than_the_file_grew_by_is_read_whole() {
+    const WHOLE: u64 = 4 << 20;
+    let bounds = (WHOLE, 2 << 20, 512 << 10);
+    // A long result whose end is the same both times it is written.
+    let same_end = vec![b'r'; 2 * OVERLAP_BYTES];
+    let mut first = lines(0, 100);
+    first.extend(&same_end);
+    let host = Grows {
+        file: Mutex::new(first.clone()),
+        asked_for: Mutex::new(Vec::new()),
+    };
+    let ends = Ends::default();
+    let file = HomePath::new(["s.jsonl".to_owned()]).expect("a plain name");
+    let pane = PaneId(1);
+    let listed = first.len() as u64;
+    read(&host, &ends, pane, &file, listed, bounds)
+        .await
+        .unwrap()
+        .unwrap();
+    // Much is written after the listing was taken, and it ends alike.
+    let mut now = first.clone();
+    now.extend(lines(100, 110));
+    let listed = now.len() as u64;
+    now.extend(lines(110, 6_000));
+    now.extend(&same_end);
+    *host.file.lock().unwrap() = now.clone();
+    let (read_now, _) = read(&host, &ends, pane, &file, listed, bounds)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read_now, now);
+    assert!(!grew_as_listed(100, 400, 299) && grew_as_listed(100, 400, 300));
+}

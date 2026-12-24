@@ -52,6 +52,16 @@ struct Kept {
     used: u64,
 }
 
+/// What is kept is wiped when it goes (review finding AS-11): with its
+/// pane, when another pane takes its place, when the pane is isolated,
+/// and when a newer end replaces it. (The copy a reading hands out is the
+/// text the panel shows at that moment and is not wiped here.)
+impl Drop for Kept {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.bytes);
+    }
+}
+
 /// The ends of the session files that are kept, by pane.
 #[derive(Default)]
 pub(crate) struct SessionEnds {
@@ -139,6 +149,11 @@ pub(crate) fn joined(kept: &[u8], end: &[u8]) -> Option<Vec<u8>> {
     Some(all)
 }
 
+/// Whether a join added at least what the listings say the file grew by.
+pub(crate) fn grew_as_listed(kept_listed: u64, now_listed: u64, added: u64) -> bool {
+    added >= now_listed.saturating_sub(kept_listed)
+}
+
 /// Lets go of the start of what is kept once it is longer than `most` by
 /// more than `step`: in whole steps, so that the first turn that is shown
 /// stays the first for a long while. True if something went.
@@ -177,8 +192,16 @@ pub(super) async fn read(
                 return Ok(None);
             };
             if let Some(mut bytes) = joined(&before.bytes, &end) {
-                let cut = shortened(&mut bytes, most, step);
-                read = Some((bytes, before.inside || cut));
+                // What was joined on must be at least what the file grew
+                // by (review finding AS-10): fewer bytes mean that the
+                // end of what is kept was found at a later place where
+                // the same bytes stand again, and entries between are
+                // missing. Then the end is read whole.
+                let added = (bytes.len() - before.bytes.len()) as u64;
+                if grew_as_listed(before.listed, listed, added) {
+                    let cut = shortened(&mut bytes, most, step);
+                    read = Some((bytes, before.inside || cut));
+                }
             }
         }
     }

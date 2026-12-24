@@ -3681,6 +3681,7 @@ impl State {
                 return;
             }
             Request::KeepIsolation { pane, isolated } => {
+                self.pane_isolated(pane, isolated);
                 let Some(session) = self.remote_sessions.get(&pane).cloned() else {
                     let _ = reply.send(Response::Done);
                     return;
@@ -3723,7 +3724,7 @@ impl State {
         // Nothing of the agent of a pane outlives the pane.
         self.agent_states.remove(&pane);
         self.last_agents.remove(&pane);
-        self.forget_agent_more(pane);
+        self.pane_gone(pane);
         self.panes.remove(&pane)
     }
 
@@ -4425,6 +4426,7 @@ impl State {
                 });
             }
             Request::SealRecord { pane, isolated } => {
+                self.pane_isolated(pane, isolated);
                 // As the record, so the scrollback: nothing up to the
                 // moment the isolation is lifted is a client's to read.
                 if !isolated {
@@ -4664,6 +4666,7 @@ impl State {
         if let Some(kept) = hooks::apply_remote(before, event, at_ms) {
             self.hook_states.insert(pane, kept);
         }
+        self.lost_lines_healed(pane, event);
         self.check_asked_over(pane, event);
     }
 
