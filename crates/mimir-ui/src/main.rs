@@ -251,6 +251,7 @@ fn main() -> ExitCode {
     // the keys it offers for a profile are looked for where ssh has them.
     core_options.data = paths.data.clone();
     core_options.last_ways = paths.last_ways.clone();
+    core_options.rights_taken_over = paths.rights_taken_over();
     core_options.home = variable("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute());
@@ -1610,6 +1611,18 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                     let after = shows_it();
                                     gate_work.push(move || {
                                         gate.confirm(&entry);
+                                        after();
+                                    });
+                                }
+                                // "Seal these", for what counted before a
+                                // vault was set up: only what the page
+                                // showed, each sealed and logged by the
+                                // gate if it still says exactly that.
+                                AiPageEvent::NotedSealed(shown) => {
+                                    let (gate, shown) = (access.gate.clone(), shown.clone());
+                                    let after = shows_it();
+                                    gate_work.push(move || {
+                                        gate.confirm_noted(&shown);
                                         after();
                                     });
                                 }

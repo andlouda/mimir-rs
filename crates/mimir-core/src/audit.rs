@@ -307,13 +307,21 @@ pub const VAULT_ACTIONS: [&str; 18] = [
 /// anlegen"). And the one the gate writes when, with the vault open, it
 /// dropped seals whose entries the user had taken away while it was locked,
 /// or sealed what the user had lowered then (`seals_settled`,
-/// `crate::access::Gate::settle_seals`). They belong to the role [`USER`]
+/// `crate::access::Gate::settle_seals`). And two about the time without a
+/// vault: the core took over once what was there when entries began to need
+/// the user's word (`rights_taken_over`,
+/// `crate::seal::Seals::take_over_once`), and the user had every entry
+/// sealed at once that counted before a vault was set up
+/// (`seals_confirmed_together`, `crate::access::Gate::confirm_noted`; one
+/// `seal_confirmed` follows for each). They belong to the role [`USER`]
 /// alone and name nothing.
-pub const SEAL_ACTIONS: [&str; 4] = [
+pub const SEAL_ACTIONS: [&str; 6] = [
     "seal_confirmed",
     "seal_discarded",
     "seals_started_anew",
     "seals_settled",
+    "rights_taken_over",
+    "seals_confirmed_together",
 ];
 /// The role of an entry the core writes when Mimir, as the password helper
 /// of `ssh`, gave a stored secret for a login or withheld it

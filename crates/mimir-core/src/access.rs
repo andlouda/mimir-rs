@@ -378,6 +378,7 @@ mod at_click;
 mod lowered;
 mod open_call;
 mod sets;
+mod taken_over;
 
 use at_click::Click;
 pub use lowered::SEALS_SETTLED;
@@ -387,6 +388,7 @@ pub use sets::{
     ListedSet, PaneSets, SetOffered, SET_CONFIRMED, SET_IMPORTED, SET_OFF, SET_ON, SET_REMOVED,
     SET_SAVED,
 };
+pub use taken_over::{TakenOver, SEALS_CONFIRMED_TOGETHER};
 
 /// The most bytes the text of a `Tool::WriteText` may have.
 pub const MAX_TEXT: usize = 64 << 10;
@@ -3645,6 +3647,13 @@ impl Gate {
         if !matches!(reading, Reading::Open(_) | Reading::Held(_)) {
             return Vec::new();
         }
+        self.unconfirmed_under(&store, &reading)
+    }
+
+    /// [`Gate::unconfirmed`] under this reading of the seals: every entry
+    /// that does not count under it, with the words the page shows.
+    fn unconfirmed_under(&self, store: &Arc<Store>, reading: &Reading) -> Vec<Unconfirmed> {
+        let (store, reading) = (store.clone(), reading.clone());
         let mut found = Vec::new();
         for (rule, read) in stored_rules(&store, &reading) {
             if !read.counts() {
@@ -5872,6 +5881,25 @@ pub enum SealedKind {
     PaneSets,
 }
 
+impl SealedKind {
+    /// The kind of the entries in the store this is about.
+    fn store_kind(self) -> &'static str {
+        match self {
+            SealedKind::Rule => RULE_KIND,
+            SealedKind::Developer => DEVELOPER_KIND,
+            SealedKind::PaneSwitch => SWITCH_KIND,
+            SealedKind::Profile | SealedKind::ProfileOlderSeal | SealedKind::ProfilePartSeal => {
+                seal::PROFILE_KIND
+            }
+            SealedKind::Session | SealedKind::SessionRemoved => seal::SESSION_KIND,
+            SealedKind::Pattern | SealedKind::PatternRemoved => DANGER_KIND,
+            SealedKind::PaneLevel | SealedKind::PaneLevelRemoved => PANE_LEVEL_KIND,
+            SealedKind::ApprovalSet => SET_KIND,
+            SealedKind::PaneSets => PANE_SETS_KIND,
+        }
+    }
+}
+
 /// An entry the page "AI" lists for the user to confirm or take away.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unconfirmed {
@@ -5927,19 +5955,7 @@ impl Unconfirmed {
     /// An entry of `kind` with the value it was read with; the seal would
     /// be made over [`seal::sealed_content`] of it.
     fn of(kind: SealedKind, id: String, what: String, value: &serde_json::Value) -> Self {
-        let sealed_kind = match kind {
-            SealedKind::Rule => RULE_KIND,
-            SealedKind::Developer => DEVELOPER_KIND,
-            SealedKind::PaneSwitch => SWITCH_KIND,
-            SealedKind::Profile | SealedKind::ProfileOlderSeal | SealedKind::ProfilePartSeal => {
-                seal::PROFILE_KIND
-            }
-            SealedKind::Session | SealedKind::SessionRemoved => seal::SESSION_KIND,
-            SealedKind::Pattern | SealedKind::PatternRemoved => DANGER_KIND,
-            SealedKind::PaneLevel | SealedKind::PaneLevelRemoved => PANE_LEVEL_KIND,
-            SealedKind::ApprovalSet => SET_KIND,
-            SealedKind::PaneSets => PANE_SETS_KIND,
-        };
+        let sealed_kind = kind.store_kind();
         let content = seal::sealed_content(sealed_kind, value);
         let profile = (sealed_kind == seal::PROFILE_KIND).then(|| ProfileShown::of(&content));
         Self {

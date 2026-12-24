@@ -84,8 +84,10 @@ use crate::store::{Store, StoreError};
 use crate::vault_seen::VaultSeen;
 
 mod known;
+mod taken_over;
 
 pub use known::KNOWN_KIND;
+pub use taken_over::TAKEN_OVER_FILE;
 
 /// The name of the key of the seals in the vault.
 pub const KEY_NAME: &str = "mimir-seal-key";
@@ -1078,6 +1080,10 @@ pub struct HeldEntries {
     /// No vault ever was here: what the user wrote or confirmed is noted in
     /// the store and holds over a restart ([`known`]).
     noted: bool,
+    /// What was taken over at the first start with notes, as its marker
+    /// lists it, and when ([`taken_over`]).
+    taken_over: Vec<known::Known>,
+    taken_over_at: Option<u64>,
 }
 
 impl HeldEntries {
@@ -1400,6 +1406,8 @@ impl Seals {
             store: Some(Arc::clone(store)),
             run: after_vault.then(BTreeMap::new),
             noted: !after_vault,
+            taken_over: Vec::new(),
+            taken_over_at: None,
         });
     }
 

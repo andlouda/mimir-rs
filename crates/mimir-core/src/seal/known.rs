@@ -95,6 +95,22 @@ pub(super) fn keep(store: &Store, kind: &str, id: &str, content: Option<&Value>)
     }
 }
 
+/// The one note that is about no entry: what exists was taken over once
+/// (`super::taken_over`). It stands for good, so that the store always
+/// knows of a note from then on, whatever becomes of the others.
+const FIRST_START: (&str, &str) = ("first_start", "taken_over");
+
+/// Leaves the note of the first start. `false` if it could not be kept.
+pub(super) fn keep_first_start(store: &Store) -> bool {
+    let (kind, entry) = FIRST_START;
+    let note = Known {
+        kind: kind.to_owned(),
+        entry: entry.to_owned(),
+        digest: String::new(),
+    };
+    store.put(KNOWN_KIND, &place(kind, entry), &note).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::*;

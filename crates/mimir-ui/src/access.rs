@@ -506,6 +506,7 @@ pub fn ai_state(
     // The switches as the user left them; whether the mode holds is said
     // beside them.
     let developer = access.gate.developer_switches();
+    let taken_over = access.gate.taken_over();
     let clients = access
         .clients()
         .into_iter()
@@ -530,6 +531,9 @@ pub fn ai_state(
         developer_withheld: developer.on && !access.gate.developer().on,
         seals: Some(access.gate.seal_state()),
         unconfirmed: access.gate.unconfirmed(),
+        taken_over: taken_over.entries,
+        taken_over_at: taken_over.at,
+        noted: access.gate.noted_unconfirmed(),
         withheld_panes: access.gate.withheld_panes(),
         isolated_by_seal: access.gate.isolated_by_seal(),
         released_sessions: access.gate.released_sessions(),
