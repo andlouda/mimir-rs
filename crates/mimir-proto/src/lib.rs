@@ -21,7 +21,7 @@ pub use copies::{CopyLeftBehind, CopyToAdjust};
 pub use host_sessions::{HostSession, SessionDirectory, SessionOnHost};
 pub use open_place::{OpenPart, OpenPlace, OpenWhy};
 pub use past::{
-    is_agent_session_id, IsolatedPaneRecord, MarksUnknown, PastSession, MAX_PAST_PROMPT_CHARS, MAX_PAST_SESSIONS,
+    is_agent_session_id, IsolatedBy, IsolatedPaneRecord, IsolationEnd, PastSession, MAX_PAST_PROMPT_CHARS, MAX_PAST_SESSIONS,
     MAX_SESSION_ID_CHARS, MIN_SESSION_ID_CHARS,
 };
 
@@ -128,7 +128,6 @@ impl Request {
             | Request::ListSessionsOnHost { .. }
             | Request::DescribeSessionsOnHost { .. }
             | Request::AgentSessions { .. }
-            | Request::LiftIsolatedMark { .. }
             | Request::IsolatedPaneRecords {}
             | Request::HostConnected { .. }
             | Request::EndHostSession { .. }
@@ -1838,6 +1837,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
     },
+    /// The records that panes run or ran isolated, the newest first
+    /// (`docs/SPEC.md`, "Isolierte Panes: was festgehalten wird"): single
+    /// entries of the store, readable without the vault. For the page of sessions; the
+    /// answer is `Response::IsolatedPaneRecords`. Refused for a client: no
+    /// tool of the control interface leads here.
+    IsolatedPaneRecords {},
     /// Types the command that resumes an earlier session of Claude Code
     /// into the pane and sends it with Enter (since 24 December 2026, the
     /// owner's word: resuming takes up the state that was left): `cd
@@ -1850,28 +1855,6 @@ pub enum Request {
     /// succeed), `ErrorCode::Invalid` where the session is not there, names
     /// no directory Mimir takes, or its directory is gone. The answer to a
     /// line that was typed and sent is `Response::Done`.
-    /// The user's word in the window that an earlier session which ran in
-    /// an isolated pane may be told to clients again and resumed by them:
-    /// the mark the core keeps for it is lifted (`docs/SPEC.md`, "Vermerk:
-    /// lief isoliert"). The entry of the log comes first; without it
-    /// nothing is lifted. Refused for a client (`Core::send_for_client`):
-    /// no tool of the control interface leads here. A session that has no
-    /// mark is done already. The answer is `Response::Done`.
-    LiftIsolatedMark {
-        /// The id of the profile; left out for this machine.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        profile: Option<String>,
-        /// [`PastSession::project`].
-        project: String,
-        /// [`PastSession::session`].
-        session: String,
-    },
-    /// The records that panes run or ran isolated, the newest first
-    /// (`docs/SPEC.md`, "Vermerk: lief isoliert"): single entries of the
-    /// store, readable with a locked vault. For the page of sessions; the
-    /// answer is `Response::IsolatedPaneRecords`. Refused for a client: no
-    /// tool of the control interface leads here.
-    IsolatedPaneRecords {},
     TypeResume {
         pane: PaneId,
         /// The name of the directory of the session below
@@ -2637,23 +2620,16 @@ pub enum Response {
         /// How many older sessions there are beyond the ones listed, as
         /// far as the listing of the host went.
         more: u32,
-        /// Whether a session ran isolated could not be told for this
-        /// answer: the key that recognises the sessions of isolated panes
-        /// lies in the vault, and the vault is locked or not there. No
-        /// `ran_isolated` is set then, which says nothing; for a client
-        /// every session whose state cannot be decided is left out. Left
-        /// out of the message when it is false.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        marks_unknown: bool,
-        /// Why, for the window; never in an answer to a client.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        marks_why: Option<MarksUnknown>,
     },
     /// The answer to `Request::IsolatedPaneRecords`: at most 500, the
     /// newest first. `more` says that older ones exist.
     IsolatedPaneRecords {
         records: Vec<IsolatedPaneRecord>,
         more: bool,
+        /// Whether the place of the records can be read and written. If
+        /// not, nothing is listed, no pane that is isolated now is being
+        /// recorded, and every session resumes isolated; the page says so.
+        usable: bool,
     },
     /// What an import of the known hosts of the Go version did, counted by
     /// lines of its file. Host names are as the file has them (`host` or

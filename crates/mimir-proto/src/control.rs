@@ -1862,11 +1862,6 @@ pub enum ServerMessage {
         /// There are sessions beyond the ones listed: older ones, or ones
         /// kept from clients. Never how many, and never which.
         more: bool,
-        /// Nothing is listed because Mimir cannot tell right now which
-        /// sessions ran in isolated panes: the vault is locked or not
-        /// there. Left out of the message when it is false.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        marks_unknown: bool,
     },
     /// The answer to `Tool::ResumeAgentSession`: the pane of the session.
     /// `typed` says that the command that resumes it stands in the input

@@ -9,8 +9,8 @@ use std::fmt::Debug;
 
 use mimir_proto::control::{AgentSessionInfo, Level, Page, ServerMessage, Tool, THIS_MACHINE};
 use mimir_proto::{
-    is_agent_session_id, PaneId, PastSession, Request, Response, Said, MAX_SESSION_ID_CHARS,
-    MIN_SESSION_ID_CHARS,
+    is_agent_session_id, IsolatedBy, IsolatedPaneRecord, IsolationEnd, PaneId, PastSession, Request,
+    Response, Said, MAX_SESSION_ID_CHARS, MIN_SESSION_ID_CHARS,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -151,7 +151,7 @@ fn listed() -> PastSession {
         last_prompt: Some(Said::new("fix the failing test".to_owned())),
         pane: Some(PaneId(3)),
         resume_line: None,
-        ran_isolated: false,
+        resume_isolated: false,
     }
 }
 
@@ -166,10 +166,9 @@ fn the_answer_on_the_wire() {
             readable: true,
             sessions: vec![listed()],
             more: 12,
-            marks_unknown: false,
         },
         &format!(
-            r#"{{"type":"agent_sessions","connected":true,"readable":true,"sessions":[{{"project":"{PROJECT}","session":"{SESSION}","modified_ms":1800000000000,"size":4096,"directory":"/home/u/proj","last_prompt":"fix the failing test","pane":3}}],"more":12}}"#
+            r#"{{"type":"agent_sessions","connected":true,"readable":true,"sessions":[{{"project":"{PROJECT}","session":"{SESSION}","modified_ms":1800000000000,"size":4096,"directory":"/home/u/proj","last_prompt":"fix the failing test","pane":3,"resume_isolated":false}}],"more":12}}"#
         ),
     );
     // What was not read, and a session no pane shows.
@@ -181,7 +180,7 @@ fn the_answer_on_the_wire() {
             ..listed()
         },
         &format!(
-            r#"{{"project":"{PROJECT}","session":"{SESSION}","modified_ms":1800000000000,"size":4096}}"#
+            r#"{{"project":"{PROJECT}","session":"{SESSION}","modified_ms":1800000000000,"size":4096,"resume_isolated":false}}"#
         ),
     );
     refused::<PastSession>(&format!(
@@ -201,7 +200,6 @@ fn printing_the_answer_shows_nothing_that_was_typed() {
             readable: true,
             sessions: vec![listed()],
             more: 0,
-            marks_unknown: false,
         }
     );
     assert!(!printed.contains("fix the failing test"), "{printed}");
@@ -288,7 +286,6 @@ fn a_client_is_told_what_the_listing_says_and_nothing_out_of_the_file() {
                 },
             ],
             more: true,
-            marks_unknown: false,
         },
         &format!(
             r#"{{"type":"agent_sessions","id":5,"connected":true,"readable":true,"sessions":[{{"project":"{PROJECT}","session":"{SESSION}","modified_ms":1800000000000,"pane":3}},{{"project":"{PROJECT}","session":"1c8e2d0f","modified_ms":1700000000000}}],"more":true}}"#
@@ -334,50 +331,63 @@ fn the_page_of_sessions_is_one_a_client_may_bring_out() {
     );
 }
 
-// Fails if `Request::LiftIsolatedMark` in `src/lib.rs` changes a name or a
-// field, or if `PastSession::ran_isolated` in `src/past.rs` or
-// `Response::AgentSessions::marks_unknown` is written when it is false or
-// gets another name.
+// Fails if `PastSession::resume_isolated` in `src/past.rs` reads as false
+// where a message does not say it (drop its `default`), or if the record
+// of an isolated pane gets a field for anything from the pane.
 #[test]
-fn the_mark_of_a_session_that_ran_isolated_on_the_wire() {
+fn what_is_not_said_resumes_isolated_and_a_record_holds_nothing_from_its_pane() {
+    let unsaid: PastSession = serde_json::from_str(&format!(
+        r#"{{"project":"{PROJECT}","session":"{SESSION}","modified_ms":1,"size":1}}"#
+    ))
+    .unwrap();
+    assert!(unsaid.resume_isolated);
+    let said: PastSession = serde_json::from_str(&format!(
+        r#"{{"project":"{PROJECT}","session":"{SESSION}","modified_ms":1,"size":1,"resume_isolated":false}}"#
+    ))
+    .unwrap();
+    assert!(!said.resume_isolated);
+
     pinned(
-        &Request::LiftIsolatedMark {
-            profile: None,
-            project: PROJECT.to_owned(),
-            session: SESSION.to_owned(),
-        },
-        &format!(r#"{{"type":"lift_isolated_mark","project":"{PROJECT}","session":"{SESSION}"}}"#),
+        &Request::IsolatedPaneRecords {},
+        r#"{"type":"isolated_pane_records"}"#,
     );
-    let lifting = Request::LiftIsolatedMark {
-        profile: Some(PROFILE.to_owned()),
-        project: PROJECT.to_owned(),
-        session: SESSION.to_owned(),
+    assert_eq!(Request::IsolatedPaneRecords {}.pane(), None);
+    let record = IsolatedPaneRecord {
+        id: PROFILE.to_owned(),
+        pane: PaneId(7),
+        held_in: Some("pane-7".to_owned()),
+        profile: None,
+        since_ms: 1_800_000_000_000,
+        until_ms: Some(1_800_000_060_000),
+        by: IsolatedBy::User,
+        ended: Some(IsolationEnd::Lifted),
     };
-    assert_eq!(lifting.pane(), None);
     pinned(
-        &PastSession {
-            directory: None,
-            last_prompt: None,
-            pane: None,
-            ran_isolated: true,
-            ..listed()
+        &Response::IsolatedPaneRecords {
+            records: vec![record],
+            more: false,
+            usable: true,
         },
         &format!(
-            r#"{{"project":"{PROJECT}","session":"{SESSION}","modified_ms":1800000000000,"size":4096,"ran_isolated":true}}"#
+            r#"{{"type":"isolated_pane_records","records":[{{"id":"{PROFILE}","pane":7,"held_in":"pane-7","since_ms":1800000000000,"until_ms":1800000060000,"by":"user","ended":"lifted"}}],"more":false,"usable":true}}"#
         ),
     );
-    pinned(
-        &Response::AgentSessions {
-            connected: true,
-            readable: true,
-            sessions: Vec::new(),
-            more: 0,
-            marks_unknown: true,
-        },
-        r#"{"type":"agent_sessions","connected":true,"readable":true,"sessions":[],"more":0,"marks_unknown":true}"#,
-    );
-    // A client is told nothing of the mark: its form has no field for it.
-    refused::<AgentSessionInfo>(&format!(
-        r#"{{"project":"{PROJECT}","session":"{SESSION}","modified_ms":1,"ran_isolated":true}}"#
+    for from_the_pane in [
+        r#""session":"x""#,
+        r#""project":"x""#,
+        r#""directory":"/x""#,
+        r#""title":"x""#,
+        r#""fingerprints":[]"#,
+        r#""resolved":true"#,
+        r#""baseline_ms":1"#,
+    ] {
+        refused::<IsolatedPaneRecord>(&format!(
+            r#"{{"id":"{PROFILE}","pane":7,"since_ms":1,"by":"began",{from_the_pane}}}"#
+        ));
+    }
+    // No request lifts a mark any more, and no answer says that marks are
+    // unknown: there are none in this version.
+    refused::<Request>(&format!(
+        r#"{{"type":"lift_isolated_mark","project":"{PROJECT}","session":"{SESSION}"}}"#
     ));
 }

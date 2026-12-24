@@ -82,43 +82,50 @@ pub struct PastSession {
     /// in an answer to the window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_line: Option<Said>,
-    /// The session ran in a pane the user had isolated, as the core
-    /// recognises it by the record of that pane (`docs/SPEC.md`, "Vermerk:
-    /// lief isoliert"): no client of the control interface is told of it
-    /// or resumes it until the user lifts the mark
-    /// ([`crate::Request::LiftIsolatedMark`]). Only in an answer to the
-    /// window; left out of the message when it is false.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub ran_isolated: bool,
+    /// Resuming this session opens its pane isolated (`docs/SPEC.md`,
+    /// "Fortsetzen, isoliert"): a pane of its machine ran isolated while
+    /// the session may have been written, as far as the records of
+    /// isolated panes and the listing tell, or that cannot be decided. The
+    /// core decides it; the window isolates the new pane before it asks
+    /// for the line. A message without the field reads as `true`: what is
+    /// not said is not known.
+    #[serde(default = "undecided")]
+    pub resume_isolated: bool,
 }
 
-/// Why an answer cannot say which sessions ran isolated
-/// ([`crate::Response::AgentSessions`], `marks_unknown`). For the window
-/// alone, so that the page says what is the matter and how to get on; a
-/// client of the control interface is told only that the list is empty.
+/// What a session's row reads where nothing says whether its pane must
+/// open isolated: it must.
+fn undecided() -> bool {
+    true
+}
+
+/// How a pane came to run isolated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum MarksUnknown {
-    /// There is no vault yet: nothing can be recognised without its key.
-    NoVault,
-    /// The vault is locked.
-    VaultLocked,
-    /// The vault has not been taken over to the form that notices a
-    /// missing entry: a deleted record would read as none.
-    NotTakenOver,
-    /// What ran isolated while the vault was locked has not been written
-    /// down yet, or could not be.
-    Owed,
-    /// The record of what ran isolated has no room left.
-    Full,
-    /// The record, or its key, cannot be read.
-    Damaged,
+pub enum IsolatedBy {
+    /// The user isolated it in the window (also where the window did so
+    /// for a session that is resumed isolated).
+    User,
+    /// It began isolated: it shows a session that was isolated when its
+    /// last pane went.
+    Began,
+}
+
+/// How the isolation of a pane ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IsolationEnd {
+    /// The user lifted it.
+    Lifted,
+    /// The pane went while it was isolated.
+    PaneGone,
 }
 
 /// The record that a pane runs or ran isolated, as the user reads it on
 /// the page of sessions ([`crate::Request::IsolatedPaneRecords`]): which
-/// pane, where, from when to when. Nothing from the pane: no session, no
-/// directory, no title, no text.
+/// pane, where, from when to when, how it began and ended. Nothing from the
+/// pane: no session, no directory, no title, no text. It documents; it
+/// decides nothing about what a client of the control interface may see.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IsolatedPaneRecord {
@@ -139,11 +146,11 @@ pub struct IsolatedPaneRecord {
     /// Until when; left out while it still does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_ms: Option<u64>,
-    /// When the user lifted a mark that rests on this record last; left
-    /// out where none was lifted.
+    /// How it came to run isolated.
+    pub by: IsolatedBy,
+    /// How the isolation ended; left out while it runs, and where an
+    /// earlier run of Mimir ended without saying (then `until_ms` is
+    /// missing too, and the page says that the end is not known).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifted_ms: Option<u64>,
-    /// Whether the seal of the entry holds. An entry whose seal does not
-    /// hold is shown all the same: it documents, it grants nothing.
-    pub sealed: bool,
+    pub ended: Option<IsolationEnd>,
 }
