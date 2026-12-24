@@ -2,6 +2,16 @@
 //! was before the line said where the call runs (finding J8 of the review
 //! of 24 December 2026; `docs/SPEC.md`, "Hooks prüfen (PreToolUse)", "Alt
 //! und neu nebeneinander").
+//!
+//! The program under test is a build with debug assertions: only such a
+//! build reads the switch `--runtime`, by which these tests keep the
+//! program away from the real place of Mimir's sockets
+//! (`/run/user/<uid>`, where a Mimir of whoever runs the tests may
+//! listen). With `cargo test --release` the switch does not exist, the
+//! program would ask that Mimir about every case, and this file has no
+//! tests (finding K12 of the review of the second pass, 24 December 2026;
+//! `every_mimir.rs` is gated the same way).
+#![cfg(debug_assertions)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;

@@ -9,6 +9,16 @@
 //! or as somebody who took Mimir's place would. Every way of failing ends
 //! in "ask" within the bound, or in the denial of the program itself, and
 //! the program always ends with 0.
+//!
+//! The program under test is a build with debug assertions: only such a
+//! build reads the switch `--runtime`, by which these tests keep the
+//! program away from the real place of Mimir's sockets
+//! (`/run/user/<uid>`, where a Mimir of whoever runs the tests may
+//! listen). With `cargo test --release` the switch does not exist, the
+//! program would ask that Mimir about every case, and this file has no
+//! tests (finding K12 of the review of the second pass, 24 December 2026;
+//! `every_mimir.rs` is gated the same way).
+#![cfg(debug_assertions)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
