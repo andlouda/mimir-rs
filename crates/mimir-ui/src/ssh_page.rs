@@ -372,14 +372,18 @@ pub fn key_kind_text(kind: SshKeyKind) -> String {
     }
 }
 
-/// What is said of a key whose entry the core could not hold against the
-/// vault, in the place of its command and its public key; `None` for a
+/// What is said of a key whose entry is not simply the vault's key as it
+/// was sealed: in the place of its command and its public key where the
+/// core could not hold it against the vault, beside them where it shows
+/// what the seal kept ([`SshKeyStanding::ShownAsSealed`]); `None` for a
 /// checked one (`docs/SPEC.md`, "Der Eintrag wird am Tresor geprüft").
 pub fn key_standing_text(standing: SshKeyStanding) -> Option<String> {
     match standing {
         SshKeyStanding::Checked => None,
         SshKeyStanding::NotCheckable => Some(t!("ssh_keys.not_checkable").into_owned()),
         SshKeyStanding::NotTheVaultKey => Some(t!("ssh_keys.not_the_vault_key").into_owned()),
+        SshKeyStanding::ShownAsSealed => Some(t!("ssh_keys.shown_as_sealed").into_owned()),
+        SshKeyStanding::HandleNotRead => Some(t!("ssh_keys.handle_not_read").into_owned()),
     }
 }
 

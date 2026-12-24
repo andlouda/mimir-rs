@@ -556,7 +556,8 @@ impl Workspace {
             // the bar do its buttons go under each other, each whole.
             // Of an entry the core could not hold against the vault there is
             // nothing to write or copy: the words say why instead.
-            if let Some(why) = key_standing_text(key.standing) {
+            let unchecked = key.command().is_none();
+            if let Some(why) = key_standing_text(key.standing).filter(|_| unchecked) {
                 rows = rows.child(
                     div()
                         .debug_selector(move || format!("key-picker-{index}"))

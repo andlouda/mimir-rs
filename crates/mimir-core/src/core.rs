@@ -3331,18 +3331,22 @@ impl State {
                         Ok(made) => made,
                         Err(failure) => return ssh_key_refusal(failure),
                     };
+                    // Held against the vault like every other key, and
+                    // sealed; one that is not the vault's is taken back.
+                    let Some(key) = crate::key_vouch::made(&made, &vault, &seals) else {
+                        let _ = keys.delete(&made.id, &*vault);
+                        return error(
+                            ErrorCode::Unavailable,
+                            "the key was made but is not the key in the vault; it was taken back",
+                        );
+                    };
                     // Written down, or taken back.
                     if !crate::key_login::record_key_event_now(&log, "ssh_key_made", &made.id) {
                         let _ = keys.delete(&made.id, &*vault);
+                        seals.dropped(crate::ssh_keys::KIND, &made.id);
                         return no_key_log();
                     }
-                    match made_key_info(&made, &seals) {
-                        Some(key) => Response::SshKeyMade { key: Box::new(key) },
-                        None => error(
-                            ErrorCode::Unavailable,
-                            "the key was made but cannot be read",
-                        ),
-                    }
+                    Response::SshKeyMade { key: Box::new(key) }
                 });
                 return;
             }
@@ -6109,28 +6113,19 @@ fn keep_hardware_key(
     let Ok(made) = keygen.finish(&keys, vault) else {
         return SshKeygenOutcome::Failed;
     };
-    if !crate::key_login::record_key_event_now(log, "ssh_key_made", &made.id) {
+    // The public key came from a file beside the handle: held against the
+    // handle that is in the vault now, like every other key (finding SO-9).
+    // One that is not the handle's key is taken back.
+    let Some(key) = crate::key_vouch::made(&made, vault, seals) else {
         let _ = keys.delete(&made.id, vault);
         return SshKeygenOutcome::Failed;
+    };
+    if !crate::key_login::record_key_event_now(log, "ssh_key_made", &made.id) {
+        let _ = keys.delete(&made.id, vault);
+        seals.dropped(crate::ssh_keys::KIND, &made.id);
+        return SshKeygenOutcome::Failed;
     }
-    match made_key_info(&made, seals) {
-        Some(key) => SshKeygenOutcome::Made { key },
-        None => SshKeygenOutcome::Failed,
-    }
-}
-
-/// What the window is told of a key that was just made. The entry is the
-/// one this call wrote, from the secret it has just put into the vault, and
-/// it is taken from memory, not read back from the disk: so it is the
-/// vault's key, and it is sealed as such (`crate::key_vouch`), which keeps
-/// it checked once the vault is locked.
-fn made_key_info(
-    made: &crate::store::Entry<crate::ssh_keys::KeyEntry>,
-    seals: &crate::seal::Seals,
-) -> Option<mimir_proto::ssh::SshKeyInfo> {
-    let value = made.value.as_ref()?;
-    crate::key_vouch::seal(seals, &made.id, value);
-    crate::key_vouch::info(made, mimir_proto::ssh::SshKeyStanding::Checked)
+    SshKeygenOutcome::Made { key }
 }
 
 /// The answer of a core that has no place for its data.

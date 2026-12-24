@@ -1798,6 +1798,8 @@ ssh_keys.deleted: "Der Schlüssel ist gelöscht. Seine Zeile in authorized_keys 
 ssh_keys.not_deleted: "Der Schlüssel wurde nicht gelöscht: %{reason}"
 ssh_keys.not_checkable: "Nicht geprüft: Der Tresor ist gesperrt oder fehlt. Erst mit offenem Tresor kann Mimir sagen, dass dieser Eintrag der Schlüssel im Tresor ist; bis dahin gibt es keinen Befehl und keinen öffentlichen Schlüssel zum Kopieren."
 ssh_keys.not_the_vault_key: "Dieser Eintrag ist nicht der Schlüssel im Tresor: Seine Datei wurde außerhalb von Mimir geändert, oder sein Geheimnis fehlt. Mimir bietet nichts davon an. Trage keine Zeile aus dieser Datei auf einem Host ein. Lösche den Schlüssel hier und lege einen neuen an."
+ssh_keys.shown_as_sealed: "Die Datei dieses Schlüssels wurde außerhalb von Mimir geändert (Name oder Kommentar). Es ist dein Schlüssel im Tresor; Mimir zeigt und benutzt ihn so, wie er beim Anlegen versiegelt wurde, nicht wie die Datei jetzt sagt."
+ssh_keys.handle_not_read: "Nicht geprüft: Der Tresor hält das Handle dieses Hardware-Schlüssels, aber Mimir kann den öffentlichen Teil darin nicht lesen, und kein Siegel bürgt für diesen Eintrag. Es gibt keinen Befehl und keinen öffentlichen Schlüssel zum Kopieren. Die Anmeldung damit geht weiter; um seine Zeile wieder zu kopieren, lege einen neuen Schlüssel an."
 ssh_keys.picker_none: "Mimir hat noch keinen SSH-Schlüssel. Lege einen auf der Seite SSH im Profil unter Anmeldung an."
 ssh_keys.picker_title: "Öffentlichen Schlüssel für Pane %{pane}: nur der öffentliche Teil, ohne Enter."
 ssh_keys.switch_profile: "%{key} für %{profile} verwenden"

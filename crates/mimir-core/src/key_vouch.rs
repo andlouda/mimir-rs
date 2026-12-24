@@ -82,11 +82,12 @@ pub(crate) fn standing(
                 return SshKeyStanding::NotTheVaultKey;
             };
             match quiet.get(&secret_id) {
-                Ok(Some(handle)) => match public_blob_of_handle(handle.expose()) {
-                    Some(blob) => Ok(blob == public.blob()),
-                    // A handle whose head does not read: the seal decides.
-                    None => return by_seal(id, entry, seals),
-                },
+                Ok(Some(handle)) => {
+                    let head = public_blob_of_handle(handle.expose());
+                    return by_handle(head.as_deref(), public.blob(), || {
+                        by_seal(id, entry, seals)
+                    });
+                }
                 Ok(None) => Ok(false),
                 Err(failure) => Err(failure),
             }
@@ -100,6 +101,41 @@ pub(crate) fn standing(
     }
 }
 
+/// The standing of a hardware key by the head of its handle, which the
+/// open vault gave: the key of the entry or another one, where the head
+/// reads. Where it does not read, the seal decides; and where no seal
+/// vouches either, the answer is that the handle could not be read, not
+/// that the vault is locked (finding SO-10 of the review of 25 December
+/// 2026): opening the vault changes nothing about it.
+fn by_handle(
+    head: Option<&[u8]>,
+    public: &[u8],
+    by_seal: impl FnOnce() -> SshKeyStanding,
+) -> SshKeyStanding {
+    match head {
+        Some(blob) if blob == public => SshKeyStanding::Checked,
+        Some(_) => SshKeyStanding::NotTheVaultKey,
+        None => match by_seal() {
+            SshKeyStanding::Checked => SshKeyStanding::Checked,
+            _ => SshKeyStanding::HandleNotRead,
+        },
+    }
+}
+
+/// What the seals keep of the entry `id`, as the index reads now or as
+/// this run last read it; `None` where there is no seal, none that fits
+/// its content, or nothing was read.
+fn kept_by_seal(id: &str, seals: &Seals) -> Option<serde_json::Value> {
+    match seals.reading() {
+        Reading::Open(opened) => opened.kept_of(KIND, id),
+        Reading::Withheld(_) => seals
+            .remembered_of(KIND)
+            .and_then(|kept| kept.into_iter().find(|(known, _)| known == id))
+            .map(|(_, kept)| kept),
+        Reading::Unsealed | Reading::Held(_) => None,
+    }
+}
+
 /// The standing of an entry by its seal alone: checked only where the
 /// entry is exactly what the seal kept, as the index reads now or as this
 /// run last read it.
@@ -107,15 +143,7 @@ fn by_seal(id: &str, entry: &KeyEntry, seals: &Seals) -> SshKeyStanding {
     let Ok(content) = serde_json::to_value(entry) else {
         return SshKeyStanding::NotCheckable;
     };
-    let kept = match seals.reading() {
-        Reading::Open(opened) => opened.kept_of(KIND, id),
-        Reading::Withheld(_) => seals
-            .remembered_of(KIND)
-            .and_then(|kept| kept.into_iter().find(|(known, _)| known == id))
-            .map(|(_, kept)| kept),
-        Reading::Unsealed | Reading::Held(_) => None,
-    };
-    if kept.is_some_and(|kept| kept == content) {
+    if kept_by_seal(id, seals).is_some_and(|kept| kept == content) {
         SshKeyStanding::Checked
     } else {
         SshKeyStanding::NotCheckable
@@ -166,28 +194,84 @@ pub(crate) fn seal(seals: &Seals, id: &str, entry: &KeyEntry) {
 }
 
 /// The keys as the window is told of them: each with how it stands, and a
-/// command only where it was checked. An entry that was checked against
-/// the open vault and has no seal over what it says gets one here.
+/// command only where it was checked.
+///
+/// An entry that was checked against the open vault and never had a seal
+/// gets one here (a key from before keys were sealed). One that has a seal
+/// over something else is not sealed anew (finding SO-11 of the review of
+/// 25 December 2026): the key is the vault's, but its name or its comment
+/// was changed outside Mimir, so what the seal kept is shown and handed
+/// out, with the word that the file says something else.
 pub(crate) fn listed(
     store: &Arc<Store>,
     vault: Option<&Vault>,
     seals: &Seals,
 ) -> Result<Vec<SshKeyInfo>, KeyError> {
     let keys = KeyStore::new(store).list()?;
-    let sealed = |id: &str, entry: &KeyEntry| by_seal(id, entry, seals) == SshKeyStanding::Checked;
     let mut infos = Vec::with_capacity(keys.len());
     for key in &keys {
         let Some(value) = key.value.as_ref() else {
             continue;
         };
         let stands = standing(&key.id, value, vault, seals);
-        let open = matches!(seals.reading(), Reading::Open(_));
-        if stands == SshKeyStanding::Checked && open && !sealed(&key.id, value) {
-            seal(seals, &key.id, value);
+        let Reading::Open(opened) = seals.reading() else {
+            infos.extend(info(key, stands));
+            continue;
+        };
+        if stands != SshKeyStanding::Checked {
+            infos.extend(info(key, stands));
+            continue;
         }
-        infos.extend(info(key, stands));
+        if !opened.has_seal(KIND, &key.id) {
+            seal(seals, &key.id, value);
+            infos.extend(info(key, stands));
+            continue;
+        }
+        // Sealed: as the seal kept it, where the file says something else
+        // and what was sealed is the vault's key as well.
+        let content = serde_json::to_value(value).ok();
+        let sealed = opened
+            .kept_of(KIND, &key.id)
+            .filter(|kept| Some(kept) != content.as_ref())
+            .and_then(|kept| serde_json::from_value::<KeyEntry>(kept).ok())
+            .filter(|sealed| {
+                standing(&key.id, sealed, vault, seals) == SshKeyStanding::Checked
+            });
+        match sealed {
+            Some(sealed) => {
+                let shown = Entry {
+                    value: Some(sealed),
+                    ..key.clone()
+                };
+                infos.extend(info(&shown, SshKeyStanding::ShownAsSealed));
+            }
+            None => infos.extend(info(key, stands)),
+        }
     }
     Ok(infos)
+}
+
+/// A key that was just made, as the window is told of it: held against the
+/// vault like every other one, and sealed where it is the vault's. `None`
+/// where it is not (the public key `ssh-keygen` left is not the one of the
+/// handle, the vault locked in between): the caller takes the key back.
+///
+/// The moment after making is when the user copies the command, and the
+/// public key of a hardware key comes from a file a process of the user's
+/// can swap (finding SO-9 of the review of 25 December 2026: such a key
+/// was called checked without the derivation).
+pub(crate) fn made(
+    made: &Entry<KeyEntry>,
+    vault: &Vault,
+    seals: &Seals,
+) -> Option<SshKeyInfo> {
+    let value = made.value.as_ref()?;
+    let stands = standing(&made.id, value, Some(vault), seals);
+    if stands != SshKeyStanding::Checked {
+        return None;
+    }
+    seal(seals, &made.id, value);
+    info(made, stands)
 }
 
 /// What the window is told of a key: its public parts and, for a checked
@@ -197,7 +281,7 @@ pub(crate) fn info(entry: &Entry<KeyEntry>, standing: SshKeyStanding) -> Option<
     let value = entry.value.as_ref()?;
     let install = install_command(value).ok()?;
     let public = value.public().ok()?;
-    let checked = standing == SshKeyStanding::Checked;
+    let checked = standing.is_offered();
     Some(SshKeyInfo {
         id: entry.id.clone(),
         name: value.name.clone(),
@@ -250,6 +334,27 @@ mod tests {
         put_string(&mut blob, &[point; 32]);
         put_string(&mut blob, b"ssh:");
         blob
+    }
+
+    /// Finding SO-10: a handle whose head does not read was "the vault is
+    /// locked or missing", which opening the vault never mends. Fails
+    /// where `by_handle` answers `NotCheckable` for it, or lets an
+    /// unreadable head pass without a seal.
+    #[test]
+    fn a_handle_that_does_not_read_says_so_and_only_a_seal_vouches_for_it() {
+        let blob = sk_blob(3);
+        let locked = || SshKeyStanding::NotCheckable;
+        let sealed = || SshKeyStanding::Checked;
+        assert_eq!(by_handle(Some(blob.as_slice()), &blob, locked), SshKeyStanding::Checked);
+        assert_eq!(
+            by_handle(Some(sk_blob(4).as_slice()), &blob, sealed),
+            SshKeyStanding::NotTheVaultKey,
+            "another key in the handle, whatever a seal says"
+        );
+        assert_eq!(by_handle(None, &blob, locked), SshKeyStanding::HandleNotRead);
+        assert_eq!(by_handle(None, &blob, sealed), SshKeyStanding::Checked);
+        assert!(!SshKeyStanding::HandleNotRead.is_offered());
+        assert!(SshKeyStanding::ShownAsSealed.is_offered());
     }
 
     /// Fails where the public part is read from the wrong place of the
