@@ -643,6 +643,16 @@ async fn input_for_an_ended_program_is_an_error() {
     assert!(is_error(&response, ErrorCode::Exited), "{response:?}");
 }
 
+/// Fails if a pane is told of before its program has started (`open_pane`
+/// in `src/core.rs` starting the pane, which says `PaneOpened`, above the
+/// spawn that can fail): the first event is then one of the pane that
+/// never was.
+///
+/// That no event comes for it is not waited out with a clock (finding
+/// TQ-4). A second pane is opened behind the failed one and read to its
+/// end: the events of a core come in the order they were sent, so
+/// everything the failed pane could have said by then stands before the
+/// end of the second, and none of it may name another pane.
 #[tokio::test]
 async fn a_program_that_cannot_start_is_an_error_and_leaves_no_pane() {
     let (core, mut events) = start();
@@ -658,11 +668,36 @@ async fn a_program_that_cannot_start_is_an_error_and_leaves_no_pane() {
         .await;
 
     assert!(is_error(&response, ErrorCode::Spawn), "{response:?}");
+    let second = open(&core, "echo behind-$((40 + 2))").await;
+    let mut printed = Vec::new();
+    loop {
+        match next(&mut events).await {
+            Event::PaneOpened { pane, .. } => {
+                assert_eq!(pane, second, "a pane that never was is opened");
+            }
+            Event::Output { pane, bytes } => {
+                assert_eq!(pane, second, "a pane that never was prints");
+                printed.extend_from_slice(&bytes);
+            }
+            Event::PaneClosed { pane } => {
+                assert_eq!(pane, second, "a pane that never was is closed");
+            }
+            Event::PaneExited { pane, .. } => {
+                assert_eq!(pane, second, "a pane that never was ends");
+                break;
+            }
+            _ => {}
+        }
+    }
     assert!(
-        timeout(Duration::from_millis(200), events.recv())
-            .await
-            .is_err(),
-        "no event for a pane that never was"
+        String::from_utf8_lossy(&printed).contains("behind-42"),
+        "the second pane was read to its end"
+    );
+    assert_eq!(
+        core.request(Request::ListPanes {}).await,
+        Response::Panes {
+            panes: vec![second]
+        }
     );
 }
 

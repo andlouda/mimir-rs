@@ -1820,9 +1820,43 @@ async fn recording_over_ssh(tmux: bool) {
         true,
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let entries = setup.record(pane, false).await;
-    assert_eq!(entries.len(), 1, "{entries:?}");
+    // That neither was kept is not waited out with a clock (finding TQ-4
+    // of the audit of the tests). A line that is kept follows them the
+    // same way. Each sender waited for its answer, and a line is in the
+    // core's queue before it is answered, so the core decided about the
+    // two forged lines before this one: once it is in the record, they
+    // would stand before it. (Each entry is written by a task of its own;
+    // the disk is looked at again further down, after more requests.)
+    //
+    // Fails if a prompt is kept at the level of what was done
+    // (`AgentRecord::entry` in `src/record.rs` without the look at the
+    // level for `UserPromptSubmit`), or if a line for a mark of no pane is
+    // kept (`take_record` in `src/hook_server.rs` without `find_pane`):
+    // the record then has three or four entries.
+    record_on_host(
+        &host,
+        &post,
+        &mark,
+        &socket,
+        serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "make behind-the-forged"},
+            "tool_use_id": "toolu_10",
+            "duration_ms": 7,
+        }),
+    )
+    .await;
+    let entries = setup.record_until(pane, 2).await;
+    let subjects: Vec<Option<&str>> = entries
+        .iter()
+        .map(|entry| entry.subject.as_deref())
+        .collect();
+    assert_eq!(
+        subjects,
+        [Some("make deploy"), Some("make behind-the-forged")],
+        "{entries:?}"
+    );
     let all = |path: &Path| {
         fn walk(path: &Path, into: &mut Vec<u8>) {
             let Ok(entries) = std::fs::read_dir(path) else {
@@ -1869,7 +1903,10 @@ async fn recording_over_ssh(tmux: bool) {
         matches!(deleted, Response::RecordDeleted { .. }),
         "{deleted:?}"
     );
-    assert!(!all(&setup.server.path("record")).contains("make deploy"));
+    let left = all(&setup.server.path("record"));
+    for never in ["make deploy", "forged-prompt", "forged-command"] {
+        assert!(!left.contains(never), "{never}");
+    }
 
     // Removed: the file on the host is what it was, byte for byte.
     let plan = setup.plan(&profile, HostHooksChange::Remove).await;

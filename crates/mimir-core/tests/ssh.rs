@@ -1904,6 +1904,46 @@ async fn on_a_host_without_tmux_the_pane_gets_a_shell_and_says_that_it_is_not_ke
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
+/// The `ssh` programs on this machine that were started for this server:
+/// every one of them names a file of the server's directory in its words
+/// (the known hosts, the place of the shared connections). A program that
+/// has ended and is not collected yet has no words left and is not among
+/// them.
+fn ssh_programs_for(server: &Server) -> Vec<u32> {
+    let place = server.path("");
+    let place = place.to_string_lossy();
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let name = entry.file_name();
+        let Some(process) = name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(line) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let mut words = line.split(|byte| *byte == 0).map(String::from_utf8_lossy);
+        let is_ssh = words.next().is_some_and(|program| {
+            Path::new(&*program)
+                .file_name()
+                .is_some_and(|name| name == "ssh")
+        });
+        if is_ssh && words.any(|word| word.contains(&*place)) {
+            found.push(process);
+        }
+    }
+    found
+}
+
+/// Fails if the pane's `ssh` is not ended when a pane is closed while it
+/// connects (`Backend::close` in `src/pane.rs`: the `stage.now.take()` and
+/// `now.close(closing)` of a staged pane taken out): the program is then
+/// still there, and the wait for its end runs out.
+///
+/// "Nobody logged in" is said after that end and not after a pause
+/// (finding TQ-4): the `ssh` that asked is seen running first, so the look
+/// at the processes is known to see it; once no `ssh` for this server is
+/// left, nothing is left that could still log in, and `sshd` writes its
+/// "Accepted" before it tells the client.
 #[tokio::test]
 async fn a_pane_closed_while_it_connects_leaves_no_session_and_no_program() {
     let Some(server) = Server::start_unknown() else {
@@ -1921,13 +1961,24 @@ async fn a_pane_closed_while_it_connects_leaves_no_session_and_no_program() {
     // ssh asks about the host key it has never seen; the user closes the
     // pane instead of answering.
     printed(&mut events, pane, "(yes/no").await;
+    assert!(
+        !ssh_programs_for(&server).is_empty(),
+        "the ssh that asks is not found among the processes"
+    );
 
     assert_eq!(
         core.request(Request::ClosePane { pane }).await,
         Response::Done
     );
 
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let gone = async {
+        while !ssh_programs_for(&server).is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(PATIENCE, gone)
+        .await
+        .expect("the ssh of the closed pane ends");
     assert_eq!(server.logins(), 0);
     let host = SshHost::new(profile, server.client()).unwrap();
     assert!(!host.connected().await);
@@ -1992,6 +2043,44 @@ async fn what_ssh_asked_while_connecting_stays_readable_above_the_session() {
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
+/// The processes on the "host" of this server: everything a session of its
+/// `sshd` starts has the directory of this test's tmux sockets in its
+/// environment (`SetEnv TMUX_TMPDIR=…`), and so has what such a process
+/// starts, the tmux server included.
+fn processes_on_the_host(server: &Server) -> Vec<u32> {
+    let mark = format!("TMUX_TMPDIR={}", server.path("tmux").display());
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let name = entry.file_name();
+        let Some(process) = name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(environment) = std::fs::read(entry.path().join("environ")) else {
+            continue;
+        };
+        if environment
+            .split(|byte| *byte == 0)
+            .any(|variable| variable == mark.as_bytes())
+        {
+            found.push(process);
+        }
+    }
+    found
+}
+
+/// Fails if a pane that is closed right after it heard of its session does
+/// not end that session (`Tmux::kill` in `src/tmux.rs` sending nothing, or
+/// `Backend::close` in `src/pane.rs` leaving a tmux client with
+/// `Closing::End`): the tmux server of the "host" then lives on with the
+/// session, and the wait below runs out.
+///
+/// That no session shows up later is not waited out with a clock (finding
+/// TQ-4). A session can only still be made by a process on the host: the
+/// tmux client of the pane, or the server it spoke to. The test waits until
+/// no process of the host is left at all, which a host whose last session
+/// was ended reaches (tmux's server ends when it is empty) and a host with
+/// a session left behind never does. That the look at the processes sees
+/// such a process is shown first, with one of the test's own.
 #[tokio::test]
 async fn a_pane_closed_before_its_session_is_made_leaves_none_behind() {
     let Some(server) = Server::start() else {
@@ -2014,9 +2103,35 @@ async fn a_pane_closed_before_its_session_is_made_leaves_none_behind() {
         Response::Done
     );
 
+    // A process with the mark of the host in its environment is seen.
+    let mut seen = Command::new("/bin/sleep")
+        .arg("600")
+        .env("TMUX_TMPDIR", server.path("tmux"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("sleep starts");
+    assert!(
+        processes_on_the_host(&server).contains(&seen.id()),
+        "the processes of the host cannot be told on this machine"
+    );
+    // Nothing of the pane runs on the host any more: no client that could
+    // still ask for a session, and no server that keeps one.
+    let own = seen.id();
+    let gone = async {
+        while processes_on_the_host(&server)
+            .iter()
+            .any(|process| *process != own)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let ended = timeout(PATIENCE, gone).await;
+    let _ = seen.kill();
+    let _ = seen.wait();
+    ended.expect("nothing of the closed pane runs on the host any more");
     let host = SshHost::new(profile, server.client()).unwrap();
-    // Long enough for a session that was on its way to show up.
-    tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(host.sessions().await, Vec::<String>::new());
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
@@ -2350,6 +2465,9 @@ async fn only_a_session_remembered_for_the_profile_is_taken_up() {
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
+/// Fails if a session whose way was cut is forgotten like one that is over
+/// (`run_stages` in `src/core.rs`: `exit == Some(Exit::Unknown)` taken out
+/// of the condition above `remembered.forget`).
 #[tokio::test]
 async fn a_session_that_is_over_is_forgotten_and_one_that_was_lost_is_not() {
     let Some(server) = Server::start() else {
@@ -2395,8 +2513,12 @@ async fn a_session_that_is_over_is_forgotten_and_one_that_was_lost_is_not() {
     // The way to the second is cut: it runs on, and Mimir still knows of
     // it.
     host.disconnect().await;
+    // No pause before the look (finding TQ-4): the core decides whether a
+    // session is forgotten, and has written that down, before it lets the
+    // pane say how it ended (`run_stages` in `src/core.rs`: the `forget`
+    // is awaited above the `PtyEvent::Exited` it sends). So the end of the
+    // pane is behind everything that could forget its session.
     assert_eq!(ended(&mut events, second).await, Exit::Lost);
-    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(remembered(&core).await, [of(&profile, &cut)]);
 
     connect(&host).await;
@@ -2404,6 +2526,9 @@ async fn a_session_that_is_over_is_forgotten_and_one_that_was_lost_is_not() {
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
+/// Fails if a session that was left is forgotten like one that was ended
+/// (`run_stages` in `src/core.rs`: `&& !stages.was_left()` taken out of
+/// the condition above `remembered.forget`).
 #[tokio::test]
 async fn a_pane_on_a_host_that_is_let_go_leaves_its_session_running_and_remembered() {
     let Some(server) = Server::start() else {
@@ -2447,7 +2572,12 @@ async fn a_pane_on_a_host_that_is_let_go_leaves_its_session_running_and_remember
         core.request(Request::ListPanes {}).await,
         Response::Panes { panes: vec![other] }
     );
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // No pause before the look (finding TQ-4): the answer to the request
+    // comes when the pane's program has ended for it (`Pane::close` in
+    // `src/pane.rs` waits for `PtyEvent::Exited`), and the core sends that
+    // only after it has decided whether the session is forgotten
+    // (`run_stages` in `src/core.rs`). The answer above is behind
+    // everything that could forget the session.
     let mut both = vec![of(&profile, &name), of(&profile, &other_name)];
     both.sort_by(|a, b| a.session.cmp(&b.session));
     assert_eq!(remembered(&core).await, both);
@@ -3143,6 +3273,13 @@ async fn a_place_on_a_connection_is_free_again_when_its_pane_is_closed() {
         }
     };
     timeout(PATIENCE, gone).await.expect("three sessions end");
+    // This pause is no proof of anything that must not happen (finding
+    // TQ-4): it gives the core the moment between the end of a pane and
+    // the freeing of its place (`run_stages` in `src/core.rs` lets go of
+    // `place` when it returns, after the pane has heard of its end). Too
+    // short, it makes the test fail with a second login, never pass: the
+    // core has no request that says how many places are taken, which a
+    // wait without a clock would need.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let more = panes_on_host(&core, &mut events, &profile, 3, true).await;
     all_answer(&core, &mut events, &more).await;
@@ -4358,6 +4495,31 @@ impl PackageHost {
     }
 }
 
+/// What the stand-ins of a [`PackageHost`] wrote down up to a line of the
+/// test's own: `apt-get after-42` is typed into the shell of the pane, and
+/// once the shell has run it, everything typed into the pane before it has
+/// run as well, because a shell takes its lines in order. A command Mimir
+/// typed stands above that line; no pause is needed to wait for one that
+/// must not come (finding TQ-4).
+async fn recorded_up_to_a_line_of_the_test(
+    core: &Core,
+    events: &mut tokio::sync::mpsc::Receiver<Event>,
+    host: &PackageHost,
+    pane: PaneId,
+) -> String {
+    core.request(Request::Input {
+        pane,
+        bytes: b"apt-get after-$((40 + 2)); echo ran-$((1 + 1))\n".to_vec(),
+    })
+    .await;
+    printed(events, pane, "ran-2").await;
+    host.recorded()
+}
+
+/// What [`recorded_up_to_a_line_of_the_test`] gives where nothing else
+/// ran.
+const ONLY_THE_LINE_OF_THE_TEST: &str = "apt-get after-42\n";
+
 /// Whether the user who runs the tests is root, as the host sees them.
 fn tests_run_as_root() -> bool {
     let output = Command::new("id").arg("-u").output().unwrap();
@@ -4499,6 +4661,11 @@ async fn comes_to_its_prompt(core: &Core, pane: PaneId) {
 /// is typed: here a program that left the pane carries its mark too, so
 /// that two processes with the mark have a parent without it. The window
 /// offers the command to copy instead.
+///
+/// Fails if the yes types the command although the shell cannot be told
+/// (`install_tmux` in `src/core.rs` typing on `None` from the
+/// question whether the shell waits): the stand-ins then wrote the install
+/// down above the line of the test.
 #[tokio::test]
 async fn the_yes_types_nothing_where_it_cannot_be_told_that_the_shell_waits() {
     let Some(host) = PackageHost::start() else {
@@ -4542,8 +4709,11 @@ async fn the_yes_types_nothing_where_it_cannot_be_told_that_the_shell_waits() {
         }
         other => panic!("refused: {other:?}"),
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(host.recorded(), "", "nothing ran");
+    assert_eq!(
+        recorded_up_to_a_line_of_the_test(&core, &mut events, &host, pane).await,
+        ONLY_THE_LINE_OF_THE_TEST,
+        "nothing ran before the line of the test"
+    );
     // The program that left the pane is ended with the test.
     if let Ok(number) = std::fs::read_to_string(&left) {
         let _ = Command::new("kill")
@@ -4661,6 +4831,10 @@ async fn every_pane_without_a_session_has_a_mark_of_its_own() {
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
+/// Fails if the yes types the command while the shell does not wait
+/// (`install_tmux` in `src/core.rs` typing on `Some(false)`): the
+/// program that reads then gets the command instead of the user's line,
+/// and `got-mine` never comes.
 #[tokio::test]
 async fn nothing_is_typed_while_another_program_runs_in_the_pane() {
     let Some(host) = PackageHost::start() else {
@@ -4689,16 +4863,20 @@ async fn nothing_is_typed_while_another_program_runs_in_the_pane() {
         matches!(answer, Response::Error { .. }),
         "refused: {answer:?}"
     );
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(host.recorded(), "", "nothing ran");
-    // Nothing reached the program either: what the user types next is
-    // the first it reads.
+    // Nothing reached the program: what the user types next is the first
+    // it reads. A command Mimir had typed would be what it got instead.
     core.request(Request::Input {
         pane,
         bytes: b"mine\n".to_vec(),
     })
     .await;
     printed(&mut events, pane, "got-mine").await;
+    // Nor the shell behind it, which reads again now.
+    assert_eq!(
+        recorded_up_to_a_line_of_the_test(&core, &mut events, &host, pane).await,
+        ONLY_THE_LINE_OF_THE_TEST,
+        "nothing ran before the line of the test"
+    );
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
@@ -4739,6 +4917,10 @@ async fn a_pane_in_a_session_gets_no_install() {
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
+/// Fails if the yes is taken for a pane of a profile that asks for no
+/// session (`install_tmux` in `src/core.rs` without the look at
+/// the profile of the pane): the command is then typed into that pane's
+/// shell and stands above the line of the test.
 #[tokio::test]
 async fn tmux_is_offered_only_for_a_pane_on_a_host_whose_profile_asks_for_sessions() {
     let Some(host) = PackageHost::start() else {
@@ -4782,8 +4964,13 @@ async fn tmux_is_offered_only_for_a_pane_on_a_host_whose_profile_asks_for_sessio
         let answer = core.request(Request::InstallTmux { pane }).await;
         assert!(refused(&answer), "{pane}: {answer:?}");
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(host.recorded(), "", "nothing ran");
+    // The one pane of these with a shell on the host: nothing was typed
+    // into it before the line of the test.
+    assert_eq!(
+        recorded_up_to_a_line_of_the_test(&core, &mut events, &host, plain).await,
+        ONLY_THE_LINE_OF_THE_TEST,
+        "nothing ran before the line of the test"
+    );
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
