@@ -60,6 +60,116 @@ fn rows_that_are_no_rows_are_left_out() {
     assert_eq!(parse_ps(&listing), vec![process(13, 1, "claude")]);
 }
 
+/// A listing as the `ps` of busybox prints it (Alpine, most containers):
+/// taken on the development machine with `busybox ps -eo pid=,ppid=,args=`
+/// (BusyBox of Debian 12) and filled with the rows of an agent. Where the
+/// kernel's name of a process is not the first word of its command line,
+/// busybox puts it in braces before the line.
+const BUSYBOX_LISTING: &str = "\
+    1     0 {systemd} /sbin/init splash
+    2     0 [kthreadd]
+    3     2 [pool_workqueue_]
+  640     1 /usr/sbin/sshd -D
+ 2290   640 -ash
+ 2301  2290 {claude} node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js --resume
+ 2302  2301 {long.sh} /bin/sh ./long.sh one two
+ 2310   640 {tmux: server} tmux -L mimir new-session -d
+ 2311  2310 -ash
+ 2320  2311 {opencode} /usr/bin/node /usr/lib/node_modules/opencode-ai/bin.js
+";
+
+/// Finding P6 of the audit of 25 December 2026: on a host whose `ps` is
+/// busybox, an agent installed as a script showed as `{claude} node …`.
+/// Its first word was neither an agent nor an interpreter, so the pane had
+/// no agent, no header and no inbox.
+///
+/// Fails without `without_kernel_name` in `row`
+/// (`crates/mimir-agents/src/process.rs`).
+#[test]
+fn the_listing_of_busybox_is_read_without_the_names_it_puts_in_braces() {
+    let processes = parse_ps(BUSYBOX_LISTING);
+    assert_eq!(
+        processes,
+        vec![
+            process(1, 0, "/sbin/init splash"),
+            process(2, 0, "[kthreadd]"),
+            process(3, 2, "[pool_workqueue_]"),
+            process(640, 1, "/usr/sbin/sshd -D"),
+            process(2290, 640, "-ash"),
+            process(
+                2301,
+                2290,
+                "node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js --resume"
+            ),
+            process(2302, 2301, "/bin/sh ./long.sh one two"),
+            process(2310, 640, "tmux -L mimir new-session -d"),
+            process(2311, 2310, "-ash"),
+            process(
+                2320,
+                2311,
+                "/usr/bin/node /usr/lib/node_modules/opencode-ai/bin.js"
+            ),
+        ]
+    );
+    // The agents of both panes are found, as with procps.
+    assert_eq!(
+        find_agent(&processes, 2290),
+        Some(FoundAgent {
+            kind: AgentKind::ClaudeCode,
+            pid: 2301
+        })
+    );
+    assert_eq!(
+        find_agent(&processes, 2311),
+        Some(FoundAgent {
+            kind: AgentKind::OpenCode,
+            pid: 2320
+        })
+    );
+    // And the header has a program to show for a script.
+    assert_eq!(
+        mimir_agents::program_name(&processes[6].command).as_deref(),
+        Some("sh")
+    );
+}
+
+/// The name in braces is chosen by the process: it is dropped, never
+/// taken for the program, and only what has the kernel's form is dropped.
+#[test]
+fn a_name_in_braces_is_never_the_program_and_only_the_kernels_form_is_dropped() {
+    let command = |line: &str| parse_ps(line).pop().map(|process| process.command);
+    // A process that calls itself an agent is none by that.
+    assert_eq!(
+        agent_for_command(&command("7 1 {claude} sleep 60").unwrap()),
+        None
+    );
+    assert_eq!(command("7 1 {claude} sleep 60").as_deref(), Some("sleep 60"));
+    // Not the kernel's form: left as it stands.
+    for kept in [
+        "{} sleep 60",
+        "{claude}",
+        "{claude}sleep 60",
+        "{a-name-longer-than-the-kernel-keeps} sleep 60",
+        "{unclosed sleep 60",
+        "sleep {x} 60",
+    ] {
+        assert_eq!(
+            command(&format!("7 1 {kept}")).as_deref(),
+            Some(kept),
+            "{kept}"
+        );
+    }
+    // The longest name the kernel keeps, and one with a blank in it.
+    assert_eq!(
+        command("7 1 {123456789012345} sleep 60").as_deref(),
+        Some("sleep 60")
+    );
+    assert_eq!(
+        command("7 1 {Web Content} firefox -contentproc").as_deref(),
+        Some("firefox -contentproc")
+    );
+}
+
 #[test]
 fn the_spaces_inside_a_command_stay_as_they_are() {
     // Go joined the words with one blank. The command is only ever split
