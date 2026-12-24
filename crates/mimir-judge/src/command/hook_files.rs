@@ -330,7 +330,7 @@ fn has_program(words: &[String], programs: &[&str]) -> bool {
 /// Whether one command can change a file of the hook, by what its words
 /// and the targets of its redirections name (`named`, `targets`: each as
 /// it stands, or as it reads from a directory the command runs in): it
-/// redirects into one; it names one among its words and its program is not
+/// redirects its output into one; it names one among its words and its program is not
 /// known to only read ([`is_quiet`]); it names one of the two directories
 /// and moves, removes, replaces or unpacks ([`CHANGERS`]); or it puts a
 /// file called like the hook's program somewhere ([`MOVERS`]). What the
@@ -408,7 +408,8 @@ fn line_changes(
     let cut = text.replace('`', &format!("\n{SUBSTITUTION}\n"));
     let mut bases = Bases::of(directory);
     for segment in &lex(&cut).segments {
-        let (words, targets) = (&segment.words, &segment.targets);
+        // Only what a command writes into: `jq . < settings.json` reads.
+        let (words, targets) = (&segment.words, &segment.outputs);
         let named = |word: &String| {
             if holds_a_line(word) {
                 Names::Nothing

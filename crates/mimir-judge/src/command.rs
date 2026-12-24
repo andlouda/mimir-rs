@@ -1130,6 +1130,11 @@ struct Segment {
     words: Vec<String>,
     /// What stands after `>` or `<`.
     targets: Vec<String>,
+    /// Those of [`Self::targets`] that stand after `>` (also `>>`, `<>`,
+    /// `>|`, `>&`): what the command writes. Only [`lex`] fills it.
+    outputs: Vec<String>,
+    /// The redirection that is being read began with `>`.
+    writes_next: bool,
     /// It reads what a pipe hands it.
     piped: bool,
     /// Its program holds a variable or a glob: what runs cannot be told.
@@ -1174,6 +1179,9 @@ fn lex(text: &str) -> Lexed {
                     to_target: &mut bool| {
         if *has_word {
             if *to_target {
+                if segment.writes_next {
+                    segment.outputs.push(word.clone());
+                }
                 segment.targets.push(std::mem::take(word));
                 *to_target = false;
             } else {
@@ -1307,6 +1315,14 @@ fn lex(text: &str) -> Lexed {
                         &mut to_target,
                     );
                     to_target = true;
+                    // `<` reads; `>`, and `<>` with it, writes. `>|` and
+                    // `>&` are one operator: what follows is still the
+                    // target, not the program of a new command (finding K3
+                    // of the review of the second pass, 24 December 2026).
+                    segment.writes_next = character == '>';
+                    if character == '>' && matches!(chars.peek(), Some('|' | '&')) {
+                        chars.next();
+                    }
                 }
                 ';' | '&' | '|' | '(' | ')' | '\n' | '\r' => {
                     lexed.compound = true;

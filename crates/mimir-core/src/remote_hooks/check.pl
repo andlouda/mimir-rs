@@ -581,7 +581,7 @@ sub im_ {
 sub qs_ {
     my @s = split //, $_[0];
     my (@r, @w);
-    my ($t, $q, $h, $i) = (q{}, q{}, 0, 0);
+    my ($t, $q, $h, $i, $g, $f) = (q{}, q{}, 0, 0, 0, 0);
     while ($i < @s) {
         my $x = $s[$i++];
         if (length $q) {
@@ -594,15 +594,16 @@ sub qs_ {
         } elsif ($x eq qq{\\}) {
             if ($i < @s) { $t .= $s[$i++]; $h = 1; }
         } elsif ($x =~ /[ \t;|&<>()\n\r]/) {
-            push @w, $t if $h or length $t;
+            if ($h or length $t) { $f = $g unless @w; push @w, $t; $g = 0; }
             ($t, $h) = (q{}, 0);
-            if (@w and not $x =~ /[ \t]/) { push @r, [@w]; @w = (); }
+            if (@w and not $x =~ /[ \t]/) { push @r, [[@w], $f]; @w = (); }
+            $g = ($x eq q{>} or ($g and not $x =~ /[(;\n\r]/)) ? 1 : 0;
         } else {
             $t .= $x;
         }
     }
-    push @w, $t if $h or length $t;
-    push @r, [@w] if @w;
+    if ($h or length $t) { $f = $g unless @w; push @w, $t; }
+    push @r, [[@w], $f] if @w;
     return @r;
 }
 sub br_ {
@@ -791,7 +792,7 @@ sub qt_ {
     return $RD{$p} ? 1 : 0;
 }
 sub hc_ {
-    my ($w, $b_) = @_;
+    my ($w, $b_, $t_) = @_;
     my ($d, $f, $c, $m, $h) = (0, 0, 0, 0, 0);
     my @z = pg_($w);
     my $k = @$w - @z;
@@ -801,12 +802,13 @@ sub hc_ {
         $c = 1 if $CH{$b};
         $m = 1 if $MV{$b};
         $h = 1 if $x eq q{mimir-hook};
-        next if $i == $k or $x =~ /[ \t\n;|&]/;
+        next if not $t_ and ($i == $k or $x =~ /[ \t\n;|&]/);
         my $r = defined $b_ ? rp_($x) : undef;
         my $n = hw_(defined $r ? $b_ . q{/} . $r : $x);
         $d = 1 if $n == 1;
         $f = 1 if $n == 2;
     }
+    return $f if $t_;
     my $q = qt_($w);
     my $a_ = (not $q and @z and bn_($z[0]) =~ /\A(?:find|fd|fdfind)\z/) ? 1 : 0;
     return (($f and not $q) or ($d and ($c or $a_)) or ($m and $h)) ? 1 : 0;
@@ -818,9 +820,9 @@ sub hf_ {
     $s =~ s/`/\n\x01\n/g;
     my ($B, $rd, $ec) = bs_();
     for my $u (qs_($s)) {
-        my @w = @$u;
-        return 1 if hc_(\@w, undef);
-        for my $b (@$B) { return 1 if hc_(\@w, $b->[0]); }
+        my @w = @{$u->[0]};
+        return 1 if hc_(\@w, undef, $u->[1]);
+        for my $b (@$B) { return 1 if hc_(\@w, $b->[0], $u->[1]); }
         for my $x (@w) { $rd->($x); }
         $ec->();
         my $q = qt_(\@w);

@@ -495,7 +495,9 @@ def qt(w):
     if p in RO:
         return not sh("oO") and not lg("--output") and not lg("--log-file")
     return p in RD
-def hc(w, n):
+def hc(w, n, r=False):
+    if r:
+        return 2 in n
     b = [x.split("/")[-1] for x in w]
     z = pg(w)
     n = [0 if i == len(w) - len(z) or re.search(r"[ \t\n;|&]", x) else n[i] for i, x in enumerate(w)]
@@ -506,7 +508,7 @@ def qs(s):
     w = []
     t = ""
     q = ""
-    h = False
+    h = g = f = False
     i = 0
     while i < len(s):
         x = s[i]
@@ -529,18 +531,24 @@ def qs(s):
                 h = True
         elif x in " \t;|&<>()\n\r":
             if h or t:
+                if not w:
+                    f = g
                 w.append(t)
+                g = False
             t = ""
             h = False
             if w and x not in " \t":
-                r.append(w)
+                r.append((w, f))
                 w = []
+            g = x == ">" or (g and x not in "(;\n\r")
         else:
             t += x
     if h or t:
+        if not w:
+            f = g
         w.append(t)
     if w:
-        r.append(w)
+        r.append((w, f))
     return r
 def hf(s, d=0):
     if d > 6:
@@ -549,11 +557,11 @@ def hf(s, d=0):
     if not d:
         s = s.replace("$(pwd)", "$PWD").replace("`pwd`", "$PWD")
     B, v, rd, ec = bs()
-    for w in qs(s.replace("`", "\n\x01\n")):
-        if hc(w, [hw(x) for x in w]):
+    for w, f in qs(s.replace("`", "\n\x01\n")):
+        if hc(w, [hw(x) for x in w], f):
             return True
         for b, k in B:
-            if hc(w, [hw(x if rp(x) is None else b + "/" + rp(x)) for x in w]):
+            if hc(w, [hw(x if rp(x) is None else b + "/" + rp(x)) for x in w], f):
                 return True
         for x in w:
             rd(x)
