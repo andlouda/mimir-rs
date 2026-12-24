@@ -20,6 +20,23 @@
 //!   the events. How many checks one pane may ask in a second stays the
 //!   checker's bound.
 //!
+//! - **A rate at the door, before anything else** (review finding AS-8):
+//!   at most [`DOOR_LINES_PER_SECOND`] connections a second are read at
+//!   all; one beyond is answered `ask rate` unread and costs the core
+//!   nothing. Which pane a mark names is asked of the core once in
+//!   [`MARK_KNOWN_FOR`] and remembered here ([`Marks`]), and a mark that
+//!   is not remembered is looked up only within the room of the lines of
+//!   no pane. A loss is told to the core once a second per pane, with its
+//!   count ([`Rates::lost`]). So a flood costs the core's queue a bounded
+//!   number of messages a second, whatever it sends.
+//!
+//! What a process of the user on the host can still do: it can name the
+//! mark of any pane of that host (the mark stands in the environment of
+//! the pane's programs) and so spend that pane's 50 lines a second, up to
+//! what the door admits. The lines of that pane that are lost then are
+//! counted for it, and the pane says so; nothing of another host, of this
+//! machine or of a permission is reached.
+//!
 //! What is lost is told to the core for the pane it was for
 //! (`CoreLink::lost_remote`): from then on the hook state of that pane is
 //! in doubt ([`crate::hooks::reconcile`]), and the pane says how many
@@ -45,6 +62,12 @@ pub const QUEUE_PATIENCE: Duration = Duration::from_millis(750);
 pub const PANE_LINES_PER_SECOND: u32 = 50;
 /// Lines that name no pane of the host, all together, in a second.
 pub const UNKNOWN_LINES_PER_SECOND: u32 = 50;
+/// Connections one forwarded socket reads in a second, whatever they
+/// say: eight panes' worth of lines. More are turned away unread.
+pub const DOOR_LINES_PER_SECOND: u32 = 400;
+/// For how long the pane of a mark is remembered before the core is
+/// asked again.
+pub const MARK_KNOWN_FOR: Duration = Duration::from_secs(5);
 /// Of how many panes the lines of the running second are counted.
 const MAX_PANES: usize = 256;
 /// How far into a line its kind and its mark are looked for.
@@ -107,14 +130,100 @@ impl Second {
     }
 }
 
-/// How many lines each pane of one socket sent in the running second.
+/// The rate at the door of one socket.
+#[derive(Debug, Default)]
+pub(crate) struct Door(Option<Second>);
+
+impl Door {
+    /// Whether one more connection may be read now.
+    pub(crate) fn take(&mut self, now: Instant) -> bool {
+        self.0
+            .get_or_insert(Second {
+                since: now,
+                taken: 0,
+            })
+            .take(now, DOOR_LINES_PER_SECOND)
+    }
+}
+
+/// Which pane of the host each mark names, as the core said it not long
+/// ago. Only the marks that lines named; at most [`MAX_PANES`].
+#[derive(Debug, Default)]
+pub(crate) struct Marks {
+    known: HashMap<String, (Option<PaneId>, Instant)>,
+}
+
+impl Marks {
+    /// The pane of this mark, if the core was asked within
+    /// [`MARK_KNOWN_FOR`]: `Some(None)` for a mark that names no pane.
+    pub(crate) fn get(&self, mark: &str, now: Instant) -> Option<Option<PaneId>> {
+        let (pane, at) = self.known.get(mark)?;
+        (now.duration_since(*at) < MARK_KNOWN_FOR).then_some(*pane)
+    }
+
+    /// The core said which pane this mark names.
+    pub(crate) fn put(&mut self, mark: &str, pane: Option<PaneId>, now: Instant) {
+        if self.known.len() >= MAX_PANES {
+            self.known
+                .retain(|_, (_, at)| now.duration_since(*at) < MARK_KNOWN_FOR);
+        }
+        if self.known.len() < MAX_PANES {
+            self.known.insert(mark.to_owned(), (pane, now));
+        }
+    }
+}
+
+/// What was lost of a pane and not told yet.
+#[derive(Debug, Clone, Copy)]
+struct Untold {
+    told: Instant,
+    lines: u32,
+}
+
+/// How many lines each pane of one socket sent in the running second, and
+/// what each lost.
 #[derive(Debug, Default)]
 pub(crate) struct Rates {
     panes: HashMap<PaneId, Second>,
     unknown: Option<Second>,
+    untold: HashMap<Option<PaneId>, Untold>,
 }
 
 impl Rates {
+    /// A line of this pane (`None`: of no pane) was lost. `Some` with how
+    /// many were lost since the core was told last, if it is to be told
+    /// now: at once for the first, then at most once a second. What is
+    /// lost after the last telling is told with the next loss.
+    pub(crate) fn lost(&mut self, pane: Option<PaneId>, now: Instant) -> Option<u32> {
+        if !self.untold.contains_key(&pane) && self.untold.len() >= MAX_PANES {
+            return None;
+        }
+        match self.untold.get_mut(&pane) {
+            Some(untold) => {
+                untold.lines = untold.lines.saturating_add(1);
+                if now.duration_since(untold.told) < Duration::from_secs(1) {
+                    return None;
+                }
+                let lines = untold.lines;
+                *untold = Untold {
+                    told: now,
+                    lines: 0,
+                };
+                Some(lines)
+            }
+            None => {
+                self.untold.insert(
+                    pane,
+                    Untold {
+                        told: now,
+                        lines: 0,
+                    },
+                );
+                Some(1)
+            }
+        }
+    }
+
     /// Whether one more line of this pane (`None`: of no pane of the
     /// host) may be taken now.
     pub(crate) fn take(&mut self, pane: Option<PaneId>, now: Instant) -> bool {
@@ -171,6 +280,52 @@ mod tests {
         assert!(!rates.take(Some(PaneId(1)), start + Duration::from_millis(999)));
         assert!(rates.take(Some(PaneId(1)), start + Duration::from_secs(1)));
         assert!(rates.take(None, start + Duration::from_secs(1)));
+    }
+
+    // Review finding AS-8. Fails without `Door` in `serve`, without
+    // `Marks` (every line asked the core for its pane) and without the
+    // pace of `Rates::lost` (every lost line was a message to the core):
+    // a flood of a thousand lines in one second costs the core's queue a
+    // handful of messages, not two thousand.
+    #[test]
+    fn a_flood_costs_the_core_a_bounded_number_of_messages() {
+        let start = Instant::now();
+        let (mut door, mut marks, mut rates) = (Door::default(), Marks::default(), Rates::default());
+        let (mut read, mut asked_core, mut told_core) = (0_u32, 0_u32, 0_u32);
+        for _ in 0..1000 {
+            // The door, before anything is read.
+            if !door.take(start) {
+                continue;
+            }
+            read += 1;
+            // Which pane: asked of the core once, then remembered.
+            let pane = match marks.get(MARK, start) {
+                Some(pane) => pane,
+                None => {
+                    asked_core += 1;
+                    marks.put(MARK, Some(PaneId(1)), start);
+                    Some(PaneId(1))
+                }
+            };
+            if !rates.take(pane, start) && rates.lost(pane, start).is_some() {
+                told_core += 1;
+            }
+        }
+        assert_eq!(read, DOOR_LINES_PER_SECOND);
+        assert_eq!(asked_core, 1);
+        assert_eq!(told_core, 1);
+        // A second later the losses since are told, with their number.
+        assert!(!rates.take(Some(PaneId(1)), start));
+        let later = start + Duration::from_secs(1);
+        assert!(rates.take(Some(PaneId(1)), later));
+        for _ in 0..PANE_LINES_PER_SECOND {
+            let _ = rates.take(Some(PaneId(1)), later);
+        }
+        let untold = DOOR_LINES_PER_SECOND - PANE_LINES_PER_SECOND - 1;
+        assert_eq!(rates.lost(Some(PaneId(1)), later), Some(untold + 1));
+        // What the core said of a mark is asked again after a while.
+        assert_eq!(marks.get(MARK, start + MARK_KNOWN_FOR), None);
+        assert_eq!(marks.get("unknown", start), None);
     }
 
     // Fails if `kind_of` sends every line to one queue (always `Other`):

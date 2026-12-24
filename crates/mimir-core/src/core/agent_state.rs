@@ -150,7 +150,7 @@ impl State {
     /// pane of that host may miss. The state of those panes is in doubt
     /// ([`hooks::reconcile::line_lost`]), and a pane that is named counts
     /// its loss for the window.
-    pub(super) fn hook_lines_lost(&mut self, profile: &str, pane: Option<PaneId>) {
+    pub(super) fn hook_lines_lost(&mut self, profile: &str, pane: Option<PaneId>, lines: u32) {
         let on_host = |state: &State, pane: PaneId| {
             state.panes.contains_key(&pane)
                 && state
@@ -174,7 +174,7 @@ impl State {
                     .check_counts
                     .entry(one)
                     .or_insert_with(|| no_checks(one));
-                counts.lost_lines = counts.lost_lines.saturating_add(1);
+                counts.lost_lines = counts.lost_lines.saturating_add(lines.max(1));
             }
         }
     }

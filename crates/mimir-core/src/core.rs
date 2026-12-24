@@ -490,6 +490,8 @@ enum Envelope {
     RemoteHookLost {
         profile: String,
         pane: Option<PaneId>,
+        /// How many since the core was told last.
+        lines: u32,
     },
     /// A pane on a host entered a session that was there already, with
     /// this mark in its environment: the hooks in it name that mark.
@@ -577,12 +579,13 @@ impl CoreLink {
 
     /// Tells the core that lines of hooks on the host of this profile
     /// were lost to a limit: one of this pane, or lines nobody read.
-    pub(crate) async fn lost_remote(&self, profile: &str, pane: Option<PaneId>) {
+    pub(crate) async fn lost_remote(&self, profile: &str, pane: Option<PaneId>, lines: u32) {
         if let Some(core) = self.0.upgrade() {
             let _ = core
                 .send(Envelope::RemoteHookLost {
                     profile: profile.to_owned(),
                     pane,
+                    lines,
                 })
                 .await;
         }
@@ -1849,9 +1852,11 @@ async fn serve(
                 sender,
             }) => state.hook_event(pane, mark, &event, at_ms, sender),
             Some(Envelope::AnswerDelivered { pane, keys }) => state.answer_seen(pane, keys),
-            Some(Envelope::RemoteHookLost { profile, pane }) => {
-                state.hook_lines_lost(&profile, pane);
-            }
+            Some(Envelope::RemoteHookLost {
+                profile,
+                pane,
+                lines,
+            }) => state.hook_lines_lost(&profile, pane, lines),
             Some(Envelope::RemotePane {
                 profile,
                 mark,
