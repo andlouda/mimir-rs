@@ -452,17 +452,30 @@ impl KeyringBackend for SystemKeyring {
     /// could start one. Nothing is started and nothing opened by asking,
     /// and the answer is believed for a few seconds ([`SEEN_FOR`]).
     fn available(&self) -> bool {
-        let now = Instant::now();
         let seen = *self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((when, available)) = seen {
-            if now.saturating_duration_since(when) < SEEN_FOR {
+            if when.elapsed() < SEEN_FOR {
                 return available;
             }
         }
-        let available = matches!(self.ask(Ask::Available), Ok(Answer::Available(true)));
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        *seen = Some((Instant::now(), available));
-        available
+        // Only what the bus said is believed and kept (finding VK-L4): the
+        // bus's own yes or no, and "there is no bus". A question that got
+        // no turn or no answer in time says nothing about the keyring;
+        // then the last answer of the bus stands, however old, and without
+        // one the keyring is not offered for now and asked again next time.
+        let said = match self.ask(Ask::Available) {
+            Ok(Answer::Available(available)) => Some(available),
+            Err(KeyringError::Missing) => Some(false),
+            _ => None,
+        };
+        match said {
+            Some(available) => {
+                let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+                *seen = Some((Instant::now(), available));
+                available
+            }
+            None => seen.is_some_and(|(_, available)| available),
+        }
     }
 }
 

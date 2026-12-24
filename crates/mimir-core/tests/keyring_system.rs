@@ -789,3 +789,38 @@ async fn a_reply_larger_than_anything_asked_for_is_refused() {
     assert_eq!(state.called(GET_SECRET), 0);
     assert_eq!(state.called("org.freedesktop.DBus.Properties.Get"), 0);
 }
+
+/// Finding VK-L4: "no keyring" is believed only from the bus. While a list
+/// is under way behind a keyring that hangs, the question whether a
+/// keyring is there gets no turn; the last answer of the bus stands, and
+/// the keyring is not taken away from the form or skipped when a profile
+/// is deleted.
+///
+/// Would fail if: `SystemKeyring::available` kept "no" for an answer that
+/// did not come from the bus (a turn refused, a bound that was over).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_that_got_no_turn_does_not_make_the_keyring_go_away() {
+    let Some(bus) = private_bus().await else {
+        return;
+    };
+    let service = serve(&bus).await;
+    let patience = Patience {
+        call: Duration::from_secs(8),
+        prompt: QUESTION,
+    };
+    let keyring = keyring_with(&bus, patience);
+    assert!(available(&keyring).await, "the bus said yes");
+    // A list hangs and holds the one turn of the lists, for longer than
+    // the answer above is believed.
+    service.state().silent = true;
+    let hanging = {
+        let keyring = Arc::clone(&keyring);
+        tokio::task::spawn_blocking(move || keyring.entries())
+    };
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(keyring.lists_under_way(), 1, "the list is still under way");
+    let began = Instant::now();
+    assert!(available(&keyring).await, "a refused turn was taken for a no");
+    assert!(began.elapsed() < Duration::from_secs(1));
+    assert_eq!(hanging.await.unwrap(), Err(KeyringError::Slow));
+}
