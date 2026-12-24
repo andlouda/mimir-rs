@@ -307,7 +307,7 @@ sub cc_ {
     my @r;
     my $j = 0;
     for my $x (split m{/}, $_[0], -1) {
-        if ($x eq q{..}) { pop @r; }
+        if ($x eq q{..}) { pop @r unless @r == 1 and $r[0] =~ /(?:\A|[=:,])\z/; }
         elsif (not ($x eq q{.} or ($x eq q{} and $j > 0))) { push @r, $x; }
         $j++;
     }

@@ -59,8 +59,10 @@ const TERMINAL_PROGRAMS: [&str; 25] = [
 /// What a path below `/dev` is called where it is a terminal that is not
 /// this command's own (`/dev/tty` is its own), the screen of a console, or
 /// the keyboard: `pts` (and everything below it), `console`, `uinput`,
-/// `input`, and `tty`, `vcs`, `vcsa` and `vcsu` with a number.
-const TERMINAL_DEVICES: [&str; 4] = ["pts", "console", "uinput", "input"];
+/// `input`, `char` (where systemd links every character device by its
+/// numbers, `/dev/char/136:3` for `/dev/pts/3`), and `tty`, `vcs`, `vcsa`
+/// and `vcsu` with a number.
+const TERMINAL_DEVICES: [&str; 5] = ["pts", "console", "uinput", "input", "char"];
 const NUMBERED_DEVICES: [&str; 4] = ["tty", "vcs", "vcsa", "vcsu"];
 
 /// The files of a process under `/proc/<pid>` that are its open files (its
@@ -111,6 +113,11 @@ pub(super) fn drives_a_terminal(program: &str, arguments: &[String]) -> bool {
         "strace" | "ltrace" => {
             short_with('p') || arguments.iter().any(|word| word.starts_with("--attach"))
         }
+        // `ps e`, `ps eww`, `ps auxe`: the environment of every process it
+        // lists, in the letters without a dash that come first.
+        "ps" => arguments.first().is_some_and(|letters| {
+            letters.contains('e') && letters.bytes().all(|byte| byte.is_ascii_alphabetic())
+        }),
         _ => false,
     }
 }
@@ -171,9 +178,19 @@ pub(super) fn components_reach(components: &[&str]) -> bool {
         let below = &components[at + 1..];
         match below {
             [device, ..] if is_named("dev", components[at]) => is_terminal_device(device),
-            [process, file, ..] if is_named("proc", components[at]) => {
-                !matches!(*process, "self" | "thread-self" | "$$" | "${$}")
-                    && PROCESS_FILES.iter().any(|name| is_named(name, file))
+            [process, file, rest @ ..] if is_named("proc", components[at]) => {
+                if matches!(*process, "self" | "thread-self" | "$$" | "${$}") {
+                    // The root of one's own process is the root: what
+                    // stands behind it is a path of its own
+                    // (`/proc/self/root/proc/1234/environ`).
+                    is_named("root", file) && {
+                        let mut onward = vec![""];
+                        onward.extend_from_slice(rest);
+                        components_reach(&onward)
+                    }
+                } else {
+                    PROCESS_FILES.iter().any(|name| is_named(name, file))
+                }
             }
             _ => false,
         }
@@ -188,8 +205,15 @@ pub(super) fn plain_components(path: &str) -> Vec<&str> {
     let mut components: Vec<&str> = Vec::new();
     for (index, component) in path.split('/').enumerate() {
         match component {
+            // `..` takes the part before it away, but never the root, or
+            // what stands for it in a word (`/../dev/pts/3` is
+            // `/dev/pts/3`; finding J14 of the review of 24 December 2026).
             ".." => {
-                components.pop();
+                let at_root = components.len() == 1
+                    && (components[0].is_empty() || components[0].ends_with(['=', ':', ',']));
+                if !at_root {
+                    components.pop();
+                }
             }
             "." => {}
             "" if index > 0 => {}

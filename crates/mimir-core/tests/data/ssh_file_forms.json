@@ -397,7 +397,15 @@
     "watch -n1 tmux capture-pane -p",
     "cd /dev && echo x > pts/3",
     "cd /proc/1234 && cat environ",
-    "(cd /proc/1234; cat fd/0)"
+    "(cd /proc/1234; cat fd/0)",
+    "cat /../dev/pts/3",
+    "cat /../proc/1234/environ",
+    "cat /proc/self/root/proc/1234/environ",
+    "cat /proc/self/root/dev/pts/3",
+    "cat /dev/char/136:3",
+    "ps eww",
+    "ps auxe",
+    "dd if=x of=/../dev/pts/1"
   ],
   "not_other_terminal": [
     "ls /dev",
@@ -418,7 +426,13 @@
     "stty -a",
     "grep tmux README.md",
     "man screen",
-    "echo write wall"
+    "echo write wall",
+    "ps aux",
+    "ps -ef",
+    "ps -eo pid,comm",
+    "cat /proc/self/root/etc/hostname",
+    "ps -C node",
+    "ls x/../dev/pts"
   ],
   "own_wildcard": [
     "ls ~/.config/*-dev",

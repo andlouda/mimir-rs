@@ -362,7 +362,7 @@ pub fn judge_at(command: &str, own: &[Vec<String>], place: &Place) -> Judgment {
     }
     own_directory::judge_readings(command, place, &mut found);
     hook_files::judge_readings(command, place, &mut found);
-    if built::builds_a_path(command) {
+    if built::builds_a_path(&at_home) {
         found.dangers.push(Danger::Pattern(Pattern::VariableInPath));
     }
     if dot_globs::lets_globs_take_dots(command) {

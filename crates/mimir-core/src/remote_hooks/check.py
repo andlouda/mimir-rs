@@ -237,7 +237,8 @@ def cc(p):
     r = []
     for j, x in enumerate(p.split("/")):
         if x == "..":
-            r[-1:] = []
+            if not (len(r) == 1 and re.search(r"(?:\A|[=:,])\Z", r[0])):
+                r[-1:] = []
         elif not (x == "." or (x == "" and j > 0)):
             r.append(x)
     return r
