@@ -271,13 +271,21 @@ const HOOKED_SHELL: &str = r#"MIMIR_PANE_MARK=$1; MIMIR_HOOK_SOCKET=$2; export M
 /// `python3`, each looked for in the places of the system first, then on
 /// the search path. One line, `perl <path>` or `python3 <path>`, or
 /// nothing.
-const HOOK_SENDER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MIO::Socket::UNIX -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import socket; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; exit 0"#;
+const HOOK_SENDER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MIO::Socket::UNIX -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import signal, socket, sys; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; exit 0"#;
 /// Which checker the host has for the checking hook ("Hooks prüfen
 /// (PreToolUse)"): `perl` with `IO::Socket::UNIX` and `JSON::PP`, else
 /// `python3` with `json` and the built-in `_signal` (the checker arms its
 /// alarm with it before anything else), looked for as the sender is. One line, `perl
 /// <path>` or `python3 <path>`, or nothing.
-const HOOK_CHECKER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MIO::Socket::UNIX -MJSON::PP -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import _signal, json, socket; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; exit 0"#;
+///
+/// The probe loads every module the checker loads (finding L15 of the third
+/// review of the judge, 24 December 2026: it asked for three of python's
+/// ten, and a python without `pwd` or `select` made every checked call
+/// `ask checker_failed` under a page that said "checking on"). The same
+/// holds for the sender above and for the reader of the record, whose
+/// modules are among the checker's. `ssh_probe_tests.rs` holds the probes
+/// to the scripts.
+const HOOK_CHECKER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MErrno -MIO::Socket::UNIX -MJSON::PP -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import _signal, errno, json, os, pwd, re, select, signal, socket, sys; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; exit 0"#;
 /// Whether the deadline of the shell around the checking hook
 /// (`crate::guard::CHECK_SHELL`) works on the host: the same `timeout` at
 /// the same two places, never from `PATH`, run as the shell runs it with
@@ -4209,6 +4217,10 @@ pub(crate) fn quoted(word: &str) -> Result<String, HostError> {
     }
     Ok(format!("'{}'", word.replace('\'', r"'\''")))
 }
+
+#[cfg(test)]
+#[path = "ssh_probe_tests.rs"]
+mod probe_tests;
 
 #[cfg(test)]
 mod tests {
