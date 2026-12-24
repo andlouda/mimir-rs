@@ -26,7 +26,7 @@ pub const FORM: u32 = 1;
 pub enum Task {
     /// Say [`FORM`].
     Form,
-    Install(Order),
+    Install(Box<Order>),
     Verify,
     RollBack {
         force: bool,
@@ -80,12 +80,12 @@ pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Task, String> {
             let [Some(mimir), Some(hook), Some(entry), Some(icon), Some(about)] = sources else {
                 return Err(verb);
             };
-            Ok(Task::Install(Order {
+            Ok(Task::Install(Box::new(Order {
                 commit: commit.ok_or_else(|| verb.clone())?,
                 at: now(),
                 sources: [mimir, hook, entry, icon, about],
                 force,
-            }))
+            })))
         }
         _ => Err(format!("install-files {verb}")),
     }
