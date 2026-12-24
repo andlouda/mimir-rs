@@ -57,23 +57,22 @@ async fn text_that_comes_while_the_host_is_asked_keeps_the_line_out() {
     let home = tempfile::tempdir().unwrap();
     a_session(home.path());
     let host = Scripted::at(home.path());
-    *host.read_takes.lock().unwrap() = Duration::from_millis(1500);
     let core = core_on(&host);
     let pane = open_pane_with(&core, "cat").await;
+    // No clock: the reading of the session file says when it has begun
+    // and goes on at the test's word.
+    let (reading, go_on) = host.hold_next_read();
 
-    let resuming = core.send(Request::TypeResume {
-        pane,
-        project: PROJECT.to_owned(),
-        session: ID.to_owned(),
-    });
+    let asked = core.send(resuming(pane, PROJECT, ID, Some(&line_of(ID))));
     // The request waits for the host; the user starts to type.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    timeout(PATIENCE, reading).await.expect("the host is asked").unwrap();
     let typed_meanwhile = Request::Input {
         pane,
         bytes: b"rm -rf ".to_vec(),
     };
     assert_eq!(core.request(typed_meanwhile).await, Response::Done);
-    let answer = timeout(PATIENCE, resuming).await.expect("an answer");
+    go_on.send(()).unwrap();
+    let answer = timeout(PATIENCE, asked).await.expect("an answer");
 
     assert_eq!(code_of(&answer), Some(ErrorCode::Invalid), "{answer:?}");
     tokio::time::sleep(Duration::from_millis(300)).await;

@@ -2257,8 +2257,8 @@ impl State {
                 self.lift_isolated_mark(profile, project, session, stamp, reply);
                 return;
             }
-            Request::TypeResume { pane, project, session } => {
-                self.type_resume(pane, project, session, stamp, reply);
+            Request::TypeResume { pane, project, session, expected } => {
+                self.type_resume(pane, (project, session), expected, stamp, reply);
                 return;
             }
             Request::HostConnected { profile } => {

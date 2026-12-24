@@ -93,9 +93,26 @@ fn the_two_requests_on_the_wire() {
             pane: PaneId(7),
             project: PROJECT.to_owned(),
             session: SESSION.to_owned(),
+            expected: None,
         },
         &format!(r#"{{"type":"type_resume","pane":7,"project":"{PROJECT}","session":"{SESSION}"}}"#),
     );
+    // With the line the asker was shown: it is compared, never run.
+    let shown = Request::TypeResume {
+        pane: PaneId(7),
+        project: PROJECT.to_owned(),
+        session: SESSION.to_owned(),
+        expected: Some(Said::new(format!("cd '/home/u/proj' && claude --resume {SESSION}"))),
+    };
+    pinned(
+        &shown,
+        &format!(
+            r#"{{"type":"type_resume","pane":7,"project":"{PROJECT}","session":"{SESSION}","expected":"cd '/home/u/proj' && claude --resume {SESSION}"}}"#
+        ),
+    );
+    // Printing the request shows how long the line is, not what it says:
+    // it holds a directory out of a session file.
+    assert!(!format!("{shown:?}").contains("/home/u/proj"));
     // Nobody hands the core a directory or a command: it reads and builds
     // both itself.
     refused::<Request>(&format!(
@@ -118,6 +135,7 @@ fn typing_the_command_names_its_pane_and_the_list_names_none() {
         pane: PaneId(7),
         project: PROJECT.to_owned(),
         session: SESSION.to_owned(),
+        expected: None,
     };
     assert_eq!(typing.pane(), Some(PaneId(7)));
     assert_eq!(Request::AgentSessions { profile: None }.pane(), None);

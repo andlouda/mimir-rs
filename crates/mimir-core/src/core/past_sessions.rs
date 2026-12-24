@@ -12,7 +12,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mimir_proto::{ErrorCode, PaneId, PastSession, Request, Response};
+use mimir_proto::{ErrorCode, PaneId, PastSession, Request, Response, Said};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
@@ -44,6 +44,16 @@ const TOO_LATE: &str = "the host did not answer in time: nothing was typed";
 /// for a session that is not there, one that ran isolated, one of the
 /// circle of an isolated pane and every session while the vault is locked.
 const NOT_FOR_A_CLIENT: &str = "there is no such session for a client to resume on this host";
+
+/// What a client is told that asks for a line without saying which line
+/// its user was shown: the user's yes is a yes to a line, and without it
+/// there is none (finding R3-M1 of the review of 25 December 2026).
+const NO_LINE_SHOWN: &str = "the line that was shown has to be named: nothing was typed";
+/// What is said where the line the core builds from the session file as
+/// it is now is not the line the asker was shown. Fixed words: neither
+/// line is in them.
+const LINE_DIFFERS: &str =
+    "the session names another directory than the line that was shown: nothing was typed";
 
 /// The host whose sessions are asked for.
 enum Asked {
@@ -236,11 +246,17 @@ impl State {
     /// And for a client only a session it is told of is resumed: none
     /// that ran isolated, none of the circle of an isolated pane, and none
     /// at all while the record of the isolated panes cannot be read.
+    ///
+    /// The line is bound to what was shown (finding R3-M1): the asker
+    /// names the line it showed (`expected`), the core builds its own from
+    /// the session file as it is now, and sends it only if the two are the
+    /// same, byte for byte. A client has to name one; the window leaves it
+    /// out only where it showed none and asked the user about that.
     pub(super) fn type_resume(
         &self,
         pane: PaneId,
-        project: String,
-        session: String,
+        (project, session): (String, String),
+        expected: Option<Said>,
         stamp: Stamp,
         reply: oneshot::Sender<Response>,
     ) {
@@ -250,6 +266,10 @@ impl State {
         let asking = self.asking(profile, stamp.is_client());
         if !self.panes.contains_key(&pane) || kept_from_asker() {
             let _ = reply.send(unknown(pane));
+            return;
+        }
+        if stamp.is_client() && expected.is_none() {
+            let _ = reply.send(error(ErrorCode::Invalid, NO_LINE_SHOWN));
             return;
         }
         // The line is sent with Enter: only into a pane that has taken no
@@ -282,6 +302,11 @@ impl State {
                         NoLine::Never(why) => error(ErrorCode::Invalid, why),
                         NoLine::NotYet(why) => error(ErrorCode::Unavailable, why),
                     })?;
+                // The yes was a yes to the line that was shown, and to no
+                // other one.
+                if expected.is_some_and(|shown| shown.as_str() != line) {
+                    return Err(error(ErrorCode::Invalid, LINE_DIFFERS));
+                }
                 waits(host.as_ref(), root).await?;
                 Ok(line)
             };

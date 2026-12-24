@@ -14,8 +14,9 @@ use mimir_core::host::{
 };
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 use mimir_proto::{
-    ErrorCode, PaneId, PastSession, ReadScope, Request, Response, MAX_PAST_PROMPT_CHARS,
+    ErrorCode, PaneId, PastSession, ReadScope, Request, Response, Said, MAX_PAST_PROMPT_CHARS,
 };
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 /// A process of the test that ends by itself if the test does not end it.
@@ -42,6 +43,9 @@ struct Scripted {
     shell_next: Mutex<VecDeque<Option<bool>>>,
     /// How long reading the end of a file takes.
     read_takes: Mutex<Duration>,
+    /// The next reading of the end of a file says that it has begun and
+    /// waits for the test's word ([`Scripted::hold_next_read`]).
+    read_held: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
 }
 
 impl Scripted {
@@ -58,7 +62,19 @@ impl Scripted {
             processes: Mutex::new("40 1 -bash\n".to_owned()),
             shell_next: Mutex::new(VecDeque::new()),
             read_takes: Mutex::new(Duration::ZERO),
+            read_held: Mutex::new(None),
         })
+    }
+
+    /// Holds the next reading of the end of a file: the first of the two
+    /// ends tells when that reading has begun, the second lets it go on.
+    /// A test that has something happen "while the host is asked" waits
+    /// for the one and then gives the other; nothing depends on a clock.
+    fn hold_next_read(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (begun, has_begun) = oneshot::channel();
+        let (go_on, may_go_on) = oneshot::channel();
+        *self.read_held.lock().unwrap() = Some((begun, may_go_on));
+        (has_begun, go_on)
     }
 
     fn shell_says(&self, waits: Result<Option<bool>, ()>) {
@@ -138,6 +154,11 @@ impl Host for Scripted {
         Box::pin(async move {
             let takes = *self.read_takes.lock().unwrap();
             tokio::time::sleep(takes).await;
+            let held = self.read_held.lock().unwrap().take();
+            if let Some((begun, may_go_on)) = held {
+                let _ = begun.send(());
+                let _ = may_go_on.await;
+            }
             self.machine.read_file_end(file, most).await
         })
     }
@@ -248,15 +269,28 @@ async fn screen_shows(core: &Core, pane: PaneId, text: &str) -> String {
         .unwrap_or_else(|_| panic!("the screen never showed {text:?}"))
 }
 
+/// The user's request for a row that showed no line.
 async fn type_resume(core: &Core, pane: PaneId, project: &str, session: &str) -> Response {
-    let asked = Request::TypeResume {
+    timeout(PATIENCE, core.request(resuming(pane, project, session, None)))
+        .await
+        .expect("an answer")
+}
+
+/// The request to type the line that resumes a session, with the line the
+/// asker was shown.
+fn resuming(pane: PaneId, project: &str, session: &str, shown: Option<&str>) -> Request {
+    Request::TypeResume {
         pane,
         project: project.to_owned(),
         session: session.to_owned(),
-    };
-    timeout(PATIENCE, core.request(asked))
-        .await
-        .expect("an answer")
+        expected: shown.map(|line| Said::new(line.to_owned())),
+    }
+}
+
+/// The line that resumes a session in `/home/u/proj`, as the core shows
+/// and sends it.
+fn line_of(session: &str) -> String {
+    format!("cd '/home/u/proj' && claude --resume {session}")
 }
 
 fn code_of(response: &Response) -> Option<ErrorCode> {

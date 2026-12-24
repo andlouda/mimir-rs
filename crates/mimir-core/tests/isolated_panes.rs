@@ -204,12 +204,9 @@ async fn a_client_resumes_no_session_that_ran_isolated_and_any_other() {
     // A second pane, with a shell and nothing else, for the client.
     *host.processes.lock().unwrap() = "40 1 -bash\n".to_owned();
     look_at_the_agents(&core).await;
+    // Each time with the line its user would have been shown.
     let for_client = |session: &str| {
-        core.send_for_client(Request::TypeResume {
-            pane,
-            project: PROJECT.to_owned(),
-            session: session.to_owned(),
-        })
+        core.send_for_client(resuming(pane, PROJECT, session, Some(&line_of(session))))
     };
 
     let marked = timeout(PATIENCE, for_client(ID)).await.expect("an answer");
@@ -290,11 +287,7 @@ async fn with_the_vault_locked_a_client_is_told_nothing_and_resumes_nothing() {
     assert!(ids.is_empty() && unknown, "{ids:?}");
     assert!(more > 0);
     let resumed = core
-        .send_for_client(Request::TypeResume {
-            pane,
-            project: PROJECT.to_owned(),
-            session: OLDER.to_owned(),
-        })
+        .send_for_client(resuming(pane, PROJECT, OLDER, Some(&line_of(OLDER))))
         .await;
     assert_eq!(code_of(&resumed), Some(ErrorCode::Invalid), "{resumed:?}");
     // The user's page works, shows no mark and says that it cannot tell;
@@ -367,11 +360,7 @@ async fn for_a_client_nothing_is_typed_into_an_isolated_pane() {
     let state = tempfile::tempdir().unwrap();
     let core = core_with_vault(&host, state.path()).await;
     let pane = open_pane(&core).await;
-    let asked = || Request::TypeResume {
-        pane,
-        project: PROJECT.to_owned(),
-        session: ID.to_owned(),
-    };
+    let asked = || resuming(pane, PROJECT, ID, Some(&line_of(ID)));
     isolate(&core, pane, true).await;
 
     // The same answer as for a pane that is not there.
@@ -401,20 +390,19 @@ async fn a_pane_isolated_while_the_host_is_asked_gets_no_line_from_a_client() {
         100,
     );
     let host = Scripted::at(home.path());
-    *host.read_takes.lock().unwrap() = Duration::from_millis(1500);
     let state = tempfile::tempdir().unwrap();
     let core = core_with_vault(&host, state.path()).await;
     let pane = open_pane(&core).await;
+    // No clock: the reading of the session file says when it has begun
+    // and goes on at the test's word.
+    let (reading, go_on) = host.hold_next_read();
 
-    let typing = core.send_for_client(Request::TypeResume {
-        pane,
-        project: PROJECT.to_owned(),
-        session: ID.to_owned(),
-    });
+    let typing = core.send_for_client(resuming(pane, PROJECT, ID, Some(&line_of(ID))));
     // The request is in the core and waits for the host; now the user
     // isolates the pane.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    timeout(PATIENCE, reading).await.expect("the host is asked").unwrap();
     isolate(&core, pane, true).await;
+    go_on.send(()).unwrap();
     let answer = timeout(PATIENCE, typing).await.expect("an answer");
 
     assert_eq!(code_of(&answer), Some(ErrorCode::UnknownPane), "{answer:?}");
