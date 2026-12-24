@@ -72,6 +72,7 @@ use crate::hooks::{self, HookEventName};
 use crate::pane_mark::PaneMark;
 
 mod entry;
+pub mod mark;
 
 pub use entry::{CheckParts, SeenChecks, WantedCheck};
 
@@ -385,10 +386,14 @@ pub fn check_command(checker: &HookSender, agents: HostAgents, directory: &str) 
 }
 
 /// Whether a handler is Mimir's checking hook on a host, whatever checker
-/// and kind of agents it names, also in its forms before the shell around
-/// it, before its deadline and before its clean environment
+/// and kind of agents it names and whichever build wrote it: by its mark
+/// ([`mark::kind_of`], finding M3 of the audit of 25 December 2026), and as
+/// before by the texts this build knows
 /// ([`crate::guard::former_check_prefixes`]).
 pub fn is_mimirs_check(handler: &Value) -> bool {
+    if mark::is_of(handler, mark::Kind::Check) {
+        return true;
+    }
     let starts: Vec<String> = [check_prefix(), old_check_prefix()]
         .into_iter()
         .chain(crate::guard::former_check_prefixes(&check_name()))
@@ -561,9 +566,11 @@ pub fn record_command(reader: &HookSender, level: RecordLevel) -> Option<String>
 }
 
 /// Whether a handler is this instance's recording hook on a host, whatever
-/// reader and level it names, also in its form of before.
+/// reader and level it names and whichever build wrote it ([`mark`]).
 pub fn is_mimirs_record(handler: &Value) -> bool {
-    begins_with(handler, &record_prefix()) || begins_with(handler, &previous_record_prefix())
+    mark::is_of(handler, mark::Kind::Record)
+        || begins_with(handler, &record_prefix())
+        || begins_with(handler, &previous_record_prefix())
 }
 
 /// The level of Mimir's recording hook in the hooks of a host: the level
@@ -709,10 +716,13 @@ pub fn recommended_entries() -> Vec<(&'static str, Option<&'static str>)> {
     entries
 }
 
-/// Whether a handler is one of this instance's reporting hooks on a host:
-/// a command that starts with [`command_prefix`], or as it did before.
+/// Whether a handler is one of this instance's reporting hooks on a host,
+/// whichever build wrote it: a command with Mimir's mark ([`mark`]), or one
+/// that starts with [`command_prefix`] or as it did before.
 pub fn is_mimirs(handler: &Value) -> bool {
-    begins_with(handler, &command_prefix()) || begins_with(handler, &previous_command_prefix())
+    mark::is_of(handler, mark::Kind::Report)
+        || begins_with(handler, &command_prefix())
+        || begins_with(handler, &previous_command_prefix())
 }
 
 /// Whether a group has exactly this matcher; `None` is a group for
