@@ -698,6 +698,8 @@ const ALL: &[Trigger] = &[
     entry("event:SidebarEvent.PaneChosen", FOCUS),
     entry("event:SidebarEvent.InboxRequested", tools(&["show_inbox"])),
     entry("event:SidebarEvent.OverviewRequested", OVERVIEWS),
+    // The entry of the sessions in the foot opens their page.
+    entry("event:SidebarEvent.SessionsRequested", SHOW_PAGE),
     entry("event:SidebarEvent.SettingsRequested", SHOW_PAGE),
     entry("event:SidebarEvent.AiRequested", RIGHTS),
     entry("event:SidebarEvent.HooksRequested", HOOKS),
@@ -833,6 +835,14 @@ const ALL: &[Trigger] = &[
     entry("sessions_page::PageUp", HAND),
     entry("sessions_page::PageDown", HAND),
     entry("event:SessionsPageEvent.Closed", LEAVE_PAGE),
+    // A session that runs leads to its pane.
+    entry("event:SessionsPageEvent.PaneRequested", FOCUS),
+    // Only the user lifts the mark of a session that ran isolated: no
+    // client ends what keeps a session from clients.
+    entry(
+        "event:SessionsPageEvent.LiftRequested",
+        Parity::Exception(Reason::Isolation),
+    ),
     entry(
         "event:SessionsPageEvent.ListRequested",
         tools(&["list_agent_sessions"]),
@@ -1206,6 +1216,7 @@ pub fn sidebar_event(event: &SidebarEvent) -> &'static str {
         SidebarEvent::PaneChosen(_) => on_list!("event:SidebarEvent.PaneChosen"),
         SidebarEvent::InboxRequested => on_list!("event:SidebarEvent.InboxRequested"),
         SidebarEvent::OverviewRequested => on_list!("event:SidebarEvent.OverviewRequested"),
+        SidebarEvent::SessionsRequested => on_list!("event:SidebarEvent.SessionsRequested"),
         SidebarEvent::SettingsRequested => on_list!("event:SidebarEvent.SettingsRequested"),
         SidebarEvent::AiRequested => on_list!("event:SidebarEvent.AiRequested"),
         SidebarEvent::HooksRequested => on_list!("event:SidebarEvent.HooksRequested"),
@@ -1327,6 +1338,10 @@ pub fn sessions_page_event(event: &SessionsPageEvent) -> &'static str {
         }
         SessionsPageEvent::ResumeRequested { .. } => {
             on_list!("event:SessionsPageEvent.ResumeRequested")
+        }
+        SessionsPageEvent::PaneRequested(_) => on_list!("event:SessionsPageEvent.PaneRequested"),
+        SessionsPageEvent::LiftRequested { .. } => {
+            on_list!("event:SessionsPageEvent.LiftRequested")
         }
     }
 }

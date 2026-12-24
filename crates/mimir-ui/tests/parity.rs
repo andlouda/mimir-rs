@@ -954,3 +954,30 @@ fn the_page_of_earlier_sessions_has_its_tools() {
         );
     }
 }
+
+// Fails if the entries for the page of sessions in general in `ALL` of
+// `src/triggers.rs` go or change: the entry in the foot opens the page as
+// `show_page` does, a session that runs leads to its pane as `focus_pane`
+// does, and lifting the mark of a session that ran isolated is the user's
+// alone (`Reason::Isolation`), with no tool beside it.
+#[test]
+fn the_sessions_in_the_foot_and_the_mark_have_their_entries() {
+    let parity = |id: &str| &triggers::by_id(id).expect("on the list").parity;
+    let names = |id: &str| match parity(id) {
+        Parity::Tools(tools) => tools.to_vec(),
+        other => panic!("{id}: {other:?}"),
+    };
+    let foot = triggers::sidebar_event(&SidebarEvent::SessionsRequested);
+    assert_eq!(names(foot), ["show_page"]);
+    let pane = triggers::sessions_page_event(&SessionsPageEvent::PaneRequested(PaneId(3)));
+    assert_eq!(names(pane), ["focus_pane"]);
+    let lift = triggers::sessions_page_event(&SessionsPageEvent::LiftRequested {
+        profile: None,
+        project: "-home-u-proj".to_owned(),
+        session: "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e".to_owned(),
+    });
+    assert!(matches!(
+        parity(lift),
+        Parity::Exception(Reason::Isolation)
+    ));
+}
