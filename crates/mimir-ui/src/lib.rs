@@ -30,6 +30,7 @@ pub mod refusal;
 pub mod session_list;
 pub mod settings_entries;
 pub mod settings_page;
+pub mod shell_diff;
 pub mod shortcuts;
 pub mod sidebar;
 pub mod split;

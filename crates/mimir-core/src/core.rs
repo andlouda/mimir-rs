@@ -2319,6 +2319,8 @@ impl State {
                 };
                 let back = self.back.clone();
                 let seals = self.profiles.seals().clone();
+                // Where the text of the file is kept for the next question.
+                let texts = self.sources.named(None).ok();
                 tokio::spawn(async move {
                     let (profile, shown) = (question.profile.clone(), question.shown.clone());
                     // Where the question was about the file with the shell
@@ -2330,7 +2332,12 @@ impl State {
                     let written = tokio::task::spawn_blocking(move || {
                         log.record_way(crate::hook_server::now_ms(), &profile, &shown)?;
                         if let Some(Some(seen)) = own_shell {
-                            seen.seal(&seals, &profile);
+                            // The text the yes was said to is kept beside
+                            // its seal: the next question about this file
+                            // shows what changed since.
+                            if let (true, Some(texts)) = (seen.seal(&seals, &profile), &texts) {
+                                seen.keep_text(&**texts, &profile);
+                            }
                         }
                         Ok::<(), crate::audit::AuditError>(())
                     });
@@ -2446,8 +2453,10 @@ impl State {
                         // The file with the shell settings the user named.
                         if let Some(now) = &used {
                             let seals = profiles.seals();
-                            crate::own_shell::after_save(
+                            let texts = sources.named(None).ok();
+                            crate::own_shell::after_save_keeping(
                                 seals,
+                                texts.as_deref(),
                                 home.as_deref(),
                                 before.as_ref(),
                                 now,
@@ -2504,6 +2513,9 @@ impl State {
                     if matches!(deleted, Response::Done) {
                         last_ways.forget(&id);
                         profiles.seals().dropped(crate::own_shell::KIND, &id);
+                        if let Ok(texts) = sources.named(None) {
+                            crate::own_shell::forget_text(&*texts, &id);
+                        }
                         for source in named.into_iter().flatten() {
                             crate::hop_secrets::forget_all(&*source, &id);
                         }
@@ -4882,6 +4894,8 @@ impl State {
         let asked_client = client.clone();
         let last_ways = self.last_ways.clone();
         let home = self.options.home.clone();
+        // Where the text of a file with shell settings is kept.
+        let texts = self.sources.named(None).ok();
         tokio::spawn(async move {
             let wanted = session.clone();
             let read = tokio::task::spawn_blocking(move || {
@@ -4907,8 +4921,15 @@ impl State {
                     own_shell: crate::own_shell::file_of(profile.profile(), home.as_deref())
                         .filter(|_| way != Way::Test)
                         .map(|file| {
-                            let seen = crate::own_shell::Seen::of(file);
-                            let asks = seen.asks(profiles.seals(), &profile.profile().id);
+                            let mut seen = crate::own_shell::Seen::of(file);
+                            let id = &profile.profile().id;
+                            let asks = seen.asks(profiles.seals(), id);
+                            // A changed file is asked about with what
+                            // changed in it.
+                            let changed = mimir_proto::ProfileRestriction::ShellSettingsChanged;
+                            if let (Some(texts), true) = (&texts, asks == Some(changed)) {
+                                seen.compare(profiles.seals(), &**texts, id);
+                            }
                             (seen, asks)
                         }),
                 };
@@ -5086,6 +5107,10 @@ impl State {
                     jumps: last.jumps,
                 }
             }),
+            shell_diff: own_shell
+                .as_ref()
+                .filter(|_| asks_about_shell)
+                .and_then(|seen| seen.difference().cloned()),
             shell_settings: own_shell
                 .filter(|_| asks_about_shell)
                 .map(|seen| seen.path()),

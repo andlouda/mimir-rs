@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 use crate::RecordLevel;
 
 mod hops;
+mod shell_diff;
 
 pub use hops::{as_chain, HopAt, HopPart, SshJump, MAX_JUMPS, MAX_JUMP_SLOT};
+pub use shell_diff::{ShellDiff, ShellDiffKind, ShellDiffLine};
 
 /// The port of SSH.
 pub const SSH_PORT: u16 = 22;
@@ -680,6 +682,12 @@ pub struct UnconfirmedWay {
     /// question is about it: its lines would run on the host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell_settings: Option<String>,
+    /// What changed in that file since the user last said yes to it, where
+    /// the question is about a changed file and the vault kept the text of
+    /// then: the lines that went and came, bounded. `None` where there is
+    /// no earlier text to compare with. Data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_diff: Option<ShellDiff>,
 }
 
 impl UnconfirmedWay {

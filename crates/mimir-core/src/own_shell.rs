@@ -26,10 +26,11 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use mimir_proto::ssh::{ShellSettingsProblem, SshProfile, SshShell};
+use mimir_proto::ssh::{ShellDiff, ShellSettingsProblem, SshProfile, SshShell};
 use mimir_proto::ProfileRestriction;
 
 use crate::seal::{Reading, Seals};
+use crate::secrets::{Secret, SecretId, SecretSource};
 use crate::ssh::MAX_SHELL_SETTINGS;
 
 /// The kind of the seal over such a file, by the id of the profile.
@@ -120,13 +121,85 @@ pub(crate) struct Seen {
     /// `None` where it did not read: then nothing is sent, also if it reads
     /// a moment later.
     digest: Option<String>,
+    /// What changed since the user last said yes to the file, where that
+    /// was looked up ([`Seen::compare`]) and the text of then is kept.
+    difference: Option<ShellDiff>,
+}
+
+/// The name under which the vault keeps the text of the file of a profile
+/// as the user last said yes to it. `None` if this cannot be the id of a
+/// profile.
+fn kept_name(profile: &str) -> Option<SecretId> {
+    SecretId::new(&format!("shell-settings/{profile}"))
+}
+
+/// Forgets the kept text of a profile: its file is another one now, or the
+/// profile is gone. What cannot be deleted proves nothing later: a kept
+/// text counts only with the seal of its digest.
+pub(crate) fn forget_text(kept: &dyn SecretSource, profile: &str) {
+    if let Some(name) = kept_name(profile) {
+        let _ = kept.delete(&name);
+    }
 }
 
 impl Seen {
     /// Looks at the file. Blocking.
     pub(crate) fn of(file: PathBuf) -> Self {
         let digest = text_of(&file).ok().as_deref().map(digest_of);
-        Self { file, digest }
+        Self {
+            file,
+            digest,
+            difference: None,
+        }
+    }
+
+    /// What changed since the last yes, for the question ([`Seen::compare`]
+    /// looked it up).
+    pub(crate) fn difference(&self) -> Option<&ShellDiff> {
+        self.difference.as_ref()
+    }
+
+    /// Looks up what changed in the file since the user last said yes to
+    /// it, for a question about a changed file (decision of the owner of 24
+    /// December 2026). The text of then is the one the vault keeps
+    /// ([`Seen::keep_text`]), and it counts only if it is the text whose
+    /// digest stands under the seal: a text somebody else put there, or an
+    /// older one, shows nothing. Nothing either where the file does not
+    /// read as it was looked at. Blocking.
+    pub(crate) fn compare(&mut self, seals: &Seals, kept: &dyn SecretSource, profile: &str) {
+        self.difference = (|| {
+            let Reading::Open(opened) = seals.reading() else {
+                return None;
+            };
+            let sealed = opened.kept_of(KIND, profile)?;
+            let sealed = sealed.get("digest")?.as_str()?.to_owned();
+            let then = kept.get(&kept_name(profile)?).ok()??;
+            let then = std::str::from_utf8(then.expose()).ok()?.to_owned();
+            if digest_of(&then) != sealed {
+                return None;
+            }
+            let now = text_of(&self.file).ok()?;
+            if self.digest.as_deref() != Some(digest_of(&now).as_str()) {
+                return None;
+            }
+            Some(ShellDiff::between(&then, &now))
+        })();
+    }
+
+    /// Keeps the text of the file as the user said yes to it, beside the
+    /// seal of its digest, so that the next question about a changed file
+    /// can show what changed. Only the text that was looked at: a file that
+    /// changed since is not kept (and its digest is not the sealed one).
+    /// Where the vault does not take it, the next question shows no
+    /// difference and still asks. `true` if it is kept. Blocking.
+    pub(crate) fn keep_text(&self, kept: &dyn SecretSource, profile: &str) -> bool {
+        let (Some(name), Ok(text)) = (kept_name(profile), text_of(&self.file)) else {
+            return false;
+        };
+        if self.digest.as_deref() != Some(digest_of(&text).as_str()) {
+            return false;
+        }
+        kept.put(&name, &Secret::new(text.into_bytes())).is_ok()
     }
 
     /// The path, as the question shows it.
@@ -169,8 +242,23 @@ impl Seen {
 /// The user saved this profile in the window. If they named another file
 /// than `before`, the file as it is now is what they mean. `now` is the
 /// profile as a use reads it: without its seal it has no file.
+#[cfg(test)]
 pub(crate) fn after_save(
     seals: &Seals,
+    home: Option<&Path>,
+    before: Option<&SshProfile>,
+    now: &SshProfile,
+) {
+    after_save_keeping(seals, None, home, before, now);
+}
+
+/// [`after_save`], with the place that keeps the text of the file the user
+/// meant (the vault), if there is one: the text of the file as it is sealed
+/// now is kept, and that of a file the profile no longer names is
+/// forgotten.
+pub(crate) fn after_save_keeping(
+    seals: &Seals,
+    kept: Option<&dyn SecretSource>,
     home: Option<&Path>,
     before: Option<&SshProfile>,
     now: &SshProfile,
@@ -179,16 +267,19 @@ pub(crate) fn after_save(
     if before.and_then(|before| file_of(before, home)) == file {
         return;
     }
-    match file {
-        Some(file) => {
-            let seen = Seen::of(file);
-            // One that does not read is asked about once it does.
-            if !seen.seal(seals, &now.id) {
-                seals.unseal(KIND, &now.id);
-            }
+    let sealed = file.is_some_and(|file| {
+        let seen = Seen::of(file);
+        // One that does not read is asked about once it does.
+        let sealed = seen.seal(seals, &now.id);
+        if let (true, Some(kept)) = (sealed, kept) {
+            seen.keep_text(kept, &now.id);
         }
-        None => {
-            seals.unseal(KIND, &now.id);
+        sealed
+    });
+    if !sealed {
+        seals.unseal(KIND, &now.id);
+        if let Some(kept) = kept {
+            forget_text(kept, &now.id);
         }
     }
 }

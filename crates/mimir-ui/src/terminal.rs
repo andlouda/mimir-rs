@@ -1750,6 +1750,7 @@ impl TerminalView {
                         .child(crate::ai_page::as_asked(path)),
                 )
         });
+        let shell_diff = crate::shell_diff::shown(way);
         // The note of the last time, a second witness and no proof: the
         // change that happens once must not look like every other question.
         // The names of the hosts, and what the SSH settings and the login
@@ -1842,7 +1843,7 @@ impl TerminalView {
             );
         }
         let about_shell = shell_settings.is_some();
-        bar = bar.children(shell_settings);
+        bar = bar.children(shell_settings).children(shell_diff);
         if !about_shell {
             bar = bar.child(
                 div()

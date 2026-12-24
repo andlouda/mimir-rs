@@ -4340,6 +4340,7 @@ fn asks_about_its_way(setup: &mut Setup) {
                 known_hosts: KnownHostsCheck::NotChecked,
                 last: None,
                 shell_settings: None,
+                shell_diff: None,
             }),
         },
     });

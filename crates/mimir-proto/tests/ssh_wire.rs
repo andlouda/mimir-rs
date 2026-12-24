@@ -650,6 +650,7 @@ fn an_unconfirmed_way_and_its_answers_have_one_form() {
         known_hosts: KnownHostsCheck::Differs,
         last: None,
         shell_settings: None,
+        shell_diff: None,
     };
     let asked = ConnectFailure::UnconfirmedWay {
         way: Box::new(way.clone()),
