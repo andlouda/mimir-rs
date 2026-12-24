@@ -130,6 +130,37 @@ const NEVER_ASKED: [(&str, &str); 42] = [
     ("UploadToPane", "the files of a host"),
 ];
 
+/// The requests of [`MAY_BE_ASKED`] that read the state of the vault, the
+/// keys, the hooks or the record. A page asks them when it is shown, so
+/// they are allowed for `show_page` and for no other tool: a tool that
+/// made the window read the state of the vault or the list of the keys
+/// would otherwise pass as "a page polled" (finding TH-3 of the review).
+/// That the window asks nothing by itself while the sweep runs is checked
+/// before the first call.
+const STATUS_READS: [&str; 13] = [
+    "Vault",
+    "VaultLocking",
+    "VaultWays",
+    "HardwareKey",
+    "VaultHealth",
+    "SecretSources",
+    "KeyringEntries",
+    "ListKeys",
+    "ListSshKeys",
+    "ListHostHooks",
+    "HostHooksFile",
+    "ListChecks",
+    "RecordStatus",
+];
+
+/// The calls of the sweep the window is expected to refuse, each with the
+/// code and the reason. A refusal that is not listed here fails the sweep:
+/// a call the window refuses sends nothing and proves nothing, so it must
+/// not count as swept unseen (finding TH-3 of the review). Empty when this
+/// was written: the calls are made so that the window can carry each out.
+/// Whoever adds one says why the call cannot be made to pass instead.
+const REFUSED_BY_THE_WINDOW: [(&str, RefusalCode, &str); 0] = [];
+
 /// How a request is called: the name of its variant.
 fn request_name(request: &Request) -> String {
     format!("{request:?}")
@@ -156,8 +187,14 @@ fn carried_out(setup: &mut Setup, tool: Tool) -> Option<Result<Carried, Refusal>
 /// and a profile it knows: none of the requests that reach the core is one
 /// of [`NEVER_ASKED`], and none is a request this test does not know.
 ///
-/// Not blind: the window refuses none of the calls as an unknown pane, and
-/// the tools did reach the core (`read_pane` asked it for the pane).
+/// Not blind: every call is counted by how it ended. It was carried out,
+/// or it waits for a pane the core has yet to announce, or it was refused
+/// and stands in [`REFUSED_BY_THE_WINDOW`] with that code; any other
+/// refusal fails. Each class has its floor or ceiling, and the tools did
+/// reach the core (`read_pane` asked it for the pane). A request that
+/// reads the state of the vault, the keys, the hooks or the record
+/// ([`STATUS_READS`]) is taken from `show_page` alone, and the window is
+/// seen to ask nothing by itself before the first call.
 ///
 /// Fails if the window turns a tool into a request for the vault, a key,
 /// the hooks or a right: for example with
@@ -177,15 +214,36 @@ fn no_tool_the_window_carries_out_asks_the_core_for_what_no_tool_may_reach(
     let names = tool_sweep::Names::for_profile(&build_box().id);
     assert_eq!((names.pane, names.other), (1, 2), "the panes of `open_two`");
     let mut calls = tool_sweep::realistic(&names);
-    // The calls that take the pane away come last: the others need it.
+    // The calls that take the pane away come behind the others, which
+    // need it; the pages come last, so that no page is shown, and asks for
+    // what it shows, while another tool is looked at.
     calls.sort_by_key(|tool| match tool.name() {
         "detach_pane" => 1,
         "close_pane" => 2,
+        "show_page" => 3,
         _ => 0,
     });
 
+    // The control of the status reads: left alone, the window of this
+    // test asks the core for nothing. What is asked during a call is so
+    // asked because of the call.
+    setup.core.requests.borrow_mut().clear();
+    setup.cx.run_until_parked();
+    let by_itself: Vec<String> = setup
+        .core
+        .requests
+        .borrow()
+        .iter()
+        .map(request_name)
+        .collect();
+    assert_eq!(
+        by_itself,
+        Vec::<String>::new(),
+        "the window asks the core by itself; the sweep could not tell that from a tool"
+    );
+
     let mut next_pane = 3;
-    let mut swept = 0;
+    let (mut carried, mut pending, mut refused) = (0, 0, 0);
     let mut asked_at_all = std::collections::BTreeSet::new();
     for tool in calls {
         // The gate answers these itself: the window is never handed them.
@@ -199,12 +257,24 @@ fn no_tool_the_window_carries_out_asks_the_core_for_what_no_tool_may_reach(
 
         let answer = carried_out(&mut setup, tool.clone());
 
-        if let Some(answer) = &answer {
-            assert!(
-                !refused_as_unknown(answer),
-                "{}: the window does not know the pane, so the sweep did not try it",
-                tool.name()
-            );
+        match &answer {
+            // Answered when the core announces the pane (below).
+            None => pending += 1,
+            Some(Ok(_)) => carried += 1,
+            Some(Err(refusal)) => {
+                let expected = REFUSED_BY_THE_WINDOW
+                    .iter()
+                    .any(|(name, code, _)| *name == tool.name() && *code == refusal.code);
+                assert!(
+                    expected,
+                    "{}: the window refused the call ({:?}), so the sweep did not try it; make \
+                     the call one the window carries out, or list it in REFUSED_BY_THE_WINDOW \
+                     with the reason",
+                    tool.name(),
+                    refusal.code
+                );
+                refused += 1;
+            }
         }
         // A pane the window asked for is announced, as the core does, so
         // that the next call finds the window ready; what the window
@@ -239,12 +309,26 @@ fn no_tool_the_window_carries_out_asks_the_core_for_what_no_tool_may_reach(
                  MAY_BE_ASKED or NEVER_ASKED",
                 tool.name()
             );
+            assert!(
+                tool.name() == "show_page" || !STATUS_READS.contains(&name.as_str()),
+                "{} made the window ask the core for {name}: only a page that is shown reads \
+                 the state of the vault, the keys, the hooks or the record",
+                tool.name()
+            );
             asked_at_all.insert(format!("{}: {name}", tool.name()));
         }
-        swept += 1;
     }
 
-    assert!(swept >= 45, "{swept} tools were carried out");
+    // Each class by itself: the sum alone would let refusals or calls
+    // without an answer stand in for calls that were carried out. A call
+    // waits only for a pane it opened; nearly all are carried out at once.
+    // (The numbers are from reading the tools, not from a run: 45 calls at
+    // least, of which a handful open a pane.)
+    let counted = format!("{carried} carried out, {pending} waiting for a pane, {refused} refused");
+    assert!(carried >= 35, "{counted}");
+    assert!(pending <= 8, "{counted}");
+    assert_eq!(refused, REFUSED_BY_THE_WINDOW.len(), "{counted}");
+    assert!(carried + pending + refused >= 45, "{counted}");
     assert!(
         asked_at_all.contains("read_pane: ReadPane"),
         "the tools did not reach the core: {asked_at_all:?}"
@@ -268,4 +352,8 @@ fn a_request_is_allowed_or_barred_and_never_both() {
     assert_eq!(all.len(), listed, "a request stands twice");
     // Every request there was when this was written (24 December 2026).
     assert_eq!(listed, 93);
+    // What only a page may read is among what may be asked at all.
+    for name in STATUS_READS {
+        assert!(MAY_BE_ASKED.contains(&name), "{name}");
+    }
 }
