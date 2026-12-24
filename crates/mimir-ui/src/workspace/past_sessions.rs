@@ -115,14 +115,28 @@ enum Typing {
 pub(super) struct Past {
     /// The page while it stands in the place of the panes.
     pub(super) page: Option<(Entity<SessionsPage>, Subscription)>,
-    /// The session to resume in the next pane that opens on the host of a
-    /// profile, by the id of the profile.
-    pub(super) waiting: HashMap<String, Wanted>,
+    /// The session of the one connect that `Workspace::resume` starts
+    /// right now. It is set right before that call and taken in it
+    /// ([`Past::wish_for_connect`]), in one step of the window: it belongs
+    /// to its own connect and to no other, whoever else opens a pane on the
+    /// same host (finding RS-1 of the review of 24 December 2026). Never
+    /// kept from one step to the next.
+    next: Option<Wanted>,
     /// The panes a command is being typed into, each with the number of
     /// its try: a newer resume for the same pane ends the older one.
     typing: HashMap<PaneId, u64>,
     tries: u64,
     patience: Patience,
+}
+
+impl Past {
+    /// The session the connect that begins now is to resume, if the user
+    /// asked for one with it. Called by `connect_answered` once the
+    /// connect is certain to begin, and by nothing else. A client's
+    /// connect takes none, whatever waits.
+    pub(super) fn wish_for_connect(&mut self, by_client: bool) -> Option<Wanted> {
+        self.next.take().filter(|_| !by_client)
+    }
 }
 
 /// The time of this machine, in milliseconds since the Unix epoch.
@@ -335,15 +349,23 @@ impl Workspace {
                 })
                 .detach();
             }
-            // A host: "Connect" at its profile. The pane that opens for
-            // the profile takes the session (`connect_answered`).
+            // A host: "Connect" at its profile. The connect that begins
+            // here takes the session with it (`connect_answered`), and its
+            // pane alone gets the line.
             Some(id) => {
-                self.past.waiting.insert(id.clone(), wanted);
+                self.past.next = Some(wanted);
                 self.connect(id.clone(), window, cx);
-                // No pane is on its way: the profile is gone.
-                if !self.connecting.contains(&id) {
-                    self.past.waiting.remove(&id);
-                    self.notice = Some(t!("notice.resume_no_pane").into_owned());
+                // Not taken: no connect began for it. Either one for this
+                // profile is on its way already, the user's or a client's,
+                // and its pane is not this wish's; or the profile is gone.
+                // Nothing is opened and nothing is kept.
+                if self.past.next.take().is_some() {
+                    let words = if self.connecting.contains(&id) {
+                        t!("notice.resume_connecting")
+                    } else {
+                        t!("notice.resume_no_pane")
+                    };
+                    self.notice = Some(words.into_owned());
                     cx.notify();
                 }
             }

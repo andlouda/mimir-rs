@@ -4735,6 +4735,8 @@ impl Workspace {
             );
         }
         let by_client = asked.is_some();
+        // An earlier session the user wants resumed with this connect.
+        let resume = self.past.wish_for_connect(by_client);
         let placement = asked
             .as_ref()
             .and_then(|_| self.beside_for_client())
@@ -4778,8 +4780,6 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.awaited = this.awaited.saturating_sub(1);
                 this.connecting.remove(&id);
-                // An earlier session the user wants resumed on this host.
-                let resume = this.past.waiting.remove(&id);
                 if let Some(page) = &page {
                     page.update(cx, |page, cx| page.set_connecting(&id, false, cx));
                 }

@@ -442,9 +442,9 @@ fn on_a_host_resume_connects_as_the_profile_does_and_types_into_that_pane(
     assert!(typings(&mut setup).is_empty());
 }
 
-// Fails if `Workspace::resume` leaves the session waiting for a pane of a
-// profile that is gone (drop the check of `self.connecting`): the next
-// pane of a profile with that id would get the command.
+// Fails if `Workspace::resume` leaves the session standing where no connect
+// took it (drop `self.past.next.take()` after the call of `connect`): the
+// next pane that opens on any host would get the command.
 #[gpui::test]
 fn a_host_whose_profile_is_gone_gets_no_pane_and_the_window_says_so(cx: &mut TestAppContext) {
     let mut setup = with_two_profiles(cx);

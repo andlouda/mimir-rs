@@ -70,6 +70,16 @@ struct FakeCore {
     /// type the command that resumes a session; with none left it has
     /// typed.
     resume_answers: RefCell<std::collections::VecDeque<Response>>,
+    /// Whether the answer to a pane on a host waits until the test gives
+    /// it ([`Self::open_held_host_pane`]): a login that is under way.
+    host_panes_held: Cell<bool>,
+    /// Where the answers to the panes on hosts that wait go, in the order
+    /// they were asked for.
+    held_host_panes: RefCell<Vec<tokio::sync::oneshot::Sender<Response>>>,
+    /// Whether the answer to a request to type the command that resumes a
+    /// session waits until the test gives it ([`Self::answer_held_typing`]).
+    typing_held: Cell<bool>,
+    held_typings: RefCell<Vec<tokio::sync::oneshot::Sender<Response>>>,
     panes_opened: Cell<u64>,
     paste_needs_confirmation: Cell<bool>,
     /// Whether the core takes no input for any pane.
@@ -207,6 +217,22 @@ struct FakeCore {
 }
 
 impl FakeCore {
+    /// Lets the pane on a host that was asked for as number `at` among the
+    /// ones that wait be opened now, and says which pane it became.
+    fn open_held_host_pane(&self, at: usize) -> u64 {
+        let answer = self.held_host_panes.borrow_mut().remove(at);
+        self.panes_opened.set(self.panes_opened.get() + 1);
+        let pane = self.panes_opened.get();
+        let _ = answer.send(Response::PaneOpened { pane: PaneId(pane) });
+        pane
+    }
+
+    /// Answers the oldest request to type that waits.
+    fn answer_held_typing(&self, response: Response) {
+        let answer = self.held_typings.borrow_mut().remove(0);
+        let _ = answer.send(response);
+    }
+
     /// The requests since the last call, without the resizes that every
     /// repaint may add.
     fn vault_status(&self) -> VaultStatus {
@@ -317,6 +343,18 @@ impl CoreClient for FakeCore {
         if matches!(request, Request::OpenSshPane { .. }) && self.host_pane_hangs.get() {
             self.requests.borrow_mut().push(request);
             return Box::pin(std::future::pending());
+        }
+        if matches!(request, Request::OpenSshPane { .. }) && self.host_panes_held.get() {
+            let (answer, answered) = tokio::sync::oneshot::channel();
+            self.held_host_panes.borrow_mut().push(answer);
+            self.requests.borrow_mut().push(request);
+            return Box::pin(async move { answered.await.unwrap_or(Response::Done) });
+        }
+        if matches!(request, Request::TypeResume { .. }) && self.typing_held.get() {
+            let (answer, answered) = tokio::sync::oneshot::channel();
+            self.held_typings.borrow_mut().push(answer);
+            self.requests.borrow_mut().push(request);
+            return Box::pin(async move { answered.await.unwrap_or(Response::Done) });
         }
         if matches!(request, Request::AddVaultKey { .. }) && self.key_hangs.get() {
             self.requests.borrow_mut().push(request);
