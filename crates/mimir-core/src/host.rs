@@ -46,6 +46,8 @@ use crate::spawn;
 use crate::shell_history::before_shell;
 use crate::tmux::{check_session, ServerGate, Tmux, TmuxCommand, TmuxError};
 
+mod one_below;
+
 /// How long tmux gets to answer a question about its sessions.
 const TMUX_PATIENCE: Duration = Duration::from_secs(5);
 /// The most bytes of a process listing that a host hands over.
@@ -144,6 +146,15 @@ pub struct FileInfo {
     pub modified_ms: u64,
     /// Its size in bytes.
     pub size: u64,
+}
+
+/// A regular file one directory below a directory of a host, as
+/// [`Host::list_files_one_below`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileBelow {
+    /// The name of the directory the file is in: a plain name.
+    pub directory: String,
+    pub file: FileInfo,
 }
 
 /// A place below the home directory of the user on a host: plain names,
@@ -416,6 +427,20 @@ pub trait Host: Send + Sync + 'static {
         &'a self,
         _directory: &'a HomePath,
     ) -> Answer<'a, Result<Vec<FileInfo>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("list files")) })
+    }
+
+    /// The regular files in the directories directly below a directory
+    /// below the home of the user, in no order, each with the name of its
+    /// directory; none if there is no such directory. As with
+    /// [`Host::list_files`] only plain names are listed and no link is
+    /// followed: a directory that is a link is not entered. At most
+    /// [`MAX_LISTED_FILES`] in all. One answer for the sessions of all
+    /// projects of an agent, which lie in one directory per project.
+    fn list_files_one_below<'a>(
+        &'a self,
+        _directory: &'a HomePath,
+    ) -> Answer<'a, Result<Vec<FileBelow>, HostError>> {
         Box::pin(async { Err(HostError::NotSupported("list files")) })
     }
 
@@ -1106,6 +1131,19 @@ impl Host for LocalHost {
             };
             let names = directory.names().to_vec();
             on_disk(move || list_below(&home, &names)).await
+        })
+    }
+
+    fn list_files_one_below<'a>(
+        &'a self,
+        directory: &'a HomePath,
+    ) -> Answer<'a, Result<Vec<FileBelow>, HostError>> {
+        Box::pin(async move {
+            let Some(home) = self.home.clone() else {
+                return Err(HostError::NotSupported("list files"));
+            };
+            let names = directory.names().to_vec();
+            on_disk(move || one_below::list_one_below(&home, &names)).await
         })
     }
 

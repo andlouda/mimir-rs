@@ -38,8 +38,8 @@ use crate::askpass::{Asks, Ticket};
 use crate::handed_key::{Attempt, KeyPlace, KeyTicket, Way};
 use crate::host::{
     directory_text, listing, plain_name, process_number, remote_text, Answer, Capabilities,
-    FileInfo, HomePath, HooksState, Host, HostError, Session, SessionDetails, SessionSpec,
-    MAX_DIRECTORY_BYTES, MAX_FILE_END_BYTES, MAX_LISTED_FILES, MAX_LISTING_BYTES,
+    FileBelow, FileInfo, HomePath, HooksState, Host, HostError, Session, SessionDetails,
+    SessionSpec, MAX_DIRECTORY_BYTES, MAX_FILE_END_BYTES, MAX_LISTED_FILES, MAX_LISTING_BYTES,
 };
 use crate::key_login::{KeyHeld, KeyLogin};
 use crate::other_keys::{LogReading, LoginLog, PrivateConfig};
@@ -65,6 +65,7 @@ use mimir_proto::ssh::{
 mod chain;
 mod handed_input;
 mod host_settings;
+mod one_below;
 mod own_connection;
 mod way_settings;
 
@@ -3408,6 +3409,13 @@ impl Host for SshHost {
                 Err(other) => Err(other),
             }
         })
+    }
+
+    fn list_files_one_below<'a>(
+        &'a self,
+        directory: &'a HomePath,
+    ) -> Answer<'a, Result<Vec<FileBelow>, HostError>> {
+        Box::pin(self.files_one_below(directory))
     }
 
     fn read_file_end<'a>(

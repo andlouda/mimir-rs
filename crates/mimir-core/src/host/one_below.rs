@@ -1,0 +1,103 @@
+//! The files one directory below a directory of this machine
+//! ([`super::Host::list_files_one_below`]): for the list of the earlier
+//! sessions of an agent, which lie in one directory per project
+//! (`docs/SPEC.md`, "Seite Sitzungen: frühere Sitzungen fortsetzen").
+//!
+//! The rules are those of [`super::list_below`]: only plain names, no link
+//! is followed (a directory that is a link is not entered, a file that is
+//! one is not listed), only regular files, and a limit on how much is
+//! looked at and how much is handed on, so that a directory tree of any
+//! size and any content costs a bounded while and bounded memory.
+
+use std::path::Path;
+
+use super::{
+    below, modified_ms, not_there, plain_name, unreadable, FileBelow, FileInfo, HostError,
+    MAX_LISTED_FILES, MAX_SEEN_ENTRIES,
+};
+
+/// The regular files with plain names in the directories with plain names
+/// directly below the directory at the end of a path below the home; none
+/// if the path leads to no directory. At most [`MAX_LISTED_FILES`], and no
+/// more than [`MAX_SEEN_ENTRIES`] entries are looked at in all, whatever
+/// they are.
+///
+/// A directory below that cannot be read, or that went away since it was
+/// seen, costs only its own files.
+pub(super) fn list_one_below(home: &Path, names: &[String]) -> Result<Vec<FileBelow>, HostError> {
+    let Some((top, found)) = below(home, names)? else {
+        return Ok(Vec::new());
+    };
+    if !found.is_dir() {
+        return Ok(Vec::new());
+    }
+    let entries = match std::fs::read_dir(&top) {
+        Ok(entries) => entries,
+        Err(failure) if not_there(&failure) => return Ok(Vec::new()),
+        Err(failure) => return Err(unreadable(&failure)),
+    };
+    let mut files = Vec::new();
+    // One count for every entry looked at, in every directory.
+    let mut seen = 0usize;
+    for entry in entries {
+        seen += 1;
+        if seen > MAX_SEEN_ENTRIES {
+            break;
+        }
+        let entry = entry.map_err(|failure| unreadable(&failure))?;
+        let Ok(directory) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !plain_name(&directory) {
+            continue;
+        }
+        // The data of the entry itself: a link is not followed, so a link
+        // to a directory is no directory here.
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
+        let Ok(inside) = std::fs::read_dir(entry.path()) else {
+            continue;
+        };
+        for file in inside {
+            seen += 1;
+            if seen > MAX_SEEN_ENTRIES {
+                return Ok(files);
+            }
+            let Ok(file) = file else {
+                continue;
+            };
+            let Ok(name) = file.file_name().into_string() else {
+                continue;
+            };
+            if !plain_name(&name) {
+                continue;
+            }
+            let Ok(metadata) = file.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            files.push(FileBelow {
+                directory: directory.clone(),
+                file: FileInfo {
+                    name,
+                    modified_ms: modified_ms(&metadata),
+                    size: metadata.len(),
+                },
+            });
+            if files.len() >= MAX_LISTED_FILES {
+                return Ok(files);
+            }
+        }
+    }
+    Ok(files)
+}
+
+#[cfg(test)]
+#[path = "one_below_tests.rs"]
+mod tests;
