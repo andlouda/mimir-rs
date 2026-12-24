@@ -5,6 +5,13 @@
 #
 # Usage: ci/check.sh [jobs]
 #
+# This is the one definition of "checked": the workflow of CI and
+# ci/run-in-container.sh call this script and nothing of their own. They set
+# MIMIR_REQUIRE_ALL=1: there every program of ci/test-programs.txt is
+# installed, a test that skips anything fails, and so does this script.
+# Without the variable a skip is counted and shown, the check is `partial`,
+# and its commit is not installed.
+#
 # How many jobs: the first argument, else the variable JOBS, else 2. Two is
 # what the development machine takes while somebody works on it (CLAUDE.md,
 # "Last auf dem Pi"). Both ways of saying it count, so that a caller who
@@ -31,6 +38,9 @@ for name in "${!GIT_@}" "${!CARGO_@}" "${!RUST@}"; do
   esac
 done
 cargo="$(cargo_program)"
+# shellcheck source=ci/test-programs.sh
+. "$ROOT/ci/test-programs.sh"
+REQUIRE_ALL="${MIMIR_REQUIRE_ALL:-}"
 
 JOBS="${1:-${JOBS:-2}}"
 case "$JOBS" in
@@ -42,50 +52,80 @@ esac
 
 # Before anything is built: what no build has used for days goes, and a
 # debug directory above its limit is built anew (ci/tidy-target.sh).
-ci/tidy-target.sh
+/bin/bash -p ci/tidy-target.sh
 
 # Which tree this run checks. Asked again at the end: only a tree that did
 # not change meanwhile was checked. Empty where git cannot say.
 tree_before="$(ci/tree-hash.sh || true)"
 
-# A test that needs one of these passes without having run where it is not
-# installed: said here, because the test itself cannot say it. Such a check
-# is `partial`, and its commit is not installed.
-extent=whole
-for program in tmux git ssh ssh-add ssh-keygen sshd python3 perl script flock timeout dbus-daemon; do
-  if ! command -v "$program" >/dev/null 2>&1; then
-    echo "check: $program is not installed; the tests that need it do not run"
-    extent=partial
+# The programs the tests need: the list and the rule the tests themselves
+# use (ci/test-programs.txt, crates/mimir-testkit/src/programs.rs), not a
+# second probe of this script. A test that needs a missing one says so
+# through the one skip of all tests, into the file below; here it is said
+# before the long run, and where everything must run the check ends now.
+missing="$(missing_test_programs)"
+if [ -n "$missing" ]; then
+  while IFS=$'\t' read -r program package; do
+    echo "check: $program is not installed (Debian package $package); the tests that need it do not run"
+  done <<<"$missing"
+  if [ "$REQUIRE_ALL" = 1 ]; then
+    echo "check: MIMIR_REQUIRE_ALL=1 and programs are missing; nothing was run" >&2
+    exit 1
   fi
-done
+fi
 
 # A test that checked nothing because something is missing says so in this
-# file (crates/mimir-core/tests/support/secret_service.rs), and the summary
-# below counts and names what is in it: a test that passes prints nothing
-# that reaches this output. Where dbus-daemon is installed, a test of the
-# keyring client that skips anyway is a failure.
+# file (crates/mimir-testkit/src/skip.rs: every test uses that one helper),
+# and the summary below counts and names what is in it: a test that passes
+# prints nothing that reaches this output. How much was checked is read
+# from this file and from nothing else: `whole` only if it stays empty.
+# Where dbus-daemon is installed, a test of the keyring client that skips
+# anyway is a failure.
 MIMIR_SKIPS="$PWD/target/check-skips.log"
 export MIMIR_SKIPS
 mkdir -p target
 : >"$MIMIR_SKIPS"
-if command -v dbus-daemon >/dev/null 2>&1; then
-  export MIMIR_REQUIRE_DBUS=1
-fi
+case $'\n'"$missing" in
+  *$'\n'dbus-daemon$'\t'*) ;;
+  *) export MIMIR_REQUIRE_DBUS=1 ;;
+esac
 
 # The test programs of mimir-core that are empty without the feature
 # `system-keyring`, or that hold more with it.
 KEYRING_TESTS=(--test keyring_system --test keyring_lists --test keyring_owner
   --test keyring_real --test session_bus)
+# The list is kept by hand, so it is compared with the files: a test
+# program that names the feature and is not listed would be compiled to
+# nothing in every run and pass (finding TQ-12).
+for file in crates/mimir-core/tests/*.rs; do
+  [ -f "$file" ] || continue
+  if grep -q 'feature = "system-keyring"' "$file"; then
+    name="${file##*/}"
+    name="${name%.rs}"
+    case " ${KEYRING_TESTS[*]} " in
+      *" $name "*) ;;
+      *)
+        echo "check: $file names the feature system-keyring and is not in KEYRING_TESTS (ci/check.sh)" >&2
+        exit 1
+        ;;
+    esac
+  fi
+done
+
+# Nothing here may change Cargo.lock or ask the network: a lock that does
+# not fit the manifests is a failure, not something to repair on the way
+# (finding S9).
+LOCKED=(--locked --offline)
 
 "$cargo" fmt --all --check
-nice -n 10 "$cargo" clippy --workspace --all-targets --jobs "$JOBS" -- -D warnings
+nice -n 10 "$cargo" clippy "${LOCKED[@]}" --workspace --all-targets --jobs "$JOBS" -- -D warnings
 # What is behind the feature `system-keyring` is off by default and would be
 # compiled by nobody above: once more with it, for the program and for the
 # core with its tests. The features of the workspace stay as they are, so
 # that nothing else is built a second time.
 KEYRING=(--workspace --features mimir-ui/system-keyring)
-nice -n 10 "$cargo" clippy "${KEYRING[@]}" --lib --bins --jobs "$JOBS" -- -D warnings
-nice -n 10 "$cargo" clippy "${KEYRING[@]}" "${KEYRING_TESTS[@]}" --jobs "$JOBS" -- -D warnings
+nice -n 10 "$cargo" clippy "${LOCKED[@]}" "${KEYRING[@]}" --lib --bins --jobs "$JOBS" -- -D warnings
+nice -n 10 "$cargo" clippy "${LOCKED[@]}" "${KEYRING[@]}" "${KEYRING_TESTS[@]}" --jobs "$JOBS" -- -D warnings
 # The summary lines of all test programs, and every failure: a failed test,
 # and a test program that ended without saying so (a signal, an allocation
 # that failed, a stack overflow), which names no test. The whole output stays
@@ -94,19 +134,26 @@ nice -n 10 "$cargo" clippy "${KEYRING[@]}" "${KEYRING_TESTS[@]}" --jobs "$JOBS" 
 # feature: its test programs, and its tests inside the core. A run that
 # fails does not keep the others from running; what failed is counted from
 # what all of them print, and a run that did not even build prints an error
-# and no result, which `built` tells.
+# and no result, which `built` tells. Each run says its name first, and a
+# run in which no test passed is a failure: the third one picks its tests
+# by a filter on their names, and after a module was renamed it would run
+# none and be green (finding TQ-12).
 {
   built=0
-  nice -n 10 "$cargo" test --workspace --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
-  nice -n 10 "$cargo" test "${KEYRING[@]}" "${KEYRING_TESTS[@]}" \
+  echo "check-run: workspace"
+  nice -n 10 "$cargo" test "${LOCKED[@]}" --workspace --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
+  echo "check-run: keyring-programs"
+  nice -n 10 "$cargo" test "${LOCKED[@]}" "${KEYRING[@]}" "${KEYRING_TESTS[@]}" \
     --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
-  nice -n 10 "$cargo" test "${KEYRING[@]}" --lib \
+  echo "check-run: keyring-in-the-core"
+  nice -n 10 "$cargo" test "${LOCKED[@]}" "${KEYRING[@]}" --lib \
     --jobs "$JOBS" --no-fail-fast -- keyring lineage 2>&1 || built=$?
   exit "$built"
 } \
   | tee target/check-tests.log \
   | awk '
-      /^test result:/ { passed += $4; failed += $6; ignored += $8 }
+      /^check-run: / { run = $2; runs[run] = 0; next }
+      /^test result:/ { passed += $4; failed += $6; ignored += $8; runs[run] += $4 }
       /^test .* FAILED$/ || /panicked at/ || /^error/ { print }
       /did not exit successfully|didn.t exit successfully|signal: [0-9]|memory allocation of|stack overflow|fatal runtime error/ { print }
       /^running [0-9]+ tests?$/ { started += 1 }
@@ -117,13 +164,24 @@ nice -n 10 "$cargo" clippy "${KEYRING[@]}" "${KEYRING_TESTS[@]}" --jobs "$JOBS" 
         # the three numbers.
         if (started != ended) printf ", and %d test programs ended without a result", started - ended
         printf "\n"
-        exit failed > 0 || started != ended
+        empty = 0
+        for (run in runs) if (runs[run] == 0) { printf "tests: no test passed in the run %s\n", run; empty = 1 }
+        exit failed > 0 || started != ended || empty
       }'
 
-# What passed without having checked anything, by its own word.
+# What passed without having checked anything, by its own word. Any such
+# line makes the check `partial`; where everything must run it is a
+# failure (a test that skipped has failed there already; this also holds
+# for a skip written by something that is no test of cargo).
+extent=whole
 if [ -s "$MIMIR_SKIPS" ]; then
+  extent=partial
   echo "tests: $(wc -l <"$MIMIR_SKIPS") skipped, counted as passed above:"
   sort "$MIMIR_SKIPS" | uniq -c
+  if [ "$REQUIRE_ALL" = 1 ]; then
+    echo "check: MIMIR_REQUIRE_ALL=1 and tests were skipped" >&2
+    exit 1
+  fi
 fi
 
 # The stamp: this tree passed. ci/install-local.sh installs only a commit

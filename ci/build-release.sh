@@ -1,7 +1,10 @@
 #!/bin/bash -p
 # Builds the release programs of exactly one commit and says so beside them:
-# target/release/mimir-build.txt holds the commit, the time and the SHA-256
-# of both programs. ci/install-local.sh installs nothing else.
+# target/release/mimir-build.txt holds the commit, the time, the SHA-256 of
+# both programs, the compiler that built them and the SHA-256 of Cargo.lock
+# (the two things beside the commit that decide what the programs are made
+# of). ci/install-local.sh installs nothing else; it reads the commit and
+# the two sums of the programs and passes over the other lines.
 # One build at a time: do not run this next to another cargo.
 #
 # cargo gets an environment that is made up here (ci/clean-env.sh): no
@@ -96,10 +99,20 @@ sum_of() { # <file>
 }
 program="$(sum_of "$release/mimir")"
 hook="$(sum_of "$release/mimir-hook")"
+lock="$(sum_of "$ROOT/Cargo.lock")"
+# The compiler cargo used: asked in the same made-up environment and from
+# the same directory, so that rust-toolchain.toml picks the same one. Its
+# release line and its host, each one line without anything of the caller.
+compiler="$(/usr/bin/env -i "${made_up[@]}" "$CARGO_PLACE/bin/rustc" -vV 2>/dev/null || true)"
+rustc_release="$(sed -n '1p' <<<"$compiler")"
+rustc_host="$(sed -n 's/^host: //p' <<<"$compiler")"
 built_at="$(date +%s)"
-printf 'commit %s\nbuilt_at %s\nmimir %s\nmimir-hook %s\n' \
-  "$commit" "$built_at" "$program" "$hook" >"$stamp.new"
+printf 'commit %s\nbuilt_at %s\nmimir %s\nmimir-hook %s\ncargo_lock %s\nrustc %s\nrustc_host %s\n' \
+  "$commit" "$built_at" "$program" "$hook" "$lock" \
+  "${rustc_release:-unknown}" "${rustc_host:-unknown}" >"$stamp.new"
 mv -f -- "$stamp.new" "$stamp"
 echo "build: $commit"
 echo "build: mimir      $program"
 echo "build: mimir-hook $hook"
+echo "build: Cargo.lock $lock"
+echo "build: ${rustc_release:-rustc unknown} (${rustc_host:-host unknown})"
