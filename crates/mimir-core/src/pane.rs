@@ -1232,6 +1232,7 @@ mod tests {
         assert!(!pane.backend.as_ref().unwrap().input_drained());
     }
 
+    mod clipboard_tests;
     mod owed_tests;
 
     fn is_busy(response: &Response) -> bool {

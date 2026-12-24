@@ -300,3 +300,30 @@ fn no_answer_carries_what_the_program_wrote() {
     }
     assert!(answers >= 10, "{answers} answers");
 }
+
+/// Only valid text is written (docs/SPEC.md, "nur gültiger UTF-8-Text"):
+/// the grid library drops a write that does not decode. Nothing in Mimir
+/// would catch bytes that are no text behind it, so this pins it.
+#[test]
+fn a_clipboard_write_that_is_no_text_never_arrives() {
+    let options = TerminalOptions {
+        clipboard_write: true,
+        ..TerminalOptions::default()
+    };
+    let mut term = Terminal::with_options(80, 24, options);
+
+    // 0xFF 0xFE is no UTF-8.
+    assert_eq!(term.feed(b"\x1b]52;c;//4=\x07"), []);
+    // No base64 at all.
+    assert_eq!(term.feed(b"\x1b]52;c;!!!!\x07"), []);
+    // A place that is none of the three a host can name.
+    assert_eq!(term.feed(b"\x1b]52;x;aGVsbG8=\x07"), []);
+    // And a write that is fine still arrives after them.
+    assert_eq!(
+        term.feed(b"\x1b]52;s;aGVsbG8=\x07"),
+        [TerminalEvent::ClipboardWrite {
+            primary: true,
+            text: "hello".to_owned()
+        }]
+    );
+}
