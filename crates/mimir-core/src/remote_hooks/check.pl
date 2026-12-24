@@ -477,11 +477,9 @@ sub rc_ {
     return 0;
 }
 my %DO = map { $_ => 1 } qw(--directory --chdir --cd --cwd --work-tree);
-sub dr_ {
-    my ($s) = @_;
-    $s =~ s/\x24\(pwd\)|`pwd`/\x24PWD/g;
+sub bs_ {
     my @B = defined $J ? ([$J, 1]) : ();
-    my ($g, $v);
+    my ($v, $c, $o) = (0, 0, 0);
     my $en = sub {
         my ($n) = @_;
         my $e = br_(eg_($n));
@@ -496,9 +494,30 @@ sub dr_ {
         }
         return;
     };
+    my $rd = sub {
+        my ($x) = @_;
+        if ($o) { $o = 0; $en->($x); }
+        elsif ($c and not $x =~ /\A-/) { $c = 0; $en->($x); }
+        elsif (bn_($x) =~ /\A(?:cd|pushd)\z/) { $c = 1; }
+        elsif ($x eq q{-C} or $DO{$x}) { $o = 1; }
+        elsif ($x =~ /\A-C(.+)\z/s) { $en->($1); }
+        elsif ($x =~ /\A([^=]*)=(.*)\z/s and $DO{$1}) { $en->($2); }
+        return;
+    };
+    my $ec = sub {
+        $o = 0;
+        if ($c) { $c = 0; $en->(q{~}); }
+        return;
+    };
+    return (\@B, $rd, $ec, sub { return $v; });
+}
+sub dr_ {
+    my ($s) = @_;
+    $s =~ s/\x24\(pwd\)|`pwd`/\x24PWD/g;
+    my ($B, $rd, $ec, $ov) = bs_();
+    my $g;
     for my $u (split /[;|&<>()`\n\r]+/, $s) {
         my @w = split q{ }, $u;
-        my ($c, $o) = (0, 0);
         for my $x (@w) {
             my @p = split /=/, $x, -1;
             for my $q ($x, $p[-1] // q{}) {
@@ -507,7 +526,7 @@ sub dr_ {
                 my $e = br_(eg_($r));
                 next unless $e;
                 for my $t (@$e) {
-                    for my $b (@B) {
+                    for my $b (@$B) {
                         my $j = jw_($b->[0], $t);
                         next unless $j;
                         return $j if $j eq q{deny} and $b->[1];
@@ -515,18 +534,13 @@ sub dr_ {
                     }
                 }
             }
-            if ($o) { $o = 0; $en->($x); }
-            elsif ($c and not $x =~ /\A-/) { $c = 0; $en->($x); }
-            elsif (bn_($x) =~ /\A(?:cd|pushd)\z/) { $c = 1; }
-            elsif ($x eq q{-C} or $DO{$x}) { $o = 1; }
-            elsif ($x =~ /\A-C(.+)\z/s) { $en->($1); }
-            elsif ($x =~ /\A([^=]*)=(.*)\z/s and $DO{$1}) { $en->($2); }
+            $rd->($x);
         }
-        $g = mg_($g, q{own_directory}) if rc_(\@w, [map { $_->[0] } @B]);
-        $en->(q{~}) if $c;
+        $g = mg_($g, q{own_directory}) if rc_(\@w, [map { $_->[0] } @$B]);
+        $ec->();
     }
     return $g if defined $g;
-    return $v ? q{undecided} : undef;
+    return $ov->() ? q{undecided} : undef;
 }
 sub fr_ {
     my ($t) = @_;
@@ -544,7 +558,6 @@ sub fr_ {
     }
     return $g;
 }
-my %RD = map { $_ => 1 } qw(cat head tail less more bat nl wc grep egrep fgrep rg ag ls stat file diff cmp jq sha256sum md5sum readlink realpath test [ cd pushd du tree strings);
 sub im_ {
     my ($n, $x) = @_;
     return 1 if $x eq $n;
@@ -552,23 +565,6 @@ sub im_ {
     return 0 unless $q;
     return 0 if $n =~ /\A\./ and not $x =~ /\A\./;
     return nm_($q, $n, 0) >= 0 ? 1 : 0;
-}
-sub hn_ {
-    my @C = cc_($_[0]);
-    return 0 unless @C;
-    return 1 if im_(q{.claude}, $C[-1]);
-    return 1 if @C > 1 and im_(q{.claude}, $C[-2]) and (im_(q{settings.json}, $C[-1]) or im_(q{settings.local.json}, $C[-1]));
-    return (@C > 1 and $C[-1] eq q{mimir-hook}) ? 1 : 0;
-}
-sub hw_ {
-    my ($x) = @_;
-    my @p = split /=/, $x, -1;
-    for my $v ($x, $p[-1] // q{}) {
-        my $e = br_(eg_($v));
-        next unless $e;
-        for my $t (@$e) { return 1 if hn_($t); }
-    }
-    return 0;
 }
 sub qs_ {
     my @s = split //, $_[0];
@@ -596,19 +592,6 @@ sub qs_ {
     push @w, $t if $h or length $t;
     push @r, [@w] if @w;
     return @r;
-}
-sub hf_ {
-    for my $u (qs_($_[0])) {
-        my @w = @$u;
-        my $i = 0;
-        $i++ while $i < @w and $w[$i] =~ /\A(?:[\x7b\x7d\x21]|if|then|else|elif|do|while|until|time|coproc|[A-Za-z_][A-Za-z0-9_]*=.*)\z/s;
-        if ($i < @w) {
-            my @p = split m{/}, $w[$i], -1;
-            next if $RD{$p[-1] // q{}};
-        }
-        for my $x (@w) { return 1 if hw_($x); }
-    }
-    return 0;
 }
 sub br_ {
     my ($w) = @_;
@@ -641,6 +624,7 @@ sub eo_ {
     return q{*};
 }
 my $GL = 0;
+my $HV = 0;
 sub eg_ { my ($s) = @_; for (1 .. 8) { return $s unless $s =~ s/([?*+\@\x21])\(([^()]*)\)/eo_($1, $2)/ge; } $GL = 1 if $s =~ /[?*+\@\x21]\([^()]*\)/; return $s; }
 sub fm_ {
     my ($v) = @_;
@@ -673,6 +657,7 @@ sub vd_ {
     my ($v, $h) = @_;
     return q{undecided} if length($v) > 16384;
     $GL = 0;
+    $HV = 0;
     my @f;
     for my $y (fm_($v)) {
         push @f, $y;
@@ -681,7 +666,7 @@ sub vd_ {
     }
     my $g = $GL ? q{undecided} : q{};
     for my $s (@f) {
-        $g ||= q{hook_files} if $h and hf_($s);
+        $g ||= q{hook_files} if $h and hf_($s, 0);
         my $q = dq_($s);
         return q{deny} if $q =~ /identityfile|certificatefile/i;
         my @w = ws_($q);
@@ -708,12 +693,132 @@ sub vd_ {
             }
         }
     }
+    $g ||= q{undecided} if $HV;
     return $g;
 }
 my %Q = map { $_ => 1 } qw(sudo doas pkexec run0 env nice ionice nohup timeout command builtin exec time xargs watch stdbuf setsid flock chroot strace ltrace unbuffer systemd-run nsenter unshare busybox noglob nocorrect chrt taskset setpriv setarch script parallel fakeroot runuser dbus-run-session xvfb-run sg su eval ssh slogin autossh mosh);
 my %E = map { $_ => 1 } qw(sh bash zsh dash ksh mksh ash fish tcsh);
 my %KW = map { $_ => 1 } (chr(123), chr(125), chr(33), qw(if then else elif do while until time coproc));
 my %GV = map { $_ => 1 } qw(-C -c --git-dir --work-tree --namespace --super-prefix --config-env);
+my %RD = map { $_ => 1 } qw(cat head tail bat nl wc grep egrep fgrep rg ag ls stat file diff cmp jq sha256sum sha1sum sha512sum md5sum b3sum cksum readlink realpath test [ [[ cd pushd du strings tac xxd od hexdump base64 cut uniq comm column basename dirname echo printf mkdir which type export true : pwd);
+my %RO = map { $_ => 1 } qw(less more tree sort);
+my %GR = map { $_ => 1 } qw(status diff log show blame annotate add commit ls-files ls-tree grep rev-parse cat-file check-ignore describe shortlog diff-tree diff-files diff-index count-objects);
+my %PW = map { $_ => 1 } qw(sudo doas command builtin exec env nice time nohup);
+my %CH = map { $_ => 1 } qw(mv rm rmdir cp ln install rsync tar bsdtar unzip cpio 7z chmod chown chgrp shred unlink rename truncate setfacl chattr dd);
+my %MV = map { $_ => 1 } qw(cp mv ln install rsync);
+sub hn_ {
+    my @C = cc_($_[0]);
+    return 0 unless @C;
+    my $x = $C[-1];
+    if (@C > 1) {
+        return 2 if im_(q{.claude}, $C[-2]) and (im_(q{settings.json}, $x) or im_(q{settings.local.json}, $x));
+        return 2 if im_(q{bin}, $C[-2]) and im_(q{mimir-hook}, $x);
+    }
+    return 1 if im_(q{.claude}, $x);
+    return (@C > 1 and im_(q{bin}, $x) and im_(q{.local}, $C[-2]) and hm_(\@C, $#C - 2)) ? 1 : 0;
+}
+sub hw_ {
+    my ($x) = @_;
+    my @p = split /=/, $x, -1;
+    my $g = 0;
+    for my $v ($x, $p[-1] // q{}) {
+        my $e = br_(eg_($v));
+        next unless $e;
+        for my $t (@$e) {
+            my $n = hn_($t);
+            $g = $n if $n > $g;
+        }
+    }
+    return $g;
+}
+sub pg_ {
+    my @w = @{$_[0]};
+    while (1) {
+        my $i = 0;
+        $i++ while $i < @w and ($KW{$w[$i]} or $w[$i] =~ /\A[A-Za-z_][A-Za-z0-9_]*=/);
+        splice(@w, 0, $i);
+        last unless @w > 1 and $PW{bn_($w[0])} and not $w[1] =~ /\A-/;
+        shift @w;
+    }
+    return @w;
+}
+sub qt_ {
+    my ($p, @a) = pg_($_[0]);
+    return 0 unless defined $p;
+    $p = bn_($p);
+    my $sh = sub {
+        my ($l) = @_;
+        for my $x (@a) { return 1 if $x =~ /\A-[^-]/ and substr($x, 1) =~ /[$l]/; }
+        return 0;
+    };
+    my $lg = sub {
+        my ($z) = @_;
+        for my $x (@a) { return 1 if index($x, $z) == 0; }
+        return 0;
+    };
+    if ($p eq q{sed} or $p eq q{gsed}) { return ($sh->(q{i}) or $lg->(q{--in-place})) ? 0 : 1; }
+    if ($p eq q{git}) {
+        my $i = 0;
+        $i += $GV{$a[$i]} ? 2 : 1 while $i < @a and $a[$i] =~ /\A-/;
+        return ($i < @a and $GR{$a[$i]} and not $lg->(q{--output})) ? 1 : 0;
+    }
+    if ($p eq q{find}) {
+        for my $x (@a) { return 0 if $x =~ /\A-(?:delete|exec|execdir|ok|okdir|fls|fprint.*)\z/s; }
+        return 1;
+    }
+    if ($p eq q{fd} or $p eq q{fdfind}) { return ($sh->(q{xX}) or $lg->(q{--exec})) ? 0 : 1; }
+    if ($p eq q{python} or $p eq q{python3}) {
+        my ($m, $n) = (0, 0);
+        for my $i (0 .. $#a) {
+            $m = 1 if $i < $#a and $a[$i] eq q{-m} and $a[$i + 1] eq q{json.tool};
+            $n++ unless $a[$i] =~ /\A-/;
+        }
+        return ($m and $n <= 2) ? 1 : 0;
+    }
+    if ($RO{$p}) { return ($sh->(q{oO}) or $lg->(q{--output}) or $lg->(q{--log-file})) ? 0 : 1; }
+    return $RD{$p} ? 1 : 0;
+}
+sub hc_ {
+    my ($w, $b_) = @_;
+    my ($d, $f, $c, $m, $h) = (0, 0, 0, 0, 0);
+    my @z = pg_($w);
+    my $k = @$w - @z;
+    for my $i (0 .. $#$w) {
+        my $x = $w->[$i];
+        my $b = bn_($x);
+        $c = 1 if $CH{$b};
+        $m = 1 if $MV{$b};
+        $h = 1 if $x eq q{mimir-hook};
+        next if $i == $k or $x =~ /[ \t\n;|&]/;
+        my $r = defined $b_ ? rp_($x) : undef;
+        my $n = hw_(defined $r ? $b_ . q{/} . $r : $x);
+        $d = 1 if $n == 1;
+        $f = 1 if $n == 2;
+    }
+    my $q = qt_($w);
+    my $a_ = (not $q and @z and bn_($z[0]) =~ /\A(?:find|fd|fdfind)\z/) ? 1 : 0;
+    return (($f and not $q) or ($d and ($c or $a_)) or ($m and $h)) ? 1 : 0;
+}
+sub hf_ {
+    my ($s, $d) = @_;
+    if ($d > 6) { $HV = 1; return 0; }
+    $s =~ s/\x24\(pwd\)|`pwd`/\x24PWD/g unless $d;
+    $s =~ s/`/\n\x01\n/g;
+    my ($B, $rd, $ec) = bs_();
+    for my $u (qs_($s)) {
+        my @w = @$u;
+        return 1 if hc_(\@w, undef);
+        for my $b (@$B) { return 1 if hc_(\@w, $b->[0]); }
+        for my $x (@w) { $rd->($x); }
+        $ec->();
+        my $q = qt_(\@w);
+        for my $x (@w) {
+            next unless $x =~ /[ \t\n;|&]/ and (not $q or index($x, qq{\x24(}) >= 0 or index($x, qq{\x01}) >= 0);
+            return 1 if hf_($x, $d + 1);
+        }
+    }
+    return 0;
+}
 sub bn_ { my @p = split m{/}, $_[0], -1; return $p[-1] // q{}; }
 sub wr_ {
     my ($p, @a) = @_;
@@ -818,7 +923,7 @@ sub off_ {
     my %r;
     for my $v (values %$c) { $r{vd_($v, $n eq q{Bash})} = 1; }
     $r{fr_($n) // q{}} = 1;
-    $r{hook_files} = 1 if $n =~ /\A(?:Edit|Write|MultiEdit|NotebookEdit)\z/ and grep { hw_($_) } values %$c;
+    $r{hook_files} = 1 if $n =~ /\A(?:Edit|Write|MultiEdit|NotebookEdit)\z/ and grep { hw_($_) == 2 } (values %$c, values %$ch);
     return $r{deny} ? q{deny} : q{bar} if $B and $n eq q{Bash} and lb_($c->{command} // q{});
     for my $k (qw(deny hidden_glob own_directory hook_files undecided)) { return $k if $r{$k}; }
     return q{variables} if $n eq q{Bash} and ($c->{command} // q{}) =~ /[\$`]/;

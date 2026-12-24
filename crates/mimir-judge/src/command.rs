@@ -328,7 +328,7 @@ pub fn judge_in(command: &str, own: &[Vec<String>], directory: Option<&str>) -> 
         own,
         &Place {
             directory,
-            homes: &[],
+            ..Place::default()
         },
     )
 }
@@ -361,6 +361,7 @@ pub fn judge_at(command: &str, own: &[Vec<String>], place: &Place) -> Judgment {
         found.dangers.push(Danger::Pattern(Pattern::OwnDirectory));
     }
     own_directory::judge_readings(command, place, &mut found);
+    hook_files::judge_readings(command, place, &mut found);
     if built::builds_a_path(command) {
         found.dangers.push(Danger::Pattern(Pattern::VariableInPath));
     }
@@ -1497,11 +1498,6 @@ fn judge_segment(segment: &Segment, own: &[Vec<String>], depth: usize, found: &m
     if segment.piped && runs_shell(&segment.words) {
         found.dangers.push(Danger::Pattern(Pattern::PipeToShell));
     }
-    // Only as a shell splits it: with the quotes dropped, the filter of a
-    // `jq` that merely reads would look like a command of its own.
-    if !segment.flat && hook_files::changes_hook_file(&segment.words, &segment.targets) {
-        found.dangers.push(Danger::Pattern(Pattern::HookFiles));
-    }
     judge_words(&segment.words, own, depth, found);
     // Braces are written out into words of their own before a shell looks
     // for the program: `{rm,-rf,x}` is `rm -rf x`.
@@ -2153,7 +2149,13 @@ fn written_named(word: &str) -> Named {
 /// Whether a path names a file the checking hook itself stands in
 /// ([`Pattern::HookFiles`]): a file tool that writes there is asked about.
 pub fn names_hook_file(path: &str) -> bool {
-    hook_files::names_hook_file(path)
+    hook_files::names_hook_file(path, None)
+}
+
+/// [`names_hook_file`] where it is known which path the program of the
+/// hook runs from: that very file is one too, wherever it lies.
+pub fn names_hook_file_of(path: &str, hook: Option<&str>) -> bool {
+    hook_files::names_hook_file(path, hook)
 }
 
 /// A path, a command or a working directory with each of these homes

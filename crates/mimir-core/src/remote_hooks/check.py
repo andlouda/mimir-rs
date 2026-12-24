@@ -344,10 +344,10 @@ def rc(w, D):
         d = d or ud(x, D)
     return False
 DO = ("--directory", "--chdir", "--cd", "--cwd", "--work-tree")
-def dr(s):
+def bs():
     B = [(J, True)] if J is not None else []
     v = []
-    g = None
+    st = [False, False]
     def en(x):
         e = br(eg(x))
         if e is None:
@@ -361,9 +361,32 @@ def dr(s):
                         v.append(1)
                         return
                     B.append((d, False))
+    def rd(x):
+        if st[1]:
+            st[1] = False
+            en(x)
+        elif st[0] and not x[:1] == "-":
+            st[0] = False
+            en(x)
+        elif x.split("/")[-1] in ("cd", "pushd"):
+            st[0] = True
+        elif x == "-C" or x in DO:
+            st[1] = True
+        elif x[:2] == "-C":
+            en(x[2:])
+        elif "=" in x and x.split("=")[0] in DO:
+            en(x.split("=", 1)[1])
+    def ec():
+        st[1] = False
+        if st[0]:
+            st[0] = False
+            en("~")
+    return B, v, rd, ec
+def dr(s):
+    B, v, rd, ec = bs()
+    g = None
     for u in re.split(r"[;|&<>()`\n\r]+", s.replace("$(pwd)", "$PWD").replace("`pwd`", "$PWD")):
         w = u.split()
-        c = o = False
         for x in w:
             for q in (x, x.split("=")[-1]):
                 r = rp(q)
@@ -373,24 +396,10 @@ def dr(s):
                         if j == "deny" and k:
                             return j
                         g = mg(g, j and "own_directory")
-            if o:
-                o = False
-                en(x)
-            elif c and not x[:1] == "-":
-                c = False
-                en(x)
-            elif x.split("/")[-1] in ("cd", "pushd"):
-                c = True
-            elif x == "-C" or x in DO:
-                o = True
-            elif x[:2] == "-C":
-                en(x[2:])
-            elif "=" in x and x.split("=")[0] in DO:
-                en(x.split("=", 1)[1])
+            rd(x)
         if rc(w, [b for b, k in B]):
             g = mg(g, "own_directory")
-        if c:
-            en("~")
+        ec()
     return g or ("undecided" if v else None)
 def fr(t):
     g = None
@@ -410,7 +419,13 @@ def fr(t):
         if "glob" in ch:
             g = mg(g, jb(r, ch["glob"]))
     return g
-RD = ("cat", "head", "tail", "less", "more", "bat", "nl", "wc", "grep", "egrep", "fgrep", "rg", "ag", "ls", "stat", "file", "diff", "cmp", "jq", "sha256sum", "md5sum", "readlink", "realpath", "test", "[", "cd", "pushd", "du", "tree", "strings")
+RD = ("cat", "head", "tail", "bat", "nl", "wc", "grep", "egrep", "fgrep", "rg", "ag", "ls", "stat", "file", "diff", "cmp", "jq", "sha256sum", "sha1sum", "sha512sum", "md5sum", "b3sum", "cksum", "readlink", "realpath", "test", "[", "[[", "cd", "pushd", "du", "strings", "tac", "xxd", "od", "hexdump", "base64", "cut", "uniq", "comm", "column", "basename", "dirname", "echo", "printf", "mkdir", "which", "type", "export", "true", ":", "pwd")
+RO = ("less", "more", "tree", "sort")
+GR = ("status", "diff", "log", "show", "blame", "annotate", "add", "commit", "ls-files", "ls-tree", "grep", "rev-parse", "cat-file", "check-ignore", "describe", "shortlog", "diff-tree", "diff-files", "diff-index", "count-objects")
+PW = ("sudo", "doas", "command", "builtin", "exec", "env", "nice", "time", "nohup")
+CH = ("mv", "rm", "rmdir", "cp", "ln", "install", "rsync", "tar", "bsdtar", "unzip", "cpio", "7z", "chmod", "chown", "chgrp", "shred", "unlink", "rename", "truncate", "setfacl", "chattr", "dd")
+MV = ("cp", "mv", "ln", "install", "rsync")
+HV = []
 def im(n, x):
     if x == n:
         return True
@@ -419,14 +434,57 @@ def im(n, x):
 def hn(t):
     C = cc(t)
     if not C:
-        return False
-    if im(".claude", C[-1]):
-        return True
-    if len(C) > 1 and im(".claude", C[-2]) and (im("settings.json", C[-1]) or im("settings.local.json", C[-1])):
-        return True
-    return len(C) > 1 and C[-1] == "mimir-hook"
+        return 0
+    x = C[-1]
+    if len(C) > 1:
+        if im(".claude", C[-2]) and (im("settings.json", x) or im("settings.local.json", x)):
+            return 2
+        if im("bin", C[-2]) and im("mimir-hook", x):
+            return 2
+    if im(".claude", x):
+        return 1
+    return int(len(C) > 1 and im("bin", x) and im(".local", C[-2]) and hm(C, len(C) - 3))
 def hw(x):
-    return any(hn(t) for v in (x, x.split("=")[-1]) for t in (br(eg(v)) or []))
+    return max([hn(t) for v in (x, x.split("=")[-1]) for t in (br(eg(v)) or [])] or [0])
+def pg(w):
+    while True:
+        w = w[fp(w):]
+        if len(w) > 1 and w[0].split("/")[-1] in PW and not w[1][:1] == "-":
+            w = w[1:]
+        else:
+            return w
+def qt(w):
+    w = pg(w)
+    if not w:
+        return False
+    p = w[0].split("/")[-1]
+    a = w[1:]
+    def sh(L):
+        return any(re.match("-[^-]", x) and any(y in x[1:] for y in L) for x in a)
+    def lg(z):
+        return any(x.startswith(z) for x in a)
+    if p in ("sed", "gsed"):
+        return not sh("i") and not lg("--in-place")
+    if p == "git":
+        i = 0
+        while i < len(a) and a[i][:1] == "-":
+            i += 2 if a[i] in GV else 1
+        return i < len(a) and a[i] in GR and not lg("--output")
+    if p == "find":
+        return not any(x in ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls") or x.startswith("-fprint") for x in a)
+    if p in ("fd", "fdfind"):
+        return not sh("xX") and not lg("--exec")
+    if p in ("python", "python3"):
+        return any(a[i] == "-m" and a[i + 1] == "json.tool" for i in range(len(a) - 1)) and sum(not x[:1] == "-" for x in a) <= 2
+    if p in RO:
+        return not sh("oO") and not lg("--output") and not lg("--log-file")
+    return p in RD
+def hc(w, n):
+    b = [x.split("/")[-1] for x in w]
+    z = pg(w)
+    n = [0 if i == len(w) - len(z) or re.search(r"[ \t\n;|&]", x) else n[i] for i, x in enumerate(w)]
+    q = qt(w)
+    return (2 in n and not q) or (1 in n and (any(x in CH for x in b) or (not q and z[:1] and z[0].split("/")[-1] in ("find", "fd", "fdfind")))) or (any(x in MV for x in b) and "mimir-hook" in w)
 def qs(s):
     r = []
     w = []
@@ -468,11 +526,26 @@ def qs(s):
     if w:
         r.append(w)
     return r
-def hf(s):
-    for w in qs(s):
-        i = fp(w)
-        if (i == len(w) or w[i].split("/")[-1] not in RD) and any(map(hw, w)):
+def hf(s, d=0):
+    if d > 6:
+        HV.append(1)
+        return False
+    if not d:
+        s = s.replace("$(pwd)", "$PWD").replace("`pwd`", "$PWD")
+    B, v, rd, ec = bs()
+    for w in qs(s.replace("`", "\n\x01\n")):
+        if hc(w, [hw(x) for x in w]):
             return True
+        for b, k in B:
+            if hc(w, [hw(x if rp(x) is None else b + "/" + rp(x)) for x in w]):
+                return True
+        for x in w:
+            rd(x)
+        ec()
+        q = qt(w)
+        for x in w:
+            if re.search(r"[ \t\n;|&]", x) and (not q or "$(" in x or "\x01" in x) and hf(x, d + 1):
+                return True
     return False
 def gd(x):
     y = x.replace("_", "")
@@ -535,6 +608,7 @@ def vd(v, h=False):
     if len(v) > 16384:
         return "undecided"
     del GL[:]
+    del HV[:]
     F = fm(v)
     F |= {th(y) for y in F}
     g = "undecided" if GL else None
@@ -568,7 +642,7 @@ def vd(v, h=False):
                 g = "hidden_glob"
             if any(ow(z.split("/")) or ow(cc(z)) for z in b):
                 g = g or "own_directory"
-    return g
+    return g or ("undecided" if HV else None)
 Q = ("sudo", "doas", "pkexec", "run0", "env", "nice", "ionice", "nohup", "timeout", "command", "builtin", "exec", "time", "xargs", "watch", "stdbuf", "setsid", "flock", "chroot", "strace", "ltrace", "unbuffer", "systemd-run", "nsenter", "unshare", "busybox", "noglob", "nocorrect", "chrt", "taskset", "setpriv", "setarch", "script", "parallel", "fakeroot", "runuser", "dbus-run-session", "xvfb-run", "sg", "su", "eval", "ssh", "slogin", "autossh", "mosh")
 E = ("sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "tcsh")
 KW = ("{", "}", "\x21", "if", "then", "else", "elif", "do", "while", "until", "time", "coproc")
@@ -654,7 +728,7 @@ def lb(v):
 def off(t):
     if J is not None and dp(J):
         return "deny"
-    r = [vd(v, t == "Bash") for v in c.values()] + [fr(t), "hook_files" if t in ("Edit", "Write", "MultiEdit", "NotebookEdit") and any(map(hw, c.values())) else None]
+    r = [vd(v, t == "Bash") for v in c.values()] + [fr(t), "hook_files" if t in ("Edit", "Write", "MultiEdit", "NotebookEdit") and any(hw(v) == 2 for v in list(c.values()) + list(ch.values())) else None]
     if B is not None and t == "Bash" and lb(c.get("command", "")):
         return "deny" if "deny" in r else "bar"
     for k in ("deny", "hidden_glob", "own_directory", "hook_files", "undecided"):

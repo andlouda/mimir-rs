@@ -150,6 +150,12 @@ fn run(runtime: Option<&Path>) -> Verdict {
     let call = call
         .in_directory(event.get(call::DIRECTORY).and_then(Value::as_str))
         .at_homes(homes.iter().map(String::as_str));
+    // And which file this very program is: a call that can change it is
+    // asked about, wherever it was installed (finding J5).
+    let program = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.to_str().map(str::to_owned));
+    let call = call.judged_by(program.as_deref());
     // First what one pass finds, at any length: the judge reads a call in
     // many forms, and a call can be made to keep it busy.
     if spells_what_is_refused(&call) {

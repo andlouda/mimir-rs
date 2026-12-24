@@ -775,7 +775,10 @@
         "content": "{}"
       },
       "decision": "none"
-    }
+    },
+    {"cwd": "/home/dev/project", "tool": "Write", "input": {"file_path": "/home/dev/project/crates/mimir-hook/src/main.rs", "content": "x"}, "decision": "none"},
+    {"cwd": "/home/dev/project", "tool": "Edit", "input": {"file_path": "/home/dev/.local/bin/mimir-hoo?", "old_string": "a", "new_string": "b"}, "decision": "ask", "rule": "hook_files"},
+    {"cwd": "/home/dev/project", "tool": "Write", "input": {"file_path": "/home/dev/.claude", "content": "x"}, "decision": "none"}
   ],
   "hook_files": [
     "sed -i s/x/y/ ~/.claude/settings.json",
@@ -792,7 +795,28 @@
     "truncate -s 0 ~/.claude/settings.json",
     "bash -c 'echo x >> ~/.claude/settings.json'",
     "ln -sf /tmp/x ~/.claude/settings.json",
-    "chmod 000 ~/.local/bin/mimir-hook"
+    "chmod 000 ~/.local/bin/mimir-hook",
+    "cp /tmp/x/h ~/.local/bin/mimir-h*",
+    "chmod -x ~/.local/bin/mimir-hoo?",
+    "cp -r /tmp/stage/. ~/.local/bin/",
+    "tar -C ~/.local/bin -xf x.tar",
+    "mv ~/.local/bin ~/.local/b",
+    "cd /tmp/x && cp mimir-hook /tmp/y/",
+    "tree -o ~/.claude/settings.json",
+    "less -o ~/.claude/settings.json x",
+    "sort -o .claude/settings.json x",
+    "sed -i s/a/b/ ~/.claude/$'settings.json'",
+    "echo `sed -i s/a/b/ ~/.claude/settings.json`",
+    "bash -c 'sed -i s/a/b/ ~/.claude/settings.json; true'",
+    "eval \"truncate -s 0 ~/.claude/settings.json && :\"",
+    "cd ~/.claude && sed -i s/a/b/ settings.json",
+    "cd ~/.local/bin && chmod -x mimir-hook",
+    "git checkout -- .claude/settings.json",
+    "sed --in-place=.bak s/a/b/ .claude/settings.json",
+    "python3 -m json.tool x.json .claude/settings.json",
+    "find .claude -name settings.json -exec chmod 600 {} +",
+    "chmod -R a-w .claude",
+    "cat \"$(sed -i s/a/b/ .claude/settings.json)\""
   ],
   "not_hook_files": [
     "cat ~/.claude/settings.json",
@@ -809,6 +833,27 @@
     "cat ~/.claude/settings.json | jq .permissions",
     "head -5 .claude/settings.local.json",
     "jq '.hooks | keys' ~/.claude/settings.json",
-    "jq \"{a: .hooks}\" .claude/settings.json"
+    "jq \"{a: .hooks}\" .claude/settings.json",
+    "mkdir -p .claude",
+    "find .claude -name '*.md'",
+    "git status .claude",
+    "git add .claude",
+    "fd . .claude",
+    "git diff .claude/settings.json",
+    "sed -n 1,20p .claude/settings.json",
+    "python3 -m json.tool .claude/settings.json",
+    "[[ -f .claude/settings.json ]]",
+    "sort .claude/settings.json",
+    "command cat ~/.claude/settings.json",
+    "git add crates/mimir-hook",
+    "git diff -- crates/mimir-hook",
+    "find crates/mimir-hook -name '*.rs'",
+    "./target/debug/mimir-hook check < event.json",
+    "git commit -m 'Ask before .claude/settings.json changes'",
+    "tree -a .claude",
+    "less ~/.claude/settings.json",
+    "cp target/debug/mimir-hook target/preview/mimir-hook",
+    "git -C /srv/work log -- .claude/settings.json",
+    "echo 'sed -i x .claude/settings.json'"
   ]
 }

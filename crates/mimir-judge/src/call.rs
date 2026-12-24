@@ -40,6 +40,10 @@ pub const HOME: &str = "home";
 /// The most homes a call names: the one the account database has, and
 /// what it resolves to where that is another path.
 pub const MAX_HOMES: usize = 2;
+/// The name, among the fields of a call, of the path the program of the
+/// checking hook runs from ([`Call::judged_by`]). It never leaves the
+/// hook: the line to Mimir does not carry it.
+pub const HOOK_PROGRAM: &str = "hook_program";
 /// The version of a line that may carry where the call runs ([`DIRECTORY`],
 /// [`HOME`]). A core that reads only version 1 answers `unreadable` to it,
 /// and the hook then sends the call once more as version 1, without
@@ -341,11 +345,29 @@ impl Call {
             .collect()
     }
 
-    /// The fields of the tool itself: every field but where the call runs.
+    /// The call as the hook judges it whose program runs from this path:
+    /// a call that can change that very file is asked about, wherever it
+    /// lies (finding J5 of the review of 24 December 2026). An absolute
+    /// path, or nothing.
+    pub fn judged_by(mut self, program: Option<&str>) -> Self {
+        self.fields.retain(|(name, _)| *name != HOOK_PROGRAM);
+        if let Some(program) = program.filter(|program| is_directory(program)) {
+            self.fields.push((HOOK_PROGRAM, program.to_owned()));
+        }
+        self
+    }
+
+    /// The path the program of the hook that judges runs from, if it said.
+    pub fn hook_program(&self) -> Option<&str> {
+        self.field(HOOK_PROGRAM)
+    }
+
+    /// The fields of the tool itself: every field but where the call runs
+    /// and who judges it.
     pub fn judged(&self) -> impl Iterator<Item = (&'static str, &str)> + '_ {
         self.fields
             .iter()
-            .filter(|(name, _)| *name != DIRECTORY && *name != HOME)
+            .filter(|(name, _)| ![DIRECTORY, HOME, HOOK_PROGRAM].contains(name))
             .map(|(name, value)| (*name, value.as_str()))
     }
 
@@ -478,9 +500,13 @@ fn reached_from_directory(
 /// own dangerous patterns.
 pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
     let homes = call.homes();
+    let hook = call
+        .hook_program()
+        .map(|program| command::at_home(program, &homes));
     let place = Place {
         directory: call.directory(),
         homes: &homes,
+        hook: call.hook_program(),
     };
     // The home is known for what it is wherever it lies: written as `~`,
     // every rule reads it (finding J4 of the review of 24 December 2026).
@@ -541,7 +567,7 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
     }
     // A tool that writes, onto a file the hook itself stands in.
     if matches!(call.tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
-        && values().any(command::names_hook_file)
+        && values().any(|value| command::names_hook_file_of(value, hook.as_deref()))
     {
         return Verdict::ask(command::Pattern::HookFiles.word());
     }
@@ -588,6 +614,7 @@ pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> V
             let place = Place {
                 directory: call.directory(),
                 homes: &homes,
+                hook: call.hook_program(),
             };
             let words: Vec<&str> = command::judge_at(command, &[], &place)
                 .dangers

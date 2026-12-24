@@ -37,6 +37,10 @@ pub struct Place<'a> {
     /// it and as it resolves (the two can differ by a link): absolute
     /// paths. Empty where nobody said.
     pub homes: &'a [&'a str],
+    /// The path the program of the checking hook runs from, where the hook
+    /// itself judges: the one file of that name that is the hook
+    /// ([`super::hook_files`]).
+    pub hook: Option<&'a str>,
 }
 
 /// The most directories one command is read from. A command that changes
