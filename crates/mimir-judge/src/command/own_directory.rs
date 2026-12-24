@@ -131,15 +131,59 @@ pub(super) fn is_user_directory_itself(path: &str) -> bool {
         || (stands_for(components[last], ".local") && is_home(&components, last.checked_sub(1)))
 }
 
-/// Whether a path is a home itself, not something below it: `~`, `~/.`,
-/// `$HOME`, `~name`, `/home/<name>`, `~/x/..`. A home stands at the
-/// beginning of a path or at its root; `src/~` is a file. The scripts: `ho`.
-pub(super) fn is_home_itself(path: &str) -> bool {
-    let components = plain_components(path);
+/// Whether a path is a home itself or a directory above one, and not
+/// something below it: `~`, `~/.`, `$HOME`, `~name`, `/home/<name>`,
+/// `~/x/..`; `/`, `/home`, `~/..`, and every directory above one of `homes`
+/// (the home as the account database has it). Each name also as a glob that
+/// can stand for it (`/*`, `/h*`). A home stands at the beginning of a path
+/// or at its root; `src/~` is a file. The scripts: `ho`.
+pub(super) fn holds_a_home(path: &str, homes: &[&str]) -> bool {
+    let path = above_a_home_written_out(&place::normal(path), homes);
+    let components = plain_components(&path);
     let Some(last) = components.len().checked_sub(1) else {
         return false;
     };
+    let leads_to = |home: &str| {
+        let home: Vec<&str> = home.trim_end_matches('/').split('/').collect();
+        components.len() <= home.len()
+            && components
+                .iter()
+                .zip(&home)
+                .skip(1)
+                .all(|(part, wanted)| stands_for(part, wanted))
+    };
+    if path.starts_with('/') && (leads_to("/home") || homes.iter().any(|home| leads_to(home))) {
+        return true;
+    }
     (last == 0 || components[0].is_empty()) && is_home(&components, Some(last))
+}
+
+/// A path that goes up from a home (`~/..`, `$HOME/../x`, `~name/..`), with
+/// the home written out: as the account database has it, else where homes
+/// usually lie. Any other path as it is. `path` is [`place::normal`], so a
+/// `..` stands right behind the home or nowhere.
+fn above_a_home_written_out(path: &str, homes: &[&str]) -> String {
+    let Some((home, up)) = path.split_once('/') else {
+        return path.to_owned();
+    };
+    if up != ".." && !up.starts_with("../") {
+        return path.to_owned();
+    }
+    let written = match home.strip_prefix('~') {
+        None if matches!(home, "$HOME" | "${HOME}") => None,
+        Some("") => None,
+        Some(name)
+            if name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.')) =>
+        {
+            Some(format!("/home/{name}"))
+        }
+        _ => return path.to_owned(),
+    };
+    let own = homes.first().copied().unwrap_or("/home/x");
+    let written = written.unwrap_or_else(|| own.to_owned());
+    place::at_home(&place::normal(&format!("{written}/{up}")), homes)
 }
 
 /// Whether a name is a glob that can stand for the directory of production

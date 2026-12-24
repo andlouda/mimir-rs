@@ -366,7 +366,18 @@ sub ui_ {
     return (cu_(\@C, $#C) or (im_(q{.local}, $C[-1]) and hm_(\@C, $#C - 1))) ? 1 : 0;
 }
 sub ho_ {
-    my @C = cc_($_[0]);
+    my $p = nz_($_[0]);
+    if ($p =~ m{\A(?:~([A-Za-z0-9_.]*)|\x24HOME|\x24\x7bHOME\x7d)(?=/\.\.(?:/|\z))}) {
+        my ($u, $r) = ($1 // q{}, substr($p, $+[0]));
+        $p = th_(nz_((length $u ? q{/home/} . $u : @HM ? $HM[0] : q{/home/x}) . $r));
+    }
+    my @C = cc_($p);
+    if ($p =~ m{\A/}) {
+        for my $h (q{/home}, @HM) {
+            my @H = split m{/}, $h;
+            return 1 if $#C < @H and not grep { not im_($H[$_], $C[$_]) } 1 .. $#C;
+        }
+    }
     return (@C and (@C == 1 or $C[0] eq q{}) and hm_(\@C, $#C)) ? 1 : 0;
 }
 sub co_ {
@@ -1320,18 +1331,26 @@ sub op_ {
         return ([$i .. $j - 1], $j <= $i ? 1 : 0);
     }
     my @P = grep { not $a[$_] =~ /\A-/ } 0 .. $n - 1;
+    my @N = grep { not $a[$_] =~ /\A--exclude/ and not ($_ and $a[$_ - 1] =~ /\A--exclude(?:-dir)?\z/) } 0 .. $n - 1;
     $p = $WN{$p} // $p;
-    return ([grep { @P < 2 or not $_ == $n - 1 or not $_ == $P[-1] } 0 .. $n - 1], 0) if $p eq q{mv} or $p eq q{ln};
-    return ([0 .. $n - 1], 0) unless $WD{$p};
+    return ([grep { @P < 2 or not $_ == $n - 1 or not $_ == $P[-1] } @N], 0) if $p eq q{mv} or $p eq q{ln};
+    return ([@N], 0) unless $WD{$p};
     my ($v, $q, $k) = @{$WD{$p}};
     @P = ();
+    my @G;
+    my $l = 1;
     while ($i < $n) {
         my $x = $a[$i++];
         if ($x eq q{--}) { push @P, $i .. $n - 1; last; }
         last if $p eq q{fd} and $x =~ /\A(?:-x|-X|--exec|--exec-batch)\z/;
         if ($x =~ /\A--/) {
-            $k = 0 if $x =~ /\A--(?:regexp|file|files)(?:=|\z)/;
-            $i++ if $WL{$x};
+            my ($b) = $x =~ /\A([^=]*)/;
+            my $g = $b =~ /\A--(?:reg(?:e|ex|exp)?|files?)\z/ ? 1 : 0;
+            my $f = $b =~ /\A--(?:search-path|base-directory)\z/ ? 1 : 0;
+            $k = 0 if $g;
+            if ($f) { $l = 0; push @G, $x eq $b ? $i : $i - 1; }
+            elsif (not $g and not $WL{$b} and not $b =~ /\A--exclude/ and $x ne $b) { push @G, $i - 1; }
+            $i++ if $WL{$x} or ($x eq $b and ($f or ($g and $x ne q{--files})));
         } elsif ($x =~ /\A-./s) {
             for my $j (1 .. length($x) - 1) {
                 my $y = substr($x, $j, 1);
@@ -1344,7 +1363,7 @@ sub op_ {
             push @P, $i - 1;
         }
     }
-    return ([grep { not ($k and @P > $k and $_ == $P[0]) } 0 .. $n - 1], @P <= $k ? 1 : 0);
+    return ([grep { $_ < $n } @G, @P[$k .. $#P]], ($l and @P <= $k) ? 1 : 0);
 }
 sub gt_ {
     my ($x, $D) = @_;
