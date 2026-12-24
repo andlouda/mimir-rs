@@ -26,10 +26,18 @@
 //! line that will run: resuming sends that line with Enter, and nobody
 //! says yes to a line they have not seen.
 //!
+//! **Held back.** Until the record of the panes that ran isolated is
+//! reviewed again (`docs/SPEC.md`, "`resume_agent_session` ist
+//! zurückgehalten"), [`Gate::held_back`] refuses every call of
+//! `resume_agent_session`. It is the one guard: everything said above of
+//! resuming stands behind it, unchanged, and is what the gate does once
+//! the guard goes.
+//!
 //! Nothing here reads a session file, and no name of a project or id of a
 //! session goes into a refusal or the log.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mimir_proto::control::{AgentSessionInfo, RefusalCode, ServerMessage, Tool, THIS_MACHINE};
 use mimir_proto::{is_agent_session_id, MAX_PAST_SESSIONS};
@@ -44,6 +52,25 @@ use crate::pane_name;
 /// for both, so that the two cannot be told apart.
 pub(super) const NO_SUCH_SESSION: &str = "There is no such earlier session to resume: \
      list_agent_sessions says which there are on this host.";
+
+/// What every call of `resume_agent_session` is told while the tool is
+/// held back. Fixed words: nothing of the call, and nothing of why Mimir
+/// cannot decide (the vault is not a client's to know).
+pub(super) const RESUME_HELD_BACK: &str = "resume_agent_session is not available yet: \
+     the user resumes a session on Mimir's page of sessions.";
+
+/// Whether `resume_agent_session` is open to clients. It is not: the
+/// switch is off in every gate the program makes, and nothing in the
+/// program turns it on. No file, no entry of the store, no setting, no
+/// tool and nothing of the window reaches it; it lives in the memory of
+/// one gate and is lost with it.
+///
+/// It exists so that the open design behind [`Gate::held_back`] stays
+/// compiled, checked and tested: a test turns it on for its own gate
+/// ([`Gate::open_resume_for_tests`]), and `tests/agent_session_tools.rs`
+/// holds that no source of the program calls that.
+#[derive(Debug, Default)]
+pub(super) struct ResumeSwitch(AtomicBool);
 
 /// What a call is told that names an earlier session by anything but the
 /// name of its project directory and its id.
@@ -114,6 +141,41 @@ pub(super) fn told(
 }
 
 impl Gate {
+    /// THE ONE GUARD. Refuses `resume_agent_session`, always, with
+    /// [`RESUME_HELD_BACK`]; every other tool passes. Asked in
+    /// `Gate::decide` after access, level and server profile and before
+    /// everything else (the form of the call, the entry "allowed", the
+    /// window, the question), and once more in `Gate::perform` right
+    /// before a call is carried out.
+    ///
+    /// Before it may go: the record of the panes that ran isolated loses
+    /// nothing while the vault is locked (R3-H1), does not outgrow what
+    /// the vault takes (R3-H2), marks what changed during an isolation and
+    /// not only what the core could attribute (R3-H3), all of it reviewed
+    /// again, and the owner says yes (`docs/BLOCKED.md`, "w-resume-4,
+    /// Pforte"). To open: let this function answer `Ok(())`, take
+    /// `Reason::IsolatedSessions` and its point out of the list of
+    /// exceptions, and let the texts for clients say again what the tool
+    /// does.
+    pub(super) fn held_back(&self, tool: &Tool) -> Result<(), Refusal> {
+        match tool {
+            Tool::ResumeAgentSession { .. } if !self.resume.0.load(Ordering::SeqCst) => {
+                Err(fixed(RefusalCode::Barred, RESUME_HELD_BACK))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// For tests alone: opens `resume_agent_session` in this one gate, so
+    /// that what stands behind [`Gate::held_back`] is tested as it will
+    /// work. Nothing in the program calls it, and a test holds that
+    /// (`tests/agent_session_tools.rs`,
+    /// `nothing_in_the_program_opens_the_tool`).
+    #[doc(hidden)]
+    pub fn open_resume_for_tests(&self) {
+        self.resume.0.store(true, Ordering::SeqCst);
+    }
+
     /// The answer to `list_agent_sessions` out of what the window gave
     /// (`Carried::AgentSessions`; anything else, and a list that names a
     /// session in another form than the one, is no answer). The panes kept
@@ -145,9 +207,11 @@ impl Gate {
 
     /// Whether the session a `resume_agent_session` names is one a client
     /// may resume right now: it is in the list of its host as a client is
-    /// told it at this moment ([`told`]), and, unless a pane shows it
-    /// already (then nothing runs), the window can show the user the line
-    /// that will run. Every other tool passes. The window is asked for the
+    /// told it at this moment ([`told`]), and the window can show the user
+    /// the line that will run. The line is asked for in every case, also
+    /// for a session a pane shows right now (finding R3-M1): that pane may
+    /// be gone by the time the call is carried out, and the window would
+    /// then open a pane and send a line nobody saw. Every other tool passes. The window is asked for the
     /// list as for `list_agent_sessions`
     /// ([`super::Executor::agent_sessions`]); an answer that is no list of
     /// sessions is no session.
@@ -181,14 +245,11 @@ impl Gate {
             return Err(missing());
         }
         let (sessions, _) = told(&self.hidden_panes(), sessions, more, marks_unknown);
-        let Some(found) = sessions
+        let there = sessions
             .iter()
-            .find(|listed| listed.project == *project && listed.session == *session)
-        else {
+            .any(|listed| listed.project == *project && listed.session == *session);
+        if !there {
             return Err(missing());
-        };
-        if found.pane.is_some() {
-            return Ok(());
         }
         let named = [profile.clone(), project.clone(), session.clone()];
         if self.executor.shows_resume_line(named).await {
@@ -262,6 +323,18 @@ mod tests {
     fn while_the_marks_cannot_be_told_no_session_is_told() {
         let listed = vec![session("-a", None), session("-b", Some(5))];
         assert_eq!(told(&hidden(&[]), listed, 3, true), (Vec::new(), false));
+    }
+
+    // Fails if the words of the one refusal name the vault, a session or a
+    // reason a client is not to know: a client reads them.
+    #[test]
+    fn the_refusal_of_a_tool_held_back_tells_a_client_nothing_of_the_vault() {
+        let words = RESUME_HELD_BACK.to_lowercase();
+        for not_for_a_client in ["vault", "lock", "isolat", "mark", "key"] {
+            assert!(!words.contains(not_for_a_client), "{not_for_a_client}");
+        }
+        assert!(!NO_SUCH_SESSION.to_lowercase().contains("vault"));
+        assert!(!NO_LINE_TO_SHOW.to_lowercase().contains("vault"));
     }
 
     // Fails if `wrong_in` drops one of its arms, or if `sessions_fit`

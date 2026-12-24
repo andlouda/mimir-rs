@@ -1594,7 +1594,7 @@ fn title(tool: &Tool) -> &'static str {
         Tool::MovePane { .. } => "Move a pane beside another one",
         Tool::ListPaneRights {} => "Tell what a client may do in each pane",
         Tool::ListAgentSessions { .. } => "List the earlier sessions of Claude Code on a host",
-        Tool::ResumeAgentSession { .. } => "Resume an earlier session of Claude Code in a pane",
+        Tool::ResumeAgentSession { .. } => "Resume an earlier session (not available)",
     }
 }
 
@@ -1926,8 +1926,7 @@ fn description(tool: &Tool) -> String {
         | Tool::EndHostSession { .. }
         | Tool::NamePane { .. }
         | Tool::RenameFolder { .. }
-        | Tool::AddForward { .. }
-        | Tool::ResumeAgentSession { .. } => confirmed.to_owned(),
+        | Tool::AddForward { .. } => confirmed.to_owned(),
         _ => String::new(),
     };
     format!("{does}; it needs {}.{more}", level_words(tool.level()))

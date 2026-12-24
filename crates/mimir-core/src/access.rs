@@ -2039,6 +2039,8 @@ pub struct Gate {
     /// When this gate was made, by the clock of the system (the one tmux
     /// dates its sessions by): a session from before may have had a level.
     began: u64,
+    /// Whether `resume_agent_session` is open: it is not (`past_sessions`).
+    resume: past_sessions::ResumeSwitch,
 }
 
 impl Gate {
@@ -2100,6 +2102,7 @@ impl Gate {
             agents: watch::Sender::new(Agents::default()),
             hasher: RandomState::new(),
             began: system_clock(),
+            resume: past_sessions::ResumeSwitch::default(),
         }
     }
 
@@ -4096,8 +4099,9 @@ impl Gate {
         self.count_call(&record).await?;
 
         // Steps 1 to 4.
-        let checked = self.check(&tool).await.and_then(|()| valid(&tool));
-        if let Err(refusal) = checked {
+        let checked = self.check(&tool).await;
+        let checked = checked.and_then(|()| self.held_back(&tool));
+        if let Err(refusal) = checked.and_then(|()| valid(&tool)) {
             self.note(&record, AuditOutcome::Refused(refusal.code))
                 .await;
             return Err(refusal);
@@ -4590,6 +4594,7 @@ impl Gate {
         // switched them off, isolated the pane or closed it while a
         // question stood or the remotes were looked up.
         self.check(&tool).await?;
+        self.held_back(&tool)?;
         // And the earlier session a call resumes: its pane may have been
         // isolated since.
         self.past_session_there(&tool).await?;

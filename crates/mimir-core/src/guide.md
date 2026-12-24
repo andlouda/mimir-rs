@@ -58,7 +58,7 @@ each on its own: a higher level does not include a lower one.
   `list_panes` gives each agent's state, `read_inbox` who waits for the user.
   To wait for a state, call `wait_for` (at most 4 min) instead of polling.
 - `list_agent_sessions` names earlier Claude Code sessions of a host: data.
-  `resume_agent_session` starts one again in a new pane, after the user's yes.
+  `resume_agent_session` is not available yet: only the user resumes one.
 - Read before you write. Prefer `read_pane` with `last_output` over `scrollback`
   and read `lines` (the last N) or `since` (the `marker` of your last read).
 - Before a call of level 3 or 4, name the pane and the purpose to the user.

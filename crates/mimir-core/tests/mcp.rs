@@ -5108,11 +5108,12 @@ fn resume_arguments() -> Value {
     })
 }
 
-// Fails if `LISTS` or `RESUMES` in `src/mcp/past_sessions.rs` loses what
-// it says about data, about what the name of a project directory tells,
-// about what is not listed and about the command being sent after the
-// user's yes, or if `description` in `src/mcp.rs` no longer says that
-// resuming is confirmed.
+// Fails if `LISTS` in `src/mcp/past_sessions.rs` loses what it says about
+// data, about what the name of a project directory tells and about what is
+// not listed, or names the vault to a client; if `RESUMES` says anything
+// but that the tool is not available (it is held back: `docs/SPEC.md`,
+// "`resume_agent_session` ist zurückgehalten"); or if `description` in
+// `src/mcp.rs` again promises a question for it.
 #[test]
 fn the_tools_for_earlier_sessions_say_truthfully_what_they_tell_and_what_they_run() {
     let tools = listed_tools();
@@ -5122,26 +5123,36 @@ fn the_tools_for_earlier_sessions_say_truthfully_what_they_tell_and_what_they_ru
         "Nothing out of a session file is told",
         "it tells where on that machine Claude Code was used",
         "profile local",
-        "Sessions that ran in isolated panes are not listed",
-        "while Mimir's vault is locked nothing is listed",
+        "sessions that ran in isolated panes",
+        "sessions of panes kept from you",
+        "sessions Mimir cannot decide about yet",
+        "where Mimir cannot tell right now which sessions it may name, nothing is listed",
         "never how many",
         "level 1",
     ] {
         assert!(list.contains(part), "{part}: {list}");
     }
+    // The vault is not a client's to know.
+    assert!(!list.to_lowercase().contains("vault"), "{list}");
     let resume = tools["resume_agent_session"]["description"]
         .as_str()
         .unwrap();
     for part in [
-        "and sends it with Enter",
-        "is shown the exact command first",
-        "Only a session list_agent_sessions lists for you right now can be resumed",
-        "never by an agent",
+        "Not available yet: every call is refused",
+        "resumed by the user alone, on Mimir's page of sessions",
+        "do not type a command that resumes a session into a pane yourself",
         "level 4",
-        "The user confirms each such action in Mimir's window.",
     ] {
         assert!(resume.contains(part), "{part}: {resume}");
     }
+    // No promise of a question for a call that is never asked about.
+    assert!(!resume.contains("The user confirms"), "{resume}");
+    assert!(!resume.to_lowercase().contains("vault"), "{resume}");
+    let title = tools["resume_agent_session"]["annotations"]["title"]
+        .as_str()
+        .or(tools["resume_agent_session"]["title"].as_str())
+        .unwrap();
+    assert_eq!(title, "Resume an earlier session (not available)");
     // A client names a session and nothing else: no directory, no command.
     let schema = &tools["resume_agent_session"]["inputSchema"];
     let mut taken: Vec<&str> = schema["properties"]

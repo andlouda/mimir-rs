@@ -251,7 +251,12 @@ pub struct Setup {
 }
 
 /// A gate with access switched on and these levels, in front of the
-/// window, which has told that no pane has an agent.
+/// window, which has told that no pane has an agent, and with
+/// `resume_agent_session` OPENED for the test: the tool is held back in
+/// every gate the program makes (`docs/SPEC.md`, "`resume_agent_session`
+/// ist zurückgehalten"), and what stands behind that one guard is tested
+/// here as it will work once the guard goes. [`shipped`] is the gate as
+/// the program makes it.
 pub fn setup(levels: Levels) -> Setup {
     let setup = untold(levels);
     setup.gate.set_agents(Vec::new(), BTreeSet::new());
@@ -260,6 +265,20 @@ pub fn setup(levels: Levels) -> Setup {
 
 /// The same before the window has told the gate anything about agents.
 pub fn untold(levels: Levels) -> Setup {
+    let setup = as_made(levels);
+    setup.gate.open_resume_for_tests();
+    setup
+}
+
+/// A gate as the program makes it, with access switched on and these
+/// levels: `resume_agent_session` is held back.
+pub fn shipped(levels: Levels) -> Setup {
+    let setup = as_made(levels);
+    setup.gate.set_agents(Vec::new(), BTreeSet::new());
+    setup
+}
+
+fn as_made(levels: Levels) -> Setup {
     let log = Arc::new(Log::default());
     let window = Arc::new(Window::new());
     let gate = Arc::new(Gate::new(window.clone(), log.clone()));

@@ -3,6 +3,12 @@
 //! form of a call, the question before resuming, and what the log holds.
 //! What is kept from clients is `tests/agent_sessions_kept.rs`.
 //!
+//! `resume_agent_session` is held back: the gate the program makes refuses
+//! every call of it, and the first tests here hold that against that gate
+//! (`shipped`). The tests of what stands behind the one guard run against
+//! a gate a test has opened (`setup`), so that the open design stays what
+//! it was reviewed as.
+//!
 //! The window behind the gate is a small one that remembers what it was
 //! asked (`support/session_window.rs`). Above each test stands the line of
 //! the program to revert to see it fail.
@@ -20,23 +26,29 @@ use mimir_proto::control::{Level, Levels, RefusalCode, ServerMessage, Tool, THIS
 mod window;
 use window::{
     call, code_of, info, list, listing, listing_with, refusal_for_a_missing_session, resume,
-    setup, two_sessions, Setup, ALL, ID, OPENED, OTHER_PROJECT, PROFILE, PROJECT, SESSION,
-    SHOWN_SESSION,
+    setup, shipped, two_sessions, Setup, ALL, ID, OPENED, OTHER_PROJECT, PROFILE, PROJECT,
+    SESSION, SHOWN_SESSION,
 };
 
 /// Every way a call may be let through without a question today, each as
 /// a gate of its own: all levels; only the level a call of this tool
 /// needs; and the developer mode with its switch SSH, a rule the user
 /// tries to give and a rule somebody wrote into the store by hand. The
-/// directory of a store lives as long as its gate.
+/// directory of a store lives as long as its gate. The gates are opened
+/// for the test (`setup`).
 fn every_way() -> Vec<(&'static str, Setup, Option<tempfile::TempDir>)> {
+    every_way_of(setup)
+}
+
+/// The same with gates made by `make`.
+fn every_way_of(make: fn(Levels) -> Setup) -> Vec<(&'static str, Setup, Option<tempfile::TempDir>)> {
     let only_run = Levels {
         read: false,
         navigate: false,
         write: false,
         run: true,
     };
-    let ruled = setup(ALL);
+    let ruled = make(ALL);
     let data = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(data.path()).unwrap());
     let by_hand = serde_json::json!({"tool": "resume_agent_session"});
@@ -55,8 +67,8 @@ fn every_way() -> Vec<(&'static str, Setup, Option<tempfile::TempDir>)> {
     assert!(!kept);
     assert!(ruled.gate.rules().is_empty());
     vec![
-        ("every level", setup(ALL), None),
-        ("only level 4", setup(only_run), None),
+        ("every level", make(ALL), None),
+        ("only level 4", make(only_run), None),
         ("mode and rules", ruled, Some(data)),
     ]
 }
@@ -83,6 +95,121 @@ fn resumes(carried: &[Tool]) -> usize {
         .iter()
         .filter(|tool| matches!(tool, Tool::ResumeAgentSession { .. }))
         .count()
+}
+
+/// The words of the one refusal, as a client reads them.
+const HELD_BACK: &str = "resume_agent_session is not available yet: \
+     the user resumes a session on Mimir's page of sessions.";
+
+// Fails if `Gate::held_back` in `src/access/past_sessions.rs` lets
+// `Tool::ResumeAgentSession` pass (answer `Ok(())`), if the gate the
+// program makes starts with the tool open (`ResumeSwitch` defaulting to
+// on), or if `held_back` is taken out of `Gate::decide` in `src/access.rs`:
+// a session that ran in an isolated pane could be resumed by a client,
+// because the record of such panes does not hold yet what the tool rests
+// on (R3-H1, R3-H2, R3-H3).
+#[tokio::test]
+async fn no_way_lets_a_client_resume_while_the_tool_is_held_back() {
+    for says in [Verdict::Once, Verdict::ForPane, Verdict::Always] {
+        for (way, setup, _data) in every_way_of(shipped) {
+            // A user who would say yes in every form a yes has, a window
+            // that lists the session, can show its line and would answer
+            // that it resumed.
+            *setup.window.says.lock().unwrap() = says;
+            setup
+                .window
+                .lists(Ok(listing(vec![info(PROJECT, SESSION, None)])));
+            let mut calls = every_resume(PROJECT, SESSION);
+            // Calls that are wrong in themselves hear the same.
+            calls.extend(every_resume("../x", SESSION));
+            calls.extend(every_resume(PROJECT, "--dangerously-skip-permissions"));
+            let asked = calls.len();
+            for tool in calls {
+                let answer = call(&setup, tool.clone()).await;
+                let ServerMessage::Refused { code, message, .. } = &answer else {
+                    panic!("{way} {says:?} {tool:?}: {answer:?}");
+                };
+                assert_eq!(*code, RefusalCode::Barred, "{way} {says:?} {tool:?}");
+                assert_eq!(message, HELD_BACK, "{way} {says:?} {tool:?}");
+            }
+            // Nobody was asked, the window heard of nothing (not the call,
+            // not the list, not the line), and the log holds a refusal for
+            // every call and nothing else.
+            assert!(setup.window.questions().is_empty(), "{way} {says:?}");
+            assert_eq!(setup.window.carried(), Vec::<Tool>::new(), "{way} {says:?}");
+            assert_eq!(setup.window.looks(), 0, "{way} {says:?}");
+            assert!(setup.window.lines_asked.lock().unwrap().is_empty());
+            assert_eq!(
+                setup.log.outcomes(),
+                vec![AuditOutcome::Refused(RefusalCode::Barred); asked],
+                "{way} {says:?}"
+            );
+        }
+    }
+}
+
+// Fails if `held_back` is asked before `Gate::check` in `Gate::decide`
+// (`src/access.rs`): who lacks the level hears that, as for every tool, and
+// the list beside it is not held back.
+#[tokio::test]
+async fn a_tool_held_back_still_needs_its_level_and_the_list_is_not_held_back() {
+    let without_run = Levels { run: false, ..ALL };
+    let setup = shipped(without_run);
+
+    let answer = call(&setup, resume(THIS_MACHINE, PROJECT, SESSION)).await;
+    assert_eq!(code_of(&answer), RefusalCode::Level);
+
+    setup.window.lists(Ok(two_sessions()));
+    let answer = call(&setup, list(THIS_MACHINE)).await;
+    assert!(matches!(answer, ServerMessage::AgentSessions { .. }), "{answer:?}");
+}
+
+/// Every `.rs` file below a directory, with what is in it.
+fn sources_below(directory: &std::path::Path, found: &mut Vec<(std::path::PathBuf, String)>) {
+    for entry in std::fs::read_dir(directory).expect("a directory of sources") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            sources_below(&path, found);
+        } else if path.extension().is_some_and(|ending| ending == "rs") {
+            let text = std::fs::read_to_string(&path).expect("a source file");
+            found.push((path, text));
+        }
+    }
+}
+
+// Fails if anything in the program calls `Gate::open_resume_for_tests`
+// (add a call anywhere under `crates/*/src`): the switch that opens the
+// tool is for tests alone, and no window, setting or file reaches it.
+#[test]
+fn nothing_in_the_program_opens_the_tool() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the directory of the crates");
+    let mut sources = Vec::new();
+    for member in std::fs::read_dir(crates).expect("the crates") {
+        let source = member.expect("a crate").path().join("src");
+        if source.is_dir() {
+            sources_below(&source, &mut sources);
+        }
+    }
+    assert!(sources.len() > 50, "{}", sources.len());
+    let mut named = Vec::new();
+    for (path, text) in &sources {
+        let times = text.matches("open_resume_for_tests(").count();
+        if times > 0 {
+            named.push((path.clone(), times));
+        }
+    }
+    // Its one definition, and no call.
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert!(named[0].0.ends_with("mimir-core/src/access/past_sessions.rs"));
+    assert_eq!(named[0].1, 1, "{named:?}");
+    let definition = &sources
+        .iter()
+        .find(|(path, _)| *path == named[0].0)
+        .expect("the file")
+        .1;
+    assert!(definition.contains("pub fn open_resume_for_tests(&self)"));
 }
 
 // Fails if `past_session_there` (`src/access/past_sessions.rs`) is taken

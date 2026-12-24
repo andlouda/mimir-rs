@@ -157,8 +157,10 @@ async fn while_the_vault_is_locked_nothing_is_listed_and_nothing_resumed() {
 
 // Fails if `past_session_there` in `src/access/past_sessions.rs` no longer
 // asks `shows_resume_line` (resuming sends the line with Enter: nobody says
-// yes to a line they were not shown), asks it for a session a pane shows
-// already (nothing runs then), or if the default of
+// yes to a line they were not shown), no longer asks it for a session a
+// pane shows right now (put `if found.pane.is_some() { return Ok(()) }`
+// back: that pane may be gone when the call is carried out, and a line
+// nobody saw would run; finding R3-M1), or if the default of
 // `Executor::shows_resume_line` in `src/access.rs` becomes `true`.
 #[tokio::test]
 async fn a_session_whose_line_the_window_cannot_show_is_refused_before_the_question() {
@@ -181,8 +183,17 @@ async fn a_session_whose_line_the_window_cannot_show_is_refused_before_the_quest
     let asked = setup.window.lines_asked.lock().unwrap().clone();
     assert_eq!(asked, [[PROFILE, PROJECT, SESSION].map(str::to_owned)]);
 
-    // A session that a pane shows is only brought to the front: no line
-    // runs, and none has to be shown.
+    // A session that a pane shows is asked about just the same: the pane
+    // may be gone by the time the call is carried out, and then the line
+    // would run.
+    let answer = call(&setup, resume(PROFILE, OTHER_PROJECT, SHOWN_SESSION)).await;
+    assert_eq!(code_of(&answer), RefusalCode::Invalid);
+    assert_eq!(setup.window.lines_asked.lock().unwrap().len(), 2);
+    assert!(setup.window.questions().is_empty());
+    assert_eq!(setup.window.carried(), Vec::<Tool>::new());
+
+    // With a line the window can show, it is only brought to the front.
+    *setup.window.shows_line.lock().unwrap() = true;
     *setup.window.resumed.lock().unwrap() = Carried::Resumed {
         pane: 2,
         typed: false,
@@ -190,7 +201,6 @@ async fn a_session_whose_line_the_window_cannot_show_is_refused_before_the_quest
     };
     let answer = call(&setup, resume(PROFILE, OTHER_PROJECT, SHOWN_SESSION)).await;
     assert!(matches!(answer, ServerMessage::Resumed { was_open: true, .. }), "{answer:?}");
-    assert_eq!(setup.window.lines_asked.lock().unwrap().len(), 1);
 }
 
 // Fails if the second `self.past_session_there(&tool).await?` (after the
