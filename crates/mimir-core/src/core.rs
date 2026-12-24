@@ -459,6 +459,10 @@ enum Envelope {
         mark: PaneMark,
         event: HookEvent,
         at_ms: u64,
+        /// Two Claude Code stand right above one another over the sender
+        /// ([`hooks::bound::Above::Close`]): the session decides whose
+        /// event it is.
+        close: bool,
     },
     /// The socket of the hooks of a connection to the host of this profile
     /// asks which pane of that host has this mark.
@@ -475,6 +479,12 @@ enum Envelope {
         mark: PaneMark,
         event: HookEvent,
         at_ms: u64,
+    },
+    /// Lines of hooks on the host of this profile were lost to a limit:
+    /// one of this pane, or lines nobody read (`None`).
+    RemoteHookLost {
+        profile: String,
+        pane: Option<PaneId>,
     },
     /// A pane on a host entered a session that was there already, with
     /// this mark in its environment: the hooks in it name that mark.
@@ -539,7 +549,14 @@ impl CoreLink {
 
     /// Hands the core an event that was proven for a pane. It is in the
     /// core's queue when this returns, before anything that is asked later.
-    pub(crate) async fn deliver(&self, pane: PaneId, mark: PaneMark, event: HookEvent, at_ms: u64) {
+    pub(crate) async fn deliver(
+        &self,
+        pane: PaneId,
+        mark: PaneMark,
+        event: HookEvent,
+        at_ms: u64,
+        close: bool,
+    ) {
         if let Some(core) = self.0.upgrade() {
             let _ = core
                 .send(Envelope::HookEvent {
@@ -547,6 +564,20 @@ impl CoreLink {
                     mark,
                     event,
                     at_ms,
+                    close,
+                })
+                .await;
+        }
+    }
+
+    /// Tells the core that lines of hooks on the host of this profile
+    /// were lost to a limit: one of this pane, or lines nobody read.
+    pub(crate) async fn lost_remote(&self, profile: &str, pane: Option<PaneId>) {
+        if let Some(core) = self.0.upgrade() {
+            let _ = core
+                .send(Envelope::RemoteHookLost {
+                    profile: profile.to_owned(),
+                    pane,
                 })
                 .await;
         }
@@ -789,6 +820,9 @@ impl Core {
                 )
                 .ok()
             })
+            // What a size pushes out of the record is written into the log
+            // of hooks before it goes; without a log nothing is pushed out.
+            .map(|store| store.with_drop_log(record::AuditDrops::new(hook_log.clone())))
             .map(Arc::new);
         if let Some(record_store) = &record_store {
             let record_store = Arc::clone(record_store);
@@ -947,6 +981,7 @@ impl Core {
             agent_states: HashMap::new(),
             last_agents: HashMap::new(),
             agent_askers: None,
+            agent_more: agent_state::AgentMore::default(),
             agents_unwanted: HashSet::new(),
             numbers,
             record_store,
@@ -1099,18 +1134,20 @@ async fn record_status(
     let place = store
         .as_ref()
         .map(|store| store.directory().to_string_lossy().into_owned());
-    let (bytes, seal) = match store {
-        Some(store) => tokio::task::spawn_blocking(move || (store.bytes(), store.seal_state()))
-            .await
-            .unwrap_or_default(),
-        None => (0, record::SealState::default()),
+    let (bytes, seal, limited) = match store {
+        Some(store) => tokio::task::spawn_blocking(move || {
+            (store.bytes(), store.seal_state(), store.limited())
+        })
+        .await
+        .unwrap_or_default(),
+        None => (0, record::SealState::default(), Vec::new()),
     };
     RecordStatus {
         place,
         local,
         bytes,
         max_bytes: limits.store_bytes,
-        max_pane_bytes: limits.file_bytes.saturating_mul(2),
+        max_pane_bytes: record::budget::pane_bytes(limits.file_bytes),
         max_age_days: u32::try_from(limits.age_ms / (24 * 60 * 60 * 1000)).unwrap_or(u32::MAX),
         encrypted: seal.vault,
         dropped,
@@ -1127,6 +1164,17 @@ async fn record_status(
         plain_bytes: seal.plain_bytes,
         plain_oldest_ms: seal.plain_oldest,
         plain_newest_ms: seal.plain_newest,
+        pane_hour_bytes: record::budget::hour_bytes(limits.file_bytes),
+        limited: limited
+            .into_iter()
+            .map(|limited| mimir_proto::RecordLimited {
+                pane: limited.pane.map(PaneId),
+                over_budget: limited.note.over_budget,
+                over_budget_at_ms: limited.note.over_budget_at,
+                pushed_out: limited.note.pushed_out,
+                pushed_out_at_ms: limited.note.pushed_out_at,
+            })
+            .collect(),
     }
 }
 
@@ -1485,6 +1533,10 @@ struct State {
     /// Who waits for the round over the agents of all panes that is under
     /// way; `None` while none is.
     agent_askers: Option<Vec<oneshot::Sender<Response>>>,
+    /// What keeps the state of the agents true between rounds: the
+    /// questions to slow hosts, the ends of session files the panels
+    /// read, the times of the rounds ([`agent_state`]).
+    agent_more: agent_state::AgentMore,
     /// The profiles whose hosts are not asked about agents although they
     /// were made from a profile that asked for it: the user has switched
     /// that off since, or deleted the profile. Until the next pane is
@@ -1789,7 +1841,11 @@ async fn serve(
                 mark,
                 event,
                 at_ms,
-            }) => state.hook_event(pane, mark, &event, at_ms),
+                close,
+            }) => state.hook_event(pane, mark, &event, at_ms, close),
+            Some(Envelope::RemoteHookLost { profile, pane }) => {
+                state.hook_lines_lost(&profile, pane);
+            }
             Some(Envelope::RemotePane {
                 profile,
                 mark,
@@ -1953,14 +2009,19 @@ impl State {
                 }
                 return;
             }
-            Request::Input { pane, bytes } => (
-                pane,
-                Command::Input {
-                    bytes,
-                    stamp,
-                    reply,
-                },
-            ),
+            Request::Input { pane, bytes } => {
+                // What answers a question of Claude Code ends the wait of
+                // the pane for it.
+                self.answer_seen(pane, &bytes);
+                (
+                    pane,
+                    Command::Input {
+                        bytes,
+                        stamp,
+                        reply,
+                    },
+                )
+            }
             Request::Paste {
                 pane,
                 text,
@@ -3339,10 +3400,14 @@ impl State {
                 let kept = self.hook_states.get(&pane);
                 let hooked = kept.and_then(|kept| kept.transcript.clone());
                 let told = kept.and_then(|kept| kept.state);
+                // What the last round found here, and the end of the
+                // session that was read before: the host is asked for
+                // what is new only.
+                let about = self.agent_about(pane);
                 tokio::spawn(async move {
                     let response = match asked {
                         Some((host, root)) => agent::with_hook_state(
-                            agent::report(host.as_ref(), root, known, hooked).await,
+                            agent::report_with(host.as_ref(), root, known, hooked, about).await,
                             told,
                         ),
                         // A pane on a host whose shell has no mark and that
@@ -3645,6 +3710,7 @@ impl State {
         // Nothing of the agent of a pane outlives the pane.
         self.agent_states.remove(&pane);
         self.last_agents.remove(&pane);
+        self.forget_agent_more(pane);
         self.panes.remove(&pane)
     }
 
@@ -3708,11 +3774,15 @@ impl State {
         self.agent_askers = Some(vec![reply]);
         let patience = self.options.agent_patience;
         let back = self.back.clone();
+        // The questions to hosts that were too slow for a round before go
+        // on beside this one ([`agent::rounds`]).
+        let turns = self.round_begins();
         tokio::spawn(async move {
             // The round runs in a task of its own, so that the core hears
             // of it even if it dies: nobody is left waiting for it, and
             // the next round can start.
-            let found = tokio::spawn(agent::asked_round(hosts, patience)).await.ok();
+            let round = async move { agent::rounds::asked(hosts, patience, &turns).await };
+            let found = tokio::spawn(round).await.ok();
             if let Some(back) = back.upgrade() {
                 let _ = back.send(Envelope::AgentsFound(found)).await;
             }
@@ -3742,8 +3812,9 @@ impl State {
                 continue;
             };
             let known = self.agent_states.get(&pane).cloned();
-            // What the hooks said, on this machine or on an SSH host.
-            let hooked = self.hook_states.get(&pane).and_then(HookState::seen);
+            // What the hooks said, on this machine or on an SSH host, as
+            // it stands now.
+            let hooked = self.hooked_now(pane);
             let asked = match self.pane_hosts.get(&pane) {
                 Some(host) => there.entry(host.profile_id()).or_default(),
                 None => &mut here,
@@ -3857,6 +3928,9 @@ impl State {
             .filter(|one| self.panes.contains_key(&one.agent.pane))
             .collect();
         found.sort_by_key(|one| one.agent.pane);
+        // The hook state of a pane belongs to the agent process the round
+        // found there; that of another process goes.
+        self.round_found(&found);
         // What is remembered is what this round read and nothing from
         // before it: an agent that ended, a session that is not the newest
         // any more and a host that did not answer leave nothing behind.
@@ -4068,7 +4142,14 @@ impl State {
     /// Takes an event of a hook that was proven for a pane on this machine.
     /// A pane that was closed meanwhile, or that is not on this machine,
     /// takes nothing.
-    fn hook_event(&mut self, pane: PaneId, mark: PaneMark, event: &HookEvent, at_ms: u64) {
+    fn hook_event(
+        &mut self,
+        pane: PaneId,
+        mark: PaneMark,
+        event: &HookEvent,
+        at_ms: u64,
+        close: bool,
+    ) {
         if !self.panes.contains_key(&pane) || self.pane_hosts.contains_key(&pane) {
             return;
         }
@@ -4077,7 +4158,7 @@ impl State {
         }
         let before = self.hook_states.remove(&pane);
         let home = self.options.home.as_deref();
-        if let Some(kept) = hooks::apply(before, event, at_ms, home) {
+        if let Some(kept) = hooks::apply_from(before, event, at_ms, home, close) {
             self.hook_states.insert(pane, kept);
         }
         self.check_asked_over(pane, event);
@@ -4428,13 +4509,10 @@ impl State {
         if !self.panes.contains_key(&pane) {
             return;
         }
-        let counts = self.check_counts.entry(pane).or_insert_with(|| PaneChecks {
-            pane,
-            denied: 0,
-            asked: 0,
-            rule: None,
-            asking: None,
-        });
+        let counts = self
+            .check_counts
+            .entry(pane)
+            .or_insert_with(|| agent_state::no_checks(pane));
         match verdict.decision {
             Decision::Deny => {
                 counts.denied = counts.denied.saturating_add(1);
@@ -7700,6 +7778,8 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
     }
 }
 
+mod agent_state;
+
 #[cfg(test)]
 mod failed_tests;
 
@@ -7881,6 +7961,7 @@ mod tests {
                 mark,
                 event,
                 at_ms: 1,
+                close: false,
             })
             .await;
         assert!(sent.is_ok(), "the core takes the event");

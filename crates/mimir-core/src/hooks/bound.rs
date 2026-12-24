@@ -1,0 +1,212 @@
+//! Whose hooks a line is from: the agent of the pane, or a Claude Code that
+//! this agent started itself (audit finding A2).
+//!
+//! An agent that runs `claude -p "..."` through its Bash tool starts a
+//! second Claude Code below its own process. That one inherits the mark of
+//! the pane and the socket, and its hooks are proven for the same pane.
+//! Its session is not the pane's: its start must not replace what is kept,
+//! and its `Stop` must not be told as "done".
+//!
+//! - **On this machine** the ancestry of the sender says it ([`above`]):
+//!   with two Claude Code above one another and something between them,
+//!   the line is from the inner one and is not taken. Where they stand
+//!   right above one another (a start script and its program, or a shell
+//!   that became the program) the session decides ([`is_inner`]).
+//! - **On an SSH host** there is neither an ancestry nor a session. A
+//!   session that starts while the kept one is in its turn is counted as
+//!   an inner one; until it ends, a `Stop` and a prompt are its own
+//!   ([`inner_event`]). Only while rounds look at the pane, which heal a
+//!   wrong count ([`at_round`]).
+//! - **Everywhere** the state is bound to the number of the agent's
+//!   process once a round found it: a round that finds another process as
+//!   the agent of the pane drops the state. That also takes what an agent
+//!   left behind that was killed before another one started.
+
+use std::io::Read;
+
+use mimir_agents::process::agent_for_command;
+use mimir_agents::AgentKind;
+use mimir_proto::AgentState;
+
+use super::{HookEvent, HookEventName, HookState};
+
+/// The most sessions that are counted as started inside the kept one.
+const MAX_INNER: u32 = 8;
+/// The source of a `SessionStart` after the session was made shorter.
+const COMPACTED: &str = "compact";
+
+/// How the Claude Code processes stand above the sender of a line, up to
+/// the first process of its pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Above {
+    /// None or one: the line is the agent's (or nothing can be told).
+    One,
+    /// More than one, right above one another: a start script and its
+    /// program, or the agent and a Claude Code its shell became.
+    Close,
+    /// More than one with another program between them: the sender
+    /// belongs to a Claude Code that the agent of the pane started.
+    Apart,
+}
+
+/// How the Claude Code processes stand in `chain` (the sender first, then
+/// its ancestors), up to and with `first`, the first process of the pane.
+/// `command_of` is the command line of a process; one that cannot be read
+/// is no agent.
+pub(crate) fn above(
+    chain: &[u32],
+    first: u32,
+    command_of: impl Fn(u32) -> Option<String>,
+) -> Above {
+    let mut agents = 0_u32;
+    let mut runs = 0_u32;
+    let mut last_was_one = false;
+    for process in chain {
+        let is_one = command_of(*process)
+            .as_deref()
+            .and_then(agent_for_command)
+            == Some(AgentKind::ClaudeCode);
+        if is_one {
+            agents += 1;
+            if !last_was_one {
+                runs += 1;
+            }
+        }
+        last_was_one = is_one;
+        if *process == first {
+            break;
+        }
+    }
+    if runs > 1 {
+        Above::Apart
+    } else if agents > 1 {
+        Above::Close
+    } else {
+        Above::One
+    }
+}
+
+/// The command line of a process of this machine, its words joined by
+/// blanks, from `/proc/<pid>/cmdline`. `None` if it is gone or has none.
+/// Only looked at for the name of its program; never kept or logged.
+pub(crate) fn command_in_proc(process: u32) -> Option<String> {
+    let file = std::fs::File::open(format!("/proc/{process}/cmdline")).ok()?;
+    let mut bytes = Vec::new();
+    // The program and its script stand at the start.
+    file.take(4096).read_to_end(&mut bytes).ok()?;
+    let words: Vec<String> = bytes
+        .split(|byte| *byte == 0)
+        .filter(|word| !word.is_empty())
+        .map(|word| String::from_utf8_lossy(word).into_owned())
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// Whether the agent of this state is in its turn: it works or waits for
+/// the user.
+fn in_turn(kept: &HookState) -> bool {
+    matches!(
+        kept.state,
+        Some(AgentState::Working | AgentState::Waiting)
+    )
+}
+
+/// Whether an event from below two Claude Code right above one another is
+/// the inner one's: it names another session than the one kept, and the
+/// kept one is in its turn (an agent that sits at its prompt starts
+/// nothing; a new session there is its own, after `/clear` or `/resume`).
+pub(super) fn is_inner(before: Option<&HookState>, event: &HookEvent) -> bool {
+    match (before, event.session_id.as_deref()) {
+        (Some(kept), Some(session)) => kept.session_id != session && in_turn(kept),
+        _ => false,
+    }
+}
+
+/// Whether an event is the `SessionStart` of the kept session after it was
+/// made shorter: the turn goes on.
+pub(super) fn is_compaction(before: Option<&HookState>, event: &HookEvent) -> bool {
+    event.name == HookEventName::SessionStart
+        && event.source.as_deref() == Some(COMPACTED)
+        && match (before, event.session_id.as_deref()) {
+            (Some(kept), Some(session)) => kept.session_id == session,
+            _ => false,
+        }
+}
+
+/// What [`inner_event`] made of an event of an SSH host.
+pub(super) enum Taken {
+    /// The event was an inner session's (or one about it): this is kept,
+    /// and nothing else changes.
+    Kept(HookState),
+    /// The event is for the kept state, as before.
+    Open(Option<HookState>),
+}
+
+/// Takes the events of an SSH host that are about a session inside the
+/// kept one. Only for a state that a round has bound to its process: the
+/// rounds heal a count that a lost line or a session made shorter left
+/// wrong ([`at_round`]); without them everything is as it was.
+///
+/// - `SessionStart` while the agent is in its turn: one more inner
+///   session (also the kept session made shorter, which starts again
+///   without having ended; a round takes that back).
+/// - `SessionEnd` while one is counted: one fewer, and the kept state
+///   stays.
+/// - `Stop` and `UserPromptSubmit` while one is counted: the inner one's.
+pub(super) fn inner_event(before: Option<HookState>, event: &HookEvent, now_ms: u64) -> Taken {
+    let Some(mut kept) = before else {
+        return Taken::Open(None);
+    };
+    if kept.bound.is_none() {
+        return Taken::Open(Some(kept));
+    }
+    let about_inner = match event.name {
+        HookEventName::SessionStart if in_turn(&kept) => {
+            kept.inner = kept.inner.saturating_add(1).min(MAX_INNER);
+            kept.inner_since_ms = now_ms;
+            true
+        }
+        HookEventName::SessionEnd if kept.inner > 0 => {
+            kept.inner -= 1;
+            true
+        }
+        HookEventName::Stop | HookEventName::UserPromptSubmit => kept.inner > 0,
+        _ => false,
+    };
+    if about_inner {
+        kept.last_ms = now_ms;
+        Taken::Kept(kept)
+    } else {
+        Taken::Open(Some(kept))
+    }
+}
+
+/// The agent a round found in a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SeenAgent {
+    /// The number of its process.
+    pub(crate) process: u32,
+    /// No other agent runs below the first process of the pane.
+    pub(crate) alone: bool,
+}
+
+/// Binds the state of a pane to the agent a round found there. False if
+/// the state is another process's and must go.
+///
+/// A count of inner sessions is taken back if the round saw the agent
+/// alone and began after the last of them started (`round_began_ms`): a
+/// round that listed the processes before that start says nothing of it.
+pub(crate) fn at_round(kept: &mut HookState, seen: SeenAgent, round_began_ms: u64) -> bool {
+    match kept.bound {
+        Some(bound) if bound != seen.process => return false,
+        _ => kept.bound = Some(seen.process),
+    }
+    if seen.alone && kept.inner > 0 && kept.inner_since_ms < round_began_ms {
+        kept.inner = 0;
+    }
+    true
+}
+
+#[cfg(test)]
+#[path = "bound_tests.rs"]
+mod tests;

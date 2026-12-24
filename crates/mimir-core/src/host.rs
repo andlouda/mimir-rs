@@ -20,7 +20,6 @@
 //! host answers is data: it is limited in size, and nothing in it is taken
 //! for more than it is.
 
-use std::fs::File;
 use std::future::Future;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -1683,11 +1682,24 @@ fn list_below(home: &Path, names: &[String]) -> Result<Vec<FileInfo>, HostError>
             modified_ms: modified_ms(&metadata),
             size: metadata.len(),
         });
-        if files.len() >= MAX_LISTED_FILES {
-            break;
-        }
     }
+    newest_first(&mut files);
     Ok(files)
+}
+
+/// Keeps the [`MAX_LISTED_FILES`] files that were changed last, the newest
+/// first (finding B5 of the audit `agents-data`): of a directory with more
+/// files the ones that are left out are the oldest, never the session an
+/// agent writes into right now. The order of a directory says nothing
+/// about age.
+fn newest_first(files: &mut Vec<FileInfo>) {
+    files.sort_by(|one, other| {
+        other
+            .modified_ms
+            .cmp(&one.modified_ms)
+            .then_with(|| one.name.cmp(&other.name))
+    });
+    files.truncate(MAX_LISTED_FILES);
 }
 
 /// The last `most` bytes of the regular file at the end of a path below
@@ -1697,17 +1709,22 @@ fn read_end_below(home: &Path, names: &[String], most: u64) -> Result<Option<Vec
     use std::io::{Read, Seek, SeekFrom};
 
     let most = most.min(MAX_FILE_END_BYTES);
-    // Looked at before it is opened, and without following a link: opening
-    // a pipe would wait for someone to write into it.
+    // Looked at before it is opened, and without following a link.
     let Some((path, seen)) = below(home, names)? else {
         return Ok(None);
     };
     if !seen.is_file() {
         return Ok(None);
     }
-    let mut file = match File::open(&path) {
+    // Opened without waiting and without following a link, and asked what
+    // it is once it is open (finding B2 of the audit `agents-data`): a
+    // pipe put under the name between the look and the opening would keep
+    // a plain `open` waiting for a writer for good.
+    let mut file = match crate::plain_file::open(&path, false) {
         Ok(file) => file,
         Err(failure) if not_there(&failure) => return Ok(None),
+        // Something else than a regular file stands there by now.
+        Err(failure) if failure.kind() == io::ErrorKind::InvalidInput => return Ok(None),
         Err(failure) => return Err(unreadable(&failure)),
     };
     // What was opened is looked at again, in case the name stands for
@@ -1731,6 +1748,25 @@ fn read_end_below(home: &Path, names: &[String], most: u64) -> Result<Option<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Fails without the sort in `newest_first` (finding B5): the first
+    // files in the order of the directory were kept, and the session that
+    // is written now could be among those left out.
+    #[test]
+    fn of_too_many_files_the_newest_are_listed() {
+        let mut files: Vec<FileInfo> = (0..MAX_LISTED_FILES as u64 + 3)
+            .map(|number| FileInfo {
+                name: format!("{number}.jsonl"),
+                // The newest ones come last in the directory.
+                modified_ms: number,
+                size: 1,
+            })
+            .collect();
+        newest_first(&mut files);
+        assert_eq!(files.len(), MAX_LISTED_FILES);
+        assert_eq!(files[0].modified_ms, MAX_LISTED_FILES as u64 + 2);
+        assert_eq!(files[MAX_LISTED_FILES - 1].modified_ms, 3);
+    }
 
     /// Finding P10: a repository's own configuration starts no program for
     /// a question of Mimir's. Every question goes through [`git_in`].

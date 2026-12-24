@@ -1,0 +1,214 @@
+//! Whose hooks a line is from: the agent of the pane or a Claude Code it
+//! started itself.
+
+use mimir_proto::AgentState;
+
+use super::{above, at_round, Above, SeenAgent};
+use crate::hooks::{apply, apply_from, apply_remote, HookEvent, HookEventName, HookState};
+
+const OUTER: &str = "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10";
+const INNER: &str = "11111111-2222-4333-8444-555555555555";
+
+fn event(name: HookEventName, session: Option<&str>) -> HookEvent {
+    HookEvent {
+        name,
+        session_id: session.map(str::to_owned),
+        transcript_path: None,
+        tool_name: None,
+        tool_use_id: None,
+        agent_id: None,
+        notification_type: None,
+        source: None,
+        reason: None,
+    }
+}
+
+fn remote(name: HookEventName) -> HookEvent {
+    event(name, None)
+}
+
+/// The command lines of a made-up machine.
+fn commands(of: &'static [(u32, &'static str)]) -> impl Fn(u32) -> Option<String> {
+    move |process| {
+        of.iter()
+            .find(|(number, _)| *number == process)
+            .map(|(_, command)| (*command).to_owned())
+    }
+}
+
+// Fails if `above` counts every agent process (a start script and its
+// program would be "apart"), or none (`Above::One` always: the scenario of
+// finding A2 would pass again).
+#[test]
+fn the_ancestry_tells_an_inner_claude_code_from_the_agent_of_the_pane() {
+    // The pane's shell (10) runs Claude Code (20). Its hook is 30.
+    let plain = commands(&[
+        (30, "mimir-hook"),
+        (20, "claude"),
+        (10, "-bash"),
+        (1, "init"),
+    ]);
+    assert_eq!(above(&[30, 20, 10, 1], 10, plain), Above::One);
+    // Claude Code (20) runs `claude -p` (40) through its shell (35).
+    let nested = commands(&[
+        (50, "mimir-hook"),
+        (40, "claude -p hello"),
+        (35, "/bin/bash -c claude -p hello"),
+        (20, "claude"),
+        (10, "-bash"),
+    ]);
+    assert_eq!(above(&[50, 40, 35, 20, 10, 1], 10, nested), Above::Apart);
+    // A start script and the program it runs are one agent; the session
+    // decides.
+    let script = commands(&[
+        (30, "mimir-hook"),
+        (
+            21,
+            "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+        ),
+        (20, "bash /usr/local/bin/claude"),
+        (10, "-bash"),
+    ]);
+    assert_eq!(above(&[30, 21, 20, 10, 1], 10, script), Above::Close);
+    // What stands above the first process of the pane is not looked at:
+    // Mimir itself may have been started from a Claude Code.
+    let outside = commands(&[
+        (30, "mimir-hook"),
+        (20, "claude"),
+        (10, "-bash"),
+        (5, "claude"),
+    ]);
+    assert_eq!(above(&[30, 20, 10, 5, 1], 10, outside), Above::One);
+    // A process that cannot be read is no agent.
+    assert_eq!(above(&[30, 20, 10], 10, |_| None), Above::One);
+}
+
+// Fails without the `close && bound::is_inner(..)` step of `apply_from`.
+#[test]
+fn close_above_one_another_the_session_decides_while_the_agent_is_in_its_turn() {
+    use HookEventName as E;
+    let works = apply(None, &event(E::UserPromptSubmit, Some(OUTER)), 1, None);
+    // The inner one starts, works and stops: nothing of the pane changes.
+    let mut kept = works.clone();
+    for name in [E::SessionStart, E::UserPromptSubmit, E::Stop, E::SessionEnd] {
+        kept = apply_from(kept, &event(name, Some(INNER)), 2, None, true);
+        assert_eq!(kept, works, "{name:?}");
+    }
+    // The pane's own session goes on as ever.
+    let done = apply_from(kept, &event(E::Stop, Some(OUTER)), 3, None, true).unwrap();
+    assert_eq!(done.state, Some(AgentState::Done));
+    // At its prompt the agent starts nothing: another session there is
+    // its own (`/clear`, `/resume`), and takes the place.
+    let start = event(E::SessionStart, Some(INNER));
+    let next = apply_from(Some(done), &start, 4, None, true).unwrap();
+    assert_eq!(next.session_id, INNER);
+}
+
+// Fails without `bound::is_compaction` in `apply_from`: the start after a
+// compaction would say "done" in the middle of a turn.
+#[test]
+fn the_start_after_a_compaction_leaves_the_turn_as_it_is() {
+    use HookEventName as E;
+    let works = apply(None, &event(E::UserPromptSubmit, Some(OUTER)), 1, None);
+    let compacted = HookEvent {
+        source: Some("compact".to_owned()),
+        ..event(E::SessionStart, Some(OUTER))
+    };
+    let kept = apply(works, &compacted, 2, None).unwrap();
+    assert_eq!(kept.state, Some(AgentState::Working));
+    // Any other start is a start.
+    let resumed = HookEvent {
+        source: Some("resume".to_owned()),
+        ..event(E::SessionStart, Some(OUTER))
+    };
+    let kept = apply(Some(kept), &resumed, 3, None).unwrap();
+    assert_eq!(kept.state, Some(AgentState::Done));
+}
+
+/// What is kept of a pane on an SSH host after these events, bound to the
+/// process 77 by a round after the first of them.
+fn bound_remote(events: &[HookEvent]) -> Option<HookState> {
+    let mut kept = None;
+    for (at, event) in events.iter().enumerate() {
+        kept = apply_remote(kept, event, 1000 + at as u64);
+        if at == 0 {
+            let seen = SeenAgent {
+                process: 77,
+                alone: true,
+            };
+            assert!(at_round(kept.as_mut().expect("kept"), seen, 0));
+        }
+    }
+    kept
+}
+
+// The scenario of finding A2 over SSH. Fails without `bound::inner_event`
+// in `apply_remote`: the inner start replaced the state, and its `Stop`
+// was told as "done".
+#[test]
+fn over_ssh_a_session_that_starts_inside_a_turn_does_not_end_or_replace_it() {
+    use HookEventName as E;
+    let mut events = vec![
+        remote(E::UserPromptSubmit),
+        remote(E::SubagentStart),
+        remote(E::PreToolUse),
+    ];
+    let before = bound_remote(&events).unwrap();
+    assert_eq!(before.state, Some(AgentState::Working));
+    // `claude -p` inside the tool call: start, prompt, stop, end.
+    for name in [E::SessionStart, E::UserPromptSubmit, E::Stop, E::SessionEnd] {
+        events.push(remote(name));
+        let kept = bound_remote(&events).expect("the state of the pane stays");
+        assert_eq!(kept.state, Some(AgentState::Working), "{name:?}");
+        assert_eq!(kept.subagent_count(), 1, "{name:?}");
+    }
+    assert_eq!(bound_remote(&events).unwrap().inner, 0);
+    // The pane's own stop counts again.
+    events.push(remote(E::PostToolUse));
+    events.push(remote(E::SubagentStop));
+    events.push(remote(E::Stop));
+    assert_eq!(
+        bound_remote(&events).unwrap().state,
+        Some(AgentState::Done)
+    );
+    // And its own end keeps nothing.
+    events.push(remote(E::SessionEnd));
+    assert_eq!(bound_remote(&events), None);
+}
+
+// Fails without the two steps of `at_round`.
+#[test]
+fn a_round_binds_the_state_to_the_agent_process_and_heals_the_count_of_inner_sessions() {
+    use HookEventName as E;
+    let seen = |process: u32, alone: bool| SeenAgent { process, alone };
+    let mut kept = apply_remote(None, &remote(E::UserPromptSubmit), 1000).unwrap();
+    assert_eq!(kept.bound, None);
+    assert!(at_round(&mut kept, seen(77, true), 900));
+    assert_eq!(kept.bound, Some(77));
+    // A session made shorter starts again without having ended: counted
+    // as an inner one at first.
+    let mut kept = apply_remote(Some(kept), &remote(E::SessionStart), 2000).unwrap();
+    assert_eq!((kept.inner, kept.state), (1, Some(AgentState::Working)));
+    // A round that began before that start says nothing of it.
+    assert!(at_round(&mut kept, seen(77, true), 1500));
+    assert_eq!(kept.inner, 1);
+    // A round that sees two agents leaves the count.
+    assert!(at_round(&mut kept, seen(77, false), 2500));
+    assert_eq!(kept.inner, 1);
+    // A later round that sees the agent alone takes it back, and the stop
+    // of the agent is its own again.
+    assert!(at_round(&mut kept, seen(77, true), 2500));
+    assert_eq!(kept.inner, 0);
+    let done = apply_remote(Some(kept.clone()), &remote(E::Stop), 3000).unwrap();
+    assert_eq!(done.state, Some(AgentState::Done));
+    // Another process is the agent of the pane now: the state is not its.
+    assert!(!at_round(&mut kept, seen(78, true), 4000));
+    // Without a round nothing is counted: everything is as it was before
+    // finding A2, and a start is a start.
+    let unbound = apply_remote(None, &remote(E::UserPromptSubmit), 1).unwrap();
+    let restarted = apply_remote(Some(unbound), &remote(E::SessionStart), 2).unwrap();
+    assert_eq!(
+        (restarted.inner, restarted.state),
+        (0, Some(AgentState::Done))
+    );
+}

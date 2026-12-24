@@ -320,6 +320,15 @@ pub fn check_words(checks: Option<&PaneChecks>) -> Option<(String, TagLook)> {
             TagLook::Waits,
         ));
     }
+    // Lines of the hooks of this pane were lost: what Mimir says of its
+    // agent may be wrong since, and that is said before a count of
+    // denials.
+    if checks.lost_lines > 0 {
+        return Some((
+            t!("tag.hook_lines_lost", count = checks.lost_lines).into_owned(),
+            TagLook::Quiet,
+        ));
+    }
     (checks.denied > 0).then(|| {
         let rule = plain(checks.rule.as_deref());
         (

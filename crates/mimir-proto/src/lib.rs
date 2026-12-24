@@ -1474,6 +1474,10 @@ pub struct PaneChecks {
     /// The rule of the question that stands now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asking: Option<String>,
+    /// How many lines of the hooks of this pane were lost to a limit in
+    /// this run: what Mimir says of its agent may be wrong since.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lost_lines: u32,
 }
 
 /// How much of what the agents did Mimir records ("Aufzeichnung der
@@ -1655,6 +1659,35 @@ pub struct RecordStatus {
     pub plain_oldest_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_newest_ms: Option<u64>,
+    /// The most bytes on disk one pane adds to the record in one hour;
+    /// what comes beyond is counted, not stored.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub pane_hour_bytes: u64,
+    /// What the limits did since the start of this run, per pane. Only
+    /// for the window: it names panes, also isolated ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limited: Vec<RecordLimited>,
+}
+
+/// What the limits of the record did to one pane since the start of the
+/// run. Times are milliseconds since the Unix epoch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordLimited {
+    /// `None` for sealed files of an earlier run: whose they were cannot
+    /// be told without the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneId>,
+    /// Lines counted and not stored, and when the last one came.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub over_budget: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_budget_at_ms: Option<u64>,
+    /// Entries pushed out by a size, and when the last ones went.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub pushed_out: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed_out_at_ms: Option<u64>,
 }
 
 fn is_zero_u32(number: &u32) -> bool {

@@ -1,0 +1,271 @@
+//! The wait of a pane, call by call: the streams of events here have more
+//! than one call under way, as an agent with subagents has them.
+
+use mimir_proto::{AgentState, WaitsFor};
+
+use super::AnswerKeys;
+use crate::hooks::{apply, apply_remote, HookEvent, HookEventName, HookState};
+
+const SESSION: &str = "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10";
+
+fn event(name: HookEventName) -> HookEvent {
+    HookEvent {
+        name,
+        session_id: Some(SESSION.to_owned()),
+        transcript_path: None,
+        tool_name: None,
+        tool_use_id: None,
+        agent_id: None,
+        notification_type: None,
+        source: None,
+        reason: None,
+    }
+}
+
+/// A tool event of the call `id`, of the subagent `agent` if one is named.
+fn call(name: HookEventName, id: &str, agent: Option<&str>) -> HookEvent {
+    HookEvent {
+        tool_name: Some("Bash".to_owned()),
+        tool_use_id: Some(id.to_owned()),
+        agent_id: agent.map(str::to_owned),
+        ..event(name)
+    }
+}
+
+fn notice(kind: &str) -> HookEvent {
+    HookEvent {
+        notification_type: Some(kind.to_owned()),
+        ..event(HookEventName::Notification)
+    }
+}
+
+/// An event as an SSH host sends it: the name alone.
+fn remote(name: HookEventName) -> HookEvent {
+    HookEvent {
+        session_id: None,
+        ..event(name)
+    }
+}
+
+fn after(events: &[HookEvent]) -> HookState {
+    events
+        .iter()
+        .enumerate()
+        .fold(None, |kept, (at, event)| {
+            apply(kept, event, 1000 + at as u64, None)
+        })
+        .expect("something is kept")
+}
+
+fn after_remote(events: &[HookEvent]) -> HookState {
+    events
+        .iter()
+        .enumerate()
+        .fold(None, |kept, (at, event)| {
+            apply_remote(kept, event, 1000 + at as u64)
+        })
+        .expect("something is kept")
+}
+
+fn told(kept: &HookState) -> (Option<AgentState>, Option<WaitsFor>) {
+    (kept.state, kept.waits_for)
+}
+
+const WAITS: (Option<AgentState>, Option<WaitsFor>) =
+    (Some(AgentState::Waiting), Some(WaitsFor::Permission));
+const WORKS: (Option<AgentState>, Option<WaitsFor>) = (Some(AgentState::Working), None);
+
+// The scenario of finding A1. Fails if `change` in `hooks.rs` lets a tool
+// event end the wait again (remove `kept.cover()` at its end), or if
+// `Calls::closed` ends a question whose call it was not.
+#[test]
+fn the_tool_events_of_another_subagent_do_not_end_the_wait_for_a_permission() {
+    use HookEventName as E;
+    let mut events = vec![
+        event(E::SessionStart),
+        event(E::UserPromptSubmit),
+        call(E::PreToolUse, "t1", None),
+        call(E::PreToolUse, "t2", None),
+        // Subagent 1 wants to run a command and asks.
+        call(E::PreToolUse, "b1", Some("s1")),
+        HookEvent {
+            agent_id: Some("s1".to_owned()),
+            tool_use_id: Some("b1".to_owned()),
+            ..event(E::PermissionRequest)
+        },
+    ];
+    assert_eq!(told(&after(&events)), WAITS);
+    // Subagent 2 reads a file 200 ms later, and goes on reading.
+    for id in ["r1", "r2", "r3"] {
+        events.push(call(E::PreToolUse, id, Some("s2")));
+        assert_eq!(told(&after(&events)), WAITS, "{id} began");
+        events.push(call(E::PostToolUse, id, Some("s2")));
+        assert_eq!(told(&after(&events)), WAITS, "{id} ended");
+    }
+    // The notice of the same question adds no second one.
+    events.push(notice("permission_prompt"));
+    assert_eq!(told(&after(&events)), WAITS);
+    // The call that asked ends: the user has answered.
+    events.push(call(E::PostToolUse, "b1", Some("s1")));
+    assert_eq!(told(&after(&events)), WORKS);
+}
+
+// Fails if `Calls::asked` binds a request without an id to nothing (so
+// that it never ends) or to all calls of all agents.
+#[test]
+fn a_request_without_an_id_is_bound_to_the_open_calls_of_its_agent() {
+    use HookEventName as E;
+    let mut events = vec![
+        event(E::UserPromptSubmit),
+        call(E::PreToolUse, "m1", None),
+        call(E::PreToolUse, "s1-a", Some("s1")),
+        // The request names its agent, not its call.
+        event(E::PermissionRequest),
+    ];
+    assert_eq!(told(&after(&events)), WAITS);
+    // The call of the subagent is not the one that asks.
+    events.push(call(E::PostToolUse, "s1-a", Some("s1")));
+    assert_eq!(told(&after(&events)), WAITS);
+    // The call of the agent itself is.
+    events.push(call(E::PostToolUseFailure, "m1", None));
+    assert_eq!(told(&after(&events)), WORKS);
+}
+
+// Fails without `Calls::agent_ended`, and without `Calls::turn_ended`.
+#[test]
+fn a_question_ends_with_its_subagent_and_with_the_turn() {
+    use HookEventName as E;
+    let asks = vec![
+        event(E::UserPromptSubmit),
+        HookEvent {
+            agent_id: Some("s1".to_owned()),
+            ..event(E::SubagentStart)
+        },
+        call(E::PreToolUse, "b1", Some("s1")),
+        HookEvent {
+            agent_id: Some("s1".to_owned()),
+            ..event(E::PermissionRequest)
+        },
+    ];
+    assert_eq!(told(&after(&asks)), WAITS);
+    // The user said no: the call has no result, the subagent gives up.
+    let mut gave_up = asks.clone();
+    gave_up.push(HookEvent {
+        agent_id: Some("s1".to_owned()),
+        ..event(E::SubagentStop)
+    });
+    assert_eq!(told(&after(&gave_up)), WORKS);
+    // The turn of the agent ends while its subagent still asks: the pane
+    // waits for the user, not for the subagent.
+    let mut ended = asks.clone();
+    ended.push(event(E::Stop));
+    assert_eq!(told(&after(&ended)), WAITS);
+    // A question of the agent itself is over with its turn.
+    let own = [
+        event(E::UserPromptSubmit),
+        call(E::PreToolUse, "b1", None),
+        event(E::PermissionRequest),
+        event(E::Stop),
+    ];
+    assert_eq!(told(&after(&own)), (Some(AgentState::Done), None));
+}
+
+// Finding A3, scenario 1. Fails without `HookState::answer_seen` (or if
+// `Calls::answered` took arrow keys for an answer).
+#[test]
+fn the_answer_of_the_user_ends_the_wait_and_moving_in_the_dialog_does_not() {
+    use HookEventName as E;
+    let mut kept = after(&[
+        event(E::UserPromptSubmit),
+        call(E::PreToolUse, "b1", None),
+        HookEvent {
+            tool_use_id: Some("b1".to_owned()),
+            ..event(E::PermissionRequest)
+        },
+    ]);
+    // Arrow down, Tab, a letter: the dialog is still open.
+    for moving in [&b"\x1b[B"[..], b"\t", b"x", b"12"] {
+        assert!(!kept.answer_seen(AnswerKeys::of(moving)), "{moving:?}");
+        assert_eq!(told(&kept), WAITS, "{moving:?}");
+    }
+    // Enter: answered. The command now runs for ten minutes without an
+    // event, and the pane does not say "waits for you" all that time.
+    assert!(kept.answer_seen(AnswerKeys::of(b"\r")));
+    assert_eq!(told(&kept), WORKS);
+    // Escape and a digit answer a permission as well, not an input.
+    for short in [&b"\x1b"[..], b"2"] {
+        let mut permission = after(&[event(E::UserPromptSubmit), event(E::PermissionRequest)]);
+        assert!(permission.answer_seen(AnswerKeys::of(short)), "{short:?}");
+        let mut input = after(&[event(E::UserPromptSubmit), notice("agent_needs_input")]);
+        assert!(!input.answer_seen(AnswerKeys::of(short)), "{short:?}");
+        assert_eq!(input.waits_for, Some(WaitsFor::Input));
+        assert!(input.answer_seen(AnswerKeys::of(b"yes\r")));
+    }
+    // Two questions: one answer ends one of them.
+    let mut two = after(&[
+        event(E::UserPromptSubmit),
+        call(E::PreToolUse, "b1", Some("s1")),
+        call(E::PreToolUse, "b2", Some("s2")),
+        call(E::PermissionRequest, "b1", Some("s1")),
+        call(E::PermissionRequest, "b2", Some("s2")),
+    ]);
+    assert!(two.answer_seen(AnswerKeys::of(b"\r")));
+    assert_eq!(told(&two), WAITS);
+    assert!(two.answer_seen(AnswerKeys::of(b"\r")));
+    assert_eq!(told(&two), WORKS);
+}
+
+// Over SSH no event carries an id. Fails if `Calls::closed_counted` ends
+// a question with any call that ends (the old rule).
+#[test]
+fn without_ids_a_wait_ends_only_when_fewer_calls_are_open_than_questions() {
+    use HookEventName as E;
+    let mut events = vec![
+        remote(E::UserPromptSubmit),
+        // Two calls are under way, one of them asks.
+        remote(E::PreToolUse),
+        remote(E::PreToolUse),
+        remote(E::PermissionRequest),
+        // The notice of the same question.
+        HookEvent {
+            notification_type: Some("permission_prompt".to_owned()),
+            ..remote(E::Notification)
+        },
+    ];
+    assert_eq!(told(&after_remote(&events)), WAITS);
+    // A third call comes and goes, and one of the two ends: which one is
+    // not told, so the pane keeps saying that someone waits.
+    events.push(remote(E::PreToolUse));
+    events.push(remote(E::PostToolUse));
+    assert_eq!(told(&after_remote(&events)), WAITS);
+    events.push(remote(E::PostToolUse));
+    assert_eq!(told(&after_remote(&events)), WAITS);
+    // The last one ends: nobody can ask any more.
+    events.push(remote(E::PostToolUseFailure));
+    assert_eq!(told(&after_remote(&events)), WORKS);
+    // The answer of the user is seen here, too.
+    let mut kept = after_remote(&[
+        remote(E::UserPromptSubmit),
+        remote(E::PreToolUse),
+        remote(E::PreToolUse),
+        remote(E::PermissionRequest),
+    ]);
+    assert!(kept.answer_seen(AnswerKeys::of(b"1")));
+    assert_eq!(told(&kept), WORKS);
+}
+
+// Fails without the clearing at "done" in `change`: a question whose end
+// was lost would outlive the turn.
+#[test]
+fn nothing_asks_once_the_agent_sits_at_its_prompt() {
+    use HookEventName as E;
+    let kept = after_remote(&[
+        remote(E::UserPromptSubmit),
+        remote(E::PreToolUse),
+        remote(E::PermissionRequest),
+        // The `PostToolUse` was lost.
+        remote(E::Stop),
+    ]);
+    assert_eq!(told(&kept), (Some(AgentState::Done), None));
+    assert_eq!(kept.calls, super::Calls::default());
+}

@@ -1,0 +1,154 @@
+//! What the core keeps so that the state of an agent stays true: the
+//! wiring of the audit `agents-data` (A1, A2, A3, A5) and of finding M4 of
+//! the hooks into the core. The rules are in [`crate::hooks::calls`],
+//! [`crate::hooks::bound`], [`crate::hooks::reconcile`],
+//! [`crate::agent::rounds`] and [`crate::agent::appended`]; here is only
+//! where the core calls them.
+
+use mimir_proto::{PaneChecks, PaneId};
+
+use super::State;
+use crate::agent;
+use crate::hook_server::now_ms;
+use crate::hooks;
+
+/// For how long what a round over all panes found serves the questions
+/// about one pane: five seconds, a little more than two rounds of the
+/// window. After that the host is asked itself again.
+const ROUND_SERVES_MS: u64 = 5_000;
+
+/// What the core keeps beside the agents of the panes.
+#[derive(Debug, Default)]
+pub(super) struct AgentMore {
+    /// The questions to the hosts that are under way between rounds.
+    turns: agent::rounds::Turns,
+    /// The ends of the session files that the panels read, in memory
+    /// only; they go with their pane.
+    ends: agent::appended::Ends,
+    /// When the round that runs, or ran last, began.
+    round_began_ms: u64,
+    /// When the last round was taken in; 0 before the first.
+    round_ended_ms: u64,
+}
+
+impl State {
+    /// A round begins: the questions to the hosts it goes on with.
+    pub(super) fn round_begins(&mut self) -> agent::rounds::Turns {
+        self.agent_more.round_began_ms = now_ms();
+        self.agent_more.turns.clone()
+    }
+
+    /// A round found these agents: the hook state of each pane is bound
+    /// to the agent process found there, and the state of another process
+    /// goes ([`hooks::bound::at_round`]).
+    pub(super) fn round_found(&mut self, found: &[agent::InPane]) {
+        let began = self.agent_more.round_began_ms;
+        self.agent_more.round_ended_ms = now_ms();
+        for one in found {
+            if one.agent.kind != mimir_proto::AgentKind::ClaudeCode {
+                continue;
+            }
+            let pane = one.agent.pane;
+            let stays = self
+                .hook_states
+                .get_mut(&pane)
+                .is_none_or(|kept| hooks::bound::at_round(kept, one.seen, began));
+            if !stays {
+                self.hook_states.remove(&pane);
+            }
+        }
+    }
+
+    /// What the hooks of a pane say now, for a round
+    /// ([`hooks::reconcile::seen_at`]).
+    pub(super) fn hooked_now(&self, pane: PaneId) -> Option<agent::Hooked> {
+        let kept = self.hook_states.get(&pane)?;
+        hooks::reconcile::seen_at(kept, now_ms())
+    }
+
+    /// What the core knows beside the question about one pane: where the
+    /// end of its session is kept, and what the last round found in it
+    /// while that is fresh.
+    pub(super) fn agent_about(&self, pane: PaneId) -> agent::About {
+        let fresh = self.agent_more.round_ended_ms > 0
+            && now_ms().saturating_sub(self.agent_more.round_ended_ms) <= ROUND_SERVES_MS;
+        let saw = self
+            .last_agents
+            .get(&pane)
+            .filter(|_| fresh)
+            .map(|agent| agent::RoundSaw {
+                kind: agent.kind,
+                directory: agent.directory.clone(),
+                remembered: self.agent_states.get(&pane).cloned(),
+            });
+        agent::About {
+            ends: Some((pane, self.agent_more.ends.clone())),
+            saw,
+        }
+    }
+
+    /// Nothing of the session of a pane stays kept.
+    pub(super) fn forget_agent_more(&mut self, pane: PaneId) {
+        if let Ok(mut ends) = self.agent_more.ends.lock() {
+            ends.forget(pane);
+        }
+    }
+
+    /// Input goes to a pane: what of it answers a question of Claude Code
+    /// ends the wait of that pane for it ([`hooks::calls`]).
+    pub(super) fn answer_seen(&mut self, pane: PaneId, bytes: &[u8]) {
+        let keys = hooks::calls::AnswerKeys::of(bytes);
+        if keys == hooks::calls::AnswerKeys::default() {
+            return;
+        }
+        if let Some(kept) = self.hook_states.get_mut(&pane) {
+            kept.answer_seen(keys);
+        }
+    }
+
+    /// Lines of hooks on the host of this profile were lost to a limit:
+    /// one of this pane, or (`None`) lines that were not read, which any
+    /// pane of that host may miss. The state of those panes is in doubt
+    /// ([`hooks::reconcile::line_lost`]), and a pane that is named counts
+    /// its loss for the window.
+    pub(super) fn hook_lines_lost(&mut self, profile: &str, pane: Option<PaneId>) {
+        let on_host = |state: &State, pane: PaneId| {
+            state.panes.contains_key(&pane)
+                && state
+                    .pane_hosts
+                    .get(&pane)
+                    .is_some_and(|host| host.profile_id() == profile)
+        };
+        let panes: Vec<PaneId> = match pane {
+            Some(pane) => vec![pane],
+            None => self.pane_hosts.keys().copied().collect(),
+        };
+        for one in panes {
+            if !on_host(self, one) {
+                continue;
+            }
+            if let Some(kept) = self.hook_states.get_mut(&one) {
+                hooks::reconcile::line_lost(kept);
+            }
+            if pane.is_some() {
+                let counts = self
+                    .check_counts
+                    .entry(one)
+                    .or_insert_with(|| no_checks(one));
+                counts.lost_lines = counts.lost_lines.saturating_add(1);
+            }
+        }
+    }
+}
+
+/// The counts of a pane for which nothing was decided or lost yet.
+pub(super) fn no_checks(pane: PaneId) -> PaneChecks {
+    PaneChecks {
+        pane,
+        denied: 0,
+        asked: 0,
+        rule: None,
+        asking: None,
+        lost_lines: 0,
+    }
+}

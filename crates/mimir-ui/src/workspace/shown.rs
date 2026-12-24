@@ -164,6 +164,8 @@ impl Workspace {
         let checks = self.host_hooks.pane_checks.get(&pane)?;
         if let Some(rule) = &checks.asking {
             Some(format!("asking {rule}"))
+        } else if checks.lost_lines > 0 {
+            Some(format!("lost {}", checks.lost_lines))
         } else if checks.denied > 0 {
             let rule = checks.rule.as_deref().unwrap_or("");
             Some(format!("denied {} {rule}", checks.denied))

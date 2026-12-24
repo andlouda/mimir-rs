@@ -35,6 +35,10 @@ use crate::agent::{Hooked, Root};
 use crate::host::{HomePath, Host};
 use crate::pane_mark::PaneMark;
 
+pub(crate) mod bound;
+pub(crate) mod calls;
+pub(crate) mod reconcile;
+
 /// The variable that holds the path of the socket in the environment of a
 /// pane on this machine.
 pub const SOCKET_VARIABLE: &str = "MIMIR_HOOK_SOCKET";
@@ -333,6 +337,27 @@ pub(crate) struct HookState {
     /// The turn of the agent ended (`Stop`) while subagents ran: it works
     /// on through them until the last one is over, and is then done.
     pub(crate) turn_ended: bool,
+    /// The calls that are open and the questions to the user among them
+    /// ([`calls`]): while one is open the agent waits for the user,
+    /// whatever its other calls do.
+    pub(crate) calls: calls::Calls,
+    /// What `state` and `waits_for` said beneath an open question, to come
+    /// back to when it is over.
+    under: Option<(Option<AgentState>, Option<WaitsFor>)>,
+    /// The number of the agent's process this state is of, once a round
+    /// found it ([`bound`]): a round that finds another one there drops
+    /// the state.
+    pub(crate) bound: Option<u32>,
+    /// Sessions that started inside the kept one and have not ended, as
+    /// far as an SSH host tells ([`bound`]): a program of its own the
+    /// agent started. Its end is not the agent's.
+    pub(crate) inner: u32,
+    /// When the last of them started, in milliseconds since the Unix
+    /// epoch.
+    pub(crate) inner_since_ms: u64,
+    /// Lines of this pane that were lost to a limit since the counts were
+    /// last known to be right ([`reconcile`]): what is kept may be wrong.
+    pub(crate) lost: u32,
 }
 
 impl HookState {
@@ -348,7 +373,42 @@ impl HookState {
             counted: 0,
             waits_for: None,
             turn_ended: false,
+            calls: calls::Calls::default(),
+            under: None,
+            bound: None,
+            inner: 0,
+            inner_since_ms: 0,
+            lost: 0,
         }
+    }
+
+    /// Takes the question off the state: what stood beneath it is there
+    /// again.
+    fn uncover(&mut self) {
+        if let Some((state, waits_for)) = self.under.take() {
+            self.state = state;
+            self.waits_for = waits_for;
+        }
+    }
+
+    /// Puts the open question over the state, if there is one: the agent
+    /// waits for the user.
+    fn cover(&mut self) {
+        if let Some(what) = self.calls.asking() {
+            self.under = Some((self.state, self.waits_for));
+            self.state = Some(AgentState::Waiting);
+            self.waits_for = Some(what);
+        }
+    }
+
+    /// The user typed into the pane: what of it answers a question of
+    /// Claude Code ends the oldest one it can answer ([`calls`]). True if
+    /// a question ended.
+    pub(crate) fn answer_seen(&mut self, keys: calls::AnswerKeys) -> bool {
+        self.uncover();
+        let answered = self.calls.answered(keys);
+        self.cover();
+        answered
     }
 
     /// Whether this is what the hooks of an agent on an SSH host said
@@ -383,6 +443,7 @@ impl HookState {
             subagents: self.subagent_count(),
             waits_for: self.waits_for,
             tool_from_file: self.is_remote(),
+            doubt: self.lost > 0,
         })
     }
 }
@@ -393,13 +454,6 @@ fn add(set: &mut Vec<String>, text: &str) {
         set.push(text.to_owned());
     }
 }
-
-/// The notices of Claude Code that ask the user something.
-const ASKING: [&str; 3] = [
-    "permission_prompt",
-    "elicitation_dialog",
-    "agent_needs_input",
-];
 
 /// What the core keeps of a pane after an event, from what it kept before.
 /// `None` if nothing is kept: after `SessionEnd`, and for an event without
@@ -428,6 +482,32 @@ pub(crate) fn apply(
     now_ms: u64,
     home: Option<&Path>,
 ) -> Option<HookState> {
+    apply_from(before, event, now_ms, home, false)
+}
+
+/// [`apply`] for an event whose sender may be a Claude Code that the agent
+/// of the pane started itself (`close`: two agent processes stand right
+/// above one another over the sender, [`bound::Above::Close`]): such an
+/// event of another session than the one kept changes nothing while the
+/// kept one is in its turn ([`bound::is_inner`]).
+pub(crate) fn apply_from(
+    before: Option<HookState>,
+    event: &HookEvent,
+    now_ms: u64,
+    home: Option<&Path>,
+    close: bool,
+) -> Option<HookState> {
+    if close && bound::is_inner(before.as_ref(), event) {
+        return before;
+    }
+    if bound::is_compaction(before.as_ref(), event) {
+        // The session goes on after it was made shorter: nothing of what
+        // the agent does has changed.
+        return before.map(|mut kept| {
+            kept.last_ms = now_ms;
+            kept
+        });
+    }
     let Some(session) = event.session_id.as_deref() else {
         // Without a session: the end of the one kept, or for it.
         return match event.name {
@@ -490,6 +570,12 @@ pub(crate) fn apply_remote(
     event: &HookEvent,
     now_ms: u64,
 ) -> Option<HookState> {
+    // A session that starts or ends inside the one kept is not the
+    // agent's: nothing of it restarts or ends what is kept ([`bound`]).
+    let before = match bound::inner_event(before, event, now_ms) {
+        bound::Taken::Kept(kept) => return Some(kept),
+        bound::Taken::Open(before) => before,
+    };
     let kept = match (event.name, before) {
         (HookEventName::SessionEnd, _) => return None,
         (HookEventName::SessionStart, _) | (_, None) => HookState::new(REMOTE_SESSION),
@@ -498,12 +584,27 @@ pub(crate) fn apply_remote(
     Some(change(kept, event, now_ms, true))
 }
 
-/// The notices of Claude Code that ask the user for a permission.
-const ASKING_PERMISSION: &str = "permission_prompt";
-
-/// The change an event makes to what is kept of its session.
+/// The change an event makes to what is kept of its session: which calls
+/// are open and which of them ask the user ([`calls`]), what the agent
+/// does beneath that ([`change_beneath`]), and the question over it.
 fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> HookState {
+    kept.uncover();
+    reconcile::heal(&mut kept, event, now_ms);
     kept.last_ms = now_ms;
+    let subagents_run = kept.subagent_count() > 0;
+    kept.calls.take(event, remote, subagents_run);
+    change_beneath(&mut kept, event, now_ms, remote);
+    // Done and no turn open: the agent sits at its prompt, and nothing of
+    // it can ask. What a lost line left open goes here.
+    if kept.state == Some(AgentState::Done) && !kept.turn_ended {
+        kept.calls.clear();
+    }
+    kept.cover();
+    kept
+}
+
+/// What the agent does after an event, without the questions to the user.
+fn change_beneath(kept: &mut HookState, event: &HookEvent, now_ms: u64, remote: bool) {
     // An event of a tool that a subagent calls, after the turn of the agent
     // ended: the agent itself does nothing new, it still waits for its
     // subagents (a permission the subagent asked for has been answered).
@@ -520,7 +621,16 @@ fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> 
         kept.state = Some(AgentState::Working);
         kept.running = None;
         kept.waits_for = Some(WaitsFor::Subagents);
-        return kept;
+        return;
+    }
+    // A question to the user comes from an agent in its turn: it works
+    // beneath the question, unless it waits for its subagents already.
+    if calls::Calls::is_asking(event) {
+        if !kept.turn_ended {
+            kept.state = Some(AgentState::Working);
+            kept.waits_for = None;
+        }
+        return;
     }
     match event.name {
         HookEventName::SessionStart => {
@@ -529,7 +639,7 @@ fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> 
             kept.waits_for = None;
             kept.turn_ended = false;
         }
-        HookEventName::Stop => end_turn(&mut kept),
+        HookEventName::Stop => end_turn(kept),
         HookEventName::UserPromptSubmit => {
             kept.state = Some(AgentState::Working);
             kept.running = None;
@@ -554,7 +664,7 @@ fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> 
             }
             if kept.turn_ended && starts_subagent(event) {
                 // A subagent of the ended turn is over.
-                end_turn(&mut kept);
+                end_turn(kept);
             } else {
                 kept.state = Some(AgentState::Working);
                 kept.running = None;
@@ -562,23 +672,14 @@ fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> 
                 kept.turn_ended = false;
             }
         }
-        HookEventName::PermissionRequest => {
-            kept.state = Some(AgentState::Waiting);
-            kept.waits_for = Some(WaitsFor::Permission);
-        }
-        HookEventName::Notification => match event.notification_type.as_deref() {
-            Some(ASKING_PERMISSION) => {
-                kept.state = Some(AgentState::Waiting);
-                kept.waits_for = Some(WaitsFor::Permission);
-            }
-            Some(asking) if ASKING.contains(&asking) => {
-                kept.state = Some(AgentState::Waiting);
-                kept.waits_for = Some(WaitsFor::Input);
-            }
+        // Asked above ([`calls::Calls::is_asking`]).
+        HookEventName::PermissionRequest => {}
+        HookEventName::Notification => {
             // Idle at its prompt: as at the end of its turn.
-            Some("idle_prompt") => end_turn(&mut kept),
-            _ => {}
-        },
+            if event.notification_type.as_deref() == Some(calls::IDLE) {
+                end_turn(kept);
+            }
+        }
         HookEventName::SubagentStart => match &event.agent_id {
             Some(id) => add(&mut kept.subagents, id),
             None if remote => {
@@ -594,12 +695,11 @@ fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> 
                 None => {}
             }
             if kept.turn_ended {
-                end_turn(&mut kept);
+                end_turn(kept);
             }
         }
         HookEventName::SessionEnd | HookEventName::PreCompact => {}
     }
-    kept
 }
 
 /// Whether the tool of an event starts a subagent.
@@ -707,6 +807,7 @@ pub(crate) fn told_agent(before: &PaneAgent, kept: &HookState) -> Option<PaneAge
         subagents,
         waits_for,
         tool_from_file: _,
+        doubt: _,
     } = kept.seen()?;
     Some(PaneAgent {
         pane: before.pane,
@@ -753,8 +854,13 @@ mod tests {
         let words: Vec<&str> = HookEventName::ALL
             .into_iter()
             .map(HookEventName::audit_word)
-            // A line of the record of the agents has its own word.
-            .chain([crate::record::AUDIT_WORD, INVALID_WORD])
+            // A line of the record of the agents has its own word, and so
+            // have entries of the record that a size pushed out.
+            .chain([
+                crate::record::AUDIT_WORD,
+                crate::record::DROPPED_WORD,
+                INVALID_WORD,
+            ])
             .collect();
         assert_eq!(words, crate::audit::HOOK_EVENTS);
         for event in HookEventName::ALL {
@@ -1245,10 +1351,13 @@ mod tests {
         events.push(notice("auth_success"));
         assert_eq!(told(&events), waits(WaitsFor::Permission));
 
-        // Every one of these ends the wait.
+        // Every one of these ends the wait: the end of the call that
+        // asks (`b1`), the end of the turn, a prompt, a new session. (Until
+        // 25 December 2026 any tool event ended it; finding A1 of the audit
+        // `agents-data`: the event of another call says nothing about the
+        // question. `docs/BLOCKED.md`, "Schreiber w-agent-state".)
         for ends in [
             event(E::UserPromptSubmit),
-            tool(E::PreToolUse, "Bash", "b1"),
             tool(E::PostToolUse, "Bash", "b1"),
             tool(E::PostToolUseFailure, "Bash", "b1"),
             event(E::Stop),
@@ -1256,6 +1365,7 @@ mod tests {
         ] {
             for asked in [event(E::PermissionRequest), notice("elicitation_dialog")] {
                 let mut events = works.to_vec();
+                events.push(tool(E::PreToolUse, "Bash", "b1"));
                 events.push(asked.clone());
                 events.push(ends.clone());
                 assert_eq!(told(&events).2, None, "{asked:?} then {ends:?}");
@@ -1263,6 +1373,29 @@ mod tests {
                     told(&events).0,
                     Some(AgentState::Waiting),
                     "{asked:?} then {ends:?}"
+                );
+            }
+        }
+        // None of these does: they are events of another call. Fails if
+        // `change` takes the wait away on any tool event again (without
+        // `kept.cover()` at its end, or with `Calls::closed` ending every
+        // question).
+        for goes_on in [
+            tool(E::PreToolUse, "Read", "r2"),
+            tool(E::PostToolUse, "Read", "r2"),
+            tool(E::PostToolUseFailure, "Read", "r2"),
+            tool_of_subagent(E::PreToolUse, "Bash", "b9"),
+            tool_of_subagent(E::PostToolUse, "Bash", "b9"),
+        ] {
+            for asked in [event(E::PermissionRequest), notice("elicitation_dialog")] {
+                let mut events = works.to_vec();
+                events.push(tool(E::PreToolUse, "Bash", "b1"));
+                events.push(asked.clone());
+                events.push(goes_on.clone());
+                assert_eq!(
+                    told(&events).0,
+                    Some(AgentState::Waiting),
+                    "{asked:?} then {goes_on:?}"
                 );
             }
         }
@@ -1312,8 +1445,11 @@ mod tests {
         );
         assert_eq!(after(&events).unwrap().running, None);
         // It asks the user for a permission: the manager waits for that.
+        // (The request names the subagent whose call it is, `s1` as in
+        // `tool_of_subagent`: since finding A1 only the end of that call
+        // ends the wait, not a tool event of another subagent.)
         events.push(HookEvent {
-            agent_id: Some("s2".to_owned()),
+            agent_id: Some("s1".to_owned()),
             ..event(E::PermissionRequest)
         });
         assert_eq!(
