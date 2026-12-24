@@ -6,7 +6,8 @@
 
 use std::sync::Arc;
 
-use mimir_core::audit::{AuditEntry, AuditLog, AuditSink};
+use mimir_core::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink};
+use mimir_proto::ErrorCode;
 use mimir_core::test_mode::{self, CLIENT, CORE_REQUEST, OPENED, ROLE, WINDOW_REQUEST, WORDS};
 
 fn lines(directory: &std::path::Path) -> Vec<String> {
@@ -26,9 +27,10 @@ async fn every_word_of_the_test_interface_is_a_line_with_fixed_words_only() {
     let place = tempfile::tempdir().unwrap();
     let log: Arc<dyn AuditSink> = Arc::new(AuditLog::open(place.path()).unwrap());
 
-    assert!(test_mode::note(log.clone(), OPENED, None).await);
-    assert!(test_mode::note(log.clone(), CORE_REQUEST, Some(7)).await);
-    assert!(test_mode::note(log.clone(), WINDOW_REQUEST, None).await);
+    let allowed = AuditOutcome::Allowed;
+    assert!(test_mode::note(log.clone(), OPENED, None, allowed).await);
+    assert!(test_mode::note(log.clone(), CORE_REQUEST, Some(7), allowed).await);
+    assert!(test_mode::note(log.clone(), WINDOW_REQUEST, None, allowed).await);
 
     let written = lines(place.path());
     assert_eq!(written.len(), WORDS.len());
@@ -68,10 +70,45 @@ fn no_other_role_writes_the_words_of_the_test_interface() {
         for word in WORDS {
             let entry = AuditEntry {
                 role,
-                ..test_mode::entry(word, None)
+                ..test_mode::entry(word, None, AuditOutcome::Allowed)
             };
             assert!(log.record(&entry).is_err(), "{role} {word}");
         }
     }
     assert!(lines(place.path()).is_empty());
+}
+
+/// Finding NT-L7 of the review of 25 December 2026: every line said
+/// `allowed`, also for a request then refused for an isolated pane or
+/// failing in the core. The log says what really came of a request.
+///
+/// Fails if `test_mode::failed` or `test_mode::ISOLATED` stop being
+/// refusals, or the log stops taking them beside the words of the test
+/// interface.
+#[tokio::test]
+async fn a_request_that_failed_or_was_refused_stands_as_refused_with_its_reason() {
+    let place = tempfile::tempdir().unwrap();
+    let log: Arc<dyn AuditSink> = Arc::new(AuditLog::open(place.path()).unwrap());
+
+    let cases = [
+        (test_mode::ISOLATED, "isolated"),
+        (test_mode::failed(ErrorCode::UnknownPane), "unknown_pane"),
+        (test_mode::failed(ErrorCode::Busy), "busy"),
+        (test_mode::failed(ErrorCode::Locked), "locked"),
+        // Every other error of the core or the window.
+        (test_mode::failed(ErrorCode::Spawn), "invalid"),
+        (test_mode::failed(ErrorCode::Unavailable), "invalid"),
+    ];
+    for (outcome, _) in cases {
+        assert!(matches!(outcome, AuditOutcome::Refused(_)), "{outcome:?}");
+        assert!(test_mode::note(log.clone(), CORE_REQUEST, None, outcome).await);
+    }
+    let written = lines(place.path());
+    assert_eq!(written.len(), cases.len());
+    for (line, (_, code)) in written.iter().zip(cases) {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(value["outcome"], "refused", "{line}");
+        assert_eq!(value["code"], code, "{line}");
+        assert_eq!(value["role"], ROLE, "{line}");
+    }
 }

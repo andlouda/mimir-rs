@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use gpui::{AsyncApp, WindowHandle};
 use mimir_core::access::AccessSettings;
-use mimir_core::audit::AuditSink;
+use mimir_core::audit::{AuditOutcome, AuditSink};
 use mimir_core::control::{ControlError, ControlServer, Handler};
 use mimir_core::test_mode::{self as lines, CORE_REQUEST, OPENED, WINDOW_REQUEST};
 use mimir_core::Core;
@@ -85,7 +85,7 @@ pub fn open(socket: &Path, core: Core, access: Option<Arc<Access>>) -> Result<Dr
     if let Some(access) = &access {
         access
             .log
-            .record(&lines::entry(OPENED, None))
+            .record(&lines::entry(OPENED, None, AuditOutcome::Allowed))
             .map_err(|_| NotOpened::Log)?;
     }
     let (questions, questions_receiver) = mpsc::channel(QUESTION_QUEUE);
@@ -96,16 +96,38 @@ pub fn open(socket: &Path, core: Core, access: Option<Arc<Access>>) -> Result<Dr
     })
 }
 
-/// The line of the audit log for one request: written before anything is
-/// done. `false` where the run has a log and the line could not be
-/// written. The number of an isolated pane is left out, as everywhere.
-async fn noted(access: Option<&Arc<Access>>, word: &'static str, pane: Option<u64>) -> bool {
+/// A line of the audit log for one request. `false` where the run has a
+/// log and the line could not be written. The number of an isolated pane
+/// is left out, as everywhere.
+async fn noted(
+    access: Option<&Arc<Access>>,
+    word: &'static str,
+    pane: Option<u64>,
+    outcome: AuditOutcome,
+) -> bool {
     match access {
         Some(access) => {
             let log: Arc<dyn AuditSink> = access.log.clone();
-            lines::note(log, word, pane).await
+            lines::note(log, word, pane, outcome).await
         }
         None => true,
+    }
+}
+
+/// What the log says of a request once it is answered, where the answer
+/// is an error: a second line beside `allowed`, so that the log says what
+/// really came of it (finding NT-L7 of the review of this branch). An
+/// answer without an error gets no second line: `allowed` alone means it
+/// was carried out. A line that cannot be written changes nothing any
+/// more; the request is done.
+async fn note_failure(
+    access: Option<&Arc<Access>>,
+    word: &'static str,
+    pane: Option<u64>,
+    response: &ControlResponse,
+) {
+    if let ControlResponse::Core(Response::Error { code, .. }) = response {
+        let _ = noted(access, word, pane, lines::failed(*code)).await;
     }
 }
 
@@ -137,13 +159,22 @@ fn control_handler(
                     .as_ref()
                     .is_some_and(|access| access.gate.is_isolated(pane.0))
             });
-            // Every request is one line of the log, whatever comes of it.
+            // Every request is in the log with what came of it. One for an
+            // isolated pane is refused before anything is done, and the
+            // log says exactly that; any other is let in with the line
+            // `allowed`, written first, and an error it then ends in is a
+            // second line.
             let word = match &request {
                 ControlRequest::Core(_) => CORE_REQUEST,
                 ControlRequest::Ui(_) => WINDOW_REQUEST,
             };
             let named = touched.filter(|_| !isolated).map(|pane| pane.0);
-            if !noted(access.as_ref(), word, named).await {
+            let outcome = if isolated {
+                lines::ISOLATED
+            } else {
+                AuditOutcome::Allowed
+            };
+            if !noted(access.as_ref(), word, named, outcome).await {
                 return ControlResponse::Core(Response::Error {
                     code: ErrorCode::LogNotWritten,
                     message: "the audit log cannot be written: the test interface does nothing \
@@ -190,7 +221,9 @@ fn control_handler(
                     {
                         directories.retain(|place| !access.gate.is_isolated(place.pane.0));
                     }
-                    return ControlResponse::Core(response);
+                    let response = ControlResponse::Core(response);
+                    note_failure(access.as_ref(), word, named, &response).await;
+                    return response;
                 }
                 // What the user does with the switches of the page about
                 // AI: the gate is told, and a client that is connected when
@@ -202,6 +235,8 @@ fn control_handler(
                     write,
                     run,
                 }) => {
+                    // Without access there is no log either: nothing to
+                    // note of this failure.
                     let Some(access) = access else {
                         return ControlResponse::Core(Response::Error {
                             code: ErrorCode::Unavailable,
@@ -226,7 +261,7 @@ fn control_handler(
             };
             let (reply, answer) = oneshot::channel();
             let asked = questions.send((request, reply)).await.is_ok();
-            match tokio::time::timeout(WINDOW_PATIENCE, answer).await {
+            let response = match tokio::time::timeout(WINDOW_PATIENCE, answer).await {
                 Ok(Ok(mut response)) if asked => {
                     // The window leaves isolated panes out already; the
                     // gate has the last word, as for the core's answers.
@@ -248,7 +283,9 @@ fn control_handler(
                     code: ErrorCode::Busy,
                     message: "the window did not answer".to_owned(),
                 }),
-            }
+            };
+            note_failure(access.as_ref(), word, named, &response).await;
+            response
         })
     })
 }
