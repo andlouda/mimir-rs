@@ -269,3 +269,32 @@ fn nothing_asks_once_the_agent_sits_at_its_prompt() {
     assert_eq!(told(&kept), (Some(AgentState::Done), None));
     assert_eq!(kept.calls, super::Calls::default());
 }
+
+// Review finding AS-4. Fails if `Calls::asked` takes two requests without
+// an id for one (`twice` without `id.is_some()`): the answer to the first
+// then shows the pane as working while the dialog of the second is open.
+#[test]
+fn two_requests_that_name_no_call_are_two_questions() {
+    use HookEventName as E;
+    let mut kept = after(&[
+        event(E::UserPromptSubmit),
+        call(E::PreToolUse, "a", None),
+        call(E::PreToolUse, "b", None),
+        // One message, two calls, both ask; neither request names its call.
+        event(E::PermissionRequest),
+        event(E::PermissionRequest),
+    ]);
+    assert_eq!(told(&kept), WAITS);
+    // The user answers the first dialog: the second one is open.
+    assert!(kept.answer_seen(AnswerKeys::of(b"\r")));
+    assert_eq!(told(&kept), WAITS);
+    // A request told twice with its id stays one question.
+    let mut twice = after(&[
+        event(E::UserPromptSubmit),
+        call(E::PreToolUse, "a", None),
+        call(E::PermissionRequest, "a", None),
+        call(E::PermissionRequest, "a", None),
+    ]);
+    assert!(twice.answer_seen(AnswerKeys::of(b"\r")));
+    assert_eq!(told(&twice), WORKS);
+}

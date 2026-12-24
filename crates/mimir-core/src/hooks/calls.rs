@@ -278,9 +278,12 @@ impl Calls {
         // before it.
         self.asks
             .retain(|ask| !(ask.from_notice && ask.what == what));
-        // Told twice with ids: one question. Counted questions are told
-        // once each, so two of them are two.
-        let twice = by != By::Counted
+        // Told twice with the id of its call: one question. A request
+        // that names no call is a question of its own every time (review
+        // finding AS-4): two calls of one message that both ask are bound
+        // to the same open calls, and taken for one, the answer to the
+        // first would hide the second.
+        let twice = id.is_some()
             && self
                 .asks
                 .iter()
