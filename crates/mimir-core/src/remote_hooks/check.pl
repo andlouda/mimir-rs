@@ -489,36 +489,59 @@ sub rc_ {
     return 0;
 }
 my %DO = map { $_ => 1 } qw(--directory --chdir --cd --cwd --work-tree);
+sub nz_ {
+    my ($p) = @_;
+    my @r;
+    my $j = 0;
+    for my $x (split m{/}, $p, -1) {
+        if ($x eq q{..}) {
+            if (@r and $r[-1] ne q{} and $r[-1] ne q{..} and not (@r == 1 and $r[0] =~ /\A[~\x24]/)) { pop @r; }
+            elsif (not (@r == 1 and $r[0] eq q{})) { push @r, $x; }
+        }
+        elsif (not ($x eq q{.} or ($x eq q{} and $j > 0))) { push @r, $x; }
+        $j++;
+    }
+    my $n = join(q{/}, @r);
+    return length $n ? $n : $p =~ m{\A/} ? q{/} : q{.};
+}
 sub bs_ {
-    my @B = defined $J ? ([$J, 1]) : ();
+    my @B = defined $J ? ([nz_($J), 1]) : ();
+    my @S;
     my ($v, $c, $o) = (0, 0, 0);
     my $en = sub {
-        my ($n) = @_;
+        my ($n, $s) = @_;
         my $e = br_(eg_($n));
         unless ($e) { $v = 1; return; }
         for my $p (@$e) {
             my $r = rp_($p);
             for my $d (defined $r ? (map { $_->[0] . q{/} . $r } @B) : ($p)) {
-                next if grep { $_->[0] eq $d } @B;
+                my $z = nz_($d);
+                next if grep { $_->[0] eq $z } @B;
                 if (@B >= 8) { $v = 1; return; }
-                push @B, [$d, 0];
+                push @B, [$z, 0];
+                push @S, $z if $s;
             }
         }
         return;
     };
     my $rd = sub {
         my ($x) = @_;
-        if ($o) { $o = 0; $en->($x); }
-        elsif ($c and not $x =~ /\A-/) { $c = 0; $en->($x); }
+        if ($o) { $o = 0; $en->($x, 1) unless $x =~ /\A[0-9]+\z/; }
+        elsif ($c and not $x =~ /\A-/) { $c = 0; $en->($x, 0); }
         elsif (bn_($x) =~ /\A(?:cd|pushd)\z/) { $c = 1; }
         elsif ($x eq q{-C} or $DO{$x}) { $o = 1; }
-        elsif ($x =~ /\A-C(.+)\z/s) { $en->($1); }
-        elsif ($x =~ /\A([^=]*)=(.*)\z/s and $DO{$1}) { $en->($2); }
+        elsif ($x =~ /\A-C(.+)\z/s) { $en->($1, 1) unless $1 =~ /\A[0-9]+\z/; }
+        elsif ($x =~ /\A([^=]*)=(.*)\z/s and $DO{$1}) { $en->($2, 1); }
         return;
     };
     my $ec = sub {
         $o = 0;
-        if ($c) { $c = 0; $en->(q{~}); }
+        if ($c) { $c = 0; $en->(q{~}, 0); }
+        if (@S) {
+            my %s = map { $_ => 1 } @S;
+            @B = grep { $_->[1] or not $s{$_->[0]} } @B;
+            @S = ();
+        }
         return;
     };
     return (\@B, $rd, $ec, sub { return $v; });

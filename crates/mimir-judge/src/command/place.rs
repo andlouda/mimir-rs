@@ -114,6 +114,50 @@ pub(super) fn relative_of(word: &str) -> Option<&str> {
     relative.then_some(word)
 }
 
+/// A path with `.` and empty parts left out and each `..` taking the part
+/// before it away, as a shell's `cd` reads it: `/a/b/../c` is `/a/c`.
+/// Above the root is the root; above a home or a variable nothing is
+/// known, so `~/..` stays as it is written. Two spellings of one
+/// directory are one directory ([`Bases`]; finding K9 of the review of
+/// the second pass, 24 December 2026: `cd a && … && cd ../b && … && cd
+/// ../c` counted a new directory for every spelling and ran over the
+/// bound).
+fn normal(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for (index, part) in path.split('/').enumerate() {
+        match part {
+            ".." => {
+                let anchor = parts.len() == 1 && parts[0].starts_with(['~', '$']);
+                match parts.last().copied() {
+                    Some(last) if !last.is_empty() && last != ".." && !anchor => {
+                        parts.pop();
+                    }
+                    // Above the root is the root.
+                    Some("") => {}
+                    _ => parts.push(part),
+                }
+            }
+            "." => {}
+            "" if index > 0 => {}
+            other => parts.push(other),
+        }
+    }
+    let joined = parts.join("/");
+    if !joined.is_empty() {
+        joined
+    } else if path.starts_with('/') {
+        "/".to_owned()
+    } else {
+        ".".to_owned()
+    }
+}
+
+/// Whether a word is a number: behind `-C` it is the lines of context of
+/// `grep -C 3`, not a directory.
+fn is_a_number(word: &str) -> bool {
+    !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// The directories a command can run in, in the order they were learned.
 #[derive(Debug, Default)]
 pub(super) struct Bases {
@@ -127,6 +171,11 @@ pub(super) struct Bases {
     changes: bool,
     /// The next word names a directory (behind `-C` and its like).
     option: bool,
+    /// The directories of [`Self::known`] that an option of the command
+    /// that is being read named (`git -C x`, `tar --directory=x`): they
+    /// hold for that command only, and go at its end. A `cd` holds for
+    /// what follows.
+    of_this_command: Vec<String>,
 }
 
 impl Bases {
@@ -135,7 +184,7 @@ impl Bases {
     pub(super) fn of(directory: Option<&str>) -> Self {
         Self {
             known: directory
-                .map(|directory| (directory.to_owned(), true))
+                .map(|directory| (normal(directory), true))
                 .into_iter()
                 .collect(),
             ..Self::default()
@@ -157,8 +206,10 @@ impl Bases {
     }
 
     /// Takes one more directory in, as the command names it: a relative
-    /// one from every directory known so far.
-    fn enter(&mut self, word: &str) {
+    /// one from every directory known so far. `for_this_command`: an
+    /// option of the command named it, and it goes at the end of the
+    /// command.
+    fn enter(&mut self, word: &str, for_this_command: bool) {
         let Some(written) = written_out(word) else {
             self.overflow = true;
             return;
@@ -169,12 +220,16 @@ impl Bases {
                 None => vec![path.clone()],
             };
             for directory in entered {
+                let directory = normal(&directory);
                 if self.known.iter().any(|(known, _)| *known == directory) {
                     continue;
                 }
                 if self.known.len() >= MAX_BASES {
                     self.overflow = true;
                     return;
+                }
+                if for_this_command {
+                    self.of_this_command.push(directory.clone());
                 }
                 self.known.push((directory, false));
             }
@@ -188,12 +243,14 @@ impl Bases {
     /// program is not the first word.
     pub(super) fn read(&mut self, word: &str) {
         if std::mem::take(&mut self.option) {
-            self.enter(word);
+            if !is_a_number(word) {
+                self.enter(word, true);
+            }
             return;
         }
         if self.changes && !word.starts_with('-') {
             self.changes = false;
-            self.enter(word);
+            self.enter(word, false);
             return;
         }
         if matches!(super::base_name(word), "cd" | "pushd") {
@@ -201,19 +258,30 @@ impl Bases {
         } else if word == "-C" || DIRECTORY_OPTIONS.contains(&word) {
             self.option = true;
         } else if let Some(directory) = word.strip_prefix("-C").filter(|rest| !rest.is_empty()) {
-            self.enter(directory);
+            if !is_a_number(directory) {
+                self.enter(directory, true);
+            }
         } else if let Some((option, directory)) = word.split_once('=') {
             if DIRECTORY_OPTIONS.contains(&option) {
-                self.enter(directory);
+                self.enter(directory, true);
             }
         }
     }
 
-    /// The end of one command: a `cd` with no word behind it goes home.
+    /// The end of one command: a `cd` with no word behind it goes home,
+    /// and a directory an option named for this command holds no longer
+    /// (finding K9: `git -C a status; git -C b status; …` kept every one
+    /// of them, each joined to every other, and four ran over the bound).
     pub(super) fn end_of_command(&mut self) {
         self.option = false;
         if std::mem::take(&mut self.changes) {
-            self.enter("~");
+            self.enter("~", false);
         }
+        let gone = std::mem::take(&mut self.of_this_command);
+        self.known
+            .retain(|(directory, certain)| *certain || !gone.contains(directory));
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -360,11 +360,23 @@ def rc(w, D):
         d = d or ud(x, D)
     return False
 DO = ("--directory", "--chdir", "--cd", "--cwd", "--work-tree")
+def nz(p):
+    r = []
+    for j, x in enumerate(p.split("/")):
+        if x == "..":
+            if r and r[-1] not in ("", "..") and not (len(r) == 1 and r[0][:1] in ("~", "$")):
+                r.pop()
+            elif not r == [""]:
+                r.append(x)
+        elif not (x == "." or (x == "" and j > 0)):
+            r.append(x)
+    return "/".join(r) or ("/" if p[:1] == "/" else ".")
 def bs():
-    B = [(J, True)] if J is not None else []
+    B = [(nz(J), True)] if J is not None else []
+    S = []
     v = []
     st = [False, False]
-    def en(x):
+    def en(x, s=False):
         e = br(eg(x))
         if e is None:
             v.append(1)
@@ -372,15 +384,19 @@ def bs():
         for p in e:
             r = rp(p)
             for d in [b + "/" + r for b, k in B] if r is not None else [p]:
+                d = nz(d)
                 if all(not b == d for b, k in B):
                     if len(B) >= 8:
                         v.append(1)
                         return
                     B.append((d, False))
+                    s and S.append(d)
+    def nu(x):
+        return re.match(r"[0-9]+\Z", x) is not None
     def rd(x):
         if st[1]:
             st[1] = False
-            en(x)
+            nu(x) or en(x, True)
         elif st[0] and not x[:1] == "-":
             st[0] = False
             en(x)
@@ -389,14 +405,16 @@ def bs():
         elif x == "-C" or x in DO:
             st[1] = True
         elif x[:2] == "-C":
-            en(x[2:])
+            nu(x[2:]) or en(x[2:], True)
         elif "=" in x and x.split("=")[0] in DO:
-            en(x.split("=", 1)[1])
+            en(x.split("=", 1)[1], True)
     def ec():
         st[1] = False
         if st[0]:
             st[0] = False
             en("~")
+        B[:] = [z for z in B if z[1] or z[0] not in S]
+        del S[:]
     return B, v, rd, ec
 def dr(s):
     B, v, rd, ec = bs()

@@ -651,7 +651,15 @@
     {"cwd": "/home/dev/project", "command": "cd src && ls *", "decision": "none"},
     {"cwd": "/home/dev/project", "command": "cd ~/.config/git && cat config", "decision": "none"},
     {"cwd": "/home/dev/project", "command": "make -C build all", "decision": "none"},
-    {"cwd": "/home/dev/project", "command": "git -C ../other status", "decision": "none"}
+    {"cwd": "/home/dev/project", "command": "git -C ../other status", "decision": "none"},
+    {"cwd": "/home/dev/project", "command": "cd a && make && cd ../b && make && cd ../c && make && cd ../d && make", "decision": "none"},
+    {"cwd": "/home/dev/project", "command": "git -C a status; git -C b status; git -C c status; git -C d status; git -C e status", "decision": "none"},
+    {"cwd": "/home/dev/project", "command": "grep -C 3 x src; grep -C 3 y src; grep -C2 z src", "decision": "none"},
+    {"cwd": "/home/dev/project", "command": "make -C a; make -C b; make -C c; make -C d; make -C e; make -C f; make -C g; make -C h; make -C i", "decision": "none"},
+    {"cwd": "/home/dev/project", "command": "git -C ~/.local/share status; cat */x.json", "decision": "none"},
+    {"cwd": "/home/dev/project", "command": "git -C ~/.local/share grep -r host", "decision": "ask", "rule": "own_directory"},
+    {"cwd": "/home/dev", "command": "cd project && cd ../.local/x/../share && ls */x.json", "decision": "ask", "rule": "own_directory"},
+    {"cwd": "/home/dev/project", "command": "cd a && cd b && cd c && cd d && ls", "decision": "ask", "rule": "undecided"}
   ],
   "tools_from_directory": [
     {
