@@ -203,13 +203,21 @@ fn plain_program_path(path: &str) -> bool {
 /// directory of another one, that one's own hook reports, and an event does
 /// not arrive twice.
 ///
+/// The name of the instance is taken into a variable before it stands in
+/// the pattern: bash does not match a pattern with a quoted `${0#word}`
+/// that is empty, so under a `/bin/sh` that is bash the script of 23
+/// December 2026 took every socket of the default instance for another
+/// instance's and sent nothing, with exit 0 (finding HT-H1 of the review of
+/// 25 December 2026; `tests/host_commands_arrive.rs` runs every command
+/// under every shell of the machine and waits for the line).
+///
 /// It sends only to a socket that is the login user's own, in a directory
 /// that is (finding L2 of the audit of the hooks on hosts, 25 December
 /// 2026): a socket somebody else put where the environment points gets
 /// nothing. The forms of before are in
 /// `tests/data/host_entry_forms.json`; an entry with one of them is still
 /// Mimir's by its mark ([`mark`]), never "on".
-const HOOK_SCRIPT: &str = r##"cat >/dev/null 2>&1; m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; [ ${#m} -eq 32 ] || exit 0; [ -z "$(printf %s "$m" | tr -d 0123456789abcdef)" ] || exit 0; [ -S "$s" ] || exit 0; [ -O "$s" ] || exit 0; [ -O "${s%/*}" ] || exit 0; case "$s" in */.mimir-rs"${0#mimir-hook}"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) exit 0;; esac; e=$1; n=$2; shift 2; if [ -n "$n" ]; then l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\",\"notification_type\":\"$n\"}}"; else l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\"}}"; fi; printf "%s\n" "$l" | "$@" "$s" >/dev/null 2>&1; exit 0"##;
+const HOOK_SCRIPT: &str = r##"cat >/dev/null 2>&1; m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; [ ${#m} -eq 32 ] || exit 0; [ -z "$(printf %s "$m" | tr -d 0123456789abcdef)" ] || exit 0; [ -S "$s" ] || exit 0; [ -O "$s" ] || exit 0; [ -O "${s%/*}" ] || exit 0; i=${0#mimir-hook}; case "$s" in */.mimir-rs"$i"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) exit 0;; esac; e=$1; n=$2; shift 2; if [ -n "$n" ]; then l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\",\"notification_type\":\"$n\"}}"; else l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\"}}"; fi; printf "%s\n" "$l" | "$@" "$s" >/dev/null 2>&1; exit 0"##;
 
 /// [`HOOK_SCRIPT`] until 23 December 2026, before there were instances: it
 /// reports to whichever Mimir the pane is of. An entry with it is still
@@ -232,7 +240,7 @@ pub(crate) const PYTHON_SEND: &str = "import signal, socket, sys; signal.alarm(2
 /// of 25 December 2026: what an agent did, and at the level "prompts" what
 /// was said, goes to nobody else's socket). Recording only watches; a
 /// reader that does not start loses an entry and stops nothing.
-const RECORD_SHELL: &str = r#"case "${MIMIR_HOOK_SOCKET-}" in */.mimir-rs"${0#mimir-record}"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) cat >/dev/null 2>&1; exit 0;; esac; s=${MIMIR_HOOK_SOCKET-}; if [ -n "$s" ]; then if [ -O "$s" ] && [ -O "${s%/*}" ]; then :; else cat >/dev/null 2>&1; exit 0; fi; fi; exec "$@""#;
+const RECORD_SHELL: &str = r#"i=${0#mimir-record}; case "${MIMIR_HOOK_SOCKET-}" in */.mimir-rs"$i"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) cat >/dev/null 2>&1; exit 0;; esac; s=${MIMIR_HOOK_SOCKET-}; if [ -n "$s" ]; then if [ -O "$s" ] && [ -O "${s%/*}" ]; then :; else cat >/dev/null 2>&1; exit 0; fi; fi; exec "$@""#;
 
 /// What the recording hook ran until 23 December 2026, before there were
 /// instances, and the checking hook until 22 December 2026: an entry of

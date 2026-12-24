@@ -327,6 +327,37 @@ mod tests {
         }
     }
 
+    /// Finding HT-H1 of the review of 25 December 2026, as a rule for the
+    /// text: no script for a host has an expansion that cuts something off
+    /// (`${name#word}`, `${name%word}`) inside a `case` pattern. bash does
+    /// not match such a pattern where the quoted result is empty, dash and
+    /// busybox do, and the script sends nothing without a word. That the
+    /// line arrives under every shell is held by
+    /// `tests/host_commands_arrive.rs`; this holds the form of before out of
+    /// the scripts of today, and keeps it in the fixture as it was.
+    #[test]
+    fn no_script_of_today_cuts_a_word_inside_a_case_pattern() {
+        for script in [
+            super::super::HOOK_SCRIPT,
+            super::super::RECORD_SHELL,
+            crate::guard::CHECK_SHELL,
+        ] {
+            for case in script.split("case ").skip(1) {
+                let patterns = case.split("esac").next().unwrap_or_default();
+                let patterns = patterns.split_once(" in ").map_or("", |(_, rest)| rest);
+                assert!(!patterns.contains("\"${"), "{patterns}");
+            }
+        }
+        let of_before: Vec<Form> = forms()
+            .into_iter()
+            .filter(|form| form.since == "b212ae1")
+            .collect();
+        assert_eq!(of_before.len(), 2);
+        for form in of_before {
+            assert!(form.script.contains("\"${0#mimir-"), "{}", form.since);
+        }
+    }
+
     /// The mark is the whole shape and the exact name: nothing that merely
     /// looks like it is taken from the user. Guards [`name_of`]: if it took
     /// the first word that contains `mimir-hook`, the user's own script

@@ -1,5 +1,5 @@
 {
-  "about": "The shell script of every form of an entry Mimir wrote into the settings file of a host, byte for byte from the history of crates/mimir-core/src/remote_hooks.rs and guard.rs (git log -p --follow), with the commit that first had it. A command is `/bin/sh -c '<script>' <name> <tail>`; <name> is mimir-hook, mimir-check or mimir-record with the name of the instance. The tails are stand-ins of the right shape: the mark does not read them. A new form of a script gets a new entry here; none is ever taken out.",
+  "about": "The shell script of every form of an entry Mimir wrote into the settings file of a host, byte for byte from the history of crates/mimir-core/src/remote_hooks.rs and guard.rs (git log -p --follow), with the commit that first had it. A command is `/bin/sh -c '<script>' <name> <tail>`; <name> is mimir-hook, mimir-check or mimir-record with the name of the instance. The tails are stand-ins of the right shape: the mark does not read them. A new form of a script gets a new entry here; none is ever taken out. The reporting and the recording form of 23 December 2026 (b212ae1) are kept as they were: under a /bin/sh that is bash they sent nothing for the default instance (a quoted empty ${0#word} in a case pattern), which the form of 25 December mends.",
   "forms": [
     {
       "kind": "report",
@@ -91,18 +91,18 @@
     },
     {
       "kind": "report",
-      "since": "w-hooks-truth L2",
+      "since": "w-hooks-truth HT-H1",
       "date": "2026-12-25",
       "today": true,
-      "script": "cat >/dev/null 2>&1; m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; [ ${#m} -eq 32 ] || exit 0; [ -z \"$(printf %s \"$m\" | tr -d 0123456789abcdef)\" ] || exit 0; [ -S \"$s\" ] || exit 0; [ -O \"$s\" ] || exit 0; [ -O \"${s%/*}\" ] || exit 0; case \"$s\" in */.mimir-rs\"${0#mimir-hook}\"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) exit 0;; esac; e=$1; n=$2; shift 2; if [ -n \"$n\" ]; then l=\"{\\\"v\\\":1,\\\"mark\\\":\\\"$m\\\",\\\"event\\\":{\\\"hook_event_name\\\":\\\"$e\\\",\\\"notification_type\\\":\\\"$n\\\"}}\"; else l=\"{\\\"v\\\":1,\\\"mark\\\":\\\"$m\\\",\\\"event\\\":{\\\"hook_event_name\\\":\\\"$e\\\"}}\"; fi; printf \"%s\\n\" \"$l\" | \"$@\" \"$s\" >/dev/null 2>&1; exit 0",
+      "script": "cat >/dev/null 2>&1; m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; [ ${#m} -eq 32 ] || exit 0; [ -z \"$(printf %s \"$m\" | tr -d 0123456789abcdef)\" ] || exit 0; [ -S \"$s\" ] || exit 0; [ -O \"$s\" ] || exit 0; [ -O \"${s%/*}\" ] || exit 0; i=${0#mimir-hook}; case \"$s\" in */.mimir-rs\"$i\"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) exit 0;; esac; e=$1; n=$2; shift 2; if [ -n \"$n\" ]; then l=\"{\\\"v\\\":1,\\\"mark\\\":\\\"$m\\\",\\\"event\\\":{\\\"hook_event_name\\\":\\\"$e\\\",\\\"notification_type\\\":\\\"$n\\\"}}\"; else l=\"{\\\"v\\\":1,\\\"mark\\\":\\\"$m\\\",\\\"event\\\":{\\\"hook_event_name\\\":\\\"$e\\\"}}\"; fi; printf \"%s\\n\" \"$l\" | \"$@\" \"$s\" >/dev/null 2>&1; exit 0",
       "tail": "Stop '' /usr/bin/perl -e 'exit 0;'"
     },
     {
       "kind": "record",
-      "since": "w-hooks-truth L2",
+      "since": "w-hooks-truth HT-H1",
       "date": "2026-12-25",
       "today": true,
-      "script": "case \"${MIMIR_HOOK_SOCKET-}\" in */.mimir-rs\"${0#mimir-record}\"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) cat >/dev/null 2>&1; exit 0;; esac; s=${MIMIR_HOOK_SOCKET-}; if [ -n \"$s\" ]; then if [ -O \"$s\" ] && [ -O \"${s%/*}\" ]; then :; else cat >/dev/null 2>&1; exit 0; fi; fi; exec \"$@\"",
+      "script": "i=${0#mimir-record}; case \"${MIMIR_HOOK_SOCKET-}\" in */.mimir-rs\"$i\"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) cat >/dev/null 2>&1; exit 0;; esac; s=${MIMIR_HOOK_SOCKET-}; if [ -n \"$s\" ]; then if [ -O \"$s\" ] && [ -O \"${s%/*}\" ]; then :; else cat >/dev/null 2>&1; exit 0; fi; fi; exec \"$@\"",
       "tail": "/usr/bin/python3 -I -c 'pass' actions"
     }
   ]
