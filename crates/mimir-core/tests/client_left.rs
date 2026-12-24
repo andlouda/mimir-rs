@@ -177,7 +177,11 @@ async fn a_client_that_disconnects_while_its_call_is_carried_out_leaves_the_true
         code: RefusalCode::Busy,
         message: "The pane could not be opened.".to_owned(),
     };
-    for answer in [Ok(Carried::Opened { pane: 2 }), Err(refusal)] {
+    let mut expected = Vec::new();
+    for (answer, outcome) in [
+        (Ok(Carried::Opened { pane: 2 }), AuditOutcome::Done),
+        (Err(refusal), AuditOutcome::Refused(RefusalCode::Busy)),
+    ] {
         let stream = UnixStream::connect(&path).await.unwrap();
         let (reader, mut writer) = stream.into_split();
         let mut reader = BufReader::new(reader);
@@ -210,20 +214,11 @@ async fn a_client_that_disconnects_while_its_call_is_carried_out_leaves_the_true
         told.answer
             .send(answer)
             .expect("the answer is still waited for");
+        // Before the next client comes: the entry of what became of a call
+        // is written aside, and two calls have no order among each other.
+        expected.extend([AuditOutcome::Allowed, outcome]);
+        setup.log.come_to("open_pane", &expected).await;
     }
-
-    setup
-        .log
-        .come_to(
-            "open_pane",
-            &[
-                AuditOutcome::Allowed,
-                AuditOutcome::Done,
-                AuditOutcome::Allowed,
-                AuditOutcome::Refused(RefusalCode::Busy),
-            ],
-        )
-        .await;
     server.close().await;
 }
 
