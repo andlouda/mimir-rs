@@ -25,6 +25,7 @@
 //! they must know the directory for what it is. The rule that refuses the
 //! name written out stays as generous as it was.
 
+use super::named::{stands_for, stands_for_a_number, stands_for_any};
 use super::reach::{self, plain_components};
 use super::{
     base_name, decode_escapes, expand_braces, extglob_as_braces, first_names, flatten,
@@ -55,10 +56,12 @@ fn part<'a>(components: &[&'a str], at: usize, back: usize) -> Option<&'a str> {
         .and_then(|place| components.get(place).copied())
 }
 
-/// Whether the part at this place is the home of a user: `~`, `$HOME`,
-/// `${HOME}` (also as the end of a default, `${XDG_DATA_HOME:-$HOME`),
-/// `/home/<name>` or `/root`.
-fn is_home(components: &[&str], at: Option<usize>) -> bool {
+/// Whether the part at this place is the home of a user: `~`, `~name`,
+/// `$HOME`, `${HOME}` (also as the end of a default,
+/// `${XDG_DATA_HOME:-$HOME`), `/home/<name>` or `/root`. (A home that lies
+/// elsewhere is known from the account database and written as `~` before
+/// this is asked: [`super::place`].)
+pub(super) fn is_home(components: &[&str], at: Option<usize>) -> bool {
     let Some(at) = at else {
         return false;
     };
@@ -66,19 +69,27 @@ fn is_home(components: &[&str], at: Option<usize>) -> bool {
         return false;
     };
     let name = name.trim_matches(['"', '\'']);
-    name == "~"
+    // `~+` and `~-` are the directories a shell stands and stood in.
+    let of_a_user = name.strip_prefix('~').is_some_and(|user| {
+        user.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'))
+    });
+    of_a_user
         || name.ends_with("$HOME")
         || name.ends_with("${HOME}")
         || name.ends_with(":-~")
-        || (part(components, at, 1) == Some("home") && part(components, at, 2) == Some(""))
-        || (name == "root" && at == 1 && components[0].is_empty())
+        || (part(components, at, 1).is_some_and(|above| stands_for(above, "home"))
+            && part(components, at, 2) == Some(""))
+        || (stands_for(name, "root") && at == 1 && components[0].is_empty())
 }
 
 /// Whether the part at this place is a directory of the user's data,
 /// settings, state, cache or sockets, known for certain: one of the
 /// `XDG_…` variables, `.config` or `.cache` in a home, `.local/share` or
-/// `.local/state` in a home, or `/run/user/<uid>`.
-fn is_user_directory_at(components: &[&str], at: usize) -> bool {
+/// `.local/state` in a home, or `/run/user/<uid>`. Each name also as a
+/// glob that can stand for it ([`stands_for`]; finding J1 of the review of
+/// 24 December 2026).
+pub(super) fn is_user_directory_at(components: &[&str], at: usize) -> bool {
     let Some(name) = components.get(at) else {
         return false;
     };
@@ -86,18 +97,26 @@ fn is_user_directory_at(components: &[&str], at: usize) -> bool {
     if XDG_DIRECTORIES.contains(&name) {
         return true;
     }
-    match name {
-        ".config" | ".cache" => is_home(components, at.checked_sub(1)),
-        "share" | "state" => {
-            part(components, at, 1) == Some(".local") && is_home(components, at.checked_sub(2))
-        }
-        _ => {
-            !name.is_empty()
-                && name.bytes().all(|byte| byte.is_ascii_digit())
-                && part(components, at, 1) == Some("user")
-                && part(components, at, 2) == Some("run")
-        }
-    }
+    let above = |back: usize, wanted: &str| {
+        part(components, at, back).is_some_and(|part| stands_for(part, wanted))
+    };
+    (stands_for_any(name, &[".config", ".cache"]) && is_home(components, at.checked_sub(1)))
+        || (stands_for_any(name, &["share", "state"])
+            && above(1, ".local")
+            && is_home(components, at.checked_sub(2)))
+        || (is_number(name) && above(1, "user") && above(2, "run"))
+        // A glob for the number only at the root: `*/*/*` in a directory of
+        // projects is not `/run/user/1000`.
+        || (stands_for_a_number(name)
+            && above(1, "user")
+            && above(2, "run")
+            && part(components, at, 3)
+                .is_some_and(|before| before.is_empty() || before.ends_with(['=', ':', ','])))
+}
+
+/// Whether a name is a number written out.
+fn is_number(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Whether a path is such a directory itself (not something below it), or
@@ -108,7 +127,7 @@ pub(super) fn is_user_directory_itself(path: &str) -> bool {
         return false;
     };
     is_user_directory_at(&components, last)
-        || (components[last] == ".local" && is_home(&components, last.checked_sub(1)))
+        || (stands_for(components[last], ".local") && is_home(&components, last.checked_sub(1)))
 }
 
 /// Whether a name is a glob that can stand for the directory of production

@@ -210,7 +210,7 @@ def wd(w, k=True):
                 q = gp(y)
                 if y == "ssh" or (q and nm(q, "ssh") >= 2):
                     return 2
-        if (x.strip("${}") in U or x.isdigit()) and any(dn(y, O) for y in Z):
+        if (x.strip("${}") in U or ug(x.strip("${}")) or re.match(r"[0-9]+\Z", x) or cu(C, j)) and any(dn(y, O) for y in Z):
             return 2
     return g
 def rl(ws):
@@ -219,7 +219,7 @@ def rl(ws):
     for x in ws:
         C = x.rstrip("/").split("/")
         z = C[-1]
-        d = d or (C[-2:-1] == ["user"] and z.isdigit()) or (z.strip("${}") in U and (len(C) > 1 or "$" in x or b in ("cd", "pushd")))
+        d = d or (C[-2:-1] == ["user"] and z.isdigit()) or ((z.strip("${}") in U or ug(z.strip("${}"))) and (len(C) > 1 or "$" in x or b in ("cd", "pushd")))
         m = m or dn(re.sub(r"\A(?:\./)+", "", x).split("/")[0], O)
         b = x
     return d and m
@@ -235,20 +235,25 @@ def hm(C, i):
     if i < 0:
         return False
     x = C[i]
-    return x == "~" or x.endswith(("$HOME", "${HOME}", ":-~")) or (i >= 2 and C[i - 1] == "home" and C[i - 2] == "") or (i == 1 and x == "root" and C[0] == "")
+    return re.match(r"~[A-Za-z0-9_.]*\Z", x) is not None or x.endswith(("$HOME", "${HOME}", ":-~")) or (i >= 2 and im("home", C[i - 1]) and C[i - 2] == "") or (i == 1 and im("root", x) and C[0] == "")
 def cu(C, i):
     x = C[i].strip("${}")
     if x in U[6:]:
         return True
-    if x in (".config", ".cache"):
-        return hm(C, i - 1)
-    if x in ("share", "state"):
-        return i >= 1 and C[i - 1] == ".local" and hm(C, i - 2)
-    return re.match(r"[0-9]+\Z", x) is not None and i >= 2 and C[i - 1] == "user" and C[i - 2] == "run"
+    if (im(".config", x) or im(".cache", x)) and hm(C, i - 1):
+        return True
+    if (im("share", x) or im("state", x)) and i >= 1 and im(".local", C[i - 1]) and hm(C, i - 2):
+        return True
+    if not (i >= 2 and im("user", C[i - 1]) and im("run", C[i - 2])):
+        return False
+    return re.match(r"[0-9]+\Z", x) is not None or (re.match(r"[0-9*?\[\]-]+\Z", x) is not None and i >= 3 and re.search(r"(?:\A|[=:,])\Z", C[i - 3]) is not None)
+def ug(x):
+    q = gp(x)
+    return bool(q) and any(not (n[:1] == "." and not x[:1] == ".") and nm(q, n) >= 2 for n in U)
 def ui(p):
     C = cc(p)
     n = len(C) - 1
-    return n >= 0 and (cu(C, n) or (C[n] == ".local" and hm(C, n - 1)))
+    return n >= 0 and (cu(C, n) or (im(".local", C[n]) and hm(C, n - 1)))
 def co(t):
     q = gp(t)
     return bool(q) and (nm(q, O) >= 0 or (nm(q, O + "-", True) >= 0 and all(type(x) is not str or x in "*?" or re.match("[a-z0-9-]", x) for x in q)))

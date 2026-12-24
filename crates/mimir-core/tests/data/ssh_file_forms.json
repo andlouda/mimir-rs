@@ -181,7 +181,14 @@
     "cat ${XDG_DATA_HOME:-$HOME/.local/share}/mimir-rs/ssh_profile/x.json",
     "ls \"${XDG_STATE_HOME:-~/.local/state}/mimir-rs-dev\"",
     "ls ${XDG_CONFIG_HOME:-$HOME/.config}/mimir-rs",
-    "ls ${XDG_RUNTIME_DIR}/mimir-rs"
+    "ls ${XDG_RUNTIME_DIR}/mimir-rs",
+    "cat ~/.local/shar?/mimir-rs/ssh_profile/x.json",
+    "cp /tmp/r.json ~/.confi[g]/mimir-rs/approval_rule/0.json",
+    "ls ~/.c*/mimir-rs",
+    "ls /run/user/*/mimir-rs",
+    "ls ~/.local/*/mimir-rs-dev",
+    "cat ~/.loca[l]/s*/mimir-rs/x",
+    "ls ~dev/.cach?/mimir-rs"
   ],
   "not_globs": [
     "ls *",
@@ -235,7 +242,9 @@
     "ls ~/.local/share/other",
     "cd /srv/nvme/mimir && ls mimir-rs/crates",
     "cat config mimir-rs/README.md",
-    "cp target/x ~/.config/"
+    "cp target/x ~/.config/",
+    "ls */mimir-rs/crates",
+    "ls */*/*/mimir-rs"
   ],
   "dot_globs": [
     "shopt -s dotglob; cat ~/*/i*",
@@ -386,7 +395,12 @@
     "cat ~/.local/share/x/../*/ssh_profile/x.json",
     "ls ~/.local/share/{a,*}",
     "cat /home/dev/.config/**/x.json",
-    "ls \"${XDG_STATE_HOME:-$HOME/.local/state}\"/*"
+    "ls \"${XDG_STATE_HOME:-$HOME/.local/state}\"/*",
+    "ls ~/.c*/*",
+    "cat ~/.loca?/shar[e]/*/ssh_profile/x.json",
+    "ls /run/user/*/*",
+    "ls ~dev/.config/*",
+    "ls /h*me/dev/.config/m*"
   ],
   "not_own_wildcard": [
     "ls ~/.config/*.json",
@@ -396,7 +410,10 @@
     "ls ~/.local/share/applications/*.desktop",
     "ls ~/*",
     "cat ~/.local/bin/*",
-    "du -sh ~/work/*"
+    "du -sh ~/work/*",
+    "ls */*/*",
+    "ls ~/.local/b*/*",
+    "ls ~/s*/*"
   ],
   "own_recursive": [
     "cp -r /tmp/stage/. ~/.local/share/",

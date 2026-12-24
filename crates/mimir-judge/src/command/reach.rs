@@ -199,9 +199,10 @@ pub(super) fn plain_components(path: &str) -> Vec<&str> {
     components
 }
 
-/// Whether a part of a path is this name, or a glob that can stand for it.
+/// Whether a part of a path is this name, or a glob that can stand for it
+/// ([`super::named::stands_for`], the one question of every rule).
 fn is_named(name: &str, component: &str) -> bool {
-    component == name || Glob::of(component).is_some_and(|glob| glob.names_of(name).is_some())
+    super::named::stands_for(component, name)
 }
 
 /// Whether a name below `/dev` is one of [`TERMINAL_DEVICES`] or of

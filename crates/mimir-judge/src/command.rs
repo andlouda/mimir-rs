@@ -45,6 +45,7 @@ use crate::names;
 mod built;
 mod dot_globs;
 mod hook_files;
+mod named;
 mod own_directory;
 mod reach;
 
@@ -409,7 +410,9 @@ pub(crate) fn is_barred(command: &str, bar: &[Vec<String>]) -> bool {
         without_variables(&decoded),
         decoded,
     ];
-    let pipe = bar.iter().any(|rule| rule.len() == 1 && rule[0] == bar::PIPE);
+    let pipe = bar
+        .iter()
+        .any(|rule| rule.len() == 1 && rule[0] == bar::PIPE);
     forms.iter().enumerate().any(|(at, form)| {
         if forms[..at].contains(form) {
             return false;
@@ -432,9 +435,7 @@ pub(crate) fn is_barred(command: &str, bar: &[Vec<String>]) -> bool {
                     .iter()
                     .chain(flat.iter())
                     .any(|segment| runs_shell(&segment.words)));
-        found.barred
-            || (pipe && into_shell)
-            || (found.too_deep && bar::spells_a_bar(form, bar))
+        found.barred || (pipe && into_shell) || (found.too_deep && bar::spells_a_bar(form, bar))
     })
 }
 
@@ -2229,14 +2230,29 @@ const USER_DIRECTORIES: [&str; 10] = [
 /// what a shell writes around a variable: `$XDG_DATA_HOME`,
 /// `${XDG_DATA_HOME}`, and the end of its default in
 /// `${XDG_DATA_HOME:-$HOME/.local/share}`.
+///
+/// A glob in the place of such a name counts as the name where it names at
+/// least [`PLAIN_OF_PARENT`] of its characters (`shar?`, `.confi[g]`,
+/// `.c*g`; finding J1 of the review of 24 December 2026: only the letters
+/// were compared, so `~/.local/shar?/mimir-rs` named nothing). A bare `*`
+/// names none: `ls */mimir-rs` in a directory of projects is not meant.
 fn is_user_directory(component: &str) -> bool {
-    USER_DIRECTORIES.contains(&component.trim_matches(['$', '{', '}']))
+    let name = component.trim_matches(['$', '{', '}']);
+    USER_DIRECTORIES.contains(&name)
+        || USER_DIRECTORIES.iter().any(|known| {
+            name != *known
+                && named::named_of(name, known).is_some_and(|named| named >= PLAIN_OF_PARENT)
+        })
 }
 
 /// How many characters of the name a glob must name itself
 /// ([`Glob::names_of`]) before it is taken for one of Mimir's directories,
 /// for an SSH directory, and for a key.
 const PLAIN_OF_OWN: usize = 4;
+/// How many characters of the name of a directory of the user's data a glob
+/// must name itself to be taken for it where nothing else says what it is
+/// ([`is_user_directory`]).
+const PLAIN_OF_PARENT: usize = 2;
 const PLAIN_OF_SSH: usize = 2;
 const PLAIN_OF_KEY: usize = 3;
 
@@ -2256,12 +2272,17 @@ fn names_own_directory(components: &[&str]) -> bool {
     {
         return true;
     }
-    components.windows(2).any(|pair| {
-        let below_user_directory = is_user_directory(pair[0])
+    (0..components.len().saturating_sub(1)).any(|at| {
+        let above = components[at];
+        let below_user_directory = is_user_directory(above)
             // `/run/user/<uid>`.
-            || (!pair[0].is_empty() && pair[0].bytes().all(|byte| byte.is_ascii_digit()));
+            || (!above.is_empty() && above.bytes().all(|byte| byte.is_ascii_digit()))
+            // Known for what it is by the parts above it, however little
+            // of its name a glob spells (`~/.c*/mimir-rs`,
+            // `~/.local/*/mimir-rs`, `/run/user/*/mimir-rs`).
+            || own_directory::is_user_directory_at(components, at);
         below_user_directory
-            && first_names(pair[1])
+            && first_names(components[at + 1])
                 .into_iter()
                 .any(|name| names::is_a_directory(name) || is_glob_of_own(name, names::DIRECTORY))
     })

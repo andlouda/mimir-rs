@@ -260,7 +260,7 @@ sub wd_ {
             }
         }
         my $z = $x =~ /\A[\x24\x7b\x7d]*([.A-Za-z_]+)[\x24\x7b\x7d]*\z/ ? $1 : q{};
-        if ($U{$z} or $x =~ /\A[0-9]+\z/) {
+        if ($U{$z} or ug_(sv_($x)) or $x =~ /\A[0-9]+\z/ or cu_(\@C, $i)) {
             for my $y (@Z) { return 2 if dn_($y, $O); }
         }
     }
@@ -275,7 +275,7 @@ sub rl_ {
         my $z = $C[-1] // q{};
         my $u = $z =~ /\A[\x24\x7b\x7d]*([.A-Za-z_]+)[\x24\x7b\x7d]*\z/ ? $1 : q{};
         $d = 1 if @C > 1 and $C[-2] eq q{user} and $z =~ /\A[0-9]+\z/;
-        $d = 1 if $U{$u} and (@C > 1 or index($x, q{$}) >= 0 or $b eq q{cd} or $b eq q{pushd});
+        $d = 1 if ($U{$u} or ug_(sv_($z))) and (@C > 1 or index($x, q{$}) >= 0 or $b eq q{cd} or $b eq q{pushd});
         my $f = $x;
         $f =~ s{\A(?:\./)+}{};
         $f =~ s{/.*\z}{}s;
@@ -298,9 +298,9 @@ sub hm_ {
     my ($C, $i) = @_;
     return 0 if $i < 0 or $i > $#$C;
     my $x = $C->[$i];
-    return 1 if $x eq q{~} or $x =~ /(?:\x24HOME|\x24\x7bHOME\x7d|:-~)\z/;
-    return 1 if $i >= 2 and $C->[$i - 1] eq q{home} and $C->[$i - 2] eq q{};
-    return ($i == 1 and $x eq q{root} and $C->[0] eq q{}) ? 1 : 0;
+    return 1 if $x =~ /\A~[A-Za-z0-9_.]*\z/ or $x =~ /(?:\x24HOME|\x24\x7bHOME\x7d|:-~)\z/;
+    return 1 if $i >= 2 and im_(q{home}, $C->[$i - 1]) and $C->[$i - 2] eq q{};
+    return ($i == 1 and im_(q{root}, $x) and $C->[0] eq q{}) ? 1 : 0;
 }
 my %XD = map { $_ => 1 } qw(XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR);
 sub cu_ {
@@ -309,14 +309,27 @@ sub cu_ {
     $x =~ s/\A[\x24\x7b\x7d]+//;
     $x =~ s/[\x24\x7b\x7d]+\z//;
     return 1 if $XD{$x};
-    return hm_($C, $i - 1) if $x eq q{.config} or $x eq q{.cache};
-    return (($i >= 1 and $C->[$i - 1] eq q{.local} and hm_($C, $i - 2)) ? 1 : 0) if $x eq q{share} or $x eq q{state};
-    return ($x =~ /\A[0-9]+\z/ and $i >= 2 and $C->[$i - 1] eq q{user} and $C->[$i - 2] eq q{run}) ? 1 : 0;
+    return 1 if (im_(q{.config}, $x) or im_(q{.cache}, $x)) and hm_($C, $i - 1);
+    return 1 if (im_(q{share}, $x) or im_(q{state}, $x)) and $i >= 1 and im_(q{.local}, $C->[$i - 1]) and hm_($C, $i - 2);
+    return 0 unless $i >= 2 and im_(q{user}, $C->[$i - 1]) and im_(q{run}, $C->[$i - 2]);
+    return 1 if $x =~ /\A[0-9]+\z/;
+    return ($x =~ /\A[0-9*?\[\]-]+\z/ and $i >= 3 and $C->[$i - 3] =~ /(?:\A|[=:,])\z/) ? 1 : 0;
+}
+sub sv_ { my ($x) = @_; $x =~ s/\A[\x24\x7b\x7d]+//; $x =~ s/[\x24\x7b\x7d]+\z//; return $x; }
+sub ug_ {
+    my ($x) = @_;
+    my $q = gp_($x);
+    return 0 unless $q;
+    for my $n (keys %U) {
+        next if $n =~ /\A\./ and not $x =~ /\A\./;
+        return 1 if nm_($q, $n, 0) >= 2;
+    }
+    return 0;
 }
 sub ui_ {
     my @C = cc_($_[0]);
     return 0 unless @C;
-    return (cu_(\@C, $#C) or ($C[-1] eq q{.local} and hm_(\@C, $#C - 1))) ? 1 : 0;
+    return (cu_(\@C, $#C) or (im_(q{.local}, $C[-1]) and hm_(\@C, $#C - 1))) ? 1 : 0;
 }
 sub co_ {
     my $q = gp_($_[0]);

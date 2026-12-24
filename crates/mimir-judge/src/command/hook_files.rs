@@ -13,10 +13,9 @@
 //! does not merely read it. A net, as everything here: the one place an
 //! agent cannot change is a settings file that belongs to root.
 
+use super::named::stands_for;
 use super::reach::plain_components;
-use super::{
-    base_name, expand_braces, extglob_as_braces, program_start, ranges_as_wildcards, Glob,
-};
+use super::{base_name, expand_braces, extglob_as_braces, program_start, ranges_as_wildcards};
 
 /// The directory of Claude Code's settings, in a home and in a project.
 const SETTINGS_DIRECTORY: &str = ".claude";
@@ -63,15 +62,10 @@ const READERS: [&str; 30] = [
     "strings",
 ];
 
-/// Whether a part of a path is this name, or a glob that can stand for it.
-/// A shell takes a hidden name only for a glob that begins with the dot
-/// itself, so `*` is not `.claude`.
+/// Whether a part of a path is this name, or a glob that can stand for it
+/// ([`stands_for`], the one question of every rule).
 fn is_named(name: &str, component: &str) -> bool {
-    if component == name {
-        return true;
-    }
-    let hidden = name.starts_with('.') && !component.starts_with('.');
-    !hidden && Glob::of(component).is_some_and(|glob| glob.names_of(name).is_some())
+    stands_for(component, name)
 }
 
 /// Whether one word without braces names a file of the hook: the directory
