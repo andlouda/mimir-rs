@@ -56,6 +56,7 @@ fn answered(sessions: Vec<PastSession>, marks_unknown: bool) -> Listing {
         more: 0,
         now_ms: NOW,
         marks_unknown,
+        marks_why: None,
     }
 }
 

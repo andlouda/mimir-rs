@@ -71,6 +71,7 @@ fn list(page: &Entity<SessionsPage>, cx: &mut VisualTestContext, sessions: Vec<P
         more: 0,
         now_ms: NOW,
         marks_unknown: false,
+        marks_why: None,
     };
     page.update(cx, |page, cx| page.set_listing(None, listing, cx));
     cx.run_until_parked();

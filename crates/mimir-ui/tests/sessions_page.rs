@@ -60,6 +60,7 @@ fn answered(sessions: Vec<PastSession>, more: u32) -> Listing {
         more,
         now_ms: NOW,
         marks_unknown: false,
+        marks_why: None,
     }
 }
 
@@ -261,6 +262,7 @@ fn an_empty_page_says_which_of_three_things_is_missing(cx: &mut TestAppContext) 
                 more: 0,
                 now_ms: NOW,
                 marks_unknown: false,
+                marks_why: None,
             },
             Empty::NotConnected,
             "sessions-not-connected",
@@ -273,6 +275,7 @@ fn an_empty_page_says_which_of_three_things_is_missing(cx: &mut TestAppContext) 
                 more: 0,
                 now_ms: NOW,
                 marks_unknown: false,
+                marks_why: None,
             },
             Empty::NotReadable,
             "sessions-not-readable",
@@ -329,6 +332,7 @@ fn a_host_that_was_not_asked_shows_no_session_whatever_the_answer_carries(
             more: 3,
             now_ms: NOW,
             marks_unknown: false,
+            marks_why: None,
         },
     );
     assert!(page.read_with(cx, |page, _| page.sessions().is_empty()));

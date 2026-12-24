@@ -4,7 +4,7 @@
 //! state, the keyboard and the order of the stops; these only build.
 
 use gpui::{div, prelude::*, rgb, AnyElement, Context, Div, FontWeight, Stateful, Window};
-use mimir_proto::PastSession;
+use mimir_proto::{MarksUnknown, PastSession};
 use rust_i18n::t;
 
 use super::{
@@ -87,6 +87,9 @@ impl SessionsPage {
         // says where it leads.
         let label = match session.pane {
             Some(_) => t!("sessions.go_to_pane").into_owned(),
+            // A session that ran isolated comes back isolated, and the
+            // action says so before it is chosen.
+            None if self.opens_isolated(row) => t!("sessions.resume_isolated").into_owned(),
             None => t!("sessions.resume").into_owned(),
         };
         // The next step where the keyboard is.
@@ -339,7 +342,7 @@ impl SessionsPage {
             return;
         }
         if self.marks_unknown() {
-            let unknown = said(t!("sessions.marks_unknown").into_owned())
+            let unknown = said(self.marks_unknown_words())
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "sessions-marks-unknown".into());
             self.push(blocks, block().mt(m(PAD)).child(unknown));
@@ -364,6 +367,26 @@ impl SessionsPage {
                 .debug_selector(|| "sessions-more".into());
             self.push(blocks, block().mt(m(PAD)).child(older));
         }
+    }
+
+    /// Why Mimir cannot say which sessions ran isolated, and the way on:
+    /// each reason of the core has its own words. Without a reason (an
+    /// older core, or one that does not say) the words name none.
+    fn marks_unknown_words(&self) -> String {
+        let why = match &self.listing {
+            Listing::Answered { marks_why, .. } => *marks_why,
+            _ => None,
+        };
+        match why {
+            Some(MarksUnknown::NoVault) => t!("sessions.marks_no_vault"),
+            Some(MarksUnknown::VaultLocked) => t!("sessions.marks_locked"),
+            Some(MarksUnknown::NotTakenOver) => t!("sessions.marks_not_taken_over"),
+            Some(MarksUnknown::Owed) => t!("sessions.marks_owed"),
+            Some(MarksUnknown::Full) => t!("sessions.marks_full"),
+            Some(MarksUnknown::Damaged) => t!("sessions.marks_damaged"),
+            None => t!("sessions.marks_unknown"),
+        }
+        .into_owned()
     }
 
     /// The sentences that explain: what "Resume" does, where the list comes

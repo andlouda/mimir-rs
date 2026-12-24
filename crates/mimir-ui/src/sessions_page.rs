@@ -55,10 +55,12 @@ use crate::theme::{
     TEXT_MUTED, TEXT_SIZE,
 };
 
+mod records;
 mod rows;
 mod running;
 mod words;
 
+pub use records::{RecordLine, Records};
 use rows::block;
 pub use words::{
     changed_text, directory_text, line_text, prompt_text, Asked, Empty, Listing, Machine, Running,
@@ -150,6 +152,8 @@ pub struct SessionsPage {
     listing: Listing,
     /// The sessions that run in panes right now, as the owner said last.
     running: Vec<Running>,
+    /// The panes that run or ran isolated, as the core said last.
+    records: Records,
     /// What the page asks the user right now, under the row it is about.
     asked: Option<Asked>,
     /// Why the core did not lift a mark, in its words.
@@ -181,6 +185,7 @@ impl SessionsPage {
             chosen: 0,
             listing: Listing::Asking,
             running: Vec::new(),
+            records: Records::Asking,
             asked: None,
             lift_refused: None,
             handles: HashMap::new(),
@@ -666,6 +671,7 @@ impl Render for SessionsPage {
         self.push(&mut blocks, block().mt(m(PAD_SMALL)).child(machines));
         self.word_blocks(&mut blocks);
         self.session_blocks(&mut blocks, window, cx);
+        self.record_blocks(&mut blocks);
         let notes = Self::notes(self.marks_unknown());
         let rail = if page::is_wide(window) {
             Some(self.rail(notes))
