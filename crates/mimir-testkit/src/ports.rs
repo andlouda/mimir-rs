@@ -88,7 +88,10 @@ fn directory() -> PathBuf {
     let me = std::fs::metadata("/proc/self")
         .expect("/proc/self is there")
         .uid();
-    let directory = std::env::temp_dir().join(format!("mimir-test-ports-{me}"));
+    // A fixed place, not `TMPDIR`: two runs with different temporary
+    // directories must still ask the same files, or they do not keep each
+    // other from a port (finding TH-13 of the review).
+    let directory = PathBuf::from(format!("/tmp/mimir-test-ports-{me}"));
     let made = std::fs::DirBuilder::new().mode(0o700).create(&directory);
     if let Err(error) = made {
         assert_eq!(
