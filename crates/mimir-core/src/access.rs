@@ -2267,7 +2267,13 @@ impl Gate {
     /// right. May wait. The answer is that of the function of the change
     /// ([`UserChange`]); `true` for one that answers nothing. Changes are
     /// finished in the order they were begun.
-    pub fn finish(&self, begun: Begun) -> bool {
+    pub fn finish(&self, mut begun: Begun) -> bool {
+        // A seal the vault did not let go at the click: tried once more
+        // here, where waiting keeps nobody, and not only at the next
+        // opening (finding E9 of the third review of 24 December 2026).
+        if begun.click.seal_left && self.settle_seals() > 0 && self.seals_left() == 0 {
+            begun.click.seal_left = false;
+        }
         let click = &begun.click;
         let done = match &begun.change {
             UserChange::Isolated { pane, isolated } => {
@@ -2600,8 +2606,10 @@ impl Gate {
             Ok(id) => id,
             Err(_) => return false,
         };
-        let written = self.gives(seen, || store.put(SWITCH_KIND, &id, &value).is_ok());
-        if written == Some(true) && self.sealed_now(SWITCH_KIND, &id, &value) {
+        let written = self.gives(seen, || {
+            store.put(SWITCH_KIND, &id, &value).is_ok() && self.sealed_now(SWITCH_KIND, &id, &value)
+        });
+        if written == Some(true) {
             self.state().ended_switches.remove(&id);
             return true;
         }
@@ -3011,13 +3019,18 @@ impl Gate {
             Err(_) => return false,
         };
         let value = LevelValue::of(place, highest);
-        let written = self.gives(seen, || store.put(PANE_LEVEL_KIND, &id, &value).is_ok());
+        let written = self.gives(seen, || {
+            let put = store.put(PANE_LEVEL_KIND, &id, &value).is_ok();
+            if put {
+                // Without its seal it counts all the same, and is listed on
+                // the page "AI".
+                let _ = self.sealed_now_or_at_opening(store, PANE_LEVEL_KIND, &id, &value);
+            }
+            put
+        });
         if written != Some(true) {
             return false;
         }
-        // Without its seal it counts all the same, and is listed on the
-        // page "AI".
-        let _ = self.sealed_now_or_at_opening(store, PANE_LEVEL_KIND, &id, &value);
         // A second one for the session, if somebody put one there.
         for other in ids {
             self.end_level(store, &other);
@@ -3032,10 +3045,14 @@ impl Gate {
     /// ([`Gate::gives`]).
     fn take_level(&self, store: &Store, place: &SessionPlace, seen: u64) -> bool {
         let seals = self.seals();
-        self.level_ids(store, place).iter().all(|id| {
-            seals.unseal(PANE_LEVEL_KIND, id)
-                && self.gives(seen, || store.delete(PANE_LEVEL_KIND, id).is_ok()) == Some(true)
-        })
+        // One step: a seal that went while its entry stayed would leave a
+        // cap that ends with the file.
+        let taken = self.gives(seen, || {
+            self.level_ids(store, place).iter().all(|id| {
+                seals.unseal(PANE_LEVEL_KIND, id) && store.delete(PANE_LEVEL_KIND, id).is_ok()
+            })
+        });
+        taken == Some(true)
     }
 
     /// Ends one entry of [`PANE_LEVEL_KIND`] whose pane or session is gone:
@@ -3817,6 +3834,10 @@ impl Gate {
         let Some(store) = self.store() else {
             return false;
         };
+        // Asked before anything is read: what the user takes away while the
+        // log keeps this waiting is not sealed as it was before (finding E6
+        // of the third review of 24 December 2026).
+        let seen = self.takes_seen();
         let Some(now) = self
             .unconfirmed()
             .into_iter()
@@ -3829,7 +3850,7 @@ impl Gate {
         }
         let seals = self.seals();
         let id = now.id.as_str();
-        let done = match now.kind {
+        let seal = || match now.kind {
             SealedKind::Rule => seals.seal_written(RULE_KIND, id, &now.content),
             SealedKind::Developer => seals.seal_written(DEVELOPER_KIND, id, &now.content),
             SealedKind::PaneSwitch => seals.seal_written(SWITCH_KIND, id, &now.content),
@@ -3869,6 +3890,7 @@ impl Gate {
                 }
             }
         };
+        let done = self.gives(seen, seal) == Some(true);
         if done && now.kind == SealedKind::Developer {
             // What the user confirmed is what holds now.
             if let Ok(mode) = serde_json::from_value::<DeveloperMode>(now.content.clone()) {

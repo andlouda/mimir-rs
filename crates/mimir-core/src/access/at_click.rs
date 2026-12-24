@@ -132,8 +132,10 @@ impl Gate {
     /// The turn at the disk makes the question and the write one step
     /// against a click ([`Gate::begin`] holds the same turn): either the
     /// click comes first and is seen here, or it comes after and takes away
-    /// what was written. `write` writes the store and nothing else: no log,
-    /// no vault.
+    /// what was written. `write` writes the entry and makes its seal, so
+    /// that a click never falls between the two and has the seal made over
+    /// what it has just taken away (finding E6 of the third review of 24
+    /// December 2026); never the log, which may keep a writer waiting.
     pub(super) fn gives<T>(&self, seen: u64, write: impl FnOnce() -> T) -> Option<T> {
         let _turn = self.kept_turn();
         if self.state().takes != seen {
@@ -421,15 +423,18 @@ impl Gate {
             },
         };
         // Not if the user took something away since this was begun.
-        let written = self.gives(begun.seen, || {
-            store.put(DEVELOPER_KIND, &id, &target).is_ok()
-        });
-        if written != Some(true) {
-            return self.developer_not_given(before, target);
-        }
         // The user switched it in the window: sealed now where there is a
         // vault (it is open: a locked one was told above).
-        logged && self.sealed_now(DEVELOPER_KIND, &id, &target)
+        let written = self.gives(begun.seen, || {
+            store
+                .put(DEVELOPER_KIND, &id, &target)
+                .is_ok()
+                .then(|| self.sealed_now(DEVELOPER_KIND, &id, &target))
+        });
+        match written.flatten() {
+            Some(sealed) => logged && sealed,
+            None => self.developer_not_given(before, target),
+        }
     }
 
     /// A change of the developer mode was not written after all: this run

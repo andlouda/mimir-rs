@@ -1104,7 +1104,7 @@ audit.tool_vault_deletions_taken_in: "vault: secrets deleted while it was locked
 audit.tool_vault_attempts_damaged: "vault: the file of the count of wrong master passwords was no count; master password closed for an hour"
 audit.tool_vault_opened_unprotected: "vault may be opened in this run although Mimir's memory is not protected"
 audit.tool_seals_started_anew: "seals over rights entries made anew: every entry waits to be confirmed again"
-audit.tool_seals_settled: "seals brought in line: what you had taken away or lowered while the vault was locked now stands under the seals as well"
+audit.tool_seals_settled: "seals brought in line: entries that were gone or said less than their seal now stand so under the seals as well (taken away or lowered by you while the vault was locked, or outside Mimir)"
 audit.tool_rights_taken_over: "took over once, without a vault, the entries that grant rights and were there already; the page AI shows the list"
 audit.tool_seals_confirmed_together: "sealed in one step, after the vault was set up, what counted before it; one line follows for each entry"
 audit.tool_vault_auto_lock_changed: "time after which the vault locks itself changed"

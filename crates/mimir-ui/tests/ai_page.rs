@@ -1930,7 +1930,10 @@ fn the_developer_mode_is_switched_on_the_page_and_its_switch_ssh_shows_only_whil
     click(cx, "ai-developer-off-at-start");
     assert_eq!(
         events.borrow().last(),
-        Some(&AiPageEvent::DeveloperChanged(DeveloperSwitch::OffAtStart, true))
+        Some(&AiPageEvent::DeveloperChanged(
+            DeveloperSwitch::OffAtStart,
+            true
+        ))
     );
 }
 

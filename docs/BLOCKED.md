@@ -16,6 +16,18 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
 
+## Dritte Nachprüfung der Kern-Korrekturen (24. Dezember 2026)
+
+- **E1 bis E5** sind behoben, je mit einem Test (`tests/taken_and_put_back.rs`, `tests/taken_over.rs`). Die Seite "KI" schickt vom Entwicklermodus nur noch den gedrückten Schalter; `UserChange::Developer` mit dem ganzen Modus bleibt für `discard`, Tests und den Kern selbst.
+- **E6** ist behoben: Schreiben und Siegeln sind ein Schritt gegen einen Klick, auch beim Bestätigen. Rest: Nimmst du etwas weg, während ein Bestätigen auf das Protokoll wartet, steht dort "bestätigt", und der Eintrag wartet trotzdem weiter. Das ist die strenge Seite. Kein Test führt zwei Threads gegeneinander.
+- **E7** steht als Grenze in SPEC. Besser wäre eine kurze Frist nur für den Klick (etwa 500 ms) und ein zweiter Versuch im Thread danach; das braucht eine zweite Schreibart im Tresor und kommt nach dem MVP.
+- **E8** ist offen: Nimmt der Tresor beim Öffnen das Schreiben nicht an, gilt für diese Öffnung noch, was seine Siegel vorher sagten. Das Verzeichnis des Tresors müsste dafür lesbar und nicht beschreibbar sein.
+- **E9** ist behoben: Der Thread, der die Änderung zu Ende schreibt, versucht es noch einmal.
+- **E10** ist offen: Zwischen dem Lesen und dem Siegeln des Abgleichs kann ein Klick fallen; dann steht das Siegel über der größeren Wahl, die Datei sagt weniger, und es gilt nichts. Erst eine zurückgelegte Datei gälte wieder.
+- **E11** ist offen und bleibt so: "Wegnehmen" auf einer Zeile, die eben bestätigt wurde, tut nichts. Die Regel steht danach in der Liste der Regeln und lässt sich dort entfernen. Ein Profil zu löschen, weil jemand zweimal in dieselbe Zeile geklickt hat, wäre schlimmer.
+- **E12, E13** (Texte) und **E14** (Alter einer aufgehobenen Antwort: zwei Sekunden) sind behoben.
+- **E15** (zwei Fenster) steht in SPEC; einen Satz auf der Seite eines zweiten Fensters gibt es nicht.
+
 ## Weggenommene Rechte, neu gebaut (R6; C1 bis C3; D1, D3, D5 bis D9, D11 bis D14): Entscheidungen beim Bau (24. Dezember 2026, dritter Durchgang)
 
 Grundlage: `target/m2/review-findings-7.md` (R6, R3c), `target/m2/patch-review-core.md`, `target/m2/patch-review-core-2.md`. Nichts davon ist gebaut oder gelaufen; die Tests sind geschrieben und nennen die Änderung, an der sie scheitern.

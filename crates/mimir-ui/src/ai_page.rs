@@ -97,8 +97,8 @@ use gpui::{
     ScrollHandle, Stateful, Window,
 };
 use mimir_core::access::{
-    Allows, DeveloperMode, DeveloperSwitch, IsolatedBySeal, ListedSet, OwnPattern, PanePermission, PaneSets, Rule,
-    SealedBefore, SealedKind, Unconfirmed,
+    Allows, DeveloperMode, DeveloperSwitch, IsolatedBySeal, ListedSet, OwnPattern, PanePermission,
+    PaneSets, Rule, SealedBefore, SealedKind, Unconfirmed,
 };
 use mimir_core::command::{Danger, Pattern};
 use mimir_core::seal::SealState;
@@ -2549,10 +2549,13 @@ impl AiPage {
     /// What Mimir took over once without a vault (`docs/SPEC.md`, "Ohne
     /// Tresor"): each entry in words, so that nothing counts that the page
     /// does not name. Nothing where nothing was taken over or all of it was
-    /// changed since.
+    /// changed since, and nothing once there is a vault.
     fn taken_over_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
         let listed = self.state.taken_over.clone();
-        if listed.is_empty() {
+        // With a vault its seals say what counts, and what is said here
+        // would be wrong (finding E13 of the third review of 24 December
+        // 2026).
+        if listed.is_empty() || !matches!(self.state.seals, None | Some(SealState::NoVault)) {
             return;
         }
         // The day comes from a file: shown as a day and nothing else.

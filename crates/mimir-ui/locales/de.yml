@@ -1104,7 +1104,7 @@ audit.tool_vault_deletions_taken_in: "Tresor: während er gesperrt war gelöscht
 audit.tool_vault_attempts_damaged: "Tresor: Datei mit dem Zähler falscher Master-Passwörter war kein Zähler; Master-Passwort für eine Stunde gesperrt"
 audit.tool_vault_opened_unprotected: "Tresor darf in diesem Lauf öffnen, obwohl Mimirs Speicher nicht geschützt ist"
 audit.tool_seals_started_anew: "Siegel über Rechte-Einträge neu angelegt: jeder Eintrag wartet darauf, wieder bestätigt zu werden"
-audit.tool_seals_settled: "Siegel nachgezogen: Was du bei gesperrtem Tresor weggenommen oder gesenkt hattest, steht jetzt auch unter den Siegeln"
+audit.tool_seals_settled: "Siegel nachgezogen: Einträge, die fort waren oder weniger sagten als ihr Siegel, stehen jetzt auch unter den Siegeln so (von dir bei gesperrtem Tresor weggenommen oder gesenkt, oder außerhalb von Mimir)"
 audit.tool_rights_taken_over: "ohne Tresor einmal übernommen, was an Einträgen mit Rechten schon da war; die Seite KI zeigt die Liste"
 audit.tool_seals_confirmed_together: "nach dem Einrichten des Tresors in einem Schritt versiegelt, was vorher schon galt; je Eintrag folgt eine Zeile"
 audit.tool_vault_auto_lock_changed: "Zeit geändert, nach der sich der Tresor sperrt"

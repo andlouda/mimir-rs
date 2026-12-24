@@ -553,8 +553,12 @@ impl Gate {
         if !value.is_sound() {
             return false;
         }
-        let put = || store.put(PANE_SETS_KIND, &id, &value).is_ok();
-        let put = match given {
+        // Left behind without its seal it does not count, and nothing is on.
+        let put = || {
+            store.put(PANE_SETS_KIND, &id, &value).is_ok()
+                && self.sealed_now(PANE_SETS_KIND, &id, &value)
+        };
+        let written = match given {
             // Not if the user took something away since it was begun: then
             // the choice that stands stays as it is.
             Some(seen) => match self.gives(seen, put) {
@@ -563,8 +567,6 @@ impl Gate {
             },
             None => put(),
         };
-        // Left behind without its seal it does not count, and nothing is on.
-        let written = put && self.sealed_now(PANE_SETS_KIND, &id, &value);
         // Only then the one before: while both are there neither counts, and
         // the profile never decides in between.
         self.end_pane_sets(store, |known, value| {
@@ -823,9 +825,8 @@ impl Gate {
         action: &'static str,
         seen: u64,
     ) -> bool {
-        self.note_set(action, None, id)
-            && self.gives(seen, || store.put(SET_KIND, id, set).is_ok()) == Some(true)
-            && self.sealed_now(SET_KIND, id, set)
+        let write = || store.put(SET_KIND, id, set).is_ok() && self.sealed_now(SET_KIND, id, set);
+        self.note_set(action, None, id) && self.gives(seen, write) == Some(true)
     }
 
     /// Writes an entry of the user's about a set. `false` if the log does
