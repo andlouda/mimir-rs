@@ -868,6 +868,7 @@ impl Core {
             lock_teller,
             vault_seen,
             vault_markers,
+            begins_isolated: false,
             sources,
             askpass,
             ssh_key_runtime,
@@ -1349,6 +1350,11 @@ struct State {
     vault_seen: crate::vault_seen::VaultSeen,
     /// The second witness that a vault existed (`crate::vault_marker`).
     vault_markers: crate::vault_marker::VaultMarkers,
+    /// The pane that is opened right now shows a session the user had
+    /// isolated: it says so itself, before it says that it is there
+    /// (`pane::start`). Set around the one call that opens it and nowhere
+    /// else.
+    begins_isolated: bool,
     /// The sources of secrets of this run: the vault and, if the run
     /// reaches it, the system's keyring. A profile names its own.
     sources: Sources,
@@ -1658,10 +1664,15 @@ async fn serve(
             }) => {
                 let said = (once, *seen);
                 let isolated = isolated || was_isolated;
+                // The word that it was isolated goes the way the pane's own
+                // first word goes, in front of it: told beside it, it could
+                // come after, with the queue of the events full or just by
+                // which task ran first, and the pane was within reach of a
+                // client for that moment (finding C10 of the review of 24
+                // December 2026).
+                state.begins_isolated = was_isolated;
                 let opened = state.open_on_host(*profile, session, size, test, isolated, said);
-                if let (true, Response::PaneOpened { pane }) = (was_isolated, &opened) {
-                    state.tell(Event::PaneWasIsolated { pane: *pane });
-                }
+                state.begins_isolated = false;
                 let _ = reply.send(opened);
             }
             Some(Envelope::WayConfirmed {
@@ -4459,6 +4470,7 @@ impl State {
             backend_events,
             self.events.clone(),
             clipboard_write,
+            std::mem::take(&mut self.begins_isolated),
         );
         self.panes.insert(pane, handle);
         if let Some(process) = process {

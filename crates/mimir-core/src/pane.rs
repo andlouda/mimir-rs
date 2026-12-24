@@ -446,12 +446,20 @@ pub(crate) fn start(
     pty_events: mpsc::Receiver<PtyEvent>,
     events: mpsc::Sender<Event>,
     clipboard_write: bool,
+    was_isolated: bool,
 ) -> PaneHandle {
     let (commands, commands_receiver) = mpsc::channel(COMMAND_QUEUE);
     let (close, close_receiver) = oneshot::channel();
     // A staged program is in no session before it has reached one.
     let in_session = Arc::new(AtomicBool::new(backend.in_tmux()));
     let mut outbox = VecDeque::new();
+    // A pane whose session the user had isolated says so in front of its
+    // own first word, through the same queue: nobody hears of the pane
+    // before they heard that (finding C10 of the review of 24 December
+    // 2026).
+    if was_isolated {
+        outbox.push_back(Event::PaneWasIsolated { pane: id });
+    }
     outbox.push_back(Event::PaneOpened {
         pane: id,
         columns: terminal.columns() as u16,
@@ -898,7 +906,14 @@ impl Pane {
         let mut last_events: Vec<Event> = self
             .outbox
             .drain(..)
-            .filter(|event| matches!(event, Event::PaneOpened { .. } | Event::PaneExited { .. }))
+            .filter(|event| {
+                matches!(
+                    event,
+                    Event::PaneWasIsolated { .. }
+                        | Event::PaneOpened { .. }
+                        | Event::PaneExited { .. }
+                )
+            })
             .collect();
         if let Some(backend) = self.backend.take() {
             backend.close(closing);
@@ -1071,6 +1086,38 @@ mod tests {
         tokio::time::advance(crate::input_latch::QUIET).await;
         let client = Stamp::now(InputSource::Client);
         assert_eq!(pane.write(b"\r".to_vec(), client), Response::Done);
+    }
+
+    /// Finding C10 of the review of 24 December 2026: the core told beside
+    /// the pane that its session was isolated, and that word could come
+    /// after the pane's own. Fails if `start` does not put it in front of
+    /// `PaneOpened` in the pane's own queue. One place in the queue of the
+    /// events: the order does not come from there being room.
+    #[tokio::test]
+    async fn a_pane_that_begins_isolated_says_so_before_it_says_that_it_is_there() {
+        let program = PtyCommand::new("/bin/sh").arg("-c").arg("exec cat");
+        let (pty, pty_events) = Pty::spawn(program, SIZE).unwrap();
+        let options = mimir_term::TerminalOptions {
+            scrollback: 100,
+            clipboard_write: false,
+        };
+        let terminal = Terminal::with_options(80, 24, options);
+        let (events, mut told) = mpsc::channel(1);
+        let pane = PaneId(7);
+        let _handle = start(
+            pane,
+            terminal,
+            Backend::Pty(pty),
+            pty_events,
+            events,
+            false,
+            true,
+        );
+        assert_eq!(told.recv().await, Some(Event::PaneWasIsolated { pane }));
+        assert!(matches!(
+            told.recv().await,
+            Some(Event::PaneOpened { pane: opened, .. }) if opened == pane
+        ));
     }
 
     /// Finding C8 of the review of 24 December 2026, through the pane: the

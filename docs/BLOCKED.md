@@ -32,6 +32,11 @@ Grundlage: `target/m2/patch-review-core.md`. Je Befund ein Commit. Nichts davon 
 - **Dazu:** Nach einem Eintrag, der an der Sperre eines anderen Programms aufgegeben hat, warten die nächsten 30 Sekunden lang nur 250 Millisekunden. Sonst hätten vier Einträge am Ende zwölf Sekunden gebraucht, und keine Frist hätte gepasst. Das gilt nur für die Sperre anderer Programme, nicht für das Warten der eigenen Threads aufeinander.
 - **Eine Stelle:** `crates/mimir-core/src/deadlines.rs`, mit Prüfungen beim Bauen. `audit.rs`, `core.rs` und `ending.rs` nehmen ihre Zahlen von dort.
 
+**C10, die Isolation kommt vor dem Pane**
+
+- **Frage:** Verlangt war, `was_isolated` in der Antwort mitzuführen. Die Antwort `PaneOpened` wird an 135 Stellen gebaut oder zerlegt, viele in Dateien anderer Themen und in Tests. **Entschieden:** Das Wort geht den Weg, auf dem das Fenster das Pane überhaupt erst kennenlernt: Das Pane sagt es selbst, in seiner eigenen Warteschlange, vor `PaneOpened`. Die Reihenfolge hängt damit an keinem `try_send` und an keinem Zufall zwischen zwei Aufgaben mehr. Das Fenster behandelt diese Reihenfolge schon (Test `workspace_kept_isolation.rs`).
+- **Nicht geändert:** `CoreFailed` kann bei voller Warteschlange weiter vor `VaultLocked` ankommen. Das Fenster lässt bei beiden alles aus dem Tresor los; der Befund nennt es harmlos.
+
 ## Siebte Prüfung, Kern (R1, R3c, R6 bis R10, R23 bis R26, R28): Entscheidungen beim Bau (24. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
