@@ -58,7 +58,9 @@
     "ls {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,/etc/ssh/x}",
     "ssh host -i keys/deploy ls",
     "rsync -e 'ssh -i keys/deploy' a host:b",
-    "ssh -p 22 -vi keys/deploy host"
+    "ssh -p 22 -vi keys/deploy host",
+    "rsync -e \"ssh -i key\" -av src/ host:dst/",
+    "rsync -av src host: ; xargs -e ssh -i key host"
   ],
   "globs": [
     "cat ~/.s*/id*",
@@ -999,7 +1001,9 @@
     "ssh host \"sed -i s/a/b/ f\"",
     "scp a host:b && grep -i x f",
     "ssh host -- tail -n 5 -quiet log",
-    "ssh -l i host ls"
+    "ssh -l i host ls",
+    "rsync -e ssh -avi src/ host:dst/",
+    "rsync --rsh=ssh -avi src/ host:dst/"
   ],
   "hook_files_beside": [
     "rm -f ~/.local/bin/*",

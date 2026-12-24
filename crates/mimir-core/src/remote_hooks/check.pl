@@ -93,8 +93,9 @@ sub si_ {
     }
     return 0;
 }
+sub rh_ { my ($s) = @_; $s =~ s/(\brsync\b[^;|&()`\n]*?\s(?:-e[ \t]+|--rsh[ \t=]))ssh(?=[ \t]+-)/$1rsh/g; return $s; }
 sub lt_ {
-    my $v = dq_($_[0]);
+    my $v = dq_(rh_($_[0]));
     return 1 if $v =~ $LT;
     return si_(ws_($v));
 }
@@ -705,7 +706,7 @@ sub vd_ {
     my %g;
     for my $s (@f) {
         $g{hook_files} = 1 if $h and hf_($s, 0);
-        my $q = dq_($s);
+        my $q = dq_(qb_(rh_($s)));
         return q{deny} if $q =~ /identityfile|certificatefile/i;
         my @w = ws_($q);
         return q{deny} if si_(@w);

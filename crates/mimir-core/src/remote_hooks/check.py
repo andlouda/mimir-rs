@@ -85,8 +85,11 @@ def si(ws):
         else:
             n = int(re.split("[=/]", x)[-1] in S)
     return False
+RH = re.compile(r"(\brsync\b[^;|&()`\n]*?\s(?:-e[ \t]+|--rsh[ \t=]))ssh(?=[ \t]+-)")
+def rh(s):
+    return RH.sub(r"\1rsh", s)
 def lt(v):
-    v = dq(v)
+    v = dq(rh(v))
     return LT.search(v) is not None or si(W(v))
 L = "abcdefghijklmnopqrstuvwxyz"
 N = "0123456789"
@@ -666,7 +669,7 @@ def vd(v, h=False):
     for s in F:
         if h and hf(s):
             G.add("hook_files")
-        s = dq(s)
+        s = dq(qb(rh(s)))
         w = W(s)
         if re.search("(?i)identityfile|certificatefile", s) or si(w):
             return "deny"
