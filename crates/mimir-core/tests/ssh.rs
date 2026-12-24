@@ -684,6 +684,52 @@ async fn disconnecting_ends_the_shared_connection_and_what_runs_over_it() {
     assert_eq!(server.logins(), 2);
 }
 
+/// Finding R11 of the seventh review: the path of the socket stands on the
+/// command line of the login, and whoever put a master of their own there
+/// got the next pane, the hooks and the settings. Every call goes to the
+/// master of this run or nowhere.
+///
+/// Fails where a call is given the path of the socket (`SshHost::way_over`).
+#[tokio::test]
+async fn a_socket_put_in_the_place_of_the_connection_is_never_used() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let socket = std::fs::read_dir(server.path("control"))
+        .unwrap()
+        .flatten()
+        .next()
+        .expect("the socket of the shared connection")
+        .path();
+    // Kept under another name, so that the end of the test finds it.
+    std::fs::rename(&socket, server.path("control").join("moved")).unwrap();
+    let another = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    another.set_nonblocking(true).unwrap();
+
+    // The connection does not seem to stand any more, so no new pane
+    // starts over it; what is asked still reaches the real master.
+    assert!(!host.seems_connected());
+    assert_eq!(
+        host.run(&words(&["echo", "the real one"])).await.unwrap(),
+        b"the real one\n"
+    );
+    assert!(host.connected().await);
+    host.disconnect().await;
+    assert!(!host.connected().await);
+    assert!(host.run(&words(&["true"])).await.is_err());
+    assert!(
+        another.accept().is_err(),
+        "somebody connected to the socket of another"
+    );
+
+    // A new login makes a new one, elsewhere.
+    connect(&host).await;
+    assert_eq!(server.logins(), 2);
+    assert!(another.accept().is_err());
+}
+
 #[tokio::test]
 async fn the_connection_outlives_the_terminal_it_was_made_in() {
     let Some(server) = Server::start() else {
@@ -2709,13 +2755,14 @@ async fn a_session_without_a_pane_gets_one_and_can_be_ended_by_its_name() {
 /// with the key the jump host knows.
 fn through(jump: &Server, target: &Server) -> SshProfile {
     SshProfile {
-        jump: Some(SshJump {
+        jumps: vec![SshJump {
             host: "127.0.0.1".to_owned(),
             port: jump.port,
             user: String::new(),
             auth: SshAuth::Key,
             key_path: jump.path("user_key").to_string_lossy().into_owned(),
-        }),
+            ..SshJump::default()
+        }],
         ..target.profile()
     }
 }
@@ -2886,20 +2933,21 @@ fn values_of_a_jump_host_that_ssh_or_a_shell_would_read_differently_are_refused(
         id: "0123456789abcdef0123456789abcdef".to_owned(),
         host: "example.invalid".to_owned(),
         user: "dev".to_owned(),
-        jump: Some(SshJump {
+        jumps: vec![SshJump {
             host: "bastion.invalid".to_owned(),
             port: 2222,
             user: "ops".to_owned(),
             auth: SshAuth::Key,
             // A blank is no trouble: the word is quoted.
             key_path: "~/.ssh/my key".to_owned(),
-        }),
+            ..SshJump::default()
+        }],
         ..SshProfile::default()
     };
     assert!(SshHost::new(good.clone(), client()).is_ok());
     // Without a user of its own the jump host is asked as the target's.
     let mut same_user = good.clone();
-    same_user.jump.as_mut().unwrap().user = String::new();
+    same_user.jumps[0].user = String::new();
     assert!(SshHost::new(same_user, client()).is_ok());
 
     type Change = fn(&mut SshJump);
@@ -2931,7 +2979,7 @@ fn values_of_a_jump_host_that_ssh_or_a_shell_would_read_differently_are_refused(
     ];
     for (what, change) in changes {
         let mut profile = good.clone();
-        change(profile.jump.as_mut().unwrap());
+        change(&mut profile.jumps[0]);
         let refused = SshHost::new(profile, client());
         assert!(matches!(refused, Err(HostError::Invalid(_))), "{what}");
     }
@@ -5024,6 +5072,7 @@ async fn a_host_key_that_changed_is_said_in_mimirs_words_with_the_fingerprint_it
             fingerprint: Some(HostKeyFingerprint::parse(&sent).expect("its form")),
             // This core serves no socket for ssh to hand the key to.
             told_by: mimir_proto::ssh::KeyToldBy::Terminal,
+            hop: None,
         })
     );
     assert_ne!(exit, Exit::Code(0));

@@ -3126,22 +3126,22 @@ fn a_yes_to_a_way_without_a_seal_is_said_with_the_way() {
         LogOutcome::Done,
     );
     row.role = "user".to_owned();
-    for (jump, why, known_hosts) in [
+    for (jumps, why, known_hosts) in [
         (
-            None,
+            vec![],
             mimir_proto::ProfileRestriction::VaultLocked,
             KnownHostsCheck::NotChecked,
         ),
         (
-            Some(hop("jump.example")),
+            vec![hop("jump.example"), hop("inner.example")],
             mimir_proto::ProfileRestriction::NotConfirmed,
             KnownHostsCheck::Differs,
         ),
     ] {
-        let with_jump = jump.is_some();
+        let with_jump = !jumps.is_empty();
         row.way = Some(WayDetails {
             host: hop("build.example"),
-            jump,
+            jumps,
             why,
             known_hosts,
         });
@@ -3149,7 +3149,9 @@ fn a_yes_to_a_way_without_a_seal_is_said_with_the_way() {
         let word = mimir_ui::text("audit.tool_way_confirmed", "en");
         assert!(tool.starts_with(&word), "{tool}");
         assert!(tool.contains("dev@build.example:22"), "{tool}");
-        assert_eq!(tool.contains("dev@jump.example:22"), with_jump, "{tool}");
+        // Every jump host, in the order of the way.
+        let hops = "dev@jump.example:22 \u{2192} dev@inner.example:22";
+        assert_eq!(tool.contains(hops), with_jump, "{tool}");
         assert!(!tool.contains("audit.") && !tool.contains("%{"), "{tool}");
     }
     for key in [

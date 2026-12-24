@@ -464,6 +464,10 @@ pub struct VaultView {
     /// confirmed. A vault that was just set up seals none of them by
     /// itself, and until then they give nothing.
     pub to_confirm: usize,
+    /// The profiles whose own shell settings the vault keeps as the user
+    /// last said yes to them, for the question that shows what changed. The
+    /// name is empty where the owner knows no such profile.
+    pub shell_settings: Vec<KnownProfile>,
 }
 
 /// A secret that is kept, as the owner knows it. Never the secret.
@@ -475,6 +479,9 @@ pub struct KeptRow {
     /// profile.
     pub name: Option<String>,
     pub slot: SecretSlot,
+    /// The jump host the secret is for, where the profile has several and
+    /// the word for the place would not say which.
+    pub hop: Option<String>,
 }
 
 /// One of Mimir's SSH keys, as the owner knows it: what the user called
@@ -928,11 +935,12 @@ pub fn state_text(status: Option<VaultStatus>) -> String {
 }
 
 /// Which secret of a profile, in words: that of its own login, or that of
-/// its jump host.
+/// a jump host.
 pub fn slot_text(slot: SecretSlot) -> String {
     match slot {
         SecretSlot::Login => t!("vault.slot_login").into_owned(),
         SecretSlot::Jump => t!("vault.slot_jump").into_owned(),
+        SecretSlot::Hop(place) => t!("vault.slot_jump_place", place = place).into_owned(),
     }
 }
 
@@ -2206,7 +2214,10 @@ impl VaultPage {
                 KeptLine {
                     profile,
                     id,
-                    secret: slot_text(row.slot),
+                    secret: match &row.hop {
+                        Some(host) => t!("vault.slot_hop", host = as_data(host)).into_owned(),
+                        None => slot_text(row.slot),
+                    },
                     known: row.name.is_some(),
                     asks_delete: asked == Some(index),
                 }
@@ -5597,9 +5608,11 @@ impl VaultPage {
         else {
             return as_data(name);
         };
-        let slot = match slot {
-            "login" => SecretSlot::Login,
-            "jump" => SecretSlot::Jump,
+        let place = slot.strip_prefix("jump").map(str::parse::<u8>);
+        let slot = match (slot, place) {
+            ("login", _) => SecretSlot::Login,
+            ("jump", _) => SecretSlot::Jump,
+            (_, Some(Ok(place))) => SecretSlot::Hop(place),
             _ => return as_data(name),
         };
         let called = self
@@ -5867,6 +5880,7 @@ impl VaultPage {
             let empty = said(key).debug_selector(move || selector.into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(empty));
             self.key_blocks_kept(blocks, &keys);
+            self.shell_settings_kept(blocks);
             return;
         }
         self.push(blocks, column_heads());
@@ -5887,6 +5901,34 @@ impl VaultPage {
             self.push(blocks, row);
         }
         self.key_blocks_kept(blocks, &keys);
+        self.shell_settings_kept(blocks);
+    }
+
+    /// The texts of own shell settings among what the vault keeps, by the
+    /// profiles they belong to, in one sentence that says what they are for:
+    /// no secret, and nothing the user has to do. Nothing where none is
+    /// kept.
+    fn shell_settings_kept(&mut self, blocks: &mut Vec<AnyElement>) {
+        let names: Vec<String> = self
+            .view
+            .shell_settings
+            .iter()
+            .map(|profile| {
+                // A name is the user's own: made fit to be shown. That the
+                // profile is gone is said with its id.
+                if profile.name.is_empty() {
+                    t!("vault.shell_settings_gone", id = as_data(&profile.id)).into_owned()
+                } else {
+                    as_data(&profile.name)
+                }
+            })
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let line = said(t!("vault.shell_settings_kept", names = names.join(", ")).into_owned())
+            .debug_selector(|| "vault-shell-settings".into());
+        self.push(blocks, block().mt(m(PAD)).child(line));
     }
 
     /// Mimir's SSH keys among what the vault keeps: the names of the

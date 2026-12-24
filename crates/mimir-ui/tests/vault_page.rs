@@ -85,6 +85,7 @@ fn row(profile: &str, name: Option<&str>, slot: SecretSlot) -> KeptRow {
         profile: profile.to_owned(),
         name: name.map(str::to_owned),
         slot,
+        hop: None,
     }
 }
 
@@ -7725,4 +7726,38 @@ fn the_page_says_what_waits_to_be_confirmed_and_leads_to_the_page_ai(cx: &mut Te
     events.borrow_mut().clear();
     click(cx, "vault-open-ai");
     assert_eq!(*events.borrow(), [VaultPageEvent::RightsRequested]);
+}
+
+/// The vault keeps the text of a profile's own shell settings, for the
+/// question about a changed file. It is no secret of a profile and in no
+/// list of them: the page names it all the same, or something would be in
+/// the vault that its page is silent about.
+///
+/// Fails if the page does not name the profiles, or shows the name of one as
+/// it came.
+#[gpui::test]
+fn the_page_names_the_shell_settings_the_vault_keeps(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, unlocked());
+    assert!(!shown(cx, "vault-shell-settings"));
+    let with = |kept: Vec<KeptRow>| VaultView {
+        shell_settings: vec![mimir_ui::vault_page::KnownProfile {
+            id: "p-lab".to_owned(),
+            name: "Lab".to_owned(),
+        }],
+        ..in_state(VaultStatus::Unlocked, kept)
+    };
+    set(&page, cx, with(kept()));
+    assert!(shown(cx, "vault-shell-settings"));
+    // Also where nothing else is kept, and while the vault is locked.
+    set(&page, cx, with(Vec::new()));
+    assert!(shown(cx, "vault-shell-settings"));
+    set(
+        &page,
+        cx,
+        VaultView {
+            status: Some(VaultStatus::Locked),
+            ..with(kept())
+        },
+    );
+    assert!(shown(cx, "vault-shell-settings"));
 }

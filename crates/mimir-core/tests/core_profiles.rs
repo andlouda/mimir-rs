@@ -488,7 +488,9 @@ async fn the_profiles_of_the_go_version_are_taken_over_once() {
         Response::ProfilesImported {
             added: 2,
             known: 0,
-            skipped: 1
+            skipped: 1,
+            to_adjust: Vec::new(),
+            left_behind: Vec::new(),
         }
     );
 
@@ -516,7 +518,9 @@ async fn the_profiles_of_the_go_version_are_taken_over_once() {
         Response::ProfilesImported {
             added: 0,
             known: 2,
-            skipped: 1
+            skipped: 1,
+            to_adjust: Vec::new(),
+            left_behind: Vec::new(),
         }
     );
     assert_eq!(list(&core).await.len(), 2);
@@ -550,7 +554,9 @@ async fn a_profile_that_was_changed_here_is_not_taken_over_again_under_its_old_n
         Response::ProfilesImported {
             added: 1,
             known: 1,
-            skipped: 1
+            skipped: 1,
+            to_adjust: Vec::new(),
+            left_behind: Vec::new(),
         }
     );
     timeout(PATIENCE, core.stop()).await.unwrap();
@@ -872,7 +878,9 @@ async fn the_profiles_of_the_go_version_are_taken_over_without_a_kind() {
         Response::ProfilesImported {
             added: 2,
             known: 0,
-            skipped: 1
+            skipped: 1,
+            to_adjust: Vec::new(),
+            left_behind: Vec::new(),
         }
     );
 

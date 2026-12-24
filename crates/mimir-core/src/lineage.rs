@@ -131,6 +131,33 @@ pub(crate) fn seen_in_proc(process: u32) -> Option<Seen> {
     (found == process).then_some(Seen { parent, started })
 }
 
+/// The program a process runs, as the system names it (the link
+/// `/proc/<pid>/exe`). `None` if it cannot be read, or if the number is
+/// another process's by the time it was read.
+fn program_of(process: ProcessId) -> Option<std::path::PathBuf> {
+    let program = std::fs::read_link(format!("/proc/{}/exe", process.number)).ok()?;
+    process.still_runs().then_some(program)
+}
+
+/// Whether each of these processes runs the program that `like` runs. What
+/// cannot be read is not the same: it proves nothing. True for none.
+///
+/// For the places in a row of `ssh` that start each other
+/// (`crate::askpass`, `crate::handed_key`): a shell that stayed between two
+/// of them would shift every place behind it by one, and the secret of one
+/// jump host could be asked for from the place of another.
+pub(crate) fn each_runs_as(processes: &[ProcessId], like: ProcessId) -> bool {
+    if processes.is_empty() {
+        return true;
+    }
+    let Some(program) = program_of(like) else {
+        return false;
+    };
+    processes
+        .iter()
+        .all(|process| program_of(*process).as_ref() == Some(&program))
+}
+
 /// Field 22 of a line of `stat`. The name of the program, field 2, stands in
 /// brackets and may hold anything; the state behind it is field 3.
 fn started_in(line: &str) -> Option<u64> {
@@ -145,6 +172,30 @@ fn started_in(line: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review of the patch for chains, S3. Fails where `each_runs_as` takes
+    /// a process it cannot read, or one of another program, for the same.
+    #[test]
+    fn only_processes_of_the_same_program_count_as_a_row_of_it() {
+        let me = ProcessId::of(std::process::id()).expect("this process");
+        assert!(each_runs_as(&[], me));
+        assert!(each_runs_as(&[me, me], me));
+        let mut other = std::process::Command::new("/bin/sh")
+            .args(["-c", "read -r rest"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("a shell");
+        let shell = ProcessId::of(other.id()).expect("the shell");
+        assert!(!each_runs_as(&[shell], me));
+        assert!(!each_runs_as(&[me, shell], me));
+        assert!(each_runs_as(&[shell], shell));
+        // A number that is another process's by now, and one nobody has.
+        assert!(!each_runs_as(&[me.an_earlier_one()], me));
+        assert!(!each_runs_as(&[me], me.an_earlier_one()));
+        assert!(!each_runs_as(&[ProcessId::made(u32::MAX, 1)], me));
+        let _ = other.kill();
+        let _ = other.wait();
+    }
 
     /// The processes of a made-up machine: number, parent, start.
     fn machine(processes: &[(u32, u32, u64)]) -> impl FnMut(u32) -> Option<Seen> + '_ {

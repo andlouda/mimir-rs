@@ -90,6 +90,7 @@ mod simple_commands;
 mod ssh_keys;
 mod tmux_offer;
 mod unreached;
+mod way_line;
 
 pub use agent::{
     agent_width, held_agent_width, AGENTS_EVERY, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH,
@@ -844,6 +845,8 @@ pub struct Workspace {
     hooks_setup: HooksSetup,
     /// How the vault stood when the core last said so, and what it keeps.
     vault_state: Option<(VaultStatus, Vec<mimir_proto::KeptSecret>)>,
+    /// The profiles whose own shell settings the vault keeps, by id.
+    vault_shell_settings: Vec<String>,
     /// The name of the vault and the ways into it, as the core last named
     /// them.
     vault_ways: Option<(String, Vec<mimir_proto::VaultWay>)>,
@@ -908,6 +911,9 @@ pub struct Workspace {
     /// How the shell of each such pane started, as its profile said when
     /// it did (`shell_tag`).
     shell_starts: HashMap<PaneId, mimir_proto::ssh::SshShell>,
+    /// The profiles of which this run said that a settings file of the host
+    /// may give an isolated shell a history file again.
+    history_told: HashSet<String>,
     /// The panes whose host said that it keeps no session, before the
     /// window knew what their profile asks for.
     not_kept: HashSet<PaneId>,
@@ -1186,6 +1192,7 @@ impl Workspace {
             page_pending: None,
             hooks_setup: HooksSetup::default(),
             vault_state: None,
+            vault_shell_settings: Vec::new(),
             vault_ways: None,
             vault_key: None,
             audit_state: AuditState::default(),
@@ -1208,6 +1215,7 @@ impl Workspace {
             local_details: None,
             fresh_shells: HashSet::new(),
             shell_starts: HashMap::new(),
+            history_told: HashSet::new(),
             not_kept: HashSet::new(),
             ended: HashMap::new(),
             isolated: HashSet::new(),
@@ -2358,8 +2366,9 @@ impl Workspace {
                         this.uploads.remove(&pane);
                     }
                 }
-                if let Response::Error { message, .. } = response {
-                    this.notice = Some(t!("notice.upload_failed", reason = message).into_owned());
+                if let Response::Error { code, message } = response {
+                    let reason = crate::refusal::reason(code, &message);
+                    this.notice = Some(t!("notice.upload_failed", reason = reason).into_owned());
                 }
                 this.update_sidebar(cx);
                 cx.notify();
@@ -2801,16 +2810,23 @@ impl Workspace {
                 if let Some(shown) = self.panes.get(&pane) {
                     // Other keys of the settings: a question in the pane,
                     // answered by the user alone.
-                    if let mimir_proto::ssh::ConnectFailure::OtherKeys { offered, blocked } =
-                        &failure
+                    if let mimir_proto::ssh::ConnectFailure::OtherKeys {
+                        offered,
+                        blocked,
+                        hops,
+                    } = &failure
                     {
                         let (offered, blocked) = (offered.clone(), *blocked);
+                        let locale = rust_i18n::locale();
+                        let hops = hops.iter().map(|hop| crate::way::hop_asked(hop, &locale));
+                        let hops = crate::way::joined(hops);
                         if self.connection_tests.contains_key(&pane) {
                             self.login_tests.insert(pane);
                         }
-                        shown
-                            .view
-                            .update(cx, |view, cx| view.ask_about_keys(offered, blocked, cx));
+                        shown.view.update(cx, |view, cx| {
+                            view.ask_about_keys(offered, blocked, cx);
+                            view.keys_asked_at(hops, cx);
+                        });
                     }
                     // A profile without a seal that counts: where it leads,
                     // asked before anything connects.
@@ -2914,6 +2930,9 @@ impl Workspace {
                     mimir_proto::ProfileRestriction::NotConfirmed => {
                         t!("notice.profile_restricted_not_confirmed", pane = pane.0)
                     }
+                    // Reasons of a question alone: nothing was restricted.
+                    mimir_proto::ProfileRestriction::ShellSettingsChanged
+                    | mimir_proto::ProfileRestriction::ShellSettingsNotSealed => return,
                 };
                 self.note = Some(said.into_owned());
                 cx.notify();
@@ -3903,14 +3922,21 @@ impl Workspace {
         };
         let kept = kept
             .iter()
-            .map(|secret| KeptRow {
-                profile: secret.profile.clone(),
-                name: self
-                    .profiles
-                    .iter()
-                    .find(|profile| profile.id == secret.profile)
-                    .map(|profile| profile.label()),
-                slot: secret.slot,
+            .map(|secret| {
+                let mut profiles = self.profiles.iter();
+                let profile = profiles.find(|profile| profile.id == secret.profile);
+                let hop = profile
+                    .filter(|profile| profile.jumps.len() > 1)
+                    .and_then(|profile| {
+                        let mut jumps = profile.jumps.iter();
+                        jumps.find(|jump| secret.slot.jump() == Some(jump.slot))
+                    });
+                KeptRow {
+                    profile: secret.profile.clone(),
+                    name: profile.map(|profile| profile.label()),
+                    slot: secret.slot,
+                    hop: hop.map(|jump| jump.host.clone()),
+                }
             })
             .collect();
         let (name, ways) = self.vault_ways.clone().unwrap_or_default();
@@ -3944,6 +3970,19 @@ impl Workspace {
             ways,
             key: self.vault_key,
             to_confirm: self.ai_state.unconfirmed.len(),
+            shell_settings: self
+                .vault_shell_settings
+                .iter()
+                .map(|id| KnownProfile {
+                    id: id.clone(),
+                    name: self
+                        .profiles
+                        .iter()
+                        .find(|profile| profile.id == *id)
+                        .map(|profile| profile.label())
+                        .unwrap_or_default(),
+                })
+                .collect(),
         }
     }
 
@@ -4381,7 +4420,12 @@ impl Workspace {
                     _ => None,
                 };
                 let (in_file, kept) = match response {
-                    Response::Vault { status, kept } => {
+                    Response::Vault {
+                        status,
+                        kept,
+                        shell_settings,
+                    } => {
+                        this.vault_shell_settings = shell_settings;
                         let was = this.vault_state.as_ref().map(|(status, _)| *status);
                         this.vault_state = Some((status, kept.clone()));
                         // Opened, locked, set up or ended: what the seals
@@ -4410,7 +4454,7 @@ impl Workspace {
                     .into_iter()
                     .map(|secret| crate::ssh_page::KeptSecret {
                         id: secret.profile,
-                        jump: secret.slot == SecretSlot::Jump,
+                        slot: secret.slot,
                     })
                     .collect();
                 if let Some((page, _)) = &this.ssh {
@@ -4494,15 +4538,10 @@ impl Workspace {
             SshPageEvent::KeyIntoPaneRequested { id } => self.key_into_pane_from_page(id, cx),
             SshPageEvent::TestRequested { id } => self.test_connection(id.clone(), window, cx),
             // Nothing is kept yet, so there is nothing to forget.
-            SshPageEvent::ForgetSecretRequested { id, jump } => {
-                let slot = if *jump {
-                    SecretSlot::Jump
-                } else {
-                    SecretSlot::Login
-                };
+            SshPageEvent::ForgetSecretRequested { id, slot } => {
                 let response = self.client.send(Request::ForgetSecret {
                     profile: id.clone(),
-                    slot,
+                    slot: *slot,
                 });
                 cx.spawn_in(window, async move |this, cx| {
                     let response = response.await;
@@ -4528,13 +4567,12 @@ impl Workspace {
     fn save_profile(&mut self, request: &SaveRequest, window: &mut Window, cx: &mut Context<Self>) {
         // What was typed, wrapped at once in the form that does not show
         // itself and is wiped when it is dropped.
-        let typed: Vec<(SecretSlot, SecretText)> = [
-            (SecretSlot::Login, &request.secret),
-            (SecretSlot::Jump, &request.jump_secret),
-        ]
-        .into_iter()
-        .filter_map(|(slot, secret)| Some((slot, secret.clone()?)))
-        .collect();
+        let own = request.secret.clone();
+        let typed: Vec<(SecretSlot, SecretText)> = own
+            .map(|secret| (SecretSlot::Login, secret))
+            .into_iter()
+            .chain(request.jump_secrets.iter().cloned())
+            .collect();
         let response = self.client.send(Request::SaveProfile {
             profile: Box::new(request.profile.clone()),
         });
@@ -4763,7 +4801,7 @@ impl Workspace {
                         }
                         this.update_sidebar(cx);
                     }
-                    Response::Error { message, .. } => {
+                    Response::Error { code, message } => {
                         if let Some(asked) = asked {
                             // The client hears that there is no pane; the
                             // gate makes one plain line of the reason.
@@ -4772,7 +4810,8 @@ impl Workspace {
                                 message: message.clone(),
                             }));
                         }
-                        this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
+                        let reason = crate::refusal::reason(code, &message);
+                        this.notice = Some(t!("notice.open_failed", reason = reason).into_owned());
                     }
                     _ => {}
                 }
@@ -5093,14 +5132,27 @@ impl Workspace {
                         added,
                         known,
                         skipped,
+                        to_adjust,
+                        left_behind,
                     } => {
-                        let words = t!(
-                            "notice.profiles_copied",
-                            added = added,
-                            known = known,
-                            skipped = skipped
-                        );
-                        this.note = Some(words.into_owned());
+                        let counts = crate::copied_profiles::Counts {
+                            added,
+                            known,
+                            skipped,
+                        };
+                        let words = crate::copied_profiles::said(counts, &to_adjust, &left_behind);
+                        this.note = Some(words);
+                        // A copy that could not be taken over as it is
+                        // goes into the form, with what is wrong with it:
+                        // the user adjusts and saves it there.
+                        if let Some(first) = to_adjust.into_iter().next() {
+                            this.show_ssh(window, cx);
+                            if let Some(page) = this.ssh_page().cloned() {
+                                page.update(cx, |page, cx| {
+                                    page.adjust_copy(*first.profile, first.problems, window, cx);
+                                });
+                            }
+                        }
                     }
                     Response::Error { message, .. } => {
                         let words = t!("notice.profiles_not_copied", reason = message);
@@ -6606,9 +6658,10 @@ impl Workspace {
                                     pane.view.update(cx, |view, cx| view.ask_to_paste(text, cx));
                                 }
                             }
-                            Response::Error { message, .. } => {
+                            Response::Error { code, message } => {
+                                let reason = crate::refusal::reason(code, &message);
                                 this.notice =
-                                    Some(t!("notice.paste_failed", reason = message).into_owned());
+                                    Some(t!("notice.paste_failed", reason = reason).into_owned());
                                 cx.notify();
                             }
                             _ => {}
@@ -7525,6 +7578,8 @@ impl Workspace {
             // That the host is given the user's SSH agent, where agents
             // run: a line in the pane too.
             .children(self.agent_forward_line(id))
+            // The way through the jump hosts, while the pane is on it.
+            .children(self.way_line(id))
             // Why the connection was not made, in Mimir's words: a line in
             // the pane above what ssh said, never over it.
             .children(self.unreached_line(id, cx))
@@ -8067,7 +8122,7 @@ impl Render for Workspace {
             }))
             .child(beside)
             .children(self.question_bar(window, cx))
-            .children(self.tmux_offer_bar(cx))
+            .children(self.tmux_offer_bar(window, cx))
             .children(self.ssh_key_bar(cx))
             .children(self.connection_test_bar(cx))
             .children(self.notice().map(str::to_owned).map(|notice| {
@@ -8429,6 +8484,7 @@ fn import_outcome(profiles: &Response, hosts: &Response, locale: &str) -> (Optio
             added,
             known,
             skipped,
+            ..
         } => Some(ProfileCounts {
             added: *added,
             known: *known,

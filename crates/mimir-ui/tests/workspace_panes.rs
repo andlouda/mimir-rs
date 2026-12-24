@@ -1431,6 +1431,7 @@ fn an_install_the_core_refused_is_said_with_its_reason(cx: &mut TestAppContext) 
     *setup.core.install_fails.borrow_mut() =
         Some("the shell of the pane does not wait at its prompt".to_owned());
 
+    let_the_question_be_read(&mut setup);
     press(&mut setup, "tmux-offer-install");
 
     let notice = notice_of(&mut setup).expect("the user is told");
@@ -2929,6 +2930,55 @@ fn the_user_can_end_the_isolation_of_a_pane_of_a_server(cx: &mut TestAppContext)
         row_tags(&mut setup, 3).first().map(String::as_str),
         Some(SERVER_TAG)
     );
+}
+
+/// Finding R27 of the seventh review: a settings file of the host may give
+/// the shell of an isolated pane its history file back. The specification
+/// said so, the window did not. Said where the shell reads those files, not
+/// for the clean shell, and once for a profile.
+///
+/// Fails where `note_shell_start` says nothing, or says it whatever the
+/// shell is.
+#[gpui::test]
+fn an_isolated_pane_with_the_settings_of_its_host_says_what_is_not_promised(
+    cx: &mut TestAppContext,
+) {
+    use mimir_proto::ssh::SshShell;
+    for (shell, said) in [(SshShell::Host, true), (SshShell::Clean, false)] {
+        let mut setup = open_two(cx);
+        connect_to(
+            &mut setup,
+            SshProfile {
+                shell,
+                ..mail_server()
+            },
+        );
+        // Whatever the window says already has its place first.
+        for _ in 0..2 {
+            setup
+                .workspace
+                .update(setup.cx, |workspace, cx| workspace.dismiss_notice(cx));
+        }
+        let started = Event::PaneKept {
+            pane: PaneId(3),
+            session: Some(SESSION_ON_HOST.to_owned()),
+            resumed: false,
+        };
+        setup.event(started.clone());
+        let expected = mimir_ui::text("notice.history_not_promised", "en").replace("%{pane}", "3");
+        let shown = notice_of(&mut setup);
+        assert_eq!(
+            shown.as_deref() == Some(expected.as_str()),
+            said,
+            "{shown:?}"
+        );
+        // Dismissed, it is not said again for this profile.
+        setup
+            .workspace
+            .update(setup.cx, |workspace, cx| workspace.dismiss_notice(cx));
+        setup.event(started);
+        assert_ne!(notice_of(&mut setup).as_deref(), Some(expected.as_str()));
+    }
 }
 
 #[gpui::test]

@@ -122,9 +122,10 @@ impl Workspace {
                     Response::ConnectionStands {} => {
                         this.note = Some(t!("ssh_test.stands", profile = label).into_owned());
                     }
-                    Response::Error { message, .. } => {
+                    Response::Error { code, message } => {
+                        let reason = crate::refusal::reason(code, &message);
                         this.notice =
-                            Some(t!("ssh_test.not_started", reason = message).into_owned());
+                            Some(t!("ssh_test.not_started", reason = reason).into_owned());
                     }
                     _ => {}
                 }
@@ -141,7 +142,16 @@ impl Workspace {
             return;
         };
         if exit == Exit::Code(0) {
-            self.note = Some(t!("ssh_test.passed", profile = label, way = way).into_owned());
+            let passed = t!("ssh_test.passed", profile = label, way = way).into_owned();
+            // The host is reached only through every jump host: each of them
+            // has passed with it.
+            self.note = Some(match self.route_of(pane) {
+                Some(route) => {
+                    let hops = t!("ssh_test.passed_hops", way = route);
+                    format!("{passed} {hops}")
+                }
+                None => passed,
+            });
             return;
         }
         // A test that asks about the other keys of the SSH settings has

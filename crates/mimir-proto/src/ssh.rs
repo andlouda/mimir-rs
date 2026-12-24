@@ -8,6 +8,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::RecordLevel;
 
+mod hops;
+mod shell_diff;
+
+pub use hops::{as_chain, HopAt, HopPart, SshJump, MAX_JUMPS, MAX_JUMP_SLOT};
+pub use shell_diff::{ShellDiff, ShellDiffKind, ShellDiffLine};
+
 /// The port of SSH.
 pub const SSH_PORT: u16 = 22;
 
@@ -200,30 +206,6 @@ pub struct SshKeyInfo {
     pub install_command: String,
 }
 
-/// The host a connection goes through.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SshJump {
-    pub host: String,
-    pub port: u16,
-    /// Empty: the same user as on the target.
-    pub user: String,
-    pub auth: SshAuth,
-    pub key_path: String,
-}
-
-impl Default for SshJump {
-    fn default() -> Self {
-        Self {
-            host: String::new(),
-            port: SSH_PORT,
-            user: String::new(),
-            auth: SshAuth::Agent,
-            key_path: String::new(),
-        }
-    }
-}
-
 /// Where to connect and how to log in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -237,7 +219,11 @@ pub struct SshProfile {
     pub auth: SshAuth,
     /// The private key, for `SshAuth::Key`. May start with `~/`.
     pub key_path: String,
-    pub jump: Option<SshJump>,
+    /// The hosts the connection goes through, in the order of the way
+    /// (`docs/SPEC.md`, "Ketten von Jump Hosts"). In messages and files it
+    /// is `jump`, in the form [`as_chain`] gives it.
+    #[serde(rename = "jump", default, with = "as_chain")]
+    pub jumps: Vec<SshJump>,
     /// Keep the sessions in tmux on the host, where it is installed.
     pub tmux: bool,
     /// Look for coding agents in the panes of this host.
@@ -378,7 +364,7 @@ impl Default for SshProfile {
             user: String::new(),
             auth: SshAuth::Agent,
             key_path: String::new(),
-            jump: None,
+            jumps: Vec::new(),
             tmux: true,
             agent_host: false,
             layout_on_host: false,
@@ -480,6 +466,12 @@ pub enum SshField {
     JumpPort,
     JumpUser,
     JumpKeyPath,
+    /// A field of a further jump host, counted from 1 (so from 2 here):
+    /// made with [`SshField::of_hop`].
+    Hop {
+        number: u8,
+        part: HopPart,
+    },
     ShellSettings,
     /// The key of a login with a key of Mimir's: missing (there is no such
     /// key) or invalid (no id, or a key of the other kind).
@@ -496,6 +488,10 @@ pub enum SshProblem {
     Missing,
     /// It is longer than `max` characters.
     TooLong { max: usize },
+    /// There are more than `max` of it.
+    TooMany { max: usize },
+    /// The way comes by this place already, or ends there.
+    Twice,
     /// It has a character that is not allowed there, or is out of range.
     Invalid,
 }
@@ -572,6 +568,10 @@ pub enum ConnectFailure {
         fingerprint: Option<HostKeyFingerprint>,
         #[serde(default)]
         told_by: KeyToldBy,
+        /// The jump host whose key it is, where it is not that of the host
+        /// itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hop: Option<HopAt>,
     },
     /// The login with a key of Mimir's did not start, or the host refused
     /// that key.
@@ -587,6 +587,10 @@ pub enum ConnectFailure {
         offered: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocked: Option<OnlyChosenBlocked>,
+        /// The jump hosts on the way whose login with a key file it is
+        /// about as well. One answer holds for the whole way.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hops: Vec<HopAt>,
     },
     /// The profile of the pane carries no seal that counts, so nobody can
     /// say that it still leads where the user left it (`docs/SPEC.md`,
@@ -598,15 +602,53 @@ pub enum ConnectFailure {
     /// Mimir did not give the password or passphrase the vault keeps for
     /// this login to `ssh` (`docs/SPEC.md`, "Gespeichertes Passwort oder
     /// Passphrase", "Host-Schlüssel"): the user's own SSH settings do not
-    /// really check the host key of the host (`jump`: of the jump host), so
+    /// really check the host key of the host (`hop`: of that jump host), so
     /// a host that is not the one the user means could get it. A note, not
     /// an end: `ssh` asks in the pane, and the user may answer it there.
     SecretWithheld {
-        jump: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hop: Option<HopAt>,
         weakness: HostKeyWeakness,
     },
+    /// Where the socket of the shared connection was to be, there was
+    /// something that no `ssh` makes for this login (`docs/SPEC.md`, "Eine
+    /// geteilte Verbindung wird nur benutzt, wenn dieser Lauf sie gemacht
+    /// hat"): a file or a link, something that stood there before the login
+    /// began, a socket of another user, one that was made under another name
+    /// and linked there, or one on which a process listens that the `ssh` of
+    /// the login did not start. Somebody on this machine put it there.
+    /// Nothing went over it, and the login was ended.
+    ConnectionNotOurs,
+    /// A socket stands where the one of this login was to be, and Mimir
+    /// cannot prove that the `ssh` it started made it: another process
+    /// listens on it (an `ssh` on the search path that is a script and
+    /// starts the real one, say), the number of the started process is not
+    /// known, or nothing answered on it. Not a finding that anybody put it
+    /// there. Nothing went over it, and the login was ended.
+    ConnectionNotProved,
+    /// The login stands, and the shell did not start: the local file with
+    /// the user's shell settings was not sent.
+    ShellSettings { problem: ShellSettingsProblem },
     /// Something else: `ssh`'s own words in the pane are all there is.
     Other,
+}
+
+/// Why the local file with the user's shell settings was not sent to a host
+/// ([`ConnectFailure::ShellSettings`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellSettingsProblem {
+    /// It is not there, no regular file, or the system does not let it be
+    /// read.
+    Unreadable,
+    /// It is larger than what Mimir carries.
+    TooLarge,
+    /// It is not text, or has a NUL character.
+    NotText,
+    /// It changed while the pane was opened.
+    Changed,
+    /// The host did not take it in time.
+    NotTaken,
 }
 
 /// Where a profile without a seal that counts leads, for the question
@@ -616,9 +658,15 @@ pub enum ConnectFailure {
 #[serde(deny_unknown_fields)]
 pub struct UnconfirmedWay {
     pub host: WayHop,
-    /// The jump host on the way there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jump: Option<WayHop>,
+    /// The jump hosts on the way there, in the order of the way: all of
+    /// them, as the user says yes to the whole way.
+    #[serde(
+        rename = "jump",
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "as_chain"
+    )]
+    pub jumps: Vec<WayHop>,
     /// Why the seal does not count.
     pub why: crate::ProfileRestriction,
     /// Whether Mimir's own file of known hosts, which `ssh` reads for this
@@ -630,15 +678,33 @@ pub struct UnconfirmedWay {
     /// the user's: a word for the question, never a reason not to ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<LastWay>,
+    /// The path of the local file with the user's shell settings, where the
+    /// question is about it: its lines would run on the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_settings: Option<String>,
+    /// What changed in that file since the user last said yes to it, where
+    /// the question is about a changed file and the vault kept the text of
+    /// then: the lines that went and came, bounded. `None` where there is
+    /// no earlier text to compare with. Data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_diff: Option<ShellDiff>,
 }
 
 impl UnconfirmedWay {
     /// Whether the way is the one of the last time, by Mimir's note; `None`
-    /// where there is none.
+    /// where there is none. The same names are not enough where the user's
+    /// SSH settings or the login are known to be others.
     pub fn as_last_time(&self) -> Option<bool> {
+        self.names_as_last_time().map(|same| {
+            same && self.last.as_ref().and_then(|last| last.same_settings) != Some(false)
+        })
+    }
+
+    /// Whether the profile names the hosts of the last time.
+    pub fn names_as_last_time(&self) -> Option<bool> {
         self.last
             .as_ref()
-            .map(|last| last.host == self.host && last.jump == self.jump)
+            .map(|last| last.host == self.host && last.jumps == self.jumps)
     }
 }
 
@@ -647,12 +713,29 @@ impl UnconfirmedWay {
 #[serde(deny_unknown_fields)]
 pub struct LastWay {
     pub host: WayHop,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jump: Option<WayHop>,
+    #[serde(
+        rename = "jump",
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "as_chain"
+    )]
+    pub jumps: Vec<WayHop>,
     /// Whether Mimir's own file of known hosts says what it said then;
     /// `None` where that is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_known_hosts: Option<bool>,
+    /// Whether the login of the profile, and what the user's SSH settings
+    /// make of the hosts on the way (`ssh -G`), are as they were then;
+    /// `None` where that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_settings: Option<bool>,
+    /// They are not as they were, and what Mimir compares was made with
+    /// another Mimir or another `ssh` then: after an update of either,
+    /// nothing says whether the way is as it was, and the user's settings
+    /// are not to blame. Only together with `same_settings` being
+    /// `Some(false)`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settings_made_otherwise: bool,
 }
 
 /// One host on a way: who logs in where.

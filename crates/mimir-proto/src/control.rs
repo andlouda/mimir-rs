@@ -1389,6 +1389,20 @@ pub struct ProfileInfo {
     /// chosen. No tool reaches the host of a server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<crate::ssh::SshPurpose>,
+    /// How many jump hosts the connection goes through, and nothing more of
+    /// them: no name, no user, no port, nothing of how the login there goes
+    /// (decided on 24 December 2026 after the review of the patch for
+    /// chains, S5: a client is told the host of the target only where the
+    /// profile has no name, and needs none of the bastions to connect; their
+    /// names would tell it more of the network than it learns of the
+    /// target). Missing for a direct way, and for a profile no client
+    /// reaches.
+    #[serde(default, skip_serializing_if = "no_hops")]
+    pub hops: u8,
+}
+
+fn no_hops(number: &u8) -> bool {
+    *number == 0
 }
 
 /// The agent of a pane as a client is told about it: which one it is and

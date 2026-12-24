@@ -143,12 +143,12 @@ use gpui::{
     MouseDownEvent, ScrollHandle, Stateful, Subscription, Window,
 };
 use mimir_proto::ssh::{
-    HookMode, HostAgents, OtherKeysAnswer, SshAuth, SshField, SshFieldProblem, SshJump, SshKey,
-    SshKeyInfo, SshKeyKind, SshLogin, SshProblem, SshProfile, SshPurpose, SshShell, SSH_PORT,
+    HookMode, HostAgents, OtherKeysAnswer, SshAuth, SshField, SshFieldProblem, SshKey, SshKeyInfo,
+    SshKeyKind, SshLogin, SshProblem, SshProfile, SshPurpose, SshShell, SSH_PORT,
 };
 use mimir_proto::{
-    ForwardProblem, PortForward, RecordLevel, SecretText, FORWARD_BIND, FORWARD_DEFAULT_HOST,
-    FORWARD_LOWEST_LOCAL_PORT,
+    ForwardProblem, PortForward, RecordLevel, SecretSlot, SecretText, FORWARD_BIND,
+    FORWARD_DEFAULT_HOST, FORWARD_LOWEST_LOCAL_PORT,
 };
 use rust_i18n::t;
 
@@ -160,6 +160,12 @@ use crate::theme::{
     TEXT_SIZE, TEXT_SMALL,
 };
 use crate::vault_content::HoldsVaultContent;
+
+mod hops;
+mod problems;
+
+use hops::{HopAct, HopDraft};
+pub use problems::{forward_problem_text, problem_text};
 
 actions!(
     ssh_page,
@@ -263,9 +269,9 @@ pub enum SshPageEvent {
     SaveRequested(SaveRequest),
     /// Delete this profile. The user was asked and said yes.
     DeleteRequested { id: String },
-    /// Forget the kept secret of a profile or of its jump host. The user
-    /// was asked and said yes.
-    ForgetSecretRequested { id: String, jump: bool },
+    /// Forget the kept secret of a profile or of one of its jump hosts. The
+    /// user was asked and said yes.
+    ForgetSecretRequested { id: String, slot: SecretSlot },
     /// The user wants to choose a key: the page asks for the list of keys
     /// and gets it through [`SshPage::set_keys`].
     KeysRequested,
@@ -375,8 +381,9 @@ pub struct SaveRequest {
     /// typed: then what is kept stays as it is. It travels in the form
     /// that is wiped from memory when it is dropped.
     pub secret: Option<SecretText>,
-    /// The same for the jump host.
-    pub jump_secret: Option<SecretText>,
+    /// The same for the jump hosts: each with the place of its hop, and
+    /// only those for which something was typed.
+    pub jump_secrets: Vec<(SecretSlot, SecretText)>,
 }
 
 /// The secrets are never printed, only whether there is one.
@@ -386,7 +393,7 @@ impl fmt::Debug for SaveRequest {
             .debug_struct("SaveRequest")
             .field("profile", &self.profile)
             .field("secret", &Hidden(self.secret.is_some()))
-            .field("jump_secret", &Hidden(self.jump_secret.is_some()))
+            .field("jump_secrets", &Hidden(!self.jump_secrets.is_empty()))
             .finish()
     }
 }
@@ -400,11 +407,12 @@ impl fmt::Debug for Hidden {
     }
 }
 
-/// Says that a secret is kept for a profile, or for its jump host.
+/// Says that a secret is kept for a profile: for its own login, or for one
+/// of its jump hosts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptSecret {
     pub id: String,
-    pub jump: bool,
+    pub slot: SecretSlot,
 }
 
 /// Which of its two views the page shows.
@@ -421,7 +429,7 @@ pub struct ProfileRow {
     /// The name of the profile, or where it goes if it has none.
     pub label: String,
     pub address: String,
-    /// The jump host, in words.
+    /// The jump hosts, in words.
     pub via: Option<String>,
     /// How the profile logs in, in words.
     pub login: String,
@@ -467,52 +475,6 @@ pub fn parse_port(text: &str) -> Result<u16, SshProblem> {
         Ok(port) if port > 0 => Ok(port),
         _ => Err(SshProblem::Invalid),
     }
-}
-
-/// What the page says about a problem, right under its field.
-pub fn problem_text(problem: SshFieldProblem) -> String {
-    match problem.problem {
-        SshProblem::TooLong { max } => t!("ssh.problem_too_long", max = max).into_owned(),
-        SshProblem::Missing => match problem.field {
-            SshField::Name => t!("ssh.problem_missing_name").into_owned(),
-            SshField::Host | SshField::JumpHost => t!("ssh.problem_missing_host").into_owned(),
-            SshField::Port | SshField::JumpPort => t!("ssh.problem_missing_port").into_owned(),
-            SshField::User | SshField::JumpUser => t!("ssh.problem_missing_user").into_owned(),
-            SshField::KeyPath | SshField::JumpKeyPath => t!("ssh.problem_missing_key").into_owned(),
-            SshField::ShellSettings => t!("ssh.problem_missing_settings").into_owned(),
-            SshField::Purpose => t!("ssh.problem_missing_purpose").into_owned(),
-            SshField::LoginKey => t!("ssh.problem_missing_login_key").into_owned(),
-        },
-        SshProblem::Invalid => match problem.field {
-            SshField::Name => t!("ssh.problem_invalid_name").into_owned(),
-            SshField::Host | SshField::JumpHost => t!("ssh.problem_invalid_host").into_owned(),
-            SshField::Port | SshField::JumpPort => t!("ssh.problem_invalid_port").into_owned(),
-            SshField::User | SshField::JumpUser => t!("ssh.problem_invalid_user").into_owned(),
-            SshField::KeyPath | SshField::JumpKeyPath | SshField::ShellSettings => {
-                t!("ssh.problem_invalid_path").into_owned()
-            }
-            // Only the two kinds there are can be chosen.
-            SshField::Purpose => t!("ssh.problem_missing_purpose").into_owned(),
-            SshField::LoginKey => t!("ssh.problem_invalid_login_key").into_owned(),
-        },
-    }
-}
-
-/// Why a forward was not opened, in the words of the page.
-pub fn forward_problem_text(problem: ForwardProblem) -> String {
-    match problem {
-        ForwardProblem::NotConnected => t!("ssh.forward_problem_not_connected"),
-        ForwardProblem::LocalPort => t!("ssh.forward_problem_local_port"),
-        ForwardProblem::RemotePort => t!("ssh.forward_problem_remote_port"),
-        ForwardProblem::RemoteHost => t!("ssh.forward_problem_remote_host"),
-        ForwardProblem::PortTaken => t!("ssh.forward_problem_port_taken"),
-        ForwardProblem::TooMany => t!("ssh.forward_problem_too_many"),
-        ForwardProblem::Refused => t!("ssh.forward_problem_refused"),
-        ForwardProblem::UnknownProfile
-        | ForwardProblem::NotSupported
-        | ForwardProblem::NotForwarded => t!("ssh.forward_problem_other"),
-    }
-    .into_owned()
 }
 
 /// A text field of the editor. The order is the order on the page.
@@ -643,6 +605,8 @@ impl Input {
             // A choice and a list, no fields: they show their problems
             // themselves.
             SshField::Purpose | SshField::LoginKey => return None,
+            // The fields of the jump host that is open.
+            SshField::Hop { part, .. } => return Input::of(SshField::of_hop(1, part)),
         })
     }
 
@@ -903,6 +867,17 @@ enum Stop {
         jump: bool,
     },
     Switch(Switch),
+    /// A jump host in the list of several, and the actions that move and
+    /// remove it: by the place of its secret, which it keeps when it moves.
+    Hop(u8),
+    HopUp(u8),
+    HopDown(u8),
+    HopRemove(u8),
+    /// The actions for a further jump host and for the values of a saved
+    /// profile, and one of those profiles by its place.
+    AddHop,
+    HopProfiles,
+    HopProfile(usize),
     /// The action that sets up Mimir's hooks on the host of the profile.
     SetUpHooks,
     /// The actions that test the login of the saved profile and that copy
@@ -971,6 +946,8 @@ enum Act {
     KnownHosts,
     Pick(Pick),
     Toggle(Switch),
+    /// Something with one of the jump hosts.
+    Hop(HopAct),
     Choose {
         jump: bool,
     },
@@ -1150,7 +1127,13 @@ struct Draft {
     /// Empty for a new profile.
     id: String,
     auth: SshAuth,
+    /// The connection goes through jump hosts.
     jump: bool,
+    /// The jump hosts in the order of the way, never none, and which of
+    /// them is open: what the fields hold is newer than its place here.
+    hops: Vec<HopDraft>,
+    hop: usize,
+    /// How the login at the open jump host goes.
     jump_auth: SshAuth,
     tmux: bool,
     agent_host: bool,
@@ -1190,8 +1173,10 @@ struct Draft {
 
 impl Draft {
     /// The draft of a saved profile; `kept`: the vault keeps a secret of
-    /// its own login, which makes its way "stored".
-    fn of(profile: &SshProfile, kept: bool) -> Self {
+    /// its own login, which makes its way "stored". `first_slot` is the
+    /// place of the secret of a first jump host, for a profile without one.
+    fn of(profile: &SshProfile, kept: bool, first_slot: u8) -> Self {
+        let hops = hops::hops_of(profile, first_slot);
         Self {
             way: LoginWay::of(&profile.login, kept),
             login_key: profile.login.key().map(str::to_owned),
@@ -1208,11 +1193,10 @@ impl Draft {
             bar_set: profile.bar_set.clone(),
             id: profile.id.clone(),
             auth: profile.auth,
-            jump: profile.jump.is_some(),
-            jump_auth: profile
-                .jump
-                .as_ref()
-                .map_or(SshJump::default().auth, |jump| jump.auth),
+            jump: !profile.jumps.is_empty(),
+            jump_auth: hops.first().map_or(SshAuth::Agent, |hop| hop.auth),
+            hops,
+            hop: 0,
             tmux: profile.tmux,
             agent_host: profile.agent_host,
             // Without tmux there is nothing on the host to remember it in.
@@ -1280,15 +1264,32 @@ impl Draft {
         self.way.with_key() || self.auth == SshAuth::Key
     }
 
+    /// How the login goes at each jump host the connection goes through.
+    fn hop_logins(&self) -> impl Iterator<Item = SshAuth> + '_ {
+        let hops = self.hops.iter().enumerate().filter(move |_| self.jump);
+        hops.map(move |(index, hop)| {
+            if index == self.hop {
+                self.jump_auth
+            } else {
+                hop.auth
+            }
+        })
+    }
+
+    /// Whether any login on the way is one with a chosen key: only then the
+    /// question about other keys can come.
+    fn asks_about_keys(&self) -> bool {
+        self.chosen_key() || self.hop_logins().any(|auth| auth == SshAuth::Key)
+    }
+
     /// Whether the profile keeps a password or a passphrase, or can as it
-    /// is chosen: the stored way, a login of the target or of the jump
+    /// is chosen: the stored way, a login of the target or of a jump
     /// host that has a field for one. Where it does not, where its secrets
     /// would be kept is no question.
     fn keeps_secret(&self) -> bool {
         let target =
             self.own_way() && (self.way == LoginWay::Stored || self.auth != SshAuth::Agent);
-        let jump = self.jump && self.jump_auth != SshAuth::Agent;
-        target || jump
+        target || self.hop_logins().any(|auth| auth != SshAuth::Agent)
     }
 }
 
@@ -1310,8 +1311,10 @@ struct Editor {
     /// Save was sent and the owner has not answered.
     saving: bool,
     /// The keys on this machine are listed under the key of the target
-    /// (`false`) or of the jump host (`true`).
+    /// (`false`) or of the open jump host (`true`).
     choosing: Option<bool>,
+    /// The saved profiles are listed whose host the open jump host can take.
+    picking_hop: bool,
     /// The new profile is a copy of the saved profile with this name: the
     /// page says so, and that its kept secrets did not come along.
     copy_of: Option<String>,
@@ -1382,6 +1385,10 @@ pub struct SshPage {
     /// owns them for as long as it lives, so that they keep their content
     /// while it is hidden.
     fields: Vec<Entity<TextField>>,
+    /// What was typed as the secret of a jump host that is not open now, by
+    /// the place of its hop: the fields hold that of the open one. Goes
+    /// with what the fields hold ([`Self::clear_secrets`]).
+    hop_secrets: Vec<(u8, SecretText)>,
     /// The focus handles of the stops that are no fields.
     handles: HashMap<Stop, FocusHandle>,
     /// The stops of the frame that is shown, in the order of reading.
@@ -1424,6 +1431,9 @@ impl HoldsVaultContent for SshPage {
     }
 
     fn holds_vault_content(&self, cx: &App) -> bool {
+        if !self.hop_secrets.is_empty() {
+            return true;
+        }
         Input::ALL
             .into_iter()
             .any(|input| input.secret() && !self.field(input).read(cx).text().is_empty())
@@ -1468,6 +1478,7 @@ impl SshPage {
             asked: None,
             landing: None,
             fields,
+            hop_secrets: Vec::new(),
             handles: HashMap::new(),
             order: Vec::new(),
             place: HashMap::new(),
@@ -1697,6 +1708,7 @@ impl SshPage {
         editor.saving = false;
         editor.refused = true;
         editor.problems = problems;
+        self.show_hop_with_problem(cx);
         // What the profile is for is the first question of the page.
         self.wanted = if self.purpose_problem().is_some() {
             Some(Stop::Choice(Choice::Purpose))
@@ -1761,6 +1773,7 @@ impl SshPage {
             return false;
         };
         self.build(&editor.draft, cx) != editor.baseline
+            || !self.hop_secrets.is_empty()
             || Input::ALL
                 .into_iter()
                 .any(|input| input.secret() && !self.field(input).read(cx).text().is_empty())
@@ -1769,6 +1782,30 @@ impl SshPage {
     /// Opens the editor for a new profile.
     pub fn new_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_editor(SshProfile::default(), window, cx);
+    }
+
+    /// Opens the editor with a profile of another instance that could not
+    /// be copied as it is, as a new profile, with what is wrong with it at
+    /// its fields (decision of the owner of 24 December 2026: such a copy is
+    /// adjusted by the user, never shortened or dropped without a word).
+    /// Saving it is the user's own save. An editor with unsaved changes is
+    /// left as it is.
+    pub fn adjust_copy(
+        &mut self,
+        profile: SshProfile,
+        problems: Vec<SshFieldProblem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.is_some() && self.has_unsaved_changes(cx) {
+            return;
+        }
+        let copy = SshProfile {
+            id: String::new(),
+            ..profile
+        };
+        self.open_editor(copy, window, cx);
+        self.save_refused(problems, cx);
     }
 
     /// Opens the editor for the profile with this id. Does nothing if there
@@ -1825,16 +1862,14 @@ impl SshPage {
                 id: profile.id.clone(),
                 label: profile.label(),
                 address: address(&profile.user, &profile.host, profile.port),
-                via: profile.jump.as_ref().map(|jump| {
-                    // Without a user of its own the jump host is entered
-                    // with the user of the target.
-                    let user = if jump.user.is_empty() {
-                        &profile.user
-                    } else {
-                        &jump.user
-                    };
-                    let jump = address(user, &jump.host, jump.port);
-                    t!("ssh.via", jump = jump).into_owned()
+                // Without a user of its own a jump host is entered with the
+                // user of the target.
+                via: (!profile.jumps.is_empty()).then(|| {
+                    let hops = profile.way_hops();
+                    let hops = hops
+                        .iter()
+                        .map(|hop| address(&hop.user, &hop.host, hop.port));
+                    t!("ssh.via", jump = crate::way::joined(hops)).into_owned()
                 }),
                 login: match (&profile.login, profile.auth) {
                     (SshLogin::HardwareKey { .. }, _) => way_text(LoginWay::HardwareKey),
@@ -1949,16 +1984,19 @@ impl SshPage {
     /// the same login chosen. A kept password is no passphrase.
     fn keeps(&self, jump: bool) -> Option<SshAuth> {
         let editor = self.editor.as_ref()?;
-        let saved = if jump {
-            editor.opened.jump.as_ref()?.auth
-        } else {
-            editor.opened.auth
+        let slot = self.slot_of(jump);
+        let saved = match slot.jump() {
+            Some(slot) => {
+                let mut hops = editor.opened.jumps.iter();
+                hops.find(|hop| hop.slot == slot)?.auth
+            }
+            None => editor.opened.auth,
         };
         let kept = !editor.draft.id.is_empty()
             && self
                 .kept
                 .iter()
-                .any(|kept| kept.id == editor.draft.id && kept.jump == jump);
+                .any(|kept| kept.id == editor.draft.id && kept.slot == slot);
         (kept && saved != SshAuth::Agent && saved == editor.draft.auth_of(jump)).then_some(saved)
     }
 
@@ -1991,7 +2029,7 @@ impl SshPage {
     }
 
     fn problem_of(&self, input: Input) -> Option<SshFieldProblem> {
-        let field = input.field()?;
+        let field = self.field_of(input)?;
         let editor = self.editor.as_ref()?;
         editor
             .problems
@@ -2030,17 +2068,7 @@ impl SshPage {
             }
         };
         let target_port = port(Input::Port, SshField::Port);
-        let jump = if draft.jump {
-            Some(SshJump {
-                host: self.text(Input::JumpHost, cx),
-                port: port(Input::JumpPort, SshField::JumpPort),
-                user: self.text(Input::JumpUser, cx),
-                auth: draft.jump_auth,
-                key_path: self.text(Input::JumpKeyPath, cx),
-            })
-        } else {
-            None
-        };
+        let jumps = self.build_hops(draft, &mut problems, cx);
         if !problems.is_empty() {
             return Err(problems);
         }
@@ -2052,7 +2080,7 @@ impl SshPage {
             user: self.text(Input::User, cx),
             auth: draft.auth,
             key_path: self.text(Input::KeyPath, cx),
-            jump,
+            jumps,
             tmux: draft.tmux,
             // What is shown is what is sent; the core holds the same rule.
             agent_host: draft.looks_for_agents(),
@@ -2069,9 +2097,9 @@ impl SshPage {
             hooks_record: draft.hooks_record,
             agents: draft.agents,
             login: draft.login(),
-            // Kept only for a login with a chosen key; the core holds the
+            // Kept only for a way with a chosen key; the core holds the
             // same rule.
-            other_keys: draft.other_keys.filter(|_| draft.chosen_key()),
+            other_keys: draft.other_keys.filter(|_| draft.asks_about_keys()),
             approval_sets: draft.approval_sets.clone(),
             hooks_mode: draft.hooks_mode,
             bar_set: draft.bar_set.clone(),
@@ -2087,7 +2115,9 @@ impl SshPage {
     }
 
     fn open_editor(&mut self, profile: SshProfile, window: &mut Window, cx: &mut Context<Self>) {
-        let jump = profile.jump.clone().unwrap_or_default();
+        let first_slot = self.first_slot(&profile);
+        let first = hops::hops_of(&profile, first_slot).swap_remove(0);
+        self.hop_secrets.clear();
         let texts = [
             (Input::Name, profile.name.clone()),
             (Input::Host, profile.host.clone()),
@@ -2096,10 +2126,10 @@ impl SshPage {
             (Input::KeyPath, profile.key_path.clone()),
             (Input::Passphrase, String::new()),
             (Input::Password, String::new()),
-            (Input::JumpHost, jump.host),
-            (Input::JumpPort, jump.port.to_string()),
-            (Input::JumpUser, jump.user),
-            (Input::JumpKeyPath, jump.key_path),
+            (Input::JumpHost, first.host),
+            (Input::JumpPort, first.port),
+            (Input::JumpUser, first.user),
+            (Input::JumpKeyPath, first.key_path),
             (Input::JumpPassphrase, String::new()),
             (Input::JumpPassword, String::new()),
             (Input::ShellSettings, profile.shell_settings.clone()),
@@ -2117,8 +2147,8 @@ impl SshPage {
             && self
                 .kept
                 .iter()
-                .any(|kept| kept.id == profile.id && !kept.jump);
-        let draft = Draft::of(&profile, kept);
+                .any(|kept| kept.id == profile.id && kept.slot == SecretSlot::Login);
+        let draft = Draft::of(&profile, kept, first_slot);
         self.key_said = None;
         let baseline = self.build(&draft, cx);
         self.editor = Some(Editor {
@@ -2134,6 +2164,7 @@ impl SshPage {
             refused: false,
             saving: false,
             choosing: None,
+            picking_hop: false,
             copy_of: None,
             asked_key: None,
         });
@@ -2146,8 +2177,10 @@ impl SshPage {
         self.focus_stop(Stop::Input(Input::Name), window, cx);
     }
 
-    /// Empties every field for a password or a passphrase, shown or not.
-    fn clear_secrets(&self, cx: &mut Context<Self>) {
+    /// Empties every field for a password or a passphrase, shown or not,
+    /// and what was typed for the jump hosts that are not open.
+    fn clear_secrets(&mut self, cx: &mut Context<Self>) {
+        self.hop_secrets.clear();
         for input in Input::ALL {
             if input.secret() {
                 self.field(input)
@@ -2210,10 +2243,11 @@ impl SshPage {
                     .update(cx, |field, cx| field.set_text(digits, cx));
             }
         }
+        let field = self.field_of(input);
         if let Some(editor) = &mut self.editor {
             // What was wrong with the field may be right now: the core
             // says so at the next Save.
-            if let Some(field) = input.field() {
+            if let Some(field) = field {
                 editor.problems.retain(|problem| problem.field != field);
             }
             editor.refused = false;
@@ -2506,6 +2540,7 @@ impl SshPage {
         match switch {
             Switch::Jump => {
                 draft.jump = !draft.jump;
+                editor.picking_hop = false;
                 if !draft.jump && editor.choosing == Some(true) {
                     editor.choosing = None;
                 }
@@ -2607,6 +2642,7 @@ impl SshPage {
     /// Takes the path of a key that was found into its field.
     fn take_key(&mut self, jump: bool, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let input = Input::key_path(jump);
+        let filled = self.field_of(input);
         let Some(editor) = &mut self.editor else {
             return;
         };
@@ -2614,7 +2650,7 @@ impl SshPage {
         editor.refused = false;
         editor
             .problems
-            .retain(|problem| Some(problem.field) != input.field());
+            .retain(|problem| Some(problem.field) != filled);
         self.field(input)
             .update(cx, |field, cx| field.set_text(path, cx));
         self.focus_stop(Stop::Input(input), window, cx);
@@ -2644,11 +2680,7 @@ impl SshPage {
         } else {
             None
         };
-        let jump_secret = if draft.jump {
-            self.typed_secret(true, draft.jump_auth, cx)
-        } else {
-            None
-        };
+        let jump_secrets = self.typed_hop_secrets(&draft, cx);
         self.asked = None;
         let Some(editor) = &mut self.editor else {
             return;
@@ -2662,11 +2694,12 @@ impl SshPage {
                 cx.emit(SshPageEvent::SaveRequested(SaveRequest {
                     profile,
                     secret,
-                    jump_secret,
+                    jump_secrets,
                 }));
             }
             Err(problems) => {
                 editor.problems = problems;
+                self.show_hop_with_problem(cx);
                 if let Some(input) = self.first_problem() {
                     self.focus_stop(Stop::Input(input), window, cx);
                 }
@@ -2728,7 +2761,8 @@ impl SshPage {
                     .editor
                     .as_ref()
                     .map(|editor| editor.draft.auth_of(jump));
-                cx.emit(SshPageEvent::ForgetSecretRequested { id, jump });
+                let slot = self.slot_of(jump);
+                cx.emit(SshPageEvent::ForgetSecretRequested { id, slot });
                 match auth.and_then(|auth| Input::secret_of(jump, auth)) {
                     Some(input) => self.focus_stop(Stop::Input(input), window, cx),
                     None => self.back_to(asked.from, window, cx),
@@ -2929,6 +2963,7 @@ impl SshPage {
                     self.ask(Question::DeleteKey(id), window, cx);
                 }
             }
+            Act::Hop(act) => self.act_on_hop(act, window, cx),
             Act::Choose { jump } => self.choose_key(jump, cx),
             Act::TakeKey { jump, path } => self.take_key(jump, path, window, cx),
             Act::AskForget { jump } => {
@@ -3921,7 +3956,7 @@ impl SshPage {
     }
 
     /// The choice of a login and what belongs to the chosen one, for the
-    /// target or for the jump host.
+    /// target or for the open jump host.
     fn login(
         &mut self,
         blocks: &mut Vec<AnyElement>,
@@ -4368,6 +4403,15 @@ impl SshPage {
         } else {
             "ssh-forget"
         };
+        // Said before the save: another host, user or port is another
+        // login, and what is kept was the old one's.
+        if self.forgets_on_save(jump, cx) {
+            let selector = format!("{prefix}s-on-save");
+            let said = div()
+                .debug_selector(move || selector.clone())
+                .child(page::note(t!("ssh.forgotten_on_save").into_owned()));
+            self.push(blocks, beside_labels(said).mt(m(PAD_SMALL)));
+        }
         let question = Question::Forget {
             id: draft.id.clone(),
             jump,
@@ -4945,8 +4989,10 @@ impl SshPage {
             .problems
             .iter()
             // What the profile is for has its problem at its choice.
-            .filter(|problem| Input::of(problem.field).is_some_and(|input| !self.shows(input)))
-            .map(|problem| problem_text(*problem))
+            .filter(|problem| {
+                Input::of(problem.field).is_some() && self.input_showing(problem.field).is_none()
+            })
+            .map(|problem| Self::hidden_problem_text(*problem))
             .collect();
         if hidden.is_empty() && !editor.problems.is_empty() {
             return Vec::new();
@@ -4994,7 +5040,7 @@ impl SshPage {
 
         self.section(blocks, t!("ssh.section_login").into_owned());
         self.login(blocks, false, &draft, choosing, window, cx);
-        if draft.chosen_key() {
+        if draft.asks_about_keys() {
             self.other_keys_block(blocks, window, cx);
         }
         self.keyring_block(blocks, &draft, window, cx);
@@ -5003,10 +5049,7 @@ impl SshPage {
         self.section(blocks, t!("ssh.section_jump").into_owned());
         self.switch_block(blocks, Switch::Jump, None, window, cx);
         if draft.jump {
-            self.plain_field(blocks, Input::JumpHost, t!("ssh.host").into_owned());
-            self.plain_field(blocks, Input::JumpPort, t!("ssh.port").into_owned());
-            self.plain_field(blocks, Input::JumpUser, t!("ssh.user").into_owned());
-            self.login(blocks, true, &draft, choosing, window, cx);
+            self.hop_blocks(blocks, &draft, choosing, window, cx);
         }
 
         self.section(blocks, t!("ssh.section_session").into_owned());

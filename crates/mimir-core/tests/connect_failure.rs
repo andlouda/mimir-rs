@@ -284,6 +284,7 @@ fn what_ssh_says_when_it_ends_chooses_one_of_mimirs_texts() {
             ConnectFailure::HostKeyChanged {
                 fingerprint: print(PRINT),
                 told_by: KeyToldBy::Terminal,
+                hop: None,
             },
         ),
         (
@@ -363,6 +364,7 @@ fn a_fingerprint_is_shown_only_in_its_exact_form() {
         let expected = ConnectFailure::HostKeyChanged {
             fingerprint: if shown { print(PRINT) } else { None },
             told_by: KeyToldBy::Terminal,
+            hop: None,
         };
         assert_eq!(failure, Some(expected), "{what}: {line:?}");
     }
@@ -421,6 +423,7 @@ fn what_the_host_says_before_the_login_never_decides_and_never_comes_through() {
             ConnectFailure::HostKeyChanged {
                 fingerprint: print(PRINT),
                 told_by: KeyToldBy::Terminal,
+                hop: None,
             },
         ),
     ];
@@ -540,4 +543,27 @@ fn a_refused_login_through_the_agent_without_an_agent_says_that_there_is_none() 
     ] {
         assert_eq!(without_agent(other.clone(), true), other);
     }
+}
+
+/// A key that changed at a jump host: the `ssh` behind it speaks last. Fails
+/// if those lines hid the reason, or if more of them were passed over than
+/// there are jump hosts (`changed_at_a_hop`).
+#[test]
+fn a_changed_key_at_a_jump_host_is_found_under_the_words_of_what_is_behind_it() {
+    use mimir_core::connect_failure::changed_at_a_hop;
+    let behind = "kex_exchange_identification: Connection closed by remote host\r\n\
+                  Connection closed by UNKNOWN port 65535\r\n";
+    let block = changed_block(&format!("{PRINT}."));
+    let said = |hops: usize| format!("{block}{}", behind.repeat(hops));
+    for hops in [1, 3] {
+        let found = changed_at_a_hop(said(hops).as_bytes(), hops);
+        assert!(
+            matches!(found, Some(ConnectFailure::HostKeyChanged { .. })),
+            "{found:?}"
+        );
+    }
+    assert_eq!(changed_at_a_hop(said(2).as_bytes(), 1), None);
+    let refused = format!("jump@bastion: Permission denied (publickey).\r\n{behind}");
+    assert_eq!(changed_at_a_hop(refused.as_bytes(), 1), None);
+    assert_eq!(changed_at_a_hop(b"", 1), None);
 }

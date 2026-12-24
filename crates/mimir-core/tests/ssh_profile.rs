@@ -77,7 +77,7 @@ fn bastion() -> SshJump {
 
 fn with_jump(jump: SshJump) -> SshProfile {
     SshProfile {
-        jump: Some(jump),
+        jumps: vec![jump],
         ..good()
     }
 }
@@ -116,6 +116,13 @@ fn invalid(field: SshField) -> SshFieldProblem {
     SshFieldProblem {
         field,
         problem: SshProblem::Invalid,
+    }
+}
+
+fn on_the_way_already(field: SshField) -> SshFieldProblem {
+    SshFieldProblem {
+        field,
+        problem: SshProblem::Twice,
     }
 }
 
@@ -159,13 +166,14 @@ fn a_profile_comes_back_with_every_text_trimmed() {
         user: "\tdev ".into(),
         auth: SshAuth::Key,
         key_path: " ~/.ssh/id_ed25519 ".into(),
-        jump: Some(SshJump {
+        jumps: vec![SshJump {
             host: " bastion.example.com ".into(),
             port: 22,
             user: " jump ".into(),
             auth: SshAuth::Key,
             key_path: " ~/.ssh/id_jump\r\n".into(),
-        }),
+            ..SshJump::default()
+        }],
         shell: SshShell::Own,
         shell_settings: " ~/.bashrc ".into(),
         secret_source: Some(" vault ".into()),
@@ -180,13 +188,14 @@ fn a_profile_comes_back_with_every_text_trimmed() {
             user: "dev".into(),
             auth: SshAuth::Key,
             key_path: "~/.ssh/id_ed25519".into(),
-            jump: Some(SshJump {
+            jumps: vec![SshJump {
                 host: "bastion.example.com".into(),
                 port: 22,
                 user: "jump".into(),
                 auth: SshAuth::Key,
                 key_path: "~/.ssh/id_jump".into(),
-            }),
+                ..SshJump::default()
+            }],
             shell: SshShell::Own,
             shell_settings: "~/.bashrc".into(),
             secret_source: Some("vault".into()),
@@ -497,7 +506,7 @@ fn a_jump_host_needs_no_user() {
     passes_unchanged(with_jump_user(""));
 
     let blank = saved(&with_jump_user("  "));
-    assert_eq!(blank.jump.unwrap().user, "");
+    assert_eq!(blank.jumps[0].user, "");
 }
 
 #[test]
@@ -534,7 +543,7 @@ fn without_a_login_with_a_key_the_key_path_of_a_jump_host_is_dropped() {
             ..bastion()
         });
 
-        assert_eq!(saved(&profile).jump.unwrap().key_path, "", "{auth:?}");
+        assert_eq!(saved(&profile).jumps[0].key_path, "", "{auth:?}");
     }
 }
 
@@ -550,7 +559,7 @@ fn the_target_and_the_jump_host_each_have_their_own_way_to_log_in() {
 
     assert_eq!(saved.auth, SshAuth::Password);
     assert_eq!(saved.key_path, "");
-    let jump = saved.jump.unwrap();
+    let jump = &saved.jumps[0];
     assert_eq!(jump.auth, SshAuth::Key);
     assert_eq!(jump.key_path, "~/.ssh/id_jump");
 }
@@ -559,18 +568,64 @@ fn the_target_and_the_jump_host_each_have_their_own_way_to_log_in() {
 fn a_jump_host_that_is_the_target_itself_is_refused() {
     assert_eq!(
         problems(&with_jump_host("10.0.0.5")),
-        [invalid(SshField::JumpHost)]
+        [on_the_way_already(SshField::JumpHost)]
     );
     assert_eq!(
         problems(&with_jump_host(" 10.0.0.5 ")),
-        [invalid(SshField::JumpHost)]
+        [on_the_way_already(SshField::JumpHost)]
     );
 
     let other_case = SshProfile {
         host: "Build.Example.com".into(),
         ..with_jump_host("build.example.COM")
     };
-    assert_eq!(problems(&other_case), [invalid(SshField::JumpHost)]);
+    assert_eq!(
+        problems(&other_case),
+        [on_the_way_already(SshField::JumpHost)]
+    );
+}
+
+/// Chains of jump hosts. Fails if a hop of a chain were not held to the
+/// rules of the first, or its problem not named with its number
+/// (`Found::jumps`, `places_twice`).
+#[test]
+fn every_hop_of_a_chain_keeps_the_rules_and_says_which_one_does_not() {
+    use mimir_proto::ssh::HopPart;
+    let hop = |number: u8| SshJump {
+        host: format!("hop{number}.example.com"),
+        slot: number,
+        ..bastion()
+    };
+    let chain = |jumps: Vec<SshJump>| SshProfile { jumps, ..good() };
+    passes_unchanged(chain(vec![hop(1), hop(2), hop(3), hop(4), hop(5)]));
+    // The order is that of the way, and the place of a secret is none.
+    passes_unchanged(chain(vec![hop(3), hop(1)]));
+
+    let host = |number| SshField::of_hop(number, HopPart::Host);
+    let no_host = SshJump {
+        host: String::new(),
+        ..hop(2)
+    };
+    assert_eq!(problems(&chain(vec![hop(1), no_host])), [missing(host(2))]);
+    let again = SshJump { slot: 3, ..hop(1) };
+    assert_eq!(
+        problems(&chain(vec![hop(1), hop(2), again])),
+        [on_the_way_already(host(3))]
+    );
+    let too_many = SshFieldProblem {
+        field: host(6),
+        problem: SshProblem::TooMany { max: 5 },
+    };
+    assert_eq!(problems(&chain((1..=6).map(hop).collect())), [too_many]);
+    // Two hops with one place for a secret: the one would get the other's.
+    for slot in [1, 0, 17] {
+        let wrong = SshJump { slot, ..hop(2) };
+        assert_eq!(
+            problems(&chain(vec![hop(1), wrong])),
+            [invalid(host(2))],
+            "{slot}"
+        );
+    }
 }
 
 #[test]
@@ -805,13 +860,14 @@ fn everything_that_is_wrong_is_reported_at_once_in_the_order_of_the_fields() {
         user: "dev ops".into(),
         auth: SshAuth::Key,
         key_path: "-i".into(),
-        jump: Some(SshJump {
+        jumps: vec![SshJump {
             host: "bastion example".into(),
             port: 0,
             user: "-jump".into(),
             auth: SshAuth::Key,
             key_path: String::new(),
-        }),
+            ..SshJump::default()
+        }],
         shell: SshShell::Own,
         shell_settings: "s".repeat(1025),
         ..SshProfile::default()
@@ -997,7 +1053,7 @@ fn bare() -> SshProfile {
         user: "dev".into(),
         auth: SshAuth::Password,
         key_path: String::new(),
-        jump: None,
+        jumps: Vec::new(),
         tmux: true,
         agent_host: false,
         layout_on_host: false,
@@ -1055,13 +1111,14 @@ fn a_file_of_the_go_version_is_imported() {
                     user: "deploy".into(),
                     auth: SshAuth::Key,
                     key_path: "~/.ssh/id_ed25519".into(),
-                    jump: Some(SshJump {
+                    jumps: vec![SshJump {
                         host: "bastion.example.com".into(),
                         port: 22,
                         user: "jump".into(),
                         auth: SshAuth::Agent,
                         key_path: String::new(),
-                    }),
+                        ..SshJump::default()
+                    }],
                     tmux: false,
                     // Was on in the Go version; there is no tmux to keep it in.
                     layout_on_host: false,
@@ -1290,14 +1347,15 @@ fn a_jump_host_gets_what_the_go_version_assumed() {
     let entry = entry_with(json!({"jumpHostEnabled": true, "jumpHost": "bastion.example.com"}));
 
     assert_eq!(
-        imported(entry).jump,
-        Some(SshJump {
+        imported(entry).jumps,
+        [SshJump {
             host: "bastion.example.com".into(),
             port: 22,
             user: String::new(),
             auth: SshAuth::Password,
             key_path: String::new(),
-        })
+            ..SshJump::default()
+        }]
     );
 }
 
@@ -1313,14 +1371,15 @@ fn a_jump_host_is_taken_over_with_its_port_user_and_key() {
     }));
 
     assert_eq!(
-        imported(entry).jump,
-        Some(SshJump {
+        imported(entry).jumps,
+        [SshJump {
             host: "bastion.example.com".into(),
             port: 2200,
             user: "jump".into(),
             auth: SshAuth::Key,
             key_path: "~/.ssh/id_jump".into(),
-        })
+            ..SshJump::default()
+        }]
     );
 }
 

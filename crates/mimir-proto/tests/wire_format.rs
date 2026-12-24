@@ -321,6 +321,8 @@ fn events() {
             added: 2,
             known: 1,
             skipped: 0,
+            to_adjust: Vec::new(),
+            left_behind: Vec::new(),
         }),
         json!({"type": "profiles_imported", "added": 2, "known": 1, "skipped": 0})
     );
@@ -1356,11 +1358,25 @@ fn the_requests_about_the_vault_and_their_answers() {
                 profile: "0123456789abcdef0123456789abcdef".to_owned(),
                 slot: SecretSlot::Login,
             }],
+            shell_settings: Vec::new(),
         }),
         json!({
             "type": "vault",
             "status": "locked",
             "kept": [{"profile": "0123456789abcdef0123456789abcdef", "slot": "login"}],
+        })
+    );
+    assert_eq!(
+        as_json(&Response::Vault {
+            status: VaultStatus::Unlocked,
+            kept: Vec::new(),
+            shell_settings: vec!["0123456789abcdef0123456789abcdef".to_owned()],
+        }),
+        json!({
+            "type": "vault",
+            "status": "unlocked",
+            "kept": [],
+            "shell_settings": ["0123456789abcdef0123456789abcdef"],
         })
     );
     for (status, name) in [

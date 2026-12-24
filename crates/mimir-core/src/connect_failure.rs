@@ -72,6 +72,26 @@ pub fn classify(output: &[u8], exit: Exit, way: SshAuth) -> Option<ConnectFailur
     Some(ConnectFailure::Other)
 }
 
+/// A host key that changed at one of so many jump hosts, where
+/// [`classify`] found nothing: the `ssh` to that hop said so and ended, and
+/// after it each `ssh` further on said that its connection was closed, one
+/// that has no address (`UNKNOWN port 65535`). `None` for anything else. Which
+/// hop it was is not read here: the words may be another's
+/// (`crate::handed_key`).
+pub fn changed_at_a_hop(output: &[u8], hops: usize) -> Option<ConnectFailure> {
+    let lines = lines(output);
+    let closed = |line: &&String| {
+        line.starts_with("kex_exchange_identification: ") || line.contains("UNKNOWN port 65535")
+    };
+    // At most two lines for each `ssh` that stood behind the hop.
+    let after = lines.iter().rev().take(2 * hops).take_while(closed).count();
+    let (last, before) = lines[..lines.len() - after].split_last()?;
+    if last != "Host key verification failed." {
+        return None;
+    }
+    Some(host_key(before)).filter(|said| matches!(said, ConnectFailure::HostKeyChanged { .. }))
+}
+
 /// A refused login through the agent where there is no agent says so.
 /// Every other failure stays as it is. `missing`: see [`agent_missing`].
 pub fn without_agent(failure: ConnectFailure, missing: bool) -> ConnectFailure {
@@ -218,6 +238,7 @@ fn host_key(before: &[String]) -> ConnectFailure {
         Some(block) => ConnectFailure::HostKeyChanged {
             fingerprint: sent_fingerprint(block),
             told_by: KeyToldBy::Terminal,
+            hop: None,
         },
         None => ConnectFailure::Other,
     }

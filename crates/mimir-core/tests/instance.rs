@@ -73,7 +73,10 @@ fn no_other_source_file_spells_a_name_that_belongs_to_an_instance() {
     let files = sources();
     assert!(files.len() > 80, "{}", files.len());
     for file in files {
-        if file.ends_with("mimir-core/src/instance.rs") || file.ends_with("secrets_tests.rs") {
+        // A file of tests beside its module is no part of the program.
+        let name = file.file_name().and_then(|name| name.to_str());
+        let of_tests = name.is_some_and(|name| name.ends_with("_tests.rs"));
+        if file.ends_with("mimir-core/src/instance.rs") || of_tests {
             continue;
         }
         let text = std::fs::read_to_string(&file).unwrap();
@@ -99,6 +102,55 @@ fn no_other_source_file_spells_a_name_that_belongs_to_an_instance() {
         let words = std::fs::read_to_string(file).unwrap();
         assert!(!words.contains("mimir-rs"), "{text} names a directory");
     }
+}
+
+/// Two rules of this crate leave files out whose name ends in `_tests.rs`
+/// (the one above, and the one about renaming in `whole_file.rs`). That is
+/// right only while no such file is part of the program: each has to be
+/// brought in behind `#[cfg(test)]`.
+#[test]
+fn a_file_that_is_called_tests_is_in_no_program() {
+    let files = sources();
+    let texts: Vec<String> = files
+        .iter()
+        .map(|file| std::fs::read_to_string(file).unwrap())
+        .collect();
+    let mut seen = 0;
+    let of_tests = |file: &Path| {
+        file.components().any(|part| part.as_os_str() == "tests")
+            || file.ends_with("tests.rs")
+            || file.to_string_lossy().ends_with("_tests.rs")
+    };
+    for file in &files {
+        let name = file.file_name().unwrap().to_str().unwrap();
+        let Some(module) = name
+            .strip_suffix(".rs")
+            .filter(|name| name.ends_with("_tests"))
+        else {
+            continue;
+        };
+        seen += 1;
+        let named = [format!("mod {module};"), format!("#[path = \"{name}\"]")];
+        let mut brought_in = 0;
+        for (names_it, text) in files.iter().zip(&texts) {
+            let lines: Vec<&str> = text.lines().map(str::trim).collect();
+            // A module of tests written out in the file, to its end.
+            let inside = text.find("\n#[cfg(test)]\nmod tests {");
+            let inside = inside.map(|at| text[..at].lines().count());
+            for (at, line) in lines.iter().enumerate() {
+                if named.iter().any(|named| line.ends_with(named.as_str())) {
+                    brought_in += 1;
+                    let above = &lines[at.saturating_sub(2)..at];
+                    let held = of_tests(names_it)
+                        || above.contains(&"#[cfg(test)]")
+                        || inside.is_some_and(|from| at > from);
+                    assert!(held, "{name}: {line} in {}", names_it.display());
+                }
+            }
+        }
+        assert!(brought_in > 0, "nobody names {name}");
+    }
+    assert!(seen > 3, "{seen}");
 }
 
 #[test]

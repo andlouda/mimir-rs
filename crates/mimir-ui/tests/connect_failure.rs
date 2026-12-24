@@ -4,7 +4,7 @@
 
 use mimir_proto::ssh::{
     AcceptedKey, AuthMethod, ConnectFailure, HostKeyFingerprint, KeyFileProblem, KeyToldBy,
-    OnlyChosenBlocked, SshAuth,
+    OnlyChosenBlocked, ShellSettingsProblem, SshAuth,
 };
 use mimir_ui::connect_failure::{accepted_words, blocked_words, words};
 
@@ -34,19 +34,25 @@ fn every_failure() -> Vec<ConnectFailure> {
         ConnectFailure::HostKeyChanged {
             fingerprint: HostKeyFingerprint::parse(PRINT),
             told_by: KeyToldBy::Handed,
+            hop: None,
         },
         ConnectFailure::HostKeyChanged {
             fingerprint: None,
             told_by: KeyToldBy::Terminal,
+            hop: None,
         },
         ConnectFailure::OtherKeys {
             offered: vec!["~/.ssh/id_work".to_owned()],
             blocked: None,
+            hops: Vec::new(),
         },
         ConnectFailure::OtherKeys {
             offered: vec![],
             blocked: Some(OnlyChosenBlocked::SettingsUnread),
+            hops: Vec::new(),
         },
+        ConnectFailure::ConnectionNotOurs,
+        ConnectFailure::ConnectionNotProved,
         ConnectFailure::Other,
     ]);
     for problem in [
@@ -56,6 +62,15 @@ fn every_failure() -> Vec<ConnectFailure> {
         KeyFileProblem::NotAKey,
     ] {
         all.push(ConnectFailure::KeyFile { problem });
+    }
+    for problem in [
+        ShellSettingsProblem::Unreadable,
+        ShellSettingsProblem::TooLarge,
+        ShellSettingsProblem::NotText,
+        ShellSettingsProblem::Changed,
+        ShellSettingsProblem::NotTaken,
+    ] {
+        all.push(ConnectFailure::ShellSettings { problem });
     }
     all
 }
@@ -100,10 +115,12 @@ fn each_kind_has_words_of_its_own() {
         ConnectFailure::HostKeyChanged {
             fingerprint: None,
             told_by: KeyToldBy::Terminal,
+            hop: None,
         },
         ConnectFailure::OtherKeys {
             offered: vec![],
             blocked: None,
+            hops: Vec::new(),
         },
         ConnectFailure::Other,
     ];
@@ -163,6 +180,7 @@ fn a_changed_host_key_says_how_to_check_and_shows_only_the_fingerprint() {
             &ConnectFailure::HostKeyChanged {
                 fingerprint: HostKeyFingerprint::parse(PRINT),
                 told_by: KeyToldBy::Handed,
+                hop: None,
             },
             locale,
         );
@@ -173,6 +191,7 @@ fn a_changed_host_key_says_how_to_check_and_shows_only_the_fingerprint() {
             &ConnectFailure::HostKeyChanged {
                 fingerprint: HostKeyFingerprint::parse(PRINT),
                 told_by: KeyToldBy::Terminal,
+                hop: None,
             },
             locale,
         );
@@ -192,6 +211,7 @@ fn a_changed_host_key_says_how_to_check_and_shows_only_the_fingerprint() {
             &ConnectFailure::HostKeyChanged {
                 fingerprint: None,
                 told_by: KeyToldBy::Terminal,
+                hop: None,
             },
             locale,
         );

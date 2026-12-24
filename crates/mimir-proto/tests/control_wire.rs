@@ -1457,6 +1457,7 @@ fn the_tools_for_ssh_touch_no_pane_and_answer_with_profiles_or_a_pane() {
             profile: "0123456789abcdef0123456789abcdef".to_owned(),
             name: "Build box".to_owned(),
             purpose: None,
+            hops: 0,
         }],
     };
     let line = serde_json::to_string(&answer).unwrap();
@@ -1476,6 +1477,30 @@ fn the_tools_for_ssh_touch_no_pane_and_answer_with_profiles_or_a_pane() {
     assert!(serde_json::from_str::<Tool>(r#"{"type":"list_profiles","all":true}"#).is_err());
 }
 
+/// Review of the patch for chains, S5: a client is told how many jump hosts
+/// a profile goes through and none of their names. Fails where the names
+/// come back as a field of the message.
+#[test]
+fn the_list_of_profiles_says_how_many_jump_hosts_there_are_and_names_none() {
+    use mimir_proto::control::ProfileInfo;
+    let answer = ServerMessage::Profiles {
+        id: 7,
+        profiles: vec![ProfileInfo {
+            profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            name: "Build box".to_owned(),
+            purpose: None,
+            hops: 2,
+        }],
+    };
+    pinned(
+        &answer,
+        r#"{"type":"profiles","id":7,"profiles":[{"profile":"0123456789abcdef0123456789abcdef","name":"Build box","hops":2}]}"#,
+    );
+    // The names are no field a message can carry.
+    let named = r#"{"type":"profiles","id":7,"profiles":[{"profile":"0123456789abcdef0123456789abcdef","name":"Build box","via":["bastion.example"]}]}"#;
+    assert!(serde_json::from_str::<ServerMessage>(named).is_err());
+}
+
 #[test]
 fn the_list_of_profiles_says_what_a_profile_is_for_where_the_user_chose_it() {
     use mimir_proto::control::ProfileInfo;
@@ -1487,16 +1512,19 @@ fn the_list_of_profiles_says_what_a_profile_is_for_where_the_user_chose_it() {
                 profile: "0123456789abcdef0123456789abcdef".to_owned(),
                 name: "Build box".to_owned(),
                 purpose: Some(SshPurpose::AgentHost),
+                hops: 0,
             },
             ProfileInfo {
                 profile: "fedcba9876543210fedcba9876543210".to_owned(),
                 name: "Mail".to_owned(),
                 purpose: Some(SshPurpose::Server),
+                hops: 0,
             },
             ProfileInfo {
                 profile: "00112233445566778899aabbccddeeff".to_owned(),
                 name: "Old".to_owned(),
                 purpose: None,
+                hops: 0,
             },
         ],
     };

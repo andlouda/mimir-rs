@@ -3,9 +3,11 @@
 pub mod access;
 pub mod agent_panel;
 pub mod ai_page;
+pub mod answer_rest;
 pub mod audit_page;
 pub mod client;
 pub mod connect_failure;
+pub mod copied_profiles;
 pub mod desktop_notice;
 pub mod distinct;
 pub mod ending;
@@ -17,15 +19,18 @@ pub mod layout;
 pub mod link_opener;
 pub mod markdown;
 pub mod only_run;
+pub mod open_place;
 pub mod overview_page;
 pub mod page;
 pub mod pane_folders;
 pub mod pane_names;
 pub mod places;
 pub mod record_page;
+pub mod refusal;
 pub mod session_list;
 pub mod settings_entries;
 pub mod settings_page;
+pub mod shell_diff;
 pub mod shortcuts;
 pub mod sidebar;
 pub mod split;
@@ -39,6 +44,7 @@ pub mod theme;
 pub mod triggers;
 pub mod vault_content;
 pub mod vault_page;
+pub mod way;
 pub mod workspace;
 
 /// The name of Mimir for the desktop: of its windows (Wayland app id, X11
