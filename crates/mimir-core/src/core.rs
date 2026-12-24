@@ -897,10 +897,7 @@ impl Core {
         // an entry nobody sealed decides nothing, and while the seals
         // cannot be read the default holds (`crate::record_level`; read
         // again at every opening of the vault).
-        let record_local = Arc::new(crate::record_level::Local::at_start(
-            store.as_deref(),
-            &seals,
-        ));
+        let record_local = Arc::new(crate::record_level::Local::of(&place, &seals));
         // After how long without use the vault locks itself: the user's
         // setting, 30 minutes where there is none (decision D2), and no
         // longer than that while its seal cannot be read (finding M7; read

@@ -38,6 +38,7 @@ use mimir_proto::RecordLevel;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::data_place::DataPlace;
 use crate::record::LEVEL_KIND;
 use crate::seal::{Reading, Seals};
 use crate::store::{Store, StoreError};
@@ -137,6 +138,23 @@ pub fn standing_in(store: &Store, seals: &Seals) -> Standing {
             let sealed = counting.or_else(|| kept_levels(&reading, seals, &counted));
             Standing::of(sealed.unwrap_or_default(), newest)
         }
+    }
+}
+
+/// The level that holds for the place of the entries of a run, each of the
+/// three ways it can stand (`crate::data_place`): read with the seals where
+/// the store is open, the default where there is no place, and the default
+/// as well where the place cannot be used (the choice cannot be read, and
+/// neither "off" nor "with prompts" is assumed).
+///
+/// For whoever needs the level and is not the core's own task, which has
+/// it in memory ([`Local`]): nobody reads it from the store alone
+/// (`record::local_level_in`), or a planted file decides again (finding
+/// SO-5 of the review of 25 December 2026).
+pub fn holds_in(place: &DataPlace, seals: &Seals) -> Standing {
+    match place {
+        DataPlace::Open(store) => standing_in(store, seals),
+        DataPlace::NoPlace(_) | DataPlace::Unusable(_) => Standing::default(),
     }
 }
 
@@ -263,6 +281,13 @@ impl Local {
     pub fn at_start(store: Option<&Store>, seals: &Seals) -> Self {
         let local = Self::default();
         local.set(store.map_or_else(Standing::default, |store| standing_in(store, seals)));
+        local
+    }
+
+    /// The same by the place of the entries ([`holds_in`]).
+    pub fn of(place: &DataPlace, seals: &Seals) -> Self {
+        let local = Self::default();
+        local.set(holds_in(place, seals));
         local
     }
 
@@ -470,6 +495,45 @@ mod tests {
         );
         let listing = places.store.list::<Value>(LEVEL_KIND).unwrap();
         assert_eq!(listing.live().count(), 1);
+    }
+
+    /// Finding SO-5: whoever reads the level by the place gets the sealed
+    /// choice, not the newest file, and the default where the place cannot
+    /// be used. Fails where `holds_in` reads the store without its seals.
+    #[test]
+    fn the_level_by_the_place_is_the_sealed_one() {
+        let vault = MemorySeals::open();
+        let directory = tempfile::tempdir().unwrap();
+        let place = DataPlace::of_embedded(Some(directory.path()));
+        let DataPlace::Open(store) = &place else {
+            panic!("the store opens");
+        };
+        let seals = Seals::new(vault);
+        save(store, &seals, RecordLevel::Actions).unwrap();
+        // Planted with a time far ahead of any clock.
+        let planted = serde_json::json!({
+            "id": "0123456789abcdef0123456789abcdef",
+            "modified": 99_999_999_999_999_u64,
+            "device": store.device(),
+            "deleted": null,
+            "value": {"level": "off"},
+        });
+        let file = directory
+            .path()
+            .join(LEVEL_KIND)
+            .join("0123456789abcdef0123456789abcdef.json");
+        std::fs::write(file, serde_json::to_vec(&planted).unwrap()).unwrap();
+        assert_eq!(crate::record::local_level_in(store), RecordLevel::Off);
+        assert_eq!(
+            holds_in(&place, &seals),
+            standing(RecordLevel::Actions, Some(RecordLevel::Off))
+        );
+        assert_eq!(Local::of(&place, &seals).get().level, RecordLevel::Actions);
+        // No place, and a place that cannot be used: the default.
+        let none = DataPlace::of_embedded(None);
+        assert_eq!(holds_in(&none, &seals), Standing::default());
+        let unusable = DataPlace::of_program(None);
+        assert_eq!(holds_in(&unusable, &seals), Standing::default());
     }
 
     /// A choice made while the vault is locked holds for the run, and is

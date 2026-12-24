@@ -2712,7 +2712,9 @@ struct LevelValue {
 /// vault. The core does not decide by this any more (finding SF-3 of the
 /// audit of 25 December 2026): it reads the level with its seal
 /// (`crate::record_level::standing_in`) and keeps the user's choice with
-/// one (`crate::record_level::save`).
+/// one (`crate::record_level::save`). No production code outside this file
+/// names this function: the source test in `crate::data_place` holds that
+/// (finding SO-5 of the review of 25 December 2026).
 pub fn local_level_in(store: &crate::store::Store) -> RecordLevel {
     let Ok(listing) = store.list::<LevelValue>(LEVEL_KIND) else {
         return RecordLevel::default();
