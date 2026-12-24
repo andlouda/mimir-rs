@@ -283,8 +283,12 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Whether tmux is installed here; where it is not, the part of the test
+/// that needs it does not run, which is said as a skip
+/// (`mimir_testkit::skip`).
+#[track_caller]
 fn tmux_is_installed() -> bool {
-    Command::new("tmux").arg("-V").output().is_ok()
+    mimir_testkit::programs::need("tmux").is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -693,9 +697,6 @@ async fn run_everything() -> Run {
 
     let server = Server::start();
     let tmux = tmux_is_installed();
-    if !tmux {
-        eprintln!("without tmux: tmux is not installed");
-    }
     let (core, mut core_events) = Core::start(CoreOptions {
         shell: "/bin/sh".into(),
         data: Some(data.clone()),

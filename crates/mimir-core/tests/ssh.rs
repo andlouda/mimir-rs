@@ -1231,7 +1231,9 @@ async fn the_socket_of_a_connection_may_be_as_long_as_ssh_takes_and_no_longer() 
     let base = server.path("control");
     let base_length = base.as_os_str().len();
     if base_length + 2 > room {
-        eprintln!("skipped: the temporary directory is too deep already");
+        mimir_testkit::skip(
+            "the temporary directory is too deep already for a control directory at the limit",
+        );
         return;
     }
     let deepest = base.join("x".repeat(room - base_length - 1));
@@ -1529,12 +1531,11 @@ async fn what_cannot_be_uploaded_is_refused_and_nothing_is_typed() {
 /// test run is cut off and cannot end its tmux server.
 const WATCHDOG: &str = "(sleep 600; kill -HUP 0) >/dev/null 2>&1 & ";
 
+/// Whether tmux is installed here; where it is not, that is said as a
+/// skip of the test that asked (`mimir_testkit::skip`).
+#[track_caller]
 fn tmux_is_installed() -> bool {
-    let installed = Command::new("tmux").arg("-V").output().is_ok();
-    if !installed {
-        eprintln!("skipped: tmux is not installed");
-    }
-    installed
+    mimir_testkit::programs::need("tmux").is_some()
 }
 
 fn in_session(name: &str, script: &str) -> SessionSpec {
@@ -3927,12 +3928,10 @@ async fn without_the_connection_nothing_is_asked_about_agents_and_nobody_logs_in
 
 /// Whether `git` is installed here. The "host" of these tests is this
 /// machine, so it has the same programs.
+/// Where it is not, that is said as a skip of the test that asked.
+#[track_caller]
 fn git_is_installed() -> bool {
-    let installed = Command::new("git").arg("--version").output().is_ok();
-    if !installed {
-        eprintln!("skipped: git is not installed");
-    }
-    installed
+    mimir_testkit::programs::need("git").is_some()
 }
 
 /// A throwaway repository below the home of the "host" of a test, with the

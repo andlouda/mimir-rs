@@ -45,18 +45,19 @@ const PROMPT: &str = r#"{"type":"user","timestamp":"2026-09-15T10:00:00Z","messa
 /// and waits.
 const AGENT: &str = "echo agent-$((40 + 2))-runs\nsleep 300\n";
 
-/// Whether this machine (which is the "host") has a sender for the hooks.
+/// Whether this machine (which is the "host") has a sender for the hooks:
+/// perl or python3 as the list of the tests finds them
+/// (`ci/test-programs.txt`, the places the script on a host looks at).
+/// Where it has none the test that asked checks nothing, which is said
+/// here as a skip: the caller only returns.
+#[track_caller]
 fn has_sender() -> bool {
-    [
-        "/usr/bin/perl",
-        "/bin/perl",
-        "/usr/local/bin/perl",
-        "/usr/bin/python3",
-        "/bin/python3",
-        "/usr/local/bin/python3",
-    ]
-    .iter()
-    .any(|program| Path::new(program).exists())
+    let found = mimir_testkit::programs::find("perl").is_some()
+        || mimir_testkit::programs::find("python3").is_some();
+    if !found {
+        mimir_testkit::skip("neither perl nor python3 is installed: no sender for the hooks");
+    }
+    found
 }
 
 /// An SSH server for one test, with its host key known to the client.
@@ -72,8 +73,7 @@ impl Server {
         if !mimir_testkit::sshd::installed() {
             return None;
         }
-        if tmux && Command::new("tmux").arg("-V").output().is_err() {
-            eprintln!("skipped: tmux is not installed");
+        if tmux && mimir_testkit::programs::need("tmux").is_none() {
             return None;
         }
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -657,7 +657,6 @@ async fn with_the_switch_off_nothing_is_made_on_the_host() {
 #[tokio::test]
 async fn the_setup_shows_then_writes_and_the_removal_gives_the_file_back_byte_for_byte() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(mut setup) = Setup::start(false) else {
@@ -791,7 +790,6 @@ async fn the_setup_shows_then_writes_and_the_removal_gives_the_file_back_byte_fo
 #[tokio::test]
 async fn a_link_an_invalid_or_a_changed_file_on_the_host_is_never_written() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(mut setup) = Setup::start(false) else {
@@ -861,7 +859,6 @@ async fn a_link_an_invalid_or_a_changed_file_on_the_host_is_never_written() {
 /// does: with or without a session in tmux.
 async fn lines_change_the_state_of_their_pane(tmux: bool) {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(mut setup) = Setup::start(tmux) else {
@@ -954,7 +951,6 @@ async fn lines_of_the_hooks_change_the_state_of_a_pane_in_tmux() {
 /// panel before that of the session file (which says it works).
 async fn hooks_tell_the_round_and_the_panel(tmux: bool) {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(mut setup) = Setup::start(tmux) else {
@@ -1056,7 +1052,6 @@ async fn without_hooks_the_session_file_tells_of_a_pane_in_tmux() {
 /// answers again.
 async fn a_slow_host_keeps_what_the_hooks_said(tmux: bool) {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(mut setup) = Setup::start(tmux) else {
@@ -1113,7 +1108,6 @@ async fn a_slow_host_keeps_what_the_hooks_of_a_pane_in_tmux_said() {
 #[tokio::test]
 async fn forged_lines_are_dropped_logged_and_never_reach_another_profile() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(mut setup) = Setup::start(false) else {
@@ -1230,7 +1224,6 @@ async fn forged_lines_are_dropped_logged_and_never_reach_another_profile() {
 #[tokio::test]
 async fn after_a_lost_connection_the_old_socket_goes_and_the_hooks_work_again() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(mut setup) = Setup::start(false) else {
@@ -1295,23 +1288,18 @@ async fn after_a_lost_connection_the_old_socket_goes_and_the_hooks_work_again() 
 // Checking (docs/SPEC.md, "Hooks prüfen (PreToolUse)"): the hook of
 // `PreToolUse` on the host asks the core over the forwarded socket.
 
-/// Whether this machine (the "host") has a checker: python3, or perl with
-/// `JSON::PP`.
+/// Whether this machine (the "host") has a checker: python3 with what the
+/// checker imports, or perl with `JSON::PP`, as the list of the tests
+/// finds them (`ci/test-programs.txt`). Where it has none this says the
+/// skip, and the caller only returns.
+#[track_caller]
 fn has_checker() -> bool {
-    let python = ["/usr/bin/python3", "/bin/python3", "/usr/local/bin/python3"]
-        .iter()
-        .any(|program| Path::new(program).exists());
-    let perl = ["/usr/bin/perl", "/bin/perl", "/usr/local/bin/perl"]
-        .iter()
-        .any(|program| {
-            Command::new(program)
-                .args(["-MIO::Socket::UNIX", "-MJSON::PP", "-e", "1"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        });
-    python || perl
+    let found = mimir_testkit::programs::find("python3").is_some()
+        || mimir_testkit::programs::find("perl").is_some();
+    if !found {
+        mimir_testkit::skip("neither python3 nor perl with JSON::PP is installed: no checker");
+    }
+    found
 }
 
 impl Setup {
@@ -1443,7 +1431,6 @@ const CHECK_BOUND: Duration = Duration::from_secs(6);
 
 async fn checking_over_ssh(tmux: bool) {
     if !has_sender() || !has_checker() {
-        eprintln!("skipped: no sender or no checker (python3, perl with JSON::PP)");
         return;
     }
     let Some(mut setup) = Setup::start(tmux) else {
@@ -1600,7 +1587,6 @@ async fn checking_over_ssh_judges_in_the_core_in_tmux() {
 #[tokio::test]
 async fn the_setup_with_checking_and_its_removal_give_every_file_back_byte_for_byte() {
     if !has_sender() || !has_checker() {
-        eprintln!("skipped: no sender or no checker (python3, perl with JSON::PP)");
         return;
     }
     let Some(mut setup) = Setup::start(false) else {
@@ -1747,7 +1733,6 @@ impl Setup {
 
 async fn recording_over_ssh(tmux: bool) {
     if !has_sender() || !has_checker() {
-        eprintln!("skipped: no sender or no reader (python3, perl with JSON::PP)");
         return;
     }
     let Some(mut setup) = Setup::start(tmux) else {
@@ -1943,7 +1928,6 @@ fn echoed_at(port: u16, word: &str) -> Option<String> {
 #[tokio::test]
 async fn the_forward_of_the_hooks_neither_sends_nor_ends_the_users_own_forwards() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     // One forward of the user's that the connection makes, and one whose

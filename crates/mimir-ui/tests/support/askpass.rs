@@ -346,8 +346,12 @@ pub fn withheld(profile: &str, code: &str) -> (String, Option<String>, ReadOutco
     )
 }
 
+/// Whether tmux is installed here; where it is not, what the caller
+/// leaves out is said as a skip (`mimir_testkit::skip`), with the place
+/// of the caller.
+#[track_caller]
 pub fn tmux_is_installed() -> bool {
-    Command::new("tmux").arg("-V").output().is_ok()
+    mimir_testkit::programs::need("tmux").is_some()
 }
 
 pub fn contains(haystack: &[u8], needle: &[u8]) -> bool {

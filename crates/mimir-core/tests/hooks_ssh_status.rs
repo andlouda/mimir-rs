@@ -46,18 +46,19 @@ const PROMPT: &str = r#"{"type":"user","timestamp":"2026-09-15T10:00:00Z","messa
 /// and waits.
 const AGENT: &str = "echo agent-$((40 + 2))-runs\nsleep 300\n";
 
-/// Whether this machine (which is the "host") has a sender for the hooks.
+/// Whether this machine (which is the "host") has a sender for the hooks:
+/// perl or python3 as the list of the tests finds them
+/// (`ci/test-programs.txt`, the places the script on a host looks at).
+/// Where it has none the test that asked checks nothing, which is said
+/// here as a skip: the caller only returns.
+#[track_caller]
 fn has_sender() -> bool {
-    [
-        "/usr/bin/perl",
-        "/bin/perl",
-        "/usr/local/bin/perl",
-        "/usr/bin/python3",
-        "/bin/python3",
-        "/usr/local/bin/python3",
-    ]
-    .iter()
-    .any(|program| Path::new(program).exists())
+    let found = mimir_testkit::programs::find("perl").is_some()
+        || mimir_testkit::programs::find("python3").is_some();
+    if !found {
+        mimir_testkit::skip("neither perl nor python3 is installed: no sender for the hooks");
+    }
+    found
 }
 
 /// An SSH server for one test, with its host key known to the client.
@@ -77,8 +78,7 @@ impl Server {
         if !mimir_testkit::sshd::installed() {
             return None;
         }
-        if tmux && Command::new("tmux").arg("-V").output().is_err() {
-            eprintln!("skipped: tmux is not installed");
+        if tmux && mimir_testkit::programs::need("tmux").is_none() {
             return None;
         }
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -602,7 +602,6 @@ fn from_hooks_working(agent: &PaneAgent) -> bool {
 #[tokio::test]
 async fn two_devices_with_the_same_profile_each_get_the_events_of_their_own_panes() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(server) = Server::start(false, "", "home") else {
@@ -702,7 +701,6 @@ async fn two_devices_with_the_same_profile_each_get_the_events_of_their_own_pane
 #[tokio::test]
 async fn a_lost_connection_is_said_and_the_next_pane_forwards_again_even_after_a_restart() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(server) = Server::start(false, "", "home") else {
@@ -759,7 +757,6 @@ async fn a_lost_connection_is_said_and_the_next_pane_forwards_again_even_after_a
 #[tokio::test]
 async fn an_old_socket_is_replaced_and_anything_else_is_tried_once_per_connection() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(server) = Server::start(false, "", "home") else {
@@ -910,7 +907,6 @@ async fn a_refused_forward_is_asked_once_per_connection_and_the_session_file_is_
 #[tokio::test]
 async fn a_socket_that_went_while_connected_is_found_and_set_up_on_the_next_connect() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(server) = Server::start(false, "", "home") else {
@@ -979,7 +975,6 @@ async fn a_socket_that_went_while_connected_is_found_and_set_up_on_the_next_conn
 #[tokio::test]
 async fn a_socket_that_was_replaced_while_connected_is_found_and_taken_away() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(server) = Server::start(false, "", "home") else {
@@ -1022,7 +1017,6 @@ async fn a_socket_that_was_replaced_while_connected_is_found_and_taken_away() {
 #[tokio::test]
 async fn a_home_too_long_for_the_path_of_a_socket_is_said() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let long = format!("home-{}", "h".repeat(60));

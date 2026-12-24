@@ -63,8 +63,7 @@ impl Server {
         if !mimir_testkit::sshd::installed() {
             return None;
         }
-        if Command::new("tmux").arg("-V").output().is_err() {
-            eprintln!("skipped: tmux is not installed");
+        if mimir_testkit::programs::need("tmux").is_none() {
             return None;
         }
         let directory = tempfile::tempdir().expect("a temporary directory");
