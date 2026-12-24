@@ -766,6 +766,24 @@ impl TerminalView {
         counts
     }
 
+    /// A key or a click was not taken because the question before the login
+    /// had not stood: its rest begins anew, and it is drawn again once that
+    /// is over (review of the patch, S11).
+    fn login_question_disturbed(&mut self, cx: &mut Context<Self>) {
+        let standing = match (&mut self.way_question, &mut self.keys_question) {
+            (Some(question), _) => &mut question.standing,
+            (None, Some(question)) => &mut question.standing,
+            (None, None) => return,
+        };
+        if standing.disturbed(cx.background_executor().now()) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(ANSWER_REST).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+    }
+
     /// Whether a yes to the question before the login counts now, for its
     /// buttons: pale until then.
     fn login_yes_counts(&self, cx: &Context<Self>) -> bool {
@@ -786,6 +804,7 @@ impl TerminalView {
     /// only once the question has stood; "Cancel" always.
     fn answer_way(&mut self, connect: bool, cx: &mut Context<Self>) {
         if connect && !self.login_question_seen(cx) {
+            self.login_question_disturbed(cx);
             return;
         }
         if self.way_question.take().is_some() {
@@ -808,6 +827,7 @@ impl TerminalView {
     /// "Cancel" always.
     fn answer_keys(&mut self, choice: KeysChoice, cx: &mut Context<Self>) {
         if choice != KeysChoice::Cancel && !self.login_question_seen(cx) {
+            self.login_question_disturbed(cx);
             return;
         }
         let Some(question) = self.keys_question.take() else {
@@ -832,6 +852,7 @@ impl TerminalView {
         // What is ticked is kept with the profile: a click that came too
         // early ticks nothing.
         if !self.login_question_seen(cx) {
+            self.login_question_disturbed(cx);
             return;
         }
         if let Some(question) = &mut self.keys_question {
@@ -1204,6 +1225,13 @@ impl TerminalView {
         }
         // Before the question has stood no key gets near a yes.
         let stood = self.asks_before_login() && self.login_question_seen(cx);
+        // And a key that comes before then was typed for something else:
+        // the question stands anew from it, so that whoever goes on typing
+        // past the first rest does not answer with the Enter at the end.
+        // Escape leaves at once and disturbs nothing.
+        if self.asks_before_login() && !stood && keystroke.key != "escape" {
+            self.login_question_disturbed(cx);
+        }
         if let Some(question) = &mut self.way_question {
             // The question comes on its own, also over typing that is under
             // way, and Up or Tab and then Enter is what is typed most into

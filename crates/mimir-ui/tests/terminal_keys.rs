@@ -551,6 +551,57 @@ fn nothing_goes_on_to_the_login_before_the_question_about_keys_has_stood(cx: &mu
     );
 }
 
+/// Review of the patch, S11: after 700 ms a key counted, whatever had been
+/// typed until then. Whoever types ahead into a pane that connects is still
+/// typing when that time is over, and the Enter at the end of their line
+/// took the answer the question about keys stood on.
+///
+/// Fails where a key that is not taken leaves the rest running from the
+/// moment the question came up (`Standing::disturbed`).
+#[gpui::test]
+fn keys_typed_ahead_into_the_pane_never_answer_the_question_that_came_meanwhile(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx, events) = open(cx);
+    cx.update(|window, _| window.activate_window());
+    view.update(cx, |view, cx| view.ask_about_keys(Vec::new(), None, cx));
+    cx.run_until_parked();
+    // A line typed for the shell, a key every 350 ms: far longer than the
+    // rest in all, never as long between two keys.
+    for key in ["m", "a", "k", "e", "space", "t", "e", "s", "t"] {
+        cx.simulate_keystrokes(key);
+        cx.executor().advance_clock(ANSWER_REST / 2);
+        cx.run_until_parked();
+    }
+    cx.simulate_keystrokes("enter");
+    assert_eq!(said(&events), []);
+    assert_eq!(
+        question(&view, cx).map(|(choice, _, always)| (choice, always)),
+        Some((KeysChoice::OnlyChosen, false))
+    );
+    // A click that comes too early is not taken either, and counts as one
+    // more sign that nobody has read the question.
+    cx.executor().advance_clock(ANSWER_REST / 2);
+    let only = cx.debug_bounds("keys-answer-only").expect("offered");
+    cx.simulate_click(only.center(), Modifiers::none());
+    cx.executor().advance_clock(ANSWER_REST / 2);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    assert_eq!(said(&events), []);
+
+    // Once nothing has come for as long as the rest, the question takes
+    // its answer.
+    let_it_stand(cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        said(&events),
+        [TerminalViewEvent::KeysAnswered {
+            answer: Some(OtherKeysAnswer::OnlyChosen),
+            always: false
+        }]
+    );
+}
+
 /// Finding R13 of the seventh review: every text in a question that comes by
 /// itself is written as in the other questions, so that none of it passes
 /// for a word of Mimir's. Fails with `as_data` in one of the two bars.
