@@ -22,8 +22,10 @@ use mimir_proto::{PaneId, Response};
 use tokio::sync::oneshot;
 
 use super::{Envelope, State};
+use crate::agent::Root;
 use crate::closed_sessions::{ClosedSessions, ToWrite};
 use crate::host::Host;
+use crate::peer_lineage;
 
 /// A pane of this machine that is to be opened in a session the marks
 /// concern, once tmux has said whether the session is there.
@@ -162,6 +164,56 @@ impl State {
         if self.closed_sessions.begins_isolated(None, session) {
             self.begins_isolated = true;
         }
+    }
+
+    /// Answers `Request::FromIsolatedPane`: whether the process `pid` of
+    /// this machine descends from the first process of a pane that is
+    /// isolated right now (`crate::peer_lineage`, finding T10 of the threat
+    /// model). Where that cannot be told (the line of its parents does not
+    /// read, tmux does not say where a session begins), the answer is that
+    /// it does. Away from the core: `/proc` and tmux are asked.
+    pub(super) fn from_isolated_pane(&self, pid: u32, reply: oneshot::Sender<Response>) {
+        // The panes of this machine that are isolated now, each with where
+        // its first process is found. One whose program has ended has none.
+        let roots: Vec<Root> = self
+            .closed_sessions
+            .isolated_now()
+            .into_iter()
+            .map(PaneId)
+            .filter(|pane| self.panes.contains_key(pane) && !self.pane_hosts.contains_key(pane))
+            .filter_map(|pane| self.root_here(pane))
+            .collect();
+        if roots.is_empty() {
+            let _ = reply.send(Response::FromIsolatedPane { isolated: false });
+            return;
+        }
+        let host = Arc::clone(&self.host);
+        tokio::spawn(async move {
+            let mut first_processes = Vec::new();
+            let mut all_known = true;
+            for root in roots {
+                match root {
+                    Root::Process(process) => first_processes.push(process),
+                    Root::Session(session) => match host.first_process(&session).await {
+                        Ok(Some(process)) => first_processes.push(process),
+                        // The session is over: nothing runs in it.
+                        Ok(None) => {}
+                        Err(_) => all_known = false,
+                    },
+                    // Only a pane on a host is found by its mark.
+                    Root::Marked { .. } => all_known = false,
+                }
+            }
+            let lineage = tokio::task::spawn_blocking(move || peer_lineage::lineage(pid))
+                .await
+                .ok()
+                .flatten();
+            let isolated = match lineage {
+                Some(lineage) if all_known => peer_lineage::comes_from(&lineage, &first_processes),
+                _ => true,
+            };
+            let _ = reply.send(Response::FromIsolatedPane { isolated });
+        });
     }
 
     /// After the call that opens a pane: what was set for it is not the

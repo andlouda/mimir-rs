@@ -3641,6 +3641,10 @@ impl State {
                 self.record_request(request, reply);
                 return;
             }
+            Request::FromIsolatedPane { pid } => {
+                self.from_isolated_pane(pid, reply);
+                return;
+            }
             Request::KeepIsolation { pane, isolated } => {
                 let Some(session) = self.remote_sessions.get(&pane).cloned() else {
                     let _ = reply.send(Response::Done);

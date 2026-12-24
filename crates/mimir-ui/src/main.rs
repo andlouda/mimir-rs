@@ -49,6 +49,7 @@ use mimir_ui::startup::{
     RenderPath, Settings,
 };
 use mimir_ui::terminal;
+use mimir_ui::test_gate::{self, Decision};
 use mimir_ui::test_interface::answer;
 use mimir_ui::theme::TextSize;
 use mimir_ui::workspace::Ask;
@@ -456,7 +457,7 @@ fn main() -> ExitCode {
     let access = match (paths.control_socket.clone(), audit_directory) {
         (Some(socket), Some(log)) => {
             let _inside = runtime.enter();
-            Access::start(asks, &log, &socket).map(Arc::new)
+            Access::start_with_core(asks, &log, &socket, core.clone()).map(Arc::new)
         }
         _ => Err(t!("notice.ai_no_place").into_owned()),
     };
@@ -928,29 +929,39 @@ fn control_handler(
         Box::pin(async move {
             // Isolation holds in test mode too: a pane the user isolated is
             // not there for whoever comes in through this socket, in the
-            // words used for a pane that does not exist.
-            let touched = match &request {
-                ControlRequest::Core(request) => request.pane(),
-                ControlRequest::Ui(UiRequest::PaneGeometry { pane }) => Some(*pane),
-                ControlRequest::Ui(UiRequest::ShowRecord {
-                    pane: Some(pane), ..
-                }) => Some(*pane),
-                ControlRequest::Ui(_) => None,
-            };
-            let isolated = touched.is_some_and(|pane| {
+            // words used for a pane that does not exist, and neither is
+            // what would reach it by another way. One place decides, for
+            // every request (`mimir_ui::test_gate`).
+            let is_isolated = |pane: PaneId| {
                 access
                     .as_ref()
                     .is_some_and(|access| access.gate.is_isolated(pane.0))
-            });
-            if let (true, Some(pane)) = (isolated, touched) {
-                return ControlResponse::Core(Response::Error {
-                    code: ErrorCode::UnknownPane,
-                    message: format!("there is no pane {pane}"),
-                });
-            }
+            };
+            let ever = access
+                .as_ref()
+                .is_some_and(|access| access.isolation_seen.ever());
+            let request = match test_gate::decide(request, is_isolated, ever) {
+                Decision::Pass(request) => *request,
+                Decision::NoPane(pane) => {
+                    return ControlResponse::Core(Response::Error {
+                        code: ErrorCode::UnknownPane,
+                        message: format!("there is no pane {pane}"),
+                    });
+                }
+                Decision::Refused(why) => {
+                    return ControlResponse::Core(Response::Error {
+                        code: ErrorCode::Invalid,
+                        message: why.to_owned(),
+                    });
+                }
+            };
             let request = match request {
                 ControlRequest::Core(request) => {
                     let mut response = core.request(request).await;
+                    // The core's own list of panes names every pane.
+                    if let (Response::Panes { panes }, Some(access)) = (&mut response, &access) {
+                        panes.retain(|pane| !access.gate.is_isolated(pane.0));
+                    }
                     // The answer about all panes names panes too: what the
                     // agent of an isolated pane does is not told through
                     // this socket either.
@@ -1512,6 +1523,12 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                         let turn = isolation_turns.borrow_mut().next(pane);
                         // `send` queues the request at once.
                         let written = sealer.send(Request::SealRecord { pane, isolated });
+                        // After the core was told: whoever looks at a
+                        // client again because of this count finds the
+                        // pane isolated there (`mimir_ui::peer_check`).
+                        if let (Some(access), true) = (&access, isolated) {
+                            access.isolation_seen.isolated();
+                        }
                         // Kept with the session on its host, also by a run
                         // that keeps no list of sessions.
                         if emitter.read(cx).is_isolation_kept(pane, isolated) {

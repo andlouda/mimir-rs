@@ -14,6 +14,7 @@ pub mod copies;
 pub mod cut;
 pub mod hidden;
 pub mod open_place;
+pub mod reach;
 pub mod ssh;
 
 pub use copies::{CopyLeftBehind, CopyToAdjust};
@@ -172,6 +173,7 @@ impl Request {
             | Request::MakeVaultSshKey { .. }
             | Request::MakeHardwareSshKey { .. }
             | Request::DeleteSshKey { .. }
+            | Request::FromIsolatedPane { .. }
             | Request::ListPanes {} => None,
         }
     }
@@ -2241,6 +2243,13 @@ pub enum Request {
     /// run knows it, also after one that keeps no list of sessions of its
     /// own. Nothing for a pane that shows none. Answer: `Response::Done`.
     KeepIsolation { pane: PaneId, isolated: bool },
+    /// Whether the process with this number on this machine runs inside a
+    /// pane that is isolated right now: it descends from the first process
+    /// of such a pane. Asked for every program that connects to the socket
+    /// of the control interface (`docs/SPEC.md`, "Isolation: was über ein
+    /// Terminal hinaus gilt", T10). Where the core cannot tell, it says
+    /// that it does. Answer: `Response::FromIsolatedPane`.
+    FromIsolatedPane { pid: u32 },
     /// Where the record is and how it stands. Answer:
     /// `Response::RecordStatus`.
     RecordStatus {},
@@ -2673,6 +2682,11 @@ pub enum Response {
     /// Whether the shared connection to a host stands.
     HostConnection {
         connected: bool,
+    },
+    /// The answer to `Request::FromIsolatedPane`: the process runs inside
+    /// an isolated pane, or the core cannot tell that it does not.
+    FromIsolatedPane {
+        isolated: bool,
     },
     Host {
         name: String,

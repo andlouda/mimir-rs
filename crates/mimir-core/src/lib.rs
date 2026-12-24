@@ -56,6 +56,7 @@ pub mod pane_mark;
 pub mod pane_name;
 pub mod pane_numbers;
 pub mod panic_words;
+pub mod peer_lineage;
 mod patience;
 mod plain_file;
 mod profiles;

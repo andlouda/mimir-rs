@@ -1692,3 +1692,105 @@ async fn the_gate_is_told_the_connection_of_each_call_and_when_it_ends() {
     all.sort_unstable();
     assert_eq!(left, all);
 }
+
+// ---------------------------------------------------------------------------
+// The process at the other end (`mimir_core::peer_lineage`; docs/SPEC.md,
+// "Isolation: was über ein Terminal hinaus gilt", T10).
+// ---------------------------------------------------------------------------
+
+/// A look at the peers that says what the test tells it to, and keeps who
+/// was looked at.
+struct Peers {
+    isolations: AtomicU64,
+    away: std::sync::atomic::AtomicBool,
+    looked_at: Mutex<Vec<Option<u32>>>,
+}
+
+impl Peers {
+    fn new(away: bool) -> Arc<Self> {
+        Arc::new(Self {
+            isolations: AtomicU64::new(0),
+            away: std::sync::atomic::AtomicBool::new(away),
+            looked_at: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn looked_at(&self) -> Vec<Option<u32>> {
+        self.looked_at.lock().unwrap().clone()
+    }
+}
+
+impl mimir_core::peer_lineage::PeerCheck for Peers {
+    fn isolations(&self) -> u64 {
+        self.isolations.load(Ordering::SeqCst)
+    }
+
+    fn turns_away(&self, pid: Option<u32>) -> mimir_core::peer_lineage::Checked<'_> {
+        self.looked_at.lock().unwrap().push(pid);
+        let away = self.away.load(Ordering::SeqCst);
+        Box::pin(async move { away })
+    }
+}
+
+fn serve_looking_at(peers: &Arc<Peers>) -> Setup {
+    serve_with(Limits {
+        peers: Some(peers.clone()),
+        ..Limits::default()
+    })
+}
+
+/// Fails if the server greets a client before it has looked at its
+/// process (in `serve`, take out the look before `greet`), or looks at
+/// another process than the one at the other end.
+#[tokio::test]
+async fn a_peer_that_is_turned_away_is_closed_without_a_word_and_never_reaches_the_gate() {
+    let peers = Peers::new(true);
+    let setup = serve_looking_at(&peers);
+    let mut client = Client::connect(&setup.path).await;
+
+    client.send_line(HELLO).await;
+
+    assert!(client.is_closed().await);
+    assert_eq!(setup.gate.asked(), []);
+    // The process at the other end is this test.
+    assert_eq!(peers.looked_at(), [Some(std::process::id())]);
+}
+
+/// Fails if a client is looked at once, when it connects, and never again
+/// (in `serve`, take out the look before a call): a program whose pane the
+/// user isolates afterwards went on as a client.
+#[tokio::test]
+async fn a_client_is_looked_at_again_before_its_next_call_once_a_pane_was_isolated() {
+    let peers = Peers::new(false);
+    let setup = serve_looking_at(&peers);
+    let mut client = Client::admitted(&setup.path).await;
+    assert_eq!(client.ask(&call(1, LIST)).await, done(1));
+    assert_eq!(client.ask(&call(2, LIST)).await, done(2));
+    // Looked at once: nothing was isolated in between.
+    assert_eq!(peers.looked_at().len(), 1);
+
+    // The user isolates the pane the client runs in.
+    peers.away.store(true, Ordering::SeqCst);
+    peers.isolations.fetch_add(1, Ordering::SeqCst);
+    client.send_line(&call(3, LIST)).await;
+
+    assert!(client.is_closed().await);
+    assert_eq!(setup.gate.calls(), [1, 2], "the call reached the gate");
+    assert_eq!(peers.looked_at().len(), 2);
+}
+
+/// Another pane was isolated, not the client's: it is looked at again and
+/// stays.
+#[tokio::test]
+async fn a_client_outside_of_the_isolated_pane_stays_after_the_second_look() {
+    let peers = Peers::new(false);
+    let setup = serve_looking_at(&peers);
+    let mut client = Client::admitted(&setup.path).await;
+
+    peers.isolations.fetch_add(1, Ordering::SeqCst);
+
+    assert_eq!(client.ask(&call(1, LIST)).await, done(1));
+    assert_eq!(client.ask(&call(2, LIST)).await, done(2));
+    assert_eq!(peers.looked_at().len(), 2);
+    assert_eq!(setup.gate.calls(), [1, 2]);
+}

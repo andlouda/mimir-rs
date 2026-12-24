@@ -113,6 +113,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::access::{ClientInfo, Service};
+use crate::peer_lineage::PeerCheck;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccessError {
@@ -177,6 +178,11 @@ pub struct Limits {
     /// Where `Connected::since` comes from. `None` is the clock of the
     /// system; tests give their own.
     pub clock: Option<Clock>,
+    /// Who looks at the process at the other end of every connection
+    /// (`crate::peer_lineage`): a program that runs inside an isolated
+    /// pane is no client. `None` looks at nobody: for tests and for
+    /// embedders without panes. The program always gives one.
+    pub peers: Option<Arc<dyn PeerCheck>>,
 }
 
 impl Default for Limits {
@@ -189,6 +195,7 @@ impl Default for Limits {
             hello_patience: Duration::from_secs(5),
             idle_patience: Duration::MAX,
             clock: None,
+            peers: None,
         }
     }
 }
@@ -201,6 +208,7 @@ impl std::fmt::Debug for Limits {
             .field("hello_patience", &self.hello_patience)
             .field("idle_patience", &self.idle_patience)
             .field("clock", &self.clock.as_ref().map(|_| "given"))
+            .field("peers", &self.peers.as_ref().map(|_| "given"))
             .finish()
     }
 }
@@ -483,16 +491,22 @@ async fn accept(listener: UnixListener, shared: Arc<Shared>, mut stopped: watch:
                     continue;
                 };
                 // Who cannot be told is not this user.
-                let same_user = stream
-                    .peer_cred()
-                    .is_ok_and(|peer| peer.uid() == shared.me);
+                let peer = stream.peer_cred().ok();
+                let same_user = peer.as_ref().is_some_and(|peer| peer.uid() == shared.me);
                 if !same_user {
                     continue;
                 }
+                // The process at the other end, for the look at where it
+                // runs (`crate::peer_lineage`); `None` where the system
+                // names none.
+                let pid = peer
+                    .and_then(|peer| peer.pid())
+                    .and_then(|pid| u32::try_from(pid).ok());
                 match Arc::clone(&free).try_acquire_owned() {
                     Ok(slot) => {
                         let cut = shared.cut.subscribe();
-                        connections.spawn(connection(stream, Arc::clone(&shared), cut, slot));
+                        let shared = Arc::clone(&shared);
+                        connections.spawn(connection(stream, shared, pid, cut, slot));
                     }
                     Err(_) => turn_away(stream),
                 }
@@ -521,11 +535,12 @@ fn turn_away(stream: UnixStream) {
 async fn connection(
     stream: UnixStream,
     shared: Arc<Shared>,
+    pid: Option<u32>,
     mut cut: watch::Receiver<u64>,
     _slot: OwnedSemaphorePermit,
 ) {
     tokio::select! {
-        () = serve(stream, &shared) => {}
+        () = serve(stream, &shared, pid) => {}
         // `disconnect_all`. Dropping `serve` closes the socket, drops the
         // call it may wait in and takes the client out of the list.
         _ = cut.changed() => {}
@@ -534,8 +549,51 @@ async fn connection(
 
 type Stream = BufReader<UnixStream>;
 
-async fn serve(stream: UnixStream, shared: &Shared) {
+/// The process at the other end of a connection, looked at against the
+/// isolated panes (`crate::peer_lineage`, finding T10 of the threat
+/// model): before the client is greeted, and again before a call once a
+/// pane was isolated since the last look.
+struct Peer<'a> {
+    check: Option<&'a dyn PeerCheck>,
+    pid: Option<u32>,
+    /// How many isolations there were at the last look.
+    looked_at: u64,
+}
+
+impl<'a> Peer<'a> {
+    fn of(shared: &'a Shared, pid: Option<u32>) -> Self {
+        Self {
+            check: shared.limits.peers.as_deref(),
+            pid,
+            looked_at: 0,
+        }
+    }
+
+    /// Whether the connection ends here: the process runs inside an
+    /// isolated pane, or nobody can say that it does not. `first` for the
+    /// look before the greeting; later only if a pane was isolated since.
+    async fn is_turned_away(&mut self, first: bool) -> bool {
+        let Some(check) = self.check else {
+            return false;
+        };
+        // Read before the look: an isolation during it asks again.
+        let isolations = check.isolations();
+        if !first && isolations == self.looked_at {
+            return false;
+        }
+        self.looked_at = isolations;
+        check.turns_away(self.pid).await
+    }
+}
+
+async fn serve(stream: UnixStream, shared: &Shared, pid: Option<u32>) {
     let mut stream = BufReader::new(stream);
+    let mut peer = Peer::of(shared, pid);
+    // Without a word: who runs in an isolated pane learns nothing here,
+    // not even that there is a gate.
+    if peer.is_turned_away(true).await {
+        return;
+    }
     let Some(listed) = greet(&mut stream, shared).await else {
         return;
     };
@@ -557,6 +615,10 @@ async fn serve(stream: UnixStream, shared: &Shared) {
             // The client is gone, or silent for too long.
             Ok(Incoming::End) | Err(_) => return,
         };
+        // Its pane may have been isolated since the client was greeted.
+        if peer.is_turned_away(false).await {
+            return;
+        }
         if last.is_some_and(|last| id <= last) {
             let refusal = refused(Some(id), RefusalCode::Protocol, ID_ORDER);
             if !send(&mut stream, &refusal).await {
