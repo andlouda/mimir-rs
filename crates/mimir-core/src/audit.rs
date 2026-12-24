@@ -38,7 +38,8 @@
 //! tool is one of `USER_ACTIONS`, `PANE_ACTIONS` (with the pane) or
 //! `HOOK_ACTIONS`, or `HOST_HOOK_ACTIONS` with the profile of the SSH host
 //! whose file it was, or one of `VAULT_ACTIONS` with nothing beside it for
-//! an export or import of the vault. Entries with the role
+//! an export or import of the vault, or `WAY_CONFIRMED` with the profile and
+//! the way (`way`) the user said yes to. Entries with the role
 //! `hook` and the client `claude-code` say that a hook of Claude Code told
 //! Mimir about an agent (`crate::hook_server`, `crate::remote_hooks`): their
 //! tool is one of `HOOK_EVENTS`, they name at most the pane the event was
@@ -108,6 +109,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mimir_proto::control::{NamedKey, RefusalCode, Tool, TEXT_SIZES};
+use mimir_proto::ssh::{KnownHostsCheck, WayHop};
+use mimir_proto::ProfileRestriction;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The roles a client can have, as they stand in `AuditEntry::role`.
@@ -190,6 +194,14 @@ pub const HOST_HOOK_ACTIONS: [&str; 2] =
 /// key somebody stopped trusting is what the log is asked for. An entry of
 /// before has the profile alone.
 pub const HOST_KEY_ACTIONS: [&str; 1] = ["host_key_removed"];
+/// The word of the entry the core writes when the user says yes to a way no
+/// seal vouches for (`docs/SPEC.md`, "Die Frage nach dem Weg"; finding Q8 of
+/// the sixth review), before `ssh` starts. It belongs to the role [`USER`]
+/// alone, and names the profile and what the question showed: user, host
+/// and port of the host and the jump host, why it was asked and how Mimir's
+/// own file of known hosts stood ([`AuditLog::record_way`]). Where a pane
+/// went without a seal is what the log is asked for afterwards.
+pub const WAY_CONFIRMED: &str = "way_confirmed";
 /// The words of the entries the window writes when the user set up or
 /// removed the checking hook of Mimir (`PreToolUse`, with the rules of
 /// `permissions.deny`) in a settings file of this machine
@@ -474,6 +486,36 @@ pub struct ReadEntry {
     pub check: Option<ReadCheck>,
     /// Which host key was removed ([`HOST_KEY_ACTIONS`] only).
     pub host_key: Option<HostKeyDetails>,
+    /// Which way the user said yes to ([`WAY_CONFIRMED`] only).
+    pub way: Option<WayDetails>,
+}
+
+/// The way of a profile without a seal that counts, as the user saw it and
+/// said yes to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WayDetails {
+    pub host: WayHop,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<WayHop>,
+    pub why: ProfileRestriction,
+    pub known_hosts: KnownHostsCheck,
+}
+
+impl WayDetails {
+    /// Whether every name has the form a profile gives it.
+    fn fit(&self) -> bool {
+        std::iter::once(&self.host).chain(&self.jump).all(hop_fits)
+    }
+}
+
+/// Whether a host on a way is one a profile can name: one line each, no
+/// longer than a profile takes them (`crate::ssh_profile`).
+pub(crate) fn hop_fits(hop: &WayHop) -> bool {
+    let line = |text: &str, most: usize| text.len() <= most && !text.chars().any(char::is_control);
+    !hop.host.is_empty()
+        && line(&hop.host, crate::ssh_profile::MAX_HOST)
+        && line(&hop.user, crate::ssh_profile::MAX_USER)
 }
 
 /// Which old host key the user removed from Mimir's own file of known
@@ -566,6 +608,32 @@ impl AuditLog {
         self.append(&mut state, line.as_bytes())
             .map_err(|_| AuditError)
     }
+}
+
+impl AuditLog {
+    /// Writes the entry of the user's yes to a way ([`WAY_CONFIRMED`]) and
+    /// brings it to the disk. Fails, and writes nothing, if a part does not
+    /// have its form.
+    pub fn record_way(&self, time: u64, profile: &str, way: &WayDetails) -> Result<(), AuditError> {
+        let line = encode_way(time, profile, way).ok_or(AuditError)?;
+        let mut state = self.state();
+        self.append(&mut state, line.as_bytes())
+            .map_err(|_| AuditError)
+    }
+}
+
+/// The line of a yes to a way, or nothing if it holds what the log does not
+/// take.
+fn encode_way(time: u64, profile: &str, way: &WayDetails) -> Option<String> {
+    if !is_profile_id(profile) || !way.fit() {
+        return None;
+    }
+    let way = serde_json::to_string(way).ok()?;
+    let line = format!(
+        "{{\"time\":{time},\"role\":\"{USER}\",\"client\":\"{}\",\"tool\":\"{WAY_CONFIRMED}\",\"profile\":\"{profile}\",\"way\":{way},\"outcome\":\"done\"}}\n",
+        crate::access::WINDOW,
+    );
+    (line.len() <= MAX_LINE_BYTES).then_some(line)
 }
 
 /// The line of a removed host key, or nothing if it holds what the log does
@@ -1305,6 +1373,17 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         }
         _ => return None,
     };
+    // The way stands beside its word of the user's alone, and always there.
+    let is_way = role == USER && tool == WAY_CONFIRMED;
+    let way = match fields.remove("way") {
+        None if !is_way => None,
+        Some(way) if is_way && profile.is_some() => Some(
+            serde_json::from_value::<WayDetails>(way)
+                .ok()
+                .filter(WayDetails::fit)?,
+        ),
+        _ => return None,
+    };
     let outcome = fields.remove("outcome")?;
     let code = fields.remove("code");
     if !fields.is_empty() {
@@ -1337,6 +1416,7 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         outcome,
         check,
         host_key,
+        way,
     })
 }
 

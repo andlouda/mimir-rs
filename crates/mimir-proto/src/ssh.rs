@@ -559,6 +559,34 @@ pub struct UnconfirmedWay {
     /// login, is as Mimir left it: a key planted there keeps `ssh` from
     /// asking about a host nobody knows.
     pub known_hosts: KnownHostsCheck,
+    /// Where the profile led the last time a pane was opened on it, as
+    /// Mimir noted it; `None` where that is not known. A note in a file of
+    /// the user's: a word for the question, never a reason not to ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<LastWay>,
+}
+
+impl UnconfirmedWay {
+    /// Whether the way is the one of the last time, by Mimir's note; `None`
+    /// where there is none.
+    pub fn as_last_time(&self) -> Option<bool> {
+        self.last
+            .as_ref()
+            .map(|last| last.host == self.host && last.jump == self.jump)
+    }
+}
+
+/// Where a profile led the last time ([`UnconfirmedWay::last`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LastWay {
+    pub host: WayHop,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<WayHop>,
+    /// Whether Mimir's own file of known hosts says what it said then;
+    /// `None` where that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_known_hosts: Option<bool>,
 }
 
 /// One host on a way: who logs in where.

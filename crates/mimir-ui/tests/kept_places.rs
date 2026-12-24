@@ -731,6 +731,7 @@ async fn run_everything() -> Run {
         hooks: Some(hooks),
         askpass: Some(askpass),
         ssh: server.as_ref().map(|server| server.client(&paths)),
+        last_ways: paths.last_ways.clone(),
         tmux: TmuxServer {
             socket: TmuxSocket::Path(machine.tmux_socket.clone()),
             ..TmuxServer::default()
@@ -1150,6 +1151,7 @@ async fn every_file_and_socket_mimir_makes_is_on_the_settings_page() {
     if run.ssh {
         wanted.extend([
             PlaceKind::Profiles,
+            PlaceKind::LastWays,
             PlaceKind::Vault,
             PlaceKind::VaultMarker,
             PlaceKind::LoginLog,
@@ -1268,7 +1270,7 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // highest levels (owner's decision D7). One came with the installation
     // per user of 23 December 2026, and one with the lock of a run
     // (finding S1).
-    assert_eq!(PlaceKind::ALL.len(), 40);
+    assert_eq!(PlaceKind::ALL.len(), 41);
     let levels = place(PlaceKind::PaneLevels, "/d/mimir-rs/pane_level");
     assert!(levels.holds(Path::new("/d/mimir-rs/pane_level/ab.json")));
     assert!(!levels.holds(Path::new("/d/mimir-rs/pane_switch/ab.json")));

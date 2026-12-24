@@ -894,6 +894,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::SshKeyLogins,
         PlaceKind::Installation,
         PlaceKind::RunLock,
+        PlaceKind::LastWays,
     ];
     // Every kind there is: a new one has to say what is kept there too.
     assert_eq!(kinds.as_slice(), PlaceKind::ALL.as_slice());

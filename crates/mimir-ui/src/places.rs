@@ -32,6 +32,8 @@ pub struct Paths {
     /// The geometry of the window on this device, beside the `layout.json`
     /// of before.
     pub geometry: Option<PathBuf>,
+    /// Where each SSH profile led the last time a pane was opened on it.
+    pub last_ways: Option<PathBuf>,
     /// The directory of the entries.
     pub data: Option<PathBuf>,
     /// The vault of secrets, beside the entries.
@@ -87,6 +89,9 @@ impl Paths {
                 .map(|configuration| configuration.join(SETTINGS_FILE)),
             geometry: state.as_ref().map(|state| state.join(GEOMETRY_FILE)),
             layout: state.as_ref().map(|state| state.join(LAYOUT_FILE)),
+            last_ways: state
+                .as_ref()
+                .map(|state| state.join(mimir_core::last_ways::FILE)),
             data: instance.data(&variable),
             vault: instance.vault(&variable),
             record: instance.record(&variable),
@@ -231,6 +236,7 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
             .map(|mimir| mimir.join(mimir_core::ssh_keys::RUNTIME_DIRECTORY)),
     );
     place(PlaceKind::Profiles, kept("ssh_profile"));
+    place(PlaceKind::LastWays, paths.last_ways.clone());
     place(
         PlaceKind::ApprovalRules,
         kept(mimir_core::access::RULE_KIND),

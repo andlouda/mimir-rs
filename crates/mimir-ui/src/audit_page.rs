@@ -506,6 +506,7 @@ pub fn tool_text(entry: &LogRow) -> String {
         "hooks_host_recommended_on" => "audit.tool_hooks_host_recommended_on",
         "hooks_host_recommended_off" => "audit.tool_hooks_host_recommended_off",
         "host_key_removed" => "audit.tool_host_key_removed",
+        mimir_core::audit::WAY_CONFIRMED => "audit.tool_way_confirmed",
         "simple_commands_on" => "audit.tool_simple_commands_on",
         "simple_commands_off" => "audit.tool_simple_commands_off",
         "pane_level_read" => "audit.tool_pane_level_read",
@@ -537,6 +538,43 @@ pub fn tool_text(entry: &LogRow) -> String {
         _ => return as_data(&entry.tool),
     };
     t!(key).into_owned()
+}
+
+/// The way the user said yes to, as the question showed it: the hosts are
+/// data, the reason and the state of Mimir's own file of known hosts are
+/// words.
+fn way_text(way: &mimir_core::audit::WayDetails) -> String {
+    use mimir_proto::ssh::KnownHostsCheck;
+    use mimir_proto::ProfileRestriction;
+
+    let host = as_data(&way.host.to_string());
+    let why = match way.why {
+        ProfileRestriction::VaultLocked => t!("audit.way_locked"),
+        ProfileRestriction::SealsUnreadable => t!("audit.way_unreadable"),
+        ProfileRestriction::NotConfirmed => t!("audit.way_not_confirmed"),
+    };
+    let known_hosts = match way.known_hosts {
+        KnownHostsCheck::AsSealed => t!("audit.way_known_hosts_as_sealed"),
+        KnownHostsCheck::Differs => t!("audit.way_known_hosts_differ"),
+        KnownHostsCheck::NotSealed => t!("audit.way_known_hosts_not_sealed"),
+        KnownHostsCheck::NotChecked => t!("audit.way_known_hosts_not_checked"),
+    };
+    match &way.jump {
+        Some(jump) => t!(
+            "audit.way_jump",
+            host = host,
+            jump = as_data(&jump.to_string()),
+            why = why,
+            known_hosts = known_hosts
+        ),
+        None => t!(
+            "audit.way",
+            host = host,
+            why = why,
+            known_hosts = known_hosts
+        ),
+    }
+    .into_owned()
 }
 
 /// An entry as its row shows it, for whoever wants to know that without a
@@ -591,7 +629,11 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                             sent = as_data(&key.sent)
                         )
                     ),
-                    None => tool_text(entry),
+                    None => match &entry.way {
+                        // Where the user let a pane go without a seal.
+                        Some(way) => format!("{} {}", tool_text(entry), way_text(way)),
+                        None => tool_text(entry),
+                    },
                 },
             };
             if entry.named {

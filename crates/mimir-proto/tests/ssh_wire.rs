@@ -611,20 +611,22 @@ fn removing_an_old_host_key_names_the_pane_both_keys_and_what_was_typed() {
 /// user's yes, and the word that Mimir's file of known hosts is right.
 #[test]
 fn an_unconfirmed_way_and_its_answers_have_one_form() {
-    use mimir_proto::ssh::{ConnectFailure, KnownHostsCheck, UnconfirmedWay, WayHop};
+    use mimir_proto::ssh::{ConnectFailure, KnownHostsCheck, LastWay, UnconfirmedWay, WayHop};
     use mimir_proto::{PaneId, ProfileRestriction, Request};
     let hop = |user: &str, host: &str, port| WayHop {
         user: user.into(),
         host: host.into(),
         port,
     };
+    let way = UnconfirmedWay {
+        host: hop("dev", "build.example", 2222),
+        jump: Some(hop("", "::1", 22)),
+        why: ProfileRestriction::VaultLocked,
+        known_hosts: KnownHostsCheck::Differs,
+        last: None,
+    };
     let asked = ConnectFailure::UnconfirmedWay {
-        way: Box::new(UnconfirmedWay {
-            host: hop("dev", "build.example", 2222),
-            jump: Some(hop("", "::1", 22)),
-            why: ProfileRestriction::VaultLocked,
-            known_hosts: KnownHostsCheck::Differs,
-        }),
+        way: Box::new(way.clone()),
     };
     let wire = json!({"kind": "unconfirmed_way", "way": {
         "host": {"user": "dev", "host": "build.example", "port": 2222},
@@ -635,6 +637,28 @@ fn an_unconfirmed_way_and_its_answers_have_one_form() {
         serde_json::from_value::<ConnectFailure>(wire).unwrap(),
         asked
     );
+    assert_eq!(way.as_last_time(), None);
+    // With what Mimir noted of the last time: the same host, no jump host.
+    let noted = UnconfirmedWay {
+        last: Some(LastWay {
+            host: hop("dev", "build.example", 2222),
+            jump: None,
+            same_known_hosts: Some(true),
+        }),
+        ..way
+    };
+    let wire = json!({
+        "host": {"user": "dev", "host": "build.example", "port": 2222},
+        "jump": {"user": "", "host": "::1", "port": 22},
+        "why": "vault_locked", "known_hosts": "differs",
+        "last": {"host": {"user": "dev", "host": "build.example", "port": 2222},
+                 "same_known_hosts": true}});
+    assert_eq!(serde_json::to_value(&noted).unwrap(), wire);
+    assert_eq!(
+        serde_json::from_value::<UnconfirmedWay>(wire).unwrap(),
+        noted
+    );
+    assert_eq!(noted.as_last_time(), Some(false));
     assert_eq!(hop("dev", "h", 22).to_string(), "dev@h:22");
     assert_eq!(hop("", "::1", 22).to_string(), "[::1]:22");
 

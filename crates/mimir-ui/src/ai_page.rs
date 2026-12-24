@@ -401,6 +401,8 @@ pub struct LogRow {
     pub named: bool,
     /// Which old host key the user removed, and for which new one.
     pub host_key: Option<mimir_core::audit::HostKeyDetails>,
+    /// Which way no seal vouched for the user said yes to.
+    pub way: Option<mimir_core::audit::WayDetails>,
     pub outcome: LogOutcome,
     /// The port on this machine of a port forward the call opened or
     /// ended.

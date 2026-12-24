@@ -518,9 +518,17 @@ async fn with_the_vault_locked_the_window_is_asked_and_nothing_is_sent_until_it_
             other => panic!("the window was never asked: {other:?}"),
         }
     }
-    // Nothing was given, nobody logged in.
+    // Nothing was given, nobody logged in: the log has the user's yes alone
+    // (finding Q8 of the sixth review).
+    let yes = || {
+        (
+            mimir_core::audit::WAY_CONFIRMED.to_owned(),
+            Some(profile.id.clone()),
+            ReadOutcome::Done,
+        )
+    };
     assert_eq!(server.logins(), 0);
-    assert_eq!(mimir.logged(), []);
+    assert_eq!(mimir.logged(), [yes()]);
 
     done(
         &mimir.core,
@@ -533,7 +541,7 @@ async fn with_the_vault_locked_the_window_is_asked_and_nothing_is_sent_until_it_
     assert_eq!(ended, None, "{said}");
     assert!(!said.contains("Enter passphrase"), "{said}");
     assert_eq!(server.logins(), 1);
-    assert_eq!(mimir.logged(), [given(&profile.id)]);
+    assert_eq!(mimir.logged(), [yes(), given(&profile.id)]);
 }
 
 #[tokio::test]
