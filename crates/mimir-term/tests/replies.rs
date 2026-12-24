@@ -219,3 +219,84 @@ fn a_title_is_cut_to_a_length_that_can_be_shown() {
 
     assert_eq!(events, [TerminalEvent::Title(Some("ä".repeat(512)))]);
 }
+
+/// What goes to the program as an answer is typed into it, so no answer
+/// may carry text the program chose, or the end of a line. Other terminals
+/// answer the queries below with the title, with settings, with the names
+/// of keys or with their own name; this one answers none of them, and the
+/// list of known answers (`is_known_answer` in requests.rs) keeps an
+/// update of the grid library from adding one unnoticed (finding T-10 of
+/// the audit of the terminal of 24 December 2026).
+///
+/// The cases here pass with the pinned library alone; the list itself has
+/// its tests beside it (`what_carries_text_or_another_end_is_no_answer`).
+#[test]
+fn queries_that_would_bring_text_back_are_not_answered() {
+    for query in [
+        // The title, and the name of the icon (xterm: CSI 21 t, CSI 20 t).
+        &b"\x1b]0;rm -rf ~\x07\x1b[21t"[..],
+        b"\x1b]1;rm -rf ~\x07\x1b[20t",
+        // A setting, as it was set (DECRQSS).
+        b"\x1bP$qm\x1b\\",
+        b"\x1bP$q q\x1b\\",
+        // The name of a key or of a capability (XTGETTCAP).
+        b"\x1bP+q544e\x1b\\",
+        // The name and version of the terminal (XTVERSION).
+        b"\x1b[>q",
+        b"\x1b[>0q",
+        // The answerback (ENQ).
+        b"\x05",
+        // The clipboard (OSC 52), also where writing is allowed.
+        b"\x1b]52;c;?\x07",
+        b"\x1b]52;p;?\x1b\\",
+        // The position of the window and its size on the screen.
+        b"\x1b[13t",
+        b"\x1b[19t",
+        // A checksum of a part of the screen (DECRQCRA).
+        b"\x1b[1;1;1;1;1;1*y",
+        // The state of the cursor and of the tab stops (DECRQPSR).
+        b"\x1b[1$w",
+        b"\x1b[2$w",
+    ] {
+        for clipboard_write in [false, true] {
+            let options = TerminalOptions {
+                clipboard_write,
+                ..TerminalOptions::default()
+            };
+            let mut term = Terminal::with_options(80, 24, options);
+
+            let replies: Vec<_> = term
+                .feed(query)
+                .into_iter()
+                .filter(|event| matches!(event, TerminalEvent::Reply(_)))
+                .collect();
+
+            assert_eq!(replies, [], "{:?}", query.escape_ascii().to_string());
+        }
+    }
+}
+
+/// Every answer there is has numbers in it and nothing else of the
+/// program's, whatever the program wrote before it asked.
+#[test]
+fn no_answer_carries_what_the_program_wrote() {
+    let mut term = terminal();
+    term.feed(b"\x1b]0;$(reboot)\x07\x1b]8;;https://example.org/$(reboot)\x07$(reboot)\r\n");
+
+    let queries: &[u8] = b"\x1b[c\x1b[>c\x1b[5n\x1b[6n\x1b[?6n\x1b[14t\x1b[18t\
+        \x1b[?2026$p\x1b[?1$p\x1b[4$p\x1b[20$p\
+        \x1b]10;?\x07\x1b]11;?\x1b\\\x1b]12;?\x07\x1b]4;1;?\x07\x1bZ";
+    let mut answers = 0;
+    for event in term.feed(queries) {
+        let TerminalEvent::Reply(answer) = event else {
+            continue;
+        };
+        answers += 1;
+        let text = String::from_utf8(answer).expect("an answer is text");
+        assert!(text.starts_with('\x1b'), "{text:?}");
+        assert!(!text.contains("reboot"), "{text:?}");
+        assert!(!text.contains(['\r', '\n', ' ', '(']), "{text:?}");
+        assert!(text.len() <= mimir_term::limits::MAX_ANSWER, "{text:?}");
+    }
+    assert!(answers >= 10, "{answers} answers");
+}

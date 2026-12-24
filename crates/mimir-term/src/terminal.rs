@@ -14,7 +14,7 @@ use crate::guard::{Guard, Titles};
 use crate::limits::{repeat_limit, MAX_CLIPBOARD_STRING, MAX_CONTROL_STRING};
 use crate::mouse::{MouseModes, MouseReporting};
 use crate::palette::{default_color, Rgb, COLOR_COUNT};
-use crate::requests::Requests;
+use crate::requests::{is_known_answer, Requests};
 use crate::selection::GridPoint;
 use crate::sieve::{len_without_partial_character, Limits, Mark, Part, Sieve};
 
@@ -758,7 +758,7 @@ impl Terminal {
         requests
             .into_iter()
             .filter_map(|request| match request {
-                Event::PtyWrite(text) => Some(TerminalEvent::Reply(text.into_bytes())),
+                Event::PtyWrite(text) => answer(text),
                 // Cut where it was set and where it was reported.
                 Event::Title(title) => Some(TerminalEvent::Title(Some(title))),
                 Event::ResetTitle => Some(TerminalEvent::Title(None)),
@@ -774,7 +774,7 @@ impl Terminal {
                         g: color.g,
                         b: color.b,
                     };
-                    Some(TerminalEvent::Reply(format(color).into_bytes()))
+                    answer(format(color))
                 }
                 Event::TextAreaSizeRequest(format) => {
                     let size = WindowSize {
@@ -783,7 +783,7 @@ impl Terminal {
                         cell_width: self.cell_size.0,
                         cell_height: self.cell_size.1,
                     };
-                    Some(TerminalEvent::Reply(format(size).into_bytes()))
+                    answer(format(size))
                 }
                 _ => None,
             })
@@ -1036,6 +1036,12 @@ impl Terminal {
     pub fn alternate_scroll(&self) -> bool {
         self.term.mode().contains(TermMode::ALTERNATE_SCROLL)
     }
+}
+
+/// An answer to a query of the program, if it is one a terminal gives
+/// (`is_known_answer`); anything else is not sent.
+fn answer(text: String) -> Option<TerminalEvent> {
+    is_known_answer(text.as_bytes()).then(|| TerminalEvent::Reply(text.into_bytes()))
 }
 
 #[cfg(test)]
