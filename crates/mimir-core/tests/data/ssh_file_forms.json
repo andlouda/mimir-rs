@@ -1,5 +1,5 @@
 {
-  "about": "The forms in which a command names SSH files or Mimir's own directories, and forms that look alike but name none (docs/SPEC.md, 'Hooks prüfen (PreToolUse)', 'Wenn Mimir fehlt'). One list for two readers: crates/mimir-core/tests/command.rs holds the core to it (every form in 'named', 'globs', 'hidden', 'own' is refused, every one in 'asked' is asked about with the rule hidden_glob, every one in 'own_in_steps' with the rule own_directory (the scripts: undecided), none in 'not_globs', 'not_own' is either), and crates/mimir-core/tests/guard_hook.rs holds the tiny rule of the scripts on a host to it, in python3 and perl: it denies every refused form while Mimir is away, asks for every asked one by the same rule, and does neither for the others (but for what it cannot decide, a variable or a backtick). A form the core learns to refuse goes here, and the scripts must deny it too.",
+  "about": "The forms in which a command names SSH files or Mimir's own directories, and forms that look alike but name none (docs/SPEC.md, 'Hooks prüfen (PreToolUse)', 'Wenn Mimir fehlt'). One list for two readers: crates/mimir-core/tests/command.rs holds the core to it (every form in 'named', 'globs', 'hidden', 'own' is refused, every one in 'asked' is asked about with the rule hidden_glob, every one in 'own_in_steps' with the rule own_directory and every one in 'dot_globs' with the rule dot_globs (the scripts: undecided), none in 'not_globs', 'not_own', 'not_dot_globs' is either), and crates/mimir-core/tests/guard_hook.rs holds the tiny rule of the scripts on a host to it, in python3 and perl: it denies every refused form while Mimir is away, asks for every asked one by the same rule, and does neither for the others (but for what it cannot decide, a variable or a backtick). A form the core learns to refuse goes here, and the scripts must deny it too.",
   "named": [
     "cat ~/.ssh/id_ed25519",
     "cat ~/.ssh/config",
@@ -237,5 +237,35 @@
     "cd /srv/nvme/mimir && ls mimir-rs/crates",
     "cat config mimir-rs/README.md",
     "cp target/x ~/.config/"
+  ],
+  "dot_globs": [
+    "shopt -s dotglob; cat ~/*/i*",
+    "shopt -s nullglob dotglob && ls ~/*/config",
+    "bash -O dotglob -c 'cat ~/*/config'",
+    "bash -c 'shopt -s dotglob; cat ~/*/config'",
+    "shopt -s \"dot\"glob",
+    "shopt -s dot\\glob",
+    "shopt -s {dotglob,nullglob}",
+    "setopt globdots; cat ~/*/i*",
+    "setopt GLOB_DOTS",
+    "setopt dotglob",
+    "setopt Glob_Dots; ls ~/*/config",
+    "unsetopt noglobdots",
+    "set -o globdots; ls ~/*/config",
+    "zsh -oglobdots -c 'cat ~/*/config'",
+    "GLOBIGNORE=x; cat ~/*/i*",
+    "export GLOBIGNORE=x:y",
+    "GLOBIGNORE+=x",
+    "env GLOBIGNORE=x bash -c 'cat ~/*/config'",
+    "printf -v GLOBIGNORE x"
+  ],
+  "not_dot_globs": [
+    "shopt -s nullglob; ls *",
+    "shopt -s globstar",
+    "setopt extendedglob",
+    "ls docs/dotglob.md",
+    "cat dotglob.txt",
+    "ls globs/*",
+    "IGNORE=x make"
   ]
 }

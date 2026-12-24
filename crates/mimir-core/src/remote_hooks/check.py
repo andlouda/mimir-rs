@@ -9,6 +9,7 @@ P = ("ssh-keygen", "ssh-add", "ssh-agent", "ssh-keyscan", "ssh-copy-id")
 U = ("share", "state", "config", ".config", "cache", ".cache", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR")
 S = ("ssh", "scp", "sftp", "sshfs", "autossh", "mosh")
 def out(x):
+    signal.alarm(0)
     sys.stdout.write(x + "\n")
     sys.stdout.flush()
     os._exit(0)
@@ -212,6 +213,8 @@ def rl(ws):
         m = m or dn(re.sub(r"\A(?:\./)+", "", x).split("/")[0], O)
         b = x
     return d and m
+def gd(x):
+    return re.search(r"(?:\A|=)GLOBIGNORE\+*(?:=|\Z)", x) is not None or re.match(r"(?i)(?:[-+][a-z]*|(?:no)?)(?:dotglob|globdots)\Z", x.replace("_", "")) is not None
 def br(w):
     a = [re.sub(r"\{([^{},]*)\}", lambda m: "*" if ".." in m.group(1) else m.group(0), w)]
     d = []
@@ -266,6 +269,8 @@ def vd(v):
             if b is None:
                 g = g or "undecided"
                 continue
+            if any(map(gd, b)):
+                g = g or "undecided"
             n = max(map(wd, b))
             if n == 2:
                 return "deny"

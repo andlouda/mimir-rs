@@ -994,6 +994,35 @@ fn an_own_directory_named_in_two_steps_is_asked_about_every_time() {
     assert!(mimir_core::guard::RULES.contains(&Pattern::OwnDirectory.word()));
 }
 
+/// Finding Q12 of the sixth review: with `dotglob` (bash), `globdots` (zsh)
+/// or `GLOBIGNORE` a plain `*` stands for `.ssh` too, and the rule that a
+/// wildcard which can be `.ssh` is asked about never saw it. Whatever
+/// switches that on is asked about every time.
+#[test]
+fn a_switch_that_lets_a_wildcard_be_a_dotted_name_is_asked_about_every_time() {
+    let wanted = Danger::Pattern(Pattern::DotGlobs);
+    for command in &forms("dot_globs") {
+        let judgment = judge(command, &[]);
+        assert!(!judgment.refused, "{command}");
+        assert!(judgment.dangers.contains(&wanted), "{command}");
+        assert!(!judgment.may_be_ruled(), "{command}");
+        assert!(!judgment.only_remote(), "{command}");
+    }
+    // Also in the readings a shell decodes, and before Enter.
+    for command in ["shopt -s $'dot\\x67lob'", "shopt -s dot${x}glob"] {
+        assert!(judge(command, &[]).dangers.contains(&wanted), "{command}");
+    }
+    assert!(judge_shown("dev@host:~$ shopt -s dotglob", &[])
+        .dangers
+        .contains(&wanted));
+    for command in &forms("not_dot_globs") {
+        assert!(judge(command, &[]).dangers.is_empty(), "{command}");
+    }
+    assert_eq!(Pattern::DotGlobs.word(), "dot_globs");
+    assert!(Pattern::ALL.contains(&Pattern::DotGlobs));
+    assert!(mimir_core::guard::RULES.contains(&"dot_globs"));
+}
+
 /// The way of the checking hook to Mimir stands in Mimir's variables: a
 /// command that names them, in any form, or that starts a program without
 /// its environment, asks with a warning (finding N3 of the fourth review:

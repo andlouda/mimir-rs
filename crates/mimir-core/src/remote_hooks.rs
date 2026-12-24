@@ -2185,13 +2185,22 @@ mod tests {
         // without output, which the shell turns into "ask". Once armed it
         // is not armed again: the bound counts from the start.
         assert!(CHECK_PYTHON.starts_with("import _signal; _signal.alarm(3); import "));
-        assert_eq!(CHECK_PYTHON.matches("alarm(").count(), 1);
+        // It is only switched off, as the first thing an answer does:
+        // going off between the answer and the end it would print a second
+        // one, and two lines are no decision (finding Q11 of the sixth
+        // review).
+        assert_eq!(CHECK_PYTHON.matches("alarm(").count(), 2);
+        assert!(CHECK_PYTHON.contains("def out(x):\n    signal.alarm(0)\n"));
+        assert_eq!(CHECK_PYTHON.matches("sys.stdout").count(), 2);
         assert!(
             CHECK_PYTHON.find("_signal.alarm(3)").unwrap()
                 < CHECK_PYTHON.find("signal.signal(signal.SIGALRM").unwrap()
         );
         assert!(CHECK_PERL.starts_with("BEGIN { alarm 3 } use "));
         assert_eq!(CHECK_PERL.matches("alarm ").count(), 1);
+        assert_eq!(CHECK_PERL.matches("alarm(").count(), 1);
+        assert!(CHECK_PERL.contains("sub out_ { alarm(0); print STDOUT "));
+        assert_eq!(CHECK_PERL.matches("STDOUT").count(), 1);
         assert!(CHECK_PERL.find("alarm 3").unwrap() < CHECK_PERL.find("$SIG{ALRM}").unwrap());
         assert_eq!(crate::guard::HOOK_PATIENCE_SECONDS, 3);
         assert_eq!(crate::guard::ANSWER_PATIENCE_MS, 2500);

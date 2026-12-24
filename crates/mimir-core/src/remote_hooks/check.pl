@@ -9,7 +9,7 @@ my @K = qw(id_rsa id_dsa id_ecdsa id_ed25519);
 my %P = map { $_ => 1 } qw(ssh-keygen ssh-add ssh-agent ssh-keyscan ssh-copy-id);
 my %U = map { $_ => 1 } qw(share state config .config cache .cache XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR);
 my %S = map { $_ => 1 } qw(ssh scp sftp sshfs autossh mosh);
-sub out_ { print STDOUT $_[0] . qq{\n}; exit 0; }
+sub out_ { alarm(0); print STDOUT $_[0] . qq{\n}; exit 0; }
 sub say_ {
     my ($d, $r) = @_;
     out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{$d}, $r)}}));
@@ -315,6 +315,12 @@ sub fm_ {
     }
     return keys %f;
 }
+sub gd_ {
+    my ($x) = @_;
+    return 1 if $x =~ /(?:\A|=)GLOBIGNORE\+*(?:=|\z)/;
+    $x =~ tr/_//d;
+    return $x =~ /\A(?:[-+][a-z]*|(?:no)?)(?:dotglob|globdots)\z/i;
+}
 sub vd_ {
     my ($v) = @_;
     return q{undecided} if length($v) > 16384;
@@ -332,6 +338,7 @@ sub vd_ {
                 next;
             }
             for my $x (@$e) {
+                $g ||= q{undecided} if gd_($x);
                 my $n = wd_($x);
                 return q{deny} if $n == 2;
                 $g = q{hidden_glob} if $n;
