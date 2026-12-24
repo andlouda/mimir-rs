@@ -270,6 +270,9 @@ pub enum PlaceKind {
     /// The highest number this device has given a pane, so that the next
     /// run gives none twice: one entry.
     PaneNumbers,
+    /// The records that panes run or ran isolated, one entry each: which
+    /// pane, where, from when to when. Nothing from a pane.
+    IsolatedPanes,
     /// The SSH profiles of the Go version of Mimir: read when the user
     /// asks for the import, never written.
     OldProfiles,
@@ -388,7 +391,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 46] = [
+    pub const ALL: [PlaceKind; 47] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -402,6 +405,7 @@ impl PlaceKind {
         PlaceKind::Folders,
         PlaceKind::PaneFolders,
         PlaceKind::PaneNumbers,
+        PlaceKind::IsolatedPanes,
         PlaceKind::OldProfiles,
         PlaceKind::OldKnownHosts,
         PlaceKind::KnownHosts,
@@ -468,6 +472,7 @@ impl PlaceKind {
             | PlaceKind::Folders
             | PlaceKind::PaneFolders
             | PlaceKind::PaneNumbers
+            | PlaceKind::IsolatedPanes
             | PlaceKind::ApprovalRules
             | PlaceKind::DangerPatterns
             | PlaceKind::DeveloperMode
@@ -553,6 +558,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::Folders => "settings.place_folders",
         PlaceKind::PaneFolders => "settings.place_pane_folders",
         PlaceKind::PaneNumbers => "settings.place_pane_numbers",
+        PlaceKind::IsolatedPanes => "settings.place_isolated_panes",
         PlaceKind::OldProfiles => "settings.place_old_profiles",
         PlaceKind::OldKnownHosts => "settings.place_old_known_hosts",
         PlaceKind::KnownHosts => "settings.place_known_hosts",
