@@ -1,0 +1,70 @@
+# The programs the tests need beside the ones every Debian has (sh,
+# coreutils, util-linux), and how each is found. One list for both readers:
+#
+#   - the tests, through crates/mimir-testkit/src/programs.rs (`find`,
+#     `need`): a test that needs a program that is not found says so through
+#     the one skip helper and returns;
+#   - ci/check.sh, through ci/test-programs.sh: it says before the run what
+#     is missing, and with MIMIR_REQUIRE_ALL=1 it stops there.
+#
+# Both read this file and follow the same rule, so that the check cannot
+# call a machine complete on which the tests find nothing
+# (crates/mimir-testkit/src/programs.rs has a test that asks both and
+# compares). ci/debian12-packages.txt must hold every package named here;
+# the same test looks at that.
+#
+# Form: four fields with `|` between them.
+#
+#   name | Debian 12 package | where | check
+#
+#   where   `PATH`: the first file of that name that can be run, in the
+#           directories of PATH that begin with `/`; or absolute paths with
+#           spaces between them, tried in this order. A test starts the
+#           program the same way: by its name where this says PATH, by the
+#           path that was found otherwise.
+#   check   empty, or a line for `/bin/sh -c` that gets the path as `$1` and
+#           must end with 0, without input and without output. A place whose
+#           check fails does not count; the next one is tried. The line may
+#           hold `|`, the other fields may not.
+
+# The throwaway SSH server of the tests and the client around it.
+sshd | openssh-server | /usr/sbin/sshd /usr/bin/sshd |
+ssh | openssh-client | PATH |
+ssh-keygen | openssh-client | PATH |
+ssh-keyscan | openssh-client | PATH |
+ssh-add | openssh-client | PATH |
+
+tmux | tmux | PATH | "$1" -V
+git | git | PATH | "$1" --version
+
+# The checkers and senders of the hooks on a host: only at the places the
+# script on the host looks at, and only with what the script needs.
+python3 | python3 | /usr/bin/python3 /bin/python3 /usr/local/bin/python3 | "$1" -I -c 'import _signal, json, socket; socket.AF_UNIX'
+perl | perl | /usr/bin/perl /bin/perl /usr/local/bin/perl | "$1" -MIO::Socket::UNIX -MJSON::PP -e 1
+timeout | coreutils | /usr/bin/timeout /bin/timeout |
+ps | procps | PATH |
+
+# A full-screen program in a pane (crates/mimir-term/tests/tmux_control.rs).
+vim | vim | PATH | "$1" --version
+
+# The private session bus of the keyring and screen-lock tests.
+dbus-daemon | dbus-daemon | /usr/bin/dbus-daemon |
+
+# Access control lists on a settings file and in the installer.
+setfacl | acl | PATH |
+
+# The shells a line of Mimir must mean the same in: the ones that run a
+# hook (sh, dash, bash, busybox sh), and the login shells of a host that
+# read a command of the side channel (zsh, fish, csh, tcsh as well).
+dash | dash | /bin/dash /usr/bin/dash |
+bash | bash | /bin/bash /usr/bin/bash |
+busybox | busybox | /bin/busybox /usr/bin/busybox | "$1" sh -c :
+zsh | zsh | /bin/zsh /usr/bin/zsh |
+fish | fish | /usr/bin/fish /bin/fish |
+csh | csh | /bin/csh /usr/bin/csh |
+tcsh | tcsh | /bin/tcsh /usr/bin/tcsh |
+
+# The tests of the installer's scripts (ci/install-local.test.sh).
+script | bsdutils | PATH |
+flock | util-linux | PATH |
+strace | strace | PATH |
