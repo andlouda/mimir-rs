@@ -2782,3 +2782,26 @@ Offen, je eine Zeile:
 - KR-L10: Auch ohne ein Profil mit Schlüsselbund fragt Mimir mit der Profilliste den Sitzungsbus (nicht den Schlüsselbund), wem der Name gehört; der Satz in den Einstellungen könnte das genauer sagen.
 - Ein nicht benutzter Schlüsselbund wird beim Löschen eines Profils, dessen Siegel nicht zählt, übersprungen wie einer, der nicht antwortet (Punkt 2 der "Weiteren Entscheidungen beim Bau").
 - Den Lauf von Hand (`e2e/keyring-gnome-manual.sh`) hat noch niemand gemacht; ob `gnome-keyring-daemon` in der Sandbox ohne weitere Dateien aus `/etc` startet, zeigt er.
+
+## Steuerschnittstelle: nach der Prüfung `tools-gate` und dem Befund T2 der Bedrohungsprüfung (24. Dezember 2026, Zweig `w-gate-focus`)
+
+Befunde aus `target/m2/audit/tools-gate.md` (H1, H2, M1, L1 bis L8) und `target/m2/audit/threat-model.md` (T2), ein Commit je Befund. Geschrieben ohne `cargo` und ohne `rustfmt`: **weder übersetzt noch getestet noch formatiert**; die Tests sind geschrieben, nicht gelaufen.
+
+### H1: Ein Client nimmt dem Nutzer nie die Tastatur
+
+Entscheidungen beim Bau (Regel in `docs/SPEC.md`, "Ein Client nimmt dem Nutzer nie die Tastatur"):
+
+1. **Eine Stelle.** Jede Anfrage des Kerns an das Fenster geht durch `Workspace::handle_ask` und dort durch `Workspace::for_client` (`workspace/users_place.rs`). Solange sie läuft, tut `Workspace::activate` nichts; danach steht die Tastatur, wo sie war, oder bei niemandem.
+2. **Frage: Wohin geht die Tastatur, wenn ein Client das Pane wegnimmt, in dem der Nutzer tippt?** Entschieden: an niemanden (das Fenster selbst behält sie, eine Zeile sagt es). Grund: Jeder Erbe wäre eine Wahl des Clients (er bestimmt mit dem Pane, das er minimiert, wer daneben steht), und blind getippte Zeichen samt Enter landeten in einem Pane, das er lesen darf. Dasselbe gilt, wenn er das Pane durch den Zoom eines anderen oder durch eine Seite verdeckt und wenn er Agent-Panel, Inbox oder Sidebar ausblendet, in denen die Tastatur steht. Preis: Der Nutzer muss einmal klicken oder Alt+Ziffer drücken.
+3. **Frage: Darf ein Client das aktive Pane wechseln, wenn er schon nicht die Tastatur bekommt?** Entschieden: nein. Auf das aktive Pane wirken die Tasten des Nutzers für "dieses Pane" (Strg+Shift+I isoliert es oder hebt die Isolation auf, Strg+Shift+X schaltet einfache Befehle, Escape aus einer Seite gibt ihm die Tastatur). Ein Client, der es wählen könnte, lenkte diese Tasten.
+4. **Folge für `show_agent_panel`:** Das Panel zeigt den Agenten des aktiven Panes. Für ein anderes Pane kann ein Client es deshalb nicht mehr herausholen; das Pane wird markiert, die Antwort ist "nichts geändert". Offen für den Eigentümer: ob das Panel einen Agenten zeigen können soll, ohne dass sein Pane das aktive ist (dann könnte das Werkzeug wieder für jedes Pane wirken).
+5. **Kein Werkzeug "Tastatur nehmen".** Frage an den Eigentümer: Soll es eines geben? Wenn ja: als eigenes Werkzeug der Stufe 4, Rückfrage jedes Mal ("einmal" oder "nein", nichts Dauerhaftes), die Frage nennt das Pane und sagt, dass danach dort getippt wird; nie während eine Seite mit Feldern offen ist. Empfehlung: nicht bauen, solange es keinen Anwendungsfall gibt, den die Markierung nicht deckt.
+6. **Jeder anordnende Aufruf sagt sich an.** Werkzeuge ohne eigene Zeile (`show_sidebar`, `hide_sidebar`, `show_page`, die Übersichten, `show_inbox`, `hide_agent_panel`, `fold_group`, `resize_split`, `set_width`, `move_pane`, `move_folder`) bekommen eine gemeinsame ("Ein KI-Client hat das Fenster umgeordnet."), wenn sich etwas geändert hat.
+
+Geänderte bestehende Tests, mit Grund (keiner abgeschwächt; die neue Erwartung ist die strengere):
+
+- `workspace_clients_vault.rs`, `the_window_arranges_panes_for_a_client`: Nach `focus_pane` ist das aktive Pane weiter das des Nutzers (Pane 3), nicht mehr das genannte.
+- `workspace_clients_vault.rs`, `hiding_the_agent_panel_for_a_client_gives_the_keyboard_back_to_the_pane` heißt jetzt `…_leaves_the_keyboard_with_nobody`: Die Tastatur ging an das aktive Pane; jetzt erreicht die nächste Taste kein Pane.
+- `workspace_pages.rs`, `the_agent_panel_is_shown_for_a_pane_as_focus_pane_would_and_is_no_toggle`: Für ein Pane, das nicht das des Nutzers ist, wird markiert statt gezeigt (Antwort "nichts geändert"); für das Pane des Nutzers bleibt die alte Erwartung.
+
+Grenzen: siehe SPEC ("Grenzen, ehrlich"). Nicht angefasst: `Workspace::arrange_as_saved` gibt beim Start, sobald das letzte erwartete Pane da ist, dem aktiven oder ersten Pane die Tastatur; kommt in genau diesem Moment die Antwort auf ein `open_pane` eines Clients, ist es das Pane des Nutzers oder das erste der Anordnung, nie eines, das der Client nennt.

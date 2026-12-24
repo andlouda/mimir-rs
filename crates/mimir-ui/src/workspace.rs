@@ -90,6 +90,7 @@ mod simple_commands;
 mod ssh_keys;
 mod tmux_offer;
 mod unreached;
+mod users_place;
 mod way_line;
 
 pub use agent::{
@@ -843,6 +844,9 @@ pub struct Workspace {
     /// that page. Only the last wish of a client counts, the overview's or
     /// this.
     page_pending: Option<mimir_proto::control::Page>,
+    /// What the calls of AI clients left for what comes later; see
+    /// `users_place`.
+    clients_hand: users_place::ClientsHand,
     /// What that page works with: the two files, Mimir's hook and the
     /// audit log, as the owner said.
     hooks_setup: HooksSetup,
@@ -1197,6 +1201,7 @@ impl Workspace {
             overview: None,
             overview_pending: None,
             page_pending: None,
+            clients_hand: users_place::ClientsHand::default(),
             hooks_setup: HooksSetup::default(),
             vault_state: None,
             vault_shell_settings: Vec::new(),
@@ -3160,6 +3165,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let name = session.clone();
+        let by_client = opened.is_some();
+        if by_client {
+            self.client_pane_coming();
+        }
         // While its pane is on its way, a session is not one without a pane.
         if let Some(name) = &name {
             self.opening.insert(name.clone());
@@ -3180,8 +3189,18 @@ impl Workspace {
                     this.opening.remove(name);
                 }
                 // A pane of this machine is no server's.
-                if let Response::PaneOpened { pane } = &response {
-                    this.pane_answered(*pane, false, cx);
+                match &response {
+                    Response::PaneOpened { pane } => {
+                        this.pane_answered(*pane, false, cx);
+                        // Whose pane it is decides who gets the keyboard.
+                        if by_client {
+                            this.client_pane_opened(*pane, cx);
+                        } else {
+                            this.users_pane_opened(*pane, window, cx);
+                        }
+                    }
+                    _ if by_client => this.client_pane_failed(),
+                    _ => {}
                 }
                 match response {
                     Response::PaneOpened { pane } => {
@@ -3403,7 +3422,7 @@ impl Workspace {
         // A border or a pane the pointer holds is no longer where it was,
         // and its name may now mean another one.
         self.drag = None;
-        self.activate(id, window, cx);
+        self.new_pane_arrived(id, window, cx);
         // The core may have said already that the pane is in a session.
         self.tell_detachable(id, cx);
         // This may be the pane the layout of the last run waited for.
@@ -3418,6 +3437,7 @@ impl Workspace {
         self.lifted_by_user.remove(&id);
         self.answered.remove(&id);
         self.asking_to_close.remove(&id);
+        let by_client = self.gone_for_client(id);
         let detached = self.detaching.remove(&id);
         // An offer for the host of a pane goes with the pane, and so do
         // the bar of its keys and its run of `ssh-keygen`.
@@ -3562,6 +3582,13 @@ impl Workspace {
             let keyboard_stays = self.agent_has_keyboard(window, cx)
                 || self.sidebar.focus_handle(cx).contains_focused(window, cx);
             match next {
+                // A client had the pane closed or detached: no neighbour
+                // becomes the user's pane or gets the keyboard for that
+                // (`users_place`).
+                _ if by_client && !keyboard_stays && !self.page_open() => {
+                    self.keyboard_to_nobody(window, cx);
+                }
+                _ if by_client => {}
                 Some(next) if keyboard_stays => {
                     self.active = Some(next);
                     self.ask_agent(cx);
@@ -3590,6 +3617,10 @@ impl Workspace {
 
     /// Gives a pane the keyboard.
     fn activate(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        // Never for a call of an AI client (`users_place`).
+        if self.keyboard_stays_for_client(id) {
+            return;
+        }
         if let Some(pane) = self.panes.get(&id) {
             // A field in which a pane was being named loses the keyboard:
             // what was typed into it is dropped.
@@ -4831,6 +4862,9 @@ impl Workspace {
                 isolated: false,
             },
         });
+        if by_client {
+            self.client_pane_coming();
+        }
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
@@ -4842,6 +4876,8 @@ impl Workspace {
                 }
                 if let Response::PaneOpened { pane } = &response {
                     this.pane_answered(*pane, server, cx);
+                } else if by_client {
+                    this.client_pane_failed();
                 }
                 if server {
                     this.server_arrived(cx);
@@ -4878,8 +4914,12 @@ impl Workspace {
                             }
                         }
                         // The pane may be there already, announced by the
-                        // core's event before this answer was read.
-                        if this.panes.contains_key(&pane) {
+                        // core's event before this answer was read. A
+                        // client's pane is marked and closes no page; the
+                        // keyboard stays the user's (`users_place`).
+                        if by_client {
+                            this.client_pane_opened(pane, cx);
+                        } else if this.panes.contains_key(&pane) {
                             this.activate(pane, window, cx);
                         } else {
                             this.ssh_shown = false;
@@ -4988,14 +5028,28 @@ impl Workspace {
             // If the host has lost the session, its shell is made anew.
             isolated: self.remembered_isolated(&name),
         });
+        let by_client = asked.is_some();
+        if by_client {
+            self.client_pane_coming();
+        }
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.awaited = this.awaited.saturating_sub(1);
                 this.opening.remove(&name);
-                if let Response::PaneOpened { pane } = &response {
-                    this.pane_answered(*pane, server, cx);
+                match &response {
+                    Response::PaneOpened { pane } => {
+                        this.pane_answered(*pane, server, cx);
+                        // Whose pane it is decides who gets the keyboard.
+                        if by_client {
+                            this.client_pane_opened(*pane, cx);
+                        } else {
+                            this.users_pane_opened(*pane, window, cx);
+                        }
+                    }
+                    _ if by_client => this.client_pane_failed(),
+                    _ => {}
                 }
                 if server {
                     this.server_arrived(cx);
@@ -5667,8 +5721,10 @@ impl Workspace {
             .get(&pane.0)
             .filter(|_| reached && runs)
             .and_then(|sets| tags::sets_tag(sets.on.len()));
-        server
+        // The pane an AI client points at says so before everything else.
+        self.pointed_tag(pane)
             .into_iter()
+            .chain(server)
             .chain(isolated)
             .chain(withheld)
             .chain(level)
@@ -6911,6 +6967,9 @@ impl Workspace {
         }
         self.detaching.insert(pane);
         let by_client = asked.is_some();
+        if by_client {
+            self.leaves_for_client(pane);
+        }
         let response = self.client.send(Request::DetachPane { pane });
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
@@ -6918,6 +6977,7 @@ impl Workspace {
                 let answer = match response {
                     Response::Error { message, .. } => {
                         this.detaching.remove(&pane);
+                        this.stays_after_all(pane);
                         this.notice =
                             Some(t!("notice.detach_failed", reason = message.clone()).into_owned());
                         Err(Refusal {

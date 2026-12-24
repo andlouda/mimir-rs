@@ -134,7 +134,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some((page, _)) = &self.overview {
-            page.update(cx, |page, cx| page.set_view(view, cx));
+            // The user is in the overview with the keyboard: its view is
+            // theirs, and their next key acts on the rows they see
+            // (`users_place`). A client changes it only where the page
+            // came without the keyboard.
+            if !page.focus_handle(cx).contains_focused(window, cx) {
+                page.update(cx, |page, cx| page.set_view(view, cx));
+            }
             return;
         }
         if self.page_open() {

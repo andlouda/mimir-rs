@@ -465,8 +465,15 @@ fn told_directory(directory: &str) -> Option<String> {
 }
 
 impl Workspace {
-    /// Answers the gate.
+    /// Answers the gate. Everything a client has the window do comes
+    /// through here, and so under the one rule of `users_place`: the
+    /// keyboard, the page the user has open and the user's own pane stay
+    /// as they are.
     pub fn handle_ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        self.for_client(window, cx, |this, window, cx| this.answer_ask(ask, window, cx));
+    }
+
+    fn answer_ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
         match ask {
             Ask::Panes(reply) => {
                 let _ = reply.send(self.pane_infos());
@@ -1641,13 +1648,15 @@ impl Workspace {
                     "What a client may do in a pane is not for the window to carry out.",
                 )));
             }
+            // The pane comes into view and is marked; the keyboard stays
+            // where the user has it (`users_place`).
             Tool::FocusPane { pane: number } => {
                 let pane = PaneId(number);
                 if self.is_minimized(pane) {
                     self.restore(pane, window, cx);
-                } else {
-                    self.activate(pane, window, cx);
                 }
+                self.point_out(pane, cx);
+                self.note = Some(t!("notice.ai_pointed", pane = number).into_owned());
                 let _ = reply.send(Ok(Carried::Changed(Change::Focused { pane: number })));
             }
             Tool::MinimizePane { pane: number } => {
@@ -1657,6 +1666,7 @@ impl Workspace {
                     Change::Nothing {}
                 } else {
                     self.minimize(pane, window, cx);
+                    self.note = Some(t!("notice.ai_minimized", pane = number).into_owned());
                     Change::Minimized { pane: number }
                 };
                 let _ = reply.send(Ok(Carried::Changed(change)));
@@ -1665,6 +1675,8 @@ impl Workspace {
                 let pane = PaneId(number);
                 let change = if self.is_minimized(pane) {
                     self.restore(pane, window, cx);
+                    self.point_out(pane, cx);
+                    self.note = Some(t!("notice.ai_restored", pane = number).into_owned());
                     Change::Restored { pane: number }
                 } else {
                     Change::Nothing {}
@@ -1678,6 +1690,12 @@ impl Workspace {
                 }
                 self.toggle_zoom(pane, window, cx);
                 let on = self.zoomed == Some(pane);
+                self.point_out(pane, cx);
+                self.note = Some(if on {
+                    t!("notice.ai_zoomed", pane = number).into_owned()
+                } else {
+                    t!("notice.ai_unzoomed", pane = number).into_owned()
+                });
                 let _ = reply.send(Ok(Carried::Changed(Change::Zoomed { pane: number, on })));
             }
             Tool::OpenPane { beside, side, name } => {
@@ -1691,6 +1709,7 @@ impl Workspace {
                     .or(self.active)
                     .map(|pane| (pane, edge));
                 let reply = self.naming_new_pane(name, reply, window, cx);
+                self.note = Some(t!("notice.ai_opened_pane").into_owned());
                 self.open_pane_for(placement, Some(reply), window, cx);
             }
             Tool::NamePane { pane, name } => match pane_names::normalized(&name) {
@@ -1776,6 +1795,7 @@ impl Workspace {
             }
             Tool::MoveFolder { folder, up } => {
                 if self.move_folder(&folder, up, cx) {
+                    self.note = Some(t!("notice.ai_arranged").into_owned());
                     let _ = reply.send(Ok(Carried::Changed(Change::FolderMoved { folder, up })));
                 } else {
                     let _ = reply.send(Err(refusal(RefusalCode::Invalid, NO_FOLDER)));
@@ -1834,16 +1854,19 @@ impl Workspace {
             }
             Tool::ShowSidebar {} => {
                 let change = self.sidebar_for_client(true, window, cx);
+                self.say_arranged(&change);
                 let _ = reply.send(Ok(Carried::Changed(change)));
             }
             Tool::HideSidebar {} => {
                 let change = self.sidebar_for_client(false, window, cx);
+                self.say_arranged(&change);
                 let _ = reply.send(Ok(Carried::Changed(change)));
             }
             // The page comes forward without the keyboard; nothing of it
             // goes to the client, not even of the log.
             Tool::ShowPage { page } => {
                 let change = self.show_page_for_client(page, window, cx);
+                self.say_arranged(&change);
                 let _ = reply.send(Ok(Carried::Changed(change)));
             }
             Tool::FoldGroup {
@@ -1853,6 +1876,7 @@ impl Workspace {
                 folded,
             } => {
                 let answer = self.fold_group_for_client(folder, host, pane, folded, cx);
+                self.say_arranged_if(&answer);
                 let _ = reply.send(answer.map(Carried::Changed));
             }
             Tool::ResizeSplit {
@@ -1861,14 +1885,17 @@ impl Workspace {
                 percent,
             } => {
                 let answer = self.resize_split_for_client(pane, side, percent, cx);
+                self.say_arranged_if(&answer);
                 let _ = reply.send(answer.map(Carried::Changed));
             }
             Tool::SetWidth { part, width } => {
                 let change = self.set_width_for_client(part, width, window, cx);
+                self.say_arranged(&change);
                 let _ = reply.send(Ok(Carried::Changed(change)));
             }
             Tool::MovePane { pane, beside, side } => {
                 let answer = self.move_pane_for_client(pane, beside, side, cx);
+                self.say_arranged_if(&answer);
                 let _ = reply.send(answer.map(Carried::Changed));
             }
             Tool::ListForwards {} => self.forwards_for_client(reply, window, cx),
@@ -1892,6 +1919,8 @@ impl Workspace {
             } => self.remove_forward_for_client(profile, local_port, reply, window, cx),
             Tool::ClosePane { pane } => {
                 self.note = Some(t!("notice.ai_closed", pane = pane).into_owned());
+                // No neighbour gets the keyboard for it (`users_place`).
+                self.leaves_for_client(PaneId(pane));
                 let request = Request::ClosePane { pane: PaneId(pane) };
                 self.send_for(request, Change::Closed { pane }, reply, window, cx);
             }
@@ -1915,22 +1944,32 @@ impl Workspace {
                 } else {
                     Change::InboxShown {}
                 };
-                self.show_inbox_for_client(window, cx);
+                self.show_inbox_for_client(cx);
+                self.say_arranged(&change);
                 let _ = reply.send(Ok(Carried::Changed(change)));
             }
             // The page comes forward without the keyboard; nothing of it
             // goes to the client.
             Tool::ShowTerminalOverview {} => {
                 self.show_overview_for_client(OverviewView::Terminals, window, cx);
+                self.say_arranged(&Change::TerminalOverviewShown {});
                 let _ = reply.send(Ok(Carried::Changed(Change::TerminalOverviewShown {})));
             }
             Tool::ShowAgentOverview {} => {
                 self.show_overview_for_client(OverviewView::Agents, window, cx);
+                self.say_arranged(&Change::AgentOverviewShown {});
                 let _ = reply.send(Ok(Carried::Changed(Change::AgentOverviewShown {})));
             }
+            // The panel is for the user's own pane; another pane is
+            // marked, and the user brings the panel out for it themselves.
             Tool::ShowAgentPanel { pane } => {
-                self.show_agent_panel_for_client(PaneId(pane), window, cx);
-                let _ = reply.send(Ok(Carried::Changed(Change::AgentPanelShown { pane })));
+                let change = if self.show_agent_panel_for_client(PaneId(pane), window, cx) {
+                    Change::AgentPanelShown { pane }
+                } else {
+                    self.note = Some(t!("notice.ai_pointed_agent", pane = pane).into_owned());
+                    Change::Nothing {}
+                };
+                let _ = reply.send(Ok(Carried::Changed(change)));
             }
             Tool::HideAgentPanel {} => {
                 // A panel that is away already stays away: nothing changed.
@@ -1940,6 +1979,7 @@ impl Workspace {
                     Change::Nothing {}
                 };
                 self.hide_agent_panel_for_client(window, cx);
+                self.say_arranged(&change);
                 let _ = reply.send(Ok(Carried::Changed(change)));
             }
             Tool::SetTextSize { size } => match theme::TextSize::from_pixels(size) {

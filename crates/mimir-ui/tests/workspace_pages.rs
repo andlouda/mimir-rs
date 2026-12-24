@@ -3036,28 +3036,43 @@ fn the_agent_panel_is_shown_for_a_pane_as_focus_pane_would_and_is_no_toggle(
         Ok(Carried::Changed(Change::InboxShown {}))
     );
 
+    // Pane 1 is not the user's pane (pane 3 is): it comes back and is
+    // pointed at, as with focus_pane; the panel and the keyboard stay as
+    // the user has them, and the answer says that nothing was shown.
     assert_eq!(
         carry(&mut setup, Tool::ShowAgentPanel { pane: 1 }),
-        Ok(Carried::Changed(Change::AgentPanelShown { pane: 1 }))
+        Ok(Carried::Changed(Change::Nothing {}))
     );
-
-    // The pane is back and active, and the panel shows its agent in the
-    // place of the inbox.
     assert_eq!(minimised(&mut setup), Vec::<u64>::new());
-    assert_eq!(setup.active(), Some(PaneId(1)));
-    assert!(panel_out_for(&mut setup, 1));
+    assert_eq!(setup.active(), Some(PaneId(3)));
+    assert!(inbox_shown(&mut setup));
+    let pointed = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.pointed_pane());
+    assert_eq!(pointed, Some(PaneId(1)));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("x");
+    assert!(setup.core.take().contains(&input(3, b"x")));
+
+    // For the user's own pane the panel shows its agent in the place of
+    // the inbox.
+    assert_eq!(
+        carry(&mut setup, Tool::ShowAgentPanel { pane: 3 }),
+        Ok(Carried::Changed(Change::AgentPanelShown { pane: 3 }))
+    );
+    assert!(panel_out_for(&mut setup, 3));
     assert!(!inbox_shown(&mut setup));
     // A second call leaves the panel out.
     assert_eq!(
-        carry(&mut setup, Tool::ShowAgentPanel { pane: 1 }),
-        Ok(Carried::Changed(Change::AgentPanelShown { pane: 1 }))
+        carry(&mut setup, Tool::ShowAgentPanel { pane: 3 }),
+        Ok(Carried::Changed(Change::AgentPanelShown { pane: 3 }))
     );
-    assert!(panel_out_for(&mut setup, 1));
+    assert!(panel_out_for(&mut setup, 3));
     assert!(panel_shown(&mut setup));
-    // The pane has the keyboard, as with focus_pane.
+    // The keyboard is where it was.
     setup.core.take();
     setup.cx.simulate_keystrokes("x");
-    assert!(setup.core.take().contains(&input(1, b"x")));
+    assert!(setup.core.take().contains(&input(3, b"x")));
 }
 
 #[gpui::test]

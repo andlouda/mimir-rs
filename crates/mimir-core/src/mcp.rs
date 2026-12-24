@@ -1612,11 +1612,14 @@ fn description(tool: &Tool) -> String {
              answer) only what scrolled in after it and the screen again, which programs may \
              have redrawn"
         }
-        Tool::FocusPane { .. } => "Brings a pane to the front and gives it the keyboard",
+        Tool::FocusPane { .. } => {
+            "Brings a pane into view and marks it for the user; the keyboard stays where the \
+             user has it, and a page the user has open stays"
+        }
         Tool::OpenPane { .. } => {
             "Opens a new pane with the user's shell, to the right of or below the pane named in \
              beside if one is named, under the name in name if one is given, and returns its \
-             number"
+             number; the new pane is marked for the user and does not get the keyboard"
         }
         Tool::MinimizePane { .. } => {
             "Takes a pane out of the arrangement of the window while its program runs on"
@@ -1715,12 +1718,13 @@ fn description(tool: &Tool) -> String {
              panel; the keyboard stays where it is"
         }
         Tool::ShowAgentPanel { .. } => {
-            "Shows the agent panel with the agent of a pane; the pane becomes the active one and \
-             gets the keyboard, as with focus_pane, and a minimised one comes back"
+            "Shows the agent panel with the agent of a pane if the user is in that pane; any \
+             other pane is only marked for the user, as with focus_pane, and the answer says \
+             that nothing changed; a minimised one comes back; the keyboard stays where it is"
         }
         Tool::HideAgentPanel {} => {
-            "Hides the agent panel or the inbox in its place; if it had the keyboard, the active \
-             pane gets it back"
+            "Hides the agent panel or the inbox in its place; if it had the keyboard, no pane \
+             gets it until the user chooses one"
         }
         Tool::DetachPane { .. } => {
             "Closes a pane while the program in it runs on in its session, as when Mimir quits; \
@@ -1836,7 +1840,8 @@ fn description(tool: &Tool) -> String {
              is hidden; the keyboard stays where it is"
         }
         Tool::HideSidebar {} => {
-            "Hides Mimir's sidebar; if it had the keyboard, the active pane gets it back"
+            "Hides Mimir's sidebar; if it had the keyboard, no pane gets it until the user \
+             chooses one"
         }
         Tool::ShowPage { .. } => {
             "Brings out one of Mimir's pages in the place of the panes, for the user to look \

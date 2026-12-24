@@ -912,7 +912,9 @@ fn the_window_arranges_panes_for_a_client(cx: &mut TestAppContext) {
         carry(&mut setup, Tool::FocusPane { pane: 1 }),
         Ok(Carried::Changed(Change::Focused { pane: 1 }))
     );
-    assert_eq!(setup.active(), Some(PaneId(1)));
+    // Pointed at, not given the keyboard: pane 3 stays the user's
+    // (`workspace_users_place.rs`).
+    assert_eq!(setup.active(), Some(PaneId(3)));
 
     assert_eq!(
         carry(&mut setup, Tool::MinimizePane { pane: 2 }),
@@ -926,13 +928,13 @@ fn the_window_arranges_panes_for_a_client(cx: &mut TestAppContext) {
         Ok(Carried::Changed(Change::Nothing {}))
     );
 
-    // Giving the keyboard to a minimised pane brings it back.
+    // Pointing at a minimised pane brings it back.
     assert_eq!(
         carry(&mut setup, Tool::FocusPane { pane: 2 }),
         Ok(Carried::Changed(Change::Focused { pane: 2 }))
     );
     assert_eq!(setup.shape(), "[1 2 3]");
-    assert_eq!(setup.active(), Some(PaneId(2)));
+    assert_eq!(setup.active(), Some(PaneId(3)));
 
     assert_eq!(
         carry(&mut setup, Tool::MinimizePane { pane: 3 }),
@@ -2153,7 +2155,7 @@ fn the_inbox_shown_for_a_client_leaves_a_page_where_it_is(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn hiding_the_agent_panel_for_a_client_gives_the_keyboard_back_to_the_pane(
+fn hiding_the_agent_panel_for_a_client_leaves_the_keyboard_with_nobody(
     cx: &mut TestAppContext,
 ) {
     let mut setup = open(cx);
@@ -2175,9 +2177,12 @@ fn hiding_the_agent_panel_for_a_client_gives_the_keyboard_back_to_the_pane(
 
     assert!(!panel_shown(&mut setup));
     assert!(!panel_has_keyboard(&mut setup));
+    // What the user was typing for the panel reaches no pane: the client
+    // took the panel away, and does not choose who types next
+    // (`workspace_users_place.rs`).
     setup.core.take();
     setup.cx.simulate_keystrokes("x");
-    assert!(setup.core.take().contains(&input(1, b"x")));
+    assert!(!typed_into_a_pane(&setup.core.take()));
 
     // The inbox in the place of the panel goes the same way.
     assert_eq!(
