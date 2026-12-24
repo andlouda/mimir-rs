@@ -50,6 +50,8 @@ pub const APPLICATION: &str = "application";
 pub const ID: &str = "id";
 /// What the keyring says when an item or collection is locked.
 const IS_LOCKED: &str = "org.freedesktop.Secret.Error.IsLocked";
+/// What it says when an item or collection does not exist.
+const NO_SUCH_OBJECT: &str = "org.freedesktop.Secret.Error.NoSuchObject";
 
 /// The most items of one search that are looked at: more than Mimir keeps.
 const MOST_ITEMS: usize = crate::secrets::MAX_LISTED;
@@ -74,6 +76,54 @@ pub(super) async fn answer(
     let Client { connection, .. } = client;
     let _ = tokio::time::timeout(Duration::from_secs(1), connection.close()).await;
     answer
+}
+
+/// Why a call to an object came to nothing.
+#[derive(Debug, Clone, Copy)]
+struct Failed {
+    kind: KeyringError,
+    /// The object it was made to is not there: the one failure that says
+    /// something about the object and not about the keyring.
+    gone: bool,
+}
+
+impl Failed {
+    fn of(error: &zbus::Error) -> Self {
+        Self {
+            kind: kind_of(error),
+            gone: is_gone(error),
+        }
+    }
+}
+
+impl From<KeyringError> for Failed {
+    fn from(kind: KeyringError) -> Self {
+        Self { kind, gone: false }
+    }
+}
+
+impl From<Failed> for KeyringError {
+    fn from(failed: Failed) -> Self {
+        failed.kind
+    }
+}
+
+/// Whether an error says that the object of the call does not exist: in the
+/// words of D-Bus, or in those of the Secret Service API.
+fn is_gone(error: &zbus::Error) -> bool {
+    use zbus::fdo::Error as Bus;
+    match error {
+        zbus::Error::FDO(said) => {
+            matches!(&**said, Bus::UnknownObject(_) | Bus::UnknownMethod(_))
+        }
+        zbus::Error::MethodError(name, _, _) => matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.UnknownObject"
+                | "org.freedesktop.DBus.Error.UnknownMethod"
+                | NO_SUCH_OBJECT
+        ),
+        _ => false,
+    }
 }
 
 /// The kind of a failure, and nothing the keyring or the bus said.
@@ -187,7 +237,7 @@ impl<'a> Client<'a> {
         interface: &str,
         member: &str,
         body: &B,
-    ) -> Result<Message, KeyringError>
+    ) -> Result<Message, Failed>
     where
         B: serde::Serialize + DynamicType,
     {
@@ -196,10 +246,10 @@ impl<'a> Client<'a> {
             // What the owner of the name sends is data, of any size it
             // likes: more than Mimir could ever have asked for is refused.
             Ok(Ok(reply)) if reply.primary_header().body_len() > MOST_REPLY => {
-                Err(KeyringError::Refused)
+                Err(KeyringError::Refused.into())
             }
             Ok(reply) => reply,
-            Err(_) => Err(KeyringError::Slow),
+            Err(_) => Err(KeyringError::Slow.into()),
         }
     }
 
@@ -224,7 +274,7 @@ impl<'a> Client<'a> {
         interface: &str,
         member: &str,
         body: &B,
-    ) -> Result<Message, KeyringError>
+    ) -> Result<Message, Failed>
     where
         B: serde::Serialize + DynamicType,
     {
@@ -239,13 +289,13 @@ impl<'a> Client<'a> {
         self.connection
             .send(&call)
             .await
-            .map_err(|error| kind_of(&error))?;
+            .map_err(|error| Failed::of(&error))?;
         loop {
             let message = match next(&mut replies).await {
                 Some(Ok(message)) => message,
-                Some(Err(error)) => return Err(kind_of(&error)),
+                Some(Err(error)) => return Err(Failed::of(&error)),
                 // The connection is gone.
-                None => return Err(KeyringError::Missing),
+                None => return Err(KeyringError::Missing.into()),
             };
             let header = message.header();
             if header.reply_serial() != Some(serial) {
@@ -259,7 +309,7 @@ impl<'a> Client<'a> {
             match kind {
                 MessageType::MethodReturn if asked => return Ok(message),
                 MessageType::Error if asked || bus => {
-                    return Err(kind_of(&zbus::Error::from(message)));
+                    return Err(Failed::of(&zbus::Error::from(message)));
                 }
                 _ => {}
             }
@@ -267,7 +317,7 @@ impl<'a> Client<'a> {
     }
 
     /// One call to the bus itself.
-    async fn ask_bus<B>(&self, member: &str, body: &B) -> Result<Message, KeyringError>
+    async fn ask_bus<B>(&self, member: &str, body: &B) -> Result<Message, Failed>
     where
         B: serde::Serialize + DynamicType,
     {
@@ -281,7 +331,7 @@ impl<'a> Client<'a> {
         interface: &str,
         member: &str,
         body: &B,
-    ) -> Result<Message, KeyringError>
+    ) -> Result<Message, Failed>
     where
         B: serde::Serialize + DynamicType,
     {
@@ -318,9 +368,9 @@ impl<'a> Client<'a> {
             .await
         {
             Ok(reply) => reply.body().deserialize::<u32>().ok(),
-            Err(gone @ (KeyringError::Missing | KeyringError::Slow)) => return Err(gone),
             // The bus cannot say it: then nobody knows who this is.
-            Err(_) => None,
+            Err(failed) if failed.kind == KeyringError::Refused => None,
+            Err(failed) => return Err(failed.into()),
         };
         let roots = match self.guard {
             Some(guard) => {
@@ -375,34 +425,36 @@ impl<'a> Client<'a> {
         path: &str,
         interface: &str,
         name: &str,
-    ) -> Result<OwnedVariant, KeyringError> {
+    ) -> Result<OwnedVariant, Failed> {
         self.call(path, PROPERTIES, "Get", &(interface, name))
             .await?
             .body()
             .deserialize::<OwnedVariant>()
-            .map_err(|_| KeyringError::Refused)
+            .map_err(|_| KeyringError::Refused.into())
     }
 
-    /// The attributes of an item of a search, or `None` for an item that
-    /// cannot be read: one that was deleted since the search found it, or
-    /// that the keyring does not show. Such an item is skipped; it does
-    /// not fail the whole read or list (finding VK-L2). A keyring that is
-    /// gone or too slow is still said as that.
+    /// The attributes of an item of a search, or `None` for an item that is
+    /// not there any more: deleted since the search found it. Such an item
+    /// is skipped and does not fail the whole read or list (finding VK-L2).
+    ///
+    /// Any other failure fails the call (finding KR-M2): an item the
+    /// keyring does not let Mimir read is still there, and "nothing there"
+    /// would tell the user that a secret is forgotten that is not.
     async fn attributes_if_there(
         &self,
         item: &str,
     ) -> Result<Option<HashMap<String, String>>, KeyringError> {
         match self.attributes(item).await {
             Ok(attributes) => Ok(Some(attributes)),
-            Err(gone @ (KeyringError::Slow | KeyringError::Missing)) => Err(gone),
-            Err(_) => Ok(None),
+            Err(failed) if failed.gone => Ok(None),
+            Err(failed) => Err(failed.into()),
         }
     }
 
     /// The attributes of an item. They can be read while it is locked.
-    async fn attributes(&self, item: &str) -> Result<HashMap<String, String>, KeyringError> {
+    async fn attributes(&self, item: &str) -> Result<HashMap<String, String>, Failed> {
         let value = self.property(item, ITEM_INTERFACE, "Attributes").await?;
-        HashMap::<String, String>::try_from(value).map_err(|_| KeyringError::Refused)
+        HashMap::<String, String>::try_from(value).map_err(|_| KeyringError::Refused.into())
     }
 
     /// The items the keyring finds for these attributes, unlocked and
@@ -472,7 +524,7 @@ impl<'a> Client<'a> {
             // An entry without a readable description is listed without.
             let label = match self.property(item.as_str(), ITEM_INTERFACE, "Label").await {
                 Ok(value) => String::try_from(value).unwrap_or_default(),
-                Err(KeyringError::Slow) => return Err(KeyringError::Slow),
+                Err(failed) if failed.kind == KeyringError::Slow => return Err(failed.into()),
                 Err(_) => String::new(),
             };
             entries.push(KeyringItem {
@@ -660,19 +712,33 @@ impl<'a> Client<'a> {
         self.prompt(&prompt).await
     }
 
+    /// Deletes the entries of this name; `false` only if there is none. A
+    /// locked keyring is asked to open first, as for reading and keeping: it
+    /// refuses to delete from what is locked, and the user who wants a
+    /// secret forgotten would be left with it (finding KR-M2).
     async fn delete(&self, id: &str) -> Result<bool, KeyringError> {
         let items = self.items_of(id).await?;
-        let deleted = !items.is_empty();
+        if items.is_empty() {
+            return Ok(false);
+        }
+        self.unlock(items.clone()).await?;
         for item in items {
-            let prompt = self
+            let asked = self
                 .call(item.as_str(), ITEM_INTERFACE, "Delete", &())
-                .await?
+                .await;
+            let reply = match asked {
+                Ok(reply) => reply,
+                // Somebody else deleted it in between: it is gone.
+                Err(failed) if failed.gone => continue,
+                Err(failed) => return Err(failed.into()),
+            };
+            let prompt = reply
                 .body()
                 .deserialize::<OwnedObjectPath>()
                 .map_err(|_| KeyringError::Refused)?;
             self.prompt(&prompt).await?;
         }
-        Ok(deleted)
+        Ok(true)
     }
 }
 

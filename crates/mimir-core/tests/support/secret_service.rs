@@ -49,6 +49,7 @@ const PROMPT_INTERFACE: &str = "org.freedesktop.Secret.Prompt";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const IS_LOCKED: &str = "org.freedesktop.Secret.Error.IsLocked";
 const NOT_SUPPORTED: &str = "org.freedesktop.DBus.Error.NotSupported";
+const ACCESS_DENIED: &str = "org.freedesktop.DBus.Error.AccessDenied";
 const UNKNOWN: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 const DH: &str = "dh-ietf1024-sha256-aes128-cbc-pkcs7";
 /// The longest wait for the daemon to say its address.
@@ -221,6 +222,9 @@ pub struct State {
     /// Items a search still returns although they are gone: asking for
     /// their properties is an error.
     pub ghosts: Vec<String>,
+    /// Items it does not let anybody read, although they are there: asking
+    /// for their properties is "access denied".
+    pub denied: Vec<String>,
     /// It gives the name of the keyring away while it answers a search, as
     /// a keyring that ends or is replaced in the middle of a call.
     pub gives_name_away: bool,
@@ -536,6 +540,9 @@ fn decide(
             let Ok((_, name)) = body.deserialize::<(String, String)>() else {
                 return Reply::Error(UNKNOWN);
             };
+            if state.denied.iter().any(|path| path == object) {
+                return Reply::Error(ACCESS_DENIED);
+            }
             let Some(item) = state.items.iter().find(|item| item.path == object) else {
                 return Reply::Error(UNKNOWN);
             };

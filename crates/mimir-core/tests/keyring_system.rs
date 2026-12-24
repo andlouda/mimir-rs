@@ -538,3 +538,54 @@ async fn without_a_default_collection_nothing_is_kept_and_none_is_made() {
         "nothing but the question for the default collection"
     );
 }
+
+/// Finding KR-M2: an entry the keyring does not let Mimir read is still
+/// there. Forgetting it is an error and never "there was none", and neither
+/// reading nor listing says that there is nothing.
+///
+/// Would fail if: `Client::attributes_if_there` skipped an item for any
+/// other reason than that it is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_that_cannot_be_read_is_never_said_to_be_gone() {
+    let Some(bus) = private_bus().await else {
+        return;
+    };
+    let service = serve(&bus).await;
+    {
+        let mut state = service.state();
+        let path = state.plant(LABEL, &[("application", MARK), ("id", NAME)], WORD);
+        state.denied = vec![path];
+    }
+    let keyring = keyring(&bus);
+    assert_eq!(delete(&keyring, NAME).await, Err(KeyringError::Refused));
+    assert_eq!(get(&keyring, NAME).await, Err(KeyringError::Refused));
+    assert_eq!(entries(&keyring).await, Err(KeyringError::Refused));
+    assert_eq!(service.state().items.len(), 1);
+}
+
+/// Finding KR-M2: a locked keyring is asked to open before something is
+/// forgotten in it. If the user opens it the entry goes; if not, Mimir says
+/// "locked", and the entry is still there.
+///
+/// Would fail if: `Client::delete` called `Delete` without `unlock`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_locked_keyring_is_asked_to_open_before_it_forgets() {
+    let Some(bus) = private_bus().await else {
+        return;
+    };
+    let service = serve(&bus).await;
+    {
+        let mut state = service.state();
+        state.plant(LABEL, &[("application", MARK), ("id", NAME)], WORD);
+        state.locked = true;
+        state.asked = Some(Asked::Dismisses);
+    }
+    let keyring = keyring(&bus);
+    assert_eq!(delete(&keyring, NAME).await, Err(KeyringError::Locked));
+    assert_eq!(service.state().items.len(), 1);
+    assert_eq!(service.state().called(PUT_QUESTION), 1);
+    service.state().asked = Some(Asked::Opens);
+    assert_eq!(delete(&keyring, NAME).await, Ok(true));
+    assert!(service.state().items.is_empty());
+    assert_eq!(service.state().called(PUT_QUESTION), 2);
+}
