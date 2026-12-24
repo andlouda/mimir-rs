@@ -919,6 +919,7 @@ impl Core {
             vault_seen,
             vault_markers,
             begins_isolated: false,
+            isolated_panes: past_sessions::IsolatedPanes::default(),
             sources,
             askpass,
             ssh_key_runtime,
@@ -1410,6 +1411,8 @@ struct State {
     /// (`pane::start`). Set around the one call that opens it and nowhere
     /// else.
     begins_isolated: bool,
+    /// The panes the core knows as isolated (`core/past_sessions.rs`).
+    isolated_panes: past_sessions::IsolatedPanes,
     /// The sources of secrets of this run: the vault and, if the run
     /// reaches it, the system's keyring. A profile names its own.
     sources: Sources,
@@ -2238,7 +2241,7 @@ impl State {
                 return;
             }
             Request::TypeResume { pane, project, session } => {
-                self.type_resume(pane, project, session, reply);
+                self.type_resume(pane, project, session, stamp, reply);
                 return;
             }
             Request::HostConnected { profile } => {
@@ -3594,6 +3597,7 @@ impl State {
                 return;
             }
             Request::KeepIsolation { pane, isolated } => {
+                self.isolated_panes.note(pane, isolated);
                 let Some(session) = self.remote_sessions.get(&pane).cloned() else {
                     let _ = reply.send(Response::Done);
                     return;
@@ -3623,6 +3627,7 @@ impl State {
     /// Takes a pane out of everything the core knows of it and gives back
     /// its handle, to be closed; `None` for a pane that is not there.
     fn forget_pane(&mut self, pane: PaneId) -> Option<PaneHandle> {
+        self.isolated_panes.note(pane, false);
         self.sessions.remove(&pane);
         self.remote_sessions.remove(&pane);
         self.way_questions.remove(&pane);
@@ -3637,44 +3642,6 @@ impl State {
         self.agent_states.remove(&pane);
         self.last_agents.remove(&pane);
         self.panes.remove(&pane)
-    }
-
-    /// Where the first process of a pane on this machine is found: the
-    /// session of the pane, or the program the core started for it, while
-    /// it runs.
-    fn root_here(&self, pane: PaneId) -> Option<agent::Root> {
-        let session = self.sessions.get(&pane).cloned();
-        session.map(agent::Root::Session).or_else(|| {
-            let process = self.processes.get(&pane)?.now()?;
-            Some(agent::Root::Process(process))
-        })
-    }
-
-    /// The host of a pane and where on it the first process of the pane is
-    /// found: the one answer to that for every question about what runs
-    /// in a pane (the agents of all panes, the agent panel, the remote,
-    /// whether the shell waits, the branches, the foregrounds, the offer of
-    /// tmux).
-    ///
-    /// On this machine [`State::root_here`]. On a host the session of the
-    /// pane if the host keeps it, else the shell that carries the mark of
-    /// the pane: always, not only once hooks have spoken, so that a pane
-    /// without tmux is asked like one in tmux. `None` for a pane on a host
-    /// without either, and for a pane on this machine whose program has
-    /// ended: Mimir cannot say what runs in it.
-    fn agent_root(&self, pane: PaneId) -> Option<(Arc<dyn Host>, agent::Root)> {
-        let Some(host) = self.pane_hosts.get(&pane) else {
-            return Some((Arc::clone(&self.host), self.root_here(pane)?));
-        };
-        let session = self.remote_sessions.get(&pane).cloned();
-        let root = match self.pane_marks.get(&pane) {
-            Some(mark) => agent::Root::Marked {
-                session,
-                mark: mark.clone(),
-            },
-            None => agent::Root::Session(session?),
-        };
-        Some((Arc::clone(host) as Arc<dyn Host>, root))
     }
 
     /// Answers which panes have an agent and what each agent does, with
@@ -4322,6 +4289,7 @@ impl State {
                 });
             }
             Request::SealRecord { pane, isolated } => {
+                self.isolated_panes.note(pane, isolated);
                 // As the record, so the scrollback: nothing up to the
                 // moment the isolation is lifted is a client's to read.
                 if !isolated {
@@ -4600,6 +4568,7 @@ impl State {
         };
         let terminal = Terminal::with_options(columns.into(), rows.into(), options);
         let pane = PaneId(self.numbers.give());
+        self.isolated_panes.note(pane, self.begins_isolated);
         let handle = pane::start(
             pane,
             terminal,
@@ -7605,6 +7574,7 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
     }
 }
 
+mod pane_root;
 mod past_sessions;
 
 #[cfg(test)]

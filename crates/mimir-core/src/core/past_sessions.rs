@@ -8,7 +8,8 @@
 //! sessions the panes show right now, and that a line is typed only into a
 //! shell that waits at its prompt as its host can prove.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use mimir_agents::project_directory_name;
 use mimir_proto::{ErrorCode, PaneId, Request, Response};
@@ -27,6 +28,37 @@ const CANNOT_TELL: &str =
     "whether the shell of the pane waits at its prompt cannot be told: nothing was typed";
 /// What is said where the shell does not wait, or not yet.
 const DOES_NOT_WAIT: &str = "the shell of the pane does not wait at its prompt: nothing was typed";
+
+/// The panes the core knows as isolated: the window tells it every
+/// isolation and every end of one (`Request::SealRecord`,
+/// `Request::KeepIsolation`), and a pane that begins isolated because its
+/// session was is known to the core itself. Shared with the work that left
+/// the core to ask a host, so that it can look once more right before it
+/// types (finding RS-3 of the review of the earlier sessions): the user may
+/// isolate a pane while a host is asked.
+///
+/// Who reaches a pane stays the gate's to decide. This is the core's own
+/// second look for the one thing it types itself for a client.
+#[derive(Clone, Default)]
+pub(super) struct IsolatedPanes(Arc<Mutex<HashSet<PaneId>>>);
+
+impl IsolatedPanes {
+    /// Notes that a pane is isolated, or that it is not any more (also
+    /// when it goes).
+    pub(super) fn note(&self, pane: PaneId, isolated: bool) {
+        let mut panes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if isolated {
+            panes.insert(pane);
+        } else {
+            panes.remove(&pane);
+        }
+    }
+
+    fn holds(&self, pane: PaneId) -> bool {
+        let panes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        panes.contains(&pane)
+    }
+}
 
 /// The host whose sessions are asked for.
 enum Asked {
@@ -150,14 +182,22 @@ impl State {
     /// that while. Only then the session file is read for the directory,
     /// which may take a moment; so the shell is asked once more, and the
     /// line follows that answer at once.
+    ///
+    /// For a client of the control interface nothing is typed into a pane
+    /// the core knows as isolated: such a pane is answered like one that
+    /// is not there, when the request comes in and once more right before
+    /// the line is sent, because the user may have isolated it meanwhile.
     pub(super) fn type_resume(
         &self,
         pane: PaneId,
         project: String,
         session: String,
+        stamp: Stamp,
         reply: oneshot::Sender<Response>,
     ) {
-        if !self.panes.contains_key(&pane) {
+        let isolated = self.isolated_panes.clone();
+        let kept_from_asker = move || stamp.is_client() && isolated.holds(pane);
+        if !self.panes.contains_key(&pane) || kept_from_asker() {
             let _ = reply.send(unknown(pane));
             return;
         }
@@ -187,6 +227,10 @@ impl State {
             };
             if let Err(refused) = waits(host.as_ref(), root).await {
                 let _ = reply.send(refused);
+                return;
+            }
+            if kept_from_asker() {
+                let _ = reply.send(unknown(pane));
                 return;
             }
             let Some(back) = back.upgrade() else {

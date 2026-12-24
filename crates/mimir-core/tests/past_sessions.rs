@@ -7,6 +7,7 @@
 //! its own; nothing of the user's is read. Above each test stands the line
 //! of the program to revert to see it fail.
 
+use std::collections::VecDeque;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -41,6 +42,11 @@ struct Scripted {
     gone: Mutex<Vec<String>>,
     /// What `ps` would print.
     processes: Mutex<String>,
+    /// What the host says the next times it is asked whether the shell
+    /// waits, before it says `shell_waits` again.
+    shell_next: Mutex<VecDeque<Option<bool>>>,
+    /// How long reading the end of a file takes.
+    read_takes: Mutex<Duration>,
 }
 
 impl Scripted {
@@ -55,6 +61,8 @@ impl Scripted {
             shell_waits: Mutex::new(Ok(Some(true))),
             gone: Mutex::new(Vec::new()),
             processes: Mutex::new("40 1 -bash\n".to_owned()),
+            shell_next: Mutex::new(VecDeque::new()),
+            read_takes: Mutex::new(Duration::ZERO),
         })
     }
 
@@ -101,6 +109,9 @@ impl Host for Scripted {
 
     fn shell_waits(&self, _process: u32) -> Answer<'_, Result<Option<bool>, HostError>> {
         Box::pin(async move {
+            if let Some(next) = self.shell_next.lock().unwrap().pop_front() {
+                return Ok(next);
+            }
             let said = *self.shell_waits.lock().unwrap();
             said.map_err(|()| HostError::NotSupported("say whether a shell waits"))
         })
@@ -129,7 +140,11 @@ impl Host for Scripted {
         file: &'a HomePath,
         most: u64,
     ) -> Answer<'a, Result<Option<Vec<u8>>, HostError>> {
-        self.machine.read_file_end(file, most)
+        Box::pin(async move {
+            let takes = *self.read_takes.lock().unwrap();
+            tokio::time::sleep(takes).await;
+            self.machine.read_file_end(file, most).await
+        })
     }
 }
 
@@ -642,5 +657,105 @@ async fn a_session_that_cannot_be_resumed_is_refused_and_nothing_is_typed() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let screen = screen_of(&core, pane).await;
     assert!(!screen.contains("claude") && !screen.contains("reboot"), "{screen}");
+    core.stop().await;
+}
+
+async fn isolate(core: &Core, pane: PaneId, isolated: bool) {
+    let told = core.request(Request::SealRecord { pane, isolated }).await;
+    assert_eq!(told, Response::Done);
+}
+
+// Fails if `State::type_resume` no longer looks at who asks
+// (`stamp.is_client()` taken out of `kept_from_asker`), or if the core no
+// longer notes an isolation it is told (`isolated_panes.note` in the arm of
+// `Request::SealRecord` in `src/core.rs`): finding RS-3.
+#[tokio::test]
+async fn for_a_client_nothing_is_typed_into_an_isolated_pane() {
+    let home = tempfile::tempdir().unwrap();
+    write_session(
+        home.path(),
+        PROJECT,
+        &format!("{ID}.jsonl"),
+        typed("/home/u/proj", "hello").as_bytes(),
+        100,
+    );
+    let host = Scripted::at(home.path());
+    let core = core_on(&host);
+    let pane = open_pane(&core).await;
+    let asked = || Request::TypeResume {
+        pane,
+        project: PROJECT.to_owned(),
+        session: ID.to_owned(),
+    };
+    isolate(&core, pane, true).await;
+
+    // The same answer as for a pane that is not there.
+    let answer = core.send_for_client(asked()).await;
+    assert_eq!(code_of(&answer), Some(ErrorCode::UnknownPane), "{answer:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!screen_of(&core, pane).await.contains("claude"));
+
+    // Once the user has lifted the isolation, a client's request types.
+    isolate(&core, pane, false).await;
+    assert_eq!(core.send_for_client(asked()).await, Response::Done);
+    screen_shows(&core, pane, "claude --resume").await;
+    core.stop().await;
+}
+
+// Fails if `State::type_resume` loses the look right before the line is
+// sent (the second `kept_from_asker()`): a pane the user isolates while
+// the host is asked would get the line all the same (finding RS-3).
+#[tokio::test]
+async fn a_pane_isolated_while_the_host_is_asked_gets_no_line_from_a_client() {
+    let home = tempfile::tempdir().unwrap();
+    write_session(
+        home.path(),
+        PROJECT,
+        &format!("{ID}.jsonl"),
+        typed("/home/u/proj", "hello").as_bytes(),
+        100,
+    );
+    let host = Scripted::at(home.path());
+    *host.read_takes.lock().unwrap() = Duration::from_millis(1500);
+    let core = core_on(&host);
+    let pane = open_pane(&core).await;
+
+    let typing = core.send_for_client(Request::TypeResume {
+        pane,
+        project: PROJECT.to_owned(),
+        session: ID.to_owned(),
+    });
+    // The request is in the core and waits for the host; now the user
+    // isolates the pane.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    isolate(&core, pane, true).await;
+    let answer = timeout(PATIENCE, typing).await.expect("an answer");
+
+    assert_eq!(code_of(&answer), Some(ErrorCode::UnknownPane), "{answer:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!screen_of(&core, pane).await.contains("claude"));
+    core.stop().await;
+}
+
+// Fails if the user's own request is held to what holds for a client
+// (`stamp.is_client()` taken out of `kept_from_asker`, the other way
+// round): the user resumes into a pane of their own, isolated or not.
+#[tokio::test]
+async fn the_users_own_resume_types_into_an_isolated_pane() {
+    let home = tempfile::tempdir().unwrap();
+    write_session(
+        home.path(),
+        PROJECT,
+        &format!("{ID}.jsonl"),
+        typed("/home/u/proj", "hello").as_bytes(),
+        100,
+    );
+    let host = Scripted::at(home.path());
+    let core = core_on(&host);
+    let pane = open_pane(&core).await;
+    isolate(&core, pane, true).await;
+
+    assert_eq!(type_resume(&core, pane, PROJECT, ID).await, Response::Done);
+    screen_shows(&core, pane, "claude --resume").await;
     core.stop().await;
 }
