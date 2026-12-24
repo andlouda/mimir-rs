@@ -113,6 +113,10 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Command::Mcp(instance)) => return serve_agent(instance),
+        Ok(Command::ThirdParty) => {
+            mimir_ui::built_from::print();
+            return ExitCode::SUCCESS;
+        }
         Ok(Command::InstallFiles(task)) => {
             return if install_files::run(&task, variable) {
                 ExitCode::SUCCESS

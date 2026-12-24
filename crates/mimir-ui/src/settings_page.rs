@@ -1426,7 +1426,10 @@ impl Render for SettingsPage {
             .children(self.instance(window, cx))
             .children(self.installed_program())
             .children(self.places())
-            .children(Self::desktop_notices());
+            .children(Self::desktop_notices())
+            // Last, because it is long: every package the program is built
+            // from, with its licence.
+            .children(crate::built_from::section());
         if !wide {
             // No room for the rail: the notes are the last blocks of the
             // main part, behind a rule.

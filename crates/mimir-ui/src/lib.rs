@@ -5,6 +5,7 @@ pub mod agent_panel;
 pub mod ai_page;
 pub mod answer_rest;
 pub mod audit_page;
+pub mod built_from;
 pub mod client;
 pub mod connect_failure;
 pub mod copied_profiles;

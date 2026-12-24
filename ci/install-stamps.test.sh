@@ -253,5 +253,41 @@ echo edited >"$REPO/version"
 run_script build-release.sh
 check "a change that is hidden in the index is not built" refused
 
+# --- What the program is built from ----------------------------------------
+
+# A package that Cargo.lock names and the list does not, and a licence that
+# nobody allowed (finding S1). Both tests fail without the line
+# `ci/third-party.sh --check` in ci/check.sh. The made-up package lies where
+# cargo keeps fetched sources, below the home of this test.
+world
+fake_cargo
+build 1
+planted="$H/.cargo/registry/src/index.crates.io-test/planted-1.0.0"
+mkdir -p "$planted"
+printf '[package]\nname = "planted"\nversion = "1.0.0"\nlicense = "MIT OR Apache-2.0"\n' \
+  >"$planted/Cargo.toml"
+printf '\n[[package]]\nname = "planted"\nversion = "1.0.0"\nsource = "%s"\n' \
+  'registry+https://github.com/rust-lang/crates.io-index' >>"$REPO/Cargo.lock"
+run_script check.sh
+check "a package that the list does not name fails the check" [ "$STATUS" -ne 0 ]
+check "and the check says which list" said "THIRD-PARTY.md does not fit Cargo.lock"
+clean "$REPO/ci/third-party.sh" >/dev/null 2>&1
+run_script check.sh
+check "with the list written anew the check is green" ended_well
+check "the choice of a manifest is the first allowed licence" \
+  grep -qxF '| planted | 1.0.0 | MIT OR Apache-2.0 | MIT |  |' "$REPO/THIRD-PARTY.md"
+printf '[package]\nname = "planted"\nversion = "1.0.0"\nlicense = "GPL-3.0-only"\n' \
+  >"$planted/Cargo.toml"
+run_script check.sh
+check "a manifest that names another licence than the list fails the check" [ "$STATUS" -ne 0 ]
+clean "$REPO/ci/third-party.sh" >/dev/null 2>&1
+run_script check.sh
+check "a licence that is not allowed fails the check, list or no list" [ "$STATUS" -ne 0 ]
+check "and the check names the package" said "planted 1.0.0: GPL-3.0-only"
+printf '\n[[package]]\nname = "from-git"\nversion = "1.0.0"\nsource = "git+https://example.org/x"\n' \
+  >>"$REPO/Cargo.lock"
+run_script check.sh
+check "a package that is not from crates.io fails the check" said "names a source that is not crates.io"
+
 echo "install-stamps: $FAILS failed"
 [ "$FAILS" -eq 0 ]

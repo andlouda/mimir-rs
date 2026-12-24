@@ -1,0 +1,36 @@
+# The licences Mimir may take a package under, one per line, exactly as
+# THIRD-PARTY.md names them in the column "Taken". Read by
+# ci/third-party.sh; ci/check.sh fails when a package is taken under
+# anything else (finding S1 of the supply-chain audit).
+#
+# The order counts: where a package's manifest gives a choice ("A OR B"),
+# the first line here that is offered is taken.
+#
+# A new line is a decision of the owner, with its reason in
+# docs/BLOCKED.md. Never added in passing to make a check green.
+
+# Permissive: the text and the copyright notice travel with the program.
+MIT
+Apache-2.0
+BSD-3-Clause
+BSD-2-Clause
+ISC
+Zlib
+Unicode-3.0
+# A dedication to the public domain, no conditions.
+CC0-1.0
+
+# Several licences at once, each of them permissive; named whole, because
+# all parts hold. A new combination is a new line.
+Apache-2.0 AND ISC
+(Apache-2.0 OR MIT) AND BSD-3-Clause
+(MIT OR Apache-2.0) AND Unicode-3.0
+(MIT OR Apache-2.0) AND NCSA
+
+# PROVISIONAL, decision of the owner open (docs/BLOCKED.md, "Lizenzen der
+# Bausteine"): copyleft per file. One package (option-ext, through GPUI's
+# font code) has been in every build so far; the line is here so that the
+# check describes the tree as it is instead of failing from its first run.
+# Remove it if the owner decides against it; the check then names the
+# package.
+MPL-2.0

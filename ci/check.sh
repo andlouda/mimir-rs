@@ -77,6 +77,12 @@ fi
 KEYRING_TESTS=(--test keyring_system --test keyring_lists --test keyring_owner
   --test keyring_real --test session_bus)
 
+# What the program is built from: THIRD-PARTY.md has to fit Cargo.lock, and
+# no package may be taken under a licence that ci/licences-allowed.txt does
+# not name. Offline, and before anything is built: a new dependency with a
+# new licence is a decision, and this is where it is asked for.
+ci/third-party.sh --check
+
 "$cargo" fmt --all --check
 nice -n 10 "$cargo" clippy --workspace --all-targets --jobs "$JOBS" -- -D warnings
 # What is behind the feature `system-keyring` is off by default and would be

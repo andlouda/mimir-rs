@@ -83,6 +83,9 @@ pub enum Command {
     InstallFiles(Task),
     Help,
     Version,
+    /// `mimir --third-party`: no window, but the list of the packages the
+    /// program is built from, with their licences.
+    ThirdParty,
 }
 
 /// The word that makes the program the server for agents.
@@ -157,6 +160,7 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
         match name {
             "--help" | "-h" => command = Some(Command::Help),
             "--version" => command = command.or(Some(Command::Version)),
+            "--third-party" => command = command.or(Some(Command::ThirdParty)),
             "--render" => {
                 let value = value_of(name)?;
                 options.rendering = Some(match value.as_str() {

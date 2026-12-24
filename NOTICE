@@ -1,0 +1,14 @@
+Mimir
+Copyright (c) <YEAR> <COPYRIGHT HOLDER>
+    ^^^ PLACEHOLDER. The owner fills in this line together with the choice
+    of the licence; until then this file grants nothing and names nobody.
+
+The licence of Mimir itself is the one named in Cargo.toml. Its text is
+added to this repository as the file LICENSE once the owner has decided.
+
+Mimir is built from packages of other authors. Each of them, with its
+version and the licence it is used under, is listed in THIRD-PARTY.md;
+the program shows the same list on its settings page and prints it with
+`mimir --third-party`. Their licence and notice texts are collected by
+`ci/third-party.sh --texts` and belong beside every copy of the program
+that is handed on.
