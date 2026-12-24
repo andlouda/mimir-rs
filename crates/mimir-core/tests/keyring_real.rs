@@ -84,14 +84,18 @@ fn no_other_bus_than_that_of_the_script_is_taken() {
     };
     let only = directory.join("socket");
     let address = format!("unix:path={}", only.display());
-    let taken = |address: &str, runtime: Option<&Path>| is_the_bus_of_the_script(address, &only, runtime);
+    let taken =
+        |address: &str, runtime: Option<&Path>| is_the_bus_of_the_script(address, &only, runtime);
     assert!(taken(&address, None).is_err(), "no such directory");
     std::fs::create_dir(&directory).unwrap();
     open_to(0o700);
     assert_eq!(taken(&address, None), Ok(()));
     assert!(taken(&format!("{address},guid=00"), None).is_err());
     assert!(taken("unix:path=/run/user/1000/bus", None).is_err());
-    assert!(taken(&address, Some(root.as_path())).is_err(), "a runtime directory");
+    assert!(
+        taken(&address, Some(root.as_path())).is_err(),
+        "a runtime directory"
+    );
     open_to(0o755);
     assert!(taken(&address, None).is_err(), "open to others");
     open_to(0o700);

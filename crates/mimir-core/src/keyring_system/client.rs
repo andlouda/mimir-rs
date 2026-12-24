@@ -321,8 +321,7 @@ impl<'a> Client<'a> {
     async fn find_owner(&self) -> Result<(String, KeyringOwner), KeyringError> {
         let name = match self.owner_name().await {
             Err(KeyringError::Missing) if !self.starts_nothing => {
-                self.ask_bus("StartServiceByName", &(SERVICE, 0u32))
-                    .await?;
+                self.ask_bus("StartServiceByName", &(SERVICE, 0u32)).await?;
                 self.owner_name().await?
             }
             found => found?,
@@ -337,13 +336,11 @@ impl<'a> Client<'a> {
             Err(failed) => return Err(failed.into()),
         };
         let roots = match self.guard {
-            Some(guard) => {
-                tokio::time::timeout(self.place.patience.call, guard.session_roots())
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .flatten()
-            }
+            Some(guard) => tokio::time::timeout(self.place.patience.call, guard.session_roots())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten(),
             None => Some(Vec::new()),
         };
         Ok((name, owner::judge(process, roots.as_deref())))
