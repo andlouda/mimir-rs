@@ -2930,3 +2930,7 @@ Geänderte bestehende Tests, mit Grund (alle: die alte Erwartung "ein Tastendruc
 - `workspace_panes.rs`: `isolating_a_pane_whose_shell_runs_says_that_its_history_goes_on`, `a_shell_that_began_isolated_is_not_said_to_write_its_history`, `the_user_can_end_the_isolation_of_a_pane_of_a_server`, `an_isolated_pane_says_so_with_a_tag_that_never_gives_way_at_text_sizes_14_and_20`.
 
 Ungeprüft ohne Lauf: ob Strg+Shift+Y das Fenster erreicht, während die Übersicht die Tastatur hat (der Test der Übersicht setzt es voraus; die Fragen der Clients werden dort ebenso beantwortet); ob die Gesamttests (`e2e/`) irgendwo eine Isolation per Taste aufheben (dann fehlt dort jetzt die Bestätigung); die Texte der Leiste in schmalen Fenstern (nicht im gebauten Programm angesehen, weder schmal noch breit; die Leiste ist der des tmux-Angebots nachgebaut).
+
+### Nachtrag zu M1 und L3: `current_access` sagt, dass die beiden Werkzeuge fragen können
+
+`Tool::may_ask` (das Feld `asks` in `current_access`) nennt jetzt auch `open_reference` und `remove_forward`. Geänderte bestehende Tests, mit Grund: `mimir-proto/tests/control_wire.rs`, `every_tool_has_its_plain_form_and_says_whether_it_may_ask` und der Test der Weiterleitungen erwarteten für beide "fragt nie"; das war vor M1 und L3 richtig. Ungeprüft: ob ein Test der Seite KI oder des MCP-Zugangs die Wörter "fragt" je Werkzeug als feste Liste vergleicht.

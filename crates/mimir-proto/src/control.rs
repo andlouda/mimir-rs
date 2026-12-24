@@ -994,8 +994,10 @@ impl Tool {
     }
 
     /// Whether Mimir may put a call of this tool to the user before it is
-    /// carried out: every call of `Level::Run`, `OpenLink`, which asks for
-    /// an address of the client's own, and `WriteText` and `SendKey`, which ask
+    /// carried out: every call of `Level::Run`, `OpenLink` and
+    /// `OpenReference`, which ask for an address on a host the user has not
+    /// allowed, `RemoveForward`, which asks for a forward the client did
+    /// not open itself, and `WriteText` and `SendKey`, which ask
     /// wherever the pane does not wait for text as Mimir can prove it (its
     /// shell at its prompt, or for text a program that asked for pasted
     /// text, is not on the alternate screen and is no agent Mimir found).
@@ -1005,7 +1007,11 @@ impl Tool {
         self.level() == Level::Run
             || matches!(
                 self,
-                Tool::OpenLink { .. } | Tool::WriteText { .. } | Tool::SendKey { .. }
+                Tool::OpenLink { .. }
+                    | Tool::OpenReference { .. }
+                    | Tool::RemoveForward { .. }
+                    | Tool::WriteText { .. }
+                    | Tool::SendKey { .. }
             )
     }
 
