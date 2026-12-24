@@ -50,6 +50,14 @@ use alacritty_terminal::vte::{Params, Parser, Perform};
 pub const PICTURE_BEGINS: &[u8] = b"\x1b]mimir;picture;begins\x07";
 pub const PICTURE_ENDS: &[u8] = b"\x1b]mimir;picture;ends\x07";
 
+/// Stands in the output of a pane where its owner ended a synchronized
+/// update that the program left open (`CSI ? 2026 h` without its end). The
+/// owner of a pane decides that, by its clock; every other grid that is fed
+/// the same output ends the update at this very place and so shows the
+/// same screen (finding T-5 of the same audit). A program that sends the
+/// mark itself ends its own update early, which it may do anyway.
+pub const UPDATE_ENDS: &[u8] = b"\x1b]mimir;update;ends\x07";
+
 const ESCAPE: u8 = 0x1B;
 const BELL: u8 = 0x07;
 const CANCEL: u8 = 0x18;
@@ -74,6 +82,8 @@ pub(crate) enum Mark {
     PictureBegins,
     /// [`PICTURE_ENDS`].
     PictureEnds,
+    /// [`UPDATE_ENDS`].
+    UpdateEnds,
 }
 
 /// What the sieve hands on, in the order of the output.
@@ -161,6 +171,8 @@ impl Perform for Watch {
             Mark::PictureBegins
         } else if is_words(params, [b"mimir", b"picture", b"ends"]) {
             Mark::PictureEnds
+        } else if is_words(params, [b"mimir", b"update", b"ends"]) {
+            Mark::UpdateEnds
         } else {
             return;
         };

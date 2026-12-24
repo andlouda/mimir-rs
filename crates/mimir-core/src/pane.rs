@@ -573,6 +573,9 @@ impl Pane {
                 }
                 () = sync_timeout => {
                     let requests = self.terminal.end_sync_update();
+                    // Every other grid of this output ends the update here.
+                    let bytes = mimir_term::UPDATE_ENDS.to_vec();
+                    self.outbox.push_back(Event::Output { pane: self.id, bytes });
                     self.apply(requests);
                 }
             }

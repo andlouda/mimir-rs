@@ -378,7 +378,9 @@ impl Terminal {
     }
 
     /// When an open synchronized update is to be ended with
-    /// `end_sync_update`, because the program did not end it.
+    /// `end_sync_update`, because the program did not end it. Only the
+    /// owner of the pane goes by this clock; it tells every other grid of
+    /// the same output where it ended the update ([`crate::UPDATE_ENDS`]).
     pub fn sync_deadline(&self) -> Option<Instant> {
         self.parser.sync_timeout().sync_timeout()
     }
@@ -463,6 +465,13 @@ impl Terminal {
                 self.picture = false;
                 if self.closed.is_some() {
                     self.close_to_clients();
+                }
+            }
+            // The owner of the pane ended an update the program left open;
+            // from the same place on this grid shows what that one shows.
+            Mark::UpdateEnds => {
+                if self.sync_update_pending() {
+                    self.stop_sync();
                 }
             }
         }

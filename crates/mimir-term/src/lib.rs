@@ -34,7 +34,7 @@ pub use paste::{clean_paste, encode_paste, Paste};
 pub use references::{reference_at, references, GridReference, Reference, ReferenceSign};
 pub use search::{search, search_rows, RowChar, SearchMatch, MAX_SEARCH_MATCHES};
 pub use selection::{GridPoint, Selection};
-pub use sieve::{PICTURE_BEGINS, PICTURE_ENDS};
+pub use sieve::{PICTURE_BEGINS, PICTURE_ENDS, UPDATE_ENDS};
 pub use terminal::{
     CommandOutput, HyperlinkSpan, NumberedLine, Run, Terminal, TerminalEvent, TerminalOptions,
     MAX_COLUMNS, MAX_SCREEN_LINES,
