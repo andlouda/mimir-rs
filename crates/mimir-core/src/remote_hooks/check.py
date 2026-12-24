@@ -15,8 +15,9 @@ U = ("share", "state", "config", ".config", "cache", ".cache", "XDG_DATA_HOME", 
 S = ("ssh", "scp", "sftp", "sshfs", "autossh", "mosh")
 Z = []
 def out(x):
-    Z.append(x)
-    if len(Z) > 1:
+    k = [x]
+    Z.append(k)
+    if Z[0] is not k:
         return
     signal.alarm(0)
     os.write(1, (x + "\n").encode())

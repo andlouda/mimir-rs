@@ -276,11 +276,19 @@ fn each_script_has_one_place_that_writes_and_it_writes_once() {
         .expect("the function that writes")
         .1;
     let body = out.split_once("\ndef ").expect("its end").0;
+    // Whoever was first writes, and nobody else: the handler of the alarm
+    // can run between any two steps of the answer that is on its way, so
+    // the question is "am I the first", which one step answers for each.
+    // ("Are there two" let both stand back: the answer appended, the
+    // handler appended and saw two, the answer saw two as well, and the
+    // script ended without a line; finding J15 of the review of 24
+    // December 2026.)
     let guard = body
-        .find("if len(Z) > 1:\n        return")
+        .find("if Z[0] is not k:\n        return")
         .expect("the guard");
     let write = body.find("os.write(1,").expect("the write");
-    assert!(body.starts_with("    Z.append(x)\n"), "{body}");
+    assert!(body.starts_with("    k = [x]\n    Z.append(k)\n"), "{body}");
+    assert!(!body.contains("len(Z)"), "{body}");
     assert!(guard < write, "{body}");
     assert!(body.trim_end().ends_with("os._exit(0)"), "{body}");
 
