@@ -74,14 +74,15 @@ fn the_backup_from_before_mimir_stays_through_every_later_write() {
     let keep = |old: &[u8], new: &[u8]| write_settings_as(home, Some(old), new, None, "keep");
     assert_eq!(keep(b"ours", b"ours again"), 0);
     assert_eq!(std::fs::read(&backup).unwrap(), b"before");
-    // Without one there is a copy of the old file at least.
+    // Without one, a file with Mimir's entries does not become it. Changed
+    // on 25 December 2026 (finding HT-M3 of the review of that day): this
+    // held "there is a copy of the old file at least", which is how a
+    // removal on a host Mimir made the file on left Mimir's own file there
+    // as a backup for good.
     std::fs::remove_file(&backup).unwrap();
     assert_eq!(keep(b"ours again", b"after"), 0);
-    assert_eq!(std::fs::read(&backup).unwrap(), b"ours again");
-    assert_eq!(
-        names_in_claude(home),
-        ["settings.json", "settings.json.mimir-backup"]
-    );
+    assert!(!backup.exists());
+    assert_eq!(names_in_claude(home), ["settings.json"]);
 }
 
 /// The names in `~/.claude` below this home, sorted.
@@ -641,8 +642,13 @@ fn a_write_that_may_still_happen_is_not_called_not_written() {
     };
     let not_written = Unheard::Said(Err(SettingsRefused::NotWritten));
     let not_known = Unheard::Said(Err(SettingsRefused::NotKnown));
-    // No directory of a write is left: the script has ended.
-    assert_eq!(unheard(&old, before, after, pending(0, 0), false), not_written);
+    // No directory of a write is seen, and the script may still be within
+    // its time: one that was started late has not made its directory yet
+    // (finding HT-M5 of the review of 25 December 2026; with the arm
+    // `directories == 0` back in front of the wait, this says "not
+    // written").
+    assert_eq!(unheard(&old, before, after, pending(0, 0), false), Unheard::LookAgain);
+    assert_eq!(unheard(&old, before, after, pending(0, 0), true), not_written);
     // One is left, and the script may still be within its time.
     assert_eq!(unheard(&old, before, after, pending(1, 0), false), Unheard::LookAgain);
     assert_eq!(unheard(&old, before, after, pending(1, 1), false), Unheard::LookAgain);
@@ -686,19 +692,31 @@ fn what_a_write_left_beside_the_file_is_counted() {
         committing: 0,
     };
     assert_eq!(asked(), Some(none));
-    let left = |name: &str, marker: bool| {
+    // A script that is at its last step: the marker holds its number, and
+    // it runs (here: this test). One that was killed there left a marker
+    // with the number of a process that is gone (finding HT-L4).
+    let running = std::process::id().to_string();
+    let mut ended = std::process::Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .unwrap();
+    let gone = ended.id().to_string();
+    ended.wait().unwrap();
+    let left = |name: &str, marker: Option<&str>| {
         let directory = claude.join(name);
         std::fs::create_dir(&directory).unwrap();
-        if marker {
-            std::fs::write(directory.join("commit"), "").unwrap();
+        if let Some(process) = marker {
+            std::fs::write(directory.join("commit"), format!("{process}\n")).unwrap();
         }
         directory
     };
-    left(".settings.json.mimir-aaaaaaaaaa", true);
-    left(".settings.json.mimir-bbbbbbbbbb", false);
+    left(".settings.json.mimir-aaaaaaaaaa", Some(&running));
+    left(".settings.json.mimir-bbbbbbbbbb", None);
+    left(".settings.json.mimir-eeeeeeeeee", Some(&gone));
+    left(".settings.json.mimir-ffffffffff", Some("1; touch pwned"));
     // One of another file, and one that is older than a day: not counted.
-    left(".other.json.mimir-cccccccccc", true);
-    let old = left(".settings.json.mimir-dddddddddd", true);
+    left(".other.json.mimir-cccccccccc", Some(&running));
+    let old = left(".settings.json.mimir-dddddddddd", Some(&running));
     let days_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
     std::fs::File::open(&old)
         .unwrap()
@@ -707,10 +725,25 @@ fn what_a_write_left_beside_the_file_is_counted() {
     assert_eq!(
         asked(),
         Some(Pending {
-            directories: 2,
+            directories: 4,
             committing: 1,
         })
     );
+    assert!(!home.join("pwned").exists() && !claude.join("pwned").exists());
+    // A host that cannot say is never "nothing pending" (finding HT-M5):
+    // without `find` the answer is no answer.
+    let blind = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("find() {{ return 1; }}; {WRITE_PENDING}"))
+        .arg("mimir")
+        .args([".claude", "settings.json"])
+        .env("HOME", home)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(blind.stdout, b"pending ? ?\n");
+    assert_eq!(parse_pending(&blind.stdout), None);
     // What a host says is read strictly.
     assert_eq!(
         parse_pending(b"pending 2 1\n"),
@@ -730,4 +763,58 @@ fn what_a_write_left_beside_the_file_is_counted() {
     ] {
         assert_eq!(parse_pending(told), None);
     }
+}
+
+/// Finding HT-M3 of the review of 25 December 2026: on a host without
+/// `~/.claude` a setup and a removal left Mimir's own file behind as
+/// `settings.json.mimir-backup`, and the plan said nothing of Mimir's is
+/// left. Guards `case $5 in keep) ;;` of [`WRITE_SETTINGS`]: with the old
+/// `[ "$5" = keep ] && [ -f "$b" ]` the directory holds the backup after
+/// the last step.
+#[test]
+fn a_file_with_mimirs_entries_never_becomes_the_backup() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let made = b"{\"hooks\":{}}";
+    // The setup on a host that had no file: no backup.
+    assert_eq!(write_settings_as(home, None, made, None, "replace"), 0);
+    assert_eq!(names_in_claude(home), ["settings.json"]);
+    // A second setup over Mimir's own file: still none.
+    let again = b"{\"hooks\":{\"Stop\":[]}}";
+    assert_eq!(write_settings_as(home, Some(made), again, None, "keep"), 0);
+    assert_eq!(names_in_claude(home), ["settings.json"]);
+    // The removal (`delete`): the directory is empty.
+    let code = run_delete(home, again, "keep");
+    assert_eq!(code, 0);
+    assert!(names_in_claude(home).is_empty());
+    // A file of the user's from before Mimir is kept as ever, and stays
+    // through a write under `keep`.
+    assert_eq!(write_settings_as(home, None, b"{}", None, "replace"), 0);
+    assert_eq!(write_settings_as(home, Some(b"{}"), made, None, "replace"), 0);
+    assert_eq!(write_settings_as(home, Some(made), again, None, "keep"), 0);
+    assert_eq!(
+        std::fs::read(home.join(".claude/settings.json.mimir-backup")).unwrap(),
+        b"{}"
+    );
+}
+
+/// Runs [`WRITE_SETTINGS`] to take the file away (`delete`).
+fn run_delete(home: &Path, old: &[u8], backup: &str) -> i32 {
+    use std::io::Write;
+    let mut child = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(WRITE_SETTINGS)
+        .arg("mimir")
+        .args([".claude", "settings.json"])
+        .arg(old.len().to_string())
+        .arg("delete")
+        .arg(backup)
+        .env("HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(old);
+    child.wait().unwrap().code().unwrap()
 }
