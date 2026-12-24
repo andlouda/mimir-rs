@@ -344,6 +344,15 @@ pub trait Connection {
     fn cutter(&self) -> Option<Cutter> {
         None
     }
+
+    /// Whether the other end still holds the connection, as far as can be
+    /// told without sending anything. Mimir closes a connection that has
+    /// been silent when another client needs its place
+    /// (`crate::access_server`, `seats`); the next call then goes over a
+    /// new one. The default cannot tell and says yes.
+    fn is_open(&mut self) -> bool {
+        true
+    }
 }
 
 /// The connection over Mimir's control socket: one line of JSON each way.
@@ -392,6 +401,23 @@ impl SocketConnection {
 }
 
 impl Connection for SocketConnection {
+    /// Looks whether Mimir has closed the socket, without waiting and
+    /// without taking anything off it: the end of the stream is there, or
+    /// it is not. Bytes that came unasked stay for the next `send`, which
+    /// finds them out of step.
+    fn is_open(&mut self) -> bool {
+        use std::io::BufRead as _;
+        if self.reader.get_ref().set_nonblocking(true).is_err() {
+            return true;
+        }
+        let open = match self.reader.fill_buf() {
+            Ok(waiting) => !waiting.is_empty(),
+            Err(error) => error.kind() == io::ErrorKind::WouldBlock,
+        };
+        // The reader and the writer are one socket: both block again.
+        open && self.reader.get_ref().set_nonblocking(false).is_ok()
+    }
+
     /// Shuts the socket down both ways: Mimir sees the client go and drops
     /// the call, and the read that waits for its answer ends.
     fn cutter(&self) -> Option<Cutter> {
@@ -1121,6 +1147,16 @@ where
             tool: tool.clone(),
         };
         let requests = Arc::clone(&self.requests);
+        // A connection Mimir closed while no call was under way (it gave
+        // its place to another client) is opened anew: nothing was sent on
+        // it that could have been carried out.
+        if self
+            .link
+            .as_mut()
+            .is_some_and(|open| !open.connection.is_open())
+        {
+            self.link = None;
+        }
         let open = self.open()?;
         requests.waits(open.connection.cutter());
         let sent = open.connection.send(&message);

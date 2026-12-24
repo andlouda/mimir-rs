@@ -1273,6 +1273,112 @@ async fn a_client_beyond_the_limit_is_told_and_turned_away() {
     assert_eq!(setup.gate.calls(), [1, 1]);
 }
 
+/// Finding L5 of the audit of 24 December 2026: a silent client kept its
+/// place for ever, and four of them kept everybody else out. Fails if
+/// `accept` no longer asks `Seats::ask_the_most_silent_to_leave` when no
+/// place is free.
+#[tokio::test]
+async fn the_client_silent_longest_gives_its_place_when_all_are_taken() {
+    let setup = serve_with(Limits {
+        connections: 2,
+        yield_after: Duration::from_millis(400),
+        ..Limits::default()
+    });
+    let mut first = Client::admitted(&setup.path).await;
+    let mut second = Client::admitted(&setup.path).await;
+
+    // Nobody has been silent long enough: turned away as ever.
+    let mut early = Client::connect(&setup.path).await;
+    assert_refused(&early.answer().await, None, "busy");
+    assert!(early.is_closed().await);
+
+    // The second one calls and is silent again from then; the first one
+    // has said nothing since its hello.
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(second.ask(&call(1, LIST)).await, done(1));
+
+    let mut third = Client::admitted(&setup.path).await;
+
+    // The first one went without a word; the other two are served.
+    assert!(first.is_closed().await);
+    assert_eq!(third.ask(&call(1, LIST)).await, done(1));
+    assert_eq!(second.ask(&call(2, LIST)).await, done(2));
+}
+
+/// A client inside a call never gives way, however long the call takes.
+#[tokio::test]
+async fn a_client_inside_a_call_keeps_its_place() {
+    let mut setup = serve_with(Limits {
+        connections: 1,
+        yield_after: Duration::from_millis(100),
+        ..Limits::default()
+    });
+    let release = setup.gate.hold();
+    let mut busy = Client::admitted(&setup.path).await;
+    busy.send_line(&call(1, ENTER)).await;
+    assert_eq!(next_held(&mut setup.held).await, Held::Waiting(1));
+    sleep(Duration::from_millis(300)).await;
+
+    let mut late = Client::connect(&setup.path).await;
+    assert_refused(&late.answer().await, None, "busy");
+
+    release
+        .send(ServerMessage::Done {
+            id: 1,
+            changed: None,
+        })
+        .unwrap();
+    assert_eq!(busy.answer().await, done(1));
+}
+
+/// `mimir mcp` finds that Mimir closed its connection before it sends the
+/// next call, and opens a new one: giving way costs an agent no call.
+/// Fails if `SocketConnection::is_open` says yes for a closed socket.
+#[tokio::test]
+async fn the_adapter_sees_that_its_connection_was_closed_before_it_sends() {
+    let setup = serve_with(Limits {
+        connections: 1,
+        yield_after: Duration::from_millis(100),
+        ..Limits::default()
+    });
+    let path = setup.path.clone();
+    let mut silent = tokio::task::spawn_blocking(move || {
+        let mut connection = SocketConnection::connect(&path).expect("connected");
+        let hello = ClientMessage::Hello {
+            protocol: PROTOCOL,
+            role: "mcp".to_owned(),
+            name: "claude-code".to_owned(),
+        };
+        connection.send(&hello).expect("welcome");
+        connection
+    })
+    .await
+    .unwrap();
+    assert!(silent.is_open());
+    // Open still means usable: the socket blocks again afterwards.
+    let (answered, mut silent) = tokio::task::spawn_blocking(move || {
+        let list = ClientMessage::Call {
+            id: 1,
+            tool: Tool::ListPanes {},
+        };
+        let answered = silent.send(&list).is_ok();
+        (answered, silent)
+    })
+    .await
+    .unwrap();
+    assert!(answered);
+
+    sleep(Duration::from_millis(200)).await;
+    let mut newcomer = Client::admitted(&setup.path).await;
+
+    // The silent one gave its place, and can tell without sending.
+    let open = tokio::task::spawn_blocking(move || silent.is_open())
+        .await
+        .unwrap();
+    assert!(!open);
+    assert_eq!(newcomer.ask(&call(1, LIST)).await, done(1));
+}
+
 #[tokio::test]
 async fn a_client_that_is_silent_for_too_long_is_disconnected() {
     let mut setup = serve_with(Limits {

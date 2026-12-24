@@ -114,6 +114,8 @@ use tokio::time::timeout;
 
 use crate::access::{ClientInfo, Service};
 
+mod seats;
+
 #[derive(Debug, thiserror::Error)]
 pub enum AccessError {
     #[error("the path of the socket is not absolute: {0}")]
@@ -136,6 +138,12 @@ pub enum AccessError {
 const WRITE_PATIENCE: Duration = Duration::from_secs(10);
 /// How long accepting rests after it failed.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+/// How long an admitted client has to have been silent before it gives its
+/// place to a new one when every place is taken.
+pub const YIELD_AFTER: Duration = Duration::from_secs(60);
+/// How long a new client waits for the place a silent one was asked to
+/// give, before it is turned away after all.
+const YIELD_PATIENCE: Duration = Duration::from_secs(2);
 /// How often a client that has sent further lines while its call waits is
 /// asked again whether it is still there.
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
@@ -174,6 +182,10 @@ pub struct Limits {
     /// welcome or after an answer. The time a call takes does not count.
     /// `Duration::MAX` is no limit.
     pub idle_patience: Duration,
+    /// How long an admitted client has to have been silent before it gives
+    /// its place to a new one when every place is taken (`seats`). A
+    /// client inside a call never gives way.
+    pub yield_after: Duration,
     /// Where `Connected::since` comes from. `None` is the clock of the
     /// system; tests give their own.
     pub clock: Option<Clock>,
@@ -181,13 +193,16 @@ pub struct Limits {
 
 impl Default for Limits {
     /// Four clients, five seconds for the hello, no limit for a client that
-    /// is silent between its calls (the adapter of an agent stays connected
-    /// for as long as the agent runs), the clock of the system.
+    /// is silent between its calls while there is room (the adapter of an
+    /// agent stays connected for as long as the agent runs), a minute of
+    /// silence before a client gives its place when there is none, the
+    /// clock of the system.
     fn default() -> Self {
         Self {
             connections: 4,
             hello_patience: Duration::from_secs(5),
             idle_patience: Duration::MAX,
+            yield_after: YIELD_AFTER,
             clock: None,
         }
     }
@@ -200,6 +215,7 @@ impl std::fmt::Debug for Limits {
             .field("connections", &self.connections)
             .field("hello_patience", &self.hello_patience)
             .field("idle_patience", &self.idle_patience)
+            .field("yield_after", &self.yield_after)
             .field("clock", &self.clock.as_ref().map(|_| "given"))
             .finish()
     }
@@ -236,6 +252,8 @@ struct Shared {
     /// Counts the calls of `disconnect_all`. A connection ends when it
     /// changes.
     cut: watch::Sender<u64>,
+    /// The places of the admitted clients, for the one that gives way.
+    seats: seats::Seats,
 }
 
 impl Shared {
@@ -385,6 +403,7 @@ impl AccessServer {
             roll: Mutex::new(Roll::default()),
             clients: watch::Sender::new(Vec::new()),
             cut: watch::Sender::new(0),
+            seats: seats::Seats::default(),
         });
         let (stop, stopped) = watch::channel(false);
         let task = runtime.spawn(accept(listener, Arc::clone(&shared), stopped));
@@ -494,6 +513,23 @@ async fn accept(listener: UnixListener, shared: Arc<Shared>, mut stopped: watch:
                         let cut = shared.cut.subscribe();
                         connections.spawn(connection(stream, Arc::clone(&shared), cut, slot));
                     }
+                    // Every place is taken: the client that has been
+                    // silent longest gives its own, if it has been silent
+                    // long enough (`seats`).
+                    Err(_)
+                        if shared
+                            .seats
+                            .ask_the_most_silent_to_leave(shared.limits.yield_after) =>
+                    {
+                        let (free, shared) = (Arc::clone(&free), Arc::clone(&shared));
+                        let cut = shared.cut.subscribe();
+                        connections.spawn(async move {
+                            match timeout(YIELD_PATIENCE, free.acquire_owned()).await {
+                                Ok(Ok(slot)) => connection(stream, shared, cut, slot).await,
+                                _ => turn_away(stream),
+                            }
+                        });
+                    }
                     Err(_) => turn_away(stream),
                 }
             }
@@ -539,10 +575,20 @@ async fn serve(stream: UnixStream, shared: &Shared) {
     let Some(listed) = greet(&mut stream, shared).await else {
         return;
     };
+    // Its place among the connections, which it gives to a new client if
+    // it is the one that has been silent longest when all are taken.
+    let seat = shared.seats.take(listed.connection);
     // The id of the call before, which the next one has to exceed.
     let mut last: Option<u64> = None;
     loop {
-        let next = timeout(shared.limits.idle_patience, next_message(&mut stream)).await;
+        seat.silent();
+        let next = tokio::select! {
+            next = timeout(shared.limits.idle_patience, next_message(&mut stream)) => next,
+            // Closed without a word, as for a client silent for too long:
+            // no call of it is under way.
+            () = seat.asked_to_leave() => return,
+        };
+        seat.heard();
         let (id, tool) = match next {
             Ok(Incoming::Message(ClientMessage::Call { id, tool })) => (id, tool),
             Ok(Incoming::Message(ClientMessage::Hello { .. })) => {

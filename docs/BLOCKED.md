@@ -2837,3 +2837,11 @@ Entscheidungen beim Bau:
 3. **Der Kern allein kann es nicht wissen** (eine Weiterleitung endet mit ihrer Verbindung, der Nutzer kann dieselbe Nummer neu belegen): Er fragt das Fenster (`Executor::forward_of_a_client`, `Ask::ForwardOfAClient`). Sauberer wäre, wenn der Kern der Weiterleitungen (`core.rs`) selbst wüsste, wer sie geöffnet hat; das hieße `Request::AddForward` zu ändern und ist nicht Teil dieses Befunds.
 
 Geänderte bestehende Tests, mit Grund: `tests/access.rs`, `ending_a_forward_and_listing_them_ask_nobody` heißt jetzt `listing_forwards_asks_nobody_and_ending_one_that_is_not_the_clients_own_asks` und erwartet die Frage (die alte Erwartung war der Befund); `the_user_is_asked_for_every_call_of_level_four_for_an_address_and_for_no_other` zählt sie mit. `tests/kept_places.rs`: der Stellvertreter für das Fenster beantwortet die neue Anfrage (mit "nein").
+
+### L5: Plätze der Verbindungen werden frei
+
+**Frage:** Eine feste Frist für stille Clients, oder Abgeben nur bei Bedarf? Entschieden: nur bei Bedarf (der am längsten stille gibt ab, wenn alle Plätze belegt sind und er mindestens eine Minute still war). Grund: Der Adapter eines Agenten bleibt verbunden, solange der Agent läuft, und ist oft minutenlang still; eine feste Frist hätte ihm jedes Mal genommen, was der Nutzer "für dieses Pane" erlaubt hat. So verliert er es nur, wenn wirklich ein anderer den Platz braucht. Nebenwirkung, gewollt: Mehr als vier Agenten können sich die vier Plätze jetzt teilen, statt dass der fünfte dauerhaft abgewiesen wird.
+
+Dazu gehört eine Änderung an `mimir mcp` (`SocketConnection::is_open`): Bisher schlug der erste Aufruf nach einem Schließen durch Mimir mit "connection lost" fehl (nicht wiederholt, weil er ausgeführt sein könnte). Vor dem Senden lässt sich aber sicher sagen, dass nichts unterwegs ist; dann wird neu verbunden.
+
+Grenze: siehe SPEC. Ungeprüft ohne Lauf: `BufReader::fill_buf` auf dem kurz nicht blockierenden Socket (Ende des Stroms als leerer Puffer, sonst `WouldBlock`); `UnixStream::peek` ist in std noch instabil, deshalb dieser Weg.
