@@ -20,7 +20,8 @@
 //! `canonicalize` until its three seconds were over: every call was a
 //! question, also one the first look denies, and one `getent` was left
 //! behind per call. Now the lookup runs beside the caller, who waits for
-//! it no longer than it is told; `getent` is ended at the same moment; and
+//! it no longer than it is told; `getent` is ended a little before that
+//! ([`GETENT_AHEAD`]), so that it is collected while the caller still waits; and
 //! what is not known by then is not known: the judge reads homes by their
 //! spelling, which is what it did before there was a lookup.
 
@@ -37,6 +38,17 @@ const GETENT: [&str; 2] = ["/usr/bin/getent", "/bin/getent"];
 const MOST_LINE_BYTES: u64 = 64 << 10;
 /// How long between two looks at whether `getent` has ended.
 const PAUSE: Duration = Duration::from_millis(5);
+/// How much earlier than the caller's deadline `getent` has to have ended
+/// (finding L16 of the third review of the judge, 24 December 2026). The
+/// lookup notices a deadline up to one [`PAUSE`] late; with one deadline for
+/// both, a caller that went on at once (a fast judge, no socket) ended the
+/// program in that time and left the `getent` that was to be collected.
+const GETENT_AHEAD: Duration = Duration::from_millis(20);
+
+/// By when `getent` has to have ended for a caller that waits until `until`.
+fn getent_until(until: Instant) -> Instant {
+    until.checked_sub(GETENT_AHEAD).unwrap_or(until)
+}
 
 /// The home in one line of the account database
 /// (`name:password:uid:gid:comment:home:shell`), if the line is that of
@@ -116,7 +128,8 @@ pub(crate) fn homes(patience: Duration, slower: Option<Duration>) -> Vec<String>
             std::thread::sleep(slower);
         }
         let uid = rustix::process::getuid().as_raw();
-        let Some(home) = home_in_file(uid).or_else(|| home_by_getent(uid, until)) else {
+        let Some(home) = home_in_file(uid).or_else(|| home_by_getent(uid, getent_until(until)))
+        else {
             return;
         };
         // First the home itself: resolving it may wait for a mount.
@@ -146,7 +159,19 @@ pub(crate) fn homes(patience: Duration, slower: Option<Duration>) -> Vec<String>
 
 #[cfg(test)]
 mod tests {
-    use super::home_in_line;
+    use super::{getent_until, home_in_line, GETENT_AHEAD, PAUSE};
+    use std::time::{Duration, Instant};
+
+    /// Finding L16. The production change this fails for: `getent_until`
+    /// giving the caller's own deadline again, or a head start no longer
+    /// than the lookup's own pause. It does not see whether `homes` asks
+    /// `getent_until`; no test starts a `getent` that hangs.
+    #[test]
+    fn getent_has_to_end_before_the_caller_stops_waiting() {
+        let until = Instant::now() + Duration::from_secs(1);
+        assert_eq!(until - getent_until(until), GETENT_AHEAD);
+        assert!(GETENT_AHEAD >= PAUSE * 2);
+    }
 
     /// The production change this fails for: taking the home from another
     /// field of the line, from the line of another user, or a home that is
