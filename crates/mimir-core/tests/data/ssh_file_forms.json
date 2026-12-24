@@ -297,7 +297,8 @@
   "undecided": [
     "echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}",
     "ls a@(@(@(@(@(@(@(@(@(x)))))))))",
-    "cat ~/.@(@(@(@(@(@(@(@(@(x)))))))))/config"
+    "cat ~/.@(@(@(@(@(@(@(@(@(x)))))))))/config",
+    "cd /srv/a && cd /srv/b && cd /srv/c && cd /srv/d && cd /srv/e && cd /srv/f && cd /srv/g && cd /srv/h && cd /srv/i && ls"
   ],
   "variables": [
     "cat ~/$a$b/x",
@@ -360,7 +361,10 @@
     "cat /dev/pt{s,x}/3",
     "cat /dev/input/event0",
     "bash -c 'tmux send-keys -t 2 ls Enter'",
-    "watch -n1 tmux capture-pane -p"
+    "watch -n1 tmux capture-pane -p",
+    "cd /dev && echo x > pts/3",
+    "cd /proc/1234 && cat environ",
+    "(cd /proc/1234; cat fd/0)"
   ],
   "not_other_terminal": [
     "ls /dev",
@@ -567,7 +571,28 @@
       "cwd": "/etc",
       "command": "ls",
       "decision": "none"
-    }
+    },
+    {"cwd": "/home/dev/.local/share", "command": "cat $PWD/mimir-rs/approval_rule/x.json", "decision": "deny"},
+    {"cwd": "/home/dev/.local/share", "command": "cat ~+/mimir-rs/x", "decision": "deny"},
+    {"cwd": "/home/dev/.local/share", "command": "cat \"${PWD}\"/mimir-rs/x", "decision": "deny"},
+    {"cwd": "/home/dev/.local/share", "command": "cat $(pwd)/mimir-rs/x", "decision": "deny"},
+    {"cwd": "/home/dev/.local/share", "command": "ls ./mimir-rs-dev", "decision": "deny"},
+    {"cwd": "/home/dev/project", "command": "cd ~/.local/share && cat */ssh_profile/*.json", "decision": "ask", "rule": "own_directory"},
+    {"cwd": "/home/dev/project", "command": "cd ~/.config && rg host", "decision": "ask", "rule": "own_directory"},
+    {"cwd": "/home/dev/project", "command": "(cd ~/.local/share; grep -r host .)", "decision": "ask", "rule": "own_directory"},
+    {"cwd": "/home/dev/project", "command": "cd ~/.local/share && tar xf /tmp/x.tar", "decision": "ask", "rule": "own_directory"},
+    {"cwd": "/home/dev/project", "command": "cd ~/.local && cat share/*/x", "decision": "ask", "rule": "own_directory"},
+    {"cwd": "/home/dev", "command": "cd .local/share && ls */x.json", "decision": "ask", "rule": "own_directory"},
+    {"cwd": "/home/dev/project", "command": "pushd ~/.config; ls *", "decision": "ask", "rule": "own_directory"},
+    {"cwd": "/home/dev/project", "command": "tar -C ~/.local/share -cf /tmp/x.tar */ssh_profile", "decision": "ask", "rule": "own_directory"},
+    {"cwd": "/home/dev/project", "command": "cd ~/.local/share && cat mimir-rs/ssh_profile/x.json", "decision": "ask", "rule": "own_directory"},
+    {"cwd": "/builds/1234", "command": "ls mimir-rs/crates", "decision": "none"},
+    {"cwd": "/srv/app/config", "command": "cd mimir-rs", "decision": "none"},
+    {"cwd": "/srv/app/etc", "command": "cat ssh/README.md", "decision": "none"},
+    {"cwd": "/home/dev/project", "command": "cd src && ls *", "decision": "none"},
+    {"cwd": "/home/dev/project", "command": "cd ~/.config/git && cat config", "decision": "none"},
+    {"cwd": "/home/dev/project", "command": "make -C build all", "decision": "none"},
+    {"cwd": "/home/dev/project", "command": "git -C ../other status", "decision": "none"}
   ],
   "tools_from_directory": [
     {

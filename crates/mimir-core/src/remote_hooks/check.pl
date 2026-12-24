@@ -361,10 +361,44 @@ sub dp_ {
     }
     return 0;
 }
+sub rp_ {
+    my ($t) = @_;
+    if ($t =~ m{\A(?:\x24PWD|\x24\x7bPWD\x7d|~\+)(?:/+|\z)}) {
+        my $r = substr($t, $+[0]);
+        return length($r) ? $r : q{.};
+    }
+    return rv_($t) ? $t : undef;
+}
+sub ob_ {
+    my ($C) = @_;
+    for my $i (0 .. $#$C) {
+        for my $y (nc_($C->[$i])) { return 1 if index($y, $O . q{-}) == 0 and $y =~ /-record\z/; }
+        next if $i == $#$C;
+        my @Z = nc_($C->[$i + 1]);
+        $#Z = 1 if @Z > 2;
+        my ($u, $h) = (cu_($C, $i), hm_($C, $i));
+        for my $y (@Z) {
+            return 1 if $u and dn_($y, $O);
+            return 1 if $h and $y =~ /\A\./ and dn_($y, q{.} . $O);
+        }
+    }
+    return 0;
+}
+sub es_ {
+    my ($C) = @_;
+    return 0 unless @$C > 2 and $C->[0] eq q{} and im_(q{etc}, $C->[1]);
+    my @Z = nc_($C->[2]);
+    $#Z = 1 if @Z > 2;
+    for my $y (@Z) {
+        my $q = gp_($y);
+        return 1 if $y eq q{ssh} or ($q and nm_($q, q{ssh}, 0) >= 2);
+    }
+    return 0;
+}
 sub jw_ {
     my ($d, $t) = @_;
     my @C = cc_($d . q{/} . $t);
-    return q{deny} if $t ne q{ssh} and wd_(join(q{/}, @C), 1) == 2;
+    return q{deny} if ob_(\@C) or ($t ne q{ssh} and es_(\@C));
     return ow_(\@C) ? q{own_directory} : undef;
 }
 sub mg_ {
@@ -391,36 +425,89 @@ sub rq_ {
     return ($r and $p =~ /\A(?:grep|egrep|fgrep|zgrep|scp|diff|rm)\z/) ? 1 : 0;
 }
 sub ud_ {
-    my ($x) = @_;
+    my ($x, $D) = @_;
     my @p = split /=/, $x, -1;
     for my $v ($x, $p[-1] // q{}) {
         my $e = br_(eg_($v));
         next unless $e;
         for my $t (@$e) {
             return 1 if ui_($t);
-            return 1 if defined $J and rv_($t) and ui_($J . q{/} . $t);
+            my $r = rp_($t);
+            next unless defined $r;
+            for my $b (@$D) { return 1 if ui_($b . q{/} . $r); }
         }
     }
     return 0;
 }
 sub rc_ {
-    my ($s) = @_;
-    my $k = (defined $J and ui_($J)) ? 1 : 0;
-    for my $u (split /[;|&<>()`\n\r]+/, $s) {
-        my %f;
-        my $d = 0;
-        for my $x (reverse split q{ }, $u) {
-            if ($x =~ /\A[^-]/) {
-                my @p = split m{/}, $x, -1;
-                return 1 if rq_($p[-1] // q{}, \%f) and ($k or $d);
-            }
-            if ($x =~ /\A-[^-]/) { $f{$_} = 1 for split //, substr($x, 1); }
-            elsif ($x eq q{--dereference-recursive}) { $f{q{--recursive}} = 1; }
-            elsif ($x =~ /\A--/) { $f{$x} = 1; }
-            $d ||= ud_($x);
+    my ($w, $D) = @_;
+    my $k = 0;
+    for my $b (@$D) { $k = 1 if ui_($b); }
+    my %f;
+    my $d = 0;
+    for my $x (reverse @$w) {
+        if ($x =~ /\A[^-]/) {
+            my @p = split m{/}, $x, -1;
+            return 1 if rq_($p[-1] // q{}, \%f) and ($k or $d);
         }
+        if ($x =~ /\A-[^-]/) { $f{$_} = 1 for split //, substr($x, 1); }
+        elsif ($x eq q{--dereference-recursive}) { $f{q{--recursive}} = 1; }
+        elsif ($x =~ /\A--/) { $f{$x} = 1; }
+        $d ||= ud_($x, $D);
     }
     return 0;
+}
+my %DO = map { $_ => 1 } qw(--directory --chdir --cd --cwd --work-tree);
+sub dr_ {
+    my ($s) = @_;
+    $s =~ s/\x24\(pwd\)|`pwd`/\x24PWD/g;
+    my @B = defined $J ? ([$J, 1]) : ();
+    my ($g, $v);
+    my $en = sub {
+        my ($n) = @_;
+        my $e = br_(eg_($n));
+        unless ($e) { $v = 1; return; }
+        for my $p (@$e) {
+            my $r = rp_($p);
+            for my $d (defined $r ? (map { $_->[0] . q{/} . $r } @B) : ($p)) {
+                next if grep { $_->[0] eq $d } @B;
+                if (@B >= 8) { $v = 1; return; }
+                push @B, [$d, 0];
+            }
+        }
+        return;
+    };
+    for my $u (split /[;|&<>()`\n\r]+/, $s) {
+        my @w = split q{ }, $u;
+        $g = mg_($g, q{own_directory}) if rc_(\@w, [map { $_->[0] } @B]);
+        my ($c, $o) = (0, 0);
+        for my $x (@w) {
+            my @p = split /=/, $x, -1;
+            for my $q ($x, $p[-1] // q{}) {
+                my $r = rp_($q);
+                next unless defined $r;
+                my $e = br_(eg_($r));
+                next unless $e;
+                for my $t (@$e) {
+                    for my $b (@B) {
+                        my $j = jw_($b->[0], $t);
+                        next unless $j;
+                        return $j if $j eq q{deny} and $b->[1];
+                        $g = mg_($g, q{own_directory});
+                    }
+                }
+            }
+            if ($o) { $o = 0; $en->($x); }
+            elsif ($c and not $x =~ /\A-/) { $c = 0; $en->($x); }
+            elsif (bn_($x) =~ /\A(?:cd|pushd)\z/) { $c = 1; }
+            elsif ($x eq q{-C} or $DO{$x}) { $o = 1; }
+            elsif ($x =~ /\A-C(.+)\z/s) { $en->($1); }
+            elsif ($x =~ /\A([^=]*)=(.*)\z/s and $DO{$1}) { $en->($2); }
+        }
+        $en->(q{~}) if $c;
+    }
+    return $g if defined $g;
+    return $v ? q{undecided} : undef;
 }
 sub fr_ {
     my ($t) = @_;
@@ -577,7 +664,11 @@ sub vd_ {
         return q{deny} if si_(@w);
         $g ||= q{own_directory} if rl_(@w);
         $g ||= q{undecided} if g4_($q);
-        $g ||= q{own_directory} if $h and rc_($q);
+        if ($h) {
+            my $k = dr_($q);
+            return $k if ($k // q{}) eq q{deny};
+            $g ||= $k;
+        }
         for my $w (@w) {
             my $e = br_($w);
             unless ($e) {
@@ -590,14 +681,6 @@ sub vd_ {
                 return q{deny} if $n == 2 or wd_(join(q{/}, cc_($x))) == 2;
                 $g = q{hidden_glob} if $n;
                 $g ||= q{own_directory} if ow_([split m{/}, $x, -1]) or ow_([cc_($x)]);
-                next unless $h and defined $J;
-                my @p = split /=/, $x, -1;
-                for my $z ($x, $p[-1] // q{}) {
-                    next unless rv_($z);
-                    my $k = jw_($J, $z);
-                    return $k if ($k // q{}) eq q{deny};
-                    $g ||= $k;
-                }
             }
         }
     }

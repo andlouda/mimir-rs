@@ -261,13 +261,34 @@ def ow(C):
     return any(cu(C, i) and any(co(z) for z in nc(C[i + 1])[:2]) for i in range(len(C) - 1))
 def rv(t):
     return t[:1] not in ("", "/", "~", "$", "-") and "://" not in t
+def rp(t):
+    m = re.match(r"(?:\$PWD|\$\{PWD\}|~\+)(?:/+|\Z)", t)
+    if m:
+        return t[m.end():] or "."
+    return t if rv(t) else None
 def dp(d):
     C = cc(d)
     n = range(len(C) - 1)
     return ".ssh" in C or any(C[i] == "etc" and C[i + 1] == "ssh" for i in n) or any((cu(C, i) and (C[i + 1] + "-").startswith(O + "-")) or (hm(C, i) and (C[i + 1] + "-").startswith("." + O + "-")) for i in n)
+def ob(C):
+    for i, x in enumerate(C):
+        if any(y.startswith(O + "-") and y.endswith("-record") for y in nc(x)):
+            return True
+        if i + 1 < len(C):
+            Z = nc(C[i + 1])[:2]
+            if (cu(C, i) and any(dn(y, O) for y in Z)) or (hm(C, i) and any(y[:1] == "." and dn(y, "." + O) for y in Z)):
+                return True
+    return False
+def es(C):
+    if len(C) > 2 and C[0] == "" and im("etc", C[1]):
+        for y in nc(C[2])[:2]:
+            q = gp(y)
+            if y == "ssh" or (q and nm(q, "ssh") >= 2):
+                return True
+    return False
 def jw(d, t):
     C = cc(d + "/" + t)
-    if not t == "ssh" and wd("/".join(C), False) == 2:
+    if ob(C) or (not t == "ssh" and es(C)):
         return "deny"
     return "own_directory" if ow(C) else None
 def mg(a, b):
@@ -288,28 +309,79 @@ def rq(p, f):
     if p in ("ls", "dir", "vdir", "chmod", "chown", "chgrp"):
         return "R" in f or "--recursive" in f
     return r and p in ("grep", "egrep", "fgrep", "zgrep", "scp", "diff", "rm")
-def ud(x):
+def ud(x, D):
     for v in (x, x.split("=")[-1]):
         for t in br(eg(v)) or []:
-            if ui(t) or (J is not None and rv(t) and ui(J + "/" + t)):
+            if ui(t):
+                return True
+            r = rp(t)
+            if r is not None and any(ui(b + "/" + r) for b in D):
                 return True
     return False
-def rc(s):
-    k = J is not None and ui(J)
-    for u in re.split(r"[;|&<>()`\n\r]+", s):
-        f = set()
-        d = False
-        for x in reversed(u.split()):
-            if not x[:1] == "-" and rq(x.split("/")[-1], f) and (k or d):
-                return True
-            if re.match("-[^-]", x):
-                f.update(x[1:])
-            elif x == "--dereference-recursive":
-                f.add("--recursive")
-            elif x[:2] == "--":
-                f.add(x)
-            d = d or ud(x)
+def rc(w, D):
+    k = any(ui(b) for b in D)
+    f = set()
+    d = False
+    for x in reversed(w):
+        if not x[:1] == "-" and rq(x.split("/")[-1], f) and (k or d):
+            return True
+        if re.match("-[^-]", x):
+            f.update(x[1:])
+        elif x == "--dereference-recursive":
+            f.add("--recursive")
+        elif x[:2] == "--":
+            f.add(x)
+        d = d or ud(x, D)
     return False
+DO = ("--directory", "--chdir", "--cd", "--cwd", "--work-tree")
+def dr(s):
+    B = [(J, True)] if J is not None else []
+    v = []
+    g = None
+    def en(x):
+        e = br(eg(x))
+        if e is None:
+            v.append(1)
+            return
+        for p in e:
+            r = rp(p)
+            for d in [b + "/" + r for b, k in B] if r is not None else [p]:
+                if all(not b == d for b, k in B):
+                    if len(B) >= 8:
+                        v.append(1)
+                        return
+                    B.append((d, False))
+    for u in re.split(r"[;|&<>()`\n\r]+", s.replace("$(pwd)", "$PWD").replace("`pwd`", "$PWD")):
+        w = u.split()
+        if rc(w, [b for b, k in B]):
+            g = mg(g, "own_directory")
+        c = o = False
+        for x in w:
+            for q in (x, x.split("=")[-1]):
+                r = rp(q)
+                for t in (br(eg(r)) or []) if r is not None else []:
+                    for b, k in B:
+                        j = jw(b, t)
+                        if j == "deny" and k:
+                            return j
+                        g = mg(g, j and "own_directory")
+            if o:
+                o = False
+                en(x)
+            elif c and not x[:1] == "-":
+                c = False
+                en(x)
+            elif x.split("/")[-1] in ("cd", "pushd"):
+                c = True
+            elif x == "-C" or x in DO:
+                o = True
+            elif x[:2] == "-C":
+                en(x[2:])
+            elif "=" in x and x.split("=")[0] in DO:
+                en(x.split("=", 1)[1])
+        if c:
+            en("~")
+    return g or ("undecided" if v else None)
 def fr(t):
     g = None
     if J is not None:
@@ -466,8 +538,11 @@ def vd(v, h=False):
             g = g or "own_directory"
         if g4(s):
             g = g or "undecided"
-        if h and rc(s):
-            g = g or "own_directory"
+        if h:
+            k = dr(s)
+            if k == "deny":
+                return k
+            g = g or k
         for x in w:
             b = br(x)
             if b is None:
@@ -482,14 +557,6 @@ def vd(v, h=False):
                 g = "hidden_glob"
             if any(ow(z.split("/")) or ow(cc(z)) for z in b):
                 g = g or "own_directory"
-            if h and J is not None:
-                for z in b:
-                    for q in (z, z.split("=")[-1]):
-                        if rv(q):
-                            k = jw(J, q)
-                            if k == "deny":
-                                return k
-                            g = g or k
     return g
 Q = ("sudo", "doas", "pkexec", "run0", "env", "nice", "ionice", "nohup", "timeout", "command", "builtin", "exec", "time", "xargs", "watch", "stdbuf", "setsid", "flock", "chroot", "strace", "ltrace", "unbuffer", "systemd-run", "nsenter", "unshare", "busybox", "noglob", "nocorrect", "chrt", "taskset", "setpriv", "setarch", "script", "parallel", "fakeroot", "runuser", "dbus-run-session", "xvfb-run", "sg", "su", "eval", "ssh", "slogin", "autossh", "mosh")
 E = ("sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "tcsh")

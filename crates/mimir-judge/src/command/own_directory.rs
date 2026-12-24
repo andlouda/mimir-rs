@@ -25,11 +25,12 @@
 //! they must know the directory for what it is. The rule that refuses the
 //! name written out stays as generous as it was.
 
-use super::named::{stands_for, stands_for_a_number, stands_for_any};
+use super::named::{named_of, stands_for, stands_for_a_number, stands_for_any};
+use super::place::{self, Bases, Place};
 use super::reach::{self, plain_components};
 use super::{
     base_name, decode_escapes, expand_braces, extglob_as_braces, first_names, flatten,
-    is_short_cluster, lex, names_etc_ssh, names_own_directory, ranges_as_wildcards,
+    is_glob_of_own, is_host_directory, is_short_cluster, lex, names_in, ranges_as_wildcards,
     without_variables, Danger, Found, Glob, Pattern, Piece,
 };
 use crate::names;
@@ -181,7 +182,7 @@ struct Behind {
 
 impl Behind {
     /// Takes one more word in.
-    fn take(&mut self, word: &str, directory: Option<&str>) {
+    fn take(&mut self, word: &str, bases: &Bases) {
         if is_short_cluster(word) {
             self.lower_r |= word[1..].contains('r');
             self.upper_r |= word[1..].contains('R');
@@ -192,7 +193,7 @@ impl Behind {
             "--archive" => self.archive = true,
             _ => {}
         }
-        self.user_directory |= names_user_directory_itself(word, directory);
+        self.user_directory |= names_user_directory_itself(word, bases);
     }
 }
 
@@ -217,28 +218,24 @@ pub(super) fn written_out(word: &str) -> Option<Vec<String>> {
     expand_braces(&ranges_as_wildcards(&extglob_as_braces(word)))
 }
 
-/// Whether a word is a path that begins where the command runs: not at the
-/// root, not in a home, not behind a variable, and no option.
-fn is_relative(word: &str) -> bool {
-    !word.is_empty() && !word.starts_with(['/', '~', '$', '-']) && !word.contains("://")
-}
-
 /// The word itself and what stands behind its last `=` (`--directory=x`).
 fn with_value(word: &str) -> [&str; 2] {
     [word, word.rsplit('=').next().unwrap_or(word)]
 }
 
 /// Whether a word names a directory of the user's data itself: as it
-/// stands, behind its `=`, with braces written out, and, where the working
-/// directory is known, read from there if it is relative.
-fn names_user_directory_itself(word: &str, directory: Option<&str>) -> bool {
+/// stands, behind its `=`, with braces written out, and read from every
+/// directory the command can run in if it is relative
+/// ([`place::relative_of`]).
+fn names_user_directory_itself(word: &str, bases: &Bases) -> bool {
     with_value(word).into_iter().any(|path| {
         written_out(path).is_some_and(|written| {
             written.iter().any(|path| {
                 is_user_directory_itself(path)
-                    || directory.is_some_and(|directory| {
-                        is_relative(path)
-                            && is_user_directory_itself(&format!("{directory}/{path}"))
+                    || place::relative_of(path).is_some_and(|relative| {
+                        bases
+                            .joined(relative)
+                            .any(|joined| is_user_directory_itself(&joined))
                     })
             })
         })
@@ -247,14 +244,16 @@ fn names_user_directory_itself(word: &str, directory: Option<&str>) -> bool {
 
 /// Whether, among the words of one command, a program that walks or
 /// unpacks a tree ([`recurses`]) is given a directory of the user's data
-/// itself, or runs in one (`directory`: where the call runs, if that is
-/// known). Read from the words alone: every word is tried as the program,
-/// with the words behind it as its options and arguments, so that wrappers
-/// need not be followed. One pass from the end, so that a long command
-/// costs no more than its length. The scripts of the checking hook on a
-/// host read it the same way (`rc`).
-pub(super) fn recurses_into_user_directory(words: &[String], directory: Option<&str>) -> bool {
-    let runs_in_one = directory.is_some_and(is_user_directory_itself);
+/// itself, or runs in one (`bases`: every directory the command can run
+/// in, [`place`]). Read from the words alone: every word is tried as the
+/// program, with the words behind it as its options and arguments, so that
+/// wrappers need not be followed. One pass from the end, so that a long
+/// command costs no more than its length. The scripts of the checking hook
+/// on a host read it the same way (`rc`).
+fn recurses_into_user_directory(words: &[String], bases: &Bases) -> bool {
+    let runs_in_one = bases
+        .each()
+        .any(|(directory, _)| is_user_directory_itself(directory));
     let mut behind = Behind::default();
     for word in words.iter().rev() {
         if !word.starts_with('-')
@@ -263,7 +262,7 @@ pub(super) fn recurses_into_user_directory(words: &[String], directory: Option<&
         {
             return true;
         }
-        behind.take(word, directory);
+        behind.take(word, bases);
     }
     false
 }
@@ -323,6 +322,44 @@ pub(super) enum Below {
     Refused,
 }
 
+/// Whether the parts of a path that was joined from a directory and a
+/// relative word name one of Mimir's directories, read narrowly: directly
+/// below a directory that is known to be one of the user's data
+/// ([`is_user_directory_at`]), the directory of a host directly in a home,
+/// or a record by its name. The rule for a path written in one piece
+/// ([`names_own_directory`]) takes any `share`, `config` or number for the
+/// directory above; joined to every directory a call runs in, that refused
+/// `ls mimir-rs/crates` from `/builds/1234` and from `/srv/app/config`
+/// (finding J20 of the review of 24 December 2026).
+fn names_own_below(components: &[&str]) -> bool {
+    components
+        .iter()
+        .flat_map(|component| names_in(component))
+        .any(names::is_a_record)
+        || (0..components.len().saturating_sub(1)).any(|at| {
+            let below = first_names(components[at + 1]);
+            (is_user_directory_at(components, at)
+                && below.into_iter().any(|name| {
+                    names::is_a_directory(name) || is_glob_of_own(name, names::DIRECTORY)
+                }))
+                || (is_home(components, Some(at)) && below.into_iter().any(is_host_directory))
+        })
+}
+
+/// Whether the parts of a joined path name `/etc/ssh`, at the root only:
+/// a directory `etc` of a project is not meant.
+fn names_etc_ssh_at_root(components: &[&str]) -> bool {
+    match components {
+        ["", etc, ssh, ..] => {
+            stands_for(etc, "etc")
+                && first_names(ssh).into_iter().any(|name| {
+                    named_of(name, "ssh").is_some_and(|named| name == "ssh" || named >= 2)
+                })
+        }
+        _ => false,
+    }
+}
+
 /// A relative path as it reads from this working directory: joined, it is
 /// the path, and is judged by where its parts come to stand (the names of
 /// keys in it are judged where the word is judged by itself). The one word
@@ -332,7 +369,7 @@ pub(super) enum Below {
 pub(super) fn below(directory: &str, relative: &str) -> Below {
     let joined = format!("{directory}/{relative}");
     let components = plain_components(&joined);
-    if names_own_directory(&components) || (relative != "ssh" && names_etc_ssh(&components)) {
+    if names_own_below(&components) || (relative != "ssh" && names_etc_ssh_at_root(&components)) {
         Below::Refused
     } else if wildcard_can_be_own(&components) {
         Below::Asks(Pattern::OwnDirectory)
@@ -343,15 +380,75 @@ pub(super) fn below(directory: &str, relative: &str) -> Below {
     }
 }
 
+/// One command of a reading, with the words that are no targets of a
+/// redirection first.
+type Command<'a> = (&'a [String], &'a [String]);
+/// The targets of a command of a reading that knows none.
+const NO_TARGETS: &[String] = &[];
+
+/// Judges the commands of one reading of a line, in their order, from
+/// every directory they can run in ([`Bases`]): the directory of the event
+/// first, and each one a command before changed to. A word read from the
+/// directory of the event is refused where it names a protected directory;
+/// read from a directory the command itself changed to it is asked about
+/// (the `cd` may have been in a subshell that ended, and a project may
+/// have a directory of the same name).
+fn judge_reading<'a>(
+    commands: impl Iterator<Item = Command<'a>>,
+    directory: Option<&str>,
+    found: &mut Found,
+) {
+    let mut bases = Bases::of(directory);
+    for (words, targets) in commands {
+        if recurses_into_user_directory(words, &bases) {
+            found.dangers.push(Danger::Pattern(Pattern::OwnDirectory));
+        }
+        for word in words.iter().chain(targets) {
+            for candidate in with_value(word) {
+                let Some(relative) = place::relative_of(candidate) else {
+                    continue;
+                };
+                let Some(written) = written_out(relative) else {
+                    continue;
+                };
+                for path in &written {
+                    for (base, certain) in bases.each() {
+                        match below(base, path) {
+                            Below::Refused if certain => found.refused = true,
+                            Below::Refused => {
+                                found.dangers.push(Danger::Pattern(Pattern::OwnDirectory));
+                            }
+                            Below::Asks(pattern) => found.dangers.push(Danger::Pattern(pattern)),
+                            Below::Nothing => {}
+                        }
+                    }
+                }
+            }
+            bases.read(word);
+        }
+        bases.end_of_command();
+    }
+    if bases.overflow {
+        // More directories than are kept: from the others nothing was
+        // read, and what was not read is never "nothing".
+        found.dangers.push(Danger::Pattern(Pattern::ManyBraces));
+    }
+}
+
 /// Judges a command for Mimir's directories reached without their name:
 /// a program that walks a tree and is given a directory of the user's data
-/// ([`recurses_into_user_directory`]), and, where the working directory of
-/// the call is known, the call from inside a protected directory (refused),
-/// from inside the terminals or processes of others (asked about), and
-/// every relative word of it read from there ([`below`]). In every reading:
-/// as it stands, with escapes decoded and without its variables, and in
-/// the words of the judge and of the scripts.
-pub(super) fn judge_readings(command: &str, directory: Option<&str>, found: &mut Found) {
+/// ([`recurses_into_user_directory`]), the call from inside a protected
+/// directory (refused), from inside the terminals or processes of others
+/// (asked about), and every relative word of it read from where the
+/// command runs ([`judge_reading`]). In every reading: as it stands, with
+/// escapes decoded and without its variables, and in the words of the
+/// judge and of the scripts. `command` and the directory of `place` are
+/// read with the home written as `~` ([`place::at_home`]).
+pub(super) fn judge_readings(command: &str, place: &Place, found: &mut Found) {
+    let directory = place
+        .directory
+        .map(|directory| place::at_home(directory, place.homes));
+    let directory = directory.as_deref();
     if let Some(directory) = directory {
         if directory_is_protected(directory) {
             found.refused = true;
@@ -361,10 +458,11 @@ pub(super) fn judge_readings(command: &str, directory: Option<&str>, found: &mut
             found.dangers.push(Danger::Pattern(Pattern::OtherTerminal));
         }
     }
-    let decoded = decode_escapes(command);
-    let bare = without_variables(command);
+    let command = place::with_pwd_as_variable(&place::at_home(command, place.homes));
+    let decoded = decode_escapes(&command);
+    let bare = without_variables(&command);
     let both = without_variables(&decoded);
-    let mut forms = vec![command];
+    let mut forms = vec![command.as_str()];
     for form in [decoded.as_str(), bare.as_str(), both.as_str()] {
         if !forms.contains(&form) {
             forms.push(form);
@@ -374,41 +472,24 @@ pub(super) fn judge_readings(command: &str, directory: Option<&str>, found: &mut
         let strict = lex(form);
         let flat = flatten(form);
         let plain = plain_commands(form);
-        let walks = strict
-            .segments
-            .iter()
-            .chain(flat.iter())
-            .map(|segment| &segment.words)
-            .chain(plain.iter())
-            .any(|words| recurses_into_user_directory(words, directory));
-        if walks {
-            found.dangers.push(Danger::Pattern(Pattern::OwnDirectory));
-        }
-        let Some(directory) = directory else {
-            continue;
-        };
-        let words = strict
-            .segments
-            .iter()
-            .chain(flat.iter())
-            .flat_map(|segment| segment.words.iter().chain(segment.targets.iter()))
-            .chain(plain.iter().flatten());
-        for word in words {
-            for candidate in with_value(word) {
-                if !is_relative(candidate) {
-                    continue;
-                }
-                let Some(written) = written_out(candidate) else {
-                    continue;
-                };
-                for path in &written {
-                    match below(directory, path) {
-                        Below::Refused => found.refused = true,
-                        Below::Asks(pattern) => found.dangers.push(Danger::Pattern(pattern)),
-                        Below::Nothing => {}
-                    }
-                }
-            }
-        }
+        judge_reading(
+            strict
+                .segments
+                .iter()
+                .map(|segment| (segment.words.as_slice(), segment.targets.as_slice())),
+            directory,
+            found,
+        );
+        judge_reading(
+            flat.iter()
+                .map(|segment| (segment.words.as_slice(), segment.targets.as_slice())),
+            directory,
+            found,
+        );
+        judge_reading(
+            plain.iter().map(|words| (words.as_slice(), NO_TARGETS)),
+            directory,
+            found,
+        );
     }
 }

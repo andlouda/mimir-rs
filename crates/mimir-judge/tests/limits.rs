@@ -61,6 +61,17 @@ fn at_and_over(limit: Limit) -> (String, String) {
             let line = |words: usize| format!("{}ls", "x ".repeat(words - 1));
             (line(bound), line(bound + 1))
         }
+        Limit::Directories => {
+            // Each `cd` names one more directory the command can run in.
+            let changes = |count: usize| {
+                let mut command: String = (0..count)
+                    .map(|number| format!("cd /srv/d{number} && "))
+                    .collect();
+                command.push_str("true");
+                command
+            };
+            (changes(bound), changes(bound + 1))
+        }
     }
 }
 

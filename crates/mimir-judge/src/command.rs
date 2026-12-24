@@ -47,7 +47,10 @@ mod dot_globs;
 mod hook_files;
 mod named;
 mod own_directory;
+mod place;
 mod reach;
+
+pub use place::Place;
 
 /// The most bytes a command of `run_command` may have.
 pub const MAX_COMMAND: usize = 4096;
@@ -320,6 +323,23 @@ pub fn judge(command: &str, own: &[Vec<String>]) -> Judgment {
 /// relative word is read from there (finding R3 of the seventh review).
 /// `directory` is an absolute path.
 pub fn judge_in(command: &str, own: &[Vec<String>], directory: Option<&str>) -> Judgment {
+    judge_at(
+        command,
+        own,
+        &Place {
+            directory,
+            homes: &[],
+        },
+    )
+}
+
+/// [`judge`] for a command of which it is known where it runs ([`Place`]):
+/// the working directory of its call, and the home of its user. A relative
+/// word is read from that directory and from every directory the command
+/// itself changes to (findings J2 and J3 of the review of 24 December
+/// 2026), and the home is known for what it is wherever it lies (finding
+/// J4).
+pub fn judge_at(command: &str, own: &[Vec<String>], place: &Place) -> Judgment {
     let mut found = Found::default();
     let strict = lex(command);
     let flat = flatten(command);
@@ -334,7 +354,7 @@ pub fn judge_in(command: &str, own: &[Vec<String>], directory: Option<&str>) -> 
     if names_own_directory_in_steps(command) {
         found.dangers.push(Danger::Pattern(Pattern::OwnDirectory));
     }
-    own_directory::judge_readings(command, directory, &mut found);
+    own_directory::judge_readings(command, place, &mut found);
     if built::builds_a_path(command) {
         found.dangers.push(Danger::Pattern(Pattern::VariableInPath));
     }

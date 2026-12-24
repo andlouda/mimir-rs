@@ -35,17 +35,21 @@ pub enum Limit {
     /// of a command. A line is as wide as the pane; this is more than any
     /// has.
     ShownStarts,
+    /// How many directories one command is read from: the one its call
+    /// runs in, and each it changes to itself (`cd x && …`, `tar -C x`).
+    Directories,
 }
 
 impl Limit {
     /// Every bound.
-    pub const ALL: [Limit; 6] = [
+    pub const ALL: [Limit; 7] = [
         Limit::Length,
         Limit::Depth,
         Limit::Steps,
         Limit::BraceWords,
         Limit::ExtglobDepth,
         Limit::ShownStarts,
+        Limit::Directories,
     ];
 
     /// The bound itself: the most that is still read.
@@ -57,6 +61,7 @@ impl Limit {
             Limit::BraceWords => 64,
             Limit::ExtglobDepth => 8,
             Limit::ShownStarts => 256,
+            Limit::Directories => 8,
         }
     }
 }
