@@ -924,6 +924,12 @@ async fn the_question_about_a_way_says_whether_it_led_there_the_last_time() {
         };
         assert_eq!(way.as_last_time(), Some(false), "{way:?}");
         assert_eq!(way.last.unwrap().host.host, profile.host);
+        // A note is written aside, after the question: one that should not
+        // come needs the time to come.
+        for _ in 0..25 {
+            assert!(!noted().contains("evil.example"), "{}", noted());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     // A note that does not read is not known, and asked is all the same.

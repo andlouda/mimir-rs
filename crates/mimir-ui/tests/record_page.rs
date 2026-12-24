@@ -398,7 +398,7 @@ fn every_word_of_the_page_is_there_in_both_languages() {
     // where there is none (changed with the owner's decision D3 of 22
     // December 2026, "Mit dem Vault verschlüsseln"), never output,
     // unproven from a host.
-    assert!(mimir_ui::text("record.place", "de").contains("Mit dem Vault verschlüsselt"));
+    assert!(mimir_ui::text("record.place", "de").contains("Mit dem Tresor verschlüsselt"));
     assert!(mimir_ui::text("record.place_plain", "de").contains("Unverschlüsselt"));
     assert!(mimir_ui::text("record.no_vault", "en").contains("unencrypted"));
     assert!(mimir_ui::text("record.what", "en").contains("Never the output"));

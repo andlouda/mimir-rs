@@ -479,25 +479,31 @@ async fn text_that_may_only_go_as_pasted_text_is_not_written_where_it_cannot_be_
 #[tokio::test]
 async fn pasted_text_is_no_proof_where_an_agent_runs_or_the_program_has_the_alternate_screen() {
     let setup = setup();
-    shell_waits(&setup, Some(false));
     takes_pasted_text(&setup, Some(true));
     user_answers(&setup, Verdict::Refuse);
 
-    // A full-screen program, and one of which nobody can tell.
-    for alternate in [Some(true), None] {
-        on_alternate_screen(&setup, alternate);
+    // Also where the shell is said to wait: without that the text is asked
+    // about anyway, and nothing here would depend on the screen or the
+    // agent.
+    for waits in [Some(false), Some(true)] {
+        shell_waits(&setup, waits);
+        // A full-screen program, and one of which nobody can tell.
+        for alternate in [Some(true), None] {
+            on_alternate_screen(&setup, alternate);
+            let before = asked(&setup);
+            let answer = call(&setup, text(1, "1")).await;
+            let case = format!("{waits:?} {alternate:?}");
+            assert_eq!(code_of(&answer), RefusalCode::NotConfirmed, "{case}");
+            assert_eq!(asked(&setup), before + 1, "{case}");
+        }
+        // An agent in the pane, on the main screen.
+        on_alternate_screen(&setup, Some(false));
+        setup.gate.set_agents(vec![agent_in(2)], BTreeSet::new());
         let before = asked(&setup);
-        let answer = call(&setup, text(1, "1")).await;
-        assert_eq!(code_of(&answer), RefusalCode::NotConfirmed, "{alternate:?}");
-        assert_eq!(asked(&setup), before + 1, "{alternate:?}");
+        let answer = call(&setup, text(2, "y")).await;
+        assert_eq!(code_of(&answer), RefusalCode::NotConfirmed, "{waits:?}");
+        assert_eq!(asked(&setup), before + 1, "{waits:?}");
     }
-    // An agent in the pane, on the main screen.
-    on_alternate_screen(&setup, Some(false));
-    setup.gate.set_agents(vec![agent_in(2)], BTreeSet::new());
-    let before = asked(&setup);
-    let answer = call(&setup, text(2, "y")).await;
-    assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
-    assert_eq!(asked(&setup), before + 1);
     // Once or no, and nothing went in, as a paste or otherwise.
     assert!(offers(&setup).iter().all(|offer| *offer == Offer::Once));
     assert!(pasted(&setup).is_empty() && carried(&setup).is_empty());
