@@ -882,14 +882,37 @@ sub nb_ {
     for my $n (@n) { return 0 unless ha_($n, @a); }
     return 1;
 }
+my %QV = map { $_ => 1 } qw(timeout flock chroot sg setarch);
 sub rs_ {
     my ($w) = @_;
-    for my $j (ps_($w)) {
-        my $p = bn_($w->[$j]);
-        return 1 if $p eq q{source} or $p eq q{.};
-        return 1 if $E{$p} and not wr_($p, @{$w}[$j + 1 .. $#$w]);
+    my $n = @$w;
+    my @R = (0) x ($n + 1);
+    my @P = ($n) x ($n + 1);
+    my @C = (0) x ($n + 1);
+    for my $i (reverse 0 .. $n - 1) {
+        my $x = $w->[$i];
+        $C[$i] = ($C[$i + 1] or $x =~ /\A-[A-Za-z0-9]*c/) ? 1 : 0;
+        $P[$i] = ($KW{$x} or $x =~ /\A[A-Za-z_][A-Za-z0-9_]*=/) ? $P[$i + 1] : $i;
+        my $k = $P[$i];
+        next if $k == $n;
+        my $p = bn_($w->[$k]);
+        if ($p eq q{source} or $p eq q{.} or ($E{$p} and not $C[$k + 1])) {
+            $R[$i] = 1;
+            next;
+        }
+        next unless $Q{$p} or $E{$p};
+        my ($v, $o) = ($QV{$p} ? 1 : 0, 0);
+        for my $j ($k + 1 .. $n - 1) {
+            my $y = $w->[$j];
+            if ($y =~ /\A-/) { $o = 1; }
+            elsif ($R[$j]) { $R[$i] = 1; last; }
+            elsif ($y =~ /\A[A-Za-z_][A-Za-z0-9_]*=/) { last; }
+            elsif ($o or $y =~ /\A[0-9]/) { $o = 0; }
+            elsif ($v) { $v--; }
+            else { last; }
+        }
     }
-    return 0;
+    return $R[0];
 }
 sub lb_ {
     my ($v) = @_;

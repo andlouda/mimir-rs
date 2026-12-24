@@ -632,3 +632,52 @@ fn the_scripts_know_the_home_of_their_user_and_send_it() {
         assert_eq!(decision, "ask", "{:?}", checker.kind);
     }
 }
+
+/// Finding J18 of the review of 24 December 2026, for the scripts: on a
+/// host that bars text piped into a shell, a shell among the arguments of
+/// a wrapped program is none (`git ls-files | xargs grep -l bash`).
+///
+/// The production change this fails for: a script that tries every word
+/// behind a wrapper as the program (it denied these everyday pipes), or
+/// one that no longer looks past the values of a wrapper.
+#[test]
+fn the_scripts_bar_a_pipe_into_a_shell_only_where_a_shell_is_the_program() {
+    let place = tempfile::tempdir().unwrap();
+    let gone = place.path().join("gone.sock");
+    let bar = vec![vec![mimir_judge::bar::PIPE.to_owned()]];
+    for checker in checkers() {
+        let command = remote_hooks::check_command_with(
+            &checker,
+            HostAgents::Autonomous,
+            NO_DIRECTORY,
+            Some(&bar[..]),
+        )
+        .expect("a command for the checker");
+        for (section, wanted) in [("pipe_to_shell", Some("deny")), ("not_pipe_to_shell", None)] {
+            for form in forms(section) {
+                let input = event("Bash", &json!({ "command": form }));
+                let mut hook = Command::new("/bin/sh");
+                hook.arg("-c")
+                    .arg(&command)
+                    .env("MIMIR_HOOK_SOCKET", &gone)
+                    .env("MIMIR_PANE_MARK", MARK)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                let mut child = hook.spawn().unwrap();
+                child.stdin.take().unwrap().write_all(&input).unwrap();
+                let output = child.wait_with_output().unwrap();
+                let said = told(&output);
+                assert_eq!(
+                    said.as_ref().map(|(decision, _)| decision.as_str()),
+                    wanted,
+                    "{:?} {form}",
+                    checker.kind
+                );
+                if let Some((_, reason)) = said {
+                    assert!(reason.contains("(rule bar)"), "{reason}");
+                }
+            }
+        }
+    }
+}

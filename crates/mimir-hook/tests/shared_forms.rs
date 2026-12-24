@@ -184,6 +184,10 @@ fn the_lists_of_the_seventh_review_hold_whatever_the_socket_says() {
     // Finding R5: what reaches another terminal.
     asked_by(&socket, &["other_terminal"], "other_terminal");
     not_asked_by(&socket, &["not_other_terminal"], "other_terminal");
+    // Finding J18 of the review of 24 December 2026: a shell among the
+    // arguments of a wrapped program is no shell that text is piped into.
+    asked_by(&socket, &["pipe_to_shell"], "pipe_to_shell");
+    not_asked_by(&socket, &["not_pipe_to_shell"], "pipe_to_shell");
     // Padding in front of a danger, beyond what is followed.
     let padded = format!("{}sudo rm -rf ~/work", ":;".repeat(4200));
     assert_eq!(said(&socket, &padded).expect("a decision").0, "ask");

@@ -1105,6 +1105,10 @@ struct Found<'a> {
     /// every other judgment.
     bar: &'a [Vec<String>],
     barred: bool,
+    /// The command that is being looked at comes from the reading that
+    /// drops every quote ([`flatten`]): its first word may be a word of
+    /// prose (finding J17 of the review of 24 December 2026).
+    flat: bool,
 }
 
 impl Found<'_> {
@@ -1498,6 +1502,9 @@ fn judge_segment(segment: &Segment, own: &[Vec<String>], depth: usize, found: &m
     if segment.piped && runs_shell(&segment.words) {
         found.dangers.push(Danger::Pattern(Pattern::PipeToShell));
     }
+    // For this command and what it wraps; a command nested in it says for
+    // itself how it was read.
+    let around = std::mem::replace(&mut found.flat, segment.flat);
     judge_words(&segment.words, own, depth, found);
     // Braces are written out into words of their own before a shell looks
     // for the program: `{rm,-rf,x}` is `rm -rf x`.
@@ -1511,24 +1518,24 @@ fn judge_segment(segment: &Segment, own: &[Vec<String>], depth: usize, found: &m
             judge_words(&written, own, depth, found);
         }
     }
+    found.flat = around;
 }
+
+/// Wrappers whose first plain word is a value of their own, and the
+/// program the next one: `timeout 5s cmd`, `flock file cmd`, `chroot dir
+/// cmd`, `sg group cmd`, `setarch arch cmd`.
+const WRAPPERS_WITH_A_VALUE: [&str; 5] = ["timeout", "flock", "chroot", "sg", "setarch"];
 
 /// Whether the program of these words (after keywords, assignments and
 /// wrappers) is a shell that reads its commands from its input, or
 /// `source`.
 fn runs_shell(words: &[String]) -> bool {
-    // Behind a wrapper the program is one of the next words that is no
-    // option, any of them (values of options stand in front of it). Tried
-    // word by word that cost more than any bound: each wrapper tried three
-    // words, and each of those three again. So the answer is worked out
-    // once for every place, from the end: one pass, and no bound to run
-    // over.
+    // The answer is worked out once for every place, from the end: one
+    // pass, and no bound to run over (tried word by word behind each
+    // wrapper, the work grew without end for wrappers in a row).
     let count = words.len();
     // The words from this place on, taken as a command, run a shell.
     let mut runs = vec![false; count + 1];
-    // Some word at this place or later that is no option begins such a
-    // command.
-    let mut behind = vec![false; count + 1];
     // Where the program of the words from this place on stands
     // ([`program_start`]).
     let mut program = vec![count; count + 1];
@@ -1555,16 +1562,57 @@ fn runs_shell(words: &[String]) -> bool {
         runs[at] = start < count && {
             let name = base_name(&words[start]);
             if WRAPPERS.contains(&name) {
-                behind[start + 1]
+                wraps_a_shell(words, start, name, &runs)
             } else {
                 let has_c = ends_in_c[start + 1]
                     || first_c[start + 1].is_some_and(|place| place + 1 < count);
                 (SHELLS.contains(&name) && !has_c) || name == "source" || name == "."
             }
         };
-        behind[at] = behind[at + 1] || (!word.starts_with('-') && runs[at]);
     }
     runs[0]
+}
+
+/// Whether the program a wrapper at this place runs is one that runs a
+/// shell (`runs`: the answer for every place behind it). The program is
+/// the first word behind the wrapper that is no option and no value: a
+/// word right behind an option may be that option's value (`sudo -u root
+/// bash`), and so may a number (`timeout 5 bash`, `nice 10 bash`) and the
+/// first plain word of [`WRAPPERS_WITH_A_VALUE`]; each of those is tried
+/// and passed over. Behind the program its own arguments begin, and a
+/// word among them that is the name of a shell is an argument: `git
+/// ls-files | xargs grep -l bash` and `… | sudo tee sh` pipe nothing into
+/// a shell (finding J18 of the review of 24 December 2026: any later word
+/// was tried).
+fn wraps_a_shell(words: &[String], wrapper: usize, name: &str, runs: &[bool]) -> bool {
+    let mut values = usize::from(WRAPPERS_WITH_A_VALUE.contains(&name));
+    let mut behind_option = false;
+    for place in wrapper + 1..words.len() {
+        let word = words[place].as_str();
+        if word.starts_with('-') {
+            behind_option = true;
+            continue;
+        }
+        // Assignments in front of a program are read with it.
+        if runs[place] {
+            return true;
+        }
+        if is_assignment(word) {
+            return false;
+        }
+        let may_be_a_value = std::mem::take(&mut behind_option)
+            || word.starts_with(|first: char| first.is_ascii_digit());
+        if may_be_a_value {
+            continue;
+        }
+        if values > 0 {
+            values -= 1;
+            continue;
+        }
+        // The program, and it runs no shell.
+        return false;
+    }
+    false
 }
 
 /// Whether some `ssh` (or one of its kin) among these commands is handed a
@@ -1634,7 +1682,7 @@ fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut 
     if AS_ANOTHER_USER.contains(&program) {
         found.dangers.push(Danger::Pattern(Pattern::Sudo));
     }
-    if reach::drives_a_terminal(program, arguments) {
+    if reach::drives_a_terminal(program, arguments, found.flat) {
         // Behind its name anything can follow, and what it does happens in
         // another terminal: never simple.
         found.dangers.push(Danger::Pattern(Pattern::OtherTerminal));

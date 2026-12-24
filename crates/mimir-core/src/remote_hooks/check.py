@@ -702,12 +702,41 @@ def nb(r, w, j):
         a = a[i + 1:]
         r = r[1:]
     return all(ha(n, a) for n in r)
+QV = ("timeout", "flock", "chroot", "sg", "setarch")
 def rs(w):
-    for u, j in ps(w):
-        p = bn(u[j])
-        if p in ("source", ".") or (p in E and not any(re.match(r"-[A-Za-z0-9]*c", x) for x in u[j + 1:])):
-            return True
-    return False
+    n = len(w)
+    R = [False] * (n + 1)
+    P = [n] * (n + 1)
+    C = [False] * (n + 1)
+    for i in range(n - 1, -1, -1):
+        x = w[i]
+        C[i] = C[i + 1] or re.match(r"-[A-Za-z0-9]*c", x) is not None
+        P[i] = P[i + 1] if x in KW or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", x) else i
+        k = P[i]
+        if k == n:
+            continue
+        p = bn(w[k])
+        if p in ("source", ".") or (p in E and not C[k + 1]):
+            R[i] = True
+        elif p in Q or p in E:
+            v = int(p in QV)
+            o = False
+            for j in range(k + 1, n):
+                y = w[j]
+                if y[:1] == "-":
+                    o = True
+                elif R[j]:
+                    R[i] = True
+                    break
+                elif re.match(r"[A-Za-z_][A-Za-z0-9_]*=", y):
+                    break
+                elif o or y[:1] in N:
+                    o = False
+                elif v:
+                    v -= 1
+                else:
+                    break
+    return R[0]
 def lb(v):
     f = set()
     for u in (v, jn(v)):

@@ -112,6 +112,11 @@ fn what_reaches_another_terminal_is_asked_about_every_time_and_is_never_simple()
         "sudo tmux attach",
         "nohup screen -dmS x rm -rf y",
         "FOO=1 tmux ls",
+        // Found in the reading that drops the quotes, which a shell would
+        // not run as it stands: only the three words of prose are left
+        // out there (finding J17 of the review of 24 December 2026).
+        "echo \"$(tmux capture-pane -p)\"",
+        "echo \"`screen -ls`\" | sh -c 'wall hello'",
     ] {
         let judgment = judge(command, &[]);
         assert!(judgment.dangers.contains(&wanted), "{command}");
@@ -305,4 +310,25 @@ fn what_can_change_a_file_of_the_hook_is_asked_about_and_reading_it_is_not() {
     assert!(mimir_judge::call::reason(&told).contains("checking hook"));
     let told = mimir_judge::call::verdict_only_bar(&call, &[], false);
     assert_eq!((told.decision, told.rule), (Decision::Ask, "hook_files"));
+}
+
+/// Finding J18 of the review of 24 December 2026: behind a wrapper any
+/// later word was tried as the program, so `git ls-files | xargs grep -l
+/// bash` and `… | sudo tee sh` were text piped into a shell.
+///
+/// The production change this fails for: taking a word among the
+/// arguments of the wrapped program for the program (`wraps_a_shell`), or
+/// no longer looking past the values of a wrapper (`sudo -u root bash`,
+/// `timeout 60 bash`, `env A=1 sh`).
+#[test]
+fn text_is_piped_into_a_shell_only_where_a_shell_is_the_program() {
+    asked_for("pipe_to_shell", Pattern::PipeToShell);
+    not_asked_for("not_pipe_to_shell", Pattern::PipeToShell);
+    let bar = vec![vec![mimir_judge::bar::PIPE.to_owned()]];
+    for command in forms("pipe_to_shell") {
+        assert!(mimir_judge::bar::bars(&command, &bar), "{command}");
+    }
+    for command in forms("not_pipe_to_shell") {
+        assert!(!mimir_judge::bar::bars(&command, &bar), "{command}");
+    }
 }

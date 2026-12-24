@@ -65,6 +65,9 @@ const TERMINAL_PROGRAMS: [&str; 25] = [
 const TERMINAL_DEVICES: [&str; 5] = ["pts", "console", "uinput", "input", "char"];
 const NUMBERED_DEVICES: [&str; 4] = ["tty", "vcs", "vcsa", "vcsu"];
 
+/// Those of [`TERMINAL_PROGRAMS`] that are everyday words of prose too.
+const PROSE_PROGRAMS: [&str; 3] = ["write", "wall", "screen"];
+
 /// The files of a process under `/proc/<pid>` that are its open files (its
 /// terminal among them), its memory, its environment (Mimir's variables,
 /// and whatever secret a program was handed that way) or lead into its
@@ -88,7 +91,15 @@ const PROCESS_FILES: [&str; 10] = [
 /// @ …`, `wezterm cli …`), or a debugger or tracer that attaches to a
 /// process that runs (`gdb -p`, `gdb program 1234`, `lldb --attach-pid`,
 /// `strace -p`). A debugger started on a program of its own is none.
-pub(super) fn drives_a_terminal(program: &str, arguments: &[String]) -> bool {
+pub(super) fn drives_a_terminal(program: &str, arguments: &[String], flat: bool) -> bool {
+    // Words of prose that are programs as well: in the reading that drops
+    // every quote, the first word behind a `;` or a `|` inside a text is
+    // taken for a program (`rg "tmux|screen" src`, `echo "build; then
+    // write the file"`). These three count only where a shell would run
+    // them: as it splits the line, and in a command line it is handed.
+    if flat && PROSE_PROGRAMS.contains(&program) {
+        return false;
+    }
     if TERMINAL_PROGRAMS.contains(&program) || program.starts_with("byobu") {
         return true;
     }
@@ -103,13 +114,20 @@ pub(super) fn drives_a_terminal(program: &str, arguments: &[String]) -> bool {
     match program {
         "kitty" | "kitten" => arguments.iter().any(|word| word.starts_with('@')),
         "wezterm" => arguments.iter().any(|word| word == "cli"),
-        "gdb" | "cgdb" | "lldb" | "gdbserver" => arguments.iter().any(|word| {
-            word.contains("attach")
-                || word.starts_with("--pid")
-                || word.starts_with("-pid")
-                || (word.starts_with("-p") && word[2..].bytes().all(|byte| byte.is_ascii_digit()))
-                || (!word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit()))
-        }),
+        // What stands behind `--args` or `--` are the arguments of the
+        // program that is started: `gdb --args ./server 8080` attaches to
+        // nothing.
+        "gdb" | "cgdb" | "lldb" | "gdbserver" => arguments
+            .iter()
+            .take_while(|word| !matches!(word.as_str(), "--args" | "--"))
+            .any(|word| {
+                word.contains("attach")
+                    || word.starts_with("--pid")
+                    || word.starts_with("-pid")
+                    || (word.starts_with("-p")
+                        && word[2..].bytes().all(|byte| byte.is_ascii_digit()))
+                    || (!word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit()))
+            }),
         "strace" | "ltrace" => {
             short_with('p') || arguments.iter().any(|word| word.starts_with("--attach"))
         }
