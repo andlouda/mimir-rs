@@ -16,6 +16,57 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
 
+## Empfehlung zum Master-Passwort auf der Seite Tresor (24. Dezember 2026)
+
+Vorgabe des Eigentümers: "ja genau empfehlung master passwort zu loeschen nachdem 2 passkexy drin sind". Regel in `docs/SPEC.md`, "Empfehlung unter der Liste der Zugänge". Selbst entschieden:
+
+1. *Höchstens eine Empfehlung, unter der Liste der Zugänge, nur bei offenem Tresor.* Bei gesperrtem Tresor lässt sich kein Zugang ändern; ein Rat ohne Schritt wäre nur Lärm.
+2. *Kein Hardware-Schlüssel:* ein Satz, der einen empfiehlt. Die Seite erklärte Hardware-Schlüssel bisher, empfahl sie aber nicht.
+3. *Ein Schlüssel:* Das Master-Passwort bleibt. Der Kern lehnt sein Entfernen schon ab (`TooFewWays`); das ist richtig so, denn ein einziger Schlüssel, der verloren geht oder sich sperrt, nähme alle Geheimnisse mit. Die Regel des Kerns ist unverändert.
+4. *Kein Rat zum Entfernen,* wenn dieser Lauf nicht mit Hardware-Schlüsseln sprechen kann (der Tresor ginge hier danach nicht mehr auf), und bei einem Tresor im Format 2 (erst die Übernahme gibt dem Entfernen einen neuen Tresorschlüssel).
+5. *Die Warnung "Key weg = Daten weg" steht auch im Formular,* gleich welche Schaltfläche es geöffnet hat.
+6. *Log:* Beim Schreiben gefunden: Das Entfernen eines Zugangs stand bisher nicht im Log, obwohl die Entscheidung davon ausging. Neu: `vault_way_removed`, geschrieben nach dem Entfernen. Hinzufügen eines Schlüssels, neues Master-Passwort und Löschen des Tresors stehen weiterhin nicht im Log. **Frage an den Eigentümer:** Sollen sie es?
+
+**Offen, wichtig für diese Empfehlung:** Mimir lässt denselben Hardware-Schlüssel zweimal als Zugang eintragen (`core.rs`, `add_key`, vergleicht nicht mit den vorhandenen). Zwei Zugänge können also ein einziges Gerät sein; geht es verloren, sind ohne Master-Passwort alle Geheimnisse weg. Die Seite sagt das jetzt. Besser wäre, der Kern lehnte es ab: beim Anlernen dem Schlüssel die Credentials der vorhandenen Zugänge als Ausschlussliste mitgeben (CTAP2 `excludeList`). Nicht gebaut, weil es den Weg zum Schlüssel ändert und eine Probe am echten Gerät braucht.
+
+## Sperrlisten, Modus des Agenten, "Nur sperren" auf diesem Rechner: Entscheidungen beim Bau (24. Dezember 2026)
+
+Ersetzt die drei Punkte unter "Hook-Modus 'nur sperren'", "Offen".
+
+**Eigene Sperrlisten**
+
+- **Aufnehmen immer, Herausnehmen nur mit offenem Tresor.** Eine Liste nimmt nur weg, also ist das Herausnehmen das, was etwas gibt: Log zuerst, Siegel, und nicht, wenn der Nutzer inzwischen etwas weggenommen hat.
+- **Das Siegel einer längeren Liste fällt nie durch eine Änderung im Fenster.** Vorher hätte eine Regel, die der Nutzer in eine außerhalb gekürzte Liste legt, das alte Siegel gelöscht (`seal.rs`, `decide`), und damit die Regeln, die es noch hielt. Jetzt bleibt es stehen, bis der Nutzer auf der Seite "KI" entscheidet.
+- **Höchstens 16 Listen**, damit das Siegelverzeichnis (64 KiB) Platz behält: Das Siegel hält jede Liste im Klartext.
+- **Das Fenster fragt vor dem Herausnehmen** und nennt die Regel; bei Freigabe-Sets fragt es nicht, denn dort nimmt Herausnehmen etwas weg.
+- Eine Liste ohne Siegel lässt sich löschen, aber keine Regel daraus nehmen, bevor sie bestätigt ist.
+- Löscht der Nutzer eine Liste, die ein Profil nennt, gilt dort Mimirs eigene. Das Profil behält den Namen und sagt es im Formular.
+
+**Eigene Freigabe-Sets im SSH-Profil**
+
+- Angeboten wird nur, was gerade zählt. Ein genanntes Set, das nicht mehr zählt, bleibt sichtbar und lässt sich abwählen, statt still zu verschwinden.
+
+**Modus des Agenten (`permission_mode`)**
+
+- **Nur mit dem prüfenden Hook.** Die meldende und die aufzeichnende Zeile bekommen keine Antwort, an der ein neuer Hook einen älteren Kern erkennt; ein Feld mehr hätte dort das ganze Ereignis gekostet. Folge: Wo nur gemeldet wird, steht kein Modus.
+- **Die Hooks auf den Hosts müssen neu eingerichtet werden**, weil sich beide Skripte geändert haben. Bis dahin arbeiten die alten Einträge weiter, ohne Modus; die Seite "Hooks" sagt, dass sie nicht passen.
+- Neben einem älteren Mimir braucht eine Prüfung jetzt bis zu drei Verbindungen (Version 3, 2, 1) statt zwei.
+- **Offen:** Die Wortliste (`default`, `plan`, `acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`) stammt aus dem Gedächtnis des Schreibers, ohne Netz nicht nachgeschlagen. Ein fehlendes Wort erscheint als "Modus unbekannt". Bitte einmal gegen code.claude.com/docs/en/permissions halten.
+
+**"Nur sperren" auf diesem Rechner**
+
+- **Sperrt sich der Tresor, fragt der Hook wieder.** Ein verbundener Host behält seinen Modus, weil dort niemand antwortet; hier sitzt der Nutzer. Aus demselben Grund gelten die Agenten dieses Rechners nie als selbständig.
+- **Zwei Stellen:** der versiegelte Eintrag im Kern und die Liste im Eintrag des Hooks. Nur wenn beide "nur sperren" sagen, wird weniger gefragt. Der Eintrag in der Datei wird nicht von selbst umgeschrieben; die Seite sagt, wenn er nicht passt.
+
+**Geänderte Tests**
+
+- `mimir-core/tests/guard_scripts.rs` (zwei Tests und ein Helfer), `guard_hook.rs` (einer), `mimir-hook/tests/check.rs`, `shared_forms.rs`, `every_mimir.rs`, `wire.rs`: Die Zeile des Hooks trägt jetzt Version 3 und den Modus; der Test mit dem Kern von früher erwartet drei Formen statt zwei.
+- `mimir-core/tests/guard_directory.rs`: Die erste Version, die der Kern nicht liest, ist jetzt 4 statt 3.
+- `mimir-core/tests/guard.rs`: neues Feld `mode` beim Zerlegen der Zeile; `record_hooks.rs`: Das Hilfsprogramm kann auch eine Prüfung schicken.
+- `mimir-ui/tests/kept_places.rs` und `settings_page.rs`: zwei neue Orte (`bar_set`, `local_hook_mode`), 48 statt 46.
+- `mimir-ui/tests/access.rs` und `ai_page.rs`: zwei neue Felder im Zustand der Seite "KI".
+- `mimir-ui/tests/hook_watch.rs`: Die Wörter der Sperrlisten im Log haben einen Satz.
+
 ## Das Programm des prüfenden Hooks (24. Dezember 2026)
 
 **Anbinden von `hook_program` (24. Dezember 2026):** Die fünf Punkte aus dem Kopf des Moduls sind gebaut (`mimir_core::hook_program::Tracked`, `mimir_core::installed::recorded`, `mimir_ui::hook_watch`). Zwei Abweichungen, selbst entschieden:
@@ -222,9 +273,7 @@ Selbst entschieden nach "Sicherheit und Stabilität zuerst"; geschrieben, vom Sc
 
 **Offen**
 
-- Eigene Sperrlisten liest der Kern (`bar_set`), das Fenster kann sie noch nicht anlegen oder ändern. Bis dahin gilt die mitgelieferte.
-- Das SSH-Profil kann im Fenster nur das mitgelieferte Set nennen, eigene Sets noch nicht.
-- `permission_mode` steht laut `docs/PROBE-RESULTS.md` in der Eingabe des Hooks, Mimirs Skripte schicken es aber nicht mit. Übersicht und Aufzeichnung zeigen es deshalb nicht je Agent; die Seite "Hooks" sagt in Worten, was "nur sperren" mit `bypassPermissions` heißt.
+- Erledigt, siehe "Sperrlisten, Modus des Agenten, 'Nur sperren' auf diesem Rechner".
 
 ## Geänderte Tests ab dem 24. Dezember 2026
 
