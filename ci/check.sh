@@ -164,6 +164,9 @@ nice -n 10 "$cargo" clippy "${LOCKED[@]}" "${KEYRING[@]}" "${KEYRING_TESTS[@]}" 
   | tee target/check-tests.log \
   | awk '
       /^check-run: / { run = $2; runs[run] = 0; next }
+      # In the run of the keyring test programs every program has tests:
+      # one that runs none was emptied by a rename or a lost feature.
+      run == "keyring-programs" && /^running 0 tests$/ { print "tests: a test program of the system keyring ran no test"; hollow = 1 }
       /^test result:/ { passed += $4; failed += $6; ignored += $8; runs[run] += $4 }
       /^test .* FAILED$/ || /panicked at/ || /^error/ { print }
       /did not exit successfully|didn.t exit successfully|signal: [0-9]|memory allocation of|stack overflow|fatal runtime error/ { print }
@@ -177,7 +180,7 @@ nice -n 10 "$cargo" clippy "${LOCKED[@]}" "${KEYRING[@]}" "${KEYRING_TESTS[@]}" 
         printf "\n"
         empty = 0
         for (run in runs) if (runs[run] == 0) { printf "tests: no test passed in the run %s\n", run; empty = 1 }
-        exit failed > 0 || started != ended || empty
+        exit failed > 0 || started != ended || empty || hollow
       }'
 
 # What passed without having checked anything, by its own word. Any such
