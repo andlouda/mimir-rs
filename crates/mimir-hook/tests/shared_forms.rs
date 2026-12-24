@@ -152,13 +152,17 @@ fn not_asked_by(socket: &Path, sections: &[&str], rule: &str) {
 /// The production change this fails for: `mimir-hook` judging by another
 /// code than the judge, or taking a `none` from the socket for its own
 /// question (findings R2 and R4 of the seventh review, in the program that
-/// is the wall on this machine).
+/// is the wall on this machine), or a command that reaches another
+/// terminal going through without a question (finding R5).
 #[test]
 fn the_lists_of_the_seventh_review_hold_whatever_the_socket_says() {
     let (_place, socket) = says_none();
     asked_by(&socket, &["variables"], "variables");
     not_asked_by(&socket, &["not_variables"], "variables");
     asked_by(&socket, &["undecided"], "undecided");
+    // Finding R5: what reaches another terminal.
+    asked_by(&socket, &["other_terminal"], "other_terminal");
+    not_asked_by(&socket, &["not_other_terminal"], "other_terminal");
     // Padding in front of a danger, beyond what is followed.
     let padded = format!("{}sudo rm -rf ~/work", ":;".repeat(4200));
     assert_eq!(said(&socket, &padded).expect("a decision").0, "ask");

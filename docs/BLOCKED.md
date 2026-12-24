@@ -2299,3 +2299,21 @@ Geschrieben in einer eigenen Arbeitskopie, ohne `cargo` (Regel für Schreiber): 
 **Bleibt, bewusst:** Eine Ersetzung am Anfang eines Pfades fragt (`"$(dirname "$0")/.."`, `$(git rev-parse --show-toplevel)/x`). Das war seit Q5 so und ist die Regel des Befunds ("eine Ersetzung und ein Pfadteil irgendwo im Wort"). Es ist die häufigste Rückfrage dieser Regel im Alltag; wenn sie stört, wäre der Ausweg eine Liste von Befehlen, deren Ausgabe als Verzeichnis gilt (`pwd`, `dirname`, `mktemp`, `git rev-parse`). Frage an den Eigentümer, nicht selbst entschieden, weil es die Regel lockert.
 
 **Die Skripte:** unverändert. Sie fragen bei jedem `$` und jedem Backtick, solange Mimir fehlt. Neu ist nur, dass `tests/guard_scripts.rs` sie an die Listen hält.
+
+### R5: Was ein anderes Terminal erreicht, fragt immer; die Spezifikation sagt, was Stufen begrenzen
+
+**Frage 1:** Welche Programme und Pfade "erreichen ein anderes Terminal"? Der Befund nennt `tmux`, `screen`, `reptyr`, `/dev/pts/N`, `/proc/<pid>/fd` und verlangt, nach weiteren zu suchen.
+
+**Entscheidung:** Die Klasse ist "ein Prozess desselben Nutzers greift in ein Terminal oder einen Prozess, der nicht seiner ist". Dazu gehören neben den genannten: weitere Multiplexer (`tmate`, `byobu`, `zellij`, `dtach`, `abduco`, `dvtm`), `retty`, `injcode`, `ttyecho`, `neercs`, die Konsolen (`conspy`, `openvt`, `chvt`, `/dev/vcs*`, `/dev/ttyN`, `/dev/console`), `write` und `wall`, Tasten-Einspieler für das Fenster mit der Tastatur (`xdotool`, `ydotool`, `dotool`, `wtype`, `xte`, `xvkbd`; das Fenster ist meist Mimir, die Tasten landen im Pane mit dem Fokus), die Fernsteuerung von `kitty` und `wezterm`, `/dev/input` und `/dev/uinput` (Tastatur lesen und spielen), und der Blick in fremde Prozesse (`gdb`, `lldb`, `strace`, `ltrace` beim Anhängen, `gcore`, `/proc/<pid>/mem`, `environ`, `fd`, …). `environ` gehört dazu, weil dort `MIMIR_HOOK_SOCKET` und `MIMIR_PANE_MARK` anderer Panes stehen und alles, was ein Programm als Variable bekam.
+
+**Frage 2:** Fragt jeder Debugger? Nein: `gdb ./programm` ist Alltag eines Coding-Agenten. Es fragt nur das Anhängen (`-p`, `--pid`, `attach` in einem Wort, eine nackte Zahl).
+
+**Frage 3:** Serielle Geräte (`/dev/ttyUSB0`, `/dev/ttyS0`)? Nein. Das sind keine Terminals anderer Sitzungen; wer einen Mikrocontroller flasht, soll nicht bei jedem Befehl gefragt werden.
+
+**Frage 4:** Ablehnen oder fragen? Fragen. `tmux` ist ein gewöhnliches Werkzeug des Nutzers; ein Verbot würde Arbeit sperren, die er will. Mit dem Ja sieht er den Befehl.
+
+**Nicht gebaut, Frage an den Eigentümer:** `docker exec`/`docker attach`/`kubectl exec`/`nsenter -t` greifen über genau die Mauer, die die Spezifikation jetzt nennt (Container). Ein Muster dafür wäre folgerichtig, aber Container-Verwaltung steht unter "Nicht bauen", und `docker exec` ist für viele Agenten Alltag. Nicht selbst entschieden.
+
+**Skripte:** unverändert. Wie bei `rm` hat ihre kleine Regel kein Wort dafür; sie reichen Mimirs Frage weiter (die neue Regel `other_terminal` passt in ihr Muster für Regelwörter). `tests/guard_scripts.rs` hält das fest.
+
+**Datei außerhalb des Themas, angefasst, weil es sonst nicht übersetzt:** `crates/mimir-ui/src/ai_page.rs`, ein Zweig in `danger_name` für das neue Muster; die Sätze `danger.other_terminal` stehen in beiden Sprachdateien. Der Test `every_danger_has_its_words_in_both_languages` (`mimir-ui/tests/ai_page.rs`) deckt das ab.

@@ -43,6 +43,7 @@ use crate::limits::Limit;
 use crate::names;
 
 mod built;
+mod reach;
 
 /// The most bytes a command of `run_command` may have.
 pub const MAX_COMMAND: usize = 4096;
@@ -127,11 +128,20 @@ pub enum Pattern {
     /// from then on a plain `*` can be `.ssh`, and no rule reads it so
     /// (finding Q12 of the sixth review).
     DotGlobs,
+    /// Reaching another terminal or the inside of another process: a
+    /// terminal multiplexer (`tmux`, `screen`), a program that moves a
+    /// process or types keys (`reptyr`, `xdotool`), a debugger that
+    /// attaches, the terminal device of another session (`/dev/pts/3`) or
+    /// the files of another process (`/proc/<pid>/fd`, `environ`, `mem`).
+    /// The level of a pane and its isolation do not bound a process of the
+    /// same user, so such a command is asked about every time and is never
+    /// simple (finding R5 of the seventh review).
+    OtherTerminal,
 }
 
 impl Pattern {
     /// Every fixed pattern, in the order the page "AI" lists them.
-    pub const ALL: [Pattern; 15] = [
+    pub const ALL: [Pattern; 16] = [
         Pattern::RecursiveRoot,
         Pattern::Delete,
         Pattern::Disk,
@@ -147,6 +157,7 @@ impl Pattern {
         Pattern::OwnDirectory,
         Pattern::VariableInPath,
         Pattern::DotGlobs,
+        Pattern::OtherTerminal,
     ];
 
     /// The pattern as one fixed word, for the page and the translations.
@@ -168,6 +179,7 @@ impl Pattern {
             Pattern::OwnDirectory => "own_directory",
             Pattern::VariableInPath => "variables",
             Pattern::DotGlobs => "dot_globs",
+            Pattern::OtherTerminal => "other_terminal",
         }
     }
 }
@@ -305,6 +317,9 @@ pub fn judge(command: &str, own: &[Vec<String>]) -> Judgment {
     }
     if lets_globs_take_dots(command) {
         found.dangers.push(Danger::Pattern(Pattern::DotGlobs));
+    }
+    if reach::names_another_terminal(command) {
+        found.dangers.push(Danger::Pattern(Pattern::OtherTerminal));
     }
     if has_fork_bomb(command) {
         found.dangers.push(Danger::Pattern(Pattern::ForkBomb));
@@ -826,11 +841,13 @@ pub fn path_names_ssh_files(path: &str) -> bool {
 
 /// What a path is asked about where [`path_names_ssh_files`] does not
 /// refuse it: a wildcard behind a dot that can stand for `.ssh` without
-/// naming it, or braces with more words than are looked at.
+/// naming it, braces with more words than are looked at, or the terminal
+/// of another session or the inside of another process ([`reach`]).
 pub fn path_question(path: &str) -> Option<Pattern> {
     match word_named(path) {
         Named::Possibly => Some(Pattern::HiddenGlob),
         Named::Untold => Some(Pattern::ManyBraces),
+        Named::Nothing if reach::path_reaches(path) => Some(Pattern::OtherTerminal),
         Named::Nothing | Named::Protected => None,
     }
 }
@@ -1552,6 +1569,12 @@ fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut 
     }
     if AS_ANOTHER_USER.contains(&program) {
         found.dangers.push(Danger::Pattern(Pattern::Sudo));
+    }
+    if reach::drives_a_terminal(program, arguments) {
+        // Behind its name anything can follow, and what it does happens in
+        // another terminal: never simple.
+        found.dangers.push(Danger::Pattern(Pattern::OtherTerminal));
+        found.inline_code = true;
     }
     if clears_environment(program, arguments) {
         found.dangers.push(Danger::Pattern(Pattern::MimirVariables));

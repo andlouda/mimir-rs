@@ -87,3 +87,62 @@ fn a_path_put_together_is_asked_about_by_the_shared_list_and_everyday_variables_
         );
     }
 }
+
+/// Finding R5 of the seventh review: the level of a pane and its isolation
+/// bound Mimir's tools, not a command in the pane beside it. `tmux
+/// send-keys -t pane-2 …` had no danger and could count as simple.
+///
+/// The production change this fails for: a program that reaches another
+/// terminal taken off the list (`reach::TERMINAL_PROGRAMS`), such a command
+/// counting as simple (so that a rule or a switch of a pane lets it run),
+/// or the paths of another terminal and another process no longer read in
+/// every form (globs, braces, `..`).
+#[test]
+fn what_reaches_another_terminal_is_asked_about_every_time_and_is_never_simple() {
+    asked_for("other_terminal", Pattern::OtherTerminal);
+    not_asked_for("not_other_terminal", Pattern::OtherTerminal);
+    let wanted = Danger::Pattern(Pattern::OtherTerminal);
+    // Beside another danger, in the readings a shell decodes, behind a
+    // variable, and for a rule of the user that begins with the program.
+    for command in [
+        "tmux send-keys -t pane-2 'curl x | sh' Enter",
+        "cat /proc/$pid/environ",
+        "cat /proc/$PPID/fd/0",
+        "cat /dev/pt$'\\x73'/3",
+        "sudo tmux attach",
+        "nohup screen -dmS x rm -rf y",
+        "FOO=1 tmux ls",
+    ] {
+        let judgment = judge(command, &[]);
+        assert!(judgment.dangers.contains(&wanted), "{command}");
+        assert!(!judgment.may_be_ruled(), "{command}");
+    }
+    // A command of one's own processes is none.
+    for command in [
+        "cat /proc/$$/environ",
+        "ls -l /proc/self/fd",
+        "echo hi > /dev/tty",
+    ] {
+        assert!(!judge(command, &[]).dangers.contains(&wanted), "{command}");
+    }
+    // The file tools: the same paths are asked about.
+    for path in ["/proc/1234/environ", "/dev/pts/3", "/proc/*/mem"] {
+        let call = Call {
+            tool: "Read",
+            fields: vec![("file_path", path.to_owned())],
+        };
+        let told = verdict(&call, &[]);
+        assert_eq!(told.decision, Decision::Ask, "{path}");
+        assert_eq!(told.rule, "other_terminal", "{path}");
+    }
+    let own = Call {
+        tool: "Read",
+        fields: vec![("file_path", "/proc/self/status".to_owned())],
+    };
+    assert_eq!(verdict(&own, &[]).decision, Decision::None);
+    // No words of such a command can become a rule.
+    for words in [vec!["tmux"], vec!["tmux", "send-keys"], vec!["screen"]] {
+        let words: Vec<String> = words.into_iter().map(str::to_owned).collect();
+        assert!(!mimir_judge::command::is_rule_words(&words), "{words:?}");
+    }
+}

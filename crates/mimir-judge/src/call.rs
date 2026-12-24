@@ -32,7 +32,7 @@ pub const MAX_INPUT: usize = 8 << 20;
 /// Every word a verdict may name as its rule. The first stand for the
 /// classes of [`command::judge`]; the others say why a call could not be
 /// judged.
-pub const RULES: [&str; 30] = [
+pub const RULES: [&str; 31] = [
     // Refused: SSH files.
     "ssh_files",
     // The dangers.
@@ -57,6 +57,8 @@ pub const RULES: [&str; 30] = [
     "variables",
     // A wildcard is made to stand for dotted names too.
     "dot_globs",
+    // Another terminal, or the inside of another process.
+    "other_terminal",
     "own",
     // Why a call was not judged, in the core and in the hook.
     "unreadable",

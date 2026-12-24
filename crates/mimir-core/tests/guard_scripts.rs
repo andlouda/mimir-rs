@@ -302,3 +302,36 @@ fn the_scripts_follow_the_lists_for_variables_and_for_what_they_do_not_read() {
         }
     }
 }
+
+/// Finding R5 of the seventh review, for the scripts. A command that
+/// reaches another terminal is a danger like `rm`: the tiny rule has no
+/// word for it, Mimir has, and the script hands on what Mimir says, by the
+/// new rule.
+///
+/// The production change this fails for: a script that does not take the
+/// rule `other_terminal` from Mimir (it would ask with `mimir_unreadable`),
+/// or one that denies or asks about these forms by itself.
+#[test]
+fn the_scripts_hand_on_mimirs_question_for_what_reaches_another_terminal() {
+    let reaching = forms("other_terminal");
+    assert!(reaching.len() >= 20);
+    let (_place, socket, _seen) = answering(b"ask other_terminal\n");
+    for (kind, command, said) in each_told(&reaching, HostAgents::Autonomous, Some(&socket)) {
+        let (decision, reason) = said.unwrap_or_else(|| panic!("{kind:?} said nothing: {command}"));
+        assert_eq!(decision, "ask", "{kind:?} {command}");
+        assert!(
+            reason.contains("other_terminal"),
+            "{kind:?} {command}: {reason}"
+        );
+    }
+    // By itself the tiny rule has nothing against them.
+    let place = tempfile::tempdir().unwrap();
+    let gone = place.path().join("gone.sock");
+    let all: Vec<String> = reaching
+        .into_iter()
+        .chain(forms("not_other_terminal"))
+        .collect();
+    for (kind, command, said) in each_told(&all, HostAgents::Autonomous, Some(&gone)) {
+        assert_eq!(said, None, "{kind:?} {command}");
+    }
+}
