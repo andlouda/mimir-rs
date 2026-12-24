@@ -12,7 +12,7 @@
 
 use mimir_core::access::Carried;
 use mimir_core::audit::AuditOutcome;
-use mimir_proto::control::{AgentSessionInfo, RefusalCode, ServerMessage, Tool, THIS_MACHINE};
+use mimir_proto::control::{RefusalCode, ServerMessage, Tool, THIS_MACHINE};
 use mimir_proto::MAX_PAST_SESSIONS;
 
 #[path = "support/session_window.rs"]
