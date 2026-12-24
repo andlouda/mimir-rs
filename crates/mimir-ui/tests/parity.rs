@@ -909,10 +909,12 @@ fn the_record_of_a_pane_from_its_menu_and_its_key_is_what_read_record_reads() {
         .any(|shortcut| shortcut.keys == "ctrl-shift-h" && shortcut.label == "keys.show_record"));
 }
 
-// Fails if an entry of the page Sessions in `ALL` of `src/triggers.rs`
-// names another tool (or none), if `list_agent_sessions` or
-// `resume_agent_session` is named by no entry, or if the key of the page
-// is not the one of the list of shortcuts.
+// Fails if the entry for "resume" on the page Sessions in `ALL` of
+// `src/triggers.rs` names a tool again instead of the exception
+// `Reason::IsolatedSessions` (the tool is held back), if
+// `resume_agent_session` leaves `CLIENT_ONLY`, if `list_agent_sessions` is
+// named by no entry, or if the key of the page is not the one of the list
+// of shortcuts.
 #[test]
 fn the_page_of_earlier_sessions_has_its_tools() {
     // docs/SPEC.md, "Seite Sitzungen: frühere Sitzungen fortsetzen" and
@@ -923,7 +925,12 @@ fn the_page_of_earlier_sessions_has_its_tools() {
         session: "0b7d1c9e".into(),
         pane: None,
     });
-    assert_eq!(names(resume), ["resume_agent_session"]);
+    // Resuming is the user's alone (docs/SPEC.md, "Ausnahmen von der
+    // Werkzeugregel").
+    assert!(matches!(
+        parity(resume),
+        Parity::Exception(Reason::IsolatedSessions)
+    ));
     let list = triggers::sessions_page_event(&SessionsPageEvent::ListRequested(None));
     assert_eq!(names(list), ["list_agent_sessions"]);
     // Leaving the page stays with the user, as for every page.
@@ -944,13 +951,14 @@ fn the_page_of_earlier_sessions_has_its_tools() {
     assert!(shortcuts::all().iter().any(
         |shortcut| shortcut.keys == "ctrl-shift-g" && shortcut.label == "keys.open_sessions"
     ));
-    // Both tools exist, and neither is a tool for clients alone: each
-    // stands for something the user does on the page.
+    // Both tools exist. The list stands for what the user does on the
+    // page; the other matches no trigger, because it refuses every call,
+    // and says so.
     for name in ["list_agent_sessions", "resume_agent_session"] {
         assert!(Tool::NAMES.contains(&name), "{name}");
-        assert!(
-            triggers::client_only().iter().all(|only| only.tool != name),
-            "{name}"
-        );
     }
+    let alone = |name: &str| triggers::client_only().iter().find(|only| only.tool == name);
+    assert!(alone("list_agent_sessions").is_none());
+    let held_back = alone("resume_agent_session").expect("listed for clients alone");
+    assert!(held_back.reason.contains("refuses every call"));
 }

@@ -119,3 +119,25 @@ fn a_changed_locale_file_makes_cargo_build_the_strings_again() {
         "the folder the macro reads holds no de.yml"
     );
 }
+
+// Fails if the line of `resume_agent_session` on the page AI
+// (`ai.tool_resume_agent_session` in `locales/{de,en}.yml`) promises again
+// that the tool resumes a session: it is held back, and every call is
+// refused (docs/SPEC.md, "`resume_agent_session` ist für Clients
+// zurückgehalten"). Or if the line of `list_agent_sessions` no longer says
+// that the name of a project directory is its path.
+#[test]
+fn the_page_ai_says_that_resuming_is_held_back_and_what_the_list_tells() {
+    for (locale, held_back, refused, path, not_said) in [
+        ("en", "held back", "refused", "its path with dashes", "types the command"),
+        ("de", "zurückgehalten", "abgelehnt", "sein Pfad mit Strichen", "tippt den Befehl"),
+    ] {
+        let texts = entries(locale);
+        let resume = &texts["ai.tool_resume_agent_session"];
+        assert!(resume.contains(held_back), "{locale}: {resume}");
+        assert!(resume.contains(refused), "{locale}: {resume}");
+        assert!(!resume.contains(not_said), "{locale}: {resume}");
+        let list = &texts["ai.tool_list_agent_sessions"];
+        assert!(list.contains(path), "{locale}: {list}");
+    }
+}
