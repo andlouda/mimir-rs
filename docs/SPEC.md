@@ -325,7 +325,7 @@ Festgelegt am 23. Dezember 2026 nach den Befunden S1 bis S9, M11, M13 und V8 des
 
 **Anmeldungen und alte Verbindungen:** Ein Pane, das geschlossen wird, während es auf die Anmeldung wartet, verlässt die Reihe sofort und startet kein `ssh`. Wird ein Profil so geändert, dass es eine neue Verbindung braucht, endet die alte, sobald ihr letztes Pane geschlossen ist (bis dahin nutzen dessen Panes sie weiter).
 
-**Löschvermerke** von `open_session`, `host_session`, `pane_name`, `pane_folder` und `taken_away` entfernt das Gerät, das sie gemacht hat, nach einem halben Jahr (182 Tagen), abseits des Fensters nach dem Start und nur der Lauf mit der Sperre. Ein späterer Abgleich muss ein Gerät, das länger fort war, neu einrichten statt abzugleichen. Vermerke aller anderen Arten bleiben: Bei Regeln, Profilen und Schaltern sind sie die Spur dessen, was der Nutzer genommen hat.
+**Löschvermerke** von `open_session`, `host_session`, `pane_name` und `pane_folder` entfernt das Gerät, das sie gemacht hat, nach einem halben Jahr (182 Tagen), abseits des Fensters nach dem Start und nur der Lauf mit der Sperre. Ein späterer Abgleich muss ein Gerät, das länger fort war, neu einrichten statt abzugleichen. Vermerke aller anderen Arten bleiben: Bei Regeln, Profilen und Schaltern sind sie die Spur dessen, was der Nutzer genommen hat.
 
 **Prozesse** erkennt Mimir an Nummer und Startzeit (`/proc/<pid>/stat`, Feld 22), nicht an der Nummer allein, weil das System Nummern neu vergibt: beim Passwort-Helfer, beim SSH-Agenten einer Anmeldung und bei den Hooks dieses Rechners. Ein Vorfahre, der nach seinem Kind gestartet ist, beweist nichts; was sich nicht lesen lässt, auch nicht.
 
