@@ -36,6 +36,7 @@ pub mod known_hosts;
 pub mod last_ways;
 mod lineage;
 pub mod mcp;
+mod only_mine;
 pub mod open_link;
 pub mod open_sessions;
 pub mod other_keys;
@@ -59,6 +60,7 @@ pub mod sets;
 mod sessions_on_host;
 mod spawn;
 
+pub mod settings_refused;
 mod shell_history;
 pub mod ssh;
 pub mod ssh_agent;

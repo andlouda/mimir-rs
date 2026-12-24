@@ -4514,7 +4514,7 @@ impl State {
             // below a directory without anything unseen is taken.
             let Some(path) = uploaded_path(&path, &to) else {
                 let _ = reply.send(error(
-                    ErrorCode::Invalid,
+                    ErrorCode::UploadPathRefused,
                     "the file is on the host, but the path the host named for it is none \
                      Mimir types into a pane",
                 ));
@@ -5208,7 +5208,7 @@ async fn make_plan(
         checking,
         recording,
     )
-    .map_err(|refused| error(ErrorCode::Invalid, refused.to_string()))
+    .map_err(|refused| error(refused.code(), refused.to_string()))
 }
 
 /// Carries out a plan for the hooks of a host that the user said yes to:
@@ -5288,14 +5288,15 @@ async fn carry_out(
     let logged = tokio::task::spawn_blocking(move || writer.record(&entry)).await;
     if !matches!(logged, Ok(Ok(()))) {
         return error(
-            ErrorCode::Unavailable,
+            ErrorCode::LogNotWritten,
             "the audit log cannot be written: nothing was written on the host",
         );
     }
     if planned.plan.file_after != HostFileAfter::Unchanged {
         let (before, after) = (planned.before.bytes(), planned.after.as_deref());
         if let Err(failure) = host.write_claude_settings(before, after).await {
-            let code = match failure {
+            let code = match &failure {
+                HostError::Settings(why) => why.code(),
                 HostError::Invalid(_) => ErrorCode::Invalid,
                 _ => ErrorCode::Unavailable,
             };
@@ -5584,7 +5585,7 @@ fn no_data() -> Response {
 /// SSH key: then nothing is done with the key.
 fn no_key_log() -> Response {
     error(
-        ErrorCode::Unavailable,
+        ErrorCode::LogNotWritten,
         "the log of the logins cannot be written, so nothing was done with the key",
     )
 }
@@ -5593,7 +5594,7 @@ fn no_key_log() -> Response {
 /// seal vouches for: then nothing connects.
 fn no_way_log() -> Response {
     error(
-        ErrorCode::Unavailable,
+        ErrorCode::LogNotWritten,
         "the log cannot be written, so your yes does not hold and nothing was connected",
     )
 }

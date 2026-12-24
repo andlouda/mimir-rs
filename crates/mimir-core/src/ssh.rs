@@ -47,9 +47,8 @@ use crate::pane::Backend;
 use crate::pane_mark::{marked_root_in, PaneMark, MAX_MARKED_LISTING};
 use crate::pty::{Pty, PtyCommand, PtyEvent, PtySize};
 use crate::remote_hooks::{
-    self, old_socket_name, parse_sender, parse_settings, socket_name, usable_in_forward,
-    HookSender, HookServing, HostSettings, RemoteHookServer, CLAUDE_DIRECTORY,
-    MAX_SOCKET_PATH as MAX_HOOK_SOCKET_PATH, SETTINGS_FILE,
+    self, old_socket_name, parse_sender, socket_name, usable_in_forward, HookSender, HookServing,
+    HostSettings, RemoteHookServer, MAX_SOCKET_PATH as MAX_HOOK_SOCKET_PATH,
 };
 use crate::sessions_on_host::parse_session_details;
 use crate::spawn;
@@ -61,6 +60,7 @@ use mimir_proto::ssh::{
     AcceptedKey, KeyLoginProblem, OnlyChosenBlocked, OtherKeysAnswer, SshLogin,
 };
 
+mod host_settings;
 mod own_connection;
 
 use own_connection::{OwnConnection, NO_CONNECTION};
@@ -326,41 +326,12 @@ const REMOVE_HOOK_SOCKET: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; exp
 /// takes no format; nothing where the host can say neither. The number
 /// alone may be given to the next file at once.
 const CHECK_HOOK_SOCKET: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; if [ -L "$1" ]; then exit 44; fi; [ -S "$1" ] || exit 44; TZ=UTC0 LC_ALL=C stat -c "%d %i %z" -- "$1" 2>/dev/null || ls -di -- "$1" 2>/dev/null || :"#;
-/// What `crate::remote_hooks::parse_settings` reads: the home, whether
-/// Claude Code is there, then the file `$1/$2` below the home and its
-/// backup, each as `<file|backup> <kind> <length>` and its bytes. Only a
-/// regular file is read, and only up to 1 MiB; a pipe is never opened.
-const READ_SETTINGS: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; printf "%s\n" "$HOME"; if command -v claude >/dev/null 2>&1 || [ -d "./$1" ]; then echo "claude yes"; else echo "claude no"; fi; show() { if [ -L "./$1" ]; then echo "$3 dirlink 0"; return 0; fi; f=./$1/$2; if [ -L "$f" ]; then k=link; elif [ -e "$f" ]; then k=file; else echo "$3 missing 0"; return 0; fi; if [ -f "$f" ]; then :; else echo "$3 $k-other 0"; return 0; fi; if [ -r "$f" ]; then :; else echo "$3 unreadable 0"; return 0; fi; if [ "$k" = file ]; then [ -O "$f" ] || k=foreign; fi; n=$(wc -c < "$f" | tr -d " "); [ "$n" -ge 0 ] 2>/dev/null || { echo "$3 unreadable 0"; return 0; }; if [ "$n" -gt 1048576 ]; then echo "$3 large 0"; return 0; fi; echo "$3 $k $n"; head -c "$n" -- "$f"; }; show "$1" "$2" file; show "$1" "$2.mimir-backup" backup"#;
-/// Writes the file `$1/$2` below the home from what it reads: first the
-/// file as it was read (`$3` bytes, or `none` for no file), then the new
-/// one (`$4` bytes, or `delete` for none). Only if the file is still
-/// exactly what was read (48 otherwise), no link (46), a regular file of
-/// the user (47, 49). The directory must be the user's (49) and writable
-/// for nobody else (50), as whoever writes there can exchange every file
-/// in it; the write bit of the group counts as nobody else only where the
-/// group is the user's own private one (the umask 002 of many systems).
-///
-/// The new file is written in a directory beside it that `mktemp` makes,
-/// with a name nobody can know before and for the user alone; nothing that
-/// is there is written over (`set -C`). It keeps the mode of the old one or
-/// is the user's alone. Right before the renames the file is compared once
-/// more: what was written into it meanwhile is not lost (48). Then the old
-/// file becomes the backup `$2.mimir-backup` beside it (a link there is
-/// replaced, not followed), unless `$5` is `keep` and there is a backup:
-/// the old file has entries of Mimir's then, and the backup is the file
-/// from before them. The new one is renamed into place. Without
-/// `cmp` or `mktemp` nothing is written (45).
-const WRITE_SETTINGS: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; umask 077; set -C; for c in cmp mktemp; do command -v "$c" >/dev/null 2>&1 || exit 45; done; d=./$1; f=$d/$2; b=$f.mimir-backup; if [ -L "$d" ]; then exit 46; fi; if [ -e "$d" ]; then [ -d "$d" ] || exit 47; else mkdir -- "$d" || exit 1; fi; [ -O "$d" ] || exit 49; l=$(LC_ALL=C ls -ldn -- "$d") || exit 1; case $l in d???????w*) exit 50;; d????w*) [ "$(id -un)" = "$(id -gn)" ] || exit 50; [ "$(id -g)" = "$(printf "%s\n" "$l" | tr -s " " | cut -d " " -f 4)" ] || exit 50;; d*) ;; *) exit 47;; esac; if [ -L "$f" ]; then exit 46; fi; case $3 in none) if [ -e "$f" ]; then exit 48; fi;; *) [ -f "$f" ] || exit 48; [ -O "$f" ] || exit 49;; esac; if [ -L "$b" ]; then rm -f -- "$b" || exit 1; elif [ -e "$b" ]; then [ -f "$b" ] || exit 47; fi; t=$(mktemp -d "$d/.$2.mimir-XXXXXXXXXX") || exit 1; [ -d "$t" ] || exit 1; trap "rm -f -- \"\$t/old\" \"\$t/new\"; rmdir -- \"\$t\"" EXIT; trap "exit 1" HUP INT TERM; case $3 in none) ;; *) head -c "$3" > "$t/old" || exit 1; [ "$(wc -c < "$t/old" | tr -d " ")" = "$3" ] || exit 1; cmp -s -- "$t/old" "$f" || exit 48;; esac; case $4 in delete) ;; *) case $3 in none) ;; *) cp -p -- "$f" "$t/new" || exit 1;; esac; head -c "$4" >| "$t/new" || exit 1; [ "$(wc -c < "$t/new" | tr -d " ")" = "$4" ] || exit 1;; esac; if [ -L "$d" ] || [ -L "$f" ]; then exit 46; fi; case $3 in none) if [ -e "$f" ]; then exit 48; fi;; *) cmp -s -- "$t/old" "$f" || exit 48; if [ "$5" = keep ] && [ -f "$b" ]; then :; else mv -f -- "$t/old" "$b" || exit 1; fi;; esac; case $4 in delete) rm -f -- "$f" || exit 1;; *) mv -f -- "$t/new" "$f" || exit 1;; esac; exit 0"#;
 /// The mark in the environment of the session `$1` on Mimir's tmux server
 /// on the host, as tmux prints it (`MIMIR_PANE_MARK=<mark>`).
 const SESSION_MARK: &str = r#"unset TMUX TMUX_PANE; exec tmux -L @SERVER@ -f /dev/null show-environment -t "=$1" MIMIR_PANE_MARK 2>/dev/null"#;
 /// The exit codes of the scripts about the hooks for what is not as it
 /// must be on the host.
 const UNSAFE_PLACE: [i32; 5] = [46, 47, 49, 50, 51];
-/// The exit code of [`WRITE_SETTINGS`] for a file that changed since it
-/// was read.
-const CHANGED: i32 = 48;
-
 /// What the system of the host says of the processes whose environment
 /// holds exactly the mark `$1`, in the form `crate::pane_mark::marked_root_in`
 /// reads: the `Uid:` line of this script's own process (the login user),
@@ -1773,6 +1744,16 @@ impl SshHost {
         forwards
     }
 
+    /// Whether any of the shared connections stands.
+    async fn any_stands(&self) -> bool {
+        for carrier in 0..self.carriers() {
+            if self.control(carrier, "check").await {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Whether the first shared connection stands.
     pub async fn connected(&self) -> bool {
         self.control(0, "check").await
@@ -2846,6 +2827,31 @@ impl SshHost {
             .await
     }
 
+    /// Runs a script once, over one shared connection: the first that
+    /// stands and has room, or the last that stands. [`SshHost::side`] asks
+    /// the next connection where one failed, and a script that had begun
+    /// there runs again: nothing for one that changes something.
+    async fn side_once(
+        &self,
+        script: &str,
+        arguments: &[&str],
+        input: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, HostError> {
+        let carriers = self.carriers();
+        let mut standing = None;
+        for carrier in 0..carriers {
+            if !self.control(carrier, "check").await {
+                continue;
+            }
+            standing = Some(carrier);
+            if carrier + 1 == carriers || self.room(carrier).await > 0 {
+                break;
+            }
+        }
+        let carrier = standing.ok_or(HostError::NotConnected)?;
+        self.side_on(carrier, script, arguments, input).await
+    }
+
     /// The same, with a limit of its own on what the script gives back.
     async fn side_within(
         &self,
@@ -2980,11 +2986,7 @@ impl Host for SshHost {
 
     fn capabilities(&self) -> Answer<'_, Capabilities> {
         Box::pin(async move {
-            let mut stands = false;
-            for carrier in 0..self.carriers() {
-                stands = stands || self.control(carrier, "check").await;
-            }
-            if !stands {
+            if !self.any_stands().await {
                 return Capabilities::default();
             }
             // One question for what the host has installed. A host that
@@ -3044,17 +3046,7 @@ impl Host for SshHost {
     }
 
     fn read_claude_settings(&self) -> Answer<'_, Result<HostSettings, HostError>> {
-        Box::pin(async move {
-            // The file and its backup, each at most a settings file, and
-            // a few lines around them.
-            let limit = usize::try_from(crate::claude_hooks::MAX_FILE_BYTES).unwrap_or(1 << 20);
-            let most = Most::Whole(2 * limit + 8192);
-            let words = [CLAUDE_DIRECTORY, SETTINGS_FILE];
-            let told = self.side_within(READ_SETTINGS, &words, None, most).await?;
-            parse_settings(&told).ok_or_else(|| {
-                invalid("the host said something about its settings that is no answer")
-            })
-        })
+        Box::pin(self.read_settings())
     }
 
     fn write_claude_settings<'a>(
@@ -3062,49 +3054,7 @@ impl Host for SshHost {
         before: Option<&'a [u8]>,
         after: Option<&'a [u8]>,
     ) -> Answer<'a, Result<(), HostError>> {
-        Box::pin(async move {
-            if before.is_none() && after.is_none() {
-                return Ok(());
-            }
-            let old = before.map_or_else(|| "none".to_owned(), |bytes| bytes.len().to_string());
-            let new = after.map_or_else(|| "delete".to_owned(), |bytes| bytes.len().to_string());
-            let mut input = Vec::new();
-            input.extend_from_slice(before.unwrap_or_default());
-            input.extend_from_slice(after.unwrap_or_default());
-            // The backup is the file as it was before Mimir: a file that
-            // has entries of Mimir's never takes its place.
-            let ours = before.is_some_and(crate::claude_hooks::has_entries_of_mimir);
-            let backup = if ours { "keep" } else { "replace" };
-            let words = [
-                CLAUDE_DIRECTORY,
-                SETTINGS_FILE,
-                old.as_str(),
-                new.as_str(),
-                backup,
-            ];
-            match self.side(WRITE_SETTINGS, &words, Some(input)).await {
-                Ok(_) => Ok(()),
-                Err(HostError::Failed(46)) => Err(invalid(
-                    "the settings file or ~/.claude on the host is a link: Mimir does not write it",
-                )),
-                Err(HostError::Failed(47)) => Err(invalid(
-                    "the settings file, its backup or ~/.claude on the host is not what it should be",
-                )),
-                Err(HostError::Failed(CHANGED)) => Err(invalid(
-                    "the settings file on the host changed since it was read: nothing was written",
-                )),
-                Err(HostError::Failed(49)) => Err(invalid(
-                    "the settings file or ~/.claude on the host belongs to another user: Mimir does not write it",
-                )),
-                Err(HostError::Failed(50)) => Err(invalid(
-                    "~/.claude on the host can be written by other users: Mimir does not write there (chmod go-w ~/.claude)",
-                )),
-                Err(HostError::Failed(LACKING)) => Err(HostError::NotSupported(
-                    "write the settings file safely (cmp or mktemp is missing)",
-                )),
-                Err(other) => Err(other),
-            }
-        })
+        Box::pin(self.write_settings(before, after))
     }
 
     fn start_hooks(&self) -> Answer<'_, HostHooksForward> {
@@ -3255,7 +3205,9 @@ impl Host for SshHost {
                 return Err(invalid("the command is empty"));
             }
             let words: Vec<&str> = command.iter().map(String::as_str).collect();
-            self.side(RUN, &words, None).await
+            // Once: the command is the caller's, and what it does twice is
+            // nobody's to say.
+            self.side_once(RUN, &words, None).await
         })
     }
 
@@ -5358,8 +5310,8 @@ mod tests {
             PREPARE_HOOK_SOCKET,
             REMOVE_HOOK_SOCKET,
             CHECK_HOOK_SOCKET,
-            READ_SETTINGS,
-            WRITE_SETTINGS,
+            host_settings::READ_SETTINGS,
+            host_settings::WRITE_SETTINGS,
             SESSION_MARK,
         ];
         for script in scripts {
@@ -5379,144 +5331,12 @@ mod tests {
         assert!(PREPARE_HOOK_SOCKET.starts_with(
             "PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- \"$HOME\" || exit 125; umask 077;"
         ));
-        assert!(WRITE_SETTINGS.contains("if [ -L \"$d\" ]; then exit 46; fi;"));
-        assert!(WRITE_SETTINGS.contains("if [ -L \"$f\" ]; then exit 46; fi;"));
-    }
-
-    /// Runs [`WRITE_SETTINGS`] as the host would, below a home made for the
-    /// test, with `cp` as the body of a function in the place of that
-    /// program. Gives back the exit code.
-    fn write_settings_as(
-        home: &Path,
-        old: Option<&[u8]>,
-        new: &[u8],
-        cp: Option<&str>,
-        backup: &str,
-    ) -> i32 {
-        use std::io::Write;
-        use std::os::unix::fs::PermissionsExt;
-        // The script looks in the places of the system first; a function
-        // of the shell goes before those.
-        let script = match cp {
-            Some(body) => format!("cp() {{ {body}; }}; {WRITE_SETTINGS}"),
-            None => WRITE_SETTINGS.to_owned(),
-        };
-        assert!(std::fs::metadata(home).unwrap().permissions().mode() & 0o022 == 0);
-        let mut child = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(script)
-            .arg("mimir")
-            .args([".claude", "settings.json"])
-            .arg(old.map_or_else(|| "none".to_owned(), |bytes| bytes.len().to_string()))
-            .arg(new.len().to_string())
-            .arg(backup)
-            .env("HOME", home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut input = old.unwrap_or_default().to_vec();
-        input.extend_from_slice(new);
-        // A script that refuses reads nothing.
-        let _ = child.stdin.take().unwrap().write_all(&input);
-        child.wait().unwrap().code().unwrap()
-    }
-
-    fn write_settings(home: &Path, old: Option<&[u8]>, new: &[u8], cp: Option<&str>) -> i32 {
-        write_settings_as(home, old, new, cp, "replace")
-    }
-
-    /// Finding M10 of the council: the second write put a file with
-    /// Mimir's entries in the place of the one from before Mimir.
-    #[test]
-    fn the_backup_from_before_mimir_stays_through_every_later_write() {
-        let home = tempfile::tempdir().unwrap();
-        let home = home.path();
-        let backup = home.join(".claude/settings.json.mimir-backup");
-        assert_eq!(write_settings(home, None, b"before", None), 0);
-        assert!(!backup.exists());
-        assert_eq!(write_settings(home, Some(b"before"), b"ours", None), 0);
-        assert_eq!(std::fs::read(&backup).unwrap(), b"before");
-        let keep = |old: &[u8], new: &[u8]| write_settings_as(home, Some(old), new, None, "keep");
-        assert_eq!(keep(b"ours", b"ours again"), 0);
-        assert_eq!(std::fs::read(&backup).unwrap(), b"before");
-        // Without one there is a copy of the old file at least.
-        std::fs::remove_file(&backup).unwrap();
-        assert_eq!(keep(b"ours again", b"after"), 0);
-        assert_eq!(std::fs::read(&backup).unwrap(), b"ours again");
-        assert_eq!(
-            names_in_claude(home),
-            ["settings.json", "settings.json.mimir-backup"]
-        );
-    }
-
-    /// The names in `~/.claude` below this home, sorted.
-    fn names_in_claude(home: &Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(home.join(".claude"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
-    }
-
-    /// Findings M16 and V6 of the council.
-    #[test]
-    fn the_settings_are_written_only_where_nobody_else_writes_and_leave_nothing_beside() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        let home = home.path();
-        let claude = home.join(".claude");
-        let file = claude.join("settings.json");
-        let mode = |bits: u32| {
-            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(bits)).unwrap();
-        };
-        // Made anew, for the user alone.
-        assert_eq!(write_settings(home, None, b"{\"a\":1}", None), 0);
-        assert_eq!(std::fs::read(&file).unwrap(), b"{\"a\":1}");
-        let made = std::fs::metadata(&claude).unwrap().permissions().mode();
-        assert_eq!(made & 0o777, 0o700);
-        // Writable for everyone: refused, and nothing is written.
-        for bits in [0o777, 0o1777, 0o702] {
-            mode(bits);
-            assert_eq!(
-                write_settings(home, Some(b"{\"a\":1}"), b"{}", None),
-                50,
-                "{bits:o}"
-            );
-            assert_eq!(std::fs::read(&file).unwrap(), b"{\"a\":1}");
-            assert_eq!(names_in_claude(home), ["settings.json"]);
+        for refused in [
+            "if [ -L \"$d\" ]; then exit 46; fi;",
+            "if [ -L \"$f\" ]; then exit 46; fi;",
+        ] {
+            assert!(host_settings::WRITE_SETTINGS.contains(refused), "{refused}");
         }
-        // Readable for others, as Claude Code makes it, is no reason.
-        mode(0o755);
-        assert_eq!(write_settings(home, Some(b"{\"a\":1}"), b"{}", None), 0);
-        assert_eq!(std::fs::read(&file).unwrap(), b"{}");
-        // Nothing but the file and its backup is left.
-        assert_eq!(
-            names_in_claude(home),
-            ["settings.json", "settings.json.mimir-backup"]
-        );
-    }
-
-    /// Findings M16 and V6 of the council: what Claude Code writes into the
-    /// file while Mimir prepares the new one was overwritten.
-    #[test]
-    fn a_settings_file_that_changes_while_the_new_one_is_prepared_is_not_overwritten() {
-        let home = tempfile::tempdir().unwrap();
-        let home = home.path();
-        let file = home.join(".claude/settings.json");
-        std::fs::create_dir(home.join(".claude")).unwrap();
-        std::fs::write(&file, b"{}").unwrap();
-        // `cp` runs between the two comparisons: here it is also the
-        // program that writes the file meanwhile.
-        let meanwhile = "command cp \"$@\"; printf changed >| \"$f\"";
-        assert_eq!(
-            write_settings(home, Some(b"{}"), b"{\"b\":2}", Some(meanwhile)),
-            48
-        );
-        assert_eq!(std::fs::read(&file).unwrap(), b"changed");
-        assert_eq!(names_in_claude(home), ["settings.json"]);
     }
 
     #[test]

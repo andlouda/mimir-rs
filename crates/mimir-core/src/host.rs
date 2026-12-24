@@ -208,6 +208,9 @@ pub enum HostError {
     /// A command on the host ended with this code.
     #[error("the command on the host ended with {0}")]
     Failed(i32),
+    /// The settings file of Claude Code on the host was not written.
+    #[error("{0}")]
+    Settings(crate::settings_refused::SettingsRefused),
     /// Mimir did not start the login, for this reason in its own words.
     #[error("Mimir did not start the login; the pane says why")]
     Unreached(mimir_proto::ssh::ConnectFailure),

@@ -858,6 +858,9 @@ pub enum HostFile {
     Regular(Vec<u8>),
     /// A regular file of another user.
     Foreign(Vec<u8>),
+    /// A regular file of the login user that others can change, itself or
+    /// through a directory above it (`crate::only_mine`).
+    Open(Vec<u8>),
     /// A link to a regular file.
     Link(Vec<u8>),
     /// A link to nothing or to no regular file.
@@ -875,7 +878,9 @@ pub enum HostFile {
 impl HostFile {
     fn bytes(&self) -> Option<&[u8]> {
         match self {
-            Self::Regular(bytes) | Self::Foreign(bytes) | Self::Link(bytes) => Some(bytes),
+            Self::Regular(bytes) | Self::Foreign(bytes) | Self::Open(bytes) | Self::Link(bytes) => {
+                Some(bytes)
+            }
             _ => None,
         }
     }
@@ -943,6 +948,7 @@ pub fn parse_settings(told: &[u8]) -> Option<HostSettings> {
             ("missing", 0) => HostFile::Missing,
             ("file", _) => HostFile::Regular(bytes),
             ("foreign", _) => HostFile::Foreign(bytes),
+            ("open", _) => HostFile::Open(bytes),
             ("link", _) => HostFile::Link(bytes),
             ("link-other", 0) => HostFile::LinkOther,
             ("dirlink", 0) => HostFile::DirectoryLink,
@@ -988,6 +994,7 @@ fn judge(file: &HostFile) -> Judged {
             Some(HostFileReadOnly::Link)
         }
         HostFile::Foreign(_) => Some(HostFileReadOnly::Foreign),
+        HostFile::Open(_) => Some(HostFileReadOnly::OpenToOthers),
         _ => None,
     };
     let (problem, object) = match file {
@@ -995,13 +1002,14 @@ fn judge(file: &HostFile) -> Judged {
         HostFile::LinkOther | HostFile::Other => (Some(HostFileProblem::NotRegularFile), None),
         HostFile::TooLarge => (Some(HostFileProblem::TooLarge), None),
         HostFile::Unreadable => (Some(HostFileProblem::Unreadable), None),
-        HostFile::Regular(bytes) | HostFile::Foreign(bytes) | HostFile::Link(bytes) => {
-            match serde_json::from_slice::<Value>(bytes) {
-                Ok(Value::Object(object)) => (None, Some(object)),
-                Ok(_) => (Some(HostFileProblem::NotObject), None),
-                Err(_) => (Some(HostFileProblem::NotJson), None),
-            }
-        }
+        HostFile::Regular(bytes)
+        | HostFile::Foreign(bytes)
+        | HostFile::Open(bytes)
+        | HostFile::Link(bytes) => match serde_json::from_slice::<Value>(bytes) {
+            Ok(Value::Object(object)) => (None, Some(object)),
+            Ok(_) => (Some(HostFileProblem::NotObject), None),
+            Err(_) => (Some(HostFileProblem::NotJson), None),
+        },
     };
     Judged {
         read_only,
@@ -1058,7 +1066,7 @@ pub fn settings_file(
 /// Why a plan cannot be made.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PlanError {
-    #[error("the settings file on the host is a link or another user's: Mimir does not write it")]
+    #[error("the settings file on the host is a link, another user's or open to others: Mimir does not write it")]
     ReadOnly(HostFileReadOnly),
     #[error("the settings file on the host is no settings file Mimir writes")]
     Invalid(HostFileProblem),
@@ -1072,6 +1080,24 @@ pub enum PlanError {
     Ambiguous,
     #[error("the home directory on the host holds a blank, a quote or another character a shell reads: the checking hook cannot name the directory of Mimir's sockets in it; switch \"check as well\" off in the profile to report only")]
     HomeUnusable,
+}
+
+impl PlanError {
+    /// The code the window has words for.
+    pub fn code(&self) -> mimir_proto::ErrorCode {
+        use mimir_proto::ErrorCode;
+        match self {
+            Self::ReadOnly(HostFileReadOnly::Link) => ErrorCode::HostSettingsLink,
+            Self::ReadOnly(HostFileReadOnly::Foreign) => ErrorCode::HostSettingsForeign,
+            Self::ReadOnly(HostFileReadOnly::OpenToOthers) => ErrorCode::HostSettingsOpen,
+            Self::Invalid(_) | Self::NotEditable | Self::Ambiguous => {
+                ErrorCode::HostSettingsNotPlain
+            }
+            Self::NoSender => ErrorCode::HostNoSender,
+            Self::NoChecker => ErrorCode::HostNoChecker,
+            Self::HomeUnusable => ErrorCode::HostHomeUnusable,
+        }
+    }
 }
 
 /// A plan with what it writes: the bytes it was made from (to be found on
@@ -1983,6 +2009,10 @@ mod tests {
             (
                 HostFile::Foreign(object.clone()),
                 PlanError::ReadOnly(HostFileReadOnly::Foreign),
+            ),
+            (
+                HostFile::Open(object.clone()),
+                PlanError::ReadOnly(HostFileReadOnly::OpenToOthers),
             ),
             (
                 HostFile::Regular(b"{nope".to_vec()),

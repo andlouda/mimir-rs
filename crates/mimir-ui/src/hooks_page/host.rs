@@ -354,6 +354,10 @@ pub fn host_file_text(file: &HostSettingsFile) -> (&'static str, String) {
             MISSING_MARK,
             format!("{text}; {}", t!("hooks.state_foreign")),
         ),
+        Some(HostFileReadOnly::OpenToOthers) => (
+            MISSING_MARK,
+            format!("{text}; {}", t!("hooks.host_state_open")),
+        ),
         None => (mark, text),
     }
 }

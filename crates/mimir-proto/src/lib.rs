@@ -1233,6 +1233,9 @@ pub enum HostFileReadOnly {
     Link,
     /// The file belongs to another user.
     Foreign,
+    /// Others can change the file, `~/.claude` or the home: they could take
+    /// Mimir's hooks out again.
+    OpenToOthers,
 }
 
 /// One of Mimir's recommended entries for a host, and whether it is in
@@ -2249,6 +2252,35 @@ pub enum ErrorCode {
     /// user has not chosen to open the vault all the same
     /// (`Request::OpenVaultUnprotected`): the vault is not opened.
     MemoryUnprotected,
+    /// The settings file of Claude Code on a host was not written: it, or
+    /// `~/.claude`, is a link.
+    HostSettingsLink,
+    /// It, its backup or `~/.claude` is not what it should be, or Mimir does
+    /// not understand it well enough to change only its hooks.
+    HostSettingsNotPlain,
+    /// It or `~/.claude` belongs to another user.
+    HostSettingsForeign,
+    /// Others can change it, `~/.claude` or the home.
+    HostSettingsOpen,
+    /// It changed since it was read.
+    HostSettingsChanged,
+    /// The host lacks a program without which it is not written.
+    HostSettingsTools,
+    /// It could not be written and is as it was.
+    HostSettingsNotWritten,
+    /// The connection ended meanwhile: whether it was written is not known.
+    HostSettingsNotKnown,
+    /// The host has no program that could send what its hooks report.
+    HostNoSender,
+    /// The host has no program that could check for its hooks.
+    HostNoChecker,
+    /// The path of the home on the host cannot stand in a checking hook.
+    HostHomeUnusable,
+    /// The log could not take the entry, so nothing was done.
+    LogNotWritten,
+    /// The file is on the host, and the path the host named for it is none
+    /// Mimir types into a pane.
+    UploadPathRefused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -230,8 +230,22 @@ pub enum ReadOnly {
     /// The name is a symbolic link, as dotfile managers make them. What it
     /// leads to is the manager's.
     Link,
-    /// The file belongs to another user.
+    /// The file or its directory belongs to another user.
     Foreign,
+    /// Others can change the file, its directory or the one above it: they
+    /// could take the hooks out again, or put in their own.
+    OpenToOthers,
+}
+
+/// Whether the file, or one made in its place, is the user's alone to
+/// change (`crate::only_mine`, the one rule, on a host too).
+fn others_in(path: &Path) -> io::Result<Option<ReadOnly>> {
+    use crate::only_mine::{only_mine, Refused};
+    Ok(match only_mine(path)? {
+        Ok(()) => None,
+        Err(Refused::Foreign) => Some(ReadOnly::Foreign),
+        Err(Refused::OpenToOthers) => Some(ReadOnly::OpenToOthers),
+    })
 }
 
 /// The bytes of a file as the page read them, to tell whether the file has
@@ -292,7 +306,11 @@ pub fn load(path: &Path) -> Loaded {
     };
     let named = match fs::symlink_metadata(path) {
         Ok(named) => named,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return loaded,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // Where others write, no file is made either.
+            loaded.read_only = others_in(path).ok().flatten();
+            return loaded;
+        }
         Err(error) => {
             loaded.state = FileState::Invalid(Invalid::Unreadable(error.to_string()));
             return loaded;
@@ -312,6 +330,10 @@ pub fn load(path: &Path) -> Loaded {
     };
     if owner != own_user() && loaded.read_only.is_none() {
         loaded.read_only = Some(ReadOnly::Foreign);
+    }
+    if loaded.read_only.is_none() {
+        // What cannot be looked at says no more here; writing refuses.
+        loaded.read_only = others_in(path).ok().flatten();
     }
     loaded.state = match serde_json::from_slice::<Value>(&bytes) {
         Ok(Value::Object(members)) => {
@@ -1301,22 +1323,7 @@ pub fn save_checking(
     request: Request,
     audit: &dyn AuditSink,
 ) -> Result<Saved, SaveError> {
-    let named = match fs::symlink_metadata(path) {
-        Ok(named) => Some(named),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    if let Some(named) = &named {
-        if named.file_type().is_symlink() {
-            return Err(SaveError::ReadOnly(ReadOnly::Link));
-        }
-        if !named.is_file() {
-            return Err(SaveError::FileInvalid(Invalid::NotRegularFile));
-        }
-        if named.uid() != own_user() {
-            return Err(SaveError::ReadOnly(ReadOnly::Foreign));
-        }
-    }
+    let named = to_be_written(path)?;
     let current = read_file(path)
         .map_err(SaveError::FileInvalid)?
         .map(|(bytes, _)| bytes);
@@ -1767,6 +1774,31 @@ pub fn replace_member(
     }
 }
 
+/// Whether Mimir may write the file at `path`: the one look before every
+/// write. What stands there now; `None` for no file.
+fn to_be_written(path: &Path) -> Result<Option<fs::Metadata>, SaveError> {
+    let named = match fs::symlink_metadata(path) {
+        Ok(named) => Some(named),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(named) = &named {
+        if named.file_type().is_symlink() {
+            return Err(SaveError::ReadOnly(ReadOnly::Link));
+        }
+        if !named.is_file() {
+            return Err(SaveError::FileInvalid(Invalid::NotRegularFile));
+        }
+        if named.uid() != own_user() {
+            return Err(SaveError::ReadOnly(ReadOnly::Foreign));
+        }
+    }
+    match others_in(path)? {
+        Some(others) => Err(SaveError::ReadOnly(others)),
+        None => Ok(named),
+    }
+}
+
 /// What the user asked for, for the audit log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Request {
@@ -1793,22 +1825,7 @@ pub fn save(
     if !errors.is_empty() {
         return Err(SaveError::Invalid(errors));
     }
-    let named = match fs::symlink_metadata(path) {
-        Ok(named) => Some(named),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    if let Some(named) = &named {
-        if named.file_type().is_symlink() {
-            return Err(SaveError::ReadOnly(ReadOnly::Link));
-        }
-        if !named.is_file() {
-            return Err(SaveError::FileInvalid(Invalid::NotRegularFile));
-        }
-        if named.uid() != own_user() {
-            return Err(SaveError::ReadOnly(ReadOnly::Foreign));
-        }
-    }
+    let named = to_be_written(path)?;
     let current = read_file(path)
         .map_err(SaveError::FileInvalid)?
         .map(|(bytes, _)| bytes);
