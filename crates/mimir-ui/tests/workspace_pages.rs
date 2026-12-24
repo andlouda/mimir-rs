@@ -2678,6 +2678,42 @@ fn the_window_says_whether_a_program_takes_pasted_text_and_writes_text_only_as_a
     assert_eq!(bracketed(&mut setup, 2), Some(false));
     assert_eq!(bracketed(&mut setup, 9), None);
 
+    // Finding Q4 of the sixth review: a shell with the keys of vi has the
+    // marks on and takes pasted text as commands once Escape was typed.
+    // Until the line ends the window does not vouch for it, and a command
+    // is not written into it either. An arrow is no Escape.
+    let pane = setup.active().unwrap().0;
+    setup.event(Event::Output {
+        pane: PaneId(pane),
+        bytes: b"\x1b[?2004h".to_vec(),
+    });
+    for (keys, takes) in [
+        ("l up", Some(true)),
+        ("escape", Some(false)),
+        ("k", Some(false)),
+        ("enter", Some(true)),
+        ("alt-b", Some(false)),
+        ("ctrl-c", Some(true)),
+    ] {
+        setup.cx.simulate_keystrokes(keys);
+        setup.cx.run_until_parked();
+        assert_eq!(bracketed(&mut setup, pane), takes, "{keys}");
+    }
+    setup.cx.simulate_keystrokes("escape");
+    setup.cx.run_until_parked();
+    setup.core.take();
+    let run = |setup: &mut Setup| {
+        let tool = Tool::RunCommand {
+            pane,
+            command: "ls".to_owned(),
+        };
+        carry(setup, tool)
+    };
+    assert!(run(&mut setup).is_err());
+    assert!(setup.core.take().is_empty(), "nothing was written");
+    setup.cx.simulate_keystrokes("enter");
+    setup.cx.run_until_parked();
+
     setup.core.take();
     let (reply, _answer) = tokio::sync::oneshot::channel();
     setup
