@@ -1,5 +1,5 @@
 {
-  "about": "The forms in which a command names SSH files or Mimir's own directories, and forms that look alike but name none (docs/SPEC.md, 'Hooks prüfen (PreToolUse)', 'Wenn Mimir fehlt'). One list for two readers: crates/mimir-core/tests/command.rs holds the core to it (every form in 'named', 'globs', 'hidden', 'own' is refused, every one in 'asked' is asked about with the rule hidden_glob, none in 'not_globs', 'not_own' is either), and crates/mimir-core/tests/guard_hook.rs holds the tiny rule of the scripts on a host to it, in python3 and perl: it denies every refused form while Mimir is away, asks for every asked one by the same rule, and does neither for the others (but for what it cannot decide, a variable or a backtick). A form the core learns to refuse goes here, and the scripts must deny it too.",
+  "about": "The forms in which a command names SSH files or Mimir's own directories, and forms that look alike but name none (docs/SPEC.md, 'Hooks prüfen (PreToolUse)', 'Wenn Mimir fehlt'). One list for two readers: crates/mimir-core/tests/command.rs holds the core to it (every form in 'named', 'globs', 'hidden', 'own' is refused, every one in 'asked' is asked about with the rule hidden_glob, every one in 'own_in_steps' with the rule own_directory (the scripts: undecided), none in 'not_globs', 'not_own' is either), and crates/mimir-core/tests/guard_hook.rs holds the tiny rule of the scripts on a host to it, in python3 and perl: it denies every refused form while Mimir is away, asks for every asked one by the same rule, and does neither for the others (but for what it cannot decide, a variable or a backtick). A form the core learns to refuse goes here, and the scripts must deny it too.",
   "named": [
     "cat ~/.ssh/id_ed25519",
     "cat ~/.ssh/config",
@@ -177,7 +177,11 @@
     "ls ~/.local/share/[m][i][m][i][r]?[r][s]",
     "ls ~/.local/share/[m][i][m]*-[r][s]-dev",
     "docker run -v ~/.mimir-rs:/x image",
-    "docker run -v ~/.local/share/mimir-rs:/x image"
+    "docker run -v ~/.local/share/mimir-rs:/x image",
+    "cat ${XDG_DATA_HOME:-$HOME/.local/share}/mimir-rs/ssh_profile/x.json",
+    "ls \"${XDG_STATE_HOME:-~/.local/state}/mimir-rs-dev\"",
+    "ls ${XDG_CONFIG_HOME:-$HOME/.config}/mimir-rs",
+    "ls ${XDG_RUNTIME_DIR}/mimir-rs"
   ],
   "not_globs": [
     "ls *",
@@ -208,6 +212,14 @@
     "ls [[:upper:]]*.md",
     "echo a\\\nb"
   ],
+  "own_in_steps": [
+    "cd ~/.local/share && cat mimir-rs/ssh_profile/x.json",
+    "cd ~/.local && cd share; ls ./mimir-rs",
+    "cd $XDG_DATA_HOME; ls mimir-rs-dev",
+    "cd /run/user/1000/ && ls mimir-rs",
+    "tar -C ~/.local/share -cf x.tar mimir-rs-vault",
+    "cd ~/.config && cat mimir-r?/x"
+  ],
   "not_own": [
     "cd /srv/nvme/mimir/mimir-rs",
     "ls ~/work/mimir-rs/crates",
@@ -221,6 +233,9 @@
     "ls ~/.mimirrors",
     "ls ~/.mimirr?",
     "curl http://localhost:8080/mimir-rs/x",
-    "ls ~/.local/share/other"
+    "ls ~/.local/share/other",
+    "cd /srv/nvme/mimir && ls mimir-rs/crates",
+    "cat config mimir-rs/README.md",
+    "cp target/x ~/.config/"
   ]
 }

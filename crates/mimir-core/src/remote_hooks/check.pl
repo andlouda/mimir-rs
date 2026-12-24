@@ -258,6 +258,24 @@ sub wd_ {
     }
     return $g;
 }
+sub rl_ {
+    my ($d, $m, $b) = (0, 0, q{});
+    for my $x (@_) {
+        my $k = $x;
+        $k =~ s{/+\z}{};
+        my @C = split m{/}, $k, -1;
+        my $z = $C[-1] // q{};
+        my $u = $z =~ /\A[\x24\x7b\x7d]*([.A-Za-z_]+)[\x24\x7b\x7d]*\z/ ? $1 : q{};
+        $d = 1 if @C > 1 and $C[-2] eq q{user} and $z =~ /\A[0-9]+\z/;
+        $d = 1 if $U{$u} and (@C > 1 or index($x, q{$}) >= 0 or $b eq q{cd} or $b eq q{pushd});
+        my $f = $x;
+        $f =~ s{\A(?:\./)+}{};
+        $f =~ s{/.*\z}{}s;
+        $m = 1 if length($f) and dn_($f, $O);
+        $b = $x;
+    }
+    return $d && $m;
+}
 sub br_ {
     my ($w) = @_;
     $w =~ s/\{([^{},]*)\}/index($1, q{..}) >= 0 ? q{*} : chr(123) . $1 . chr(125)/ge;
@@ -306,6 +324,7 @@ sub vd_ {
         return q{deny} if $q =~ /identityfile|certificatefile/i;
         my @w = ws_($q);
         return q{deny} if si_(@w);
+        $g ||= q{undecided} if rl_(@w);
         for my $w (@w) {
             my $e = br_($w);
             unless ($e) {

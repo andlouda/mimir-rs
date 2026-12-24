@@ -727,6 +727,7 @@ async fn a_none_from_the_socket_never_lifts_a_question_of_the_tiny_rule() {
         for (command, rule) in [
             ("cat ~/.*/config".to_owned(), "hidden_glob"),
             ("ls ~/.???".to_owned(), "hidden_glob"),
+            ("cd ~/.config && cat mimir-rs/x".to_owned(), "undecided"),
             (
                 "echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}".to_owned(),
                 "undecided",
@@ -1784,6 +1785,11 @@ async fn every_form_the_core_refuses_is_denied_offline_and_no_other() {
     for name in ["not_globs", "not_own"] {
         cases.extend(section(name).into_iter().map(|form| (form, None)));
     }
+    // Named in two steps the core asks by a rule of its own, and the
+    // scripts say that they cannot decide (finding Q6 of the sixth review).
+    let in_steps = section("own_in_steps");
+    assert!(!in_steps.is_empty());
+    cases.extend(in_steps.iter().cloned().map(|form| (form, Some("ask"))));
     // The core judges them so: deny, ask by the rule of the hidden glob,
     // and neither.
     for (form, wanted) in &cases {
@@ -1797,9 +1803,11 @@ async fn every_form_the_core_refuses_is_denied_offline_and_no_other() {
             *wanted == Some("deny"),
             "core: {form}"
         );
+        let is_in_steps = in_steps.contains(form);
+        assert_eq!(verdict.rule == "own_directory", is_in_steps, "core: {form}");
         assert_eq!(
             verdict.rule == "hidden_glob",
-            *wanted == Some("ask"),
+            *wanted == Some("ask") && !is_in_steps,
             "core: {form}"
         );
     }
@@ -1841,8 +1849,13 @@ async fn every_form_the_core_refuses_is_denied_offline_and_no_other() {
                     checker.kind
                 );
                 if wanted == Some("ask") {
+                    let rule = if in_steps.contains(&form) {
+                        "mimir_unreachable"
+                    } else {
+                        "hidden_glob"
+                    };
                     let (_, reason) = said.unwrap();
-                    assert!(reason.contains("hidden_glob"), "{form}: {reason}");
+                    assert!(reason.contains(rule), "{form}: {reason}");
                 }
             }
         }
