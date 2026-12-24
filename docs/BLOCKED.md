@@ -2849,3 +2849,13 @@ Grenze: siehe SPEC. Ungeprüft ohne Lauf: `BufReader::fill_buf` auf dem kurz nic
 ### L6: `current_access` nennt kein Pane eines Servers
 
 Gebaut wie vorgeschlagen (eine Zeile: `Gate::simple_commands_panes` filtert mit `hidden_panes()`). Damit läuft in einem solchen Pane auch kein einfacher Befehl ungefragt (derselbe Weg entscheidet das); erreicht hätte ihn ein Client ohnehin nicht, weil der Kern das Pane vorher wie ein fehlendes ablehnt. Nicht gelesen: ob das Fenster ein offenes Pane isoliert, wenn sein Profil nachträglich Server wird; der Kern hängt davon jetzt nicht mehr ab.
+
+### L7: Anordnen erreicht kein isoliertes Pane über Umwege
+
+**Frage:** Ablehnen oder die Grenze in die SPEC schreiben? Entschieden: ablehnen, wo ein Werkzeug gezielt etwas an einem isolierten Pane ändert (Grenze verschieben, Pane versetzen, Ordner oder Gruppe mit einem isolierten Pane falten, verschieben, umbenennen, entfernen); als Grenze stehen lassen, was nur als Nebenfolge den Platz ändert (`minimize_pane`, `restore_pane`, `zoom_pane`, ein neues Pane). Grund für die Grenze: Diese Werkzeuge abzulehnen, sobald irgendwo ein isoliertes Pane steht, nähme dem Client das Anordnen ganz, und eine Ablehnung nur bei Nachbarschaft verriete die Lage des isolierten Panes genauer als heute.
+
+**Preis, bewusst:** Eine Ablehnung verrät, dass in dem Ordner oder unter dem Host ein isoliertes Pane liegt. Die Zahl der isolierten Panes nennt Mimir ohnehin.
+
+Geänderter bestehender Test, mit Grund: `workspace_clients_vault.rs`, `a_client_lists_no_isolated_pane_in_a_folder_and_cannot_move_one` erwartete, dass ein Client den Ordner entfernt, in dem noch das isolierte Pane lag; das ist jetzt abgelehnt, und der Test entfernt stattdessen einen Ordner ohne isoliertes Pane (dass dabei kein Pane schließt, prüft er weiter).
+
+Ungeprüft ohne Lauf: dass `SplitTree::move_divider` zwischen dem ersten und zweiten von drei Panes den Anteil des dritten nicht ändert (`a_client_moves_no_border_an_isolated_pane_stands_at` setzt das voraus).

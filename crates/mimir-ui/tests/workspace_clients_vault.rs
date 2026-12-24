@@ -2314,6 +2314,22 @@ fn a_client_lists_no_isolated_pane_in_a_folder_and_cannot_move_one(cx: &mut Test
         Ok(Carried::Changed(Change::TakenOutOfFolder { pane: 1 }))
     );
     setup.core.take();
+    // The folder still holds the isolated pane: not a client's to remove
+    // (finding L7 of the audit of 24 December 2026; until then it was
+    // removed, `workspace_isolated_sideways.rs`). A folder with only a
+    // pane the client may reach is.
+    let held = carry(
+        &mut setup,
+        Tool::RemoveFolder {
+            folder: folder.clone(),
+        },
+    );
+    assert!(held.is_err(), "{held:?}");
+    let folder = setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace
+            .create_folder("free", Some(PaneId(1)), cx)
+            .expect("made")
+    });
     let removed = carry(
         &mut setup,
         Tool::RemoveFolder {

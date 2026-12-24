@@ -1646,6 +1646,12 @@ impl Workspace {
             )));
             return;
         }
+        // A folder that holds an isolated pane is not a client's to
+        // arrange: as a folder that is not there (`arrange`).
+        if self.arranges_a_folder_kept_from_clients(&tool) {
+            let _ = reply.send(Err(refusal(RefusalCode::Invalid, NO_FOLDER)));
+            return;
+        }
         match tool {
             Tool::ListPanes {} => {
                 let _ = reply.send(Err(refusal(
