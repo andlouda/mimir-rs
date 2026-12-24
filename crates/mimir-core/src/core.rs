@@ -2237,11 +2237,7 @@ impl State {
                 self.agent_sessions(profile, stamp, reply);
                 return;
             }
-            Request::TypeResume {
-                pane,
-                project,
-                session,
-            } => {
+            Request::TypeResume { pane, project, session } => {
                 self.type_resume(pane, project, session, reply);
                 return;
             }

@@ -37,9 +37,9 @@ use tokio::time::timeout;
 use crate::askpass::{Asks, Ticket};
 use crate::handed_key::{Attempt, KeyPlace, KeyTicket, Way};
 use crate::host::{
-    directory_text, listing, plain_name, process_number, remote_text, Answer, Capabilities,
-    FileBelow, FileInfo, HomePath, HooksState, Host, HostError, Session, SessionDetails,
-    SessionSpec, MAX_DIRECTORY_BYTES, MAX_FILE_END_BYTES, MAX_LISTED_FILES, MAX_LISTING_BYTES,
+    directory_text, listing, process_number, remote_text, Answer, Capabilities, FileBelow,
+    FileInfo, HomePath, HooksState, Host, HostError, Session, SessionDetails, SessionSpec,
+    MAX_DIRECTORY_BYTES, MAX_FILE_END_BYTES, MAX_LISTING_BYTES,
 };
 use crate::key_login::{KeyHeld, KeyLogin};
 use crate::other_keys::{LogReading, LoginLog, PrivateConfig};
@@ -70,6 +70,7 @@ mod own_connection;
 mod way_settings;
 
 use chain::{Chain, HopLogin};
+use one_below::listed_files;
 use own_connection::{OwnConnection, NO_CONNECTION};
 pub(crate) use way_settings::{
     compared as settings_compared, fits as settings_fit, Compared as SettingsCompared,
@@ -3451,45 +3452,6 @@ fn host_lacks(code: i32) -> bool {
     code == LACKING || NOT_STARTED.contains(&code)
 }
 
-/// The files of a directory as [`LIST_FILES`] printed them on a host. The
-/// listing is data from a host: a line that is not of the form of the
-/// script is left out, and so is a name that is not plain. At most
-/// [`MAX_LISTED_FILES`], and of a listing that is too long only the lines
-/// that arrived whole.
-fn listed_files(listed: &[u8]) -> Vec<FileInfo> {
-    let text = listing(listed);
-    // Not `lines`: that takes a carriage return at the end of a line away,
-    // and with it a part of a name.
-    text.split('\n')
-        .filter_map(listed_file)
-        .take(MAX_LISTED_FILES)
-        .collect()
-}
-
-/// One line of such a listing: the time of change in seconds, the size,
-/// and the name between `./` and `/`.
-fn listed_file(line: &str) -> Option<FileInfo> {
-    let digits = |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
-    let mut parts = line.splitn(3, ' ');
-    let (changed, size, name) = (parts.next()?, parts.next()?, parts.next()?);
-    let seconds: u64 = match changed.strip_prefix('-') {
-        // Before the epoch: as on this machine, the epoch.
-        Some(before) if digits(before) => 0,
-        _ if digits(changed) => changed.parse().ok()?,
-        _ => return None,
-    };
-    if !digits(size) {
-        return None;
-    }
-    let size: u64 = size.parse().ok()?;
-    let name = name.strip_prefix("./")?.strip_suffix('/')?;
-    plain_name(name).then(|| FileInfo {
-        name: name.to_owned(),
-        modified_ms: seconds.saturating_mul(1000),
-        size,
-    })
-}
-
 /// What `ssh` with these options makes of its configuration for `host`,
 /// asked with `ssh -G`, which reads the configuration and connects to
 /// nothing. `None` if it does not answer in time or not in full.
@@ -4058,6 +4020,7 @@ pub(crate) fn quoted(word: &str) -> Result<String, HostError> {
 mod tests {
     use super::chain::tests::behind_a_jump_host;
     use super::*;
+    use crate::host::MAX_LISTED_FILES;
     use crate::shell_history::NO_HISTORY;
     use mimir_proto::ssh::SshJump;
 

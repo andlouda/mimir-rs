@@ -1,15 +1,18 @@
 //! The files one directory below a directory of a host
 //! ([`crate::host::Host::list_files_one_below`]): for the list of the
 //! earlier sessions of an agent, which lie in one directory per project
-//! (`docs/SPEC.md`, "Seite Sitzungen: frühere Sitzungen fortsetzen").
+//! (`docs/SPEC.md`, "Seite Sitzungen: frühere Sitzungen fortsetzen"). And
+//! how the listing of a directory is read, for this and for
+//! [`crate::host::Host::list_files`].
 //!
 //! One fixed script over the connection that stands. It writes nothing on
 //! the host, and what it prints is data: read line by line, strictly, and
 //! limited.
 
-use super::{host_lacks, listed_file, Most, SshHost};
+use super::{host_lacks, Most, SshHost};
 use crate::host::{
-    listing, plain_name, FileBelow, HomePath, HostError, MAX_LISTED_FILES, MAX_LISTING_BYTES,
+    listing, plain_name, FileBelow, FileInfo, HomePath, HostError, MAX_LISTED_FILES,
+    MAX_LISTING_BYTES,
 };
 
 /// Lists the regular files in the directories directly below a directory
@@ -47,6 +50,45 @@ impl SshHost {
             Err(other) => Err(other),
         }
     }
+}
+
+/// The files of a directory as [`super::LIST_FILES`] printed them on a host. The
+/// listing is data from a host: a line that is not of the form of the
+/// script is left out, and so is a name that is not plain. At most
+/// [`MAX_LISTED_FILES`], and of a listing that is too long only the lines
+/// that arrived whole.
+pub(super) fn listed_files(listed: &[u8]) -> Vec<FileInfo> {
+    let text = listing(listed);
+    // Not `lines`: that takes a carriage return at the end of a line away,
+    // and with it a part of a name.
+    text.split('\n')
+        .filter_map(listed_file)
+        .take(MAX_LISTED_FILES)
+        .collect()
+}
+
+/// One line of such a listing: the time of change in seconds, the size,
+/// and the name between `./` and `/`.
+fn listed_file(line: &str) -> Option<FileInfo> {
+    let digits = |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
+    let mut parts = line.splitn(3, ' ');
+    let (changed, size, name) = (parts.next()?, parts.next()?, parts.next()?);
+    let seconds: u64 = match changed.strip_prefix('-') {
+        // Before the epoch: as on this machine, the epoch.
+        Some(before) if digits(before) => 0,
+        _ if digits(changed) => changed.parse().ok()?,
+        _ => return None,
+    };
+    if !digits(size) {
+        return None;
+    }
+    let size: u64 = size.parse().ok()?;
+    let name = name.strip_prefix("./")?.strip_suffix('/')?;
+    plain_name(name).then(|| FileInfo {
+        name: name.to_owned(),
+        modified_ms: seconds.saturating_mul(1000),
+        size,
+    })
 }
 
 /// The files as [`LIST_ONE_BELOW`] printed them on a host. The listing is

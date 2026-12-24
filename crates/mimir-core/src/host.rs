@@ -48,6 +48,9 @@ use crate::tmux::{check_session, ServerGate, Tmux, TmuxCommand, TmuxError};
 
 mod one_below;
 
+pub use one_below::FileBelow;
+use one_below::{list_below, list_one_below};
+
 /// How long tmux gets to answer a question about its sessions.
 const TMUX_PATIENCE: Duration = Duration::from_secs(5);
 /// The most bytes of a process listing that a host hands over.
@@ -146,15 +149,6 @@ pub struct FileInfo {
     pub modified_ms: u64,
     /// Its size in bytes.
     pub size: u64,
-}
-
-/// A regular file one directory below a directory of a host, as
-/// [`Host::list_files_one_below`] lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileBelow {
-    /// The name of the directory the file is in: a plain name.
-    pub directory: String,
-    pub file: FileInfo,
 }
 
 /// A place below the home directory of the user on a host: plain names,
@@ -1143,7 +1137,7 @@ impl Host for LocalHost {
                 return Err(HostError::NotSupported("list files"));
             };
             let names = directory.names().to_vec();
-            on_disk(move || one_below::list_one_below(&home, &names)).await
+            on_disk(move || list_one_below(&home, &names)).await
         })
     }
 
@@ -1683,49 +1677,6 @@ fn modified_ms(metadata: &std::fs::Metadata) -> u64 {
         .map_or(0, |since| {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
         })
-}
-
-/// The regular files with plain names in the directory at the end of a
-/// path below the home; none if the path leads to no directory.
-fn list_below(home: &Path, names: &[String]) -> Result<Vec<FileInfo>, HostError> {
-    let Some((directory, found)) = below(home, names)? else {
-        return Ok(Vec::new());
-    };
-    if !found.is_dir() {
-        return Ok(Vec::new());
-    }
-    let entries = match std::fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(failure) if not_there(&failure) => return Ok(Vec::new()),
-        Err(failure) => return Err(unreadable(&failure)),
-    };
-    let mut files = Vec::new();
-    for entry in entries.take(MAX_SEEN_ENTRIES) {
-        let entry = entry.map_err(|failure| unreadable(&failure))?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !plain_name(&name) {
-            continue;
-        }
-        // The data of the entry itself: a link is not followed. An entry
-        // that went away since it was listed is left out.
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        if !metadata.is_file() {
-            continue;
-        }
-        files.push(FileInfo {
-            name,
-            modified_ms: modified_ms(&metadata),
-            size: metadata.len(),
-        });
-        if files.len() >= MAX_LISTED_FILES {
-            break;
-        }
-    }
-    Ok(files)
 }
 
 /// The last `most` bytes of the regular file at the end of a path below
