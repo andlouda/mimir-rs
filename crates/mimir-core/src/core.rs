@@ -4038,6 +4038,9 @@ impl State {
         // Without the random source of the system the pane opens without
         // either, and hooks in it are taken only by its processes.
         let mark = PaneMark::new();
+        // A start that names a session is never ended by Mimir when it
+        // becomes no pane: the session may have been there before.
+        let named = session.is_some();
         let host = Arc::clone(&self.host);
         let open: start::Open = match mark.clone() {
             Some(mark) => {
@@ -4053,7 +4056,7 @@ impl State {
             Box::new(move |state: &mut State, opened: Result<Session, HostError>| {
                 state.pane_started(opened, session, mark, columns, rows, reopened)
             });
-        self.starter.start(open, after, reply);
+        self.starter.start(named, open, after, reply);
     }
 
     /// What is asked of a new pane on this machine before its program
@@ -5060,7 +5063,8 @@ impl State {
         // `ssh-keygen` is a program like any other: started away from this
         // task, and its pane adopted when it runs ([`start`]).
         match self.hardware_key_start(name, verify_required, columns, rows) {
-            Ok((open, after)) => self.starter.start(open, after, reply),
+            // A program in a terminal of its own: no session to keep.
+            Ok((open, after)) => self.starter.start(false, open, after, reply),
             Err(refused) => {
                 let _ = reply.send(refused);
             }
