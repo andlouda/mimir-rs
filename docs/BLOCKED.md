@@ -2789,7 +2789,7 @@ Zweig `w-release-clean` auf `main` (3b42ac2), ein Commit je Befund. Ohne `cargo`
 
 ### Fragen an den Eigentümer
 
-1. **Lizenz von Mimir** (S1). In `Cargo.toml` und in der AppStream-Datei steht MIT; einen Lizenztext und eine Urheberzeile gibt es nicht. Nicht entschieden und nichts gewählt. Vorbereitet: `NOTICE` mit markiertem Platzhalter. Zu tun nach der Entscheidung: `LICENSE` anlegen, die Zeile in `NOTICE` füllen.
+1. **Lizenz von Mimir** (S1). Die Lizenz von Mimir ist noch nicht gewählt: Die Entscheidung des Eigentümers ist offen. In `Cargo.toml` und in der AppStream-Datei steht der Eintrag MIT von vor dieser Entscheidung (nicht angefasst); einen Lizenztext und eine Urheberzeile gibt es nicht. `README.md` und `NOTICE` sagen dasselbe mit denselben Worten. Vorbereitet: `NOTICE` mit markiertem Platzhalter. Zu tun nach der Entscheidung: `LICENSE` anlegen, die Zeile in `NOTICE` füllen.
 2. **Lizenzen der Bausteine** (S1), in `THIRD-PARTY.md` mit "owner to confirm" markiert:
    - `option-ext` 0.2.0, MPL-2.0 (Copyleft je Datei), kommt über GPUIs Schriftcode. Steht **vorläufig** in `ci/licences-allowed.txt` und als Ausnahme in `deny.toml`, damit der Prüflauf den Baum beschreibt, wie er ist, statt vom ersten Lauf an zu scheitern. Bei "nein": Zeile entfernen; der Prüflauf nennt dann das Paket, und GPUI müsste es loswerden.
    - `self_cell` 1.3.0 ("Apache-2.0 OR GPL-2.0-only"): genommen Apache-2.0.
