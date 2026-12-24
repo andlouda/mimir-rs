@@ -2431,11 +2431,9 @@ impl Render for HooksPage {
                     .child(block)
             }));
         let rail = wide.then(|| {
-            page::rail()
-                .id("hooks-rail")
+            page::rail("hooks-rail")
                 .debug_selector(|| "hooks-rail".into())
                 .gap(m(2. * PAD))
-                .overflow_y_scroll()
                 .track_scroll(&self.rail_scroll)
                 .children(notes)
         });

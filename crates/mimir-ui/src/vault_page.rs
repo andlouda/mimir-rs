@@ -6288,10 +6288,8 @@ impl VaultPage {
             .into_iter()
             .enumerate()
             .map(|(index, note)| note.when(index > 0, |note| note.mt(m(PAD))));
-        page::rail()
-            .id("vault-rail")
+        page::rail("vault-rail")
             .debug_selector(|| "vault-rail".into())
-            .overflow_y_scroll()
             .track_scroll(&self.rail_scroll)
             .children(notes)
     }

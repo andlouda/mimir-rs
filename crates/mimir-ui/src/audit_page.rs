@@ -1715,10 +1715,8 @@ impl AuditPage {
             .into_iter()
             .enumerate()
             .map(|(index, note)| note.when(index > 0, |note| note.mt(m(PAD))));
-        page::rail()
-            .id("audit-rail")
+        page::rail("audit-rail")
             .debug_selector(|| "audit-rail".into())
-            .overflow_y_scroll()
             .track_scroll(&self.rail_scroll)
             .children(notes)
     }

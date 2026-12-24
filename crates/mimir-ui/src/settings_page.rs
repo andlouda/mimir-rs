@@ -1204,11 +1204,13 @@ impl SettingsPage {
     }
 
     /// The rail of a wide window, with the notes in it.
-    fn rail(&self) -> Div {
-        page::rail()
+    fn rail(&self) -> Stateful<Div> {
+        page::rail("settings-rail")
             .debug_selector(|| "settings-rail".into())
             // The first note starts on the line of the first section's name.
-            .child(self.notes().mt(m(PAD + ROW_INSET)))
+            // Inside its element: GPUI does not count a margin of the first
+            // child when it says how far the rail scrolls.
+            .child(div().pt(m(PAD + ROW_INSET)).child(self.notes()))
     }
 }
 

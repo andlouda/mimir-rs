@@ -5172,12 +5172,9 @@ impl SshPage {
         // its own, one pixel wide, and the border of the rail does not
         // show.
         let line = div().w(px(GAP)).flex_none().h_full().bg(rgb(LINE));
-        let rail = page::rail()
-            .id("ssh-rail")
+        let rail = page::rail("ssh-rail")
             .debug_selector(|| "ssh-notes".into())
             .border_color(transparent_black())
-            // A low window cuts no note off: the rail scrolls on its own.
-            .overflow_y_scroll()
             .children(notes);
         vec![line.into_any_element(), rail.into_any_element()]
     }
