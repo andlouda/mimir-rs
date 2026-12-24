@@ -119,10 +119,15 @@ pub fn start(start: &Start<'_>) -> Daemon {
             lease,
             ended: false,
         };
-        if daemon.shows(port, &kind, &key, start.log) {
-            return daemon;
+        match daemon.shows(port, &kind, &key, start.log, PATIENCE) {
+            Came::Shown => return daemon,
+            // Dropped here: the next port is tried.
+            Came::PortTaken => {}
+            Came::Never => panic!(
+                "sshd does not show its key on port {port} within {PATIENCE:?}: {}",
+                std::fs::read_to_string(start.log).unwrap_or_default()
+            ),
         }
-        daemon.end();
     }
     panic!("{PORTS_TRIED} ports in a row were taken by a program that is no test");
 }
@@ -154,22 +159,23 @@ impl Daemon {
         let _ = self.child.wait();
     }
 
-    /// Waits until the server shows this key on its port: `true`. `false`
-    /// when it ended because the port was taken.
-    fn shows(&mut self, port: u16, kind: &str, key: &str, log: &Path) -> bool {
-        let said = || std::fs::read_to_string(log).unwrap_or_default();
-        let deadline = Instant::now() + PATIENCE;
+    /// Waits until the server shows this key on this port, for at most
+    /// `patience`.
+    fn shows(&mut self, port: u16, kind: &str, key: &str, log: &Path, patience: Duration) -> Came {
+        let deadline = Instant::now() + patience;
         loop {
             if let Some(status) = self.child.try_wait().expect("the server can be asked") {
-                let said = said();
+                let said = std::fs::read_to_string(log).unwrap_or_default();
                 assert!(
                     said.contains("Address already in use"),
                     "sshd ended ({status}): {said}"
                 );
-                return false;
+                return Came::PortTaken;
             }
             // The key that is shown on the port is this server's, and this
-            // server is still there: it is the one that listens.
+            // server is still there: it is the one that listens. Another
+            // key is another server; then this one could not take the port
+            // and ends, which the next round sees.
             if shown_key(port, kind).as_deref() == Some(key)
                 && self
                     .child
@@ -177,16 +183,25 @@ impl Daemon {
                     .expect("the server can be asked")
                     .is_none()
             {
-                return true;
+                return Came::Shown;
             }
-            assert!(
-                Instant::now() < deadline,
-                "sshd does not show its key on port {port} within {PATIENCE:?}: {}",
-                said()
-            );
+            if Instant::now() >= deadline {
+                return Came::Never;
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+}
+
+/// How the wait for a server ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Came {
+    /// It shows its key and runs.
+    Shown,
+    /// It ended because something else has the port.
+    PortTaken,
+    /// Neither, for as long as was waited.
+    Never,
 }
 
 impl Drop for Daemon {
@@ -270,9 +285,8 @@ mod tests {
     /// A server that was started shows the key it was given, on a port of
     /// the leased range, and is gone with its `Daemon`.
     ///
-    /// Fails if `start` returns on "something listens" instead of on the
-    /// key (the comparison with `key` in `shows` taken out and a foreign
-    /// listener on the port), and if `end` does not end the server: the
+    /// Fails if `start` returns before the server answers (`shows` giving
+    /// `Came::Shown` at once), and if `end` does not end the server: the
     /// port then still shows a key afterwards.
     #[test]
     fn a_started_server_shows_its_own_key_and_ends_with_its_handle() {
@@ -304,5 +318,61 @@ mod tests {
 
         drop(daemon);
         assert_eq!(shown_key(port, &kind), None);
+    }
+
+    /// A server that answers on the port with another key is not this
+    /// one: "something listens there" is not "started" (finding TQ-6, the
+    /// test that met the server of another test).
+    ///
+    /// Fails if `shows` counts any answer (the comparison with `key` taken
+    /// out, or replaced by `is_some()`): the stand-in below, which lives
+    /// and never listens, is then taken for the server that shows the key
+    /// of the other one. The last line is the control: with the key that
+    /// is really shown the same wait says `Shown`.
+    #[test]
+    fn a_foreign_server_on_the_port_is_not_taken_for_this_one() {
+        if !installed() {
+            return;
+        }
+        let place = tempfile::tempdir().expect("a temporary directory");
+        let at = |name: &str| place.path().join(name);
+        make_key(&at("host_key"), "test-host");
+        make_key(&at("other_key"), "another-host");
+        let d = place.path().display();
+        let config = format!(
+            "HostKey {d}/host_key\nPidFile none\nPasswordAuthentication no\n\
+             KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\n"
+        );
+        let foreign = start(&Start {
+            config: &config,
+            config_file: &at("sshd_config"),
+            log: &at("sshd.log"),
+            host_key: &at("host_key.pub"),
+        });
+        let (kind, shown) = public_key(&at("host_key.pub"));
+        let (_, expected) = public_key(&at("other_key.pub"));
+
+        // "This" server: a process that lives and listens nowhere.
+        let child = Command::new("sleep")
+            .arg("300")
+            .stdin(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("sleep starts");
+        let mut this = Daemon {
+            child,
+            lease: ports::lease(),
+            ended: false,
+        };
+        let waited = Duration::from_secs(1);
+        let log = at("no.log");
+        assert_eq!(
+            this.shows(foreign.port(), &kind, &expected, &log, waited),
+            Came::Never
+        );
+        assert_eq!(
+            this.shows(foreign.port(), &kind, &shown, &log, waited),
+            Came::Shown
+        );
     }
 }
