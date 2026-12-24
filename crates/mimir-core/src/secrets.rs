@@ -164,8 +164,7 @@ mod own;
 
 pub use key_material::VaultKey;
 pub use own::{
-    is_own, on_new_key, retired_number, OnNewKey, OwnSecret, MAX_RETIRED, OWN, OWN_SECRETS,
-    RECORD_KEY_RETIRED,
+    is_own, on_new_key, retired_number, OnNewKey, OwnSecret, OWN, OWN_SECRETS, RECORD_KEY_RETIRED,
 };
 use key_material::WorkMemory;
 use open_key::{proved_by, OpenKey, OpenedFrom};
@@ -2941,6 +2940,41 @@ impl Vault {
             drop(open);
             self.touch();
         }
+    }
+
+    /// The retired secrets of Mimir's own under `prefix` (the keys the
+    /// record had before the vault got a new key, `own::OWN`), each with
+    /// its number, the oldest first. Never a use of the vault.
+    ///
+    /// They are named by the sealed index of the vault and by nothing else
+    /// (finding VH-M4 of the review of 25 December 2026): a file somebody
+    /// put among the entries under such a name is not asked, so planted
+    /// names cannot stand in the place of the real ones. One whose file is
+    /// gone or does not open is left out; [`Vault::findings`] names it. A
+    /// vault of format 1 or 2 has none: only a new key retires a secret,
+    /// and a new key always writes format 3.
+    pub fn retired_under(&self, prefix: &str) -> Result<Vec<(u64, Secret)>, SecretError> {
+        let turn = self.turn()?;
+        let (key, head) = self.key_and_head(&turn, Use::Quiet)?;
+        let head = match head {
+            HeadOnDisk::Now(head) if head.format == FORMAT => head,
+            HeadOnDisk::Now(_) | HeadOnDisk::First(_) => return Ok(Vec::new()),
+        };
+        let entries = self.entries_named(head.entries_name())?;
+        let index = open_index(&key, &head)?;
+        let mut retired = Vec::new();
+        for listed in &index.listed {
+            let named = SecretId::new(&listed.id)
+                .and_then(|id| Some((retired_number(prefix, &id)?, id)));
+            let Some((number, id)) = named else {
+                continue;
+            };
+            if let Judged::Fine { secret, .. } = judge(&key, &entries, &index, &id)? {
+                retired.push((number, secret));
+            }
+        }
+        retired.sort_by_key(|(number, _)| *number);
+        Ok(retired)
     }
 
     /// What the index of the open vault and its files say together

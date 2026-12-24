@@ -717,9 +717,17 @@ pub trait RecordVault: Send + Sync {
     /// one is made: `crate::secrets::OWN`), the newest last; for reading
     /// what was sealed to them, and as the vault's word that the key of the
     /// record is to be made anew. None for a vault that never retired one.
+    /// Each with the number the vault retired it under, the oldest first.
     /// Never counts as a use of the vault.
-    fn retired_record_keys(&self) -> Result<Vec<Secret>, SecretError> {
+    fn retired_record_keys(&self) -> Result<Vec<(u64, Secret)>, SecretError> {
         Ok(Vec::new())
+    }
+    /// Removes the retired key of this number from the vault: the record
+    /// asks for that only once no sealed file of its own opens with the key
+    /// any more ([`RecordStore::unlocked`]). The vault never drops one by
+    /// itself.
+    fn drop_retired_record_key(&self, _number: u64) -> Result<(), SecretError> {
+        Ok(())
     }
     /// The marks of isolation the vault keeps ([`ISOLATION_MARKS`]),
     /// `None` if it keeps none yet. Never counts as a use of the vault.
@@ -862,28 +870,17 @@ impl RecordVault for Vault {
         self.put_quietly(&record_key_id()?, key)
     }
 
-    fn retired_record_keys(&self) -> Result<Vec<Secret>, SecretError> {
-        use crate::secrets::{retired_number, SecretSource, MAX_RETIRED, RECORD_KEY_RETIRED};
-        let mut retired: Vec<(u64, SecretId)> = SecretSource::kept(self)?
-            .into_iter()
-            .filter_map(|id| Some((retired_number(RECORD_KEY_RETIRED, &id)?, id)))
-            .collect();
-        retired.sort();
-        // The names are read from the directory, which anybody who can
-        // write it can add to: only the newest few are asked for, and each
-        // is handed out only as the vault judges it.
-        let from = retired.len().saturating_sub(MAX_RETIRED);
-        let mut keys = Vec::new();
-        for (_, id) in &retired[from..] {
-            match self.get_quietly(id) {
-                Ok(Some(key)) => keys.push(key),
-                // One that is gone or does not open reads no old file any
-                // more; nothing is made in its place.
-                Ok(None) | Err(SecretError::Damaged) => {}
-                Err(failure) => return Err(failure),
-            }
-        }
-        Ok(keys)
+    fn retired_record_keys(&self) -> Result<Vec<(u64, Secret)>, SecretError> {
+        // Named by the sealed index of the vault, never by the names of
+        // files (finding VH-M4 of the review of 25 December 2026).
+        self.retired_under(crate::secrets::RECORD_KEY_RETIRED)
+    }
+
+    fn drop_retired_record_key(&self, number: u64) -> Result<(), SecretError> {
+        use crate::secrets::{SecretSource, RECORD_KEY_RETIRED};
+        let id = SecretId::new(&format!("{RECORD_KEY_RETIRED}{number}"))
+            .ok_or(SecretError::Damaged)?;
+        SecretSource::delete(self, &id).map(|_| ())
     }
 
     fn isolation_marks(&self) -> Result<Option<Secret>, SecretError> {
@@ -1673,7 +1670,7 @@ impl RecordStore {
         write_whole(path, format!("{}\n", public.to_text()).as_bytes())?;
         // After a new key of the vault the public key that was there is the
         // one of a retired key. Any other was put there by somebody else.
-        let was_ours = |key: PublicKey| retired.iter().any(|old| old.public() == key);
+        let was_ours = |key: PublicKey| retired.iter().any(|old| old.key.public() == key);
         let on_disk_fits = match on_disk {
             OnDisk::Key(key) => was_ours(key),
             OnDisk::Missing => true,
@@ -1699,8 +1696,43 @@ impl RecordStore {
     /// after every opening; every read does the same first.
     pub fn unlocked(&self) -> Result<KeyCheck, RecordError> {
         let mut turn = self.turn();
-        self.key(&mut turn)?;
+        let keys = self.key(&mut turn)?;
+        self.forget_unused_retired(&keys);
         Ok(turn.check.unwrap_or(KeyCheck::Fine))
+    }
+
+    /// Has the vault remove the retired keys that no sealed file of the
+    /// record opens with any more (the files went by their age, or were
+    /// deleted). A retired key that a file still needs stays, however many
+    /// new keys the vault gets: nothing of the record becomes unreadable
+    /// because the vault got another master password once more (review of
+    /// 25 December 2026, "ways this could lose data", 1).
+    ///
+    /// If one sealed file opens with no key at all, nothing is removed:
+    /// which key it was sealed to cannot be told.
+    fn forget_unused_retired(&self, keys: &ReadKeys<'_>) {
+        let retired = keys.retired();
+        if retired.is_empty() {
+            return;
+        }
+        let mut used = vec![false; retired.len()];
+        let files = sealed_files(&self.directory.join(SEALED))
+            .into_iter()
+            .chain(sealed_files(&self.directory.join(ISOLATION)));
+        for path in files {
+            let Some((key, _)) = opened_header(keys, &path) else {
+                return;
+            };
+            if let Some(at) = retired.iter().position(|old| std::ptr::eq(&old.key, key)) {
+                used[at] = true;
+            }
+        }
+        for (old, used) in retired.iter().zip(used) {
+            if !used {
+                // A key that does not go now goes at the next opening.
+                let _ = keys.vault.drop_retired_record_key(old.number);
+            }
+        }
     }
 
     /// A swapped or orphaned key found by a check since the last call, once:
@@ -2472,8 +2504,15 @@ fn file_of(path: &Path) -> Option<[u8; FILE_ID_LENGTH]> {
 /// takes.
 struct ReadKeys<'a> {
     now: PrivateKey,
-    retired: std::cell::OnceCell<Vec<PrivateKey>>,
+    retired: std::cell::OnceCell<Vec<Retired>>,
     vault: &'a dyn RecordVault,
+}
+
+/// A key the record had before the vault got a new key, with the number
+/// the vault keeps it under.
+struct Retired {
+    number: u64,
+    key: PrivateKey,
 }
 
 impl<'a> ReadKeys<'a> {
@@ -2493,7 +2532,7 @@ impl<'a> ReadKeys<'a> {
     /// The retired keys, the newest last. A vault that does not hand them
     /// out (locked in the meantime) gives none: what was sealed to them
     /// then counts as not opened.
-    fn retired(&self) -> &[PrivateKey] {
+    fn retired(&self) -> &[Retired] {
         self.retired
             .get_or_init(|| retired_keys(self.vault).unwrap_or_default())
     }
@@ -2501,11 +2540,16 @@ impl<'a> ReadKeys<'a> {
 
 /// The retired keys of the record as the vault keeps them, the newest
 /// last. One that is no key is passed over.
-fn retired_keys(vault: &dyn RecordVault) -> Result<Vec<PrivateKey>, SecretError> {
+fn retired_keys(vault: &dyn RecordVault) -> Result<Vec<Retired>, SecretError> {
     Ok(vault
         .retired_record_keys()?
         .iter()
-        .filter_map(|key| PrivateKey::from_bytes(key.expose()))
+        .filter_map(|(number, key)| {
+            Some(Retired {
+                number: *number,
+                key: PrivateKey::from_bytes(key.expose())?,
+            })
+        })
         .collect())
 }
 
@@ -2535,7 +2579,12 @@ fn opened_header<'k>(keys: &'k ReadKeys<'_>, path: &Path) -> Option<(&'k Private
     };
     // Today's key first; the retired ones, from the newest, only for a
     // file that it does not open.
-    named(&keys.now).or_else(|| keys.retired().iter().rev().find_map(named))
+    named(&keys.now).or_else(|| {
+        keys.retired()
+            .iter()
+            .rev()
+            .find_map(|old| named(&old.key))
+    })
 }
 
 /// Every line of a sealed file after the first, opened, each at the place

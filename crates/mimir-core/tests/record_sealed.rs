@@ -39,7 +39,7 @@ struct Keys {
     key: Mutex<Option<Vec<u8>>>,
     /// The keys the record had before the vault got a new key, the newest
     /// last (`RecordVault::retired_record_keys`).
-    retired: Mutex<Vec<Vec<u8>>>,
+    retired: Mutex<Vec<(u64, Vec<u8>)>>,
     /// The marks of isolation the vault keeps (`record::ISOLATION_MARKS`).
     marks: Mutex<Option<Vec<u8>>>,
 }
@@ -60,7 +60,9 @@ impl Keys {
     /// leaves its name and is kept as a retired one.
     fn retire_key(&self) {
         let old = self.key.lock().unwrap().take().expect("a key to retire");
-        self.retired.lock().unwrap().push(old);
+        let mut retired = self.retired.lock().unwrap();
+        let number = retired.iter().map(|(number, _)| *number).max().unwrap_or(0) + 1;
+        retired.push((number, old));
     }
 
     fn lock(&self) {
@@ -98,10 +100,19 @@ impl RecordVault for Keys {
         Ok(())
     }
 
-    fn retired_record_keys(&self) -> Result<Vec<Secret>, SecretError> {
+    fn retired_record_keys(&self) -> Result<Vec<(u64, Secret)>, SecretError> {
         self.opened()?;
         let retired = self.retired.lock().unwrap();
-        Ok(retired.iter().cloned().map(Secret::new).collect())
+        Ok(retired
+            .iter()
+            .map(|(number, key)| (*number, Secret::new(key.clone())))
+            .collect())
+    }
+
+    fn drop_retired_record_key(&self, number: u64) -> Result<(), SecretError> {
+        self.opened()?;
+        self.retired.lock().unwrap().retain(|(known, _)| *known != number);
+        Ok(())
     }
 
     fn isolation_marks(&self) -> Result<Option<Secret>, SecretError> {
@@ -827,6 +838,88 @@ fn after_a_new_key_of_the_vault_the_record_gets_a_new_key_and_still_reads_what_w
     assert_eq!(read.unopened, 1);
 }
 
+/// Review of 25 December 2026, "ways this could lose data", 1: a retired
+/// key stays for as long as a sealed file of the record opens with it,
+/// however many new keys the vault gets, and goes once none does.
+///
+/// Fails if `RecordStore::forget_unused_retired` drops a key that a file
+/// still opens with, or keeps one that none does.
+#[test]
+fn a_retired_key_stays_while_a_file_needs_it_and_goes_when_none_does() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(4, NOW, "under-the-first"), NOW).unwrap();
+    let numbers = |keys: &Keys| -> Vec<u64> {
+        let retired = keys.retired.lock().unwrap();
+        retired.iter().map(|(number, _)| *number).collect()
+    };
+    // Ten new keys of the vault, and nothing recorded under the keys in
+    // between: only the first retired key has a file, and it stays.
+    for _ in 0..10 {
+        keys.retire_key();
+        assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
+    }
+    assert_eq!(numbers(&keys), [1]);
+    assert_eq!(read_pane(&store, 4, NOW + 1), ["under-the-first"]);
+
+    // The file goes (the user deletes the record of the pane): at the next
+    // opening the key that only it needed goes as well.
+    let pane = RecordScope::Pane { pane: PaneId(4) };
+    assert_eq!(store.delete(&pane).unwrap(), 1);
+    store.unlocked().unwrap();
+    assert!(numbers(&keys).is_empty());
+}
+
+/// Finding VH-M4 of the review of 25 December 2026: files put among the
+/// entries of the vault under the names of retired keys are not asked, and
+/// do not stand in the place of the real ones.
+///
+/// Fails if the vault takes the names of retired keys from the directory
+/// of its entries (`SecretSource::kept`) instead of from its sealed index.
+#[test]
+fn planted_names_of_retired_keys_do_not_crowd_out_the_real_ones() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Arc::new(Vault::open(&directory));
+    let master = Secret::new(b"not-a-real-master-password".to_vec());
+    let new_master = Secret::new(b"not-another-real-master-password".to_vec());
+    vault.set_up(&master).unwrap();
+    let shared: Arc<dyn RecordVault> = vault.clone();
+    let store = RecordStore::with_vault(&root(place.path()), RecordLimits::default(), Some(shared))
+        .unwrap();
+    store.unlocked().unwrap();
+    store.append(&entry(3, NOW, "before"), NOW).unwrap();
+    vault.change_master_password(&master, &new_master, &[]).unwrap();
+
+    // Whoever can write the directory drops files under names of retired
+    // keys with large numbers, shaped like entries.
+    let entries = std::fs::read_dir(&directory)
+        .unwrap()
+        .flatten()
+        .map(|found| found.path())
+        .find(|path| path.is_dir())
+        .expect("the directory of the entries");
+    for number in 900..920 {
+        let text = json!({
+            "id": format!("record/x25519-retired/{number}"),
+            "version": 1,
+            "nonce": "00",
+            "sealed": "00",
+        });
+        let file = entries.join(format!("record.x25519-retired.{number}.json"));
+        std::fs::write(file, text.to_string()).unwrap();
+    }
+
+    let retired = RecordVault::retired_record_keys(&*vault).unwrap();
+    assert_eq!(retired.len(), 1, "the one the vault retired");
+    assert_eq!(retired[0].0, 1);
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
+    store.append(&entry(3, NOW + 1, "after"), NOW + 1).unwrap();
+    assert_eq!(read_pane(&store, 3, NOW + 2), ["before", "after"]);
+    // The vault names what was planted, as every file it does not know.
+    assert_eq!(vault.findings().unwrap().foreign.len(), 20);
+}
+
 /// The same with the real vault: another master password gives the vault
 /// a new key, which retires the key of the record under a second name.
 ///
@@ -854,7 +947,8 @@ fn another_master_password_renews_the_key_of_the_record_in_the_real_vault() {
     assert!(vault.get(&record_key).unwrap().is_none());
     let retired = RecordVault::retired_record_keys(&*vault).unwrap();
     assert_eq!(retired.len(), 1);
-    assert_eq!(retired[0].expose(), old_private.expose());
+    assert_eq!(retired[0].0, 1);
+    assert_eq!(retired[0].1.expose(), old_private.expose());
     assert!(vault.findings().unwrap().is_clean());
 
     assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
@@ -868,8 +962,8 @@ fn another_master_password_renews_the_key_of_the_record_in_the_real_vault() {
     vault.change_master_password(&new_master, &master, &[]).unwrap();
     let retired = RecordVault::retired_record_keys(&*vault).unwrap();
     assert_eq!(retired.len(), 2);
-    assert_eq!(retired[0].expose(), old_private.expose());
-    assert_eq!(retired[1].expose(), renewed.expose());
+    assert_eq!(retired[0].1.expose(), old_private.expose());
+    assert_eq!(retired[1].1.expose(), renewed.expose());
     assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
     assert_eq!(read_pane(&store, 3, NOW + 2), ["before", "after"]);
 }

@@ -49,11 +49,6 @@ pub struct OwnSecret {
 /// What the retired private keys of the record are called: this, and a
 /// number that grows with every new key of the vault.
 pub const RECORD_KEY_RETIRED: &str = "record/x25519-retired/";
-/// How many retired keys of one secret the vault keeps; with one more the
-/// oldest goes. The record has an age limit of its own, so files sealed to
-/// a key that old are gone or about to go.
-pub const MAX_RETIRED: usize = 8;
-
 /// Mimir's own secrets: the key and the index of the seals over rights
 /// entries and what it keeps that only makes Mimir stricter (`crate::seal`),
 /// the private key of the record of the agents (`crate::record_seal`) and
@@ -149,8 +144,11 @@ pub fn retired_number(retired: &str, id: &SecretId) -> Option<u64> {
 /// What a vault with a new key carries, from what the old one kept: the
 /// table [`OWN`] walked. A secret that is [`OnNewKey::Rotated`] leaves its
 /// name and gets the next retired one, with a number of a write of its own
-/// (`next` grows by one for each); of the retired ones only the newest
-/// [`MAX_RETIRED`] stay. Everything else is carried as it is.
+/// (`next` grows by one for each). Everything else is carried as it is,
+/// every retired secret too: a new key never drops one by itself (what was
+/// sealed to it could not be read again). Whoever keeps the secret removes
+/// a retired one when nothing needs it any more (the record:
+/// `RecordStore::unlocked`).
 pub(super) fn carried_under_a_new_key(
     mut carried: Vec<Carried>,
     mut next: u64,
@@ -173,13 +171,6 @@ pub(super) fn carried_under_a_new_key(
             next = next.checked_add(1).ok_or(SecretError::Damaged)?;
             let (_, secret, _) = carried.remove(at);
             carried.push((id, secret, next));
-        }
-        // The oldest go first.
-        let mut kept = numbers(&carried);
-        kept.sort_unstable();
-        let too_many = kept.len().saturating_sub(MAX_RETIRED);
-        for number in kept.into_iter().take(too_many) {
-            carried.retain(|(id, _, _)| retired_number(retired, id) != Some(number));
         }
     }
     Ok((carried, next))
@@ -282,11 +273,15 @@ mod tests {
         assert_eq!(next, 1);
     }
 
+    // Fails if a new key of the vault drops a retired key by itself (as it
+    // did beyond eight): files of the record that were sealed to it could
+    // then never be read again, and nobody was told. Whoever keeps the
+    // secret says when a retired one is not needed any more.
     #[test]
-    fn only_the_newest_retired_keys_stay() {
+    fn a_new_key_of_the_vault_drops_no_retired_key() {
         let record = crate::record_seal::RECORD_KEY;
         let mut before = vec![carried(record, 100)];
-        for number in 1..=MAX_RETIRED as u64 {
+        for number in 1..=20 {
             before.push(carried(&format!("{RECORD_KEY_RETIRED}{number}"), number));
         }
         let (after, _) = carried_under_a_new_key(before, 100).unwrap();
@@ -295,8 +290,7 @@ mod tests {
             .filter_map(|(id, _, _)| retired_number(RECORD_KEY_RETIRED, id))
             .collect();
         numbers.sort_unstable();
-        let newest = MAX_RETIRED as u64 + 1;
-        assert_eq!(numbers, (2..=newest).collect::<Vec<u64>>());
+        assert_eq!(numbers, (1..=21).collect::<Vec<u64>>());
         assert!(!after.iter().any(|(id, _, _)| id.as_str() == record));
     }
 }
