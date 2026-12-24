@@ -1,0 +1,65 @@
+//! What output may cost (docs/SPEC.md, "Was Ausgabe kosten darf").
+//!
+//! A host and the programs on it are not trusted. Whatever they write, a
+//! terminal keeps no more than a fixed multiple of the bytes it was fed,
+//! beside its grid, and one sequence costs no more work than one screen.
+//! The grid library sets no such limits, or sets them far too high; every
+//! number Mimir sets in its place stands here, and nowhere else.
+
+use crate::links::MAX_ADDRESS_BYTES;
+
+/// The most characters without width one cell keeps (combining marks,
+/// joiners, selectors). Further ones are dropped. The library keeps them in
+/// a list without an end.
+pub const MAX_MARKS: usize = 8;
+
+/// The most a repeat (`CSI n b`) may ask for in any grid; the count the
+/// parser itself can hold.
+const MAX_REPEAT: usize = u16::MAX as usize;
+
+/// How often a repeat (`CSI n b`) writes its character at most in a grid
+/// of this size: once into every cell of the screen. More could only push
+/// the same rows into the scrollback again and again.
+pub fn repeat_limit(columns: usize, screen_lines: usize) -> usize {
+    columns.saturating_mul(screen_lines).clamp(1, MAX_REPEAT)
+}
+
+/// The longest control string (OSC) that reaches the parser, in bytes
+/// behind its escape; the rest of a longer one is dropped up to its end.
+/// Enough for a title, for a link with its target and for a set of colours.
+/// The parser keeps such a string in memory without any limit of its own.
+pub const MAX_CONTROL_STRING: usize = 4096;
+
+/// The same for a write to the clipboard (`OSC 52`) in a terminal that
+/// takes such writes: the text comes in the string itself.
+pub const MAX_CLIPBOARD_STRING: usize = 1 << 20;
+
+/// The longest title that is kept or passed on, in bytes.
+pub const MAX_TITLE: usize = 1024;
+
+/// How many titles a program can put aside (`CSI 22 t`). The library would
+/// keep 4096 of them, each a copy of its own.
+pub const MAX_TITLE_STACK: usize = 16;
+
+/// The longest target of a link (OSC 8) a cell keeps, in bytes: one more
+/// than an address may have, so that a longer target is still known to be
+/// no address, and at most three more to end on a whole character.
+pub const MAX_LINK_TARGET: usize = MAX_ADDRESS_BYTES + 1;
+
+/// The longest name of a link (the `id` of OSC 8) that is kept, in bytes.
+pub const MAX_LINK_ID: usize = 256;
+
+/// The longest answer to a query of the program, in bytes.
+pub const MAX_ANSWER: usize = 64;
+
+/// How much a terminal fed in slices ([`crate::Backlog`]) takes in one go:
+/// bytes of output plus characters written by repeats.
+pub const SLICE_WORK: usize = 256 * 1024;
+
+/// The size of the pieces such a terminal is fed in, in bytes: after each
+/// the work so far is looked at.
+pub const SLICE_PIECE: usize = 512;
+
+/// The most output that may wait for such a terminal, in bytes. Beyond it
+/// the output is fed at once, as it was before there were slices.
+pub const MAX_BACKLOG: usize = 4 * 1024 * 1024;

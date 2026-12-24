@@ -11,23 +11,22 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{ClipboardType, Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Processor};
 
+use crate::limits::MAX_CLIPBOARD_STRING;
 use crate::mouse::{MouseModes, MouseReporting};
 use crate::palette::{default_color, Rgb, COLOR_COUNT};
 use crate::selection::GridPoint;
+use crate::sieve::{len_without_partial_character, Limits, Mark, Part, Sieve};
 
 mod cells;
 
-/// Longest control string (OSC) that reaches the parser; the rest of a
-/// longer one is dropped. The parser (vte 0.15.0) keeps such a string in
-/// memory without any limit until it ends.
-const MAX_CONTROL_STRING: usize = 1 << 20;
 /// Longest title that is passed on, in bytes.
 const MAX_TITLE: usize = 1024;
 /// Rows the grid may hold beyond the scrollback the owner asked for, until
 /// the next look at it.
 const HISTORY_SLACK: usize = 4096;
 /// Output goes to the parser in pieces of this size. A piece of ordinary
-/// output cannot scroll more rows than the slack above.
+/// output cannot scroll more rows than the slack above; where one full of
+/// repeats does, the rows count as lost (`settle_history`).
 const PARSE_PIECE: usize = 2048;
 /// How many commands are remembered.
 const MAX_COMMANDS: usize = 32;
@@ -68,134 +67,6 @@ impl EventListener for Requests {
             // redrawing, which the owner decides by itself.
             _ => {}
         }
-    }
-}
-
-/// Follows the byte stream the way the parser does, as far as it takes to
-/// know what the parser does not tell: how long a control string is
-/// already, and that the screen or the scrollback has just been erased.
-#[derive(Default)]
-enum Scan {
-    #[default]
-    Text,
-    /// After an escape.
-    Escape,
-    /// Inside a control sequence (`ESC [`), with the parameter so far.
-    Sequence(Parameter),
-    /// Inside a control string (`ESC ]`) of this length.
-    String(usize, Picture),
-}
-
-/// The parameter of a control sequence, as far as it matters here.
-#[derive(Clone, Copy, PartialEq)]
-enum Parameter {
-    None,
-    Two,
-    Three,
-    Other,
-}
-
-/// Stands in the output of a pane right before and right after what
-/// rebuilds its picture from the history of tmux: that output is not new,
-/// and what was closed to clients stays closed ([`Terminal::close_to_clients`]).
-/// A control string no program sends and every terminal ignores; a program
-/// that sends one can only close more of its pane.
-pub const PICTURE_BEGINS: &[u8] = b"\x1b]mimir;picture;begins\x07";
-pub const PICTURE_ENDS: &[u8] = b"\x1b]mimir;picture;ends\x07";
-
-/// How far a control string agrees with [`PICTURE_BEGINS`] or
-/// [`PICTURE_ENDS`] so far.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Picture {
-    begins: bool,
-    ends: bool,
-}
-
-impl Picture {
-    /// Behind `ESC ]` everything is possible.
-    const OPEN: Self = Self {
-        begins: true,
-        ends: true,
-    };
-
-    /// With this byte at this place behind `ESC ]`.
-    fn with(self, at: usize, byte: u8) -> Self {
-        Self {
-            begins: self.begins && PICTURE_BEGINS.get(at + 2) == Some(&byte),
-            ends: self.ends && PICTURE_ENDS.get(at + 2) == Some(&byte),
-        }
-    }
-}
-
-/// What a byte means for the terminal beyond what the parser does with it.
-enum Step {
-    Nothing,
-    /// The byte is beyond the limit of a control string and is left out.
-    Drop,
-    /// With this byte the screen is erased (`CSI 2 J`).
-    ScreenErased,
-    /// With this byte the scrollback is gone (`CSI 3 J` or a full reset).
-    ScrollbackErased,
-    /// This byte ends [`PICTURE_BEGINS`].
-    PictureBegins,
-    /// This byte ends [`PICTURE_ENDS`].
-    PictureEnds,
-}
-
-impl Scan {
-    fn step(&mut self, byte: u8) -> Step {
-        match (&mut *self, byte) {
-            // The bytes that end a control string in the parser.
-            (Scan::String(length, picture), 0x07) => {
-                let picture = picture.with(*length, byte);
-                *self = Scan::Text;
-                if picture.begins {
-                    return Step::PictureBegins;
-                }
-                if picture.ends {
-                    return Step::PictureEnds;
-                }
-            }
-            (Scan::String(..), 0x18 | 0x1A) => *self = Scan::Text,
-            // An escape starts over from anywhere.
-            (_, 0x1B) => *self = Scan::Escape,
-            (Scan::String(length, picture), _) => {
-                if *length >= MAX_CONTROL_STRING {
-                    return Step::Drop;
-                }
-                *picture = picture.with(*length, byte);
-                *length += 1;
-            }
-            (Scan::Escape, b']') => *self = Scan::String(0, Picture::OPEN),
-            (Scan::Escape, b'[') => *self = Scan::Sequence(Parameter::None),
-            (Scan::Escape, b'c') => {
-                *self = Scan::Text;
-                return Step::ScrollbackErased;
-            }
-            (Scan::Escape, _) => *self = Scan::Text,
-            (Scan::Sequence(parameter), b'0'..=b'?') => {
-                *parameter = match (*parameter, byte) {
-                    (Parameter::None, b'2') => Parameter::Two,
-                    (Parameter::None, b'3') => Parameter::Three,
-                    _ => Parameter::Other,
-                };
-            }
-            // A byte between parameter and final byte makes it another sequence.
-            (Scan::Sequence(parameter), 0x20..=0x2F) => *parameter = Parameter::Other,
-            (Scan::Sequence(parameter), 0x40..=0x7E) => {
-                let parameter = *parameter;
-                *self = Scan::Text;
-                match (parameter, byte) {
-                    (Parameter::Two, b'J') => return Step::ScreenErased,
-                    (Parameter::Three, b'J') => return Step::ScrollbackErased,
-                    _ => {}
-                }
-            }
-            (Scan::Sequence(_), 0x18 | 0x1A) => *self = Scan::Text,
-            // Other control characters act without ending the sequence.
-            (Scan::Sequence(_) | Scan::Text, _) => {}
-        }
-        Step::Nothing
     }
 }
 
@@ -355,7 +226,8 @@ pub struct Terminal {
     parser: Processor,
     /// Start of a multi-byte character whose remaining bytes are still to come.
     partial: Vec<u8>,
-    scan: Scan,
+    /// Looks at the output before the parser gets it.
+    sieve: Sieve,
     /// Width and height of a cell in pixels.
     cell_size: (u16, u16),
     /// Rows of history the owner asked for. The grid itself is allowed
@@ -374,7 +246,7 @@ pub struct Terminal {
     commands: VecDeque<Command>,
     /// What is kept from clients; `None` for a terminal that never was.
     closed: Option<Closed>,
-    /// The picture of the pane is being rebuilt ([`PICTURE_BEGINS`]).
+    /// The picture of the pane is being rebuilt ([`crate::PICTURE_BEGINS`]).
     picture: bool,
 }
 
@@ -420,7 +292,7 @@ impl Terminal {
             requests,
             parser: Processor::new(),
             partial: Vec::new(),
-            scan: Scan::default(),
+            sieve: Sieve::default(),
             cell_size: (0, 0),
             scrollback: options.scrollback,
             evicted: 0,
@@ -564,49 +436,44 @@ impl Terminal {
         self.take_events()
     }
 
-    /// Hands bytes to the parser, without the part of a control string that
-    /// goes beyond `MAX_CONTROL_STRING`, and notes where the program erases
-    /// the screen or the scrollback.
+    /// Hands output to the parser by way of the sieve, which leaves out what
+    /// goes beyond the limits of `crate::limits` and says where the program
+    /// erases the screen or the scrollback and where a mark of Mimir's own
+    /// stands.
     fn advance(&mut self, bytes: &[u8]) {
-        // Start of the bytes that are not handed to the parser yet.
-        let mut start = 0;
-        for (index, &byte) in bytes.iter().enumerate() {
-            match self.scan.step(byte) {
-                Step::Nothing => {}
-                Step::Drop => {
-                    self.parse(start, index, bytes);
-                    start = index + 1;
-                }
-                // The grid has to be in the state right after the erasing.
-                Step::ScreenErased => {
-                    self.parse(start, index + 1, bytes);
-                    start = index + 1;
-                    self.screen_erased();
-                }
-                Step::ScrollbackErased => {
-                    // Asked before the parser acts: the look at the
-                    // scrollback after it forgets the commands already.
-                    let was_running = !self.commands.is_empty();
-                    self.parse(start, index + 1, bytes);
-                    start = index + 1;
-                    self.scrollback_erased(was_running);
-                }
-                Step::PictureBegins => {
-                    self.parse(start, index + 1, bytes);
-                    start = index + 1;
-                    self.picture = true;
-                }
-                Step::PictureEnds => {
-                    self.parse(start, index + 1, bytes);
-                    start = index + 1;
-                    self.picture = false;
-                    if self.closed.is_some() {
-                        self.close_to_clients();
-                    }
+        let limits = Limits {
+            repeat: usize::MAX,
+            string: MAX_CLIPBOARD_STRING,
+            clipboard_string: MAX_CLIPBOARD_STRING,
+        };
+        // Out of the terminal for as long as it hands parts back to it.
+        let mut sieve = std::mem::take(&mut self.sieve);
+        sieve.feed(bytes, limits, &mut |part| self.take_part(part));
+        self.sieve = sieve;
+    }
+
+    /// Takes a part of the output from the sieve.
+    fn take_part(&mut self, part: Part<'_>) {
+        let (mark, last) = match part {
+            Part::Bytes(bytes) => return self.parse(bytes),
+            Part::Ends(mark, last) => (mark, [last]),
+        };
+        // Asked before the parser acts: the look at the scrollback after
+        // it forgets the commands already.
+        let was_running = !self.commands.is_empty();
+        // The grid has to be in the state right after the sequence.
+        self.parse(&last);
+        match mark {
+            Mark::ScreenErased => self.screen_erased(),
+            Mark::ScrollbackErased => self.scrollback_erased(was_running),
+            Mark::PictureBegins => self.picture = true,
+            Mark::PictureEnds => {
+                self.picture = false;
+                if self.closed.is_some() {
+                    self.close_to_clients();
                 }
             }
         }
-        self.parse(start, bytes.len(), bytes);
     }
 
     /// The program erased the screen. The grid library moves the rows of
@@ -645,11 +512,11 @@ impl Terminal {
         }
     }
 
-    /// Hands `bytes[from..to]` to the parser in pieces, with a look at the
-    /// scrollback after each. A piece never ends inside a character: the
-    /// parser would lose one there (tests/split_feed.rs).
-    fn parse(&mut self, from: usize, to: usize, bytes: &[u8]) {
-        let mut rest = &bytes[from..to];
+    /// Hands `bytes` to the parser in pieces, with a look at the scrollback
+    /// after each. A piece never ends inside a character: the parser would
+    /// lose one there (tests/split_feed.rs).
+    fn parse(&mut self, bytes: &[u8]) {
+        let mut rest = bytes;
         while !rest.is_empty() {
             let mut length = rest.len().min(PARSE_PIECE);
             if length < rest.len() {
@@ -1169,22 +1036,6 @@ impl Terminal {
     pub fn alternate_scroll(&self) -> bool {
         self.term.mode().contains(TermMode::ALTERNATE_SCROLL)
     }
-}
-
-/// Length of `bytes` without an incomplete UTF-8 character at the end.
-fn len_without_partial_character(bytes: &[u8]) -> usize {
-    let len = bytes.len();
-    for back in 1..=len.min(3) {
-        let needed = match bytes[len - back] {
-            0x80..=0xBF => continue,
-            0xC0..=0xDF => 2,
-            0xE0..=0xEF => 3,
-            0xF0..=0xF7 => 4,
-            _ => 1,
-        };
-        return if needed > back { len - back } else { len };
-    }
-    len
 }
 
 #[cfg(test)]

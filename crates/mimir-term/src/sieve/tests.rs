@@ -1,0 +1,376 @@
+//! The sieve against the parser it follows (`vte::Parser`, the same type
+//! the grid library uses): what the head of `sieve.rs` says it relies on,
+//! and what it promises. Every input here is small; a limit is shown by
+//! setting it low, never by filling memory.
+
+use alacritty_terminal::vte::{Params, Parser, Perform};
+
+use super::{Limits, Mark, Part, Sieve, PICTURE_BEGINS, PICTURE_ENDS};
+
+/// A control string may have this many bytes in these tests.
+const STRING: usize = 64;
+
+const LIMITS: Limits = Limits {
+    repeat: usize::MAX,
+    string: STRING,
+    clipboard_string: STRING,
+};
+
+/// What a parser reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Seen {
+    Print(char),
+    Execute(u8),
+    Hook(Vec<Vec<u16>>, Vec<u8>, bool, char),
+    Put(u8),
+    Unhook,
+    /// The parameters joined with `;`, and whether a bell ended them.
+    Osc(Vec<u8>, bool),
+    Csi(Vec<Vec<u16>>, Vec<u8>, bool, char),
+    Esc(Vec<u8>, bool, u8),
+}
+
+#[derive(Default)]
+struct Record(Vec<Seen>);
+
+fn listed(params: &Params) -> Vec<Vec<u16>> {
+    params.iter().map(<[u16]>::to_vec).collect()
+}
+
+impl Perform for Record {
+    fn print(&mut self, character: char) {
+        self.0.push(Seen::Print(character));
+    }
+
+    fn execute(&mut self, byte: u8) {
+        self.0.push(Seen::Execute(byte));
+    }
+
+    fn hook(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
+        let seen = Seen::Hook(listed(params), intermediates.to_vec(), ignore, action);
+        self.0.push(seen);
+    }
+
+    fn put(&mut self, byte: u8) {
+        self.0.push(Seen::Put(byte));
+    }
+
+    fn unhook(&mut self) {
+        self.0.push(Seen::Unhook);
+    }
+
+    fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
+        self.0.push(Seen::Osc(params.join(&b';'), bell_terminated));
+    }
+
+    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
+        let seen = Seen::Csi(listed(params), intermediates.to_vec(), ignore, action);
+        self.0.push(seen);
+    }
+
+    fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
+        self.0.push(Seen::Esc(intermediates.to_vec(), ignore, byte));
+    }
+}
+
+/// What a parser of its own reports for `bytes`.
+fn seen(bytes: &[u8]) -> Vec<Seen> {
+    let mut parser = Parser::new();
+    let mut record = Record::default();
+    parser.advance(&mut record, bytes);
+    record.0
+}
+
+/// What the sieve hands on for output that comes in these pieces: the
+/// bytes, and what it found behind how many of them.
+fn sieved(pieces: &[&[u8]], limits: Limits) -> (Vec<u8>, Vec<(usize, Mark)>) {
+    let mut sieve = Sieve::default();
+    let mut bytes = Vec::new();
+    let mut marks = Vec::new();
+    for piece in pieces {
+        sieve.feed(piece, limits, &mut |part| match part {
+            Part::Bytes(part) => bytes.extend_from_slice(part),
+            Part::Ends(mark, last) => {
+                bytes.push(last);
+                marks.push((bytes.len(), mark));
+            }
+        });
+    }
+    (bytes, marks)
+}
+
+/// Numbers that look random and are the same in every run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, limit: usize) -> usize {
+        (self.roll() % limit as u64) as usize
+    }
+}
+
+/// Output as a program writes that means harm: text, sequences, and
+/// strings of every kind, begun behind bytes the parser passes over, some
+/// of them far longer than they may be and some never ended. It ends with
+/// a cancel, so that nothing of it is still held back.
+fn hostile(dice: &mut Dice, parts: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for _ in 0..parts {
+        match dice.below(12) {
+            0 | 1 => out.extend_from_slice("plain text ä✓🎉 ".as_bytes()),
+            2 => out.extend_from_slice(b"\x1b[1;31m"),
+            3 => out.extend_from_slice(b"\x1b[2J\x1b[3J\x1bc"),
+            4 | 5 => {
+                out.push(0x1B);
+                for _ in 0..dice.below(4) {
+                    out.push([0x00, 0x7F, 0x80, 0x9C, 0x0A][dice.below(5)]);
+                }
+                let kinds: [&[u8]; 6] = [b"]0;", b"]52;c;", b"]8;;", b"]", b"X", b"_"];
+                out.extend_from_slice(kinds[dice.below(6)]);
+                let length = [0_usize, 5, 40, 70, 400, 2000][dice.below(6)];
+                let body = "abc;d\u{1}ä✓".as_bytes();
+                let start = dice.below(body.len());
+                out.extend((0..length).map(|index| body[(start + index) % body.len()]));
+                let ends: [&[u8]; 5] = [b"\x07", b"\x1b\\", b"\x18", b"\x1a", b""];
+                out.extend_from_slice(ends[dice.below(5)]);
+            }
+            6 => {
+                out.extend_from_slice(b"\x1bP1$q");
+                out.extend(std::iter::repeat_n(b'm', 300));
+                out.extend_from_slice(b"\x1b\\");
+            }
+            7 => out.push(dice.roll() as u8),
+            8 => out.extend_from_slice(b"\xff\xc3(\xe2\x82z"),
+            9 => out.extend_from_slice(b"\r\n\t\x08"),
+            10 => out.extend_from_slice(b"x\x1b[5b"),
+            _ => out.push(0x1B),
+        }
+    }
+    out.push(0x18);
+    out
+}
+
+/// `bytes` cut into pieces at places the dice choose.
+fn cut<'a>(dice: &mut Dice, bytes: &'a [u8]) -> Vec<&'a [u8]> {
+    let mut pieces = Vec::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let length = (1 + dice.below(40)).min(rest.len());
+        let (piece, behind) = rest.split_at(length);
+        pieces.push(piece);
+        rest = behind;
+    }
+    pieces
+}
+
+/// The audit's case (T-3): `ESC NUL ]` begins a control string for the
+/// parser. The state machine Mimir kept beside it was back in plain text
+/// after the NUL and counted nothing.
+///
+/// Fails if the sieve does not leave out what is beyond `limits.string`
+/// (the branch `self.silent >= limit` in `Sieve::feed`).
+#[test]
+fn a_control_string_begun_behind_a_control_character_has_the_limit_too() {
+    for start in [&b"\x1b]0;"[..], b"\x1b\x00]0;", b"\x1b\x7f\x00\x80]0;"] {
+        let mut output = start.to_vec();
+        output.extend(std::iter::repeat_n(b'a', 5000));
+        output.extend_from_slice(b"\x07after");
+
+        let (bytes, _) = sieved(&[&output], LIMITS);
+
+        let strings: Vec<_> = seen(&bytes)
+            .into_iter()
+            .filter_map(|seen| match seen {
+                Seen::Osc(string, _) => Some(string),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(strings.len(), 1, "{:?}", start.escape_ascii());
+        assert!(strings[0].len() <= STRING, "{} bytes kept", strings[0].len());
+        assert!(strings[0].starts_with(b"0;aaa"));
+        assert!(bytes.ends_with(b"\x07after"), "the string ends where it ends");
+    }
+}
+
+/// The promise as a whole, for output that means harm: whatever comes,
+/// the parser behind the sieve keeps no control string longer than the
+/// limit (and the three bytes that may end a character), and reports
+/// everything else exactly as a parser that gets the output unsieved.
+#[test]
+fn no_string_is_longer_than_the_limit_and_nothing_else_is_changed() {
+    let mut dice = Dice(0x2545_F491_4F6C_DD1D);
+    for round in 0..300 {
+        let output = hostile(&mut dice, 1 + round % 40);
+        let (bytes, _) = sieved(&cut(&mut dice, &output), LIMITS);
+
+        let whole = seen(&output);
+        let behind = seen(&bytes);
+        assert_eq!(whole.len(), behind.len(), "round {round}");
+        for (whole, behind) in whole.iter().zip(&behind) {
+            match (whole, behind) {
+                (Seen::Osc(whole, whole_bell), Seen::Osc(behind, behind_bell)) => {
+                    assert_eq!(whole_bell, behind_bell, "round {round}");
+                    assert!(behind.len() <= STRING + 3, "round {round}: {}", behind.len());
+                    assert!(whole.starts_with(behind), "round {round}");
+                }
+                _ => assert_eq!(whole, behind, "round {round}"),
+            }
+        }
+    }
+}
+
+/// A string that is within the limit is not touched, to its last byte and
+/// whatever ends it.
+#[test]
+fn a_string_within_the_limit_arrives_whole() {
+    let body = "0;".to_owned() + &"ä✓".repeat(12);
+    assert_eq!(body.len() + 1, STRING - 1);
+    for end in [&b"\x07"[..], b"\x1b\\"] {
+        let mut output = b"\x1b]".to_vec();
+        output.extend_from_slice(body.as_bytes());
+        output.extend_from_slice(end);
+        output.extend_from_slice(b"x");
+
+        let (bytes, _) = sieved(&[&output], LIMITS);
+
+        assert_eq!(bytes, output);
+    }
+}
+
+/// The grid must not depend on where a read of the PTY happened to end.
+#[test]
+fn the_pieces_the_output_comes_in_change_nothing() {
+    let limits = Limits {
+        repeat: 3,
+        ..LIMITS
+    };
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    for round in 0..300 {
+        let output = hostile(&mut dice, 1 + round % 40);
+        let whole = sieved(&[&output], limits);
+        let in_pieces = sieved(&cut(&mut dice, &output), limits);
+        assert_eq!(whole, in_pieces, "round {round}");
+        let single: Vec<&[u8]> = output.chunks(1).collect();
+        assert_eq!(whole, sieved(&single, limits), "round {round}, byte by byte");
+    }
+}
+
+/// What the sieve relies on (2): a parser that reads text reports
+/// something for every character, so it is never silent for more than the
+/// three bytes of a character that is not whole yet.
+#[test]
+fn a_parser_that_reads_text_is_never_silent_for_more_than_a_character() {
+    let mut dice = Dice(0x0123_4567_89AB_CDEF);
+    let alphabet: [&[u8]; 8] = [
+        b"a",
+        b"\n",
+        b"\x00",
+        b"\x7f",
+        "ä".as_bytes(),
+        "✓🎉".as_bytes(),
+        b"\xff\xc3",
+        b"\xe2\x82\x9c\x80",
+    ];
+    let mut parser = Parser::new();
+    let mut silent = 0;
+    for _ in 0..20_000 {
+        for byte in alphabet[dice.below(alphabet.len())] {
+            let mut record = Record::default();
+            parser.advance(&mut record, &[*byte]);
+            silent = if record.0.is_empty() { silent + 1 } else { 0 };
+            assert!(silent <= 3, "silent for {silent} bytes of text");
+        }
+    }
+}
+
+/// What the sieve relies on (3) and (4): a string grows only while the
+/// parser is silent, and an escape, a cancel, a substitute or, for a
+/// control string, a bell ends it wherever the parser is.
+#[test]
+fn a_string_grows_in_silence_and_these_bytes_end_it() {
+    for start in [&b"\x1b]"[..], b"\x1bX", b"\x1b^", b"\x1b_", b"\x1b[1;2", b"\x1bP1$q"] {
+        for end in [&b"\x18"[..], b"\x1a", b"\x1b\\"] {
+            let mut output = start.to_vec();
+            output.extend_from_slice(b"body");
+            output.extend_from_slice(end);
+            output.extend_from_slice(b"x");
+            assert_eq!(
+                seen(&output).last(),
+                Some(&Seen::Print('x')),
+                "{:?} is over after {:?}",
+                start.escape_ascii(),
+                end.escape_ascii()
+            );
+        }
+    }
+    assert_eq!(
+        seen(b"\x1b]body\x07x"),
+        [Seen::Osc(b"body".to_vec(), true), Seen::Print('x')]
+    );
+    // Nothing is reported while the string grows.
+    let mut parser = Parser::new();
+    let mut record = Record::default();
+    parser.advance(&mut record, b"\x1b]");
+    parser.advance(&mut record, &[b'a'; 500]);
+    assert_eq!(record.0, []);
+}
+
+/// Where the screen and the scrollback are erased, as the parser reads the
+/// sequences: also behind bytes it passes over (`ESC NUL [ 3 J`, named in
+/// T-3), and by the first parameter alone, as the library goes by it.
+///
+/// Fails without `Watch::csi_dispatch` and `Watch::esc_dispatch` setting
+/// `found`.
+#[test]
+fn erasing_is_found_where_the_parser_finds_it() {
+    let marks = |output: &[u8]| sieved(&[output], LIMITS).1;
+    assert_eq!(marks(b"ab\x1b[2Jc"), [(6, Mark::ScreenErased)]);
+    assert_eq!(marks(b"\x1b[3J"), [(4, Mark::ScrollbackErased)]);
+    assert_eq!(marks(b"\x1bc"), [(2, Mark::ScrollbackErased)]);
+    assert_eq!(marks(b"\x1b\x00[3J"), [(5, Mark::ScrollbackErased)]);
+    assert_eq!(marks(b"\x1b\x00c"), [(3, Mark::ScrollbackErased)]);
+    assert_eq!(marks(b"\x1b[2;5J"), [(6, Mark::ScreenErased)]);
+    assert_eq!(marks(b"\x1b[\n2J"), [(5, Mark::ScreenErased)]);
+    // Other sequences, and these with something between parameter and end.
+    assert_eq!(marks(b"\x1b[J\x1b[0J\x1b[1J\x1b[?2J\x1b[2 J\x1b[2K\x1b(c"), []);
+    // An escape ends a string; without one the bytes are its text.
+    assert_eq!(marks(b"\x1b]0;\x1b[2J"), [(8, Mark::ScreenErased)]);
+    assert_eq!(marks(b"\x1b]0;[2J\x07"), []);
+}
+
+#[test]
+fn the_marks_of_the_picture_are_found_and_nothing_like_them() {
+    let marks = |output: &[u8]| sieved(&[output], LIMITS).1;
+    let begins = PICTURE_BEGINS.len();
+    assert_eq!(marks(PICTURE_BEGINS), [(begins, Mark::PictureBegins)]);
+    assert_eq!(marks(PICTURE_ENDS), [(PICTURE_ENDS.len(), Mark::PictureEnds)]);
+    assert_eq!(marks(b"\x1b]mimir;picture;begins\x1b\\"), []);
+    assert_eq!(marks(b"\x1b]mimir;picture;begins;\x07"), []);
+    assert_eq!(marks(b"\x1b]mimir;picture\x07"), []);
+    assert_eq!(marks(b"\x1b]0;mimir;picture;begins\x07"), []);
+    assert_eq!(marks(b"mimir;picture;begins\x07"), []);
+}
+
+/// A piece of a sequence that is held back comes out as it went in once
+/// the sequence turns out to be no repeat, or ends.
+#[test]
+fn what_is_held_back_is_handed_on_unchanged() {
+    for output in [
+        &b"\x1b[1;31mred\x1b[0m"[..],
+        b"a\x1b[5bc",
+        b"\x1b\x1b\x1b[m",
+        b"\x1b]0;a title\x07",
+        b"\x1b[38;2;1;2;3;48;2;4;5;6;1;3;4;9mlong",
+        b"\x1b(B\x1b)0\x1b=\x1b>",
+    ] {
+        let single: Vec<&[u8]> = output.chunks(1).collect();
+        assert_eq!(sieved(&single, LIMITS).0, output);
+        assert_eq!(sieved(&[output], LIMITS).0, output);
+    }
+}

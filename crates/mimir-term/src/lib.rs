@@ -9,6 +9,7 @@
 mod copy;
 mod host_clipboard;
 mod keys;
+pub mod limits;
 pub mod links;
 mod mouse;
 pub mod palette;
@@ -16,6 +17,7 @@ mod paste;
 pub mod references;
 mod search;
 mod selection;
+mod sieve;
 mod terminal;
 
 pub use copy::{as_one_line, without_box_frame};
@@ -28,7 +30,8 @@ pub use paste::{clean_paste, encode_paste, Paste};
 pub use references::{reference_at, references, GridReference, Reference, ReferenceSign};
 pub use search::{search, search_rows, RowChar, SearchMatch, MAX_SEARCH_MATCHES};
 pub use selection::{GridPoint, Selection};
+pub use sieve::{PICTURE_BEGINS, PICTURE_ENDS};
 pub use terminal::{
     CommandOutput, HyperlinkSpan, NumberedLine, Run, Terminal, TerminalEvent, TerminalOptions,
-    MAX_COLUMNS, MAX_SCREEN_LINES, PICTURE_BEGINS, PICTURE_ENDS,
+    MAX_COLUMNS, MAX_SCREEN_LINES,
 };
