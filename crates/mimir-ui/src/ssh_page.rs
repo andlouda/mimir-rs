@@ -885,6 +885,8 @@ enum Stop {
     SetUpHooks,
     /// One of the bar lists the checking hook can have, by its place.
     Bar(usize),
+    /// The switch of one of the user's own sets of approvals, by its place.
+    OwnSet(usize),
     /// The actions that test the login of the saved profile and that copy
     /// it into a new one.
     Test,
@@ -5091,6 +5093,7 @@ impl SshPage {
         if self.is_available(Switch::ReviewSet) {
             let help = t!("ssh.review_set_help").into_owned();
             self.switch_block(blocks, Switch::ReviewSet, Some(help), window, cx);
+            self.own_set_blocks(blocks, &draft, window, cx);
         }
 
         self.hooks_blocks(blocks, &draft, window, cx);

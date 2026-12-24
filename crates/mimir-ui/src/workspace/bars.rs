@@ -1,6 +1,6 @@
-//! Hands what the gate says of bar lists to the pages that show them: the
-//! page "Hooks", where they are changed, and the page "SSH", where a profile
-//! names one.
+//! Hands what the gate says of bar lists and sets of approvals to the pages
+//! beside the page "AI" that show them: the page "Hooks", where bar lists are
+//! changed, and the page "SSH", where a profile names them.
 
 use gpui::Context;
 use mimir_core::seal::SealState;
@@ -24,6 +24,7 @@ impl Workspace {
         if let Some((page, _)) = &self.ssh {
             let offered = Offered {
                 bars: state.bars.clone(),
+                sets: state.sets.clone(),
             };
             page.update(cx, |page, cx| page.set_offered(offered, cx));
         }

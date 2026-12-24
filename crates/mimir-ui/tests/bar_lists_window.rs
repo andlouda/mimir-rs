@@ -206,6 +206,7 @@ fn a_profile_that_only_bars_names_a_list_of_the_users(cx: &mut TestAppContext) {
     assert!(shown(cx, "ssh-bar-make") && !shown(cx, "ssh-bar-mimir"));
     let offered = Offered {
         bars: vec![mine(BarStanding::Stands)],
+        ..Offered::default()
     };
     page.update(cx, |page, cx| page.set_offered(offered, cx));
     cx.run_until_parked();

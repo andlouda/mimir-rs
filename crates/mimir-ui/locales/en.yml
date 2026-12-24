@@ -2221,3 +2221,7 @@ settings.place_bar_lists: "Your own bar lists for the checking hook, one file ea
 ai.seal_bar_list: "Bar list %{what}: nobody sealed it here. It holds either way."
 ai.seal_bar_list_removed: "Bar list %{what}: it was changed or removed outside this window. Until you decide, everything that was sealed holds on, and what stands in it now."
 ai.seal_keep_bar_list: "Keep the old list"
+ssh.own_set: "AI: set of approvals “%{name}” in the panes of this host"
+ssh.own_set_idle: "This set does not count right now and allows nothing: it is gone, not confirmed, or the vault is locked."
+ssh.own_sets_help: "You make sets of your own on the page AI. Those named here are on in every pane of this host as long as you choose nothing else for the pane."
+ssh.own_sets_full: "A profile cannot name more than %{most} sets."

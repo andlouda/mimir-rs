@@ -2221,3 +2221,7 @@ settings.place_bar_lists: "Deine eigenen Sperrlisten für den prüfenden Hook, j
 ai.seal_bar_list: "Sperrliste %{what}: hier hat sie niemand versiegelt. Sie gilt so oder so."
 ai.seal_bar_list_removed: "Sperrliste %{what}: Sie wurde außerhalb dieses Fensters geändert oder entfernt. Bis du entscheidest, gilt weiter alles, was versiegelt war, und was jetzt darin steht."
 ai.seal_keep_bar_list: "Alte Liste behalten"
+ssh.own_set: "KI: Freigabe-Set „%{name}“ in den Panes dieses Hosts"
+ssh.own_set_idle: "Dieses Set zählt gerade nicht und erlaubt nichts: Es fehlt, ist nicht bestätigt, oder der Tresor ist zu."
+ssh.own_sets_help: "Deine eigenen Sets legst du auf der Seite KI an. Hier genannte sind in jedem Pane dieses Hosts an, solange du für das Pane nichts anderes wählst."
+ssh.own_sets_full: "Mehr als %{most} Sets kann ein Profil nicht nennen."
