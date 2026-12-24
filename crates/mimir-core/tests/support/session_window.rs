@@ -6,7 +6,6 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,9 +14,7 @@ use mimir_core::access::{
     Role, Service, Verdict,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
-use mimir_proto::control::{
-    AgentSessionInfo, Levels, PaneInfo, RefusalCode, ServerMessage, Tool, THIS_MACHINE,
-};
+use mimir_proto::control::{AgentSessionInfo, Levels, PaneInfo, RefusalCode, ServerMessage, Tool};
 use mimir_proto::{AgentKind, AgentState, PaneAgent, PaneId};
 use tokio::time::timeout;
 
@@ -72,9 +69,9 @@ impl AuditSink for Log {
 /// A window with the panes 1, 2 and 3 that knows two earlier sessions. It
 /// carries nothing out: it remembers what it was asked.
 pub struct Window {
-    /// What it says the earlier sessions are, to a client and to the gate.
+    /// What it says the earlier sessions are.
     pub sessions: Mutex<Result<Carried, Refusal>>,
-    /// What it answers to `resume_agent_session`.
+    /// What it would answer to `resume_agent_session`, were it ever asked.
     pub resumed: Mutex<Carried>,
     /// What the user answers.
     pub says: Mutex<Verdict>,
@@ -82,8 +79,6 @@ pub struct Window {
     pub carried: Mutex<Vec<Tool>>,
     /// The questions it was told to ask, each with what it offered.
     pub questions: Mutex<Vec<(Confirmation, Offer)>>,
-    /// How often the gate looked at the sessions itself.
-    pub looks: AtomicUsize,
     /// What the user does while a question stands.
     pub meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -100,7 +95,6 @@ impl Window {
             says: Mutex::new(Verdict::Once),
             carried: Mutex::new(Vec::new()),
             questions: Mutex::new(Vec::new()),
-            looks: AtomicUsize::new(0),
             meanwhile: Mutex::new(None),
         }
     }
@@ -111,10 +105,6 @@ impl Window {
 
     pub fn questions(&self) -> Vec<(Confirmation, Offer)> {
         self.questions.lock().unwrap().clone()
-    }
-
-    pub fn looks(&self) -> usize {
-        self.looks.load(Ordering::SeqCst)
     }
 
     pub fn lists(&self, sessions: Result<Carried, Refusal>) {
@@ -134,14 +124,6 @@ impl Executor for Window {
             _ => Ok(Carried::Done),
         };
         self.carried.lock().unwrap().push(tool);
-        Box::pin(async move { answer })
-    }
-
-    /// The look of the gate before a session is resumed: counted, and not
-    /// among what was carried out.
-    fn agent_sessions(&self, _profile: String) -> Reply<'_, Result<Carried, Refusal>> {
-        self.looks.fetch_add(1, Ordering::SeqCst);
-        let answer = self.sessions.lock().unwrap().clone();
         Box::pin(async move { answer })
     }
 
@@ -285,12 +267,4 @@ pub fn code_of(answer: &ServerMessage) -> RefusalCode {
         ServerMessage::Refused { code, .. } => *code,
         other => panic!("not a refusal: {other:?}"),
     }
-}
-
-/// What a client is told for a session that is not there.
-pub async fn refusal_for_a_missing_session() -> ServerMessage {
-    let setup = setup(ALL);
-    let answer = call(&setup, resume(THIS_MACHINE, PROJECT, "ffffffff-0000")).await;
-    assert_eq!(code_of(&answer), RefusalCode::Invalid);
-    answer
 }
