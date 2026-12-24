@@ -298,6 +298,12 @@ pub const VAULT_ACTIONS: [&str; 18] = [
     "vault_attempts_damaged",
     "vault_opened_unprotected",
 ];
+/// The word of the entry the core writes before it lifts, on the user's
+/// word in the window, the mark of an earlier session that ran in an
+/// isolated pane (`crate::isolated_panes`; `docs/SPEC.md`, "Vermerk: lief
+/// isoliert"). It belongs to the role [`USER`] alone and names nothing:
+/// no session, no project, no pane.
+pub const ISOLATION_ACTIONS: [&str; 1] = ["isolated_mark_lifted"];
 /// The words of the entries the window writes when the user confirmed an
 /// entry without its seal on the page "AI", or took it away there
 /// (`crate::access::Gate::confirm`, `crate::access::Gate::discard`;
@@ -1294,6 +1300,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
             || CHECK_ACTIONS.contains(&tool)
             || RECORD_ACTIONS.contains(&tool)
             || VAULT_ACTIONS.contains(&tool)
+            || ISOLATION_ACTIONS.contains(&tool)
             || SEAL_ACTIONS.contains(&tool)
     } else if by_hook {
         HOOK_EVENTS.contains(&tool)

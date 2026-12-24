@@ -22,6 +22,7 @@ pub mod hook_server;
 pub mod hooks;
 pub mod host;
 mod input_latch;
+pub mod isolated_panes;
 pub mod installed;
 pub mod instance;
 pub mod keyring;
