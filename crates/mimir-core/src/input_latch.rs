@@ -30,6 +30,16 @@
 //! the seventh review): the beginning of the user's line stands in the pane,
 //! and an Enter of somebody else would run it. That ends when something the
 //! user typed goes in again, and not with time.
+//!
+//! **What nobody typed stands alone** (finding C8 of the review of 24
+//! December 2026): what the core types on the user's yes (the command that
+//! installs tmux, the path of an upload), what the terminal answers to a
+//! question of the program, and the reports of the mouse. Each is whole in
+//! one piece, so one that finds no room leaves no line with a hole: it
+//! holds nobody out. Each waits while the user's input is held, like a
+//! client's, for it would land behind the beginning of the user's line. And
+//! none of them ends that hold: the mouse moving over a pane is not the
+//! user typing there again.
 
 use std::time::Duration;
 
@@ -50,6 +60,61 @@ pub(crate) enum InputSource {
     User,
     /// A client's of the control interface.
     Client,
+    /// What the core types into a pane because the user said yes to it in
+    /// the window: nobody typed it key by key.
+    OnBehalf,
+    /// What the terminal answers to a question of the program.
+    Reply,
+    /// A report of the mouse to a program that asked for them.
+    Pointer,
+}
+
+impl InputSource {
+    /// What the window sends as input of the user's: a report of the mouse
+    /// is told apart from what was typed, by its form. Nothing a key press
+    /// sends has that form, and pasted text does not come this way.
+    pub(crate) fn of_window(bytes: &[u8]) -> Self {
+        if is_mouse_report(bytes) {
+            InputSource::Pointer
+        } else {
+            InputSource::User
+        }
+    }
+
+    /// Whether it is whole in one piece and nobody's line: see the module.
+    fn stands_alone(self) -> bool {
+        matches!(
+            self,
+            InputSource::OnBehalf | InputSource::Reply | InputSource::Pointer
+        )
+    }
+}
+
+/// Whether these bytes are exactly one report of the mouse, in one of the
+/// forms `mimir_term::mouse::encode_mouse` sends: `ESC [ < code ; column ;
+/// row M` (or `m`), or `ESC [ M` and three values, each one byte or one
+/// character in UTF-8.
+fn is_mouse_report(bytes: &[u8]) -> bool {
+    let Some(rest) = bytes.strip_prefix(b"\x1b[") else {
+        return false;
+    };
+    match rest.split_first() {
+        Some((b'<', sgr)) => {
+            let Some((last, numbers)) = sgr.split_last() else {
+                return false;
+            };
+            let mut parts = numbers.split(|byte| *byte == b';');
+            let digits = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
+            matches!(last, b'M' | b'm')
+                && parts.by_ref().take(3).filter(|part| digits(*part)).count() == 3
+                && parts.next().is_none()
+        }
+        Some((b'M', values)) => match std::str::from_utf8(values) {
+            Ok(text) => text.chars().count() == 3,
+            Err(_) => values.len() == 3,
+        },
+        _ => false,
+    }
 }
 
 /// Whose input it is and when it entered the core.
@@ -98,12 +163,16 @@ impl InputLatch {
     /// one.
     pub(crate) fn lets_in(&mut self, drained: bool, stamp: Stamp) -> bool {
         match stamp.source {
+            // Waits for the user's line, ends no hold and begins none.
+            source if source.stands_alone() => self.user.is_none(),
             InputSource::User => over(&mut self.user, drained, stamp.at, None),
             InputSource::Client if self.user.is_some() => {
                 self.refused_at(stamp.source, stamp.at);
                 false
             }
             InputSource::Client => over(&mut self.clients, drained, stamp.at, Some(CLIENTS_HOLD)),
+            // Unreachable: every other source stands alone.
+            InputSource::OnBehalf | InputSource::Reply | InputSource::Pointer => false,
         }
     }
 
@@ -122,6 +191,8 @@ impl InputLatch {
         let hold = match source {
             InputSource::User => &mut self.user,
             InputSource::Client => &mut self.clients,
+            // Whole in one piece: no line is left with a hole.
+            InputSource::OnBehalf | InputSource::Reply | InputSource::Pointer => return,
         };
         let held = hold.get_or_insert(Hold {
             first: at,
@@ -147,6 +218,9 @@ fn over(hold: &mut Option<Hold>, drained: bool, at: Instant, most: Option<Durati
     held.last = held.last.max(at);
     false
 }
+
+#[cfg(test)]
+mod alone_tests;
 
 #[cfg(test)]
 mod tests {

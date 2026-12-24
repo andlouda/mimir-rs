@@ -16,6 +16,16 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
 
+## Nachprüfung der siebten Prüfung, Kern (C8 bis C13, C20): Entscheidungen beim Bau (24. Dezember 2026)
+
+Grundlage: `target/m2/patch-review-core.md`. Je Befund ein Commit. Nichts davon ist gebaut oder gelaufen; die Tests sind geschrieben und nennen die Änderung, an der sie scheitern.
+
+**C8, Eingabe, die niemand getippt hat**
+
+- **Drei neue Quellen mit einer Regel** (`input_latch.rs`): was der Kern auf dein Ja tippt, Antworten des Terminals, Meldungen der Maus. Sie warten, solange dir etwas verworfen wurde, halten selbst niemanden auf und beenden den Zustand nicht.
+- **Maus am Inhalt erkannt, nicht an einem neuen Feld der Anfrage:** Das Fenster schickt Tasten und Mausmeldungen als dieselbe Anfrage. Ein neues Feld hätte jede Stelle geändert, die diese Anfrage baut, auch in Dateien anderer Themen. Die Form einer Mausmeldung (`ESC [ <` Zahlen `M`, `ESC [ M` und drei Werte) schickt keine Taste, und Eingefügtes kommt auf einem anderen Weg.
+- **Upload ohne getippten Pfad:** Die Antwort `Uploaded` sagt, dass der Pfad im Pane steht. Wo das Pane ihn nicht annahm, antwortet der Kern jetzt mit der Ablehnung für Eingabe (`busy`) und einem Text, der sagt, dass die Datei auf dem Host liegt und wo. Ein eigenes Feld in `Uploaded` wäre genauer, ändert aber `crates/mimir-core/tests/ssh.rs`; das habe ich nicht angefasst. Die Meldung im Fenster beginnt deshalb weiter mit "Hochladen fehlgeschlagen" und nennt dann den Pfad: offen für den Einbau.
+
 ## Siebte Prüfung, Kern (R1, R3c, R6 bis R10, R23 bis R26, R28): Entscheidungen beim Bau (24. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.

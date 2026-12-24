@@ -946,7 +946,8 @@ impl Core {
         source: InputSource,
         request: Request,
     ) -> impl Future<Output = Response> + Send + 'static {
-        let queued = self.queue(request, Stamp::now(source));
+        let stamp = Stamp::now(source_of(source, &request));
+        let queued = self.queue(request, stamp);
         async move {
             match queued {
                 Ok(response) => response.await.unwrap_or_else(|_| stopped()),
@@ -1006,7 +1007,7 @@ impl Core {
     /// Sends a request and waits for its response. Waits, too, while many
     /// requests are queued already.
     pub async fn request(&self, request: Request) -> Response {
-        let stamp = Stamp::now(InputSource::User);
+        let stamp = Stamp::now(source_of(InputSource::User, &request));
         let (reply, response) = oneshot::channel();
         if self
             .envelopes
@@ -1249,6 +1250,29 @@ const DELETIONS_TAKEN_IN: &str = "vault_deletions_taken_in";
 /// master passwords is no count ([`Vault::when_attempts_are_damaged`]); one
 /// of `crate::audit::VAULT_ACTIONS`.
 const ATTEMPTS_DAMAGED: &str = "vault_attempts_damaged";
+
+/// Whose input a request of this source is: among what the window sends as
+/// the user's, a report of the mouse is no typing
+/// (`InputSource::of_window`).
+fn source_of(source: InputSource, request: &Request) -> InputSource {
+    match (source, request) {
+        (InputSource::User, Request::Input { bytes, .. }) => InputSource::of_window(bytes),
+        _ => source,
+    }
+}
+
+/// The answer to an upload whose file is on the host while its path could
+/// not be typed into the pane, which takes no input right now. The code is
+/// that of input that was not taken, so that the window shows it in the
+/// pane like any other.
+fn upload_not_typed(path: &str) -> Response {
+    error(
+        ErrorCode::Busy,
+        format!(
+            "the file is on the host as {path}, but its path was not typed: the pane takes no input right now"
+        ),
+    )
+}
 
 fn stopped() -> Response {
     error(ErrorCode::Stopped, "the core has stopped")
@@ -4558,8 +4582,12 @@ impl State {
             };
             let (typed, done) = oneshot::channel();
             let input = Request::Input { pane, bytes };
-            // The user's yes types it now.
-            let stamp = Stamp::now(InputSource::User);
+            // The user's yes types it now: one piece nobody typed key by
+            // key. If the pane has no room for it, no line is left with a
+            // hole and nobody is held out; the answer says so, and the
+            // window shows it in the pane (finding C8 of the review of 24
+            // December 2026).
+            let stamp = Stamp::now(InputSource::OnBehalf);
             let typing = back.send(Envelope::Request(input, stamp, typed));
             if typing.await.is_err() {
                 let _ = reply.send(stopped());
@@ -4649,12 +4677,24 @@ impl State {
                 // It is one line; were it not, nothing would be typed.
                 confirmed: false,
             };
-            let stamp = Stamp::now(InputSource::User);
+            let stamp = Stamp::now(InputSource::OnBehalf);
             let typing = back.send(Envelope::Request(paste, stamp, typed));
-            if typing.await.is_ok() {
-                let _ = done.await;
-            }
-            let _ = reply.send(Response::Uploaded { path });
+            let typed = match typing.await {
+                Ok(()) => done.await.ok(),
+                Err(_) => None,
+            };
+            // The answer of the typing is not dropped: `Uploaded` says that
+            // the path stands in the pane. Where the pane took no input the
+            // file is on the host all the same, and the window says both
+            // (finding C8 of the review of 24 December 2026).
+            let answer = match typed {
+                Some(Response::Error {
+                    code: ErrorCode::Busy,
+                    ..
+                }) => upload_not_typed(&path),
+                _ => Response::Uploaded { path },
+            };
+            let _ = reply.send(answer);
         });
     }
 

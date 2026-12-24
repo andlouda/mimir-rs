@@ -672,8 +672,14 @@ impl Pane {
                 .filter(|backend| backend.answers_queries())
             {
                 // A program that asks without ever reading the answers gets
-                // no further ones once the queue is full.
-                let _ = backend.try_write(answer);
+                // no further ones once the queue is full. And none while
+                // input of the user's is held: the answer would land behind
+                // the beginning of their line (finding C8 of the review of
+                // 24 December 2026). An answer holds nobody out.
+                let stamp = Stamp::now(crate::input_latch::InputSource::Reply);
+                if self.input.lets_in(backend.input_drained(), stamp) {
+                    let _ = backend.try_write(answer);
+                }
             }
         }
         // Of many titles or bells in one piece of output only the last
@@ -1065,6 +1071,65 @@ mod tests {
         tokio::time::advance(crate::input_latch::QUIET).await;
         let client = Stamp::now(InputSource::Client);
         assert_eq!(pane.write(b"\r".to_vec(), client), Response::Done);
+    }
+
+    /// Finding C8 of the review of 24 December 2026, through the pane: the
+    /// path of an upload that finds no room is nobody's line. Fails if the
+    /// core's own typing is stamped as the user's: then the pane was shut
+    /// to clients until the user typed there, and nothing said so.
+    #[tokio::test(start_paused = true)]
+    async fn what_the_core_types_into_a_full_pane_holds_nobody_out() {
+        let program = PtyCommand::new("/bin/sh").arg("-c").arg("exec cat");
+        let (pty, _events) = Pty::spawn(program, SIZE).unwrap();
+        let mut pane = pane_with(Backend::Pty(pty));
+        let own = || Stamp::now(InputSource::OnBehalf);
+        let mut taken = 0;
+        while !is_busy(&pane.paste("/tmp/mimir-upload/picture.png", false, own())) {
+            taken += 1;
+            assert!(taken < 10_000, "the queue has a bound");
+        }
+        while !pane.backend.as_ref().unwrap().input_drained() {
+            tokio::task::yield_now().await;
+        }
+        // At once, without a pause: no line was cut.
+        let client = Stamp::now(InputSource::Client);
+        assert_eq!(pane.write(b"x".to_vec(), client), Response::Done);
+        assert_eq!(pane.write(b"y".to_vec(), typed()), Response::Done);
+    }
+
+    /// The same finding: an answer of the terminal went past the latch, and
+    /// a report of the mouse counted as typing. Fails if `Pane::apply`
+    /// writes its answer while the user's input is held, or if a report of
+    /// the mouse ends that hold.
+    #[tokio::test(start_paused = true)]
+    async fn neither_an_answer_of_the_terminal_nor_the_mouse_gets_behind_a_held_line() {
+        let program = PtyCommand::new("/bin/sh").arg("-c").arg("exec cat");
+        let (pty, _events) = Pty::spawn(program, SIZE).unwrap();
+        let mut pane = pane_with(Backend::Pty(pty));
+        while !is_busy(&pane.write(b"k".to_vec(), typed())) {}
+        while !pane.backend.as_ref().unwrap().input_drained() {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(crate::input_latch::QUIET * 2).await;
+
+        // The program asked something before it stood still.
+        pane.apply(vec![TerminalEvent::Reply(b"\x1b[?1;2c".to_vec())]);
+        assert!(
+            pane.backend.as_ref().unwrap().input_drained(),
+            "nothing was written"
+        );
+        let pointer = Stamp::now(InputSource::of_window(b"\x1b[<35;10;5M"));
+        assert!(is_busy(&pane.write(b"\x1b[<35;10;5M".to_vec(), pointer)));
+        let client = Stamp::now(InputSource::Client);
+        assert!(is_busy(&pane.write(b"\r".to_vec(), client)), "still held");
+
+        // The user types: the hold ends, and an answer goes in again.
+        assert_eq!(pane.write(b"x".to_vec(), typed()), Response::Done);
+        while !pane.backend.as_ref().unwrap().input_drained() {
+            tokio::task::yield_now().await;
+        }
+        pane.apply(vec![TerminalEvent::Reply(b"\x1b[?1;2c".to_vec())]);
+        assert!(!pane.backend.as_ref().unwrap().input_drained());
     }
 
     fn is_busy(response: &Response) -> bool {

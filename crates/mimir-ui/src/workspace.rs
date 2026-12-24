@@ -2336,10 +2336,15 @@ impl Workspace {
         *self.uploads.entry(pane).or_default() += 1;
         self.update_sidebar(cx);
         cx.notify();
+        // The core types the path into the pane at the end: input like any
+        // other, and a pane that does not take it says so where the user
+        // looks (finding C8 of the review of 24 December 2026).
+        let number = self.next_input_number();
         let response = self.client.send(Request::UploadToPane { pane, source });
         cx.spawn(async move |this, cx| {
             let response = response.await;
             let _ = this.update(cx, |this, cx| {
+                this.input_answered(pane, number, &response, cx);
                 if let Some(count) = this.uploads.get_mut(&pane) {
                     *count = count.saturating_sub(1);
                     if *count == 0 {

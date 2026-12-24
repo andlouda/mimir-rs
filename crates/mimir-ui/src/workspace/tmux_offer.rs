@@ -103,11 +103,16 @@ impl Workspace {
             cx.notify();
             return;
         }
+        // The core types the command into the pane: input like any other,
+        // and a pane that does not take it says so where the user looks
+        // (finding C8 of the review of 24 December 2026).
+        let number = self.next_input_number();
         let response = self.client.send(Request::InstallTmux { pane: shown.pane });
         cx.notify();
         cx.spawn(async move |this, cx| {
             let response = response.await;
             let _ = this.update(cx, |this, cx| {
+                this.input_answered(shown.pane, number, &response, cx);
                 let host = shown.host.as_str();
                 match response {
                     Response::Error { message, .. } => {
