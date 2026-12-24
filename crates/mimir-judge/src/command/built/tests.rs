@@ -122,16 +122,19 @@ fn single_quotes_on_the_line_are_followed_and_an_end_that_cannot_be_told_is_said
 /// about.
 #[test]
 fn a_word_asks_where_a_variable_can_hide_a_protected_name() {
-    assert_eq!(with_wildcards("\"$HOME/$d/config\""), "~/*/config");
-    assert_eq!(with_wildcards("${f##*/}"), "*");
-    assert_eq!(
-        with_wildcards("${XDG_DATA_HOME:-$HOME/.local/share}/x"),
-        "*/x"
-    );
-    assert_eq!(with_wildcards("~/.ss$()h/`x`"), "~/.ss*h/*x*");
-    assert_eq!(with_wildcards("a$/b\\$c/$'d'/$$"), "a$/b$c/d/*");
+    // Each variable is written here as `?`, to tell it from a wildcard
+    // that stands in the word itself.
+    let marked = |word: &str| with_wildcards(word).replace(ANYTHING, "?");
+    assert_eq!(marked("\"$HOME/$d/config\""), "~/?/config");
+    assert_eq!(marked("${f##*/}"), "?");
+    assert_eq!(marked("${XDG_DATA_HOME:-$HOME/.local/share}/x"), "?/x");
+    assert_eq!(marked("~/.ss$()h/`x`"), "~/.ss?h/?x?");
+    assert_eq!(marked("a$/b\\$c/$'d'/$$"), "a$/b$c/d/?");
+    assert_eq!(marked("~/*/$f"), "~/*/?");
     for word in [
         "~/$a$b/x",
+        "$a$b/x",
+        "src/${a}$(printf b)",
         "~/.ss$()/config",
         "\"$()h/config\"",
         "~/.ss${x}/id_ed${y}",
@@ -170,6 +173,10 @@ fn a_word_asks_where_a_variable_can_hide_a_protected_name() {
         "https://example.org/$a/$b",
         "/var/log/$svc/x.log",
         "s/a$/b/",
+        // A wildcard of the shell is no variable: other rules read it.
+        "~/*/x",
+        "/etc/*/x.conf",
+        "src/**/x.rs",
     ] {
         assert!(!is_built(word, false), "{word}");
     }

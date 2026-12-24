@@ -308,9 +308,16 @@ pub(super) fn builds_a_path(command: &str) -> bool {
     finds(true) || (has_second_reader(command) && finds(false))
 }
 
-/// What stands for a variable or a substitution in a word that is judged:
-/// a wildcard, because it can stand for any text.
-const ANYTHING: char = '*';
+/// What stands for a variable or a substitution in a word that is judged.
+/// It can stand for any text, as a wildcard does ([`as_a_glob`]), but it is
+/// none: a `*` that is written in a path is a wildcard of the shell, which
+/// other rules read, and no variable.
+const ANYTHING: char = '\u{1}';
+
+/// A part of a path with each variable in it as the wildcard `*`.
+fn as_a_glob(part: &str) -> String {
+    part.replace(ANYTHING, "*")
+}
 
 /// A word with its quotes taken off and each variable and substitution
 /// written as [`ANYTHING`]: `$name`, `${…}` (whatever stands in it, a `/`
@@ -415,23 +422,26 @@ fn is_built(word: &str, calculation: bool) -> bool {
 /// of `.ssh` behind a variable counts (`$(printf .ss)h`). `$name.$ext`
 /// does not: the dot stands between two variables.
 fn can_hide(part: &str, below_etc: bool) -> bool {
-    let fits = |name: &str| Glob::of(part).and_then(|glob| glob.names_of(name));
+    let glob = as_a_glob(part);
+    let fits = |name: &str| Glob::of(&glob).and_then(|glob| glob.names_of(name));
     let only_an_end = {
         let end = part.trim_start_matches(ANYTHING);
         !end.is_empty() && !end.contains(ANYTHING)
     };
     (fits(".ssh").is_some() && (part.starts_with('.') || only_an_end))
         || (below_etc && fits("ssh").is_some_and(|named| named >= 2))
-        || names_key(part)
-        || is_glob_of_own(part, names::DIRECTORY)
-        || is_host_directory(part)
+        || names_key(&glob)
+        || is_glob_of_own(&glob, names::DIRECTORY)
+        || is_host_directory(&glob)
 }
 
 /// Whether one piece of a word is a path that is put together: a part of
 /// it can hide a protected name behind a variable ([`can_hide`]), or a
 /// part is a variable alone where such names lie, below a home or directly
-/// below `/etc`. The variable a path begins with stands for a whole
-/// directory (`$dir/x`, `"$out"/$f`) and is an everyday one, and so is
+/// below `/etc`, or a part is two variables glued to each other, which
+/// make a name of their pieces anywhere. The variable a path begins with
+/// stands for a whole directory (`$dir/x`, `"$out"/$f`) and is an everyday
+/// one, and so is
 /// the name of a user (`/home/$USER/x`). In a calculation a `/` divides;
 /// only what begins like a path counts there (bash reads `$((cmd) )` as a
 /// command, and so must this).
@@ -455,6 +465,11 @@ fn piece_is_built(piece: &str, calculation: bool) -> bool {
         }
         let below_etc = at == 2 && at_root("etc");
         if part.chars().all(|character| character == ANYTHING) {
+            // Two variables glued to each other make a name of their
+            // pieces, wherever they stand (`$a$b/x`).
+            if part.chars().count() > 1 {
+                return true;
+            }
             // A variable alone.
             let names_the_user = at == 2 && at_root("home");
             at > 0 && !names_the_user && (in_a_home || below_etc)
