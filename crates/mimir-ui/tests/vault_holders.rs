@@ -77,7 +77,12 @@ const CARRIES: [&str; 6] = [
 ];
 
 /// Files that name such a word and keep nothing of it, and why.
-const HANDS_ON: [(&str, &str); 4] = [
+const HANDS_ON: [(&str, &str); 5] = [
+    (
+        "ssh_page/hops.rs",
+        "part of the page SSH: what was typed for a hop that is put away lies in the page's own \
+         `hop_secrets`, which the holder empties (tests/ssh_page_hops.rs)",
+    ),
     (
         "text_field.rs",
         "is the masked field itself; its page is the holder",
