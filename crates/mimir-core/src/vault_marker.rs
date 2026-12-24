@@ -102,17 +102,9 @@ pub fn present_in(directory: &Path) -> bool {
 /// followed.
 pub fn read_in(directory: &Path) -> Option<Marker> {
     let path = directory.join(MARKER_FILE);
-    let seen = fs::symlink_metadata(&path).ok()?;
-    if !seen.file_type().is_file() || seen.len() > MAX_MARKER {
-        return None;
-    }
-    let mut text = String::new();
-    File::open(&path)
-        .ok()?
-        .take(MAX_MARKER + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    let marker: Marker = serde_json::from_str(&text).ok()?;
+    // Asked of the open file, never of the name first (`crate::plain_file`).
+    let bytes = crate::plain_file::read(&path, MAX_MARKER, false).ok()?;
+    let marker: Marker = serde_json::from_slice(&bytes).ok()?;
     marker.is_whole().then_some(marker)
 }
 

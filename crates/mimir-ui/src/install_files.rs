@@ -224,6 +224,10 @@ fn uninstall(
     with_data: bool,
     variable: &impl Fn(&str) -> Option<String>,
 ) -> bool {
+    // Said before anything goes, and before the question about the data:
+    // some of it is removed with Mimir, on its page Hooks, and cannot be
+    // once the program or its profiles are gone.
+    say_what_stays(layout);
     let data = if with_data {
         match ask_for_data(layout, variable) {
             Ok(data) => data,
@@ -232,10 +236,6 @@ fn uninstall(
     } else {
         None
     };
-    // Said before anything goes, and before the question about the data:
-    // some of it is removed with Mimir, on its page Hooks, and cannot be
-    // once the program or its profiles are gone.
-    say_what_stays(layout);
     let removed = installer::uninstall(layout, force);
     let nothing = matches!(&removed.result, Err(problem) if problem.code == Code::NothingInstalled);
     if nothing {

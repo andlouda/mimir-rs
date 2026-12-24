@@ -57,7 +57,7 @@ pub mod pane_mark;
 pub mod pane_name;
 pub mod pane_numbers;
 mod patience;
-mod plain_file;
+pub mod plain_file;
 mod profiles;
 pub mod pty;
 pub mod reading;

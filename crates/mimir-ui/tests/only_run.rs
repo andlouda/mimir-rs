@@ -135,3 +135,34 @@ fn only_the_run_that_keeps_the_window_removes_old_deletion_marks() {
     assert_eq!(marks(session_list::KIND), 0);
     assert_eq!(marks("approval_rule"), 1);
 }
+
+/// Finding SF-5 of the audit of 25 December 2026: the marks of the switches
+/// and of the highest levels of panes were never removed, and the gate
+/// opens every one of them on every call. Fails where one of the two kinds
+/// is taken off the list of what `tidy` purges; a kind that grants by its
+/// mark's trace (a rule the user took away) stays as it is.
+#[test]
+fn old_marks_of_pane_switches_and_pane_levels_go_as_well() {
+    use mimir_core::access::{PANE_LEVEL_KIND, RULE_KIND, SWITCH_KIND};
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = paths(home.path());
+    let data = paths.data.as_deref().unwrap();
+    let long_ago = Store::open_with_clock(data, || 1_000).unwrap();
+    for kind in [SWITCH_KIND, PANE_LEVEL_KIND, RULE_KIND] {
+        let id = Store::new_id().unwrap();
+        long_ago
+            .put(kind, &id, &serde_json::json!({"session": "pane-1"}))
+            .unwrap();
+        assert!(long_ago.delete(kind, &id).unwrap());
+    }
+    let marks = |kind: &str| std::fs::read_dir(data.join(kind)).unwrap().count();
+    let store = Arc::new(Store::open(data).unwrap());
+    let first = OnlyRun::start(&paths, Duration::ZERO);
+
+    let removed = first.tidy(store).expect("a thread").join().unwrap();
+    assert_eq!(removed, 2);
+    assert_eq!(marks(SWITCH_KIND), 0);
+    assert_eq!(marks(PANE_LEVEL_KIND), 0);
+    assert_eq!(marks(RULE_KIND), 1);
+}
