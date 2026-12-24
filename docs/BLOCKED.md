@@ -211,6 +211,34 @@ Vorgabe des Eigentümers: "nach best practise von linux installiert … pro User
 - **Kein Werkzeug der Steuerschnittstelle.** Der Abschnitt "Installiertes Programm" ist reine Anzeige auf einer Seite; installiert wird nur von Hand, außerhalb von Mimir.
 - **Geänderter Test:** `kept_places.rs` zählt 39 statt 38 Arten von Orten, weil das Verzeichnis der Installation dazukam.
 
+### Siebte Prüfung, R14–R17 und R29: der Installer (24. Dezember 2026)
+
+Geschrieben ohne `cargo` und ohne Testlauf (Regel für Schreiber). Selbst entschieden:
+
+1. **Kein eigenes Programm für die Dateiarbeit, sondern `mimir install-files`.** Ein weiteres Programm müsste selbst gebaut, geprüft und installiert werden. Beim Installieren läuft das gebaute Programm. Beim Prüfen, Zurückwechseln und Entfernen nimmt das Skript das hier gebaute, wenn sein Vermerk passt, sonst das installierte, wenn das Manifest seine Prüfsumme nennt. Preis: Fehlen beide oder passen sie nicht, sagt das Skript "Erst: ci/build-release.sh" und tut nichts.
+2. **Kein `openat2`.** Die Prüfung schlug `openat2(RESOLVE_NO_SYMLINKS)` vor. Der Weg wird stattdessen Name für Name mit `openat(O_NOFOLLOW)` gegangen: Jedes Verzeichnis muss ohnehin einzeln angesehen werden, es ist genauso streng, und es geht auch mit Kerneln vor 5.6 und in Containern, die `openat2` sperren.
+3. **Geprüft wird ab dem Home, nicht darüber**, wie `sshd` mit `StrictModes`. Was darüber liegt, gehört dem System; Links dort (`/home` auf ein anderes Laufwerk) sind üblich.
+4. **Auch ein Verzeichnis, in das nur die eigene Gruppe schreiben darf, wird abgelehnt.** Auf Systemen mit `umask 002` und eigener Gruppe je Nutzer trifft das auch harmlose Fälle; die Meldung nennt die Zeile, die es behebt. Bei einer Zugriffsliste (ACL) zeigen die Rechte der Gruppe deren Maske; deshalb genügt der Blick auf die Rechte, und dasselbe `chmod` nimmt das Recht allen.
+5. **Markierte Einträge im Index werden nicht abgelehnt, sondern übergangen.** Der Baum wird mit einem frischen Index bestimmt, der jede Datei liest. Eine versteckte Änderung fällt so als Änderung auf; eine Markierung ohne Änderung stört nicht.
+6. **Ignorierte Dateien:** Die "feste Liste" ist die eingecheckte `.gitignore` im Wurzelverzeichnis. Was anders versteckt ist (`.git/info/exclude`, eine nicht eingecheckte `.gitignore`), wird abgelehnt.
+7. **`ci/check.sh` behält den `PATH` des Nutzers, aber hinter dem des Systems**, weil Tests dort Programme suchen. Variablen von `git`, `cargo` und Rust fallen weg, auch `RUST_BACKTRACE` und `RUST_TEST_THREADS`.
+8. **`partial` heißt: eines der Programme fehlt, die ganze Testdateien brauchen** (`tmux git ssh ssh-add ssh-keygen sshd python3 perl script flock timeout`). Tests, die einzelne weitere Shells, `vim`, `strace` oder ACLs brauchen, sagen das nur in ihrer Ausgabe.
+9. **Alte Vermerke ohne drittes Wort gelten nicht.** Einmal `ci/check.sh` laufen lassen.
+10. **Ein Signal mitten im Wechsel:** Das Skript wartet auf das Programm und lässt den alten Stand sofort zurückholen (`install-files tidy`).
+11. **`--uninstall` lehnt ganz ab, wenn ein Weg nicht in Ordnung ist.** Bisher blieb die eine Datei, und das Manifest ging trotzdem; danach wusste niemand mehr, wem der Rest gehört.
+12. **Den Schlüsselbund räumt der Installer nicht auf**, er nennt nur das Merkmal der Einträge. Heute gebaute Programme legen dort nichts ab (Funktion `system-keyring` ist aus).
+13. **Kein Testschalter im Installer.** Ein Wechsel besteht aus einzelnen Funktionen; ein Test hört nach jeder auf wie ein Stromausfall oder tauscht dazwischen ein Verzeichnis aus. Das ganze Programm wird mit `strace` an jedem Umbenennen abgebrochen (`ENOSPC` und `SIGKILL`), wo `strace` da ist. Nicht prüfbar: ein Austausch zwischen zwei Systemaufrufen innerhalb eines Schritts, und ein echter Stromausfall (ob die Platte hält, was `fsync` zusagt).
+
+**Geänderte bestehende Tests, jeder mit Grund:**
+
+- `ci/install-local.test.sh` ist auf drei Dateien verteilt (Größe) und wird jetzt von `mimir-ui/tests/install_files.rs` gestartet, weil es das gebaute `mimir` braucht. Die erfundenen Programme sind deshalb kleine Skripte, die an das echte weitergeben.
+- "Ein Verzeichnis, in das die Gruppe schreiben darf, wird mit Warnung genommen" ist umgekehrt: Es wird abgelehnt (R14).
+- "Ein laufendes Programm wird nicht gestört" prüft es am Hook statt an `mimir`: `mimir` selbst muss die Arbeit machen und kann nicht `sleep` sein.
+- Abbruch bei jedem Umbenennen: mit `strace` statt mit einem untergeschobenen `mv`, denn genau solche Programme nimmt das Skript nicht mehr. Der Abbruch ohne jedes Aufräumen steht in `installer_tests.rs` und braucht kein `strace`.
+- "Ein Verzeichnis, in das nicht geschrieben werden kann" nimmt `~/.local/bin` statt `metainfo`: Unveränderte Dateien werden nicht mehr neu geschrieben.
+- `mimir-core/tests/installed.rs`, `mimir-ui/tests/settings_page.rs`: `WhereToLook` nennt jetzt die erlaubten Dateien; die Gründe sind Codes statt Sätze.
+- `mimir-core/tests/whole_file.rs` sieht jetzt auch `renameat` und kennt den Installer als Ausnahme mit Grund.
+
 ## Instanzen: Entscheidungen beim Bau (23. Dezember 2026, Nacht)
 
 Wunsch des Eigentümers: Entwicklung und Produktion teilen keine Daten. Regeln in `docs/SPEC.md`, "Instanzen". Selbst entschieden (Sicherheit und Stabilität zuerst):

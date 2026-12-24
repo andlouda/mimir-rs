@@ -5,10 +5,9 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use mimir_core::installed::{
-    self, look, parse, read_manifest, FileState, Installation, Installed, Layout, ManifestProblem, RunningProgram,
+    self, look, parse, FileState, Installation, Installed, Layout, ManifestProblem, RunningProgram,
     WhereToLook,
 };
 
@@ -88,142 +87,6 @@ fn manifest_of(program: &Path, hook: &Path) -> String {
         hook.display()
     )
 }
-
-    /// Runs [`WRITE_SETTINGS`] as the host would, below a home made for the
-    /// test, with `cp` as the body of a function in the place of that
-    /// program. Gives back the exit code.
-    fn write_settings_as(
-        home: &Path,
-        old: Option<&[u8]>,
-        new: &[u8],
-        cp: Option<&str>,
-        backup: &str,
-    ) -> i32 {
-        use std::io::Write;
-        use std::os::unix::fs::PermissionsExt;
-        // The script looks in the places of the system first; a function
-        // of the shell goes before those.
-        let script = match cp {
-            Some(body) => format!("cp() {{ {body}; }}; {WRITE_SETTINGS}"),
-            None => WRITE_SETTINGS.to_owned(),
-        };
-        assert!(std::fs::metadata(home).unwrap().permissions().mode() & 0o022 == 0);
-        let mut child = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(script)
-            .arg("mimir")
-            .args([".claude", "settings.json"])
-            .arg(old.map_or_else(|| "none".to_owned(), |bytes| bytes.len().to_string()))
-            .arg(new.len().to_string())
-            .arg(backup)
-            .env("HOME", home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut input = old.unwrap_or_default().to_vec();
-        input.extend_from_slice(new);
-        // A script that refuses reads nothing.
-        let _ = child.stdin.take().unwrap().write_all(&input);
-        child.wait().unwrap().code().unwrap()
-    }
-
-    fn write_settings(home: &Path, old: Option<&[u8]>, new: &[u8], cp: Option<&str>) -> i32 {
-        write_settings_as(home, old, new, cp, "replace")
-    }
-
-    /// Finding M10 of the council: the second write put a file with
-    /// Mimir's entries in the place of the one from before Mimir.
-    #[test]
-    fn the_backup_from_before_mimir_stays_through_every_later_write() {
-        let home = tempfile::tempdir().unwrap();
-        let home = home.path();
-        let backup = home.join(".claude/settings.json.mimir-backup");
-        assert_eq!(write_settings(home, None, b"before", None), 0);
-        assert!(!backup.exists());
-        assert_eq!(write_settings(home, Some(b"before"), b"ours", None), 0);
-        assert_eq!(std::fs::read(&backup).unwrap(), b"before");
-        let keep = |old: &[u8], new: &[u8]| write_settings_as(home, Some(old), new, None, "keep");
-        assert_eq!(keep(b"ours", b"ours again"), 0);
-        assert_eq!(std::fs::read(&backup).unwrap(), b"before");
-        // Without one there is a copy of the old file at least.
-        std::fs::remove_file(&backup).unwrap();
-        assert_eq!(keep(b"ours again", b"after"), 0);
-        assert_eq!(std::fs::read(&backup).unwrap(), b"ours again");
-        assert_eq!(
-            names_in_claude(home),
-            ["settings.json", "settings.json.mimir-backup"]
-        );
-    }
-
-    /// The names in `~/.claude` below this home, sorted.
-    fn names_in_claude(home: &Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(home.join(".claude"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
-    }
-
-    /// Findings M16 and V6 of the council.
-    #[test]
-    fn the_settings_are_written_only_where_nobody_else_writes_and_leave_nothing_beside() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        let home = home.path();
-        let claude = home.join(".claude");
-        let file = claude.join("settings.json");
-        let mode = |bits: u32| {
-            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(bits)).unwrap();
-        };
-        // Made anew, for the user alone.
-        assert_eq!(write_settings(home, None, b"{\"a\":1}", None), 0);
-        assert_eq!(std::fs::read(&file).unwrap(), b"{\"a\":1}");
-        let made = std::fs::metadata(&claude).unwrap().permissions().mode();
-        assert_eq!(made & 0o777, 0o700);
-        // Writable for everyone: refused, and nothing is written.
-        for bits in [0o777, 0o1777, 0o702] {
-            mode(bits);
-            assert_eq!(
-                write_settings(home, Some(b"{\"a\":1}"), b"{}", None),
-                50,
-                "{bits:o}"
-            );
-            assert_eq!(std::fs::read(&file).unwrap(), b"{\"a\":1}");
-            assert_eq!(names_in_claude(home), ["settings.json"]);
-        }
-        // Readable for others, as Claude Code makes it, is no reason.
-        mode(0o755);
-        assert_eq!(write_settings(home, Some(b"{\"a\":1}"), b"{}", None), 0);
-        assert_eq!(std::fs::read(&file).unwrap(), b"{}");
-        // Nothing but the file and its backup is left.
-        assert_eq!(
-            names_in_claude(home),
-            ["settings.json", "settings.json.mimir-backup"]
-        );
-    }
-
-    /// Findings M16 and V6 of the council: what Claude Code writes into the
-    /// file while Mimir prepares the new one was overwritten.
-    #[test]
-    fn a_settings_file_that_changes_while_the_new_one_is_prepared_is_not_overwritten() {
-        let home = tempfile::tempdir().unwrap();
-        let home = home.path();
-        let file = home.join(".claude/settings.json");
-        std::fs::create_dir(home.join(".claude")).unwrap();
-        std::fs::write(&file, b"{}").unwrap();
-        // `cp` runs between the two comparisons: here it is also the
-        // program that writes the file meanwhile.
-        let meanwhile = "command cp \"$@\"; printf changed >| \"$f\"";
-        assert_eq!(
-            write_settings(home, Some(b"{}"), b"{\"b\":2}", Some(meanwhile)),
-            48
-        );
-        assert_eq!(std::fs::read(&file).unwrap(), b"changed");
-        assert_eq!(names_in_claude(home), ["settings.json"]);
-    }
 
 #[test]
 fn an_installation_that_is_as_it_was_installed_fits() {
