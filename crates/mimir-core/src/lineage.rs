@@ -118,6 +118,18 @@ pub(crate) fn ancestry(
     }
 }
 
+/// The same, and `None` as well if a process further up could not be read.
+/// For whoever has to know that something is **not** among the ancestors
+/// (`crate::keyring_system`): an ancestry that ends in the dark says
+/// nothing about that.
+#[cfg(feature = "system-keyring")]
+pub(crate) fn whole_ancestry(
+    peer: ProcessId,
+    look: impl FnMut(u32) -> Option<Seen>,
+) -> Option<Vec<ProcessId>> {
+    ancestry(peer, look).filter(|chain| chain.last().is_some_and(|first| first.started != UNREAD))
+}
+
 /// What `/proc/<pid>/stat` says of a process. `None` if it is gone or its
 /// line does not read as one.
 pub(crate) fn seen_in_proc(process: u32) -> Option<Seen> {
@@ -188,6 +200,21 @@ mod tests {
                 process(1, 5),
             ])
         );
+    }
+
+    /// Finding KR-M1: whether something is not among the ancestors is known
+    /// only from an ancestry read to its end.
+    ///
+    /// Would fail if: `whole_ancestry` handed on an ancestry that ends at a
+    /// process nobody could read.
+    #[cfg(feature = "system-keyring")]
+    #[test]
+    fn an_ancestry_that_ends_in_the_dark_is_not_a_whole_one() {
+        let whole = [(1, 0, 5), (700, 1, 100), (800, 700, 250)];
+        assert!(whole_ancestry(process(800, 250), machine(&whole)).is_some());
+        let dark = [(700, 1, 100), (800, 700, 250)];
+        assert!(ancestry(process(800, 250), machine(&dark)).is_some());
+        assert_eq!(whole_ancestry(process(800, 250), machine(&dark)), None);
     }
 
     /// Finding M13: the number of a process that ended was given to another

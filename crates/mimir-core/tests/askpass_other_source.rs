@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use mimir_core::askpass::{self, AskpassListener, AskpassServer, Asks, Hop, Reply, Ticket};
 use mimir_core::audit::{AuditLog, ReadOutcome};
+use mimir_core::keyring::Asking;
 use mimir_core::secrets::{Secret, SecretError, SecretId, SecretSource, Vault};
 use mimir_proto::{Event, PaneId, SecretSlot};
 use tokio::sync::mpsc;
@@ -33,6 +34,8 @@ const IN_THE_VAULT: &[u8] = b"stored-Password in the vault 42";
 const IN_THE_KEYRING: &[u8] = b"stored-Password in the keyring 7";
 const PATIENCE: Duration = Duration::from_secs(20);
 const PROGRAM: &str = "/opt/mimir/bin/mimir";
+/// The program that answers as the keyring.
+const ANSWERS: &str = "/usr/bin/not-a-real-keyring";
 const DEV_ASKED: &str = "dev@build.example's password: ";
 
 fn password_hop() -> Hop {
@@ -67,6 +70,15 @@ impl SecretSource for Elsewhere {
         }
         self.answers.lock().unwrap().clone()?;
         Ok(Some(Secret::new(self.secret.clone())))
+    }
+
+    fn get_for(
+        &self,
+        id: &SecretId,
+        asking: &Arc<Asking>,
+    ) -> Result<Option<Secret>, SecretError> {
+        asking.answers(ANSWERS);
+        self.get(id)
     }
 
     fn put(&self, _id: &SecretId, _secret: &Secret) -> Result<(), SecretError> {
@@ -113,6 +125,18 @@ impl Setup {
             .expect("a ticket");
         ticket.bind(std::process::id());
         ticket
+    }
+
+    /// The program each entry of the log says answered as the keyring.
+    fn logged_keyrings(&self) -> Vec<Option<String>> {
+        let directory = self.place.path().join("audit").join(askpass::LOG_DIRECTORY);
+        AuditLog::open(&directory)
+            .and_then(|log| log.recent(100))
+            .expect("the log reads")
+            .entries
+            .into_iter()
+            .map(|entry| entry.keyring)
+            .collect()
     }
 
     /// The tool and the outcome of each entry of the log of the logins.
@@ -213,6 +237,13 @@ async fn the_secret_comes_from_the_source_the_profile_names_once_and_is_logged()
     assert_eq!(ask(&setup, ticket.token()).await, None);
     assert_eq!(*setup.elsewhere.read.lock().unwrap(), 1);
     assert_eq!(setup.logged(), [given(), withheld("barred")]);
+    // Finding KR-M1: beside the secret that was given stands which program
+    // answered as the keyring; the second question never got that far.
+    // (Would fail if `decide` left it out of the entry.)
+    assert_eq!(
+        setup.logged_keyrings(),
+        [Some(ANSWERS.to_owned()), None]
+    );
     // Finding VK-L6: the window was told that the keyring is asked for
     // this pane, and when that was over; once, for the one read.
     // (Would fail if `fetch_elsewhere` read the source without a word.)

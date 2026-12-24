@@ -56,6 +56,7 @@ fn entry(
     LogRow {
         host_key: None,
         way: None,
+        keyring: None,
         time,
         role: "mcp".to_owned(),
         client: client.to_owned(),
@@ -3379,4 +3380,38 @@ fn a_row_of_a_port_forward_says_both_ports_and_the_profile() {
         mimir_ui::audit_page::line_of(&ended, None).tool,
         "remove_forward 127.0.0.1:3000"
     );
+}
+
+/// Finding KR-M1: a keyring that was not used is said in words with the
+/// program that answered, and so is the program beside a secret given.
+///
+/// Would fail if: `tool_text` did not know one of the words, or the row
+/// left the program out.
+#[test]
+fn the_program_of_a_keyring_stands_in_its_row() {
+    let program = "/usr/bin/not-a-keyring";
+    for word in mimir_core::audit::KEYRING_ACTIONS {
+        let refused = LogOutcome::Refused("barred".to_owned());
+        let mut row = entry(at(14, 0, 0), "window", word, None, None, refused);
+        row.role = "user".to_owned();
+        row.keyring = Some(program.to_owned());
+        let tool = mimir_ui::audit_page::line_of(&row, None).tool;
+        assert!(tool.starts_with(&mimir_ui::text(&format!("audit.tool_{word}"), "en")));
+        assert!(tool.contains("keyring not used"), "{tool}");
+        assert!(tool.contains(program), "{tool}");
+        let german = mimir_ui::text(&format!("audit.tool_{word}"), "de");
+        assert!(german.contains("nicht benutzt"), "{german}");
+    }
+    let mut given = entry(
+        at(14, 0, 0),
+        "ssh",
+        "login_secret_given",
+        Some(3),
+        None,
+        LogOutcome::Done,
+    );
+    given.role = "login".to_owned();
+    given.keyring = Some(program.to_owned());
+    let tool = mimir_ui::audit_page::line_of(&given, None).tool;
+    assert!(tool.contains(program), "{tool}");
 }

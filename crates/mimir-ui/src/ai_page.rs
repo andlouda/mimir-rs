@@ -420,6 +420,8 @@ pub struct LogRow {
     pub host_key: Option<mimir_core::audit::HostKeyDetails>,
     /// Which way no seal vouched for the user said yes to.
     pub way: Option<mimir_core::audit::WayDetails>,
+    /// The program that answered as the system's keyring: data.
+    pub keyring: Option<String>,
     pub outcome: LogOutcome,
     /// The port on this machine of a port forward the call opened or
     /// ended.

@@ -2074,6 +2074,7 @@ fn one_entry() -> mimir_ui::audit_page::AuditState {
         entries: vec![mimir_ui::ai_page::LogRow {
             host_key: None,
             way: None,
+            keyring: None,
             time: 1_766_160_000_000,
             role: "mcp".into(),
             client: "claude-code".into(),

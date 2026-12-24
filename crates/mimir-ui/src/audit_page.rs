@@ -541,6 +541,8 @@ pub fn tool_text(entry: &LogRow) -> String {
         "vault_attempts_damaged" => "audit.tool_vault_attempts_damaged",
         "vault_opened_unprotected" => "audit.tool_vault_opened_unprotected",
         "seals_started_anew" => "audit.tool_seals_started_anew",
+        mimir_core::audit::KEYRING_FROM_PANE => "audit.tool_keyring_from_pane",
+        mimir_core::audit::KEYRING_UNREAD => "audit.tool_keyring_unread",
         _ => return as_data(&entry.tool),
     };
     t!(key).into_owned()
@@ -636,6 +638,14 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                         None => tool_text(entry),
                     },
                 },
+            };
+            // Which program answered as the system's keyring, as data.
+            let tool = match entry.keyring.as_deref() {
+                Some(program) => format!(
+                    "{tool} {}",
+                    t!("audit.keyring", program = as_data(program))
+                ),
+                None => tool,
             };
             if entry.named {
                 format!("{tool} {}", t!("audit.named"))

@@ -24,6 +24,11 @@
 //! keyring opens with the login to the desktop, and nothing that opens
 //! with it may open the vault or vouch for a right.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
+use mimir_proto::KeyringOwner;
+use tokio::sync::oneshot;
+
 use crate::secrets::{Secret, SecretError, SecretId, SecretSource, MAX_SECRET};
 
 /// What the keyring is called in a profile.
@@ -60,6 +65,55 @@ pub struct KeyringItem {
     pub label: String,
 }
 
+/// What a keyring has to know of the core before it believes that whoever
+/// answers as the keyring is one (finding KR-M1).
+///
+/// On the session bus the keyring is whoever owns its name. An agent in a
+/// local pane is a program of this user and can take that name; Mimir would
+/// then offer it as a keyring and hand it the password the user types. So
+/// the keyring asks where Mimir's panes are and uses no keyring from there.
+pub trait KeyringGuard: Send + Sync {
+    /// The numbers of the processes below which everything belongs to a
+    /// pane of Mimir's although it does not descend from this process: the
+    /// sessions Mimir keeps in its own tmux server. `None` if that cannot
+    /// be said now; then no keyring is used.
+    ///
+    /// Answered from beside the caller, which bounds its wait.
+    fn session_roots(&self) -> oneshot::Receiver<Option<Vec<u32>>>;
+
+    /// A keyring of this owner was not used, for the log.
+    fn refused(&self, owner: &KeyringOwner);
+}
+
+/// One question to a source of secrets, as whoever asked it holds it.
+#[derive(Debug, Default)]
+pub struct Asking {
+    answered_by: Mutex<Option<String>>,
+}
+
+impl Asking {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Says which program answers, before it is asked for anything.
+    pub fn answers(&self, program: &str) {
+        *self
+            .answered_by
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(program.to_owned());
+    }
+
+    /// Which program answered as the keyring ([`KeyringOwner::program`]);
+    /// `None` if none was found or the source is no keyring.
+    pub fn answered_by(&self) -> Option<String> {
+        self.answered_by
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
 /// The way to a keyring: the things a source of secrets does, by the name
 /// of the secret.
 pub trait KeyringBackend: Send + Sync {
@@ -71,6 +125,25 @@ pub trait KeyringBackend: Send + Sync {
     fn delete(&self, id: &str) -> Result<bool, KeyringError>;
     /// The names of Mimir's secrets in the keyring, in any order.
     fn kept(&self) -> Result<Vec<String>, KeyringError>;
+
+    /// The same as [`Self::get`] for a caller that wants to know who
+    /// answered.
+    fn get_for(&self, id: &str, asking: &Arc<Asking>) -> Result<Option<Secret>, KeyringError> {
+        let _ = asking;
+        self.get(id)
+    }
+
+    /// Hands over what the core knows of its panes. Called once, before
+    /// anything else is asked.
+    fn guard_with(&self, guard: Arc<dyn KeyringGuard>) {
+        let _ = guard;
+    }
+
+    /// Who answers as the keyring right now, for the user to see. Starts
+    /// and opens nothing. `None` where nobody does or it is not known.
+    fn owner(&self) -> Option<KeyringOwner> {
+        None
+    }
 
     /// The same as [`Self::put`], with a description the user can read in
     /// the program that shows them their keyring. A backend that has no
@@ -114,6 +187,11 @@ impl Keyring {
     /// Whether a keyring could answer right now ([`KeyringBackend::available`]).
     pub fn available(&self) -> bool {
         self.backend.available()
+    }
+
+    /// Who answers as the keyring right now ([`KeyringBackend::owner`]).
+    pub fn owner(&self) -> Option<KeyringOwner> {
+        self.backend.owner()
     }
 
     /// What Mimir holds in the keyring: every entry under this instance's
@@ -183,10 +261,21 @@ impl SecretSource for Keyring {
     }
 
     fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
+        self.get_for(id, &Asking::new())
+    }
+
+    fn get_for(
+        &self,
+        id: &SecretId,
+        asking: &Arc<Asking>,
+    ) -> Result<Option<Secret>, SecretError> {
         if !may_be_kept(id) {
             return Ok(None);
         }
-        let found = self.backend.get(id.as_str()).map_err(failure)?;
+        let found = self
+            .backend
+            .get_for(id.as_str(), asking)
+            .map_err(failure)?;
         match found {
             // What the keyring holds under Mimir's name is data: a secret
             // larger than any Mimir keeps is not taken.

@@ -2327,3 +2327,14 @@ Nicht angefasst, weil nicht beauftragt: VK-L5 (ein altes Geheimnis im Tresor kan
 Beim Ändern: `keyring_system.rs` war über 800 Zeilen und ist geteilt (`keyring_system/client.rs` hält die Aufrufe am Bus), ebenso die Tests (`tests/keyring_lists.rs`, gemeinsame Helfer in `tests/support/keyring_calls.rs`). Der pre-commit-Wächter (gitleaks) hat zwei Zeilen mit den veröffentlichten Testvektoren von `oo7` gemeldet; sie tragen jetzt `gitleaks:allow` mit Begründung, wie die Attrappe in `tests/ssh_key_login.rs`.
 
 Zusätzlich ungeprüft: `Client::call_starting_nothing` (eine von Hand gebaute Nachricht, `Connection::send`, Antwort über `reply_serial`); der Stellvertreter für `ssh` in `tests/keyring_login.rs` (welche Aufrufe der Kern wirklich macht, ist aus dem Quelltext gelesen); `e2e/keyring-gnome-manual.sh` (ob `gnome-keyring-daemon --foreground --unlock` das Passwort so von der Eingabe nimmt).
+
+## System-Schlüsselbund: nach der zweiten Prüfung (24. Dezember 2026, KR-H1 bis KR-L10; geschrieben, nicht gebaut)
+
+Befunde aus `target/m2/patch-review-keyring.md`, ein Commit je Befund auf `w-keyring-2`. Wieder ohne `cargo` und ohne `rustfmt`: **weder übersetzt noch getestet noch formatiert.**
+
+Entscheidungen beim Bau:
+
+1. **Woran ein Pane erkannt wird (KR-M1).** Abstammung allein genügt nicht: Panes in tmux stammen nicht von Mimir ab, und ein Dienst, der sich von seinem Elternprozess löst, stammt von niemandem mehr ab. Deshalb drei Fragen: Abstammung von diesem Prozess, Abstammung von Mimirs tmux-Server oder dem ersten Prozess einer seiner Sitzungen, und das Kennzeichen des Panes in der Umgebung des Prozesses. Das Kennzeichen findet auch Panes eines anderen Mimir. Folge: Ein Schlüsselbund, den du selbst aus einem Pane heraus startest, wird nicht benutzt; die Einstellungen sagen das und was zu tun ist.
+2. **Eine Umgebung, die sich nicht lesen lässt, zählt nicht gegen den Schlüsselbund** (anders als Prozess und Abstammung): gnome-keyring schützt seinen Speicher und wäre sonst nie zu benutzen.
+3. **Auf Rechnern mit `hidepid`** lässt sich die Abstammung nicht bis zum ersten Prozess lesen; dort wird kein Schlüsselbund benutzt (im Fehlerfall sperren). Offen, ob das jemand braucht.
+4. **Ein Eintrag je Besitzer, nicht je Frage:** Seiten fragen alle paar Sekunden; derselbe nicht benutzte Besitzer steht einmal im Log der Hooks. Ohne dieses Log (kein Hook-Socket in diesem Lauf) gibt es keinen Eintrag; benutzt wird er trotzdem nicht.

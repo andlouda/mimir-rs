@@ -12,8 +12,14 @@
 //!
 //! Every call makes a connection of its own to the session bus and lets go
 //! of it afterwards, so that a keyring that appears, is replaced or is
-//! opened while Mimir runs is found. It calls the service
-//! `org.freedesktop.secrets` and nobody else, and only this:
+//! opened while Mimir runs is found. First it asks the bus who owns the
+//! name `org.freedesktop.secrets` and which process that is
+//! (`GetNameOwner`, `GetConnectionUnixProcessID`). A program in one of
+//! Mimir's own panes, or one that cannot be read, is not used
+//! ([`KeyringError::Refused`]; `keyring_system/owner.rs`, finding KR-M1).
+//! Every message of the call then goes to the unique name of that owner,
+//! and only what comes from there is an answer. It calls that connection
+//! and nobody else, and only this:
 //!
 //! - `SearchItems` with Mimir's two attributes, and the properties
 //!   `Attributes` and `Label` of what is found (never a value);
@@ -24,15 +30,16 @@
 //! - `Unlock` of the item or the collection it needs, and the keyring's own
 //!   question (`Prompt`) if the keyring wants one: the keyring asks the
 //!   user in a window of its own, Mimir never sees what is typed there;
-//! - of the bus itself, whether the service's name has an owner or can be
-//!   started (`NameHasOwner`, `ListActivatableNames`).
+//! - of the bus itself, beside the two questions above, whether the
+//!   service can be started (`ListActivatableNames`), and its start
+//!   (`StartServiceByName`) for something the user did.
 //!
 //! # A list starts nothing
 //!
 //! What a page wants to know (is a keyring there, what does Mimir hold in
-//! it) never starts the keyring's service: every call of a listing carries
-//! the flag `NO_AUTO_START`, so a bus that could start the service on a
-//! call does not (finding VK-M3). A keyring that is not running is "no
+//! it) never starts the keyring's service: every call carries the flag
+//! `NO_AUTO_START`, so a bus that could start the service on a call does
+//! not (finding VK-M3). A keyring that is not running is "no
 //! keyring answers" to a list. Only what the user asked for by hand or by
 //! connecting with a profile that names the keyring (read, keep, forget,
 //! and the names looked at before a login) may start it.
@@ -74,14 +81,19 @@
 //! on both sides of the thread, and what crosses the bus is sealed.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 mod client;
+mod owner;
 
 pub use client::{APPLICATION, ID, SERVICE};
 
-use crate::keyring::{plain_label, KeyringBackend, KeyringError, KeyringItem};
+use mimir_proto::KeyringOwner;
+
+use crate::keyring::{
+    plain_label, Asking, KeyringBackend, KeyringError, KeyringGuard, KeyringItem,
+};
 use crate::secrets::Secret;
 
 /// How many calls may be under way at once. One more is refused at once
@@ -95,7 +107,7 @@ pub const LISTS_AT_ONCE: usize = 1;
 const SEEN_FOR: Duration = Duration::from_secs(5);
 /// How many single steps (a connection, a call) a whole call may take at
 /// their longest before it is given up as a whole.
-const STEPS: u32 = 8;
+const STEPS: u32 = 10;
 /// What the caller waits beyond the bounds of the thread, for its word.
 const BACKSTOP: Duration = Duration::from_secs(2);
 
@@ -168,7 +180,18 @@ pub struct SystemKeyring {
     listed: Mutex<Option<(Instant, Vec<KeyringItem>)>>,
     /// When it was last asked whether a keyring could answer, and what
     /// came of it.
-    seen: Mutex<Option<(Instant, bool)>>,
+    seen: Mutex<Option<(Instant, Standing)>>,
+    /// What the core knows of its panes, once it handed that over.
+    guard: OnceLock<Arc<dyn KeyringGuard>>,
+}
+
+/// What a page wants to know of the keyring before anything is asked of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Standing {
+    /// A keyring Mimir uses answers, or the bus could start one.
+    available: bool,
+    /// Who owns the name now, used or not.
+    owner: Option<KeyringOwner>,
 }
 
 impl SystemKeyring {
@@ -205,6 +228,7 @@ impl SystemKeyring {
             listing: Arc::new(AtomicUsize::new(0)),
             listed: Mutex::new(None),
             seen: Mutex::new(None),
+            guard: OnceLock::new(),
         }
     }
 
@@ -229,12 +253,51 @@ impl SystemKeyring {
         *self.listed.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    /// What the bus said last of whoever is the keyring, believed for a few
+    /// seconds ([`SEEN_FOR`]). Nothing is started and nothing opened by
+    /// asking.
+    fn standing(&self) -> Standing {
+        let seen = self
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some((when, standing)) = &seen {
+            if when.elapsed() < SEEN_FOR {
+                return standing.clone();
+            }
+        }
+        // Only what the bus said is believed and kept (finding VK-L4): the
+        // bus's own yes or no, and "there is no bus". A question that got
+        // no turn or no answer in time says nothing about the keyring;
+        // then the last answer of the bus stands, however old, and without
+        // one the keyring is not offered for now and asked again next time.
+        let said = match self.ask(Ask::Standing) {
+            Ok(Answer::Standing(standing)) => Some(standing),
+            Err(KeyringError::Missing) => Some(Standing::default()),
+            _ => None,
+        };
+        match said {
+            Some(standing) => {
+                let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+                *seen = Some((Instant::now(), standing.clone()));
+                standing
+            }
+            None => seen.map(|(_, standing)| standing).unwrap_or_default(),
+        }
+    }
+
+    /// [`Self::ask_for`] for whoever does not want to know who answered.
+    fn ask(&self, ask: Ask) -> Result<Answer, KeyringError> {
+        self.ask_for(ask, &Asking::new())
+    }
+
     /// Does `ask` on a thread of its own, with a clock of its own, and
     /// waits for its word no longer than the bounds add up to.
     ///
     /// A list takes a turn among the lists, anything else among the calls
     /// of logins: neither can use up the turns of the other.
-    fn ask(&self, ask: Ask) -> Result<Answer, KeyringError> {
+    fn ask_for(&self, ask: Ask, asking: &Arc<Asking>) -> Result<Answer, KeyringError> {
         let turn = if ask.is_list() {
             Turn::take(&self.listing, LISTS_AT_ONCE)
         } else {
@@ -243,6 +306,8 @@ impl SystemKeyring {
         let turn = turn.ok_or(KeyringError::Slow)?;
         let (word, heard) = mpsc::sync_channel(1);
         let place = self.place.clone();
+        let guard = self.guard.get().cloned();
+        let asking = Arc::clone(asking);
         let whole = place.patience.whole();
         std::thread::Builder::new()
             .name("keyring".to_owned())
@@ -260,7 +325,8 @@ impl SystemKeyring {
                     .build();
                 let answer = match clock {
                     Ok(clock) => clock.block_on(async {
-                        tokio::time::timeout(whole, client::answer(&place, ask))
+                        let answer = client::answer(&place, guard.as_deref(), &asking, ask);
+                        tokio::time::timeout(whole, answer)
                             .await
                             .unwrap_or(Err(KeyringError::Slow))
                     }),
@@ -324,15 +390,16 @@ enum Ask {
     Names,
     /// What Mimir holds, for a page: starts nothing.
     Entries,
-    /// Whether a keyring could answer, for a page: starts nothing.
-    Available,
+    /// Whether a keyring could answer and who does, for a page: starts
+    /// nothing.
+    Standing,
 }
 
 impl Ask {
     /// What only a page wants to know. It starts no service and has a turn
     /// apart from the calls of logins.
     fn is_list(&self) -> bool {
-        matches!(self, Self::Entries | Self::Available)
+        matches!(self, Self::Entries | Self::Standing)
     }
 }
 
@@ -342,12 +409,16 @@ enum Answer {
     Done,
     Deleted(bool),
     Entries(Vec<KeyringItem>),
-    Available(bool),
+    Standing(Standing),
 }
 
 impl KeyringBackend for SystemKeyring {
     fn get(&self, id: &str) -> Result<Option<Secret>, KeyringError> {
-        match self.ask(Ask::Get(id.to_owned()))? {
+        self.get_for(id, &Asking::new())
+    }
+
+    fn get_for(&self, id: &str, asking: &Arc<Asking>) -> Result<Option<Secret>, KeyringError> {
+        match self.ask_for(Ask::Get(id.to_owned()), asking)? {
             Answer::Secret(found) => Ok(found),
             _ => Err(KeyringError::Refused),
         }
@@ -426,34 +497,19 @@ impl KeyringBackend for SystemKeyring {
         }
     }
 
-    /// Whether the name of the keyring has an owner on the bus, or the bus
-    /// could start one. Nothing is started and nothing opened by asking,
-    /// and the answer is believed for a few seconds ([`SEEN_FOR`]).
+    /// The core's word on its panes; the first one stands.
+    fn guard_with(&self, guard: Arc<dyn KeyringGuard>) {
+        let _ = self.guard.set(guard);
+    }
+
+    fn owner(&self) -> Option<KeyringOwner> {
+        self.standing().owner
+    }
+
+    /// Whether the name of the keyring has an owner on the bus that Mimir
+    /// uses, or the bus could start one.
     fn available(&self) -> bool {
-        let seen = *self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((when, available)) = seen {
-            if when.elapsed() < SEEN_FOR {
-                return available;
-            }
-        }
-        // Only what the bus said is believed and kept (finding VK-L4): the
-        // bus's own yes or no, and "there is no bus". A question that got
-        // no turn or no answer in time says nothing about the keyring;
-        // then the last answer of the bus stands, however old, and without
-        // one the keyring is not offered for now and asked again next time.
-        let said = match self.ask(Ask::Available) {
-            Ok(Answer::Available(available)) => Some(available),
-            Err(KeyringError::Missing) => Some(false),
-            _ => None,
-        };
-        match said {
-            Some(available) => {
-                let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-                *seen = Some((Instant::now(), available));
-                available
-            }
-            None => seen.is_some_and(|(_, available)| available),
-        }
+        self.standing().available
     }
 }
 

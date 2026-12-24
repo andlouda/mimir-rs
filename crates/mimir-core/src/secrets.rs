@@ -603,6 +603,18 @@ pub trait SecretSource: Send + Sync {
     /// The secret of this name, or `None` if there is none.
     fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError>;
 
+    /// The same for a login, which writes down who answered
+    /// ([`crate::keyring::Asking`]). A source that has nothing to say there
+    /// says nothing.
+    fn get_for(
+        &self,
+        id: &SecretId,
+        asking: &Arc<crate::keyring::Asking>,
+    ) -> Result<Option<Secret>, SecretError> {
+        let _ = asking;
+        self.get(id)
+    }
+
     /// Keeps the secret under this name, in the place of what was there.
     fn put(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError>;
 

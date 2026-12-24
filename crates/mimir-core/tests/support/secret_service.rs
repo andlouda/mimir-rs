@@ -221,6 +221,11 @@ pub struct State {
     /// Items a search still returns although they are gone: asking for
     /// their properties is an error.
     pub ghosts: Vec<String>,
+    /// It gives the name of the keyring away while it answers a search, as
+    /// a keyring that ends or is replaced in the middle of a call.
+    pub gives_name_away: bool,
+    /// The last call it got, as it came: whom to answer, and which call.
+    pub last_call: Option<Message>,
     /// Every call it got: `Interface.Member`, in order.
     pub calls: Vec<String>,
     /// Every algorithm `OpenSession` was asked for.
@@ -272,10 +277,21 @@ impl Service {
 
 /// Puts the stand-in on the bus under the name of the keyring.
 pub async fn serve(bus: &Bus) -> Service {
-    let connection = zbus::connection::Builder::address(bus.address.as_str())
+    serve_at(&bus.address).await
+}
+
+/// A connection of its own to a private bus: somebody else on it.
+pub async fn somebody_at(address: &str) -> Connection {
+    zbus::connection::Builder::address(address)
         .build()
         .await
-        .expect("the stand-in reaches the private bus");
+        .expect("the private bus is reached")
+}
+
+/// [`serve`] by the address of the bus, for a stand-in in a process of its
+/// own.
+pub async fn serve_at(address: &str) -> Service {
+    let connection = somebody_at(address).await;
     let calls = MessageStream::from(&connection);
     connection
         .request_name(SERVICE)
@@ -310,11 +326,19 @@ async fn answer_all(connection: Connection, mut calls: MessageStream, state: Arc
         if !interface.starts_with("org.freedesktop.Secret") && interface != PROPERTIES {
             continue;
         }
-        let silent = {
+        drop(header);
+        let (silent, gives_name_away) = {
             let mut state = state.lock().unwrap();
             state.calls.push(format!("{interface}.{member}"));
-            state.silent
+            state.last_call = Some(message.clone());
+            (state.silent, state.gives_name_away)
         };
+        if gives_name_away && member == "SearchItems" {
+            connection
+                .release_name(SERVICE)
+                .await
+                .expect("the stand-in gives the name away");
+        }
         if silent {
             continue;
         }

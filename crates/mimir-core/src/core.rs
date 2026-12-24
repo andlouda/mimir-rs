@@ -53,7 +53,7 @@ use mimir_proto::{
     PaneChecks, RecordEntry, RecordLevel, RecordScope, RecordStatus,
 };
 use mimir_proto::{
-    KeptSecret, KeyringEntry, KeyringStatus, SecretSlot, SecretText, SshKeygenOutcome,
+    KeptSecret, KeyringEntry, KeyringStanding, KeyringStatus, SecretSlot, SecretText, SshKeygenOutcome,
     UploadSource, VaultStatus,
 };
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
@@ -795,10 +795,15 @@ impl Core {
             .screen_lock_bus
             .clone()
             .map(crate::screen_lock::start);
-        let keyring = options
-            .keyring
-            .take()
-            .map(|backend| Arc::new(Keyring::new(backend)));
+        // The keyring is told where the panes are before anything asks it:
+        // what runs in one of them is no keyring (finding KR-M1).
+        let keyring = options.keyring.take().map(|backend| {
+            backend.guard_with(Arc::new(crate::keyring_guard::CoreGuard::new(
+                Arc::clone(&host),
+                hook_log.clone(),
+            )));
+            Arc::new(Keyring::new(backend))
+        });
         let sources = Sources::new(vault.clone(), keyring);
         // The seals of what grants rights live in this vault. The checking
         // hook of agents reads the user's patterns with them, where no gate
@@ -5524,18 +5529,33 @@ fn keyring_entries(sources: &Sources) -> Response {
     let Some(keyring) = sources.keyring() else {
         return Response::KeyringEntries {
             status: KeyringStatus::Absent,
+            owner: None,
             entries: Vec::new(),
         };
     };
+    let owner = keyring.owner();
+    // Somebody answers, and it is nobody Mimir uses: not "no keyring".
+    if owner
+        .as_ref()
+        .is_some_and(|owner| owner.standing != KeyringStanding::Outside)
+    {
+        return Response::KeyringEntries {
+            status: KeyringStatus::Refused,
+            owner,
+            entries: Vec::new(),
+        };
+    }
     if !keyring.available() {
         return Response::KeyringEntries {
             status: KeyringStatus::Unreachable,
+            owner,
             entries: Vec::new(),
         };
     }
     match keyring.entries() {
         Ok(items) => Response::KeyringEntries {
             status: KeyringStatus::Reachable,
+            owner,
             entries: items
                 .into_iter()
                 .map(|item| KeyringEntry {
@@ -5549,6 +5569,7 @@ fn keyring_entries(sources: &Sources) -> Response {
         },
         Err(_) => Response::KeyringEntries {
             status: KeyringStatus::Unreachable,
+            owner,
             entries: Vec::new(),
         },
     }

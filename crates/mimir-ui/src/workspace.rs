@@ -8444,7 +8444,12 @@ fn keyring_held(
     response: &Response,
     profiles: &[mimir_proto::ssh::SshProfile],
 ) -> Option<KeyringHeld> {
-    let Response::KeyringEntries { status, entries } = response else {
+    let Response::KeyringEntries {
+        status,
+        owner,
+        entries,
+    } = response
+    else {
         return None;
     };
     let line = |entry: &mimir_proto::KeyringEntry| {
@@ -8465,12 +8470,19 @@ fn keyring_held(
             None => t!("settings.keyring_entry_other", label = entry.label.clone()).into_owned(),
         }
     };
+    let owner = owner
+        .as_ref()
+        .map(|owner| crate::keyring_words::owner_text(owner, &rust_i18n::locale()));
     Some(match status {
         mimir_proto::KeyringStatus::Absent => KeyringHeld::Absent,
         mimir_proto::KeyringStatus::Unreachable => KeyringHeld::Unreachable,
-        mimir_proto::KeyringStatus::Reachable => {
-            KeyringHeld::Entries(entries.iter().map(line).collect())
+        mimir_proto::KeyringStatus::Refused => {
+            owner.map_or(KeyringHeld::Unreachable, KeyringHeld::Refused)
         }
+        mimir_proto::KeyringStatus::Reachable => KeyringHeld::Entries {
+            by: owner,
+            entries: entries.iter().map(line).collect(),
+        },
     })
 }
 

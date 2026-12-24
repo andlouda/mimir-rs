@@ -215,9 +215,17 @@ pub enum KeyringHeld {
     Absent,
     /// No keyring answers right now.
     Unreachable,
-    /// The entries under Mimir's mark, each as one line that says what it
-    /// is. Never a value.
-    Entries(Vec<String>),
+    /// Somebody answers whom Mimir does not use: one line that says who and
+    /// why (`crate::keyring_words::owner_text`).
+    Refused(String),
+    /// A keyring answers.
+    Entries {
+        /// Which program it is, in one line, if that is known.
+        by: Option<String>,
+        /// The entries under Mimir's mark, each as one line that says what
+        /// it is. Never a value.
+        entries: Vec<String>,
+    },
 }
 
 /// A place where Mimir keeps something, and what it is.
@@ -682,10 +690,15 @@ impl SettingsPage {
         let lines: Vec<String> = match held {
             KeyringHeld::Absent => vec![t!("settings.keyring_absent").into_owned()],
             KeyringHeld::Unreachable => vec![t!("settings.keyring_unreachable").into_owned()],
-            KeyringHeld::Entries(entries) if entries.is_empty() => {
-                vec![t!("settings.keyring_empty").into_owned()]
+            KeyringHeld::Refused(line) => vec![line.clone()],
+            KeyringHeld::Entries { by, entries } => {
+                let mut lines: Vec<String> = by.iter().cloned().collect();
+                if entries.is_empty() {
+                    lines.push(t!("settings.keyring_empty").into_owned());
+                }
+                lines.extend(entries.iter().cloned());
+                lines
             }
-            KeyringHeld::Entries(entries) => entries.clone(),
         };
         Some(
             div()

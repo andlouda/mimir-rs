@@ -24,6 +24,7 @@ mod input_latch;
 pub mod installed;
 pub mod instance;
 pub mod keyring;
+mod keyring_guard;
 // The real keyring: Mimir's own client of the Secret Service API
 // (`docs/BLOCKED.md`, "System-Schlüsselbund: eigener Client über zbus"),
 // and the encrypted session it speaks.

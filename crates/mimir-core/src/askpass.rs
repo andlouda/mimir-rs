@@ -63,6 +63,7 @@ use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, LOGIN, LOGIN_C
 use crate::handed_key::{KeyPlace, Watches};
 use crate::harden::Hardened;
 use crate::hook_server::{now_ms, HookError, ACCEPT_PAUSE};
+use crate::keyring::Asking;
 use crate::lineage::{self, ProcessId};
 use crate::secrets::{SecretError, SecretId, SecretSource, Vault, VaultState};
 
@@ -554,6 +555,7 @@ impl AskpassServer {
             WITHHELD_FOR_HOST_KEY,
             Some((profile.to_owned(), pane)),
             Some(RefusalCode::Barred),
+            None,
         )
         .await
     }
@@ -798,14 +800,18 @@ async fn decide(
         None
     };
     let Some(login) = login else {
-        record(&shared.log, None, Some(RefusalCode::Protocol)).await;
+        record(&shared.log, None, Some(RefusalCode::Protocol), None).await;
         return None;
     };
+    // Who answers as the keyring, for a profile that names it: it stands in
+    // the entry of what came of the login (finding KR-M1).
+    let asking = Asking::new();
     let withhold = |code| {
         let log = Arc::clone(&shared.log);
         let login = Arc::clone(&login);
+        let keyring = asking.answered_by();
         async move {
-            record(&log, Some(&*login), Some(code)).await;
+            record(&log, Some(&*login), Some(code), keyring).await;
             None::<Zeroizing<Vec<u8>>>
         }
     };
@@ -835,7 +841,7 @@ async fn decide(
     let Some(id) = secret_id(&login.profile, login.hops[hop].slot) else {
         return withhold(RefusalCode::Invalid).await;
     };
-    let secret = match fetch(shared, &login, id, reader).await {
+    let secret = match fetch(shared, &login, id, &asking, reader).await {
         Ok(secret) => secret,
         Err(code) => return withhold(code).await,
     };
@@ -859,7 +865,7 @@ async fn decide(
         return withhold(RefusalCode::NotConfirmed).await;
     }
     // In the log before it leaves, or it does not leave.
-    if !record(&shared.log, Some(&*login), None).await {
+    if !record(&shared.log, Some(&*login), None, asking.answered_by()).await {
         return None;
     }
     Some(secret)
@@ -872,10 +878,11 @@ async fn fetch(
     shared: &Shared,
     login: &Login,
     id: SecretId,
+    asking: &Arc<Asking>,
     reader: &mut OwnedReadHalf,
 ) -> Result<Zeroizing<Vec<u8>>, RefusalCode> {
     if let Some(source) = login.elsewhere.clone() {
-        return fetch_elsewhere(shared, login, source, id, reader).await;
+        return fetch_elsewhere(shared, login, source, id, asking, reader).await;
     }
     let Some(vault) = shared.vault.clone() else {
         return Err(RefusalCode::Busy);
@@ -927,6 +934,7 @@ async fn fetch_elsewhere(
     login: &Login,
     source: Arc<dyn SecretSource>,
     id: SecretId,
+    asking: &Arc<Asking>,
     reader: &mut OwnedReadHalf,
 ) -> Result<Zeroizing<Vec<u8>>, RefusalCode> {
     // Over before anything was asked: the source is not read at all.
@@ -938,7 +946,7 @@ async fn fetch_elsewhere(
         .events
         .send(Event::LoginAsksKeyring { pane, asks: true })
         .await;
-    let read = read_elsewhere(login, source, id, reader).await;
+    let read = read_elsewhere(login, source, id, asking, reader).await;
     let _ = shared
         .events
         .send(Event::LoginAsksKeyring { pane, asks: false })
@@ -951,11 +959,13 @@ async fn read_elsewhere(
     login: &Login,
     source: Arc<dyn SecretSource>,
     id: SecretId,
+    asking: &Arc<Asking>,
     reader: &mut OwnedReadHalf,
 ) -> Result<Zeroizing<Vec<u8>>, RefusalCode> {
+    let asking = Arc::clone(asking);
     let mut reading = tokio::task::spawn_blocking(move || {
         source
-            .get(&id)
+            .get_for(&id, &asking)
             .map(|secret| secret.map(|secret| Zeroizing::new(secret.expose().to_vec())))
     });
     let mut byte = [0_u8; 1];
@@ -1034,15 +1044,21 @@ pub const WITHHELD_FOR_HOST_KEY: &str = "login_secret_withheld_host_key";
 
 /// Writes the entry of a secret given (`refusal` is `None`) or withheld into
 /// the log of the logins, away from the runtime. False if it could not be
-/// written.
-async fn record(log: &Arc<AuditLog>, login: Option<&Login>, refusal: Option<RefusalCode>) -> bool {
+/// written. `keyring` is the program that answered as the system's keyring,
+/// for a login that asked it.
+async fn record(
+    log: &Arc<AuditLog>,
+    login: Option<&Login>,
+    refusal: Option<RefusalCode>,
+    keyring: Option<String>,
+) -> bool {
     let tool = if refusal.is_none() {
         "login_secret_given"
     } else {
         "login_secret_withheld"
     };
     let whose = login.map(|login| (login.profile.clone(), login.pane));
-    record_entry(log, tool, whose, refusal).await
+    record_entry(log, tool, whose, refusal, keyring).await
 }
 
 /// Writes one entry of the log of the logins, away from the runtime.
@@ -1051,6 +1067,7 @@ async fn record_entry(
     tool: &'static str,
     whose: Option<(String, PaneId)>,
     refusal: Option<RefusalCode>,
+    keyring: Option<String>,
 ) -> bool {
     let entry = AuditEntry {
         time: now_ms(),
@@ -1074,10 +1091,11 @@ async fn record_entry(
         ssh_key: None,
     };
     let log = Arc::clone(log);
-    matches!(
-        tokio::task::spawn_blocking(move || log.record(&entry)).await,
-        Ok(Ok(()))
-    )
+    let written = tokio::task::spawn_blocking(move || match keyring {
+        Some(program) => log.record_with_keyring(&entry, &program),
+        None => log.record(&entry),
+    });
+    matches!(written.await, Ok(Ok(())))
 }
 
 // The helper.

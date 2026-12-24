@@ -317,8 +317,41 @@ pub enum KeyringStatus {
     Absent,
     /// No keyring answers on the session bus of this desktop right now.
     Unreachable,
+    /// Somebody answers as the keyring, and Mimir does not use it: it runs
+    /// in one of Mimir's own panes, or it cannot be read what it is
+    /// ([`KeyringOwner::standing`]). Nothing was asked of it.
+    Refused,
     /// A keyring answers, and `entries` is what Mimir holds in it.
     Reachable,
+}
+
+/// Who has the name of the keyring on the session bus: the program Mimir
+/// would hand a secret to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyringOwner {
+    /// Its number, as the bus says it; `None` if the bus does not.
+    pub process: Option<u32>,
+    /// What runs there, as one plain line: the path of the program (it
+    /// starts with `/`), or, where the system does not tell the path of a
+    /// program that protects itself, the name the process gives itself
+    /// (never with a `/`), or `?` where neither can be read. Data.
+    pub program: String,
+    pub standing: KeyringStanding,
+}
+
+/// Whether Mimir uses the keyring of this owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyringStanding {
+    /// It runs outside Mimir's panes.
+    Outside,
+    /// It descends from one of Mimir's panes, or carries the mark of one:
+    /// what runs in a pane is no keyring for Mimir.
+    Pane,
+    /// Its process or what it descends from cannot be read. It is not used
+    /// either.
+    Unread,
 }
 
 /// An entry of Mimir's in the system's keyring as the user may see it.
@@ -2440,6 +2473,9 @@ pub enum Response {
     /// What Mimir holds in the system's keyring, or why it cannot say.
     KeyringEntries {
         status: KeyringStatus,
+        /// Who answers as the keyring right now; `None` where nobody does,
+        /// or it is not known.
+        owner: Option<KeyringOwner>,
         entries: Vec<KeyringEntry>,
     },
     /// What the hardware key says about itself.

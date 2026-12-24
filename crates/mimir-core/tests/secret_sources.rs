@@ -11,14 +11,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mimir_core::keyring::{Keyring, KeyringBackend, KeyringError, KeyringItem};
+use mimir_core::keyring::{Keyring, KeyringBackend, KeyringError, KeyringGuard, KeyringItem};
 use mimir_core::secrets::{
     Secret, SecretError, SecretId, SecretSource, Sources, Vault, OWN_SECRETS,
 };
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::ssh::{SshProfile, SshPurpose};
 use mimir_proto::{
-    ErrorCode, KeptSecret, KeyringEntry, KeyringStatus, Request, Response, SecretSlot, SecretText,
+    ErrorCode, KeptSecret, KeyringEntry, KeyringOwner, KeyringStanding, KeyringStatus, Request,
+    Response, SecretSlot, SecretText,
 };
 use tokio::time::timeout;
 
@@ -44,6 +45,10 @@ struct StandIn {
     mood: Arc<Mutex<Mood>>,
     /// Whether a keyring could answer at all, as the bus would say.
     there: Arc<std::sync::atomic::AtomicBool>,
+    /// Who the bus would say it is.
+    owner: Arc<Mutex<Option<KeyringOwner>>>,
+    /// What the core handed over about its panes.
+    guard: Arc<Mutex<Option<Arc<dyn KeyringGuard>>>>,
 }
 
 impl StandIn {
@@ -53,6 +58,8 @@ impl StandIn {
             labels: Arc::new(Mutex::new(BTreeMap::new())),
             mood: Arc::new(Mutex::new(Mood::Open)),
             there: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            owner: Arc::new(Mutex::new(None)),
+            guard: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -131,6 +138,14 @@ impl KeyringBackend for StandIn {
 
     fn available(&self) -> bool {
         self.there.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn guard_with(&self, guard: Arc<dyn KeyringGuard>) {
+        *self.guard.lock().unwrap() = Some(guard);
+    }
+
+    fn owner(&self) -> Option<KeyringOwner> {
+        self.owner.lock().unwrap().clone()
     }
 }
 
@@ -520,6 +535,7 @@ async fn the_core_tells_what_the_keyring_holds_by_description_and_never_the_valu
         ask(&core, Request::KeyringEntries {}).await,
         Response::KeyringEntries {
             status: KeyringStatus::Reachable,
+            owner: None,
             entries: Vec::new(),
         }
     );
@@ -542,6 +558,7 @@ async fn the_core_tells_what_the_keyring_holds_by_description_and_never_the_valu
         ask(&core, Request::KeyringEntries {}).await,
         Response::KeyringEntries {
             status: KeyringStatus::Reachable,
+            owner: None,
             entries: vec![
                 KeyringEntry {
                     label: String::new(),
@@ -566,6 +583,7 @@ async fn the_core_tells_what_the_keyring_holds_by_description_and_never_the_valu
         ask(&core, Request::KeyringEntries {}).await,
         Response::KeyringEntries {
             status: KeyringStatus::Unreachable,
+            owner: None,
             entries: Vec::new(),
         }
     );
@@ -588,6 +606,43 @@ async fn the_core_tells_what_the_keyring_holds_by_description_and_never_the_valu
         ask(&core, Request::KeyringEntries {}).await,
         Response::KeyringEntries {
             status: KeyringStatus::Absent,
+            owner: None,
+            entries: Vec::new(),
+        }
+    );
+    core.stop().await;
+}
+
+/// Finding KR-M1: the core tells who answers as the keyring; one Mimir does
+/// not use is said as that and not as "no keyring", nothing of it is
+/// listed, and the keyring was told where the panes are before anybody
+/// asked it.
+///
+/// Would fail if: `core::keyring_entries` left out the owner or listed what
+/// a program in a pane says it holds, or `Core::start_on` did not call
+/// `KeyringBackend::guard_with`.
+#[tokio::test]
+async fn a_keyring_out_of_a_pane_is_told_as_that_and_not_listed() {
+    let directory = tempfile::tempdir().unwrap();
+    let stand_in = StandIn::new();
+    let core = start(
+        &directory.path().join("data"),
+        &directory.path().join("vault"),
+        Some(stand_in.clone()),
+    );
+    assert!(stand_in.guard.lock().unwrap().is_some());
+    KeyringBackend::put(&stand_in, "left/by/somebody", &secret(IN_THE_VAULT)).unwrap();
+    let owner = KeyringOwner {
+        process: Some(4711),
+        program: "/usr/bin/not-a-keyring".to_owned(),
+        standing: KeyringStanding::Pane,
+    };
+    *stand_in.owner.lock().unwrap() = Some(owner.clone());
+    assert_eq!(
+        ask(&core, Request::KeyringEntries {}).await,
+        Response::KeyringEntries {
+            status: KeyringStatus::Refused,
+            owner: Some(owner),
             entries: Vec::new(),
         }
     );

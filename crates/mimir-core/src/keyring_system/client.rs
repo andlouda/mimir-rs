@@ -18,12 +18,16 @@ use zbus::{
     Variant,
 };
 
-use super::{Answer, Ask, KeyringBus, Place};
-use crate::keyring::{KeyringError, KeyringItem};
+use mimir_proto::{KeyringOwner, KeyringStanding};
+
+use super::{owner, Answer, Ask, KeyringBus, Place, Standing};
+use crate::keyring::{Asking, KeyringError, KeyringGuard, KeyringItem};
 use crate::keyring_session::{Exchange, SessionKey, ALGORITHM};
 use crate::secrets::Secret;
 
-/// The name of the keyring on the session bus. Only it is called.
+/// The name of the keyring on the session bus. Whoever owns it when a call
+/// begins is asked, by its own name on the bus, and nobody else until the
+/// call is over ([`Client::find_owner`]).
 pub const SERVICE: &str = "org.freedesktop.secrets";
 const SERVICE_PATH: &str = "/org/freedesktop/secrets";
 const SERVICE_INTERFACE: &str = "org.freedesktop.Secret.Service";
@@ -59,18 +63,14 @@ const MOST_REPLY: u32 = 1 << 20;
 
 /// The whole of one call: a connection, the work, and the connection let
 /// go of.
-pub(super) async fn answer(place: &Place, ask: Ask) -> Result<Answer, KeyringError> {
-    let client = Client::connect(place, ask.is_list()).await?;
-    let answer = match ask {
-        Ask::Get(id) => client.get(&id).await.map(Answer::Secret),
-        Ask::Put { id, label, secret } => client
-            .put(&id, &label, &secret)
-            .await
-            .map(|()| Answer::Done),
-        Ask::Delete(id) => client.delete(&id).await.map(Answer::Deleted),
-        Ask::Names | Ask::Entries => client.entries().await.map(Answer::Entries),
-        Ask::Available => client.available().await.map(Answer::Available),
-    };
+pub(super) async fn answer(
+    place: &Place,
+    guard: Option<&dyn KeyringGuard>,
+    asking: &Asking,
+    ask: Ask,
+) -> Result<Answer, KeyringError> {
+    let mut client = Client::connect(place, guard, ask.is_list()).await?;
+    let answer = client.answer(asking, ask).await;
     let Client { connection, .. } = client;
     let _ = tokio::time::timeout(Duration::from_secs(1), connection.close()).await;
     answer
@@ -106,15 +106,25 @@ fn kind_of(error: &zbus::Error) -> KeyringError {
 struct Client<'a> {
     connection: Connection,
     place: &'a Place,
-    /// Every call of this connection tells the bus to start nothing for
-    /// it: the call is one of a list.
+    /// What the core knows of its panes; none in tests of the client alone.
+    guard: Option<&'a dyn KeyringGuard>,
+    /// The call is one of a list: a service that does not run is not
+    /// started for it.
     starts_nothing: bool,
+    /// The unique name of the connection that owns the name of the keyring,
+    /// once it was found and is one Mimir uses. Everything that is asked of
+    /// the keyring goes to it.
+    keyring: Option<String>,
     /// When the work of this call has to be over ([`Patience::work`]).
     until: Instant,
 }
 
 impl<'a> Client<'a> {
-    async fn connect(place: &'a Place, starts_nothing: bool) -> Result<Self, KeyringError> {
+    async fn connect(
+        place: &'a Place,
+        guard: Option<&'a dyn KeyringGuard>,
+        starts_nothing: bool,
+    ) -> Result<Self, KeyringError> {
         let builder = match &place.bus {
             KeyringBus::Session => zbus::connection::Builder::session(),
             KeyringBus::Address(address) => zbus::connection::Builder::address(address.as_str()),
@@ -131,9 +141,35 @@ impl<'a> Client<'a> {
         Ok(Self {
             connection,
             place,
+            guard,
             starts_nothing,
+            keyring: None,
             until,
         })
+    }
+
+    /// The work of one call. Before anything is asked of the keyring it is
+    /// settled who that is, and an owner Mimir does not use is asked
+    /// nothing and gets nothing (finding KR-M1).
+    async fn answer(&mut self, asking: &Asking, ask: Ask) -> Result<Answer, KeyringError> {
+        if matches!(ask, Ask::Standing) {
+            return self.standing().await.map(Answer::Standing);
+        }
+        let (name, owner) = self.find_owner().await?;
+        asking.answers(&owner.program);
+        if !self.uses(&owner) {
+            return Err(KeyringError::Refused);
+        }
+        self.keyring = Some(name);
+        match ask {
+            Ask::Get(id) => self.get(&id).await.map(Answer::Secret),
+            Ask::Put { id, label, secret } => {
+                self.put(&id, &label, &secret).await.map(|()| Answer::Done)
+            }
+            Ask::Delete(id) => self.delete(&id).await.map(Answer::Deleted),
+            Ask::Names | Ask::Entries => self.entries().await.map(Answer::Entries),
+            Ask::Standing => Err(KeyringError::Refused),
+        }
     }
 
     /// How long the work of this call may still take.
@@ -141,10 +177,9 @@ impl<'a> Client<'a> {
         self.until.saturating_duration_since(Instant::now())
     }
 
-    /// One call to `destination`, with the bound of a call.
-    ///
-    /// A call of a list carries `NO_AUTO_START`: the bus starts no service
-    /// to answer it, and says that nobody has the name instead.
+    /// One call to `destination`, with the bound of a call. `destination`
+    /// is the bus or the unique name of a connection, never a name that
+    /// could change its owner on the way.
     async fn call_to<B>(
         &self,
         destination: &str,
@@ -156,17 +191,7 @@ impl<'a> Client<'a> {
     where
         B: serde::Serialize + DynamicType,
     {
-        let calling = async {
-            if self.starts_nothing {
-                self.call_starting_nothing(destination, path, interface, member, body)
-                    .await
-            } else {
-                self.connection
-                    .call_method(Some(destination), path, Some(interface), member, body)
-                    .await
-                    .map_err(|error| kind_of(&error))
-            }
-        };
+        let calling = self.call_and_hear(destination, path, interface, member, body);
         match tokio::time::timeout(self.place.patience.call, calling).await {
             // What the owner of the name sends is data, of any size it
             // likes: more than Mimir could ever have asked for is refused.
@@ -178,12 +203,21 @@ impl<'a> Client<'a> {
         }
     }
 
-    /// One call with the flag `NO_AUTO_START`, and its reply. zbus's own
-    /// `call_method` has no way to set the flag, so the message is made
-    /// here, sent, and its reply (the message that names its serial) taken
-    /// from the stream of the connection, which is listened to before the
-    /// call goes out. Whoever calls this bounds the wait.
-    async fn call_starting_nothing<B>(
+    /// One call and its reply, by hand, for two things zbus's own
+    /// `call_method` does not do:
+    ///
+    /// - The call carries the flag `NO_AUTO_START`: no call starts a
+    ///   service by the way. Where one may be started, that is asked for in
+    ///   so many words ([`Client::find_owner`]).
+    /// - Only the one that was asked can answer. A message that names the
+    ///   serial of the call and comes from anybody else is no reply; the
+    ///   bus writes the sender on every message, so it cannot be made up.
+    ///   (The bus itself answers with an error where a call cannot be
+    ///   delivered.)
+    ///
+    /// The stream of the connection is listened to before the call goes
+    /// out. Whoever calls this bounds the wait.
+    async fn call_and_hear<B>(
         &self,
         destination: &str,
         path: &str,
@@ -217,13 +251,14 @@ impl<'a> Client<'a> {
             if header.reply_serial() != Some(serial) {
                 continue;
             }
-            match header.message_type() {
-                MessageType::MethodReturn => {
-                    drop(header);
-                    return Ok(message);
-                }
-                MessageType::Error => {
-                    drop(header);
+            let sender = header.sender().map(|sender| sender.as_str());
+            let asked = sender == Some(destination);
+            let bus = sender == Some(BUS);
+            let kind = header.message_type();
+            drop(header);
+            match kind {
+                MessageType::MethodReturn if asked => return Ok(message),
+                MessageType::Error if asked || bus => {
                     return Err(kind_of(&zbus::Error::from(message)));
                 }
                 _ => {}
@@ -231,7 +266,15 @@ impl<'a> Client<'a> {
         }
     }
 
-    /// One call to the keyring.
+    /// One call to the bus itself.
+    async fn ask_bus<B>(&self, member: &str, body: &B) -> Result<Message, KeyringError>
+    where
+        B: serde::Serialize + DynamicType,
+    {
+        self.call_to(BUS, BUS_PATH, BUS, member, body).await
+    }
+
+    /// One call to the keyring of this call.
     async fn call<B>(
         &self,
         path: &str,
@@ -242,27 +285,88 @@ impl<'a> Client<'a> {
     where
         B: serde::Serialize + DynamicType,
     {
-        self.call_to(SERVICE, path, interface, member, body).await
+        let keyring = self.keyring.as_deref().ok_or(KeyringError::Missing)?;
+        self.call_to(keyring, path, interface, member, body).await
     }
 
-    /// Whether the keyring's name has an owner, or the bus could start one.
-    async fn available(&self) -> Result<bool, KeyringError> {
-        let owned = self
-            .call_to(BUS, BUS_PATH, BUS, "NameHasOwner", &SERVICE)
+    /// The unique name of the connection that owns the name of the keyring
+    /// now; [`KeyringError::Missing`] if nobody does.
+    async fn owner_name(&self) -> Result<String, KeyringError> {
+        self.ask_bus("GetNameOwner", &SERVICE)
             .await?
             .body()
-            .deserialize::<bool>()
-            .map_err(|_| KeyringError::Refused)?;
-        if owned {
-            return Ok(true);
+            .deserialize::<String>()
+            .map_err(|_| KeyringError::Refused)
+    }
+
+    /// Who the keyring is, settled once for the whole of a call: the unique
+    /// name of its connection and what runs there. The bus can give the
+    /// name of the keyring to somebody else at any moment; a unique name it
+    /// never gives twice. A service that does not run is started only for
+    /// something the user did ([`Ask::is_list`]).
+    async fn find_owner(&self) -> Result<(String, KeyringOwner), KeyringError> {
+        let name = match self.owner_name().await {
+            Err(KeyringError::Missing) if !self.starts_nothing => {
+                self.ask_bus("StartServiceByName", &(SERVICE, 0u32))
+                    .await?;
+                self.owner_name().await?
+            }
+            found => found?,
+        };
+        let process = match self
+            .ask_bus("GetConnectionUnixProcessID", &name.as_str())
+            .await
+        {
+            Ok(reply) => reply.body().deserialize::<u32>().ok(),
+            Err(gone @ (KeyringError::Missing | KeyringError::Slow)) => return Err(gone),
+            // The bus cannot say it: then nobody knows who this is.
+            Err(_) => None,
+        };
+        let roots = match self.guard {
+            Some(guard) => {
+                tokio::time::timeout(self.place.patience.call, guard.session_roots())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+            }
+            None => Some(Vec::new()),
+        };
+        Ok((name, owner::judge(process, roots.as_deref())))
+    }
+
+    /// Whether Mimir uses the keyring of this owner; the core is told of
+    /// one it does not.
+    fn uses(&self, owner: &KeyringOwner) -> bool {
+        let used = owner.standing == KeyringStanding::Outside;
+        if let (false, Some(guard)) = (used, self.guard) {
+            guard.refused(owner);
         }
-        let startable = self
-            .call_to(BUS, BUS_PATH, BUS, "ListActivatableNames", &())
-            .await?
-            .body()
-            .deserialize::<Vec<String>>()
-            .map_err(|_| KeyringError::Refused)?;
-        Ok(startable.iter().any(|name| name == SERVICE))
+        used
+    }
+
+    /// Whether a keyring Mimir uses answers or could be started by the bus,
+    /// and who answers now.
+    async fn standing(&self) -> Result<Standing, KeyringError> {
+        match self.find_owner().await {
+            Ok((_, owner)) => Ok(Standing {
+                available: self.uses(&owner),
+                owner: Some(owner),
+            }),
+            Err(KeyringError::Missing) => {
+                let startable = self
+                    .ask_bus("ListActivatableNames", &())
+                    .await?
+                    .body()
+                    .deserialize::<Vec<String>>()
+                    .map_err(|_| KeyringError::Refused)?;
+                Ok(Standing {
+                    available: startable.iter().any(|name| name == SERVICE),
+                    owner: None,
+                })
+            }
+            Err(failure) => Err(failure),
+        }
     }
 
     /// The value of one property of an object of the keyring.
@@ -412,10 +516,14 @@ impl<'a> Client<'a> {
         if wait.is_zero() {
             return Err(KeyringError::Slow);
         }
-        // Listening before the question is put: its end is not missed.
+        let keyring = self.keyring.as_deref().ok_or(KeyringError::Missing)?;
+        // Listening before the question is put: its end is not missed. By
+        // the unique name of the keyring: the sender of a rule with a name
+        // that can change hands is not compared by zbus, and any program of
+        // the user could say that the question was answered.
         let rule = MatchRule::builder()
             .msg_type(MessageType::Signal)
-            .sender(SERVICE)
+            .sender(keyring)
             .interface(PROMPT_INTERFACE)
             .member("Completed")
             .path(prompt.as_str())
