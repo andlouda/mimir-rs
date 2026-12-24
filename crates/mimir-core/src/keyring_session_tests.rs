@@ -1,5 +1,5 @@
 //! The encrypted session of the Secret Service API
-//! (`mimir_core::keyring_session`; `docs/SPEC.md`, "Der
+//! ([`crate::keyring_session`]; `docs/SPEC.md`, "Der
 //! System-Schlüsselbund als zweite Quelle"), against numbers that do not
 //! come from Mimir: RFC 5869 for the key, NIST SP 800-38A for the cipher,
 //! and the arithmetic of the group itself for the exchange.
@@ -9,13 +9,14 @@
 //! that is wrong on both sides the same way, and a real keyring would then
 //! understand nothing. These tests are what stands against that.
 //!
+//! They stand inside the crate because they need what nobody outside may
+//! have: an exchange with a chosen private value and a seal under a chosen
+//! IV (finding KR-L7).
+//!
 //! No secret in this file is anyone's: the numbers are published test
 //! vectors, the words are made up.
-#![cfg(feature = "system-keyring")]
 
-use mimir_core::keyring_session::{Exchange, SessionKey, ALGORITHM, IV_LENGTH, PUBLIC_LENGTH};
-use mimir_core::secrets::Secret;
-use zeroize::Zeroizing;
+use super::*;
 
 fn unhex(text: &str) -> Vec<u8> {
     let digits: Vec<u8> = text

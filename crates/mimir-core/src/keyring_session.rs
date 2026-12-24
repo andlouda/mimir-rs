@@ -100,9 +100,9 @@ impl Exchange {
         Self::with_private(private)
     }
 
-    /// An exchange with this private value. For tests that check the
-    /// arithmetic against known numbers; the program calls [`Self::new`].
-    pub fn with_private(private: Zeroizing<[u8; PUBLIC_LENGTH]>) -> Option<Self> {
+    /// An exchange with this private value. Not for anybody outside this
+    /// file: a private value is made for one session and never chosen.
+    fn with_private(private: Zeroizing<[u8; PUBLIC_LENGTH]>) -> Option<Self> {
         let exponent = BigUint::from_bytes_be(private.as_slice());
         let public = BigUint::from(GENERATOR).modpow(&exponent, &prime());
         let public = *padded(&public)?;
@@ -149,7 +149,7 @@ impl SessionKey {
     ///
     /// Extract: `PRK = HMAC(32 zero bytes, shared)`. Expand, for no more
     /// than one block of the hash: `OKM = HMAC(PRK, 0x01)`.
-    pub fn from_shared(shared: &[u8]) -> Self {
+    fn from_shared(shared: &[u8]) -> Self {
         let extracted = hmac_sha256(&[0u8; 32], shared);
         let expanded = hmac_sha256(extracted.as_slice(), &[1u8]);
         let mut key = Zeroizing::new([0u8; KEY_LENGTH]);
@@ -166,9 +166,9 @@ impl SessionKey {
         Some((iv.to_vec(), sealed))
     }
 
-    /// The same under an IV of the caller's. For tests that check the
-    /// cipher against known numbers; an IV is never used twice.
-    pub fn seal_with_iv(&self, iv: &[u8; IV_LENGTH], plain: &[u8]) -> Option<Vec<u8>> {
+    /// The same under this IV. Not for anybody outside this file: an IV is
+    /// never used twice.
+    fn seal_with_iv(&self, iv: &[u8; IV_LENGTH], plain: &[u8]) -> Option<Vec<u8>> {
         use aes::cipher::block_padding::Pkcs7;
         use aes::cipher::{BlockModeEncrypt, KeyIvInit};
         let cipher = cbc::Encryptor::<aes::Aes128>::new_from_slices(self.0.as_slice(), iv).ok()?;
@@ -203,3 +203,7 @@ impl SessionKey {
         Some(Secret::new(std::mem::take(&mut *plain)))
     }
 }
+
+#[cfg(test)]
+#[path = "keyring_session_tests.rs"]
+mod tests;

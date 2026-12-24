@@ -17,7 +17,7 @@
 //! The stand-in answers the calls by hand, message by message, and speaks
 //! the encrypted session with the same public functions the client uses
 //! (`mimir_core::keyring_session`); that those are right by themselves is
-//! what `tests/keyring_session.rs` checks against known numbers.
+//! what `src/keyring_session_tests.rs` checks against known numbers.
 
 #![allow(dead_code)]
 
