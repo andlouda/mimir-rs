@@ -108,6 +108,28 @@ enum Typing {
     /// The pane is gone, or another resume was started for it: nothing to
     /// say.
     Dropped,
+    /// The pane asks the user something before its login and will never
+    /// have a shell: the wish waits at it for the answer, and the core is
+    /// not asked meanwhile.
+    Parked,
+}
+
+/// A wish to have the line typed into a pane.
+struct Wish {
+    /// The number of its try: a newer one for the same pane ends it.
+    number: u64,
+    wanted: Wanted,
+    /// A client's wish: it never goes on to another pane.
+    by_client: bool,
+    /// It waits for the user's answer to what the pane asks.
+    parked: bool,
+}
+
+/// What the loop of a wish does next.
+enum Step<T> {
+    Ask(T),
+    Park,
+    End,
 }
 
 /// What the window holds for the page and for resuming.
@@ -122,9 +144,10 @@ pub(super) struct Past {
     /// same host (finding RS-1 of the review of 24 December 2026). Never
     /// kept from one step to the next.
     next: Option<Wanted>,
-    /// The panes a command is being typed into, each with the number of
-    /// its try: a newer resume for the same pane ends the older one.
-    typing: HashMap<PaneId, u64>,
+    /// The panes a command is to be typed into, each with its wish: one
+    /// wish for a pane, and a newer resume for the same pane ends the older
+    /// one. A wish goes with its pane.
+    typing: HashMap<PaneId, Wish>,
     tries: u64,
     patience: Patience,
 }
@@ -134,8 +157,37 @@ impl Past {
     /// asked for one with it. Called by `connect_answered` once the
     /// connect is certain to begin, and by nothing else. A client's
     /// connect takes none, whatever waits.
-    pub(super) fn wish_for_connect(&mut self, by_client: bool) -> Option<Wanted> {
-        self.next.take().filter(|_| !by_client)
+    ///
+    /// `asked_in` is the pane whose question before its login the user
+    /// answered with this connect: the user's wish that stood at that pane
+    /// goes on to the pane the answer opens, and ends there (finding RS-2
+    /// of the review of 24 December 2026). The pane that asked ran nothing
+    /// and never has a shell. A client's wish stays where it was.
+    pub(super) fn wish_for_connect(
+        &mut self,
+        asked_in: Option<PaneId>,
+        by_client: bool,
+    ) -> Option<Wanted> {
+        let own = self.next.take();
+        if by_client {
+            return None;
+        }
+        let carried = asked_in
+            .filter(|pane| self.typing.get(pane).is_some_and(|wish| !wish.by_client))
+            .and_then(|pane| self.typing.remove(&pane))
+            .map(|wish| wish.wanted);
+        own.or(carried)
+    }
+
+    /// Whether the wish with this number is still the one of the pane.
+    fn is_current(&self, pane: PaneId, number: u64) -> bool {
+        self.typing.get(&pane).is_some_and(|wish| wish.number == number)
+    }
+
+    /// Ends the wish that stands at a pane, without a word: the user said
+    /// no to what the pane asked.
+    pub(super) fn end_wish(&mut self, pane: PaneId) {
+        self.typing.remove(&pane);
     }
 }
 
@@ -193,6 +245,12 @@ impl Workspace {
     /// tests, which do not wait two minutes.
     pub fn set_resume_patience(&mut self, patience: Patience) {
         self.past.patience = patience;
+    }
+
+    /// How many panes a line is still to be typed into, the ones that
+    /// wait for the user's answer to a question included. For tests.
+    pub fn resume_wishes(&self) -> usize {
+        self.past.typing.len()
     }
 
     /// The machines whose sessions the page can list: this one, then every
@@ -391,32 +449,54 @@ impl Workspace {
     ) {
         self.past.tries += 1;
         let number = self.past.tries;
-        self.past.typing.insert(pane, number);
+        // A wish that waited at a pane which is gone went with it.
+        let open = &self.panes;
+        self.past
+            .typing
+            .retain(|pane, wish| !wish.parked || open.contains_key(pane));
+        let wish = Wish {
+            number,
+            wanted: wanted.clone(),
+            by_client,
+            parked: false,
+        };
+        self.past.typing.insert(pane, wish);
         let patience = self.past.patience;
         cx.spawn(async move |this, cx| {
             let mut rested = Duration::ZERO;
             let outcome = loop {
-                let asked = this.update(cx, |this, _| {
-                    // A newer resume for this pane has taken over, or the
-                    // pane was isolated under a client's hands.
-                    let current = this.past.typing.get(&pane) == Some(&number);
+                let asked = this.update(cx, |this, cx| {
+                    // A newer resume for this pane has taken over, the wish
+                    // went on to another pane or ended, or the pane was
+                    // isolated under a client's hands.
+                    let current = this.past.is_current(pane, number);
                     let withheld = by_client && this.isolated.contains(&pane);
                     if !current || withheld {
-                        return None;
+                        return Step::End;
+                    }
+                    // The pane asks before its login: no shell comes here.
+                    let asks = this
+                        .panes
+                        .get(&pane)
+                        .is_some_and(|shown| shown.view.read(cx).asks_before_login());
+                    if asks {
+                        return Step::Park;
                     }
                     let request = Request::TypeResume {
                         pane,
                         project: wanted.project.clone(),
                         session: wanted.session.clone(),
                     };
-                    Some(if by_client {
+                    Step::Ask(if by_client {
                         this.client.send_for_client(request)
                     } else {
                         this.client.send(request)
                     })
                 });
-                let Ok(Some(answer)) = asked else {
-                    break Typing::Dropped;
+                let answer = match asked {
+                    Ok(Step::Ask(answer)) => answer,
+                    Ok(Step::Park) => break Typing::Parked,
+                    Ok(Step::End) | Err(_) => break Typing::Dropped,
                 };
                 match answer.await {
                     Response::Done => break Typing::Typed,
@@ -443,13 +523,22 @@ impl Workspace {
                 rested += rest;
             };
             let _ = this.update(cx, |this, cx| {
-                if this.past.typing.get(&pane) == Some(&number) {
-                    this.past.typing.remove(&pane);
+                if this.past.is_current(pane, number) {
+                    match this.past.typing.get_mut(&pane) {
+                        // The user's wish stays at the pane until the user
+                        // has answered; a client's ends here.
+                        Some(wish) if outcome == Typing::Parked && !by_client => {
+                            wish.parked = true;
+                        }
+                        _ => {
+                            this.past.typing.remove(&pane);
+                        }
+                    }
                 }
                 // The words name the pane and the core's reason, never the
                 // command or anything out of the session.
                 match &outcome {
-                    Typing::Typed | Typing::Dropped => {}
+                    Typing::Typed | Typing::Dropped | Typing::Parked => {}
                     Typing::GivenUp => {
                         this.notice =
                             Some(t!("notice.resume_not_typed", pane = pane.0).into_owned());

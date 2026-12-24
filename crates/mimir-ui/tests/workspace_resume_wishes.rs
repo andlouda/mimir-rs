@@ -270,3 +270,193 @@ fn two_wishes_for_two_hosts_each_reach_the_pane_of_their_own_connect(cx: &mut Te
     setup.cx.run_until_parked();
     assert_eq!(typings(&mut setup), [typing_of(of_build, NEWEST)]);
 }
+
+/// The pane asks where its profile, whose seal does not count, leads, and
+/// its program has ended: the question stands in it.
+fn asks_about_its_way(setup: &mut Setup, pane: u64) {
+    use mimir_proto::ssh::{KnownHostsCheck, UnconfirmedWay, WayHop};
+    setup.event(Event::PaneUnreached {
+        pane: PaneId(pane),
+        failure: ConnectFailure::UnconfirmedWay {
+            way: Box::new(UnconfirmedWay {
+                host: WayHop {
+                    user: "dev".to_owned(),
+                    host: "10.6.6.6".to_owned(),
+                    port: 22,
+                },
+                jumps: Vec::new(),
+                why: mimir_proto::ProfileRestriction::VaultLocked,
+                known_hosts: KnownHostsCheck::NotChecked,
+                last: None,
+                shell_settings: None,
+                shell_diff: None,
+            }),
+        },
+    });
+    setup.event(Event::PaneExited {
+        pane: PaneId(pane),
+        exit: Exit::Lost,
+    });
+    assert!(painted_at(setup, "way-question").is_some());
+}
+
+/// The pane asks which keys its login may offer.
+fn asks_about_other_keys(setup: &mut Setup, pane: u64) {
+    setup.event(Event::PaneUnreached {
+        pane: PaneId(pane),
+        failure: ConnectFailure::OtherKeys {
+            offered: vec!["/home/dev/.ssh/id_work".to_owned()],
+            blocked: None,
+            hops: Vec::new(),
+        },
+    });
+    setup.event(Event::PaneExited {
+        pane: PaneId(pane),
+        exit: Exit::Lost,
+    });
+    assert!(painted_at(setup, "keys-question").is_some());
+}
+
+/// How many wishes to have a line typed the window holds.
+fn wishes(setup: &mut Setup) -> usize {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.resume_wishes())
+}
+
+/// Clicks an answer of the question in the pane, once it has stood.
+fn answer(setup: &mut Setup, name: &str) {
+    let_the_question_be_read(setup);
+    let at = painted_at(setup, name).unwrap_or_else(|| panic!("no {name}"));
+    setup.cx.simulate_click(at.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+}
+
+/// A resume on the build box whose pane (4) the core has opened; the
+/// first request to type into it is answered "not yet".
+fn resumed_in_a_pane_that_will_ask<'a>(cx: &'a mut TestAppContext) -> Setup<'a> {
+    let (mut setup, _) = with_a_pane_on_the_build_box(cx);
+    setup
+        .core
+        .resume_answers
+        .borrow_mut()
+        .extend([not_yet(), not_yet()]);
+    resume_on(&mut setup, 1);
+    setup.announce(4);
+    assert_eq!(typings(&mut setup), [typing_of(4, NEWEST)]);
+    setup
+}
+
+// RS-2. Fails if `Past::wish_for_connect` in
+// `src/workspace/past_sessions.rs` no longer hands on the wish of the pane
+// that asked (return `own` alone), or if the loop of
+// `Workspace::type_resume` goes on asking for a pane that asks before its
+// login (drop the branch that returns `Step::Park`).
+#[gpui::test]
+fn the_wish_goes_with_the_users_yes_to_the_pane_that_answer_opens(cx: &mut TestAppContext) {
+    let mut setup = resumed_in_a_pane_that_will_ask(cx);
+    asks_about_its_way(&mut setup, 4);
+    // While the question stands the core is not asked: no shell comes in
+    // this pane, however long the user takes.
+    pass(&mut setup, Duration::from_secs(900));
+    assert!(typings(&mut setup).is_empty());
+    assert_eq!(notice_of(&mut setup), None);
+
+    answer(&mut setup, "way-answer-connect");
+
+    let requests = setup.core.take();
+    assert!(
+        requests.iter().any(|request| matches!(
+            request,
+            Request::ConnectUnconfirmed {
+                pane: PaneId(4),
+                test: false,
+                ..
+            }
+        )),
+        "{requests:?}"
+    );
+    // The pane the answer opened gets the line; the one that asked gets
+    // nothing more.
+    let typed: Vec<_> = requests
+        .into_iter()
+        .filter(|request| matches!(request, Request::TypeResume { .. }))
+        .collect();
+    assert_eq!(typed, [typing_of(5, NEWEST)]);
+    setup.announce(5);
+    pass(&mut setup, Duration::from_secs(300));
+    assert_eq!(typings(&mut setup), [typing_of(5, NEWEST)]);
+    assert_eq!(notice_of(&mut setup), None);
+    assert!(setup.core.for_clients.borrow().is_empty());
+}
+
+// RS-2. Fails if the wish of a pane that asked is taken without ending it
+// there (`self.typing.get(&pane)` in the place of `remove` in
+// `Past::wish_for_connect`): a second question in a row would find the old
+// wish, or none.
+#[gpui::test]
+fn the_wish_goes_on_through_two_questions_in_a_row(cx: &mut TestAppContext) {
+    let mut setup = resumed_in_a_pane_that_will_ask(cx);
+    asks_about_its_way(&mut setup, 4);
+    pass(&mut setup, Duration::from_secs(5));
+    answer(&mut setup, "way-answer-connect");
+    setup.announce(5);
+    // The pane of the answer is told "not yet" and then asks itself.
+    assert_eq!(typings(&mut setup), [typing_of(5, NEWEST)]);
+    asks_about_other_keys(&mut setup, 5);
+    pass(&mut setup, Duration::from_secs(5));
+    assert!(typings(&mut setup).is_empty());
+
+    answer(&mut setup, "keys-answer-as-configured");
+
+    assert_eq!(typings(&mut setup), [typing_of(6, NEWEST)]);
+    setup.announce(6);
+    pass(&mut setup, Duration::from_secs(300));
+    assert!(typings(&mut setup).is_empty());
+}
+
+// RS-2. Fails if `answer_way` in `src/workspace/unreached.rs` no longer
+// ends the wish where the user says no (drop `self.past.end_wish(pane)`),
+// or if a wish outlives its pane (drop the `retain` in
+// `Workspace::type_resume`).
+#[gpui::test]
+fn a_no_or_a_closed_pane_ends_the_wish_without_a_word(cx: &mut TestAppContext) {
+    let mut setup = resumed_in_a_pane_that_will_ask(cx);
+    asks_about_its_way(&mut setup, 4);
+    pass(&mut setup, Duration::from_secs(5));
+
+    answer(&mut setup, "way-answer-cancel");
+
+    // Nothing waits any more, and the next pane of the profile is a plain
+    // one.
+    assert_eq!(wishes(&mut setup), 0);
+    let id = build_box().id;
+    connect_in_sidebar(&mut setup, &id);
+    setup.announce(5);
+    pass(&mut setup, Duration::from_secs(300));
+    assert!(typings(&mut setup).is_empty());
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+// RS-2. Fails if a wish that waits at a pane is still handed on after that
+// pane was closed and another resume began (drop the `retain` in
+// `Workspace::type_resume`).
+#[gpui::test]
+fn a_wish_that_waited_at_a_pane_goes_with_that_pane(cx: &mut TestAppContext) {
+    let mut setup = resumed_in_a_pane_that_will_ask(cx);
+    asks_about_its_way(&mut setup, 4);
+    pass(&mut setup, Duration::from_secs(5));
+    setup.event(Event::PaneClosed { pane: PaneId(4) });
+
+    // Another session is resumed on this machine: pane 5.
+    core_lists(&mut setup, OLDER);
+    resume_on(&mut setup, 0);
+    setup.announce(5);
+    pass(&mut setup, Duration::from_secs(5));
+    let typed = typings(&mut setup);
+    assert!(
+        typed.iter().all(|request| *request == typing_of(5, OLDER)) && !typed.is_empty(),
+        "{typed:?}"
+    );
+    assert_eq!(wishes(&mut setup), 0);
+}

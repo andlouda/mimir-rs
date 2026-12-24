@@ -4736,7 +4736,7 @@ impl Workspace {
         }
         let by_client = asked.is_some();
         // An earlier session the user wants resumed with this connect.
-        let resume = self.past.wish_for_connect(by_client);
+        let resume = self.past.wish_for_connect(answered.map(|(pane, _)| pane), by_client);
         let placement = asked
             .as_ref()
             .and_then(|_| self.beside_for_client())
