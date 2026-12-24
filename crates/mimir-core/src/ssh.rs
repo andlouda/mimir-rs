@@ -4947,8 +4947,11 @@ mod tests {
     /// behind it along.
     ///
     /// The shells are the ones of `ci/test-programs.txt`, found by its
-    /// rule; one that is missing is a skip that is counted, and a failure
-    /// where every test must run (finding TQ-7: before, a shell that was
+    /// rule. dash, bash and busybox are required: missing, they are a skip
+    /// and the check is partial. zsh, ksh, mksh, fish, tcsh and csh are
+    /// extra: missing, the rule is "not proven" for them, which the check
+    /// counts and says while it stays whole; in CI, where every test must
+    /// run, both are a failure (finding TQ-7: before, a shell that was
     /// not installed was passed over in silence, and neither the
     /// development machine nor CI had fish, zsh, csh or tcsh, so the rule
     /// had only ever met `sh`, `dash` and `bash`).

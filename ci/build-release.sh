@@ -1,7 +1,7 @@
 #!/bin/bash -p
 # Builds the release programs of exactly one commit and says so beside them:
 # target/release/mimir-build.txt holds the commit, the time, the SHA-256 of
-# both programs, the compiler that built them and the SHA-256 of Cargo.lock
+# both programs, the compiler that built them, the SHA-256 of Cargo.lock
 # (the two things beside the commit that decide what the programs are made
 # of). ci/install-local.sh installs nothing else; it reads the commit and
 # the two sums of the programs and passes over the other lines.
@@ -106,13 +106,20 @@ lock="$(sum_of "$ROOT/Cargo.lock")"
 compiler="$(/usr/bin/env -i "${made_up[@]}" "$CARGO_PLACE/bin/rustc" -vV 2>/dev/null || true)"
 rustc_release="$(sed -n '1p' <<<"$compiler")"
 rustc_host="$(sed -n 's/^host: //p' <<<"$compiler")"
+# What a check on this machine cannot have proven: the login shells of
+# ci/test-programs.txt (class `extra`) that are not installed here. A check
+# counts as whole without them; the stamp says so beside the programs.
+# shellcheck source=ci/test-programs.sh
+. "$ROOT/ci/test-programs.sh"
+not_proven="$(PATH="$SYSTEM_PATH:/usr/sbin:/sbin" missing_extra_test_programs)"
 built_at="$(date +%s)"
-printf 'commit %s\nbuilt_at %s\nmimir %s\nmimir-hook %s\ncargo_lock %s\nrustc %s\nrustc_host %s\n' \
+printf 'commit %s\nbuilt_at %s\nmimir %s\nmimir-hook %s\ncargo_lock %s\nrustc %s\nrustc_host %s\nquoting_not_proven_for %s\n' \
   "$commit" "$built_at" "$program" "$hook" "$lock" \
-  "${rustc_release:-unknown}" "${rustc_host:-unknown}" >"$stamp.new"
+  "${rustc_release:-unknown}" "${rustc_host:-unknown}" "${not_proven:-none}" >"$stamp.new"
 mv -f -- "$stamp.new" "$stamp"
 echo "build: $commit"
 echo "build: mimir      $program"
 echo "build: mimir-hook $hook"
 echo "build: Cargo.lock $lock"
 echo "build: ${rustc_release:-rustc unknown} (${rustc_host:-host unknown})"
+echo "build: quoting not proven for: ${not_proven:-none}"

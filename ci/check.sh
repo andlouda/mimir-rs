@@ -63,10 +63,21 @@ tree_before="$(ci/tree-hash.sh || true)"
 # second probe of this script. A test that needs a missing one says so
 # through the one skip of all tests, into the file below; here it is said
 # before the long run, and where everything must run the check ends now.
+#
+# The list has two classes. A missing `required` program makes the check
+# `partial` (through the skips of its tests). A missing `extra` program (a
+# login shell a host may have: zsh, fish, csh, tcsh, ksh, mksh) is counted
+# and said, here and at the end, but the check stays `whole`: what is then
+# not proven is the quoting of a command for those login shells.
 missing="$(missing_test_programs)"
+not_proven="$(missing_extra_test_programs)"
 if [ -n "$missing" ]; then
-  while IFS=$'\t' read -r program package; do
-    echo "check: $program is not installed (Debian package $package); the tests that need it do not run"
+  while IFS=$'\t' read -r program package class; do
+    if [ "$class" = extra ]; then
+      echo "check: $program is not installed (Debian package $package); quoting for it is not proven"
+    else
+      echo "check: $program is not installed (Debian package $package); the tests that need it do not run"
+    fi
   done <<<"$missing"
   if [ "$REQUIRE_ALL" = 1 ]; then
     echo "check: MIMIR_REQUIRE_ALL=1 and programs are missing; nothing was run" >&2
@@ -173,15 +184,23 @@ nice -n 10 "$cargo" clippy "${LOCKED[@]}" "${KEYRING[@]}" "${KEYRING_TESTS[@]}" 
 # line makes the check `partial`; where everything must run it is a
 # failure (a test that skipped has failed there already; this also holds
 # for a skip written by something that is no test of cargo).
+#
+# Two kinds of lines (crates/mimir-testkit/src/skip.rs): `SKIPPED` for a
+# missing program of the class `required`, or anything else a test could
+# not do; `NOT PROVEN` for a missing program of the class `extra`. Only the
+# first makes the check `partial`.
 extent=whole
 if [ -s "$MIMIR_SKIPS" ]; then
-  extent=partial
-  echo "tests: $(wc -l <"$MIMIR_SKIPS") skipped, counted as passed above:"
+  if grep -qv '^NOT PROVEN ' "$MIMIR_SKIPS"; then extent=partial; fi
+  echo "tests: $(wc -l <"$MIMIR_SKIPS") skipped or not proven, counted as passed above:"
   sort "$MIMIR_SKIPS" | uniq -c
   if [ "$REQUIRE_ALL" = 1 ]; then
     echo "check: MIMIR_REQUIRE_ALL=1 and tests were skipped" >&2
     exit 1
   fi
+fi
+if [ -n "$not_proven" ]; then
+  echo "check: quoting not proven for: $not_proven (install them to close this; the check counts as whole without them)"
 fi
 
 # The stamp: this tree passed. ci/install-local.sh installs only a commit

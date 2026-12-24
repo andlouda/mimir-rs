@@ -5,7 +5,7 @@
 # `missing_test_programs`; run by itself it prints
 #
 #   ci/test-programs.sh found      name<TAB>path, or name<TAB> where missing
-#   ci/test-programs.sh missing    name<TAB>package of every missing one
+#   ci/test-programs.sh missing    name<TAB>package<TAB>class of every missing one
 #   ci/test-programs.sh packages   the Debian packages, one a line, sorted
 #
 # It builds nothing and tests nothing.
@@ -19,20 +19,23 @@ trim_field() {
   trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
 }
 
-# Calls $1 with name, package, places and check for every line of the list.
+# Calls $1 with name, package, places, check and class for every line of
+# the list.
 each_test_program() { # <function>
-  local name package places check trimmed
-  while IFS='|' read -r name package places check; do
+  local name class package places check trimmed
+  while IFS='|' read -r name class package places check; do
     trim_field "$name"
     name="$trimmed"
     case "$name" in '' | '#'*) continue ;; esac
+    trim_field "$class"
+    class="$trimmed"
     trim_field "$package"
     package="$trimmed"
     trim_field "$places"
     places="$trimmed"
     trim_field "$check"
     check="$trimmed"
-    "$1" "$name" "$package" "$places" "$check"
+    "$1" "$name" "$package" "$places" "$check" "$class"
   done <"$TEST_PROGRAMS_LIST"
 }
 
@@ -71,16 +74,29 @@ print_found() { # <name> <package> <places> <check>
 }
 
 print_missing() {
-  [ -n "$(test_program_path "$1" "$3" "$4")" ] || printf '%s\t%s\n' "$1" "$2"
+  [ -n "$(test_program_path "$1" "$3" "$4")" ] || printf '%s\t%s\t%s\n' "$1" "$2" "$5"
 }
 
 print_package() {
   printf '%s\n' "$2"
 }
 
-# What ci/check.sh asks: every missing program with its package.
+# What ci/check.sh asks: every missing program with its package and class.
 missing_test_programs() {
   each_test_program print_missing
+}
+
+print_missing_extra() {
+  [ "$5" != extra ] || [ -n "$(test_program_path "$1" "$3" "$4")" ] || printf '%s ' "$1"
+}
+
+# The missing programs of the class `extra`, on one line with blanks
+# between them; empty when all are there. What a check on this machine has
+# not proven (ci/check.sh says it, ci/build-release.sh writes it down).
+missing_extra_test_programs() {
+  local names
+  names="$(each_test_program print_missing_extra)"
+  printf '%s' "${names% }"
 }
 
 # Run by itself, not sourced.

@@ -24,6 +24,8 @@ const LIST: &str = include_str!("../../../ci/test-programs.txt");
 pub struct Program {
     /// How the tests call it: `sshd`, `python3`.
     pub name: &'static str,
+    /// Whether a machine must have it for its check to count as whole.
+    pub class: Class,
     /// The package of Debian 12 that brings it.
     pub package: &'static str,
     /// The absolute paths it is looked for at, in this order; empty when
@@ -32,6 +34,16 @@ pub struct Program {
     /// A line for `/bin/sh -c` that must end with 0 for a place to count;
     /// empty when being there is enough.
     pub check: &'static str,
+}
+
+/// What a missing program means for a check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// A test that misses it says a skip; the check is `partial`.
+    Required,
+    /// A test that misses it says "not proven"; the check stays `whole`
+    /// and names it. The login shells a host may have.
+    Extra,
 }
 
 /// Every program of the list.
@@ -45,9 +57,14 @@ pub fn list() -> Vec<Program> {
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(|line| {
-            let fields: Vec<&str> = line.splitn(4, '|').map(str::trim).collect();
-            let [name, package, places, check] = fields[..] else {
-                panic!("ci/test-programs.txt: not four fields: {line}");
+            let fields: Vec<&str> = line.splitn(5, '|').map(str::trim).collect();
+            let [name, class, package, places, check] = fields[..] else {
+                panic!("ci/test-programs.txt: not five fields: {line}");
+            };
+            let class = match class {
+                "required" => Class::Required,
+                "extra" => Class::Extra,
+                _ => panic!("ci/test-programs.txt: a class that is neither: {line}"),
             };
             assert!(
                 !name.is_empty() && !package.is_empty() && !places.is_empty(),
@@ -64,6 +81,7 @@ pub fn list() -> Vec<Program> {
             );
             Program {
                 name,
+                class,
                 package,
                 places,
                 check,
@@ -108,7 +126,8 @@ pub fn find(name: &str) -> Option<PathBuf> {
 }
 
 /// [`find`], and a skip said through [`crate::skip`] where the program is
-/// missing: the test that asked returns on `None`.
+/// missing ([`crate::skip::not_proven`] for one of the class `extra`): the
+/// test that asked returns on `None`.
 ///
 /// # Panics
 ///
@@ -117,9 +136,18 @@ pub fn find(name: &str) -> Option<PathBuf> {
 pub fn need(name: &str) -> Option<PathBuf> {
     let found = find(name);
     if found.is_none() {
-        crate::skip(&missing(name));
+        say_missing(name);
     }
     found
+}
+
+/// The skip of a missing program, by its class.
+#[track_caller]
+fn say_missing(name: &str) {
+    match named(name).class {
+        Class::Required => crate::skip(&missing(name)),
+        Class::Extra => crate::skip::not_proven(&missing(name)),
+    }
 }
 
 /// Whether all of these are there. Every missing one is said as a skip of
@@ -133,7 +161,7 @@ pub fn need_all(names: &[&str]) -> bool {
     let mut all = true;
     for name in names {
         if find(name).is_none() {
-            crate::skip(&missing(name));
+            say_missing(name);
             all = false;
         }
     }
@@ -191,7 +219,7 @@ mod tests {
     #[test]
     fn the_list_is_read_and_names_every_program_once() {
         let programs = list();
-        assert!(programs.len() >= 24, "{}", programs.len());
+        assert!(programs.len() >= 26, "{}", programs.len());
         let mut names: Vec<&str> = programs.iter().map(|program| program.name).collect();
         names.sort_unstable();
         let all = names.len();
@@ -199,6 +227,14 @@ mod tests {
         assert_eq!(names.len(), all, "a program stands in the list twice");
         let sshd = named("sshd");
         assert_eq!(sshd.package, "openssh-server");
+        assert_eq!(sshd.class, Class::Required);
+        // The login shells a machine need not have, and no other program.
+        let extra: Vec<&str> = programs
+            .iter()
+            .filter(|program| program.class == Class::Extra)
+            .map(|program| program.name)
+            .collect();
+        assert_eq!(extra, ["zsh", "fish", "csh", "tcsh", "ksh", "mksh"]);
         assert_eq!(sshd.places, ["/usr/sbin/sshd", "/usr/bin/sshd"]);
         assert!(named("ssh").places.is_empty());
         assert!(named("python3")
