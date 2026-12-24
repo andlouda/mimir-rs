@@ -882,9 +882,7 @@ impl HostFile {
             Self::Regular(bytes)
             | Self::Foreign(bytes)
             | Self::Open(bytes, _)
-            | Self::Link(bytes) => {
-                Some(bytes)
-            }
+            | Self::Link(bytes) => Some(bytes),
             _ => None,
         }
     }
@@ -2440,7 +2438,9 @@ mod tests {
         )
         .unwrap();
         assert!(is_checking_on(&hooks, None));
-        assert!(remove_checking(&hooks).is_null() || claude_hooks::is_empty(&remove_checking(&hooks)));
+        assert!(
+            remove_checking(&hooks).is_null() || claude_hooks::is_empty(&remove_checking(&hooks))
+        );
     }
 
     #[test]

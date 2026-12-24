@@ -118,7 +118,11 @@ impl Way {
     fn know(&self, changed: Option<usize>) {
         let mut known = String::new();
         for (index, (port, _)) in self.servers.iter().enumerate() {
-            let key = if changed == Some(index) { "user" } else { "host" };
+            let key = if changed == Some(index) {
+                "user"
+            } else {
+                "host"
+            };
             let key = std::fs::read_to_string(self.path(&format!("{key}_{index}.pub"))).unwrap();
             let words: Vec<&str> = key.split_whitespace().collect();
             known += &format!("[127.0.0.1]:{port} {} {}\n", words[0], words[1]);
@@ -264,7 +268,11 @@ async fn a_changed_key_at_any_hop_ends_the_way_before_what_is_behind_it() {
         assert_ne!(exit, Exit::Code(0));
         assert!(!host.connected().await);
         let logins = way.logins();
-        assert_eq!(logins.iter().sum::<usize>(), passed, "{changed}: {logins:?}");
+        assert_eq!(
+            logins.iter().sum::<usize>(),
+            passed,
+            "{changed}: {logins:?}"
+        );
         assert!(logins[changed..].iter().all(|count| *count == 0));
         let Some(ConnectFailure::HostKeyChanged {
             fingerprint,

@@ -3010,8 +3010,7 @@ fn a_new_set_gets_the_name_that_was_typed_and_one_from_a_file_waits_for_a_yes(
 
 #[gpui::test]
 fn with_the_vault_locked_the_sets_are_read_only(cx: &mut TestAppContext) {
-    let (page, cx, _events) =
-        open(cx, with_sets(false, mimir_core::seal::SealState::Locked));
+    let (page, cx, _events) = open(cx, with_sets(false, mimir_core::seal::SealState::Locked));
     page.update(cx, |page, cx| {
         page.set_panes(vec![pane_row(1, PaneReach::Reached)], cx)
     });

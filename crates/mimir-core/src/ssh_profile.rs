@@ -12,8 +12,8 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use mimir_proto::ssh::{
-    HopPart, SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshLogin, SshProblem,
-    SshProfile, SshShell, MAX_JUMPS, MAX_JUMP_SLOT, SSH_PORT,
+    HopPart, SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshLogin, SshProblem, SshProfile,
+    SshShell, MAX_JUMPS, MAX_JUMP_SLOT, SSH_PORT,
 };
 use serde_json::{Map, Value};
 

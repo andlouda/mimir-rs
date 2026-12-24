@@ -54,7 +54,9 @@ fn type_into(cx: &mut VisualTestContext, field: &str, text: &str) {
 }
 
 fn jumps(page: &Entity<SshPage>, cx: &mut VisualTestContext) -> Vec<SshJump> {
-    page.read_with(cx, |page, cx| page.draft(cx)).expect("a draft").jumps
+    page.read_with(cx, |page, cx| page.draft(cx))
+        .expect("a draft")
+        .jumps
 }
 
 fn hosts(page: &Entity<SshPage>, cx: &mut VisualTestContext) -> Vec<String> {

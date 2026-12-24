@@ -3374,7 +3374,8 @@ async fn a_profile_with_own_settings_gets_them_without_a_file_on_the_host() {
     // something to a shell, to ssh or to tmux, and with a last line that
     // only counts if all of it arrived.
     // `~.` after a line break ends an `ssh` that looks for its own signs.
-    let mut own = String::from("-x() { :; }\n~. 2>/dev/null\nOWN_FIRST='it'\"'\"'s #{pane_id} %h $HOME;'\n");
+    let mut own =
+        String::from("-x() { :; }\n~. 2>/dev/null\nOWN_FIRST='it'\"'\"'s #{pane_id} %h $HOME;'\n");
     while own.len() < 40_000 {
         own.push_str("# a line of the user's own settings; with a semicolon;\n-y() { :; }\\\n\n");
     }

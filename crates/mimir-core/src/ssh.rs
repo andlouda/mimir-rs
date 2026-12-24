@@ -69,11 +69,11 @@ mod own_connection;
 mod way_settings;
 
 pub(crate) use chain::LoginHops;
+use chain::{Chain, HopLogin};
+use own_connection::{OwnConnection, NO_CONNECTION};
 pub(crate) use way_settings::{
     compared as settings_compared, fits as settings_fit, Compared as SettingsCompared,
 };
-use chain::{Chain, HopLogin};
-use own_connection::{OwnConnection, NO_CONNECTION};
 
 /// Seconds `ssh` waits for a host to answer.
 const CONNECT_TIMEOUT: &str = "10";
@@ -1025,7 +1025,11 @@ impl SshHost {
         if mode != mimir_proto::ssh::HookMode::OnlyBar {
             return None;
         }
-        let Some(store) = self.serving.as_ref().and_then(|serving| serving.store.clone()) else {
+        let Some(store) = self
+            .serving
+            .as_ref()
+            .and_then(|serving| serving.store.clone())
+        else {
             return Some(mimir_judge::bar::destructive());
         };
         let read = tokio::task::spawn_blocking(move || {
@@ -1978,8 +1982,7 @@ impl SshHost {
         // A terminal on the host, also for a named program. Every byte is
         // for that program: without `-e none` a `~.` at the start of a
         // line, typed, pasted or in the settings, ends the session.
-        let mut arguments: Vec<OsString> =
-            ["-tt", "-e", "none", "--"].map(OsString::from).to_vec();
+        let mut arguments: Vec<OsString> = ["-tt", "-e", "none", "--"].map(OsString::from).to_vec();
         arguments.push((&self.profile.host).into());
         arguments.extend(remote.map(OsString::from));
         // This one stays for as long as its program runs and has to end
@@ -4405,7 +4408,11 @@ mod tests {
             (SshAuth::Password, ""),
             (SshAuth::Agent, ""),
         ] {
-            for jumps in [vec![], vec![jump.clone()], vec![jump.clone(), further.clone()]] {
+            for jumps in [
+                vec![],
+                vec![jump.clone()],
+                vec![jump.clone(), further.clone()],
+            ] {
                 for login in [
                     SshLogin::Configured,
                     SshLogin::VaultKey {

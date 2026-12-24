@@ -892,7 +892,10 @@ fn a_chain_has_one_form_for_each_length() {
     ] {
         let value = as_json(&profile);
         assert_eq!(value["jump"], expected);
-        assert_eq!(serde_json::from_value::<SshProfile>(value).unwrap(), profile);
+        assert_eq!(
+            serde_json::from_value::<SshProfile>(value).unwrap(),
+            profile
+        );
     }
     for wrong in [
         json!([]),
@@ -902,6 +905,9 @@ fn a_chain_has_one_form_for_each_length() {
     ] {
         let mut value = as_json(&with(Vec::new()));
         value["jump"] = wrong.clone();
-        assert!(serde_json::from_value::<SshProfile>(value).is_err(), "{wrong}");
+        assert!(
+            serde_json::from_value::<SshProfile>(value).is_err(),
+            "{wrong}"
+        );
     }
 }

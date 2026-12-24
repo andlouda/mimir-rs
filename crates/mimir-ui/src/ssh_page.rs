@@ -147,8 +147,8 @@ use mimir_proto::ssh::{
     SshKeyKind, SshLogin, SshProblem, SshProfile, SshPurpose, SshShell, SSH_PORT,
 };
 use mimir_proto::{
-    ForwardProblem, PortForward, RecordLevel, SecretSlot, SecretText, FORWARD_BIND, FORWARD_DEFAULT_HOST,
-    FORWARD_LOWEST_LOCAL_PORT,
+    ForwardProblem, PortForward, RecordLevel, SecretSlot, SecretText, FORWARD_BIND,
+    FORWARD_DEFAULT_HOST, FORWARD_LOWEST_LOCAL_PORT,
 };
 use rust_i18n::t;
 
@@ -1842,7 +1842,9 @@ impl SshPage {
                 // user of the target.
                 via: (!profile.jumps.is_empty()).then(|| {
                     let hops = profile.way_hops();
-                    let hops = hops.iter().map(|hop| address(&hop.user, &hop.host, hop.port));
+                    let hops = hops
+                        .iter()
+                        .map(|hop| address(&hop.user, &hop.host, hop.port));
                     t!("ssh.via", jump = crate::way::joined(hops)).into_owned()
                 }),
                 login: match (&profile.login, profile.auth) {

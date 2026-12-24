@@ -2616,7 +2616,10 @@ fn a_yes_to_a_way_names_the_hosts_the_reason_and_the_known_hosts() {
     let recent = setup.log.recent(10).unwrap();
     assert_eq!((recent.damaged, recent.entries.len()), (0, 1));
     let entry = &recent.entries[0];
-    assert_eq!((entry.role.as_str(), entry.tool.as_str()), ("user", WAY_CONFIRMED));
+    assert_eq!(
+        (entry.role.as_str(), entry.tool.as_str()),
+        ("user", WAY_CONFIRMED)
+    );
     assert_eq!(entry.profile.as_deref(), Some(profile));
     assert_eq!(entry.way.as_ref(), Some(&way));
     assert_eq!(entry.outcome, ReadOutcome::Done);

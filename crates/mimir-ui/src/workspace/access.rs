@@ -558,10 +558,8 @@ impl Workspace {
                 // The number the question itself names, and the log after
                 // it: one pane has one number in all that is said of a
                 // call.
-                self.notifier.show(&question_notice(
-                    question.tool.name(),
-                    question.tool.pane(),
-                ));
+                self.notifier
+                    .show(&question_notice(question.tool.name(), question.tool.pane()));
                 window.request_attention();
             }
             self.questions.push_back(Question {
@@ -1433,7 +1431,8 @@ impl Workspace {
     /// stands. `None` where the pane with the keyboard is not isolated, or
     /// there is no other.
     pub(super) fn beside_for_client(&self) -> Option<PaneId> {
-        self.active.filter(|active| self.isolated.contains(active))?;
+        self.active
+            .filter(|active| self.isolated.contains(active))?;
         self.tree
             .panes()
             .into_iter()
@@ -2168,15 +2167,12 @@ impl Workspace {
                 // pane, which follows the marks of the shell. It has no
                 // lasting row numbers, so no marker; private keys are
                 // hidden on all of it before the last lines are taken.
-                let output = self
-                    .panes
-                    .get(&PaneId(pane))
-                    .and_then(|held| {
-                        held.view
-                            .read(cx)
-                            .terminal()
-                            .last_command_output_for_clients()
-                    });
+                let output = self.panes.get(&PaneId(pane)).and_then(|held| {
+                    held.view
+                        .read(cx)
+                        .terminal()
+                        .last_command_output_for_clients()
+                });
                 let _ = reply.send(match output {
                     Some(output) => {
                         let (text, whole) = reading::last_lines(&output.text, lines);

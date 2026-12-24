@@ -109,12 +109,12 @@ use rust_i18n::t;
 use crate::page;
 use crate::settings_page::{section_title, COLUMN_WIDTH};
 use crate::shortcuts;
+use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
     self, m, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_HEADING, PROSE_LINE,
     PROSE_SIZE, RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED,
     TEXT_SIZE, TEXT_SMALL,
 };
-use crate::text_field::{self, TextField, TextFieldEvent};
 
 mod sets;
 
@@ -1284,11 +1284,14 @@ impl AiPage {
         let set_name = cx.new(TextField::new);
         let set_path = cx.new(TextField::new);
         for (field, act) in [(&set_name, Act::AddSet), (&set_path, Act::ImportSet)] {
-            cx.subscribe(field, move |this: &mut Self, _, event: &TextFieldEvent, cx| {
-                if *event == TextFieldEvent::Submitted {
-                    this.act_on_sets(act, cx);
-                }
-            })
+            cx.subscribe(
+                field,
+                move |this: &mut Self, _, event: &TextFieldEvent, cx| {
+                    if *event == TextFieldEvent::Submitted {
+                        this.act_on_sets(act, cx);
+                    }
+                },
+            )
             .detach();
         }
         // The fields hold their own focus; the page walks them like a stop.

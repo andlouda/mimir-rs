@@ -41,7 +41,10 @@ impl Server {
 
     /// With more lines for the configuration of the server, made from the
     /// directory of the server and the name of the user.
-    pub fn start_configured(passphrase: &str, more: impl Fn(&Path, &str) -> String) -> Option<Self> {
+    pub fn start_configured(
+        passphrase: &str,
+        more: impl Fn(&Path, &str) -> String,
+    ) -> Option<Self> {
         if !Path::new(SSHD).exists() || Command::new("ssh-keygen").arg("-?").output().is_err() {
             eprintln!("skipped: sshd or ssh-keygen is not installed");
             return None;

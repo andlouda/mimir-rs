@@ -579,7 +579,10 @@ fn a_jump_host_that_is_the_target_itself_is_refused() {
         host: "Build.Example.com".into(),
         ..with_jump_host("build.example.COM")
     };
-    assert_eq!(problems(&other_case), [on_the_way_already(SshField::JumpHost)]);
+    assert_eq!(
+        problems(&other_case),
+        [on_the_way_already(SshField::JumpHost)]
+    );
 }
 
 /// Chains of jump hosts. Fails if a hop of a chain were not held to the

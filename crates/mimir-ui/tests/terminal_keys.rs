@@ -362,7 +362,11 @@ fn the_question_about_the_way_says_whether_it_is_the_way_of_the_last_time(cx: &m
         (None, false, false),
         (Some(last("build.example", vec![], None)), false, false),
         (Some(last("build.example", vec![], Some(true))), false, true),
-        (Some(last("build.example", vec![], Some(false))), false, true),
+        (
+            Some(last("build.example", vec![], Some(false))),
+            false,
+            true,
+        ),
         (Some(last("evil.example", vec![], Some(true))), true, true),
         (
             Some(last("build.example", vec![hop("jump.example")], None)),

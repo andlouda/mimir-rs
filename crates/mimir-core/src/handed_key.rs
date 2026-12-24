@@ -410,7 +410,8 @@ fn changed_on_the_way(
         handed => handed.map(|(_, key)| key),
     };
     let changed = changed_by(said, handed, way)?;
-    let of_a_hop = changed.told_by == KeyToldBy::Terminal && way.target.as_ref() != Some(&changed.name);
+    let of_a_hop =
+        changed.told_by == KeyToldBy::Terminal && way.target.as_ref() != Some(&changed.name);
     let number = way
         .hops
         .iter()
@@ -485,7 +486,9 @@ mod tests {
     fn a_block_about_the_target_counts_only_where_nobody_else_could_write_it() {
         let said = |name: &str| Some(told(name, 1, KeyToldBy::Terminal));
         let handed = || Some(told("target.example", 2, KeyToldBy::Handed));
-        let direct = Way::of(Some("hostname target.example\nport 22\nproxycommand none\n"));
+        let direct = Way::of(Some(
+            "hostname target.example\nport 22\nproxycommand none\n",
+        ));
         let jump = Way::of(Some(
             "hostname target.example\nport 22\nproxycommand 'ssh' '-W'\n",
         ));

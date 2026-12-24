@@ -2279,7 +2279,11 @@ impl State {
                 columns,
                 rows,
             } => {
-                let Some(host) = self.pane_hosts.get(&pane).filter(|host| host.asks_about_keys()) else {
+                let Some(host) = self
+                    .pane_hosts
+                    .get(&pane)
+                    .filter(|host| host.asks_about_keys())
+                else {
                     let _ = reply.send(error(
                         ErrorCode::Invalid,
                         "this pane asked nothing about other keys",
@@ -5814,9 +5818,7 @@ fn vault_state(vault: Option<&Vault>, seen: &crate::vault_seen::VaultSeen) -> Re
         .filter_map(crate::askpass::profile_secret)
         .map(|(profile, slot)| KeptSecret { profile, slot })
         .collect();
-    kept.sort_by(|a, b| {
-        (&a.profile, a.slot.jump()).cmp(&(&b.profile, b.slot.jump()))
-    });
+    kept.sort_by(|a, b| (&a.profile, a.slot.jump()).cmp(&(&b.profile, b.slot.jump())));
     Response::Vault { status, kept }
 }
 
@@ -6817,9 +6819,7 @@ impl LoginPlan {
         if kept.is_empty() {
             return (None, None);
         }
-        let found = host
-            .login_hops(place, &kept, self.home.as_deref())
-            .await;
+        let found = host.login_hops(place, &kept, self.home.as_deref()).await;
         if found.hops.is_empty() {
             return (None, found.withheld);
         }

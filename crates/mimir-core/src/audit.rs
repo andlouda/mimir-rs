@@ -533,9 +533,7 @@ pub struct WayDetails {
 impl WayDetails {
     /// Whether every name has the form a profile gives it.
     fn fit(&self) -> bool {
-        std::iter::once(&self.host)
-            .chain(&self.jumps)
-            .all(hop_fits)
+        std::iter::once(&self.host).chain(&self.jumps).all(hop_fits)
     }
 }
 
@@ -645,12 +643,7 @@ impl AuditLog {
     /// Writes the entry of the user's yes to a way ([`WAY_CONFIRMED`]) and
     /// brings it to the disk. Fails, and writes nothing, if a part does not
     /// have its form.
-    pub fn record_way(
-        &self,
-        time: u64,
-        profile: &str,
-        way: &WayDetails,
-    ) -> Result<(), AuditError> {
+    pub fn record_way(&self, time: u64, profile: &str, way: &WayDetails) -> Result<(), AuditError> {
         let line = encode_way(time, profile, way).ok_or(AuditError)?;
         let mut state = self.state();
         self.append(&mut state, line.as_bytes())

@@ -568,7 +568,12 @@ fn way_text(way: &mimir_core::audit::WayDetails) -> String {
         KnownHostsCheck::NotChecked => t!("audit.way_known_hosts_not_checked"),
     };
     if way.jumps.is_empty() {
-        t!("audit.way", host = host, why = why, known_hosts = known_hosts)
+        t!(
+            "audit.way",
+            host = host,
+            why = why,
+            known_hosts = known_hosts
+        )
     } else {
         t!(
             "audit.way_jump",
@@ -699,7 +704,11 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                         t!("audit.allowed_by_review", rule = as_data(rule))
                     }
                     Some((set, Some(rule))) => {
-                        t!("audit.allowed_by_set", set = as_data(set), rule = as_data(rule))
+                        t!(
+                            "audit.allowed_by_set",
+                            set = as_data(set),
+                            rule = as_data(rule)
+                        )
                     }
                     Some((mimir_core::sets::REVIEW, None)) => t!("audit.about_review"),
                     Some((set, None)) => t!("audit.about_set", set = as_data(set)),

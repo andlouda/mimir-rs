@@ -335,10 +335,7 @@ fn the_debug_output_of_a_save_request_does_not_contain_the_secrets() {
     let request = SaveRequest {
         profile: lab(),
         secret: Some(SecretText::new(PASSPHRASE.to_owned())),
-        jump_secrets: vec![(
-            SecretSlot::Jump,
-            SecretText::new(JUMP_PASSWORD.to_owned()),
-        )],
+        jump_secrets: vec![(SecretSlot::Jump, SecretText::new(JUMP_PASSWORD.to_owned()))],
     };
     let event = SshPageEvent::SaveRequested(request.clone());
 

@@ -202,8 +202,7 @@ impl SshPage {
     /// The input that shows this field now; `None` for one of a hop that is
     /// not open, and for one that is not on the page.
     pub(super) fn input_showing(&self, field: SshField) -> Option<Input> {
-        Input::of(field)
-            .filter(|input| self.shows(*input) && self.field_of(*input) == Some(field))
+        Input::of(field).filter(|input| self.shows(*input) && self.field_of(*input) == Some(field))
     }
 
     /// Writes the fields down in the draft before they show another hop.
@@ -550,9 +549,10 @@ impl SshPage {
             .as_ref()
             .filter(|_| !open)
             .map(|editor| {
-                let own = editor.problems.iter().filter(|problem| {
-                    problem.field.hop().is_some_and(|(of, _)| of == number)
-                });
+                let own = editor
+                    .problems
+                    .iter()
+                    .filter(|problem| problem.field.hop().is_some_and(|(of, _)| of == number));
                 own.map(|problem| problem_text(*problem)).collect()
             })
             .unwrap_or_default();

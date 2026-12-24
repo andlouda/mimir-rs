@@ -2776,12 +2776,10 @@ impl Workspace {
                         if self.connection_tests.contains_key(&pane) {
                             self.login_tests.insert(pane);
                         }
-                        shown
-                            .view
-                            .update(cx, |view, cx| {
-                                view.ask_about_keys(offered, blocked, cx);
-                                view.keys_asked_at(hops, cx);
-                            });
+                        shown.view.update(cx, |view, cx| {
+                            view.ask_about_keys(offered, blocked, cx);
+                            view.keys_asked_at(hops, cx);
+                        });
                     }
                     // A profile without a seal that counts: where it leads,
                     // asked before anything connects.
