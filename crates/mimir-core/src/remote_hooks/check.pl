@@ -70,12 +70,24 @@ sub th_ {
     return $s;
 }
 sub ws_ { return grep { length } split /[\s;|&<>()`]+/, $_[0]; }
+my $SV = q{BbcDEeFIiJLlmOoPpQRSWw};
 sub si_ {
-    my $seen = 0;
+    my ($n, $v) = (0, 0);
     for my $x (@_) {
-        return 1 if $seen and $x =~ /\A-[0-9A-Za-z]*i/;
-        my @p = split m{[=/]}, $x, -1;
-        $seen = 1 if $S{$p[-1] // q{}};
+        if ($n and $v) { $v = 0; }
+        elsif ($n and $x =~ /\A-[^-]/) {
+            my @y = split //, substr($x, 1);
+            for my $j (0 .. $#y) {
+                return 1 if $y[$j] eq q{i};
+                if (index($SV, $y[$j]) >= 0) { $v = ($j == $#y) ? 1 : 0; last; }
+            }
+        }
+        elsif ($n and $x =~ /\A-/) { }
+        elsif ($n == 1) { $n = 2; }
+        else {
+            my @p = split m{[=/]}, $x, -1;
+            $n = $S{$p[-1] // q{}} ? 1 : 0;
+        }
     }
     return 0;
 }

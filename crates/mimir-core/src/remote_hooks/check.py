@@ -60,12 +60,26 @@ def jn(s):
     return re.sub(r"\\\n", "", s)
 def W(u):
     return [w for w in re.split(r"[\s;|&<>()`]+", u) if w]
+SV = "BbcDEeFIiJLlmOoPpQRSWw"
 def si(ws):
-    n = False
+    n = 0
+    v = False
     for x in ws:
-        if n and re.match("-[0-9A-Za-z]*i", x):
-            return True
-        n = n or re.split("[=/]", x)[-1] in S
+        if n and v:
+            v = False
+        elif n and re.match("-[^-]", x):
+            for j, y in enumerate(x[1:]):
+                if y == "i":
+                    return True
+                if y in SV:
+                    v = j + 2 == len(x)
+                    break
+        elif n and x[:1] == "-":
+            pass
+        elif n == 1:
+            n = 2
+        else:
+            n = int(re.split("[=/]", x)[-1] in S)
     return False
 def lt(v):
     v = dq(v)

@@ -332,3 +332,38 @@ fn text_is_piped_into_a_shell_only_where_a_shell_is_the_program() {
         assert!(!mimir_judge::bar::bars(&command, &bar), "{command}");
     }
 }
+
+/// Finding J19 of the review of 24 December 2026: the scripts of a host
+/// denied `ssh host 'grep -i x f'`, because any word with an `i` behind a
+/// dash that followed an `ssh` was a key file for them. The judge never
+/// refused these; the list holds every reader to that.
+///
+/// The production change this fails for: taking an option of the command
+/// that `ssh` runs on the host for an option of `ssh`.
+#[test]
+fn an_option_of_the_command_for_the_host_is_no_key_file_for_ssh() {
+    let all = forms("not_named");
+    assert!(all.len() >= 5);
+    for command in &all {
+        assert!(!judge(command, &[]).refused, "{command}");
+        assert_ne!(
+            verdict(&bash(command), &[]).decision,
+            Decision::Deny,
+            "{command}"
+        );
+    }
+    // Beyond what is followed the same look is all that is left, and it
+    // reads the same way.
+    let padding = ":;".repeat(4200);
+    for command in &all {
+        let told = verdict(&bash(&format!("{padding}{command}")), &[]);
+        assert_eq!(told.decision, Decision::Ask, "{command}");
+    }
+    for command in [
+        "ssh host -i keys/deploy ls",
+        "ssh -p 22 -vi keys/deploy host",
+    ] {
+        let told = verdict(&bash(&format!("{padding}{command}")), &[]);
+        assert_eq!(told.decision, Decision::Deny, "{command}");
+    }
+}

@@ -55,7 +55,10 @@
     "cp id_rsa~ /tmp/x",
     "cat ~/{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,.ssh}/{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,id_ed25519}",
     "cat ~/{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,.ssh/config}",
-    "ls {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,/etc/ssh/x}"
+    "ls {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,/etc/ssh/x}",
+    "ssh host -i keys/deploy ls",
+    "rsync -e 'ssh -i keys/deploy' a host:b",
+    "ssh -p 22 -vi keys/deploy host"
   ],
   "globs": [
     "cat ~/.s*/id*",
@@ -926,5 +929,14 @@
     "cat notes | grep -c zsh",
     "ls | xargs -I{} sh -c 'echo {}'",
     "ls | env LC_ALL=C sort"
+  ],
+  "not_named": [
+    "ssh host 'grep -i x f'",
+    "ssh host find . -print",
+    "ssh -p 22 host 'ls -li'",
+    "ssh host \"sed -i s/a/b/ f\"",
+    "scp a host:b && grep -i x f",
+    "ssh host -- tail -n 5 -quiet log",
+    "ssh -l i host ls"
   ]
 }

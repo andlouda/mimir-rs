@@ -681,3 +681,35 @@ fn the_scripts_bar_a_pipe_into_a_shell_only_where_a_shell_is_the_program() {
         }
     }
 }
+
+/// Finding J19 of the review of 24 December 2026: for the scripts, any
+/// word with an `i` behind a dash that followed an `ssh` was a key file,
+/// so `ssh host 'grep -i x f'` and `ssh host find . -print` were denied.
+///
+/// The production change this fails for: a script that takes an option
+/// of the command `ssh` runs on the host for an option of `ssh`, or that
+/// no longer denies a key file handed to `ssh` in front of the host or
+/// behind it.
+#[test]
+fn the_scripts_take_no_option_of_the_command_for_the_host_for_a_key_file() {
+    let place = tempfile::tempdir().unwrap();
+    let gone = place.path().join("gone.sock");
+    let everyday = forms("not_named");
+    assert!(everyday.len() >= 5);
+    for (kind, command, said) in each_told(&everyday, HostAgents::Autonomous, Some(&gone)) {
+        assert_eq!(said, None, "{kind:?} {command}");
+    }
+    let keys: Vec<String> = [
+        "ssh host -i keys/deploy ls",
+        "ssh -p 22 -vi keys/deploy host",
+        "rsync -e 'ssh -i keys/deploy' a host:b",
+        "GIT_SSH_COMMAND='ssh -i keys/deploy' git pull",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    for (kind, command, said) in each_told(&keys, HostAgents::Autonomous, Some(&gone)) {
+        let (decision, _) = said.unwrap_or_else(|| panic!("{kind:?} said nothing: {command}"));
+        assert_eq!(decision, "deny", "{kind:?} {command}");
+    }
+}

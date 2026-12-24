@@ -1619,22 +1619,60 @@ fn wraps_a_shell(words: &[String], wrapper: usize, name: &str, runs: &[bool]) ->
 /// key file by `-i`, read from the words alone, in their order, without
 /// following wrappers: the look that is left for a command too long to be
 /// followed ([`judge`]). The scripts of the checking hook on a host look
-/// the same way (`si`).
+/// the same way, at any length (`si`).
+///
+/// Only the options of that `ssh` itself count: those in front of the
+/// host, and those behind it up to the first word that is none, where the
+/// command for the host begins. Before, any later word with an `i` behind
+/// a dash counted, and the scripts denied `ssh host 'grep -i x f'` and
+/// `ssh host find . -print` (finding J19 of the review of 24 December
+/// 2026).
 fn hands_ssh_a_key(segments: &[Segment]) -> bool {
-    let mut reaches = false;
+    // Where the reading stands: not behind an `ssh`, among its options in
+    // front of the host, or behind the host.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum At {
+        Elsewhere,
+        Options,
+        BehindHost,
+    }
+    let mut place = At::Elsewhere;
+    // The next word is the value of an option.
+    let mut value = false;
     for word in segments.iter().flat_map(|segment| &segment.words) {
-        if reaches
-            && is_short_cluster(word)
-            && word[1..].contains('i')
-            && word[1..].bytes().all(|byte| byte.is_ascii_alphanumeric())
-        {
-            return true;
+        if place != At::Elsewhere {
+            if std::mem::take(&mut value) {
+                continue;
+            }
+            if is_short_cluster(word) {
+                for (at, option) in word[1..].char_indices() {
+                    if option == 'i' {
+                        return true;
+                    }
+                    if SSH_VALUE_OPTIONS.contains(option) {
+                        value = word[1 + at + option.len_utf8()..].is_empty();
+                        break;
+                    }
+                }
+                continue;
+            }
+            if word.starts_with('-') {
+                continue;
+            }
+            if place == At::Options {
+                place = At::BehindHost;
+                continue;
+            }
         }
         let name = word.rsplit(['=', '/']).next().unwrap_or(word);
-        reaches |= matches!(
+        place = if matches!(
             name,
             "ssh" | "slogin" | "scp" | "sftp" | "sshfs" | "autossh" | "mosh"
-        );
+        ) {
+            At::Options
+        } else {
+            At::Elsewhere
+        };
     }
     false
 }

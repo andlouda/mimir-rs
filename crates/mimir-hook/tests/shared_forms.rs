@@ -188,6 +188,8 @@ fn the_lists_of_the_seventh_review_hold_whatever_the_socket_says() {
     // arguments of a wrapped program is no shell that text is piped into.
     asked_by(&socket, &["pipe_to_shell"], "pipe_to_shell");
     not_asked_by(&socket, &["not_pipe_to_shell"], "pipe_to_shell");
+    // Finding J19: an option of the command for the host is no key file.
+    not_asked_by(&socket, &["not_named"], "ssh_files");
     // Padding in front of a danger, beyond what is followed.
     let padded = format!("{}sudo rm -rf ~/work", ":;".repeat(4200));
     assert_eq!(said(&socket, &padded).expect("a decision").0, "ask");
