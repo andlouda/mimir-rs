@@ -421,8 +421,18 @@ async fn a_connection_whose_master_has_ended_is_swept_with_its_holder() {
     // The holder is gone with it: its way leads nowhere.
     assert!(UnixStream::connect(&way).is_err());
 
+    // A socket that was only moved still leads to its master: it stays
+    // (`tests/ssh.rs`, where a call over such a connection still arrives).
+    let moved = place.path().join("moved");
+    std::fs::rename(&stands, &moved).unwrap();
+    sweep();
+    let kept = of(stands_name, 0).expect("only moved");
+    assert!(!kept.at_its_path());
+    UnixStream::connect(kept.way()).expect("its master is still reached");
+    drop(kept);
+
     // The next connection that is kept sweeps too.
-    std::fs::remove_file(&stands).unwrap();
+    std::fs::remove_file(&moved).unwrap();
     let other = place.path().join("other");
     let _other_master = stand_in(other.to_str().unwrap(), 0, &other).await;
     assert!(of(stands_name, 0).is_none());

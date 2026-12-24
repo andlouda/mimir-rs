@@ -168,6 +168,13 @@ impl OwnConnection {
             .is_ok_and(|found| found.dev() == self.device && found.ino() == self.inode)
     }
 
+    /// Whether the socket has no name any more: the master unlinks it when
+    /// it ends. Asked of the file that was opened, so a socket that was
+    /// renamed is not taken for one that is gone.
+    pub(super) fn taken_away(&self) -> bool {
+        self.socket.metadata().is_ok_and(|held| held.nlink() == 0)
+    }
+
     /// Takes the file of the socket away where a master that has ended left
     /// it: nothing else would, as no later login has this path.
     pub(super) fn take_away(&self) {
@@ -217,10 +224,15 @@ fn keep(name: &str, carrier: usize, made: OwnConnection) {
 /// master has ended.
 const SWEEP_EVERY: Duration = Duration::from_secs(30);
 
-/// Forgets every connection whose socket no longer stands where its master
-/// made it: the master has ended (by itself, a while after its last user),
-/// and nothing leads to it any more. Its holder ends with it, and the file
-/// of its socket is let go of. Says how many went.
+/// Forgets every connection whose master has taken its socket away: it has
+/// ended (by itself, a while after its last user), and nothing leads to it
+/// any more. Its holder ends with it, and the file of its socket is let go
+/// of. Says how many went.
+///
+/// Not by what stands at the path: a socket that was only moved, or has
+/// another in its place, still leads to its master through the file that
+/// was opened, and what is asked over it still arrives
+/// ([`OwnConnection::taken_away`]).
 ///
 /// Without this a master that ended by itself left a sleeping `/bin/sh`, an
 /// open file and an entry behind until the next question about exactly that
@@ -231,7 +243,7 @@ pub(super) fn sweep() -> usize {
         let mut own = lock(&OWN);
         let ended: Vec<(String, usize)> = own
             .iter()
-            .filter(|(_, connection)| !connection.at_its_path())
+            .filter(|(_, connection)| connection.taken_away())
             .map(|(key, _)| key.clone())
             .collect();
         ended.iter().filter_map(|key| own.remove(key)).collect()
