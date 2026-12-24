@@ -44,6 +44,8 @@ Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
 - **Drei Sekunden** für einen Eintrag ins Protokoll. Ein anderes Mimir hält die Sperre nur für eine Zeile; auf einer langsamen Karte dauert das Schreiben selbst länger, und es zählt mit, wenn mehrere Threads anstehen.
 - **Ein verpasstes Ende wird gesagt, nicht geheilt:** Der Vermerk `end-missed` sagt beim nächsten Start einmal, dass etwas fehlen kann. Dass ein weggenommenes Recht dabei nicht zurückkommt, leistet erst der Schritt über die weggenommenen Rechte.
 
+**R26, Fristen am Ende:** je Schritt eine statt einer für drei, dadurch im schlimmsten Fall rund 19 statt 17 Sekunden. **Geänderter Test:** `ending.rs`, `what_does_not_come_to_an_end_is_left_at_the_deadline` ist in `a_step_that_does_not_come_to_an_end_takes_nothing_from_the_next` aufgegangen; er verlangt das Alte und dazu, dass der nächste Schritt noch kommt.
+
 ## Sechste Prüfung (Q1 bis Q15): Entscheidungen beim Bau (ab 23. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.

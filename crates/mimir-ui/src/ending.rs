@@ -8,14 +8,18 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-/// How long everything after the window may take: the clients and the test
-/// interface are told, then the core ends within its own deadlines (about
-/// eleven seconds at most).
-pub const DEADLINE: Duration = Duration::from_secs(14);
+/// How long the clients of AI access get to hear that Mimir ends.
+pub const CLIENTS_DEADLINE: Duration = Duration::from_secs(2);
+/// The same for the test interface.
+pub const TEST_DEADLINE: Duration = Duration::from_secs(1);
+/// How long the core gets after that: it ends within its own deadlines
+/// (about eleven seconds at most).
+pub const CORE_DEADLINE: Duration = Duration::from_secs(12);
 /// How long the last changes about the access of clients get to be written,
 /// before anything else ends.
 pub const CHANGES_DEADLINE: Duration = Duration::from_secs(2);
@@ -91,10 +95,21 @@ pub fn was_missed(file: &Path) -> bool {
     std::fs::remove_file(file).is_ok()
 }
 
-/// Runs what is left to do at the end, for at most `deadline`. `false` if
-/// it was not done by then.
-pub async fn in_time(deadline: Duration, work: impl Future<Output = ()>) -> bool {
-    tokio::time::timeout(deadline, work).await.is_ok()
+/// Something that is left to do at the end.
+pub type Step = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// Does what is left to do at the end, one after the other, each for at
+/// most its own time: one that hangs takes nothing from those after it, and
+/// the core is always asked to stop (finding R26 of the seventh review).
+/// Each is a task of its own, so that one that blocks its thread is left
+/// behind as well. `false` if one was not done in its time.
+pub async fn each_in_time(steps: Vec<(Duration, Step)>) -> bool {
+    let mut all = true;
+    for (deadline, step) in steps {
+        let done = tokio::time::timeout(deadline, tokio::spawn(step)).await;
+        all &= matches!(done, Ok(Ok(())));
+    }
+    all
 }
 
 #[cfg(test)]
@@ -177,14 +192,34 @@ mod tests {
         assert!(!was_missed(&file));
     }
 
+    /// Fails if the steps share one time, or if one that is over its time
+    /// ends the way for those after it.
     #[test]
-    fn what_does_not_come_to_an_end_is_left_at_the_deadline() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+    fn a_step_that_does_not_come_to_an_end_takes_nothing_from_the_next() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
             .enable_all()
             .build()
             .unwrap();
-        let short = Duration::from_millis(50);
-        assert!(!runtime.block_on(in_time(short, std::future::pending())));
-        assert!(runtime.block_on(in_time(Duration::from_secs(20), async {})));
+        let (short, long) = (Duration::from_millis(50), Duration::from_secs(20));
+        let (done, reached) = std::sync::mpsc::channel();
+        let says = move |what: &'static str| -> Step {
+            let done = done.clone();
+            Box::pin(async move {
+                let _ = done.send(what);
+            })
+        };
+        let hangs: Step = Box::pin(std::future::pending());
+        let blocks: Step = Box::pin(async { std::thread::sleep(Duration::from_millis(400)) });
+        let steps = vec![
+            (long, says("clients")),
+            (short, hangs),
+            (short, blocks),
+            (long, says("core")),
+        ];
+        assert!(!runtime.block_on(each_in_time(steps)));
+        assert_eq!(reached.try_iter().collect::<Vec<_>>(), ["clients", "core"]);
+
+        assert!(runtime.block_on(each_in_time(vec![(long, says("alone"))])));
     }
 }

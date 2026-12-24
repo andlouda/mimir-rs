@@ -688,20 +688,22 @@ fn main() -> ExitCode {
     // What the user changed last about the access of clients is written.
     let written = gate_work_at_the_end.done_within(ending::CHANGES_DEADLINE);
 
-    // No client is left connected and no socket is
-    // left behind; then end the programs in the panes before leaving.
-    // All of it has a deadline: a host that does not answer does not keep
-    // the program here. What has not ended by then ends with the process;
-    // sessions in tmux go on either way.
-    let ended = runtime.block_on(ending::in_time(ending::DEADLINE, async {
-        if let Some(access) = &access_at_the_end {
-            access.close().await;
-        }
-        if let Some(control) = control {
-            control.close().await;
-        }
-        core.stop().await;
-    }));
+    // No client is left connected and no socket is left behind; then the
+    // programs in the panes end. Each has a deadline of its own: a host that
+    // does not answer does not keep the program here, and clients that do
+    // not go never keep the core from ending. What has not ended by then
+    // ends with the process; sessions in tmux go on either way.
+    let mut steps: Vec<(Duration, ending::Step)> = Vec::new();
+    if let Some(access) = access_at_the_end {
+        let close = async move { access.close().await };
+        steps.push((ending::CLIENTS_DEADLINE, Box::pin(close)));
+    }
+    if let Some(control) = control {
+        let close = async move { control.close().await };
+        steps.push((ending::TEST_DEADLINE, Box::pin(close)));
+    }
+    steps.push((ending::CORE_DEADLINE, Box::pin(core.stop())));
+    let ended = runtime.block_on(ending::each_in_time(steps));
     // Dropped, the runtime would wait for every thread that reads or
     // writes a file, without end.
     runtime.shutdown_timeout(ending::THREADS_DEADLINE);
