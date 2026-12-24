@@ -1,10 +1,12 @@
-import _signal; _signal.alarm(3); import errno, json, os, re, signal, socket, sys
+import _signal; _signal.alarm(3); import errno, json, os, pwd, re, signal, socket, sys
 R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s).", "bar": "Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.", "may": "Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user.", "hook": "Mimir blocks this call: it can change the settings or the program of the checking hook (rule %s). Do not look for another way to do it; tell the user."}
 A = sys.argv[1:2] == ["autonomous"]
 H = (sys.argv[3:4] or [""])[0]
 B = [x.split(":") for x in H[4:].split(",")] if H[:4] == "bar=" else None
 c = None
+ch = None
 J = None
+HM = []
 o = "undecided"
 O = "mimir-rs"
 K = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
@@ -46,6 +48,14 @@ T = "(?=" + X + r"|[*?\[-]|\Z)"
 LT = re.compile(r"(?:\A|" + X + r")(?:\.ssh" + Y + r"|id_(?:rsa|dsa|ecdsa|ed25519)(?=" + X + r"|[.*?\[_-]|\Z)|ssh-(?:keygen|add|agent|keyscan|copy-id)" + Y + r"|ssh_host_[A-Za-z0-9_.-]{0,64}_key(?=" + X + r"|\.|\Z)|\." + O + T + "|" + O + r"-(?:[A-Za-z0-9_-]{0,64}-)?record" + Y + r")|(?:\A|[" + V + r"])(?:share|state|\.?config|\.?cache|XDG_(?:DATA|STATE|CONFIG)_HOME|XDG_RUNTIME_DIR|[0-9]{1,32})\}?/" + O + T + r"|etc/ssh" + Y + r"|(?i:identityfile|certificatefile|\.p(?:em|pk)" + Y + ")")
 def dq(s):
     return re.sub(r"[\x27\x22\\]", "", s)
+def pk(x):
+    return type(x) is str and x[:1] == "/" and len(x.encode("utf-8", "replace")) <= 4096 and not re.search(r"[\x00-\x1f\x7f-\x9f]", x)
+def th(s):
+    for h in HM:
+        h = h.rstrip("/")
+        if len(h) > 1:
+            s = re.sub(r"(\A|[^\w.\-/])" + re.escape(h) + r"(?=[^\w.\-]|\Z)", lambda m: m.group(1) + "~", s)
+    return s
 def jn(s):
     return re.sub(r"\\\n", "", s)
 def W(u):
@@ -353,8 +363,6 @@ def dr(s):
                     B.append((d, False))
     for u in re.split(r"[;|&<>()`\n\r]+", s.replace("$(pwd)", "$PWD").replace("`pwd`", "$PWD")):
         w = u.split()
-        if rc(w, [b for b, k in B]):
-            g = mg(g, "own_directory")
         c = o = False
         for x in w:
             for q in (x, x.split("=")[-1]):
@@ -379,6 +387,8 @@ def dr(s):
                 en(x[2:])
             elif "=" in x and x.split("=")[0] in DO:
                 en(x.split("=", 1)[1])
+        if rc(w, [b for b, k in B]):
+            g = mg(g, "own_directory")
         if c:
             en("~")
     return g or ("undecided" if v else None)
@@ -386,19 +396,19 @@ def fr(t):
     g = None
     if J is not None:
         for k in ("file_path", "notebook_path", "path"):
-            if k in c:
-                g = mg(g, jb(J, c[k]))
-    v = c.get("path")
+            if k in ch:
+                g = mg(g, jb(J, ch[k]))
+    v = ch.get("path")
     r = J if v is None else J + "/" + v if J is not None and v[:1] not in ("/", "~") else v
     if r is None:
         return g
-    if t == "Glob" and "pattern" in c:
-        g = mg(g, jb(r, c["pattern"]))
+    if t == "Glob" and "pattern" in ch:
+        g = mg(g, jb(r, ch["pattern"]))
     if t == "Grep":
         if ui(r):
             g = mg(g, "own_directory")
-        if "glob" in c:
-            g = mg(g, jb(r, c["glob"]))
+        if "glob" in ch:
+            g = mg(g, jb(r, ch["glob"]))
     return g
 RD = ("cat", "head", "tail", "less", "more", "bat", "nl", "wc", "grep", "egrep", "fgrep", "rg", "ag", "ls", "stat", "file", "diff", "cmp", "jq", "sha256sum", "md5sum", "readlink", "realpath", "test", "[", "cd", "pushd", "du", "tree", "strings")
 def im(n, x):
@@ -526,6 +536,7 @@ def vd(v, h=False):
         return "undecided"
     del GL[:]
     F = fm(v)
+    F |= {th(y) for y in F}
     g = "undecided" if GL else None
     for s in F:
         if h and hf(s):
@@ -671,24 +682,45 @@ t in F or none()
 i = e.get("tool_input")
 type(i) is dict or say("ask", "check_failed")
 c = {k: i[k] for k in F[t] if type(i.get(k)) is str}
-J = e.get("cwd")
-J = J if type(J) is str and J[:1] == "/" and len(J.encode("utf-8", "replace")) <= 4096 and not re.search(r"[\x00-\x1f\x7f-\x9f]", J) else None
+try:
+    h = pwd.getpwuid(os.getuid()).pw_dir
+    HM = [x for x in dict.fromkeys((h, os.path.realpath(h))) if pk(x) and len(x) > 1]
+except (KeyError, OSError, ValueError):
+    HM = []
+ch = {k: th(v) for k, v in c.items()}
+Jw = e.get("cwd")
+Jw = Jw if pk(Jw) else None
+J = None if Jw is None else th(Jw)
 o = "deny" if any(lt(v) or lt(jn(v)) for v in c.values()) else "undecided"
 if o == "undecided":
     o = off(t)
 p or (fail if hs() else away)("mimir_unreachable")
+M = os.environ.get("MIMIR_PANE_MARK", "")
+def ak(l):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2.5)
+    x = s.connect_ex(p)
+    x == 0 or (away if x in (errno.ENOENT, errno.ECONNREFUSED) else fail)("mimir_unreachable")
+    s.sendall(l)
+    s.shutdown(socket.SHUT_WR)
+    return s.makefile("rb").readline(64)
 k = {"tool_name": t, "tool_input": c}
-if J is not None:
-    k["cwd"] = J
-l = (json.dumps({"v": 1, "mark": os.environ.get("MIMIR_PANE_MARK", ""), "check": k}) + "\n").encode()
+l = (json.dumps({"v": 1, "mark": M, "check": k}) + "\n").encode()
 len(l) <= 65537 or fail("too_long")
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(2.5)
-x = s.connect_ex(p)
-x == 0 or (away if x in (errno.ENOENT, errno.ECONNREFUSED) else fail)("mimir_unreachable")
-s.sendall(l)
-s.shutdown(socket.SHUT_WR)
-a = s.makefile("rb").readline(64)
+n = dict(k)
+if Jw is not None:
+    n["cwd"] = Jw
+if HM:
+    n["home"] = HM
+a = None
+if len(n) > 2:
+    z = (json.dumps({"v": 2, "mark": M, "check": n}) + "\n").encode()
+    if len(z) <= 65537:
+        a = ak(z)
+        if a in (b"ask unreadable\n", b"ask newer\n"):
+            a = None
+if a is None:
+    a = ak(l)
 o == "deny" and say("deny", "ssh_files")
 o == "bar" and say("deny", "bar")
 a or fail("mimir_unreadable")

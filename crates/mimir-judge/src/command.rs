@@ -340,6 +340,9 @@ pub fn judge_in(command: &str, own: &[Vec<String>], directory: Option<&str>) -> 
 /// 2026), and the home is known for what it is wherever it lies (finding
 /// J4).
 pub fn judge_at(command: &str, own: &[Vec<String>], place: &Place) -> Judgment {
+    // The command as it reads with the home of its user written as `~`,
+    // where the hook knows a home that no spelling tells.
+    let at_home = place::at_home(command, place.homes);
     let mut found = Found::default();
     let strict = lex(command);
     let flat = flatten(command);
@@ -348,6 +351,9 @@ pub fn judge_at(command: &str, own: &[Vec<String>], place: &Place) -> Judgment {
         judge_segment(segment, own, 0, &mut found);
     }
     found.take(how_named(command));
+    if at_home != command {
+        found.take(how_named(&at_home));
+    }
     if names_watched_variables(command) {
         found.dangers.push(Danger::Pattern(Pattern::MimirVariables));
     }
@@ -2148,6 +2154,12 @@ fn written_named(word: &str) -> Named {
 /// ([`Pattern::HookFiles`]): a file tool that writes there is asked about.
 pub fn names_hook_file(path: &str) -> bool {
     hook_files::names_hook_file(path)
+}
+
+/// A path, a command or a working directory with each of these homes
+/// written as `~` ([`Place::homes`]): the form every rule knows a home by.
+pub fn at_home(text: &str, homes: &[&str]) -> String {
+    place::at_home(text, homes)
 }
 
 /// Whether a working directory lies in an SSH directory or in one of

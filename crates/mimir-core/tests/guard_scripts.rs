@@ -30,6 +30,27 @@ const NO_DIRECTORY: &str = "/nonexistent/mimir-test/.mimir-rs";
 /// How long a run may take before the test gives it up.
 const BOUND: Duration = Duration::from_secs(10);
 
+/// Takes the homes of the user out of a line the hook sent, after a look
+/// at their form: which they are depends on the account that runs the
+/// test (finding J4 of the review of 24 December 2026). A line that says
+/// where its call runs is one of version 2.
+fn without_homes(sent: &mut Value) {
+    let home = sent["check"]
+        .as_object_mut()
+        .and_then(|check| check.remove("home"));
+    if let Some(home) = home {
+        let homes = home.as_array().expect("a list of homes");
+        assert!((1..=2).contains(&homes.len()), "{home}");
+        for one in homes {
+            assert!(
+                one.as_str().is_some_and(|path| path.starts_with('/')),
+                "{home}"
+            );
+        }
+        assert_eq!(sent["v"], 2);
+    }
+}
+
 /// The checkers this machine has, by kind and path.
 fn checkers() -> Vec<HookSender> {
     let mut found = Vec::new();
@@ -474,17 +495,126 @@ fn the_scripts_send_the_working_directory_beside_the_input_of_the_tool() {
             let output = run_hook(&checker, HostAgents::Personal, Some(&socket), &input);
             assert_eq!(told(&output), None, "{:?}", checker.kind);
             let line = seen.recv_timeout(BOUND).expect("a line for Mimir");
-            let sent: Value = serde_json::from_slice(&line).unwrap();
+            let mut sent: Value = serde_json::from_slice(&line).unwrap();
+            // With the home of the user the line says where the call runs,
+            // and is then one of version 2.
+            let placed = sent["check"].get("home").is_some() || sent_directory.is_some();
+            without_homes(&mut sent);
             let mut check = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
             if let Some(directory) = sent_directory {
                 check["cwd"] = json!(directory);
             }
             assert_eq!(
                 sent,
-                json!({"v": 1, "mark": MARK, "check": check}),
+                json!({"v": if placed { 2 } else { 1 }, "mark": MARK, "check": check}),
                 "{:?}",
                 checker.kind
             );
         }
+    }
+}
+
+/// Finding J8 of the review of 24 December 2026, for the scripts: two
+/// devices with different versions of Mimir use one host account, and the
+/// newer one wrote the scripts. The older device answered `unreadable` to
+/// every line that says where the call runs, so every checked call on that
+/// host asked.
+///
+/// The production change this fails for: a script that takes `unreadable`
+/// or `newer` for the verdict on its line of version 2 instead of saying
+/// the call once more as version 1, or that says it more than once more.
+#[test]
+fn the_scripts_say_a_call_once_more_in_the_form_a_core_of_before_reads() {
+    for checker in checkers() {
+        let refusals: [&'static [u8]; 2] = [b"ask unreadable\n", b"ask newer\n"];
+        for refusal in refusals {
+            let place = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(place.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let socket = place.path().join("hook.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let (sender, seen) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let mut line = Vec::new();
+                    let _ = BufReader::new(&stream).read_until(b'\n', &mut line);
+                    let sent: Value = serde_json::from_slice(&line).unwrap_or(Value::Null);
+                    let as_before = sent["v"] == 1
+                        && sent["check"].as_object().is_some_and(|check| {
+                            check
+                                .keys()
+                                .all(|key| key == "tool_name" || key == "tool_input")
+                        });
+                    let _ = sender.send(sent);
+                    let mut stream = stream;
+                    let _ = stream.write_all(if as_before { &b"none\n"[..] } else { refusal });
+                }
+            });
+            let input = event("Bash", &json!({"command": "ls"}));
+            let output = run_hook(&checker, HostAgents::Personal, Some(&socket), &input);
+            assert_eq!(told(&output), None, "{:?}", checker.kind);
+            let first = seen.recv_timeout(BOUND).expect("the line of today");
+            let second = seen.recv_timeout(BOUND).expect("the line of before");
+            assert_eq!(first["v"], 2, "{:?}", checker.kind);
+            assert_eq!(first["check"]["cwd"], "/home/dev/project");
+            assert_eq!(
+                second,
+                json!({
+                    "v": 1,
+                    "mark": MARK,
+                    "check": {"tool_name": "Bash", "tool_input": {"command": "ls"}},
+                }),
+                "{:?}",
+                checker.kind
+            );
+            assert!(seen.recv_timeout(Duration::from_millis(300)).is_err());
+        }
+    }
+}
+
+/// Finding J4, for the scripts: the home of the user comes from the
+/// account database of the host and goes to the core beside the working
+/// directory, and a call from a directory of the user's data in that home
+/// is judged as one.
+///
+/// The production change this fails for: a script that does not look the
+/// home up, does not send it, or does not read the working directory from
+/// it. (Where the account that runs the test has its home in `/home` or
+/// is root, the last part passes by the spelling alone; the judge is held
+/// to homes elsewhere in `mimir-judge/tests/place.rs`.)
+#[test]
+fn the_scripts_know_the_home_of_their_user_and_send_it() {
+    for checker in checkers() {
+        let (_place, socket, seen) = answering(b"none\n");
+        let input = event("Bash", &json!({"command": "ls"}));
+        let output = run_hook(&checker, HostAgents::Personal, Some(&socket), &input);
+        assert_eq!(told(&output), None, "{:?}", checker.kind);
+        let line = seen.recv_timeout(BOUND).expect("a line for Mimir");
+        let sent: Value = serde_json::from_slice(&line).unwrap();
+        let homes = sent["check"]["home"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{:?} sent no home: {sent}", checker.kind))
+            .clone();
+        assert!((1..=2).contains(&homes.len()), "{sent}");
+        let home = homes[0].as_str().expect("a path");
+        assert!(home.starts_with('/') && home.len() > 1, "{home}");
+        // The core reads the line as a check, with these homes.
+        match mimir_core::guard::read_check_line(line.strip_suffix(b"\n").unwrap()) {
+            mimir_core::guard::CheckLine::Check { call, .. } => {
+                assert_eq!(call.homes().len(), homes.len());
+            }
+            other => panic!("{:?}: {other:?}", checker.kind),
+        }
+        // From a directory of the user's data in that home, with Mimir
+        // away: a program that walks a tree is asked about.
+        let place = tempfile::tempdir().unwrap();
+        let gone = place.path().join("gone.sock");
+        let input = event_in(
+            &format!("{home}/.config"),
+            "Bash",
+            &json!({"command": "rg host"}),
+        );
+        let output = run_hook(&checker, HostAgents::Autonomous, Some(&gone), &input);
+        let (decision, _) = told(&output).expect("a decision");
+        assert_eq!(decision, "ask", "{:?}", checker.kind);
     }
 }

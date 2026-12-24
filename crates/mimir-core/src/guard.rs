@@ -21,9 +21,16 @@
 //! {"v":1,"mark":"<mark of the pane>","check":{"tool_name":"Bash","tool_input":{"command":"…"}}}
 //! ```
 //!
-//! with only the fields that are judged ([`Call`]), and beside
-//! `tool_input`, where the hook knows it, the directory the call runs in
-//! (`"cwd":"/home/dev/project"`). It is read strictly
+//! with only the fields that are judged ([`Call`]). Where the hook knows
+//! where the call runs, the line is one of version 2 and says so beside
+//! `tool_input`: the directory (`"cwd":"/home/dev/project"`) and the home
+//! of the user as the account database of that machine has it
+//! (`"home":["/home/dev"]`, two paths where it resolves to another one).
+//! A line of a version above 2 is answered with `ask newer`, and a hook
+//! that gets `unreadable` or `newer` for a line of version 2 sends the call
+//! once more as version 1 (finding J8 of the review of 24 December 2026:
+//! a new hook beside an older Mimir asked about every call). It is read
+//! strictly
 //! ([`read_check_line`]): anything that is not exactly such a line is
 //! asked about. The answer is one line of fixed words ([`Verdict`]):
 //! `deny <rule>`, `ask <rule>` or `none`.
@@ -43,7 +50,8 @@ use crate::pane_mark::PaneMark;
 
 pub use mimir_judge::call::{
     hook_output, is_directory, judged_fields, reason, verdict, verdict_only_bar, Call, Decision,
-    Verdict, DIRECTORY, MAX_CHECK_LINE, MAX_INPUT, RULES, TOOLS,
+    Verdict, DIRECTORY, HOME, MAX_CHECK_LINE, MAX_HOMES, MAX_INPUT, NEWER, PLACED_VERSION, RULES,
+    TOOLS,
 };
 
 /// The matcher of the group of the checking hook: letters and `|` only,
@@ -254,12 +262,16 @@ pub enum CheckLine {
 }
 
 /// Reads a line (without its line break) as a check. Strict: the version
-/// 1, at most a mark besides, the tool one of [`TOOLS`], its input an
-/// object of only its judged fields, each a string without a NUL, Bash with
-/// its command, and at most the working directory of the call besides
-/// (`cwd`, an absolute path; finding R3 of the seventh review). Anything
-/// else that names `check` is [`Verdict::ask`] with `unreadable`; a line
-/// longer than [`MAX_CHECK_LINE`] with `too_long`.
+/// 1 or [`PLACED_VERSION`], at most a mark besides, the tool one of
+/// [`TOOLS`], its input an object of only its judged fields, each a string
+/// without a NUL, Bash with its command, and at most where the call runs
+/// besides: its working directory (`cwd`, an absolute path; finding R3 of
+/// the seventh review) and the homes of its user (`home`, a list of one or
+/// two absolute paths; finding J4 of the review of 24 December 2026).
+/// Anything else that names `check` is [`Verdict::ask`] with `unreadable`;
+/// a version above the ones read here with [`NEWER`], so that a newer hook
+/// can say it again in an older form; a line longer than
+/// [`MAX_CHECK_LINE`] with `too_long`.
 pub fn read_check_line(line: &[u8]) -> CheckLine {
     let unreadable = CheckLine::Unreadable(Verdict::ask("unreadable"));
     let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(line) else {
@@ -275,8 +287,12 @@ pub fn read_check_line(line: &[u8]) -> CheckLine {
     if line.len() > MAX_CHECK_LINE {
         return CheckLine::Unreadable(Verdict::ask("too_long"));
     }
-    if fields.remove("v").and_then(|v| v.as_u64()) != Some(1) {
-        return unreadable;
+    match fields.remove("v").and_then(|v| v.as_u64()) {
+        Some(1 | PLACED_VERSION) => {}
+        Some(version) if version > PLACED_VERSION => {
+            return CheckLine::Unreadable(Verdict::ask(NEWER));
+        }
+        _ => return unreadable,
     }
     let mark = match fields.remove("mark") {
         Some(Value::String(mark)) => PaneMark::parse(&mark),
@@ -306,6 +322,21 @@ pub fn read_check_line(line: &[u8]) -> CheckLine {
         Some(_) => return unreadable,
         None => None,
     };
+    // The homes of the user the call runs as, where the hook knows them.
+    let homes: Vec<String> = match check.remove(HOME) {
+        Some(Value::Array(homes)) if (1..=MAX_HOMES).contains(&homes.len()) => {
+            let mut taken = Vec::new();
+            for home in homes {
+                match home {
+                    Value::String(home) if is_directory(&home) => taken.push(home),
+                    _ => return unreadable,
+                }
+            }
+            taken
+        }
+        Some(_) => return unreadable,
+        None => Vec::new(),
+    };
     if !check.is_empty() {
         return unreadable;
     }
@@ -334,7 +365,8 @@ pub fn read_check_line(line: &[u8]) -> CheckLine {
             tool,
             fields: taken,
         }
-        .in_directory(directory.as_deref()),
+        .in_directory(directory.as_deref())
+        .at_homes(homes.iter().map(String::as_str)),
     }
 }
 

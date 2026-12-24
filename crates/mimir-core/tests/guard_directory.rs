@@ -53,3 +53,56 @@ fn the_core_reads_the_working_directory_of_a_check_and_judges_from_there() {
         }
     }
 }
+
+/// Findings J4 and J8 of the review of 24 December 2026: the line says
+/// where the call runs in version 2, with the homes of its user, and a
+/// version the core does not read yet gets a word of its own.
+///
+/// The production change this fails for: `read_check_line` refusing
+/// version 2 or `home` (every call of a hook of today would be asked
+/// about), dropping the homes (a working directory in a home that no
+/// spelling tells would say nothing again), taking a home that is no
+/// absolute path, or answering a newer version with `unreadable` (a newer
+/// hook could not tell a core of before from a line that is broken).
+#[test]
+fn the_core_reads_the_homes_of_a_check_and_names_a_version_it_does_not_read() {
+    let line = r#"{"v":2,"check":{"tool_name":"Bash","tool_input":{"command":"rg host"},"cwd":"/var/home/dev/.config","home":["/var/home/dev"]}}"#;
+    let call = checked(line);
+    assert_eq!(call.homes(), ["/var/home/dev"]);
+    assert_eq!(call.directory(), Some("/var/home/dev/.config"));
+    assert_eq!(verdict(&call, &[]), Verdict::ask("own_directory"));
+    // The same without the home names no directory of the user's data.
+    let line = r#"{"v":2,"check":{"tool_name":"Bash","tool_input":{"command":"rg host"},"cwd":"/var/home/dev/.config"}}"#;
+    assert_eq!(verdict(&checked(line), &[]), Verdict::NONE);
+    // Two homes, where the one of the database resolves to another path.
+    let line = r#"{"v":2,"check":{"tool_name":"Bash","tool_input":{"command":"ls"},"home":["/home/dev","/var/home/dev"]}}"#;
+    assert_eq!(checked(line).homes(), ["/home/dev", "/var/home/dev"]);
+    // A line of version 2 that says nothing more than one of version 1.
+    let line = r#"{"v":2,"check":{"tool_name":"Bash","tool_input":{"command":"ls"}}}"#;
+    assert_eq!(verdict(&checked(line), &[]), Verdict::NONE);
+
+    for line in [
+        r#"{"v":2,"check":{"tool_name":"Bash","tool_input":{"command":"ls"},"home":"/home/dev"}}"#,
+        r#"{"v":2,"check":{"tool_name":"Bash","tool_input":{"command":"ls"},"home":[]}}"#,
+        r#"{"v":2,"check":{"tool_name":"Bash","tool_input":{"command":"ls"},"home":["/a","/b","/c"]}}"#,
+        r#"{"v":2,"check":{"tool_name":"Bash","tool_input":{"command":"ls"},"home":["relative"]}}"#,
+        r#"{"v":2,"check":{"tool_name":"Bash","tool_input":{"command":"ls"},"home":[7]}}"#,
+        r#"{"v":2,"check":{"tool_name":"Bash","tool_input":{"command":"ls","home":["/a"]}}}"#,
+    ] {
+        match read_check_line(line.as_bytes()) {
+            CheckLine::Unreadable(verdict) => {
+                assert_eq!(verdict, Verdict::ask("unreadable"), "{line}");
+            }
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+    for line in [
+        r#"{"v":3,"check":{"tool_name":"Bash","tool_input":{"command":"ls"}}}"#,
+        r#"{"v":9,"check":{"tool_name":"Bash","tool_input":{"command":"ls"},"where":{"x":1}}}"#,
+    ] {
+        match read_check_line(line.as_bytes()) {
+            CheckLine::Unreadable(verdict) => assert_eq!(verdict, Verdict::ask("newer"), "{line}"),
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+}

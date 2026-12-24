@@ -143,7 +143,13 @@ fn run(runtime: Option<&Path>) -> Verdict {
     };
     // Where the call runs: a relative path in it is read from there
     // (finding R3 of the seventh review).
-    let call = call.in_directory(event.get(call::DIRECTORY).and_then(Value::as_str));
+    // And the home of this user, as the account database has it: no
+    // spelling tells a home that lies elsewhere (finding J4 of the review
+    // of 24 December 2026).
+    let homes = super::home::homes();
+    let call = call
+        .in_directory(event.get(call::DIRECTORY).and_then(Value::as_str))
+        .at_homes(homes.iter().map(String::as_str));
     // First what one pass finds, at any length: the judge reads a call in
     // many forms, and a call can be made to keep it busy.
     if spells_what_is_refused(&call) {
@@ -156,10 +162,15 @@ fn run(runtime: Option<&Path>) -> Verdict {
         .ok()
         .filter(|mark| super::is_mark(mark))
         .unwrap_or_default();
-    let line = call.check_line(Some(&mark));
-    if line.len() > MAX_CHECK_LINE + 1 {
+    // For a core that reads no line that says where the call runs: the
+    // same call without that (finding J8 of the review of 24 December
+    // 2026).
+    let plain = call.plain_check_line(Some(&mark));
+    if plain.len() > MAX_CHECK_LINE + 1 {
         return Verdict::ask("too_long");
     }
+    let placed = Some(call.check_line(Some(&mark)))
+        .filter(|line| call.is_placed() && line.len() <= MAX_CHECK_LINE + 1);
     let started = Instant::now();
     let named = std::env::var_os(super::SOCKET_VARIABLE).map(PathBuf::from);
     let (sockets, more) = sockets_to_ask(named.as_deref(), runtime);
@@ -167,16 +178,27 @@ fn run(runtime: Option<&Path>) -> Verdict {
     // answers holds up none of the others.
     let (said, answers) = mpsc::channel::<Verdict>();
     for (socket, is_named) in sockets {
-        let (said, line) = (said.clone(), line.clone());
+        let (said, plain, placed) = (said.clone(), plain.clone(), placed.clone());
         let asked = std::thread::Builder::new().spawn(move || {
-            let verdict = match reach(&socket) {
-                Some(stream) => verdict_from(stream, &line, started),
+            let ask = |line: &[u8]| match reach(&socket) {
+                Some(stream) => Some(verdict_from(stream, line, started)),
                 // The socket of the pane must be there; another one where
                 // nothing listens is a run that ended.
-                None if is_named => Verdict::ask("mimir_unreachable"),
-                None => return,
+                None if is_named => Some(Verdict::ask("mimir_unreachable")),
+                None => None,
             };
-            let _ = said.send(verdict);
+            // First with where the call runs. A core that does not read
+            // that says so, and is asked once more without.
+            let verdict = match placed.as_deref() {
+                None => ask(&plain),
+                Some(line) => match ask(line) {
+                    Some(told) if is_not_read(&told) => ask(&plain),
+                    told => told,
+                },
+            };
+            if let Some(verdict) = verdict {
+                let _ = said.send(verdict);
+            }
         });
         if asked.is_err() {
             let _ = said.send(Verdict::ask("check_failed"));
@@ -193,6 +215,13 @@ fn run(runtime: Option<&Path>) -> Verdict {
         strictest = strictest.or_stricter(verdict);
     }
     strictest
+}
+
+/// Whether an answer says that the core did not read the line for its
+/// form: `unreadable` from one that knows version 1 only, `newer` from one
+/// that knows of versions above its own.
+fn is_not_read(told: &Verdict) -> bool {
+    told.decision == call::Decision::Ask && matches!(told.rule, "unreadable" | call::NEWER)
 }
 
 /// Whether a call spells what is refused, by one pass over its fields: a

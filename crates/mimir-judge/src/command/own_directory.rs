@@ -400,9 +400,6 @@ fn judge_reading<'a>(
 ) {
     let mut bases = Bases::of(directory);
     for (words, targets) in commands {
-        if recurses_into_user_directory(words, &bases) {
-            found.dangers.push(Danger::Pattern(Pattern::OwnDirectory));
-        }
         for word in words.iter().chain(targets) {
             for candidate in with_value(word) {
                 let Some(relative) = place::relative_of(candidate) else {
@@ -425,6 +422,11 @@ fn judge_reading<'a>(
                 }
             }
             bases.read(word);
+        }
+        // Behind its words: a directory the command names for itself
+        // (`git -C x grep -r …`) is one it runs in.
+        if recurses_into_user_directory(words, &bases) {
+            found.dangers.push(Danger::Pattern(Pattern::OwnDirectory));
         }
         bases.end_of_command();
     }

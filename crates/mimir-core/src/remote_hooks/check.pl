@@ -5,7 +5,9 @@ my $A = (($ARGV[0] // q{}) eq q{autonomous});
 my $H = $ARGV[2] // q{};
 my $B = $H =~ s/\Abar=// ? [map { [split /:/, $_, -1] } split /,/, $H, -1] : undef;
 my $c;
+my $ch;
 my $J;
+my @HM;
 my $o = q{undecided};
 my $O = q{mimir-rs};
 my @K = qw(id_rsa id_dsa id_ecdsa id_ed25519);
@@ -50,6 +52,23 @@ my $LT = join q{},
 $LT = qr/$LT/;
 sub dq_ { my ($s) = @_; $s =~ s/[\x27\x22\\]//g; return $s; }
 sub jn_ { my ($s) = @_; $s =~ s/\\\n//g; return $s; }
+sub pk_ {
+    my ($x) = @_;
+    return 0 unless defined $x and not ref $x and $x =~ m{\A/} and not $x =~ /[\x00-\x1f\x7f-\x9f]/;
+    my $z = $x;
+    utf8::encode($z);
+    return length($z) <= 4096 ? 1 : 0;
+}
+sub th_ {
+    my ($s) = @_;
+    for my $h (@HM) {
+        my $q = $h;
+        $q =~ s{/+\z}{};
+        next unless length($q) > 1;
+        $s =~ s{(\A|[^\w.\-/])\Q$q\E(?=[^\w.\-]|\z)}{$1 . q{~}}ge;
+    }
+    return $s;
+}
 sub ws_ { return grep { length } split /[\s;|&<>()`]+/, $_[0]; }
 sub si_ {
     my $seen = 0;
@@ -479,7 +498,6 @@ sub dr_ {
     };
     for my $u (split /[;|&<>()`\n\r]+/, $s) {
         my @w = split q{ }, $u;
-        $g = mg_($g, q{own_directory}) if rc_(\@w, [map { $_->[0] } @B]);
         my ($c, $o) = (0, 0);
         for my $x (@w) {
             my @p = split /=/, $x, -1;
@@ -504,6 +522,7 @@ sub dr_ {
             elsif ($x =~ /\A-C(.+)\z/s) { $en->($1); }
             elsif ($x =~ /\A([^=]*)=(.*)\z/s and $DO{$1}) { $en->($2); }
         }
+        $g = mg_($g, q{own_directory}) if rc_(\@w, [map { $_->[0] } @B]);
         $en->(q{~}) if $c;
     }
     return $g if defined $g;
@@ -513,15 +532,15 @@ sub fr_ {
     my ($t) = @_;
     my $g;
     if (defined $J) {
-        for my $k (qw(file_path notebook_path path)) { $g = mg_($g, scalar jb_($J, $c->{$k})) if exists $c->{$k}; }
+        for my $k (qw(file_path notebook_path path)) { $g = mg_($g, scalar jb_($J, $ch->{$k})) if exists $ch->{$k}; }
     }
-    my $v = $c->{path};
+    my $v = $ch->{path};
     my $r = (not defined $v) ? $J : (defined $J and $v =~ m{\A(?:[^/~]|\z)}) ? $J . q{/} . $v : $v;
     return $g unless defined $r;
-    $g = mg_($g, scalar jb_($r, $c->{pattern})) if $t eq q{Glob} and exists $c->{pattern};
+    $g = mg_($g, scalar jb_($r, $ch->{pattern})) if $t eq q{Glob} and exists $ch->{pattern};
     if ($t eq q{Grep}) {
         $g = mg_($g, q{own_directory}) if ui_($r);
-        $g = mg_($g, scalar jb_($r, $c->{glob})) if exists $c->{glob};
+        $g = mg_($g, scalar jb_($r, $ch->{glob})) if exists $ch->{glob};
     }
     return $g;
 }
@@ -654,7 +673,12 @@ sub vd_ {
     my ($v, $h) = @_;
     return q{undecided} if length($v) > 16384;
     $GL = 0;
-    my @f = fm_($v);
+    my @f;
+    for my $y (fm_($v)) {
+        push @f, $y;
+        my $z = th_($y);
+        push @f, $z if $z ne $y;
+    }
     my $g = $GL ? q{undecided} : q{};
     for my $s (@f) {
         $g ||= q{hook_files} if $h and hf_($s);
@@ -836,31 +860,55 @@ eval {
         $c{$k} = $v if defined $v and not ref $v;
     }
     $c = \%c;
-    my $y = $e->{cwd};
-    if (defined $y and not ref $y and $y =~ m{\A/} and not $y =~ /[\x00-\x1f\x7f-\x9f]/) {
-        my $z = $y;
-        utf8::encode($z);
-        $J = $y if length($z) <= 4096;
+    my $h = (getpwuid($<))[7];
+    if (defined $h) {
+        my $r = eval { require Cwd; Cwd::realpath($h) };
+        for my $x ($h, $r) {
+            next unless defined $x;
+            my $y = $x;
+            utf8::decode($y);
+            push @HM, $y if pk_($y) and length($y) > 1 and not grep { $_ eq $y } @HM;
+        }
     }
+    $ch = { map { $_ => th_($c{$_}) } keys %c };
+    my $jw = $e->{cwd};
+    $jw = undef unless pk_($jw);
+    $J = th_($jw) if defined $jw;
     for my $v (values %c) { $o = q{deny} if lt_($v) or lt_(jn_($v)); }
     $o = off_($t) unless $o eq q{deny};
     unless (length $p) {
         fail_(q{mimir_unreachable}) if hs_();
         away_(q{mimir_unreachable});
     }
+    my $ak = sub {
+        my $s = IO::Socket::UNIX->new(Peer => $p, Timeout => 2);
+        unless ($s) {
+            my $r = 0 + $^E;
+            away_(q{mimir_unreachable}) if $r == ENOENT or $r == ECONNREFUSED;
+            fail_(q{mimir_unreachable});
+        }
+        print {$s} $_[0];
+        shutdown($s, 1);
+        my $x = <$s>;
+        close $s;
+        return $x;
+    };
+    my $m = $ENV{MIMIR_PANE_MARK} // q{};
     my %k = (tool_name => $t, tool_input => \%c);
-    $k{cwd} = $J if defined $J;
-    my $l = JSON::PP->new->ascii->canonical->encode({v => 1, mark => $ENV{MIMIR_PANE_MARK} // q{}, check => \%k}) . qq{\n};
+    my $l = JSON::PP->new->ascii->canonical->encode({v => 1, mark => $m, check => \%k}) . qq{\n};
     fail_(q{too_long}) if length($l) > 65537;
-    my $s = IO::Socket::UNIX->new(Peer => $p, Timeout => 2);
-    unless ($s) {
-        my $r = 0 + $^E;
-        away_(q{mimir_unreachable}) if $r == ENOENT or $r == ECONNREFUSED;
-        fail_(q{mimir_unreachable});
+    my %n = %k;
+    $n{cwd} = $jw if defined $jw;
+    $n{home} = [@HM] if @HM;
+    my ($x, $w);
+    if (keys(%n) > 2) {
+        my $z = JSON::PP->new->ascii->canonical->encode({v => 2, mark => $m, check => \%n}) . qq{\n};
+        if (length($z) <= 65537) {
+            $x = $ak->($z);
+            $w = 1 unless defined $x and ($x eq qq{ask unreadable\n} or $x eq qq{ask newer\n});
+        }
     }
-    print {$s} $l;
-    shutdown($s, 1);
-    my $x = <$s>;
+    $x = $ak->($l) unless $w;
     say_(q{deny}, q{ssh_files}) if ($o // q{}) eq q{deny};
     say_(q{deny}, q{bar}) if ($o // q{}) eq q{bar};
     fail_(q{mimir_unreadable}) unless defined $x and length $x;

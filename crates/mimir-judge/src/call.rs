@@ -7,7 +7,7 @@ use std::fmt;
 use serde_json::{json, Map, Value};
 
 use crate::bar;
-use crate::command::{self, Reached};
+use crate::command::{self, Place, Reached};
 use crate::limits::Limit;
 
 /// The tools the hook checks, as Claude Code names them, in the order of
@@ -32,13 +32,29 @@ pub const MAX_CHECK_LINE: usize = Limit::Length.bound();
 pub const DIRECTORY: &str = "cwd";
 /// The most bytes of a working directory that are taken.
 pub const MAX_DIRECTORY: usize = 4096;
+/// The name of the home of the user a call runs as among its fields
+/// ([`Call::at_homes`]), and of its place in a line: a list of at most
+/// [`MAX_HOMES`] absolute paths (finding J4 of the review of 24 December
+/// 2026).
+pub const HOME: &str = "home";
+/// The most homes a call names: the one the account database has, and
+/// what it resolves to where that is another path.
+pub const MAX_HOMES: usize = 2;
+/// The version of a line that may carry where the call runs ([`DIRECTORY`],
+/// [`HOME`]). A core that reads only version 1 answers `unreadable` to it,
+/// and the hook then sends the call once more as version 1, without
+/// ([`Call::plain_check_line`]; finding J8).
+pub const PLACED_VERSION: u64 = 2;
+/// The rule a core answers with to a line of a version above the ones it
+/// reads: the hook sends the call again in an older form.
+pub const NEWER: &str = "newer";
 /// The most bytes of the input of Claude Code a hook reads; a larger event
 /// is asked about.
 pub const MAX_INPUT: usize = 8 << 20;
 /// Every word a verdict may name as its rule. The first stand for the
 /// classes of [`command::judge`]; the others say why a call could not be
 /// judged.
-pub const RULES: [&str; 32] = [
+pub const RULES: [&str; 33] = [
     // Refused: SSH files.
     "ssh_files",
     // The dangers.
@@ -70,6 +86,8 @@ pub const RULES: [&str; 32] = [
     "own",
     // Why a call was not judged, in the core and in the hook.
     "unreadable",
+    // A line of a version the core does not read yet ([`NEWER`]).
+    "newer",
     "too_long",
     "rate",
     "late",
@@ -225,8 +243,9 @@ pub fn judged_fields(tool: &str) -> Option<&'static [&'static str]> {
 }
 
 /// A tool call as it is judged: the tool and its judged fields, and behind
-/// them the working directory it runs in, where the event named one
-/// ([`Call::in_directory`]). Its [`fmt::Debug`] shows no text.
+/// them where it runs, as far as the hook knows: the working directory the
+/// event named ([`Call::in_directory`]) and the home of its user
+/// ([`Call::at_homes`]). Its [`fmt::Debug`] shows no text.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct Call {
     /// One of [`TOOLS`].
@@ -294,27 +313,82 @@ impl Call {
         self.field(DIRECTORY)
     }
 
-    /// The fields of the tool itself: every field but the working
-    /// directory.
+    /// The call as one of the user with these homes: the directory the
+    /// account database names, and what it resolves to. The hook knows
+    /// them as a fact; a home is not known by how its path is spelled
+    /// (finding J4 of the review of 24 December 2026: `/var/home/dev`,
+    /// `/srv/agent`). What is no absolute path of plain characters is left
+    /// out, and so is all beyond [`MAX_HOMES`].
+    pub fn at_homes<'a>(mut self, homes: impl IntoIterator<Item = &'a str>) -> Self {
+        self.fields.retain(|(name, _)| *name != HOME);
+        let mut taken: Vec<&str> = Vec::new();
+        for home in homes {
+            if taken.len() < MAX_HOMES && is_directory(home) && !taken.contains(&home) {
+                taken.push(home);
+            }
+        }
+        self.fields
+            .extend(taken.into_iter().map(|home| (HOME, home.to_owned())));
+        self
+    }
+
+    /// The homes of the user the call runs as, as far as they are known.
+    pub fn homes(&self) -> Vec<&str> {
+        self.fields
+            .iter()
+            .filter(|(name, _)| *name == HOME)
+            .map(|(_, home)| home.as_str())
+            .collect()
+    }
+
+    /// The fields of the tool itself: every field but where the call runs.
     pub fn judged(&self) -> impl Iterator<Item = (&'static str, &str)> + '_ {
         self.fields
             .iter()
-            .filter(|(name, _)| *name != DIRECTORY)
+            .filter(|(name, _)| *name != DIRECTORY && *name != HOME)
             .map(|(name, value)| (*name, value.as_str()))
     }
 
-    /// The line the hook sends for this call, with its line break. The
-    /// working directory stands beside the input of the tool, not in it.
+    /// Whether the call says where it runs: its line is then one of
+    /// [`PLACED_VERSION`].
+    pub fn is_placed(&self) -> bool {
+        self.fields
+            .iter()
+            .any(|(name, _)| *name == DIRECTORY || *name == HOME)
+    }
+
+    /// The line the hook sends for this call, with its line break. Where
+    /// the call runs stands beside the input of the tool, not in it, and
+    /// makes the line one of [`PLACED_VERSION`].
     pub fn check_line(&self, mark: Option<&str>) -> Vec<u8> {
+        self.line(mark, true)
+    }
+
+    /// The line for a core that reads version 1 only: the tool and its
+    /// judged fields, nothing of where the call runs. The hook's own
+    /// verdict has used that already.
+    pub fn plain_check_line(&self, mark: Option<&str>) -> Vec<u8> {
+        self.line(mark, false)
+    }
+
+    fn line(&self, mark: Option<&str>, placed: bool) -> Vec<u8> {
         let mut input = Map::new();
         for (name, value) in self.judged() {
             input.insert(name.to_owned(), Value::String(value.to_owned()));
         }
         let mut check = json!({"tool_name": self.tool, "tool_input": input});
-        if let (Some(directory), Some(object)) = (self.directory(), check.as_object_mut()) {
-            object.insert(DIRECTORY.to_owned(), Value::String(directory.to_owned()));
+        let placed = placed && self.is_placed();
+        if let (true, Some(object)) = (placed, check.as_object_mut()) {
+            if let Some(directory) = self.directory() {
+                object.insert(DIRECTORY.to_owned(), Value::String(directory.to_owned()));
+            }
+            let homes = self.homes();
+            if !homes.is_empty() {
+                object.insert(HOME.to_owned(), json!(homes));
+            }
         }
-        let mut line = json!({"v": 1, "check": check});
+        let version = if placed { PLACED_VERSION } else { 1 };
+        let mut line = json!({"v": version, "check": check});
         if let (Some(mark), Some(object)) = (mark, line.as_object_mut()) {
             object.insert("mark".to_owned(), Value::String(mark.to_owned()));
         }
@@ -348,19 +422,29 @@ fn stricter(one: Reached, other: Reached) -> Reached {
 /// which searches a whole tree, is asked about where that directory is one
 /// of the user's data itself (finding R3 of the seventh review: `path` and
 /// `pattern` named Mimir's directory in two fields, and each was read
-/// alone).
-fn reached_from_directory(call: &Call) -> Reached {
-    let directory = call.directory();
+/// alone). `fields` are the judged fields and `directory` the working
+/// directory, each with the home of the user written as `~`.
+fn reached_from_directory(
+    tool: &str,
+    fields: &[(&str, String)],
+    directory: Option<&str>,
+) -> Reached {
+    let field = |wanted: &str| {
+        fields
+            .iter()
+            .find(|(name, _)| *name == wanted)
+            .map(|(_, value)| value.as_str())
+    };
     let mut reached = Reached::Nothing;
     if let Some(directory) = directory {
-        for (name, value) in call.judged() {
-            if matches!(name, "file_path" | "notebook_path" | "path") {
+        for (name, value) in fields {
+            if matches!(*name, "file_path" | "notebook_path" | "path") {
                 reached = stricter(reached, command::path_from(directory, value));
             }
         }
     }
     // Where a searching tool looks.
-    let root = match (call.field("path"), directory) {
+    let root = match (field("path"), directory) {
         (Some(path), Some(directory)) if !path.starts_with(['/', '~']) => {
             Some(format!("{directory}/{path}"))
         }
@@ -371,9 +455,9 @@ fn reached_from_directory(call: &Call) -> Reached {
     let Some(root) = root else {
         return reached;
     };
-    match call.tool {
+    match tool {
         "Glob" => {
-            if let Some(pattern) = call.field("pattern") {
+            if let Some(pattern) = field("pattern") {
                 reached = stricter(reached, command::path_from(&root, pattern));
             }
         }
@@ -381,7 +465,7 @@ fn reached_from_directory(call: &Call) -> Reached {
             if command::is_user_directory_itself(&root) {
                 reached = stricter(reached, Reached::Asks(command::Pattern::OwnDirectory));
             }
-            if let Some(glob) = call.field("glob") {
+            if let Some(glob) = field("glob") {
                 reached = stricter(reached, command::path_from(&root, glob));
             }
         }
@@ -393,7 +477,17 @@ fn reached_from_directory(call: &Call) -> Reached {
 /// The verdict on a call, by the rules of the core. `own` are the user's
 /// own dangerous patterns.
 pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
-    let directory = call.directory();
+    let homes = call.homes();
+    let place = Place {
+        directory: call.directory(),
+        homes: &homes,
+    };
+    // The home is known for what it is wherever it lies: written as `~`,
+    // every rule reads it (finding J4 of the review of 24 December 2026).
+    let at_home = call
+        .directory()
+        .map(|directory| command::at_home(directory, &homes));
+    let directory = at_home.as_deref();
     // From inside an SSH directory or one of Mimir's every call names what
     // is in it, with a relative word or with none.
     if directory.is_some_and(command::directory_is_protected) {
@@ -412,7 +506,7 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
                 Verdict::ask("too_long")
             };
         }
-        let judgment = command::judge_in(command, own, directory);
+        let judgment = command::judge_at(command, own, &place);
         if judgment.refused {
             return Verdict::deny("ssh_files");
         }
@@ -423,20 +517,23 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
     }
     // The file tools: a path, a pattern of paths or a glob that names SSH
     // files is denied; what the tool would read or write is not looked at.
-    let reached = reached_from_directory(call);
-    if reached == Reached::Refused
-        || call
-            .judged()
-            .any(|(_, value)| command::path_names_ssh_files(value))
-    {
+    // Each field as it stands, and with the home written as `~`.
+    let written: Vec<(&str, String)> = call
+        .judged()
+        .map(|(name, value)| (name, command::at_home(value, &homes)))
+        .collect();
+    let values = || {
+        call.judged()
+            .map(|(_, value)| value)
+            .chain(written.iter().map(|(_, value)| value.as_str()))
+    };
+    let reached = reached_from_directory(call.tool, &written, directory);
+    if reached == Reached::Refused || values().any(command::path_names_ssh_files) {
         return Verdict::deny("ssh_files");
     }
     // What can stand for one without naming it is asked about, as in a
     // command.
-    if let Some(pattern) = call
-        .judged()
-        .find_map(|(_, value)| command::path_question(value))
-    {
+    if let Some(pattern) = values().find_map(command::path_question) {
         return Verdict::ask(pattern.word());
     }
     if let Reached::Asks(pattern) = reached {
@@ -444,9 +541,7 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
     }
     // A tool that writes, onto a file the hook itself stands in.
     if matches!(call.tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
-        && call
-            .judged()
-            .any(|(_, value)| command::names_hook_file(value))
+        && values().any(command::names_hook_file)
     {
         return Verdict::ask(command::Pattern::HookFiles.word());
     }
@@ -489,7 +584,12 @@ pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> V
             return Verdict::deny("bar");
         }
         if command.len() <= MAX_CHECK_LINE {
-            let words: Vec<&str> = command::judge_in(command, &[], call.directory())
+            let homes = call.homes();
+            let place = Place {
+                directory: call.directory(),
+                homes: &homes,
+            };
+            let words: Vec<&str> = command::judge_at(command, &[], &place)
                 .dangers
                 .iter()
                 .map(command::Danger::word)

@@ -251,7 +251,7 @@ fn a_call_is_judged_from_the_directory_it_runs_in() {
     assert_eq!(
         line,
         serde_json::json!({
-            "v": 1,
+            "v": 2,
             "mark": "0123456789abcdef0123456789abcdef",
             "check": {
                 "tool_name": "Bash",
@@ -259,6 +259,13 @@ fn a_call_is_judged_from_the_directory_it_runs_in() {
                 "cwd": "/home/dev/project",
             },
         })
+    );
+    // A call that does not say where it runs is a line of version 1, as
+    // every core reads it.
+    let plain: serde_json::Value = serde_json::from_slice(&bash("ls").check_line(None)).unwrap();
+    assert_eq!(
+        plain,
+        serde_json::json!({"v": 1, "check": {"tool_name": "Bash", "tool_input": {"command": "ls"}}})
     );
     // On a host that decides nothing but its bar list, what can reach
     // Mimir's directories is denied where nobody is there to answer.
