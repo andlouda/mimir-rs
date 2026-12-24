@@ -58,33 +58,47 @@ pub struct Quiet {
     made: Vec<PathBuf>,
 }
 
+/// The path of the socket in one line of the kernel's list, if it has one
+/// in the file system: the eighth column, which may hold blanks itself.
+/// `None` for a socket without a name and for an abstract one (`@...`),
+/// whose name any user can choose, also with a blank and a path in it
+/// (finding SO-13 of the review of 25 December 2026: the path was taken
+/// from the first " /" of the line, so an abstract socket named
+/// `x /tmp/tmux-1000/mimir` counted as Mimir's).
+fn path_in(line: &str) -> Option<&Path> {
+    let mut rest = line;
+    for _ in 0..7 {
+        rest = rest.trim_start_matches(' ');
+        rest = &rest[rest.find(' ')?..];
+    }
+    let path = rest.strip_prefix(' ')?;
+    path.starts_with('/').then(|| Path::new(path))
+}
+
 /// Whether a list of sockets as the kernel writes it names one below this
 /// directory.
 pub(super) fn names_a_socket_below(list: &[u8], directory: &Path) -> bool {
     let list = String::from_utf8_lossy(list);
-    list.lines().any(|line| {
-        // The path is the last of its columns and may hold blanks itself.
-        line.split_once(" /")
-            .is_some_and(|(_, path)| Path::new("/").join(path).starts_with(directory))
-    })
+    list.lines()
+        .filter_map(path_in)
+        .any(|path| path.starts_with(directory))
 }
 
-/// Whether a list of sockets as the kernel writes it names exactly this
-/// one, by the path it was asked for or by the one its directory really
-/// has (tmux binds below the resolved directory).
-pub(super) fn names_this_socket(list: &[u8], socket: &Path) -> bool {
-    let real = socket
-        .parent()
-        .and_then(|directory| std::fs::canonicalize(directory).ok())
-        .zip(socket.file_name())
-        .map(|(directory, name)| directory.join(name));
+/// The socket of this tmux server in a list of sockets as the kernel
+/// writes it, if a server listens: `socket` is where tmux would put it in
+/// this environment, and any listed path that ends in the same
+/// `tmux-<uid>/<server>` is one as well. A Mimir started with another
+/// `TMUX_TMPDIR` than the shell that uninstalls has its server elsewhere,
+/// and tmux binds below the resolved directory; neither may be missed.
+pub(super) fn listed_tmux_socket(list: &[u8], socket: &Path) -> Option<PathBuf> {
+    let mut parts = socket.components().rev();
+    let (server, of_user) = (parts.next()?, parts.next()?);
+    let tail = Path::new(of_user.as_os_str()).join(server.as_os_str());
     let list = String::from_utf8_lossy(list);
-    list.lines().any(|line| {
-        line.split_once(" /").is_some_and(|(_, path)| {
-            let listed = Path::new("/").join(path);
-            listed == socket || real.as_deref() == Some(listed.as_path())
-        })
-    })
+    list.lines()
+        .filter_map(path_in)
+        .find(|path| path.ends_with(&tail))
+        .map(Path::to_owned)
 }
 
 impl Data {
@@ -162,8 +176,9 @@ impl Data {
         if names_a_socket_below(&list, &self.runtime) {
             return Err(Message::of(Code::StillRunning));
         }
-        if names_this_socket(&list, &self.tmux_socket) {
-            return Err(Message::about(Code::TmuxServerRuns, &self.tmux_socket));
+        if let Some(socket) = listed_tmux_socket(&list, &self.tmux_socket) {
+            // The one that listens: the line that ends it names this one.
+            return Err(Message::about(Code::TmuxServerRuns, &socket));
         }
         Ok(())
     }
