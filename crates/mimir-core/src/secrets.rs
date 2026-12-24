@@ -906,7 +906,16 @@ impl Head {
             FORMAT => self.index.is_some() && self.entries.as_deref().is_some_and(is_entries_name),
             _ => false,
         };
-        shape && !self.ways.is_empty() && self.ways.len() <= MAX_WAYS
+        // Mimir never writes more than one way of a master password. A
+        // head with more was written by somebody else, and each of them
+        // would cost an unlock the work of one Argon2id, up to the limits a
+        // head may ask for (finding V-L5 of the audit of 25 December 2026).
+        let passwords = self
+            .ways
+            .iter()
+            .filter(|way| way.kind() == WayKind::MasterPassword)
+            .count();
+        shape && !self.ways.is_empty() && self.ways.len() <= MAX_WAYS && passwords <= 1
     }
 
     /// The name of the directory of the entries.
@@ -2150,9 +2159,13 @@ impl Vault {
     }
 
     /// Writes the first head of a vault, never over one that is there.
+    ///
+    /// Whole or not at all (finding V-L3 of the audit of 25 December 2026):
+    /// a head that was begun and not finished would be a damaged vault
+    /// that can neither be opened nor set up again.
     fn write_new_head(&self, held: &VaultLock, head: &Head) -> Result<(), SecretError> {
         debug_assert!(held.is_for(&self.directory));
-        write_new(&self.head_file(), &as_text(head)?)
+        write_new_whole(&self.head_file(), &as_text(head)?)
     }
 
     /// The key of the open vault, together with the head that is on disk
@@ -3728,7 +3741,28 @@ impl Vault {
                 key_by_master(head, given, made)
             })?;
         }
+        // The last key from a master password comes before the first write
+        // (a miss writes nothing, [`Vault::after_deriving`]): the ways that
+        // stay, wrapping the new key.
+        let new_key = VaultKey::random()?;
+        let ways = wrapped_anew(&staying, proofs, &new_key, made)?;
         let entries = self.entries_named(head.entries_name())?;
+        // Deletions while the vault was locked are taken in first, by the
+        // one place that takes them in and tells of it (`settled`): a new
+        // key carries only what the index names, and a secret with a note
+        // beside it went without the entry in the log otherwise (finding
+        // V-L2 of the audit of 25 December 2026). The head is the one on
+        // disk with the index as it stands after that.
+        let settled;
+        let head = if head.format == FORMAT {
+            let index = self.settled(held, key, head, &entries)?;
+            let mut now = head.clone();
+            now.index = Some(seal_index(key, &now, &index)?);
+            settled = now;
+            &settled
+        } else {
+            head
+        };
         let (carried, next) = if head.format == FORMAT {
             if !self.findings_with(key, head)?.is_clean() {
                 return Err(SecretError::Inconsistent);
@@ -3752,9 +3786,6 @@ impl Vault {
         if carried.len() > MAX_LISTED {
             return Err(SecretError::TooLarge);
         }
-        let new_key = VaultKey::random()?;
-        // The last key from a master password comes before the first write.
-        let ways = wrapped_anew(&staying, proofs, &new_key, made)?;
         self.rewrite(held, head, &carried, next, &ways, new_key)
     }
 
@@ -5120,9 +5151,23 @@ pub(crate) fn random<const N: usize>() -> Result<[u8; N], SecretError> {
     Ok(bytes)
 }
 
-/// Fills `bytes` with random bytes from the system.
+/// Fills `bytes` with random bytes from the system: `getrandom(2)`, which
+/// needs no file (it cannot run out of descriptors, and nothing can stand
+/// in the place of a device) and waits until the system's source has been
+/// seeded once (finding V-L6 of the audit of 25 December 2026). The one
+/// place the vault, its seals and its markers take random bytes from.
 pub(crate) fn fill_random(bytes: &mut [u8]) -> Result<(), SecretError> {
-    File::open("/dev/urandom")?.read_exact(bytes)?;
+    use rustix::rand::{getrandom, GetRandomFlags};
+    let mut filled = 0;
+    while filled < bytes.len() {
+        match getrandom(&mut bytes[filled..], GetRandomFlags::empty()) {
+            // Nothing came and nothing failed: not a state to wait in.
+            Ok(0) => return Err(SecretError::Io("UnexpectedEof".to_owned())),
+            Ok(count) => filled += count,
+            Err(failure) if failure == rustix::io::Errno::INTR => {}
+            Err(failure) => return Err(io::Error::from(failure).into()),
+        }
+    }
     Ok(())
 }
 
@@ -5269,6 +5314,43 @@ fn write_new(file: &Path, text: &str) -> Result<(), SecretError> {
     Ok(())
 }
 
+/// Writes a file that must not be there yet, whole or not at all: beside
+/// its place first, then given its name with a hard link, which the system
+/// makes in one step and never over a file that is there (a rename would
+/// replace one). What was written beside it goes either way.
+///
+/// On a file system that makes no hard links the file is written in its
+/// place as before ([`write_new`]): a crash in that moment can leave a
+/// file that was begun.
+fn write_new_whole(file: &Path, text: &str) -> Result<(), SecretError> {
+    let beside = file.with_extension(format!("{}.new", hex(&random::<8>()?)));
+    let written = (|| {
+        let mut made = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&beside)?;
+        made.write_all(text.as_bytes())?;
+        made.sync_all()
+    })();
+    if let Err(error) = written {
+        let _ = fs::remove_file(&beside);
+        return Err(error.into());
+    }
+    let linked = fs::hard_link(&beside, file);
+    let _ = fs::remove_file(&beside);
+    match linked {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(SecretError::AlreadySetUp)
+        }
+        Err(error) => match hard_link_refusal(error) {
+            SecretError::NoHardLinks => write_new(file, text),
+            other => Err(other),
+        },
+    }
+}
+
 /// Writes a file whole or not at all: beside its place first, then over
 /// it.
 fn write_whole(file: &Path, text: &str) -> Result<(), SecretError> {
@@ -5400,3 +5482,7 @@ mod head_swap_tests;
 #[cfg(test)]
 #[path = "secrets/pin_bound_tests.rs"]
 mod pin_bound_tests;
+
+#[cfg(test)]
+#[path = "secrets/low_tests.rs"]
+mod low_tests;

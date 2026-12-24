@@ -228,7 +228,8 @@ impl VaultMarkers {
 /// A new id of a vault: 16 random bytes in hex.
 fn new_id() -> io::Result<String> {
     let mut bytes = [0u8; 16];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    // The one source of random bytes of the vault (`getrandom(2)`).
+    crate::secrets::fill_random(&mut bytes).map_err(|_| io::Error::other("no random bytes"))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 

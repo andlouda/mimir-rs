@@ -68,8 +68,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::File;
-use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
@@ -2216,9 +2214,8 @@ fn read_or_make(vault: &dyn SealVault) -> Option<(Opened, bool)> {
 /// 32 bytes from the system's random source; `None` if it gives none.
 fn random_key() -> Option<SealKey> {
     let mut bytes = Zeroizing::new([0u8; KEY_LENGTH]);
-    File::open("/dev/urandom")
-        .and_then(|mut source| source.read_exact(bytes.as_mut_slice()))
-        .ok()?;
+    // The one source of random bytes of the vault (`getrandom(2)`).
+    crate::secrets::fill_random(bytes.as_mut_slice()).ok()?;
     Some(SealKey(bytes))
 }
 
