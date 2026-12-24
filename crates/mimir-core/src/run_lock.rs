@@ -92,7 +92,7 @@ fn open(directory: &Path) -> io::Result<File> {
 
 /// Waits for the lock on this file, at most until `until`. `false` if
 /// somebody else still holds it then.
-fn lock_by(file: &File, until: Instant) -> io::Result<bool> {
+pub(crate) fn lock_by(file: &File, until: Instant) -> io::Result<bool> {
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(true),
