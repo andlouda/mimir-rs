@@ -1,0 +1,286 @@
+//! The earlier sessions of Claude Code on a host, and the line that
+//! resumes one (`docs/SPEC.md`, "Seite Sitzungen: frühere Sitzungen
+//! fortsetzen").
+//!
+//! Everything here asks the host through the one interface
+//! ([`crate::host::Host`]): the files one directory below
+//! `~/.claude/projects`, the end of a session file, whether a directory is
+//! there. Nothing is written on a host, and nothing here makes a
+//! connection.
+//!
+//! What a host and a session file say is data:
+//!
+//! - How much is asked for is bounded: one listing (the bounds of the host
+//!   interface), the ends of the newest [`MAX_SUMMARIES`] files, each at
+//!   most [`SUMMARY_END_BYTES`], all of them within [`SUMMARIES_PATIENCE`].
+//!   A directory tree of any size, or a host that answers slowly or never,
+//!   costs a bounded while and bounded memory; what was not read in time
+//!   is listed without what its file says.
+//! - A file is a session only by the narrow form of its name
+//!   ([`mimir_agents::session_id`]). The id becomes a word of a command
+//!   line, and that form has no character a shell reads as more.
+//! - The directory a session is resumed in is the one its file names, and
+//!   only if it fits the place of the file
+//!   ([`mimir_agents::resume_directory`]). It is typed as one quoted word
+//!   ([`crate::ssh::quoted`]).
+//! - Nothing out of a file is logged: the texts travel in
+//!   [`mimir_proto::Said`], which prints its length, and no failure here
+//!   names what a file holds.
+
+use std::cmp::Reverse;
+use std::time::Duration;
+
+use mimir_agents::{
+    resume_directory, session_file_name, session_id, summary, PROJECTS_DIRECTORY,
+};
+use mimir_proto::{PaneId, PastSession, Said, MAX_PAST_SESSIONS};
+use tokio::time::{timeout, timeout_at, Instant};
+
+use crate::agent::CLAUDE_DIRECTORY;
+use crate::host::{plain_name, FileBelow, HomePath, Host, HostError};
+use crate::ssh::quoted;
+
+/// How much of the end of a session file is read for its line in the list.
+/// Where it ran and what was typed last stand at the very end; over SSH
+/// every byte of it travels, for every session listed.
+pub(crate) const SUMMARY_END_BYTES: u64 = 256 << 10;
+/// Of how many sessions of one answer the end is read: the newest.
+pub(crate) const MAX_SUMMARIES: usize = 40;
+/// How long reading those ends may take in all. What is not read by then
+/// is listed without what its file says.
+pub(crate) const SUMMARIES_PATIENCE: Duration = Duration::from_secs(8);
+/// How long a host gets to list its sessions.
+pub(crate) const LISTING_PATIENCE: Duration = Duration::from_secs(30);
+/// How much of the end of a session file is read to find the directory it
+/// is resumed in, at the moment it is resumed: as much as the agent panel
+/// reads of a session.
+pub(crate) const RESUME_END_BYTES: u64 = crate::agent::SESSION_END_BYTES;
+/// How long a host gets to hand over that end, and to say whether the
+/// directory is there.
+pub(crate) const RESUME_PATIENCE: Duration = Duration::from_secs(20);
+
+/// The session a pane shows right now: the file its agent writes into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shown {
+    pub(crate) pane: PaneId,
+    /// The directory of the file below the projects, where the core knows
+    /// it; `None` where it knows the name of the file alone.
+    pub(crate) project: Option<String>,
+    /// The name of the file.
+    pub(crate) file: String,
+}
+
+/// What a host said of its earlier sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Listed {
+    /// Whether the host lets files be read. Without it there is no list.
+    pub(crate) readable: bool,
+    /// The sessions, the one changed last first, at most
+    /// [`MAX_PAST_SESSIONS`].
+    pub(crate) sessions: Vec<PastSession>,
+    /// How many older ones the listing of the host had beyond them.
+    pub(crate) more: u32,
+}
+
+/// Where Claude Code keeps the sessions of all working directories, below
+/// the home of the user.
+fn projects() -> Option<HomePath> {
+    HomePath::new([CLAUDE_DIRECTORY, PROJECTS_DIRECTORY])
+}
+
+/// The file of a session below the home of the user. `None` unless the
+/// project is a plain name and the id has the form of one.
+fn file_of(project: &str, session: &str) -> Option<HomePath> {
+    let name = session_file_name(session)?;
+    HomePath::new([CLAUDE_DIRECTORY, PROJECTS_DIRECTORY, project, name.as_str()])
+}
+
+/// The earlier sessions of Claude Code on a host, the one changed last
+/// first. `shown` are the sessions that panes on this host show right now.
+/// With `with_content` the ends of the newest files are read for where
+/// each session ran and what was typed last; without it nothing out of a
+/// file is in the answer (for a client of the control interface).
+///
+/// `Err` only where the host could not be asked at all: it is not
+/// connected, it did not answer in time, or its answer was a failure. A
+/// host that lets no files be read is an answer ([`Listed::readable`]).
+pub(crate) async fn list(
+    host: &dyn Host,
+    shown: &[Shown],
+    with_content: bool,
+) -> Result<Listed, HostError> {
+    // Asked, not assumed.
+    if !host.capabilities().await.read_files {
+        return Ok(Listed::default());
+    }
+    let Some(place) = projects() else {
+        return Ok(Listed::default());
+    };
+    let files = match timeout(LISTING_PATIENCE, host.list_files_one_below(&place)).await {
+        Ok(Ok(files)) => files,
+        Ok(Err(HostError::NotSupported(_))) => return Ok(Listed::default()),
+        Ok(Err(other)) => return Err(other),
+        Err(_) => {
+            return Err(HostError::Spawn(
+                "the host did not list its sessions in time".to_owned(),
+            ))
+        }
+    };
+    let (mut sessions, more) = newest(files, shown);
+    if with_content {
+        read_ends(host, &mut sessions).await;
+    }
+    Ok(Listed {
+        readable: true,
+        sessions,
+        more,
+    })
+}
+
+/// The sessions among the files of a listing, the one changed last first,
+/// at most [`MAX_PAST_SESSIONS`], and how many more there were. Sessions
+/// changed at the same time stand in the order of their projects and ids,
+/// so that the list stays the same from one look to the next.
+fn newest(files: Vec<FileBelow>, shown: &[Shown]) -> (Vec<PastSession>, u32) {
+    let mut sessions: Vec<PastSession> = files
+        .into_iter()
+        .filter_map(|found| {
+            let session = session_id(&found.file.name)?.to_owned();
+            // A host is not taken at its word: the name of the directory
+            // becomes part of a path that is asked for.
+            if !plain_name(&found.directory) {
+                return None;
+            }
+            let pane = shown
+                .iter()
+                .find(|one| {
+                    one.file == found.file.name
+                        && one
+                            .project
+                            .as_ref()
+                            .is_none_or(|project| *project == found.directory)
+                })
+                .map(|one| one.pane);
+            Some(PastSession {
+                project: found.directory,
+                session,
+                modified_ms: found.file.modified_ms,
+                size: found.file.size,
+                directory: None,
+                last_prompt: None,
+                pane,
+            })
+        })
+        .collect();
+    sessions.sort_by(|one, other| {
+        (Reverse(one.modified_ms), &one.project, &one.session).cmp(&(
+            Reverse(other.modified_ms),
+            &other.project,
+            &other.session,
+        ))
+    });
+    let more = sessions.len().saturating_sub(MAX_PAST_SESSIONS);
+    sessions.truncate(MAX_PAST_SESSIONS);
+    (sessions, u32::try_from(more).unwrap_or(u32::MAX))
+}
+
+/// Reads the ends of the newest [`MAX_SUMMARIES`] of the sessions and
+/// writes into each where it ran and what was typed last, all within
+/// [`SUMMARIES_PATIENCE`]. A file that is gone, cannot be read or says
+/// nothing costs only its own line; a host that is not connected any more
+/// is not asked again.
+async fn read_ends(host: &dyn Host, sessions: &mut [PastSession]) {
+    let until = Instant::now() + SUMMARIES_PATIENCE;
+    for session in sessions.iter_mut().take(MAX_SUMMARIES) {
+        let Some(file) = file_of(&session.project, &session.session) else {
+            continue;
+        };
+        let end = match timeout_at(until, host.read_file_end(&file, SUMMARY_END_BYTES)).await {
+            Ok(Ok(Some(end))) => end,
+            Ok(Ok(None)) => continue,
+            Ok(Err(HostError::NotConnected)) | Err(_) => return,
+            Ok(Err(_)) => continue,
+        };
+        let told = summary(&end, &session.project);
+        session.directory = told.directory;
+        session.last_prompt = told.last_prompt.map(Said::new);
+    }
+}
+
+/// Why there is no line to type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NoLine {
+    /// The session cannot be resumed this way, now or later: it is not
+    /// there, it is named wrongly, it names no directory, its directory is
+    /// gone. Asking again changes nothing.
+    Never(&'static str),
+    /// The host could not be asked right now. Asking again later may do.
+    NotYet(&'static str),
+}
+
+/// The line that resumes a session of Claude Code on a host, for the shell
+/// of a pane there: `cd '<directory>' && claude --resume <id>`, without a
+/// line break. The session is named by the directory of its file below
+/// the projects and by its id; the directory to start in is read from the
+/// file now ([`resume_directory`]), and the host is asked whether it is
+/// still there.
+///
+/// Nothing of the names or of the file reaches the line as anything but a
+/// word: the id has the form of one ([`session_file_name`]) and the
+/// directory stands in the quotes of [`quoted`]. It is an absolute path,
+/// so it is no option to `cd` either.
+pub(crate) async fn resume_line(
+    host: &dyn Host,
+    project: &str,
+    session: &str,
+) -> Result<String, NoLine> {
+    const NO_SESSION: NoLine = NoLine::Never("there is no such session on the host of this pane");
+    let Some(file) = file_of(project, session) else {
+        return Err(NoLine::Never("this names no session of an agent"));
+    };
+    let asked = async {
+        let Some(end) = host.read_file_end(&file, RESUME_END_BYTES).await? else {
+            return Ok(None);
+        };
+        let Some(directory) = resume_directory(&end, project) else {
+            return Ok(Some(Err(NoLine::Never(
+                "the session names no directory that Mimir starts it in",
+            ))));
+        };
+        // A host that cannot tell is not asked twice: the shell will say.
+        if host.is_directory(&directory).await == Some(false) {
+            return Ok(Some(Err(NoLine::Never(
+                "the directory of the session is not there any more",
+            ))));
+        }
+        Ok::<_, HostError>(Some(Ok(directory)))
+    };
+    let directory = match timeout(RESUME_PATIENCE, asked).await {
+        Ok(Ok(Some(found))) => found?,
+        Ok(Ok(None)) => return Err(NO_SESSION),
+        Ok(Err(HostError::NotSupported(_))) => {
+            return Err(NoLine::Never("this host lets no files be read"))
+        }
+        Ok(Err(_)) => return Err(NoLine::NotYet("the host could not be asked for the session")),
+        Err(_) => return Err(NoLine::NotYet("the host did not hand over the session in time")),
+    };
+    let Ok(word) = quoted(&directory) else {
+        return Err(NoLine::Never(
+            "the session names no directory that Mimir starts it in",
+        ));
+    };
+    let line = format!("cd {word} && claude --resume {session}");
+    // The parts were checked each by its own rule. The whole is looked at
+    // once more, because a control character in it would be a key: Enter,
+    // or what steers a terminal.
+    if line.chars().any(char::is_control) {
+        return Err(NoLine::Never(
+            "the session names no directory that Mimir starts it in",
+        ));
+    }
+    Ok(line)
+}
+
+#[cfg(test)]
+#[path = "past_sessions_tests.rs"]
+mod tests;

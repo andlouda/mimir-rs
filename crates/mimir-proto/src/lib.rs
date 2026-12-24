@@ -1897,8 +1897,8 @@ pub enum Request {
         profile: Option<String>,
     },
     /// Types the command that resumes an earlier session of Claude Code
-    /// into the pane, without Enter: `cd -- '<directory>' && claude
-    /// --resume <session>`. The core reads the session file on the host of
+    /// into the pane, without Enter: `cd '<directory>' && claude --resume
+    /// <session>`. The core reads the session file on the host of
     /// the pane itself to find the directory, and builds the line itself;
     /// the asker names the session and nothing else. Nothing is typed, and
     /// the answer is an error, unless the shell of the pane waits at its

@@ -46,6 +46,7 @@ pub mod own_shell;
 mod pace;
 mod pane;
 pub mod pane_mark;
+mod past_sessions;
 pub mod pane_name;
 pub mod pane_numbers;
 mod patience;

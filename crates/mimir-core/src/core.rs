@@ -2233,6 +2233,18 @@ impl State {
                 });
                 return;
             }
+            Request::AgentSessions { profile } => {
+                self.agent_sessions(profile, stamp, reply);
+                return;
+            }
+            Request::TypeResume {
+                pane,
+                project,
+                session,
+            } => {
+                self.type_resume(pane, project, session, reply);
+                return;
+            }
             Request::HostConnected { profile } => {
                 // Only the socket of the connection is looked at, not the
                 // connection or the host: `ssh -O check` would start the
@@ -7596,6 +7608,8 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
         ))
     }
 }
+
+mod past_sessions;
 
 #[cfg(test)]
 mod failed_tests;
