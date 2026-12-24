@@ -2934,3 +2934,19 @@ Ungeprüft ohne Lauf: ob Strg+Shift+Y das Fenster erreicht, während die Übersi
 ### Nachtrag zu M1 und L3: `current_access` sagt, dass die beiden Werkzeuge fragen können
 
 `Tool::may_ask` (das Feld `asks` in `current_access`) nennt jetzt auch `open_reference` und `remove_forward`. Geänderte bestehende Tests, mit Grund: `mimir-proto/tests/control_wire.rs`, `every_tool_has_its_plain_form_and_says_whether_it_may_ask` und der Test der Weiterleitungen erwarteten für beide "fragt nie"; das war vor M1 und L3 richtig. Ungeprüft: ob ein Test der Seite KI oder des MCP-Zugangs die Wörter "fragt" je Werkzeug als feste Liste vergleicht.
+
+## Steuerschnittstelle: nach der Prüfung des Zweigs `w-gate-focus` (24. Dezember 2026, `target/m2/patch-review-gate-focus.md`, Befunde GF-H1 bis GF-L8)
+
+Auf demselben Zweig, ein Commit je Befund. Wieder ohne `cargo` und ohne `rustfmt`: **weder übersetzt noch getestet noch formatiert.**
+
+### GF-H1: Ein Pane, das von selbst endet, gibt die Tastatur an niemanden
+
+Gebaut: Die Vorgabe in `Workspace::remove_pane` ist umgekehrt (`Workspace::hand_on_after` in `workspace/users_place.rs`). Nur ein Pane, das der Nutzer geschlossen hat (`close_for_user`, `user_closes`: Taste, Knopf, Antwort im Pane, eigenes Trennen, Rückweg in eine verlorene Sitzung, neuer Versuch nach geändertem Host-Schlüssel oder nach der Frage vor der Anmeldung), gibt die Tastatur weiter. Dazu `activate_later` für alles, was nicht die Handlung des Nutzers in diesem Moment ist: nie, solange die Seite Tresor offen ist. GF-L3 (`arrange_as_saved`) und GF-L4 (`back_to_ssh` nicht für das Schließen durch einen Client und nie über der Seite Tresor) sind in diesem Commit, GF-L2 (`close_pane`, das der Kern ablehnt, nimmt die Marke zurück) ebenso.
+
+Entscheidungen beim Bau:
+
+1. **Variante (b) des Prüfers ohne Abschwächung:** auch nach einem selbst getippten `exit` bekommt kein Nachbar die Tastatur. Die mildere Variante (Erbe bekommt sie, seine Eingabe wird kurz gehalten) schützt nicht gegen jemanden, der blind weitertippt. **Der Eigentümer kann das zurücknehmen;** dann bleibt (a) (keine Seite schließt), das ohne Preis ist.
+2. **Der Nachbar wird das aktive Pane** (ohne Tastatur), wenn das Pane von selbst endete; nicht, wenn ein Client es schließen ließ (wie bisher auf diesem Zweig). Grund: Sonst zeigte das Agent-Panel nach jedem `exit` nichts, und Escape aus einer Seite führte nirgendhin.
+3. **"Seite mit einem Feld für Geheimnisse" ist die Seite Tresor.** Der Editor eines SSH-Profils hat auch ein Passwortfeld; die Seite SSH zählt hier nicht, weil ein Pane, das der Nutzer von ihr aus öffnet, sie nach wie vor schließen soll. Für sie gilt: kein Ende eines Panes und kein Client schließt sie. Offen, ob sie strenger werden soll.
+
+Geänderte bestehende Tests, mit Grund (die alte Erwartung "ein Pane, das einfach endet, vererbt die Tastatur" war der Befund): `workspace_panes.rs`, `a_pane_whose_program_ended_is_closed` (die Taste nach dem Ende erreicht kein Pane, erst nach Alt+1); `workspace_pages.rs`, `closing_a_pane_leaves_the_keyboard_in_the_sidebar` (der letzte Teil schließt das Pane jetzt mit der Taste des Nutzers, damit er weiter prüft, was er prüfte). Nicht gelesen sind die übrigen rund 80 Stellen der Fenstertests, an denen ein Pane mit `Event::PaneClosed` geht; wer danach tippt und die Eingabe beim Nachbarn erwartet, schlägt jetzt fehl und braucht davor `close_key` (durchsucht wurden die jeweils nächsten 14 Zeilen nach `active()`, Tasten und Eingaben).

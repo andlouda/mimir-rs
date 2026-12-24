@@ -3473,7 +3473,7 @@ impl Workspace {
         self.answered.remove(&id);
         self.asking_to_close.remove(&id);
         self.lift_gone_with(id);
-        let by_client = self.gone_for_client(id);
+        let went = self.pane_goes(id, window, cx);
         let detached = self.detaching.remove(&id);
         // An offer for the host of a pane goes with the pane, and so do
         // the bar of its keys and its run of `ssh-keygen`.
@@ -3612,29 +3612,9 @@ impl Workspace {
         if self.active == Some(id) {
             self.active = None;
             let next = next.or_else(|| self.tree.panes().first().copied());
-            // The agent panel or the sidebar keeps the keyboard if it has
-            // it: the pane that went did not. The pane that takes its
-            // place is the active one, and the panel is for it now.
-            let keyboard_stays = self.agent_has_keyboard(window, cx)
-                || self.sidebar.focus_handle(cx).contains_focused(window, cx);
-            match next {
-                // A client had the pane closed or detached: no neighbour
-                // becomes the user's pane or gets the keyboard for that
-                // (`users_place`).
-                _ if by_client && !keyboard_stays && !self.page_open() => {
-                    self.keyboard_to_nobody(window, cx);
-                }
-                _ if by_client => {}
-                Some(next) if keyboard_stays => {
-                    self.active = Some(next);
-                    self.ask_agent(cx);
-                }
-                Some(next) => self.activate(next, window, cx),
-                // Only minimised panes are left: the keys that bring one
-                // back still have to work.
-                None if keyboard_stays => self.ask_agent(cx),
-                None => self.focus_handle.focus(window, cx),
-            }
+            // Only a pane the user closed hands the keyboard on
+            // (`users_place`).
+            self.hand_on_after(went, next, window, cx);
         }
         // Minimised panes are not gone: the window stays for them.
         if self.panes.is_empty() {
@@ -3643,7 +3623,8 @@ impl Workspace {
         if local_session {
             self.look_at_this_machine(window, cx);
         }
-        if back_to_ssh {
+        // Not for a client's close, and never over the page Vault.
+        if back_to_ssh && !went.by_client && !self.secret_page_open() {
             self.show_ssh(window, cx);
         }
         self.update_sidebar(cx);
@@ -4956,8 +4937,8 @@ impl Workspace {
                         if by_client {
                             this.client_pane_opened(pane, cx);
                         } else if this.panes.contains_key(&pane) {
-                            this.activate(pane, window, cx);
-                        } else {
+                            this.activate_later(pane, window, cx);
+                        } else if !this.secret_page_open() {
                             this.ssh_shown = false;
                             this.known_hosts = None;
                         }
@@ -5256,7 +5237,9 @@ impl Workspace {
                         }
                         this.session_known(pane, cx);
                         this.place(pane, Some((lost, Edge::Right)), cx);
-                        drop(this.client.send(Request::ClosePane { pane: lost }));
+                        // The user asked for the session back: the pane
+                        // that had lost it goes by their word.
+                        this.close_for_user(lost);
                         this.update_sidebar(cx);
                     }
                     Response::Error { message, .. } => {
@@ -5557,8 +5540,13 @@ impl Workspace {
             .active
             .filter(|active| self.tree.contains(*active))
             .or_else(|| self.tree.panes().first().copied());
+        // This runs when the last awaited pane has come, also in the
+        // answer to a client's call: it closes no page and takes no
+        // keyboard from one (`users_place`).
         match shown {
+            Some(pane) if self.page_open() => self.active = Some(pane),
             Some(pane) => self.activate(pane, window, cx),
+            None if self.page_open() => self.active = None,
             None => {
                 self.active = None;
                 self.focus_handle.focus(window, cx);
@@ -6588,9 +6576,7 @@ impl Workspace {
             TerminalViewEvent::RemoteWanted => self.ask_remote(pane, cx),
             TerminalViewEvent::RenameRequested => self.start_naming(pane, window, cx),
             // The user answered the question in the pane: the program ends.
-            TerminalViewEvent::CloseConfirmed => {
-                drop(self.client.send(Request::ClosePane { pane }));
-            }
+            TerminalViewEvent::CloseConfirmed => self.close_for_user(pane),
             TerminalViewEvent::DetachRequested => self.detach(pane, None, window, cx),
             TerminalViewEvent::KeysAnswered { answer, always } => {
                 self.answer_other_keys(pane, *answer, *always, window, cx);
@@ -6672,7 +6658,7 @@ impl Workspace {
         // A pane whose program has ended has nothing left to end, and one
         // that lost the way to its session ends nothing by closing.
         if self.ended.contains_key(&pane) {
-            drop(self.client.send(Request::ClosePane { pane }));
+            self.close_for_user(pane);
             return;
         }
         // Asked once: while the question stands or is on its way, the key
@@ -6695,10 +6681,8 @@ impl Workspace {
                     _ => None,
                 };
                 match waits {
-                    _ if this.ended.contains_key(&pane) => {
-                        drop(this.client.send(Request::ClosePane { pane }));
-                    }
-                    Some(true) => drop(this.client.send(Request::ClosePane { pane })),
+                    _ if this.ended.contains_key(&pane) => this.close_for_user(pane),
+                    Some(true) => this.close_for_user(pane),
                     Some(false) => this.put_close_question(pane, true, window, cx),
                     None => this.put_close_question(pane, false, window, cx),
                 }
@@ -6798,6 +6782,8 @@ impl Workspace {
         let by_client = asked.is_some();
         if by_client {
             self.leaves_for_client(pane);
+        } else {
+            self.user_closes(pane);
         }
         let response = self.client.send(Request::DetachPane { pane });
         cx.spawn_in(window, async move |this, cx| {

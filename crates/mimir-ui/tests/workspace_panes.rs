@@ -308,12 +308,14 @@ fn a_pane_whose_program_ended_is_closed(cx: &mut TestAppContext) {
 
     setup.event(Event::PaneClosed { pane: PaneId(2) });
     assert_eq!(setup.shape(), "1");
-    assert_eq!(
-        setup.active(),
-        Some(PaneId(1)),
-        "the keyboard goes to a neighbour"
-    );
+    // The neighbour is the active pane; the keyboard it does not get for
+    // a pane that ended by itself (finding GF-H1 of the review of 24
+    // December 2026; until then it did: `workspace_users_place.rs`). The
+    // user's own key gives it the keyboard.
+    assert_eq!(setup.active(), Some(PaneId(1)));
     setup.cx.simulate_keystrokes("x");
+    assert_eq!(setup.core.take(), []);
+    setup.cx.simulate_keystrokes("alt-1 x");
     assert_eq!(
         setup.core.take(),
         [Request::Input {

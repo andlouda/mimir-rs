@@ -2382,10 +2382,14 @@ fn closing_a_pane_leaves_the_keyboard_in_the_sidebar(cx: &mut TestAppContext) {
     assert!(sidebar_has_keyboard(&mut setup));
     assert_eq!(setup.active(), Some(PaneId(2)));
 
-    // A pane that has the keyboard and goes still hands it to a pane.
+    // A pane that has the keyboard and that the user closes still hands
+    // it to a pane (one that ends by itself hands it to nobody, finding
+    // GF-H1: `workspace_users_place.rs`). Its shell waits: the key closes.
     setup.split_right(4);
     assert_eq!(setup.active(), Some(PaneId(4)));
     assert!(!sidebar_has_keyboard(&mut setup));
+    setup.core.shell_waits.set(Some(Some(true)));
+    close_key(&mut setup);
     setup.event(Event::PaneClosed { pane: PaneId(4) });
     assert!(!sidebar_has_keyboard(&mut setup));
     assert_eq!(setup.active(), Some(PaneId(2)));

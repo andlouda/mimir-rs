@@ -1984,9 +1984,7 @@ impl Workspace {
             Tool::ClosePane { pane } => {
                 self.note = Some(t!("notice.ai_closed", pane = pane).into_owned());
                 // No neighbour gets the keyboard for it (`users_place`).
-                self.leaves_for_client(PaneId(pane));
-                let request = Request::ClosePane { pane: PaneId(pane) };
-                self.send_for(request, Change::Closed { pane }, reply, window, cx);
+                self.close_for_client(PaneId(pane), reply, window, cx);
             }
             // The program runs on; only a pane held in a session can go so.
             Tool::DetachPane { pane } => self.detach(PaneId(pane), Some(reply), window, cx),

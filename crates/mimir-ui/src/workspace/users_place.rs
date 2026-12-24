@@ -29,11 +29,12 @@
 use std::collections::HashSet;
 
 use gpui::{Context, FocusHandle, Focusable, Window};
-use mimir_core::access::Refusal;
-use mimir_proto::control::Change;
-use mimir_proto::PaneId;
+use mimir_core::access::{Carried, Refusal};
+use mimir_proto::control::{Change, RefusalCode};
+use mimir_proto::{PaneId, Request, Response};
 use rust_i18n::t;
 
+use super::access::{refusal, Answer};
 use super::Workspace;
 use crate::tags::{Tag, TagLook};
 
@@ -57,6 +58,21 @@ pub(super) struct ClientsHand {
     asked: HashSet<PaneId>,
     /// Panes a client had closed or detached, until they are gone.
     leaving: HashSet<PaneId>,
+    /// Panes the user closes or lets go, until they are gone: only such a
+    /// pane hands the keyboard to a neighbour.
+    closing_by_user: HashSet<PaneId>,
+}
+
+/// How a pane went (`Workspace::remove_pane`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Went {
+    /// The user closed it or let it go, with a key, a button or an answer
+    /// in the pane.
+    by_user: bool,
+    /// A client had it closed or detached.
+    pub(super) by_client: bool,
+    /// The keyboard was inside it when it went.
+    had_keyboard: bool,
 }
 
 /// What of the window holds the keyboard.
@@ -273,7 +289,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.clients_hand.held_back.remove(&pane) && self.panes.contains_key(&pane) {
-            self.activate(pane, window, cx);
+            self.activate_later(pane, window, cx);
         }
     }
 
@@ -294,7 +310,7 @@ impl Workspace {
             self.update_sidebar(cx);
             cx.notify();
         } else {
-            self.activate(pane, window, cx);
+            self.activate_later(pane, window, cx);
         }
     }
 
@@ -303,6 +319,149 @@ impl Workspace {
     /// keyboard for it.
     pub(super) fn leaves_for_client(&mut self, pane: PaneId) {
         self.clients_hand.leaving.insert(pane);
+        self.clients_hand.closing_by_user.remove(&pane);
+    }
+
+    /// The user closes this pane or lets it go, by an action of their own:
+    /// the one case in which a pane that goes hands the keyboard on.
+    pub(super) fn user_closes(&mut self, pane: PaneId) {
+        self.clients_hand.closing_by_user.insert(pane);
+        self.clients_hand.leaving.remove(&pane);
+    }
+
+    /// Asks the core to close a pane for the user.
+    pub(super) fn close_for_user(&mut self, pane: PaneId) {
+        self.user_closes(pane);
+        drop(self.client.send(Request::ClosePane { pane }));
+    }
+
+    /// Whether a page is open whose fields take secrets: the page Vault.
+    /// While it is, nothing but an action of the user at that moment moves
+    /// the keyboard or closes the page, whatever the cause.
+    pub(super) fn secret_page_open(&self) -> bool {
+        self.vault.is_some()
+    }
+
+    /// Gives a pane the keyboard for something that is not the user's
+    /// action of this moment: a pane the core announced, an answer that
+    /// came, an arrangement that was put back. Never while the page Vault
+    /// is open: the pane is there when the user leaves the page.
+    pub(super) fn activate_later(
+        &mut self,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.secret_page_open() {
+            self.update_sidebar(cx);
+            cx.notify();
+            return;
+        }
+        self.activate(pane, window, cx);
+    }
+
+    /// A pane is about to go (`Workspace::remove_pane`, before anything of
+    /// it is dropped): how it goes, and nothing is kept about it.
+    pub(super) fn pane_goes(&mut self, pane: PaneId, window: &Window, cx: &Context<Self>) -> Went {
+        let had_keyboard = self
+            .panes
+            .get(&pane)
+            .is_some_and(|held| held.view.focus_handle(cx).contains_focused(window, cx));
+        Went {
+            by_user: self.clients_hand.closing_by_user.remove(&pane),
+            by_client: self.gone_for_client(pane),
+            had_keyboard,
+        }
+    }
+
+    /// The active pane went: who is the user's pane now, and where the
+    /// keyboard is (`docs/SPEC.md`, "Ein Pane, das von selbst endet").
+    ///
+    /// Only a pane the user closed hands the keyboard to its neighbour
+    /// `next`, as it always did. A pane that ended by itself (its program
+    /// exited, its connection dropped, a client's command ended it) or
+    /// that a client had closed hands no keyboard on and closes no page:
+    /// if the keyboard was inside it, it goes to nobody. The program in a
+    /// pane chooses when its pane ends, and whoever arranged the panes
+    /// chose the neighbour.
+    pub(super) fn hand_on_after(
+        &mut self,
+        went: Went,
+        next: Option<PaneId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !went.by_user {
+            // A pane a client had closed leaves no pane the user's. One
+            // that ended by itself leaves its neighbour the active pane,
+            // which the panel is for and the user's Escape leads to; the
+            // keyboard it does not get.
+            if !went.by_client {
+                self.active = next;
+            }
+            if went.had_keyboard {
+                if !self.focus_handle.is_focused(window) {
+                    self.focus_handle.focus(window, cx);
+                }
+                // Beside what is said about the pane that went, not over
+                // it.
+                if self.note.is_none() && self.notice.is_none() {
+                    self.note = Some(t!("notice.pane_went_keyboard_nowhere").into_owned());
+                }
+            }
+            self.ask_agent(cx);
+            return;
+        }
+        // The agent panel or the sidebar keeps the keyboard if it has it:
+        // the pane that went did not. The pane that takes its place is the
+        // active one, and the panel is for it now. So does the page Vault.
+        let keyboard_stays = self.agent_has_keyboard(window, cx)
+            || self.sidebar.focus_handle(cx).contains_focused(window, cx)
+            || self.secret_page_open();
+        match next {
+            Some(next) if keyboard_stays => {
+                self.active = Some(next);
+                self.ask_agent(cx);
+            }
+            Some(next) => self.activate(next, window, cx),
+            // Only minimised panes are left: the keys that bring one back
+            // still have to work.
+            None if keyboard_stays || self.page_open() => self.ask_agent(cx),
+            None => self.focus_handle.focus(window, cx),
+        }
+    }
+
+    /// `Tool::ClosePane`, with the user's yes: asks the core to close the
+    /// pane and answers the gate. The pane is marked as one a client had
+    /// closed for as long as that is true: if the core does not close it,
+    /// the mark goes, so that the user's own close of it later is the
+    /// user's.
+    pub(super) fn close_for_client(
+        &mut self,
+        pane: PaneId,
+        reply: Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leaves_for_client(pane);
+        let response = self.client.send_for_client(Request::ClosePane { pane });
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, _| {
+                let answer = match response {
+                    Response::Done => Ok(Carried::Changed(Change::Closed { pane: pane.0 })),
+                    _ => {
+                        this.stays_after_all(pane);
+                        Err(refusal(
+                            RefusalCode::Busy,
+                            "The pane did not take it: its program has ended or does not read.",
+                        ))
+                    }
+                };
+                let _ = reply.send(answer);
+            });
+        })
+        .detach();
     }
 
     /// The pane did not go after all.
