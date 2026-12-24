@@ -6,7 +6,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use mimir_ui::start_checks::{
-    changes_for, look, runtime_directory, screen, Looked, NoRuntime, Screen,
+    changes_for, changes_for_runtime, checked_fallback, fallback_notice, fallback_path, look,
+    made_fallback, no_runtime_at_all, runtime, runtime_directory, screen, Looked, NoFallback,
+    NoRuntime, Runtime, Screen,
 };
 
 fn looked_up(
@@ -184,22 +186,25 @@ fn the_program_started_without_a_display_ends_at_once_and_takes_nothing() {
 }
 
 // The private directory of the login (`docs/SPEC.md`, "Start ohne
-// Laufzeitverzeichnis"; finding P4 of the audit of 25 December 2026).
+// Laufzeitverzeichnis"; finding P4 of the audit of 25 December 2026, as
+// decided after the review of this branch, NT-M4: a fallback directory,
+// no refusal to start).
 
 const MINE: Looked = Looked {
     is_directory: true,
+    is_link: false,
     owner: 1000,
     mode: 0o700,
 };
 
 /// Fails if `runtime_directory` in `src/start_checks.rs` lets one of
 /// these through: the sockets of Mimir would then lie where somebody else
-/// reaches them, or the run would start without SSH and say nothing.
+/// reaches them.
 #[test]
 fn only_a_directory_of_the_user_alone_is_the_private_directory_of_the_login() {
     let named = looked_up(&[RUNTIME]);
     let path = PathBuf::from("/run/user/1000");
-    let found = |looked: Option<Looked>| runtime_directory(named, move |_| looked, Some(1000));
+    let found = |looked: Option<Looked>| runtime_directory(named, move |_| looked, 1000);
 
     assert_eq!(found(Some(MINE)), Ok(path.clone()));
     assert_eq!(found(None), Err(NoRuntime::NotADirectory(path.clone())));
@@ -208,6 +213,12 @@ fn only_a_directory_of_the_user_alone_is_the_private_directory_of_the_login() {
         ..MINE
     };
     assert_eq!(found(Some(file)), Err(NoRuntime::NotADirectory(path.clone())));
+    let link = Looked {
+        is_directory: false,
+        is_link: true,
+        ..MINE
+    };
+    assert_eq!(found(Some(link)), Err(NoRuntime::Link(path.clone())));
     let foreign = Looked { owner: 0, ..MINE };
     assert_eq!(found(Some(foreign)), Err(NoRuntime::Foreign(path.clone())));
     for mode in [0o750, 0o705, 0o701, 0o710, 0o777, 0o1777] {
@@ -218,11 +229,6 @@ fn only_a_directory_of_the_user_alone_is_the_private_directory_of_the_login() {
             "{mode:o}"
         );
     }
-    // Who runs this is not known: nothing can be compared.
-    assert_eq!(
-        runtime_directory(named, |_| Some(MINE), None),
-        Err(NoRuntime::UserUnknown)
-    );
 
     // Not named at all, empty, or not absolute.
     for variables in [
@@ -231,94 +237,187 @@ fn only_a_directory_of_the_user_alone_is_the_private_directory_of_the_login() {
         looked_up(&[("XDG_RUNTIME_DIR", "run/user/1000")]),
     ] {
         assert_eq!(
-            runtime_directory(variables, |_| Some(MINE), Some(1000)),
+            runtime_directory(variables, |_| Some(MINE), 1000),
             Err(NoRuntime::NotNamed)
         );
     }
 }
 
-/// A link at the place of the directory is no directory: what it points
-/// to is somebody else's choice.
+/// A link at the place of the directory is no directory, with or without
+/// a slash at the end of the name (finding NT-M4 of the review: with the
+/// slash the system followed the link, and the link passed).
+///
+/// Fails if `look` stops cutting the slashes, or follows links.
 #[test]
-fn a_link_is_not_taken_for_the_directory() {
+fn a_link_is_not_taken_for_the_directory_whatever_the_end_of_its_name() {
     let place = tempfile::tempdir().unwrap();
     let real = place.path().join("real");
     std::fs::create_dir(&real).unwrap();
     let link = place.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    assert!(look(&real).is_some_and(|found| found.is_directory));
-    assert!(look(&link).is_some_and(|found| !found.is_directory));
+    assert!(look(&real).is_some_and(|found| found.is_directory && !found.is_link));
+    for name in ["link", "link/", "link//"] {
+        let found = look(&place.path().join(name)).expect(name);
+        assert!(found.is_link && !found.is_directory, "{name}: {found:?}");
+    }
     assert_eq!(look(&place.path().join("nothing")), None);
+
+    // And so says the rule for the variable, with the path without its
+    // slash in the sentence.
+    let user = mimir_ui::start_checks::own_user();
+    let named = format!("{}/", link.display());
+    let variable = move |name: &str| (name == "XDG_RUNTIME_DIR").then(|| named.clone());
+    assert_eq!(
+        runtime_directory(variable, look, user),
+        Err(NoRuntime::Link(link))
+    );
 }
 
-/// Starts the program with a display named and this runtime directory (or
-/// none); what it printed and how it ended.
-fn started_with_runtime(home: &Path, runtime: Option<&Path>, language: &str) -> (Option<i32>, String) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mimir"));
-    command
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("LANG", language)
-        // A display is named, so that this is about the directory. Nothing
-        // listens there, and the program must not get as far as asking.
-        .env("DISPLAY", ":4094")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    if let Some(runtime) = runtime {
-        command.env("XDG_RUNTIME_DIR", runtime);
-    }
-    let mut child = command.spawn().expect("the program starts");
-    let code = ended_within(&mut child, Duration::from_secs(30));
-    let mut said = String::new();
-    {
-        use std::io::Read as _;
-        child
-            .stderr
-            .take()
-            .unwrap()
-            .read_to_string(&mut said)
-            .unwrap();
-    }
-    (code, said)
-}
-
-/// The program itself, in a login without a private directory, or with
-/// one others may enter: it ends at once, says why and what to do in the
-/// language of the user, and has taken nothing. Never the half state of
-/// before (a window whose every SSH pane fails).
+/// The fallback as the program makes it: made with mode 0700, and then
+/// looked at, whoever made it. What is there already and is not right is
+/// refused and left exactly as it is.
 ///
-/// Fails without the check of `start_checks::runtime_directory` at the
-/// start of `main` (`src/main.rs`).
+/// Fails if `made_fallback` stops looking after making, or if
+/// `checked_fallback` takes a link, another mode or another owner.
 #[test]
-fn the_program_started_without_a_private_directory_ends_at_once_and_says_what_to_do() {
+fn the_fallback_directory_is_made_private_and_a_wrong_one_is_refused_untouched() {
     use std::os::unix::fs::PermissionsExt as _;
-    for (language, locale) in [("de_DE.UTF-8", "de"), ("en_US.UTF-8", "en")] {
-        let place = tempfile::tempdir().unwrap();
-        let home = place.path().join("home");
-        std::fs::create_dir(&home).unwrap();
-        let what_to_do = mimir_ui::text("cli.runtime_what_to_do", locale);
+    let user = mimir_ui::start_checks::own_user();
+    let base = tempfile::tempdir().unwrap();
+    let path = fallback_path(base.path(), user);
+    assert_eq!(path, base.path().join(format!("mimir-rs-{user}")));
 
-        let (code, said) = started_with_runtime(&home, None, language);
-        assert_eq!(code, Some(1), "{locale}: {said}");
-        let wanted = mimir_ui::text("cli.runtime_not_named", locale);
-        assert_eq!(said.trim_end(), format!("mimir: {wanted}\n{what_to_do}"), "{locale}");
+    // Not there: made, 0700, and taken. A second start takes it as it is.
+    assert_eq!(made_fallback(base.path(), user), Ok(path.clone()));
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o700);
+    assert_eq!(made_fallback(base.path(), user), Ok(path.clone()));
 
-        let open = place.path().join("open");
-        std::fs::create_dir(&open).unwrap();
-        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let (code, said) = started_with_runtime(&home, Some(&open), language);
-        assert_eq!(code, Some(1), "{locale}: {said}");
-        let wanted = mimir_ui::text("cli.runtime_open", locale)
-            .replace("%{path}", &open.display().to_string());
-        assert_eq!(said.trim_end(), format!("mimir: {wanted}\n{what_to_do}"), "{locale}");
+    // Opened up by somebody: refused, and not repaired.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        made_fallback(base.path(), user),
+        Err(NoFallback::WrongMode(path.clone()))
+    );
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o755, "left as it was");
 
-        for directory in [&home, &open] {
-            let left: Vec<_> = std::fs::read_dir(directory).unwrap().collect();
-            assert!(left.is_empty(), "{locale}: {left:?}");
+    // A link put there first, to a directory that would pass: refused.
+    std::fs::remove_dir(&path).unwrap();
+    let elsewhere = base.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+    assert_eq!(
+        made_fallback(base.path(), user),
+        Err(NoFallback::NotADirectory(path.clone()))
+    );
+    assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none());
+
+    // A file there: refused.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, b"").unwrap();
+    assert_eq!(
+        made_fallback(base.path(), user),
+        Err(NoFallback::NotADirectory(path.clone()))
+    );
+
+    // Made first by another user: refused (asked of the rule, since a
+    // test cannot be two users).
+    let theirs = Looked {
+        owner: user.wrapping_add(1),
+        ..MINE
+    };
+    assert_eq!(
+        checked_fallback(&path, |_| Some(theirs), user),
+        Err(NoFallback::Foreign(path.clone()))
+    );
+    // A base that is not there: nothing can be made.
+    let missing = base.path().join("no-such-base");
+    assert!(matches!(
+        made_fallback(&missing, user),
+        Err(NoFallback::NotMade(..))
+    ));
+}
+
+/// The decision as a whole: the directory of the login where it is
+/// usable, else the fallback with the reason, else no start.
+///
+/// Fails if `runtime` refuses where the fallback is good (the start
+/// without `XDG_RUNTIME_DIR` would be gone again), or goes on where it is
+/// not.
+#[test]
+fn without_a_usable_directory_of_the_login_the_fallback_is_used_and_said() {
+    rust_i18n::set_locale("en");
+    let fallback = PathBuf::from("/tmp/mimir-rs-1000");
+    let good = || Ok(PathBuf::from("/tmp/mimir-rs-1000"));
+    let named = looked_up(&[RUNTIME]);
+
+    // Usable: nothing else is asked.
+    let own = runtime(named, |_| Some(MINE), 1000, || -> Result<PathBuf, NoFallback> {
+        panic!("the fallback is not asked for")
+    });
+    assert_eq!(own, Ok(Runtime::Own(PathBuf::from("/run/user/1000"))));
+    assert_eq!(fallback_notice(&own.clone().unwrap()), None);
+    let (changed, given_back) = changes_for_runtime(&own.unwrap(), named);
+    assert!(changed.is_empty() && given_back.is_empty());
+
+    // Not named: the fallback, with the reason, and the window says so.
+    let bare = looked_up(&[("WAYLAND_DISPLAY", "wayland-0")]);
+    let used = runtime(bare, |_| None, 1000, good).unwrap();
+    assert_eq!(
+        used,
+        Runtime::Fallback {
+            directory: fallback.clone(),
+            instead_of: NoRuntime::NotNamed,
         }
+    );
+    let said = fallback_notice(&used).expect("a notice");
+    assert!(said.contains("/tmp/mimir-rs-1000"), "{said}");
+    assert!(said.contains("XDG_RUNTIME_DIR"), "{said}");
+    // Mimir itself reads the fallback as its runtime directory; the panes
+    // keep what the login had (nothing).
+    let (changed, given_back) = changes_for_runtime(&used, bare);
+    assert_eq!(
+        changed,
+        [(
+            "XDG_RUNTIME_DIR".to_owned(),
+            Some("/tmp/mimir-rs-1000".to_owned())
+        )]
+    );
+    assert_eq!(given_back, [("XDG_RUNTIME_DIR".to_owned(), None::<String>)]);
+
+    // Named but open to others: the fallback too, and a Wayland display
+    // named in the old directory still means the same socket.
+    let open = looked_up(&[RUNTIME, ("WAYLAND_DISPLAY", "wayland-0")]);
+    let loose = Looked { mode: 0o755, ..MINE };
+    let used = runtime(open, |_| Some(loose), 1000, good).unwrap();
+    assert!(matches!(
+        &used,
+        Runtime::Fallback { instead_of: NoRuntime::Open(_), .. }
+    ));
+    let (changed, given_back) = changes_for_runtime(&used, open);
+    assert!(changed.contains(&(
+        "WAYLAND_DISPLAY".to_owned(),
+        Some("/run/user/1000/wayland-0".to_owned())
+    )));
+    assert!(given_back.contains(&("WAYLAND_DISPLAY".to_owned(), Some("wayland-0".to_owned()))));
+    assert!(given_back.contains(&(
+        "XDG_RUNTIME_DIR".to_owned(),
+        Some("/run/user/1000".to_owned())
+    )));
+
+    // Neither: no start, with both reasons in one sentence.
+    let refused = runtime(bare, |_| None, 1000, || {
+        Err(NoFallback::Foreign(PathBuf::from("/tmp/mimir-rs-1000")))
+    });
+    let (instead_of, no_fallback) = refused.expect_err("neither directory can be used");
+    let sentence = no_runtime_at_all(&instead_of, &no_fallback);
+    for locale in ["de", "en"] {
+        let text = mimir_ui::text("cli.no_runtime", locale);
+        assert!(text.contains("%{why}") && text.contains("%{fallback}"), "{locale}");
     }
+    assert!(sentence.contains("/tmp/mimir-rs-1000") && !sentence.contains("%{"), "{sentence}");
 }
 
 /// Finding P11 of the audit of 25 December 2026: a `HOME` or XDG variable

@@ -38,7 +38,7 @@ use mimir_ui::places::{listen_for_hooks, listen_for_logins, KeptIn, Paths, Runni
 use mimir_ui::session_list::{self, Hosts, KeepAt, TakeOver};
 use mimir_ui::settings_entries::{self, SettingsEntries};
 use mimir_ui::settings_page::SettingsInfo;
-use mimir_ui::start_checks::{self, NoRuntime, Screen as Display};
+use mimir_ui::start_checks::{self, Screen as Display};
 use mimir_ui::started_with::{self, StartEnvironment, StartedWith, VaultShut};
 use mimir_ui::startup::{
     self, choose_render_path, parse_arguments, tmux_socket, Command, Graphics, Persistence,
@@ -157,26 +157,23 @@ fn main() -> ExitCode {
         }
         Display::Wayland | Display::X11 | Display::X11Instead(_) => {}
     }
-    // The same for the private directory of this login (`docs/SPEC.md`,
-    // "Start ohne Laufzeitverzeichnis"): without it there is no SSH, no
-    // access of AI clients, no hooks and no password helper. A run that
-    // would lack all of that silently does not start, and says what to do.
-    let own_user = std::fs::metadata("/proc/self").ok().map(|own| own.uid());
-    if let Err(problem) = start_checks::runtime_directory(variable, start_checks::look, own_user) {
-        let shown = |path: &Path| path.display().to_string();
-        let reason = match &problem {
-            NoRuntime::NotNamed => t!("cli.runtime_not_named"),
-            NoRuntime::NotADirectory(path) => {
-                t!("cli.runtime_not_a_directory", path = shown(path))
-            }
-            NoRuntime::Foreign(path) => t!("cli.runtime_foreign", path = shown(path)),
-            NoRuntime::Open(path) => t!("cli.runtime_open", path = shown(path)),
-            NoRuntime::UserUnknown => t!("cli.runtime_user_unknown"),
-        };
-        eprintln!("mimir: {reason}");
-        eprintln!("{}", t!("cli.runtime_what_to_do"));
-        return ExitCode::FAILURE;
-    }
+    // The private directory of this login (`docs/SPEC.md`, "Start ohne
+    // Laufzeitverzeichnis"): `XDG_RUNTIME_DIR` where it is usable, else a
+    // directory of this user's alone in `/tmp`, made and checked here.
+    // Where neither can be used the run does not start. A display is
+    // there, so the refusal is said on the desktop too: started from a
+    // menu, nobody reads what is printed.
+    let own_user = start_checks::own_user();
+    let made = || start_checks::made_fallback(Path::new(start_checks::FALLBACK_BASE), own_user);
+    let runtime_place = match start_checks::runtime(variable, start_checks::look, own_user, made) {
+        Ok(place) => place,
+        Err((instead_of, refused)) => {
+            let said = start_checks::no_runtime_at_all(&instead_of, &refused);
+            eprintln!("mimir: {said}");
+            start_checks::tell_desktop(&said);
+            return ExitCode::FAILURE;
+        }
+    };
     // What the user has to be told once the window is there.
     let mut notices: Vec<String> = Vec::new();
     // A variable that names a place and is no text counts as not set; the
@@ -207,6 +204,11 @@ fn main() -> ExitCode {
     let (own, for_programs) = start_checks::changes_for(&screen, as_it_is);
     start_plan.own.extend(own);
     start_plan.for_programs.extend(for_programs);
+    // The fallback directory is the runtime directory for all of Mimir;
+    // the programs in the panes keep what the login had.
+    let (own, for_programs) = start_checks::changes_for_runtime(&runtime_place, as_it_is);
+    start_plan.own.extend(own);
+    start_plan.for_programs.extend(for_programs);
     for (name, value) in &start_plan.own {
         match value {
             Some(value) => std::env::set_var(name, value),
@@ -215,10 +217,14 @@ fn main() -> ExitCode {
     }
     // A run that was started with code loaded into it, or that cannot tell,
     // does not open the vault, and says so for as long as it runs.
+    // What holds for the whole run stays said in the window, whatever
+    // else it says in between.
+    let mut standing: Vec<String> = Vec::new();
     let vault_shut = at_start.vault_shut();
     if let Some(shut) = &vault_shut {
-        notices.push(shut.notice());
+        standing.push(shut.notice());
     }
+    standing.extend(start_checks::fallback_notice(&runtime_place));
     // Every place this run keeps something, worked out once: the settings,
     // the window, the core, the logs and the sockets get theirs from here,
     // and the settings page lists what the same paths make.
@@ -800,6 +806,7 @@ fn main() -> ExitCode {
             started_with: StartedWith::gather(&at_start, this_program(), arguments_given()),
         },
         no_window: Arc::default(),
+        standing,
         text_size: settings.text_size,
         settings_refused,
         keep_at,
@@ -865,6 +872,8 @@ fn main() -> ExitCode {
 struct Start {
     /// Set when the window could not be opened.
     no_window: Arc<std::sync::atomic::AtomicBool>,
+    /// What holds for the whole run and stays said in the window.
+    standing: Vec<String>,
     core: Core,
     events: Receiver<Event>,
     notices: Vec<String>,
@@ -1005,7 +1014,25 @@ fn serve_agent(named: Option<Instance>) -> ExitCode {
         eprintln!("mimir: {}", t!("cli.cannot_start", reason = reason));
         return ExitCode::FAILURE;
     }
-    let connect = || match mimir_core::mcp::socket_path(|name| std::env::var(name).ok()) {
+    // The same private directory the window uses: `XDG_RUNTIME_DIR`, or
+    // the fallback where that is not usable. Here it is only looked at,
+    // never made: the running Mimir made it.
+    let own_user = start_checks::own_user();
+    let looked = || {
+        let fallback = start_checks::fallback_path(Path::new(start_checks::FALLBACK_BASE), own_user);
+        start_checks::checked_fallback(&fallback, start_checks::look, own_user)
+    };
+    let runtime = start_checks::runtime(variable, start_checks::look, own_user, looked)
+        .ok()
+        .map(|place| place.directory().display().to_string());
+    let with_runtime = move |name: &str| {
+        if name == "XDG_RUNTIME_DIR" {
+            runtime.clone()
+        } else {
+            std::env::var(name).ok()
+        }
+    };
+    let connect = || match mimir_core::mcp::socket_path(&with_runtime) {
         Some(path) => mimir_core::mcp::SocketConnection::connect(&path),
         None => Err(std::io::ErrorKind::NotFound.into()),
     };
@@ -1055,6 +1082,7 @@ fn change_sets(gate: &Gate, event: &AiPageEvent) -> Option<String> {
 async fn run(cx: &mut AsyncApp, start: Start) {
     let Start {
         no_window,
+        standing,
         core,
         mut events,
         mut notices,
@@ -1343,6 +1371,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             if !notices.is_empty() {
                 workspace.update(cx, |workspace, cx| {
                     workspace.show_notice(notices.join(" · "), cx)
+                });
+            }
+            if !standing.is_empty() {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.set_standing_notice(Some(standing.join(" · ")), cx)
                 });
             }
             window.focus(&workspace.focus_handle(cx), cx);

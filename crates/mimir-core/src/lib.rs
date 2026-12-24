@@ -96,6 +96,12 @@ pub use mimir_judge::command;
 
 pub use crate::core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 pub use crate::end_now::end_now;
+
+/// The number of the user this process runs as, asked of the system
+/// itself and not read from `/proc`.
+pub fn own_user() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
 pub use crate::host_sessions::KIND as HOST_SESSION_KIND;
 
 /// The sessions on SSH hosts that the core remembers in the store under
