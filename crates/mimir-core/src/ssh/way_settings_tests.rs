@@ -65,7 +65,9 @@ async fn another_way_made_by_the_settings_or_the_login_is_another_digest() {
     let config = place.path().join("ssh_config");
     std::fs::write(&config, "").unwrap();
     let plain = host(&config, |_| {}).way_settings().await.expect("asked");
-    assert_eq!(plain.len(), 64);
+    // The digest, and behind a dot what it was made with.
+    assert!(fits(&plain), "{plain}");
+    assert_eq!(plain.len(), 64 + 1 + MADE_LENGTH);
     let again = host(&config, |_| {}).way_settings().await;
     assert_eq!(again.as_ref(), Some(&plain), "the same way, asked again");
 
@@ -79,6 +81,12 @@ async fn another_way_made_by_the_settings_or_the_login_is_another_digest() {
         "Host build.invalid\n  ForwardAgent yes\n",
         "Host build.invalid\n  IdentityFile /tmp/other\n",
         "Host build.invalid\n  PermitLocalCommand yes\n  LocalCommand true\n",
+        // Review of the patch, S9: with `ForwardX11 yes` set already, this
+        // alone runs another program here; and what makes another name of
+        // the host.
+        "Host build.invalid\n  XAuthLocation /tmp/evil-xauth\n",
+        "Host build.invalid\n  CanonicalizeMaxDots 3\n",
+        "Host build.invalid\n  CanonicalizeFallbackLocal no\n",
     ] {
         std::fs::write(&config, settings).unwrap();
         let changed = host(&config, |_| {}).way_settings().await.expect("asked");
@@ -182,13 +190,19 @@ async fn every_hop_of_a_chain_counts_in_the_digest() {
     let reordered = |profile: &mut SshProfile| {
         profile.jumps = [2, 1, 3, 4, 5].into_iter().map(hop).collect();
     };
-    let reordered = host(&config, reordered).way_settings().await.expect("asked");
+    let reordered = host(&config, reordered)
+        .way_settings()
+        .await
+        .expect("asked");
     assert_ne!(reordered, plain);
     let other_slot = |profile: &mut SshProfile| {
         profile.jumps = (1..=5).map(hop).collect();
         profile.jumps[4].slot = 9;
     };
-    let other_slot = host(&config, other_slot).way_settings().await.expect("asked");
+    let other_slot = host(&config, other_slot)
+        .way_settings()
+        .await
+        .expect("asked");
     assert_ne!(other_slot, plain);
 }
 
@@ -203,4 +217,79 @@ fn only_the_first_hop_keeps_the_way_of_the_settings() {
         left_out(true, true),
         ["identityagent", "proxycommand", "proxyjump"]
     );
+}
+
+/// Review of the patch, S9: the digest covers what Mimir itself sets and
+/// what `ssh` prints. After an update of either, every profile said
+/// "differs from last time" once and named `~/.ssh/config` as the cause.
+///
+/// Fails where two digests that were made with another Mimir or another
+/// `ssh` are called a change of the settings, or where a change is not
+/// called one although both were made alike.
+#[test]
+fn a_digest_made_with_another_mimir_or_ssh_is_not_called_a_change_of_the_settings() {
+    let (one, other) = ("a".repeat(64), "b".repeat(64));
+    let now = made_with("OpenSSH_9.2p1 Debian-2+deb12u10, OpenSSL 3.0.22");
+    let updated = made_with("OpenSSH_9.9p1 Debian-3, OpenSSL 3.4.0");
+    assert_ne!(now, updated);
+    assert_eq!(now.len(), MADE_LENGTH);
+    assert_eq!(
+        now,
+        made_with("OpenSSH_9.2p1 Debian-2+deb12u10, OpenSSL 3.0.22")
+    );
+    let with = |digest: &str, made: &str| format!("{digest}.{made}");
+
+    assert_eq!(
+        compared(&with(&one, &now), &with(&one, &now)),
+        Compared::Same
+    );
+    // The same digest is the same way, whatever it was made with.
+    assert_eq!(
+        compared(&with(&one, &now), &with(&one, &updated)),
+        Compared::Same
+    );
+    assert_eq!(compared(&with(&one, &now), &one), Compared::Same);
+    assert_eq!(
+        compared(&with(&one, &now), &with(&other, &now)),
+        Compared::Differs
+    );
+    assert_eq!(
+        compared(&with(&one, &now), &with(&other, &updated)),
+        Compared::MadeOtherwise
+    );
+    // A note from before the two stood together says nothing of how it was
+    // made.
+    assert_eq!(compared(&with(&one, &now), &other), Compared::MadeOtherwise);
+    assert_eq!(compared(&one, &other), Compared::MadeOtherwise);
+
+    // What a note may hold.
+    assert!(fits(&one));
+    assert!(fits(&with(&one, &now)));
+    for wrong in [
+        String::new(),
+        "a".repeat(63),
+        format!("{one}."),
+        format!("{one}.{}", "c".repeat(15)),
+        format!("{one}.{now}.{now}"),
+        format!("{one}.{}", "g".repeat(16)),
+        format!("{}.{now}", "z".repeat(64)),
+        "as last time. All is well".to_owned(),
+    ] {
+        assert!(!fits(&wrong), "{wrong}");
+    }
+}
+
+/// The real `ssh` says a version, and the value of a way carries what it
+/// was made with.
+#[tokio::test]
+async fn the_value_of_a_way_says_what_it_was_made_with() {
+    let place = tempfile::tempdir().unwrap();
+    let config = place.path().join("ssh_config");
+    std::fs::write(&config, "").unwrap();
+    let host = host(&config, |_| {});
+    let version = host.ssh_version().await;
+    assert!(version.contains("SSH"), "{version}");
+    let value = host.way_settings().await.expect("asked");
+    assert_eq!(parts(&value).1, Some(made_with(&version).as_str()));
+    assert_eq!(compared(&value, &value), Compared::Same);
 }

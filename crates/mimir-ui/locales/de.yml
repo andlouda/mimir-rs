@@ -1842,6 +1842,7 @@ unconfirmed_way.last_differs_jump: "Anders als beim letzten Mal: Da führte dies
 unconfirmed_way.last_not_known: "Wohin dieses Profil beim letzten Mal führte, weiß Mimir nicht."
 unconfirmed_way.last_settings_same: "Die Anmeldung und was deine SSH-Einstellungen aus diesem Weg machen, sind wie beim letzten Mal."
 unconfirmed_way.last_settings_differ: "Anders als beim letzten Mal: Die Anmeldung im Profil oder deine SSH-Einstellungen (~/.ssh/config) machen etwas anderes aus diesem Weg. ssh verbindet dann vielleicht über ein anderes Programm oder zu einem anderen Rechner. Hast du nichts daran geändert, sag nicht ja; ssh -G zeigt, was ssh tut."
+unconfirmed_way.last_settings_updated: "Mimir kann nicht sagen, ob die Anmeldung und deine SSH-Einstellungen aus diesem Weg dasselbe machen wie beim letzten Mal: Mimir oder ssh wurde seitdem aktualisiert, und damit hat sich geändert, was Mimir vergleicht. Das kommt nach einem Update einmal vor. ssh -G zeigt, was ssh tut."
 unconfirmed_way.last_settings_not_known: "Ob deine SSH-Einstellungen aus diesem Weg dasselbe machen wie beim letzten Mal, weiß Mimir nicht."
 unconfirmed_way.last_known_hosts_same: "Mimirs eigene Liste bekannter Hosts ist dieselbe wie beim letzten Mal."
 unconfirmed_way.last_known_hosts_differ: "Mimirs eigene Liste bekannter Hosts ist eine andere als beim letzten Mal."

@@ -5036,11 +5036,22 @@ impl State {
             jumps,
             why,
             known_hosts: check,
-            last: last.map(|last| LastWay {
-                same_known_hosts: digest.zip(last.known_hosts).map(|(now, then)| now == then),
-                same_settings: settings.zip(last.settings).map(|(now, then)| now == then),
-                host: last.host,
-                jumps: last.jumps,
+            last: last.map(|last| {
+                // The digests, and what each was made with: a Mimir or an
+                // `ssh` that was updated since is not the user's settings.
+                let compared = settings
+                    .as_deref()
+                    .zip(last.settings.as_deref())
+                    .map(|(now, then)| crate::ssh::settings_compared(now, then));
+                LastWay {
+                    same_known_hosts: digest.zip(last.known_hosts).map(|(now, then)| now == then),
+                    same_settings: compared
+                        .map(|compared| compared == crate::ssh::SettingsCompared::Same),
+                    settings_made_otherwise: compared
+                        == Some(crate::ssh::SettingsCompared::MadeOtherwise),
+                    host: last.host,
+                    jumps: last.jumps,
+                }
             }),
             shell_settings: own_shell
                 .filter(|_| asks_about_shell)

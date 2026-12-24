@@ -671,6 +671,7 @@ fn an_unconfirmed_way_and_its_answers_have_one_form() {
             jumps: Vec::new(),
             same_known_hosts: Some(true),
             same_settings: None,
+            settings_made_otherwise: false,
         }),
         ..way
     };
@@ -697,6 +698,25 @@ fn an_unconfirmed_way_and_its_answers_have_one_form() {
         assert_eq!(way.names_as_last_time(), Some(true));
         assert_eq!(way.as_last_time(), Some(as_last_time), "{same_settings:?}");
     }
+    // After an update of Mimir or ssh nothing is known of the settings
+    // (review of the patch, S9): still not "as last time", and said on the
+    // wire only then.
+    let mut updated = noted.clone();
+    updated.jumps = Vec::new();
+    if let Some(last) = &mut updated.last {
+        last.same_settings = Some(false);
+        last.settings_made_otherwise = true;
+    }
+    assert_eq!(updated.as_last_time(), Some(false));
+    let wire = serde_json::to_value(&updated).unwrap();
+    assert_eq!(wire["last"]["settings_made_otherwise"], json!(true));
+    assert_eq!(
+        serde_json::from_value::<UnconfirmedWay>(wire).unwrap(),
+        updated
+    );
+    assert!(serde_json::to_value(&noted).unwrap()["last"]
+        .get("settings_made_otherwise")
+        .is_none());
     assert_eq!(hop("dev", "h", 22).to_string(), "dev@h:22");
     assert_eq!(hop("", "::1", 22).to_string(), "[::1]:22");
 

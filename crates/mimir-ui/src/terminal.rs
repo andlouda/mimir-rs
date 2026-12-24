@@ -1759,6 +1759,12 @@ impl TerminalView {
                 "way-last-settings",
                 t!("unconfirmed_way.last_settings_same"),
             ),
+            // After an update of Mimir or of `ssh`: not known, and not the
+            // user's settings.
+            Some(false) if last.settings_made_otherwise => (
+                "way-last-settings-updated",
+                t!("unconfirmed_way.last_settings_updated"),
+            ),
             Some(false) => (
                 "way-last-settings-differ",
                 t!("unconfirmed_way.last_settings_differ"),
@@ -1827,9 +1833,10 @@ impl TerminalView {
             bar = bar.child(
                 div()
                     .debug_selector(move || selector.into())
-                    .when(noted.same_settings == Some(false), |line| {
-                        line.font_weight(FontWeight::BOLD)
-                    })
+                    .when(
+                        noted.same_settings == Some(false) && !noted.settings_made_otherwise,
+                        |line| line.font_weight(FontWeight::BOLD),
+                    )
                     .child(words.into_owned()),
             );
         }

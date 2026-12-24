@@ -82,7 +82,10 @@ impl Way {
                 .known_hosts
                 .as_ref()
                 .is_none_or(|digest| digest.is_empty() || is_digest(digest))
-            && self.settings.as_deref().is_none_or(is_digest)
+            && self
+                .settings
+                .as_deref()
+                .is_none_or(crate::ssh::settings_fit)
     }
 }
 

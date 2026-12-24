@@ -353,6 +353,7 @@ fn the_question_about_the_way_says_whether_it_is_the_way_of_the_last_time(cx: &m
         jumps,
         same_known_hosts,
         same_settings: None,
+        settings_made_otherwise: false,
     };
     let (view, cx, _events) = open(cx);
     // What was, whether it differs, and whether the list of known hosts has
@@ -422,10 +423,13 @@ fn the_question_about_the_way_says_whether_the_settings_are_as_they_were(cx: &mu
         port: 22,
     };
     let (view, cx, _events) = open(cx);
-    for (same_settings, shown) in [
-        (Some(true), "way-last-settings"),
-        (Some(false), "way-last-settings-differ"),
-        (None, "way-last-settings-not-known"),
+    // The last one: after an update of Mimir or of ssh (review of the
+    // patch, S9), which is not a change of the user's settings.
+    for (same_settings, made_otherwise, shown) in [
+        (Some(true), false, "way-last-settings"),
+        (Some(false), false, "way-last-settings-differ"),
+        (None, false, "way-last-settings-not-known"),
+        (Some(false), true, "way-last-settings-updated"),
     ] {
         let way = UnconfirmedWay {
             host: host.clone(),
@@ -437,6 +441,7 @@ fn the_question_about_the_way_says_whether_the_settings_are_as_they_were(cx: &mu
                 jumps: Vec::new(),
                 same_known_hosts: None,
                 same_settings,
+                settings_made_otherwise: made_otherwise,
             }),
             shell_settings: None,
         };
@@ -447,6 +452,7 @@ fn the_question_about_the_way_says_whether_the_settings_are_as_they_were(cx: &mu
             "way-last-settings",
             "way-last-settings-differ",
             "way-last-settings-not-known",
+            "way-last-settings-updated",
         ] {
             assert_eq!(cx.debug_bounds(other).is_some(), other == shown, "{other}");
         }

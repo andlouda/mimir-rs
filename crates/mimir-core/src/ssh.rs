@@ -69,6 +69,9 @@ mod own_connection;
 mod way_settings;
 
 pub(crate) use chain::LoginHops;
+pub(crate) use way_settings::{
+    compared as settings_compared, fits as settings_fit, Compared as SettingsCompared,
+};
 use chain::{Chain, HopLogin};
 use own_connection::{OwnConnection, NO_CONNECTION};
 

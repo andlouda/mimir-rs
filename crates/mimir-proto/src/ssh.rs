@@ -721,6 +721,13 @@ pub struct LastWay {
     /// `None` where that is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_settings: Option<bool>,
+    /// They are not as they were, and what Mimir compares was made with
+    /// another Mimir or another `ssh` then: after an update of either,
+    /// nothing says whether the way is as it was, and the user's settings
+    /// are not to blame. Only together with `same_settings` being
+    /// `Some(false)`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settings_made_otherwise: bool,
 }
 
 /// One host on a way: who logs in where.
