@@ -24,6 +24,7 @@ use mimir_ui::known_hosts_page::KnownHostsEvent;
 use mimir_ui::markdown::MarkdownEvent;
 use mimir_ui::overview_page::{OverviewPageEvent, OverviewView};
 use mimir_ui::record_page::{RecordFor, RecordPageEvent};
+use mimir_ui::sessions_page::SessionsPageEvent;
 use mimir_ui::settings_page::SettingsPageEvent;
 use mimir_ui::shortcuts;
 use mimir_ui::sidebar::{Choice, SidebarEvent};
@@ -906,4 +907,50 @@ fn the_record_of_a_pane_from_its_menu_and_its_key_is_what_read_record_reads() {
     assert!(shortcuts::all()
         .iter()
         .any(|shortcut| shortcut.keys == "ctrl-shift-h" && shortcut.label == "keys.show_record"));
+}
+
+// Fails if an entry of the page Sessions in `ALL` of `src/triggers.rs`
+// names another tool (or none), if `list_agent_sessions` or
+// `resume_agent_session` is named by no entry, or if the key of the page
+// is not the one of the list of shortcuts.
+#[test]
+fn the_page_of_earlier_sessions_has_its_tools() {
+    // docs/SPEC.md, "Seite Sitzungen: frühere Sitzungen fortsetzen" and
+    // "Werkzeuge für frühere Sitzungen".
+    let resume = triggers::sessions_page_event(&SessionsPageEvent::ResumeRequested {
+        profile: None,
+        project: "-home-u-proj".into(),
+        session: "0b7d1c9e".into(),
+        pane: None,
+    });
+    assert_eq!(names(resume), ["resume_agent_session"]);
+    let list = triggers::sessions_page_event(&SessionsPageEvent::ListRequested(None));
+    assert_eq!(names(list), ["list_agent_sessions"]);
+    // Leaving the page stays with the user, as for every page.
+    assert!(matches!(
+        parity(triggers::sessions_page_event(&SessionsPageEvent::Closed)),
+        Parity::Exception(Reason::PageStaysWithUser)
+    ));
+    // The page comes out by its key, from the overview, and for a client
+    // by show_page.
+    for id in [
+        "workspace::OpenSessions",
+        triggers::overview_page_event(&OverviewPageEvent::SessionsRequested),
+    ] {
+        assert_eq!(names(id), ["show_page"], "{id}");
+    }
+    let key = triggers::by_id("workspace::OpenSessions").expect("on the list");
+    assert_eq!(key.shortcuts, ["keys.open_sessions"]);
+    assert!(shortcuts::all().iter().any(
+        |shortcut| shortcut.keys == "ctrl-shift-g" && shortcut.label == "keys.open_sessions"
+    ));
+    // Both tools exist, and neither is a tool for clients alone: each
+    // stands for something the user does on the page.
+    for name in ["list_agent_sessions", "resume_agent_session"] {
+        assert!(Tool::NAMES.contains(&name), "{name}");
+        assert!(
+            triggers::client_only().iter().all(|only| only.tool != name),
+            "{name}"
+        );
+    }
 }
