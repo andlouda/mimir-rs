@@ -2232,3 +2232,21 @@ Weiter offen:
 ### Siegel neu anlegen, Tresor ohne Schutz des Speichers: Übernahme durch den Lead (23. Dezember 2026)
 
 Vom Schreiber auf den Stand nach der dritten Prüfung übertragen (dabei entschieden: "Siegel neu anlegen" trägt auch die Siegel gemerkter isolierter Sitzungen weiter, ohne Abstammung; siehe Punkt 9 oben). Im vollen Lauf gefunden: `mimir-proto/tests/wire_format.rs::an_ai_client_has_no_tool_that_manages_the_vault_or_reaches_a_hardware_key` nahm die zwei neuen Anfragen (`open_vault_unprotected`, `start_seals_anew`) schon in seine Liste auf, nannte sie aber nicht unter den erwarteten Namen; ergänzt (der Test prüft damit auch für sie, dass kein Werkzeug und kein Aufruf sie trägt). Nicht im gebauten Programm angesehen: der Block "Für diesen Lauf trotzdem öffnen" (der Testmodus härtet sich wie sonst, der Block erscheint dort nicht) und das Formular "Siegel neu anlegen"; beides nur mit den gpui-Tests geprüft, schmal und breit.
+
+## Siebte Prüfung, R2–R5, R18–R21, R32, R36: Befehlsrichter und Prüfer (24. Dezember 2026; ungebaut und ungetestet geschrieben)
+
+Geschrieben in einer eigenen Arbeitskopie, ohne `cargo` (Regel für Schreiber): weder übersetzt noch getestet. Bauen, `clippy` und Tests macht der Lead in der Hauptkopie. Ausprobiert wurde nur, was die Regeln erlauben: Shell-Texte und einzelne neue Funktionen der Skripte unter `/tmp`, mit dash, bash 5.2.15 (auch als `sh`), busybox, python3 und perl dieses Rechners. Jeder Abschnitt nennt Frage, Entscheidung und Grund.
+
+### R19: Die Hülle um den Prüfer ohne ein Wort, das eine Funktion ersetzen kann
+
+**Frage:** `unset -f printf [` ist auf bash 5.2 erprobt. Hält es auf bash 4.2 und 4.4 (Amazon Linux 2, RHEL 8)? Ein solches bash gibt es hier nicht.
+
+**Entscheidung:** Die Frage wird nicht beantwortet, sondern gegenstandslos gemacht. Die Hülle hat kein `[` mehr. Jedes Wort, das sie als Befehl ausführt, ist ein reserviertes Wort, ein besonderes eingebautes Kommando, ein Pfad mit `/` oder `printf` hinter `unset -f printf`. Ob eine Datei da ist, fragt `{ :; } 2>/dev/null <"$T"`: Das Öffnen scheitert, ohne die Shell zu beenden (bei einem besonderen Kommando wie `:` allein würde eine gescheiterte Umleitung eine POSIX-Shell beenden, deshalb die Gruppe). Erprobt unter dash, bash als `sh`, bash, busybox: fehlende Datei, vorhandene Datei, Prüfer weg, Prüfer mit zwei Zeilen, Funktionen `printf`, `[`, `test`, `unset`, `set`, `exit`, `:`, `echo`, `command` einzeln und zusammen.
+
+**Unterschied zu vorher:** Geprüft wird "lesbar", nicht "ausführbar". Ein `timeout` oder `env`, das lesbar, aber nicht ausführbar ist, endet mit 126, und der Aufruf fragt (`checker_failed`). Das ist die sichere Seite.
+
+**Dazu gefunden (gleiche Klasse, was die Umgebung der Hülle antut):** Mit `SHELLOPTS=errexit` in der Umgebung endete die alte Hülle unter bash ohne Ausgabe, sobald der Prüfer mit einem Code ungleich 0 endete (ausprobiert: Code 2, keine Zeile). Claude Code liest "keine Ausgabe" als "weiter". `SHELLOPTS` setzen fragt zwar (`mimir_variables`), aber die Hülle soll daran nicht hängen: Sie beginnt jetzt mit `set +efu`. `noexec` bleibt, wie in der Spezifikation steht, nicht rückholbar.
+
+**Was bleibt:** `printf` ist kein besonderes Kommando. Es steht hinter `unset -f printf`; `printf` ist für jede bash ein Bezeichner, anders als `[`. Wer es ganz ohne will, braucht einen zweiten Prozess nur für die Ausgabe.
+
+**Geänderte bestehende Tests (die Hülle hat einen neuen Text, nichts abgeschwächt):** `crates/mimir-core/src/remote_hooks.rs` (der Test, der den Anfang der Hülle und ihre Stelle für `env` wörtlich nennt, und die Liste der Hüllen ohne `'` und `!`, jetzt mit `BRACKET_CHECK_SHELL`), `crates/mimir-core/src/ssh.rs` (`the_probe_of_the_deadline_runs_the_timeout_of_the_shell_as_it_does`: die Hülle sucht `timeout` an denselben zwei Stellen in derselben Reihenfolge, aber nicht mehr mit denselben Wörtern wie die Probe), `crates/mimir-core/tests/claude_hooks.rs` und noch einmal `remote_hooks.rs` (`former_check_prefixes` gibt jetzt vier frühere Hüllen, die neueste zuerst; die Tests nehmen die zweite und dritte statt der ersten und zweiten). Die Probe `HOOK_DEADLINE` in `ssh.rs` benutzt weiter `[ -x … ]`: Sie läuft in Mimirs eigener Verbindung, nicht in der Umgebung eines Agenten.

@@ -118,9 +118,22 @@ const _: () = assert!(CHECK_DEADLINE_SECONDS + CHECK_KILL_AFTER_SECONDS + 5 <= H
 ///
 /// Where `/bin/sh` is bash it also takes functions from the environment
 /// (`BASH_FUNC_printf%%`), and one of the name of a word used here would
-/// be called in its place (finding Q3 of the sixth review). So the first
-/// word takes them away: `unset` is a special builtin, which a shell called
-/// `sh` never looks up among functions, and so are `set` and `exit`.
+/// be called in its place (finding Q3 of the sixth review). The rule for
+/// every word of this shell (finding R19 of the seventh review): a command
+/// here is a reserved word (`if`, `then`, `else`, `fi`, `case`, `esac`,
+/// `{`, `}`), a special builtin (`set`, `unset`, `exit`, `:`), which a
+/// shell called `sh` never looks up among functions, a path that begins
+/// with `/`, or `printf`, and `printf` only behind `unset -f printf`, whose
+/// name is an identifier for every bash. Nothing else: no `[`, no `test`,
+/// no `echo`, no `command`. Whether a file is there is asked by opening it
+/// for a group of commands (`{ :; } <file`), which fails without ending
+/// the shell. `tests/check_shell.rs` holds every bare word of the text to
+/// this list.
+///
+/// Options of the shell that the environment can switch on in bash
+/// (`SHELLOPTS=errexit`, `nounset`, `noglob`) are switched off by the first
+/// word: with `errexit` a checker that failed ended the shell before it
+/// had asked.
 ///
 /// What the variables do to this shell before its first word it cannot
 /// undo: `LD_PRELOAD`, `SHELLOPTS=noexec` with bash, and `BASH_ENV` where
@@ -133,7 +146,16 @@ const _: () = assert!(CHECK_DEADLINE_SECONDS + CHECK_KILL_AFTER_SECONDS + 5 <= H
 ///
 /// No single quote and no exclamation mark: one word in single quotes for
 /// any shell.
-pub const CHECK_SHELL: &str = r#"unset -f printf [ 2>/dev/null; T=/usr/bin/timeout; [ -x "$T" ] || T=/bin/timeout; if [ -x "$T" ]; then set -- "$T" -k 2 5 "$@"; fi; E=/usr/bin/env; [ -x "$E" ] || E=/bin/env; unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT; o=$("$E" -i PATH=/usr/bin:/bin ${MIMIR_HOOK_SOCKET+"MIMIR_HOOK_SOCKET=$MIMIR_HOOK_SOCKET"} ${MIMIR_PANE_MARK+"MIMIR_PANE_MARK=$MIMIR_PANE_MARK"} "$@" 2>/dev/null); c=$?; N=$(printf "\nx"); N=${N%x}; case "$c:$o" in *"$N"*) ;; "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
+pub const CHECK_SHELL: &str = r#"set +efu; unset -f printf; T=/usr/bin/timeout; if { :; } 2>/dev/null <"$T"; then :; else T=/bin/timeout; fi; if { :; } 2>/dev/null <"$T"; then set -- "$T" -k 2 5 "$@"; fi; E=/usr/bin/env; if { :; } 2>/dev/null <"$E"; then :; else E=/bin/env; fi; unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT; o=$("$E" -i PATH=/usr/bin:/bin ${MIMIR_HOOK_SOCKET+"MIMIR_HOOK_SOCKET=$MIMIR_HOOK_SOCKET"} ${MIMIR_PANE_MARK+"MIMIR_PANE_MARK=$MIMIR_PANE_MARK"} "$@" 2>/dev/null); c=$?; N=$(printf "\nx"); N=${N%x}; case "$c:$o" in *"$N"*) ;; "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
+
+/// The shell around the checking hook on 24 December 2026, which asked for
+/// its files with `[`: no bash takes a function of that name away by
+/// `unset -f` where it holds the name for no identifier (as bash 4 does
+/// when it is called `sh`), and then a function `[` from the environment
+/// of the agent answered in its place (finding R19 of the seventh review).
+/// An entry with it is still Mimir's (a removal takes it, a setup replaces
+/// it), never "checking on".
+pub const BRACKET_CHECK_SHELL: &str = r#"unset -f printf [ 2>/dev/null; T=/usr/bin/timeout; [ -x "$T" ] || T=/bin/timeout; if [ -x "$T" ]; then set -- "$T" -k 2 5 "$@"; fi; E=/usr/bin/env; [ -x "$E" ] || E=/bin/env; unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT; o=$("$E" -i PATH=/usr/bin:/bin ${MIMIR_HOOK_SOCKET+"MIMIR_HOOK_SOCKET=$MIMIR_HOOK_SOCKET"} ${MIMIR_PANE_MARK+"MIMIR_PANE_MARK=$MIMIR_PANE_MARK"} "$@" 2>/dev/null); c=$?; N=$(printf "\nx"); N=${N%x}; case "$c:$o" in *"$N"*) ;; "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
 
 /// The shell around the checking hook on 23 December 2026, which took its
 /// own words for the shell's: where `/bin/sh` is bash, a function `printf`
@@ -176,8 +198,12 @@ pub fn previous_check_prefix(name: &str) -> String {
 /// What a checking hook started with behind each shell of before, the
 /// newest first: such an entry is Mimir's (a removal takes it, a setup
 /// replaces it), and never counts as checking.
-pub fn former_check_prefixes(name: &str) -> [String; 3] {
+pub fn former_check_prefixes(name: &str) -> [String; 4] {
     [
+        format!(
+            "/bin/sh -c {} {name} ",
+            crate::claude_hooks::shell_word(BRACKET_CHECK_SHELL)
+        ),
         format!(
             "/bin/sh -c {} {name} ",
             crate::claude_hooks::shell_word(TRUSTING_CHECK_SHELL)
