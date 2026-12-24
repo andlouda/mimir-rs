@@ -690,7 +690,7 @@ fn an_unconfirmed_way_and_its_answers_have_one_form() {
     // the seventh review).
     for (same_settings, as_last_time) in [(None, true), (Some(true), true), (Some(false), false)] {
         let mut way = noted.clone();
-        way.jump = None;
+        way.jumps = Vec::new();
         if let Some(last) = &mut way.last {
             last.same_settings = same_settings;
         }

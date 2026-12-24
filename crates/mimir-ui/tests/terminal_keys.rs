@@ -429,12 +429,12 @@ fn the_question_about_the_way_says_whether_the_settings_are_as_they_were(cx: &mu
     ] {
         let way = UnconfirmedWay {
             host: host.clone(),
-            jump: None,
+            jumps: Vec::new(),
             why: mimir_proto::ProfileRestriction::VaultLocked,
             known_hosts: KnownHostsCheck::NotChecked,
             last: Some(LastWay {
                 host: host.clone(),
-                jump: None,
+                jumps: Vec::new(),
                 same_known_hosts: None,
                 same_settings,
             }),
@@ -467,7 +467,7 @@ fn a_yes_to_the_way_counts_only_once_the_question_has_stood(cx: &mut TestAppCont
             host: "build.example".to_owned(),
             port: 22,
         },
-        jump: None,
+        jumps: Vec::new(),
         why: mimir_proto::ProfileRestriction::VaultLocked,
         known_hosts: KnownHostsCheck::NotChecked,
         last: None,
@@ -576,7 +576,7 @@ fn the_question_about_the_shell_settings_names_the_file(cx: &mut TestAppContext)
                 host: "build.example".to_owned(),
                 port: 22,
             },
-            jump: None,
+            jumps: Vec::new(),
             why: if about_shell {
                 mimir_proto::ProfileRestriction::ShellSettingsChanged
             } else {
