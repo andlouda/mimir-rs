@@ -2859,3 +2859,7 @@ Gebaut wie vorgeschlagen (eine Zeile: `Gate::simple_commands_panes` filtert mit 
 Geänderter bestehender Test, mit Grund: `workspace_clients_vault.rs`, `a_client_lists_no_isolated_pane_in_a_folder_and_cannot_move_one` erwartete, dass ein Client den Ordner entfernt, in dem noch das isolierte Pane lag; das ist jetzt abgelehnt, und der Test entfernt stattdessen einen Ordner ohne isoliertes Pane (dass dabei kein Pane schließt, prüft er weiter).
 
 Ungeprüft ohne Lauf: dass `SplitTree::move_divider` zwischen dem ersten und zweiten von drei Panes den Anteil des dritten nicht ändert (`a_client_moves_no_border_an_isolated_pane_stands_at` setzt das voraus).
+
+### L8: Rolle `test` nur im Testmodus
+
+Gebaut: `Gate::admit_test_clients` (ab Werk aus), das Programm ruft es nur mit `--test-socket`. Geänderter Aufbau eines bestehenden Tests, mit Grund: `tests/access.rs`, `setup` ruft es auf, weil vier Tests dort als `test` grüßen; ihre Erwartungen sind unverändert. Nicht gelesen: ob `e2e/*.py` am Zugangs-Socket als `test` grüßt (dort läuft Mimir mit `--test-socket`, dann geht es weiter).

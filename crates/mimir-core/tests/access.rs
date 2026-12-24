@@ -435,6 +435,10 @@ fn setup(levels: Levels) -> Setup {
     // The window has told its agents: none. Untold, no text goes unasked.
     gate.set_agents(Vec::new(), BTreeSet::new());
     gate.set_settings(on(levels));
+    // These tests say hello as a test, which only a run in test mode
+    // admits (finding L8 of the audit of 24 December 2026; the gate as the
+    // program makes it is `the_role_test_is_a_clients_only_in_test_mode`).
+    gate.admit_test_clients();
     Setup {
         gate,
         window,
@@ -950,6 +954,48 @@ fn the_name_a_client_gives_itself_is_cut_and_cleaned() {
     for (entry, (_, kept)) in entries.iter().zip(cases) {
         assert_eq!(entry.client, kept);
     }
+}
+
+/// Finding L8 of the audit of 24 December 2026: the role `test` was
+/// admitted on the socket of the program the user works with, and a
+/// question then said "test client". Fails if `Role::is_for_clients` admits
+/// `Role::Test` without the gate's word that this run is in test mode.
+#[test]
+fn the_role_test_is_a_clients_only_in_test_mode() {
+    let log = Arc::new(Log::new());
+    let window = Arc::new(Window::new(log.clone()));
+    let gate = Gate::with_clock(window, log.clone(), || 1_000);
+    gate.set_settings(on(ALL));
+
+    let as_a_test = gate.hello(PROTOCOL, "test", "a test").unwrap_err();
+    let as_nobody = gate.hello(PROTOCOL, "nobody", "a test").unwrap_err();
+
+    // Refused as a role nobody knows, word for word, and logged so.
+    assert!(
+        matches!(
+            as_a_test,
+            ServerMessage::Refused {
+                id: None,
+                code: RefusalCode::Protocol,
+                ..
+            }
+        ),
+        "{as_a_test:?}"
+    );
+    assert_eq!(as_a_test, as_nobody);
+    for entry in log.entries() {
+        assert_eq!(entry.role, "unknown");
+        assert_eq!(entry.outcome, AuditOutcome::Refused(RefusalCode::Protocol));
+    }
+    // An agent's adapter is admitted as ever.
+    assert!(gate.hello(PROTOCOL, "mcp", "an agent").is_ok());
+
+    // A run in test mode says so to its gate.
+    gate.admit_test_clients();
+    let (client, _) = gate
+        .hello(PROTOCOL, "test", "a test")
+        .expect("admitted in test mode");
+    assert_eq!(client.role, Role::Test);
 }
 
 /// Findings C7 and G10: any process of the user can say hello. None of them

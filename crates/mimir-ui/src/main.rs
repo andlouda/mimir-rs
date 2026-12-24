@@ -462,6 +462,11 @@ fn main() -> ExitCode {
         Ok(access) => (Some(access), String::new()),
         Err(reason) => (None, reason),
     };
+    // The role `test` is a client's only in a run in test mode: on the
+    // socket of the program the user works with, nothing is a test.
+    if let (Some(access), Some(_)) = (&access, &options.test_socket) {
+        access.gate.admit_test_clients();
+    }
 
     // The approval rules are entries in the same store as the profiles. If
     // it cannot be opened, nothing is allowed for good in this run: every

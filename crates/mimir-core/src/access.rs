@@ -1393,10 +1393,14 @@ impl Role {
     /// Whether a client that says hello may have this role. The built-in AI
     /// and the voice control are parts of Mimir: any process of the user
     /// can say hello, so none of them is believed to be one. They will come
-    /// to the gate inside the program.
-    fn is_for_clients(self) -> bool {
+    /// to the gate inside the program. A test is a client only in a run in
+    /// test mode (`test_mode`, [`Gate::admit_test_clients`]): on the socket
+    /// of the program the user works with, nothing is a test (finding L8 of
+    /// the audit of 24 December 2026).
+    fn is_for_clients(self, test_mode: bool) -> bool {
         match self {
-            Role::Mcp | Role::Test => true,
+            Role::Mcp => true,
+            Role::Test => test_mode,
             Role::BuiltIn | Role::Voice => false,
         }
     }
@@ -1846,6 +1850,9 @@ struct State {
     left_work: open_call::LeftWork,
     /// The port forwards clients opened, and over which connection.
     own_forwards: own_forwards::OwnForwards,
+    /// Whether a client may say hello as a test: only in a run in test
+    /// mode ([`Gate::admit_test_clients`]).
+    test_clients: bool,
     /// The panes that were closed, the newest [`CLOSED_KEPT`].
     closed: BTreeSet<u64>,
     /// What the user has taken away and what is not written down yet, by
@@ -2139,6 +2146,7 @@ impl Gate {
                 waits_all: 0,
                 left_work: open_call::LeftWork::default(),
                 own_forwards: own_forwards::OwnForwards::default(),
+                test_clients: false,
                 closed: BTreeSet::new(),
                 taken: BTreeMap::new(),
                 changes: 0,
@@ -3327,6 +3335,14 @@ impl Gate {
     /// Tests set it so that they need not wait.
     pub fn set_confirm_patience(&self, patience: Duration) {
         self.state().patience = patience;
+    }
+
+    /// From now on a client may say hello with the role `test`. Only the
+    /// program calls this, and only for a run in test mode (started with
+    /// `--test-socket`); tests of the gate call it for themselves. Without
+    /// it the role is refused like one that is not known.
+    pub fn admit_test_clients(&self) {
+        self.state().test_clients = true;
     }
 
     /// Gives the gate the store the allowed hosts are kept in, and says
@@ -5674,7 +5690,8 @@ impl Service for Gate {
         name: &str,
     ) -> Result<(ClientInfo, ServerMessage), ServerMessage> {
         let name = clean_name(name);
-        let known = Role::from_name(role).filter(|role| role.is_for_clients());
+        let test_mode = self.state().test_clients;
+        let known = Role::from_name(role).filter(|role| role.is_for_clients(test_mode));
         // Every hello is an entry in the log: they have a limit too.
         let (room, noted) = {
             let now = (self.clock)();
