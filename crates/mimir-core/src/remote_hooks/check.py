@@ -1,5 +1,6 @@
 import _signal; _signal.alarm(3); import errno, json, os, pwd, re, select, signal, socket, sys
-R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s).", "bar": "Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.", "may": "Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user.", "hook": "Mimir blocks this call: it can change the settings or the program of the checking hook (rule %s). Do not look for another way to do it; tell the user."}
+R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s).", "bar": "Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.", "may": "Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user.", "hook": "Mimir blocks this call: it can change the settings or the program of the checking hook (rule %s). Do not look for another way to do it; tell the user.", "plain": "Mimir blocks this call: it cannot tell which program this command runs (rule %s). Write the name of the program out plainly: no variable, wildcard, brace, backslash or substitution in it.", "long": "Mimir blocks this call: it is too long to be read (rule %s). Split it into shorter commands, or tell the user."}
+RM = {"ssh_files": "deny", "bar": "bar", "hook_files": "hook", "program_unreadable": "plain", "too_long": "long"}
 A = sys.argv[1:2] == ["autonomous"]
 H = (sys.argv[3:4] or [""])[0]
 B = [x.split(":") for x in H[4:].split(",")] if H[:4] == "bar=" else None
@@ -33,7 +34,7 @@ def fail(r):
         say("deny", "bar")
     if B is not None and A and o in ("hidden_glob", "own_directory", "hook_files"):
         say("deny", o)
-    say("ask", "hidden_glob" if o == "hidden_glob" else r)
+    say("ask", o if o in ("hidden_glob", "program_unreadable", "too_long") else r)
 def away(r):
     if A and o is None or B is not None and (o in (None, "variables") or A and o == "undecided"):
         none()
@@ -655,8 +656,6 @@ def fm(v):
     return {z for u in (v, jn(v)) for y in (u, dc(u), nv(u), nv(dc(u))) for z in (y, eg(y))}
 RK = ("deny", "hidden_glob", "own_directory", "hook_files", "undecided")
 def vd(v, h=False):
-    if len(v) > 16384:
-        return "undecided"
     del GL[:]
     del HV[:]
     F = fm(v)
@@ -853,6 +852,7 @@ i = e.get("tool_input")
 type(i) is dict or say("ask", "check_failed")
 c = {k: i[k] for k in F[t] if type(i.get(k)) is str}
 o = "deny" if any(lt(v) or lt(jn(v)) for v in c.values()) else "undecided"
+TL = any(len(v.encode("utf-8")) > 16384 for v in c.values())
 def hl():
     try:
         r, w = os.pipe()
@@ -883,7 +883,7 @@ Jb = Jw is not None and not pk(Jw)
 Jw = None if Jb else Jw
 J = None if Jw is None else th(Jw)
 if o == "undecided":
-    o = off(t)
+    o = "too_long" if TL else off(t)
 Jb and fail("unreadable")
 p or (fail if hs() else away)("mimir_unreachable")
 M = os.environ.get("MIMIR_PANE_MARK", "")
@@ -914,6 +914,7 @@ if a is None:
     a = ak(l)
 o == "deny" and say("deny", "ssh_files")
 o == "bar" and say("deny", "bar")
+B is not None and o in ("program_unreadable", "too_long") and say("deny", o)
 a or fail("mimir_unreadable")
 if a == b"none\n":
     none() if o in (None, "variables") or B is not None and A and o == "undecided" else fail("undecided")

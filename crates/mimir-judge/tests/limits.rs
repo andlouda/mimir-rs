@@ -34,6 +34,16 @@ fn at_and_over(limit: Limit) -> (String, String) {
     let bound = limit.bound();
     match limit {
         Limit::Length => {
+            // Since 24 December 2026 a field alone is bounded lower than a
+            // line (`Limit::Field`, finding L2 of the third review of the
+            // judge): what is still read to its end is a command at the
+            // bound of a field, and over the bound of a line it is asked
+            // about as before (`docs/BLOCKED.md`, "Geänderte Tests ab dem
+            // 24. Dezember 2026").
+            let fill = |length: usize| format!("ls {}", "x".repeat(length - 3));
+            (fill(Limit::Field.bound()), fill(bound + 1))
+        }
+        Limit::Field => {
             let fill = |length: usize| format!("ls {}", "x".repeat(length - 3));
             (fill(bound), fill(bound + 1))
         }
@@ -96,13 +106,10 @@ fn beyond_every_bound_of_the_judge_the_command_is_asked_about() {
         // Over it, it is asked about, and no rule lets it through.
         let told = said(&over);
         assert_eq!(told.decision, Decision::Ask, "{limit:?} over its bound");
-        let rule = if limit == Limit::Length {
-            "too_long"
-        } else {
-            "undecided"
-        };
+        let too_long = matches!(limit, Limit::Length | Limit::Field);
+        let rule = if too_long { "too_long" } else { "undecided" };
         assert_eq!(told.rule, rule, "{limit:?}");
-        if limit != Limit::Length {
+        if !too_long {
             let judgment = judge(&over, &[]);
             assert!(judgment.is_dangerous(), "{limit:?}");
             assert!(!judgment.may_be_ruled(), "{limit:?}");

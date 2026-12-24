@@ -2232,13 +2232,21 @@ mod tests {
             assert!(!script.contains("allow\""));
             assert!(!script.contains("allow}"));
             // The bar list of a host, and the reasons for its denials.
+            // The production change this fails for: a reason of the judge
+            // for a denial that a script words another way, or the two new
+            // denials of a host that decides only its bar list
+            // (`program_unreadable`, `too_long`) missing in one of them.
             for verdict in [
                 crate::guard::Verdict::deny("bar"),
                 crate::guard::Verdict::deny("hidden_glob"),
+                crate::guard::Verdict::deny("program_unreadable"),
+                crate::guard::Verdict::deny("too_long"),
             ] {
                 let reason = crate::guard::reason(&verdict)
                     .replace("(rule bar)", "(rule %s)")
-                    .replace("(rule hidden_glob)", "(rule %s)");
+                    .replace("(rule hidden_glob)", "(rule %s)")
+                    .replace("(rule program_unreadable)", "(rule %s)")
+                    .replace("(rule too_long)", "(rule %s)");
                 assert!(script.contains(&reason), "{reason}");
                 assert!(script.contains(verdict.rule), "{}", verdict.rule);
             }
@@ -2263,6 +2271,9 @@ mod tests {
             // The bounds of the guard.
             assert!(script.contains(&crate::guard::MAX_INPUT.to_string()));
             assert!(script.contains(&(crate::guard::MAX_CHECK_LINE + 1).to_string()));
+            // One bound for a judged field, in the judge and in both
+            // scripts (finding L2 of the third review of the judge).
+            assert!(script.contains(&format!("> {}", crate::guard::MAX_FIELD)));
             // The reasons Claude is given are the guard's.
             // A rule the guard knows: an unknown word would be read as
             // "unreadable" and stand in the reason in its place.

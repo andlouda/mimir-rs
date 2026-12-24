@@ -1,6 +1,7 @@
 BEGIN { alarm 3 } use Errno qw(ENOENT ECONNREFUSED); use IO::Socket::UNIX; use JSON::PP;
 $SIG{PIPE} = q{IGNORE};
-my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).}, bar => q{Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.}, may => q{Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user.}, hook => q{Mimir blocks this call: it can change the settings or the program of the checking hook (rule %s). Do not look for another way to do it; tell the user.});
+my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).}, bar => q{Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.}, may => q{Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user.}, hook => q{Mimir blocks this call: it can change the settings or the program of the checking hook (rule %s). Do not look for another way to do it; tell the user.}, plain => q{Mimir blocks this call: it cannot tell which program this command runs (rule %s). Write the name of the program out plainly: no variable, wildcard, brace, backslash or substitution in it.}, long => q{Mimir blocks this call: it is too long to be read (rule %s). Split it into shorter commands, or tell the user.});
+my %RM = (ssh_files => q{deny}, bar => q{bar}, hook_files => q{hook}, program_unreadable => q{plain}, too_long => q{long});
 my $A = (($ARGV[0] // q{}) eq q{autonomous});
 my $H = $ARGV[2] // q{};
 my $B = $H =~ s/\Abar=// ? [map { [split /:/, $_, -1] } split /,/, $H, -1] : undef;
@@ -692,7 +693,6 @@ sub g4_ {
 }
 sub vd_ {
     my ($v, $h) = @_;
-    return q{undecided} if length($v) > 16384;
     $GL = 0;
     $HV = 0;
     my @f;
@@ -1083,7 +1083,7 @@ eval {
     my $jb = (defined $jw and not pk_($jw)) ? 1 : 0;
     $jw = undef if $jb;
     $J = th_($jw) if defined $jw;
-    $o = off_($t) unless $o eq q{deny};
+    $o = $tl ? q{too_long} : off_($t) unless $o eq q{deny};
     fail_(q{unreadable}) if $jb;
     unless (length $p) {
         fail_(q{mimir_unreachable}) if hs_();
@@ -1120,6 +1120,7 @@ eval {
     $x = $ak->($l) unless $w;
     say_(q{deny}, q{ssh_files}) if ($o // q{}) eq q{deny};
     say_(q{deny}, q{bar}) if ($o // q{}) eq q{bar};
+    say_(q{deny}, $o) if $B and ($o // q{}) =~ /\A(?:program_unreadable|too_long)\z/;
     fail_(q{mimir_unreadable}) unless defined $x and length $x;
     if ($x eq qq{none\n}) {
         out_(q{none}) if ($o // q{variables}) eq q{variables} or ($B and $A and $o eq q{undecided});

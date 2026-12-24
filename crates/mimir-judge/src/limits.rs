@@ -17,10 +17,17 @@
 /// A bound of the judge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Limit {
-    /// The bytes of a command the checking hook reads to its end. A longer
-    /// one is denied where it spells a refused name and asked about
-    /// otherwise (`too_long`).
+    /// The bytes of one line of a check between the hook and Mimir. A
+    /// longer one is asked about (`too_long`).
     Length,
+    /// The bytes of one judged field of a call (a command, a path) that are
+    /// read to their end, in the judge and in both scripts of the checking
+    /// hook on a host alike. A longer one is denied where it spells a
+    /// refused name; otherwise it is asked about (`too_long`), and denied
+    /// on a host whose hook decides only its bar list: never "no decision"
+    /// (finding L2 of the third review of the judge, 24 December 2026: the
+    /// scripts stopped at 16 KiB and said nothing, the core read 64 KiB).
+    Field,
     /// How deep wrappers and nested commands are looked into (`bash -c`
     /// inside `eval` inside `ssh host …`).
     Depth,
@@ -44,6 +51,7 @@ impl Limit {
     /// Every bound.
     pub const ALL: [Limit; 8] = [
         Limit::Length,
+        Limit::Field,
         Limit::Depth,
         Limit::Steps,
         Limit::BraceWords,
@@ -56,6 +64,7 @@ impl Limit {
     pub const fn bound(self) -> usize {
         match self {
             Limit::Length => 64 * 1024,
+            Limit::Field => 16 * 1024,
             Limit::Depth => 6,
             Limit::Steps => 4096,
             Limit::BraceWords => 64,
