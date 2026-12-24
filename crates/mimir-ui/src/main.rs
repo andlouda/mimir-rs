@@ -1276,6 +1276,15 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         });
         let _ = names.forget_gone(local_sessions.as_deref(), host_sessions.as_deref());
     }
+    // Where the store names another level of the record for this machine
+    // than the one that holds, the user hears it at the start, not only
+    // on the page "Hooks" (finding SO-12 of the review of 25 December
+    // 2026): Mimir may be recording what they switched off, until the
+    // vault is open or the level is chosen again.
+    let mut notices = notices;
+    if let Response::RecordStatus { status } = core.send(Request::RecordStatus {}).await {
+        notices.extend(mimir_ui::data_notice::record_not_followed(&status));
+    }
     // The same for the switches of panes: one never passes to a later
     // session.
     if let Some(access) = &access {

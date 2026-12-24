@@ -1,4 +1,5 @@
-//! The words for a data directory that does not open
+//! The words the window says at its start about what Mimir keeps and
+//! cannot follow: for a data directory that does not open
 //! (`mimir_core::data_place`): where it is, why it is refused, what holds
 //! for this run because of it, and the line that mends it.
 
@@ -28,4 +29,25 @@ pub fn standing(unusable: &Unusable) -> String {
         mend = mend
     )
     .into_owned()
+}
+
+/// What the window says at its start where the store names another level
+/// of the record for this machine than the one that holds
+/// (`RecordStatus::local_stored`): which one, which holds, and what the
+/// user can do. `None` where the stored level is the one that holds.
+pub fn record_not_followed(status: &mimir_proto::RecordStatus) -> Option<String> {
+    let word = |level: mimir_proto::RecordLevel| match level {
+        mimir_proto::RecordLevel::Off => t!("hooks.record_off"),
+        mimir_proto::RecordLevel::Actions => t!("hooks.record_actions"),
+        mimir_proto::RecordLevel::Prompts => t!("hooks.record_prompts"),
+    };
+    let stored = status.local_stored?;
+    Some(
+        t!(
+            "notice.record_level_not_followed",
+            stored = word(stored),
+            holds = word(status.local)
+        )
+        .into_owned(),
+    )
 }

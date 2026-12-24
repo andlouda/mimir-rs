@@ -140,3 +140,32 @@ fn an_environment_without_a_home_is_an_unusable_place_with_words() {
     }
     assert!(mimir_ui::data_notice::standing(unusable).contains("HOME"));
 }
+
+/// Finding SO-12: that Mimir does not follow the stored level of the record
+/// was said only on the page "Hooks". Fails where the start has no words
+/// for it, or says them where the stored level is the one that holds.
+#[test]
+fn a_stored_record_level_that_is_not_followed_is_said_at_the_start() {
+    use mimir_proto::{RecordLevel, RecordStatus};
+
+    let status = |stored: Option<RecordLevel>| -> RecordStatus {
+        serde_json::from_value(serde_json::json!({
+            "local": "actions",
+            "local_stored": stored,
+            "bytes": 0,
+            "max_bytes": 0,
+            "max_pane_bytes": 0,
+            "max_age_days": 0,
+            "encrypted": true,
+            "dropped": 0,
+        }))
+        .expect("a status as the core sends it")
+    };
+    assert_eq!(mimir_ui::data_notice::record_not_followed(&status(None)), None);
+    let said = mimir_ui::data_notice::record_not_followed(&status(Some(RecordLevel::Off)))
+        .expect("said at the start");
+    let off = mimir_ui::text("hooks.record_off", "en");
+    let actions = mimir_ui::text("hooks.record_actions", "en");
+    assert!(said.contains(&off) && said.contains(&actions), "{said}");
+    assert!(!said.starts_with("notice."));
+}

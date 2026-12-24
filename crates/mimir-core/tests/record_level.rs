@@ -135,3 +135,33 @@ async fn a_planted_level_is_not_followed_before_or_after_the_vault_opens() {
         timeout(PATIENCE, core.stop()).await.expect("stops in time");
     }
 }
+
+/// Finding SO-12 (b) of the review of 25 December 2026, which no test
+/// covered: a sealed `off` with nothing planted. At every start the vault
+/// is locked, so until its first opening the default holds, and the core
+/// says what the store names so that the window can tell the user at the
+/// start. Opened, the user's choice holds and nothing is left to say.
+/// Fails where the locked start follows the stored `off` unread, or hides
+/// that it does not follow it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sealed_off_holds_from_the_first_opening_and_the_start_says_so() {
+    let places = Places::new();
+    {
+        let (core, _events) = places.core();
+        let set_up = Request::SetUpVault { master: master() };
+        assert_eq!(ask(&core, set_up).await, Response::Done);
+        let level = RecordLevel::Off;
+        let set = ask(&core, Request::SetLocalRecordLevel { level }).await;
+        assert!(matches!(set, Response::RecordStatus { .. }), "{set:?}");
+        timeout(PATIENCE, core.stop()).await.expect("stops in time");
+    }
+    let (core, _events) = places.core();
+    let locked = status(&core).await;
+    assert_eq!(locked.local, RecordLevel::Actions);
+    assert_eq!(locked.local_stored, Some(RecordLevel::Off));
+    let unlock = Request::UnlockVault { master: master() };
+    assert_eq!(ask(&core, unlock).await, Response::Done);
+    let open = status(&core).await;
+    assert_eq!((open.local, open.local_stored), (RecordLevel::Off, None));
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
