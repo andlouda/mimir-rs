@@ -26,12 +26,17 @@ pub const FORM: u32 = 1;
 pub enum Task {
     /// Say [`FORM`].
     Form,
-    Install(Order),
+    Install(Box<Order>),
     Verify,
-    RollBack { force: bool },
+    RollBack {
+        force: bool,
+    },
     /// Take back a change that was cut off.
     Tidy,
-    Uninstall { force: bool, with_data: bool },
+    Uninstall {
+        force: bool,
+        with_data: bool,
+    },
 }
 
 /// A file to install, and its checksum if the script knows it.
@@ -75,12 +80,12 @@ pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Task, String> {
             let [Some(mimir), Some(hook), Some(entry), Some(icon), Some(about)] = sources else {
                 return Err(verb);
             };
-            Ok(Task::Install(Order {
+            Ok(Task::Install(Box::new(Order {
                 commit: commit.ok_or_else(|| verb.clone())?,
                 at: now(),
                 sources: [mimir, hook, entry, icon, about],
                 force,
-            }))
+            })))
         }
         _ => Err(format!("install-files {verb}")),
     }
@@ -157,9 +162,7 @@ pub fn run(task: &Task, variable: impl Fn(&str) -> Option<String>) -> bool {
             say(&t!("install.still_runs"));
         }),
         Task::Tidy => told(installer::tidy(&layout), |_| {}),
-        Task::Uninstall { force, with_data } => {
-            uninstall(&layout, *force, *with_data, &variable)
-        }
+        Task::Uninstall { force, with_data } => uninstall(&layout, *force, *with_data, &variable),
     }
 }
 

@@ -161,9 +161,7 @@ pub fn read_manifest(directory: &Path) -> Result<Option<Manifest>, ManifestProbl
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(ManifestProblem::CannotBeRead),
     };
-    let metadata = file
-        .metadata()
-        .map_err(|_| ManifestProblem::CannotBeRead)?;
+    let metadata = file.metadata().map_err(|_| ManifestProblem::CannotBeRead)?;
     if metadata.uid() != rustix::process::getuid().as_raw() {
         return Err(ManifestProblem::NotYours);
     }

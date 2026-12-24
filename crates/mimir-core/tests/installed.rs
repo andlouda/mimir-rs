@@ -238,7 +238,10 @@ fn the_files_of_an_installation_come_from_the_environment() {
         ),
     ];
     assert_eq!(files, expected);
-    assert_eq!(layout.directory(), Path::new(data).join(installed::DIRECTORY));
+    assert_eq!(
+        layout.directory(),
+        Path::new(data).join(installed::DIRECTORY)
+    );
     assert_eq!(Layout::of(|_| None), None);
 }
 
