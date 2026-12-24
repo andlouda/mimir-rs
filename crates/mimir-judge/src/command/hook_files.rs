@@ -209,11 +209,11 @@ fn written_names(word: &str, hook: Option<&[&str]>) -> Names {
     if below(PROGRAMS) && stands_for(last, HOOK_PROGRAM) {
         return Names::File;
     }
-    if let Some((_, directory)) = hook.and_then(<[&str]>::split_last) {
+    if let Some((_, directory)) = hook.and_then(|hook| hook.split_last()) {
         if hook == Some(&components[..]) {
             return Names::File;
         }
-        if !directory.is_empty() && directory == &components[..] {
+        if !directory.is_empty() && *directory == components[..] {
             return Names::Directory;
         }
     }
@@ -368,7 +368,7 @@ fn changes_hook_file(
 fn program_of(words: &[String]) -> Option<&str> {
     from_program(words)
         .first()
-        .map(|program| base_name(program))
+        .map(|program| base_name(program.as_str()))
 }
 
 /// Whether a word holds a command line of its own: a blank or what cuts

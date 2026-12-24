@@ -1587,8 +1587,7 @@ fn runs_shell(words: &[String]) -> bool {
 fn wraps_a_shell(words: &[String], wrapper: usize, name: &str, runs: &[bool]) -> bool {
     let mut values = usize::from(WRAPPERS_WITH_A_VALUE.contains(&name));
     let mut behind_option = false;
-    for place in wrapper + 1..words.len() {
-        let word = words[place].as_str();
+    for (place, word) in words.iter().enumerate().skip(wrapper + 1) {
         if word.starts_with('-') {
             behind_option = true;
             continue;
