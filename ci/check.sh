@@ -39,6 +39,28 @@ for program in tmux git ssh ssh-keygen sshd python3 perl; do
   fi
 done
 
+# The scripts of the checking hook on a host (check.py, check.pl) are run
+# by their tests through a checker of this machine. With neither checker
+# the tests print "skipped" and pass, and nothing would have held the two
+# scripts to their lists: that is no check (finding L19 of the review of
+# the third pass of the judge, 24 December 2026). The probes are those of
+# the tests (crates/mimir-core/tests/guard_scripts.rs, `checkers`).
+checker_found=no
+for python in /usr/bin/python3 /bin/python3 /usr/local/bin/python3; do
+  if [ -x "$python" ] && "$python" -I -c 'import _signal, json, socket; socket.AF_UNIX' >/dev/null 2>&1; then
+    checker_found=yes
+  fi
+done
+for perl in /usr/bin/perl /bin/perl /usr/local/bin/perl; do
+  if [ -x "$perl" ] && "$perl" -MIO::Socket::UNIX -MJSON::PP -e 1 >/dev/null 2>&1; then
+    checker_found=yes
+  fi
+done
+if [ "$checker_found" = no ]; then
+  echo "check: neither python3 nor perl with JSON::PP runs here: the scripts of the checking hook would pass untested" >&2
+  exit 1
+fi
+
 cargo fmt --all --check
 nice -n 10 cargo clippy --workspace --all-targets --jobs "$JOBS" -- -D warnings
 # The summary lines of all test programs, and every failure: a failed test,
