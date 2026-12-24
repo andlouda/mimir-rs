@@ -212,6 +212,30 @@ pub fn production_sources(crates: &[&str], floor: AtLeast) -> Vec<Source> {
     sources
 }
 
+/// The production code of one module of a crate, whatever files it is in:
+/// its own file (`src/<module>.rs`) and every file below the directory of
+/// its name (`src/<module>/`), one after the other. A test that reads "the
+/// code of the page" this way still reads all of it when the page is split
+/// into parts.
+///
+/// # Panics
+///
+/// As [`production_sources`], and when the crate has no such module.
+pub fn module_code(crate_name: &str, module: &str) -> String {
+    let own = format!("{crate_name}/src/{module}.rs");
+    let below = format!("{crate_name}/src/{module}/");
+    let code: String = production_sources(&[crate_name], AtLeast { files: 1, bytes: 1 })
+        .iter()
+        .filter(|source| source.name == own || source.name.starts_with(&below))
+        .map(|source| format!("{}\n", source.code))
+        .collect();
+    assert!(
+        !code.trim().is_empty(),
+        "{crate_name} has no code in a module {module}"
+    );
+    code
+}
+
 /// The production code of one source text: comments and what stands under
 /// `#[cfg(test)]` are blanks, every line keeps its number. For a text that
 /// begins with `#![cfg(test)]` everything is blank.
@@ -857,6 +881,14 @@ fn only_real() {}
                 source.name
             );
         }
+
+        // A module is its file and what lies below the directory of its
+        // name.
+        let installer = module_code("mimir-core", "installer");
+        assert!(installer.contains("mod way;"), "installer/mod.rs is read");
+        assert!(!installer.contains("#[test]"));
+        let none = std::panic::catch_unwind(|| module_code("mimir-core", "no_such_module"));
+        assert!(none.is_err());
 
         let too_much = std::panic::catch_unwind(|| {
             production_sources(

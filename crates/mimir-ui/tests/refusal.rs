@@ -8,7 +8,20 @@ use mimir_ui::refusal::key;
 /// Every code there is, read from the source of the protocol: a list kept
 /// here by hand would miss the next one.
 fn every_code() -> Vec<ErrorCode> {
-    let source = include_str!("../../mimir-proto/src/lib.rs");
+    // In whatever file of the protocol the codes stand (finding TQ-5: they
+    // were looked for in `lib.rs` by name).
+    let sources = mimir_testkit::sources::production_sources(
+        &["mimir-proto"],
+        mimir_testkit::sources::AtLeast {
+            files: 6,
+            bytes: 70_000,
+        },
+    );
+    let mut with = sources
+        .iter()
+        .filter(|source| source.code.contains("pub enum ErrorCode {"));
+    let source = with.next().expect("the codes").code.as_str();
+    assert!(with.next().is_none(), "the codes stand in two files");
     let from = source.find("pub enum ErrorCode {").expect("the codes");
     let body = &source[from..];
     let body = &body[..body.find("\n}").expect("their end")];
