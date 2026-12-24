@@ -131,3 +131,67 @@ fn a_command_line_inside_a_word_is_read_for_the_files_of_the_hook() {
     );
     assert_eq!(deep.decision, Decision::Ask);
 }
+
+/// One section of the shared forms.
+fn forms(section: &str) -> Vec<String> {
+    let all: serde_json::Value = serde_json::from_str(include_str!(
+        "../../mimir-core/tests/data/ssh_file_forms.json"
+    ))
+    .unwrap();
+    all[section]
+        .as_array()
+        .unwrap_or_else(|| panic!("no section {section}"))
+        .iter()
+        .map(|form| form.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Finding K10 of the review of the second pass: `bin/*` behind anything
+/// that is no reader asked as "the program of the checking hook", because
+/// a bare `*` can stand for `mimir-hook`. `chmod +x bin/*`, `rm -f bin/*`
+/// and `cp build/* bin/` in any project asked by that rule, and on an
+/// autonomous host with a bar list they were denied.
+///
+/// The production change this fails for: taking any glob in any directory
+/// `bin` for the program again (`hook_files::PLAIN_OF_PROGRAM`), or no
+/// longer taking one in a directory programs are installed in
+/// (`is_installed_programs`) or one that names part of the name.
+#[test]
+fn a_wildcard_in_a_bin_of_a_project_is_not_the_program_of_the_hook() {
+    let beside = forms("not_hook_files_beside");
+    assert!(beside.len() >= 3);
+    for command in beside.iter().chain(&forms("not_hook_files")) {
+        assert!(!asks_for_the_hook(command), "{command}");
+    }
+    let beside = forms("hook_files_beside");
+    assert!(beside.len() >= 3);
+    for command in &beside {
+        assert!(asks_for_the_hook(command), "{command}");
+    }
+    // From a directory in which `bin` is the user's own.
+    let place = Place {
+        directory: Some("/home/dev/.local"),
+        ..Place::default()
+    };
+    let from_local = |command: &str| judge_at(command, &[], &place).dangers.contains(&HOOK);
+    assert!(from_local("chmod -x bin/*"));
+    assert!(!from_local("ls bin/*"));
+    // In the very directory the judging hook runs from.
+    let place = Place {
+        hook: Some("/srv/build/target/preview/mimir-hook"),
+        ..Place::default()
+    };
+    let known = |command: &str| judge_at(command, &[], &place).dangers.contains(&HOOK);
+    assert!(known("chmod -x /srv/build/target/preview/mimir-*"));
+    assert!(known("cp /tmp/x /srv/build/target/preview/m*"));
+    assert!(!known("cp /tmp/x /srv/build/target/debug/m*"));
+    // And on a host that decides only its bar list, with nobody there.
+    for command in ["chmod +x bin/*", "rm -f bin/*", "cp build/* bin/"] {
+        let call = Call {
+            tool: "Bash",
+            fields: vec![("command", command.to_owned())],
+        };
+        let told = mimir_judge::call::verdict_only_bar(&call, &[], true);
+        assert_eq!(told, Verdict::NONE, "{command}");
+    }
+}

@@ -721,13 +721,24 @@ my %GR = map { $_ => 1 } qw(status diff log show blame annotate add commit ls-fi
 my %PW = map { $_ => 1 } qw(sudo doas command builtin exec env nice time nohup);
 my %CH = map { $_ => 1 } qw(mv rm rmdir cp ln install rsync tar bsdtar unzip cpio 7z chmod chown chgrp shred unlink rename truncate setfacl chattr dd);
 my %MV = map { $_ => 1 } qw(cp mv ln install rsync);
+sub hp_ {
+    my ($C) = @_;
+    my $x = $C->[-1];
+    return 1 if $x eq q{mimir-hook};
+    my $q = gp_($x);
+    my $n = $q ? nm_($q, q{mimir-hook}, 0) : -1;
+    return 1 if $n >= 4;
+    return 0 if $n < 0;
+    return 1 if join(q{/}, @{$C}[0 .. $#$C - 1]) =~ m{\A(?:/usr|/usr/local)?/bin\z};
+    return (@$C > 2 and im_(q{.local}, $C->[-3]) and hm_($C, $#$C - 3)) ? 1 : 0;
+}
 sub hn_ {
     my @C = cc_($_[0]);
     return 0 unless @C;
     my $x = $C[-1];
     if (@C > 1) {
         return 2 if im_(q{.claude}, $C[-2]) and (im_(q{settings.json}, $x) or im_(q{settings.local.json}, $x));
-        return 2 if im_(q{bin}, $C[-2]) and im_(q{mimir-hook}, $x);
+        return 2 if im_(q{bin}, $C[-2]) and hp_(\@C);
     }
     return 1 if im_(q{.claude}, $x);
     return (@C > 1 and im_(q{bin}, $x) and im_(q{.local}, $C[-2]) and hm_(\@C, $#C - 2)) ? 1 : 0;

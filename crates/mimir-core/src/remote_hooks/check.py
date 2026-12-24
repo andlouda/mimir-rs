@@ -447,6 +447,13 @@ def im(n, x):
         return True
     q = gp(x)
     return bool(q) and not (n[:1] == "." and not x[:1] == ".") and nm(q, n) >= 0
+def hp(C):
+    x = C[-1]
+    if x == "mimir-hook":
+        return True
+    q = gp(x)
+    n = nm(q, "mimir-hook") if q else -1
+    return n >= 4 or (n >= 0 and (C[:-1] in (["", "bin"], ["", "usr", "bin"], ["", "usr", "local", "bin"]) or (len(C) > 2 and im(".local", C[-3]) and hm(C, len(C) - 4))))
 def hn(t):
     C = cc(t)
     if not C:
@@ -455,7 +462,7 @@ def hn(t):
     if len(C) > 1:
         if im(".claude", C[-2]) and (im("settings.json", x) or im("settings.local.json", x)):
             return 2
-        if im("bin", C[-2]) and im("mimir-hook", x):
+        if im("bin", C[-2]) and hp(C):
             return 2
     if im(".claude", x):
         return 1

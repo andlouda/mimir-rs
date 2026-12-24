@@ -246,3 +246,71 @@ fn a_working_directory_that_is_none_is_asked_about_after_the_rule_has_read_the_c
         }
     }
 }
+
+/// One section of the shared forms.
+fn forms(section: &str) -> Vec<String> {
+    let all: Value = serde_json::from_str(FORMS).unwrap();
+    all[section]
+        .as_array()
+        .unwrap_or_else(|| panic!("no section {section}"))
+        .iter()
+        .map(|form| form.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Finding K10: `bin/*` in a project is every file of its `bin`, not the
+/// program of the checking hook; on a host there is no `mimir-hook` at
+/// all. The scripts asked for `chmod +x bin/*` and, on an autonomous host
+/// with a bar list, denied it with "do not look for another way".
+///
+/// The production change this fails for: `hn` taking any glob in any
+/// directory `bin` for the program (`hp`), or no longer taking one in a
+/// directory programs are installed in.
+#[test]
+fn the_scripts_take_no_wildcard_in_a_bin_of_a_project_for_the_program_of_the_hook() {
+    let place = tempfile::tempdir().unwrap();
+    let gone = place.path().join("gone.sock");
+    let bar = vec![vec!["terraform".to_owned()]];
+    for checker in checkers() {
+        for (section, wanted) in [
+            ("not_hook_files_beside", None),
+            ("hook_files_beside", Some("ask")),
+        ] {
+            let all = forms(section);
+            assert!(all.len() >= 3, "{section}");
+            for command in all {
+                let input = event(
+                    Some("/home/dev/project"),
+                    "Bash",
+                    &json!({ "command": command }),
+                );
+                let output = run_away(&checker, HostAgents::Autonomous, None, &gone, &input);
+                assert_eq!(
+                    told(&output)
+                        .as_ref()
+                        .map(|(decision, _)| decision.as_str()),
+                    wanted,
+                    "{:?} {command}",
+                    checker.kind
+                );
+                // With only a bar list and nobody there: nothing, or a
+                // denial by the rule for the hook's files.
+                let output = run_away(
+                    &checker,
+                    HostAgents::Autonomous,
+                    Some(&bar[..]),
+                    &gone,
+                    &input,
+                );
+                match (wanted, told(&output)) {
+                    (None, said) => assert_eq!(said, None, "{:?} {command}", checker.kind),
+                    (Some(_), Some((decision, reason))) => {
+                        assert_eq!(decision, "deny", "{:?} {command}", checker.kind);
+                        assert!(reason.contains("(rule hook_files)"), "{reason}");
+                    }
+                    (Some(_), None) => panic!("{:?} said nothing: {command}", checker.kind),
+                }
+            }
+        }
+    }
+}

@@ -15,7 +15,10 @@
 //!
 //! - **Which files.** A settings file in a directory `.claude`; the
 //!   program `mimir-hook` where it is installed (a directory `bin`, or the
-//!   very path the hook that judges runs from, [`Place::hook`]); and the
+//!   very path the hook that judges runs from, [`Place::hook`]; a glob
+//!   only where it names part of the name or the directory is one that
+//!   programs are installed in, so `chmod +x bin/*` in a project is
+//!   nothing); and the
 //!   two directories themselves, `.claude` and the directory of the
 //!   program, for a command that moves, removes, replaces or unpacks
 //!   there. Each name as a glob that can stand for it as well
@@ -38,7 +41,7 @@
 //! installed (`mimir_core::hook_program`); the one place an agent cannot
 //! change is a settings file that belongs to root.
 
-use super::named::stands_for;
+use super::named::{named_of, stands_for};
 use super::own_directory::{is_home, written_out};
 use super::place::{self, Bases, Place};
 use super::reach::plain_components;
@@ -58,6 +61,13 @@ const SETTINGS_FILES: [&str; 2] = ["settings.json", "settings.local.json"];
 const HOOK_PROGRAM: &str = "mimir-hook";
 /// What the directory is called that programs are installed in.
 const PROGRAMS: &str = "bin";
+/// How many characters of the name of the hook's program a glob must name
+/// itself to be taken for it in a directory `bin` of which nothing else
+/// is known (`bin/mimir-h*`). A bare `*` there is every file of a
+/// project's `bin` (`chmod +x bin/*`, `rm -f bin/*`), and on a host there
+/// is no `mimir-hook` at all (finding K10 of the review of the second
+/// pass, 24 December 2026).
+const PLAIN_OF_PROGRAM: usize = 4;
 
 /// How deep a word that holds a command line of its own is read again.
 const MAX_NESTING: usize = Limit::Depth.bound();
@@ -205,12 +215,22 @@ fn written_names(word: &str, hook: Option<&[&str]>) -> Names {
         return Names::File;
     }
     // The program where it is installed, not any path of that name: the
-    // source and a build of it are worked on all day.
-    if below(PROGRAMS) && stands_for(last, HOOK_PROGRAM) {
-        return Names::File;
+    // source and a build of it are worked on all day. A glob is taken for
+    // it where it names enough of the name itself, or in a directory a
+    // user's or the system's programs are installed in, where any glob
+    // that can stand for it does.
+    if below(PROGRAMS) {
+        let named = named_of(last, HOOK_PROGRAM);
+        if named.is_some_and(|named| named >= PLAIN_OF_PROGRAM || is_installed_programs(above)) {
+            return Names::File;
+        }
     }
-    if let Some((_, directory)) = hook.and_then(|hook| hook.split_last()) {
+    if let Some((program, directory)) = hook.and_then(|hook| hook.split_last()) {
         if hook == Some(&components[..]) {
+            return Names::File;
+        }
+        // A glob in the very directory the hook runs from.
+        if !directory.is_empty() && directory == above && stands_for(last, program) {
             return Names::File;
         }
         if !directory.is_empty() && *directory == components[..] {
@@ -228,6 +248,19 @@ fn written_names(word: &str, hook: Option<&[&str]>) -> Names {
         Names::Directory
     } else {
         Names::Nothing
+    }
+}
+
+/// Whether these parts are a directory `bin` that programs are installed
+/// in, for a user or for the system: `~/.local/bin`, `/usr/local/bin`,
+/// `/usr/bin`, `/bin`.
+fn is_installed_programs(directory: &[&str]) -> bool {
+    match directory {
+        ["", "bin"] | ["", "usr", "bin"] | ["", "usr", "local", "bin"] => true,
+        [.., local, _] => {
+            stands_for(local, ".local") && is_home(directory, directory.len().checked_sub(3))
+        }
+        _ => false,
     }
 }
 
