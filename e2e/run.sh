@@ -4,12 +4,12 @@
 # tests of docs/SPEC.md against it (e2e/acceptance.py). Nothing touches the
 # session of the user: own servers, empty environment, own HOME.
 #
-# Build first:  cargo build -p mimir-ui --bin mimir --features test-mode
+# Build first:  ci/build-test-program.sh   (the program with test mode, in target/test-mode)
 # Usage:        e2e/run.sh [x11|wayland|all] [work-dir]
 set -u
 
 . "$(dirname "${BASH_SOURCE[0]}")/../probe/headless.sh"
-MIMIR="${MIMIR:-$REPO/target/debug/mimir}"
+MIMIR="${MIMIR:-$REPO/target/test-mode/mimir}"
 WHICH="${1:-all}"
 WORK="${2:-$REPO/target/e2e}"
 # Where the window is put: room above it for dragging out of the pane.

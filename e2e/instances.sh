@@ -5,12 +5,12 @@
 # They share no file, no socket and no tmux server, and ending the one
 # leaves the other as it was.
 #
-# Build first:  cargo build -p mimir-ui --bin mimir --features test-mode
+# Build first:  ci/build-test-program.sh   (the program with test mode, in target/test-mode)
 # Usage:        e2e/instances.sh [work-dir]
 set -u
 
 . "$(dirname "${BASH_SOURCE[0]}")/../probe/headless.sh"
-MIMIR="${MIMIR:-$REPO/target/debug/mimir}"
+MIMIR="${MIMIR:-$REPO/target/test-mode/mimir}"
 W="${1:-$REPO/target/e2e/instances}"
 [ -x "$MIMIR" ] || { echo "missing $MIMIR; build it first" >&2; exit 2; }
 require_test_mode "$MIMIR"

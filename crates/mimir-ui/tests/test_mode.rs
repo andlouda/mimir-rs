@@ -20,7 +20,13 @@ fn script(name: &str) -> String {
 /// if a script stops looking.
 #[test]
 fn the_release_build_and_the_check_look_for_the_mark_of_the_program() {
-    for name in ["ci/build-release.sh", "ci/check.sh", "probe/headless.sh"] {
+    for name in [
+        "ci/build-release.sh",
+        "ci/build-preview.sh",
+        "ci/keep-test-program.sh",
+        "ci/check.sh",
+        "probe/headless.sh",
+    ] {
         let text = script(name);
         assert!(
             text.contains(&format!("TEST_MODE_MARK='{MARK}'")),
@@ -32,6 +38,54 @@ fn the_release_build_and_the_check_look_for_the_mark_of_the_program() {
         release.contains(r#"grep -a -q -F -e "$TEST_MODE_MARK" -- "$release/mimir""#),
         "ci/build-release.sh does not look into the program it built"
     );
+}
+
+/// Finding NT-M6 of the review of 25 December 2026: after a check,
+/// `target/debug/mimir` is the program with the test interface, and the
+/// program the owner starts used to be a copy of that very file made by
+/// hand. The preview is built by a script that looks for the mark and
+/// refuses; the tests of the whole program take theirs from a place of its
+/// own.
+///
+/// Fails if `ci/build-preview.sh` stops looking for the mark or names a
+/// feature, if the check stops keeping the test program apart, or if an
+/// e2e script takes `target/debug/mimir` again.
+#[test]
+fn the_preview_is_built_without_test_mode_and_the_test_program_has_its_own_place() {
+    let preview = script("ci/build-preview.sh");
+    assert!(
+        preview.contains(r#"if grep -a -q -F -e "$TEST_MODE_MARK" -- "$built/mimir"; then"#),
+        "ci/build-preview.sh does not look into the program it built"
+    );
+    assert!(
+        !preview.contains("--features"),
+        "the preview is built with the default features, which ship"
+    );
+    // The mark is looked for before anything is put into target/preview.
+    let looked = preview.find("grep -a -q -F").unwrap();
+    let put = preview.find(r#"mv -f -- "$preview/$program.new""#).unwrap();
+    assert!(looked < put);
+
+    assert!(script("ci/check.sh").contains(". ci/keep-test-program.sh"));
+    assert!(script("ci/keep-test-program.sh").contains("target/test-mode/$kept"));
+    for name in [
+        "agent-panel",
+        "instances",
+        "latency",
+        "run",
+        "sidebar-folders",
+        "ssh-accept",
+        "ssh-hooks",
+        "window-place",
+    ] {
+        let text = script(&format!("e2e/{name}.sh"));
+        assert!(
+            text.contains(r#"MIMIR="${MIMIR:-$REPO/target/test-mode/mimir}""#),
+            "e2e/{name}.sh"
+        );
+        assert!(!text.contains("target/debug/mimir"), "e2e/{name}.sh");
+        assert!(text.contains(r#"require_test_mode "$MIMIR""#), "e2e/{name}.sh");
+    }
 }
 
 /// The mark is in no locale file: a text there is in every program, and

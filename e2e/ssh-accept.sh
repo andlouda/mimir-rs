@@ -20,12 +20,12 @@
 # private (probe/headless.sh). Every wait is bounded; everything started here
 # is stopped by its pid.
 #
-# Build first:  cargo build -p mimir-ui --bin mimir --features test-mode
+# Build first:  ci/build-test-program.sh   (the program with test mode, in target/test-mode)
 # Usage:        e2e/ssh-accept.sh [x11|wayland|all] [work-dir]
 set -u
 
 . "$(dirname "${BASH_SOURCE[0]}")/../probe/headless.sh"
-MIMIR="${MIMIR:-$REPO/target/debug/mimir}"
+MIMIR="${MIMIR:-$REPO/target/test-mode/mimir}"
 WHICH="${1:-all}"
 WORK="${2:-$REPO/target/e2e/ssh-accept}"
 SSHD_PROGRAM=/usr/sbin/sshd

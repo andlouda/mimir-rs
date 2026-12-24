@@ -69,7 +69,7 @@ TEST_MODE_MARK='mimir-test-interface-is-in-this-program'
 # before a test waits for a socket that never comes.
 require_test_mode() { # <program>
   if ! grep -a -q -F -e "$TEST_MODE_MARK" -- "$1"; then
-    echo "$1 was built without test mode; build it with: cargo build -p mimir-ui --bin mimir --features test-mode" >&2
+    echo "$1 is not there or was built without test mode; build it with: ci/build-test-program.sh" >&2
     exit 2
   fi
 }

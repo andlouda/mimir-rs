@@ -108,16 +108,31 @@ nice -n 10 "$cargo" clippy "${KEYRING[@]}" "${KEYRING_TESTS[@]}" --jobs "$JOBS" 
 # what all of them print, and a run that did not even build prints an error
 # and no result, which `built` tells.
 # Before them, the tests about the program as it is released, without test
-# mode: the option parser knows no switch of it, and no client is admitted
-# as a test. First, so that target/debug/mimir is afterwards the program
-# of the run with test mode, which the tests of the whole program (e2e/)
-# need.
+# mode: that the option parser knows no switch of it and no client is
+# admitted as a test, and everything about the start of the program that
+# does not need the test interface (the checks before the window, what a
+# run was started with, the arguments, the texts), among them the tests
+# that start the built program itself. These are the only tests that run
+# against the configuration that ships; the rest of the workspace is tested
+# with test mode on, because it drives the window through the test
+# interface. A second run of everything without the feature would link
+# every test program twice (docs/PROBE-RESULTS.md, "Linken der
+# Testprogramme") and is not done. First, so that target/debug/mimir is
+# afterwards the program of the run with test mode.
+#
+# What each of the two runs printed stays in target/check-released-*.log:
+# a filter that matches no test passes with "0 tests", so the number of
+# tests that really ran is asked for below.
+RELEASED_UI=(--test without_test_mode --test start_checks --test started_with
+  --test startup --test fonts --test locales)
+RELEASED_CORE_TEST=a_program_without_test_mode_admits_no_client_as_a_test
 {
   built=0
-  nice -n 10 "$cargo" test -p mimir-ui --test without_test_mode \
-    --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
+  nice -n 10 "$cargo" test -p mimir-ui "${RELEASED_UI[@]}" \
+    --jobs "$JOBS" --no-fail-fast 2>&1 | tee target/check-released-ui.log || built=$?
   nice -n 10 "$cargo" test -p mimir-core --test access \
-    --jobs "$JOBS" --no-fail-fast -- a_program_without_test_mode 2>&1 || built=$?
+    --jobs "$JOBS" --no-fail-fast -- --exact "$RELEASED_CORE_TEST" 2>&1 \
+    | tee target/check-released-core.log || built=$?
   nice -n 10 "$cargo" test "${TESTED[@]}" --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
   nice -n 10 "$cargo" test "${KEYRING[@]}" "${KEYRING_TESTS[@]}" \
     --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
@@ -141,13 +156,30 @@ nice -n 10 "$cargo" clippy "${KEYRING[@]}" "${KEYRING_TESTS[@]}" --jobs "$JOBS" 
         exit failed > 0 || started != ended
       }'
 
-# The program that was just tested holds the mark of the test interface.
-# If it did not, the search of ci/build-release.sh for that mark would find
-# nothing in any program, with test mode or without.
-if ! grep -a -q -F -e "$TEST_MODE_MARK" -- target/debug/mimir; then
-  echo "check: target/debug/mimir was built with test mode and does not hold its mark ($TEST_MODE_MARK); ci/build-release.sh would not notice test mode in a release program" >&2
+# The tests of the released configuration really ran: the one test of the
+# core by its exact name, and of the window's tests at least the three of
+# without_test_mode. A renamed test or a filter that matches nothing would
+# otherwise pass as "0 tests".
+released_passed() { # <log file>: the tests that passed in it
+  awk '/^test result: ok\./ { passed += $4 } END { print passed + 0 }' "$1"
+}
+if [ "$(released_passed target/check-released-core.log)" -ne 1 ]; then
+  echo "check: the test $RELEASED_CORE_TEST did not run without test mode (see target/check-released-core.log); was it renamed?" >&2
   exit 1
 fi
+if [ "$(released_passed target/check-released-ui.log)" -lt 3 ]; then
+  echo "check: fewer than three tests of the released configuration ran (see target/check-released-ui.log)" >&2
+  exit 1
+fi
+
+# The program that was just tested holds the mark of the test interface,
+# and is kept for the tests of the whole program in a place of its own
+# (target/test-mode), so that nobody takes target/debug/mimir, which is the
+# program with test mode now and another one after the next cargo call,
+# for the program to hand to the user. That one is made by
+# ci/build-preview.sh.
+# shellcheck source=ci/keep-test-program.sh
+. ci/keep-test-program.sh
 
 # What passed without having checked anything, by its own word.
 if [ -s "$MIMIR_SKIPS" ]; then

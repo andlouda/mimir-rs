@@ -40,6 +40,12 @@ docker run --rm --cpus "$CPUS" --user "$(id -u):$(id -g)" \
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked --features mimir-ui/test-mode -- -D warnings
     cargo clippy --workspace --lib --bins --locked -- -D warnings
-    cargo test -p mimir-ui --test without_test_mode --locked
+    cargo test -p mimir-ui --locked --test without_test_mode --test start_checks \
+      --test started_with --test startup --test fonts --test locales
+    cargo test -p mimir-core --locked --test access -- \
+      --exact a_program_without_test_mode_admits_no_client_as_a_test \
+      | tee /target/released-core.log
+    # A filter that matches no test passes with "0 tests".
+    grep -q "^test result: ok. 1 passed" /target/released-core.log
     cargo test --workspace --locked --features mimir-ui/test-mode
   '
