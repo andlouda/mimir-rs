@@ -2232,3 +2232,17 @@ Weiter offen:
 ### Siegel neu anlegen, Tresor ohne Schutz des Speichers: Übernahme durch den Lead (23. Dezember 2026)
 
 Vom Schreiber auf den Stand nach der dritten Prüfung übertragen (dabei entschieden: "Siegel neu anlegen" trägt auch die Siegel gemerkter isolierter Sitzungen weiter, ohne Abstammung; siehe Punkt 9 oben). Im vollen Lauf gefunden: `mimir-proto/tests/wire_format.rs::an_ai_client_has_no_tool_that_manages_the_vault_or_reaches_a_hardware_key` nahm die zwei neuen Anfragen (`open_vault_unprotected`, `start_seals_anew`) schon in seine Liste auf, nannte sie aber nicht unter den erwarteten Namen; ergänzt (der Test prüft damit auch für sie, dass kein Werkzeug und kein Aufruf sie trägt). Nicht im gebauten Programm angesehen: der Block "Für diesen Lauf trotzdem öffnen" (der Testmodus härtet sich wie sonst, der Block erscheint dort nicht) und das Formular "Siegel neu anlegen"; beides nur mit den gpui-Tests geprüft, schmal und breit.
+
+## Siebte Prüfung, SSH und Einstellungen eines Hosts: Entscheidungen beim Bau (24. Dezember 2026)
+
+Gebaut in einer eigenen Arbeitskopie ohne `cargo`: weder übersetzt noch getestet. Befunde R11, R12, R13, R17 (ohne Installer), R27, R30, R31, R33, R34, R35, R37.
+
+**R11. Frage:** Womit beweist Mimir, dass eine geteilte Verbindung seine ist? Vorgeschlagen war: Master als Kind von Mimir behalten und vor jedem Gebrauch `SO_PEERCRED` mit diesem Kind vergleichen. **Entscheidung:** ein Beweis bei der Anmeldung, danach die offene Datei des Sockets statt seines Pfads (`crates/mimir-core/src/ssh/own_connection.rs`). Gründe:
+
+1. Mit `ControlPersist` ist der Master nie Mimirs Kind: `ssh` teilt sich nach der Anmeldung, das Kind von Mimir endet mit 0. Der Kernel nennt als Gegenüber aber den Prozess, der `listen` rief, und das ist das von Mimir gestartete `ssh` (mit einem kleinen Python-Versuch unter `/tmp` nachgestellt: lauschen, teilen, Eltern beenden; das Gegenüber bleibt die Nummer der Eltern). Ohne `ControlPersist` müsste das Ende nach 60 Sekunden ohne Nutzer, das Ende des ersten Schritts im Pane und das Überleben des Terminals neu gebaut werden.
+2. Prüfen vor jedem Gebrauch bleibt "erst prüfen, dann benutzen": Wer den Socket am Pfad fortwährend hin und her tauscht, trifft den Augenblick dazwischen. Der Weg über `/proc/<Halter>/fd/1` hat keinen solchen Augenblick (Versuch: `ssh -O check` und `ssh` mit `ControlPath=/proc/…/fd/1` erreichten den alten Socket, der neue am alten Pfad wurde nie erreicht).
+3. Preis: ein schlafendes `/bin/sh` je Verbindung.
+
+Dabei gefunden und mit behoben: `ssh -O check` gegen einen Socket, der nicht als Master antwortet, verbindet sich danach selbst zum Host. Die Anfragen an den Master beginnen jetzt wie alles andere mit `ControlMaster=no`, `ProxyCommand=false`, `BatchMode=yes`.
+
+**Geänderte Tests:** `retired_hosts.rs` erkannte den Aufruf `ssh -O exit` am Namen der Verbindung auf der Befehlszeile; der steht dort nicht mehr. Jeder dieser Tests hat ein eigenes Verzeichnis und gibt genau einen Host auf, also zählt er jetzt die Aufrufe. In `ssh.rs` verlangt `every_call_that_rides_…` statt des Pfads eines nie bewiesenen Sockets `ControlPath=none`, auch für Anfragen an den Master; die Tests der Namen prüfen den Pfad je Anmeldung (jetzt auch, dass zwei Anmeldungen verschiedene haben).

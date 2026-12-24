@@ -684,6 +684,52 @@ async fn disconnecting_ends_the_shared_connection_and_what_runs_over_it() {
     assert_eq!(server.logins(), 2);
 }
 
+/// Finding R11 of the seventh review: the path of the socket stands on the
+/// command line of the login, and whoever put a master of their own there
+/// got the next pane, the hooks and the settings. Every call goes to the
+/// master of this run or nowhere.
+///
+/// Fails where a call is given the path of the socket (`SshHost::way_over`).
+#[tokio::test]
+async fn a_socket_put_in_the_place_of_the_connection_is_never_used() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let socket = std::fs::read_dir(server.path("control"))
+        .unwrap()
+        .flatten()
+        .next()
+        .expect("the socket of the shared connection")
+        .path();
+    // Kept under another name, so that the end of the test finds it.
+    std::fs::rename(&socket, server.path("control").join("moved")).unwrap();
+    let another = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    another.set_nonblocking(true).unwrap();
+
+    // The connection does not seem to stand any more, so no new pane
+    // starts over it; what is asked still reaches the real master.
+    assert!(!host.seems_connected());
+    assert_eq!(
+        host.run(&words(&["echo", "the real one"])).await.unwrap(),
+        b"the real one\n"
+    );
+    assert!(host.connected().await);
+    host.disconnect().await;
+    assert!(!host.connected().await);
+    assert!(host.run(&words(&["true"])).await.is_err());
+    assert!(
+        another.accept().is_err(),
+        "somebody connected to the socket of another"
+    );
+
+    // A new login makes a new one, elsewhere.
+    connect(&host).await;
+    assert_eq!(server.logins(), 2);
+    assert!(another.accept().is_err());
+}
+
 #[tokio::test]
 async fn the_connection_outlives_the_terminal_it_was_made_in() {
     let Some(server) = Server::start() else {

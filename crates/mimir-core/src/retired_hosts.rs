@@ -143,12 +143,15 @@ mod tests {
         place.join("calls")
     }
 
-    /// How often the shared connection of a host was told to end.
-    fn told_to_end(place: &Path, host: &SshHost) -> usize {
+    /// How often a shared connection was told to end by the `ssh` of this
+    /// place: one host is retired in each test. The call cannot be told by
+    /// the name of the connection: no call names it, and here no connection
+    /// was made (`ControlPath=none`).
+    fn told_to_end(place: &Path) -> usize {
         std::fs::read_to_string(log(place))
             .unwrap_or_default()
             .lines()
-            .filter(|call| call.contains("-O exit") && call.contains(host.connection_name()))
+            .filter(|call| call.contains("-O exit"))
             .count()
     }
 
@@ -175,16 +178,11 @@ mod tests {
         retired.retire(old);
         tokio::time::sleep(LOOK_EVERY * 2).await;
         assert_eq!(retired.left(), 1, "a pane still uses it");
-        assert_eq!(told_to_end(place.path(), &pane), 0);
+        assert_eq!(told_to_end(place.path()), 0);
 
-        let name = pane.connection_name().to_owned();
         drop(pane);
         until_none_left(&mut retired).await;
-        assert_eq!(
-            told_to_end(place.path(), &host(place.path(), "before")),
-            1,
-            "{name}"
-        );
+        assert_eq!(told_to_end(place.path()), 1);
     }
 
     #[tokio::test]
@@ -199,7 +197,7 @@ mod tests {
         retired.retire(first);
 
         until_none_left(&mut retired).await;
-        assert_eq!(told_to_end(place.path(), &again), 0);
+        assert_eq!(told_to_end(place.path()), 0);
     }
 
     #[tokio::test]
@@ -212,6 +210,6 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(20), retired.end_all())
             .await
             .expect("ended in time");
-        assert_eq!(told_to_end(place.path(), &old), 1);
+        assert_eq!(told_to_end(place.path()), 1);
     }
 }

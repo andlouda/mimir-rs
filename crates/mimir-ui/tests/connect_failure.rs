@@ -47,6 +47,7 @@ fn every_failure() -> Vec<ConnectFailure> {
             offered: vec![],
             blocked: Some(OnlyChosenBlocked::SettingsUnread),
         },
+        ConnectFailure::ConnectionNotOurs,
         ConnectFailure::Other,
     ]);
     for problem in [

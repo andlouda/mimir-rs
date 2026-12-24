@@ -237,6 +237,10 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
             },
             std::borrow::Cow::Owned(withheld_todo(*weakness, locale)),
         ),
+        ConnectFailure::ConnectionNotOurs => (
+            t!("connect_failure.connection_not_ours", locale = locale),
+            t!("connect_failure.todo_connection_not_ours", locale = locale),
+        ),
         ConnectFailure::Other => (
             t!("connect_failure.other", locale = locale),
             t!("connect_failure.todo_other", locale = locale),

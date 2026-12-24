@@ -525,6 +525,10 @@ fn a_connection_that_was_not_made_travels_as_fixed_words_and_a_checked_fingerpri
         json!({"kind": "key_file", "problem": "too_open"})
     );
     assert_eq!(
+        as_json(&ConnectFailure::ConnectionNotOurs),
+        json!({"kind": "connection_not_ours"})
+    );
+    assert_eq!(
         as_json(&ConnectFailure::PortClosed),
         json!({"kind": "port_closed"})
     );

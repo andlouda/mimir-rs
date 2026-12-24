@@ -61,6 +61,10 @@ use mimir_proto::ssh::{
     AcceptedKey, KeyLoginProblem, OnlyChosenBlocked, OtherKeysAnswer, SshLogin,
 };
 
+mod own_connection;
+
+use own_connection::{OwnConnection, NO_CONNECTION};
+
 /// Seconds `ssh` waits for a host to answer.
 const CONNECT_TIMEOUT: &str = "10";
 /// Seconds between two signs of life over a quiet connection, and how many
@@ -699,13 +703,11 @@ fn broken() -> HostError {
 pub struct SshHost {
     profile: SshProfile,
     client: SshClient,
-    /// The socket of the first shared connection; those of the others have
-    /// their number and an end of their own ([`numbered`]).
-    socket: String,
-    /// What the names of the sockets are made from: the way of the profile
-    /// and the random part of this run ([`way_digest`]). Never written or
-    /// shown: whoever has it knows the names that come.
-    how: [u8; 32],
+    /// What the shared connections of this host are found by in this run
+    /// ([`own_connection`]): the directory of the sockets and the digest of
+    /// the way of the profile. It has the form of the path of a socket and
+    /// is none: every login gets a new one ([`SshHost::new_socket`]).
+    connections: String,
     /// How many sessions that stay each shared connection carries, and
     /// how many one may carry.
     carriers: Arc<std::sync::Mutex<Carriers>>,
@@ -753,6 +755,9 @@ pub struct SshHost {
     /// were made. Held across the question to `ssh`, so that forwards are
     /// made and ended one at a time.
     port_forwards: Mutex<Vec<OpenForward>>,
+    /// The last login found something at the path of its socket that its
+    /// `ssh` did not make ([`own_connection::watched`]).
+    foreign: Arc<AtomicBool>,
     /// See [`SshHost::changed_key`].
     changed_key: std::sync::Mutex<Option<crate::connect_failure::ChangedKey>>,
     /// The last attempt at a login: what its `ssh` handed over, and who
@@ -900,16 +905,12 @@ impl SshHost {
             ),
             None => (None, None),
         };
-        // The name of the socket says which profile it belongs to and how
-        // that profile connects: a profile that was changed does not find
-        // the connection that was made before the change. The random part of
-        // this run is in it, so that nobody can know a name before its
-        // connection stands: a connection that stands is used without a
-        // question (finding Q10 of the sixth review).
+        // The name says which profile it belongs to and how that profile
+        // connects: a profile that was changed does not find the connection
+        // that was made before the change, and one that was changed back
+        // does.
         let Some(run) = run_part() else {
-            return Err(invalid(
-                "the system gives no random bytes for the name of the connection",
-            ));
+            return Err(invalid(NO_RANDOM));
         };
         let how = way_digest(
             run,
@@ -937,12 +938,12 @@ impl SshHost {
         // hash. The name is as long for every connection.
         let start: String = profile.id.chars().take(14).collect();
         let name = format!("{start}{}", numbered(&how, 0));
-        let socket = option_path(&client.control_directory.join(name))?;
-        if socket.len() > MAX_SOCKET_PATH {
+        let connections = option_path(&client.control_directory.join(name))?;
+        if connections.len() > MAX_SOCKET_PATH {
             return Err(invalid(format!(
                 "the path for the socket of the connection is too long for ssh \
                  ({} bytes, at most {MAX_SOCKET_PATH})",
-                socket.len()
+                connections.len()
             )));
         }
         let hooks_on = AtomicBool::new(profile.hooks);
@@ -955,8 +956,7 @@ impl SshHost {
         Ok(Self {
             profile,
             client,
-            socket,
-            how,
+            connections,
             carriers: Arc::new(std::sync::Mutex::new(Carriers {
                 taken: Vec::new(),
                 limit: PANES_PER_CONNECTION,
@@ -976,6 +976,7 @@ impl SshHost {
             forwarding: std::sync::Mutex::new(Forwarding::default()),
             gate,
             port_forwards: Mutex::new(Vec::new()),
+            foreign: Arc::new(AtomicBool::new(false)),
             changed_key: std::sync::Mutex::new(None),
             attempt: std::sync::Mutex::new(Attempt {
                 way: Way::of(None),
@@ -1133,9 +1134,22 @@ impl SshHost {
     /// the command line; nothing else of a configuration matters to such a
     /// request (`docs/BLOCKED.md`, "Port-Weiterleitung", item 14).
     fn forward_request(&self, carrier: usize) -> tokio::process::Command {
+        self.to_master(carrier, Some(Path::new("/dev/null")))
+    }
+
+    /// `ssh` for a request to the master of one of the shared connections
+    /// (`-O`), with this configuration. The one place such a request is
+    /// begun. It never logs in by itself: where a master does not answer as
+    /// one, `ssh` drops the request and goes on to the host (seen with
+    /// OpenSSH 9.2), so [`RIDING`] stands here too.
+    fn to_master(&self, carrier: usize, config: Option<&Path>) -> tokio::process::Command {
         let mut ssh = self.client.process();
-        ssh.args(["-F", "/dev/null", "-o"])
-            .arg(format!("ControlPath={}", self.socket_of(carrier)));
+        ssh.args(RIDING);
+        if let Some(config) = config {
+            ssh.arg("-F").arg(config);
+        }
+        ssh.arg("-o")
+            .arg(format!("ControlPath={}", self.way_over(carrier)));
         ssh
     }
 
@@ -1296,13 +1310,8 @@ impl SshHost {
     /// says itself (`ssh -O check`: "Master running (pid=…)"); `None` if
     /// there is none.
     async fn master(&self, carrier: usize) -> Option<u32> {
-        let mut ssh = self.client.process();
-        if let Some(config) = &self.client.config {
-            ssh.arg("-F").arg(config);
-        }
-        ssh.arg("-o")
-            .arg(format!("ControlPath={}", self.socket_of(carrier)))
-            .args(["-O", "check", "--"])
+        let mut ssh = self.to_master(carrier, self.client.config.as_deref());
+        ssh.args(["-O", "check", "--"])
             .arg(&self.profile.host)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1441,38 +1450,52 @@ impl SshHost {
         &self.profile.id
     }
 
-    /// What the shared connections of this host are called: the socket of
-    /// the first. Another host value with the same name shares them.
+    /// What the shared connections of this host are called. Another host
+    /// value with the same name shares them.
     pub(crate) fn connection_name(&self) -> &str {
-        &self.socket
+        &self.connections
     }
 
-    /// The socket of one of the shared connections of this host: named as
-    /// the first is, with the number of this one and an end of its own.
-    /// Whoever sees the socket of one does not know that of the next.
-    fn socket_of(&self, carrier: usize) -> String {
-        let end = self.socket.len().saturating_sub(NUMBERED_LENGTH);
-        match self.socket.get(..end) {
-            Some(before) if carrier < MAX_CONNECTIONS => {
-                format!("{before}{}", numbered(&self.how, carrier))
-            }
-            _ => self.socket.clone(),
+    /// One of the shared connections of this host, if this run made it.
+    fn own(&self, carrier: usize) -> Option<Arc<OwnConnection>> {
+        own_connection::of(&self.connections, carrier)
+    }
+
+    /// The `ControlPath` of every call over one of the shared connections:
+    /// the shells of the panes, the side channel, the requests to its
+    /// master. The one place it comes from. It leads to a connection this
+    /// run is proved to have made, or nowhere (finding R11 of the seventh
+    /// review; [`own_connection`]).
+    fn way_over(&self, carrier: usize) -> String {
+        self.own(carrier)
+            .map_or_else(|| NO_CONNECTION.to_owned(), |own| own.way())
+    }
+
+    /// The path for the socket of a new login, with the number of its
+    /// connection: a new one for every login, with an end nobody can know
+    /// before its `ssh` runs.
+    fn new_socket(&self, carrier: usize) -> Result<String, HostError> {
+        let end = self.connections.len().saturating_sub(NUMBERED_LENGTH);
+        let before = self
+            .connections
+            .get(..end)
+            .filter(|_| carrier < MAX_CONNECTIONS)
+            .ok_or_else(|| invalid("the host has no more connections"))?;
+        let random = random_part().ok_or_else(|| invalid(NO_RANDOM))?;
+        let path = format!("{before}{}", numbered(&random, carrier));
+        // Nobody can have made one there by chance.
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Err(HostError::Unreached(ConnectFailure::ConnectionNotOurs));
         }
+        Ok(path)
     }
 
-    /// What every call of `ssh` for this host starts with, over its first
-    /// shared connection.
-    #[cfg(test)]
-    fn options(&self) -> Vec<OsString> {
-        self.options_on(0)
-    }
-
-    /// What every call of `ssh` for this host starts with, over this one
-    /// of its shared connections. A profile with a key in the vault never
+    /// What the login of this host starts with, with this path for the
+    /// socket of its connection. A profile with a key in the vault never
     /// forwards an agent, on no call: also a session over the shared
     /// connection would otherwise ask for it as the user's settings say.
-    fn options_on(&self, carrier: usize) -> Vec<OsString> {
-        let mut options = self.options_as_configured(carrier);
+    fn options_on(&self, control_path: &str) -> Vec<OsString> {
+        let mut options = self.options_with(control_path, true);
         self.no_forward_of_vault_key(&mut options);
         options
     }
@@ -1501,35 +1524,30 @@ impl SshHost {
     /// key file of the profile is left out, as the call offers no key.
     fn riding(&self, carrier: usize) -> Vec<OsString> {
         let mut options: Vec<OsString> = RIDING.iter().map(OsString::from).collect();
-        options.extend(self.options_with(carrier, false));
+        options.extend(self.options_with(&self.way_over(carrier), false));
         self.no_forward_of_vault_key(&mut options);
         options
     }
 
-    /// Whether the socket of one of the shared connections is there, asked
-    /// without touching it (see [`SshHost::seems_connected`]).
+    /// Whether the socket of one of the shared connections is there, the
+    /// one this run made, asked without touching it (see
+    /// [`SshHost::seems_connected`]).
     fn socket_there(&self, carrier: usize) -> bool {
-        use std::os::unix::fs::FileTypeExt;
-        std::fs::symlink_metadata(self.socket_of(carrier))
-            .is_ok_and(|metadata| metadata.file_type().is_socket())
+        self.own(carrier).is_some_and(|own| own.at_its_path())
     }
 
     /// The same without what Mimir adds against the forwarding of an
-    /// agent: for `ssh -G`, which is to say what the user's settings do.
-    fn options_as_configured(&self, carrier: usize) -> Vec<OsString> {
-        self.options_with(carrier, true)
-    }
-
-    /// [`SshHost::options_as_configured`], with the key file of the profile
-    /// or without it (`key_file`): without, for `ssh -G` to say which keys
-    /// the user's settings add ([`SshHost::configured_for_login`]).
-    fn options_with(&self, carrier: usize, key_file: bool) -> Vec<OsString> {
+    /// agent, as `ssh -G` is asked, which is to say what the user's
+    /// settings do. With the key file of the profile or without it
+    /// (`key_file`): without, for `ssh -G` to say which keys the user's
+    /// settings add ([`SshHost::configured_for_login`]).
+    fn options_with(&self, control_path: &str, key_file: bool) -> Vec<OsString> {
         let mut options = Vec::new();
         if let Some(config) = &self.client.config {
             options.push("-F".into());
             options.push(config.into());
         }
-        option(&mut options, "ControlPath", &self.socket_of(carrier));
+        option(&mut options, "ControlPath", control_path);
         option(&mut options, "ConnectTimeout", CONNECT_TIMEOUT);
         option(&mut options, "ServerAliveInterval", ALIVE_INTERVAL);
         option(&mut options, "ServerAliveCountMax", ALIVE_COUNT);
@@ -1587,9 +1605,14 @@ impl SshHost {
     ///
     /// Only the login ([`SshHost::connect_with_ticket`]) and `ssh -G` for
     /// what that login would be use it; never a session.
+    ///
+    /// `yes` and not `auto`: with `auto` an `ssh` that finds a socket at its
+    /// path rides on it, whoever made it. With `yes` it never does; it logs
+    /// in, and [`own_connection::watched`] sees that the socket there is not
+    /// its own.
     fn making(&self) -> Vec<OsString> {
         let mut options = Vec::new();
-        option(&mut options, "ControlMaster", "auto");
+        option(&mut options, "ControlMaster", "yes");
         option(&mut options, "ControlPersist", PERSIST);
         if let Some(jump) = &self.jump {
             option(&mut options, "ProxyCommand", jump);
@@ -1708,22 +1731,25 @@ impl SshHost {
     /// A question to one of the shared connections (`ssh -O`), answered
     /// by its exit code.
     async fn control(&self, carrier: usize, what: &str) -> bool {
-        let mut ssh = self.client.process();
-        if let Some(config) = &self.client.config {
-            ssh.arg("-F").arg(config);
-        }
-        ssh.arg("-o")
-            .arg(format!("ControlPath={}", self.socket_of(carrier)))
-            .args(["-O", what, "--"])
+        let mut ssh = self.to_master(carrier, self.client.config.as_deref());
+        ssh.args(["-O", what, "--"])
             .arg(&self.profile.host)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        matches!(
+        let done = matches!(
             timeout(CHECK_PATIENCE, spawn::status(&mut ssh)).await,
             Ok(Ok(status)) if status.success()
-        )
+        );
+        // A master that has ended took its socket along: nothing is kept
+        // for it any more.
+        if !done {
+            if let Some(ended) = self.own(carrier).filter(|own| !own.at_its_path()) {
+                own_connection::forget(&self.connections, carrier, &ended);
+            }
+        }
+        done
     }
 
     /// Whether the session of a pane on this host asks for the forwarding of
@@ -2123,6 +2149,10 @@ impl SshHost {
     /// `SSH_AUTH_SOCK` names no socket says that there is no agent. That is
     /// only looked at: nothing connects to the agent for it.
     pub fn connect_failure(&self, output: &[u8], exit: Exit) -> Option<ConnectFailure> {
+        // Said by what Mimir found beside this `ssh`, not by its words.
+        if exit != Exit::Code(0) && self.foreign.load(Ordering::SeqCst) {
+            return Some(ConnectFailure::ConnectionNotOurs);
+        }
         let failure = crate::connect_failure::classify(output, exit, self.profile.auth)?;
         // What the last attempt found counts: another end of it says
         // nothing of a changed key any more.
@@ -2209,9 +2239,9 @@ impl SshHost {
     /// whether they forward the agent and which keys they add. `None` if
     /// `ssh -G` could not be asked. Reads the configuration and connects to
     /// nothing.
-    async fn configured_for_login(&self, carrier: usize) -> Option<String> {
+    async fn configured_for_login(&self, control_path: &str) -> Option<String> {
         let mut ssh = self.client.process();
-        ssh.args(self.options_with(carrier, false))
+        ssh.args(self.options_with(control_path, false))
             .args(self.making())
             .args([
                 "-o",
@@ -2259,7 +2289,7 @@ impl SshHost {
     /// read back with `ssh -G -F` to the same, or not used.
     async fn only_chosen(
         &self,
-        carrier: usize,
+        control_path: &str,
         dump: &str,
         runtime: Option<&RuntimeDir>,
     ) -> Result<PrivateConfig, OnlyChosenBlocked> {
@@ -2270,7 +2300,7 @@ impl SshHost {
         let mut ssh = self.client.process();
         ssh.arg("-F")
             .arg(config.path())
-            .args(without_config(self.options_with(carrier, false)))
+            .args(without_config(self.options_with(control_path, false)))
             .args(self.making())
             .args([
                 "-o",
@@ -2328,7 +2358,7 @@ impl SshHost {
         if own {
             let profile = &self.profile;
             if let Some(asks) = asks_of(profile.auth, &profile.key_path, home) {
-                let mut words = self.options_on(place.carrier);
+                let mut words = self.options_on(&self.way_over(place.carrier));
                 words.extend(self.making());
                 let configured = configured_by(self.client.process(), words, &profile.host).await;
                 if let Some(configured) = found.checked(configured, false) {
@@ -2391,13 +2421,20 @@ impl SshHost {
         // the host sends.
         let mut way = Way::of(None);
         let mut key_ticket: Option<KeyTicket> = None;
-        let arguments: Vec<OsString> = if self.control(carrier, "check").await {
+        self.foreign.store(false, Ordering::SeqCst);
+        let stands = self.control(carrier, "check").await;
+        let control_path = if stands {
+            self.way_over(carrier)
+        } else {
+            self.new_socket(carrier)?
+        };
+        let arguments: Vec<OsString> = if stands {
             // Says that it stands, and ends.
             vec!["-O".into(), "check".into(), "--".into()]
         } else {
             helper = ticket;
             let wants_forward_check = key.is_some_and(KeyLogin::wants_forward_check);
-            let configured = self.configured_for_login(carrier).await;
+            let configured = self.configured_for_login(&control_path).await;
             way = Way::of(configured.as_deref());
             // A login with a chosen key offers that key alone. If the
             // user's settings add another (`IdentityFile`), or cannot be
@@ -2427,7 +2464,10 @@ impl SshHost {
                     }
                     (_, None) => return ask(Some(OnlyChosenBlocked::SettingsUnread)),
                     (Some(OtherKeysAnswer::OnlyChosen), Some(dump)) => {
-                        match self.only_chosen(carrier, dump, keys.runtime.as_ref()).await {
+                        match self
+                            .only_chosen(&control_path, dump, keys.runtime.as_ref())
+                            .await
+                        {
                             Ok(config) => private = Some(config),
                             Err(blocked) => return ask(Some(blocked)),
                         }
@@ -2436,7 +2476,7 @@ impl SshHost {
                         // Asked first whether the chosen key alone could
                         // be done here; nothing of it stays.
                         let blocked = self
-                            .only_chosen(carrier, dump, keys.runtime.as_ref())
+                            .only_chosen(&control_path, dump, keys.runtime.as_ref())
                             .await
                             .err();
                         return ask(blocked);
@@ -2477,9 +2517,6 @@ impl SshHost {
                     }
                 }
             }
-            // What a connection that ended badly left behind would keep
-            // the new one from being shared.
-            let _ = std::fs::remove_file(self.socket_of(carrier));
             let mut arguments = self.making();
             // No program on the host: with `ControlPersist` the
             // connection moves into the background after the login, and
@@ -2519,11 +2556,25 @@ impl SshHost {
         // A configuration of the login's own (`first` names it) stands in
         // the place of the usual one: `ssh` takes the last `-F`.
         let options = match &private {
-            Some(_) => without_config(self.options_on(carrier)),
-            None => self.options_on(carrier),
+            Some(_) => without_config(self.options_on(&control_path)),
+            // A question to a master that stands, and nothing more.
+            None if stands => self.riding(carrier),
+            None => self.options_on(&control_path),
         };
         let (pty, mut events, ssh) =
             self.spawn_in_terminal(&first, options, arguments, size, true, &environment)?;
+        // The connection counts only once its socket is seen to be the one
+        // this `ssh` made.
+        if !stands {
+            let login = own_connection::Login {
+                name: self.connections.clone(),
+                carrier,
+                path: PathBuf::from(&control_path),
+                ssh,
+                foreign: Arc::clone(&self.foreign),
+            };
+            events = own_connection::watched(events, login);
+        }
         // Only what descends from this `ssh` gets an answer of the helper;
         // only this `ssh` itself one of the agent of the key.
         if let (Some(ticket), Some(ssh)) = (helper, ssh) {
@@ -2627,13 +2678,16 @@ impl SshHost {
         }
         for carrier in 0..self.carriers() {
             self.control(carrier, "exit").await;
-            let socket = self.socket_of(carrier);
+            let Some(own) = self.own(carrier) else {
+                continue;
+            };
             for _ in 0..40 {
-                if !Path::new(&socket).exists() {
+                if !own.at_its_path() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
+            own_connection::forget(&self.connections, carrier, &own);
         }
     }
 
@@ -3619,21 +3673,26 @@ impl AcceptedRecord {
     }
 }
 
-/// The random part of this run in the names of the sockets of shared
-/// connections, kept in memory alone and the same for every host of the
+/// Why no connection can be named.
+const NO_RANDOM: &str = "the system gives no random bytes for the name of the connection";
+
+/// The random part of this run in the names the shared connections are
+/// found by, kept in memory alone and the same for every host of the
 /// process: a profile that is changed and changed back finds its connection
 /// (`crate::retired_hosts`). `None` if the system gives no random bytes;
 /// nothing predictable takes their place.
 fn run_part() -> Option<&'static [u8; 32]> {
-    use std::io::Read as _;
     static RUN: std::sync::OnceLock<Option<[u8; 32]>> = std::sync::OnceLock::new();
-    RUN.get_or_init(|| {
-        let mut bytes = [0_u8; 32];
-        let mut random = std::fs::File::open("/dev/urandom").ok()?;
-        random.read_exact(&mut bytes).ok()?;
-        Some(bytes)
-    })
-    .as_ref()
+    RUN.get_or_init(random_part).as_ref()
+}
+
+/// Bytes nobody can know, from the system.
+fn random_part() -> Option<[u8; 32]> {
+    use std::io::Read as _;
+    let mut bytes = [0_u8; 32];
+    let mut random = std::fs::File::open("/dev/urandom").ok()?;
+    random.read_exact(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// What the names of the sockets of one way to a host are made from in one
@@ -4597,7 +4656,7 @@ mod tests {
             .iter()
             .any(|word| word.to_string_lossy().starts_with("ProxyCommand='ssh' ")));
         assert!(!host
-            .options()
+            .options_on(NO_CONNECTION)
             .iter()
             .any(|word| word.to_string_lossy().contains("ProxyCommand")));
     }
@@ -4695,9 +4754,20 @@ mod tests {
                 // option, so nothing after them can change them.
                 assert_eq!(&words[..6], &RIDING[..], "{words:?}");
                 assert_eq!(could_log_in(&riding), Vec::<String>::new(), "{words:?}");
-                // The master of this connection, and no other.
-                let path = format!("ControlPath={}", host.socket_of(carrier));
+                // No connection of this run, so no way to any (finding
+                // R11 of the seventh review): the path of a socket here
+                // would be used without a proof of who made it.
+                let path = format!("ControlPath={NO_CONNECTION}");
                 assert!(words.contains(&path), "{words:?}");
+                // The same holds for a request to the master.
+                let asked = host.to_master(carrier, None);
+                let asked: Vec<String> = asked
+                    .as_std()
+                    .get_args()
+                    .map(|word| word.to_string_lossy().into_owned())
+                    .collect();
+                assert_eq!(&asked[..6], &RIDING[..], "{asked:?}");
+                assert!(asked.contains(&path), "{asked:?}");
                 // A profile with a key in the vault forwards no agent on
                 // any call, also not over the shared connection.
                 if matches!(host.profile.login, SshLogin::VaultKey { .. }) {
@@ -4706,7 +4776,7 @@ mod tests {
             }
             // The login is the one call that may: it makes the connection,
             // through the jump host if there is one.
-            let mut login = host.options_on(0);
+            let mut login = host.options_on(NO_CONNECTION);
             login.extend(host.making());
             assert!(!could_log_in(&login).is_empty());
         }
@@ -4885,7 +4955,7 @@ mod tests {
         let global = "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts \
                       /etc/ssh/ssh_known_hosts2 /data/mimir-rs/known_hosts";
         let options: Vec<String> = host
-            .options()
+            .options_on(NO_CONNECTION)
             .iter()
             .map(|word| word.to_string_lossy().into_owned())
             .collect();
@@ -4943,8 +5013,9 @@ mod tests {
             auth: SshAuth::Agent,
             key_path: String::new(),
         });
-        let (first, second, last) = (host.socket_of(0), host.socket_of(1), host.socket_of(99));
-        assert_eq!(first, host.socket);
+        let new = |carrier| host.new_socket(carrier).expect("a path");
+        let (first, second, last) = (new(0), new(1), new(99));
+        assert_eq!(first.len(), host.connections.len());
         assert_eq!(first.len(), second.len());
         assert_eq!(first.len(), last.len());
         // The start of the id is still there for whoever looks into the
@@ -4957,6 +5028,11 @@ mod tests {
         let end = |socket: &str| socket[socket.len() - 16..].to_owned();
         assert_ne!(end(&first), end(&second));
         assert_ne!(end(&first), end(&last));
+        // Finding R11 of the seventh review: nor does the name of one login
+        // say that of the next one, or the name the host has in this run.
+        assert_ne!(new(0), first);
+        assert_ne!(first, host.connections);
+        assert!(host.new_socket(MAX_CONNECTIONS).is_err());
     }
 
     /// Finding Q10 of the sixth review: a connection that stands is used
@@ -5058,8 +5134,8 @@ mod tests {
         let one = behind_a_jump_host(jump("one.invalid"));
         let other = behind_a_jump_host(jump("other.invalid"));
         let again = behind_a_jump_host(jump("one.invalid"));
-        assert_ne!(one.socket, other.socket);
-        assert_eq!(one.socket, again.socket);
+        assert_ne!(one.connections, other.connections);
+        assert_eq!(one.connections, again.connections);
     }
 
     #[test]

@@ -605,6 +605,12 @@ pub enum ConnectFailure {
         jump: bool,
         weakness: HostKeyWeakness,
     },
+    /// Where the socket of the shared connection was to be, there was one
+    /// that the `ssh` of this login did not make (`docs/SPEC.md`, "Eine
+    /// geteilte Verbindung wird nur benutzt, wenn dieser Lauf sie gemacht
+    /// hat"): somebody on this machine put it there. Nothing went over it,
+    /// and the login was ended.
+    ConnectionNotOurs,
     /// Something else: `ssh`'s own words in the pane are all there is.
     Other,
 }
