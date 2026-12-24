@@ -44,6 +44,7 @@ fn password_hop() -> Hop {
         user: "dev".to_owned(),
         hosts: vec!["build.example".to_owned()],
         asks: Asks::Password,
+        away: 0,
     }
 }
 
