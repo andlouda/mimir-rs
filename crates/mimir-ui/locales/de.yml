@@ -1991,6 +1991,7 @@ refusal.host_no_checker: "Auf dem Host gibt es weder perl (mit JSON::PP) noch py
 refusal.host_home_unusable: "Im Pfad deines Homes auf dem Host steht ein Leerzeichen, ein Anführungszeichen oder ein anderes Zeichen, das eine Shell liest. Der prüfende Hook kann das Verzeichnis von Mimirs Sockets darin nicht nennen. Willst du nur melden, schalte das Prüfen im Profil aus."
 refusal.log_not_written: "Mimirs Protokoll lässt sich nicht schreiben. Ohne den Eintrag tut Mimir nichts; es ist nichts geschehen."
 refusal.upload_path_refused: "Die Datei liegt auf dem Host, aber den Pfad, den er dafür genannt hat, tippt Mimir nicht in ein Pane."
+refusal.hop_secret_left: "Nicht gespeichert: Ein Sprung-Host ist an seinem Platz neu oder führt dort zu einem anderen Host, Nutzer oder Port, und der Tresor hält noch das Passwort oder die Passphrase des Sprung-Hosts, der vorher dort stand. Mimir konnte es nicht entfernen oder nicht danach fragen (ein gesperrter Tresor entfernt nichts). So gespeichert, bekäme der neue Host dieses Geheimnis. Öffne den Tresor und speichere noch einmal, oder vergiss das Geheimnis auf der Seite \"Tresor\"."
 refusal.busy: "Es warten schon zu viele Eingaben oder Aufträge. Warte einen Moment und versuch es noch einmal."
 refusal.exited: "Das Programm des Panes ist beendet."
 refusal.stopped: "Mimirs Kern ist beendet."

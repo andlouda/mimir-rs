@@ -6,8 +6,16 @@
 //! the chain: a hop that is moved takes its secret along. A place whose hop
 //! has gone from the saved profile is emptied at that save, so that a hop
 //! that comes later never finds the secret of another one there.
+//!
+//! Emptying can fail (a vault that is locked deletes nothing), so it is not
+//! what keeps a secret from another host. What does is asked before a
+//! profile is saved ([`clear_for_changed_hops`]): a hop that is new at its
+//! place, or reaches another host, user or port there than the hop the
+//! profile had at that place, is saved only once the place is known to hold
+//! no secret. Where that cannot be made sure, the profile is not saved
+//! (review of the patch for chains, S12).
 
-use mimir_proto::ssh::SshProfile;
+use mimir_proto::ssh::{HopAt, SshProfile};
 use mimir_proto::SecretSlot;
 
 use crate::askpass::{profile_secret, secret_id};
@@ -45,6 +53,67 @@ pub(crate) fn forget_gone_hops(source: &dyn SecretSource, saved: &SshProfile) {
     }
 }
 
+/// The hops of `wanted` that are new at their place for a secret: the
+/// profile had no hop at that place before, or one that was reached as
+/// another user, at another host or at another port. Each with its place in
+/// the chain, counted from 0. A hop that only moved in the chain is not
+/// among them: its secret is its own.
+fn new_at_their_place(before: Option<&SshProfile>, wanted: &SshProfile) -> Vec<(usize, u8)> {
+    wanted
+        .jumps
+        .iter()
+        .enumerate()
+        .filter(|(_, jump)| {
+            let was = before.and_then(|before| {
+                let there = before.jumps.iter().find(|was| was.slot == jump.slot)?;
+                Some(there.way_hop(&before.user))
+            });
+            was != Some(jump.way_hop(&wanted.user))
+        })
+        .map(|(index, jump)| (index, jump.slot))
+        .collect()
+}
+
+/// Makes sure that no hop of the profile that is about to be saved finds a
+/// secret that was kept for another host: for every hop that is new at its
+/// place ([`new_at_their_place`]) the secret of that place is deleted in
+/// every one of these sources, and each source is asked afterwards whether
+/// it is gone.
+///
+/// `Err` names the first hop for which that is not known: a source that
+/// could not be reached, could not say what it keeps, or still keeps the
+/// secret (a locked vault deletes nothing). Then the profile must not be
+/// saved. Nothing is touched for a profile without such a hop, or without
+/// an id (a new profile has no secrets).
+pub(crate) fn clear_for_changed_hops<Failure>(
+    sources: &[Result<std::sync::Arc<dyn SecretSource>, Failure>],
+    before: Option<&SshProfile>,
+    wanted: &SshProfile,
+) -> Result<(), HopAt> {
+    for (index, slot) in new_at_their_place(before, wanted) {
+        let place = SecretSlot::of_jump(slot);
+        let Some(name) = secret_id(&wanted.id, place) else {
+            continue;
+        };
+        let emptied = sources.iter().all(|source| {
+            let Ok(source) = source else {
+                return false;
+            };
+            let _ = source.delete(&name);
+            source
+                .kept()
+                .is_ok_and(|kept| !kept_of(&kept, &wanted.id).contains(&place))
+        });
+        if !emptied {
+            return Err(HopAt {
+                number: u8::try_from(index + 1).unwrap_or(u8::MAX),
+                host: wanted.jumps[index].host.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Deletes every secret of a profile that is gone.
 pub(crate) fn forget_all(source: &dyn SecretSource, profile: &str) {
     let kept = source.kept().ok().map(|kept| kept_of(&kept, profile));
@@ -58,6 +127,10 @@ pub(crate) fn forget_all(source: &dyn SecretSource, profile: &str) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "hop_secrets_changed_tests.rs"]
+mod changed_tests;
 
 #[cfg(test)]
 mod tests {

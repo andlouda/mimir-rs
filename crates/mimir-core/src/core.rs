@@ -2387,7 +2387,35 @@ impl State {
                             .get(&profile.id)
                             .ok()
                             .map(crate::profiles::ProfileUse::into_profile);
-                        let saved = profiles.save(&profile);
+                        // A jump host that is new at its place, or another
+                        // host there, never finds the secret that was kept
+                        // for the one before: where that cannot be made
+                        // sure, nothing is saved (`crate::hop_secrets`).
+                        // Asked only of a profile that would be saved.
+                        let left = crate::ssh_profile::check(&profile)
+                            .is_ok()
+                            .then(|| {
+                                let cleared = sources_to_clear(&profiles, &sources, &profile.id);
+                                crate::hop_secrets::clear_for_changed_hops(
+                                    &cleared,
+                                    before.as_ref(),
+                                    &profile,
+                                )
+                                .err()
+                            })
+                            .flatten();
+                        let saved = match left {
+                            Some(hop) => error(
+                                ErrorCode::HopSecretLeft,
+                                format!(
+                                    "the profile was not saved: the secret kept for the jump \
+                                     host that stood at the place of jump host {} could not be \
+                                     removed or asked about",
+                                    hop.number
+                                ),
+                            ),
+                            None => profiles.save(&profile),
+                        };
                         // A jump host that is gone takes its secret along,
                         // before the window hears of the save: what it
                         // keeps next is that of a hop the profile has.

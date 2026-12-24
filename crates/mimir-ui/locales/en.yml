@@ -1991,6 +1991,7 @@ refusal.host_no_checker: "The host has neither perl (with JSON::PP) nor python3.
 refusal.host_home_unusable: "The path of your home on the host has a blank, a quotation mark or another character a shell reads. The checking hook cannot name the directory of Mimir's sockets in it. To report only, switch checking off in the profile."
 refusal.log_not_written: "Mimir's log cannot be written. Without the entry Mimir does nothing; nothing has happened."
 refusal.upload_path_refused: "The file is on the host, but the path the host named for it is none Mimir types into a pane."
+refusal.hop_secret_left: "Not saved: a jump host is new at its place or leads to another host, user or port there, and the vault still keeps the password or passphrase of the jump host that stood there before. Mimir could not remove it or could not ask about it (a locked vault removes nothing). Saved like this, the new host would be given that secret. Open the vault and save again, or forget the secret on the page \"Vault\"."
 refusal.busy: "Too much input or too many requests are waiting already. Wait a moment and try again."
 refusal.exited: "The program of the pane has ended."
 refusal.stopped: "Mimir's core has stopped."

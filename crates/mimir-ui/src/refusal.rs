@@ -28,6 +28,7 @@ pub fn key(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::HostHomeUnusable => "refusal.host_home_unusable",
         ErrorCode::LogNotWritten => "refusal.log_not_written",
         ErrorCode::UploadPathRefused => "refusal.upload_path_refused",
+        ErrorCode::HopSecretLeft => "refusal.hop_secret_left",
         ErrorCode::Busy => "refusal.busy",
         ErrorCode::Exited => "refusal.exited",
         ErrorCode::Stopped => "refusal.stopped",
