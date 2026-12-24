@@ -4,8 +4,8 @@
 //! passed on to the grid. This is the one place where what a program can
 //! make the grid keep has a limit (findings T-1 and T-2 of the audit of the
 //! terminal of 24 December 2026, R1 of the audit of robustness of the same
-//! day): characters without width in a cell. The numbers stand in
-//! [`crate::limits`].
+//! day): characters without width in a cell, the title and the titles put
+//! aside, the target of a link. The numbers stand in [`crate::limits`].
 //!
 //! What cannot have its limit here: the count of a repeat, which the
 //! parser carries out itself by calling `input` that many times, and the
@@ -28,16 +28,37 @@ use alacritty_terminal::vte::ansi::{
     ScpCharPath, ScpUpdateMode, StandardCharset, TabulationClearMode,
 };
 
-use crate::limits::MAX_MARKS;
+use crate::limits::{
+    cut, cut_behind, MAX_LINK_ID, MAX_LINK_TARGET, MAX_MARKS, MAX_TITLE, MAX_TITLE_STACK,
+};
+
+/// What Mimir knows of the titles the library keeps; the library does not
+/// show them.
+#[derive(Debug, Default)]
+pub(crate) struct Titles {
+    /// How many titles are put aside.
+    depth: usize,
+    /// The length of the title that is set, in bytes.
+    length: usize,
+}
+
+impl Titles {
+    /// No more than this many bytes of titles are kept: the one that is
+    /// set, and those put aside, each at most [`MAX_TITLE`] long.
+    pub(crate) fn kept_bytes(&self) -> usize {
+        self.length + self.depth * MAX_TITLE
+    }
+}
 
 /// The grid of the library with Mimir's limits before it.
 pub(crate) struct Guard<'a, L: EventListener> {
     term: &'a mut Term<L>,
+    titles: &'a mut Titles,
 }
 
 impl<'a, L: EventListener> Guard<'a, L> {
-    pub(crate) fn new(term: &'a mut Term<L>) -> Self {
-        Self { term }
+    pub(crate) fn new(term: &'a mut Term<L>, titles: &'a mut Titles) -> Self {
+        Self { term, titles }
     }
 
     /// Where the library puts a character without width that comes now
@@ -110,8 +131,60 @@ impl<L: EventListener> Handler for Guard<'_, L> {
         }
     }
 
+    /// The title is cut before the library keeps it.
+    fn set_title(&mut self, title: Option<String>) {
+        let title = title.map(|mut title| {
+            cut(&mut title, MAX_TITLE);
+            title
+        });
+        self.titles.length = title.as_ref().map_or(0, String::len);
+        Handler::set_title(&mut *self.term, title);
+    }
+
+    /// The library puts a copy of the title aside, up to 4096 of them. A
+    /// program gets [`MAX_TITLE_STACK`]; what it puts aside beyond is not
+    /// kept, and taking one back then gives an older one.
+    fn push_title(&mut self) {
+        if self.titles.depth >= MAX_TITLE_STACK {
+            return;
+        }
+        self.titles.depth += 1;
+        Handler::push_title(&mut *self.term);
+    }
+
+    fn pop_title(&mut self) {
+        // The library sets the title it takes back; nothing is set if
+        // none was put aside.
+        if self.titles.depth == 0 {
+            return;
+        }
+        self.titles.depth -= 1;
+        // At most as long as any title that was ever set.
+        self.titles.length = MAX_TITLE;
+        Handler::pop_title(&mut *self.term);
+    }
+
+    /// A full reset drops the titles put aside (`Term::reset_state`).
+    fn reset_state(&mut self) {
+        self.titles.depth = 0;
+        Handler::reset_state(&mut *self.term);
+    }
+
+    /// Every cell written from now on keeps the link. A target that is too
+    /// long to be an address is cut to just beyond that length: it stays
+    /// no address, and its cells stay apart from the text around them.
+    fn set_hyperlink(&mut self, link: Option<Hyperlink>) {
+        let link = link.map(|mut link| {
+            cut_behind(&mut link.uri, MAX_LINK_TARGET);
+            if let Some(id) = &mut link.id {
+                cut(id, MAX_LINK_ID);
+            }
+            link
+        });
+        Handler::set_hyperlink(&mut *self.term, link);
+    }
+
     pass_on! {
-        set_title(title: Option<String>);
         set_cursor_style(style: Option<CursorStyle>);
         set_cursor_shape(shape: CursorShape);
         goto(line: i32, column: usize);
@@ -148,7 +221,6 @@ impl<L: EventListener> Handler for Guard<'_, L> {
         clear_screen(mode: ClearMode);
         clear_tabs(mode: TabulationClearMode);
         set_tabs(interval: u16);
-        reset_state();
         reverse_index();
         terminal_attribute(attribute: Attr);
         set_mode(mode: Mode);
@@ -168,11 +240,8 @@ impl<L: EventListener> Handler for Guard<'_, L> {
         clipboard_store(clipboard: u8, base64: &[u8]);
         clipboard_load(clipboard: u8, terminator: &str);
         decaln();
-        push_title();
-        pop_title();
         text_area_size_pixels();
         text_area_size_chars();
-        set_hyperlink(link: Option<Hyperlink>);
         set_mouse_cursor_icon(icon: CursorIcon);
         report_keyboard_mode();
         push_keyboard_mode(mode: KeyboardModes);

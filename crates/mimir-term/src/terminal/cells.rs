@@ -2,6 +2,8 @@
 //! copied, the characters the search and the links read, and the cells a
 //! program linked to a target.
 
+use std::collections::HashSet;
+
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
@@ -242,6 +244,38 @@ impl Terminal {
             }
         }
         characters
+    }
+
+    /// How many bytes the terminal keeps beside the cells of its grid:
+    /// the characters without width, the targets and names of the links
+    /// (each once, however many cells share it), the title and the titles
+    /// put aside. For the test of the rule that no output makes a
+    /// terminal keep more than a fixed multiple of its bytes (docs/SPEC.md,
+    /// "Was Ausgabe kosten darf"); it reads every cell, so it is nothing
+    /// for a picture.
+    pub fn kept_beside_the_grid(&self) -> usize {
+        let grid = self.term.grid();
+        let mut bytes = self.titles.kept_bytes();
+        let mut links: HashSet<Hyperlink> = HashSet::new();
+        let mut before: Option<Hyperlink> = None;
+        for line in self.term.topmost_line().0..=self.term.bottommost_line().0 {
+            let row = &grid[Line(line)];
+            for column in 0..self.columns() {
+                let cell = &row[Column(column)];
+                // What the cell holds, not what a reader takes of it.
+                bytes += 4 * cell.zerowidth().map_or(0, <[char]>::len);
+                let link = cell.hyperlink();
+                if link != before {
+                    if let Some(link) = &link {
+                        if links.insert(link.clone()) {
+                            bytes += link.uri().len() + link.id().len();
+                        }
+                    }
+                    before = link;
+                }
+            }
+        }
+        bytes
     }
 
     /// The cells of a grid row that the program linked to a target (OSC 8),

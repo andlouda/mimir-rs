@@ -4,7 +4,7 @@
 //! tests run under a memory limit on a small machine): a limit is shown by
 //! what a few bytes leave behind, never by carrying out the attack.
 
-use mimir_term::limits::MAX_MARKS;
+use mimir_term::limits::{MAX_CONTROL_STRING, MAX_MARKS, MAX_TITLE, MAX_TITLE_STACK};
 use mimir_term::{Terminal, TerminalEvent, TerminalOptions};
 
 /// Finding T-3 of the audit of the terminal (24 December 2026): the parser
@@ -228,4 +228,187 @@ fn no_output_fills_a_cell() {
         let most = most_in_a_cell(&term);
         assert!(most <= 1 + MAX_MARKS, "round {round}: {most} in a cell");
     }
+}
+
+fn titles(events: &[TerminalEvent]) -> Vec<&TerminalEvent> {
+    events
+        .iter()
+        .filter(|event| matches!(event, TerminalEvent::Title(_)))
+        .collect()
+}
+
+/// Finding T-2: `CSI 22 t` puts a copy of the title aside, and the library
+/// keeps up to 4096 of them: a title of 1 MiB once and 20 KiB of pushes
+/// were 4 GiB.
+///
+/// Fails without the count in `Guard::push_title`: every one of the 200
+/// titles put aside comes back.
+#[test]
+fn a_program_can_put_only_a_few_titles_aside() {
+    let mut term = Terminal::new(20, 4, 10);
+    term.feed(b"\x1b]0;a title\x07");
+    for _ in 0..200 {
+        term.feed(b"\x1b[22t");
+    }
+
+    let mut back = 0;
+    for _ in 0..200 {
+        back += titles(&term.feed(b"\x1b[23t")).len();
+    }
+
+    assert_eq!(back, MAX_TITLE_STACK);
+}
+
+/// Taking a title back reports it, and the pair of sequences is ten
+/// bytes: one piece of output queued tens of thousands of titles, each a
+/// text of its own, before anybody looked at them.
+///
+/// Fails without the place of the title in `Requests::send_event`
+/// (requests.rs): 1000 events.
+#[test]
+fn of_many_titles_in_one_piece_of_output_only_the_last_is_told() {
+    let mut term = Terminal::new(20, 4, 10);
+    let mut output = b"\x1b]0;first\x07".to_vec();
+    for _ in 0..1000 {
+        output.extend_from_slice(b"\x1b[22t\x1b[23t\x07");
+    }
+    output.extend_from_slice(b"\x1b]0;last\x07");
+
+    let events = term.feed(&output);
+
+    assert_eq!(
+        events,
+        [
+            TerminalEvent::Title(Some("last".to_owned())),
+            TerminalEvent::Bell
+        ]
+    );
+}
+
+/// A title is cut before the library keeps it, so the copies put aside
+/// are short as well: what comes back is as long as what was told.
+#[test]
+fn a_title_that_comes_back_is_as_short_as_the_one_that_was_set() {
+    let mut term = Terminal::new(20, 4, 10);
+    let long = "ä".repeat(3000);
+    term.feed(format!("\x1b]0;{long}\x07\x1b[22t\x1b]0;other\x07").as_bytes());
+
+    let events = term.feed(b"\x1b[23t");
+
+    assert_eq!(
+        events,
+        [TerminalEvent::Title(Some("ä".repeat(MAX_TITLE / 2)))]
+    );
+}
+
+/// Only a write to the clipboard, in a terminal that takes such writes,
+/// may be long. A string that begins any other way has the small limit,
+/// also behind bytes the parser passes over: at worst a write is lost
+/// that no program sends so.
+///
+/// Fails if `Terminal::advance` gives every string the long limit: the
+/// second write arrives whole.
+#[test]
+fn only_a_write_to_the_clipboard_may_be_long() {
+    let options = TerminalOptions {
+        clipboard_write: true,
+        ..TerminalOptions::default()
+    };
+    // 6000 bytes of "A".
+    let payload = "QUFB".repeat(2000);
+    let written = |events: Vec<TerminalEvent>| {
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                TerminalEvent::ClipboardWrite { text, .. } => Some(text.len()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let mut term = Terminal::with_options(80, 24, options);
+    let events = term.feed(format!("\x1b]52;c;{payload}\x07").as_bytes());
+    assert_eq!(written(events), [6000]);
+
+    let mut term = Terminal::with_options(80, 24, options);
+    let events = term.feed(format!("\x1b\x00]52;c;{payload}\x07after").as_bytes());
+    for length in written(events) {
+        assert!(length <= MAX_CONTROL_STRING, "{length} bytes got through");
+    }
+    assert_eq!(term.row_text(0), "after");
+
+    // And none where the profile does not allow such writes at all.
+    let mut term = Terminal::new(80, 24, 10);
+    let events = term.feed(format!("\x1b]52;c;{payload}\x07after").as_bytes());
+    assert_eq!(events, []);
+    assert_eq!(term.row_text(0), "after");
+}
+
+/// The rule itself (docs/SPEC.md, "Was Ausgabe kosten darf"): beside its
+/// grid a terminal keeps at most a fixed multiple of the bytes it was fed,
+/// and a fixed amount for titles. For output that means harm, in grids of
+/// every small size and wherever the pieces end.
+///
+/// Fails without any one of: the cut of marks (`Guard::input`), of the
+/// title (`Guard::set_title`), of the titles put aside
+/// (`Guard::push_title`), of the target of a link (`Guard::set_hyperlink`).
+#[test]
+fn a_terminal_keeps_no_more_than_a_multiple_of_what_it_was_fed() {
+    let for_titles = (1 + MAX_TITLE_STACK) * MAX_TITLE;
+    let kept_within = |term: &Terminal, fed: usize, what: &str| {
+        let kept = term.kept_beside_the_grid();
+        assert!(
+            kept <= 8 * fed + for_titles,
+            "{what}: {kept} bytes kept for {fed} bytes of output"
+        );
+        assert!(term.history_size() <= 6, "{what}: the scrollback has its limit");
+    };
+
+    // The two inputs of the audits: a mark repeated, a long title put
+    // aside again and again.
+    let mut term = Terminal::new(20, 4, 6);
+    let mut fed = term_fed(&mut term, "a\u{301}".as_bytes());
+    for _ in 0..50 {
+        fed += term_fed(&mut term, b"\x1b[65535b");
+    }
+    kept_within(&term, fed, "a mark repeated");
+
+    let mut term = Terminal::new(20, 4, 6);
+    let title = format!("\x1b]0;{}\x07", "t".repeat(20_000));
+    let mut fed = term_fed(&mut term, title.as_bytes());
+    for _ in 0..5000 {
+        fed += term_fed(&mut term, b"\x1b[22t");
+    }
+    kept_within(&term, fed, "a title put aside");
+
+    // Forty links, each with a name and a target that are far too long,
+    // each on a cell of its own.
+    let mut term = Terminal::new(20, 4, 6);
+    let mut fed = 0;
+    for index in 0..40 {
+        let name = "i".repeat(2000);
+        let target = "u".repeat(20_000);
+        let link = format!("\x1b]8;id={index}{name};https://{index}/{target}\x07x");
+        fed += term_fed(&mut term, link.as_bytes());
+    }
+    let kept = term.kept_beside_the_grid();
+    assert!(kept <= 40 * (2052 + 256), "{kept} bytes kept for forty links");
+    kept_within(&term, fed, "long links");
+
+    let mut dice = Dice(0xD1B5_4A32_D192_ED03);
+    for round in 0..60 {
+        let mut term = Terminal::new(2 + round % 7, 1 + round % 4, 6);
+        let output = hostile(&mut dice, 300);
+        let mut fed = 0;
+        for piece in output.chunks(1 + round % 61) {
+            fed += term_fed(&mut term, piece);
+            kept_within(&term, fed, "hostile output");
+        }
+    }
+}
+
+/// Feeds `bytes` and says how many they were.
+fn term_fed(term: &mut Terminal, bytes: &[u8]) -> usize {
+    term.feed(bytes);
+    bytes.len()
 }

@@ -1,27 +1,25 @@
 //! Terminal state: grid, scrollback and the text extraction behind copying.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use alacritty_terminal::event::{Event, EventListener, WindowSize};
+use alacritty_terminal::event::{Event, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::Line;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{ClipboardType, Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Processor};
 
-use crate::guard::Guard;
-use crate::limits::MAX_CLIPBOARD_STRING;
+use crate::guard::{Guard, Titles};
+use crate::limits::{MAX_CLIPBOARD_STRING, MAX_CONTROL_STRING};
 use crate::mouse::{MouseModes, MouseReporting};
 use crate::palette::{default_color, Rgb, COLOR_COUNT};
+use crate::requests::Requests;
 use crate::selection::GridPoint;
 use crate::sieve::{len_without_partial_character, Limits, Mark, Part, Sieve};
 
 mod cells;
 
-/// Longest title that is passed on, in bytes.
-const MAX_TITLE: usize = 1024;
 /// Rows the grid may hold beyond the scrollback the owner asked for, until
 /// the next look at it.
 const HISTORY_SLACK: usize = 4096;
@@ -39,37 +37,6 @@ const TAB_WIDTH: usize = 8;
 pub const MAX_COLUMNS: usize = 1_000;
 /// Highest grid a terminal can have.
 pub const MAX_SCREEN_LINES: usize = 500;
-
-/// Collects what the terminal library reports while it parses.
-#[derive(Clone, Default)]
-struct Requests(Arc<Mutex<Vec<Event>>>);
-
-impl Requests {
-    fn take(&self) -> Vec<Event> {
-        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-}
-
-impl EventListener for Requests {
-    fn send_event(&self, event: Event) {
-        match event {
-            Event::PtyWrite(_)
-            | Event::Title(_)
-            | Event::ResetTitle
-            | Event::Bell
-            | Event::ClipboardStore(..)
-            | Event::ColorRequest(..)
-            | Event::TextAreaSizeRequest(_) => self
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(event),
-            // Reading the clipboard is never allowed; the rest is about
-            // redrawing, which the owner decides by itself.
-            _ => {}
-        }
-    }
-}
 
 /// A place from which the output of a command can be found again.
 #[derive(Clone, Copy, PartialEq)]
@@ -229,6 +196,10 @@ pub struct Terminal {
     partial: Vec<u8>,
     /// Looks at the output before the parser gets it.
     sieve: Sieve,
+    /// What is known of the titles the library keeps.
+    titles: Titles,
+    /// Whether the program may write to the clipboard (OSC 52).
+    clipboard_write: bool,
     /// Width and height of a cell in pixels.
     cell_size: (u16, u16),
     /// Rows of history the owner asked for. The grid itself is allowed
@@ -294,6 +265,8 @@ impl Terminal {
             parser: Processor::new(),
             partial: Vec::new(),
             sieve: Sieve::default(),
+            titles: Titles::default(),
+            clipboard_write: options.clipboard_write,
             cell_size: (0, 0),
             scrollback: options.scrollback,
             evicted: 0,
@@ -418,7 +391,7 @@ impl Terminal {
 
     /// Lets the parser read what an open synchronized update held back.
     fn stop_sync(&mut self) {
-        let mut guard = Guard::new(&mut self.term);
+        let mut guard = Guard::new(&mut self.term, &mut self.titles);
         self.parser.stop_sync(&mut guard);
     }
 
@@ -450,8 +423,14 @@ impl Terminal {
     fn advance(&mut self, bytes: &[u8]) {
         let limits = Limits {
             repeat: usize::MAX,
-            string: MAX_CLIPBOARD_STRING,
-            clipboard_string: MAX_CLIPBOARD_STRING,
+            string: MAX_CONTROL_STRING,
+            // Only a terminal that takes writes to the clipboard has to
+            // let a string through that is long enough for one.
+            clipboard_string: if self.clipboard_write {
+                MAX_CLIPBOARD_STRING
+            } else {
+                MAX_CONTROL_STRING
+            },
         };
         // Out of the terminal for as long as it hands parts back to it.
         let mut sieve = std::mem::take(&mut self.sieve);
@@ -534,7 +513,7 @@ impl Terminal {
                     whole => length = whole,
                 }
             }
-            let mut guard = Guard::new(&mut self.term);
+            let mut guard = Guard::new(&mut self.term, &mut self.titles);
             self.parser.advance(&mut guard, &rest[..length]);
             self.settle_history();
             rest = &rest[length..];
@@ -764,14 +743,8 @@ impl Terminal {
             .into_iter()
             .filter_map(|request| match request {
                 Event::PtyWrite(text) => Some(TerminalEvent::Reply(text.into_bytes())),
-                Event::Title(mut title) => {
-                    let mut end = title.len().min(MAX_TITLE);
-                    while !title.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    title.truncate(end);
-                    Some(TerminalEvent::Title(Some(title)))
-                }
+                // Cut where it was set and where it was reported.
+                Event::Title(title) => Some(TerminalEvent::Title(Some(title))),
                 Event::ResetTitle => Some(TerminalEvent::Title(None)),
                 Event::Bell => Some(TerminalEvent::Bell),
                 Event::ClipboardStore(kind, text) => Some(TerminalEvent::ClipboardWrite {

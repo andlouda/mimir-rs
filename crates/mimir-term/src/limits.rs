@@ -63,3 +63,28 @@ pub const SLICE_PIECE: usize = 512;
 /// The most output that may wait for such a terminal, in bytes. Beyond it
 /// the output is fed at once, as it was before there were slices.
 pub const MAX_BACKLOG: usize = 4 * 1024 * 1024;
+
+/// Cuts `text` to at most `most` bytes, on a whole character.
+pub(crate) fn cut(text: &mut String, most: usize) {
+    if text.len() <= most {
+        return;
+    }
+    let mut end = most;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+}
+
+/// Cuts `text` to the first whole character that ends at or behind `least`
+/// bytes: the result is longer than `least - 1` bytes if `text` was.
+pub(crate) fn cut_behind(text: &mut String, least: usize) {
+    if text.len() <= least {
+        return;
+    }
+    let mut end = least;
+    while !text.is_char_boundary(end) {
+        end += 1;
+    }
+    text.truncate(end);
+}

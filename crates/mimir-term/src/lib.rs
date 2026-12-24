@@ -16,6 +16,7 @@ mod mouse;
 pub mod palette;
 mod paste;
 pub mod references;
+mod requests;
 mod search;
 mod selection;
 mod sieve;
