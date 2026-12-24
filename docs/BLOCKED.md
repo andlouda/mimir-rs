@@ -52,6 +52,10 @@ Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.
 
 **Q13, Texte.** Beschreibung von `write_text`: Der einzige Beweis ist die Shell am Prompt. SPEC: Bei `$` gilt ein `none` vom Socket (so ist es gebaut und begründet); der Satz, der das Gegenteil sagte, ist berichtigt. Tab steht nicht mehr unter den Tasten, die "nur bewegen".
 
+**Q14, englische Sätze.** `NotAName` und `AlreadyFixed` kommen als Texte der Oberfläche; `mimir mcp` sagt jetzt auch beim zweiten einen Grund (vorher endete es stumm). Worte des Systems (Fehler beim Start von Threads) bleiben, wie sie sind.
+
+**Q15, kopierte Profile.** `hooks_check` geht zurück auf aus, `hooks_record` auf den Standard, aber nie nach oben: "nichts aufzeichnen" bleibt, sonst zeichnete eine Kopie mehr auf als ihre Quelle. Geänderter Test: `instances.rs` kopiert jetzt zwei Profile (Zahlen angepasst).
+
 ## Fünfte Prüfung, Kern (P8 bis P13): Entscheidungen beim Bau (23. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-5.md`. SPEC: "Wie Mimir Programme startet", "Seite 'Bekannte Hosts' und ein geänderter Host-Schlüssel", "Siegel über Einträge, die Rechte geben oder etwas verbergen", "Zweiter Zeuge: die Tresor-Marke".

@@ -231,8 +231,12 @@ enum Origin {
 ///
 /// A copy is without what belongs to the instance it comes from: its id,
 /// where its secrets are, a key of Mimir's (kept in the vault there), and
-/// the hooks, which each instance sets up on a host for itself. The way of
-/// the login is then OpenSSH as the user configured it.
+/// the hooks, which each instance sets up on a host for itself: whether they
+/// report and check, and a wish to record more than the usual. "Checking on"
+/// would be confirmed for an instance that set up nothing there (finding Q15
+/// of the sixth review). A wish to record nothing stays: a copy never
+/// records more than its source. The way of the login is then OpenSSH as the
+/// user configured it.
 pub(crate) fn copies_from(data: &Path) -> Result<(Vec<SshProfile>, usize), StoreError> {
     let listing = crate::store::list_elsewhere::<SshProfile>(data, KIND)?;
     let copies = listing
@@ -244,6 +248,8 @@ pub(crate) fn copies_from(data: &Path) -> Result<(Vec<SshProfile>, usize), Store
             login: SshLogin::default(),
             hooks: false,
             hooks_declined: false,
+            hooks_check: false,
+            hooks_record: profile.hooks_record.min(RecordLevel::default()),
             ..profile
         })
         .collect();

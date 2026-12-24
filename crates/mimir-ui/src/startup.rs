@@ -3,7 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use mimir_core::instance::{Instance, SWITCH as INSTANCE};
+use mimir_core::instance::{self, AlreadyFixed, Instance, NotAName, SWITCH as INSTANCE};
+use rust_i18n::t;
 use serde::Deserialize;
 
 use crate::layout::Fixed;
@@ -87,6 +88,24 @@ const MCP: &str = "mcp";
 /// run then does not start, least of all as the user's own Mimir.
 fn instance_named(name: &str) -> Result<Instance, String> {
     Instance::named(name).map_err(|_| format!("{INSTANCE} {name}"))
+}
+
+/// Why a name in the environment is none of an instance, for the user: in
+/// their language, not in the words the core has for its own code (finding
+/// Q14 of the sixth review).
+pub fn not_an_instance_name(_: &NotAName) -> String {
+    t!(
+        "cli.not_an_instance_name",
+        variable = instance::VARIABLE,
+        most = instance::MAX_NAME
+    )
+    .into_owned()
+}
+
+/// Why this process cannot become the instance that was asked for, for the
+/// user.
+pub fn instance_already_fixed(_: &AlreadyFixed) -> String {
+    t!("cli.instance_already_fixed").into_owned()
 }
 
 /// Reads the arguments after the program name. The error is the argument
