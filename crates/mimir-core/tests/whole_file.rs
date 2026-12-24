@@ -153,7 +153,7 @@ fn sources() -> Vec<PathBuf> {
 /// reason; everything else writes with `whole_file::write`.
 #[test]
 fn no_source_writes_beside_and_renames_in_a_way_of_its_own() {
-    const RENAME_FOR_A_REASON: [&str; 7] = [
+    const RENAME_FOR_A_REASON: [&str; 6] = [
         // The way itself.
         "whole_file.rs",
         // Rotates its files.
@@ -163,7 +163,6 @@ fn no_source_writes_beside_and_renames_in_a_way_of_its_own() {
         "claude_hooks.rs",
         // The vault: names and leftovers are part of its format.
         "secrets.rs",
-        "secrets_tests.rs",
         // Puts a file of before aside once it was taken over.
         "session_list.rs",
     ];
@@ -175,7 +174,10 @@ fn no_source_writes_beside_and_renames_in_a_way_of_its_own() {
             !text.contains("push(\".new\")"),
             "{name} makes a fixed name beside a file"
         );
-        if text.contains("fs::rename(") && !RENAME_FOR_A_REASON.contains(&name.as_str()) {
+        // A file of tests beside its module writes nothing of the user's.
+        let of_tests = name.ends_with("_tests.rs");
+        let has_a_reason = of_tests || RENAME_FOR_A_REASON.contains(&name.as_str());
+        if text.contains("fs::rename(") && !has_a_reason {
             others.push(name);
         }
     }

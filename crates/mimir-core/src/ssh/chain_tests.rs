@@ -113,7 +113,7 @@ fn the_way_through_a_jump_host_is_one_program_with_every_word_quoted() {
              '-o' 'GlobalKnownHostsFile=/dev/null' '-o' 'IdentityAgent=none' \
              '-o' 'ForwardAgent=no' \
              '-o' 'IdentitiesOnly=yes' '-i' '~/keys/my key' '-p' '2222' '-l' 'dev' \
-             '-W' '[%h]:%p' '--' 'fe80::1%%eth0'"
+             '-W' '[%h]:%p' '--' 'fe80::1%%eth0' 2>/dev/tty"
         )
     );
     // The way is known only to a call that may make the connection.
@@ -245,7 +245,7 @@ fn a_jump_host_that_asks_for_a_password_is_told_to_use_no_key() {
         "{jump}"
     );
     assert!(jump.contains("'-o' 'PubkeyAuthentication=no'"), "{jump}");
-    assert!(jump.ends_with("'-p' '22' '-l' 'ops' '-W' '[%h]:%p' '--' 'bastion.invalid'"));
+    assert!(jump.ends_with("'-p' '22' '-l' 'ops' '-W' '[%h]:%p' '--' 'bastion.invalid' 2>/dev/tty"));
     assert!(!jump.contains("'-i'"), "{jump}");
 }
 
@@ -293,6 +293,10 @@ fn started_as(line: &str, host: &str, port: u16) -> Vec<String> {
             other => panic!("ssh does not know the token {other:?}"),
         }
     }
+    // Where what it says goes is no word of it, and a test has no terminal.
+    let filled = filled
+        .strip_suffix(SAYS_IN_THE_PANE)
+        .expect("what a hop says is heard in the pane");
     let told = std::process::Command::new("/bin/sh")
         .arg("-c")
         .arg(format!("printf '%s\\n' {filled}"))

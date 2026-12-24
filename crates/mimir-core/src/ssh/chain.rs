@@ -37,6 +37,14 @@ use mimir_proto::SecretSlot;
 /// on Linux, and the quotes of a line grow with every level.
 const MAX_WAY: usize = 96 << 10;
 
+/// What stands behind every line of a way: what the `ssh` to a hop says goes
+/// to the terminal of the login. Without it nobody would hear it: an `ssh`
+/// that is to stay in the background as the shared connection
+/// (`ControlPersist`) starts its `ProxyCommand` with its error output on
+/// `/dev/null` (seen with OpenSSH 9.2), and "the key of this hop changed"
+/// became "connection closed". The login always has a terminal of its own.
+const SAYS_IN_THE_PANE: &str = " 2>/dev/tty";
+
 /// The shell every line of a way is written for and run by
 /// ([`Chain::environment`]).
 pub(super) const WAY_SHELL: &str = "/bin/sh";
@@ -152,6 +160,7 @@ fn line_of(words: &[String], host: &str) -> Result<String, HostError> {
     // The next host, as `ssh` fills it in: the only tokens of the line.
     line.push_str("'-W' '[%h]:%p' '--' ");
     line.push_str(&proxy_word(host)?);
+    line.push_str(SAYS_IN_THE_PANE);
     if line.len() > MAX_WAY {
         return Err(invalid("the way through the jump hosts is too long"));
     }

@@ -503,9 +503,13 @@ fn a_yes_to_the_way_counts_only_once_the_question_has_stood(cx: &mut TestAppCont
     cx.executor().advance_clock(almost);
     cx.simulate_click(connect.center(), Modifiers::none());
     assert_eq!(said(&events), []);
-    // Two of them: neither counted for the other.
+    // Two of them: neither counted for the other, and each began the rest
+    // anew. A millisecond later it has not stood, a whole rest later it has.
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(1));
+    cx.simulate_click(connect.center(), Modifiers::none());
+    assert_eq!(said(&events), []);
+    cx.executor().advance_clock(ANSWER_REST);
     cx.simulate_click(connect.center(), Modifiers::none());
     assert_eq!(
         said(&events),
