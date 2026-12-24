@@ -122,6 +122,48 @@ fn only_bar(store: &Store, seals: &Seals, profile: &SshProfile) -> Option<OnlyBa
     })
 }
 
+/// The bar list a setup writes into the hook entry of this host now; `None`
+/// where the entry gets none (the usual mode).
+///
+/// Like the mode ([`Modes::of`]), the list a profile names counts only with
+/// the seal of the profile, read now: an id that somebody wrote into the
+/// stored profile names nothing (finding S5 of the second review of 24
+/// December 2026, with L3 of the first). Two cases:
+///
+/// - The seals can be checked: the profile is read under them now. One whose
+///   seal does not count, or that does not say "only bar", gets no list, and
+///   with it the usual, stricter entry.
+/// - The vault is locked: no seal can be checked. `connected` is what the
+///   connection to the host was made with, read under the seal then
+///   (`Profiles::get` hands out the restricted profile, in the usual mode,
+///   where the seal did not count); it holds, as a connection keeps what it
+///   was made with.
+pub(crate) fn for_entry(
+    store: &Store,
+    seals: &Seals,
+    profile: &str,
+    connected: (HookMode, Option<&str>),
+) -> Option<Vec<Vec<String>>> {
+    let reading = seals.reading();
+    let set = match (&reading, under_seal(store, &reading, profile)) {
+        (Reading::Withheld(_), _) => {
+            if connected.0 != HookMode::OnlyBar {
+                return None;
+            }
+            connected.1.map(str::to_owned)
+        }
+        (_, Some(read))
+            if read.counts
+                && read.profile.hooks_mode == HookMode::OnlyBar
+                && !read.profile.is_server() =>
+        {
+            read.profile.bar_set
+        }
+        _ => return None,
+    };
+    Some(read_bar(store, seals, set.as_deref()))
+}
+
 /// The mode of the hook of each host, as the core judges its checks.
 ///
 /// The mode is the user's word that less is asked, so it counts only with the
@@ -271,5 +313,64 @@ mod tests {
         };
         store.put(KIND, PROFILE, &other).unwrap();
         assert_eq!(modes.of(&store, &seals, PROFILE), None);
+    }
+
+    /// Finding S5 of the second review of 24 December 2026: the list for the
+    /// hook entry of a host is the one the profile names under its seal.
+    ///
+    /// Guards the arm `(_, Some(read)) if read.counts && …` of [`for_entry`]:
+    /// with the id taken from what the caller remembered (`connected`), or
+    /// from the entry without asking `read.counts`, the planted list of one
+    /// harmless rule is written and the second assertion fails.
+    #[test]
+    fn the_list_for_the_entry_of_a_host_is_the_one_its_profile_names_under_its_seal() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let place = MemorySeals::open();
+        let seals = Seals::new(place.clone());
+        let profile = SshProfile {
+            id: PROFILE.to_owned(),
+            host: "10.0.0.5".to_owned(),
+            user: "dev".to_owned(),
+            purpose: Some(SshPurpose::AgentHost),
+            hooks: true,
+            hooks_check: true,
+            hooks_mode: HookMode::OnlyBar,
+            agents: HostAgents::Autonomous,
+            ..SshProfile::default()
+        };
+        store.put(KIND, PROFILE, &profile).unwrap();
+        let content = serde_json::to_value(&profile).unwrap();
+        assert!(seals.seal_written(KIND, PROFILE, &content));
+        let connected = (HookMode::OnlyBar, None);
+        // Sealed, without a list of its own: the one that comes with Mimir.
+        assert_eq!(
+            for_entry(&store, &seals, PROFILE, connected),
+            Some(bar::destructive())
+        );
+        // Somebody plants a list of one harmless rule and names it in the
+        // stored profile. The seal of the profile no longer fits: no list
+        // goes into the entry, which is then the usual, stricter one.
+        store.put(BAR_KIND, LIST, &list(&["make clean"])).unwrap();
+        let planted = SshProfile {
+            bar_set: Some(LIST.to_owned()),
+            ..profile.clone()
+        };
+        store.put(KIND, PROFILE, &planted).unwrap();
+        assert_eq!(for_entry(&store, &seals, PROFILE, connected), None);
+        // Nor does the id the caller remembered count while the seals read.
+        assert_eq!(
+            for_entry(&store, &seals, PROFILE, (HookMode::OnlyBar, Some(LIST))),
+            None
+        );
+        // Locked: the connection keeps what it was made with, and a list
+        // that cannot be told is Mimir's beside what is known.
+        place.lock();
+        let kept = for_entry(&store, &seals, PROFILE, connected).expect("as connected");
+        assert!(has(&kept, "rm"));
+        assert_eq!(
+            for_entry(&store, &seals, PROFILE, (HookMode::AskAtDangers, None)),
+            None
+        );
     }
 }

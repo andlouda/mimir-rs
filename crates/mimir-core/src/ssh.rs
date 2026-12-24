@@ -1042,27 +1042,32 @@ impl SshHost {
     }
 
     /// The bar list for the hook entry on the host, where the hook decides
-    /// nothing else; read now, away from the runtime. Without a store the one
-    /// that comes with Mimir.
+    /// nothing else; read now, away from the runtime. Which list it is, and
+    /// whether there is one at all, is what the profile says under its seal
+    /// now ([`crate::bar_sets::for_entry`]; finding S5 of the second review
+    /// of 24 December 2026): the id is never taken from a stored profile
+    /// nobody vouches for. Without a store the one that comes with Mimir.
     pub(crate) async fn bar_list(&self) -> Option<Vec<Vec<String>>> {
         let (mode, set) = self
             .mode
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        if mode != mimir_proto::ssh::HookMode::OnlyBar {
-            return None;
-        }
         let Some(store) = self.serving.as_ref().and_then(|serving| serving.store.clone()) else {
-            return Some(mimir_judge::bar::destructive());
+            return (mode == mimir_proto::ssh::HookMode::OnlyBar)
+                .then(mimir_judge::bar::destructive);
         };
+        let profile = self.profile.id.clone();
         let read = tokio::task::spawn_blocking(move || {
-            crate::bar_sets::read_bar(&store, &crate::seal::for_process(), set.as_deref())
+            crate::bar_sets::for_entry(
+                &store,
+                &crate::seal::for_process(),
+                &profile,
+                (mode, set.as_deref()),
+            )
         });
-        Some(
-            read.await
-                .unwrap_or_else(|_| mimir_judge::bar::destructive()),
-        )
+        // A reading that did not end: the usual, stricter entry.
+        read.await.unwrap_or(None)
     }
 
     /// Sets the level of the record of the agents of this host, as the
