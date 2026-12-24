@@ -2270,3 +2270,17 @@ Die Tests des Schreibskripts stehen jetzt in `crates/mimir-core/src/ssh/host_set
 **R37. Frage:** eigenes Feld im Profil oder eigenes Siegel? **Entscheidung:** ein eigenes Siegel je Profil (Art `shell_settings_file`) wie bei Mimirs Datei bekannter Hosts. Eine Prüfsumme im Profil änderte dessen versiegelten Teil bei jeder Änderung der Datei, und jedes schon versiegelte Profil verlöre sein Siegel. Die Frage im Pane ist die nach dem Weg mit einem Feld mehr (`UnconfirmedWay::shell_settings`), nicht eine zweite: Leiste, Wartezeit, Log und das Ja für genau das Gezeigte gelten so ohne neuen Code. `ProfileRestriction` hat dafür zwei Werte, die nur Gründe einer Frage sind und nie eine Einschränkung melden.
 
 **Was die Frage nicht zeigt:** den Unterschied zur vorigen Fassung. Der Tresor hält nur die Prüfsumme; die Datei selbst dort zu halten (bis 64 KiB je Profil) wäre möglich, ist aber nicht gebaut.
+
+## Ketten von Jump Hosts: Entscheidungen beim Schreiben (24. Dezember 2026; nicht gebaut, nicht geprüft)
+
+Festlegung in `docs/SPEC.md`, "Ketten von Jump Hosts". Der Code entstand ohne `cargo`; bauen und prüfen in der Hauptkopie.
+
+1. **Ein Feld, eine Form je Länge.** Im Code heißt die Liste `jumps`, in Dateien und Nachrichten bleibt der Name `jump`. Nicht gewählt: ein zweites Feld neben `jump` (zwei Wahrheiten, neue Siegel für alle Profile).
+2. **Geheimnis am Sprung, nicht an der Stelle** (`slot`). Nicht gewählt: Nummer der Stelle; nach dem Verschieben bekäme ein Sprung das Passwort eines anderen.
+3. **Passwort-Helfer:** Bindung über die Reihe der Prozesse zusätzlich zu den Worten. Ein `ssh`, das die eigenen Einstellungen des Nutzers dazwischenschieben (`ProxyJump` am ersten Sprung), verschiebt nichts am Ziel und bekommt selbst nichts. Startet die Shell des Nutzers den `ProxyCommand` nicht per `exec`, passt die Stelle nicht, und das Pane fragt (gesperrt statt geraten).
+4. **Anführungszeichen:** Verschachtelte Zeilen schreiben ein `'` als `'"'"'`, nicht mit Backslash: Eine fish liest Backslashes auch in einfachen Anführungszeichen. Eine Zeile über 96 KiB wird abgelehnt.
+5. **Kopie aus einer anderen Instanz behält die Kette.** Der Auftrag nannte "zurücksetzen wie andere solche Felder". Ohne die Sprünge verbände das kopierte Profil direkt, womöglich mit einem anderen Rechner derselben Adresse im lokalen Netz; die SPEC sagt "Mit kommt der Weg zum Host". **Frage an den Eigentümer**, falls es anders sein soll.
+6. **Eine Antwort für weitere Schlüssel** gilt für den ganzen Weg.
+7. **Nicht gebaut:** der Weg in der Sidebar; welcher Sprung eine andere Ablehnung (Login, Port, Name) ausgelöst hat; Schlüssel von Mimir an einem Sprung.
+8. **Geänderter Host eines Sprungs:** Wer im Formular Host oder Nutzer eines Sprungs ändert, behält dessen gespeichertes Geheimnis, wie beim Ziel. Offen, ob es dann vergessen werden soll.
+9. **Geänderte Tests:** Form (`jump` zu `jumps`, neue Felder `hop`, `hops`, `via`, `away`). Inhaltlich: das Ziel als Sprung meldet jetzt `Twice` statt `Invalid`; zwei Tests des Passwort-Helfers fragen für den Sprung aus einem eigenen Prozess; die Zeile eines Profils auf der Seite "KI" und die Zeile im Log prüfen zwei Sprünge. Die Hilfen aus `tests/askpass_ssh.rs` liegen in `tests/support/askpass.rs`.

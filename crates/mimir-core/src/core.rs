@@ -1264,12 +1264,12 @@ fn way_to_note(
         ..
     }: &WaySeen,
 ) -> crate::last_ways::Way {
-    let (host, jump) = crate::last_ways::hops_of(used.profile());
+    let (host, jumps) = crate::last_ways::hops_of(used.profile());
     let shown = used.unverified().is_some();
     let as_sealed = known_hosts.0 == mimir_proto::ssh::KnownHostsCheck::AsSealed;
     crate::last_ways::Way {
         host,
-        jump,
+        jumps,
         known_hosts: (shown || as_sealed)
             .then(|| crate::last_ways::digest_seen(known_hosts))
             .flatten(),
@@ -2279,7 +2279,7 @@ impl State {
                 columns,
                 rows,
             } => {
-                let Some(host) = self.pane_hosts.get(&pane).filter(|host| host.chosen_key()) else {
+                let Some(host) = self.pane_hosts.get(&pane).filter(|host| host.asks_about_keys()) else {
                     let _ = reply.send(error(
                         ErrorCode::Invalid,
                         "this pane asked nothing about other keys",
@@ -2376,6 +2376,7 @@ impl State {
                 }
                 let profiles = self.profiles.clone();
                 let home = self.options.home.clone();
+                let sources = self.sources.clone();
                 tokio::spawn(async move {
                     // The host that is connected gets what a use of the
                     // profile reads, never the entry as it was saved: a
@@ -2387,6 +2388,17 @@ impl State {
                             .ok()
                             .map(crate::profiles::ProfileUse::into_profile);
                         let saved = profiles.save(&profile);
+                        // A jump host that is gone takes its secret along,
+                        // before the window hears of the save: what it
+                        // keeps next is that of a hop the profile has.
+                        if let Response::ProfileSaved { profile } = &saved {
+                            for source in sources_to_clear(&profiles, &sources, &profile.id)
+                                .into_iter()
+                                .flatten()
+                            {
+                                crate::hop_secrets::forget_gone_hops(&*source, profile);
+                            }
+                        }
                         let used = match &saved {
                             Response::ProfileSaved { profile } => Some(
                                 profiles
@@ -2460,11 +2472,7 @@ impl State {
                         last_ways.forget(&id);
                         profiles.seals().dropped(crate::own_shell::KIND, &id);
                         for source in named.into_iter().flatten() {
-                            for slot in [SecretSlot::Login, SecretSlot::Jump] {
-                                if let Some(name) = secret_of(&id, slot) {
-                                    let _ = source.delete(&name);
-                                }
-                            }
+                            crate::hop_secrets::forget_all(&*source, &id);
                         }
                     }
                     deleted
@@ -5022,17 +5030,17 @@ impl State {
         if self.confirmed_ways.get(&profile.id) == Some(&asked) {
             return None;
         }
-        let (host, jump) = crate::last_ways::hops_of(profile);
+        let (host, jumps) = crate::last_ways::hops_of(profile);
         let way = UnconfirmedWay {
             host,
-            jump,
+            jumps,
             why,
             known_hosts: check,
             last: last.map(|last| LastWay {
                 same_known_hosts: digest.zip(last.known_hosts).map(|(now, then)| now == then),
                 same_settings: settings.zip(last.settings).map(|(now, then)| now == then),
                 host: last.host,
-                jump: last.jump,
+                jumps: last.jumps,
             }),
             shell_settings: own_shell
                 .filter(|_| asks_about_shell)
@@ -5040,7 +5048,7 @@ impl State {
         };
         let shown = crate::audit::WayDetails {
             host: way.host.clone(),
-            jump: way.jump.clone(),
+            jumps: way.jumps.clone(),
             why,
             known_hosts: check,
         };
@@ -5768,7 +5776,7 @@ fn vault_state(vault: Option<&Vault>, seen: &crate::vault_seen::VaultSeen) -> Re
         .map(|(profile, slot)| KeptSecret { profile, slot })
         .collect();
     kept.sort_by(|a, b| {
-        (&a.profile, a.slot != SecretSlot::Login).cmp(&(&b.profile, b.slot != SecretSlot::Login))
+        (&a.profile, a.slot.jump()).cmp(&(&b.profile, b.slot.jump()))
     });
     Response::Vault { status, kept }
 }
@@ -6766,13 +6774,12 @@ impl LoginPlan {
             Ok(Ok(kept)) => kept,
             _ => return (None, None),
         };
-        let has = |slot| secret_of(&self.profile, slot).is_some_and(|name| kept.contains(&name));
-        let (own, jump) = (has(SecretSlot::Login), has(SecretSlot::Jump));
-        if !own && !jump {
+        let kept = crate::hop_secrets::kept_of(&kept, &self.profile);
+        if kept.is_empty() {
             return (None, None);
         }
         let found = host
-            .login_hops(place, own, jump, self.home.as_deref())
+            .login_hops(place, &kept, self.home.as_deref())
             .await;
         if found.hops.is_empty() {
             return (None, found.withheld);

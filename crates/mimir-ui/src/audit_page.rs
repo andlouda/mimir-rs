@@ -567,15 +567,16 @@ fn way_text(way: &mimir_core::audit::WayDetails) -> String {
         KnownHostsCheck::NotSealed => t!("audit.way_known_hosts_not_sealed"),
         KnownHostsCheck::NotChecked => t!("audit.way_known_hosts_not_checked"),
     };
-    match &way.jump {
-        Some(jump) => t!(
+    if way.jumps.is_empty() {
+        t!("audit.way", host = host, why = why, known_hosts = known_hosts)
+    } else {
+        t!(
             "audit.way_jump",
             host = host,
-            jump = as_data(&jump.to_string()),
+            jump = crate::way::hops(&way.jumps),
             why = why,
             known_hosts = known_hosts
-        ),
-        None => t!("audit.way", host = host, why = why, known_hosts = known_hosts),
+        )
     }
     .into_owned()
 }

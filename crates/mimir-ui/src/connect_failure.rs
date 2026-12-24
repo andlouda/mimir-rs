@@ -180,6 +180,14 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
             t!("connect_failure.no_agent", locale = locale),
             t!("connect_failure.todo_no_agent", locale = locale),
         ),
+        ConnectFailure::HostKeyChanged { hop: Some(hop), .. } => (
+            t!(
+                "connect_failure.host_key_changed_hop",
+                locale = locale,
+                hop = crate::way::hop(hop, locale)
+            ),
+            t!("connect_failure.todo_host_key_changed", locale = locale),
+        ),
         ConnectFailure::HostKeyChanged { .. } => (
             t!("connect_failure.host_key_changed", locale = locale),
             t!("connect_failure.todo_host_key_changed", locale = locale),
@@ -229,11 +237,14 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
             t!("connect_failure.unconfirmed_way", locale = locale),
             t!("connect_failure.todo_unconfirmed_way", locale = locale),
         ),
-        ConnectFailure::SecretWithheld { jump, weakness } => (
-            if *jump {
-                t!("connect_failure.secret_withheld_jump", locale = locale)
-            } else {
-                t!("connect_failure.secret_withheld", locale = locale)
+        ConnectFailure::SecretWithheld { hop, weakness } => (
+            match hop {
+                Some(hop) => t!(
+                    "connect_failure.secret_withheld_jump",
+                    locale = locale,
+                    hop = crate::way::hop(hop, locale)
+                ),
+                None => t!("connect_failure.secret_withheld", locale = locale),
             },
             std::borrow::Cow::Owned(withheld_todo(*weakness, locale)),
         ),
@@ -287,6 +298,7 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
         ConnectFailure::HostKeyChanged {
             fingerprint: Some(fingerprint),
             told_by,
+            ..
         } => {
             let fingerprint = fingerprint.as_str();
             let line = match told_by {

@@ -112,7 +112,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mimir_proto::control::{NamedKey, RefusalCode, Tool, TEXT_SIZES};
-use mimir_proto::ssh::{KnownHostsCheck, WayHop};
+use mimir_proto::ssh::{as_chain, KnownHostsCheck, WayHop};
 use mimir_proto::ProfileRestriction;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -214,7 +214,7 @@ pub const HOST_KEY_ACTIONS: [&str; 1] = ["host_key_removed"];
 /// seal vouches for (`docs/SPEC.md`, "Die Frage nach dem Weg"; finding Q8 of
 /// the sixth review), before `ssh` starts. It belongs to the role [`USER`]
 /// alone, and names the profile and what the question showed: user, host
-/// and port of the host and the jump host, why it was asked and how Mimir's
+/// and port of the host and the jump hosts, why it was asked and how Mimir's
 /// own file of known hosts stood ([`AuditLog::record_way`]). Where a pane
 /// went without a seal is what the log is asked for afterwards.
 pub const WAY_CONFIRMED: &str = "way_confirmed";
@@ -518,8 +518,14 @@ pub struct ReadEntry {
 #[serde(deny_unknown_fields)]
 pub struct WayDetails {
     pub host: WayHop,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jump: Option<WayHop>,
+    /// The jump hosts, in the order of the way.
+    #[serde(
+        rename = "jump",
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "as_chain"
+    )]
+    pub jumps: Vec<WayHop>,
     pub why: ProfileRestriction,
     pub known_hosts: KnownHostsCheck,
 }
@@ -527,7 +533,9 @@ pub struct WayDetails {
 impl WayDetails {
     /// Whether every name has the form a profile gives it.
     fn fit(&self) -> bool {
-        std::iter::once(&self.host).chain(&self.jump).all(hop_fits)
+        std::iter::once(&self.host)
+            .chain(&self.jumps)
+            .all(hop_fits)
     }
 }
 

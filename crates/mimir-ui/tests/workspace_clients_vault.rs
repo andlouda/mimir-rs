@@ -209,11 +209,13 @@ fn the_vault_row_of_the_sidebar_shows_how_the_vault_stands_and_what_it_keeps(
                     profile: build_box().id,
                     name: Some("Build box".to_owned()),
                     slot: SecretSlot::Login,
+                    hop: None,
                 },
                 KeptRow {
                     profile: "000000000000000000000000000000ff".to_owned(),
                     name: None,
                     slot: SecretSlot::Jump,
+                    hop: None,
                 },
             ],
             // Mimir has no SSH key in this test, so no profile logs in

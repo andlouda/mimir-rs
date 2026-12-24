@@ -188,9 +188,9 @@ fn the_question_about_the_way_names_both_hosts_and_starts_on_cancel(cx: &mut Tes
         host: host.to_owned(),
         port: 2222,
     };
-    let way = |jump, known_hosts| UnconfirmedWay {
+    let way = |jumps, known_hosts| UnconfirmedWay {
         host: hop("build.example"),
-        jump,
+        jumps,
         why: mimir_proto::ProfileRestriction::VaultLocked,
         known_hosts,
         last: None,
@@ -202,7 +202,7 @@ fn the_question_about_the_way_names_both_hosts_and_starts_on_cancel(cx: &mut Tes
         let_it_stand(cx);
     };
 
-    ask(way(None, KnownHostsCheck::AsSealed), cx);
+    ask(way(vec![], KnownHostsCheck::AsSealed), cx);
     assert!(cx.debug_bounds("way-host").is_some());
     assert!(cx.debug_bounds("way-jump").is_none());
     assert!(cx.debug_bounds("way-known-hosts").is_none());
@@ -221,7 +221,7 @@ fn the_question_about_the_way_names_both_hosts_and_starts_on_cancel(cx: &mut Tes
     assert!(cx.debug_bounds("way-question").is_none());
 
     events.borrow_mut().clear();
-    ask(way(Some(hop("jump.example")), KnownHostsCheck::Differs), cx);
+    ask(way(vec![hop("jump.example")], KnownHostsCheck::Differs), cx);
     assert!(cx.debug_bounds("way-jump").is_some());
     assert!(cx.debug_bounds("way-known-hosts").is_some());
     cx.simulate_keystrokes("shift-c enter");
@@ -231,7 +231,7 @@ fn the_question_about_the_way_names_both_hosts_and_starts_on_cancel(cx: &mut Tes
     );
 
     events.borrow_mut().clear();
-    ask(way(None, KnownHostsCheck::NotChecked), cx);
+    ask(way(vec![], KnownHostsCheck::NotChecked), cx);
     let connect = cx.debug_bounds("way-answer-connect").expect("offered");
     cx.simulate_click(connect.center(), Modifiers::none());
     assert_eq!(
@@ -255,7 +255,7 @@ fn nothing_typed_into_a_shell_says_yes_to_the_way(cx: &mut TestAppContext) {
             host: "build.example".to_owned(),
             port: 22,
         },
-        jump: None,
+        jumps: Vec::new(),
         why: mimir_proto::ProfileRestriction::VaultLocked,
         known_hosts: KnownHostsCheck::NotChecked,
         last: None,
@@ -342,15 +342,15 @@ fn the_question_about_the_way_says_whether_it_is_the_way_of_the_last_time(cx: &m
     };
     let way = |last: Option<LastWay>| UnconfirmedWay {
         host: hop("build.example"),
-        jump: None,
+        jumps: Vec::new(),
         why: mimir_proto::ProfileRestriction::VaultLocked,
         known_hosts: KnownHostsCheck::NotChecked,
         last,
         shell_settings: None,
     };
-    let last = |host: &str, jump, same_known_hosts| LastWay {
+    let last = |host: &str, jumps, same_known_hosts| LastWay {
         host: hop(host),
-        jump,
+        jumps,
         same_known_hosts,
         same_settings: None,
     };
@@ -359,12 +359,12 @@ fn the_question_about_the_way_says_whether_it_is_the_way_of_the_last_time(cx: &m
     // a line of its own.
     for (last, differs, known_hosts) in [
         (None, false, false),
-        (Some(last("build.example", None, None)), false, false),
-        (Some(last("build.example", None, Some(true))), false, true),
-        (Some(last("build.example", None, Some(false))), false, true),
-        (Some(last("evil.example", None, Some(true))), true, true),
+        (Some(last("build.example", vec![], None)), false, false),
+        (Some(last("build.example", vec![], Some(true))), false, true),
+        (Some(last("build.example", vec![], Some(false))), false, true),
+        (Some(last("evil.example", vec![], Some(true))), true, true),
         (
-            Some(last("build.example", Some(hop("jump.example")), None)),
+            Some(last("build.example", vec![hop("jump.example")], None)),
             true,
             false,
         ),

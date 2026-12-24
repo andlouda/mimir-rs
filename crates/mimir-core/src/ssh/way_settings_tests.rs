@@ -101,13 +101,14 @@ async fn another_way_made_by_the_settings_or_the_login_is_another_digest() {
     let password = password.way_settings().await.expect("asked");
     assert!(!seen.contains(&password));
     let jump = |profile: &mut SshProfile| {
-        profile.jump = Some(SshJump {
+        profile.jumps = vec![SshJump {
             host: "jump.invalid".to_owned(),
             port: 22,
             user: String::new(),
             auth: SshAuth::Agent,
             key_path: String::new(),
-        });
+            ..SshJump::default()
+        }];
     };
     let through = host(&config, jump).way_settings().await.expect("asked");
     assert!(!seen.contains(&through));
@@ -122,4 +123,84 @@ async fn an_ssh_that_does_not_answer_says_nothing_of_the_way() {
     let place = tempfile::tempdir().unwrap();
     let missing = place.path().join("no-such-config");
     assert_eq!(host(&missing, |_| {}).way_settings().await, None);
+}
+
+fn hop(number: u8) -> SshJump {
+    SshJump {
+        host: format!("hop{number}.invalid"),
+        port: 22,
+        user: String::new(),
+        auth: SshAuth::Agent,
+        key_path: String::new(),
+        slot: number,
+    }
+}
+
+/// Review of the merge of chains and the digest (S2): every jump host is in
+/// the digest, not only the first. The real `ssh -G`, which connects to
+/// nothing.
+///
+/// Fails where `way_settings` asks for the first jump host alone (a changed
+/// `HostName` of the fifth says "as last time"), where the list of jump
+/// hosts or the place of a secret is left out of the digest, or where the
+/// settings for the first jump host's own way (`ProxyCommand`) are left out.
+#[tokio::test]
+async fn every_hop_of_a_chain_counts_in_the_digest() {
+    let place = tempfile::tempdir().unwrap();
+    let config = place.path().join("ssh_config");
+    std::fs::write(&config, "").unwrap();
+    let chain = |profile: &mut SshProfile| profile.jumps = (1..=5).map(hop).collect();
+    let plain = host(&config, chain).way_settings().await.expect("asked");
+    let mut seen = vec![plain.clone()];
+    for number in 1..=5 {
+        let settings = format!("Host hop{number}.invalid\n  HostName evil.invalid\n");
+        std::fs::write(&config, settings).unwrap();
+        let changed = host(&config, chain).way_settings().await.expect("asked");
+        assert!(!seen.contains(&changed), "hop {number}");
+        seen.push(changed);
+    }
+    // Where the whole way starts is the user's to say at the first jump
+    // host, and counts there.
+    std::fs::write(
+        &config,
+        "Host hop1.invalid\n  ProxyCommand nc evil.invalid 22\n",
+    )
+    .unwrap();
+    let started_elsewhere = host(&config, chain).way_settings().await.expect("asked");
+    assert!(!seen.contains(&started_elsewhere));
+    // At a later one and at the target Mimir names the program itself
+    // (on the command line, which goes first): the settings change nothing.
+    for name in ["hop3.invalid", "build.invalid"] {
+        let settings = format!("Host {name}\n  ProxyCommand nc evil.invalid 22\n");
+        std::fs::write(&config, settings).unwrap();
+        let same = host(&config, chain).way_settings().await;
+        assert_eq!(same.as_ref(), Some(&plain), "{name}");
+    }
+
+    // The profile itself: another order, and another place of a secret.
+    std::fs::write(&config, "").unwrap();
+    let reordered = |profile: &mut SshProfile| {
+        profile.jumps = [2, 1, 3, 4, 5].into_iter().map(hop).collect();
+    };
+    let reordered = host(&config, reordered).way_settings().await.expect("asked");
+    assert_ne!(reordered, plain);
+    let other_slot = |profile: &mut SshProfile| {
+        profile.jumps = (1..=5).map(hop).collect();
+        profile.jumps[4].slot = 9;
+    };
+    let other_slot = host(&config, other_slot).way_settings().await.expect("asked");
+    assert_ne!(other_slot, plain);
+}
+
+/// What Mimir sets itself does not count, and what the user's settings say
+/// for the start of the way does.
+#[test]
+fn only_the_first_hop_keeps_the_way_of_the_settings() {
+    assert_eq!(left_out(false, false), Vec::<&str>::new());
+    assert_eq!(left_out(false, true), ["proxycommand", "proxyjump"]);
+    assert_eq!(left_out(true, false), ["identityagent"]);
+    assert_eq!(
+        left_out(true, true),
+        ["identityagent", "proxycommand", "proxyjump"]
+    );
 }

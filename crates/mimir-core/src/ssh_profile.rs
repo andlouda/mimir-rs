@@ -12,8 +12,8 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use mimir_proto::ssh::{
-    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshLogin, SshProblem, SshProfile,
-    SshShell, SSH_PORT,
+    HopPart, SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshLogin, SshProblem,
+    SshProfile, SshShell, MAX_JUMPS, MAX_JUMP_SLOT, SSH_PORT,
 };
 use serde_json::{Map, Value};
 
@@ -172,28 +172,79 @@ impl Found {
         }
     }
 
-    /// The jump host of a profile whose target is `target` on `target_port`.
-    fn jump(&mut self, jump: &SshJump, target: &str, target_port: u16) -> SshJump {
+    /// The jump host with this number, counted from 1; `misplaced`: why it
+    /// may not stand where it does, whatever it is.
+    fn jump(&mut self, number: usize, jump: &SshJump, misplaced: Option<SshProblem>) -> SshJump {
         let host = jump.host.trim();
-        // A connection through the target itself goes nowhere.
-        let is_the_target = host.eq_ignore_ascii_case(target) && jump.port == target_port;
-        let problem = problem_of(host, HOST).or(is_the_target.then_some(SshProblem::Invalid));
+        let problem = problem_of(host, HOST).or(misplaced);
         let host = match problem {
             Some(_) => String::new(),
             None => host.to_owned(),
         };
-        self.report(SshField::JumpHost, problem);
-        self.port(SshField::JumpPort, jump.port);
-        let user = self.text(SshField::JumpUser, &jump.user, JUMP_USER);
-        let key_path = self.key_path(SshField::JumpKeyPath, jump.auth, &jump.key_path);
+        let field = |part| SshField::of_hop(number, part);
+        self.report(field(HopPart::Host), problem);
+        self.port(field(HopPart::Port), jump.port);
+        let user = self.text(field(HopPart::User), &jump.user, JUMP_USER);
+        let key_path = self.key_path(field(HopPart::KeyPath), jump.auth, &jump.key_path);
         SshJump {
             host,
             port: jump.port,
             user,
             auth: jump.auth,
             key_path,
+            slot: jump.slot,
         }
     }
+
+    /// The jump hosts of a profile, in the order of the way. Refused beside
+    /// what is wrong with one of them: more than [`MAX_JUMPS`], said at the
+    /// first that is too many; one the way has come by already
+    /// ([`places_twice`]); and one whose place for a secret is no place, or
+    /// is that of another hop, because the secret of one would go to the
+    /// other.
+    fn jumps(&mut self, profile: &SshProfile) -> Vec<SshJump> {
+        let twice = places_twice(profile);
+        let mut slots = Vec::new();
+        let mut checked = Vec::new();
+        for (index, jump) in profile.jumps.iter().enumerate() {
+            let number = index + 1;
+            if number > MAX_JUMPS {
+                let too_many = SshProblem::TooMany { max: MAX_JUMPS };
+                self.report(SshField::of_hop(number, HopPart::Host), Some(too_many));
+                break;
+            }
+            let no_slot = !(1..=MAX_JUMP_SLOT).contains(&jump.slot) || slots.contains(&jump.slot);
+            slots.push(jump.slot);
+            let misplaced = if twice.contains(&index) {
+                Some(SshProblem::Twice)
+            } else {
+                no_slot.then_some(SshProblem::Invalid)
+            };
+            checked.push(self.jump(number, jump, misplaced));
+        }
+        checked
+    }
+}
+
+/// The jump hosts, by their place in the list, at which the way comes by a
+/// place it has been at or ends at: the target itself (its host and port; a
+/// connection through the target goes nowhere), or a hop before with the
+/// same host, port and user.
+pub(crate) fn places_twice(profile: &SshProfile) -> Vec<usize> {
+    let hops = profile.way_hops();
+    let same_host = |one: &str, other: &str| one.trim().eq_ignore_ascii_case(other.trim());
+    (0..hops.len())
+        .filter(|index| {
+            let hop = &hops[*index];
+            let is_the_target = same_host(&hop.host, &profile.host) && hop.port == profile.port;
+            is_the_target
+                || hops[..*index].iter().any(|before| {
+                    same_host(&before.host, &hop.host)
+                        && before.port == hop.port
+                        && before.user.trim() == hop.user.trim()
+                })
+        })
+        .collect()
 }
 
 /// Checks a profile before it is saved.
@@ -228,10 +279,8 @@ pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
         SshLogin::HardwareKey { .. } | SshLogin::VaultKey { .. } => SshAuth::Agent,
     };
     let key_path = found.key_path(SshField::KeyPath, auth, &profile.key_path);
-    let jump = profile
-        .jump
-        .as_ref()
-        .map(|jump| found.jump(jump, profile.host.trim(), profile.port));
+    let jumps = found.jumps(profile);
+    let key_at_a_hop = jumps.iter().any(|jump| jump.auth == SshAuth::Key);
     let shell_settings = match profile.shell {
         SshShell::Own => found.text(SshField::ShellSettings, &profile.shell_settings, PATH),
         SshShell::Host | SshShell::Clean => String::new(),
@@ -256,7 +305,7 @@ pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
         user,
         auth,
         key_path,
-        jump,
+        jumps,
         tmux: profile.tmux,
         agent_host: profile.looks_for_agents(),
         // The arrangement is kept in tmux; without it there is no place for it.
@@ -272,8 +321,8 @@ pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
         hooks_record: profile.hooks_record,
         agents: profile.agents,
         // The answer about other keys of the settings means something only
-        // for a login with a chosen key; for any other it is not kept.
-        other_keys: (login.key().is_some() || auth == SshAuth::Key)
+        // where a login on the way has a chosen key; else it is not kept.
+        other_keys: (login.key().is_some() || auth == SshAuth::Key || key_at_a_hop)
             .then_some(profile.other_keys)
             .flatten(),
         login,
@@ -482,16 +531,17 @@ fn from_go(entry: &Value) -> Result<ImportedProfile, SkipReason> {
     };
 
     let auth = go_auth(entry, "authMethod")?;
-    let jump = if let Some((host, user, key_path)) = jump {
-        Some(SshJump {
+    let jumps = if let Some((host, user, key_path)) = jump {
+        vec![SshJump {
             host: host.to_owned(),
             port: go_port(entry, "jumpPort"),
             user: user.to_owned(),
             auth: go_auth(entry, "jumpAuthMethod")?,
             key_path: key_path.to_owned(),
-        })
+            ..SshJump::default()
+        }]
     } else {
-        None
+        Vec::new()
     };
 
     let (shell, shell_settings) = match rc_mode {
@@ -513,7 +563,7 @@ fn from_go(entry: &Value) -> Result<ImportedProfile, SkipReason> {
         user: user.to_owned(),
         auth,
         key_path: key_path.to_owned(),
-        jump,
+        jumps,
         tmux,
         agent_host,
         layout_on_host,

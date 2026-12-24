@@ -18,7 +18,11 @@
 //! 3. The core answers only a process of this user that descends from the
 //!    `ssh` the token was given to, and only a question it recognises as the
 //!    one `ssh` itself asks for the password or the passphrase of this
-//!    profile and its host ([`recognise`]). Each secret is given once per
+//!    profile and its host ([`recognise`]). On a way with jump hosts every
+//!    hop has an `ssh` of its own, one started by the other: a secret goes
+//!    only to the `ssh` of the hop it is kept for, told by its place in that
+//!    line of processes ([`Hop::away`]), so that no words of a question can
+//!    fetch the secret of another hop. Each secret is given once per
 //!    token. A locked vault is said to the window (`Event::LoginWantsVault`)
 //!    and waited for; nothing else is tried. Every secret given or withheld
 //!    is in the audit log first ([`LOG_DIRECTORY`]), with the profile and the
@@ -48,6 +52,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use mimir_proto::control::RefusalCode;
+use mimir_proto::ssh::MAX_JUMP_SLOT;
 use mimir_proto::{Event, PaneId, SecretSlot};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -117,12 +122,16 @@ pub fn socket_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf>
 }
 
 /// The name under which the vault keeps a secret of a profile:
-/// `ssh/<profile>/login` or `ssh/<profile>/jump`. `None` if this cannot be
-/// the id of a profile (32 characters of 0-9 and a-f).
+/// `ssh/<profile>/login`, `ssh/<profile>/jump`, or `ssh/<profile>/jump2` and
+/// so on for the further places of jump hosts. `None` if this cannot be the
+/// id of a profile (32 characters of 0-9 and a-f), or for a place there is
+/// not.
 pub fn secret_id(profile: &str, slot: SecretSlot) -> Option<SecretId> {
     let slot = match slot {
-        SecretSlot::Login => "login",
-        SecretSlot::Jump => "jump",
+        SecretSlot::Login => "login".to_owned(),
+        SecretSlot::Jump => "jump".to_owned(),
+        SecretSlot::Hop(slot @ 2..=MAX_JUMP_SLOT) => format!("jump{slot}"),
+        SecretSlot::Hop(_) => return None,
     };
     crate::audit::is_profile_id(profile)
         .then(|| SecretId::new(&format!("ssh/{profile}/{slot}")))
@@ -143,7 +152,7 @@ pub fn profile_secret(id: &SecretId) -> Option<(String, SecretSlot)> {
     let slot = match slot {
         "login" => SecretSlot::Login,
         "jump" => SecretSlot::Jump,
-        _ => return None,
+        further => SecretSlot::Hop(further.strip_prefix("jump")?.parse().ok()?),
     };
     // Only under a name the core itself would have given.
     (secret_id(profile, slot).as_ref() == Some(id)).then(|| (profile.to_owned(), slot))
@@ -152,7 +161,7 @@ pub fn profile_secret(id: &SecretId) -> Option<(String, SecretSlot)> {
 // Which question gets the secret.
 
 /// One `ssh` of a login that may get a secret: the one to the host of the
-/// profile, or the one to its jump host.
+/// profile, or the one to one of its jump hosts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hop {
     /// Which secret of the profile is this hop's.
@@ -164,6 +173,12 @@ pub struct Hop {
     pub hosts: Vec<String>,
     /// What `ssh` asks for.
     pub asks: Asks,
+    /// How many `ssh` stand between the one of the login and this one: 0
+    /// for the login itself, which goes to the host of the profile, 1 for
+    /// the one it starts, which goes to the last jump host before it, and
+    /// so on back to the first. Each is the direct child of the one before,
+    /// as `ssh` starts its `ProxyCommand` with `exec`.
+    pub away: usize,
 }
 
 /// What the secret of a hop is for.
@@ -290,14 +305,14 @@ impl Logins {
 /// A lock of the vault ends every login under way (`docs/SPEC.md`,
 /// "Selbstsperre des Tresors"): a login that was given a token while the
 /// vault was open gets no secret after it was locked, not even the second
-/// one of its jump host.
+/// one of a jump host.
 impl crate::secrets::HeldCopy for Logins {
     fn end(&self) {
         self.end_all();
     }
 }
 
-/// One login: one `ssh` that makes a connection, with its jump host.
+/// One login: one `ssh` that makes a connection, with its jump hosts.
 struct Login {
     profile: String,
     pane: PaneId,
@@ -761,6 +776,16 @@ async fn read_line(reader: &mut OwnedReadHalf) -> Option<Vec<u8>> {
     }
 }
 
+/// Which `ssh` of a login asks, as [`Hop::away`] counts them, from the
+/// ancestry of the helper: `ssh` starts its helper itself, so the parent of
+/// the helper is the one that asks. `None` for a process that does not
+/// descend from the `ssh` of the login. (The `ssh` of the login asking by
+/// itself, without a helper, counts as what it is.)
+fn asking_ssh(helper: &[ProcessId], login: ProcessId) -> Option<usize> {
+    let steps = helper.iter().position(|process| *process == login)?;
+    Some(steps.saturating_sub(1))
+}
+
 /// The secret for this question, or `None`: then it goes to the pane.
 async fn decide(
     token: &str,
@@ -788,24 +813,29 @@ async fn decide(
     };
     // Only the ssh the token was given to and what it started: a process
     // that read the token elsewhere is not one of them.
-    let descends = match login.ssh.get().copied() {
+    let away = match login.ssh.get().copied() {
         Some(ssh) => tokio::task::spawn_blocking(move || {
-            lineage::ancestry(sender, lineage::seen_in_proc)
-                .is_some_and(|chain| chain.contains(&ssh))
+            asking_ssh(&lineage::ancestry(sender, lineage::seen_in_proc)?, ssh)
         })
         .await
-        .unwrap_or(false),
-        None => false,
+        .unwrap_or(None),
+        None => None,
     };
-    if !descends {
+    let Some(away) = away else {
         return withhold(RefusalCode::Protocol).await;
-    }
+    };
     let hop = match recognise(asked, &login.hops) {
         // The user's question: no secret is near it, and nothing to log.
         Recognised::Nothing => return None,
         Recognised::Several => return withhold(RefusalCode::Invalid).await,
         Recognised::Hop(hop) => hop,
     };
+    // The words fit the hop; the `ssh` that asks has to be the one that
+    // goes there as well. Any other gets nothing, and it costs the hop no
+    // try: two hops of one user at one address differ in nothing else.
+    if login.hops[hop].away != away {
+        return withhold(RefusalCode::Invalid).await;
+    }
     if !login.take_try(hop) {
         return withhold(RefusalCode::Barred).await;
     }

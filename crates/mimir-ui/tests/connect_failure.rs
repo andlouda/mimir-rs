@@ -34,18 +34,22 @@ fn every_failure() -> Vec<ConnectFailure> {
         ConnectFailure::HostKeyChanged {
             fingerprint: HostKeyFingerprint::parse(PRINT),
             told_by: KeyToldBy::Handed,
+            hop: None,
         },
         ConnectFailure::HostKeyChanged {
             fingerprint: None,
             told_by: KeyToldBy::Terminal,
+            hop: None,
         },
         ConnectFailure::OtherKeys {
             offered: vec!["~/.ssh/id_work".to_owned()],
             blocked: None,
+            hops: Vec::new(),
         },
         ConnectFailure::OtherKeys {
             offered: vec![],
             blocked: Some(OnlyChosenBlocked::SettingsUnread),
+            hops: Vec::new(),
         },
         ConnectFailure::ConnectionNotOurs,
         ConnectFailure::Other,
@@ -110,10 +114,12 @@ fn each_kind_has_words_of_its_own() {
         ConnectFailure::HostKeyChanged {
             fingerprint: None,
             told_by: KeyToldBy::Terminal,
+            hop: None,
         },
         ConnectFailure::OtherKeys {
             offered: vec![],
             blocked: None,
+            hops: Vec::new(),
         },
         ConnectFailure::Other,
     ];
@@ -173,6 +179,7 @@ fn a_changed_host_key_says_how_to_check_and_shows_only_the_fingerprint() {
             &ConnectFailure::HostKeyChanged {
                 fingerprint: HostKeyFingerprint::parse(PRINT),
                 told_by: KeyToldBy::Handed,
+                hop: None,
             },
             locale,
         );
@@ -183,6 +190,7 @@ fn a_changed_host_key_says_how_to_check_and_shows_only_the_fingerprint() {
             &ConnectFailure::HostKeyChanged {
                 fingerprint: HostKeyFingerprint::parse(PRINT),
                 told_by: KeyToldBy::Terminal,
+                hop: None,
             },
             locale,
         );
@@ -202,6 +210,7 @@ fn a_changed_host_key_says_how_to_check_and_shows_only_the_fingerprint() {
             &ConnectFailure::HostKeyChanged {
                 fingerprint: None,
                 told_by: KeyToldBy::Terminal,
+                hop: None,
             },
             locale,
         );

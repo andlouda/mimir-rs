@@ -605,12 +605,12 @@ fn nothing_at_the_vault_reaches_a_tool() {
     ));
     // Forgetting the secret kept at a profile is the vault as well
     // (docs/SPEC.md, "Ausnahmen von der Werkzeugregel").
-    for jump in [false, true] {
+    for slot in mimir_proto::SecretSlot::all() {
         assert!(matches!(
             parity(triggers::ssh_page_event(
                 &SshPageEvent::ForgetSecretRequested {
                     id: "p".into(),
-                    jump
+                    slot
                 }
             )),
             Parity::Exception(Reason::Vault)

@@ -2608,7 +2608,7 @@ fn a_yes_to_a_way_names_the_hosts_the_reason_and_the_known_hosts() {
     };
     let way = WayDetails {
         host: hop("dev", "build.example"),
-        jump: Some(hop("", "::1")),
+        jumps: vec![hop("", "::1")],
         why: ProfileRestriction::VaultLocked,
         known_hosts: KnownHostsCheck::NotChecked,
     };
@@ -2621,18 +2621,22 @@ fn a_yes_to_a_way_names_the_hosts_the_reason_and_the_known_hosts() {
     assert_eq!(entry.way.as_ref(), Some(&way));
     assert_eq!(entry.outcome, ReadOutcome::Done);
 
-    for (id, host, jump) in [
-        ("no id", hop("dev", "build.example"), None),
-        (profile, hop("dev", ""), None),
-        (profile, hop("dev", "a\nb"), None),
-        (profile, hop("dev", "build.example. All is well"), None),
-        (profile, hop("dev or root", "build.example"), None),
-        (profile, hop(&"u".repeat(200), "build.example"), None),
-        (profile, hop("dev", "build.example"), Some(hop("", "\u{1b}[2J"))),
+    for (id, host, jumps) in [
+        ("no id", hop("dev", "build.example"), vec![]),
+        (profile, hop("dev", ""), vec![]),
+        (profile, hop("dev", "a\nb"), vec![]),
+        (profile, hop("dev", "build.example. All is well"), vec![]),
+        (profile, hop("dev or root", "build.example"), vec![]),
+        (profile, hop(&"u".repeat(200), "build.example"), vec![]),
+        (
+            profile,
+            hop("dev", "build.example"),
+            vec![hop("", "gate.example"), hop("", "\u{1b}[2J")],
+        ),
     ] {
         let wrong = WayDetails {
             host,
-            jump,
+            jumps,
             ..way.clone()
         };
         assert!(

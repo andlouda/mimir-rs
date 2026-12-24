@@ -1389,6 +1389,11 @@ pub struct ProfileInfo {
     /// chosen. No tool reaches the host of a server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<crate::ssh::SshPurpose>,
+    /// The hosts the connection goes through, in the order of the way: their
+    /// names alone, no user, no port, nothing of how the login there goes.
+    /// Missing for a direct way, and for a profile no client reaches. Data.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via: Vec<String>,
 }
 
 /// The agent of a pane as a client is told about it: which one it is and

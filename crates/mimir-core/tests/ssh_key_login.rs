@@ -859,7 +859,7 @@ async fn a_yes_to_a_way_without_a_seal_is_in_the_log_or_does_not_hold() {
     assert_eq!(way.host.host, profile.host);
     assert_eq!(way.host.port, profile.port);
     assert_eq!(way.host.user, profile.user);
-    assert_eq!(way.jump, None);
+    assert!(way.jumps.is_empty());
     assert_eq!(way.why, ProfileRestriction::VaultLocked);
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
@@ -1577,6 +1577,7 @@ async fn other_keys_of_the_settings_are_asked_about_and_each_answer_does_what_it
             Some(ConnectFailure::OtherKeys {
                 offered: vec![other.display().to_string()],
                 blocked: None,
+                hops: Vec::new(),
             }),
             "{said}"
         );
@@ -1767,6 +1768,7 @@ async fn settings_that_cannot_be_carried_or_read_leave_only_the_way_as_set_up() 
         Some(ConnectFailure::OtherKeys {
             offered: vec![other.display().to_string()],
             blocked: Some(OnlyChosenBlocked::JumpInSettings),
+            hops: Vec::new(),
         }),
         "{said}"
     );
@@ -1793,6 +1795,7 @@ async fn settings_that_cannot_be_carried_or_read_leave_only_the_way_as_set_up() 
         Some(ConnectFailure::OtherKeys {
             offered: Vec::new(),
             blocked: Some(OnlyChosenBlocked::SettingsUnread),
+            hops: Vec::new(),
         }),
         "{said}"
     );

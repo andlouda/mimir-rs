@@ -271,12 +271,17 @@ impl Drop for SecretText {
 }
 
 /// Which secret of a profile: that of its own login (a password, or the
-/// passphrase of its key), or that of its jump host.
+/// passphrase of its key), or that of one of its jump hosts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SecretSlot {
     Login,
+    /// That of the jump host with the first place for a secret
+    /// (`ssh::SshJump::slot`): the only one there was before the chains.
     Jump,
+    /// That of the jump host with this place, from 2 on: made with
+    /// [`SecretSlot::of_jump`]. A place, not a position in the chain.
+    Hop(u8),
 }
 
 /// Whether the vault of secrets can be used.

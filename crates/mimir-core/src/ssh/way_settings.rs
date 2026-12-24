@@ -18,7 +18,8 @@
 
 use sha2::{Digest, Sha256};
 
-use super::{dump_by, ssh_process, SshHost, NO_CONNECTION};
+use super::chain::HopLogin;
+use super::{dump_by, SshHost, NO_CONNECTION};
 use mimir_proto::ssh::SshProfile;
 
 /// The names of `ssh -G` that count, sorted.
@@ -106,7 +107,8 @@ fn digest(profile: &SshProfile, dumps: &[Vec<String>]) -> Option<String> {
         &profile.key_path,
         &profile.login,
         &profile.other_keys,
-        &profile.jump,
+        // The whole way: every jump host with the place of its secret.
+        &profile.jumps,
     ))
     .ok()?;
     let mut hash = Sha256::new();
@@ -129,10 +131,29 @@ fn digest(profile: &SshProfile, dumps: &[Vec<String>]) -> Option<String> {
     )
 }
 
+/// What Mimir sets itself for the `ssh` to a host on the way and so does not
+/// count there. `through_mimir`: Mimir names the program that leads to this
+/// host (the target of a profile with jump hosts, and every jump host but
+/// the first). The first jump host is reached as the user's own settings
+/// say: there `ProxyCommand` and `ProxyJump` decide where the whole way
+/// starts, and they count.
+fn left_out(hop: bool, through_mimir: bool) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    if hop {
+        // The agent of the session has another path after each login to
+        // the desktop, and Mimir names it itself (`chain::jump_agent`).
+        names.push("identityagent");
+    }
+    if through_mimir {
+        names.extend(["proxycommand", "proxyjump"]);
+    }
+    names
+}
+
 impl SshHost {
-    /// The digest of what `ssh` makes of the way of this host and of its
-    /// jump host. `None` where `ssh -G` could not be asked for each of them:
-    /// then it is not known whether anything is as it was.
+    /// The digest of what `ssh` makes of the way of this host and of every
+    /// one of its jump hosts. `None` where `ssh -G` could not be asked for
+    /// each of them: then it is not known whether anything is as it was.
     pub(crate) async fn way_settings(&self) -> Option<String> {
         let own = dump_by(
             self.client.process(),
@@ -140,22 +161,14 @@ impl SshHost {
             &self.profile.host,
         )
         .await?;
-        // With a jump host in the profile Mimir names the program that
-        // leads there, and the one of the settings does not count.
-        let by_mimir: &[&str] = if self.profile.jump.is_some() {
-            &["proxycommand", "proxyjump"]
-        } else {
-            &[]
-        };
-        let mut dumps = vec![counted(&own, by_mimir).collect()];
-        if let (Some(jump), Some(words)) = (&self.profile.jump, &self.jump_words) {
-            let (program, options) = words.split_first()?;
-            let options = options.iter().map(std::ffi::OsString::from).collect();
-            let ssh = ssh_process(program, self.client.agent);
-            let dump = dump_by(ssh, options, &jump.host).await?;
-            // The agent of the session has another path after each login to
-            // the desktop, and Mimir names it itself (`jump_agent`).
-            dumps.push(counted(&dump, &["identityagent"]).collect());
+        let hops = self.profile.jumps.len();
+        let mut dumps = vec![counted(&own, &left_out(false, hops > 0)).collect()];
+        // One dump per jump host, in the order of the way: a change of what
+        // the settings make of the fifth counts as one of the first does.
+        for index in 0..hops {
+            let words = self.hop_words(index, &HopLogin::default(), true);
+            let dump = self.hop_dump(index, words).await?;
+            dumps.push(counted(&dump, &left_out(true, index > 0)).collect());
         }
         digest(&self.profile, &dumps)
     }
