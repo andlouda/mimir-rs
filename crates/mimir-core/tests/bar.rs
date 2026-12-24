@@ -24,6 +24,11 @@ fn on(command: &str, autonomous: bool) -> Verdict {
 #[test]
 fn the_shipped_list_bars_every_case_of_the_table_and_no_other() {
     let table: Value = serde_json::from_str(CASES).unwrap();
+    // The table is the truth of this test: a section that was emptied
+    // would pass every loop below (finding TQ-13). The floors are what the
+    // table held on 25 December 2026; cases are added, not taken away.
+    assert!(table["barred"].as_array().unwrap().len() >= 58);
+    assert!(table["free"].as_array().unwrap().len() >= 29);
     for autonomous in [false, true] {
         for command in table["barred"].as_array().unwrap() {
             let command = command.as_str().unwrap();
