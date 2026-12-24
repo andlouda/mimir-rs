@@ -206,6 +206,30 @@ pub struct SettingsInfo {
     pub installation: Option<WhereToLook>,
 }
 
+/// What Mimir holds in the system's keyring, as the core said it
+/// (`docs/SPEC.md`, "Der System-Schlüsselbund als zweite Quelle"). The
+/// keyring is no file and no socket of Mimir's, so it is no [`Place`]; the
+/// page lists it with the places all the same: it is somewhere Mimir keeps
+/// things.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyringHeld {
+    /// This run has no way to a keyring.
+    Absent,
+    /// No keyring answers right now.
+    Unreachable,
+    /// Somebody answers whom Mimir does not use: one line that says who and
+    /// why (`crate::keyring_words::owner_text`).
+    Refused(String),
+    /// A keyring answers.
+    Entries {
+        /// Which program it is, in one line, if that is known.
+        by: Option<String>,
+        /// The entries under Mimir's mark, each as one line that says what
+        /// it is. Never a value.
+        entries: Vec<String>,
+    },
+}
+
 /// A place where Mimir keeps something, and what it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
@@ -637,6 +661,9 @@ pub struct SettingsPage {
     copy_focus: FocusHandle,
     /// What was found of the installation; `None` while it is compared.
     installed: Option<Installed>,
+    /// What Mimir holds in the system's keyring; `None` until the owner
+    /// said it, and then nothing is shown of it.
+    keyring: Option<KeyringHeld>,
     /// The comparison, while it runs. It ends with the page.
     _looking: Option<Task<()>>,
     /// Where the main part is scrolled to. Held here and not by the
@@ -657,12 +684,64 @@ impl SettingsPage {
             size_focus: cx.focus_handle(),
             copy_focus: cx.focus_handle(),
             installed: None,
+            keyring: None,
             _looking: None,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         };
         page.look_at_the_installation(cx);
         page
+    }
+
+    /// Says what Mimir holds in the system's keyring; the page lists it
+    /// below the places.
+    pub fn set_keyring_held(&mut self, held: KeyringHeld, cx: &mut Context<Self>) {
+        if self.keyring.as_ref() != Some(&held) {
+            self.keyring = Some(held);
+            cx.notify();
+        }
+    }
+
+    /// What the page was told Mimir holds in the system's keyring.
+    pub fn keyring_held(&self) -> Option<&KeyringHeld> {
+        self.keyring.as_ref()
+    }
+
+    /// The row of the system's keyring below the places: what Mimir keeps
+    /// there in general, and beside it what it holds there right now, one
+    /// line an entry. Nothing until the owner said it.
+    fn keyring_row(&self) -> Option<Div> {
+        let held = self.keyring.as_ref()?;
+        let what = t!("settings.place_keyring").into_owned();
+        let lines: Vec<String> = match held {
+            KeyringHeld::Absent => vec![t!("settings.keyring_absent").into_owned()],
+            KeyringHeld::Unreachable => vec![t!("settings.keyring_unreachable").into_owned()],
+            KeyringHeld::Refused(line) => vec![line.clone()],
+            KeyringHeld::Entries { by, entries } => {
+                let mut lines: Vec<String> = by.iter().cloned().collect();
+                if entries.is_empty() {
+                    lines.push(t!("settings.keyring_empty").into_owned());
+                }
+                lines.extend(entries.iter().cloned());
+                lines
+            }
+        };
+        Some(
+            div()
+                .debug_selector(|| "settings-keyring-held".into())
+                .py(m(PLACE_INSET))
+                .flex()
+                .items_start()
+                .gap(m(COLUMN_GAP))
+                .child(what_cell().child(what))
+                .child(
+                    where_cell()
+                        .flex()
+                        .flex_col()
+                        .text_color(rgb(TEXT))
+                        .children(lines.into_iter().map(|line| div().child(line))),
+                ),
+        )
     }
 
     /// What the page says of the installation; `None` while it is compared,
@@ -1033,6 +1112,7 @@ impl SettingsPage {
                     .child(where_cell().text_color(rgb(TEXT)).child(path)),
             );
         }
+        children.extend(self.keyring_row());
         children
     }
 

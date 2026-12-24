@@ -646,6 +646,7 @@ fn rows_of(
                     remote_port: entry.remote_port,
                     host_key: entry.host_key,
                     way: entry.way,
+                    keyring: entry.keyring,
                     outcome: match entry.outcome {
                         ReadOutcome::Allowed => LogOutcome::Allowed,
                         ReadOutcome::Done => LogOutcome::Done,

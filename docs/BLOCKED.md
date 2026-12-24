@@ -2650,3 +2650,121 @@ Grundlage: `target/m2/OWNER-DECISIONS-24dec.md`.
 **Punkt 4 (Unterschied in der Frage nach den Shell-Einstellungen).** Frage: Wo liegt der zuletzt bestätigte Text, "versiegelt wie die Prüfsumme"? Der Index der Siegel ist selbst ein Eintrag des Tresors mit höchstens 64 KiB und kann keine 64 KiB je Profil tragen. **Entscheidung:** ein gewöhnlicher Eintrag des Tresors je Profil (`shell-settings/<Profil>`, verschlüsselt wie jedes Geheimnis, höchstens `MAX_SECRET` = 64 KiB = `MAX_SHELL_SETTINGS`), der nur zählt, wenn seine Prüfsumme die versiegelte ist. So bürgt das vorhandene Siegel für den Text, ohne dass der Index wächst. Der Unterschied wird im Kern gebildet (`mimir_proto::ssh::ShellDiff::between`, begrenzt auf 40 Zeilen zu je 160 Zeichen; gemeinsamer Anfang und gemeinsames Ende fallen weg, der Rest wird bis 400 Zeilen je Seite Zeile für Zeile verglichen, darüber als "alles weg, alles neu" gezeigt) und reist als Daten in `UnconfirmedWay::shell_diff`. **Offen für andere Themen:** (a) Die Seite "Tresor" zeigt nur Einträge, die sie als Geheimnis eines Profils erkennt; die neuen Einträge erscheinen dort nicht. Nach der Leitlinie "Transparent" müssen sie dort stehen (Name des Profils, "Text der Shell-Einstellungen vom letzten Ja", vergessen möglich). (b) Export und Wiederherstellung des Tresors nehmen sie wie jeden Eintrag mit; ob das gewollt ist, wurde nicht gefragt. (c) Ein Ja bei einem Tresor, der den Text nicht nimmt, versiegelt die Prüfsumme trotzdem; die nächste Frage sagt dann, dass sie nichts zeigen kann.
 
 **Geänderte Tests (Punkt 4):** Wo Tests `UnconfirmedWay` bauen, steht `shell_diff: None` dabei (nur die Form). `own_shell::after_save` ist nur noch die Form für Tests ohne Ort für den Text; der Kern ruft `after_save_keeping`.
+## System-Schlüsselbund: eigener Client über zbus (24. Dezember 2026; geschrieben, nicht gebaut)
+
+Gebaut in einer eigenen Arbeitskopie, ohne `cargo` (Regel für Unteragenten, die nur Code schreiben): **weder übersetzt noch getestet.** Bauen, `clippy`, `fmt` und Tests macht der Lead in der Hauptkopie. Die Regeln stehen in `docs/SPEC.md` ("Der System-Schlüsselbund als zweite Quelle").
+
+**Betrifft:** `crates/mimir-core/src/keyring.rs`, `keyring_system.rs` (neu geschrieben), `keyring_session.rs` (neu), `secrets.rs`, `askpass.rs`, `core.rs`, `Cargo.toml`; `crates/mimir-proto/src/lib.rs`; `crates/mimir-ui/src/main.rs`, `workspace.rs`, `settings_page.rs`, `Cargo.toml`, `locales/`; `Cargo.toml`, `Cargo.lock`, `.cargo/config.toml`; Tests `crates/mimir-core/tests/keyring_system.rs`, `keyring_session.rs`, `session_bus.rs`, `askpass_other_source.rs`, `secret_sources.rs`, `support/secret_service.rs`.
+
+Wort des Eigentümers: "also Mimir hat ja ein Vault aber ich wuerde gerne auch das systemkeyring nutzen koennen. Das ist ja auch sehr sicher"; "keine harddependency".
+
+### Frage 1: Welcher Baustein spricht mit dem Schlüsselbund?
+
+Zur Wahl standen `secret-service` 6.0.0 (am 22. Dezember gewählt, offline auflösbar, nie eingeschaltet), `oo7` 0.7.3 (GPUI bringt es mit; `docs/VERSIONS.md` hatte es einmal vorgesehen), `keyring` 4.2 und ein eigener Client über `zbus`.
+
+**Entschieden: ein eigener kleiner Client über `zbus` 6.7.0** (im Kern schon in Gebrauch, `screen_lock.rs`), dazu für die verschlüsselte Sitzung `aes` 0.9.4, `cbc` 0.2.1 und `num-bigint` 0.4.8. Alle drei stehen schon im `Cargo.lock` (über `ctap-hid-fido2` und `oo7`); neu ist nur, dass `mimir-core` sie direkt nennt. Kein neues Paket. HKDF-SHA-256 macht der Kern mit seinem vorhandenen HMAC über `sha2`.
+
+Gründe:
+
+1. **Kein stiller Rückfall auf Klartext.** `oo7` versucht die verschlüsselte Sitzung und fällt bei jedem Fehler des Dienstes auf `plain` zurück (`Service::new_with_connection`, im Quelltext gelesen); in einer Sandbox nimmt es von selbst eine Datei statt des Dienstes. Beides widerspricht "nie still eine andere Quelle". `secret-service` ließe `Dh` erzwingen, hat aber keine eigenen Fristen und führt die Frage des Schlüsselbunds ohne Grenze aus.
+2. **Fristen und Fehlerarten gehören Mimir.** Der Kern braucht vier Antworten (fehlt, gesperrt, lehnt ab, zu langsam) und eine Grenze für jeden Schritt, auch für die Frage an den Nutzer, mit Zurücknehmen der Frage. Das ist mit rund 600 Zeilen über `zbus` direkt gebaut; um eine fremde Crate herum wäre es ein Thread mit Uhr um eine Schnittstelle, die das Entsperren selbst entscheidet.
+3. **Der Suche nicht glauben.** Mimir liest die Attribute jedes Fundes selbst und vergleicht Kennzeichen und Namen. Keine der Crates tut das.
+4. **Features im Workspace.** `oo7` ist hier mit `async-std` gebaut (wegen GPUI) und verweigert den Build mit `tokio` zugleich (`docs/VERSIONS.md`); ob es aus dem tokio-Kern sauber arbeitet, war nie geprüft. `zbus` ohne tokio-Feature aus einer tokio-Aufgabe heraus ist dagegen im Kern erprobt (`screen_lock.rs`).
+5. **Nichts selbst Erfundenes an der Kryptografie.** Modulare Potenz von `num-bigint`, AES und CBC von RustCrypto, SHA-256 von `sha2`. Eigenbau ist nur das Protokoll (welcher Aufruf, welche Frist) und die HKDF-Zeile aus zwei HMAC-Aufrufen, geprüft gegen RFC 5869.
+
+Was dagegen spricht, ehrlich: Ein eigener Client ist Code, den nur Mimir prüft. Dagegen stehen die Tests gegen veröffentlichte Zahlen (`tests/keyring_session.rs`: RFC 5869 A.3, FIPS 197 C.1 über ein eigenes kleines AES des Tests, die Rechenregeln der Gruppe) und, noch offen, ein Lauf gegen einen echten Wegwerf-Schlüsselbund (unten, "Nicht geprüft").
+
+### Frage 2: `plain` oder verschlüsselte Sitzung?
+
+Wer kann den Sitzungsbus lesen? Nur Programme desselben Benutzers (und root): Der Socket gehört dem Benutzer, der Bus lässt nur ihn hinein. Ein solches Programm kann einen offenen Schlüsselbund aber ohnehin selbst fragen; gnome-keyring und KWallet prüfen nicht, welches Programm fragt (KeePassXC kann je Zugriff fragen). Die verschlüsselte Sitzung schützt also **nicht** vor Programmen des eigenen Benutzers und ist auch nicht beglaubigt: Wer den Namen `org.freedesktop.secrets` besitzt, ist der Schlüsselbund. Die Gruppe hat 1024 Bit.
+
+**Entschieden: immer `dh-ietf1024-sha256-aes128-cbc-pkcs7`, nie `plain`, kein Rückfall.** Sie kostet nichts und hält das Geheimnis aus allem heraus, was den Bus nur mitliest oder mitschreibt (`dbus-monitor`, ein Protokoll des Busses, ein Speicherabzug des Bus-Dienstes). Ehrlich benannt wird sie in `docs/SPEC.md` und im Formular: Transportschutz gegen Mitlesen, kein Schutz vor dem eigenen Benutzer. Ein Dienst, der nur `plain` kann, wird abgelehnt ("lehnt ab"). Öffentliche Werte 0, 1, p-1 und ab p werden abgelehnt.
+
+Bekannte Schwächen, bewusst hingenommen: `num-bigint` rechnet nicht in fester Zeit und wischt seine Zwischenwerte nicht; der private Wert gilt für eine Sitzung von Sekunden und liegt selbst in `Zeroizing`. CBC ohne MAC beglaubigt nichts (so ist die Schnittstelle).
+
+### Frage 3: Gesperrter Schlüsselbund, Fragen, Hängen
+
+**Entschieden:** Lesen, Ablegen und Löschen bitten ums Entsperren; die Frage stellt der Schlüsselbund selbst (`Prompt` ohne Fenster-ID), Mimir wartet höchstens 60 Sekunden und nimmt sie dann zurück. Auflisten entsperrt nie. Jeder Aufruf und die Verbindung haben 5 Sekunden; das Ganze läuft auf einem eigenen Thread mit eigener Uhr (ein `tokio`-Lauf nur mit Zeit, `zbus` wie in `screen_lock.rs`), der Aufrufer wartet höchstens die Summe der Fristen plus 2 Sekunden. Höchstens vier Zugriffe zugleich, der fünfte wird sofort abgelehnt (dieselbe Fehlerart wie Befund N12: nie ein Thread mehr je Versuch hinter etwas, das hängt).
+
+Der "lokale Rückfall" der Regel für Quellen ist hier die **klare Fehlermeldung**, nicht der Tresor (schon am 22. Dezember entschieden, Punkt 9 oben in "Vault-Export, -Import und Schlüsselbund"): Ein Rückfall legte Geheimnisse dort ab, wo der Nutzer sie nicht haben wollte.
+
+Neue Fehlerart `KeyringSlow` (`SecretError`, `KeyringError::Slow`): "antwortet nicht rechtzeitig", auch für eine unbeantwortete Frage.
+
+### Frage 4: Ein Weg bei der Anmeldung (Punkt 12 und (c) von vorher, jetzt gebaut)
+
+Der Passwort-Helfer kannte nur den Tresor; ein Profil mit Schlüsselbund bekam sein Geheimnis nie. Jetzt: `LoginPlan` im Kern nimmt die eine Quelle, die das Profil nennt (`Sources::named`), prüft die Hops mit derselben einen Prüfung der Host-Schlüssel (`SshHost::login_hops`, darin `weakness_in`) und stellt ein Ticket aus (`AskpassServer::issue_from`). `askpass::decide` ist für beide Quellen derselbe Code: Token, Abstammung vom `ssh`, erkannte Frage, ein Versuch, **Bürgen des Profils (`Vouch::holds`)**, Log. Nur `fetch` liest woanders. Kein zweiter Weg.
+
+Folge, bewusst: Mit eingerichtetem, aber gesperrtem Tresor zählt das Siegel eines Profils nicht; `Profiles::get` liefert es dann ohne `secret_source` (`restricted`), der Plan sieht im Tresor nach, findet nichts, und `ssh` fragt im Pane. Der Schlüsselbund ersetzt das Siegel nicht. Ohne Tresor (nie eingerichtet) bürgt das Profil, wenn es unverändert ist, und der Schlüsselbund arbeitet allein.
+
+### Weitere Entscheidungen beim Bau
+
+1. **Was dort liegen darf, entscheidet die Quelle** (`keyring::may_be_kept`): nur Namen der Form `ssh/<Profil>/login|jump`. Alles andere wird beim Ablegen abgelehnt und beim Lesen nicht herausgegeben, auch wenn es jemand unter Mimirs Kennzeichen dort hingelegt hat.
+2. **`Sources::names` fragt jetzt den Bus** (ob ein Schlüsselbund antworten könnte; 5 Sekunden geglaubt). Deshalb beantwortet der Kern `SecretSources` nicht mehr auf seiner eigenen Aufgabe (`answer_later`). Folge für `sources_to_clear` (Löschen eines Profils, dessen Siegel nicht zählt, "in jeder Quelle"): Ein Schlüsselbund, der in dem Moment nicht antwortet, wird übersprungen. Der Eintrag bliebe dann liegen; die Liste in den Einstellungen zeigt ihn später als "zu keinem Profil hier". **Offen:** ein Knopf dort, der solche Einträge entfernt (heute geht das nur im Programm des Schlüsselbunds).
+3. **Die Anbindung ist ab Werk an** (`mimir-core/system-keyring`, vom Programm über `mimir-ui/system-keyring` eingeschaltet; der Workspace nennt `mimir-core` ohne Standard-Features). Das Programm gibt dem Kern den Weg zum Schlüsselbund immer, außer im Testmodus; ob einer antwortet, zeigt sich zur Laufzeit.
+4. **Beschriftung** "Mimir: <Profil> (SSH)" / "(SSH, jump host)": fester englischer Text, weil er im Schlüsselbund steht und nicht in Mimirs Oberfläche. Beim Umbenennen eines Profils bleibt die alte Beschriftung, bis das Geheimnis neu abgelegt wird. **Offen:** nachziehen beim Speichern des Profils.
+5. **Neue Anfrage `Request::KeyringEntries`** (Antwort `Response::KeyringEntries` mit `KeyringStatus` und `KeyringEntry`): nur vom Fenster, kein Werkzeug (`Reason::Vault`), kein neuer Auslöser (sie wird mit der Profilliste und beim Öffnen der Einstellungen gestellt).
+6. **Tests erreichen den Sitzungsbus nicht mehr** (`.cargo/config.toml`): eine Adresse ohne etwas dahinter statt Wegnehmen, weil `zbus` (und jede andere D-Bus-Bibliothek) ohne Variable auf `$XDG_RUNTIME_DIR/bus` zurückfällt. Das trifft jedes Testprogramm des Workspace und auch `cargo run`: Desktop-Meldungen (`notify-rust`) und die Portale von GPUI erreichen aus Tests heraus keinen Dienst mehr. **Für den Lead:** Falls ein bestehender Test deshalb scheitert, hat er bisher den echten Desktop des Nutzers berührt; das wäre zu berichtigen, nicht die Adresse.
+7. **Der private Bus der Tests startet nichts.** `tests/vault_screen_lock.rs` startet `dbus-daemon --session`; das genügt für logind, aber auf diesem Rechner liegt `/usr/share/dbus-1/services/org.freedesktop.secrets.service`: Ein Aufruf an `org.freedesktop.secrets` auf einem solchen Bus startete den echten `gnome-keyring-daemon` auf den Schlüsselbund-Dateien des Nutzers. Die Tests des Schlüsselbunds nehmen deshalb eine eigene Konfiguration ohne Dienstverzeichnisse (`tests/support/secret_service.rs`) und prüfen, dass der Bus nichts starten kann.
+8. **Satz "Was Mimir nicht tut"** in den Einstellungen nennt jetzt auch logind (Systembus) und den Schlüsselbund (Sitzungsbus). logind fehlte dort schon vorher.
+
+### Nicht geprüft (ohne Bauen nicht möglich)
+
+- Ob irgendetwas davon übersetzt. Stellen mit dem größten Risiko: die Typen der Aufrufkörper von `zbus` 6.7 (`Variant`, `OwnedVariant`, Tupel als Körper) in `keyring_system.rs` und im Stellvertreter; `cbc::Encryptor::<aes::Aes128>::new_from_slices` und `encrypt_padded_vec`/`decrypt_padded_b2b` (aus `cipher` 0.5.2 gelesen); der von Hand ergänzte Eintrag von `mimir-core` im `Cargo.lock` (drei Namen).
+- Der Vektor aus RFC 5869 A.3 ist aus dem Gedächtnis hingeschrieben (`8da4e775a563c18f715f802a063c5a31`). Scheitert der Test, zuerst den Vektor mit dem RFC vergleichen.
+- **Kein Lauf gegen einen echten Schlüsselbund.** Die Tests lassen Mimirs Client mit einem Stellvertreter reden, der dieselben Funktionen der Sitzung benutzt. Empfohlen vor der Freigabe: einmal von Hand gegen einen Wegwerf-`gnome-keyring-daemon` (eigener `dbus-daemon`, eigenes `HOME`, `XDG_DATA_HOME` **und `XDG_RUNTIME_DIR`**, sonst legt er seinen Steuer-Socket neben den des echten), und gegen KeePassXC. Das berührt keine Zugänge des Nutzers, braucht aber ein Programm, das startet.
+- Der ganze Weg mit `ssh` und `sshd` für ein Profil mit Schlüsselbund (`crates/mimir-ui/tests/askpass_ssh.rs` kennt nur den Tresor; im Testmodus bekommt das Programm keinen Schlüsselbund). Dafür bräuchte es einen Testschalter mit der Adresse eines privaten Busses.
+- Die Zeile des Schlüsselbunds auf der Seite Einstellungen im gebauten Programm, schmal und breit.
+
+### Offene Fragen an den Eigentümer
+
+1. Soll ein Schlüsselbund, der nur `plain` kann, wirklich abgelehnt werden (so gebaut), oder mit einem deutlichen Hinweis erlaubt?
+2. 60 Sekunden für die Frage des Schlüsselbunds: recht so? Und soll eine Anmeldung, die ein KI-Client auslöst, die Frage überhaupt stellen dürfen (heute: ja, es ist die Frage des Schlüsselbunds an dich, nicht an den Client)?
+3. Soll Mimir bei gesperrtem Tresor für ein Profil mit Schlüsselbund um das Öffnen des Tresors bitten (wie bei einem Geheimnis im Tresor), statt `ssh` im Pane fragen zu lassen?
+4. Ein Knopf "Eintrag aus dem Schlüsselbund entfernen" für Einträge unter Mimirs Kennzeichen, die zu keinem Profil gehören?
+
+## System-Schlüsselbund: nach der Prüfung (24. Dezember 2026, VK-M1 bis VK-L8; geschrieben, nicht gebaut)
+
+Befunde aus `target/m2/patch-review-vault.md`, Teil 2. Wieder ohne `cargo`: weder übersetzt noch getestet; geprüft ist nur, dass die Dateien sich lesen lassen (`rustfmt`) und dass die Zahlen der Vektoren stimmen (mit Python nachgerechnet). Ein Commit je Befund auf `w-keyring`.
+
+| Befund | Was geändert ist |
+| --- | --- |
+| VK-M1 | `tests/keyring_login.rs`: der echte Weg durch den Kern mit zählendem Stellvertreter und einem Stellvertreter für `ssh`, der dieses Testprogramm als Helfer startet. Tresor gesperrt: kein Aufruf am Schlüsselbund. Host-Schlüssel nicht geprüft: zurückgehalten, kein Lesen. Eintrag nach dem Öffnen des Panes geändert: `not_confirmed` durch das echte `Vouch::holds`. Dazu die Gegenprobe: ohne Fehler kommt das Geheimnis an. |
+| VK-M2 | `askpass::fetch_elsewhere` beobachtet das Ende der Anmeldung und das Gehen des Helfers wie `wait_for_vault`; `decide` schreibt für keine beendete Anmeldung "gegeben". Die Ablehnung selbst steht weiter im Log (`login_secret_withheld`, `not_confirmed`), wie beim Tresor. Nicht lösbar ohne Umbau: Das Lesen selbst lässt sich nicht zurückrufen; eine gestellte Frage des Schlüsselbunds bleibt, bis dessen eigene Frist um ist. |
+| VK-M3 | (a) Jeder Aufruf einer Liste trägt `NO_AUTO_START`; `call_method` von zbus kann das Flag nicht setzen, deshalb baut der Client diese Aufrufe selbst und ordnet die Antwort über die Seriennummer zu. Die Namen vor einer Anmeldung (`kept`) dürfen den Dienst starten: Das ist dein eigenes Verbinden mit einem Profil, das den Schlüsselbund nennt. (b) Listen zählen getrennt von Anmeldungen (eine zugleich) und gelten 5 Sekunden; Ablegen und Vergessen verwerfen die letzte Liste. (c) Mit der Profilliste fragt das Fenster `KeyringEntries` nur, wenn ein Profil den Schlüsselbund nennt. **Bleibt:** `SecretSources` wird weiter mit jeder Profilliste gefragt, damit das Formular die Wahl zeigen kann; das ist eine Frage an den Bus selbst (`NameHasOwner`, `ListActivatableNames`), nie an den Schlüsselbund, startet nichts und gilt 5 Sekunden. |
+| VK-M4 | Das Auffüllen der geteilten Zahl auf 128 Bytes: Quelltexte von libsecret und gnome-keyring liegen auf diesem Rechner nicht, auch nicht der Text der Spezifikation. Was es gibt: `secret-service` 6.0.0 und `oo7` 0.7.3 füllen beide auf (im Quelltext gelesen), und `oo7` hat in seinen eigenen Tests einen Vektor genau dafür (öffentlicher Wert `7d29`, geteilte Zahl mit 127 Bytes). Diese Vektoren stehen jetzt in `tests/keyring_session.rs` (ganzer Austausch und der Fall mit der Null vorn) und sind mit Python (`pow`, `hmac`) nachgerechnet: Mit Auffüllen stimmt der Schlüssel, ohne nicht. Auch der RFC-5869-Vektor ist so nachgerechnet und stimmt. Ehrlich: Das ist ein zweiter Client und eine dritte Rechnung, kein Mitschnitt von libsecret. Dafür: `e2e/keyring-gnome-manual.sh` mit `tests/keyring_real.rs` (ignoriert), 1200 Sitzungen gegen einen Wegwerf-`gnome-keyring-daemon`. **Nicht gelaufen.** Bis dahin ist das Feature im Programm aus (`mimir-ui`, `default = []`). |
+| VK-L1 | Eine Frist für die Arbeit eines Zugriffs (`Client::left`), vor der Uhr um das Ganze; die Frage wird nur so lange erwartet, wie Zeit zum Zurücknehmen bleibt. |
+| VK-L2 | Ein nicht lesbarer Fund wird übersprungen (außer "fehlt" und "zu langsam"). |
+| VK-L3 | Antworten über 1 MiB werden abgelehnt, bevor Mimir sie auseinandernimmt; erst doppelte Funde weg, dann kürzen. Grenze der Maßnahme: zbus hat die Nachricht dann schon gelesen (128 MiB je Nachricht, nicht einstellbar). |
+| VK-L4 | "Kein Schlüsselbund" gilt nur, wenn der Bus es sagt; ohne Antwort bleibt die letzte Antwort des Busses stehen. |
+| VK-L6 | `Event::LoginAsksKeyring` und ein Satz im Fenster, solange der Schlüsselbund für ein Pane gefragt wird. **Nicht gebaut:** dass eine Anmeldung, die ein KI-Client ausgelöst hat, die Frage gar nicht stellen darf. Wie ein Pane geöffnet wurde, erreicht die Anmeldung heute nicht (`open_on_host_with` kennt es nicht); das blind durch fünf Signaturen zu ziehen, war mir ohne Übersetzen zu riskant. Bleibt Frage 2 an den Eigentümer. |
+| VK-L8 | Ein übersprungener Test schreibt nach `target/check-skips.log` (`MIMIR_SKIPS`), `ci/check.sh` zählt und nennt das in seiner Zusammenfassung; wo `dbus-daemon` installiert ist, setzt es `MIMIR_REQUIRE_DBUS=1`, dann ist ein Überspringen ein Fehler. Zeitgrenzen der Tests geweitet. Dieselbe Fehlerart besteht in `tests/vault_screen_lock.rs` und den `sshd`-Tests (sie überspringen ebenso still): nicht angefasst, gehört aber dorthin. |
+
+Nicht angefasst, weil nicht beauftragt: VK-L5 (ein altes Geheimnis im Tresor kann nach dem Wechsel der Quelle bei gesperrtem Tresor einspringen; richtig wäre, beim Wechsel von `secret_source` die alte Quelle zu leeren) und VK-L7 (Kopien von `num-bigint`, bekannt).
+
+Beim Ändern: `keyring_system.rs` war über 800 Zeilen und ist geteilt (`keyring_system/client.rs` hält die Aufrufe am Bus), ebenso die Tests (`tests/keyring_lists.rs`, gemeinsame Helfer in `tests/support/keyring_calls.rs`). Der pre-commit-Wächter (gitleaks) hat zwei Zeilen mit den veröffentlichten Testvektoren von `oo7` gemeldet; sie tragen jetzt `gitleaks:allow` mit Begründung, wie die Attrappe in `tests/ssh_key_login.rs`.
+
+Zusätzlich ungeprüft: `Client::call_starting_nothing` (eine von Hand gebaute Nachricht, `Connection::send`, Antwort über `reply_serial`); der Stellvertreter für `ssh` in `tests/keyring_login.rs` (welche Aufrufe der Kern wirklich macht, ist aus dem Quelltext gelesen); `e2e/keyring-gnome-manual.sh` (ob `gnome-keyring-daemon --foreground --unlock` das Passwort so von der Eingabe nimmt).
+
+## System-Schlüsselbund: nach der zweiten Prüfung (24. Dezember 2026, KR-H1 bis KR-L10; geschrieben, nicht gebaut)
+
+Befunde aus `target/m2/patch-review-keyring.md`, ein Commit je Befund auf `w-keyring-2`. Wieder ohne `cargo` und ohne `rustfmt`: **weder übersetzt noch getestet noch formatiert.**
+
+Entscheidungen beim Bau:
+
+1. **Woran ein Pane erkannt wird (KR-M1).** Abstammung allein genügt nicht: Panes in tmux stammen nicht von Mimir ab, und ein Dienst, der sich von seinem Elternprozess löst, stammt von niemandem mehr ab. Deshalb drei Fragen: Abstammung von diesem Prozess, Abstammung von Mimirs tmux-Server oder dem ersten Prozess einer seiner Sitzungen, und das Kennzeichen des Panes in der Umgebung des Prozesses. Das Kennzeichen findet auch Panes eines anderen Mimir. Folge: Ein Schlüsselbund, den du selbst aus einem Pane heraus startest, wird nicht benutzt; die Einstellungen sagen das und was zu tun ist.
+2. **Eine Umgebung, die sich nicht lesen lässt, zählt nicht gegen den Schlüsselbund** (anders als Prozess und Abstammung): gnome-keyring schützt seinen Speicher und wäre sonst nie zu benutzen.
+3. **Auf Rechnern mit `hidepid`** lässt sich die Abstammung nicht bis zum ersten Prozess lesen; dort wird kein Schlüsselbund benutzt (im Fehlerfall sperren). Offen, ob das jemand braucht.
+4. **Ein Eintrag je Besitzer, nicht je Frage:** Seiten fragen alle paar Sekunden; derselbe nicht benutzte Besitzer steht einmal im Log der Hooks. Ohne dieses Log (kein Hook-Socket in diesem Lauf) gibt es keinen Eintrag; benutzt wird er trotzdem nicht.
+5. **Ein Feature, zwei Durchgänge** (KR-L5): `mimir-core` hat die Anbindung ab Werk nicht mehr eingeschaltet; Punkt 3 der "Weiteren Entscheidungen beim Bau" oben gilt damit nicht mehr. `ci/check.sh` läuft einmal ohne sie (so, wie das Programm ausgeliefert wird) und noch einmal nur für sie. Preis: `mimir-core` und `mimir-ui` liegen zweimal in `target/debug`, die Abhängigkeiten nicht.
+
+Geänderte bestehende Tests, mit Grund: `tests/keyring_session.rs` liegt jetzt als `src/keyring_session_tests.rs` im Kern (KR-L7: die Funktionen, die es braucht, sind nicht mehr öffentlich; Inhalt unverändert). `tests/askpass_other_source.rs` erwartet das Ende von `LoginAsksKeyring` erst, wenn das Lesen zurück ist (KR-M4). `tests/secret_sources.rs` und `tests/audit.rs` nennen die neuen Felder `owner` und `keyring`. `tests/keyring_real.rs` nimmt nur noch die eine Adresse in der Sandbox (KR-M3).
+
+Offen, je eine Zeile:
+
+- KR-L2: Die Liste in den Einstellungen faltet zwei gleiche Einträge zu einer Zeile; "zweimal" stünde dort besser, denn genau dann lehnt das Lesen ab.
+- KR-L3: Vor einer Anmeldung liest Mimir auch die Beschriftungen aller Einträge, obwohl es nur die Namen braucht; wer viele Einträge unter Mimirs Kennzeichen ablegt, macht die Anmeldung langsam.
+- KR-L8: Fragen zwei Seiten im selben Moment zum ersten Mal, sagt eine von beiden für einige Sekunden "antwortet gerade nicht".
+- KR-L9: `num-bigint` wischt seine Zwischenwerte nicht (bekannt, wie VK-L7).
+- KR-L10: Auch ohne ein Profil mit Schlüsselbund fragt Mimir mit der Profilliste den Sitzungsbus (nicht den Schlüsselbund), wem der Name gehört; der Satz in den Einstellungen könnte das genauer sagen.
+- Ein nicht benutzter Schlüsselbund wird beim Löschen eines Profils, dessen Siegel nicht zählt, übersprungen wie einer, der nicht antwortet (Punkt 2 der "Weiteren Entscheidungen beim Bau").
+- Den Lauf von Hand (`e2e/keyring-gnome-manual.sh`) hat noch niemand gemacht; ob `gnome-keyring-daemon` in der Sandbox ohne weitere Dateien aus `/etc` startet, zeigt er.

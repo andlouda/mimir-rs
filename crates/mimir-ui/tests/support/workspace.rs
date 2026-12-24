@@ -257,6 +257,8 @@ impl FakeCore {
                         | Request::VaultWays {}
                         // Asked with them: whether a keyring is there.
                         | Request::SecretSources {}
+                        // And what Mimir holds in it, asked with them.
+                        | Request::KeyringEntries {}
                         | Request::Agents {}
                         // Nor the question where in Git the panes work,
                         // which is asked again and again as well.
@@ -2079,6 +2081,7 @@ fn one_entry() -> mimir_ui::audit_page::AuditState {
         entries: vec![mimir_ui::ai_page::LogRow {
             host_key: None,
             way: None,
+            keyring: None,
             time: 1_766_160_000_000,
             role: "mcp".into(),
             client: "claude-code".into(),

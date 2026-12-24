@@ -1137,3 +1137,64 @@ fn the_windows_and_the_installed_files_have_one_name() {
     );
     assert!(has_line(&script, place));
 }
+
+/// Finding KR-M1: who answers as the keyring is said on the settings page
+/// in both languages: the path where the system tells it, else the name the
+/// program gives itself as that; and one out of a pane is said to be not
+/// used.
+///
+/// Would fail if: `owner_text` said the same of a keyring Mimir does not
+/// use, or showed a name a program gives itself as if it were a path.
+#[test]
+fn who_answers_as_the_keyring_is_said_in_both_languages() {
+    use mimir_proto::{KeyringOwner, KeyringStanding};
+    use mimir_ui::keyring_words::owner_text;
+
+    let owner = |program: &str, standing| KeyringOwner {
+        process: Some(40),
+        program: program.to_owned(),
+        standing,
+    };
+    let path = "/usr/bin/gnome-keyring-daemon";
+    for (locale, not_used, by_name) in [
+        ("en", "does not use it", "calls itself"),
+        ("de", "benutzt es", "das sich"),
+    ] {
+        let used = owner_text(&owner(path, KeyringStanding::Outside), locale);
+        assert!(used.contains(path), "{used}");
+        assert!(!used.contains(not_used), "{used}");
+        let pane = owner_text(&owner(path, KeyringStanding::Pane), locale);
+        assert!(pane.contains(path) && pane.contains(not_used), "{pane}");
+        let named = owner_text(&owner("gnome-keyring-d", KeyringStanding::Outside), locale);
+        assert!(
+            named.contains("gnome-keyring-d") && named.contains(by_name),
+            "{named}"
+        );
+        let unread = owner_text(&owner("?", KeyringStanding::Unread), locale);
+        assert!(!unread.contains('?') && !unread.contains("%{"), "{unread}");
+        assert!(!unread.contains("settings."), "{unread}");
+    }
+}
+
+/// The row of the keyring shows who answers above what Mimir holds there.
+#[gpui::test]
+fn the_row_of_the_keyring_is_there_once_the_owner_said_what_is_held(cx: &mut TestAppContext) {
+    let (page, cx, _) = open(cx, SettingsInfo::default());
+    make_wide(cx);
+    assert!(cx.debug_bounds("settings-keyring-held").is_none());
+    let one = settings_page::KeyringHeld::Entries {
+        by: None,
+        entries: vec!["Build box".to_owned()],
+    };
+    page.update(cx, |page, cx| page.set_keyring_held(one, cx));
+    cx.run_until_parked();
+    let without = bounds(cx, "settings-keyring-held");
+    let two = settings_page::KeyringHeld::Entries {
+        by: Some("What answers: /usr/bin/gnome-keyring-daemon".to_owned()),
+        entries: (0..20).map(|number| format!("Build box {number}")).collect(),
+    };
+    page.update(cx, |page, cx| page.set_keyring_held(two, cx));
+    cx.run_until_parked();
+    let with = bounds(cx, "settings-keyring-held");
+    assert!(with.size.height > without.size.height);
+}

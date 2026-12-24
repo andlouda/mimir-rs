@@ -51,8 +51,9 @@
 //! that Mimir, as the password helper of `ssh`, gave a stored secret for the
 //! login of a profile in a pane or withheld it (`crate::askpass`): their
 //! tool is one of `LOGIN_EVENTS`, they name the profile and the pane (or
-//! neither, for a token nobody knows) and nothing else; never the secret and
-//! never what `ssh` asked. In the same log, with the same role and client,
+//! neither, for a token nobody knows), for a login that asked the system's
+//! keyring the program that answered as one (`keyring`), and nothing else;
+//! never the secret and never what `ssh` asked. In the same log, with the same role and client,
 //! stand the SSH keys of Mimir (`crate::ssh_keys`): their tool is one of
 //! `KEY_EVENTS`, and they carry `ssh_key`, the id of the key, with the
 //! profile for a login that used it and nothing else beside it. `code`
@@ -323,6 +324,16 @@ pub const SEAL_ACTIONS: [&str; 6] = [
     "rights_taken_over",
     "seals_confirmed_together",
 ];
+/// The words of the entries the core writes when somebody answered as the
+/// system's keyring and Mimir did not use it (`crate::keyring_guard`): it
+/// belongs to one of Mimir's panes, or it cannot be read what it is. They
+/// belong to the role [`USER`] alone and carry the program that answered
+/// (`keyring`); see [`AuditLog::record_with_keyring`].
+pub const KEYRING_FROM_PANE: &str = "keyring_from_pane";
+pub const KEYRING_UNREAD: &str = "keyring_unread";
+pub const KEYRING_ACTIONS: [&str; 2] = [KEYRING_FROM_PANE, KEYRING_UNREAD];
+/// The most characters the program of a keyring may have in an entry.
+const MAX_KEYRING_CHARS: usize = 256;
 /// The role of an entry the core writes when Mimir, as the password helper
 /// of `ssh`, gave a stored secret for a login or withheld it
 /// (`crate::askpass`), the only client such an entry may name, and the only
@@ -543,6 +554,10 @@ pub struct ReadEntry {
     /// the minute before this entry ([`AuditLog::record_refused_more`]
     /// only).
     pub count: Option<u64>,
+    /// The program that answered as the system's keyring: its path, or
+    /// without a `/` the name it gives itself
+    /// ([`AuditLog::record_with_keyring`] only).
+    pub keyring: Option<String>,
 }
 
 /// The way of a profile without a seal that counts, as the user saw it and
@@ -665,6 +680,24 @@ impl AuditLog {
     ) -> Result<(), AuditError> {
         let line = encode_host_key(time, profile, key, outcome).ok_or(AuditError)?;
         self.write_line(&line)
+    }
+}
+
+impl AuditLog {
+    /// Writes an entry with the program that answered as the system's
+    /// keyring and brings it to the disk: beside one of [`LOGIN_EVENTS`] of
+    /// a login that asked the keyring, or one of [`KEYRING_ACTIONS`], which
+    /// stand nowhere without it. Fails, and writes nothing, for any other
+    /// entry and for a program that is no short plain line.
+    pub fn record_with_keyring(
+        &self,
+        entry: &AuditEntry,
+        keyring: &str,
+    ) -> Result<(), AuditError> {
+        let line = encode_with(entry, Some(keyring)).ok_or(AuditError)?;
+        let mut state = self.state();
+        self.append(&mut state, line.as_bytes())
+            .map_err(|_| AuditError)
     }
 }
 
@@ -1267,6 +1300,11 @@ impl End {
 /// The line of an entry with its line break, or nothing if the entry holds
 /// what the log does not take.
 fn encode(entry: &AuditEntry) -> Option<String> {
+    encode_with(entry, None)
+}
+
+/// The same with the program that answered as the system's keyring.
+fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
     let time = entry.time;
     let role = entry.role;
     let tool = entry.tool;
@@ -1295,6 +1333,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
             || RECORD_ACTIONS.contains(&tool)
             || VAULT_ACTIONS.contains(&tool)
             || SEAL_ACTIONS.contains(&tool)
+            || KEYRING_ACTIONS.contains(&tool)
     } else if by_hook {
         HOOK_EVENTS.contains(&tool)
     } else {
@@ -1323,6 +1362,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
     if !hook_is_plain
         || !login_is_plain
         || !named_fits(entry.named, role, tool)
+        || !keyring_fits(keyring, role, tool)
         || !ports_fit(entry.local_port, entry.remote_port, role, tool)
         || !ssh_key_fits(
             entry.ssh_key.as_deref(),
@@ -1398,9 +1438,15 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         None => String::new(),
     };
     let named = if entry.named { r#","named":true"# } else { "" };
+    // Checked above by `keyring_fits`; a path of this machine, again as a
+    // JSON string.
+    let keyring = match keyring {
+        Some(program) => format!(r#","keyring":{}"#, serde_json::to_string(program).ok()?),
+        None => String::new(),
+    };
     let (outcome, code) = outcome_words(entry.outcome)?;
     let mut line = format!(
-        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile}{key}{size}{local_port}{remote_port}{ssh_key}{address}{allowed_by}{named},"outcome":"{outcome}"{code}}}"#
+        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile}{key}{size}{local_port}{remote_port}{ssh_key}{address}{allowed_by}{named}{keyring},"outcome":"{outcome}"{code}}}"#
     );
     line.push('\n');
     (line.len() <= MAX_LINE_BYTES).then_some(line)
@@ -1507,6 +1553,14 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
     if !named_fits(named, &role, &tool) {
         return None;
     }
+    let keyring = match fields.remove("keyring") {
+        Some(Value::String(program)) => Some(program),
+        Some(_) => return None,
+        None => None,
+    };
+    if !keyring_fits(keyring.as_deref(), &role, &tool) {
+        return None;
+    }
     // The three words of a check stand beside `hook_check` and nowhere
     // else, all three.
     let is_check = role == HOOK && tool == HOOK_CHECK;
@@ -1610,6 +1664,7 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         host_key,
         way,
         count,
+        keyring,
     })
 }
 
@@ -1657,6 +1712,22 @@ pub const NAMING_TOOLS: [&str; 3] = ["open_pane", "connect_profile", "open_host_
 /// [`NAMING_TOOLS`].
 fn named_fits(named: bool, role: &str, tool: &str) -> bool {
     !named || (ROLES.contains(&role) && NAMING_TOOLS.contains(&tool))
+}
+
+/// Whether the program of a keyring may stand (or must stand) in an entry
+/// of this role and tool: it may beside what the password helper did, and
+/// must beside a keyring that was not used. One line of at most
+/// [`MAX_KEYRING_CHARS`] characters.
+fn keyring_fits(keyring: Option<&str>, role: &str, tool: &str) -> bool {
+    let not_used = role == USER && KEYRING_ACTIONS.contains(&tool);
+    match keyring {
+        None => !not_used,
+        Some(program) => {
+            (not_used || (role == LOGIN && LOGIN_EVENTS.contains(&tool)))
+                && (1..=MAX_KEYRING_CHARS).contains(&program.chars().count())
+                && !program.chars().any(char::is_control)
+        }
+    }
 }
 
 /// The tools whose entry may name the ports of a port forward.
