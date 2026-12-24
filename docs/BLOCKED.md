@@ -2876,3 +2876,21 @@ Entscheidungen beim Bau:
 4. Die Gesamttests (`e2e/`) sagen nach Lektüre nirgends Nein zu einer Frage und warten dann; falls doch, dauert der Schritt jetzt 270 Sekunden.
 
 Nicht verborgen bleibt: Ein Ja kommt sofort (der Nutzer ist da). Und `rate_limited` für dieselbe Frage direkt danach sagt nur, dass sie eben abgelehnt wurde, nicht wann.
+
+### L2: Das Audit-Log sagt nicht, was `run_command` ausgeführt hat (Entscheidung des Eigentümers, **nichts geändert**)
+
+**Befund:** Der Eintrag eines Aufrufs hält Werkzeug, Pane, Taste, Adresse, Ports und `allowed_by`. Für `run_command`, `write_text` und `send_enter` steht nichts vom Befehl oder Text darin.
+
+**Wo der Text heute landet:** im Pane (der Befehl wird in die Eingabezeile getippt und steht damit im Terminal-Verlauf und, je nach Shell, in ihrer History-Datei), in der Frage an den Nutzer, solange sie steht (ganz, gerahmt), und im Speicher des Tors bis zum Ende des Aufrufs. In keinem Log: nicht im Audit-Log (`audit.rs` nimmt keinen freien Text außer Client-Name und Adresse), nicht in der Aufzeichnung der Agenten (die schreibt, was die Hooks von Claude Code melden, nicht was ein Client über Mimir tut). Führt also ein Client über `run_command` etwas auf einem SSH-Host aus, lässt sich später nur sagen, dass, wann, in welchem Pane und wodurch erlaubt, nicht was.
+
+**Zwei Vorgaben des Eigentümers stehen gegeneinander:** "volle transparenz zu haben was der Agent per SSH gemacht hat ist gewuenscht" und "terminal content must be in no log".
+
+**Einordnung:** Der Text eines Befehls, den eine KI geschickt hat, ist die Handlung der KI, nicht Terminal-Inhalt. Terminal-Inhalt ist, was Programme im Pane ausgeben und was der Nutzer selbst tippt; das bleibt in keinem Log. Die Leitlinie "Transparent" ("keine KI-Aktion, die dort nicht auftaucht") verlangt den Befehl.
+
+**Option A (empfohlen): der ganze Befehl, versiegelt in der Aufzeichnung.** `run_command` (ganzer Befehl), `write_text` (Text) und `send_enter` (die Zeile am Cursor, wie sie beurteilt wurde) schreiben einen Eintrag in die Aufzeichnung des Panes (`record.rs`), die mit dem Tresor versiegelt ist und nur bei offenem Tresor gelesen wird; das Audit-Log bleibt, wie es ist, und bekommt höchstens einen Verweis (Zeit und Pane reichen zum Zuordnen). Dafür: volle Nachvollziehbarkeit; ein Befehl mit einem Geheimnis darin (`curl -H "Authorization: …"`) liegt nicht im Klartext auf der Platte; private Schlüssel werden wie überall geschwärzt. Dagegen: ohne Tresor ist die Aufzeichnung Klartext (das sagt Mimir heute schon); bei gesperrtem Tresor wird nur geschrieben, nicht gelesen; `read_record` gäbe einem Client seine eigenen und fremde Befehle des Panes zurück (wie heute die Befehle des Agenten). Zu klären beim Bau: eigener Ereignistyp, damit die Seite "Verlauf" "über Mimir von <Client>" sagt.
+
+**Option B: nur Kennzahlen im Audit-Log.** Programm (erstes Wort, wie beurteilt), Länge in Bytes, Namen der getroffenen Gefahrenmuster. Dafür: kein freier Text im Klartext-Log, kleine Änderung. Dagegen: "git push" und "git push --force origin main" sehen gleich aus; die Frage "was hat der Agent per SSH gemacht" bleibt unbeantwortet.
+
+**Option C: nichts ändern** und die Grenze in die SPEC schreiben ("das Protokoll sagt, dass ein Befehl lief, nicht welcher").
+
+**Empfehlung:** A; B allein genügt der Vorgabe "volle Transparenz" nicht. Bis zur Antwort gilt C ohne den Satz in der SPEC (nichts geändert).
