@@ -44,6 +44,7 @@ fn password_hop() -> Hop {
         user: "dev".to_owned(),
         hosts: vec!["build.example".to_owned()],
         asks: Asks::Password,
+        away: 0,
     }
 }
 
@@ -74,11 +75,7 @@ impl SecretSource for Elsewhere {
         Ok(Some(Secret::new(self.secret.clone())))
     }
 
-    fn get_for(
-        &self,
-        id: &SecretId,
-        asking: &Arc<Asking>,
-    ) -> Result<Option<Secret>, SecretError> {
+    fn get_for(&self, id: &SecretId, asking: &Arc<Asking>) -> Result<Option<Secret>, SecretError> {
         asking.answers(ANSWERS);
         *self.asking.lock().unwrap() = Some(Arc::clone(asking));
         self.get(id)
@@ -244,10 +241,7 @@ async fn the_secret_comes_from_the_source_the_profile_names_once_and_is_logged()
     // Finding KR-M1: beside the secret that was given stands which program
     // answered as the keyring; the second question never got that far.
     // (Would fail if `decide` left it out of the entry.)
-    assert_eq!(
-        setup.logged_keyrings(),
-        [Some(ANSWERS.to_owned()), None]
-    );
+    assert_eq!(setup.logged_keyrings(), [Some(ANSWERS.to_owned()), None]);
     // Finding VK-L6: the window was told that the keyring is asked for
     // this pane, and when that was over; once, for the one read.
     // (Would fail if `fetch_elsewhere` read the source without a word.)

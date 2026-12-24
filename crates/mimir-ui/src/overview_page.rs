@@ -1357,7 +1357,7 @@ impl Render for OverviewPage {
             .flex()
             .child(table)
             .children(wide.then(|| {
-                page::rail()
+                page::rail("overview-rail")
                     .debug_selector(|| "overview-rail".into())
                     .child(Self::notes())
             }));

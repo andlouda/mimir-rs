@@ -3162,7 +3162,10 @@ fn the_program_of_a_keyring_stands_beside_its_own_words_alone() {
     // A keyring that was not used is no entry without who it was, and the
     // program stands beside no other word and in no other form.
     assert!(setup.log.record(&not_used).is_err());
-    assert!(setup.log.record_with_keyring(&done(START), program).is_err());
+    assert!(setup
+        .log
+        .record_with_keyring(&done(START), program)
+        .is_err());
     assert!(setup
         .log
         .record_with_keyring(&key_used(START), program)

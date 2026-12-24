@@ -22,18 +22,18 @@ pub mod hardware_key;
 pub mod hook_program;
 pub mod hook_server;
 pub mod hooks;
+mod hop_secrets;
 pub mod host;
+mod host_keys;
+pub mod host_load;
+mod host_sessions;
 mod input_latch;
 pub mod installed;
 pub mod installer;
 pub mod instance;
+mod key_login;
 pub mod keyring;
 mod keyring_guard;
-mod hop_secrets;
-mod host_keys;
-pub mod host_load;
-mod host_sessions;
-mod key_login;
 // The real keyring: Mimir's own client of the Secret Service API
 // (`docs/BLOCKED.md`, "System-Schlüsselbund: eigener Client über zbus"),
 // and the encrypted session it speaks.

@@ -296,18 +296,11 @@ impl SecretSource for Keyring {
         self.get_for(id, &Asking::new())
     }
 
-    fn get_for(
-        &self,
-        id: &SecretId,
-        asking: &Arc<Asking>,
-    ) -> Result<Option<Secret>, SecretError> {
+    fn get_for(&self, id: &SecretId, asking: &Arc<Asking>) -> Result<Option<Secret>, SecretError> {
         if !may_be_kept(id) {
             return Ok(None);
         }
-        let found = self
-            .backend
-            .get_for(id.as_str(), asking)
-            .map_err(failure)?;
+        let found = self.backend.get_for(id.as_str(), asking).map_err(failure)?;
         match found {
             // What the keyring holds under Mimir's name is data: a secret
             // larger than any Mimir keeps is not taken.

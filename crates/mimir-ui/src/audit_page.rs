@@ -667,10 +667,9 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
             };
             // Which program answered as the system's keyring, as data.
             let tool = match entry.keyring.as_deref() {
-                Some(program) => format!(
-                    "{tool} {}",
-                    t!("audit.keyring", program = as_data(program))
-                ),
+                Some(program) => {
+                    format!("{tool} {}", t!("audit.keyring", program = as_data(program)))
+                }
                 None => tool,
             };
             if entry.named {
@@ -1708,10 +1707,8 @@ impl AuditPage {
             .into_iter()
             .enumerate()
             .map(|(index, note)| note.when(index > 0, |note| note.mt(m(PAD))));
-        page::rail()
-            .id("audit-rail")
+        page::rail("audit-rail")
             .debug_selector(|| "audit-rail".into())
-            .overflow_y_scroll()
             .track_scroll(&self.rail_scroll)
             .children(notes)
     }
