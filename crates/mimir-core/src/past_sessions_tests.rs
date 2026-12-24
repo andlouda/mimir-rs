@@ -688,3 +688,33 @@ async fn nothing_a_session_file_says_becomes_a_switch_of_the_line() {
     assert_eq!(line_for("/home/u/proj", "--dangerously-skip-permissions"), None);
     assert_eq!(line_for("/home/u/proj\nreboot", ID), None);
 }
+
+// Fails if `read_ends` in `past_sessions.rs` tells when a session began
+// although only the end of its file was read (drop the comparison with
+// `SUMMARY_END_BYTES`): a long session would pass for one begun late, and
+// resume without isolation.
+#[tokio::test]
+async fn when_a_session_began_is_told_only_where_its_whole_file_was_read() {
+    let stamped = |time: &str| {
+        format!("{{\"type\":\"user\",\"timestamp\":\"{time}\",\"message\":{{\"content\":\"x\"}}}}\n")
+    };
+    let short = stamped("2026-09-15T10:00:09Z") + &stamped("2026-09-15T10:00:00Z");
+    let filler = "{\"type\":\"assistant\"}\n".repeat(20_000);
+    assert!(filler.len() as u64 > SUMMARY_END_BYTES);
+    let long = stamped("2026-01-01T00:00:00Z") + &filler + &stamped("2026-09-15T10:00:00Z");
+    let host = Files::new()
+        .with(PROJECT, &file_name(&id(3)), 3_000, &short)
+        .with(PROJECT, &file_name(&id(2)), 2_000, &long)
+        .with(PROJECT, &file_name(&id(1)), 1_000, "{\"type\":\"user\"}\n");
+
+    let listed = list(&host, &[], true).await.unwrap();
+
+    // The earliest time of the short one; nothing for the one whose start
+    // was not read, and nothing for the one that names no time.
+    assert_eq!(listed.began_ms, [Some(1_789_466_400_000), None, None]);
+    // Nothing is decided here: every row says "isolated" until the core
+    // has looked at the records.
+    assert!(listed.sessions.iter().all(|session| session.resume_isolated));
+    // Without content no file is read, and no beginning is told.
+    assert!(list(&host, &[], false).await.unwrap().began_ms.is_empty());
+}

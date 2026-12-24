@@ -85,6 +85,13 @@ pub(crate) struct Listed {
     pub(crate) sessions: Vec<PastSession>,
     /// How many older ones the listing of the host had beyond them.
     pub(crate) more: u32,
+    /// For each of `sessions`, in their order: the earliest time a line of
+    /// its file names, where the whole file was read for its row (it is
+    /// shorter than [`SUMMARY_END_BYTES`]): then the session did not begin
+    /// before it. `None` where the start of the file was not read, no line
+    /// names a time, or nothing was read at all. Empty where no end was
+    /// read (`with_content` off).
+    pub(crate) began_ms: Vec<Option<u64>>,
 }
 
 /// Where Claude Code keeps the sessions of all working directories, below
@@ -132,13 +139,16 @@ pub(crate) async fn list(
         }
     };
     let (mut sessions, more) = newest(files, shown);
-    if with_content {
-        read_ends(host, &mut sessions).await;
-    }
+    let began_ms = if with_content {
+        read_ends(host, &mut sessions).await
+    } else {
+        Vec::new()
+    };
     Ok(Listed {
         readable: true,
         sessions,
         more,
+        began_ms,
     })
 }
 
@@ -175,7 +185,8 @@ fn newest(files: Vec<FileBelow>, shown: &[Shown]) -> (Vec<PastSession>, u32) {
                 last_prompt: None,
                 pane,
                 resume_line: None,
-                ran_isolated: false,
+                // Not decided here: what is not decided resumes isolated.
+                resume_isolated: true,
             })
         })
         .collect();
@@ -196,19 +207,27 @@ fn newest(files: Vec<FileBelow>, shown: &[Shown]) -> (Vec<PastSession>, u32) {
 /// [`SUMMARIES_PATIENCE`]. A file that is gone, cannot be read or says
 /// nothing costs only its own line; a host that is not connected any more
 /// is not asked again.
-async fn read_ends(host: &dyn Host, sessions: &mut [PastSession]) {
+///
+/// Gives back, for each session in their order, when it began at the
+/// earliest, where that can be told ([`Listed::began_ms`]).
+async fn read_ends(host: &dyn Host, sessions: &mut [PastSession]) -> Vec<Option<u64>> {
     let until = Instant::now() + SUMMARIES_PATIENCE;
-    for session in sessions.iter_mut().take(MAX_SUMMARIES) {
+    let mut began_ms = vec![None; sessions.len()];
+    for (at, session) in sessions.iter_mut().enumerate().take(MAX_SUMMARIES) {
         let Some(file) = file_of(&session.project, &session.session) else {
             continue;
         };
         let end = match timeout_at(until, host.read_file_end(&file, SUMMARY_END_BYTES)).await {
             Ok(Ok(Some(end))) => end,
             Ok(Ok(None)) => continue,
-            Ok(Err(HostError::NotConnected)) | Err(_) => return,
+            Ok(Err(HostError::NotConnected)) | Err(_) => return began_ms,
             Ok(Err(_)) => continue,
         };
         let told = summary(&end, &session.project);
+        // Only a file that was read whole says when its session began.
+        if (end.len() as u64) < SUMMARY_END_BYTES {
+            began_ms[at] = told.earliest_ms;
+        }
         // The line the user reads before choosing: what would be typed.
         let line = told
             .directory
@@ -218,6 +237,7 @@ async fn read_ends(host: &dyn Host, sessions: &mut [PastSession]) {
         session.directory = told.directory;
         session.last_prompt = told.last_prompt.map(Said::new);
     }
+    began_ms
 }
 
 /// Why there is no line to type.

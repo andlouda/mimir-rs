@@ -181,13 +181,13 @@ async fn an_oversized_or_broken_file_costs_only_what_it_would_have_said() {
     core.stop().await;
 }
 
-// Fails if `Asking::told` in `src/core/past_sessions.rs` tells a client
-// anything where the record of the isolated panes cannot be read (drop
-// `sessions.clear()`): this core has no vault, so nothing can be told of
-// which sessions ran isolated, and nothing is guessed. With a vault:
-// `tests/isolated_panes.rs`.
+// Fails if `listed` in `src/core/past_sessions.rs` no longer decides
+// `resume_isolated` for every row (the rows would keep what the listing
+// put there, which is "isolated" too: so this test also fails if the
+// listing starts to say "plainly"), or if the user's list loses the line
+// that would run.
 #[tokio::test]
-async fn without_a_vault_a_client_is_told_no_session_and_the_user_every_one() {
+async fn while_the_records_of_isolated_panes_cannot_be_read_every_row_resumes_isolated() {
     let home = tempfile::tempdir().unwrap();
     write_session(
         home.path(),
@@ -196,44 +196,23 @@ async fn without_a_vault_a_client_is_told_no_session_and_the_user_every_one() {
         typed("/home/u/proj", "a secret prompt").as_bytes(),
         100,
     );
+    write_session(home.path(), PROJECT, &format!("{OLDER}.jsonl"), b"", 50);
     let core = core_on(&Scripted::at(home.path()));
 
-    let answer = core
-        .send_for_client(Request::AgentSessions { profile: None })
-        .await;
-
-    let Response::AgentSessions {
-        readable,
-        sessions,
-        more,
-        marks_unknown,
-        ..
-    } = &answer
-    else {
-        panic!("no list: {answer:?}");
-    };
-    assert!(*readable && *marks_unknown);
-    assert!(sessions.is_empty(), "{sessions:?}");
-    // That there is something it is not told of, it may know; not what.
-    assert_eq!(*more, 1);
-    // The user's own list is whole, says that the marks are not known, and
-    // shows the line that would run. Printing it shows nothing typed.
     let own = core.request(Request::AgentSessions { profile: None }).await;
-    let Response::AgentSessions {
-        sessions,
-        marks_unknown,
-        ..
-    } = &own
-    else {
+
+    let Response::AgentSessions { sessions, .. } = &own else {
         panic!("no list: {own:?}");
     };
-    assert!(*marks_unknown);
-    assert_eq!(sessions.len(), 1);
-    assert!(!sessions[0].ran_isolated);
+    assert_eq!(sessions.len(), 2);
+    // The read of the records is a stub that answers "unknown" until the
+    // branch that keeps them is in: nothing is taken for not isolated.
+    assert!(sessions.iter().all(|session| session.resume_isolated));
     assert_eq!(
         sessions[0].resume_line.as_ref().map(|line| line.as_str()),
         Some(format!("cd '/home/u/proj' && claude --resume {ID}").as_str())
     );
+    // Printing the answer shows nothing that was typed.
     assert!(!format!("{own:?}").contains("a secret prompt"));
     core.stop().await;
 }

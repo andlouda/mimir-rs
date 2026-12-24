@@ -28,7 +28,7 @@ pub mod host_load;
 mod host_sessions;
 mod input_latch;
 pub mod installed;
-pub mod isolated_panes;
+pub mod isolation_read;
 pub mod installer;
 pub mod instance;
 mod key_login;

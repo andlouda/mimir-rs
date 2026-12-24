@@ -920,7 +920,6 @@ impl Core {
             host_sessions: HostSessions::open(options.data.as_deref()),
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
-            isolated_panes: isolated::IsolatedPanes::new(vault.clone(), store.clone()),
             typed_into: typed_into::TypedInto::default(),
             vault,
             lock_teller,
@@ -1418,8 +1417,6 @@ struct State {
     /// (`pane::start`). Set around the one call that opens it and nowhere
     /// else.
     begins_isolated: bool,
-    /// The panes the core knows as isolated (`core/past_sessions.rs`).
-    isolated_panes: isolated::IsolatedPanes,
     /// The panes that have taken text (`core/typed_into.rs`).
     typed_into: typed_into::TypedInto,
     /// The sources of secrets of this run: the vault and, if the run
@@ -2256,8 +2253,8 @@ impl State {
                 self.agent_sessions(profile, stamp, reply);
                 return;
             }
-            request @ (Request::LiftIsolatedMark { .. } | Request::IsolatedPaneRecords {}) => {
-                self.isolation_request(request, stamp, reply);
+            Request::IsolatedPaneRecords {} => {
+                self.isolated_pane_records(stamp, reply);
                 return;
             }
             Request::TypeResume { pane, project, session, expected } => {
@@ -3657,7 +3654,6 @@ impl State {
     /// Takes a pane out of everything the core knows of it and gives back
     /// its handle, to be closed; `None` for a pane that is not there.
     fn forget_pane(&mut self, pane: PaneId) -> Option<PaneHandle> {
-        self.isolation_changed(pane, false);
         self.typed_into.forget(pane);
         self.sessions.remove(&pane);
         self.remote_sessions.remove(&pane);
@@ -3871,7 +3867,6 @@ impl State {
             .iter()
             .map(|agent| (agent.pane, agent.clone()))
             .collect();
-        self.agents_looked_at();
         for reply in askers {
             let _ = reply.send(Response::Agents {
                 agents: agents.clone(),
@@ -4070,7 +4065,6 @@ impl State {
         if let Some(kept) = hooks::apply(before, event, at_ms, home) {
             self.hook_states.insert(pane, kept);
         }
-        self.hook_named_session(pane);
         self.check_asked_over(pane, event);
     }
 
@@ -4322,7 +4316,6 @@ impl State {
                 });
             }
             Request::SealRecord { pane, isolated } => {
-                self.isolation_changed(pane, isolated);
                 // As the record, so the scrollback: nothing up to the
                 // moment the isolation is lifted is a client's to read.
                 if !isolated {
@@ -4601,7 +4594,6 @@ impl State {
         };
         let terminal = Terminal::with_options(columns.into(), rows.into(), options);
         let pane = PaneId(self.numbers.give());
-        self.isolated_panes.note(pane, self.begins_isolated);
         let handle = pane::start(
             pane,
             terminal,
@@ -7695,7 +7687,6 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
     }
 }
 
-mod isolated;
 mod pane_root;
 mod typed_into;
 mod past_sessions;

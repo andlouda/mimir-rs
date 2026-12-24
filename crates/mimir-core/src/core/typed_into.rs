@@ -98,7 +98,6 @@ fn kind_of(request: &Request) -> Kind {
         | Request::ListSessionsOnHost { .. }
         | Request::DescribeSessionsOnHost { .. }
         | Request::AgentSessions { .. }
-        | Request::LiftIsolatedMark { .. }
         | Request::IsolatedPaneRecords { .. }
         | Request::TypeResume { .. }
         | Request::HostConnected { .. }

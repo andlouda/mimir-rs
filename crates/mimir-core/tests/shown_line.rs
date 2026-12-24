@@ -98,31 +98,19 @@ async fn the_line_that_was_shown_is_the_line_that_is_sent() {
     core.stop().await;
 }
 
-// Fails if `State::type_resume` takes a client's request that names no
-// line (drop the check with `NO_LINE_SHOWN`): its user's yes would be a
-// yes to nothing.
+// Fails if `State::type_resume` asks the user's own request for a line
+// it was not shown (make `expected` required): the window leaves it out
+// where the row showed none and it asked the user about that.
 #[tokio::test]
-async fn a_client_that_names_no_line_gets_nothing_typed() {
+async fn the_users_own_request_may_leave_the_line_out() {
     let home = tempfile::tempdir().unwrap();
     a_session_in(home.path(), "/home/u/proj");
     let host = Scripted::at(home.path());
     let core = core_on(&host);
     let pane = open_pane_with(&core, "cat").await;
-    // The reading of the session file would say that it began: it never
-    // does, the request is refused before any host is asked.
-    let (mut reading, go_on) = host.hold_next_read();
 
-    let answer = core
-        .send_for_client(resuming(pane, PROJECT, ID, None))
-        .await;
-
-    assert_eq!(code_of(&answer), Some(ErrorCode::Invalid), "{answer:?}");
-    assert!(reading.try_recv().is_err());
-    assert_eq!(screen_of(&core, pane).await.trim_end(), "");
-    // The user's own request may leave the line out: the window asked
-    // them about a row that showed none.
-    drop((reading, go_on));
     let own = type_resume(&core, pane, PROJECT, ID).await;
+
     assert_eq!(own, Response::Done);
     core.stop().await;
 }

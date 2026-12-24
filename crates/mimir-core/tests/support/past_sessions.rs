@@ -1,6 +1,7 @@
 // The made-up host and the helpers of the tests of the earlier sessions
-// (`tests/past_sessions.rs`, `tests/isolated_panes.rs`), taken in with
-// `include!`: each of the two is a program of its own.
+// (`tests/past_sessions.rs`, `tests/earlier_sessions_clients.rs` and the
+// others that name it), taken in with `include!`: each of them is a
+// program of its own.
 
 use std::collections::VecDeque;
 use std::os::unix::fs::symlink;
@@ -46,6 +47,10 @@ struct Scripted {
     /// The next reading of the end of a file says that it has begun and
     /// waits for the test's word ([`Scripted::hold_next_read`]).
     read_held: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    /// How often the host was asked for its sessions, for the end of a
+    /// file, or whether a shell waits: everything the earlier sessions ask
+    /// of a host.
+    asked: std::sync::atomic::AtomicUsize,
 }
 
 impl Scripted {
@@ -63,6 +68,7 @@ impl Scripted {
             shell_next: Mutex::new(VecDeque::new()),
             read_takes: Mutex::new(Duration::ZERO),
             read_held: Mutex::new(None),
+            asked: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -75,6 +81,15 @@ impl Scripted {
         let (go_on, may_go_on) = oneshot::channel();
         *self.read_held.lock().unwrap() = Some((begun, may_go_on));
         (has_begun, go_on)
+    }
+
+    /// How often the host was asked anything about earlier sessions.
+    fn asked(&self) -> usize {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn note_asked(&self) {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn shell_says(&self, waits: Result<Option<bool>, ()>) {
@@ -120,6 +135,7 @@ impl Host for Scripted {
 
     fn shell_waits(&self, _process: u32) -> Answer<'_, Result<Option<bool>, HostError>> {
         Box::pin(async move {
+            self.note_asked();
             if let Some(next) = self.shell_next.lock().unwrap().pop_front() {
                 return Ok(next);
             }
@@ -143,6 +159,7 @@ impl Host for Scripted {
         &'a self,
         directory: &'a HomePath,
     ) -> Answer<'a, Result<Vec<FileBelow>, HostError>> {
+        self.note_asked();
         self.machine.list_files_one_below(directory)
     }
 
@@ -152,6 +169,7 @@ impl Host for Scripted {
         most: u64,
     ) -> Answer<'a, Result<Option<Vec<u8>>, HostError>> {
         Box::pin(async move {
+            self.note_asked();
             let takes = *self.read_takes.lock().unwrap();
             tokio::time::sleep(takes).await;
             let held = self.read_held.lock().unwrap().take();
