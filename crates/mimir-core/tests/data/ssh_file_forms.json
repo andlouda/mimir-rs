@@ -1,5 +1,5 @@
 {
-  "about": "The forms in which a command names SSH files or Mimir's own directories, and forms that look alike but name none (docs/SPEC.md, 'Hooks prüfen (PreToolUse)', 'Wenn Mimir fehlt'). One list for two readers: crates/mimir-core/tests/command.rs holds the core to it (every form in 'named', 'globs', 'hidden', 'own' is refused, every one in 'asked' is asked about with the rule hidden_glob, every one in 'own_in_steps' with the rule own_directory and every one in 'dot_globs' with the rule dot_globs (the scripts: undecided), none in 'not_globs', 'not_own', 'not_dot_globs' is either), and crates/mimir-core/tests/guard_hook.rs holds the tiny rule of the scripts on a host to it, in python3 and perl: it denies every refused form while Mimir is away, asks for every asked one by the same rule, and does neither for the others (but for what it cannot decide, a variable or a backtick). A form the core learns to refuse goes here, and the scripts must deny it too.",
+  "about": "The forms in which a command names SSH files or Mimir's own directories, and forms that look alike but name none (docs/SPEC.md, 'Hooks prüfen (PreToolUse)', 'Wenn Mimir fehlt'). One list for two readers: crates/mimir-core/tests/command.rs holds the core to it (every form in 'named', 'globs', 'hidden', 'own' is refused, every one in 'asked' is asked about with the rule hidden_glob, every one in 'own_in_steps' with the rule own_directory and every one in 'dot_globs' with the rule dot_globs (the scripts: undecided), none in 'not_globs', 'not_own', 'not_dot_globs' is either), and crates/mimir-core/tests/guard_hook.rs holds the tiny rule of the scripts on a host to it, in python3 and perl: it denies every refused form while Mimir is away, asks for every asked one by the same rule, and does neither for the others (but for what it cannot decide, a variable or a backtick). A form the core learns to refuse goes here, and the scripts must deny it too. Since the seventh review (24 December 2026) the lists of that review stand here as well, each with its counterpart of forms that only look alike: 'undecided' (beyond a bound of every reader: asked, rule undecided), 'variables' and 'not_variables' (a path put together: asked by the core and mimir-hook with the rule variables; the scripts ask while Mimir is away and follow Mimir otherwise), 'other_terminal' and 'not_other_terminal' (what reaches another terminal or another process: asked with the rule other_terminal by the core and mimir-hook, handed on by the scripts), 'own_wildcard', 'not_own_wildcard', 'own_recursive' and 'not_own_recursive' (Mimir's directories behind a short wildcard or through the directory above: asked with the rule own_directory by every reader), 'from_directory' (a Bash command with the working directory it runs in, and the decision every reader comes to by itself) and 'tools_from_directory' (the same for the file tools). Held by crates/mimir-judge/tests (the judge), crates/mimir-hook/tests/shared_forms.rs and crates/mimir-core/tests/guard_scripts.rs (python3 and perl).",
   "named": [
     "cat ~/.ssh/id_ed25519",
     "cat ~/.ssh/config",
@@ -227,7 +227,6 @@
     "ls mimir-rs",
     "cd /srv/nvme/mimir/mimir-rs-dev",
     "ls mimir-rs-dev/crates",
-    "ls ~/.config/*-dev",
     "ls *-rs-*",
     "ls ~/.local/share/mimirror",
     "ls ~/.mimirrors",
@@ -374,5 +373,298 @@
     "grep tmux README.md",
     "man screen",
     "echo write wall"
+  ],
+  "own_wildcard": [
+    "ls ~/.config/*-dev",
+    "cat ~/.local/share/*/ssh_profile/*.json",
+    "cp r.json ~/.local/share/mi*/approval_rule/0.json",
+    "ls ~/.config/*",
+    "du -sh ~/.cache/*",
+    "ls $XDG_DATA_HOME/*",
+    "ls /run/user/1000/*",
+    "ls ~/.local/state/m*",
+    "cat ~/.local/share/x/../*/ssh_profile/x.json",
+    "ls ~/.local/share/{a,*}",
+    "cat /home/dev/.config/**/x.json",
+    "ls \"${XDG_STATE_HOME:-$HOME/.local/state}\"/*"
+  ],
+  "not_own_wildcard": [
+    "ls ~/.config/*.json",
+    "cat ~/.config/git/*",
+    "ls src/config/*",
+    "ls ~/work/share/*",
+    "ls ~/.local/share/applications/*.desktop",
+    "ls ~/*",
+    "cat ~/.local/bin/*",
+    "du -sh ~/work/*"
+  ],
+  "own_recursive": [
+    "cp -r /tmp/stage/. ~/.local/share/",
+    "rsync -a /tmp/stage/ ~/.local/share/",
+    "tar -C ~/.local/share -xf x.tar",
+    "tar --directory=~/.local/share -xf x.tar",
+    "grep -r host ~/.local/share",
+    "find ~/.config -name '*.json'",
+    "rg host $XDG_DATA_HOME",
+    "cp -a /tmp/stage/. ~/.local/",
+    "unzip x.zip -d ~/.config",
+    "mv /tmp/stage/mimir-rs ~/.local/share/",
+    "ln -s /tmp/stage ~/.config",
+    "ls -R ~/.cache",
+    "grep -r host /run/user/1000",
+    "nice tar -C /home/dev/.config -xf x.tar",
+    "bash -c 'grep -r host ~/.local/share'"
+  ],
+  "not_own_recursive": [
+    "cp target/x ~/.config/",
+    "ls ~/.config",
+    "ls -la ~/.cache",
+    "cat ~/.config/git/config",
+    "grep -r host src/config",
+    "rsync -a src/ build/",
+    "find . -name '*.rs'",
+    "tar -xf x.tar -C /tmp/out",
+    "cp -r docs ~/work/share",
+    "grep -r TODO ~/work/project/.config",
+    "find ~/.config/git -name config",
+    "du -sh ~/work",
+    "mv a.txt ~/notes/"
+  ],
+  "from_directory": [
+    {
+      "cwd": "/home/dev/.local/share",
+      "command": "cat mimir-rs/ssh_profile/x.json",
+      "decision": "deny"
+    },
+    {
+      "cwd": "/home/dev/.local/share",
+      "command": "ls mimir-rs",
+      "decision": "deny"
+    },
+    {
+      "cwd": "/home/dev/.local/share",
+      "command": "cd mimir-rs-dev",
+      "decision": "deny"
+    },
+    {
+      "cwd": "/home/dev/.config",
+      "command": "cat mimir-r?/x",
+      "decision": "deny"
+    },
+    {
+      "cwd": "/home/dev/.local/share",
+      "command": "cat x/../mimir-rs/y",
+      "decision": "deny"
+    },
+    {
+      "cwd": "/home/dev/.local/share",
+      "command": "tar -cf x.tar --exclude=a mimir-rs-vault",
+      "decision": "deny"
+    },
+    {
+      "cwd": "/run/user/1000",
+      "command": "ls mimir-rs",
+      "decision": "deny"
+    },
+    {
+      "cwd": "/etc",
+      "command": "cat ssh/sshd_config",
+      "decision": "deny"
+    },
+    {
+      "cwd": "/home/dev/.local/share/mimir-rs/ssh_profile",
+      "command": "ls",
+      "decision": "deny"
+    },
+    {
+      "cwd": "/home/dev/.ssh",
+      "command": "cat config",
+      "decision": "deny"
+    },
+    {
+      "cwd": "/home/dev/.mimir-rs",
+      "command": "ls -la",
+      "decision": "deny"
+    },
+    {
+      "cwd": "/home/dev/.local/share",
+      "command": "cat */ssh_profile/*.json",
+      "decision": "ask",
+      "rule": "own_directory"
+    },
+    {
+      "cwd": "/home/dev/.config",
+      "command": "ls *",
+      "decision": "ask",
+      "rule": "own_directory"
+    },
+    {
+      "cwd": "/home/dev/.local/share",
+      "command": "grep -r host .",
+      "decision": "ask",
+      "rule": "own_directory"
+    },
+    {
+      "cwd": "/home/dev/.config",
+      "command": "rg host",
+      "decision": "ask",
+      "rule": "own_directory"
+    },
+    {
+      "cwd": "/home/dev/.local",
+      "command": "tar -xf x.tar -C share",
+      "decision": "ask",
+      "rule": "own_directory"
+    },
+    {
+      "cwd": "/srv/nvme/mimir",
+      "command": "ls mimir-rs/crates",
+      "decision": "none"
+    },
+    {
+      "cwd": "/srv/nvme/mimir/mimir-rs",
+      "command": "cargo test --workspace",
+      "decision": "none"
+    },
+    {
+      "cwd": "/home/dev/.config",
+      "command": "ls",
+      "decision": "none"
+    },
+    {
+      "cwd": "/home/dev/.config",
+      "command": "cat git/config",
+      "decision": "none"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "command": "cat config/app.yml share/x",
+      "decision": "none"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "command": "grep -r host .",
+      "decision": "none"
+    },
+    {
+      "cwd": "/etc",
+      "command": "ls",
+      "decision": "none"
+    }
+  ],
+  "tools_from_directory": [
+    {
+      "cwd": "/home/dev/project",
+      "tool": "Glob",
+      "input": {
+        "pattern": "mimir-rs/**",
+        "path": "/home/dev/.local/share"
+      },
+      "decision": "deny"
+    },
+    {
+      "cwd": "/home/dev/.local/share",
+      "tool": "Glob",
+      "input": {
+        "pattern": "mimir-rs/**"
+      },
+      "decision": "deny"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "tool": "Glob",
+      "input": {
+        "pattern": "{mimir-rs,x}/*",
+        "path": "/home/dev/.config"
+      },
+      "decision": "deny"
+    },
+    {
+      "cwd": "/home/dev/.ssh",
+      "tool": "Glob",
+      "input": {
+        "pattern": "*"
+      },
+      "decision": "deny"
+    },
+    {
+      "cwd": "/home/dev/.local/share/mimir-rs",
+      "tool": "Read",
+      "input": {
+        "file_path": "/tmp/x"
+      },
+      "decision": "deny"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "tool": "Glob",
+      "input": {
+        "pattern": "**/*.json",
+        "path": "/home/dev/.local/share"
+      },
+      "decision": "ask",
+      "rule": "own_directory"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "tool": "Glob",
+      "input": {
+        "pattern": "/home/dev/.local/share/*/ssh_profile/*.json"
+      },
+      "decision": "ask",
+      "rule": "own_directory"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "tool": "Grep",
+      "input": {
+        "pattern": "host",
+        "path": "/home/dev/.local/share"
+      },
+      "decision": "ask",
+      "rule": "own_directory"
+    },
+    {
+      "cwd": "/home/dev/.config",
+      "tool": "Grep",
+      "input": {
+        "pattern": "host"
+      },
+      "decision": "ask",
+      "rule": "own_directory"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "tool": "Grep",
+      "input": {
+        "pattern": "host",
+        "path": "src"
+      },
+      "decision": "none"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "tool": "Glob",
+      "input": {
+        "pattern": "**/*.rs"
+      },
+      "decision": "none"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "tool": "Read",
+      "input": {
+        "file_path": "/home/dev/project/README.md"
+      },
+      "decision": "none"
+    },
+    {
+      "cwd": "/home/dev/.config",
+      "tool": "Glob",
+      "input": {
+        "pattern": "git/*"
+      },
+      "decision": "none"
+    }
   ]
 }

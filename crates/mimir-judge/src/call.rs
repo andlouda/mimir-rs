@@ -7,7 +7,7 @@ use std::fmt;
 use serde_json::{json, Map, Value};
 
 use crate::bar;
-use crate::command;
+use crate::command::{self, Reached};
 use crate::limits::Limit;
 
 /// The tools the hook checks, as Claude Code names them, in the order of
@@ -26,6 +26,12 @@ pub const TOOLS: [&str; 8] = [
 /// The most bytes of one line of a check, without its line break
 /// ([`Limit::Length`]).
 pub const MAX_CHECK_LINE: usize = Limit::Length.bound();
+/// The name of the working directory of a call among its fields
+/// ([`Call::in_directory`]), and of its place in a line
+/// ([`Call::check_line`]): `cwd`, as Claude Code calls it in its events.
+pub const DIRECTORY: &str = "cwd";
+/// The most bytes of a working directory that are taken.
+pub const MAX_DIRECTORY: usize = 4096;
 /// The most bytes of the input of Claude Code a hook reads; a larger event
 /// is asked about.
 pub const MAX_INPUT: usize = 8 << 20;
@@ -216,8 +222,9 @@ pub fn judged_fields(tool: &str) -> Option<&'static [&'static str]> {
     })
 }
 
-/// A tool call as it is judged: the tool and its judged fields. Its
-/// [`fmt::Debug`] shows no text.
+/// A tool call as it is judged: the tool and its judged fields, and behind
+/// them the working directory it runs in, where the event named one
+/// ([`Call::in_directory`]). Its [`fmt::Debug`] shows no text.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct Call {
     /// One of [`TOOLS`].
@@ -267,16 +274,45 @@ impl Call {
             .map(|(_, value)| value.as_str())
     }
 
-    /// The line the hook sends for this call, with its line break.
+    /// The call as it runs in this working directory (`cwd` of the event
+    /// of Claude Code): relative paths in it are read from there (finding
+    /// R3 of the seventh review: `cd ~/.local/share` in one call, and
+    /// `cat mimir-rs/…` in the next). Anything that is no absolute path of
+    /// plain characters is left out, and the call is judged without it.
+    pub fn in_directory(mut self, directory: Option<&str>) -> Self {
+        self.fields.retain(|(name, _)| *name != DIRECTORY);
+        if let Some(directory) = directory.filter(|directory| is_directory(directory)) {
+            self.fields.push((DIRECTORY, directory.to_owned()));
+        }
+        self
+    }
+
+    /// The working directory the call runs in, if it is known.
+    pub fn directory(&self) -> Option<&str> {
+        self.field(DIRECTORY)
+    }
+
+    /// The fields of the tool itself: every field but the working
+    /// directory.
+    pub fn judged(&self) -> impl Iterator<Item = (&'static str, &str)> + '_ {
+        self.fields
+            .iter()
+            .filter(|(name, _)| *name != DIRECTORY)
+            .map(|(name, value)| (*name, value.as_str()))
+    }
+
+    /// The line the hook sends for this call, with its line break. The
+    /// working directory stands beside the input of the tool, not in it.
     pub fn check_line(&self, mark: Option<&str>) -> Vec<u8> {
         let mut input = Map::new();
-        for (name, value) in &self.fields {
-            input.insert((*name).to_owned(), Value::String(value.clone()));
+        for (name, value) in self.judged() {
+            input.insert(name.to_owned(), Value::String(value.to_owned()));
         }
-        let mut line = json!({
-            "v": 1,
-            "check": {"tool_name": self.tool, "tool_input": input},
-        });
+        let mut check = json!({"tool_name": self.tool, "tool_input": input});
+        if let (Some(directory), Some(object)) = (self.directory(), check.as_object_mut()) {
+            object.insert(DIRECTORY.to_owned(), Value::String(directory.to_owned()));
+        }
+        let mut line = json!({"v": 1, "check": check});
         if let (Some(mark), Some(object)) = (mark, line.as_object_mut()) {
             object.insert("mark".to_owned(), Value::String(mark.to_owned()));
         }
@@ -286,9 +322,81 @@ impl Call {
     }
 }
 
+/// Whether a text can be the working directory of a call: an absolute path
+/// of at most [`MAX_DIRECTORY`] bytes without a control character.
+pub fn is_directory(directory: &str) -> bool {
+    directory.starts_with('/')
+        && directory.len() <= MAX_DIRECTORY
+        && !directory.chars().any(char::is_control)
+}
+
+/// The stricter of two readings of where a tool reaches.
+fn stricter(one: Reached, other: Reached) -> Reached {
+    match (one, other) {
+        (Reached::Refused, _) | (_, Reached::Refused) => Reached::Refused,
+        (Reached::Asks(pattern), _) | (_, Reached::Asks(pattern)) => Reached::Asks(pattern),
+        _ => Reached::Nothing,
+    }
+}
+
+/// Where a file tool reaches beyond what each of its fields says by
+/// itself: a relative path is read from the working directory of the call,
+/// the pattern of Glob and the glob of Grep from the directory the tool is
+/// told to look in (its `path`, else the working directory), and Grep,
+/// which searches a whole tree, is asked about where that directory is one
+/// of the user's data itself (finding R3 of the seventh review: `path` and
+/// `pattern` named Mimir's directory in two fields, and each was read
+/// alone).
+fn reached_from_directory(call: &Call) -> Reached {
+    let directory = call.directory();
+    let mut reached = Reached::Nothing;
+    if let Some(directory) = directory {
+        for (name, value) in call.judged() {
+            if matches!(name, "file_path" | "notebook_path" | "path") {
+                reached = stricter(reached, command::path_from(directory, value));
+            }
+        }
+    }
+    // Where a searching tool looks.
+    let root = match (call.field("path"), directory) {
+        (Some(path), Some(directory)) if !path.starts_with(['/', '~']) => {
+            Some(format!("{directory}/{path}"))
+        }
+        (Some(path), _) => Some(path.to_owned()),
+        (None, Some(directory)) => Some(directory.to_owned()),
+        (None, None) => None,
+    };
+    let Some(root) = root else {
+        return reached;
+    };
+    match call.tool {
+        "Glob" => {
+            if let Some(pattern) = call.field("pattern") {
+                reached = stricter(reached, command::path_from(&root, pattern));
+            }
+        }
+        "Grep" => {
+            if command::is_user_directory_itself(&root) {
+                reached = stricter(reached, Reached::Asks(command::Pattern::OwnDirectory));
+            }
+            if let Some(glob) = call.field("glob") {
+                reached = stricter(reached, command::path_from(&root, glob));
+            }
+        }
+        _ => {}
+    }
+    reached
+}
+
 /// The verdict on a call, by the rules of the core. `own` are the user's
 /// own dangerous patterns.
 pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
+    let directory = call.directory();
+    // From inside an SSH directory or one of Mimir's every call names what
+    // is in it, with a relative word or with none.
+    if directory.is_some_and(command::directory_is_protected) {
+        return Verdict::deny("ssh_files");
+    }
     if call.tool == "Bash" {
         let Some(command) = call.field("command") else {
             return Verdict::ask("unreadable");
@@ -302,7 +410,7 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
                 Verdict::ask("too_long")
             };
         }
-        let judgment = command::judge(command, own);
+        let judgment = command::judge_in(command, own, directory);
         if judgment.refused {
             return Verdict::deny("ssh_files");
         }
@@ -313,19 +421,26 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
     }
     // The file tools: a path, a pattern of paths or a glob that names SSH
     // files is denied; what the tool would read or write is not looked at.
-    if call
-        .fields
-        .iter()
-        .any(|(_, value)| command::path_names_ssh_files(value))
+    let reached = reached_from_directory(call);
+    if reached == Reached::Refused
+        || call
+            .judged()
+            .any(|(_, value)| command::path_names_ssh_files(value))
     {
         return Verdict::deny("ssh_files");
     }
     // What can stand for one without naming it is asked about, as in a
     // command.
-    call.fields
-        .iter()
+    if let Some(pattern) = call
+        .judged()
         .find_map(|(_, value)| command::path_question(value))
-        .map_or(Verdict::NONE, |pattern| Verdict::ask(pattern.word()))
+    {
+        return Verdict::ask(pattern.word());
+    }
+    match reached {
+        Reached::Asks(pattern) => Verdict::ask(pattern.word()),
+        _ => Verdict::NONE,
+    }
 }
 
 /// The verdict on a call on a host whose hook decides nothing but its bar
@@ -363,7 +478,7 @@ pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> V
             return Verdict::deny("bar");
         }
         if command.len() <= MAX_CHECK_LINE {
-            let words: Vec<&str> = command::judge(command, &[])
+            let words: Vec<&str> = command::judge_in(command, &[], call.directory())
                 .dangers
                 .iter()
                 .map(command::Danger::word)
@@ -385,9 +500,12 @@ pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> V
         }
     }
     match (usual.decision, usual.rule) {
-        (Decision::Ask, "hidden_glob") => may_reach("hidden_glob"),
+        (Decision::Ask, rule @ ("hidden_glob" | "own_directory")) => may_reach(rule),
         // Braces beyond counting, in a path.
         (Decision::Ask, "undecided") if autonomous => Verdict::NONE,
+        // Every other danger is no decision on such a host, for a path as
+        // for a command.
+        (Decision::Ask, "other_terminal") => Verdict::NONE,
         // A call that is no call (Bash without its command), one that is too
         // long: a failure, asked about on every host.
         _ => usual,

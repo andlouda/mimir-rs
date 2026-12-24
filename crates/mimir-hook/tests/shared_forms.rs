@@ -171,3 +171,97 @@ fn the_lists_of_the_seventh_review_hold_whatever_the_socket_says() {
         assert_eq!(said(&socket, command), None, "{command}");
     }
 }
+
+/// Finding R3 of the seventh review in the program of this machine: the
+/// event of Claude Code names the working directory, and a relative word
+/// is read from there; a wildcard that can be Mimir's directory and a
+/// program that walks a tree from the directory above are asked about.
+///
+/// The production change this fails for: `mimir-hook check` dropping the
+/// `cwd` of the event (`Call::in_directory`), or judging by another code
+/// than the judge.
+#[test]
+fn a_call_is_judged_from_the_directory_of_its_event_whatever_the_socket_says() {
+    let (_place, socket) = says_none();
+    asked_by(&socket, &["own_wildcard", "own_recursive"], "own_directory");
+    not_asked_by(
+        &socket,
+        &["not_own_wildcard", "not_own_recursive"],
+        "own_directory",
+    );
+    let all: Value = serde_json::from_str(FORMS).unwrap();
+    let mut cases = Vec::new();
+    for case in all["from_directory"].as_array().unwrap() {
+        cases.push((
+            case,
+            "Bash".to_owned(),
+            json!({ "command": case["command"] }),
+        ));
+    }
+    for case in all["tools_from_directory"].as_array().unwrap() {
+        cases.push((
+            case,
+            case["tool"].as_str().unwrap().to_owned(),
+            case["input"].clone(),
+        ));
+    }
+    assert!(cases.len() >= 30);
+    for (case, tool, input) in cases {
+        let event = event_in(case["cwd"].as_str().unwrap(), &tool, &input);
+        let said = told(&check(&socket, &event));
+        let wanted = case["decision"].as_str().unwrap();
+        match said {
+            None => assert_eq!(wanted, "none", "{case}"),
+            Some((decision, reason)) => {
+                assert_eq!(decision, wanted, "{case}");
+                if let Some(rule) = case["rule"].as_str() {
+                    assert!(
+                        reason.contains(&format!("(rule {rule})")),
+                        "{case}: {reason}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The line to Mimir carries the working directory beside the input of the
+/// tool, so that the core judges from the same place.
+#[test]
+fn the_working_directory_goes_to_mimir_beside_the_input_of_the_tool() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = directory.path().join("hook.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (sender, seen) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            let mut line = Vec::new();
+            let _ = BufReader::new(&stream).read_until(b'\n', &mut line);
+            let _ = sender.send(line);
+            let mut stream = stream;
+            let _ = stream.write_all(b"none\n");
+        }
+    });
+    let event = event_in(
+        "/home/dev/project",
+        "Bash",
+        &json!({"command": "ls", "timeout": 5}),
+    );
+    assert_eq!(told(&check(&socket, &event)), None);
+    let line = seen.recv_timeout(BOUND).expect("a line for Mimir");
+    let sent: Value = serde_json::from_slice(&line).unwrap();
+    assert_eq!(
+        sent,
+        json!({
+            "v": 1,
+            "mark": MARK,
+            "check": {
+                "tool_name": "Bash",
+                "tool_input": {"command": "ls"},
+                "cwd": "/home/dev/project",
+            },
+        })
+    );
+}

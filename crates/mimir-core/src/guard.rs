@@ -21,7 +21,9 @@
 //! {"v":1,"mark":"<mark of the pane>","check":{"tool_name":"Bash","tool_input":{"command":"…"}}}
 //! ```
 //!
-//! with only the fields that are judged ([`Call`]). It is read strictly
+//! with only the fields that are judged ([`Call`]), and beside
+//! `tool_input`, where the hook knows it, the directory the call runs in
+//! (`"cwd":"/home/dev/project"`). It is read strictly
 //! ([`read_check_line`]): anything that is not exactly such a line is
 //! asked about. The answer is one line of fixed words ([`Verdict`]):
 //! `deny <rule>`, `ask <rule>` or `none`.
@@ -40,8 +42,8 @@ use crate::claude_hooks::EditError;
 use crate::pane_mark::PaneMark;
 
 pub use mimir_judge::call::{
-    hook_output, judged_fields, reason, verdict, verdict_only_bar, Call, Decision, Verdict, MAX_CHECK_LINE,
-    MAX_INPUT, RULES, TOOLS,
+    hook_output, is_directory, judged_fields, reason, verdict, verdict_only_bar, Call, Decision,
+    Verdict, DIRECTORY, MAX_CHECK_LINE, MAX_INPUT, RULES, TOOLS,
 };
 
 /// The matcher of the group of the checking hook: letters and `|` only,
@@ -254,8 +256,10 @@ pub enum CheckLine {
 /// Reads a line (without its line break) as a check. Strict: the version
 /// 1, at most a mark besides, the tool one of [`TOOLS`], its input an
 /// object of only its judged fields, each a string without a NUL, Bash with
-/// its command. Anything else that names `check` is [`Verdict::ask`] with
-/// `unreadable`; a line longer than [`MAX_CHECK_LINE`] with `too_long`.
+/// its command, and at most the working directory of the call besides
+/// (`cwd`, an absolute path; finding R3 of the seventh review). Anything
+/// else that names `check` is [`Verdict::ask`] with `unreadable`; a line
+/// longer than [`MAX_CHECK_LINE`] with `too_long`.
 pub fn read_check_line(line: &[u8]) -> CheckLine {
     let unreadable = CheckLine::Unreadable(Verdict::ask("unreadable"));
     let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(line) else {
@@ -295,6 +299,13 @@ pub fn read_check_line(line: &[u8]) -> CheckLine {
     let Some(Value::Object(input)) = check.remove("tool_input") else {
         return unreadable;
     };
+    // The working directory of the call, where the hook knows it: beside
+    // the input of the tool, an absolute path or nothing.
+    let directory = match check.remove(DIRECTORY) {
+        Some(Value::String(directory)) if is_directory(&directory) => Some(directory),
+        Some(_) => return unreadable,
+        None => None,
+    };
     if !check.is_empty() {
         return unreadable;
     }
@@ -322,7 +333,8 @@ pub fn read_check_line(line: &[u8]) -> CheckLine {
         call: Call {
             tool,
             fields: taken,
-        },
+        }
+        .in_directory(directory.as_deref()),
     }
 }
 

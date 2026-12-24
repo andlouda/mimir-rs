@@ -156,9 +156,11 @@ fn every_case_of_the_table_reaches_claude_code_as_mimir_judged_it() {
                     fields.insert((*name).to_owned(), value.clone());
                 }
             }
+            // Beside the input of the tool, the directory the call runs in
+            // (finding R3 of the seventh review).
             assert_eq!(
                 sent,
-                json!({"v": 1, "mark": MARK, "check": {"tool_name": expected_tool, "tool_input": fields}})
+                json!({"v": 1, "mark": MARK, "check": {"tool_name": expected_tool, "tool_input": fields, "cwd": "/home/dev/project"}})
             );
             let _ = stream.write_all(answer.as_bytes());
         });

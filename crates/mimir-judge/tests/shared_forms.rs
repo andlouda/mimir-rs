@@ -146,3 +146,126 @@ fn what_reaches_another_terminal_is_asked_about_every_time_and_is_never_simple()
         assert!(!mimir_judge::command::is_rule_words(&words), "{words:?}");
     }
 }
+
+/// The shared forms as they are written, for the sections that are no
+/// plain lists of commands.
+fn section(name: &str) -> Vec<serde_json::Value> {
+    let all: serde_json::Value = serde_json::from_str(include_str!(
+        "../../mimir-core/tests/data/ssh_file_forms.json"
+    ))
+    .unwrap();
+    all[name]
+        .as_array()
+        .unwrap_or_else(|| panic!("no section {name}"))
+        .clone()
+}
+
+/// Whether a verdict is what a case of the shared forms wants.
+fn as_wanted(told: mimir_judge::call::Verdict, case: &serde_json::Value) {
+    let wanted = case["decision"].as_str().unwrap();
+    assert_eq!(told.decision.word(), wanted, "{case}");
+    match wanted {
+        "deny" => assert_eq!(told.rule, "ssh_files", "{case}"),
+        "ask" => assert_eq!(told.rule, case["rule"].as_str().unwrap(), "{case}"),
+        _ => {}
+    }
+}
+
+/// Finding R3 of the seventh review, the short wildcard and the directory
+/// above: `cat ~/.local/share/*/ssh_profile/*.json` named nothing of
+/// Mimir's, and `cp -r stage/. ~/.local/share/` planted a rule without
+/// naming where.
+///
+/// The production change this fails for: a wildcard directly below a
+/// directory of the user's data that can stand for `mimir-rs` no longer
+/// asked about (`own_directory::wildcard_can_be_own`), a program that walks
+/// or unpacks a tree given such a directory without a question
+/// (`own_directory::recurses_into_user_directory`), or either rule asking
+/// about the everyday commands of the lists that begin with `not_`.
+#[test]
+fn mimirs_directories_behind_a_wildcard_or_through_the_directory_above_are_asked_about() {
+    asked_for("own_wildcard", Pattern::OwnDirectory);
+    not_asked_for("not_own_wildcard", Pattern::OwnDirectory);
+    asked_for("own_recursive", Pattern::OwnDirectory);
+    not_asked_for("not_own_recursive", Pattern::OwnDirectory);
+    // A glob that names enough of the directory is still refused, and `..`
+    // does not hide the name.
+    for command in [
+        "ls ~/.local/share/mimir-r*",
+        "cat ~/.local/share/x/../mimir-rs/ssh_profile/y.json",
+        "cat /etc/x/../ssh/sshd_config",
+    ] {
+        assert!(judge(command, &[]).refused, "{command}");
+    }
+    // The same for a path a file tool is given.
+    let glob = Call {
+        tool: "Glob",
+        fields: vec![("pattern", "~/.config/*/x.json".to_owned())],
+    };
+    let told = verdict(&glob, &[]);
+    assert_eq!((told.decision, told.rule), (Decision::Ask, "own_directory"));
+}
+
+/// Finding R3 of the seventh review, across two calls: Claude Code keeps
+/// the working directory between calls, so `cd ~/.local/share` and then
+/// `cat mimir-rs/…` named Mimir's directory in no call. The event names the
+/// directory; a relative word is read from there.
+///
+/// The production change this fails for: `verdict` judging a command
+/// without the working directory of its call (`Call::in_directory`,
+/// `command::judge_in`), a call from inside a protected directory getting
+/// through, or the fields of Glob and Grep being read each by itself.
+#[test]
+fn a_call_is_judged_from_the_directory_it_runs_in() {
+    let commands = section("from_directory");
+    assert!(commands.len() >= 20);
+    for case in &commands {
+        let call = bash(case["command"].as_str().unwrap())
+            .in_directory(Some(case["cwd"].as_str().unwrap()));
+        assert_eq!(call.directory(), case["cwd"].as_str(), "{case}");
+        as_wanted(verdict(&call, &[]), case);
+    }
+    let tools = section("tools_from_directory");
+    assert!(tools.len() >= 10);
+    for case in &tools {
+        let call = Call::from_tool_input(case["tool"].as_str().unwrap(), &case["input"])
+            .expect("a checked tool")
+            .in_directory(Some(case["cwd"].as_str().unwrap()));
+        as_wanted(verdict(&call, &[]), case);
+    }
+    // Without the directory the same calls are judged as before: nothing
+    // is known, and nothing is made up.
+    let alone = bash("cat mimir-rs/ssh_profile/x.json");
+    assert_eq!(verdict(&alone, &[]).decision, Decision::None);
+    // What is no absolute path is no working directory.
+    for directory in ["", "relative/path", "~/x", "/a\nb"] {
+        let call = bash("ls").in_directory(Some(directory));
+        assert_eq!(call.directory(), None, "{directory:?}");
+        assert_eq!(call.fields.len(), 1, "{directory:?}");
+    }
+    // The line to Mimir carries the directory beside the input of the
+    // tool, never inside it, and the mark as before.
+    let call = bash("ls").in_directory(Some("/home/dev/project"));
+    let line: serde_json::Value =
+        serde_json::from_slice(&call.check_line(Some("0123456789abcdef0123456789abcdef"))).unwrap();
+    assert_eq!(
+        line,
+        serde_json::json!({
+            "v": 1,
+            "mark": "0123456789abcdef0123456789abcdef",
+            "check": {
+                "tool_name": "Bash",
+                "tool_input": {"command": "ls"},
+                "cwd": "/home/dev/project",
+            },
+        })
+    );
+    // On a host that decides nothing but its bar list, what can reach
+    // Mimir's directories is denied where nobody is there to answer.
+    let reaching = bash("cat */ssh_profile/*.json").in_directory(Some("/home/dev/.local/share"));
+    let told = mimir_judge::call::verdict_only_bar(&reaching, &[], true);
+    assert_eq!(
+        (told.decision, told.rule),
+        (Decision::Deny, "own_directory")
+    );
+}

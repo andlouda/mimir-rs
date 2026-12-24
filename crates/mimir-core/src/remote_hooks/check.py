@@ -4,6 +4,7 @@ A = sys.argv[1:2] == ["autonomous"]
 H = (sys.argv[3:4] or [""])[0]
 B = [x.split(":") for x in H[4:].split(",")] if H[:4] == "bar=" else None
 c = None
+J = None
 o = "undecided"
 O = "mimir-rs"
 K = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
@@ -191,13 +192,13 @@ def ky(t):
 def nc(x):
     s = re.split("[=:,~@]", x)
     return [x] + s if len(s) > 1 else s
-def wd(w):
+def wd(w, k=True):
     C = w.split("/")
     g = 0
     for j, x in enumerate(C):
         for y in nc(x):
             n = sd(y)
-            if n == 2 or hd(y) or ky(y):
+            if n == 2 or hd(y) or (k and ky(y)):
                 return 2
             g = max(g, n)
         if j + 1 == len(C):
@@ -222,6 +223,106 @@ def rl(ws):
         m = m or dn(re.sub(r"\A(?:\./)+", "", x).split("/")[0], O)
         b = x
     return d and m
+def cc(p):
+    r = []
+    for j, x in enumerate(p.split("/")):
+        if x == "..":
+            r[-1:] = []
+        elif not (x == "." or (x == "" and j > 0)):
+            r.append(x)
+    return r
+def hm(C, i):
+    if i < 0:
+        return False
+    x = C[i]
+    return x == "~" or x.endswith(("$HOME", "${HOME}", ":-~")) or (i >= 2 and C[i - 1] == "home" and C[i - 2] == "") or (i == 1 and x == "root" and C[0] == "")
+def cu(C, i):
+    x = C[i].strip("${}")
+    if x in U[6:]:
+        return True
+    if x in (".config", ".cache"):
+        return hm(C, i - 1)
+    if x in ("share", "state"):
+        return i >= 1 and C[i - 1] == ".local" and hm(C, i - 2)
+    return re.match(r"[0-9]+\Z", x) is not None and i >= 2 and C[i - 1] == "user" and C[i - 2] == "run"
+def ui(p):
+    C = cc(p)
+    n = len(C) - 1
+    return n >= 0 and (cu(C, n) or (C[n] == ".local" and hm(C, n - 1)))
+def co(t):
+    q = gp(t)
+    return bool(q) and (nm(q, O) >= 0 or (nm(q, O + "-", True) >= 0 and all(type(x) is not str or x in "*?" or re.match("[a-z0-9-]", x) for x in q)))
+def ow(C):
+    return any(cu(C, i) and any(co(z) for z in nc(C[i + 1])[:2]) for i in range(len(C) - 1))
+def rv(t):
+    return t[:1] not in ("", "/", "~", "$", "-") and "://" not in t
+def dp(d):
+    C = cc(d)
+    n = range(len(C) - 1)
+    return ".ssh" in C or any(C[i] == "etc" and C[i + 1] == "ssh" for i in n) or any((cu(C, i) and (C[i + 1] + "-").startswith(O + "-")) or (hm(C, i) and (C[i + 1] + "-").startswith("." + O + "-")) for i in n)
+def jw(d, t):
+    C = cc(d + "/" + t)
+    if not t == "ssh" and wd("/".join(C), False) == 2:
+        return "deny"
+    return "own_directory" if ow(C) else None
+def mg(a, b):
+    return "deny" if "deny" in (a, b) else a or b
+def jb(d, p):
+    g = None
+    if p[:1] not in ("", "/", "~"):
+        for t in br(eg(p)) or []:
+            g = mg(g, jw(d, t))
+    return g
+RA = ("rsync", "tar", "bsdtar", "find", "fd", "fdfind", "rg", "ag", "ack", "rgrep", "unzip", "cpio", "pax", "7z", "7za", "7zr", "zip", "tree", "du", "mv", "ln")
+def rq(p, f):
+    if p in RA:
+        return True
+    r = "r" in f or "R" in f or "--recursive" in f
+    if p == "cp":
+        return r or "a" in f or "--archive" in f
+    if p in ("ls", "dir", "vdir", "chmod", "chown", "chgrp"):
+        return "R" in f or "--recursive" in f
+    return r and p in ("grep", "egrep", "fgrep", "zgrep", "scp", "diff", "rm")
+def ud(x):
+    for v in (x, x.split("=")[-1]):
+        for t in br(eg(v)) or []:
+            if ui(t) or (J is not None and rv(t) and ui(J + "/" + t)):
+                return True
+    return False
+def rc(s):
+    k = J is not None and ui(J)
+    for u in re.split(r"[;|&<>()`\n\r]+", s):
+        f = set()
+        d = False
+        for x in reversed(u.split()):
+            if not x[:1] == "-" and rq(x.split("/")[-1], f) and (k or d):
+                return True
+            if re.match("-[^-]", x):
+                f.update(x[1:])
+            elif x == "--dereference-recursive":
+                f.add("--recursive")
+            elif x[:2] == "--":
+                f.add(x)
+            d = d or ud(x)
+    return False
+def fr(t):
+    g = None
+    if J is not None:
+        for k in ("file_path", "notebook_path", "path"):
+            if k in c:
+                g = mg(g, jb(J, c[k]))
+    v = c.get("path")
+    r = J if v is None else J + "/" + v if J is not None and v[:1] not in ("/", "~") else v
+    if r is None:
+        return g
+    if t == "Glob" and "pattern" in c:
+        g = mg(g, jb(r, c["pattern"]))
+    if t == "Grep":
+        if ui(r):
+            g = mg(g, "own_directory")
+        if "glob" in c:
+            g = mg(g, jb(r, c["glob"]))
+    return g
 def gd(x):
     y = x.replace("_", "")
     if y[:2] in ("--", "+-"):
@@ -279,7 +380,7 @@ def eg(s):
     return s
 def fm(v):
     return {z for u in (v, jn(v)) for y in (u, dc(u), nv(u), nv(dc(u))) for z in (y, eg(y))}
-def vd(v):
+def vd(v, h=False):
     if len(v) > 16384:
         return "undecided"
     del GL[:]
@@ -294,6 +395,8 @@ def vd(v):
             g = g or "own_directory"
         if g4(s):
             g = g or "undecided"
+        if h and rc(s):
+            g = g or "own_directory"
         for x in w:
             b = br(x)
             if b is None:
@@ -302,10 +405,20 @@ def vd(v):
             if any(map(gd, b)):
                 g = g or "undecided"
             n = max(map(wd, b))
-            if n == 2:
+            if n == 2 or any(wd("/".join(cc(z))) == 2 for z in b):
                 return "deny"
             if n == 1:
                 g = "hidden_glob"
+            if any(ow(z.split("/")) or ow(cc(z)) for z in b):
+                g = g or "own_directory"
+            if h and J is not None:
+                for z in b:
+                    for q in (z, z.split("=")[-1]):
+                        if rv(q):
+                            k = jw(J, q)
+                            if k == "deny":
+                                return k
+                            g = g or k
     return g
 Q = ("sudo", "doas", "pkexec", "run0", "env", "nice", "ionice", "nohup", "timeout", "command", "builtin", "exec", "time", "xargs", "watch", "stdbuf", "setsid", "flock", "chroot", "strace", "ltrace", "unbuffer", "systemd-run", "nsenter", "unshare", "busybox", "noglob", "nocorrect", "chrt", "taskset", "setpriv", "setarch", "script", "parallel", "fakeroot", "runuser", "dbus-run-session", "xvfb-run", "sg", "su", "eval", "ssh", "slogin", "autossh", "mosh")
 E = ("sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "tcsh")
@@ -390,9 +503,11 @@ def lb(v):
                 return True
     return False
 def off(t):
+    if J is not None and dp(J):
+        return "deny"
+    r = [vd(v, t == "Bash") for v in c.values()] + [fr(t)]
     if B is not None and t == "Bash" and lb(c.get("command", "")):
-        return "deny" if "deny" in [vd(v) for v in c.values()] else "bar"
-    r = [vd(v) for v in c.values()]
+        return "deny" if "deny" in r else "bar"
     for k in ("deny", "hidden_glob", "own_directory", "undecided"):
         if k in r:
             return k
@@ -418,11 +533,16 @@ t in F or none()
 i = e.get("tool_input")
 type(i) is dict or say("ask", "check_failed")
 c = {k: i[k] for k in F[t] if type(i.get(k)) is str}
+J = e.get("cwd")
+J = J if type(J) is str and J[:1] == "/" and len(J.encode("utf-8", "replace")) <= 4096 and not re.search(r"[\x00-\x1f\x7f-\x9f]", J) else None
 o = "deny" if any(lt(v) or lt(jn(v)) for v in c.values()) else "undecided"
 if o == "undecided":
     o = off(t)
 p or (fail if hs() else away)("mimir_unreachable")
-l = (json.dumps({"v": 1, "mark": os.environ.get("MIMIR_PANE_MARK", ""), "check": {"tool_name": t, "tool_input": c}}) + "\n").encode()
+k = {"tool_name": t, "tool_input": c}
+if J is not None:
+    k["cwd"] = J
+l = (json.dumps({"v": 1, "mark": os.environ.get("MIMIR_PANE_MARK", ""), "check": k}) + "\n").encode()
 len(l) <= 65537 or fail("too_long")
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(2.5)

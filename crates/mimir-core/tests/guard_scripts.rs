@@ -186,36 +186,53 @@ fn answering(
     (place, socket, seen)
 }
 
-/// Runs these Bash commands through every checker, a few at a time, and
-/// gives each with what the hook told.
-fn each_told(
-    commands: &[String],
+/// Runs these events through every checker, a few at a time, and gives
+/// each, by its name, with what the hook told.
+fn each_event_told(
+    events: &[(String, Vec<u8>)],
     agents: HostAgents,
     socket: Option<&Path>,
 ) -> Vec<(HookSenderKind, String, Option<(String, String)>)> {
     let mut all = Vec::new();
     for checker in checkers() {
         // A few at a time: each run starts an interpreter.
-        for chunk in commands.chunks(4) {
+        for chunk in events.chunks(4) {
             let runs: Vec<_> = chunk
                 .iter()
-                .map(|command| {
-                    let (checker, command) = (checker.clone(), command.clone());
+                .map(|(name, input)| {
+                    let (checker, name, input) = (checker.clone(), name.clone(), input.clone());
                     let socket = socket.map(Path::to_path_buf);
                     std::thread::spawn(move || {
-                        let input = event("Bash", &json!({ "command": command }));
                         let output = run_hook(&checker, agents, socket.as_deref(), &input);
-                        (command, told(&output))
+                        (name, told(&output))
                     })
                 })
                 .collect();
             for run in runs {
-                let (command, said) = run.join().unwrap();
-                all.push((checker.kind, command, said));
+                let (name, said) = run.join().unwrap();
+                all.push((checker.kind, name, said));
             }
         }
     }
     all
+}
+
+/// [`each_event_told`] for Bash commands from the directory of a project.
+fn each_told(
+    commands: &[String],
+    agents: HostAgents,
+    socket: Option<&Path>,
+) -> Vec<(HookSenderKind, String, Option<(String, String)>)> {
+    let events: Vec<(String, Vec<u8>)> = commands
+        .iter()
+        .map(|command| {
+            (
+                command.clone(),
+                event("Bash", &json!({ "command": command })),
+            )
+        })
+        .collect();
+    each_event_told(&events, agents, socket)
 }
 
 /// Finding R36 of the seventh review: the scripts could print two lines.
@@ -333,5 +350,131 @@ fn the_scripts_hand_on_mimirs_question_for_what_reaches_another_terminal() {
         .collect();
     for (kind, command, said) in each_told(&all, HostAgents::Autonomous, Some(&gone)) {
         assert_eq!(said, None, "{kind:?} {command}");
+    }
+}
+
+/// Finding R3 of the seventh review, for the scripts: Mimir's directories
+/// behind a short wildcard, through the directory above, and across two
+/// calls. The tiny rule comes to the same decision as the core for every
+/// case of the shared lists, while Mimir is away and nobody is there to
+/// answer.
+///
+/// The production change this fails for: a script that does not read the
+/// `cwd` of the event, that reads a relative word without it, or that has
+/// no word for a wildcard below a directory of the user's data or for a
+/// program that walks a tree from there.
+#[test]
+fn the_scripts_reach_the_cores_decision_for_mimirs_directories_without_their_name() {
+    let place = tempfile::tempdir().unwrap();
+    let gone = place.path().join("gone.sock");
+    for (section, wanted) in [
+        ("own_wildcard", Some("ask")),
+        ("own_recursive", Some("ask")),
+        ("not_own_wildcard", None),
+        ("not_own_recursive", None),
+    ] {
+        let all = forms(section);
+        assert!(all.len() >= 5, "{section}");
+        for (kind, command, said) in each_told(&all, HostAgents::Autonomous, Some(&gone)) {
+            assert_eq!(
+                said.as_ref().map(|(decision, _)| decision.as_str()),
+                wanted,
+                "{kind:?} {section}: {command}"
+            );
+        }
+    }
+    // With the directory the call runs in.
+    let all: Value = serde_json::from_str(FORMS).unwrap();
+    let mut events = Vec::new();
+    for case in all["from_directory"].as_array().unwrap() {
+        let input = json!({ "command": case["command"] });
+        events.push((
+            case.to_string(),
+            event_in(case["cwd"].as_str().unwrap(), "Bash", &input),
+        ));
+    }
+    for case in all["tools_from_directory"].as_array().unwrap() {
+        events.push((
+            case.to_string(),
+            event_in(
+                case["cwd"].as_str().unwrap(),
+                case["tool"].as_str().unwrap(),
+                &case["input"],
+            ),
+        ));
+    }
+    assert!(events.len() >= 30);
+    for (kind, name, said) in each_event_told(&events, HostAgents::Autonomous, Some(&gone)) {
+        let case: Value = serde_json::from_str(&name).unwrap();
+        let wanted = case["decision"].as_str().unwrap();
+        match said {
+            None => assert_eq!(wanted, "none", "{kind:?} {name}"),
+            Some((decision, _)) => assert_eq!(decision, wanted, "{kind:?} {name}"),
+        }
+    }
+    // On a host that decides nothing but its bar list and whose agents work
+    // on their own, what can reach Mimir's directories is denied.
+    let bar = vec![vec!["terraform".to_owned()]];
+    for checker in checkers() {
+        let command = remote_hooks::check_command_with(
+            &checker,
+            HostAgents::Autonomous,
+            NO_DIRECTORY,
+            Some(&bar[..]),
+        )
+        .expect("a command for the checker");
+        let input = event_in(
+            "/home/dev/.local/share",
+            "Bash",
+            &json!({"command": "cat */ssh_profile/*.json"}),
+        );
+        let mut hook = Command::new("/bin/sh");
+        hook.arg("-c")
+            .arg(command)
+            .env("MIMIR_HOOK_SOCKET", &gone)
+            .env("MIMIR_PANE_MARK", MARK)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = hook.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(&input).unwrap();
+        let output = child.wait_with_output().unwrap();
+        let (decision, reason) = told(&output).expect("a decision");
+        assert_eq!(decision, "deny", "{:?}", checker.kind);
+        assert!(reason.contains("own_directory"), "{reason}");
+    }
+}
+
+/// The line a script sends to Mimir carries the working directory of the
+/// call beside the input of the tool, so that the core judges from the same
+/// place; what is no absolute path is left out.
+///
+/// The production change this fails for: a script that does not send
+/// `cwd`, sends it inside `tool_input`, or sends one that is no directory
+/// (the core would call the whole line unreadable).
+#[test]
+fn the_scripts_send_the_working_directory_beside_the_input_of_the_tool() {
+    for checker in checkers() {
+        for (directory, sent_directory) in [
+            ("/home/dev/project", Some("/home/dev/project")),
+            ("relative/place", None),
+        ] {
+            let (_place, socket, seen) = answering(b"none\n");
+            let input = event_in(directory, "Bash", &json!({"command": "ls", "timeout": 5}));
+            let output = run_hook(&checker, HostAgents::Personal, Some(&socket), &input);
+            assert_eq!(told(&output), None, "{:?}", checker.kind);
+            let line = seen.recv_timeout(BOUND).expect("a line for Mimir");
+            let sent: Value = serde_json::from_slice(&line).unwrap();
+            let mut check = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+            if let Some(directory) = sent_directory {
+                check["cwd"] = json!(directory);
+            }
+            assert_eq!(
+                sent,
+                json!({"v": 1, "mark": MARK, "check": check}),
+                "{:?}",
+                checker.kind
+            );
+        }
     }
 }

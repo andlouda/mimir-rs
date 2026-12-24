@@ -156,7 +156,11 @@ pub(super) fn path_reaches(word: &str) -> bool {
 /// root of a path (a directory `dev` or `proc` of a project is not meant),
 /// and below it what the lists name.
 fn written_reaches(word: &str) -> bool {
-    let components = plain_components(word);
+    components_reach(&plain_components(word))
+}
+
+/// [`written_reaches`] for the parts of a path ([`plain_components`]).
+pub(super) fn components_reach(components: &[&str]) -> bool {
     // The root, or what stands in front of the path in the same word
     // (`of=/dev/pts/1`, `host:/proc/1/environ`).
     let at_root = |before: &str| before.is_empty() || before.ends_with(['=', ':', ',']);

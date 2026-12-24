@@ -21,6 +21,10 @@
 //!   is not one of the fixed lines, input that is no event or larger than
 //!   8 MiB, a call too large for a line. Claude Code then asks its user. An
 //!   emptied `MIMIR_HOOK_SOCKET` is no socket, not a missing variable.
+//! - The working directory of the event (`cwd`) goes into the judgment and
+//!   on to Mimir: a relative path is read from there, and a call from
+//!   inside an SSH directory or one of Mimir's is denied (finding R3 of
+//!   the seventh review).
 //! - It gets no more of the agent's environment than Mimir's two variables
 //!   (`mimir_core::guard::CHECK_SHELL`).
 //! - It ends with 0 and writes nothing to standard error, within three
@@ -117,6 +121,9 @@ fn run(runtime: Option<&Path>) -> Verdict {
     else {
         return Verdict::ask("check_failed");
     };
+    // Where the call runs: a relative path in it is read from there
+    // (finding R3 of the seventh review).
+    let call = call.in_directory(event.get(call::DIRECTORY).and_then(Value::as_str));
     // Before anything is asked of anybody.
     let own = *OWN.get_or_init(|| call::verdict(&call, &[]));
 

@@ -2317,3 +2317,40 @@ Geschrieben in einer eigenen Arbeitskopie, ohne `cargo` (Regel für Schreiber): 
 **Skripte:** unverändert. Wie bei `rm` hat ihre kleine Regel kein Wort dafür; sie reichen Mimirs Frage weiter (die neue Regel `other_terminal` passt in ihr Muster für Regelwörter). `tests/guard_scripts.rs` hält das fest.
 
 **Datei außerhalb des Themas, angefasst, weil es sonst nicht übersetzt:** `crates/mimir-ui/src/ai_page.rs`, ein Zweig in `danger_name` für das neue Muster; die Sätze `danger.other_terminal` stehen in beiden Sprachdateien. Der Test `every_danger_has_its_words_in_both_languages` (`mimir-ui/tests/ai_page.rs`) deckt das ab.
+
+### R3 (Teile a, b, d): Mimirs Verzeichnisse ohne ihren Namen
+
+Teil c (ohne Tresor wartet ein fremd geschriebener Rechte-Eintrag auf den Nutzer) gehört einem anderen Schreiber und dem Eigentümer; hier nur a, b und d.
+
+**Frage 1: Wie kommt das Arbeitsverzeichnis zum Richter?** Das Ereignis von Claude Code nennt `cwd`. `Call` hat zwei öffentliche Felder, und neun Stellen in Kern und Tests bauen es als Struktur-Literal.
+
+**Entscheidung:** Das Verzeichnis steht als weiteres Feld `cwd` in `Call::fields` (`Call::in_directory`, `Call::directory`), nicht als neues Feld der Struktur. So bleibt jedes Literal gültig, und `verdict(call, own)` behält seine Form; wer das Verzeichnis nicht kennt, urteilt wie bisher. Die Felder des Werkzeugs selbst gibt `Call::judged()`. In der Zeile an Mimir steht es **neben** `tool_input` (`check.cwd`), nicht darin, damit `tool_input` weiter nur beurteilte Felder des Werkzeugs trägt. `read_check_line` nimmt genau das an; ein `cwd`, das kein absoluter Pfad ohne Steuerzeichen ist, macht die Zeile unlesbar (Rückfrage). **Folge für alte Stände:** Ein neuer Hook an einem alten Kern (der `check.cwd` nicht kennt) bekommt `unreadable` und fragt bei jedem Aufruf. Das ist die sichere Seite; es trifft nur, wer den Kern zurückdreht und die Hooks nicht.
+
+**Frage 2: Was tun, wenn der Aufruf *in* einem geschützten Verzeichnis steht?** `ls` in `~/.ssh` nennt kein Wort, zeigt aber dasselbe wie `ls ~/.ssh`.
+
+**Entscheidung:** Abgelehnt, jedes geprüfte Werkzeug, was immer der Aufruf sagt. "Geschützt" ist hier eng gelesen (`.ssh` als Teil, `/etc/ssh`, `mimir-rs*` unter einem sicheren Nutzerverzeichnis, `.mimir-rs*` in einem Heimatverzeichnis), damit niemand ausgesperrt wird, dessen Projekt nur so aussieht: Dieses Repository unter `/srv/nvme/mimir/mimir-rs` ist nicht geschützt, ein Projekt `ssh-agent` auch nicht. Wer Claude Code wirklich in `~/.ssh` startet, bekommt für jeden Aufruf die feste Ablehnung mit Grund; das ist gewollt.
+
+**Frage 3: Welche Wörter sind "relativ"?** Der Richter liest in drei Lesarten und kennt die Stelle des Programms nur in einer.
+
+**Entscheidung:** Jedes Wort, das nicht mit `/`, `~`, `$` oder `-` beginnt und kein `://` enthält, dazu der Teil hinter dem letzten `=`. Auch das Programm. Daraus folgt eine Ausnahme: Das nackte Wort `ssh` gilt aus einem Verzeichnis `etc` nicht als `/etc/ssh`, sonst wäre `ssh host` in `/etc` abgelehnt statt gefragt. Preis: `ls ssh` aus `/etc` über zwei Aufrufe zeigt die Namen in `/etc/ssh` (nicht die Inhalte; `cat ssh/x` ist abgelehnt).
+
+**Frage 4: Was ist ein Nutzerverzeichnis für die neuen Fragen?** Die Ablehnung nimmt jedes `share`, `config`, `cache`, `state`. Für eine Regel, die fragt, wäre das zu laut: `ls config/*.yml` und `grep -r x src/config` sind Alltag.
+
+**Entscheidung:** Eng (siehe Spezifikation). Ein Heimatverzeichnis selbst ist **nicht** dabei, obwohl `tar -C ~ -xf x.tar` auch `.local/share/mimir-rs/…` und `.ssh/authorized_keys` auspacken kann und `grep -r x ~` Schlüssel liest. Grund: Ein Agent, dessen Arbeit direkt in `~` liegt (Container, Agenten-VM), würde bei jedem `grep -r`, `find .` und `rg` gefragt, und auf einem autonomen Host mit Sperrliste abgelehnt. **Frage an den Eigentümer:** Soll ein rekursives oder auspackendes Programm, das ein Heimatverzeichnis *ausdrücklich nennt* (nicht: darin steht), fragen?
+
+**Frage 5: Wann "kann" ein Platzhalter für Mimirs Verzeichnis stehen?** `*.json` kann es nicht: Instanznamen haben nur `a-z`, `0-9` und Bindestriche. Mit dieser Einschränkung fragt `ls ~/.config/*.toml` nicht, `ls ~/.config/*` schon. Klassen (`[A-Z]*`) werden wie überall großzügig gelesen und fragen.
+
+**Frage 6: Wie bleiben die Skripte gleich?** Sie bekommen dieselben Regeln (`cc`, `hm`, `cu`, `ui`, `co`, `ow`, `rv`, `dp`, `jw`, `jb`, `rq`, `ud`, `rc`, `fr`; in perl mit `_`), lesen `cwd` aus dem Ereignis und reichen es weiter. Damit der Kern nie weniger findet als ein Skript (sonst fragte das Skript, obwohl Mimir "nichts" sagt), liest der Kern für diese Regeln zusätzlich so, wie die Skripte schneiden (`plain_commands`), und in allen vier Lesarten des Textes. Die neuen Funktionen beider Skripte sind unter `/tmp` einzeln ausprobiert, mit Platzhaltern für die bestehenden Funktionen, die sie rufen (49 Fälle je Sprache, alle bestanden). **Die Skripte als Ganzes sind nicht gelaufen.**
+
+**Geänderte bestehende Tests und Testdaten:**
+
+- `tests/data/ssh_file_forms.json`: `ls ~/.config/*-dev` wechselt von `not_own` nach `own_wildcard` (der Platzhalter kann für `mimir-rs-dev` stehen; genau der Befund).
+- `crates/mimir-hook/tests/check.rs` (`every_case_of_the_table_reaches_claude_code_as_mimir_judged_it`) und `crates/mimir-core/tests/guard_hook.rs` (`the_hook_sends_only_the_judged_fields_and_takes_the_verdict_as_it_is`): Die Zeile an Mimir trägt jetzt `check.cwd`; die Tests verlangen genau das. Weiter verlangt bleibt, dass kein anderes Feld des Ereignisses mitgeht.
+
+**Für den Lead, außerhalb meines Themas:**
+
+- `crates/mimir-core/src/record.rs`, `check_entry`: Der Betreff einer Aufzeichnung ist "die beurteilten Felder, eins nach dem anderen" und enthält damit jetzt am Ende das Arbeitsverzeichnis. Das ist eher gewollt als nicht (es sagt, von wo der Aufruf kam), ändert aber, was in der Aufzeichnung steht. Wer es nicht will: `call.judged()` statt `call.fields`.
+- `run_command`, Text mit Tasten und die Zeile vor Enter (`access.rs`) rufen weiter `judge(command, own)` ohne Verzeichnis: Der Kern weiß nicht verlässlich, wo die Shell eines Panes steht. `judge_in` steht bereit, wenn der Host es einmal sagen kann.
+- `crates/mimir-core/src/remote_hooks.rs`: Der Kommentar über `CHECK_PYTHON` beschreibt die kleine Regel; er nennt die neuen Regeln und `cwd` noch nicht.
+
+**Teil d** steht in der Spezifikation: bei "Mimirs Verzeichnisse ohne ihren Namen" und bei "Ohne Tresor".

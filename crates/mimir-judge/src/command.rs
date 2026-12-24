@@ -43,6 +43,7 @@ use crate::limits::Limit;
 use crate::names;
 
 mod built;
+mod own_directory;
 mod reach;
 
 /// The most bytes a command of `run_command` may have.
@@ -298,6 +299,14 @@ impl Judgment {
 /// into a pane. `own` are the user's own patterns: each is a list of words
 /// a command that begins so is dangerous for.
 pub fn judge(command: &str, own: &[Vec<String>]) -> Judgment {
+    judge_in(command, own, None)
+}
+
+/// [`judge`] for a command that runs in this working directory, where
+/// that is known (the checking hook is told it with every call): a
+/// relative word is read from there (finding R3 of the seventh review).
+/// `directory` is an absolute path.
+pub fn judge_in(command: &str, own: &[Vec<String>], directory: Option<&str>) -> Judgment {
     let mut found = Found::default();
     let strict = lex(command);
     let flat = flatten(command);
@@ -312,6 +321,7 @@ pub fn judge(command: &str, own: &[Vec<String>]) -> Judgment {
     if names_own_directory_in_steps(command) {
         found.dangers.push(Danger::Pattern(Pattern::OwnDirectory));
     }
+    own_directory::judge_readings(command, directory, &mut found);
     if built::builds_a_path(command) {
         found.dangers.push(Danger::Pattern(Pattern::VariableInPath));
     }
@@ -478,6 +488,10 @@ enum Named {
     /// inside each other than are written out: asked every time
     /// ([`Pattern::ManyBraces`]).
     Untold,
+    /// A wildcard directly below a directory of the user's data can stand
+    /// for one of Mimir's directories, among other names: asked every time
+    /// ([`Pattern::OwnDirectory`]).
+    PossiblyOwn,
     /// A wildcard behind a dot can stand for `.ssh`, among many other
     /// names: asked every time ([`Pattern::HiddenGlob`]).
     Possibly,
@@ -841,11 +855,13 @@ pub fn path_names_ssh_files(path: &str) -> bool {
 
 /// What a path is asked about where [`path_names_ssh_files`] does not
 /// refuse it: a wildcard behind a dot that can stand for `.ssh` without
-/// naming it, braces with more words than are looked at, or the terminal
-/// of another session or the inside of another process ([`reach`]).
+/// naming it, a wildcard that can stand for one of Mimir's directories,
+/// braces with more words than are looked at, or the terminal of another
+/// session or the inside of another process ([`reach`]).
 pub fn path_question(path: &str) -> Option<Pattern> {
     match word_named(path) {
         Named::Possibly => Some(Pattern::HiddenGlob),
+        Named::PossiblyOwn => Some(Pattern::OwnDirectory),
         Named::Untold => Some(Pattern::ManyBraces),
         Named::Nothing if reach::path_reaches(path) => Some(Pattern::OtherTerminal),
         Named::Nothing | Named::Protected => None,
@@ -1057,6 +1073,7 @@ impl Found<'_> {
         match named {
             Named::Nothing => {}
             Named::Untold => self.dangers.push(Danger::Pattern(Pattern::ManyBraces)),
+            Named::PossiblyOwn => self.dangers.push(Danger::Pattern(Pattern::OwnDirectory)),
             Named::Possibly => self.dangers.push(Danger::Pattern(Pattern::HiddenGlob)),
             Named::Protected => self.refused = true,
         }
@@ -2053,9 +2070,14 @@ fn extglob_choices(kind: char, choices: &str) -> String {
 /// [`word_named`] for one word without braces.
 fn written_named(word: &str) -> Named {
     let components: Vec<&str> = word.split('/').collect();
+    // Also as the path reads once `..` has taken away the part before it
+    // (`~/.local/share/x/../mimir-rs`).
+    let plain = reach::plain_components(word);
     if names_key_option(word)
         || names_etc_ssh(&components)
         || names_own_directory(&components)
+        || names_etc_ssh(&plain)
+        || names_own_directory(&plain)
         || components
             .iter()
             .flat_map(|one| names_in(one))
@@ -2063,12 +2085,67 @@ fn written_named(word: &str) -> Named {
     {
         return Named::Protected;
     }
-    strongest(
+    let possible = strongest(
         components
             .iter()
             .flat_map(|one| names_in(one))
             .map(ssh_directory),
-    )
+    );
+    if own_directory::wildcard_can_be_own(&components) || own_directory::wildcard_can_be_own(&plain)
+    {
+        possible.max(Named::PossiblyOwn)
+    } else {
+        possible
+    }
+}
+
+/// Whether a working directory lies in an SSH directory or in one of
+/// Mimir's (in a home, or below a directory of the user's data): a call
+/// from there is refused whatever it says, because every relative word of
+/// it, and none at all, names what is in it.
+pub fn directory_is_protected(directory: &str) -> bool {
+    own_directory::directory_is_protected(directory)
+}
+
+/// What a file tool is asked about for where it reaches from a directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reached {
+    /// Nothing.
+    Nothing,
+    /// Asked about, for this pattern.
+    Asks(Pattern),
+    /// It names an SSH directory or one of Mimir's: refused.
+    Refused,
+}
+
+/// A path, or a pattern of paths, as it reads from the directory it is
+/// relative to (the working directory of a call, or the directory a tool
+/// is told to look in). A path that is not relative is read as it stands.
+pub fn path_from(directory: &str, path: &str) -> Reached {
+    if path.is_empty() || path.starts_with(['/', '~']) {
+        return Reached::Nothing;
+    }
+    // Braces and extended globs written out, as for a path by itself; more
+    // words than are looked at are asked about as that.
+    let Some(written) = own_directory::written_out(path) else {
+        return Reached::Nothing;
+    };
+    let mut reached = Reached::Nothing;
+    for path in &written {
+        match own_directory::below(directory, path) {
+            own_directory::Below::Refused => return Reached::Refused,
+            own_directory::Below::Asks(pattern) => reached = Reached::Asks(pattern),
+            own_directory::Below::Nothing => {}
+        }
+    }
+    reached
+}
+
+/// Whether a path is a directory of the user's data, settings, state, cache
+/// or sockets itself (or `.local` in a home): a tool that searches a whole
+/// tree from there reads Mimir's directories with the rest.
+pub fn is_user_directory_itself(path: &str) -> bool {
+    own_directory::is_user_directory_itself(path)
 }
 
 /// What cuts one part of a path into the names it holds: `--file=.ssh`,
