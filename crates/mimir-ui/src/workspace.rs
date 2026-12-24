@@ -908,6 +908,9 @@ pub struct Workspace {
     /// How the shell of each such pane started, as its profile said when
     /// it did (`shell_tag`).
     shell_starts: HashMap<PaneId, mimir_proto::ssh::SshShell>,
+    /// The profiles of which this run said that a settings file of the host
+    /// may give an isolated shell a history file again.
+    history_told: HashSet<String>,
     /// The panes whose host said that it keeps no session, before the
     /// window knew what their profile asks for.
     not_kept: HashSet<PaneId>,
@@ -1200,6 +1203,7 @@ impl Workspace {
             local_details: None,
             fresh_shells: HashSet::new(),
             shell_starts: HashMap::new(),
+            history_told: HashSet::new(),
             not_kept: HashSet::new(),
             ended: HashMap::new(),
             isolated: HashSet::new(),

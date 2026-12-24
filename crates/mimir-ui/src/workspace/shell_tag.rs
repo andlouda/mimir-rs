@@ -12,7 +12,9 @@
 //! agent, tmux and the host: it gives way before them, and before the name
 //! with "(isolated)". No tool of the control interface is told it.
 
+use mimir_proto::ssh::SshShell;
 use mimir_proto::PaneId;
+use rust_i18n::t;
 
 use super::Workspace;
 use crate::tags;
@@ -39,6 +41,20 @@ impl Workspace {
             return;
         };
         self.shell_starts.insert(pane, profile.shell);
+        // The shell of a pane that begins isolated is started without a
+        // history file. Where it reads the settings of the host, one of them
+        // may name a file again, and Mimir cannot promise it (finding R27 of
+        // the seventh review). Said once for a profile, and never over
+        // something the window says already.
+        let isolated = profile.is_server() || self.isolated.contains(&pane);
+        if isolated
+            && profile.shell == SshShell::Host
+            && self.note.is_none()
+            && !self.history_told.contains(id)
+        {
+            self.history_told.insert(id.clone());
+            self.note = Some(t!("notice.history_not_promised", pane = pane.0).into_owned());
+        }
     }
 
     /// Takes the start of every shell that started anew and has none yet.
