@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::budget::{self, DropLog, Limited};
+use super::kept_notes;
 use super::{plain, regular_file, remove, RecordStore, Stream, Turn};
 
 /// How many lines a file of the record has: `Some(0)` for none at its
@@ -65,13 +66,46 @@ impl RecordStore {
         self.turn().notes.list()
     }
 
+    /// Takes up the notes an earlier run kept beside the record
+    /// ([`kept_notes`]): what the limits did is not forgotten with a
+    /// restart.
+    pub fn with_kept_notes(self) -> Self {
+        let kept = kept_notes::load(&self.directory);
+        self.turn().notes = budget::Notes::from_kept(kept);
+        self
+    }
+
+    /// Writes the notes beside the record. A failure keeps them in memory.
+    fn keep_notes(&self, turn: &Turn) {
+        let _ = kept_notes::save(&self.directory, &turn.notes.list());
+    }
+
     /// Whether `bytes` more on disk fit into the hour of this pane. A line
     /// that does not fit is counted, and the caller does not store it.
-    pub(super) fn charged(&self, turn: &mut Turn, pane: u64, bytes: u64, now_ms: u64) -> bool {
-        let hour_bytes = budget::hour_bytes(self.limits.file_bytes);
-        let fits = turn.budget.take(pane, bytes, now_ms, hour_bytes);
-        if !fits {
-            turn.notes.counted(pane, now_ms);
+    /// `own` for an entry of Mimir's own making (a verdict of its checking
+    /// hook): it has a budget of its own, which the lines of the host
+    /// cannot spend ([`budget::OWN_SHARE`]).
+    pub(super) fn charged(
+        &self,
+        turn: &mut Turn,
+        pane: u64,
+        bytes: u64,
+        now_ms: u64,
+        own: bool,
+    ) -> bool {
+        let file_bytes = self.limits.file_bytes;
+        let fits = if own {
+            let most = budget::own_hour_bytes(file_bytes);
+            turn.own_budget.take(pane, bytes, now_ms, most)
+        } else {
+            turn.budget
+                .take(pane, bytes, now_ms, budget::hour_bytes(file_bytes))
+        };
+        // The first line of a pane that is not stored in an hour is
+        // written down beside the record, so that a restart does not
+        // forget that the hour has a gap.
+        if !fits && turn.notes.counted(pane, now_ms) {
+            self.keep_notes(turn);
         }
         fits
     }
@@ -96,6 +130,7 @@ impl RecordStore {
             .is_none_or(|log| log.dropped(pane, entries, now_ms));
         if told {
             turn.notes.pushed_out(pane, entries, now_ms);
+            self.keep_notes(turn);
         }
         told
     }

@@ -60,6 +60,19 @@ pub const MAX_PANES: usize = 4096;
 /// told, how many, and nothing of what they said.
 pub const DROPPED_WORD: &str = "record_dropped";
 
+/// What Mimir's own entries of a pane (the verdicts of its checking hook)
+/// may add in an hour beside the budget of the pane, as a part of that
+/// budget: a quarter, 128 KiB. They have a budget of their own (review
+/// finding AS-9): a flood of lines from the host spends the hour of the
+/// pane, and must not keep what Mimir itself judged in that hour out of
+/// the record.
+pub const OWN_SHARE: u64 = 4;
+
+/// The budget of an hour for Mimir's own entries of one pane.
+pub fn own_hour_bytes(file_bytes: u64) -> u64 {
+    hour_bytes(file_bytes) / OWN_SHARE
+}
+
 // What is pushed out has more than `(PANE_FILES - 2)` files written after
 // it (see `to_drop`), which are `(PANE_FILES - 2) * HOUR_SHARE` budgets of
 // an hour. More than N budgets need N + 1 hours of the clock, the first
@@ -181,11 +194,28 @@ impl Notes {
         self.panes.entry(pane.filter(|_| known)).or_default()
     }
 
-    /// A line of this pane was counted and not stored.
-    pub fn counted(&mut self, pane: u64, now_ms: u64) {
+    /// A line of this pane was counted and not stored. True if it is the
+    /// first of this pane in this hour of the clock: then the notes are
+    /// written beside the record ([`super::kept_notes`]), once an hour per
+    /// pane and not once a line.
+    pub fn counted(&mut self, pane: u64, now_ms: u64) -> bool {
         let note = self.of(Some(pane));
+        let first = note
+            .over_budget_at
+            .is_none_or(|last| last / HOUR_MS != now_ms / HOUR_MS);
         note.over_budget = note.over_budget.saturating_add(1);
         note.over_budget_at = Some(now_ms);
+        first
+    }
+
+    /// The notes of an earlier run, as they were kept beside the record:
+    /// what this run counts comes on top.
+    pub fn from_kept(kept: Vec<Limited>) -> Self {
+        let mut notes = Self::default();
+        for limited in kept {
+            *notes.of(limited.pane) = limited.note;
+        }
+        notes
     }
 
     /// `entries` entries of this pane were pushed out by a size.

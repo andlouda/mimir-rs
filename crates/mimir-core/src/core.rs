@@ -831,6 +831,8 @@ impl Core {
             // What a size pushes out of the record is written into the log
             // of hooks before it goes; without a log nothing is pushed out.
             .map(|store| store.with_drop_log(record::AuditDrops::new(hook_log.clone())))
+            // What the limits did in earlier runs is kept beside the record.
+            .map(record::RecordStore::with_kept_notes)
             .map(Arc::new);
         if let Some(record_store) = &record_store {
             let record_store = Arc::clone(record_store);

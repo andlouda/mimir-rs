@@ -529,3 +529,70 @@ fn a_flood_while_the_vault_is_locked_pushes_no_waiting_line_out() {
     assert_eq!(stored.first().map(String::as_str), Some("the deed"));
     assert_eq!(stored.len() as u64, waiting);
 }
+
+/// An entry of Mimir's own making: the verdict of its checking hook.
+fn verdict(pane: u64, time: u64, rule: &str) -> RecordEntry {
+    RecordEntry {
+        time,
+        pane,
+        event: mimir_core::record::CHECK_EVENT.to_owned(),
+        verdict: Some("deny".to_owned()),
+        rule: Some(rule.to_owned()),
+        ..RecordEntry::default()
+    }
+}
+
+// Review finding AS-9: flood first, act second. Fails without the budget
+// of its own for Mimir's entries (`own` in `RecordStore::charged`): the
+// forged lines spent the hour, and the verdict on what the agent did next
+// was counted and not stored. And fails without `with_kept_notes` and
+// `keep_notes`: after a restart nothing said that the hour has a gap.
+#[test]
+fn a_flood_does_not_keep_mimirs_own_verdicts_out_and_a_restart_does_not_forget_the_gap() {
+    let place = outer();
+    let record = place.path().join("record");
+    let store = plain_store(place.path(), 256 << 20);
+    // The agent spends the hour of its pane in one second.
+    for at in 0..300 {
+        store
+            .append(&entry(1, NOW + at, &format!("flood {at:03}")), NOW + at)
+            .unwrap();
+    }
+    let over = note(&store, Some(1)).expect("a note of pane 1").note.over_budget;
+    assert!(over > 0);
+    // Then it does what it would rather not have on record, and Mimir
+    // denies it: that verdict is in the record.
+    store
+        .append(&verdict(1, NOW + 400, "rm"), NOW + 400)
+        .unwrap();
+    let kept = store
+        .read(&RecordScope::Pane { pane: PaneId(1) }, NOW + 500, 5000)
+        .unwrap()
+        .entries;
+    assert!(
+        kept.iter()
+            .any(|entry| entry.verdict.as_deref() == Some("deny") && entry.time == NOW + 400),
+        "the verdict was not stored"
+    );
+    // Mimir's own entries are bounded as well, by their own budget, and
+    // take nothing from the pane's.
+    for at in 0..300 {
+        store
+            .append(&verdict(1, NOW + 500 + at, "rm"), NOW + 500 + at)
+            .unwrap();
+    }
+    assert!(bytes_below(&record) <= hour_bytes(FILE) + hour_bytes(FILE) / 4);
+
+    // A restart: a new store on the same directory knows that lines of
+    // pane 1 were counted and not stored, and when.
+    drop(store);
+    let again = RecordStore::with_limits(&record, limits(256 << 20))
+        .expect("a store")
+        .with_kept_notes();
+    let kept = note(&again, Some(1)).expect("the note survived").note;
+    assert!(kept.over_budget >= 1);
+    assert_eq!(kept.over_budget_at.map(|at| at / HOUR_MS), Some(NOW / HOUR_MS));
+    // Without the notes of the earlier run there is none.
+    let forgetful = RecordStore::with_limits(&record, limits(256 << 20)).expect("a store");
+    assert_eq!(note(&forgetful, Some(1)), None);
+}

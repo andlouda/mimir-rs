@@ -152,6 +152,7 @@ pub use crate::record_seal::RECORD_KEY;
 
 pub mod budget;
 pub mod drop_log;
+pub mod kept_notes;
 mod plain;
 mod room;
 
@@ -1111,6 +1112,9 @@ struct Turn {
     marks_waiting: Vec<(u64, bool, u64)>,
     /// What each pane added in its hour, and what the limits did.
     budget: budget::Budget,
+    /// The same for Mimir's own entries (verdicts), apart from the lines
+    /// of the host.
+    own_budget: budget::Budget,
     notes: budget::Notes,
 }
 
@@ -1339,6 +1343,9 @@ impl RecordStore {
             return Err(RecordError::Invalid("the profile is no id"));
         }
         let mut turn = self.turn();
+        // An entry of Mimir's own making, which no line of a host can be:
+        // a host's line with a verdict is refused where it is read.
+        let own = entry.event == CHECK_EVENT && entry.verdict.is_some();
         // Within the budget of the hour of its pane, by the bytes it takes
         // on disk: beyond it the line is counted and not stored.
         if self.is_sealed() {
@@ -1348,12 +1355,12 @@ impl RecordStore {
                 profile: entry.profile.clone(),
                 pane: entry.pane,
             };
-            if self.charged(&mut turn, entry.pane, length, now_ms) {
+            if self.charged(&mut turn, entry.pane, length, now_ms, own) {
                 self.put(&mut turn, stream, plain, now_ms)?;
             }
         } else {
             let line = encode(&entry)?;
-            if self.charged(&mut turn, entry.pane, line.len() as u64, now_ms) {
+            if self.charged(&mut turn, entry.pane, line.len() as u64, now_ms, own) {
                 plain::append(self, &mut turn, &entry, &line, now_ms)?;
             }
         }
