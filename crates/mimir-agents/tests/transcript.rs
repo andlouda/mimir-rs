@@ -1,14 +1,15 @@
 //! Reading a session file of Claude Code: the turns of the user and of the
 //! agent in their order, text exactly as it was written, tools as a name and
-//! one line. Everything in such a file is data: nothing in it makes reading
-//! fail, and what is not read is counted.
+//! what they were called on. Everything in such a file is data: nothing in
+//! it makes reading fail, and what is not read is counted.
 //!
 //! The sessions here are made up, shaped like those in the tests of the Go
 //! version (`agents/transcript_test.go`, `agents/claude_test.go`).
 
 use mimir_agents::{
-    last_answer, read, read_bytes, read_with_ending, state, AgentState, Ending, Part, Role, Turn,
-    MAX_LINE_BYTES, MAX_READ_BYTES, MAX_TOOL_LINE, MAX_TOOL_NAME, MAX_TURNS,
+    last_answer, read, read_bytes, read_with_ending, state, tool_text_was_cut, AgentState, Ending,
+    Part, Role, Turn, MAX_LINE_BYTES, MAX_READ_BYTES, MAX_TOOL_BYTES, MAX_TOOL_NAME, MAX_TURNS,
+    TOOL_CUT_MARK,
 };
 use serde_json::{json, Value};
 
@@ -509,59 +510,90 @@ fn a_tool_call_without_a_name_and_without_input_is_still_a_tool_call() {
     assert_eq!(parts_of_the_one_turn(line), [tool("", ""), tool("", "")]);
 }
 
+// Finding A4 of the audit `agents-data`: the two tests below replace
+// `the_line_of_a_tool_is_one_plain_line` and
+// `the_line_of_a_tool_is_cut_to_its_limit`, which held the old rule (one
+// line of 200 characters, hidden characters left out). With that rule
+// `echo cleaning up` + line break + `rm -rf ~/work` read as one harmless
+// `echo`, and the inbox could not show the command the user decides about.
+
+// Fails if `tool_part` in `src/transcript.rs` cleans the text again
+// (`on: one_line(&on, …)` in the place of `unchanged_up_to`).
 #[test]
-fn the_line_of_a_tool_is_one_plain_line() {
-    // Line breaks, tabs and runs of spaces become one space each, and
-    // nothing stands around the line.
+fn on_what_a_tool_was_called_is_handed_on_as_it_was_written() {
+    // Line breaks, tabs, runs of spaces and the spaces around stay: they
+    // are part of what would run.
+    let lines = "  echo one\n\techo two   three\r\n\u{2028}echo four\u{a0} ";
     assert_eq!(
-        called(
-            "Bash",
-            json!({"command": "  echo one\n\techo two   three\r\n\u{2028}echo four\u{a0} "})
-        ),
-        tool("Bash", "echo one echo two three echo four")
+        called("Bash", json!({"command": lines})),
+        tool("Bash", lines)
     );
     // What steers a terminal, turns the direction of writing or takes no
-    // room is left out: a line could otherwise look like another one.
+    // room stays too: who shows the text makes it visible. Left out here,
+    // nobody could tell that it was there.
+    let hidden = "rm\u{202e} -rf\u{200b} x\u{7}\u{1b}[31m\u{9b}\u{feff}\u{2066}y\u{2069}";
     assert_eq!(
-        called(
-            "Bash",
-            json!({"command": "rm\u{202e} -rf\u{200b} x\u{7}\u{1b}[31m\u{9b}\u{feff}\u{2066}y\u{2069}"})
-        ),
-        tool("Bash", "rm -rf x[31my")
+        called("Bash", json!({"command": hidden})),
+        tool("Bash", hidden)
     );
+    // Not only the command of the shell: every tool this crate knows.
+    assert_eq!(
+        called("Read", json!({"file_path": "/p/a\nb\u{200b}.rs"})),
+        tool("Read", "/p/a\nb\u{200b}.rs")
+    );
+    assert!(!tool_text_was_cut(lines));
 }
 
+// Fails if `MAX_TOOL_BYTES` is smaller than four bytes for each of the
+// 4096 characters the inbox shows, if `unchanged_up_to` in `src/line.rs`
+// cuts inside a character or leaves the mark out, or if `TOOL_CUT_MARK`
+// gets shorter than four bytes.
 #[test]
-fn the_line_of_a_tool_is_cut_to_its_limit() {
-    let at_the_limit = "x".repeat(MAX_TOOL_LINE);
-    let cut = format!("{at_the_limit}…");
+fn on_what_a_tool_was_called_is_cut_only_past_its_limit_and_says_so() {
+    // 4096 characters fit, whatever they are.
+    assert!(MAX_TOOL_BYTES >= 4 * 4096);
+    let widest = "\u{1f600}".repeat(4096);
+    assert_eq!(
+        called("Bash", json!({"command": widest})),
+        tool("Bash", &widest)
+    );
+    // What was the limit before (200 characters) cuts nothing now.
+    let long = format!("{}; rm -rf ~/work", "x".repeat(250));
+    assert_eq!(
+        called("Bash", json!({"command": long})),
+        tool("Bash", &long)
+    );
 
+    let at_the_limit = "x".repeat(MAX_TOOL_BYTES);
     assert_eq!(
         called("Bash", json!({"command": at_the_limit})),
         tool("Bash", &at_the_limit)
     );
-    assert_eq!(
-        called("Bash", json!({"command": "x".repeat(MAX_TOOL_LINE + 1)})),
-        tool("Bash", &cut)
-    );
-    assert_eq!(
-        called("Bash", json!({"command": "x".repeat(100_000)})),
-        tool("Bash", &cut)
-    );
-    // The limit counts characters, not bytes.
-    assert_eq!(
-        called("Read", json!({"file_path": "ä".repeat(MAX_TOOL_LINE + 50)})),
-        tool("Read", &format!("{}…", "ä".repeat(MAX_TOOL_LINE)))
-    );
-    // A space counts like any other character, and none is left at the cut.
-    let words = "ab ".repeat(MAX_TOOL_LINE);
-    let Part::Tool { on, .. } = called("Bash", json!({"command": words})) else {
-        panic!("a tool call is a tool part");
-    };
-    assert!(on.starts_with("ab ab ab"), "{on}");
-    assert!(on.ends_with("b…") || on.ends_with("a…"), "{on}");
-    assert!(on.chars().count() <= MAX_TOOL_LINE + 1, "{on}");
-    assert!(on.chars().count() >= MAX_TOOL_LINE - 1, "{on}");
+    assert!(!tool_text_was_cut(&at_the_limit));
+
+    let cut = format!("{at_the_limit}{TOOL_CUT_MARK}");
+    for length in [MAX_TOOL_BYTES + 1, 100_000] {
+        let part = called("Bash", json!({"command": "x".repeat(length)}));
+        assert_eq!(part, tool("Bash", &cut), "{length}");
+    }
+    assert!(tool_text_was_cut(&cut));
+
+    // The limit counts bytes, and the cut never goes through a character:
+    // of characters of two, three and four bytes that do not end at the
+    // limit, the whole ones before it stay.
+    for (character, bytes) in [('\u{e4}', 2), ('\u{20ac}', 3), ('\u{1f600}', 4)] {
+        let text = format!("a{}", String::from(character).repeat(MAX_TOOL_BYTES));
+        let Part::Tool { on, .. } = called("Read", json!({"file_path": text})) else {
+            panic!("a tool call is a tool part");
+        };
+        let whole = (MAX_TOOL_BYTES - 1) / bytes;
+        let kept = format!("a{}", String::from(character).repeat(whole));
+        assert_eq!(on.len(), kept.len() + TOOL_CUT_MARK.len(), "{bytes}");
+        assert!(on.starts_with(&kept), "{bytes}");
+        assert!(on.ends_with(TOOL_CUT_MARK), "{bytes}");
+        // A cut text is told from a whole one by its length alone.
+        assert!(tool_text_was_cut(&on), "{bytes}");
+    }
 }
 
 #[test]
@@ -1129,4 +1161,23 @@ fn what_a_subagent_said_is_no_turn_of_the_session_and_does_not_end_it() {
         "message": {"role": "user", "content": "a prompt"}})
     .to_string()]);
     assert_eq!(read(&unmarked).turns.len(), 1);
+}
+
+// Fails without the `starts_inside` step of `read_end_bytes`: the rest of
+// a line at the start of the end of a long file is then counted as damage,
+// and every long session says "one entry could not be read" (finding B1).
+#[test]
+fn the_rest_of_a_line_at_the_start_of_the_end_of_a_file_is_no_damage() {
+    let whole = session(&[user(json!("a prompt")), user(json!("another one"))]);
+    // The end of the file, from the middle of its first line.
+    let end = &whole.as_bytes()[10..];
+    let (inside, _) = mimir_agents::read_end_bytes(end, true);
+    assert_eq!(inside.turns.len(), 1);
+    assert_eq!((inside.skipped, inside.damaged), (1, 0));
+    // Read as a file from its start, the same bytes are damaged.
+    let (as_whole, _) = mimir_agents::read_end_bytes(end, false);
+    assert_eq!((as_whole.skipped, as_whole.damaged), (1, 1));
+    // A file read from its start loses nothing.
+    let (all, _) = mimir_agents::read_end_bytes(whole.as_bytes(), false);
+    assert_eq!((all.turns.len(), all.damaged), (2, 0));
 }

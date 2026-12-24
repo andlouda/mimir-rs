@@ -51,8 +51,18 @@ pub enum Ending {
     ToolAnnounced,
     /// The agent called a tool, and the result is not in the file yet.
     ToolCall,
-    /// The agent closed a message without calling a tool.
+    /// The agent closed a message without calling a tool, and the entry
+    /// names the reason its message stopped for.
     Answer,
+    /// An entry of the agent without a tool call that names no reason for
+    /// stopping. In a file of an older Claude Code that is the end of a
+    /// turn; a version that writes the reason only with the last block of
+    /// a message leaves such an entry in the middle of a turn, before the
+    /// tool call of the same message. [`state`] reads it as the end of the
+    /// turn, as the Go version did. Who looks at the file again and again
+    /// takes "done" from it only once the file has stayed as it is for
+    /// one more look (audit finding A6).
+    Unclosed,
     /// The user broke the turn off. Not a rule of the Go version, see
     /// [`state`].
     BrokenOff,
@@ -110,7 +120,7 @@ pub fn state(transcript: &Transcript, ending: Ending) -> AgentState {
         Ending::ForAgent | Ending::ToolAnnounced => AgentState::Working,
         Ending::ToolCall if asks_the_user(transcript) => AgentState::Waiting,
         Ending::ToolCall => AgentState::Working,
-        Ending::Answer | Ending::BrokenOff => AgentState::Done,
+        Ending::Answer | Ending::Unclosed | Ending::BrokenOff => AgentState::Done,
     }
 }
 

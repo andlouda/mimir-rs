@@ -23,8 +23,9 @@
 //! and nothing writes.
 //!
 //! A session file is data and never an instruction. Reading one cannot fail
-//! or panic; what is shown outside of Markdown is cleaned of control
-//! characters; lengths and counts are limited.
+//! or panic; lengths and counts are limited. A name that is shown as it is
+//! comes out of here cleaned of control characters; the text of an answer
+//! and of a command comes out as it was written, and who shows it cleans it.
 //!
 //! In the order a caller uses it:
 //!
@@ -78,7 +79,7 @@ pub use process::{
 pub use registry::{agent_for_program, AgentKind};
 pub use state::{running_call, state, AgentState, Ending, RunningCall, TOOLS_THAT_ASK};
 pub use transcript::{
-    last_answer, read, read_bytes, read_with_ending, Part, Role, Transcript, Turn, MAX_LINE_BYTES,
-    MAX_OPEN_CALLS, MAX_READ_BYTES, MAX_RUNNING_NAME, MAX_TOOL_LINE, MAX_TOOL_NAME, MAX_TURNS,
-    SUBAGENT_TOOLS,
+    last_answer, read, read_bytes, read_end_bytes, read_with_ending, tool_text_was_cut, Part, Role, Transcript,
+    Turn, MAX_LINE_BYTES, MAX_OPEN_CALLS, MAX_READ_BYTES, MAX_RUNNING_NAME, MAX_TOOL_BYTES,
+    MAX_TOOL_NAME, MAX_TURNS, SUBAGENT_TOOLS, TOOL_CUT_MARK,
 };
