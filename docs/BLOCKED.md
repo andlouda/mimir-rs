@@ -52,6 +52,8 @@ Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
 
 **R24, Meldung der Sperre:** Der Tresor sagt selbst, ob er offen war und warum er sich sperrt; geraten wird nicht mehr. Kopien von Geheimnissen enden weiter bei jeder Sperre, auch bei der eines gesperrten Tresors.
 
+**R28, liegengebliebene Dateien:** Ersetzt die Zeile "aber auch nicht aufgeräumt" unter "Stabilität im Betrieb". Neben `~/.claude/settings.json` räumt Mimir nicht auf: Das Verzeichnis gehört Claude Code. Der Tresor räumt seine eigenen Reste weiter selbst auf. Scheitert nach dem Umbenennen das Sichern des Namens, steht der neue Inhalt schon da und das Schreiben meldet trotzdem einen Fehler: Wer etwas wegnimmt, darf das nicht als erledigt nehmen.
+
 ## Sechste Prüfung (Q1 bis Q15): Entscheidungen beim Bau (ab 23. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.
@@ -187,7 +189,7 @@ Befunde S1 bis S9, M11, M13 und V8 des Rats. Entschieden nach "Sicherheit und St
 
 - **Ein zweites Mimir öffnet, statt den Start zu verweigern (S1).** Verweigern wäre einfacher, nähme dem Nutzer aber genau dann das Terminal, wenn das erste hängt. Das zweite hält seine lokalen Programme in keiner tmux-Sitzung, weil die Namen (`pane-1` …) die des ersten wären und es sonst an dessen Sitzungen hinge. Lässt sich die Sperre nicht prüfen, gilt der Lauf als zweiter.
 - **Die Sperre wird frei, sobald das Fenster zu und sein Bild geschrieben ist**, nicht erst am Ende des Programms: Wer sofort neu startet, soll seine Sitzungen wiederbekommen, auch wenn der alte Lauf noch Verbindungen beendet.
-- **Ein zufälliger Name für jede Datei, die daneben geschrieben wird.** Was ein abgebrochener Lauf daneben liegen lässt, wird nie gelesen, aber auch nicht aufgeräumt (wie bisher schon bei den Einträgen).
+- **Ein zufälliger Name für jede Datei, die daneben geschrieben wird.** Was ein abgebrochener Lauf daneben liegen lässt, wird nie gelesen und seit R28 der siebten Prüfung nach einer Stunde aufgeräumt (oben).
 - **Eingabe: eine Sekunde Ruhe nach der letzten abgelehnten Taste (S2).** Nur "bis die Schlange leer ist" ließe das Ende einer Zeile durch, deren Mitte fehlt, wenn die Verbindung mitten im Tippen zurückkommt. Preis: Wer ohne Pause weitertippt, wird weiter abgelehnt; die Zeile im Pane sagt, dass man warten soll. Verworfen: eine große Schlange, die alles nachliefert, weil sie blind Getipptes Minuten später ausführt.
 - **Fristen am Ende (S3):** 6 s Panes, 5 s Hosts zugleich, 14 s im Ganzen, davor bis zu 2 s für die letzten Änderungen am Zugang der KI, danach 1 s für Threads. Das zweite Signal gilt ab dem ersten, gleich welcher Art.
 - **Pane-Nummern (S4):** Blöcke von 32, am ordentlichen Ende zurückgegeben. So bleiben die Nummern klein und lückenlos, und nur ein Absturz kostet eine Lücke.

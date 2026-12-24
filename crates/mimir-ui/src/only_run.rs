@@ -9,7 +9,7 @@
 //! its own programs in no session: a session of this machine that it made
 //! would have the name of one of the first one's.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -98,6 +98,25 @@ impl OnlyRun {
                 CHURNING_KINDS
                     .iter()
                     .filter_map(|kind| store.purge_marks(kind, MARK_AGE_MS).ok())
+                    .sum()
+            })
+            .ok()
+    }
+
+    /// Has the files removed that writes of a killed run left in these
+    /// directories of Mimir's (`mimir_core::whole_file::sweep`), on a thread
+    /// of its own, by the same run and for the same reason.
+    pub fn sweep(&self, roots: Vec<PathBuf>) -> Option<std::thread::JoinHandle<usize>> {
+        if !self.keeps_the_window() {
+            return None;
+        }
+        std::thread::Builder::new()
+            .name("mimir-sweep".to_owned())
+            .spawn(move || {
+                let age = mimir_core::whole_file::LEFTOVER_AGE;
+                roots
+                    .iter()
+                    .map(|root| mimir_core::whole_file::sweep(root, age))
                     .sum()
             })
             .ok()

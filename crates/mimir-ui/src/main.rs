@@ -152,6 +152,13 @@ fn main() -> ExitCode {
         // Nobody waits for it.
         drop(only_run.tidy(store.clone()));
     }
+    let state = paths.geometry.as_deref().and_then(Path::parent);
+    let own = [
+        paths.data.clone(),
+        state.map(Path::to_owned),
+        paths.record.clone(),
+    ];
+    drop(only_run.sweep(own.into_iter().flatten().collect()));
     let settings_file = paths.settings.clone();
     // The settings are entries. The settings file of before is taken over
     // once; while that fails, this run reads and writes the file as before
