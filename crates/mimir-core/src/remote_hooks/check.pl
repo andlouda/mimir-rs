@@ -738,7 +738,9 @@ sub vd_ {
 my %Q = map { $_ => 1 } qw(sudo doas pkexec run0 env nice ionice nohup timeout command builtin exec time xargs watch stdbuf setsid flock chroot strace ltrace unbuffer systemd-run nsenter unshare busybox noglob nocorrect chrt taskset setpriv setarch script parallel fakeroot runuser dbus-run-session xvfb-run sg su eval ssh slogin autossh mosh);
 my %E = map { $_ => 1 } qw(sh bash zsh dash ksh mksh ash fish tcsh);
 my %KW = map { $_ => 1 } (chr(123), chr(125), chr(33), qw(if then else elif do while until time coproc));
-my %GV = map { $_ => 1 } qw(-C -c --git-dir --work-tree --namespace --super-prefix --config-env);
+my %GV = map { $_ => 1 } qw(-C -c --git-dir --work-tree --namespace --super-prefix --config-env --attr-source);
+my %IT = map { $_ => 1 } qw(python python3 perl ruby node nodejs php lua);
+my $AS = qr/\A[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
 my %RD = map { $_ => 1 } qw(cat head tail bat nl wc grep egrep fgrep rg ag ls stat file diff cmp jq sha256sum sha1sum sha512sum md5sum b3sum cksum readlink realpath test [ [[ cd pushd du strings tac xxd od hexdump base64 cut uniq comm column basename dirname echo printf mkdir which type export true : pwd);
 my %RO = map { $_ => 1 } qw(less more tree sort);
 my %GR = map { $_ => 1 } qw(status diff log show blame annotate add commit ls-files ls-tree grep rev-parse cat-file check-ignore describe shortlog diff-tree diff-files diff-index count-objects);
@@ -945,7 +947,7 @@ sub nb_ {
 }
 my %QV = map { $_ => 1 } qw(timeout flock chroot sg setarch);
 sub rs_ {
-    my ($w) = @_;
+    my ($w, $it) = @_;
     my $n = @$w;
     my @R = (0) x ($n + 1);
     my @P = ($n) x ($n + 1);
@@ -957,7 +959,7 @@ sub rs_ {
         my $k = $P[$i];
         next if $k == $n;
         my $p = bn_($w->[$k]);
-        if ($p eq q{source} or $p eq q{.} or ($E{$p} and not $C[$k + 1])) {
+        if ($p eq q{source} or $p eq q{.} or ($E{$p} and not $C[$k + 1]) or ($it and $IT{$p} and not grep { not ($_ eq q{-} or /\A-[^ceEmnpr]+\z/) } @{$w}[$k + 1 .. $n - 1])) {
             $R[$i] = 1;
             next;
         }
@@ -988,11 +990,13 @@ sub lb_ {
     for my $s (map { dq_($_) } keys %f) {
         my $h = ($m and (index($s, q{<(}) >= 0 or index($s, q{<<}) >= 0));
         $s =~ s/\|\|/;/g;
+        $s =~ s/$RX/ /g;
+        $s =~ s/(\|&?)(?:\s*[(\x7b])+/$1/g;
         while ($s =~ /(\|&?)?([^;|&<>()`\x24\x7b\x7d\x21\n\r]+)/g) {
             my ($k, $t) = ($1, $2);
             my @w = split q{ }, $t;
             next unless @w;
-            return 1 if $m and ($k or $h) and rs_(\@w);
+            return 1 if $m and (($k and rs_(\@w, 1)) or ($h and rs_(\@w)));
             my @j = ps_(\@w);
             for my $r (@$B) {
                 for my $j (@j) { return 1 if nb_($r, \@w, $j); }

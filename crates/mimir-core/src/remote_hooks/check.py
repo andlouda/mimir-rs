@@ -702,7 +702,8 @@ def vd(v, h=False):
 Q = ("sudo", "doas", "pkexec", "run0", "env", "nice", "ionice", "nohup", "timeout", "command", "builtin", "exec", "time", "xargs", "watch", "stdbuf", "setsid", "flock", "chroot", "strace", "ltrace", "unbuffer", "systemd-run", "nsenter", "unshare", "busybox", "noglob", "nocorrect", "chrt", "taskset", "setpriv", "setarch", "script", "parallel", "fakeroot", "runuser", "dbus-run-session", "xvfb-run", "sg", "su", "eval", "ssh", "slogin", "autossh", "mosh")
 E = ("sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "tcsh")
 KW = ("{", "}", "\x21", "if", "then", "else", "elif", "do", "while", "until", "time", "coproc")
-GV = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env")
+GV = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source")
+IT = ("python", "python3", "perl", "ruby", "node", "nodejs", "php", "lua")
 def bn(x):
     return x.split("/")[-1]
 def fp(w):
@@ -763,7 +764,7 @@ def nb(r, w, j):
         r = r[1:]
     return all(ha(n, a) for n in r)
 QV = ("timeout", "flock", "chroot", "sg", "setarch")
-def rs(w):
+def rs(w, it=False):
     n = len(w)
     R = [False] * (n + 1)
     P = [n] * (n + 1)
@@ -776,7 +777,7 @@ def rs(w):
         if k == n:
             continue
         p = bn(w[k])
-        if p in ("source", ".") or (p in E and not C[k + 1]):
+        if p in ("source", ".") or (p in E and not C[k + 1]) or (it and p in IT and all(y == "-" or re.match(r"-[^ceEmnpr]+\Z", y) for y in w[k + 1:])):
             R[i] = True
         elif p in Q or p in E:
             v = int(p in QV)
@@ -806,11 +807,11 @@ def lb(v):
         s = dq(s)
         m = ["@pipe_to_shell"] in B
         h = m and ("<(" in s or "<<" in s)
-        for g in re.finditer(r"(\|&?)?([^;|&<>()`$\x7b\x7d\x21\n\r]+)", s.replace("||", ";")):
+        for g in re.finditer(r"(\|&?)?([^;|&<>()`$\x7b\x7d\x21\n\r]+)", re.sub(r"(\|&?)(?:\s*[(\x7b])+", r"\1", RX.sub(" ", s.replace("||", ";")))):
             w = g.group(2).split()
             if not w:
                 continue
-            if m and (g.group(1) or h) and rs(w):
+            if m and ((g.group(1) and rs(w, True)) or (h and rs(w))):
                 return True
             if any(nb(r, u, j) for u, j in ps(w) for r in B):
                 return True

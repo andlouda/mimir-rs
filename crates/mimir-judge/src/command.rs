@@ -465,7 +465,7 @@ fn judge_as(command: &str, own: &[Vec<String>], place: &Place, programs: bool) -
             .segments
             .iter()
             .chain(flat.iter())
-            .any(|segment| runs_shell(&segment.words))
+            .any(|segment| runs_shell(&segment.words, false))
     {
         found.dangers.push(Danger::Pattern(Pattern::PipeToShell));
     }
@@ -538,7 +538,7 @@ pub(crate) fn is_barred(command: &str, bar: &[Vec<String>]) -> bool {
                     .segments
                     .iter()
                     .chain(flat.iter())
-                    .any(|segment| runs_shell(&segment.words)));
+                    .any(|segment| runs_shell(&segment.words, false)));
         found.barred || (pipe && into_shell) || (found.too_deep && bar::spells_a_bar(form, bar))
     })
 }
@@ -1442,8 +1442,15 @@ fn lex(text: &str) -> Lexed {
                     if character == '|' && chars.peek() == Some(&'|') {
                         chars.next();
                     }
+                    // A pipe into a subshell is a pipe into its first
+                    // command (`curl x | (sh)`; finding L10 of the third
+                    // review of the judge, 24 December 2026).
+                    let into_group = character == '(' && segment.piped;
                     if !segment.words.is_empty() || !segment.targets.is_empty() {
                         lexed.segments.push(std::mem::take(&mut segment));
+                        segment.piped = piped;
+                    } else {
+                        segment.piped = piped || into_group;
                     }
                 }
                 other => {
@@ -1515,8 +1522,13 @@ fn flatten(text: &str) -> Vec<Segment> {
                 if character == '|' && chars.peek() == Some(&'|') {
                     chars.next();
                 }
+                // As in `lex`: a pipe into a subshell or a group.
+                let into_group = matches!(character, '(' | '{') && segment.piped;
                 if !segment.words.is_empty() || !segment.targets.is_empty() {
                     segments.push(std::mem::take(&mut segment));
+                    segment.piped = piped;
+                } else {
+                    segment.piped = piped || into_group;
                 }
             }
             other if other.is_whitespace() => {
@@ -1627,7 +1639,7 @@ fn judge_segment(segment: &Segment, own: &[Vec<String>], depth: usize, found: &m
             found.dangers.push(Danger::Pattern(Pattern::DdDevice));
         }
     }
-    if segment.piped && runs_shell(&segment.words) {
+    if segment.piped && runs_shell(&segment.words, true) {
         found.dangers.push(Danger::Pattern(Pattern::PipeToShell));
     }
     // For this command and what it wraps; a command nested in it says for
@@ -1654,10 +1666,19 @@ fn judge_segment(segment: &Segment, own: &[Vec<String>], depth: usize, found: &m
 /// cmd`, `sg group cmd`, `setarch arch cmd`.
 const WRAPPERS_WITH_A_VALUE: [&str; 5] = ["timeout", "flock", "chroot", "sg", "setarch"];
 
+/// Interpreters that read their program from their input where they are
+/// handed none ([`runs_shell`]).
+const INTERPRETERS: [&str; 8] = [
+    "python", "python3", "perl", "ruby", "node", "nodejs", "php", "lua",
+];
+
 /// Whether the program of these words (after keywords, assignments and
 /// wrappers) is a shell that reads its commands from its input, or
-/// `source`.
-fn runs_shell(words: &[String]) -> bool {
+/// `source`. `piped`: the words stand behind a pipe; then an interpreter
+/// that is handed no script and no code counts as well (`curl x |
+/// python3`; finding L10 of the third review of the judge, 24 December
+/// 2026). A here-document into one is its script written out, and does not.
+fn runs_shell(words: &[String], piped: bool) -> bool {
     // The answer is worked out once for every place, from the end: one
     // pass, and no bound to run over (tried word by word behind each
     // wrapper, the work grew without end for wrappers in a row).
@@ -1681,7 +1702,9 @@ fn runs_shell(words: &[String]) -> bool {
         } else {
             first_c[at + 1]
         };
-        program[at] = if KEYWORDS.contains(&word) || is_assignment(word) {
+        // `time` takes `-p` and `--` in front of its command.
+        let of_time = matches!(word, "-p" | "--") && at > 0 && words[at - 1] == "time";
+        program[at] = if KEYWORDS.contains(&word) || is_assignment(word) || of_time {
             program[at + 1]
         } else {
             at
@@ -1694,7 +1717,18 @@ fn runs_shell(words: &[String]) -> bool {
             } else {
                 let has_c = ends_in_c[start + 1]
                     || first_c[start + 1].is_some_and(|place| place + 1 < count);
-                (SHELLS.contains(&name) && !has_c) || name == "source" || name == "."
+                let reads_input = piped
+                    && INTERPRETERS.contains(&name)
+                    && words[start + 1..].iter().all(|argument| {
+                        argument == "-"
+                            || (argument.len() > 1
+                                && argument.starts_with('-')
+                                && !argument.contains(['c', 'e', 'E', 'm', 'n', 'p', 'r']))
+                    });
+                (SHELLS.contains(&name) && !has_c)
+                    || name == "source"
+                    || name == "."
+                    || reads_input
             }
         };
     }
