@@ -107,9 +107,9 @@ impl<L: EventListener> Handler for Guard<'_, L> {
                 .zerowidth()
                 .map_or(0, <[char]>::len)
         };
-        let full = marks(self.term) >= MAX_MARKS;
+        let full = marks(&*self.term) >= MAX_MARKS;
         Handler::input(&mut *self.term, character);
-        if full && marks(self.term) > MAX_MARKS {
+        if full && marks(&*self.term) > MAX_MARKS {
             let cell = &mut self.term.grid_mut()[line][column];
             let kept: Vec<char> = cell
                 .zerowidth()
