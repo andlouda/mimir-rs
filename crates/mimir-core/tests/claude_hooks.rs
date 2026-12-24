@@ -1046,7 +1046,13 @@ fn taking_checking_out_without_the_backup_changes_only_its_members() {
     .unwrap();
     let left = parsed(&fs::read(&file).unwrap());
     assert_eq!(left["model"], "opus");
-    assert_eq!(left["permissions"], json!({"deny": ["Read(./.env)"]}));
+    // Changed on 25 December 2026 (finding M1 of the audit of the hooks on
+    // hosts): without the file from before Mimir nobody can say which of
+    // the rules that equal Mimir's were the user's, so none is taken. Until
+    // then this held that only the user's `Read(./.env)` is left, and a
+    // user whose own rule equalled one of Mimir's lost it here.
+    assert_eq!(left["permissions"]["deny"][0], "Read(./.env)");
+    assert!(mimir_core::guard::has_deny_rules(&left["permissions"]));
     assert_eq!(left["hooks"]["Stop"][0]["hooks"][0]["command"], "say done");
     assert!(left["hooks"].get("PreToolUse").is_none());
 }

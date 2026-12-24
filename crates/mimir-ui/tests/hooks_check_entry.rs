@@ -19,6 +19,7 @@ fn checking(state: CheckState, entry: HostCheckEntry) -> HostChecking {
         agents: HostAgents::Autonomous,
         mode: HookMode::OnlyBar,
         entry,
+        standing: Default::default(),
     }
 }
 
@@ -39,6 +40,8 @@ fn plan(mode: Option<HookMode>, bar_rules: Option<u32>) -> HostHooksPlan {
         permissions_after: None,
         recording: None,
         recording_impossible: false,
+        kept_rules: None,
+        inventory: None,
     }
 }
 

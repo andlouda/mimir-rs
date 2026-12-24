@@ -932,6 +932,8 @@ fn vm_plan(change: HostHooksChange) -> HostHooksPlan {
         permissions_after: None,
         recording: None,
         recording_impossible: false,
+        kept_rules: None,
+        inventory: None,
     }
 }
 
@@ -1981,6 +1983,7 @@ fn a_timeout_without_its_kill_option_on_the_host_is_named_on_the_page() {
         agents: mimir_proto::ssh::HostAgents::Autonomous,
         mode: Default::default(),
         entry: Default::default(),
+        standing: Default::default(),
     };
     let (mark, said) = hooks_page::host_checking_text(&checking);
     assert_ne!(mark, ON_MARK);

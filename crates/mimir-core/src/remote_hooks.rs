@@ -1012,6 +1012,18 @@ fn member_of(object: Option<&Map<String, Value>>, key: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Whether these bytes are a settings file with a checking entry of
+/// Mimir's: its rules for permissions may be in it then.
+fn checks_already(file: &[u8]) -> bool {
+    match serde_json::from_slice::<Value>(file) {
+        Ok(Value::Object(object)) => {
+            let hooks = hooks_of(Some(&object));
+            remove_checking(&hooks) != hooks
+        }
+        _ => false,
+    }
+}
+
 /// The hooks as JSON to be shown, `None` for none.
 fn shown(hooks: &Value) -> Option<String> {
     (!hooks.is_null()).then(|| serde_json::to_string_pretty(hooks).unwrap_or_default())
@@ -1201,24 +1213,52 @@ pub fn plan_recorded(
     // Whether Mimir's checking entry is there now: only then do its rules
     // for permissions go.
     let checked_before = remove_checking(&before_hooks) != before_hooks;
-    let without_rules = |permissions: &Value| {
-        if checked_before {
-            crate::guard::remove_deny_rules(permissions)
-        } else {
-            permissions.clone()
+    let bytes = settings.file.bytes();
+    // Whose the rules are that equal Mimir's (finding M1 of the audit of
+    // 25 December 2026): the backup is the file from before Mimir, and a
+    // rule that stands in it was the user's. Only a backup nobody else can
+    // have written is believed. Without one, there was no file before only
+    // where the file is still the one Mimir makes for its entries alone.
+    // Mimir's rules come only with its checking entry, so every backup
+    // without one is from before them, also one that has Mimir's reporting
+    // entries (a write over a file Mimir made leaves that file as the
+    // backup). One with a checking entry says nothing of the user's rules.
+    let rules_before = match &settings.backup {
+        HostFile::Regular(backup) if !checks_already(backup) => {
+            crate::guard::RulesBefore::File(backup)
+        }
+        HostFile::Regular(_) | HostFile::Missing
+            if bytes.is_some_and(|bytes| {
+                claude_hooks::fresh_with(&before_hooks, &before_permissions).as_deref()
+                    == Some(bytes)
+            }) =>
+        {
+            crate::guard::RulesBefore::NoFile
+        }
+        _ => crate::guard::RulesBefore::NotKnown,
+    };
+    let rules_out = if checked_before {
+        crate::guard::remove_own_deny_rules(&before_permissions, rules_before)
+    } else {
+        crate::guard::RulesWithout {
+            permissions: before_permissions.clone(),
+            kept: Vec::new(),
+            why: None,
         }
     };
-    let bytes = settings.file.bytes();
+    // Whether this plan takes Mimir's rules out: only then does it say
+    // which of them stay.
+    let takes_rules = match (change, checking) {
+        (HostHooksChange::Remove, _) | (HostHooksChange::SetUp, Checking::Off) => checked_before,
+        _ => false,
+    };
     let (after_hooks, after_permissions, after, file_after) = match change {
         HostHooksChange::SetUp => {
             let sender = sender.ok_or(PlanError::NoSender)?;
             let reporting =
                 add_recommended(&before_hooks, sender).map_err(|_| PlanError::NotEditable)?;
             let (new, permissions) = match checking {
-                Checking::Off => (
-                    remove_checking(&reporting),
-                    without_rules(&before_permissions),
-                ),
+                Checking::Off => (remove_checking(&reporting), rules_out.permissions.clone()),
                 Checking::With(checker, agents) | Checking::OnlyBar(checker, agents, _) => (
                     {
                         let bar = match checking {
@@ -1262,7 +1302,7 @@ pub fn plan_recorded(
         }
         HostHooksChange::Remove => {
             let new = remove_recording(&remove_checking(&remove_recommended(&before_hooks)));
-            let permissions = without_rules(&before_permissions);
+            let permissions = rules_out.permissions.clone();
             let changed = new != before_hooks || permissions != before_permissions;
             match (bytes, &judged.object) {
                 (Some(bytes), Some(object)) if changed => {
@@ -1365,6 +1405,21 @@ pub fn plan_recorded(
             },
             recording_impossible: change == HostHooksChange::SetUp
                 && recording == Recording::NoReader,
+            kept_rules: rules_out
+                .why
+                .filter(|_| takes_rules)
+                .map(|why| mimir_proto::KeptRules {
+                    rules: rules_out.kept.iter().map(|rule| (*rule).to_owned()).collect(),
+                    why: match why {
+                        crate::guard::RulesKeptWhy::YoursBefore => {
+                            mimir_proto::KeptRulesWhy::YoursBefore
+                        }
+                        crate::guard::RulesKeptWhy::NotKnown => mimir_proto::KeptRulesWhy::NotKnown,
+                    },
+                }),
+            // Filled in by the core for a removal, from the host as it
+            // stands ([`inventory`]).
+            inventory: None,
         },
         before: match bytes {
             Some(bytes) => Seen::bytes_of(bytes.to_vec()),
@@ -2689,20 +2744,55 @@ mod tests {
         let middle = carried(&at, &set_up);
         let removal = plan("p", "t", HostHooksChange::Remove, &middle, None).unwrap();
         assert_eq!(carried(&middle, &removal).file, at.file);
-        // A setup that stops checking takes the checking hook and the rules
-        // out, and keeps reporting.
+        // A setup that stops checking takes the checking hook and Mimir's
+        // rules out, keeps reporting, and leaves the rule the user had
+        // before Mimir: the backup beside the file, as the host keeps it,
+        // says which that is.
+        //
+        // Changed on 25 December 2026 (finding M1 of the audit of the hooks
+        // on hosts): this test built a host without the backup and held
+        // that `permissions` is gone afterwards, the user's own rule with
+        // it. With `rules_out.permissions` replaced by
+        // `guard::remove_deny_rules(&before_permissions)` in
+        // `plan_recorded` it fails again.
         let checking = checked_plan(HostHooksChange::SetUp, &at);
-        let checked = settings(
-            HostFile::Regular(checking.after.unwrap()),
-            HostFile::Missing,
-        );
+        let checked = carried(&at, &checking);
+        assert_eq!(checked.backup, at.file);
         let off = plan("p", "t", HostHooksChange::SetUp, &checked, Some(&perl())).unwrap();
         let written: Value = serde_json::from_slice(off.after.as_deref().unwrap()).unwrap();
         assert!(!is_checking_on(&written["hooks"], None));
         assert!(entries(&written["hooks"], Some(&perl()))
             .iter()
             .all(|entry| entry.on));
-        assert!(written.get("permissions").is_none(), "{written}");
+        assert_eq!(
+            written["permissions"],
+            json!({"deny": ["Read(~/.ssh/**)"]}),
+            "{written}"
+        );
+        assert_eq!(
+            off.plan.kept_rules,
+            Some(mimir_proto::KeptRules {
+                rules: vec!["Read(~/.ssh/**)".to_owned()],
+                why: mimir_proto::KeptRulesWhy::YoursBefore,
+            })
+        );
+        // A removal gives the file back byte for byte, the user's rule in
+        // it: Mimir was the only writer since.
+        let removal = plan("p", "t", HostHooksChange::Remove, &checked, None).unwrap();
+        assert_eq!(removal.plan.file_after, HostFileAfter::Restored);
+        assert_eq!(carried(&checked, &removal).file, at.file);
+        // Without the file from before Mimir nobody can say whose the rules
+        // are: none is taken, and the plan says so.
+        let unknown = settings(checked.file.clone(), HostFile::Missing);
+        let removal = plan("p", "t", HostHooksChange::Remove, &unknown, None).unwrap();
+        let written: Value = serde_json::from_slice(removal.after.as_deref().unwrap()).unwrap();
+        assert!(written.get("hooks").is_none(), "{written}");
+        assert!(crate::guard::has_deny_rules(&written["permissions"]));
+        let kept = removal.plan.kept_rules.expect("the rules that stay");
+        assert_eq!(kept.rules.len(), crate::guard::DENY_RULES.len());
+        assert_eq!(kept.why, mimir_proto::KeptRulesWhy::NotKnown);
+        // A setup that checks takes no rule out and names none.
+        assert_eq!(checking.plan.kept_rules, None);
         // Checking without a checker: no plan.
         assert_eq!(
             plan_checked(

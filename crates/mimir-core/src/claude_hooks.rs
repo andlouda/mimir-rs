@@ -1354,9 +1354,35 @@ pub fn save_checking(
     } else {
         let without = remove_checking(&hooks, command);
         // The rules for permissions go only with Mimir's checking hook, so
-        // that rules the user wrote before stay where Mimir never checked.
+        // that rules the user wrote before stay where Mimir never checked;
+        // and of the rules that equal Mimir's, one that stood in the file
+        // before Mimir (the backup beside it) stays as well, and where
+        // nobody can say whose they are every one does (finding M1 of the
+        // audit of 25 December 2026; `crate::guard::remove_own_deny_rules`).
         let permissions = if without != hooks {
-            crate::guard::remove_deny_rules(&permissions)
+            let backup = fs::read(backup_path(path));
+            let made_here =
+                || current.as_deref() == fresh_with(&hooks, &permissions).as_deref();
+            // Mimir's rules come only with its checking entry: a backup
+            // without one is from before them.
+            let checks = |file: &[u8]| match serde_json::from_slice::<Value>(file) {
+                Ok(Value::Object(old)) => {
+                    let old = old.get(HOOKS).cloned().unwrap_or(Value::Null);
+                    remove_checking(&old, command) != old
+                }
+                _ => false,
+            };
+            let before = match &backup {
+                Ok(backup) if !checks(backup) => crate::guard::RulesBefore::File(backup),
+                Ok(_) if made_here() => crate::guard::RulesBefore::NoFile,
+                Err(failure)
+                    if failure.kind() == std::io::ErrorKind::NotFound && made_here() =>
+                {
+                    crate::guard::RulesBefore::NoFile
+                }
+                _ => crate::guard::RulesBefore::NotKnown,
+            };
+            crate::guard::remove_own_deny_rules(&permissions, before).permissions
         } else {
             permissions.clone()
         };
