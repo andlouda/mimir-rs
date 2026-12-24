@@ -428,10 +428,35 @@ pub fn is_directory(directory: &str) -> bool {
         && !directory.chars().any(char::is_control)
 }
 
+/// The questions that are a denial where nobody is there to answer
+/// ([`verdict_only_bar`]), the strongest first. The scripts of the checking
+/// hook on a host return what they found in this order as well (`RK`).
+const REACHES: [command::Pattern; 3] = [
+    command::Pattern::HiddenGlob,
+    command::Pattern::OwnDirectory,
+    command::Pattern::HookFiles,
+];
+
+/// The question a call is asked, of all that were found for it: one of
+/// [`REACHES`] before any other, whichever field or reading it came from.
+/// Otherwise "not read to its end" in one field stood in front of "can
+/// reach SSH files" in another, and on a host that decides only its bar
+/// list and has nobody to answer the first is no decision (finding K4 of
+/// the review of the second pass, 24 December 2026).
+fn foremost(asked: &[command::Pattern]) -> Option<command::Pattern> {
+    REACHES
+        .into_iter()
+        .find(|pattern| asked.contains(pattern))
+        .or_else(|| asked.first().copied())
+}
+
 /// The stricter of two readings of where a tool reaches.
 fn stricter(one: Reached, other: Reached) -> Reached {
     match (one, other) {
         (Reached::Refused, _) | (_, Reached::Refused) => Reached::Refused,
+        (Reached::Asks(first), Reached::Asks(second)) => {
+            Reached::Asks(foremost(&[first, second]).unwrap_or(first))
+        }
         (Reached::Asks(pattern), _) | (_, Reached::Asks(pattern)) => Reached::Asks(pattern),
         _ => Reached::Nothing,
     }
@@ -559,19 +584,20 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
     }
     // What can stand for one without naming it is asked about, as in a
     // command.
-    if let Some(pattern) = values().find_map(command::path_question) {
-        return Verdict::ask(pattern.word());
-    }
+    let mut asked: Vec<command::Pattern> = values().filter_map(command::path_question).collect();
     if let Reached::Asks(pattern) = reached {
-        return Verdict::ask(pattern.word());
+        asked.push(pattern);
     }
     // A tool that writes, onto a file the hook itself stands in.
     if matches!(call.tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
         && values().any(|value| command::names_hook_file_of(value, hook.as_deref()))
     {
-        return Verdict::ask(command::Pattern::HookFiles.word());
+        asked.push(command::Pattern::HookFiles);
     }
-    Verdict::NONE
+    match foremost(&asked) {
+        Some(pattern) => Verdict::ask(pattern.word()),
+        None => Verdict::NONE,
+    }
 }
 
 /// The verdict on a call on a host whose hook decides nothing but its bar
@@ -621,8 +647,9 @@ pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> V
                 .iter()
                 .map(command::Danger::word)
                 .collect();
-            if let Some(rule) = ["hidden_glob", "own_directory", "hook_files"]
+            if let Some(rule) = REACHES
                 .into_iter()
+                .map(command::Pattern::word)
                 .find(|rule| words.contains(rule))
             {
                 return may_reach(rule);

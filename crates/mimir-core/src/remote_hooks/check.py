@@ -628,6 +628,7 @@ def eg(s):
     return s
 def fm(v):
     return {z for u in (v, jn(v)) for y in (u, dc(u), nv(u), nv(dc(u))) for z in (y, eg(y))}
+RK = ("deny", "hidden_glob", "own_directory", "hook_files", "undecided")
 def vd(v, h=False):
     if len(v) > 16384:
         return "undecided"
@@ -635,38 +636,43 @@ def vd(v, h=False):
     del HV[:]
     F = fm(v)
     F |= {th(y) for y in F}
-    g = "undecided" if GL else None
+    G = set()
     for s in F:
         if h and hf(s):
-            g = g or "hook_files"
+            G.add("hook_files")
         s = dq(s)
         w = W(s)
         if re.search("(?i)identityfile|certificatefile", s) or si(w):
             return "deny"
         if rl(w):
-            g = g or "own_directory"
+            G.add("own_directory")
         if g4(s):
-            g = g or "undecided"
+            G.add("undecided")
         if h:
             k = dr(s)
             if k == "deny":
                 return k
-            g = g or k
+            G.add(k)
         for x in w:
             b = br(x)
             if b is None:
-                g = g or "undecided"
+                G.add("undecided")
                 continue
             if any(map(gd, b)):
-                g = g or "undecided"
+                G.add("undecided")
             n = max(map(wd, b))
             if n == 2 or any(wd("/".join(cc(z))) == 2 for z in b):
                 return "deny"
             if n == 1:
-                g = "hidden_glob"
+                G.add("hidden_glob")
             if any(ow(z.split("/")) or ow(cc(z)) for z in b):
-                g = g or "own_directory"
-    return g or ("undecided" if HV else None)
+                G.add("own_directory")
+    if GL or HV:
+        G.add("undecided")
+    for k in RK:
+        if k in G:
+            return k
+    return None
 Q = ("sudo", "doas", "pkexec", "run0", "env", "nice", "ionice", "nohup", "timeout", "command", "builtin", "exec", "time", "xargs", "watch", "stdbuf", "setsid", "flock", "chroot", "strace", "ltrace", "unbuffer", "systemd-run", "nsenter", "unshare", "busybox", "noglob", "nocorrect", "chrt", "taskset", "setpriv", "setarch", "script", "parallel", "fakeroot", "runuser", "dbus-run-session", "xvfb-run", "sg", "su", "eval", "ssh", "slogin", "autossh", "mosh")
 E = ("sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "tcsh")
 KW = ("{", "}", "\x21", "if", "then", "else", "elif", "do", "while", "until", "time", "coproc")
@@ -784,7 +790,7 @@ def off(t):
     r = [vd(v, t == "Bash") for v in c.values()] + [fr(t), "hook_files" if t in ("Edit", "Write", "MultiEdit", "NotebookEdit") and any(hw(v) == 2 for v in list(c.values()) + list(cw.values())) else None]
     if B is not None and t == "Bash" and lb(c.get("command", "")):
         return "deny" if "deny" in r else "bar"
-    for k in ("deny", "hidden_glob", "own_directory", "hook_files", "undecided"):
+    for k in RK:
         if k in r:
             return k
     return "variables" if t == "Bash" and re.search("[$`]", c.get("command", "")) else None

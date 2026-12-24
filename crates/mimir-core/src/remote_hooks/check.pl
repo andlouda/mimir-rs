@@ -638,6 +638,7 @@ sub eo_ {
 }
 my $GL = 0;
 my $HV = 0;
+my @RK = qw(deny hidden_glob own_directory hook_files undecided);
 sub eg_ { my ($s) = @_; for (1 .. 8) { return $s unless $s =~ s/([?*+\@\x21])\(([^()]*)\)/eo_($1, $2)/ge; } $GL = 1 if $s =~ /[?*+\@\x21]\([^()]*\)/; return $s; }
 sub fm_ {
     my ($v) = @_;
@@ -677,37 +678,38 @@ sub vd_ {
         my $z = th_($y);
         push @f, $z if $z ne $y;
     }
-    my $g = $GL ? q{undecided} : q{};
+    my %g;
     for my $s (@f) {
-        $g ||= q{hook_files} if $h and hf_($s, 0);
+        $g{hook_files} = 1 if $h and hf_($s, 0);
         my $q = dq_($s);
         return q{deny} if $q =~ /identityfile|certificatefile/i;
         my @w = ws_($q);
         return q{deny} if si_(@w);
-        $g ||= q{own_directory} if rl_(@w);
-        $g ||= q{undecided} if g4_($q);
+        $g{own_directory} = 1 if rl_(@w);
+        $g{undecided} = 1 if g4_($q);
         if ($h) {
             my $k = dr_($q);
             return $k if ($k // q{}) eq q{deny};
-            $g ||= $k;
+            $g{$k} = 1 if defined $k and length $k;
         }
         for my $w (@w) {
             my $e = br_($w);
             unless ($e) {
-                $g ||= q{undecided};
+                $g{undecided} = 1;
                 next;
             }
             for my $x (@$e) {
-                $g ||= q{undecided} if gd_($x);
+                $g{undecided} = 1 if gd_($x);
                 my $n = wd_($x);
                 return q{deny} if $n == 2 or wd_(join(q{/}, cc_($x))) == 2;
-                $g = q{hidden_glob} if $n;
-                $g ||= q{own_directory} if ow_([split m{/}, $x, -1]) or ow_([cc_($x)]);
+                $g{hidden_glob} = 1 if $n;
+                $g{own_directory} = 1 if ow_([split m{/}, $x, -1]) or ow_([cc_($x)]);
             }
         }
     }
-    $g ||= q{undecided} if $HV;
-    return $g;
+    $g{undecided} = 1 if $GL or $HV;
+    for my $k (@RK) { return $k if $g{$k}; }
+    return q{};
 }
 my %Q = map { $_ => 1 } qw(sudo doas pkexec run0 env nice ionice nohup timeout command builtin exec time xargs watch stdbuf setsid flock chroot strace ltrace unbuffer systemd-run nsenter unshare busybox noglob nocorrect chrt taskset setpriv setarch script parallel fakeroot runuser dbus-run-session xvfb-run sg su eval ssh slogin autossh mosh);
 my %E = map { $_ => 1 } qw(sh bash zsh dash ksh mksh ash fish tcsh);
@@ -962,7 +964,7 @@ sub off_ {
     $r{fr_($n) // q{}} = 1;
     $r{hook_files} = 1 if $n =~ /\A(?:Edit|Write|MultiEdit|NotebookEdit)\z/ and grep { hw_($_) == 2 } (values %$c, values %$ch);
     return $r{deny} ? q{deny} : q{bar} if $B and $n eq q{Bash} and lb_($c->{command} // q{});
-    for my $k (qw(deny hidden_glob own_directory hook_files undecided)) { return $k if $r{$k}; }
+    for my $k (@RK) { return $k if $r{$k}; }
     return q{variables} if $n eq q{Bash} and ($c->{command} // q{}) =~ /[\$`]/;
     return undef;
 }
