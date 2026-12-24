@@ -1853,14 +1853,20 @@ pub enum ServerMessage {
     /// The answer to `Tool::ListAgentSessions`: the earlier sessions of
     /// Claude Code, the one changed last first. `connected` is false if
     /// the host could not be asked, `readable` if it lets no files be
-    /// read; with either the list is empty and says nothing. `more`: how
-    /// many older ones there are beyond the list.
+    /// read; with either the list is empty and says nothing.
     AgentSessions {
         id: u64,
         connected: bool,
         readable: bool,
         sessions: Vec<AgentSessionInfo>,
-        more: u32,
+        /// There are sessions beyond the ones listed: older ones, or ones
+        /// kept from clients. Never how many, and never which.
+        more: bool,
+        /// Nothing is listed because Mimir cannot tell right now which
+        /// sessions ran in isolated panes: the vault is locked or not
+        /// there. Left out of the message when it is false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        marks_unknown: bool,
     },
     /// The answer to `Tool::ResumeAgentSession`: the pane of the session.
     /// `typed` says that the command that resumes it stands in the input

@@ -132,6 +132,8 @@ fn listed() -> PastSession {
         directory: Some("/home/u/proj".to_owned()),
         last_prompt: Some(Said::new("fix the failing test".to_owned())),
         pane: Some(PaneId(3)),
+        resume_line: None,
+        ran_isolated: false,
     }
 }
 
@@ -146,6 +148,7 @@ fn the_answer_on_the_wire() {
             readable: true,
             sessions: vec![listed()],
             more: 12,
+            marks_unknown: false,
         },
         &format!(
             r#"{{"type":"agent_sessions","connected":true,"readable":true,"sessions":[{{"project":"{PROJECT}","session":"{SESSION}","modified_ms":1800000000000,"size":4096,"directory":"/home/u/proj","last_prompt":"fix the failing test","pane":3}}],"more":12}}"#
@@ -180,6 +183,7 @@ fn printing_the_answer_shows_nothing_that_was_typed() {
             readable: true,
             sessions: vec![listed()],
             more: 0,
+            marks_unknown: false,
         }
     );
     assert!(!printed.contains("fix the failing test"), "{printed}");
@@ -265,10 +269,11 @@ fn a_client_is_told_what_the_listing_says_and_nothing_out_of_the_file() {
                     pane: None,
                 },
             ],
-            more: 2,
+            more: true,
+            marks_unknown: false,
         },
         &format!(
-            r#"{{"type":"agent_sessions","id":5,"connected":true,"readable":true,"sessions":[{{"project":"{PROJECT}","session":"{SESSION}","modified_ms":1800000000000,"pane":3}},{{"project":"{PROJECT}","session":"1c8e2d0f","modified_ms":1700000000000}}],"more":2}}"#
+            r#"{{"type":"agent_sessions","id":5,"connected":true,"readable":true,"sessions":[{{"project":"{PROJECT}","session":"{SESSION}","modified_ms":1800000000000,"pane":3}},{{"project":"{PROJECT}","session":"1c8e2d0f","modified_ms":1700000000000}}],"more":true}}"#
         ),
     );
     for field in [
@@ -309,4 +314,52 @@ fn the_page_of_sessions_is_one_a_client_may_bring_out() {
         },
         r#"{"type":"show_page","page":"sessions"}"#,
     );
+}
+
+// Fails if `Request::LiftIsolatedMark` in `src/lib.rs` changes a name or a
+// field, or if `PastSession::ran_isolated` in `src/past.rs` or
+// `Response::AgentSessions::marks_unknown` is written when it is false or
+// gets another name.
+#[test]
+fn the_mark_of_a_session_that_ran_isolated_on_the_wire() {
+    pinned(
+        &Request::LiftIsolatedMark {
+            profile: None,
+            project: PROJECT.to_owned(),
+            session: SESSION.to_owned(),
+        },
+        &format!(r#"{{"type":"lift_isolated_mark","project":"{PROJECT}","session":"{SESSION}"}}"#),
+    );
+    let lifting = Request::LiftIsolatedMark {
+        profile: Some(PROFILE.to_owned()),
+        project: PROJECT.to_owned(),
+        session: SESSION.to_owned(),
+    };
+    assert_eq!(lifting.pane(), None);
+    pinned(
+        &PastSession {
+            directory: None,
+            last_prompt: None,
+            pane: None,
+            ran_isolated: true,
+            ..listed()
+        },
+        &format!(
+            r#"{{"project":"{PROJECT}","session":"{SESSION}","modified_ms":1800000000000,"size":4096,"ran_isolated":true}}"#
+        ),
+    );
+    pinned(
+        &Response::AgentSessions {
+            connected: true,
+            readable: true,
+            sessions: Vec::new(),
+            more: 0,
+            marks_unknown: true,
+        },
+        r#"{"type":"agent_sessions","connected":true,"readable":true,"sessions":[],"more":0,"marks_unknown":true}"#,
+    );
+    // A client is told nothing of the mark: its form has no field for it.
+    refused::<AgentSessionInfo>(&format!(
+        r#"{{"project":"{PROJECT}","session":"{SESSION}","modified_ms":1,"ran_isolated":true}}"#
+    ));
 }

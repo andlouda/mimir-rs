@@ -128,6 +128,7 @@ impl Request {
             | Request::ListSessionsOnHost { .. }
             | Request::DescribeSessionsOnHost { .. }
             | Request::AgentSessions { .. }
+            | Request::LiftIsolatedMark { .. }
             | Request::HostConnected { .. }
             | Request::EndHostSession { .. }
             | Request::Host {}
@@ -1777,8 +1778,9 @@ pub enum Request {
         profile: Option<String>,
     },
     /// Types the command that resumes an earlier session of Claude Code
-    /// into the pane, without Enter: `cd '<directory>' && claude --resume
-    /// <session>`. The core reads the session file on the host of
+    /// into the pane and sends it with Enter (since 24 December 2026, the
+    /// owner's word: resuming takes up the state that was left): `cd
+    /// '<directory>' && claude --resume <session>`, and no other word. The core reads the session file on the host of
     /// the pane itself to find the directory, and builds the line itself;
     /// the asker names the session and nothing else. Nothing is typed, and
     /// the answer is an error, unless the shell of the pane waits at its
@@ -1786,7 +1788,23 @@ pub enum Request {
     /// does not wait yet or the host cannot tell (asking again later may
     /// succeed), `ErrorCode::Invalid` where the session is not there, names
     /// no directory Mimir takes, or its directory is gone. The answer to a
-    /// line that was typed is `Response::Done`.
+    /// line that was typed and sent is `Response::Done`.
+    /// The user's word in the window that an earlier session which ran in
+    /// an isolated pane may be told to clients again and resumed by them:
+    /// the mark the core keeps for it is lifted (`docs/SPEC.md`, "Vermerk:
+    /// lief isoliert"). The entry of the log comes first; without it
+    /// nothing is lifted. Refused for a client (`Core::send_for_client`):
+    /// no tool of the control interface leads here. A session that has no
+    /// mark is done already. The answer is `Response::Done`.
+    LiftIsolatedMark {
+        /// The id of the profile; left out for this machine.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+        /// [`PastSession::project`].
+        project: String,
+        /// [`PastSession::session`].
+        session: String,
+    },
     TypeResume {
         pane: PaneId,
         /// The name of the directory of the session below
@@ -2529,6 +2547,14 @@ pub enum Response {
         /// How many older sessions there are beyond the ones listed, as
         /// far as the listing of the host went.
         more: u32,
+        /// Whether a session ran isolated could not be told for this
+        /// answer: the key that recognises the sessions of isolated panes
+        /// lies in the vault, and the vault is locked or not there. No
+        /// `ran_isolated` is set then, which says nothing; for a client
+        /// every session whose state cannot be decided is left out. Left
+        /// out of the message when it is false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        marks_unknown: bool,
     },
     /// What an import of the known hosts of the Go version did, counted by
     /// lines of its file. Host names are as the file has them (`host` or

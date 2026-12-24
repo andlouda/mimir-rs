@@ -75,4 +75,19 @@ pub struct PastSession {
     /// when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<PaneId>,
+    /// The line that resumes the session, exactly as the core will type it
+    /// and send it (`cd '<directory>' && claude --resume <id>`), for the
+    /// user to read before choosing: built by the core from `directory`
+    /// and `session` and nothing else. `None` where `directory` is. Only
+    /// in an answer to the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_line: Option<Said>,
+    /// The session ran in a pane the user had isolated, as the core
+    /// recognises it by the record of that pane (`docs/SPEC.md`, "Vermerk:
+    /// lief isoliert"): no client of the control interface is told of it
+    /// or resumes it until the user lifts the mark
+    /// ([`crate::Request::LiftIsolatedMark`]). Only in an answer to the
+    /// window; left out of the message when it is false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ran_isolated: bool,
 }
