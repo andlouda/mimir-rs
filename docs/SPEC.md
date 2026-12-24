@@ -326,6 +326,15 @@ Fünfte Prüfung, Befund P10 (23. Dezember 2026). Ein neuer Prozess erbt jede of
 
 Keiner liest den Index, zeigt oder filtert eine Datei, signiert oder führt zusammen; `filter.*`, `diff.*`, `gpg.*` und `merge.*` kommen nicht vor.
 
+### Start ohne Anzeige
+
+(Befund P2 der Prüfung vom 25. Dezember 2026.) Mimir ist ein Fenster. Ein Lauf, der keines zeigen kann, startet nicht:
+
+- Nennt die Umgebung keine Anzeige (weder `WAYLAND_DISPLAY` noch `DISPLAY` gesetzt und nicht leer), endet `mimir` sofort mit einem Satz in der Sprache des Nutzers und Status 1. Das wird entschieden, bevor die Sperre des "ersten" Mimir genommen, ein Socket gebunden, eine Datei gelesen oder eine Sitzung übernommen wird. Vorher startete GPUI in diesem Fall ohne Fenster und blieb; das Mimir, das der Nutzer danach aus dem Menü startete, war dann "das zweite" und behielt nichts.
+- `GPUI_HEADLESS` gilt für Mimir nicht: Die Variable wird vor dem Start von GPUI aus Mimirs eigener Umgebung genommen (die Programme in den Panes behalten sie). Mimir läuft nie ohne Fenster, auch nicht im Testmodus; die Tests der Oberfläche brauchen dafür GPUIs Testumgebung, die Gesamttests einen eigenen Anzeige-Server.
+- Nennt `WAYLAND_DISPLAY` einen Socket, den es nicht gibt (GPUI endete daran mit einem Absturz): Ist `DISPLAY` gesetzt, läuft das Fenster unter X11, und eine Meldung sagt es; sonst endet der Start wie ohne Anzeige, mit dem Pfad im Satz.
+- Öffnet das Fenster aus einem anderen Grund nicht (`cli.no_window`), endet das Programm mit Status 1 statt 0.
+
 ### Stabilität im Betrieb
 
 Festgelegt am 23. Dezember 2026 nach den Befunden S1 bis S9, M11, M13 und V8 des Rats; Entscheidungen in `docs/BLOCKED.md`, "Stabilität im Betrieb: Entscheidungen beim Bau".

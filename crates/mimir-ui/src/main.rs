@@ -38,6 +38,7 @@ use mimir_ui::places::{listen_for_hooks, listen_for_logins, KeptIn, Paths, Runni
 use mimir_ui::session_list::{self, Hosts, KeepAt, TakeOver};
 use mimir_ui::settings_entries::{self, SettingsEntries};
 use mimir_ui::settings_page::SettingsInfo;
+use mimir_ui::start_checks::{self, Screen as Display};
 use mimir_ui::started_with::{self, StartEnvironment, StartedWith, VaultShut};
 use mimir_ui::startup::{
     self, choose_render_path, parse_arguments, tmux_socket, Command, Graphics, Persistence,
@@ -137,8 +138,29 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    // A run that cannot show a window does not start (`docs/SPEC.md`,
+    // "Start ohne Anzeige"): GPUI would start without one and stay, with
+    // the lock of the first Mimir, its sockets and its sessions in hand.
+    // Decided here, before any of them is taken.
+    let screen = start_checks::screen(variable, |path| path.exists());
+    match &screen {
+        Display::None => {
+            eprintln!("mimir: {}", t!("cli.no_display"));
+            return ExitCode::FAILURE;
+        }
+        Display::WaylandGone(socket) => {
+            let socket = socket.display().to_string();
+            eprintln!("mimir: {}", t!("cli.no_wayland_socket", socket = socket));
+            return ExitCode::FAILURE;
+        }
+        Display::Wayland | Display::X11 | Display::X11Instead(_) => {}
+    }
     // What the user has to be told once the window is there.
     let mut notices: Vec<String> = Vec::new();
+    if let Display::X11Instead(socket) = &screen {
+        let socket = socket.display().to_string();
+        notices.push(t!("notice.x11_instead", socket = socket).into_owned());
+    }
     if !hardened.is_whole() {
         notices.push(t!("notice.not_hardened").into_owned());
     }
@@ -147,9 +169,14 @@ fn main() -> ExitCode {
     // `LD_LIBRARY_PATH`, and its own window loads no implicit Vulkan layer
     // and none the environment asks for. Here, because no other thread
     // runs yet and nothing has been started.
-    let start_plan = started_with::plan(|name| {
-        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
-    });
+    let as_it_is =
+        |name: &str| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
+    let mut start_plan = started_with::plan(as_it_is);
+    // X11 in the place of a Wayland display that is gone: for the window
+    // alone.
+    let (own, for_programs) = start_checks::changes_for(&screen, as_it_is);
+    start_plan.own.extend(own);
+    start_plan.for_programs.extend(for_programs);
     for (name, value) in &start_plan.own {
         match value {
             Some(value) => std::env::set_var(name, value),
@@ -740,6 +767,7 @@ fn main() -> ExitCode {
             installation: Layout::of(variable).map(WhereToLook::of_this_process),
             started_with: StartedWith::gather(&at_start, this_program(), arguments_given()),
         },
+        no_window: Arc::default(),
         text_size: settings.text_size,
         settings_refused,
         keep_at,
@@ -754,6 +782,9 @@ fn main() -> ExitCode {
         link_opener,
     };
 
+    // Whether the window opened: a run that ends without one did not do
+    // what it was started for, and says so with its exit code.
+    let no_window_at_the_end = start.no_window.clone();
     application().run(move |cx: &mut App| {
         workspace::init(cx);
         cx.spawn(async move |cx: &mut AsyncApp| run(cx, start).await)
@@ -792,11 +823,16 @@ fn main() -> ExitCode {
     if let (false, Some(file)) = (written && ended, &end_missed) {
         ending::note_missed(file);
     }
+    if no_window_at_the_end.load(std::sync::atomic::Ordering::SeqCst) {
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 
 /// What the interface gets from `main` once it runs.
 struct Start {
+    /// Set when the window could not be opened.
+    no_window: Arc<std::sync::atomic::AtomicBool>,
     core: Core,
     events: Receiver<Event>,
     notices: Vec<String>,
@@ -986,6 +1022,7 @@ fn change_sets(gate: &Gate, event: &AiPageEvent) -> Option<String> {
 /// either is gone.
 async fn run(cx: &mut AsyncApp, start: Start) {
     let Start {
+        no_window,
         core,
         mut events,
         notices,
@@ -1282,6 +1319,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 "mimir: {}",
                 t!("cli.no_window", reason = format!("{error:#}"))
             );
+            no_window.store(true, std::sync::atomic::Ordering::SeqCst);
             cx.update(|cx| cx.quit());
             return;
         }

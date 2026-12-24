@@ -265,6 +265,15 @@ pub fn plan(variable: impl Fn(&str) -> Option<String>) -> Plan {
             plan.for_programs.push((name.to_owned(), Some(value)));
         }
     }
+    // Mimir never runs without a window (`crate::start_checks`): what GPUI
+    // would take for "start headless" is not there for it. A program in a
+    // pane that is a GPUI program keeps what the user set.
+    if let Some(value) = variable(crate::start_checks::HEADLESS) {
+        plan.own
+            .push((crate::start_checks::HEADLESS.to_owned(), None));
+        plan.for_programs
+            .push((crate::start_checks::HEADLESS.to_owned(), Some(value)));
+    }
     plan
 }
 

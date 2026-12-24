@@ -2837,3 +2837,10 @@ Offen:
 - Vulkan-Treiber (`icd.d`) unter dem Home-Verzeichnis, GL-, Schrift- und Eingabemodule: nicht eingeengt, in SPEC als Grenze genannt.
 - Die Seite selbst (der neue Abschnitt in `settings_page.rs`) hat keinen Test im Fenster; geprüft sind die Zeilen als Daten (`tests/started_with.rs`). Angesehen im gebauten Programm, schmal und breit, hat sie noch niemand.
 - `mimir mcp`, der Passwort-Helfer und `install-files` lesen die Start-Umgebung, tun aber nichts damit: Sie öffnen keinen Tresor.
+
+### Start ohne Anzeige (P2)
+
+1. **Abgelehnt wird aus der Umgebung allein**, mit denselben Regeln, die GPUI 0.3.0 liest (`select_backend`, `wayland_socket_path`; im Quelltext nachgesehen). Nicht gewählt: die Plattform mit `gpui_platform::linux(WAYLAND | X11)` bauen, was "headless" dem Typ nach ausschlösse. Das wäre die stärkere Struktur, endet aber laut Quelltext in einem `assert!` (Absturz) statt in einem Satz, und ob `WindowingModes` so zusammengesetzt werden darf, ließ sich ohne Übersetzen nicht prüfen. Für den, der baut: wenn es geht, zusätzlich so bauen; die Prüfung davor bleibt für die Meldung.
+2. **Kein Lauf ohne Fenster, auch nicht im Testmodus.** Die Aufgabe ließ es dem Testmodus offen; kein Test braucht es.
+3. **Rückfall auf X11**, wenn der Wayland-Socket fehlt und `DISPLAY` gesetzt ist: Der Socket wird nur auf Dasein geprüft, nicht ob jemand antwortet. Ein Socket, an dem niemand mehr hört, führt weiter zu GPUIs Absturz.
+4. Der Test `the_program_started_without_a_display_ends_at_once_and_takes_nothing` startet das gebaute Programm und wartet höchstens 30 Sekunden (ohne die Prüfung endete es nie; die Frist ist nur das Netz, kein Maß).
