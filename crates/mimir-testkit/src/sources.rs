@@ -39,7 +39,13 @@
 //!   does (`name.rs`, `name/mod.rs`, or what `#[path = "…"]` behind the
 //!   attribute says). If its file is not found this panics, instead of
 //!   reading test code as production code or the other way round;
-//! - a file that begins with `#![cfg(test)]` is left out whole;
+//! - a file that begins with `#![cfg(test)]` (behind comments and other
+//!   inner attributes) is left out whole; the same attribute inside the
+//!   braces of an inline module leaves out what stands in those braces;
+//! - where it cannot tell what belongs to a test (brackets that do not
+//!   pair, an attribute that does not end, an inner `#![cfg(test)]` behind
+//!   code and outside of braces) it panics. It never reads on with a
+//!   guess;
 //! - `cfg_attr`, macros that produce `cfg(test)`, and a `#[path]` that
 //!   stands before `#[cfg(test)]` are not understood. The first two are
 //!   read as production code; the third panics as said above.
@@ -47,6 +53,9 @@
 //! The lines of what is returned are the lines of the file: what is left
 //! out becomes blanks, so a test can name the line it found.
 
+mod lexing;
+
+use lexing::{classes, is_name_byte, Class};
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -332,139 +341,6 @@ fn module_place(file: &Path, module: &TestModule) -> (Option<PathBuf>, PathBuf) 
     (Some(found), base.join(&module.name))
 }
 
-/// What a byte of a source text belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Class {
-    Code,
-    Comment,
-    /// A string or character literal, with its quotes.
-    Literal,
-}
-
-fn is_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
-}
-
-/// The class of every byte of a text.
-fn classes(text: &str) -> Vec<Class> {
-    let bytes = text.as_bytes();
-    let mut class = vec![Class::Code; bytes.len()];
-    let mut at = 0;
-    while at < bytes.len() {
-        let rest = &bytes[at..];
-        let (end, kind) = if rest.starts_with(b"//") {
-            let end = rest
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .map_or(bytes.len(), |length| at + length);
-            (end, Class::Comment)
-        } else if rest.starts_with(b"/*") {
-            (block_comment_end(bytes, at), Class::Comment)
-        } else if let Some(end) = raw_string_end(bytes, at) {
-            (end, Class::Literal)
-        } else if bytes[at] == b'"' {
-            (quoted_end(bytes, at, b'"'), Class::Literal)
-        } else if let Some(end) = character_end(text, at) {
-            (end, Class::Literal)
-        } else {
-            at += 1;
-            continue;
-        };
-        class[at..end].fill(kind);
-        at = end;
-    }
-    class
-}
-
-/// The end of the block comment that begins at `at`; they nest.
-fn block_comment_end(bytes: &[u8], at: usize) -> usize {
-    let mut depth = 0_usize;
-    let mut at = at;
-    while at < bytes.len() {
-        if bytes[at..].starts_with(b"/*") {
-            depth += 1;
-            at += 2;
-        } else if bytes[at..].starts_with(b"*/") {
-            depth -= 1;
-            at += 2;
-            if depth == 0 {
-                return at;
-            }
-        } else {
-            at += 1;
-        }
-    }
-    bytes.len()
-}
-
-/// The end of the literal that begins with `quote` at `at`: behind the
-/// next `quote` that no backslash stands before.
-fn quoted_end(bytes: &[u8], at: usize, quote: u8) -> usize {
-    let mut at = at + 1;
-    while at < bytes.len() {
-        if bytes[at] == b'\\' {
-            at += 2;
-        } else if bytes[at] == quote {
-            return at + 1;
-        } else {
-            at += 1;
-        }
-    }
-    bytes.len()
-}
-
-/// The end of a raw string (`r"…"`, `r#"…"#`, also behind `b` or `c`) if
-/// one begins with the `r` at `at`.
-fn raw_string_end(bytes: &[u8], at: usize) -> Option<usize> {
-    if bytes[at] != b'r' {
-        return None;
-    }
-    // The `r` begins a word, or stands behind a `b` or `c` that does.
-    let begins = |at: usize| at == 0 || !is_name_byte(bytes[at - 1]);
-    let prefixed = at > 0 && matches!(bytes[at - 1], b'b' | b'c') && begins(at - 1);
-    if !begins(at) && !prefixed {
-        return None;
-    }
-    let hashes = bytes[at + 1..]
-        .iter()
-        .take_while(|byte| **byte == b'#')
-        .count();
-    let open = at + 1 + hashes;
-    if bytes.get(open) != Some(&b'"') {
-        // `r#name` is a name, not a string.
-        return None;
-    }
-    let mut at = open + 1;
-    while at < bytes.len() {
-        if bytes[at] == b'"'
-            && bytes[at + 1..]
-                .iter()
-                .take_while(|byte| **byte == b'#')
-                .count()
-                >= hashes
-        {
-            return Some(at + 1 + hashes);
-        }
-        at += 1;
-    }
-    Some(bytes.len())
-}
-
-/// The end of a character literal if one begins with the `'` at `at`;
-/// `None` for the `'` of a lifetime or a label.
-fn character_end(text: &str, at: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    if bytes[at] != b'\'' {
-        return None;
-    }
-    if bytes.get(at + 1) == Some(&b'\\') {
-        return Some(quoted_end(bytes, at, b'\''));
-    }
-    let letter = text[at + 1..].chars().next()?;
-    let behind = at + 1 + letter.len_utf8();
-    (letter != '\'' && bytes.get(behind) == Some(&b'\'')).then_some(behind + 1)
-}
-
 /// The text with these ranges and all comments as blanks; line breaks
 /// stay.
 fn blanked(text: &str, ranges: &[Range<usize>]) -> String {
@@ -533,7 +409,9 @@ fn attribute(bytes: &[u8], class: &[Class], at: usize) -> Option<Attribute> {
             words.push(char::from(bytes[index]));
         }
     }
-    None
+    // `#[` to the end of the file: where it would have ended, and so what
+    // it stands on, cannot be told.
+    panic!("an attribute that begins at byte {at} does not end");
 }
 
 /// Whether an attribute with these words means "only in a test build".
@@ -541,10 +419,10 @@ fn is_test_only(words: &str) -> bool {
     words == "cfg(test)" || words == "cfg(all(test))" || words.starts_with("cfg(all(test,")
 }
 
-/// The words that begin an item; anything else under an attribute is a
-/// field, a statement, an arm or an expression.
-const ITEM_WORDS: [&str; 17] = [
-    "pub",
+/// The words that begin an item, behind `pub` or `pub(…)` if that stands
+/// there; anything else under an attribute is a field, a statement, an arm
+/// or an expression. `pub` alone says nothing: a field has it too.
+const ITEM_WORDS: [&str; 16] = [
     "fn",
     "mod",
     "impl",
@@ -590,11 +468,7 @@ fn words_of<'a>(text: &'a str, class: &[Class], range: Range<usize>) -> Vec<&'a 
 /// file).
 fn end_of(text: &str, class: &[Class], start: usize) -> usize {
     let bytes = text.as_bytes();
-    let word_end = bytes[start..]
-        .iter()
-        .position(|byte| !is_name_byte(*byte))
-        .map_or(bytes.len(), |length| start + length);
-    let item = ITEM_WORDS.contains(&&text[start..word_end]);
+    let item = begins_an_item(text, class, start);
     let mut depth = 0_usize;
     for at in start..bytes.len() {
         if class[at] != Class::Code {
@@ -617,7 +491,117 @@ fn end_of(text: &str, class: &[Class], start: usize) -> usize {
             _ => {}
         }
     }
+    // The end of the file inside brackets: what belongs to the test and
+    // what does not cannot be told. Never a guess.
+    assert!(
+        depth == 0,
+        "the brackets of what stands under #[cfg(test)] in line {} do not pair",
+        line_of(text, start)
+    );
     bytes.len()
+}
+
+/// The line of a place in a text, from 1: for a message.
+fn line_of(text: &str, at: usize) -> usize {
+    text.as_bytes()[..at]
+        .iter()
+        .filter(|byte| **byte == b'\n')
+        .count()
+        + 1
+}
+
+/// Whether an item begins at `start`: one of [`ITEM_WORDS`], also behind
+/// `pub` or `pub(…)`.
+fn begins_an_item(text: &str, class: &[Class], start: usize) -> bool {
+    // Far enough for `pub(in crate::some::module) unsafe`.
+    let mut end = (start + 160).min(text.len());
+    while !text.is_char_boundary(end) {
+        end += 1;
+    }
+    let words = words_of(text, class, start..end);
+    let mut words = words.as_slice();
+    if words.first() == Some(&"pub") {
+        words = &words[1..];
+        if words.first() == Some(&"(") {
+            let close = words
+                .iter()
+                .position(|word| *word == ")")
+                .unwrap_or_else(|| {
+                    panic!(
+                        "a `pub(` that does not close in line {}",
+                        line_of(text, start)
+                    )
+                });
+            words = &words[close + 1..];
+        }
+    }
+    words.first().is_some_and(|word| ITEM_WORDS.contains(word))
+}
+
+/// Whether nothing but inner attributes (and comments) stands before
+/// `at`: the top of a file.
+fn at_the_top(bytes: &[u8], class: &[Class], at: usize) -> bool {
+    let mut seen = next_code(bytes, class, 0);
+    while seen < at {
+        if bytes[seen] != b'#' {
+            return false;
+        }
+        match attribute(bytes, class, seen) {
+            Some(before) if before.inner => seen = next_code(bytes, class, before.end),
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// What stands between the braces around `at`: the body of the inline
+/// module (or block) an inner attribute at `at` belongs to.
+fn inside_the_braces_around(text: &str, class: &[Class], at: usize) -> Range<usize> {
+    let bytes = text.as_bytes();
+    let undecided = || -> Range<usize> {
+        panic!(
+            "#![cfg(test)] in line {} stands neither at the top of its file nor in braces that \
+             pair: what it leaves out cannot be told",
+            line_of(text, at)
+        )
+    };
+    let mut depth = 0_usize;
+    let mut open = None;
+    for before in (0..at).rev() {
+        if class[before] != Class::Code {
+            continue;
+        }
+        match bytes[before] {
+            b')' | b']' | b'}' => depth += 1,
+            b'(' | b'[' | b'{' if depth > 0 => depth -= 1,
+            b'{' => {
+                open = Some(before);
+                break;
+            }
+            b'(' | b'[' => return undecided(),
+            _ => {}
+        }
+    }
+    let Some(open) = open else {
+        return undecided();
+    };
+    let mut depth = 0_usize;
+    for behind in open..bytes.len() {
+        if class[behind] != Class::Code {
+            continue;
+        }
+        match bytes[behind] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return open + 1..behind;
+                }
+            }
+            _ => {}
+        }
+    }
+    undecided()
 }
 
 /// The module a test-only item declares or holds, if it is a module:
@@ -675,8 +659,16 @@ fn part(text: &str) -> Parted {
             continue;
         }
         if found.inner {
-            whole_file = true;
-            break;
+            if at_the_top(bytes, &class, at) {
+                whole_file = true;
+                break;
+            }
+            // The inner attribute of an inline module: that module, and
+            // not the file around it.
+            let body = inside_the_braces_around(text, &class, at);
+            at = body.end;
+            ranges.push(body);
+            continue;
         }
         // More attributes may stand between this one and its item.
         let mut path = None;
@@ -706,199 +698,4 @@ fn part(text: &str) -> Parted {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// What stands under `#[cfg(test)]` is gone up to its end and nothing
-    /// behind it, wherever in the file it stands; the lines keep their
-    /// numbers.
-    ///
-    /// Fails with the old cut (`text.split("#[cfg(test)]\nmod ")`, first
-    /// part): the code behind a test module declared at the top is then
-    /// not read, which is how `installer/mod.rs` went unseen.
-    #[test]
-    fn test_items_are_left_out_and_the_code_behind_them_is_read() {
-        let text = "\
-#[cfg(test)]
-mod declared_tests;
-
-pub fn first() -> &'static str { \"mimir-one\" }
-
-#[cfg(test)]
-mod tests {
-    fn helper() { let _ = \"only-in-tests\"; }
-}
-
-#[cfg(all(test, unix))]
-fn also_a_test() { let _ = '}'; }
-
-pub fn second() -> u8 { b'{' }
-";
-        let code = production_code(text);
-        assert_eq!(code.lines().count(), text.lines().count());
-        assert!(code.contains("pub fn first() -> &'static str { \"mimir-one\" }"));
-        assert!(code.contains("pub fn second() -> u8 { b'{' }"), "{code}");
-        assert!(!code.contains("declared_tests"));
-        assert!(!code.contains("only-in-tests"));
-        assert!(!code.contains("also_a_test"));
-        let line = |needle: &str, of: &str| of.lines().position(|line| line.contains(needle));
-        assert_eq!(line("second", &code), line("second", text));
-    }
-
-    /// Comments are no code; text in a string is, and a `#[cfg(test)]`
-    /// written in a string or a comment hides nothing.
-    ///
-    /// Fails if `part` looks at bytes that are no code: the function
-    /// behind the string is then left out.
-    #[test]
-    fn comments_go_and_strings_stay_and_neither_hides_code() {
-        let text = "\
-// Command::new(\"ssh\") in a comment
-/* and /* nested */ here: #[cfg(test)] */
-const SCRIPT: &str = r#\"#[cfg(test)] \"quoted\" \"#;
-const OTHER: &str = \"#[cfg(test)]\";
-fn kept<'a>(word: &'a str) -> char { let _ = word; '\\'' }
-";
-        let code = production_code(text);
-        assert!(!code.contains("Command::new"));
-        assert!(!code.contains("nested"));
-        assert!(code.contains("const SCRIPT: &str = r#\"#[cfg(test)] \"quoted\" \"#;"));
-        assert!(code.contains("const OTHER"));
-        assert!(
-            code.contains("fn kept<'a>(word: &'a str) -> char"),
-            "{code}"
-        );
-    }
-
-    /// A field, a statement and an arm under the attribute end where they
-    /// end, and an attribute that also holds outside of tests hides
-    /// nothing.
-    ///
-    /// Fails if `end_of` treats them as items: the field would take the
-    /// rest of the struct with it.
-    #[test]
-    fn what_is_no_item_ends_at_its_comma_or_semicolon() {
-        let text = "\
-struct Kept {
-    #[cfg(test)]
-    seen: Vec<(u8, u8)>,
-    stays: u8,
-    #[cfg(test)]
-    last: u8
-}
-fn run() {
-    #[cfg(test)]
-    let gone = [1; 2];
-    let here = 1;
-}
-#[cfg(any(test, feature = \"x\"))]
-fn in_both() {}
-#[cfg(not(test))]
-fn only_real() {}
-";
-        let code = production_code(text);
-        assert!(!code.contains("seen"));
-        assert!(!code.contains("last"));
-        assert!(!code.contains("gone"));
-        for kept in [
-            "stays: u8",
-            "let here = 1;",
-            "fn in_both",
-            "fn only_real",
-            "fn run",
-        ] {
-            assert!(code.contains(kept), "{kept}: {code}");
-        }
-        // The brackets still pair: nothing took a closing one with it.
-        assert_eq!(code.matches('{').count(), code.matches('}').count());
-    }
-
-    /// The modules that only tests have are named, with what `#[path]`
-    /// says and whether their code is in a file of its own.
-    ///
-    /// Fails if a module declared behind `pub(crate)` or with a `#[path]`
-    /// is not seen: its file would be read as production code.
-    #[test]
-    fn test_modules_are_found_with_their_files() {
-        let parted = part(
-            "#[cfg(test)]\n#[path = \"store_checks.rs\"]\nmod checks;\n\
-             #[cfg(test)] pub(crate) mod testing { }\n\
-             mod real;\n#[cfg(test)]\nuse real::Thing;\n",
-        );
-        assert_eq!(
-            parted.modules,
-            [
-                TestModule {
-                    name: "checks".to_owned(),
-                    path: Some("store_checks.rs".to_owned()),
-                    declared: true,
-                },
-                TestModule {
-                    name: "testing".to_owned(),
-                    path: None,
-                    declared: false,
-                },
-            ]
-        );
-        assert!(parted.code.contains("mod real;"));
-        assert!(!parted.whole_file);
-        assert!(part("//! Tests.\n#![cfg(test)]\nfn a() {}\n").whole_file);
-        assert_eq!(production_code("#![cfg(test)]\nfn a() {}\n").trim(), "");
-    }
-
-    /// The reader walks every crate at any depth, leaves the files of
-    /// tests out, and its floor fails a reader that saw too little.
-    ///
-    /// Fails if `walk` stops at the first level (`src/ssh/chain.rs` is
-    /// then missing), and if a module declared under `#[cfg(test)]` is not
-    /// left out (`installer_tests.rs` is then there).
-    #[test]
-    fn the_workspace_is_read_at_any_depth_without_the_files_of_tests() {
-        let crates = program_crates();
-        assert!(crates.iter().any(|name| name == "mimir-core"), "{crates:?}");
-        assert!(!crates.iter().any(|name| name == "mimir-testkit"));
-        let names: Vec<&str> = crates.iter().map(String::as_str).collect();
-        let sources = production_sources(
-            &names,
-            AtLeast {
-                files: 100,
-                bytes: 2_000_000,
-            },
-        );
-        let has = |name: &str| sources.iter().any(|source| source.is(name));
-        assert!(has("mimir-core/src/lib.rs"));
-        assert!(has("mimir-core/src/installer/mod.rs"));
-        assert!(
-            sources
-                .iter()
-                .any(|source| source.name.matches('/').count() >= 3),
-            "no file below a subdirectory of a src/ was read"
-        );
-        for source in &sources {
-            assert!(
-                !source.file_name().ends_with("_tests.rs"),
-                "{} is a file of tests",
-                source.name
-            );
-        }
-
-        // A module is its file and what lies below the directory of its
-        // name.
-        let installer = module_code("mimir-core", "installer");
-        assert!(installer.contains("mod way;"), "installer/mod.rs is read");
-        assert!(!installer.contains("#[test]"));
-        let none = std::panic::catch_unwind(|| module_code("mimir-core", "no_such_module"));
-        assert!(none.is_err());
-
-        let too_much = std::panic::catch_unwind(|| {
-            production_sources(
-                &["mimir-judge"],
-                AtLeast {
-                    files: 10_000,
-                    bytes: 0,
-                },
-            )
-        });
-        assert!(too_much.is_err(), "the floor let a small read pass");
-    }
-}
+mod tests;
