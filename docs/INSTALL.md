@@ -13,15 +13,15 @@ ci/build-release.sh   # baut die Programme aus genau diesem Commit
 ci/install-local.sh   # installiert sie
 ```
 
-Derselbe Befehl bringt eine vorhandene Installation auf den neuen Stand. Am Ende nennt das Skript den Commit und die SHA-256-Prüfsumme jeder Datei. Ein Mimir, das gerade läuft, wird nicht gestört: Es läuft mit seiner Version weiter, bis du es neu startest.
+Derselbe Befehl bringt eine vorhandene Installation auf den neuen Stand. Am Ende nennt es den Commit und die SHA-256-Prüfsumme jeder Datei. Ein Mimir, das gerade läuft, wird nicht gestört: Es läuft mit seiner Version weiter, bis du es neu startest.
 
 Das Skript lehnt ab, wenn
 
 - das Arbeitsverzeichnis Änderungen hat, die in keinem Commit stehen,
-- es für diesen Stand keinen grünen Prüflauf gibt (`target/check-ok`, die letzten zwanzig),
+- es für diesen Stand keinen grünen Prüflauf gibt (`target/check-ok`, die letzten zwanzig), oder bei ihm Tests ausfielen, weil ein Programm fehlt (`ci/check.sh` nennt es),
 - die Programme nicht aus diesem Commit gebaut wurden (`target/release/mimir-build.txt`),
 - an der Stelle einer Datei schon eine fremde Datei oder ein Link liegt, oder ein Verzeichnis auf dem Weg ein Link ist oder nicht dir gehört,
-- jeder in `~/.local/bin` schreiben darf.
+- in ein Verzeichnis auf dem Weg (vom Home bis zur Datei) auch andere schreiben dürfen, die Gruppe eingeschlossen. Wer das darf, könnte das Programm austauschen. Die Meldung nennt die Zeile, die es behebt, zum Beispiel `chmod go-w -- '/home/du/.local/bin'`. Danach noch einmal starten.
 
 Steht `~/.local/bin` nicht in `PATH`, sagt es das. Unter Debian nimmt `~/.profile` das Verzeichnis bei der nächsten Anmeldung auf, sobald es da ist.
 
@@ -30,6 +30,8 @@ Steht `~/.local/bin` nicht in `PATH`, sagt es das. Unter Debian nimmt `~/.profil
 ```sh
 ci/install-local.sh --verify
 ```
+
+Braucht wie `--rollback` und `--uninstall` ein Mimir, das die Arbeit macht: das hier gebaute oder das installierte, wenn es unverändert ist. Gibt es keines von beiden, sagt das Skript: `Erst: ci/build-release.sh`.
 
 Vergleicht jede installierte Datei mit dem Manifest: Inhalt, Rechte, Eigentümer und Art. Jeder Unterschied steht in einer Zeile mit `ANDERS`, und das Skript endet dann mit 1. Dasselbe zeigt Mimir auf der Seite Einstellungen unter "Installiertes Programm"; dort steht auch, ob das laufende Programm das installierte ist.
 
@@ -57,7 +59,14 @@ Entfernt genau die Dateien des Manifests, dazu leere Verzeichnisse, die das Skri
 ci/install-local.sh --uninstall --with-data
 ```
 
-Löscht zusätzlich die Daten der produktiven Instanz, **samt Tresor und allen Geheimnissen darin**. Das Skript zeigt vorher die Verzeichnisse, verlangt an einem Terminal das Wort `LOESCHEN` und lehnt ab, solange Mimir läuft. Die Daten einer Entwicklungsinstanz fasst es nie an.
+Löscht zusätzlich die Daten der produktiven Instanz, **samt Tresor und allen Geheimnissen darin**. Das Skript zeigt vorher die Verzeichnisse, verlangt an einem Terminal das Wort `LOESCHEN` und lehnt ab, solange Mimir oder eine seiner SSH-Verbindungen läuft. Lässt sich das nicht feststellen (nach `su` oder in manchen SSH-Sitzungen fehlt `XDG_RUNTIME_DIR`), löscht es nichts; melde dich dann als dieser Nutzer richtig an. Die Daten einer Entwicklungsinstanz fasst es nie an.
+
+Nicht gelöscht wird, was Mimir im **Schlüsselbund des Systems** abgelegt hat (nur, wenn du ihn als Quelle für Geheimnisse gewählt hast). Diese Einträge tragen das Merkmal `application=mimir`. Du siehst sie im Programm für den Schlüsselbund (GNOME: "Passwörter und Verschlüsselung", KDE: KWallet) und kannst sie dort löschen, oder mit `secret-tool`:
+
+```sh
+secret-tool search --all application mimir   # ansehen; zeigt auch die Geheimnisse
+secret-tool clear application mimir          # löschen
+```
 
 ## Wo alles liegt
 
@@ -79,7 +88,9 @@ Die Vorgaben gelten, wenn die XDG-Variable fehlt oder keinen absoluten Pfad nenn
 
 - **Der Lauf wurde unterbrochen**, auch durch einen Stromausfall: Starte denselben Befehl noch einmal. Das Skript stellt zuerst den alten Stand her.
 - **"… wurde seit der Installation verändert":** Sieh dir die Datei an. Mit `--force` ersetzt das Skript sie; eine Kopie der bisherigen Version hebt es in diesem Fall nicht auf.
-- **"das Manifest … ist beschädigt":** Verschiebe `$XDG_DATA_HOME/mimir-rs-install/` an einen anderen Ort und räume die fünf Dateien aus der Tabelle selbst weg, dann installiere neu. Mimirs Daten sind davon nicht berührt.
+- **"In … dürfen auch andere schreiben":** Führe die Zeile mit `chmod` aus, die dabeisteht. Sie nimmt nur anderen das Schreiben; deine Rechte bleiben.
+- **"Für … ist kein Platz mehr":** Der alte Stand ist noch da. Schaffe Platz und starte noch einmal.
+- **"Das Manifest … ist beschädigt"** oder **"…/transaction/journal ist beschädigt":** Verschiebe `$XDG_DATA_HOME/mimir-rs-install/` an einen anderen Ort und räume die fünf Dateien aus der Tabelle selbst weg, dann installiere neu. Mimirs Daten sind davon nicht berührt.
 
 ## Was es mit Absicht nicht gibt
 

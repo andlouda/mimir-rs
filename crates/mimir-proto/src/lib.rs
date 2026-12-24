@@ -166,6 +166,7 @@ impl Request {
             | Request::ReadVaultExport { .. }
             | Request::ImportVault { .. }
             | Request::SecretSources {}
+            | Request::KeyringEntries {}
             | Request::OpenSshPane { .. }
             | Request::TestSshProfile { .. }
             | Request::ListHostHooks {}
@@ -326,6 +327,65 @@ pub struct KeptSecret {
     /// The id of the profile.
     pub profile: String,
     pub slot: SecretSlot,
+}
+
+/// Whether this run reaches the system's keyring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyringStatus {
+    /// This run was given no way to a keyring: Mimir is built without it,
+    /// or a test drives it.
+    Absent,
+    /// No keyring answers on the session bus of this desktop right now.
+    Unreachable,
+    /// Somebody answers as the keyring, and Mimir does not use it: it runs
+    /// in one of Mimir's own panes, or it cannot be read what it is
+    /// ([`KeyringOwner::standing`]). Nothing was asked of it.
+    Refused,
+    /// A keyring answers, and `entries` is what Mimir holds in it.
+    Reachable,
+}
+
+/// Who has the name of the keyring on the session bus: the program Mimir
+/// would hand a secret to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyringOwner {
+    /// Its number, as the bus says it; `None` if the bus does not.
+    pub process: Option<u32>,
+    /// What runs there, as one plain line: the path of the program (it
+    /// starts with `/`), or, where the system does not tell the path of a
+    /// program that protects itself, the name the process gives itself
+    /// (never with a `/`), or `?` where neither can be read. Data.
+    pub program: String,
+    pub standing: KeyringStanding,
+}
+
+/// Whether Mimir uses the keyring of this owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyringStanding {
+    /// It runs outside Mimir's panes.
+    Outside,
+    /// It descends from one of Mimir's panes, or carries the mark of one:
+    /// what runs in a pane is no keyring for Mimir.
+    Pane,
+    /// Its process or what it descends from cannot be read. It is not used
+    /// either.
+    Unread,
+}
+
+/// An entry of Mimir's in the system's keyring as the user may see it.
+/// Never the secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyringEntry {
+    /// The description the entry carries in the keyring, one plain line;
+    /// empty if it has none. What the keyring says is data.
+    pub label: String,
+    /// The profile and the slot it is a secret of; `None` for an entry
+    /// under Mimir's mark that is no secret of a profile.
+    pub secret: Option<KeptSecret>,
 }
 
 /// Text out of the session of an agent: what the user typed to it, what it
@@ -2038,6 +2098,11 @@ pub enum Request {
     /// Which sources of secrets this run has: `vault` if it has a place
     /// for one, `keyring` if it reaches the system's keyring.
     SecretSources {},
+    /// What Mimir holds in the system's keyring: every entry under the
+    /// mark of this instance, by description and never by value. Changes
+    /// nothing, opens nothing, and asks the keyring no question that the
+    /// user would have to answer.
+    KeyringEntries {},
     /// Opens a pane with a shell on the host of an SSH profile. What `ssh`
     /// asks on the way (an unknown host key, a passphrase, a password) is
     /// asked in that pane.
@@ -2482,6 +2547,14 @@ pub enum Response {
     SecretSources {
         sources: Vec<String>,
     },
+    /// What Mimir holds in the system's keyring, or why it cannot say.
+    KeyringEntries {
+        status: KeyringStatus,
+        /// Who answers as the keyring right now; `None` where nobody does,
+        /// or it is not known.
+        owner: Option<KeyringOwner>,
+        entries: Vec<KeyringEntry>,
+    },
     /// What the hardware key says about itself.
     HardwareKey {
         status: KeyStatus,
@@ -2814,6 +2887,17 @@ pub enum Event {
     LoginWantsVault {
         pane: PaneId,
         waits: bool,
+    },
+    /// The login in a pane on a host asks the system's keyring for a
+    /// secret of its profile (`asks`), or no longer does. While it asks,
+    /// the keyring may put a question of its own on the screen, in a
+    /// window that is not Mimir's: the window says which pane that
+    /// question is for, so that a question of the keyring that comes from
+    /// nowhere is not answered by habit. It carries the pane and nothing
+    /// else: no profile, no host, nothing of the secret.
+    LoginAsksKeyring {
+        pane: PaneId,
+        asks: bool,
     },
     /// A pane on a host was opened with its profile read restrictively,
     /// for this reason: no clipboard for the host, no own shell settings,

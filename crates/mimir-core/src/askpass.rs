@@ -68,8 +68,9 @@ use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, LOGIN, LOGIN_C
 use crate::handed_key::{KeyPlace, Watches};
 use crate::harden::Hardened;
 use crate::hook_server::{now_ms, HookError, ACCEPT_PAUSE};
+use crate::keyring::Asking;
 use crate::lineage::{self, ProcessId};
-use crate::secrets::{SecretError, SecretId, Vault, VaultState};
+use crate::secrets::{SecretError, SecretId, SecretSource, Vault, VaultState};
 
 /// The variable with the path of the socket, in the environment of `ssh`.
 pub const SOCKET_VARIABLE: &str = "MIMIR_ASKPASS_SOCKET";
@@ -321,6 +322,11 @@ struct Login {
     /// the profile still carries its valid seal and says what the login
     /// was started with ([`Vouching`]).
     vouch: Vouching,
+    /// Where the secrets of the profile are, if the profile names another
+    /// source than the vault (the system's keyring); `None` for the vault
+    /// of the server. Everything else of a login is the same for both: the
+    /// hops that may get a secret, the one try, the vouching, the log.
+    elsewhere: Option<Arc<dyn SecretSource>>,
     /// The `ssh` the token was given to. Only what descends from it is
     /// answered.
     ssh: OnceLock<ProcessId>,
@@ -564,6 +570,7 @@ impl AskpassServer {
             WITHHELD_FOR_HOST_KEY,
             Some((profile.to_owned(), pane)),
             Some(RefusalCode::Barred),
+            None,
         )
         .await
     }
@@ -578,11 +585,29 @@ impl AskpassServer {
         hops: Vec<Hop>,
         vouch: Vouching,
     ) -> Option<Ticket> {
+        self.issue_from(profile, pane, hops, vouch, None)
+    }
+
+    /// The same for a profile whose secrets are in `elsewhere`, the source
+    /// it names, instead of the vault (`docs/SPEC.md`, "Der
+    /// System-Schlüsselbund als zweite Quelle"). `None` is the vault.
+    /// Nothing else differs: which hops may get a secret is decided before
+    /// (by the same check of the host keys), and the secret leaves only if
+    /// `vouch` holds and the log has it.
+    pub fn issue_from(
+        &self,
+        profile: &str,
+        pane: PaneId,
+        hops: Vec<Hop>,
+        vouch: Vouching,
+        elsewhere: Option<Arc<dyn SecretSource>>,
+    ) -> Option<Ticket> {
         let token = new_token()?;
         let login = Arc::new(Login {
             profile: profile.to_owned(),
             pane,
             vouch,
+            elsewhere,
             tried: Mutex::new(vec![false; hops.len()]),
             hops,
             ssh: OnceLock::new(),
@@ -814,14 +839,18 @@ async fn decide(
         None
     };
     let Some(login) = login else {
-        record(&shared.log, None, Some(RefusalCode::Protocol)).await;
+        record(&shared.log, None, Some(RefusalCode::Protocol), None).await;
         return None;
     };
+    // Who answers as the keyring, for a profile that names it: it stands in
+    // the entry of what came of the login (finding KR-M1).
+    let asking = Asking::new();
     let withhold = |code| {
         let log = Arc::clone(&shared.log);
         let login = Arc::clone(&login);
+        let keyring = asking.answered_by();
         async move {
-            record(&log, Some(&*login), Some(code)).await;
+            record(&log, Some(&*login), Some(code), keyring).await;
             None::<Zeroizing<Vec<u8>>>
         }
     };
@@ -857,7 +886,7 @@ async fn decide(
     let Some(id) = secret_id(&login.profile, login.hops[hop].slot) else {
         return withhold(RefusalCode::Invalid).await;
     };
-    let secret = match fetch(shared, &login, id, reader).await {
+    let secret = match fetch(shared, &login, id, &asking, reader).await {
         Ok(secret) => secret,
         Err(code) => return withhold(code).await,
     };
@@ -866,6 +895,11 @@ async fn decide(
         && !secret.iter().any(|byte| matches!(byte, b'\n' | b'\r' | 0));
     if !whole {
         return withhold(RefusalCode::Invalid).await;
+    }
+    // A login that ended while its secret was fetched gets nothing, and is
+    // not written down as given (finding VK-M2): its `ssh` is gone or going.
+    if login.over.load(Ordering::SeqCst) {
+        return withhold(RefusalCode::NotConfirmed).await;
     }
     // The profile vouches for it as it stands now, or the secret stays.
     let vouch = Arc::clone(&login.vouch);
@@ -876,7 +910,7 @@ async fn decide(
         return withhold(RefusalCode::NotConfirmed).await;
     }
     // In the log before it leaves, or it does not leave.
-    if !record(&shared.log, Some(&*login), None).await {
+    if !record(&shared.log, Some(&*login), None, asking.answered_by()).await {
         return None;
     }
     Some(secret)
@@ -889,8 +923,12 @@ async fn fetch(
     shared: &Shared,
     login: &Login,
     id: SecretId,
+    asking: &Arc<Asking>,
     reader: &mut OwnedReadHalf,
 ) -> Result<Zeroizing<Vec<u8>>, RefusalCode> {
+    if let Some(source) = login.elsewhere.clone() {
+        return fetch_elsewhere(shared, login, source, id, asking, reader).await;
+    }
     let Some(vault) = shared.vault.clone() else {
         return Err(RefusalCode::Busy);
     };
@@ -909,6 +947,115 @@ async fn fetch(
         .send(Event::LoginWantsVault { pane, waits: false })
         .await;
     waited
+}
+
+/// The secret out of the source a profile names instead of the vault (the
+/// system's keyring), read away from the runtime. The source has its own
+/// bounds and may ask the user itself (the keyring's own question to open
+/// it); a keyring that stays locked, or a question nobody answers in time,
+/// is a secret not given, and `ssh` asks in the pane.
+///
+/// A login that is over gets nothing, as one that waits for the vault
+/// gets nothing ([`wait_for_vault`]): while the source is read, the end of
+/// the login (its pane was closed, its `ssh` ended, the vault was locked)
+/// and the leaving of the helper are watched, and either ends the wait at
+/// once with nothing given. The question to the source is called off then
+/// ([`Asking::call_off`], finding KR-M4): a question the keyring has on the
+/// screen for a login that is no more goes away. What the source hands out
+/// after that is dropped unseen and wiped.
+///
+/// The vault is not waited for here: a profile gets a login from another
+/// source only while its seal counts (`LoginPlan` in the core reads it
+/// through `Profiles::get`, which names the vault for a profile whose seal
+/// cannot be checked), a lock of the vault ends the login, and whoever
+/// calls this asks what vouches for the profile before the secret leaves.
+///
+/// The window is told while the source is asked (`Event::LoginAsksKeyring`,
+/// finding VK-L6): the keyring may put its own question on the screen, and
+/// the user should know from Mimir which pane it is for before answering
+/// it.
+async fn fetch_elsewhere(
+    shared: &Shared,
+    login: &Login,
+    source: Arc<dyn SecretSource>,
+    id: SecretId,
+    asking: &Arc<Asking>,
+    reader: &mut OwnedReadHalf,
+) -> Result<Zeroizing<Vec<u8>>, RefusalCode> {
+    // Over before anything was asked: the source is not read at all.
+    if login.over.load(Ordering::SeqCst) {
+        return Err(RefusalCode::NotConfirmed);
+    }
+    let pane = login.pane;
+    let _ = shared
+        .events
+        .send(Event::LoginAsksKeyring { pane, asks: true })
+        .await;
+    // Called off however this ends, also when the server of the socket
+    // stops in the middle of it.
+    let _until_here = CalledOff(Arc::clone(asking));
+    let mut reading = tokio::task::spawn_blocking({
+        let asking = Arc::clone(asking);
+        move || {
+            source
+                .get_for(&id, &asking)
+                .map(|secret| secret.map(|secret| Zeroizing::new(secret.expose().to_vec())))
+        }
+    });
+    let read = read_while_wanted(login, &mut reading, reader).await;
+    let no_longer = Event::LoginAsksKeyring { pane, asks: false };
+    let Some(read) = read else {
+        // The helper is answered now. The window hears "no longer asked"
+        // once the source has really returned: until then the question of
+        // the keyring may still be on the screen, and it is Mimir's.
+        asking.call_off();
+        let events = shared.events.clone();
+        tokio::spawn(async move {
+            let _ = reading.await;
+            let _ = events.send(no_longer).await;
+        });
+        return Err(RefusalCode::NotConfirmed);
+    };
+    let _ = shared.events.send(no_longer).await;
+    match read {
+        Ok(Ok(Some(secret))) => Ok(secret),
+        Ok(Err(SecretError::KeyringLocked | SecretError::KeyringSlow)) => {
+            Err(RefusalCode::NotConfirmed)
+        }
+        _ => Err(RefusalCode::Busy),
+    }
+}
+
+/// Calls a question to a source off when it is dropped. After an answer
+/// that changes nothing.
+struct CalledOff(Arc<Asking>);
+
+impl Drop for CalledOff {
+    fn drop(&mut self) {
+        self.0.call_off();
+    }
+}
+
+/// What came of reading another source, or `None` as soon as nobody wants
+/// it any more: the login is over, or its helper has gone.
+async fn read_while_wanted<T>(
+    login: &Login,
+    reading: &mut tokio::task::JoinHandle<T>,
+    reader: &mut OwnedReadHalf,
+) -> Option<Result<T, tokio::task::JoinError>> {
+    let mut byte = [0_u8; 1];
+    loop {
+        tokio::select! {
+            read = &mut *reading => return Some(read),
+            // The helper sends nothing after its line: anything, or its
+            // end, means it has gone.
+            _ = reader.read(&mut byte) => return None,
+            () = tokio::time::sleep(VAULT_LOOK) => {}
+        }
+        if login.over.load(Ordering::SeqCst) {
+            return None;
+        }
+    }
 }
 
 async fn wait_for_vault(
@@ -965,15 +1112,21 @@ pub const WITHHELD_FOR_HOST_KEY: &str = "login_secret_withheld_host_key";
 
 /// Writes the entry of a secret given (`refusal` is `None`) or withheld into
 /// the log of the logins, away from the runtime. False if it could not be
-/// written.
-async fn record(log: &Arc<AuditLog>, login: Option<&Login>, refusal: Option<RefusalCode>) -> bool {
+/// written. `keyring` is the program that answered as the system's keyring,
+/// for a login that asked it.
+async fn record(
+    log: &Arc<AuditLog>,
+    login: Option<&Login>,
+    refusal: Option<RefusalCode>,
+    keyring: Option<String>,
+) -> bool {
     let tool = if refusal.is_none() {
         "login_secret_given"
     } else {
         "login_secret_withheld"
     };
     let whose = login.map(|login| (login.profile.clone(), login.pane));
-    record_entry(log, tool, whose, refusal).await
+    record_entry(log, tool, whose, refusal, keyring).await
 }
 
 /// Writes one entry of the log of the logins, away from the runtime.
@@ -982,6 +1135,7 @@ async fn record_entry(
     tool: &'static str,
     whose: Option<(String, PaneId)>,
     refusal: Option<RefusalCode>,
+    keyring: Option<String>,
 ) -> bool {
     let entry = AuditEntry {
         time: now_ms(),
@@ -1005,10 +1159,11 @@ async fn record_entry(
         ssh_key: None,
     };
     let log = Arc::clone(log);
-    matches!(
-        tokio::task::spawn_blocking(move || log.record(&entry)).await,
-        Ok(Ok(()))
-    )
+    let written = tokio::task::spawn_blocking(move || match keyring {
+        Some(program) => log.record_with_keyring(&entry, &program),
+        None => log.record(&entry),
+    });
+    matches!(written.await, Ok(Ok(())))
 }
 
 // The helper.

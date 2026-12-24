@@ -548,6 +548,8 @@ pub fn tool_text(entry: &LogRow) -> String {
         "seals_settled" => "audit.tool_seals_settled",
         "rights_taken_over" => "audit.tool_rights_taken_over",
         "seals_confirmed_together" => "audit.tool_seals_confirmed_together",
+        mimir_core::audit::KEYRING_FROM_PANE => "audit.tool_keyring_from_pane",
+        mimir_core::audit::KEYRING_UNREAD => "audit.tool_keyring_unread",
         _ => return as_data(&entry.tool),
     };
     t!(key).into_owned()
@@ -651,6 +653,13 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                         None => tool_text(entry),
                     },
                 },
+            };
+            // Which program answered as the system's keyring, as data.
+            let tool = match entry.keyring.as_deref() {
+                Some(program) => {
+                    format!("{tool} {}", t!("audit.keyring", program = as_data(program)))
+                }
+                None => tool,
             };
             if entry.named {
                 format!("{tool} {}", t!("audit.named"))
@@ -1687,10 +1696,8 @@ impl AuditPage {
             .into_iter()
             .enumerate()
             .map(|(index, note)| note.when(index > 0, |note| note.mt(m(PAD))));
-        page::rail()
-            .id("audit-rail")
+        page::rail("audit-rail")
             .debug_selector(|| "audit-rail".into())
-            .overflow_y_scroll()
             .track_scroll(&self.rail_scroll)
             .children(notes)
     }

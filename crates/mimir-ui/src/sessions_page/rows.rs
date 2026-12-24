@@ -385,10 +385,9 @@ impl SessionsPage {
     }
 
     pub(super) fn rail(&self, notes: Vec<Div>) -> Stateful<Div> {
-        page::rail()
-            .id("sessions-rail")
+        // The rail carries its own id and scrolls on its own (`page::rail`).
+        page::rail("sessions-rail")
             .debug_selector(|| "sessions-rail".into())
-            .overflow_y_scroll()
             .track_scroll(&self.rail_scroll)
             .children(notes)
     }

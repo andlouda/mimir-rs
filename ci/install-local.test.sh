@@ -1,156 +1,16 @@
 #!/usr/bin/env bash
-# Tests ci/install-local.sh and the stamps it asks for (ci/check.sh,
-# ci/tree-hash.sh, ci/build-release.sh) on a made-up repository with made-up
-# programs and a made-up home. The user's own home is never named to any of
-# them: every program starts with an empty environment and the HOME of the
-# test. Needs no build. `cargo test` runs it
-# (crates/mimir-core/tests/installed.rs).
+# Tests ci/install-local.sh with the real `mimir install-files` on a made-up
+# repository and a made-up home (ci/install-test-lib.sh). What the installer
+# asks of a commit and its programs is tested in ci/install-stamps.test.sh.
+# `cargo test` runs both (crates/mimir-ui/tests/install_files.rs).
 #
-# Usage: ci/install-local.test.sh
+# Usage: MIMIR_TEST_PROGRAM=<a built mimir> ci/install-local.test.sh
 #
 # With MIMIR_TEST_MANIFEST_TO set, the manifest of the first installation is
 # copied there, for the test of the program that reads it.
 #
-# Most functions here are called through `check`, and some texts are meant
-# for another shell:
-# shellcheck disable=SC2317,SC2016
-set -u
-umask 022
-unset CDPATH
-
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-REAL_HOME="${HOME:-}"
-mkdir -p "$HERE/../target"
-# On the disk of the repository, not under /tmp.
-WORK="$(mktemp -d "$(cd "$HERE/../target" && pwd -P)/install-test.XXXXXXXX")" || exit 1
-SLEEPER=''
-SOCKET_HOLDER=''
-clean_up() {
-  [ -z "$SLEEPER" ] || kill "$SLEEPER" 2>/dev/null
-  [ -z "$SOCKET_HOLDER" ] || kill "$SOCKET_HOLDER" 2>/dev/null
-  rm -rf -- "${WORK:?}"
-}
-trap clean_up EXIT
-
-FAILS=0
-check() { # <what> <command...>
-  local what="$1"
-  shift
-  if "$@"; then
-    echo "PASS  $what"
-  else
-    echo "FAIL  $what"
-    # What the installer said last explains most failures.
-    printf '%s\n' "${OUT:-}" | sed 's/^/      | /'
-    FAILS=$((FAILS + 1))
-  fi
-}
-gone() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
-there() { [ -e "$1" ]; }
-said() { grep -qF -- "$1" <<<"$OUT"; }
-not_said() { ! said "$1"; }
-ended_well() { [ "$STATUS" = 0 ]; }
-refused() { [ "$STATUS" = 1 ]; }
-is_empty() { [ -z "$(find "$1" -mindepth 1 -print -quit)" ]; }
-holds() { [ "$(cat "$1" 2>/dev/null)" = "$2" ]; }
-has_mode() { [ "$(stat -c '%a' "$1")" = "$2" ]; }
-
-# --- The made-up world -----------------------------------------------------
-
-REPO="$WORK/repo"
-SYSTEM_PATH=/usr/bin:/bin
-OUT=''
-STATUS=0
-
-# What every program of this test sees of the environment, and nothing else.
-clean() { # <command...>
-  env -i HOME="$H" PATH="${TEST_PATH:-$SYSTEM_PATH}" \
-    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
-    GIT_CEILING_DIRECTORIES="$WORK" \
-    GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.org \
-    GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.org \
-    XDG_RUNTIME_DIR="$WORK/run" \
-    "${EXTRA[@]}" "$@"
-}
-EXTRA=()
-g() { clean git -C "$REPO" "$@"; }
-
-run() { # <arguments of the installer...>
-  OUT="$(clean "$REPO/ci/install-local.sh" "$@" 2>&1 </dev/null)"
-  STATUS=$?
-}
-
-places() {
-  BIN="$H/.local/bin"
-  DATA="$H/.local/share"
-  INSTALL="$DATA/mimir-rs-install"
-  ENTRY="$DATA/applications/io.github.andlouda.Mimir.desktop"
-  ICON="$DATA/icons/hicolor/scalable/apps/io.github.andlouda.Mimir.svg"
-  INFO="$DATA/metainfo/io.github.andlouda.Mimir.metainfo.xml"
-}
-
-# A new repository and an empty home.
-world() {
-  rm -rf -- "${WORK:?}"/*
-  H="$WORK/home"
-  mkdir -p "$H" "$WORK/run" "$REPO/ci"
-  places
-  cp "$HERE/install-local.sh" "$HERE/tree-hash.sh" "$HERE/check.sh" \
-    "$HERE/tidy-target.sh" "$HERE/build-release.sh" "$REPO/ci/"
-  cp -r "$HERE/install" "$REPO/ci/"
-  echo 'target/' >"$REPO/.gitignore"
-  g init -q
-  TEST_PATH=''
-  EXTRA=()
-}
-
-sum() { sha256sum <"$1" | cut -d ' ' -f 1; }
-
-# A commit with programs built from it, as ci/build-release.sh leaves them.
-build() { # <version>
-  echo "$1" >"$REPO/version"
-  g add -A
-  g commit -q -m "version $1"
-  COMMIT="$(g rev-parse HEAD)"
-  mkdir -p "$REPO/target/release"
-  # New files, as a linker writes them: the installed ones are copies.
-  rm -f "$REPO/target/release/mimir" "$REPO/target/release/mimir-hook"
-  echo "program $1" >"$REPO/target/release/mimir"
-  echo "hook $1" >"$REPO/target/release/mimir-hook"
-  stamp_build
-}
-stamp_build() {
-  printf 'commit %s\nbuilt_at 1\nmimir %s\nmimir-hook %s\n' "$COMMIT" \
-    "$(sum "$REPO/target/release/mimir")" "$(sum "$REPO/target/release/mimir-hook")" \
-    >"$REPO/target/release/mimir-build.txt"
-}
-# The same, and its check was green.
-release() { # <version>
-  build "$1"
-  printf '%s 1\n' "$(clean "$REPO/ci/tree-hash.sh")" >>"$REPO/target/check-ok"
-}
-
-# Whether this version is installed, whole.
-version_is_whole() { # <version> <commit>
-  run --verify
-  ended_well && said "Installiert ist der Commit $2." \
-    && holds "$BIN/mimir" "program $1" && holds "$BIN/mimir-hook" "hook $1"
-}
-# Whether nothing is left beside the files that an interrupted run made.
-no_leftovers() {
-  [ -z "$(find "$H" \( -name '.mimir-install.*' -o -name 'draft.*' -o -name transaction \
-    -o -name finished -o -name previous.old -o -name manifest.new \) -print -quit)" ]
-}
-
-# --- First of all: the home is the made-up one -----------------------------
-
-world
-home_seen="$(clean bash -c 'printf %s "$HOME"')"
-if [ "$home_seen" != "$WORK/home" ] || [ "$home_seen" = "$REAL_HOME" ]; then
-  echo "FAIL  the home of this test is not the temporary one: $home_seen"
-  exit 1
-fi
-echo "PASS  the home of this test is the temporary one"
+# shellcheck source=ci/install-test-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/install-test-lib.sh"
 
 # --- A first installation --------------------------------------------------
 
@@ -165,7 +25,7 @@ run
 check "a first installation ends well" ended_well
 check "it says the commit" said "Commit $COMMIT"
 check "it says the sum of the program" said "$(sum "$BIN/mimir")  $BIN/mimir"
-check "the program is there" holds "$BIN/mimir" "program 1"
+check "the program is there" runs_version "$BIN/mimir" 1
 check "the hook is there" holds "$BIN/mimir-hook" "hook 1"
 check "the program may be run by all and written by the user" has_mode "$BIN/mimir" 755
 check "so may the hook" has_mode "$BIN/mimir-hook" 755
@@ -224,7 +84,7 @@ run
 check "a second update is whole" version_is_whole 3 "$three"
 check "one version before is kept, the last one" said "Die vorige Version ist der Commit $two."
 check "it is the only copy" \
-  [ "$(grep -rlE '^program ' "$INSTALL" | wc -l)" = 1 ]
+  [ "$(grep -rlE '^# program ' "$INSTALL" | wc -l)" = 1 ]
 run --rollback
 check "rollback ends well" ended_well
 check "rollback brings the version before" version_is_whole 2 "$two"
@@ -237,20 +97,22 @@ run --verify
 check "verify finds a damaged version before" refused
 run --rollback
 check "a damaged version before is not installed" refused
-check "the installed files are untouched" holds "$BIN/mimir" "program 3"
+check "the installed files are untouched" runs_version "$BIN/mimir" 3
 check "and nothing is left over" no_leftovers
 
 # --- A running program is not cut off --------------------------------------
 
+# The hook stands for both: it is the one that is not also needed to
+# install.
 world
 build 1
-cp "$(command -v sleep)" "$REPO/target/release/mimir"
+cp "$(command -v sleep)" "$REPO/target/release/mimir-hook"
 stamp_build
-printf '%s 1\n' "$(clean "$REPO/ci/tree-hash.sh")" >>"$REPO/target/check-ok"
+checked whole
 run
-"$BIN/mimir" 300 &
+"$BIN/mimir-hook" 300 &
 SLEEPER=$!
-inode="$(stat -c '%i' "$BIN/mimir")"
+inode="$(stat -c '%i' "$BIN/mimir-hook")"
 # Until the shell has become the program.
 for _ in $(seq 100); do
   [ "$(stat -L -c '%i' "/proc/$SLEEPER/exe" 2>/dev/null)" = "$inode" ] && break
@@ -259,7 +121,7 @@ done
 release 2
 run
 check "an update while the program runs ends well" ended_well
-check "the program in its place is the new one" holds "$BIN/mimir" "program 2"
+check "the program in its place is the new one" holds "$BIN/mimir-hook" "hook 2"
 check "the running program is still there" kill -0 "$SLEEPER"
 check "and runs from its own old file" \
   [ "$(stat -L -c '%i' "/proc/$SLEEPER/exe")" = "$inode" ]
@@ -269,131 +131,87 @@ SLEEPER=''
 
 # --- Interrupted halfway ---------------------------------------------------
 
-# A `mv` that fails, or kills the installer as a power cut would, at the
-# n-th call. The installer itself has no switch for this.
-make_shim() {
-  mkdir -p "$WORK/shims"
-  cat >"$WORK/shims/mv" <<'SHIM'
-#!/bin/sh
-count=$(cat "$MV_COUNT" 2>/dev/null || echo 0)
-count=$((count + 1))
-echo "$count" >"$MV_COUNT"
-if [ "$count" = "$MV_STOP" ]; then
-  if [ "$MV_HOW" = kill ]; then kill -KILL "$PPID"; fi
-  exit 1
-fi
-exec /usr/bin/mv "$@"
-SHIM
-  chmod +x "$WORK/shims/mv"
-}
-run_stopped() { # <call of mv> <fail or kill> <arguments...>
-  local stop="$1" how="$2"
+# Every step that counts is a rename. strace has the n-th one fail as on a
+# full disk, or kills the program there: the real program, which has no
+# switch for this. A run that ends well had fewer renames than that. What
+# happens when the script is killed as well, as by a power cut, is tested in
+# crates/mimir-core/src/installer/installer_tests.rs, for every step.
+run_cut() { # <error=ENOSPC or signal=KILL> <rename> <arguments...>
+  echo "$1 $2" >"$WORK/cut"
   shift 2
-  rm -f "$WORK/count"
-  TEST_PATH="$WORK/shims:$SYSTEM_PATH"
-  EXTRA=(MV_COUNT="$WORK/count" MV_STOP="$stop" MV_HOW="$how")
   run "$@"
-  TEST_PATH=''
-  EXTRA=()
+  rm -f "$WORK/cut"
 }
+no_files() { [ -z "$(find "$1" ! -type d -print -quit)" ]; }
 
-world
-make_shim
-release 1
-one="$COMMIT"
-run
-release 2
-run_stopped 99 fail
-check "an update takes five renames; the tests below stop at each" holds "$WORK/count" 5
-for how in fail kill; do
-  for stop in 1 2 3 4 5; do
-    world
-    make_shim
-    release 1
-    one="$COMMIT"
-    run
-    release 2
-    run_stopped "$stop" "$how"
-    check "stopped at rename $stop ($how): the run fails" [ "$STATUS" -ne 0 ]
-    if [ "$how" = kill ]; then
-      # The next run that changes anything first brings the old state back.
-      run --rollback
-      check "stopped at rename $stop ($how): there is no half version" said "keine vorige Version"
-    fi
-    check "stopped at rename $stop ($how): the old version is whole" version_is_whole 1 "$one"
-    check "stopped at rename $stop ($how): nothing is left over" no_leftovers
-    run
-    check "stopped at rename $stop ($how): the next run installs" holds "$BIN/mimir" "program 2"
+if strace -qq -o /dev/null true 2>/dev/null; then
+  for how in error=ENOSPC signal=KILL; do
+    # An update, without and with a version before it.
+    for before in no yes; do
+      stop=1
+      while [ "$stop" -le 20 ]; do
+        world
+        if [ "$before" = yes ]; then
+          release 0
+          zero="$COMMIT"
+          run
+        fi
+        release 1
+        one="$COMMIT"
+        run
+        release 2
+        run_cut "$how" "$stop"
+        if [ "$STATUS" = 0 ]; then break; fi
+        what="$how at rename $stop, version before: $before"
+        check "$what: the old version is whole" version_is_whole 1 "$one"
+        if [ "$before" = yes ]; then
+          check "$what: so is the one before it" said "Die vorige Version ist der Commit $zero."
+        fi
+        check "$what: nothing is left over" no_leftovers
+        run
+        check "$what: the next run installs" runs_version "$BIN/mimir" 2
+        stop=$((stop + 1))
+      done
+      # Two programs, the manifest, and the two that begin and end a change.
+      check "$how, version before: $before: at least five renames were cut" \
+        [ "$stop" -gt 5 ]
+      check "$how, version before: $before: and the last run ended well" ended_well
+    done
+
+    # A first installation leaves nothing.
+    stop=1
+    while [ "$stop" -le 40 ]; do
+      world
+      release 1
+      run_cut "$how" "$stop"
+      if [ "$STATUS" = 0 ]; then break; fi
+      if [ "$how" = signal=KILL ]; then
+        # The directories it had no time to write down stay, empty.
+        check "a first installation, $how at rename $stop: no file stays" no_files "$H"
+      else
+        check "a first installation, $how at rename $stop: the home is empty" is_empty "$H"
+      fi
+      stop=$((stop + 1))
+    done
+    check "a first installation, $how: every rename was cut once" ended_well
   done
-done
-
-# With a version before there is one rename more, and it stays the same.
-for stop in 5 6; do
-  world
-  make_shim
-  release 1
-  one="$COMMIT"
-  run
-  release 2
-  two="$COMMIT"
-  run
-  release 3
-  run_stopped "$stop" fail
-  check "stopped at rename $stop of a second update: version 2 is whole" version_is_whole 2 "$two"
-  check "stopped at rename $stop of a second update: version 1 is still the one before" \
-    said "Die vorige Version ist der Commit $one."
-done
-
-world
-make_shim
-release 1
-run_stopped 4 fail
-check "a first installation that fails leaves an empty home" is_empty "$H"
+else
+  echo "SKIP  interrupted halfway: strace is not installed, or may not trace"
+fi
 
 world
 release 1
 one="$COMMIT"
 run
 release 2
-chmod 0500 "$DATA/metainfo"
+chmod 0500 "$BIN"
 run
 check "a directory that cannot be written: refused" refused
-chmod 0700 "$DATA/metainfo"
+chmod 0700 "$BIN"
 check "and the old version is whole" version_is_whole 1 "$one"
 check "and nothing is left over" no_leftovers
 
 # --- What is refused -------------------------------------------------------
-
-world
-release 1
-echo new >"$REPO/new-file"
-run
-check "a tree with changes is refused" refused
-check "and says why" said "Änderungen, die in keinem Commit stehen"
-check "and the home stays empty" is_empty "$H"
-
-world
-build 1
-run
-check "a commit without a green check is refused" refused
-check "and says what to do" said "Erst: ci/check.sh"
-check "and the home stays empty" is_empty "$H"
-
-world
-release 1
-echo other >"$REPO/target/release/mimir"
-run
-check "a program that is not the built one is refused" refused
-check "and says so" said "Prüfsumme anders"
-release 2
-COMMIT="$(g rev-parse HEAD~1)"
-stamp_build
-run
-check "programs of another commit are refused" refused
-rm "$REPO/target/release/mimir-build.txt"
-run
-check "programs of an unknown commit are refused" refused
-check "and the home stays empty" is_empty "$H"
 
 world
 release 1
@@ -434,18 +252,59 @@ run
 check "an installed file that was changed is not replaced" refused
 check "and stays as it is" holds "$BIN/mimir" changed
 run --force
-check "with --force it is" holds "$BIN/mimir" "program 2"
+check "with --force it is" runs_version "$BIN/mimir" 2
+
+# Whoever may write into a directory on the way may exchange what is in it.
+for mode in 0775 0757 1777; do
+  for part in . .local .local/bin .local/share .local/share/applications; do
+    world
+    release 1
+    mkdir -p "$BIN" "$DATA/applications"
+    chmod "$mode" "$H/$part"
+    run
+    check "$part with the rights $mode is refused" refused
+    check "and says why" said "dürfen auch andere schreiben"
+    check "and nothing was installed" no_files "$H"
+    # The line it gives is the way out.
+    line="$(grep -o "chmod go-w -- '.*'" <<<"$OUT")"
+    sh -c "$line"
+    run
+    check "after its line of chmod it installs" ended_well
+  done
+done
+world
+release 1
+run
+chmod 0775 "$DATA/metainfo"
+run --verify
+check "verify names a directory that others may write into" \
+  said "ANDERS  In $DATA/metainfo dürfen auch andere schreiben"
+run --uninstall
+check "from such a directory nothing is removed" refused
+check "and everything is still there" runs_version "$BIN/mimir" 1
 
 world
 release 1
 mkdir -p "$BIN"
-chmod 0777 "$BIN"
-run
-check "a directory of programs that all may write to is refused" refused
-chmod 0775 "$BIN"
-run
-check "one that the group may write to is taken" ended_well
-check "with a warning" said "dürfen auch andere schreiben"
+if setfacl -m u:nobody:rwx "$BIN" 2>/dev/null; then
+  run
+  check "a right to write in an access list is refused too" said "dürfen auch andere schreiben"
+  chmod go-w "$BIN"
+  run
+  check "and the same chmod takes it away" ended_well
+else
+  echo "SKIP  access lists: no setfacl, or the file system has none"
+fi
+
+# A pipe in the place of a file holds up whoever opens it.
+world
+release 1
+mkdir -p "$INSTALL"
+mkfifo "$INSTALL/lock"
+OUT="$(clean timeout 60 "$REPO/ci/install-local.sh" 2>&1 </dev/null)"
+STATUS=$?
+check "a pipe in the place of the lock is refused at once" refused
+check "and says so" said "keine gewöhnliche Datei"
 
 world
 release 1
@@ -552,11 +411,12 @@ data_world() {
     echo data >"$directory/entry"
   done
 }
+RUNTIME="XDG_RUNTIME_DIR=$(printf %q "$WORK/run")"
 at_a_terminal() { # <what is typed>
   # `script` gives the installer a terminal of its own.
   {
-    printf '#!/bin/bash\nexec env -i HOME=%q PATH=%q XDG_RUNTIME_DIR=%q %q --uninstall --with-data\n' \
-      "$H" "$SYSTEM_PATH" "$WORK/run" "$REPO/ci/install-local.sh"
+    printf '#!/bin/bash\nexec env -i HOME=%q PATH=%q %s %q --uninstall --with-data\n' \
+      "$H" "$SYSTEM_PATH" "$RUNTIME" "$REPO/ci/install-local.sh"
   } >"$WORK/ask"
   chmod +x "$WORK/ask"
   OUT="$(printf '%s\n' "$1" | (cd "$WORK" && script -qec ./ask /dev/null) 2>&1)"
@@ -566,7 +426,7 @@ data_world
 run --uninstall --with-data
 check "--with-data without a terminal is refused" refused
 check "and nothing is removed, no data" holds "$DATA/mimir-rs/entry" data
-check "and no program" holds "$BIN/mimir" "program 1"
+check "and no program" runs_version "$BIN/mimir" 1
 if command -v script >/dev/null 2>&1; then
   at_a_terminal nein
   check "another word is refused" refused
@@ -597,8 +457,39 @@ time.sleep(300)' "$socket" &
     echo "SKIP  data of a running Mimir: no python3, or the path is too long for a socket"
   fi
 
+  # Whatever cannot be told counts as a Mimir that runs.
+  usual="$RUNTIME"
+  RUNTIME=''
+  at_a_terminal LOESCHEN
+  check "without a runtime directory no data is removed" refused
+  check "and says why" said "nicht festzustellen"
+  check "and it is still there" holds "$DATA/mimir-rs-vault/entry" data
+  check "and so is the program" runs_version "$BIN/mimir" 1
+  RUNTIME="$usual"
+
+  # The lock of a Mimir that runs, without any socket.
+  # shellcheck disable=SC2094
+  (
+    exec 8>>"$H/.local/state/mimir-rs/run.lock"
+    flock 8
+    exec sleep 300
+  ) &
+  SOCKET_HOLDER=$!
+  for _ in $(seq 100); do
+    [ -e "$H/.local/state/mimir-rs/run.lock" ] \
+      && ! flock -n "$H/.local/state/mimir-rs/run.lock" true && break
+    sleep 0.05
+  done
+  at_a_terminal LOESCHEN
+  check "while a Mimir holds its lock no data is removed" said "Mimir läuft noch"
+  check "and it is still there" holds "$DATA/mimir-rs/entry" data
+  kill "$SOCKET_HOLDER"
+  wait "$SOCKET_HOLDER" 2>/dev/null
+  SOCKET_HOLDER=''
+
   at_a_terminal LOESCHEN
   check "the right word is taken" ended_well
+  check "it names what stays in the keyring" said "application=mimir"
   check "the data is gone" gone "$DATA/mimir-rs"
   check "the vault is gone" gone "$DATA/mimir-rs-vault"
   check "the record is gone" gone "$DATA/mimir-rs-record"
@@ -619,79 +510,9 @@ release 2
 exec 9>>"$INSTALL/lock"
 flock 9
 run
-check "a second run at the same time is refused" said "ein anderer Lauf"
-check "and changes nothing" holds "$BIN/mimir" "program 1"
+check "a second run at the same time is refused" said "anderer Lauf"
+check "and changes nothing" runs_version "$BIN/mimir" 1
 exec 9>&-
-
-# --- The stamps ------------------------------------------------------------
-
-# A cargo that builds and tests nothing, and does what CARGO_DOES says.
-fake_cargo() {
-  mkdir -p "$WORK/shims"
-  cat >"$WORK/shims/cargo" <<'SHIM'
-#!/bin/sh
-case "$1" in
-  test)
-    if [ "${CARGO_DOES:-}" = edit ]; then echo changed >>version; fi
-    echo "running 1 test"
-    if [ "${CARGO_DOES:-}" = fail ]; then
-      echo "test result: FAILED. 0 passed; 1 failed; 0 ignored"
-      exit 101
-    fi
-    echo "test result: ok. 1 passed; 0 failed; 0 ignored"
-    ;;
-  build)
-    mkdir -p target/release
-    echo program >target/release/mimir
-    echo hook >target/release/mimir-hook
-    ;;
-esac
-SHIM
-  chmod +x "$WORK/shims/cargo"
-}
-run_script() { # <script of the repository>
-  OUT="$(clean "$REPO/ci/$1" 2>&1 </dev/null)"
-  STATUS=$?
-}
-stamped() { grep -q "^$(g rev-parse 'HEAD^{tree}') " "$REPO/target/check-ok" 2>/dev/null; }
-not_stamped() { ! stamped; }
-
-world
-fake_cargo
-build 1
-TEST_PATH="$WORK/shims:$SYSTEM_PATH"
-echo more >"$REPO/new-file"
-run_script check.sh
-check "a green check ends well" ended_well
-check "it does not touch the index" g diff --cached --quiet
-check "it is not the check of the commit before the change" not_stamped
-g add -A
-g commit -q -m "what was checked"
-check "it counts for the commit made from it" stamped
-echo even-more >"$REPO/new-file"
-g commit -q -a -m "what was not checked"
-check "and not for the next one" not_stamped
-EXTRA=(CARGO_DOES=fail)
-run_script check.sh
-check "a check that fails ends so" [ "$STATUS" -ne 0 ]
-check "and leaves no stamp" not_stamped
-EXTRA=(CARGO_DOES=edit)
-run_script check.sh
-check "a tree that changed during its check gets no stamp" not_stamped
-check "and the check says so" said "changed during the check"
-EXTRA=()
-run_script build-release.sh
-check "a release is not built from a tree with changes" refused
-g checkout -q -- version
-for _ in $(seq 25); do echo "0000 1" >>"$REPO/target/check-ok"; done
-run_script check.sh
-check "the last twenty stamps are kept" [ "$(wc -l <"$REPO/target/check-ok")" = 20 ]
-run_script build-release.sh
-check "a release is built from a clean tree" ended_well
-run
-check "and what both scripts left is installed" ended_well
-check "with the program that was built" holds "$BIN/mimir" program
-TEST_PATH=''
 
 echo "install-local: $FAILS failed"
 [ "$FAILS" -eq 0 ]

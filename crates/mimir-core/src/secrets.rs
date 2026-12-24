@@ -564,6 +564,10 @@ pub enum SecretError {
     /// The keyring answered, and not with what was asked.
     #[error("the system keyring refused")]
     KeyringRefused,
+    /// The keyring did not answer within the time Mimir waits for it, or
+    /// the user did not answer its question to open in that time.
+    #[error("the system keyring did not answer in time")]
+    KeyringSlow,
     /// A new key of the vault is wrapped for every way that stays, and a
     /// hardware key among them has not answered a fresh question yet
     /// ([`Vault::questions_for_new_key`]). Nothing was written.
@@ -628,8 +632,34 @@ pub trait SecretSource: Send + Sync {
     /// The secret of this name, or `None` if there is none.
     fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError>;
 
+    /// The same for a login, which writes down who answered and calls the
+    /// question off when it ends ([`crate::keyring::Asking`]). A source
+    /// that asks nobody has no use for either.
+    fn get_for(
+        &self,
+        id: &SecretId,
+        asking: &Arc<crate::keyring::Asking>,
+    ) -> Result<Option<Secret>, SecretError> {
+        let _ = asking;
+        self.get(id)
+    }
+
     /// Keeps the secret under this name, in the place of what was there.
     fn put(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError>;
+
+    /// The same, with a few words on what the secret is for (the name of
+    /// its profile), for a source that shows its entries to the user in a
+    /// program of its own: the system's keyring. Never anything secret.
+    /// A source that has no use for them keeps the secret without them.
+    fn put_described(
+        &self,
+        id: &SecretId,
+        secret: &Secret,
+        description: &str,
+    ) -> Result<(), SecretError> {
+        let _ = description;
+        self.put(id, secret)
+    }
 
     /// Deletes the secret of this name. `false` if there was none.
     fn delete(&self, id: &SecretId) -> Result<bool, SecretError>;
@@ -659,20 +689,38 @@ impl Sources {
         Self { vault, keyring }
     }
 
-    /// The names of the sources this run has, the local one first.
+    /// The names of the sources this run has right now, the local one
+    /// first. The keyring is named only while one could answer
+    /// ([`Keyring::available`]): a desktop without a keyring has no such
+    /// source, and one whose keyring is started later has it from then on.
+    ///
+    /// Asking may wait for the session bus, for a short and bounded time:
+    /// never on the task of the core itself.
     pub fn names(&self) -> Vec<String> {
         let mut names = Vec::new();
         if self.vault.is_some() {
             names.push(VAULT.to_owned());
         }
-        if self.keyring.is_some() {
+        if self
+            .keyring
+            .as_ref()
+            .is_some_and(|keyring| keyring.available())
+        {
             names.push(KEYRING.to_owned());
         }
         names
     }
 
+    /// Whether this run was given a way to a keyring at all. Whether one
+    /// answers right now is another question ([`Sources::names`]).
     pub fn has_keyring(&self) -> bool {
         self.keyring.is_some()
+    }
+
+    /// The keyring of this run, for what only a keyring is asked: what it
+    /// holds under Mimir's mark, by description.
+    pub fn keyring(&self) -> Option<&Arc<Keyring>> {
+        self.keyring.as_ref()
     }
 
     /// The source a profile names; `None` is the local vault. A keyring

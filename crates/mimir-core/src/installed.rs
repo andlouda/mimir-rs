@@ -2,11 +2,12 @@
 //! still what is on the disk and what runs (`docs/SPEC.md`, "Installation
 //! je Nutzer").
 //!
-//! The script writes a manifest: the commit, the time, and each file with
-//! its SHA-256 and its rights. This module reads that manifest and never
-//! writes it. It is data like any other file: read up to a bound, taken
-//! only in the exact form the script writes, and nothing in it is started
-//! or followed. The sums tell the user whether a file changed since it was
+//! The installer ([`crate::installer`]) writes a manifest: the commit, the
+//! time, and each file with its SHA-256 and its rights. This module knows
+//! the form of that manifest, reads it and never writes it. It is data like
+//! any other file: read up to a bound, taken only in the form the installer
+//! writes and only with the files an installation has, and nothing in it is
+//! started or followed. The sums tell the user whether a file changed since it was
 //! installed; they are no proof against somebody who may write the user's
 //! files, because the manifest is one of them.
 
@@ -18,6 +19,8 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::closed_codes::closed_codes;
+use crate::instance::Instance;
 use crate::secrets::hex;
 
 /// The directory of the manifest and of the version before, in the user's
@@ -25,7 +28,7 @@ use crate::secrets::hex;
 pub use crate::instance::INSTALLATION as DIRECTORY;
 /// The manifest in that directory.
 pub const MANIFEST: &str = "manifest.json";
-/// The form of the manifest this module knows.
+/// The version of the form of the manifest.
 const VERSION: u32 = 1;
 /// More than a manifest ever has.
 const MOST_MANIFEST_BYTES: u64 = 64 * 1024;
@@ -38,7 +41,71 @@ pub fn directory(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     crate::instance::installation(variable)
 }
 
-/// The manifest as `ci/install-local.sh` writes it.
+/// The places of the installation of one user: which files there are, and
+/// where. The one list of them: the installer writes these and no others,
+/// and a manifest that names another file is not taken by anybody.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    pub home: PathBuf,
+    /// The user's directory for data (`$XDG_DATA_HOME`).
+    pub data: PathBuf,
+}
+
+/// A file that is installed, and its rights.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub path: PathBuf,
+    pub mode: u32,
+}
+
+impl Layout {
+    /// The places in this environment. `variable` looks up an environment
+    /// variable; `None` where it names no home or no place for data.
+    pub fn of(variable: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let home = variable("HOME")
+            .map(PathBuf::from)
+            .filter(|home| home.is_absolute())?;
+        let directory = directory(&variable)?;
+        Some(Self {
+            home,
+            data: directory.parent()?.to_owned(),
+        })
+    }
+
+    /// The directory of the manifest.
+    pub fn directory(&self) -> PathBuf {
+        self.data.join(DIRECTORY)
+    }
+
+    /// Every installed file, in the order of the manifest. The programs are
+    /// in the one place for a user's own programs that systemd's file
+    /// hierarchy and the XDG specification name; it cannot be chosen.
+    pub fn targets(&self) -> [Target; 5] {
+        let id = Instance::PRODUCTION.app_id();
+        let programs = self.home.join(".local").join("bin");
+        let icons = ["icons", "hicolor", "scalable", "apps"]
+            .iter()
+            .fold(self.data.clone(), |path, part| path.join(part));
+        let target = |path: PathBuf, mode: u32| Target { path, mode };
+        [
+            target(programs.join("mimir"), 0o755),
+            target(programs.join("mimir-hook"), 0o755),
+            target(
+                self.data.join("applications").join(format!("{id}.desktop")),
+                0o644,
+            ),
+            target(icons.join(format!("{id}.svg")), 0o644),
+            target(
+                self.data
+                    .join("metainfo")
+                    .join(format!("{id}.metainfo.xml")),
+                0o644,
+            ),
+        ]
+    }
+}
+
+/// The manifest as the installer writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -60,52 +127,66 @@ pub struct ManifestFile {
     pub mode: String,
 }
 
-/// Why a manifest is not taken.
-#[derive(Debug, thiserror::Error)]
-pub enum ManifestError {
-    #[error("{0}")]
-    Io(#[from] io::Error),
-    #[error("the file is too large")]
-    TooLarge,
-    #[error("the file belongs to another user")]
-    NotYours,
-    #[error("{0}")]
-    Damaged(String),
+closed_codes! {
+    /// Why a manifest is not taken. The interface has the sentences
+    /// (finding R17 of the seventh review).
+    pub enum ManifestProblem {
+        /// The system did not let it be read, or it is a link.
+        CannotBeRead = "cannot_be_read",
+        TooLarge = "too_large",
+        /// It belongs to another user.
+        NotYours = "not_yours",
+        /// It does not have the form of a manifest.
+        NotTheForm = "not_the_form",
+        /// Its version is one this Mimir does not know.
+        OtherVersion = "other_version",
+        NoCommit = "no_commit",
+        /// It names no file.
+        NoFiles = "no_files",
+        /// A path is not absolute and plain.
+        PathNotPlain = "path_not_plain",
+        FileTwice = "file_twice",
+        NoChecksum = "no_checksum",
+        /// The rights of a file are none.
+        NoRights = "no_rights",
+        /// It names other files than an installation has.
+        OtherFiles = "other_files",
+    }
 }
 
 /// Reads the manifest in `directory`; `None` if there is none.
-pub fn read_manifest(directory: &Path) -> Result<Option<Manifest>, ManifestError> {
+pub fn read_manifest(directory: &Path) -> Result<Option<Manifest>, ManifestProblem> {
     let file = match open_regular(&directory.join(MANIFEST)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+        Err(_) => return Err(ManifestProblem::CannotBeRead),
     };
-    if file.metadata()?.uid() != rustix::process::getuid().as_raw() {
-        return Err(ManifestError::NotYours);
+    let metadata = file.metadata().map_err(|_| ManifestProblem::CannotBeRead)?;
+    if metadata.uid() != rustix::process::getuid().as_raw() {
+        return Err(ManifestProblem::NotYours);
     }
     let mut bytes = Vec::new();
-    file.take(MOST_MANIFEST_BYTES + 1).read_to_end(&mut bytes)?;
+    file.take(MOST_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ManifestProblem::CannotBeRead)?;
     if bytes.len() as u64 > MOST_MANIFEST_BYTES {
-        return Err(ManifestError::TooLarge);
+        return Err(ManifestProblem::TooLarge);
     }
     parse(&bytes).map(Some)
 }
 
 /// Takes a manifest only if every part of it is what the script writes.
-pub fn parse(bytes: &[u8]) -> Result<Manifest, ManifestError> {
-    let damaged = |what: &str| ManifestError::Damaged(what.to_owned());
+pub fn parse(bytes: &[u8]) -> Result<Manifest, ManifestProblem> {
     let manifest: Manifest =
-        serde_json::from_slice(bytes).map_err(|error| ManifestError::Damaged(error.to_string()))?;
+        serde_json::from_slice(bytes).map_err(|_| ManifestProblem::NotTheForm)?;
     if manifest.version != VERSION {
-        return Err(damaged(
-            "the manifest has a version this Mimir does not know",
-        ));
+        return Err(ManifestProblem::OtherVersion);
     }
-    if !matches!(manifest.commit.len(), 40 | 64) || !is_hex(&manifest.commit) {
-        return Err(damaged("the commit is no commit"));
+    if !is_commit(&manifest.commit) {
+        return Err(ManifestProblem::NoCommit);
     }
     if manifest.files.is_empty() {
-        return Err(damaged("the manifest names no file"));
+        return Err(ManifestProblem::NoFiles);
     }
     for (index, file) in manifest.files.iter().enumerate() {
         let plain = file.path.is_absolute()
@@ -119,22 +200,84 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, ManifestError> {
                 .chars()
                 .any(|character| character.is_control());
         if !plain {
-            return Err(damaged("a path is not absolute and plain"));
+            return Err(ManifestProblem::PathNotPlain);
         }
         if manifest.files[..index]
             .iter()
             .any(|other| other.path == file.path)
         {
-            return Err(damaged("a file is named twice"));
+            return Err(ManifestProblem::FileTwice);
         }
-        if file.sha256.len() != 64 || !is_hex(&file.sha256) {
-            return Err(damaged("a checksum is none"));
+        if !is_sum(&file.sha256) {
+            return Err(ManifestProblem::NoChecksum);
         }
         if mode_bits(&file.mode).is_none() {
-            return Err(damaged("the rights of a file are none"));
+            return Err(ManifestProblem::NoRights);
         }
     }
     Ok(manifest)
+}
+
+impl Manifest {
+    /// The manifest as text, in the one form the installer writes it. Its
+    /// paths hold nothing that JSON would need escaped: the installer takes
+    /// no others ([`crate::installer`]).
+    pub fn text(&self) -> String {
+        let files: Vec<String> = self
+            .files
+            .iter()
+            .map(|file| {
+                format!(
+                    "    {{\"path\": \"{}\", \"sha256\": \"{}\", \"mode\": \"{}\"}}",
+                    file.path.display(),
+                    file.sha256,
+                    file.mode
+                )
+            })
+            .collect();
+        format!(
+            "{{\n  \"version\": {VERSION},\n  \"commit\": \"{}\",\n  \"installed_at\": {},\n  \
+             \"files\": [\n{}\n  ]\n}}\n",
+            self.commit,
+            self.installed_at,
+            files.join(",\n")
+        )
+    }
+
+    /// A manifest of the files of a layout, with these checksums in the
+    /// order of [`Layout::targets`].
+    pub fn of(layout: &Layout, commit: &str, installed_at: u64, sums: &[String]) -> Self {
+        Self {
+            version: VERSION,
+            commit: commit.to_owned(),
+            installed_at,
+            files: layout
+                .targets()
+                .into_iter()
+                .zip(sums)
+                .map(|(target, sum)| ManifestFile {
+                    path: target.path,
+                    sha256: sum.clone(),
+                    mode: format!("{:04o}", target.mode),
+                })
+                .collect(),
+        }
+    }
+
+    /// Whether it names exactly these files, in this order.
+    fn names(&self, targets: &[PathBuf]) -> bool {
+        self.files.iter().map(|file| &file.path).eq(targets)
+    }
+}
+
+/// Whether this is the name of a commit as git writes it whole.
+pub(crate) fn is_commit(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && is_hex(text)
+}
+
+/// Whether this is a SHA-256 as hexadecimal digits.
+pub(crate) fn is_sum(text: &str) -> bool {
+    text.len() == 64 && is_hex(text)
 }
 
 fn is_hex(text: &str) -> bool {
@@ -154,6 +297,11 @@ fn mode_bits(text: &str) -> Option<u32> {
 pub struct WhereToLook {
     /// The directory of the manifest ([`directory`]).
     pub directory: PathBuf,
+    /// The files an installation has, in the order of the manifest. A
+    /// manifest that names others is not taken, and none of them is read:
+    /// it could name any file of the user (finding R29 of the seventh
+    /// review).
+    pub targets: Vec<PathBuf>,
     /// The path this program was started from, if it is known.
     pub program: Option<PathBuf>,
     /// Where the content of the running program is read. After an update
@@ -165,9 +313,10 @@ pub struct WhereToLook {
 impl WhereToLook {
     /// For this process. To be asked at the start of the program: later its
     /// path may no longer be known.
-    pub fn of_this_process(directory: PathBuf) -> Self {
+    pub fn of_this_process(layout: Layout) -> Self {
         Self {
-            directory,
+            directory: layout.directory(),
+            targets: layout.targets().map(|target| target.path).into(),
             program: std::env::current_exe().ok(),
             image: PathBuf::from("/proc/self/exe"),
         }
@@ -180,7 +329,7 @@ pub enum Installed {
     /// Nothing was installed for this user.
     Nothing,
     /// There is a manifest that is not taken, for this reason.
-    Unreadable(String),
+    Unreadable(ManifestProblem),
     Here(Installation),
 }
 
@@ -256,8 +405,11 @@ pub fn look(place: &WhereToLook) -> Installed {
     let manifest = match read_manifest(&place.directory) {
         Ok(Some(manifest)) => manifest,
         Ok(None) => return Installed::Nothing,
-        Err(error) => return Installed::Unreadable(error.to_string()),
+        Err(problem) => return Installed::Unreadable(problem),
     };
+    if !manifest.names(&place.targets) {
+        return Installed::Unreadable(ManifestProblem::OtherFiles);
+    }
     let files = manifest
         .files
         .iter()
@@ -283,7 +435,7 @@ fn state_of(expected: &ManifestFile) -> FileState {
     let Ok(metadata) = file.metadata() else {
         return FileState::Unreadable;
     };
-    match sha256_of(file) {
+    match sha256_of(&file) {
         Err(_) => FileState::Unreadable,
         Ok(sum) if sum != expected.sha256 => FileState::Changed,
         Ok(_) => {
@@ -302,7 +454,11 @@ fn running_program(place: &WhereToLook, manifest: &Manifest) -> RunningProgram {
     let Some(program) = &place.program else {
         return RunningProgram::Unknown;
     };
-    let Some(installed) = manifest.files.iter().find(|file| file.path == *program) else {
+    let Some(installed) = manifest
+        .files
+        .iter()
+        .find(|file| leads_to(&file.path, program))
+    else {
         return RunningProgram::Elsewhere;
     };
     // The link in /proc is followed: it leads to the running program itself,
@@ -312,6 +468,23 @@ fn running_program(place: &WhereToLook, manifest: &Manifest) -> RunningProgram {
         Ok(_) => RunningProgram::OtherContent,
         Err(_) => RunningProgram::Unknown,
     }
+}
+
+/// Whether an installed path is the one a program was started from. The
+/// system names a program by its real path, the manifest names it as the
+/// home of the user is written, which may lead through a link
+/// (`/home/u` -> `/data/u`). The file itself is not followed: a link in its
+/// place is not the installed file.
+fn leads_to(installed: &Path, program: &Path) -> bool {
+    if installed == program {
+        return true;
+    }
+    let real = installed
+        .parent()
+        .and_then(|directory| directory.canonicalize().ok())
+        .zip(installed.file_name())
+        .map(|(directory, name)| directory.join(name));
+    real.as_deref() == Some(program)
 }
 
 /// Opens a regular file: no link is followed at its end, and a pipe or a
@@ -331,7 +504,7 @@ fn open_regular(path: &Path) -> io::Result<File> {
 }
 
 /// The SHA-256 of a file as hexadecimal digits, read piece by piece.
-fn sha256_of(mut file: File) -> io::Result<String> {
+pub(crate) fn sha256_of(mut file: impl Read) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut piece = vec![0_u8; 64 * 1024];
     let mut total: u64 = 0;

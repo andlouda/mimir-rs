@@ -53,7 +53,8 @@ use mimir_proto::{
     PaneChecks, RecordEntry, RecordLevel, RecordScope, RecordStatus,
 };
 use mimir_proto::{
-    KeptSecret, SecretSlot, SecretText, SshKeygenOutcome, UploadSource, VaultStatus,
+    KeptSecret, KeyringEntry, KeyringStanding, KeyringStatus, SecretSlot, SecretText,
+    SshKeygenOutcome, UploadSource, VaultStatus,
 };
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
 use mimir_proto::{VaultHealth, VaultLayout, VaultLockReason, VaultLocking, VaultMemory};
@@ -837,10 +838,15 @@ impl Core {
             .screen_lock_bus
             .clone()
             .map(crate::screen_lock::start);
-        let keyring = options
-            .keyring
-            .take()
-            .map(|backend| Arc::new(Keyring::new(backend)));
+        // The keyring is told where the panes are before anything asks it:
+        // what runs in one of them is no keyring (finding KR-M1).
+        let keyring = options.keyring.take().map(|backend| {
+            backend.guard_with(Arc::new(crate::keyring_guard::CoreGuard::new(
+                Arc::clone(&host),
+                hook_log.clone(),
+            )));
+            Arc::new(Keyring::new(backend))
+        });
         let sources = Sources::new(vault.clone(), keyring);
         // The seals of what grants rights live in this vault. The checking
         // hook of agents reads the user's patterns with them, where no gate
@@ -2846,7 +2852,10 @@ impl State {
                         let found = profiles.get(&profile).map_err(|_| NoSuchProfile)?;
                         let name = secret_of(&profile, slot).ok_or(NoSuchProfile)?;
                         let source = sources.named(found.profile().secret_source.as_deref())?;
-                        Ok(source.put(&name, &secret(&typed))?)
+                        // What it is for, in a few words, for a source
+                        // that shows its entries elsewhere (the keyring).
+                        let described = described_secret(&found.profile().name, slot);
+                        Ok(source.put_described(&name, &secret(&typed), &described)?)
                     })
                 });
                 return;
@@ -2876,9 +2885,17 @@ impl State {
                 return;
             }
             Request::SecretSources {} => {
-                let _ = reply.send(Response::SecretSources {
-                    sources: self.sources.names(),
+                // Whether a keyring answers is asked of the session bus:
+                // away from this task.
+                let sources = self.sources.clone();
+                answer_later(reply, move || Response::SecretSources {
+                    sources: sources.names(),
                 });
+                return;
+            }
+            Request::KeyringEntries {} => {
+                let sources = self.sources.clone();
+                answer_later(reply, move || keyring_entries(&sources));
                 return;
             }
             // Managing the vault. None of this is done on the core's own
@@ -4830,22 +4847,24 @@ impl State {
     }
 
     /// What the login to the host of this profile needs for the password
-    /// helper: only with the helper's socket and a vault, and only for a
-    /// profile that names no other source of secrets than the vault. A
-    /// source that is not there yet gets no stand-in: `ssh` asks in the
-    /// pane.
+    /// helper: only with the helper's socket, and with the one source of
+    /// secrets the profile names (the vault where it names none). A source
+    /// this run does not have gets no stand-in: `ssh` asks in the pane.
+    ///
+    /// The profile is the one a use reads (`Profiles::get`): where its
+    /// seal does not count it names no source, so the vault, and a secret
+    /// in the keyring is not looked for on the word of an entry nobody
+    /// vouches for.
     fn login_plan(&self, host: &SshHost) -> Option<LoginPlan> {
         let server = self.askpass.clone()?;
-        let vault = self.vault.clone()?;
         let (profile, _) = self.ssh_hosts.get(host.profile_id())?;
-        let local = profile
-            .secret_source
-            .as_deref()
-            .is_none_or(|source| source == SecretSource::name(&*vault));
+        let source = self.sources.named(profile.secret_source.as_deref()).ok()?;
+        let elsewhere = (source.name() != crate::secrets::VAULT).then(|| Arc::clone(&source));
         let vouch = self.profile_vouches.get(&profile.id).cloned();
-        local.then(|| LoginPlan {
+        Some(LoginPlan {
             server,
-            vault,
+            source,
+            elsewhere,
             profile: profile.id.clone(),
             home: self.options.home.clone(),
             vouch,
@@ -5845,6 +5864,74 @@ fn sources_to_clear(
         .collect()
 }
 
+/// What a secret of a profile is called where a source shows its entries
+/// to the user outside Mimir (the label of an entry in the system's
+/// keyring): this Mimir, the name of the profile, and what of it. One
+/// plain line, cut by the source; never anything secret.
+fn described_secret(profile_name: &str, slot: SecretSlot) -> String {
+    let title = crate::instance::current().window_title();
+    match slot {
+        SecretSlot::Login => format!("{title}: {profile_name} (SSH)"),
+        SecretSlot::Jump => format!("{title}: {profile_name} (SSH, jump host)"),
+        SecretSlot::Hop(place) => format!("{title}: {profile_name} (SSH, jump host {place})"),
+    }
+}
+
+/// What Mimir holds in the system's keyring, by description and never by
+/// value (`docs/SPEC.md`, "Der System-Schlüsselbund als zweite Quelle"):
+/// every entry under this instance's mark, and for a secret of a profile
+/// which profile and which slot. Away from the runtime: it asks the
+/// session bus.
+fn keyring_entries(sources: &Sources) -> Response {
+    let Some(keyring) = sources.keyring() else {
+        return Response::KeyringEntries {
+            status: KeyringStatus::Absent,
+            owner: None,
+            entries: Vec::new(),
+        };
+    };
+    let owner = keyring.owner();
+    // Somebody answers, and it is nobody Mimir uses: not "no keyring".
+    if owner
+        .as_ref()
+        .is_some_and(|owner| owner.standing != KeyringStanding::Outside)
+    {
+        return Response::KeyringEntries {
+            status: KeyringStatus::Refused,
+            owner,
+            entries: Vec::new(),
+        };
+    }
+    if !keyring.available() {
+        return Response::KeyringEntries {
+            status: KeyringStatus::Unreachable,
+            owner,
+            entries: Vec::new(),
+        };
+    }
+    match keyring.entries() {
+        Ok(items) => Response::KeyringEntries {
+            status: KeyringStatus::Reachable,
+            owner,
+            entries: items
+                .into_iter()
+                .map(|item| KeyringEntry {
+                    secret: SecretId::new(&item.id)
+                        .as_ref()
+                        .and_then(crate::askpass::profile_secret)
+                        .map(|(profile, slot)| KeptSecret { profile, slot }),
+                    label: item.label,
+                })
+                .collect(),
+        },
+        Err(_) => Response::KeyringEntries {
+            status: KeyringStatus::Unreachable,
+            owner,
+            entries: Vec::new(),
+        },
+    }
+}
+
 /// The name under which a secret of a profile is kept. `None` if this
 /// cannot be the id of a profile.
 fn secret_of(profile: &str, slot: SecretSlot) -> Option<SecretId> {
@@ -6000,6 +6087,7 @@ fn vault_refusal(failure: SecretError) -> Response {
         | SecretError::Io(_)
         | SecretError::NoSuchSource
         | SecretError::KeyringMissing
+        | SecretError::KeyringSlow
         | SecretError::KeyringRefused => ErrorCode::Unavailable,
     };
     error(code, failure.to_string())
@@ -7035,7 +7123,12 @@ fn import_go_known_hosts(
 /// profile through the password helper (`crate::askpass`).
 struct LoginPlan {
     server: Arc<AskpassServer>,
-    vault: Arc<Vault>,
+    /// The source of secrets the profile names: the vault, or the system's
+    /// keyring.
+    source: Arc<dyn SecretSource>,
+    /// The same source, if it is not the vault: the password helper reads
+    /// the secret there instead (`AskpassServer::issue_from`).
+    elsewhere: Option<Arc<dyn SecretSource>>,
     profile: String,
     /// What vouches for the profile when a secret is handed out; without
     /// one nothing is.
@@ -7046,21 +7139,24 @@ struct LoginPlan {
 }
 
 impl LoginPlan {
-    /// A ticket for the login of the connection of this place, if the vault
-    /// holds a secret of the profile (only its names are looked at; a
-    /// locked vault has them too) and `ssh` may be given one there.
+    /// A ticket for the login of the connection of this place, if the
+    /// source of the profile holds a secret of it (only its names are
+    /// looked at; a locked vault and a locked keyring have them too) and
+    /// `ssh` may be given one there.
     ///
-    /// Beside it, why a secret the vault holds is withheld from a hop whose
-    /// host key is not really checked, for the pane to say
-    /// (`ConnectFailure::SecretWithheld`).
+    /// Beside it, why a secret the source holds is withheld from a hop
+    /// whose host key is not really checked, for the pane to say
+    /// (`ConnectFailure::SecretWithheld`). That is decided here, once, for
+    /// every source: a secret from the keyring is withheld exactly where
+    /// one from the vault is.
     async fn ticket(
         &self,
         host: &SshHost,
         place: &crate::ssh::Place,
         pane: PaneId,
     ) -> (Option<Ticket>, Option<mimir_proto::ssh::ConnectFailure>) {
-        let vault = Arc::clone(&self.vault);
-        let kept = match tokio::task::spawn_blocking(move || vault.kept()).await {
+        let source = Arc::clone(&self.source);
+        let kept = match tokio::task::spawn_blocking(move || source.kept()).await {
             Ok(Ok(kept)) => kept,
             _ => return (None, None),
         };
@@ -7072,11 +7168,18 @@ impl LoginPlan {
         if found.hops.is_empty() {
             return (None, found.withheld);
         }
+        let vouching: crate::askpass::Vouching = {
+            let vouch = self.vouch.clone();
+            Arc::new(move || vouch.as_ref().is_some_and(crate::profiles::Vouch::holds))
+        };
         (
-            self.server.issue(&self.profile, pane, found.hops, {
-                let vouch = self.vouch.clone();
-                Arc::new(move || vouch.as_ref().is_some_and(crate::profiles::Vouch::holds))
-            }),
+            self.server.issue_from(
+                &self.profile,
+                pane,
+                found.hops,
+                vouching,
+                self.elsewhere.clone(),
+            ),
             found.withheld,
         )
     }

@@ -14,11 +14,11 @@ use gpui::{
     point, px, rgb, size, AppContext as _, Bounds, Entity, Focusable, Hsla, Modifiers, Pixels,
     ScrollDelta, ScrollEvent, TestAppContext, VisualContext, VisualTestContext,
 };
-use mimir_core::installed::{FileState, Installed, RunningProgram, WhereToLook};
+use mimir_core::installed::{FileState, Installed, ManifestProblem, RunningProgram, WhereToLook};
 use mimir_ui::page::{self, BAND_HEIGHT, RAIL_WIDTH, WIDE_FROM};
 use mimir_ui::settings_page::{
-    self, file_state_key, place_key, running_key, Place, PlaceKind, SettingsInfo, SettingsPage,
-    SettingsPageEvent,
+    self, file_state_key, manifest_problem_key, place_key, running_key, Place, PlaceKind,
+    SettingsInfo, SettingsPage, SettingsPageEvent,
 };
 use mimir_ui::shortcuts;
 use mimir_ui::startup::{Persistence, Rendering};
@@ -361,7 +361,8 @@ fn the_main_part_starts_with_the_shortcuts_whatever_the_width(cx: &mut TestAppCo
 #[gpui::test]
 fn in_a_wide_window_the_notes_stand_beside_the_content(cx: &mut TestAppContext) {
     let (_page, cx, _events) = open(cx, other_installation());
-    make_wide(cx);
+    // High enough for all the notes: in a lower window the rail scrolls.
+    cx.simulate_resize(size(px(WIDE_FROM + 300.), px(1200.)));
     let room = room(cx);
     let band = band(cx);
     let main = main_part(cx);
@@ -808,6 +809,28 @@ fn the_notes_in_the_rail_stay_while_the_main_part_scrolls(cx: &mut TestAppContex
     assert_eq!(*events.borrow(), [], "scrolling asks for nothing");
 }
 
+/// Would fail if: the rail cut off what does not fit into a low window,
+/// so that the end of the notes could be read nowhere.
+#[gpui::test]
+fn in_a_low_window_the_notes_in_the_rail_can_be_scrolled_to_their_end(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open(cx, other_installation());
+    cx.simulate_resize(size(px(WIDE_FROM + 300.), px(500.)));
+    let rail_at = rail(cx).expect("a wide window has the rail");
+    assert!(notes(cx).bottom() > rail_at.bottom(), "not all fits");
+
+    cx.simulate_event(ScrollEvent {
+        position: rail_at.center(),
+        delta: ScrollDelta::Lines(point(0., -200.)),
+        ..Default::default()
+    });
+
+    let end = notes(cx).bottom();
+    assert!(
+        end <= rail_at.bottom() && end > rail_at.top(),
+        "the end of the notes shows: {end:?} in {rail_at:?}"
+    );
+}
+
 #[gpui::test]
 fn the_page_lists_every_place_where_mimir_keeps_something(cx: &mut TestAppContext) {
     let (_page, cx, _events) = open(cx, other_installation());
@@ -999,6 +1022,7 @@ fn installed_in(root: &std::path::Path) -> SettingsInfo {
     SettingsInfo {
         installation: Some(WhereToLook {
             directory: root.to_owned(),
+            targets: vec![program.clone()],
             program: Some(program.clone()),
             image: program,
         }),
@@ -1092,6 +1116,25 @@ fn every_state_of_an_installation_has_its_own_words_in_both_languages() {
     }
 }
 
+/// The core gives a code and the page has the sentence: a code without a
+/// text in one of the languages fails here, and so does a page that shows a
+/// word of the core (finding R17 of the seventh review).
+#[test]
+fn every_reason_against_a_manifest_has_its_own_words_in_both_languages() {
+    for locale in ["en", "de"] {
+        let mut texts: Vec<String> = ManifestProblem::ALL
+            .iter()
+            .map(|problem| mimir_ui::text(&manifest_problem_key(*problem), locale))
+            .collect();
+        for text in &texts {
+            assert!(!text.contains("settings."), "{locale}: {text}");
+        }
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), ManifestProblem::ALL.len(), "{locale}");
+    }
+}
+
 /// The name of the windows, of the desktop entry and in the installer is
 /// one: otherwise the desktop shows a window without its icon.
 #[test]
@@ -1116,4 +1159,67 @@ fn the_windows_and_the_installed_files_have_one_name() {
         mimir_core::installed::DIRECTORY
     );
     assert!(has_line(&script, place));
+}
+
+/// Finding KR-M1: who answers as the keyring is said on the settings page
+/// in both languages: the path where the system tells it, else the name the
+/// program gives itself as that; and one out of a pane is said to be not
+/// used.
+///
+/// Would fail if: `owner_text` said the same of a keyring Mimir does not
+/// use, or showed a name a program gives itself as if it were a path.
+#[test]
+fn who_answers_as_the_keyring_is_said_in_both_languages() {
+    use mimir_proto::{KeyringOwner, KeyringStanding};
+    use mimir_ui::keyring_words::owner_text;
+
+    let owner = |program: &str, standing| KeyringOwner {
+        process: Some(40),
+        program: program.to_owned(),
+        standing,
+    };
+    let path = "/usr/bin/gnome-keyring-daemon";
+    for (locale, not_used, by_name) in [
+        ("en", "does not use it", "calls itself"),
+        ("de", "benutzt es", "das sich"),
+    ] {
+        let used = owner_text(&owner(path, KeyringStanding::Outside), locale);
+        assert!(used.contains(path), "{used}");
+        assert!(!used.contains(not_used), "{used}");
+        let pane = owner_text(&owner(path, KeyringStanding::Pane), locale);
+        assert!(pane.contains(path) && pane.contains(not_used), "{pane}");
+        let named = owner_text(&owner("gnome-keyring-d", KeyringStanding::Outside), locale);
+        assert!(
+            named.contains("gnome-keyring-d") && named.contains(by_name),
+            "{named}"
+        );
+        let unread = owner_text(&owner("?", KeyringStanding::Unread), locale);
+        assert!(!unread.contains('?') && !unread.contains("%{"), "{unread}");
+        assert!(!unread.contains("settings."), "{unread}");
+    }
+}
+
+/// The row of the keyring shows who answers above what Mimir holds there.
+#[gpui::test]
+fn the_row_of_the_keyring_is_there_once_the_owner_said_what_is_held(cx: &mut TestAppContext) {
+    let (page, cx, _) = open(cx, other_installation());
+    make_wide(cx);
+    assert!(cx.debug_bounds("settings-keyring-held").is_none());
+    let one = settings_page::KeyringHeld::Entries {
+        by: None,
+        entries: vec!["Build box".to_owned()],
+    };
+    page.update(cx, |page, cx| page.set_keyring_held(one, cx));
+    cx.run_until_parked();
+    let without = bounds(cx, "settings-keyring-held");
+    let two = settings_page::KeyringHeld::Entries {
+        by: Some("What answers: /usr/bin/gnome-keyring-daemon".to_owned()),
+        entries: (0..20)
+            .map(|number| format!("Build box {number}"))
+            .collect(),
+    };
+    page.update(cx, |page, cx| page.set_keyring_held(two, cx));
+    cx.run_until_parked();
+    let with = bounds(cx, "settings-keyring-held");
+    assert!(with.size.height > without.size.height);
 }

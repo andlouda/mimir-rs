@@ -2159,6 +2159,7 @@ fn the_log_names_a_profile_by_what_the_user_calls_it(cx: &mut TestAppContext) {
     let row = |profile: &str| LogRow {
         host_key: None,
         way: None,
+        keyring: None,
         time: 1_766_160_000_000,
         role: "mcp".into(),
         client: "claude-code".into(),
