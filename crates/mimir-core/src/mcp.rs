@@ -1833,7 +1833,9 @@ fn description(tool: &Tool) -> String {
         }
         Tool::RemoveForward { .. } => {
             "Ends the port forward of an SSH profile that listens on this port of this \
-             machine; what runs on the host goes on, only the way to it closes"
+             machine; what runs on the host goes on, only the way to it closes. Unasked only \
+             for a forward you opened yourself over this connection; for any other the user is \
+             asked every time and may allow it once or refuse"
         }
         Tool::ShowSidebar {} => {
             "Shows Mimir's sidebar, the list of all panes at the left of the window, where it \

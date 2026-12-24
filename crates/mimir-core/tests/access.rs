@@ -1713,6 +1713,9 @@ async fn the_user_is_asked_for_every_call_of_level_four_for_an_address_and_for_n
             Tool::OpenReference { .. } => expected.push(question(Tool::OpenLink {
                 url: "https://gitlab.example.org/group/project/-/merge_requests/1".to_owned(),
             })),
+            // Ending a forward this client did not open over its own
+            // connection (finding L3; `tests/own_forwards.rs`).
+            Tool::RemoveForward { .. } => expected.push(question(tool.clone())),
             _ => {}
         }
         let name = tool.name();
@@ -1728,8 +1731,8 @@ async fn the_user_is_asked_for_every_call_of_level_four_for_an_address_and_for_n
     // session there. The key Down is not asked about.
     // And a command, which is a chain here, a name for a pane and a name
     // for a folder, and a port forward opened to a host. And the two
-    // addresses.
-    assert_eq!(expected.len(), 13);
+    // addresses, and a port forward ended that is not the client's own.
+    assert_eq!(expected.len(), 14);
     assert_eq!(setup.window.questions(), expected);
     // A yes holds for one call: the same call again is asked about again.
     call(&setup, Tool::SendEnter { pane: 2 }).await;
@@ -5191,8 +5194,11 @@ async fn no_mode_and_no_rule_opens_a_port_without_the_users_yes() {
     assert_eq!(setup.window.carried(), Vec::<Tool>::new());
 }
 
+/// Until 24 December 2026 ending a forward asked nobody (finding L3): now
+/// only the client that opened it ends it unasked, and a call over no
+/// connection, as here, opened none (`tests/own_forwards.rs`).
 #[tokio::test]
-async fn ending_a_forward_and_listing_them_ask_nobody() {
+async fn listing_forwards_asks_nobody_and_ending_one_that_is_not_the_clients_own_asks() {
     let setup = setup(ALL);
     let end = Tool::RemoveForward {
         profile: PROFILE.to_owned(),
@@ -5213,7 +5219,7 @@ async fn ending_a_forward_and_listing_them_ask_nobody() {
         matches!(ended, ServerMessage::Done { id: ID, .. }),
         "{ended:?}"
     );
-    assert_eq!(setup.window.questions(), Vec::<Confirmation>::new());
+    assert_eq!(setup.window.questions(), [question(end.clone())]);
     assert_eq!(setup.window.carried(), [Tool::ListForwards {}, end]);
     // Each on its own level: listing reads, ending only closes.
     for (tool, level) in [

@@ -381,6 +381,7 @@ mod at_click;
 mod hops;
 mod lowered;
 mod open_call;
+mod own_forwards;
 mod sets;
 mod taken_over;
 
@@ -773,6 +774,16 @@ pub fn asks_every_time(tool: &Tool) -> bool {
         || names_pane(tool)
         || names_folder(tool)
         || types_into_pane(tool)
+        || ends_forward(tool)
+}
+
+/// Whether a tool ends a port forward (`remove_forward`). Where it is asked
+/// at all (the forward is not one this client opened itself,
+/// `own_forwards`), it is asked once, every time, and nothing lasting
+/// covers it: a rule would let every client end every forward of the
+/// user's.
+pub fn ends_forward(tool: &Tool) -> bool {
+    matches!(tool, Tool::RemoveForward { .. })
 }
 
 /// Whether a tool reaches another machine. The tools for sessions count
@@ -889,6 +900,7 @@ fn is_ruleable(name: &str) -> bool {
                 | "name_pane"
                 | "rename_folder"
                 | "add_forward"
+                | "remove_forward"
         )
 }
 
@@ -1725,6 +1737,16 @@ pub trait Executor: Send + Sync + 'static {
     fn write_as_paste(&self, _pane: u64, _text: String) -> Reply<'_, Result<Carried, Refusal>> {
         Box::pin(async { Err(fixed(RefusalCode::Busy, NO_PASTE)) })
     }
+
+    /// Whether the forward of this profile on this port of this machine,
+    /// as it stands now, is one a client opened (`add_forward`) and that
+    /// nobody has ended or replaced since. The gate lets a client end
+    /// unasked only such a one, and only the client that opened it
+    /// (`own_forwards`). The default cannot tell and says no: the user is
+    /// asked.
+    fn forward_of_a_client(&self, _profile: String, _local_port: u16) -> Reply<'_, bool> {
+        Box::pin(async { false })
+    }
 }
 
 /// Why text or a key of level 3 goes into a pane without a question.
@@ -1822,6 +1844,8 @@ struct State {
     waits_all: usize,
     /// The tools that are carried out for clients that have left.
     left_work: open_call::LeftWork,
+    /// The port forwards clients opened, and over which connection.
+    own_forwards: own_forwards::OwnForwards,
     /// The panes that were closed, the newest [`CLOSED_KEPT`].
     closed: BTreeSet<u64>,
     /// What the user has taken away and what is not written down yet, by
@@ -2114,6 +2138,7 @@ impl Gate {
                 waits: HashMap::new(),
                 waits_all: 0,
                 left_work: open_call::LeftWork::default(),
+                own_forwards: own_forwards::OwnForwards::default(),
                 closed: BTreeSet::new(),
                 taken: BTreeMap::new(),
                 changes: 0,
@@ -4206,7 +4231,8 @@ impl Gate {
         // level 3 where the pane is not proven to wait for it.
         let asks = (tool.level() == Level::Run && permission.is_none())
             || opening.as_ref().is_some_and(|opening| opening.ask)
-            || (types_into_pane(&tool) && unasked.is_none());
+            || (types_into_pane(&tool) && unasked.is_none())
+            || self.ends_a_forward_of_the_users(&record, &tool).await;
         let line = judged.as_ref().and_then(|judged| judged.line.as_deref());
         let question = asks.then(|| self.question_key(&tool, line));
 
@@ -4707,6 +4733,10 @@ impl Gate {
         // window got it.
         let asked = matches!(expected, Expected::Done).then(|| tool.clone());
         let carried = self.carry(record, tool, unasked, open).await?;
+        // Who opened a forward decides who may end it unasked.
+        if let Some(asked) = &asked {
+            self.note_forward(record, asked);
+        }
         match (expected, carried) {
             (Expected::Done, Carried::Done) => Ok(ServerMessage::Done { id, changed: None }),
             (Expected::Done, Carried::Changed(change))
@@ -5711,9 +5741,11 @@ impl Service for Gate {
     }
 
     fn left(&self, connection: u64) {
-        self.state()
+        let mut state = self.state();
+        state
             .pane_allowed
             .retain(|allowed| allowed.to.connection != connection);
+        state.own_forwards.left(connection);
     }
 
     fn call_from<'a>(

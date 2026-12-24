@@ -1654,7 +1654,7 @@ notice.ai_forward_ended: "Ein KI-Client hat die Weiterleitung von 127.0.0.1:%{lo
 notice.forward_not_ended: "Die Weiterleitung wurde nicht beendet: %{reason}"
 ai.tool_list_forwards: "listet die Port-Weiterleitungen zu SSH-Hosts auf, die stehen: Profil, Port hier, Host und Port dort"
 ai.tool_add_forward: "leitet einen Port auf 127.0.0.1 dieses Rechners zu einem Port weiter, den der Host eines Profils erreicht, über die Verbindung, die steht; jedes Mal gefragt, einmal oder nein"
-ai.tool_remove_forward: "beendet eine Port-Weiterleitung; nur der Weg schließt sich, was auf dem Host läuft, läuft weiter"
+ai.tool_remove_forward: "beendet eine Port-Weiterleitung; nur der Weg schließt sich, was auf dem Host läuft, läuft weiter; ungefragt nur eine, die der Client selbst geöffnet hat, sonst fragt Mimir dich jedes Mal"
 ssh.section_forwards: "Port-Weiterleitungen"
 ssh.forwards_none: "Kein Port ist weitergeleitet. Eine Weiterleitung entsteht im Editor eines Profils, solange ein Pane mit seinem Host verbunden ist."
 ssh.forward_end: "Beenden"
@@ -2144,3 +2144,4 @@ notice.ai_opened_pane: "Ein KI-Client hat ein Pane geöffnet. Die Tastatur bleib
 notice.ai_arranged: "Ein KI-Client hat das Fenster umgeordnet. Die Tastatur bleibt, wo du sie hast."
 notice.ai_keyboard_nowhere: "Was die Tastatur hatte, ist nicht mehr zu sehen; jetzt hat sie kein Pane: Was du tippst, erreicht kein Programm. Klicke ein Pane an oder drücke seine Taste (Alt und seine Ziffer)."
 tag.ai_points: "KI zeigt hierher"
+question.remove_forward: "%{client} will die Weiterleitung von 127.0.0.1:%{local} des Profils \"%{profile}\" beenden. Es hat diese Weiterleitung nicht selbst geöffnet. Ist sie weg, kann ein anderes Programm auf diesem Rechner an ihrer Stelle auf dem Port lauschen."

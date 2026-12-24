@@ -2827,3 +2827,13 @@ Geänderte bestehende Tests, mit Grund (`tests/open_links.rs`, `tests/access.rs`
 ### L1: Der Beweis "Shell am Prompt" wird vor der Eingabe wiederholt
 
 Gebaut wie im Befund vorgeschlagen (`Gate::perform`, direkt vor `Gate::carry`; Ablehnung `invalid` mit festem Satz). Preis: ein zweiter Blick auf den Host je ungefragtem Aufruf der Stufe 3 (bei SSH eine Frage über den Seitenkanal). Test: `tests/typed_input.rs`, `what_let_text_or_a_key_in_unasked_is_proven_again_right_before_it_goes_in`. Ungeprüft: ob bestehende Tests zählen, wie oft `shell_waits` gefragt wird (gelesen: keiner in `tests/typed_input.rs`).
+
+### L3: `remove_forward` ungefragt nur für die eigene Weiterleitung
+
+Entscheidungen beim Bau:
+
+1. **Wer ist "derselbe Client"?** Die Verbindung, nicht der Name: Den Namen wählt jeder Prozess selbst (C7/G10). Folge: `mimir mcp`, das neu verbindet, wird für seine alte Weiterleitung gefragt.
+2. **Stufe bleibt 2, die Frage kommt dazu** (der Befund schlug "sonst Stufe 4" vor). Grund: Die Stufe eines Werkzeugs ist eine feste Tabelle (`Tool::level`), an der die Seite KI, die Antwort `level` und die Pane-Stufen hängen; eine Stufe, die vom Zustand abhängt, gibt es sonst nur für Text mit Tasten. Die Frage ist dieselbe wie bei Stufe 4 ("einmal" oder "nein", nichts Dauerhaftes). Offen für den Eigentümer, ob das Werkzeug ganz auf Stufe 4 soll.
+3. **Der Kern allein kann es nicht wissen** (eine Weiterleitung endet mit ihrer Verbindung, der Nutzer kann dieselbe Nummer neu belegen): Er fragt das Fenster (`Executor::forward_of_a_client`, `Ask::ForwardOfAClient`). Sauberer wäre, wenn der Kern der Weiterleitungen (`core.rs`) selbst wüsste, wer sie geöffnet hat; das hieße `Request::AddForward` zu ändern und ist nicht Teil dieses Befunds.
+
+Geänderte bestehende Tests, mit Grund: `tests/access.rs`, `ending_a_forward_and_listing_them_ask_nobody` heißt jetzt `listing_forwards_asks_nobody_and_ending_one_that_is_not_the_clients_own_asks` und erwartet die Frage (die alte Erwartung war der Befund); `the_user_is_asked_for_every_call_of_level_four_for_an_address_and_for_no_other` zählt sie mit. `tests/kept_places.rs`: der Stellvertreter für das Fenster beantwortet die neue Anfrage (mit "nein").

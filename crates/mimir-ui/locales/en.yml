@@ -1654,7 +1654,7 @@ notice.ai_forward_ended: "An AI client ended the forward of 127.0.0.1:%{local} o
 notice.forward_not_ended: "The forward was not ended: %{reason}"
 ai.tool_list_forwards: "lists the port forwards to SSH hosts that stand: profile, port here, host and port there"
 ai.tool_add_forward: "forwards a port on 127.0.0.1 of this machine to a port the host of a profile reaches, over the connection that stands; asked every time, once or no"
-ai.tool_remove_forward: "ends a port forward; only the way closes, what runs on the host goes on"
+ai.tool_remove_forward: "ends a port forward; only the way closes, what runs on the host goes on; unasked only one the client opened itself, otherwise Mimir asks you every time"
 ssh.section_forwards: "Port forwards"
 ssh.forwards_none: "No port is forwarded. A forward is made in the editor of a profile, while a pane is connected to its host."
 ssh.forward_end: "End"
@@ -2144,3 +2144,4 @@ notice.ai_opened_pane: "An AI client opened a pane. The keyboard stays where you
 notice.ai_arranged: "An AI client rearranged the window. The keyboard stays where you have it."
 notice.ai_keyboard_nowhere: "What had the keyboard is no longer shown, so no pane has it now: what you type reaches no program. Click a pane or press its key (Alt and its digit)."
 tag.ai_points: "AI points here"
+question.remove_forward: "%{client} wants to end the forward of 127.0.0.1:%{local} of the profile \"%{profile}\". It did not open this forward itself. Once it is gone, another program on this machine can listen on that port in its place."

@@ -159,6 +159,14 @@ pub enum Ask {
         text: String,
         reply: Answer,
     },
+    /// Whether the forward of this profile on this port of this machine,
+    /// as it stands now, is one a client opened and nobody has ended or
+    /// replaced since (`client_forwards`).
+    ForwardOfAClient {
+        profile: String,
+        local_port: u16,
+        answer: oneshot::Sender<bool>,
+    },
     /// The gate no longer waits for the answer to this question: the
     /// client is gone or the time is up. A yes that came later would carry
     /// nothing out, so the question leaves the window.
@@ -541,6 +549,13 @@ impl Workspace {
                 window,
                 cx,
             ),
+            Ask::ForwardOfAClient {
+                profile,
+                local_port,
+                answer,
+            } => {
+                let _ = answer.send(self.is_forward_of_a_client(&profile, local_port));
+            }
             Ask::Withdraw { id } => {
                 // Dropping the question tells whoever asked that it is gone.
                 self.questions.retain(|question| question.id != id);
@@ -966,6 +981,18 @@ impl Workspace {
                 text.push_str(&t!("question.add_forward_warning"));
                 text
             }
+            // A forward the client did not open itself: the user's, or
+            // another client's.
+            Tool::RemoveForward {
+                profile,
+                local_port,
+            } => t!(
+                "question.remove_forward",
+                client = client,
+                local = local_port,
+                profile = as_asked(&self.profile_name(profile))
+            )
+            .into_owned(),
             Tool::EndHostSession { profile, session } if profile == THIS_MACHINE => t!(
                 "question.end_local_session",
                 client = client,

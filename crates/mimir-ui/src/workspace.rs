@@ -74,6 +74,7 @@ mod access;
 mod agent;
 mod arrange;
 mod branch;
+mod client_forwards;
 mod connection_test;
 mod held_input;
 mod host_clipboard;
@@ -847,6 +848,9 @@ pub struct Workspace {
     /// What the calls of AI clients left for what comes later; see
     /// `users_place`.
     clients_hand: users_place::ClientsHand,
+    /// The port forwards an AI client opened (profile and port here) that
+    /// nobody has ended or replaced since; see `client_forwards`.
+    client_forwards: HashSet<(String, u16)>,
     /// What that page works with: the two files, Mimir's hook and the
     /// audit log, as the owner said.
     hooks_setup: HooksSetup,
@@ -1202,6 +1206,7 @@ impl Workspace {
             overview_pending: None,
             page_pending: None,
             clients_hand: users_place::ClientsHand::default(),
+            client_forwards: HashSet::new(),
             hooks_setup: HooksSetup::default(),
             vault_state: None,
             vault_shell_settings: Vec::new(),
@@ -6491,12 +6496,15 @@ impl Workspace {
                     // Nothing of a server reaches a client, its forwards
                     // neither, nor those of a profile that is gone (the
                     // gate leaves them out as well).
-                    Response::Forwards { forwards } => Ok(Carried::Forwards(
-                        forwards
-                            .into_iter()
-                            .filter(|forward| !this.is_server_or_gone(&forward.profile))
-                            .collect(),
-                    )),
+                    Response::Forwards { forwards } => {
+                        this.forwards_stand(&forwards);
+                        Ok(Carried::Forwards(
+                            forwards
+                                .into_iter()
+                                .filter(|forward| !this.is_server_or_gone(&forward.profile))
+                                .collect(),
+                        ))
+                    }
                     _ => Err(Refusal {
                         code: RefusalCode::Busy,
                         message: "The core did not say which ports are forwarded.".to_owned(),
@@ -6537,12 +6545,15 @@ impl Workspace {
         let label = self.profile_name(&forward.profile);
         let local = forward.local_port;
         let target = format!("{}:{}", forward.remote_host, forward.remote_port);
+        let of = forward.profile.clone();
         let response = self.client.send(Request::AddForward { forward });
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update(cx, |this, cx| {
                 let answer = match response {
                     Response::Done => {
+                        // Only this client may end it unasked.
+                        this.client_forward_opened(&of, local);
                         this.note = Some(
                             t!(
                                 "notice.ai_forwarded",
@@ -6582,6 +6593,8 @@ impl Workspace {
             return;
         }
         let label = self.profile_name(&profile);
+        // Whatever stands there afterwards is no client's.
+        self.forward_is_the_users(&profile, local_port);
         let response = self.client.send(Request::RemoveForward {
             profile,
             local_port,
@@ -6625,6 +6638,7 @@ impl Workspace {
                 _ => Vec::new(),
             };
             let _ = this.update(cx, |this, cx| {
+                this.forwards_stand(&forwards);
                 if let Some((page, _)) = &this.ssh {
                     page.update(cx, |page, cx| page.set_forwards(forwards, cx));
                 }
@@ -6636,6 +6650,8 @@ impl Workspace {
     /// The page "SSH" asks for a forward: the core opens it, and the page
     /// hears whether it did, and why not.
     fn add_forward_from_page(&mut self, forward: mimir_proto::PortForward, cx: &mut Context<Self>) {
+        // What the user opens is the user's (`client_forwards`).
+        self.forward_is_the_users(&forward.profile, forward.local_port);
         let response = self.client.send(Request::AddForward { forward });
         cx.spawn(async move |this, cx| {
             let response = response.await;
@@ -6661,6 +6677,7 @@ impl Workspace {
         local_port: u16,
         cx: &mut Context<Self>,
     ) {
+        self.forward_is_the_users(&profile, local_port);
         let response = self.client.send(Request::RemoveForward {
             profile,
             local_port,

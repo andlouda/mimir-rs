@@ -218,6 +218,22 @@ impl Executor for WindowExecutor {
         })
     }
 
+    fn forward_of_a_client(&self, profile: String, local_port: u16) -> Reply<'_, bool> {
+        Box::pin(async move {
+            let (reply, answer) = oneshot::channel();
+            self.ask(
+                Ask::ForwardOfAClient {
+                    profile,
+                    local_port,
+                    answer: reply,
+                },
+                answer,
+            )
+            .await
+            .unwrap_or(false)
+        })
+    }
+
     fn confirm(&self, question: Confirmation) -> Reply<'_, bool> {
         Box::pin(async move {
             let id = self.next_question.fetch_add(1, Ordering::Relaxed);
