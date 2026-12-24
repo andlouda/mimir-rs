@@ -12,8 +12,9 @@
 //! - **The command** is the core's: the window names the session
 //!   (`Request::TypeResume`) and never sees a directory or a line. The core
 //!   types only into a shell that waits at its prompt, so the window asks
-//!   again and again until it does, for at most [`Patience::all`]
-//!   ([`Workspace::type_resume`]). Given up or refused, the notice line
+//!   again and again until it does, for at most [`Patience::all`] by the
+//!   clock ([`Workspace::type_resume`]), and no more once the user has
+//!   typed into the pane. Given up or refused, the notice line
 //!   says that nothing was typed; it never holds the command or anything
 //!   out of a session file.
 //! - **A session a pane shows already** is not started twice: that pane
@@ -56,7 +57,8 @@ pub struct Patience {
     pub fast_for: Duration,
     /// How long to rest between two tries after that.
     pub slow_every: Duration,
-    /// After how long in all the window gives up.
+    /// After how long in all the window gives up: by the clock, from the
+    /// moment the wish began, with the time the core takes to answer.
     pub all: Duration,
 }
 
@@ -74,13 +76,16 @@ impl Default for Patience {
 }
 
 impl Patience {
-    /// How long to rest before the next try, after this much rest.
-    fn rest_after(&self, rested: Duration) -> Duration {
-        if rested < self.fast_for {
+    /// How long to rest before the next try, this long after the wish
+    /// began; `None` once the time is over. Never beyond the end of it.
+    fn rest_after(&self, passed: Duration) -> Option<Duration> {
+        let left = self.all.checked_sub(passed).filter(|left| !left.is_zero())?;
+        let rest = if passed < self.fast_for {
             self.fast_every
         } else {
             self.slow_every
-        }
+        };
+        Some(rest.min(left))
     }
 }
 
@@ -184,6 +189,12 @@ impl Past {
         self.typing.get(&pane).is_some_and(|wish| wish.number == number)
     }
 
+    /// Ends the wish that stands at a pane, and says whether there was one
+    /// that was still asking the core.
+    fn typed_first(&mut self, pane: PaneId) -> bool {
+        self.typing.remove(&pane).is_some_and(|wish| !wish.parked)
+    }
+
     /// Ends the wish that stands at a pane, without a word: the user said
     /// no to what the pane asked.
     pub(super) fn end_wish(&mut self, pane: PaneId) {
@@ -245,6 +256,19 @@ impl Workspace {
     /// tests, which do not wait two minutes.
     pub fn set_resume_patience(&mut self, patience: Patience) {
         self.past.patience = patience;
+    }
+
+    /// The user typed, pasted or dropped something into a pane. A line
+    /// that was still to be typed into it is not typed any more: it would
+    /// be added to what the user wrote. The window cannot know whether the
+    /// input went to a shell or to a question of `ssh`, and does not type
+    /// where it cannot know. A cheap look, and no gate: the input goes its
+    /// way whatever this finds.
+    pub(super) fn user_typed_into(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        if self.past.typed_first(pane) {
+            self.notice = Some(t!("notice.resume_typed_first", pane = pane.0).into_owned());
+            cx.notify();
+        }
     }
 
     /// How many panes a line is still to be typed into, the ones that
@@ -462,9 +486,17 @@ impl Workspace {
         };
         self.past.typing.insert(pane, wish);
         let patience = self.past.patience;
+        // The clock of the window: the time of the wish is counted by it,
+        // with whatever the core takes to answer (finding RS-5 of the
+        // review of 24 December 2026). Tests move it.
+        let clock = cx.background_executor().clone();
+        let began = clock.now();
         cx.spawn(async move |this, cx| {
-            let mut rested = Duration::ZERO;
             let outcome = loop {
+                // Looked at before each request and after each answer.
+                if patience.rest_after(clock.now().duration_since(began)).is_none() {
+                    break Typing::GivenUp;
+                }
                 let asked = this.update(cx, |this, cx| {
                     // A newer resume for this pane has taken over, the wish
                     // went on to another pane or ended, or the pane was
@@ -515,12 +547,10 @@ impl Workspace {
                     // No answer to this request: nothing was typed.
                     _ => break Typing::GivenUp,
                 }
-                if rested >= patience.all {
+                let Some(rest) = patience.rest_after(clock.now().duration_since(began)) else {
                     break Typing::GivenUp;
-                }
-                let rest = patience.rest_after(rested);
-                cx.background_executor().timer(rest).await;
-                rested += rest;
+                };
+                clock.timer(rest).await;
             };
             let _ = this.update(cx, |this, cx| {
                 if this.past.is_current(pane, number) {

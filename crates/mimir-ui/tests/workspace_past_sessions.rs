@@ -334,10 +334,11 @@ fn after_its_patience_the_window_gives_up_and_says_how_to_try_again(cx: &mut Tes
 
     press(&mut setup, "sessions-resume-0");
     setup.announce(3);
-    // At 0, 10 and 20 ms, then every 50 ms until 120 ms have passed: at
-    // 70 and 120 ms. Five tries, and no sixth.
+    // At 0, 10 and 20 ms, then every 50 ms while less than 120 ms have
+    // passed by the clock: at 70 ms. At 120 ms the time is over, and
+    // nothing is asked any more (finding RS-5). Four tries, and no fifth.
     pass(&mut setup, Duration::from_secs(5));
-    assert_eq!(typings(&mut setup).len(), 5);
+    assert_eq!(typings(&mut setup).len(), 4);
     pass(&mut setup, Duration::from_secs(300));
     assert!(typings(&mut setup).is_empty());
 

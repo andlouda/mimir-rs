@@ -460,3 +460,113 @@ fn a_wish_that_waited_at_a_pane_goes_with_that_pane(cx: &mut TestAppContext) {
     );
     assert_eq!(wishes(&mut setup), 0);
 }
+
+/// A resume on this machine whose pane (3) is open.
+fn resumed_on_this_machine(setup: &mut Setup) {
+    core_lists(setup, NEWEST);
+    resume_on(setup, 0);
+    setup.announce(3);
+}
+
+// RS-5. Fails if the loop of `Workspace::type_resume` counts its rests
+// again instead of the clock (`rested += rest` in the place of
+// `clock.now().duration_since(began)`): a core that is slow to answer
+// would be asked for as many tries as ever, long after the time is over.
+#[gpui::test]
+fn the_time_of_a_wish_is_counted_by_the_clock_with_what_the_core_takes(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    short_patience(&mut setup);
+    // The core takes 100 ms to say "not yet": nearly the whole time of the
+    // wish (120 ms), and far more than a rest.
+    setup.core.typing_held.set(true);
+    resumed_on_this_machine(&mut setup);
+    assert_eq!(typings(&mut setup).len(), 1);
+    pass(&mut setup, Duration::from_millis(100));
+    setup.core.answer_held_typing(not_yet());
+    setup.cx.run_until_parked();
+
+    // 20 ms are left, and they pass. One try was made; counted by its
+    // rests the window would have four more to go. Nothing is asked any
+    // more, and the window says so.
+    pass(&mut setup, Duration::from_secs(300));
+    assert!(typings(&mut setup).is_empty());
+    assert!(setup.core.held_typings.borrow().is_empty());
+    let notice = notice_of(&mut setup).expect("the window says that nothing was typed");
+    assert!(notice.contains("pane 3"), "{notice}");
+    names_no_command(&notice);
+    assert_eq!(wishes(&mut setup), 0);
+}
+
+// RS-5. Fails if `Workspace::user_typed_into` in
+// `src/workspace/past_sessions.rs` no longer ends the wish (drop
+// `self.past.typed_first(pane)`), or if `send_input` in
+// `src/workspace/held_input.rs` no longer calls it.
+#[gpui::test]
+fn the_first_input_of_the_user_ends_the_wish_and_the_window_says_so(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup
+        .core
+        .resume_answers
+        .borrow_mut()
+        .extend(vec![not_yet(); 50]);
+    resumed_on_this_machine(&mut setup);
+    pass(&mut setup, Duration::from_secs(2));
+    assert!(!typings(&mut setup).is_empty());
+
+    // The user types into the pane while the shell does not wait yet.
+    setup.cx.simulate_input("ls");
+    setup.cx.run_until_parked();
+
+    let requests = setup.core.take();
+    assert!(
+        requests
+            .iter()
+            .any(|request| matches!(request, Request::Input { pane: PaneId(3), .. })),
+        "the input goes its way: {requests:?}"
+    );
+    let notice = notice_of(&mut setup).expect("the window says that nothing was typed");
+    assert!(says_a_failure(&mut setup));
+    assert!(notice.contains("pane 3"), "{notice}");
+    assert!(notice.contains("first"), "{notice}");
+    names_no_command(&notice);
+    for locale in ["en", "de"] {
+        names_no_command(&mimir_ui::text("notice.resume_typed_first", locale));
+    }
+    // No line follows the user's own, now or later.
+    pass(&mut setup, Duration::from_secs(300));
+    assert!(typings(&mut setup).is_empty());
+    assert_eq!(wishes(&mut setup), 0);
+}
+
+// RS-5. Fails if the arm for `TerminalViewEvent::Paste` in
+// `src/workspace.rs` no longer calls `user_typed_into`: pasted text is the
+// user's input like typed text.
+#[gpui::test]
+fn pasted_text_ends_the_wish_like_typed_text(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup
+        .core
+        .resume_answers
+        .borrow_mut()
+        .extend(vec![not_yet(); 50]);
+    resumed_on_this_machine(&mut setup);
+    pass(&mut setup, Duration::from_secs(2));
+    setup.core.take();
+
+    setup
+        .cx
+        .write_to_clipboard(ClipboardItem::new_string("make test".to_owned()));
+    setup.cx.simulate_keystrokes("ctrl-shift-v");
+    setup.cx.run_until_parked();
+
+    let requests = setup.core.take();
+    assert!(
+        requests
+            .iter()
+            .any(|request| matches!(request, Request::Paste { pane: PaneId(3), .. })),
+        "{requests:?}"
+    );
+    pass(&mut setup, Duration::from_secs(300));
+    assert!(typings(&mut setup).is_empty());
+    assert_eq!(wishes(&mut setup), 0);
+}

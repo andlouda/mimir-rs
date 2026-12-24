@@ -3587,7 +3587,6 @@ impl Workspace {
             self.record = None;
             self.known_hosts = None;
             self.past.page = None;
-        self.past.page = None;
             // The user chose a pane: an overview or a page a client asked
             // for while a page was open does not come any more.
             self.overview_pending = None;
@@ -6674,6 +6673,7 @@ impl Workspace {
                 self.take_picture(pane, bytes, *format, cx)
             }
             TerminalViewEvent::Paste { text, confirmed } => {
+                self.user_typed_into(pane, cx);
                 let number = self.next_input_number();
                 let response = self.client.send(Request::Paste {
                     pane,
