@@ -143,3 +143,47 @@ fn off_after_every_start_is_done_at_the_click() {
     }
 }
 
+/// Finding E3: a level that only its seal still keeps (its file was deleted
+/// outside) was raised at the click, before the log and with the vault
+/// locked: the click wrote the higher level, and its seal went over the
+/// lower one.
+///
+/// Fails if `Gate::level_at_most` looks at the files alone.
+#[test]
+fn a_level_only_its_seal_keeps_is_never_raised_at_the_click() {
+    for locked in [false, true] {
+        let setup = Setup::new(Vault::Locked);
+        let gate = setup.start();
+        assert!(gate.set_pane_level(1, Level::Read));
+        let id = setup.live(PANE_LEVEL_KIND)[0].clone();
+        setup.store.delete(PANE_LEVEL_KIND, &id).unwrap();
+        assert_eq!(gate.pane_level(1), Level::Read, "its seal keeps it");
+        if locked {
+            setup.place.lock();
+        }
+
+        let begun = gate.begin(UserChange::PaneLevel {
+            pane: 1,
+            highest: Level::Write,
+        });
+        assert_eq!(gate.pane_level(1), Level::Read, "nothing at the click");
+        assert!(setup.live(PANE_LEVEL_KIND).is_empty(), "nothing written");
+        assert_eq!(gate.finish(begun), !locked);
+        setup.place.unlock();
+        let now = if locked { Level::Read } else { Level::Write };
+        assert_eq!(gate.pane_level(1), now, "locked: {locked}");
+        assert_eq!(setup.said().contains(&"pane_level_write"), !locked);
+    }
+
+    // A pane whose session was not known yet when its level was chosen.
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    assert!(gate.set_pane_level(1, Level::Read));
+    let id = setup.live(PANE_LEVEL_KIND)[0].clone();
+    setup.store.delete(PANE_LEVEL_KIND, &id).unwrap();
+    let _ = gate.set_pane_level(2, Level::Write);
+    gate.set_pane_place(2, None, takings::SESSION.to_owned());
+    assert_eq!(gate.pane_level(2), Level::Read);
+    assert!(kept_level(&setup, &id).is_some_and(|kept| kept["highest"] == 1));
+}
+

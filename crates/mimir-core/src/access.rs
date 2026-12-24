@@ -2955,8 +2955,11 @@ impl Gate {
     /// Makes sure that the store holds no more than `highest` for a
     /// session: writes it unless an entry says that or less already, and
     /// seals what it wrote where there is a vault, now or at its next
-    /// opening in this run. Never raises what is written, so it needs no
-    /// word of the log and no open vault. `false` if it could not be
+    /// opening in this run. Never raises what holds, be it by an entry or
+    /// by a seal whose entry is gone (finding E3 of the third review of 24
+    /// December 2026: a level only its seal still kept was written over
+    /// with a higher one), so it needs no word of the log and no open
+    /// vault. `false` if it could not be
     /// written. Called with the turn at the disk ([`Gate::kept_turn`]).
     fn level_at_most(&self, store: &Arc<Store>, place: &SessionPlace, highest: Level) -> bool {
         let ids = self.level_ids(store, place);
@@ -2966,7 +2969,10 @@ impl Gate {
                 .and_then(LevelValue::read)
                 .is_some_and(|level| level.is_for(place) && level.highest <= highest)
         });
-        if lower_already {
+        let lower_holds = read_levels(store, &self.seals())
+            .known_for(place)
+            .is_some_and(|known| known < highest);
+        if lower_already || lower_holds {
             return true;
         }
         let id = match ids.first().cloned().map_or_else(Store::new_id, Ok) {
