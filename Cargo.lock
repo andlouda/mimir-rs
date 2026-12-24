@@ -3522,6 +3522,7 @@ dependencies = [
  "curve25519-dalek",
  "ed25519-dalek",
  "mimir-agents",
+ "mimir-judge",
  "mimir-proto",
  "mimir-term",
  "pty-process",
@@ -3542,10 +3543,18 @@ dependencies = [
 name = "mimir-hook"
 version = "0.1.0"
 dependencies = [
+ "mimir-judge",
  "rustix",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "mimir-judge"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

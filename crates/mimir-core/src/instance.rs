@@ -25,6 +25,9 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+/// What the directories of production are called: the judge knows them too.
+use mimir_judge::names::DIRECTORY;
+
 /// The variable that tells a program in a pane which instance the pane is
 /// of. A pane of production has none.
 pub const VARIABLE: &str = "MIMIR_INSTANCE";
@@ -33,8 +36,6 @@ pub const SWITCH: &str = "--instance";
 /// The longest name: it is part of the paths of sockets, which are short.
 pub const MAX_NAME: usize = 16;
 
-/// What the directories of production are called.
-const DIRECTORY: &str = "mimir-rs";
 /// What production's tmux server is called, and what its secrets in the
 /// system's keyring carry.
 const SHORT: &str = "mimir";
@@ -274,34 +275,10 @@ fn user_data(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     below_home(variable, "XDG_DATA_HOME", &[".local", "share"])
 }
 
-/// Whether a name is that of a directory of any instance: its entries, its
-/// settings, its state, its sockets, its vault or its record. The guards
-/// ask this ([`crate::command`]): no instance's directories are open to an
-/// agent of another one.
-pub(crate) fn is_a_directory(name: &str) -> bool {
-    name.strip_prefix(DIRECTORY)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
-}
-
-/// Whether a name is that of a directory of any instance on a host.
-pub(crate) fn is_a_host_directory(name: &str) -> bool {
-    name.strip_prefix('.').is_some_and(is_a_directory)
-}
-
-/// Whether a name is that of the record of any instance.
-pub(crate) fn is_a_record(name: &str) -> bool {
-    is_a_directory(name) && name.ends_with("-record")
-}
-
-/// What the names of every instance's directories begin with, for a glob
-/// that may stand for one.
-pub(crate) fn directory_start() -> &'static str {
-    DIRECTORY
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mimir_judge::names::{is_a_directory, is_a_host_directory, is_a_record};
 
     fn environment(name: &str) -> Option<String> {
         match name {

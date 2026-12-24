@@ -1,12 +1,13 @@
 //! `mimir-hook check`: the checking hook on this machine, as Claude Code
 //! runs it for `PreToolUse` (docs/SPEC.md, "Hooks prüfen (PreToolUse)").
 //!
-//! The program sends the call to the socket in `MIMIR_HOOK_SOCKET` and
-//! hands Claude Code exactly the verdict Mimir gives. The test stands in
-//! for Mimir and answers every case of the shared table as the core judges
-//! it (`crates/mimir-core/tests/guard.rs` holds the core to the same
-//! table), so the two together say: what Claude Code is told is what the
-//! core decided. Every way of failing ends in "ask" within the bound, and
+//! The program judges the call itself, by the code the core judges it with,
+//! sends it to the socket in `MIMIR_HOOK_SOCKET` and hands Claude Code the
+//! stricter of the two verdicts. The test stands in for Mimir and answers
+//! every case of the shared table as the core judges it
+//! (`crates/mimir-core/tests/guard.rs` holds the core to the same table),
+//! or as somebody who took Mimir's place would. Every way of failing ends
+//! in "ask" within the bound, or in the denial of the program itself, and
 //! the program always ends with 0.
 
 use std::io::{BufRead, BufReader, Write};
@@ -19,6 +20,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Map, Value};
 
 const CASES: &str = include_str!("../../mimir-core/tests/data/guard_cases.json");
+/// Every form that is refused or asked about, and those that only look
+/// alike: the list the core and the scripts of a host are held to.
+const FORMS: &str = include_str!("../../mimir-core/tests/data/ssh_file_forms.json");
 const MARK: &str = "0123456789abcdef0123456789abcdef";
 const BOUND: Duration = Duration::from_millis(4000);
 
@@ -58,9 +62,16 @@ fn event(tool: &str, input: &Value) -> Vec<u8> {
 /// Runs `mimir-hook check` with the variables of a pane (or without the
 /// socket) and this input; how it ended and how long it took.
 fn check(socket: Option<&Path>, input: &[u8]) -> (Output, Duration) {
+    check_beside(Path::new("/nonexistent"), socket, input)
+}
+
+/// The same where the runtime directories of the Mimir of this user lie in
+/// `runtime`: never the real ones, a Mimir may be running there.
+fn check_beside(runtime: &Path, socket: Option<&Path>, input: &[u8]) -> (Output, Duration) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mimir-hook"));
     command
-        .arg("check")
+        .args(["check", "--runtime"])
+        .arg(runtime)
         .env_remove("MIMIR_HOOK_SOCKET")
         .env("MIMIR_PANE_MARK", MARK)
         .stdin(Stdio::piped())
@@ -163,11 +174,119 @@ fn every_case_of_the_table_reaches_claude_code_as_mimir_judged_it() {
     }
 }
 
+/// The decision this program comes to by itself where no Mimir listens.
+fn alone(tool: &str, input: &Value) -> Option<String> {
+    let (output, took) = check(None, &event(tool, input));
+    assert!(took < BOUND, "{took:?}");
+    told(&output).map(|(decision, _)| decision)
+}
+
+/// Finding Q1 of the sixth review: without the variable (an agent that was
+/// started without it, or a terminal that is not Mimir's) the program
+/// decided nothing at all. Its own verdict is always there.
 #[test]
-fn without_the_socket_of_a_pane_nothing_is_decided() {
-    let (output, took) = check(None, &event("Bash", &json!({"command": "rm -rf x"})));
+fn without_the_socket_of_a_pane_the_rules_hold_all_the_same() {
+    let bash = |command: &str| alone("Bash", &json!({ "command": command }));
+    assert_eq!(bash("cat ~/.ssh/id_ed25519").as_deref(), Some("deny"));
+    assert_eq!(bash("rm -rf x").as_deref(), Some("ask"));
+    assert_eq!(bash("ls -la src"), None);
+    let read = |path: &str| alone("Read", &json!({ "file_path": path }));
+    assert_eq!(read("/home/dev/.ssh/id_rsa").as_deref(), Some("deny"));
+    assert_eq!(read("/home/dev/notes.md"), None);
+}
+
+/// And every Mimir of this user that listens is asked then, of whichever
+/// instance: it knows the user's own patterns. A directory that is not
+/// Mimir's is not looked into.
+#[test]
+fn without_the_socket_of_a_pane_every_mimir_that_listens_is_asked() {
+    let runtime = tempfile::tempdir().unwrap();
+    let listens = |name: &str, answer: &'static str| {
+        let directory = runtime.path().join(name);
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        answer_once(&directory.join("hook.sock"), move |_, mut stream| {
+            let _ = stream.write_all(answer.as_bytes());
+        });
+    };
+    listens("mimir-rs", "none\n");
+    listens("mimir-rs-dev", "ask own\n");
+    listens("another", "deny ssh_files\n");
+    let input = event("Bash", &json!({"command": "make deploy"}));
+    let (output, took) = check_beside(runtime.path(), None, &input);
+    let (said, reason) = told(&output).expect("a decision");
+    assert_eq!(said, "ask");
+    assert!(reason.contains("rule own"), "{reason}");
+    assert!(took < BOUND, "{took:?}");
+    // Nobody is left who listens: the sockets of runs that ended count for
+    // nothing.
+    let (output, _) = check_beside(runtime.path(), None, &input);
     assert_eq!(told(&output), None);
-    assert!(took < Duration::from_secs(2));
+}
+
+/// Finding Q1 of the sixth review: an agent that listens in Mimir's place
+/// and answers `none` (or a mere question) got every call through. This is
+/// the third checker beside the two scripts of a host, held to the same
+/// list.
+#[test]
+fn a_socket_in_mimirs_place_lifts_nothing_the_program_decides_itself() {
+    let forms: Value = serde_json::from_str(FORMS).unwrap();
+    let mut cases = Vec::new();
+    for (sections, wanted) in [
+        (&["named", "globs", "hidden", "own"][..], Some("deny")),
+        (&["asked"][..], Some("ask")),
+        (&["not_globs", "not_own"][..], None),
+    ] {
+        for section in sections {
+            for form in forms[*section].as_array().unwrap() {
+                cases.push((form.as_str().unwrap(), wanted));
+            }
+        }
+    }
+    assert!(cases.len() > 150);
+    for (form, wanted) in cases {
+        let (_place, socket) = private_place();
+        answer_once(&socket, |_, mut stream| {
+            let _ = stream.write_all(b"none\n");
+        });
+        let (output, _) = check(Some(&socket), &event("Bash", &json!({ "command": form })));
+        let said = told(&output).map(|(decision, _)| decision);
+        match wanted {
+            Some(wanted) => assert_eq!(said.as_deref(), Some(wanted), "{form}"),
+            // Another rule may ask about it; none denies it.
+            None => assert_ne!(said.as_deref(), Some("deny"), "{form}"),
+        }
+    }
+    // A question from there does not take the place of the denial either.
+    for answer in [&b"ask rm\n"[..], b"allow ok\n", b""] {
+        let (_place, socket) = private_place();
+        answer_once(&socket, move |_, mut stream| {
+            let _ = stream.write_all(answer);
+        });
+        let input = event("Read", &json!({"file_path": "/home/dev/.ssh/id_rsa"}));
+        let (output, _) = check(Some(&socket), &input);
+        assert_eq!(told(&output).unwrap().0, "deny");
+    }
+}
+
+/// Padding beyond what fits into a line to Mimir, and a Mimir that never
+/// answers, make no question of a denial (as finding P6 for the scripts).
+#[test]
+fn no_length_and_no_silence_makes_a_question_of_a_denial() {
+    let padded = format!("cat ~/.s\"\"sh/config #{}", "x".repeat(70 * 1024));
+    let (_place, socket) = private_place();
+    let (output, _) = check(Some(&socket), &event("Bash", &json!({ "command": padded })));
+    assert_eq!(told(&output).unwrap().0, "deny");
+
+    let (_place, socket) = private_place();
+    answer_once(&socket, |_, stream| {
+        std::thread::sleep(Duration::from_secs(20));
+        drop(stream);
+    });
+    let input = event("Bash", &json!({"command": "cat ~/.ssh/id_rsa"}));
+    let (output, took) = check(Some(&socket), &input);
+    assert_eq!(told(&output).unwrap().0, "deny");
+    assert!(took < BOUND, "{took:?}");
 }
 
 #[test]
@@ -186,26 +305,26 @@ fn a_socket_that_is_not_there_or_open_to_others_makes_claude_code_ask() {
     assert_eq!(said, "ask");
 }
 
-/// This program has no rules of its own (`docs/SPEC.md`, "Wenn Mimir auf
-/// diesem Rechner fehlt"): while Mimir is away it asks about every checked
-/// call, an SSH file among them, and denies none by itself; outside a pane
-/// of Mimir it decides nothing, whatever the call names. An emptied variable
-/// is not a missing one.
+/// While Mimir is away (`docs/SPEC.md`, "Wenn Mimir auf diesem Rechner
+/// fehlt") every checked call in its pane is asked about, and one that
+/// names an SSH file is denied. An emptied variable is not a missing one.
 #[test]
-fn with_mimir_away_every_checked_call_is_asked_about_an_ssh_file_too() {
+fn with_mimir_away_every_checked_call_is_asked_about_and_an_ssh_file_denied() {
     let (_place, socket) = private_place();
     let key = event("Read", &json!({"file_path": "/home/dev/.ssh/id_ed25519"}));
+    let list = event("Bash", &json!({"command": "ls"}));
     for away in [socket.as_path(), Path::new("")] {
-        for input in [&key, &event("Bash", &json!({"command": "ls"}))] {
+        for (input, wanted, rule) in [
+            (&key, "deny", "ssh_files"),
+            (&list, "ask", "mimir_unreachable"),
+        ] {
             let (output, took) = check(Some(away), input);
             let (said, reason) = told(&output).expect("a decision");
-            assert_eq!(said, "ask");
-            assert!(reason.contains("mimir_unreachable"), "{reason}");
+            assert_eq!(said, wanted);
+            assert!(reason.contains(rule), "{reason}");
             assert!(took < BOUND, "{took:?}");
         }
     }
-    let (output, _) = check(None, &key);
-    assert_eq!(told(&output), None);
 }
 
 #[test]

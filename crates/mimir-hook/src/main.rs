@@ -2,8 +2,8 @@
 //! Mimir of its pane what the agent does.
 //!
 //! With the word `check` it is the checking hook of `PreToolUse` instead
-//! ([`check`]): it asks Mimir about a tool call and hands Claude Code the
-//! verdict. With the word `record` and a level it is the recording hook
+//! ([`check`]): it judges a tool call, asks Mimir about it and hands Claude
+//! Code the stricter verdict. With the word `record` and a level it is the recording hook
 //! ([`record`]): it tells Mimir what a call was about, for the record of
 //! the agents. Everything below is about the reporting hook.
 //!
@@ -64,6 +64,7 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use mimir_judge::names::DIRECTORY;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -78,7 +79,6 @@ const MARK_VARIABLE: &str = "MIMIR_PANE_MARK";
 /// and what the runtime directory of the user's own Mimir is called: as in
 /// `mimir_core::instance`, which this small program does not carry.
 const INSTANCE_SWITCH: &str = "--instance";
-const DIRECTORY: &str = "mimir-rs";
 /// How many digits a mark has.
 const MARK_LENGTH: usize = 32;
 /// The most bytes of input that are read. An event that is larger is
@@ -121,7 +121,7 @@ fn main() -> ExitCode {
     // The check asks the Mimir of its pane, whichever instance set the
     // hook up: a verdict too many costs nothing, a missing one would.
     if word.as_deref() == Some("check") {
-        check::main();
+        check::main(words);
         return ExitCode::SUCCESS;
     }
     // The other two only tell. In a pane of another instance that one's

@@ -16,6 +16,18 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
 
+## Sechste Prüfung (Q1 bis Q15): Entscheidungen beim Bau (ab 23. Dezember 2026)
+
+Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.
+
+**Q1, ein Richter in jedem Prüfer**
+
+- **Eigenes Crate `mimir-judge`** mit `command` (unverändert verschoben), dem reinen Teil von `guard` (`Call`, `Verdict`, `verdict`) und den Namen von Mimirs Verzeichnissen. `mimir_core::command` und `mimir_core::guard` führen dieselben Namen weiter. Neue Abhängigkeiten von außen: keine. `CLAUDE.md`, "Geplanter Aufbau", nennt das Crate noch nicht; das ändert der Eigentümer.
+- **Ohne die Variable gilt das eigene Urteil, auch in einem gewöhnlichen Terminal.** Wer das Prüfen für diesen Rechner einrichtet, bekommt dort jetzt Rückfragen bei `rm` und Ähnlichem. Bisher galt dort nichts, und genau so ließ sich der Prüfer abschalten.
+- **Lauscht ein Mimir, wird es gefragt, statt jeden Aufruf zu fragen.** Auf einem Host fragt das Skript bei jedem Aufruf, wenn die Variable fehlt und doch ein Mimir lauscht. Hier wäre das jede Zeile von Claude Code neben einem laufenden Mimir. Stattdessen geht der Aufruf an jedes, das lauscht; ein falscher Socket daneben kann nur strenger machen.
+- **Grenze:** Liegt `XDG_RUNTIME_DIR` woanders als `/run/user/<uid>`, findet der Prüfer ohne die Variable kein Mimir; sein eigenes Urteil bleibt. Die Variable zu übernehmen gäbe sie dem Agenten in die Hand.
+- **Geänderte Tests** (`crates/mimir-hook/tests/check.rs`): `without_the_socket_of_a_pane_nothing_is_decided` heißt jetzt `…_the_rules_hold_all_the_same` und verlangt das Gegenteil; `with_mimir_away_…_an_ssh_file_too` verlangt für die SSH-Datei jetzt `deny` statt `ask`. `tests/instance.rs` erlaubt den Namen `mimir-rs` in `mimir-judge/src/names.rs` statt in `mimir-hook/src/main.rs`.
+
 ## Fünfte Prüfung, Kern (P8 bis P13): Entscheidungen beim Bau (23. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-5.md`. SPEC: "Wie Mimir Programme startet", "Seite 'Bekannte Hosts' und ein geänderter Host-Schlüssel", "Siegel über Einträge, die Rechte geben oder etwas verbergen", "Zweiter Zeuge: die Tresor-Marke".

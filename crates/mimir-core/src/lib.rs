@@ -6,7 +6,6 @@ mod agent;
 pub mod askpass;
 pub mod audit;
 pub mod claude_hooks;
-pub mod command;
 pub mod connect_failure;
 pub mod control;
 mod core;
@@ -59,6 +58,9 @@ pub mod usb_key;
 pub mod vault_lock;
 pub mod vault_marker;
 pub mod vault_seen;
+
+/// The judge of commands, which the checking hook carries as well.
+pub use mimir_judge::command;
 
 pub use crate::core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 

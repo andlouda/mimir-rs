@@ -5,7 +5,7 @@
 //! # One rule, in the core
 //!
 //! The verdict comes from the rules the core has for `run_command`
-//! ([`crate::command`]): a command that names SSH files is **denied**, one
+//! ([`mimir_judge::command`]): a command that names SSH files is **denied**, one
 //! with a danger (`rm`, another machine, the fixed patterns, the user's
 //! own) is **asked** about, and everything else gets **no decision**, so
 //! that Claude Code's own rules apply. The file tools are denied on a path
@@ -27,42 +27,27 @@
 //! `deny <rule>`, `ask <rule>` or `none`.
 //!
 //! Nothing here keeps the text of a call: it is judged in memory and
-//! dropped. The [`fmt::Debug`] of a call shows lengths only.
+//! dropped. The `Debug` of a call shows lengths only.
 
 use std::collections::HashMap;
-use std::fmt;
 use std::time::{Duration, Instant};
 
 use mimir_proto::PaneId;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 use crate::access::PatternReading;
 use crate::claude_hooks::EditError;
-use crate::command;
 use crate::pane_mark::PaneMark;
 
-/// The tools the hook checks, as Claude Code names them, in the order of
-/// the matcher.
-pub const TOOLS: [&str; 8] = [
-    "Bash",
-    "Read",
-    "Edit",
-    "Write",
-    "MultiEdit",
-    "NotebookEdit",
-    "Glob",
-    "Grep",
-];
+pub use mimir_judge::call::{
+    hook_output, judged_fields, reason, verdict, Call, Decision, Verdict, MAX_CHECK_LINE,
+    MAX_INPUT, RULES, TOOLS,
+};
 
 /// The matcher of the group of the checking hook: letters and `|` only,
 /// which Claude Code reads as an exact list of tools.
 pub const MATCHER: &str = "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep";
 
-/// The most bytes of one line of a check, without its line break.
-pub const MAX_CHECK_LINE: usize = 64 * 1024;
-/// The most bytes of the input of Claude Code a hook reads; a larger event
-/// is asked about.
-pub const MAX_INPUT: usize = 8 << 20;
 /// How many checks one pane gets in a second; beyond them "ask".
 pub const MAX_CHECKS_PER_SECOND: u32 = 20;
 /// How long the core takes for a verdict at most; beyond it "ask".
@@ -182,52 +167,6 @@ pub fn former_check_prefixes(name: &str) -> [String; 2] {
     ]
 }
 
-/// Every word a verdict may name as its rule. The first stand for the
-/// classes of [`command::judge`]; the others say why a call could not be
-/// judged.
-pub const RULES: [&str; 26] = [
-    // Refused: SSH files.
-    "ssh_files",
-    // The dangers.
-    "rm",
-    "remote",
-    "recursive_root",
-    "delete",
-    "disk",
-    "dd_device",
-    "shutdown",
-    "fork_bomb",
-    "pipe_to_shell",
-    "force_push",
-    "sudo",
-    "mimir_variables",
-    // A wildcard behind a dot that can stand for `.ssh`: also by the tiny
-    // rule of the scripts on a host, whether Mimir answers or not.
-    "hidden_glob",
-    "own",
-    // Why a call was not judged, in the core and in the hook.
-    "unreadable",
-    "too_long",
-    "rate",
-    "late",
-    // It cannot be said which of the user's own patterns hold
-    // ([`crate::access::PatternReading::doubtful`]): any command may be
-    // one of them.
-    "patterns_unknown",
-    "mimir_unreachable",
-    "mimir_late",
-    "mimir_unreadable",
-    // The tiny rule of the scripts on a host cannot decide a call (a
-    // variable, a substitution, too long), and whoever listens at the
-    // socket said "none": that does not lift the question.
-    "undecided",
-    "check_failed",
-    // The checker of the hook could not run or end as it must (missing,
-    // killed, ended with a code other than 0, said nothing or something
-    // else): the shell around it asks ([`CHECK_SHELL`]).
-    "checker_failed",
-];
-
 /// The rules for `permissions.deny` that come with the setup of checking:
 /// reading and changing SSH directories and key files, for Claude Code's
 /// own tools (`Edit` covers Write, MultiEdit and NotebookEdit).
@@ -249,184 +188,6 @@ pub const DENY_RULES: [&str; 16] = [
     "Read(**/*.ppk)",
     "Edit(**/*.ppk)",
 ];
-
-/// What the hook tells Claude Code. There is no "allow".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Decision {
-    /// The call does not run; Claude is told why.
-    Deny,
-    /// Claude Code asks its user.
-    Ask,
-    /// No decision: Claude Code's own rules apply.
-    None,
-}
-
-impl Decision {
-    pub fn word(self) -> &'static str {
-        match self {
-            Decision::Deny => "deny",
-            Decision::Ask => "ask",
-            Decision::None => "none",
-        }
-    }
-
-    pub fn from_word(word: &str) -> Option<Self> {
-        match word {
-            "deny" => Some(Decision::Deny),
-            "ask" => Some(Decision::Ask),
-            "none" => Some(Decision::None),
-            _ => None,
-        }
-    }
-}
-
-/// What Mimir answers to a check: the decision and the rule that made it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Verdict {
-    pub decision: Decision,
-    /// One of [`RULES`], or `none` for no decision.
-    pub rule: &'static str,
-}
-
-impl Verdict {
-    /// No decision.
-    pub const NONE: Verdict = Verdict {
-        decision: Decision::None,
-        rule: "none",
-    };
-
-    pub fn deny(rule: &str) -> Self {
-        Self {
-            decision: Decision::Deny,
-            rule: known_rule(rule),
-        }
-    }
-
-    pub fn ask(rule: &str) -> Self {
-        Self {
-            decision: Decision::Ask,
-            rule: known_rule(rule),
-        }
-    }
-
-    /// The line the socket answers with.
-    pub fn answer_line(&self) -> String {
-        match self.decision {
-            Decision::None => "none\n".to_owned(),
-            decision => format!("{} {}\n", decision.word(), self.rule),
-        }
-    }
-
-    /// An answer as the hook reads it: exactly `deny <rule>`, `ask <rule>`
-    /// or `none`, with its line break, the rule one of [`RULES`]. `None`
-    /// for anything else.
-    pub fn parse_answer(told: &[u8]) -> Option<Self> {
-        let text = std::str::from_utf8(told).ok()?;
-        let line = text.strip_suffix('\n')?;
-        if line == "none" {
-            return Some(Self::NONE);
-        }
-        let (word, rule) = line.split_once(' ')?;
-        let rule = RULES.iter().find(|known| **known == rule)?;
-        match Decision::from_word(word)? {
-            Decision::Deny => Some(Self::deny(rule)),
-            Decision::Ask => Some(Self::ask(rule)),
-            Decision::None => None,
-        }
-    }
-}
-
-/// The rule as one of [`RULES`]; an unknown word is read as `unreadable`.
-fn known_rule(rule: &str) -> &'static str {
-    RULES
-        .iter()
-        .find(|known| **known == rule)
-        .copied()
-        .unwrap_or("unreadable")
-}
-
-/// The fields of each tool that are judged, and the only ones that leave
-/// the hook.
-pub fn judged_fields(tool: &str) -> Option<&'static [&'static str]> {
-    Some(match tool {
-        "Bash" => &["command"],
-        "Read" | "Edit" | "Write" | "MultiEdit" => &["file_path"],
-        "NotebookEdit" => &["notebook_path"],
-        "Glob" => &["pattern", "path"],
-        "Grep" => &["path", "glob"],
-        _ => return None,
-    })
-}
-
-/// A tool call as it is judged: the tool and its judged fields. Its
-/// [`fmt::Debug`] shows no text.
-#[derive(Clone, PartialEq, Eq, Default)]
-pub struct Call {
-    /// One of [`TOOLS`].
-    pub tool: &'static str,
-    /// The judged fields that were there, in the order of
-    /// [`judged_fields`].
-    pub fields: Vec<(&'static str, String)>,
-}
-
-impl fmt::Debug for Call {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let lengths: Vec<(&str, usize)> = self
-            .fields
-            .iter()
-            .map(|(name, value)| (*name, value.len()))
-            .collect();
-        formatter
-            .debug_struct("Call")
-            .field("tool", &self.tool)
-            .field("lengths", &lengths)
-            .finish()
-    }
-}
-
-impl Call {
-    /// The call as the hook takes it from the input of Claude Code: the
-    /// judged fields that are strings, nothing else. `None` for a tool the
-    /// hook does not check.
-    pub fn from_tool_input(tool: &str, input: &Value) -> Option<Self> {
-        let tool = TOOLS.iter().find(|known| **known == tool).copied()?;
-        let names = judged_fields(tool)?;
-        let fields = names
-            .iter()
-            .filter_map(|name| {
-                let value = input.get(*name)?.as_str()?;
-                Some((*name, value.to_owned()))
-            })
-            .collect();
-        Some(Self { tool, fields })
-    }
-
-    /// The value of a judged field, if the call has it.
-    pub fn field(&self, name: &str) -> Option<&str> {
-        self.fields
-            .iter()
-            .find(|(field, _)| *field == name)
-            .map(|(_, value)| value.as_str())
-    }
-
-    /// The line the hook sends for this call, with its line break.
-    pub fn check_line(&self, mark: Option<&str>) -> Vec<u8> {
-        let mut input = Map::new();
-        for (name, value) in &self.fields {
-            input.insert((*name).to_owned(), Value::String(value.clone()));
-        }
-        let mut line = json!({
-            "v": 1,
-            "check": {"tool_name": self.tool, "tool_input": input},
-        });
-        if let (Some(mark), Some(object)) = (mark, line.as_object_mut()) {
-            object.insert("mark".to_owned(), Value::String(mark.to_owned()));
-        }
-        let mut bytes = serde_json::to_vec(&line).unwrap_or_default();
-        bytes.push(b'\n');
-        bytes
-    }
-}
 
 /// What a line on the socket of the hooks is, for the checking part.
 #[derive(Debug)]
@@ -522,46 +283,6 @@ fn is_check_start(line: &[u8]) -> bool {
     start.windows(8).any(|window| window == b"\"check\":")
 }
 
-/// The verdict on a call, by the rules of the core. `own` are the user's
-/// own dangerous patterns.
-pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
-    if call.tool == "Bash" {
-        let Some(command) = call.field("command") else {
-            return Verdict::ask("unreadable");
-        };
-        if command.len() > MAX_CHECK_LINE {
-            return Verdict::ask("too_long");
-        }
-        let judgment = command::judge(command, own);
-        if judgment.refused {
-            return Verdict::deny("ssh_files");
-        }
-        return match judgment.dangers.first() {
-            Some(danger) => Verdict::ask(danger.word()),
-            None => Verdict::NONE,
-        };
-    }
-    // The file tools: a path, a pattern of paths or a glob that names SSH
-    // files is denied; what the tool would read or write is not looked at.
-    if call
-        .fields
-        .iter()
-        .any(|(_, value)| command::path_names_ssh_files(value))
-    {
-        return Verdict::deny("ssh_files");
-    }
-    // A wildcard behind a dot that can stand for `.ssh` without naming it:
-    // asked about, as in a command.
-    if call
-        .fields
-        .iter()
-        .any(|(_, value)| command::path_has_hidden_glob(value))
-    {
-        return Verdict::ask(command::Pattern::HiddenGlob.word());
-    }
-    Verdict::NONE
-}
-
 /// The verdict on a call by the user's own patterns as they were read
 /// ([`crate::access::read_patterns`]). Where it cannot be said which
 /// patterns hold ([`PatternReading::doubtful`]), a command any pattern
@@ -592,37 +313,6 @@ pub async fn verdict_within(call: Call, reading: PatternReading, patience: Durat
         Ok(Ok(verdict)) => verdict,
         _ => Verdict::ask("late"),
     }
-}
-
-/// The reason Claude is given, in fixed words with the rule.
-pub fn reason(verdict: &Verdict) -> String {
-    match verdict.decision {
-        Decision::Deny => format!(
-            "Mimir blocks this call: it names SSH keys or SSH directories (rule {}). Do not look for another way to reach them; tell the user.",
-            verdict.rule
-        ),
-        Decision::Ask => format!(
-            "Mimir asks the user to confirm this call (rule {}).",
-            verdict.rule
-        ),
-        Decision::None => String::new(),
-    }
-}
-
-/// What the hook prints for Claude Code: the JSON of a decision, or
-/// nothing for no decision.
-pub fn hook_output(verdict: &Verdict) -> Option<String> {
-    if verdict.decision == Decision::None {
-        return None;
-    }
-    let output = json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": verdict.decision.word(),
-            "permissionDecisionReason": reason(verdict),
-        }
-    });
-    serde_json::to_string(&output).ok()
 }
 
 /// Counts the checks of each pane in a second. Lines that name no pane
@@ -719,6 +409,7 @@ pub fn remove_deny_rules(permissions: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command;
 
     #[test]
     fn every_rule_word_of_the_judgment_is_a_rule() {
@@ -729,6 +420,6 @@ mod tests {
             assert!(RULES.contains(&danger.word()));
         }
         assert!(RULES.contains(&command::Danger::Own(Vec::new()).word()));
-        assert_eq!(known_rule("bogus"), "unreadable");
+        assert_eq!(Verdict::ask("bogus").rule, "unreadable");
     }
 }

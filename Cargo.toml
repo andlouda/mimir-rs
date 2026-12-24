@@ -7,6 +7,7 @@ members = [
     "crates/mimir-ui",
     "crates/mimir-agents",
     "crates/mimir-hook",
+    "crates/mimir-judge",
 ]
 # The milestone 0 GPUI probe keeps its own lockfile and target directory.
 exclude = ["probe"]
@@ -21,6 +22,7 @@ rust-version = "1.100"
 [workspace.dependencies]
 mimir-agents = { path = "crates/mimir-agents" }
 mimir-core = { path = "crates/mimir-core" }
+mimir-judge = { path = "crates/mimir-judge" }
 mimir-proto = { path = "crates/mimir-proto" }
 mimir-term = { path = "crates/mimir-term" }
 alacritty_terminal = "=0.26.0"
