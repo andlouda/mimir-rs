@@ -986,6 +986,7 @@ impl Core {
             record_rate: RecordRate::default(),
             record_dropped: 0,
             data_store: store,
+            data_place: place.clone(),
             hook_log,
             auto_lock: Arc::new(Mutex::new(auto_lock)),
             sleep_watch: crate::vault_lock::SleepWatch::default(),
@@ -1546,6 +1547,10 @@ struct State {
     /// The store of the entries, for the level of the record of this
     /// machine.
     data_store: Option<Arc<crate::store::Store>>,
+    /// The place of the entries as it was found at the start: for what has
+    /// to tell a place that cannot be used from no place
+    /// (`crate::data_place`).
+    data_place: crate::data_place::DataPlace,
     /// The log of hooks: what the user did with the record is written
     /// there first.
     hook_log: Option<Arc<AuditLog>>,
@@ -3041,6 +3046,10 @@ impl State {
                 return;
             }
             Request::DeleteVault { proof, name } => {
+                if let Some(refused) = self.vault_end_refused() {
+                    let _ = reply.send(refused);
+                    return;
+                }
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let seals = self.profiles.seals().clone();
                 let record = self.record_store.clone();
@@ -3105,6 +3114,10 @@ impl State {
                 return;
             }
             Request::ConfirmVaultGone {} => {
+                if let Some(refused) = self.vault_end_refused() {
+                    let _ = reply.send(refused);
+                    return;
+                }
                 let vault = self.vault.clone();
                 let (seen, markers) = (self.vault_seen.clone(), self.vault_markers.clone());
                 let (seals, record) = (self.profiles.seals().clone(), self.record_store.clone());
@@ -4988,6 +5001,26 @@ impl State {
                 })
             }),
         }
+    }
+
+    /// Why the vault is not ended in this run (deleted, or said to be
+    /// gone), if it is not: the data directory does not open. Ending a
+    /// vault puts every entry that grants a right aside, to wait for the
+    /// user's word (`Seals::before_end`, `note_end`, `end_with`), and that
+    /// is written into the store. Without the store nothing was put aside
+    /// (finding SO-8 of the review of 25 December 2026: an unusable place
+    /// was taken for "no place" here), and after the mend the entries
+    /// would have stood there with no vault, counting as stored, planted
+    /// ones among them. So the vault stays until the directory is mended.
+    fn vault_end_refused(&self) -> Option<Response> {
+        self.data_place.unusable().map(|_| {
+            error(
+                ErrorCode::Unavailable,
+                "the data directory cannot be used: mend it and start Mimir again before the \
+                 vault is deleted or said to be gone, or the entries that give rights could \
+                 not be put aside",
+            )
+        })
     }
 
     /// The log of the logins, where the SSH keys of Mimir are written
