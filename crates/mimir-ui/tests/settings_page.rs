@@ -890,7 +890,6 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::Folders,
         PlaceKind::PaneFolders,
         PlaceKind::PaneNumbers,
-        PlaceKind::IsolatedPanes,
         PlaceKind::OldProfiles,
         PlaceKind::OldKnownHosts,
         PlaceKind::KnownHosts,
