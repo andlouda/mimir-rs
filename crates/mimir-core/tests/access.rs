@@ -772,7 +772,10 @@ fn the_calls_of_these_tests_cover_every_tool() {
                 assert!(
                     on_a_pane.iter().any(|tool| {
                         tool.name() == name
-                            && serde_json::to_value(tool).unwrap().get(field).is_some()
+                            && serde_json::to_value(tool)
+                                .unwrap()
+                                .get(field)
+                                .is_some_and(|pane| !pane.is_null())
                     }),
                     "{name} can name a pane in `{field}`, and no call on a pane does"
                 );

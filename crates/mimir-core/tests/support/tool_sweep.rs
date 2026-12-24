@@ -317,7 +317,9 @@ pub fn realistic(names: &Names) -> Vec<Tool> {
         for field in PANE_FIELDS {
             if takes_pane_in(name, field) {
                 assert!(
-                    wires.iter().any(|wire| wire.get(field).is_some()),
+                    wires
+                        .iter()
+                        .any(|wire| wire.get(field).is_some_and(|pane| !pane.is_null())),
                     "{name} can name a pane in `{field}`, and no call of the sweep does"
                 );
             }
