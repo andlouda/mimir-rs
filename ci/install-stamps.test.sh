@@ -253,6 +253,38 @@ echo edited >"$REPO/version"
 run_script build-release.sh
 check "a change that is hidden in the index is not built" refused
 
+# --- Programs from another directory (--from) ------------------------------
+
+# Finding S8: what vouches for programs is the stamp ci/build-release.sh
+# wrote in this checkout, never a file that lies beside them. Both refusals
+# fail if `read_build_stamp` in ci/install-local.sh reads
+# "$FROM/mimir-build.txt" again.
+world
+release 1
+mkdir "$WORK/elsewhere"
+cp "$REPO/target/release/mimir" "$REPO/target/release/mimir-hook" "$WORK/elsewhere/"
+run --from "$WORK/elsewhere"
+check "copies of the built programs are installed from another directory" ended_well
+check "as the version that was built" runs_version "$BIN/mimir" 1
+
+world
+release 1
+mkdir "$WORK/elsewhere"
+program planted >"$WORK/elsewhere/mimir"
+chmod 0700 "$WORK/elsewhere/mimir"
+echo "hook planted" >"$WORK/elsewhere/mimir-hook"
+printf 'commit %s\nbuilt_at 1\nmimir %s\nmimir-hook %s\n' "$COMMIT" \
+  "$(sum "$WORK/elsewhere/mimir")" "$(sum "$WORK/elsewhere/mimir-hook")" \
+  >"$WORK/elsewhere/mimir-build.txt"
+run --from "$WORK/elsewhere"
+check "programs that bring a stamp of their own are refused" refused
+check "because they are not the ones built here" said "Prüfsumme anders"
+check "and the home stays empty" is_empty "$H"
+rm "$REPO/target/release/mimir-build.txt"
+run --from "$WORK/elsewhere"
+check "without a stamp of this checkout their own stamp counts for nothing" refused
+check "and the home stays empty" is_empty "$H"
+
 # --- What the program is built from ----------------------------------------
 
 # A package that Cargo.lock names and the list does not, and a licence that

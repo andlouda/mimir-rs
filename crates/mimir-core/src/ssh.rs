@@ -65,10 +65,12 @@ use mimir_proto::ssh::{
 mod chain;
 mod handed_input;
 mod host_settings;
+mod local_version;
 mod own_connection;
 mod way_settings;
 
 use chain::{Chain, HopLogin};
+pub use local_version::{Lacks, LocalSsh, OpenSshVersion};
 use own_connection::{OwnConnection, NO_CONNECTION};
 pub(crate) use way_settings::{
     compared as settings_compared, fits as settings_fit, Compared as SettingsCompared,

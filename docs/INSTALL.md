@@ -99,3 +99,87 @@ Die Vorgaben gelten, wenn die XDG-Variable fehlt oder keinen absoluten Pfad nenn
 - kein Herunterladen: Das Skript nimmt nur, was auf diesem Rechner geprüft und gebaut wurde
 - keine Änderung an `PATH`, an der Shell oder an den Einstellungen von Claude Code
 - keine neuen Zwischenspeicher des Desktops: `update-desktop-database` und `gtk-update-icon-cache` laufen nur, wo es deren Datei schon gibt
+
+## Voraussetzungen zum Starten
+
+Nachtrag vom 25. Dezember 2026 (Befunde S8, P9 und P10). Die Liste stammt aus dem gebauten Programm selbst (`readelf -d target/release/mimir`, Build auf Debian 12, aarch64), nicht aus der Erinnerung.
+
+**System:** Linux mit glibc ab 2.35 (höchste verlangte Symbolversion eines Builds auf Debian 12), Wayland oder X11, aarch64 oder x86-64. Ein Programm läuft nur auf der Architektur, auf der es gebaut wurde. Nicht unterstützt: musl (Alpine), Flatpak und Snap (Mimir startet die Programme des Systems: `ssh`, `tmux`, `ps`, `git`, `xdg-open`), Windows, macOS, WSL.
+
+**Bibliotheken, ohne die das Programm nicht startet** (im Programm als benötigt eingetragen):
+
+| Bibliothek | Paket unter Debian und Ubuntu | Wozu |
+| --- | --- | --- |
+| `libudev.so.1` | `libudev1` | Hardware-Schlüssel (FIDO2) am USB-Anschluss; entfällt in einem Build ohne `hardware-key`, siehe unten |
+| `libxcb.so.1` | `libxcb1` | X11 |
+| `libxkbcommon.so.0` | `libxkbcommon0` | Tastaturbelegung |
+| `libxkbcommon-x11.so.0` | `libxkbcommon-x11-0` | Tastaturbelegung unter X11 |
+| `libfreetype.so.6` | `libfreetype6` | Schrift |
+| `libgcc_s.so.1`, `libm.so.6`, `libc.so.6` | `libgcc-s1`, `libc6` | Grundlage |
+
+**Bibliotheken, die das Programm beim Start selbst nachlädt**, je nach Sitzung:
+
+| Bibliothek | Paket unter Debian und Ubuntu | Wozu |
+| --- | --- | --- |
+| `libwayland-client.so.0`, `libwayland-egl.so.1` | `libwayland-client0`, `libwayland-egl1` | Wayland |
+| `libvulkan.so.1` | `libvulkan1` | Zeichnen; dazu ein Vulkan-Treiber. Für Software-Rendering (auf dem Raspberry Pi die Vorgabe) `mesa-vulkan-drivers` |
+| `libEGL.so.1` | `libegl1` | Zeichnen |
+
+Dazu mindestens eine Schrift mit fester Zeichenbreite (zum Beispiel `fonts-dejavu-core`).
+
+`mimir-hook` braucht nur `libc6` und `libgcc-s1`.
+
+**Programme:**
+
+| Programm | Mindestens | Wozu |
+| --- | --- | --- |
+| OpenSSH-Client (`ssh`, `ssh-add`, `ssh-keygen`) | **8.5** | Alles über SSH. Mit 8.4 übergibt `ssh` Mimir nicht den Schlüssel, den ein Host geschickt hat (`KnownHostsCommand`; die Seite zu einem geänderten Host-Schlüssel hat dann keinen Fingerabdruck von `ssh` selbst). Vor 8.4 fragt `ssh` Mimir außerdem nie nach einem gespeicherten Passwort oder einer Passphrase (`SSH_ASKPASS_REQUIRE`) und fragt stattdessen im Pane. Debian 12 hat 9.2; RHEL, Alma und Rocky 8 (8.0) und Ubuntu 20.04 (8.2) sind zu alt. |
+| `tmux` | freiwillig | Hält die Programme lokaler Panes am Leben, wenn Mimir endet. Entwickelt und getestet mit 3.3a. Ohne tmux enden sie mit Mimir. |
+| `ps`, `git`, `xdg-open` | freiwillig | Agenten erkennen, Zweig eines Verzeichnisses zeigen, Links öffnen |
+
+Mimir fragt das `ssh` dieses Rechners bei jedem Start einmal nach seiner Version (`ssh -V`; es liest dabei keine Einstellungen und baut keine Verbindung auf). Ist sie älter als 8.5, steht beim Start im Fenster, was damit nicht geht. Gegen OpenSSH 10 (Debian 13) ist noch nichts gelaufen.
+
+**Zum Bauen** kommen die Pakete aus `ci/debian12-packages.txt` dazu, und für den Prüflauf vor der ersten Installation die Programme, die `ci/check.sh` beim Start nennt, wenn eines fehlt (`tmux`, `git`, `ssh`, `ssh-add`, `ssh-keygen`, `sshd`, `python3`, `perl`, `script`, `flock`, `timeout`, `dbus-daemon`). Fehlt eines, zählt der Prüflauf als unvollständig, und `ci/install-local.sh` installiert seinen Stand nicht.
+
+## Programme aus einem anderen Verzeichnis (`--from`)
+
+```sh
+ci/install-local.sh --from VERZEICHNIS
+```
+
+Nimmt `mimir` und `mimir-hook` aus `VERZEICHNIS` statt aus `target/release`. Es müssen Kopien der Programme sein, die `ci/build-release.sh` in diesem Arbeitsverzeichnis gebaut hat: Commit und Prüfsummen liest das Skript immer aus `target/release/mimir-build.txt` hier, nie aus einer Datei in `VERZEICHNIS`. Wer Programme in ein Verzeichnis legt, kann auch einen Vermerk danebenlegen; so ein Vermerk bürgt für nichts (Befund S8). Programme, die woanders gebaut wurden, installiert das Skript deshalb nicht. Alle anderen Bedingungen (sauberes Arbeitsverzeichnis, grüner Prüflauf für den Commit) gelten unverändert.
+
+## Was auf SSH-Hosts bleibt
+
+`--uninstall` arbeitet nur auf diesem Rechner. Was Mimir auf einem SSH-Host angelegt hat, erreicht es nicht; nichts davon entsteht ohne dein Zutun, und SSH ohne tmux, ohne Hooks und ohne Dateien auf dem Host geht immer. Räume vor dem Entfernen auf, solange Mimir noch da ist:
+
+| Was | Wo auf dem Host | Wie es wegkommt |
+| --- | --- | --- |
+| Hooks für Claude Code (nur, wenn du sie für das Profil eingerichtet hast) | Mimirs Einträge im Teil `hooks` von `~/.claude/settings.json` | Seite Hooks, beim Host "Entfernen": nimmt genau Mimirs Einträge wieder heraus |
+| Sicherung der Einstellungsdatei von vor dem Einrichten | `~/.claude/settings.json.mimir-backup` | bleibt mit Absicht; von Hand löschen, wenn du sie nicht mehr brauchst |
+| Verzeichnis für die Sockets der Hooks | `~/.mimir-rs/` (Rechte 0700) | "Entfernen" auf der Seite Hooks nimmt den Socket dieses Geräts und das Verzeichnis, wenn es danach leer ist; sonst `rm -r ~/.mimir-rs` auf dem Host |
+| Bilder, die du in ein Pane eingefügt hast | `~/.cache/mimir/paste/` | von Hand: `rm -r ~/.cache/mimir` auf dem Host |
+| Programme, die in tmux weiterlaufen (nur bei Profilen mit tmux) | Sitzungen des tmux-Servers `mimir` (`tmux -L mimir ls`) | in Mimir beenden, oder auf dem Host `tmux -L mimir kill-server` |
+
+Eine Instanz mit Namen (`--instance NAME`) hängt ihren Namen an: `~/.mimir-rs-NAME/`, `~/.cache/mimir-NAME/paste/`, `tmux -L mimir-NAME`.
+
+Auf diesem Rechner bleiben nach `--uninstall` ohne `--with-data` Mimirs Daten (Tabelle "Wo alles liegt"), die Einträge im Schlüsselbund (oben) und die Hooks in deiner eigenen `~/.claude/settings.json`, wenn du sie nicht vorher auf der Seite Hooks entfernt hast.
+
+## Ohne Hardware-Schlüssel bauen
+
+Die Unterstützung für FIDO2-Schlüssel ist ab Werk dabei (Feature `hardware-key`). Sie ist der Teil mit dem meisten fremden Code: eine zweite Kryptobibliothek, ein Zertifikatsparser und der C-Code von HIDAPI, durch den das Programm `libudev` zum Starten braucht (Befund S5). Wer nie einen Hardware-Schlüssel benutzt, kann ohne sie bauen:
+
+```sh
+cargo build --release --locked --offline -p mimir-ui -p mimir-hook --no-default-features
+```
+
+Der Tresor öffnet dann mit dem Master-Passwort; seine Seite sagt, dass dieses Mimir ohne Hardware-Schlüssel gebaut ist. `ci/build-release.sh` baut immer mit dem Feature, und `ci/install-local.sh` installiert nur, was `ci/build-release.sh` gebaut hat: Ein Build ohne das Feature ist heute etwas für eigene Pakete, nicht für die Installation aus diesem Repository. `ci/check.sh` übersetzt beide Fassungen.
+
+## Ein gebautes Programm weitergeben
+
+Bevor ein Programm diesen Rechner verlässt:
+
+- **Kein Pfad des Rechners im Programm.** `ci/build-release.sh` lässt `rustc` Home, Arbeitsverzeichnis und die Verzeichnisse von cargo und rustup durch neutrale Namen ersetzen (`/home/builder`, `/src/mimir`, `/cargo`, `/rustup`) und vergibt keinen Vermerk, wenn eines davon trotzdem im Programm steht. Ein Programm, das vor dem 25. Dezember 2026 gebaut wurde, enthält den Pfad noch; `ci/install-local.sh --verify` sagt es.
+- **Die Lizenztexte gehören dazu.** `THIRD-PARTY.md` nennt jedes Paket mit Version und Lizenz; die Liste steckt auch im Programm (Seite Einstellungen, `mimir --third-party`). Die Texte selbst schreibt `ci/third-party.sh --texts >THIRD-PARTY-LICENSES.txt`; diese Datei geht mit dem Programm mit. Das Installationsskript legt sie noch nicht ab.
+- **Advisories prüfen**, mit Netz: `docs/VERSIONS.md`, "Prüfung der Lieferkette".
+- Offen ist die Lizenz von Mimir selbst (`NOTICE`, `docs/BLOCKED.md`): Vorher gibt es nichts weiterzugeben.
