@@ -765,6 +765,8 @@
     "grep -r hooks ~/.claude",
     "cd ~/.claude",
     "cat ~/.claude/settings.json | jq .permissions",
-    "head -5 .claude/settings.local.json"
+    "head -5 .claude/settings.local.json",
+    "jq '.hooks | keys' ~/.claude/settings.json",
+    "jq \"{a: .hooks}\" .claude/settings.json"
   ]
 }

@@ -340,9 +340,49 @@ def hn(t):
     return len(C) > 1 and C[-1] == "mimir-hook"
 def hw(x):
     return any(hn(t) for v in (x, x.split("=")[-1]) for t in (br(eg(v)) or []))
+def qs(s):
+    r = []
+    w = []
+    t = ""
+    q = ""
+    h = False
+    i = 0
+    while i < len(s):
+        x = s[i]
+        i += 1
+        if q:
+            if x == q:
+                q = ""
+            elif x == "\\" and q == "\x22" and i < len(s):
+                t += s[i]
+                i += 1
+            else:
+                t += x
+        elif x in "\x27\x22":
+            q = x
+            h = True
+        elif x == "\\":
+            if i < len(s):
+                t += s[i]
+                i += 1
+                h = True
+        elif x in " \t;|&<>()\n\r":
+            if h or t:
+                w.append(t)
+            t = ""
+            h = False
+            if w and x not in " \t":
+                r.append(w)
+                w = []
+        else:
+            t += x
+    if h or t:
+        w.append(t)
+    if w:
+        r.append(w)
+    return r
 def hf(s):
-    for u in re.split(r"[;|&<>()`\n\r]+", s):
-        w = u.split()
+    for w in qs(s):
         i = fp(w)
         if (i == len(w) or w[i].split("/")[-1] not in RD) and any(map(hw, w)):
             return True
@@ -411,6 +451,8 @@ def vd(v, h=False):
     F = fm(v)
     g = "undecided" if GL else None
     for s in F:
+        if h and hf(s):
+            g = g or "hook_files"
         s = dq(s)
         w = W(s)
         if re.search("(?i)identityfile|certificatefile", s) or si(w):
@@ -421,8 +463,6 @@ def vd(v, h=False):
             g = g or "undecided"
         if h and rc(s):
             g = g or "own_directory"
-        if h and hf(s):
-            g = g or "hook_files"
         for x in w:
             b = br(x)
             if b is None:

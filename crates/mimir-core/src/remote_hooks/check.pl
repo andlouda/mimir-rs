@@ -451,9 +451,36 @@ sub hw_ {
     }
     return 0;
 }
+sub qs_ {
+    my @s = split //, $_[0];
+    my (@r, @w);
+    my ($t, $q, $h, $i) = (q{}, q{}, 0, 0);
+    while ($i < @s) {
+        my $x = $s[$i++];
+        if (length $q) {
+            if ($x eq $q) { $q = q{}; }
+            elsif ($x eq qq{\\} and $q eq qq{\x22} and $i < @s) { $t .= $s[$i++]; }
+            else { $t .= $x; }
+        } elsif ($x eq qq{\x27} or $x eq qq{\x22}) {
+            $q = $x;
+            $h = 1;
+        } elsif ($x eq qq{\\}) {
+            if ($i < @s) { $t .= $s[$i++]; $h = 1; }
+        } elsif ($x =~ /[ \t;|&<>()\n\r]/) {
+            push @w, $t if $h or length $t;
+            ($t, $h) = (q{}, 0);
+            if (@w and not $x =~ /[ \t]/) { push @r, [@w]; @w = (); }
+        } else {
+            $t .= $x;
+        }
+    }
+    push @w, $t if $h or length $t;
+    push @r, [@w] if @w;
+    return @r;
+}
 sub hf_ {
-    for my $u (split /[;|&<>()`\n\r]+/, $_[0]) {
-        my @w = split q{ }, $u;
+    for my $u (qs_($_[0])) {
+        my @w = @$u;
         my $i = 0;
         $i++ while $i < @w and $w[$i] =~ /\A(?:[\x7b\x7d\x21]|if|then|else|elif|do|while|until|time|coproc|[A-Za-z_][A-Za-z0-9_]*=.*)\z/s;
         if ($i < @w) {
@@ -530,6 +557,7 @@ sub vd_ {
     my @f = fm_($v);
     my $g = $GL ? q{undecided} : q{};
     for my $s (@f) {
+        $g ||= q{hook_files} if $h and hf_($s);
         my $q = dq_($s);
         return q{deny} if $q =~ /identityfile|certificatefile/i;
         my @w = ws_($q);
@@ -537,7 +565,6 @@ sub vd_ {
         $g ||= q{own_directory} if rl_(@w);
         $g ||= q{undecided} if g4_($q);
         $g ||= q{own_directory} if $h and rc_($q);
-        $g ||= q{hook_files} if $h and hf_($q);
         for my $w (@w) {
             my $e = br_($w);
             unless ($e) {

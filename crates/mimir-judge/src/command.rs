@@ -1101,6 +1101,10 @@ struct Segment {
     piped: bool,
     /// Its program holds a variable or a glob: what runs cannot be told.
     loose_program: bool,
+    /// It comes from the second reading ([`flatten`]), which drops every
+    /// quote: where a command begins and what it only reads cannot be told
+    /// from it.
+    flat: bool,
 }
 
 /// What the shell-like reading gives.
@@ -1364,6 +1368,9 @@ fn flatten(text: &str) -> Vec<Segment> {
     if !segment.words.is_empty() || !segment.targets.is_empty() {
         segments.push(segment);
     }
+    for segment in &mut segments {
+        segment.flat = true;
+    }
     segments
 }
 
@@ -1462,7 +1469,9 @@ fn judge_segment(segment: &Segment, own: &[Vec<String>], depth: usize, found: &m
     if segment.piped && runs_shell(&segment.words) {
         found.dangers.push(Danger::Pattern(Pattern::PipeToShell));
     }
-    if hook_files::changes_hook_file(&segment.words, &segment.targets) {
+    // Only as a shell splits it: with the quotes dropped, the filter of a
+    // `jq` that merely reads would look like a command of its own.
+    if !segment.flat && hook_files::changes_hook_file(&segment.words, &segment.targets) {
         found.dangers.push(Danger::Pattern(Pattern::HookFiles));
     }
     judge_words(&segment.words, own, depth, found);
@@ -2302,7 +2311,7 @@ fn has_dot_qualifier(text: &str) -> bool {
     let characters: Vec<char> = text.chars().collect();
     let mut open = None;
     for (at, character) in characters.iter().enumerate() {
-        match character {
+        match *character {
             '(' => {
                 // Behind a word, not behind a blank, an operator or `$`.
                 let attached = at > 0 && {
