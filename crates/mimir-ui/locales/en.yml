@@ -981,6 +981,7 @@ danger.mimir_variables: "names Mimir's variables (MIMIR_…), starts without the
 danger.hidden_glob: "a wildcard right after a dot that can also stand for .ssh (~/.*/config, ls .*)"
 danger.undecided: "so many words from braces that Mimir does not look at all of them ({a,b}{a,b}… with more than 64)"
 danger.own_directory: "one of Mimir's own directories in two steps (first cd ~/.local/share, then Mimir's directory in it); a project of the same name can be meant as well"
+danger.variables: "a path put together from a variable or a substitution (~/$a$b/x); what it names is not written down"
 danger.own: "your own pattern \"%{words}\""
 ai.tool_run_command: "writes a command and Enter into a pane whose shell waits at its prompt; Mimir judges the command first: SSH files are refused, rm, ssh, chains and the patterns below always ask, a simple command may be allowed by its beginning or run unasked in a pane the user switched so (Ctrl+Shift+X in the pane)"
 ai.permission_command: "Commands beginning %{words}, in every pane that is not isolated"

@@ -743,7 +743,7 @@ async fn a_none_from_the_socket_never_lifts_a_question_of_the_tiny_rule() {
         }
         // What it has nothing against is still the socket's to let go, and
         // so is a command it only asks about for a `$` or a backtick:
-        // Mimir reads more of those than this rule, and everyday commands
+        // Mimir asks itself where a path is made of them, and everyday commands
         // are full of them. With Mimir away they ask as before.
         for command in ["ls -la src", "echo $HOME", "cat `cat where`"] {
             let (said, _) = against_a_false_none(&checker, command).await;

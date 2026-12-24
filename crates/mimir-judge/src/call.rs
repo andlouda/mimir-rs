@@ -29,7 +29,7 @@ pub const MAX_INPUT: usize = 8 << 20;
 /// Every word a verdict may name as its rule. The first stand for the
 /// classes of [`command::judge`]; the others say why a call could not be
 /// judged.
-pub const RULES: [&str; 27] = [
+pub const RULES: [&str; 28] = [
     // Refused: SSH files.
     "ssh_files",
     // The dangers.
@@ -50,6 +50,8 @@ pub const RULES: [&str; 27] = [
     "hidden_glob",
     // One of Mimir's directories, named in two steps.
     "own_directory",
+    // A path put together from a variable.
+    "variables",
     "own",
     // Why a call was not judged, in the core and in the hook.
     "unreadable",
