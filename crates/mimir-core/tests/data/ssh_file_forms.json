@@ -114,7 +114,14 @@
     "cat [i][d]_[e][d]25519",
     "cat i[[:alpha:]]_ed25519",
     "cat *[.][p][e][m]",
-    "cat ~/.s?h/id*"
+    "cat ~/.s?h/id*",
+    "cat ~/.s[s\\]]h/config",
+    "cat ~/.s[s\"]\"]h/config",
+    "cat ~/.s[s\\]x]h/config",
+    "cat ~/.s[s\\]]h/*",
+    "cat ~/.s(s)h/known_hosts",
+    "cat ~/.(s|t)sh/known_hosts",
+    "cat ~/.s(s)h/*"
   ],
   "asked": [
     "cat ~/.*/config",

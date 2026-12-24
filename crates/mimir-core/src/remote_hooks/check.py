@@ -640,10 +640,10 @@ def nv(s):
 def eo(m):
     k = m.group(1)
     a = m.group(2).split("|")
-    if k == "@":
+    if k in ("@", ""):
         return a[0] if len(a) < 2 else "{" + ",".join(a) + "}"
     return "{," + ",".join(a) + "}" if k == "?" else "*"
-EG = re.compile(r"([?*+@\x21])\(([^()]*)\)")
+EG = re.compile(r"([?*+@\x21]|(?<=[A-Za-z0-9_./~-]))\(([^()]*)\)")
 GL = []
 def eg(s):
     for n in range(8):

@@ -2295,6 +2295,26 @@ fn extglob_once(text: &str) -> String {
     let mut index = 0;
     while index < characters.len() {
         let kind = characters[index];
+        // zsh groups without a character in front, glued to a word:
+        // `.s(s)h`, `.(s|t)sh` (finding L5 of the third review of the
+        // judge, 24 December 2026). Read as `@(…)`.
+        let glued = kind == '('
+            && index > 0
+            && (characters[index - 1].is_ascii_alphanumeric()
+                || matches!(characters[index - 1], '_' | '.' | '/' | '~' | '-'));
+        if glued {
+            let inside = &characters[index + 1..];
+            let closing = inside
+                .iter()
+                .position(|c| matches!(c, '(' | ')'))
+                .filter(|&close| inside[close] == ')');
+            if let Some(close) = closing {
+                let choices: String = inside[..close].iter().collect();
+                out.push_str(&extglob_choices('@', &choices));
+                index += 2 + close;
+                continue;
+            }
+        }
         if matches!(kind, '?' | '*' | '+' | '@' | '!') && characters.get(index + 1) == Some(&'(') {
             let inside = &characters[index + 2..];
             let closing = inside

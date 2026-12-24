@@ -656,8 +656,8 @@ sub eo_ {
     my ($k, $x) = @_;
     my @a = split /\|/, $x, -1;
     @a = (q{}) unless @a;
-    return $a[0] if $k eq q{@} and @a < 2;
-    return chr(123) . join(q{,}, @a) . chr(125) if $k eq q{@};
+    return $a[0] if ($k eq q{@} or $k eq q{}) and @a < 2;
+    return chr(123) . join(q{,}, @a) . chr(125) if $k eq q{@} or $k eq q{};
     return chr(123) . q{,} . join(q{,}, @a) . chr(125) if $k eq q{?};
     return q{*};
 }
