@@ -8,6 +8,7 @@ use std::rc::Rc;
 use gpui::{Entity, Modifiers, TestAppContext, VisualContext, VisualTestContext};
 use mimir_proto::ssh::{OnlyChosenBlocked, OtherKeysAnswer};
 use mimir_term::Terminal;
+use mimir_ui::answer_rest::ANSWER_REST;
 use mimir_ui::terminal::{self, KeysChoice, TerminalView, TerminalViewEvent};
 
 type Events = Rc<RefCell<Vec<TerminalViewEvent>>>;
@@ -45,6 +46,14 @@ fn ask(
 ) {
     let offered = vec!["/home/me/.ssh/id_work".to_owned()];
     view.update(cx, |view, cx| view.ask_about_keys(offered, blocked, cx));
+    let_it_stand(cx);
+}
+
+/// The question is in view for as long as it takes no yes.
+fn let_it_stand(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.executor().advance_clock(ANSWER_REST);
     cx.run_until_parked();
 }
 
@@ -189,7 +198,7 @@ fn the_question_about_the_way_names_both_hosts_and_starts_on_cancel(cx: &mut Tes
     let (view, cx, events) = open(cx);
     let ask = |way: UnconfirmedWay, cx: &mut VisualTestContext| {
         view.update(cx, |view, cx| view.ask_about_way(way, cx));
-        cx.run_until_parked();
+        let_it_stand(cx);
     };
 
     ask(way(None, KnownHostsCheck::AsSealed), cx);
@@ -268,7 +277,7 @@ fn nothing_typed_into_a_shell_says_yes_to_the_way(cx: &mut TestAppContext) {
         ("x shift-c enter", true),
     ] {
         view.update(cx, |view, cx| view.ask_about_way(way.clone(), cx));
-        cx.run_until_parked();
+        let_it_stand(cx);
         cx.simulate_keystrokes(typed);
         assert_eq!(
             said(&events),
@@ -389,5 +398,111 @@ fn the_question_about_the_way_says_whether_it_is_the_way_of_the_last_time(cx: &m
             assert!(!words.starts_with("unconfirmed_way."), "{locale}: {words}");
         }
         assert!(said[1].contains("%{host}") && said[2].contains("%{jump}"));
+    }
+}
+
+/// Finding R30 of the seventh review: the question about the way comes by
+/// itself, and one press of the mouse, or two keys, took its yes the moment
+/// it was there. A yes counts only once it has stood; "Cancel" at once.
+///
+/// Fails where `answer_way` does not ask how long the question has stood.
+#[gpui::test]
+fn a_yes_to_the_way_counts_only_once_the_question_has_stood(cx: &mut TestAppContext) {
+    use mimir_proto::ssh::{KnownHostsCheck, UnconfirmedWay, WayHop};
+    let way = UnconfirmedWay {
+        host: WayHop {
+            user: "dev".to_owned(),
+            host: "build.example".to_owned(),
+            port: 22,
+        },
+        jump: None,
+        why: mimir_proto::ProfileRestriction::VaultLocked,
+        known_hosts: KnownHostsCheck::NotChecked,
+        last: None,
+    };
+    let (view, cx, events) = open(cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let ask = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| view.ask_about_way(way.clone(), cx));
+        cx.run_until_parked();
+    };
+    ask(cx);
+    let connect = cx.debug_bounds("way-answer-connect").expect("offered");
+    cx.simulate_click(connect.center(), Modifiers::none());
+    assert_eq!(said(&events), [], "the click was for what stood there");
+    let almost = ANSWER_REST - std::time::Duration::from_millis(1);
+    cx.executor().advance_clock(almost);
+    cx.simulate_click(connect.center(), Modifiers::none());
+    assert_eq!(said(&events), []);
+    // Two of them: neither counted for the other.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1));
+    cx.simulate_click(connect.center(), Modifiers::none());
+    assert_eq!(
+        said(&events),
+        [TerminalViewEvent::WayAnswered { connect: true }]
+    );
+
+    // The keys: the letter that came too early leads nowhere, and the Enter
+    // behind it cancels.
+    events.borrow_mut().clear();
+    ask(cx);
+    cx.simulate_keystrokes("shift-c");
+    assert_eq!(
+        view.read_with(cx, |view, _| view.way_question()),
+        Some(false)
+    );
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        said(&events),
+        [TerminalViewEvent::WayAnswered { connect: false }]
+    );
+}
+
+/// The same for the question about other keys: Enter goes on to the login
+/// there, and a tick is kept with the profile.
+///
+/// Fails where `answer_keys` or the key press does not ask how long the
+/// question has stood.
+#[gpui::test]
+fn nothing_goes_on_to_the_login_before_the_question_about_keys_has_stood(cx: &mut TestAppContext) {
+    let (view, cx, events) = open(cx);
+    cx.update(|window, _| window.activate_window());
+    view.update(cx, |view, cx| view.ask_about_keys(Vec::new(), None, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right space enter");
+    let always = cx.debug_bounds("keys-always").expect("always");
+    cx.simulate_click(always.center(), Modifiers::none());
+    let only = cx.debug_bounds("keys-answer-only").expect("offered");
+    cx.simulate_click(only.center(), Modifiers::none());
+    assert_eq!(said(&events), []);
+    assert_eq!(
+        question(&view, cx).map(|(choice, _, always)| (choice, always)),
+        Some((KeysChoice::OnlyChosen, false))
+    );
+    // It can be left at once.
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        said(&events),
+        [TerminalViewEvent::KeysAnswered {
+            answer: None,
+            always: false
+        }]
+    );
+}
+
+/// Finding R13 of the seventh review: every text in a question that comes by
+/// itself is written as in the other questions, so that none of it passes
+/// for a word of Mimir's. Fails with `as_data` in one of the two bars.
+#[test]
+fn every_text_in_the_questions_before_a_login_is_written_as_what_is_asked() {
+    let source = include_str!("../src/terminal.rs");
+    for bar in ["fn keys_question_bar", "fn way_question_bar"] {
+        let from = source.find(bar).expect("the bar");
+        let body = &source[from..];
+        let body = &body[..body.find("\n    }\n").expect("its end")];
+        assert!(!body.contains("as_data("), "{bar}");
+        assert!(body.contains("as_asked("), "{bar}");
     }
 }

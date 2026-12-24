@@ -195,8 +195,7 @@ impl Question {
     /// user, as it is, for [`ANSWER_REST`]. One the user could not see yet
     /// takes none.
     fn takes_answers(&self, now: Instant) -> bool {
-        self.unchanged
-            .is_some_and(|since| now.saturating_duration_since(since) >= ANSWER_REST)
+        crate::answer_rest::rested(self.unchanged, now)
     }
 
     /// Whether a yes of any kind counts at `now`: an answer does, and the
@@ -285,10 +284,7 @@ impl Responder {
     }
 }
 
-/// For how long a question that has just come up takes no answer: a click
-/// or a key press meant for the question before it, or for a program, must
-/// not answer a question nobody has read.
-pub const ANSWER_REST: Duration = Duration::from_millis(700);
+pub use crate::answer_rest::ANSWER_REST;
 
 /// The most of the window's height the bar with a question takes.
 pub const QUESTION_SHARE: f32 = 0.9;

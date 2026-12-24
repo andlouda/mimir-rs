@@ -531,13 +531,14 @@ impl WayDetails {
     }
 }
 
-/// Whether a host on a way is one a profile can name: one line each, no
-/// longer than a profile takes them (`crate::ssh_profile`).
+/// Whether a host on a way is one a profile can name, by the rule for the
+/// field itself (`crate::ssh_profile`). Shorter than a line is not enough:
+/// a sentence is, and it stood in the question about the way as if Mimir had
+/// said it (finding R13 of the seventh review).
 pub(crate) fn hop_fits(hop: &WayHop) -> bool {
-    let line = |text: &str, most: usize| text.len() <= most && !text.chars().any(char::is_control);
-    !hop.host.is_empty()
-        && line(&hop.host, crate::ssh_profile::MAX_HOST)
-        && line(&hop.user, crate::ssh_profile::MAX_USER)
+    hop.port != 0
+        && crate::ssh_profile::is_host(&hop.host)
+        && crate::ssh_profile::is_user_or_none(&hop.user)
 }
 
 /// Which old host key the user removed from Mimir's own file of known

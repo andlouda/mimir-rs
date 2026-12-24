@@ -1298,6 +1298,14 @@ fn installing_asks_the_core_to_install_tmux_for_that_pane_once(cx: &mut TestAppC
     let mut setup = open_two(cx);
     build_box_without_tmux(&mut setup, Some(apt_offer()));
 
+    // Finding R30 of the seventh review: the offer comes by itself, and a
+    // press that was on its way installs nothing. Fails where
+    // `accept_tmux_offer` does not ask how long the offer has stood.
+    setup.cx.update(|window, _| window.activate_window());
+    setup.cx.run_until_parked();
+    press(&mut setup, "tmux-offer-install");
+    assert_eq!(setup.core.take(), []);
+    let_the_question_be_read(&mut setup);
     press(&mut setup, "tmux-offer-install");
 
     assert_eq!(

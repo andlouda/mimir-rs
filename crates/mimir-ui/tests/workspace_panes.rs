@@ -1431,6 +1431,7 @@ fn an_install_the_core_refused_is_said_with_its_reason(cx: &mut TestAppContext) 
     *setup.core.install_fails.borrow_mut() =
         Some("the shell of the pane does not wait at its prompt".to_owned());
 
+    let_the_question_be_read(&mut setup);
     press(&mut setup, "tmux-offer-install");
 
     let notice = notice_of(&mut setup).expect("the user is told");

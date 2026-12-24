@@ -4357,6 +4357,7 @@ fn asks_about_its_way(setup: &mut Setup) {
 fn a_yes_to_the_way_goes_to_the_core_for_the_pane_that_asked(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     asks_about_its_way(&mut setup);
+    let_the_question_be_read(&mut setup);
     let connect = painted_at(&mut setup, "way-answer-connect").expect("the answer");
     setup.cx.simulate_click(connect.center(), Modifiers::none());
     setup.cx.run_until_parked();
@@ -4417,6 +4418,7 @@ fn the_question_about_other_keys_is_answered_in_the_pane_and_the_test_names_the_
     // The question stands in the pane instead of Mimir's line.
     assert!(painted_at(&mut setup, "keys-question").is_some());
     assert!(painted_at(&mut setup, "pane-unreached-3").is_none());
+    let_the_question_be_read(&mut setup);
     setup.core.take();
 
     // "Always so", then "As OpenSSH is set up": kept with the profile,

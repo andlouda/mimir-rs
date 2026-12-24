@@ -3,6 +3,7 @@
 pub mod access;
 pub mod agent_panel;
 pub mod ai_page;
+pub mod answer_rest;
 pub mod audit_page;
 pub mod client;
 pub mod connect_failure;

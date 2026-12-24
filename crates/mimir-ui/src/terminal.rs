@@ -42,6 +42,7 @@
 //! [`REMOTE_FRESH`] after an answer.
 
 use crate::agent_panel::{names_another_address, reference_address};
+use crate::answer_rest::{Standing, ANSWER_REST};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme;
 use mimir_proto::ssh::{KnownHostsCheck, OnlyChosenBlocked, OtherKeysAnswer, UnconfirmedWay};
@@ -253,6 +254,8 @@ const MENU_PADDING: f32 = theme::PAD_SMALL;
 // The question before a paste waits for the user: the amber lamp.
 const QUESTION_BACKGROUND: u32 = theme::WAITING_SURFACE;
 const QUESTION_BORDER: u32 = theme::WAITING;
+/// How much of a button shows that does not count yet.
+const PALE: f32 = 0.5;
 /// How often the view scrolls while a drag is held outside the pane.
 const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
 /// How long the remote the owner told holds before the pane asks again:
@@ -425,6 +428,9 @@ struct KeysQuestion {
     choice: KeysChoice,
     /// "Always for this profile".
     always: bool,
+    /// Since when it is in view: no answer that goes on counts before it
+    /// has stood ([`Standing`]).
+    standing: Standing,
 }
 
 /// The question a pane on a host asks before anything connects where the
@@ -436,6 +442,9 @@ struct WayQuestion {
     /// The keyboard stands on "Connect", not on "Cancel": the key before
     /// was the letter of "Connect".
     connect: bool,
+    /// Since when it is in view: no yes counts before it has stood
+    /// ([`Standing`]).
+    standing: Standing,
 }
 
 impl KeysQuestion {
@@ -690,6 +699,7 @@ impl TerminalView {
             blocked,
             choice,
             always: false,
+            standing: Standing::default(),
         });
         cx.notify();
     }
@@ -702,6 +712,7 @@ impl TerminalView {
         self.way_question = Some(WayQuestion {
             way,
             connect: false,
+            standing: Standing::default(),
         });
         cx.notify();
     }
@@ -712,13 +723,59 @@ impl TerminalView {
         self.way_question.as_ref().map(|question| question.connect)
     }
 
+    /// A question before a login stands in view from now on, if the window
+    /// is the active one. It comes by itself, over whatever was typed or
+    /// clicked: a yes counts only once it has stood
+    /// ([`crate::answer_rest`]). It is drawn anew then.
+    fn mark_login_question_seen(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if window.is_window_active() {
+            self.login_question_seen(cx);
+        }
+    }
+
+    /// The same for a user who is at this window, whatever the desktop says
+    /// of it. Whether a yes counts now.
+    fn login_question_seen(&mut self, cx: &mut Context<Self>) -> bool {
+        let standing = match (&mut self.way_question, &mut self.keys_question) {
+            (Some(question), _) => &mut question.standing,
+            (None, Some(question)) => &mut question.standing,
+            (None, None) => return false,
+        };
+        let now = cx.background_executor().now();
+        let first = standing.seen(now);
+        let counts = standing.takes_yes(now);
+        if first {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(ANSWER_REST).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        counts
+    }
+
+    /// Whether a yes to the question before the login counts now, for its
+    /// buttons: pale until then.
+    fn login_yes_counts(&self, cx: &Context<Self>) -> bool {
+        let now = cx.background_executor().now();
+        match (&self.way_question, &self.keys_question) {
+            (Some(question), _) => question.standing.takes_yes(now),
+            (None, Some(question)) => question.standing.takes_yes(now),
+            (None, None) => false,
+        }
+    }
+
     /// Whether the pane asks something before its login.
     pub fn asks_before_login(&self) -> bool {
         self.keys_question.is_some() || self.way_question.is_some()
     }
 
-    /// Carries out an answer to the question about the way.
+    /// Carries out an answer to the question about the way. A yes counts
+    /// only once the question has stood; "Cancel" always.
     fn answer_way(&mut self, connect: bool, cx: &mut Context<Self>) {
+        if connect && !self.login_question_seen(cx) {
+            return;
+        }
         if self.way_question.take().is_some() {
             cx.emit(TerminalViewEvent::WayAnswered { connect });
             cx.notify();
@@ -734,8 +791,13 @@ impl TerminalView {
             .map(|question| (question.choice, question.choices(), question.always))
     }
 
-    /// Carries out an answer to the question about other keys.
+    /// Carries out an answer to the question about other keys. One that
+    /// goes on to the login counts only once the question has stood;
+    /// "Cancel" always.
     fn answer_keys(&mut self, choice: KeysChoice, cx: &mut Context<Self>) {
+        if choice != KeysChoice::Cancel && !self.login_question_seen(cx) {
+            return;
+        }
         let Some(question) = self.keys_question.take() else {
             return;
         };
@@ -755,6 +817,11 @@ impl TerminalView {
 
     /// Ticks or clears "always for this profile".
     fn toggle_keys_always(&mut self, cx: &mut Context<Self>) {
+        // What is ticked is kept with the profile: a click that came too
+        // early ticks nothing.
+        if !self.login_question_seen(cx) {
+            return;
+        }
         if let Some(question) = &mut self.keys_question {
             question.always = !question.always;
             cx.notify();
@@ -1123,6 +1190,8 @@ impl TerminalView {
                 return;
             }
         }
+        // Before the question has stood no key gets near a yes.
+        let stood = self.asks_before_login() && self.login_question_seen(cx);
         if let Some(question) = &mut self.way_question {
             // The question comes on its own, also over typing that is under
             // way, and Up or Tab and then Enter is what is typed most into
@@ -1131,7 +1200,8 @@ impl TerminalView {
             // other key leads back to "Cancel" (finding Q9 of the sixth
             // review).
             let modifiers = keystroke.modifiers;
-            let to_connect = modifiers.shift
+            let to_connect = stood
+                && modifiers.shift
                 && !modifiers.control
                 && !modifiers.alt
                 && keystroke
@@ -1158,8 +1228,10 @@ impl TerminalView {
             // the sides move it: Up, Down and Tab are typed into a shell
             // right before Enter, and the question comes on its own.
             let answer = match keystroke.key.as_str() {
-                "enter" => Some(question.choice),
                 "escape" => Some(KeysChoice::Cancel),
+                // What was typed for a shell before the question was seen.
+                _ if !stood => None,
+                "enter" => Some(question.choice),
                 "space" => {
                     question.always = !question.always;
                     None
@@ -1176,7 +1248,13 @@ impl TerminalView {
             };
             match answer {
                 Some(choice) => self.answer_keys(choice, cx),
-                None => self.keys_question = Some(question),
+                // Only what a key can change goes back.
+                None => {
+                    if let Some(asked) = &mut self.keys_question {
+                        asked.choice = question.choice;
+                        asked.always = question.always;
+                    }
+                }
             }
             cx.stop_propagation();
             cx.notify();
@@ -1413,6 +1491,7 @@ impl TerminalView {
     /// keyboard stands on has a frame in the colour of text.
     fn keys_question_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let question = self.keys_question.as_ref()?;
+        let counts = self.login_yes_counts(cx);
         let locale = rust_i18n::locale();
         let mut answers = div().flex().flex_wrap().gap_2();
         for choice in question.choices() {
@@ -1433,6 +1512,10 @@ impl TerminalView {
                     .border_1()
                     .border_color(rgb(if chosen { FOREGROUND } else { QUESTION_BORDER }))
                     .when(chosen, |answer| answer.font_weight(FontWeight::BOLD))
+                    // Pale until it counts.
+                    .when(!counts && choice != KeysChoice::Cancel, |answer| {
+                        answer.opacity(PALE)
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -1499,7 +1582,7 @@ impl TerminalView {
                 div()
                     .debug_selector(|| "keys-offered".into())
                     .pl_2()
-                    .child(crate::ai_page::as_data(path)),
+                    .child(crate::ai_page::as_asked(path)),
             );
         }
         bar = bar.child(t!("other_keys.only_means").into_owned());
@@ -1527,6 +1610,7 @@ impl TerminalView {
     fn way_question_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let question = self.way_question.as_ref()?;
         let way = &question.way;
+        let counts = self.login_yes_counts(cx);
         let mut answers = div().flex().flex_wrap().gap_2();
         for (connect, selector, label) in [
             (true, "way-answer-connect", t!("unconfirmed_way.connect")),
@@ -1541,6 +1625,8 @@ impl TerminalView {
                     .border_1()
                     .border_color(rgb(if chosen { FOREGROUND } else { QUESTION_BORDER }))
                     .when(chosen, |answer| answer.font_weight(FontWeight::BOLD))
+                    // Pale until it counts.
+                    .when(connect && !counts, |answer| answer.opacity(PALE))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -1578,12 +1664,12 @@ impl TerminalView {
             None => t!("unconfirmed_way.last_not_known"),
             Some(_) if !differs => t!("unconfirmed_way.last_same"),
             Some(last) => {
-                let host = crate::ai_page::as_data(&last.host.to_string());
+                let host = crate::ai_page::as_asked(&last.host.to_string());
                 match &last.jump {
                     Some(jump) => t!(
                         "unconfirmed_way.last_differs_jump",
                         host = host,
-                        jump = crate::ai_page::as_data(&jump.to_string())
+                        jump = crate::ai_page::as_asked(&jump.to_string())
                     ),
                     None => t!("unconfirmed_way.last_differs", host = host),
                 }
@@ -1635,7 +1721,7 @@ impl TerminalView {
                     .child(
                         div()
                             .font_weight(FontWeight::BOLD)
-                            .child(crate::ai_page::as_data(&hop.to_string())),
+                            .child(crate::ai_page::as_asked(&hop.to_string())),
                     ),
             );
         }
@@ -2599,6 +2685,7 @@ impl Focusable for TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = theme::scale(window);
+        self.mark_login_question_seen(window, cx);
         div()
             .size_full()
             .track_focus(&self.focus_handle)

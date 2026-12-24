@@ -24,9 +24,12 @@
 use mimir_proto::{PaneId, Request, Response, TmuxLack, TmuxOffer};
 use rust_i18n::t;
 
-use gpui::{div, prelude::*, rgb, ClipboardItem, Context, Div, MouseButton};
+use std::cell::Cell;
+
+use gpui::{div, prelude::*, rgb, ClipboardItem, Context, Div, MouseButton, Window};
 
 use super::Workspace;
+use crate::answer_rest::{Standing, ANSWER_REST};
 use crate::theme;
 
 /// An offer the window shows for a pane.
@@ -36,6 +39,21 @@ pub(super) struct ShownOffer {
     /// The name of the host, in the words the sidebar uses for it.
     pub(super) host: String,
     pub(super) offer: TmuxOffer,
+    /// Since when it is in view. It comes by itself: "Install" counts only
+    /// once it has stood ([`crate::answer_rest`]).
+    standing: Cell<Standing>,
+}
+
+impl ShownOffer {
+    /// The offer is in view. Whether "Install" counts now, and whether this
+    /// was the first time.
+    fn seen(&self, cx: &Context<Workspace>) -> (bool, bool) {
+        let now = cx.background_executor().now();
+        let mut standing = self.standing.get();
+        let first = standing.seen(now);
+        self.standing.set(standing);
+        (standing.takes_yes(now), first)
+    }
 }
 
 impl Workspace {
@@ -58,7 +76,12 @@ impl Workspace {
                     return;
                 }
                 let host = this.pane_hosts.get(&pane).cloned().unwrap_or_default();
-                this.tmux_offers.push(ShownOffer { pane, host, offer });
+                this.tmux_offers.push(ShownOffer {
+                    pane,
+                    host,
+                    offer,
+                    standing: Cell::default(),
+                });
                 cx.notify();
             });
         })
@@ -98,6 +121,12 @@ impl Workspace {
         let Some(shown) = self.shown_offer().cloned() else {
             return;
         };
+        // A click that was meant for what stood here before. The user is at
+        // this window now, whatever the desktop says of it.
+        let counts = self.shown_offer().is_some_and(|shown| shown.seen(cx).0);
+        if !counts {
+            return;
+        }
         self.tmux_offers.retain(|other| other.pane != shown.pane);
         if shown.offer.command.is_none() {
             cx.notify();
@@ -144,8 +173,20 @@ impl Workspace {
     }
 
     /// The bar with the offer that is shown, if there is one.
-    pub(super) fn tmux_offer_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn tmux_offer_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let shown = self.shown_offer()?;
+        if window.is_window_active() && shown.seen(cx).1 {
+            // Drawn anew once "Install" counts: until then it is pale.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(ANSWER_REST).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        let counts = shown
+            .standing
+            .get()
+            .takes_yes(cx.background_executor().now());
         let text = Self::offer_text(shown);
         let button = |name: &'static str, label: String| {
             div()
@@ -165,10 +206,12 @@ impl Workspace {
                 cx.listener(|this, _, _, cx| this.decline_tmux_offer(cx)),
             );
         let install = shown.offer.command.as_ref().map(|_| {
-            button("tmux-offer-install", t!("tmux_offer.install").into_owned()).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.accept_tmux_offer(cx)),
-            )
+            button("tmux-offer-install", t!("tmux_offer.install").into_owned())
+                .when(!counts, |button| button.opacity(0.5))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.accept_tmux_offer(cx)),
+                )
         });
         let copy = shown.offer.command.as_ref().map(|_| {
             button("tmux-offer-copy", t!("tmux_offer.copy").into_owned()).on_mouse_down(

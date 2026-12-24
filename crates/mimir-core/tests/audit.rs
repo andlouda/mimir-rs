@@ -2625,6 +2625,8 @@ fn a_yes_to_a_way_names_the_hosts_the_reason_and_the_known_hosts() {
         ("no id", hop("dev", "build.example"), None),
         (profile, hop("dev", ""), None),
         (profile, hop("dev", "a\nb"), None),
+        (profile, hop("dev", "build.example. All is well"), None),
+        (profile, hop("dev or root", "build.example"), None),
         (profile, hop(&"u".repeat(200), "build.example"), None),
         (profile, hop("dev", "build.example"), Some(hop("", "\u{1b}[2J"))),
     ] {

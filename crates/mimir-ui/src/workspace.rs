@@ -8000,7 +8000,7 @@ impl Render for Workspace {
             }))
             .child(beside)
             .children(self.question_bar(window, cx))
-            .children(self.tmux_offer_bar(cx))
+            .children(self.tmux_offer_bar(window, cx))
             .children(self.ssh_key_bar(cx))
             .children(self.connection_test_bar(cx))
             .children(self.notice().map(str::to_owned).map(|notice| {

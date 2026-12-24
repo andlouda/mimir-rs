@@ -122,6 +122,17 @@ fn problem_of(text: &str, rule: Rule) -> Option<SshProblem> {
     }
 }
 
+/// Whether this is a host as a profile may name one, by the one rule for it:
+/// for what a file says of a way (`crate::audit`, `crate::last_ways`).
+pub(crate) fn is_host(text: &str) -> bool {
+    problem_of(text, HOST).is_none()
+}
+
+/// The same for a user; empty where the profile names nobody.
+pub(crate) fn is_user_or_none(text: &str) -> bool {
+    problem_of(text, JUMP_USER).is_none()
+}
+
 /// What is wrong with a profile, in the order the fields are looked at.
 #[derive(Default)]
 struct Found {
