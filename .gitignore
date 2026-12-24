@@ -5,3 +5,5 @@ STOP
 dev/testhost/state/
 recovered/
 .claude/
+__pycache__/
+*.pyc

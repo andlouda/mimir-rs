@@ -11,7 +11,6 @@
     <p xml:lang="de">Mimir ist ein Terminal für Coding-Agenten auf diesem Rechner und auf SSH-Hosts. Es zeigt, was jeder Agent tut, meldet, welcher auf dich wartet, und macht Kopieren und Einfügen über SSH verlässlich.</p>
   </description>
   <launchable type="desktop-id">io.github.andlouda.Mimir.desktop</launchable>
-  <url type="homepage">https://github.com/andlouda/mimir</url>
   <provides>
     <binary>mimir</binary>
   </provides>

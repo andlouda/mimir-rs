@@ -1574,11 +1574,11 @@ mod tests {
 
     #[test]
     fn the_end_of_a_directory_shows_home_as_a_tilde_and_at_most_four_parts() {
-        let home = Some(Path::new("/home/t3"));
-        assert_eq!(shown_path("/home/t3", home).as_deref(), Some("~"));
-        assert_eq!(shown_path("/home/t3/", home).as_deref(), Some("~"));
+        let home = Some(Path::new("/home/dev"));
+        assert_eq!(shown_path("/home/dev", home).as_deref(), Some("~"));
+        assert_eq!(shown_path("/home/dev/", home).as_deref(), Some("~"));
         assert_eq!(
-            shown_path("/home/t3/src/mimir", home).as_deref(),
+            shown_path("/home/dev/src/mimir", home).as_deref(),
             Some("~/src/mimir")
         );
         assert_eq!(
@@ -1589,11 +1589,11 @@ mod tests {
         assert_eq!(shown_path("/home", home).as_deref(), Some("/home"));
         assert_eq!(shown_path("/", home).as_deref(), Some("/"));
         assert_eq!(
-            shown_path("/srv/nvme/mimir/mimir-rs/crates/ui", home).as_deref(),
+            shown_path("/srv/work/mimir/mimir-rs/crates/ui", home).as_deref(),
             Some("\u{2026}/mimir/mimir-rs/crates/ui")
         );
         assert_eq!(
-            shown_path("/home/t3/a/b/c/d/e", home).as_deref(),
+            shown_path("/home/dev/a/b/c/d/e", home).as_deref(),
             Some("\u{2026}/b/c/d/e")
         );
         // A part that is not plain makes the whole none.
@@ -1604,10 +1604,10 @@ mod tests {
     #[test]
     fn the_home_is_the_one_the_host_reports_not_one_guessed_from_the_path() {
         // A home outside /home: shown as "~" all the same.
-        let home = Some(Path::new("/srv/users/t3"));
-        assert_eq!(shown_path("/srv/users/t3", home).as_deref(), Some("~"));
+        let home = Some(Path::new("/srv/users/dev"));
+        assert_eq!(shown_path("/srv/users/dev", home).as_deref(), Some("~"));
         assert_eq!(
-            shown_path("/srv/users/t3/src/mimir", home).as_deref(),
+            shown_path("/srv/users/dev/src/mimir", home).as_deref(),
             Some("~/src/mimir")
         );
         // Another user's home, and /root for a user who is not root, are
@@ -1619,12 +1619,12 @@ mod tests {
         assert_eq!(shown_path("/root", home).as_deref(), Some("/root"));
         // A directory that only begins with the name of the home.
         assert_eq!(
-            shown_path("/srv/users/t3x", home).as_deref(),
-            Some("/srv/users/t3x")
+            shown_path("/srv/users/devx", home).as_deref(),
+            Some("/srv/users/devx")
         );
         // A home that is not known (a host over SSH): never a "~", rather
         // the path as it is than a wrong one.
-        assert_eq!(shown_path("/home/t3", None).as_deref(), Some("/home/t3"));
+        assert_eq!(shown_path("/home/dev", None).as_deref(), Some("/home/dev"));
         assert_eq!(shown_path("/root/src", None).as_deref(), Some("/root/src"));
         // A home that is not plain, relative or the root makes no "~".
         assert_eq!(
@@ -1632,14 +1632,14 @@ mod tests {
             Some("/x")
         );
         assert_eq!(
-            shown_path("/home/t3", Some(Path::new("home/t3"))).as_deref(),
-            Some("/home/t3")
+            shown_path("/home/dev", Some(Path::new("home/dev"))).as_deref(),
+            Some("/home/dev")
         );
     }
 
     #[test]
     fn the_last_part_of_a_directory_is_plain_or_none() {
-        assert_eq!(last_part("/srv/nvme/mimir-rs").as_deref(), Some("mimir-rs"));
+        assert_eq!(last_part("/srv/work/mimir-rs").as_deref(), Some("mimir-rs"));
         assert_eq!(last_part("/home/u/").as_deref(), Some("u"));
         assert_eq!(last_part("/").as_deref(), Some("/"));
         assert_eq!(last_part(""), None);
