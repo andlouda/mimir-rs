@@ -124,6 +124,26 @@ fn a_file_that_is_called_tests_is_in_no_program() {
             "{} is part of the program",
             source.name
         );
+        // Every declaration, not only the first (finding TH-10 of the
+        // review): a file that is brought in once behind `#[cfg(test)]`
+        // and once without is left out by the reader, and is part of the
+        // program all the same. What is left of a source here is its
+        // production code, so a declaration that still stands is one
+        // without the attribute.
+        for (number, line) in source.lines() {
+            let declared = line
+                .strip_suffix(';')
+                .and_then(|line| line.rsplit_once("mod "))
+                .filter(|(before, _)| before.is_empty() || before.ends_with(' '))
+                .map(|(_, name)| name.trim());
+            if let Some(name) = declared {
+                assert!(
+                    name != "tests" && !name.ends_with("_tests"),
+                    "{}:{number} brings {name} into the program",
+                    source.name
+                );
+            }
+        }
     }
     // And there are such files: the rule above is about something.
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
