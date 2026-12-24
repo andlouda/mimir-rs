@@ -192,8 +192,9 @@ impl Gate {
     /// Whether the session a `resume_agent_session` names is one a client
     /// may resume right now: it is in the list of its host as the window
     /// gives it, and it is not kept from clients. Every other tool passes.
-    /// The window is asked for the list as for `list_agent_sessions`; an
-    /// answer that is no list of sessions is no session.
+    /// The window is asked for the list as for `list_agent_sessions`
+    /// ([`super::Executor::agent_sessions`]); an answer that is no list of
+    /// sessions is no session.
     pub(super) async fn past_session_there(&self, tool: &Tool) -> Result<(), Refusal> {
         let Tool::ResumeAgentSession {
             profile,
@@ -204,10 +205,8 @@ impl Gate {
         else {
             return Ok(());
         };
-        let list = Tool::ListAgentSessions {
-            profile: profile.clone(),
-        };
-        let listed = self.executor.carry_out(list).await.map_err(from_executor)?;
+        let listing = self.executor.agent_sessions(profile.clone());
+        let listed = listing.await.map_err(from_executor)?;
         let Carried::AgentSessions { sessions, .. } = listed else {
             return Err(fixed(RefusalCode::Invalid, NO_SUCH_SESSION));
         };

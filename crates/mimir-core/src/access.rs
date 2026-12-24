@@ -1698,6 +1698,17 @@ pub trait Executor: Send + Sync + 'static {
     /// the window found it so already; `Carried::Done` says nothing of it.
     fn carry_out(&self, tool: Tool) -> Reply<'_, Result<Carried, Refusal>>;
 
+    /// The earlier sessions of Claude Code on the host of a profile, or of
+    /// this machine ([`THIS_MACHINE`]), as `Tool::ListAgentSessions` gets
+    /// them (`Carried::AgentSessions`). The gate asks this itself before
+    /// `Tool::ResumeAgentSession`, to refuse a session that is not there in
+    /// the same step as one kept from clients; it is a look, and nothing
+    /// of the answer goes to a client. Unless the window says otherwise it
+    /// is the list `carry_out` gives.
+    fn agent_sessions(&self, profile: String) -> Reply<'_, Result<Carried, Refusal>> {
+        self.carry_out(Tool::ListAgentSessions { profile })
+    }
+
     /// Asks the user in Mimir's own window. `false` also if the window
     /// cannot ask.
     ///

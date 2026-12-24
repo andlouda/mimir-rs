@@ -979,8 +979,9 @@ fn no_tool_of_the_control_interface_reads_or_changes_the_allowed_hosts() {
     // Every name there is parses to a tool that is not one of these.
     let value: Value = serde_json::json!(Tool::NAMES.to_vec());
     // 48 since the tools for arranging the window (21 December 2026), 49
-    // since what a client may do in each pane (23 December 2026).
-    assert_eq!(value.as_array().unwrap().len(), 49);
+    // since what a client may do in each pane (23 December 2026), 51 since
+    // the earlier sessions of an agent (24 December 2026).
+    assert_eq!(value.as_array().unwrap().len(), 51);
 }
 
 #[tokio::test]

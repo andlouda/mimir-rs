@@ -18,10 +18,10 @@ use mimir_core::seal::{MemorySeals, Seals, SESSION_KIND};
 use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, NamedKey, Page, PaneInfo, PaneSide,
-    ProfileInfo, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitUntil,
-    WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_READ_LINES, MAX_WAIT_MS, PROTOCOL,
-    TEXT_SIZES, THIS_MACHINE,
+    AgentInfo, AgentSessionInfo, AgentStatus, Change, FolderInfo, Level, Levels, NamedKey, Page,
+    PaneInfo, PaneSide, ProfileInfo, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side,
+    Tool, WaitUntil, WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_READ_LINES, MAX_WAIT_MS,
+    PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::{AgentKind, AgentState, PaneAgent, PaneId, WaitsFor};
 use tokio::sync::{mpsc, oneshot};
@@ -38,6 +38,10 @@ const PROFILE: &str = "0123456789abcdef0123456789abcdef";
 const PROFILE_NAME: &str = "Build box";
 /// A session of that profile on its host, by the name Mimir gives such.
 const SESSION: &str = "mimir-01234567-0123456789ab";
+/// An earlier session of Claude Code on that host: the name of its project
+/// directory and its id.
+const AGENT_PROJECT: &str = "-home-u-proj";
+const AGENT_SESSION: &str = "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e";
 /// What the window says a pane shows.
 const SHOWN: &str = "shown-in-the-pane";
 /// What a client writes into a pane.
@@ -312,6 +316,13 @@ impl Executor for Window {
         Box::pin(async move { told })
     }
 
+    /// The earlier sessions the gate looks at before it lets one be
+    /// resumed. Not remembered among what the window was asked: it is a
+    /// look, like the one at the shell.
+    fn agent_sessions(&self, _profile: String) -> Reply<'_, Result<Carried, Refusal>> {
+        Box::pin(async { Ok(agent_sessions()) })
+    }
+
     fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
         self.remember(Asked::Panes);
         let panes = self.panes.lock().unwrap().clone();
@@ -362,6 +373,12 @@ impl Executor for Window {
                 folder: FOLDER.to_owned(),
             },
             Tool::ListForwards {} => Carried::Forwards(vec![dev_server()]),
+            Tool::ListAgentSessions { .. } => agent_sessions(),
+            Tool::ResumeAgentSession { .. } => Carried::Resumed {
+                pane: OPENED,
+                typed: true,
+                was_open: false,
+            },
             _ => Carried::Done,
         };
         self.remember(Asked::CarryOut(tool));
@@ -394,6 +411,21 @@ impl Executor for Window {
                 Waiting::For(waiting) => waiting.await.unwrap_or(false),
             }
         })
+    }
+}
+
+/// The one earlier session the window knows, shown by no pane.
+fn agent_sessions() -> Carried {
+    Carried::AgentSessions {
+        connected: true,
+        readable: true,
+        sessions: vec![AgentSessionInfo {
+            project: AGENT_PROJECT.to_owned(),
+            session: AGENT_SESSION.to_owned(),
+            modified_ms: 1_800_000_000_000,
+            pane: None,
+        }],
+        more: 0,
     }
 }
 
@@ -714,6 +746,17 @@ fn every_tool(pane: u64) -> Vec<Tool> {
             part: WindowPart::Sidebar,
             width: 300,
         },
+        // The earlier sessions of an agent on a host: named by profile,
+        // project and id, no pane.
+        Tool::ListAgentSessions {
+            profile: PROFILE.to_owned(),
+        },
+        Tool::ResumeAgentSession {
+            profile: PROFILE.to_owned(),
+            project: AGENT_PROJECT.to_owned(),
+            session: AGENT_SESSION.to_owned(),
+            name: None,
+        },
     ];
     tools.extend(tools_on(pane));
     tools
@@ -738,9 +781,10 @@ fn the_calls_of_these_tests_cover_every_tool() {
     // but the one that puts a pane into one, nor the overview, nor what a
     // client may do, nor the port forwards, nor the sidebar, a page and a
     // width (21 December 2026: four more), nor what an AI may do in each
-    // pane (`list_pane_rights`). The wait names a pane but
+    // pane (`list_pane_rights`), nor the earlier sessions of an agent and
+    // resuming one (24 December 2026: two more). The wait names a pane but
     // stands with the others: it reaches no window.
-    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 28);
+    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 30);
     assert!(tools_on(1).iter().all(|tool| tool.pane() == Some(1)));
 }
 
@@ -1716,8 +1760,9 @@ async fn the_user_is_asked_for_every_call_of_level_four_and_for_no_other() {
     // with a line break, a connection to a host, and opening or ending a
     // session there. The key Down is not asked about.
     // And a command, which is a chain here, a name for a pane and a name
-    // for a folder, and a port forward opened to a host.
-    assert_eq!(expected.len(), 11);
+    // for a folder, and a port forward opened to a host. And resuming an
+    // earlier session of an agent (24 December 2026).
+    assert_eq!(expected.len(), 12);
     assert_eq!(setup.window.questions(), expected);
     // A yes holds for one call: the same call again is asked about again.
     call(&setup, Tool::SendEnter { pane: 2 }).await;
@@ -2622,8 +2667,9 @@ fn the_guide_says_what_an_agent_has_to_know() {
     // tools now, no longer one) and that a pane number is never given
     // twice, each a line of its own. The port forwards one more (64); the
     // tools for arranging the window two and the sessions of this machine
-    // one (21 December 2026).
-    assert!(Gate::guide().lines().count() <= 66);
+    // one (21 December 2026). The two tools for the earlier sessions of an
+    // agent two more (24 December 2026): what each does, a line each.
+    assert!(Gate::guide().lines().count() <= 68);
     assert!(Gate::guide().is_ascii());
 }
 

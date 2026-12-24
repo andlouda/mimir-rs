@@ -5,7 +5,7 @@
 //! stands outside its string, and the note says that they are data.
 
 use mimir_proto::control::AgentSessionInfo;
-use mimir_proto::{MAX_SESSION_ID_CHARS, MIN_SESSION_ID_CHARS};
+use mimir_proto::MAX_SESSION_ID_CHARS;
 use serde_json::{json, Value};
 
 use super::{new_pane_name, object_schema, pane_schema, session_profile_schema};
@@ -49,16 +49,15 @@ pub(super) fn resume_input() -> Value {
             "project": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[A-Za-z0-9._-]+$",
                 "description": "The name of the project directory of the session, as \
-                    list_agent_sessions gives it for this profile.",
+                    list_agent_sessions gives it for this profile: letters, digits, dashes, \
+                    underscores and dots.",
             },
             "session": {
                 "type": "string",
-                "minLength": MIN_SESSION_ID_CHARS,
                 "maxLength": MAX_SESSION_ID_CHARS,
-                "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*$",
-                "description": "The id of the session, as list_agent_sessions gives it.",
+                "description": "The id of the session, as list_agent_sessions gives it: \
+                    letters, digits and dashes.",
             },
             "name": new_pane_name(),
         }),

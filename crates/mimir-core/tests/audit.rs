@@ -2708,7 +2708,12 @@ fn a_name_given_at_creation_is_written_as_a_mark_and_read_back() {
 
 #[test]
 fn only_the_tools_that_open_a_pane_may_say_that_they_named_it() {
-    for tool in ["open_pane", "connect_profile", "open_host_session"] {
+    for tool in [
+        "open_pane",
+        "connect_profile",
+        "open_host_session",
+        "resume_agent_session",
+    ] {
         let setup = setup();
         let entry = AuditEntry {
             tool,
