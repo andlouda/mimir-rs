@@ -23,6 +23,7 @@ pub mod hooks;
 pub mod host;
 mod input_latch;
 pub mod installed;
+pub mod installer;
 pub mod instance;
 pub mod keyring;
 // The real keyring, once its crate is a dependency (`docs/BLOCKED.md`,

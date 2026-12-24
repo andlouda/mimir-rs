@@ -33,6 +33,7 @@ use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending;
 use mimir_ui::hooks_page::HooksSetup;
+use mimir_ui::install_files;
 use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
 use mimir_ui::link_opener::SystemLinkOpener;
 use mimir_ui::only_run::OnlyRun;
@@ -112,6 +113,13 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Command::Mcp(instance)) => return serve_agent(instance),
+        Ok(Command::InstallFiles(task)) => {
+            return if install_files::run(&task, variable) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
         Err(argument) => {
             eprintln!("mimir: {}", t!("cli.wrong_argument", argument = argument));
             eprintln!("{}", t!("cli.help"));
