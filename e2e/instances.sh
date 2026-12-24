@@ -5,7 +5,7 @@
 # They share no file, no socket and no tmux server, and ending the one
 # leaves the other as it was.
 #
-# Build first:  cargo build -p mimir-ui --bin mimir
+# Build first:  cargo build -p mimir-ui --bin mimir --features test-mode
 # Usage:        e2e/instances.sh [work-dir]
 set -u
 
@@ -13,6 +13,7 @@ set -u
 MIMIR="${MIMIR:-$REPO/target/debug/mimir}"
 W="${1:-$REPO/target/e2e/instances}"
 [ -x "$MIMIR" ] || { echo "missing $MIMIR; build it first" >&2; exit 2; }
+require_test_mode "$MIMIR"
 # The program chooses software rendering by itself where it has to.
 ICD=""
 

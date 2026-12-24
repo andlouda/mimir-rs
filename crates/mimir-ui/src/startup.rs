@@ -32,21 +32,42 @@ pub struct Options {
     /// Overrides the setting.
     pub rendering: Option<Rendering>,
     /// Test mode: the socket of the control interface.
+    ///
+    /// This field and the four below exist only in a program built with
+    /// the feature `test-mode` (`docs/SPEC.md`, "Testmodus"). A release
+    /// program has neither them nor their switches: there is nothing a
+    /// changed start line could switch on.
+    #[cfg(feature = "test-mode")]
     pub test_socket: Option<PathBuf>,
     /// Test mode: where on the screen the window opens, as far as the
     /// window system lets a program decide (X11 does, Wayland does not).
+    #[cfg(feature = "test-mode")]
     pub test_position: Option<(u32, u32)>,
     /// Test mode: how wide and how high the window opens.
+    #[cfg(feature = "test-mode")]
     pub test_size: Option<(u32, u32)>,
     /// Test mode: the configuration file `ssh` reads in the place of the
     /// user's own, so that a test touches nothing of the user's SSH files.
+    /// It counts only together with the socket of a test
+    /// ([`Options::ssh_config_of_a_test`]).
+    #[cfg(feature = "test-mode")]
     pub test_ssh_config: Option<PathBuf>,
     /// Test mode: the program may talk to the hardware key that is plugged
     /// in. Without it a run in test mode has no key.
+    #[cfg(feature = "test-mode")]
     pub test_hardware_key: bool,
 }
 
+/// What a program built with test mode knows more (`docs/SPEC.md`,
+/// "Testmodus").
+#[cfg(feature = "test-mode")]
 impl Options {
+    /// Whether a test drives this run: it was started with the socket of
+    /// one.
+    pub fn is_driven_by_a_test(&self) -> bool {
+        self.test_socket.is_some()
+    }
+
     /// Whether this run may talk to the hardware key that is plugged in.
     ///
     /// A hardware key counts wrong PINs and locks for good. A run that a
@@ -69,6 +90,41 @@ impl Options {
             size: self.test_size,
             position: Some(self.test_position.unwrap_or((0, 0))),
         }
+    }
+
+    /// The configuration file `ssh` reads in the place of the user's own,
+    /// in a run a test drives. Without the socket of a test the switch
+    /// counts for nothing, like the two about the window (findings T4 and
+    /// S1 of the audit of 25 December 2026: it used to count alone, and
+    /// nothing in the window said so).
+    pub fn ssh_config_of_a_test(&self) -> Option<&Path> {
+        self.test_socket.as_ref()?;
+        self.test_ssh_config.as_deref()
+    }
+}
+
+/// The same questions in a program without test mode, which every release
+/// program is: no test drives it, and nothing of a test counts.
+#[cfg(not(feature = "test-mode"))]
+impl Options {
+    /// No test drives a program without test mode.
+    pub fn is_driven_by_a_test(&self) -> bool {
+        false
+    }
+
+    /// The hardware key that is plugged in is the user's to use.
+    pub fn reaches_hardware_key(&self) -> bool {
+        true
+    }
+
+    /// Nothing about the window is fixed: it is the user's.
+    pub fn fixed_window(&self) -> Fixed {
+        Fixed::default()
+    }
+
+    /// `ssh` reads the user's own configuration.
+    pub fn ssh_config_of_a_test(&self) -> Option<&Path> {
+        None
     }
 }
 
@@ -167,11 +223,19 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
                 });
             }
             INSTANCE => options.instance = instance_named(&value_of(name)?)?,
+            // The switches of the test mode are arms of this `match` only
+            // in a program built with it. Without the feature there is no
+            // such arm: the words fall to the last one and are wrong
+            // arguments like any other (`tests/without_test_mode.rs`).
+            #[cfg(feature = "test-mode")]
             "--test-socket" => options.test_socket = Some(PathBuf::from(value_of(name)?)),
+            #[cfg(feature = "test-mode")]
             "--test-hardware-key" => options.test_hardware_key = true,
+            #[cfg(feature = "test-mode")]
             "--test-ssh-config" => {
                 options.test_ssh_config = Some(PathBuf::from(value_of(name)?));
             }
+            #[cfg(feature = "test-mode")]
             "--test-position" => {
                 let value = value_of(name)?;
                 let position = value.split_once(',').and_then(|(x, y)| {
@@ -181,6 +245,7 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
                 options.test_position =
                     Some(position.ok_or_else(|| format!("--test-position {value}"))?);
             }
+            #[cfg(feature = "test-mode")]
             "--test-size" => {
                 let value = value_of(name)?;
                 let size = value.split_once(',').and_then(|(width, height)| {

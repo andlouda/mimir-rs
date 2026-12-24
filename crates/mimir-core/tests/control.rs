@@ -1,5 +1,10 @@
 //! The test interface on a Unix socket: one line of JSON per request, one
 //! per response. Only the user who started the program can reach it.
+//!
+//! The server is part of the test mode (`docs/SPEC.md`, "Testmodus"): it is
+//! compiled, and so are these tests, only with the feature `test-mode`.
+//! `ci/check.sh` runs them with it.
+#![cfg(feature = "test-mode")]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

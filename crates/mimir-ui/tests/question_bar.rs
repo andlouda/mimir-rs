@@ -21,7 +21,9 @@ use mimir_core::access::{
     Check, ClientInfo, Confirmation, Offer, Role, Shown, Verdict, CONFIRM_PATIENCE,
 };
 use mimir_proto::control::Tool;
-use mimir_proto::{Event, PaneId, Request, Response, TestPage};
+#[cfg(feature = "test-mode")]
+use mimir_proto::TestPage;
+use mimir_proto::{Event, PaneId, Request, Response};
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::{DesktopNotice, DesktopNotifier};
 use mimir_ui::theme::{TextSize, PROSE_LINE};
@@ -701,6 +703,10 @@ fn the_time_left_is_said_in_whole_seconds_rounded_up() {
     assert_eq!(mimir_ui::text("question.left", "de"), "noch %{seconds} s");
 }
 
+// Shows the page the way a test of the whole program does
+// (`Workspace::show_page_for_test`), which only a program built with test
+// mode has (docs/SPEC.md, "Testmodus"). `ci/check.sh` runs it with it.
+#[cfg(feature = "test-mode")]
 #[gpui::test]
 fn a_question_stands_in_the_bar_while_a_page_is_shown(cx: &mut TestAppContext) {
     let mut setup = open(cx);

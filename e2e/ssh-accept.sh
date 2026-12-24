@@ -20,7 +20,7 @@
 # private (probe/headless.sh). Every wait is bounded; everything started here
 # is stopped by its pid.
 #
-# Build first:  cargo build -p mimir-ui --bin mimir
+# Build first:  cargo build -p mimir-ui --bin mimir --features test-mode
 # Usage:        e2e/ssh-accept.sh [x11|wayland|all] [work-dir]
 set -u
 
@@ -35,6 +35,7 @@ WINDOW_X=0
 WINDOW_Y=260
 
 [ -x "$MIMIR" ] || { echo "missing $MIMIR; build it first" >&2; exit 2; }
+require_test_mode "$MIMIR"
 case "$WHICH" in x11 | wayland | all) ;; *) sed -n '2,24p' "${BASH_SOURCE[0]}"; exit 2 ;; esac
 for program in "$SSHD_PROGRAM" ssh ssh-keygen tmux; do
   command -v "$program" >/dev/null 2>&1 || { echo "missing $program" >&2; exit 2; }

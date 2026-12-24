@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use mimir_core::instance::Instance;
 use mimir_ui::install_files::Task;
+#[cfg(feature = "test-mode")]
 use mimir_ui::layout::Fixed;
 use mimir_ui::startup::{
     choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, vault_path,
@@ -59,6 +60,9 @@ fn the_word_install_files_does_the_work_of_the_installation_script() {
     );
 }
 
+// Test mode: compiled and run only with the feature `test-mode`, like what
+// it tests (docs/SPEC.md, "Testmodus"). `ci/check.sh` runs it with it.
+#[cfg(feature = "test-mode")]
 #[test]
 fn the_test_socket_is_an_argument() {
     assert_eq!(
@@ -70,6 +74,9 @@ fn the_test_socket_is_an_argument() {
     );
 }
 
+// Test mode: compiled and run only with the feature `test-mode`, like what
+// it tests (docs/SPEC.md, "Testmodus"). `ci/check.sh` runs it with it.
+#[cfg(feature = "test-mode")]
 #[test]
 fn a_test_can_say_where_the_window_goes() {
     // A test that drags the pointer above the window needs room there.
@@ -89,6 +96,9 @@ fn a_test_can_say_where_the_window_goes() {
     }
 }
 
+// Test mode: compiled and run only with the feature `test-mode`, like what
+// it tests (docs/SPEC.md, "Testmodus"). `ci/check.sh` runs it with it.
+#[cfg(feature = "test-mode")]
 #[test]
 fn a_test_can_say_how_large_the_window_is() {
     // A page arranges itself by the room it has: a test has to see it wide
@@ -111,6 +121,9 @@ fn a_test_can_say_how_large_the_window_is() {
     }
 }
 
+// Test mode: compiled and run only with the feature `test-mode`, like what
+// it tests (docs/SPEC.md, "Testmodus"). `ci/check.sh` runs it with it.
+#[cfg(feature = "test-mode")]
 #[test]
 fn what_a_test_says_about_the_window_counts_in_test_mode_only() {
     let said = Options {
@@ -166,11 +179,49 @@ fn wrong_arguments_are_refused_by_name() {
         arguments(&["--render", "fast"]),
         Err("--render fast".to_owned())
     );
+    assert_eq!(arguments(&["stray"]), Err("stray".to_owned()));
+}
+
+// Moved out of the test above without a change (the switch exists only in
+// a program built with test mode).
+#[cfg(feature = "test-mode")]
+#[test]
+fn the_test_socket_without_its_path_is_refused_by_name() {
     assert_eq!(
         arguments(&["--test-socket"]),
         Err("--test-socket".to_owned())
     );
-    assert_eq!(arguments(&["stray"]), Err("stray".to_owned()));
+}
+
+/// Findings T4 and S1 of the audit of 25 December 2026: the switch for the
+/// configuration of `ssh` used to count without the socket of a test, in
+/// the program the user runs, and nothing in the window said so. It counts
+/// only in a run a test drives.
+///
+/// Fails if `Options::ssh_config_of_a_test` in `src/startup.rs` stops
+/// asking for the socket.
+#[cfg(feature = "test-mode")]
+#[test]
+fn the_configuration_of_a_test_counts_only_with_the_socket_of_a_test() {
+    let options = |list: &[&str]| match arguments(list) {
+        Ok(Command::Run(options)) => options,
+        other => panic!("{other:?}"),
+    };
+    let alone = options(&["--test-ssh-config", "/work/ssh/config"]);
+    assert!(!alone.is_driven_by_a_test());
+    assert_eq!(alone.ssh_config_of_a_test(), None);
+
+    let driven = options(&[
+        "--test-socket",
+        "/run/user/1000/mimir-test.sock",
+        "--test-ssh-config",
+        "/work/ssh/config",
+    ]);
+    assert!(driven.is_driven_by_a_test());
+    assert_eq!(
+        driven.ssh_config_of_a_test(),
+        Some(Path::new("/work/ssh/config"))
+    );
 }
 
 #[test]
@@ -505,6 +556,9 @@ fn the_socket_of_mimirs_own_tmux_is_where_tmux_puts_it() {
     );
 }
 
+// Test mode: compiled and run only with the feature `test-mode`, like what
+// it tests (docs/SPEC.md, "Testmodus"). `ci/check.sh` runs it with it.
+#[cfg(feature = "test-mode")]
 #[test]
 fn a_test_can_give_ssh_a_configuration_of_its_own() {
     let expected = Options {
@@ -525,6 +579,9 @@ fn a_test_can_give_ssh_a_configuration_of_its_own() {
     );
 }
 
+// Test mode: compiled and run only with the feature `test-mode`, like what
+// it tests (docs/SPEC.md, "Testmodus"). `ci/check.sh` runs it with it.
+#[cfg(feature = "test-mode")]
 #[test]
 fn a_run_that_a_test_drives_does_not_reach_the_hardware_key_unless_the_test_says_so() {
     // A hardware key counts wrong PINs and locks for good. A test that

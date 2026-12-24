@@ -40,7 +40,12 @@ pub mod ssh_page;
 pub mod startup;
 pub mod tags;
 pub mod terminal;
+// The test mode: only in a program built with it (docs/SPEC.md,
+// "Testmodus"). A release program has none of these two.
+#[cfg(feature = "test-mode")]
 pub mod test_interface;
+#[cfg(feature = "test-mode")]
+pub mod test_mode;
 pub mod text_field;
 pub mod theme;
 pub mod triggers;

@@ -4,7 +4,7 @@
 # (docs/SPEC.md, "Mimir merkt sich Größe und Ort des Fensters")? Private
 # display servers, empty environment, own HOME, as in e2e/run.sh.
 #
-# Build first:  cargo build -p mimir-ui --bin mimir
+# Build first:  cargo build -p mimir-ui --bin mimir --features test-mode
 # Usage:        e2e/window-place.sh [x11|wayland|all] [work-dir]
 set -u
 
@@ -14,6 +14,7 @@ WHICH="${1:-all}"
 WORK="${2:-$REPO/target/e2e-window}"
 
 [ -x "$MIMIR" ] || { echo "missing $MIMIR; build it first" >&2; exit 2; }
+require_test_mode "$MIMIR"
 case "$WHICH" in x11 | wayland | all) ;; *) sed -n '2,8p' "${BASH_SOURCE[0]}"; exit 2 ;; esac
 
 # The program chooses software rendering by itself where it has to.

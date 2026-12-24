@@ -4,7 +4,7 @@
 # tests of docs/SPEC.md against it (e2e/acceptance.py). Nothing touches the
 # session of the user: own servers, empty environment, own HOME.
 #
-# Build first:  cargo build -p mimir-ui --bin mimir
+# Build first:  cargo build -p mimir-ui --bin mimir --features test-mode
 # Usage:        e2e/run.sh [x11|wayland|all] [work-dir]
 set -u
 
@@ -17,6 +17,7 @@ WINDOW_X=0
 WINDOW_Y=260
 
 [ -x "$MIMIR" ] || { echo "missing $MIMIR; build it first" >&2; exit 2; }
+require_test_mode "$MIMIR"
 case "$WHICH" in x11 | wayland | all) ;; *) sed -n '2,9p' "${BASH_SOURCE[0]}"; exit 2 ;; esac
 
 # The program chooses software rendering by itself where it has to.

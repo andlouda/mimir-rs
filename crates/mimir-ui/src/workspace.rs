@@ -85,6 +85,10 @@ mod pane_rights;
 mod record;
 mod restarted;
 mod shell_tag;
+// What the window tells a test of itself, and the few things only a test
+// does in it: only in a program built with test mode (docs/SPEC.md,
+// "Testmodus").
+#[cfg(feature = "test-mode")]
 mod shown;
 mod simple_commands;
 mod ssh_keys;

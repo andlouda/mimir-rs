@@ -45,6 +45,13 @@ default = []
 # "System-Schlüsselbund: eigener Client über zbus"). A build without it has
 # the vault alone. `ci/check.sh` builds and tests it in a pass of its own.
 system-keyring = ["dep:aes", "dep:cbc", "dep:num-bigint"]
+# The test mode (docs/SPEC.md, "Testmodus"): the server of the test socket
+# (`src/control.rs`), the role `test` for a client of the control interface
+# and the words a run in test mode writes into the audit log. Only the
+# checks switch it on (`ci/check.sh`, through `mimir-ui/test-mode`); the
+# release build never does, and `ci/build-release.sh` looks into the
+# program for it.
+test-mode = []
 
 [dev-dependencies]
 tempfile.workspace = true

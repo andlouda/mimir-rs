@@ -77,8 +77,20 @@ fi
 KEYRING_TESTS=(--test keyring_system --test keyring_lists --test keyring_owner
   --test keyring_real --test session_bus)
 
+# The test mode (docs/SPEC.md, "Testmodus") is a feature the release build
+# never has. Nearly every test of the window and every test of the whole
+# program drives it through the test interface, so the checks build and
+# test WITH it; what ships is compiled and looked at once more WITHOUT it.
+TESTED=(--workspace --features mimir-ui/test-mode)
+# What every program built with test mode holds and no other
+# (crates/mimir-ui/src/test_mode.rs, MARK; ci/build-release.sh looks for it).
+TEST_MODE_MARK='mimir-test-interface-is-in-this-program'
+
 "$cargo" fmt --all --check
-nice -n 10 "$cargo" clippy --workspace --all-targets --jobs "$JOBS" -- -D warnings
+nice -n 10 "$cargo" clippy "${TESTED[@]}" --all-targets --jobs "$JOBS" -- -D warnings
+# The program as it is released: the default features, without test mode.
+# Its library and programs alone; most tests need the test interface.
+nice -n 10 "$cargo" clippy --workspace --lib --bins --jobs "$JOBS" -- -D warnings
 # What is behind the feature `system-keyring` is off by default and would be
 # compiled by nobody above: once more with it, for the program and for the
 # core with its tests. The features of the workspace stay as they are, so
@@ -95,9 +107,18 @@ nice -n 10 "$cargo" clippy "${KEYRING[@]}" "${KEYRING_TESTS[@]}" --jobs "$JOBS" 
 # fails does not keep the others from running; what failed is counted from
 # what all of them print, and a run that did not even build prints an error
 # and no result, which `built` tells.
+# Before them, the tests about the program as it is released, without test
+# mode: the option parser knows no switch of it, and no client is admitted
+# as a test. First, so that target/debug/mimir is afterwards the program
+# of the run with test mode, which the tests of the whole program (e2e/)
+# need.
 {
   built=0
-  nice -n 10 "$cargo" test --workspace --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
+  nice -n 10 "$cargo" test -p mimir-ui --test without_test_mode \
+    --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
+  nice -n 10 "$cargo" test -p mimir-core --test access \
+    --jobs "$JOBS" --no-fail-fast -- a_program_without_test_mode 2>&1 || built=$?
+  nice -n 10 "$cargo" test "${TESTED[@]}" --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
   nice -n 10 "$cargo" test "${KEYRING[@]}" "${KEYRING_TESTS[@]}" \
     --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
   nice -n 10 "$cargo" test "${KEYRING[@]}" --lib \
@@ -119,6 +140,14 @@ nice -n 10 "$cargo" clippy "${KEYRING[@]}" "${KEYRING_TESTS[@]}" --jobs "$JOBS" 
         printf "\n"
         exit failed > 0 || started != ended
       }'
+
+# The program that was just tested holds the mark of the test interface.
+# If it did not, the search of ci/build-release.sh for that mark would find
+# nothing in any program, with test mode or without.
+if ! grep -a -q -F -e "$TEST_MODE_MARK" -- target/debug/mimir; then
+  echo "check: target/debug/mimir was built with test mode and does not hold its mark ($TEST_MODE_MARK); ci/build-release.sh would not notice test mode in a release program" >&2
+  exit 1
+fi
 
 # What passed without having checked anything, by its own word.
 if [ -s "$MIMIR_SKIPS" ]; then

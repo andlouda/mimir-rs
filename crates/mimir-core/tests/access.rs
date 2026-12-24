@@ -931,7 +931,7 @@ fn the_name_a_client_gives_itself_is_cut_and_cleaned() {
     for (given, kept) in cases {
         let (client, _) = setup
             .gate
-            .hello(PROTOCOL, "test", given)
+            .hello(PROTOCOL, "mcp", given)
             .expect("the client is admitted");
         assert_eq!(client.name, kept, "{given:?}");
     }
@@ -939,7 +939,7 @@ fn the_name_a_client_gives_itself_is_cut_and_cleaned() {
     for letter in ["n", "\u{e4}"] {
         let (client, _) = setup
             .gate
-            .hello(PROTOCOL, "test", &letter.repeat(300))
+            .hello(PROTOCOL, "mcp", &letter.repeat(300))
             .expect("the client is admitted");
         assert_eq!(client.name, letter.repeat(64));
     }
@@ -980,6 +980,58 @@ fn a_client_cannot_have_the_role_of_a_part_of_mimir() {
     }
 }
 
+/// Finding L8 of the audit of 25 December 2026: the role `test` belongs to
+/// the test mode. A program built without it (every release program) takes
+/// the word for no role at all, and its log names no test.
+///
+/// Fails if `Role::is_for_clients` in `crates/mimir-core/src/access.rs`
+/// answers `true` for `Role::Test` again whatever the build is.
+#[cfg(not(feature = "test-mode"))]
+#[test]
+fn a_program_without_test_mode_admits_no_client_as_a_test() {
+    let setup = setup(ALL);
+
+    let answer = setup.gate.hello(PROTOCOL, "test", "a test").unwrap_err();
+
+    assert!(
+        matches!(
+            answer,
+            ServerMessage::Refused {
+                id: None,
+                code: RefusalCode::Protocol,
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+    let entries = setup.log.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].role, "unknown");
+    assert_eq!(
+        entries[0].outcome,
+        AuditOutcome::Refused(RefusalCode::Protocol)
+    );
+}
+
+/// The other side of the same rule: built with test mode, a test is a
+/// client, and the log names it as one.
+#[cfg(feature = "test-mode")]
+#[test]
+fn a_program_with_test_mode_admits_a_test_and_names_it_in_the_log() {
+    let setup = setup(ALL);
+
+    let (client, _) = setup
+        .gate
+        .hello(PROTOCOL, "test", "a test")
+        .expect("the client is admitted");
+
+    assert_eq!(client.role, Role::Test);
+    let entries = setup.log.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].role, "test");
+    assert_eq!(entries[0].outcome, AuditOutcome::Allowed);
+}
+
 #[test]
 fn the_welcome_carries_the_levels_of_the_moment_and_the_guide() {
     let setup = setup(only(Level::Read));
@@ -991,7 +1043,7 @@ fn the_welcome_carries_the_levels_of_the_moment_and_the_guide() {
     setup.gate.set_settings(on(ALL));
     let (_, second) = setup
         .gate
-        .hello(PROTOCOL, "test", "a test")
+        .hello(PROTOCOL, "mcp", "a second agent")
         .expect("the client is admitted");
 
     assert_eq!(
@@ -1025,7 +1077,7 @@ fn every_hello_is_one_entry_in_the_log() {
 
     setup
         .gate
-        .hello(PROTOCOL, "test", "the first client")
+        .hello(PROTOCOL, "mcp", "the first client")
         .expect("the client is admitted");
     setup.now.store(2_000, Ordering::SeqCst);
     setup
@@ -1038,7 +1090,7 @@ fn every_hello_is_one_entry_in_the_log() {
         [
             AuditEntry {
                 time: 1_000,
-                role: "test",
+                role: "mcp",
                 client: "the first client".to_owned(),
                 tool: "hello",
                 level: None,

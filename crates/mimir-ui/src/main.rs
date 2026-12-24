@@ -16,17 +16,12 @@ use gpui_platform::application;
 use mimir_core::access::{AccessSettings, Gate, PaneSession, SealedKind, UserChange};
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
-use mimir_core::control::{ControlServer, Handler};
 use mimir_core::installed::{Layout, WhereToLook};
 use mimir_core::instance::{self, Instance};
 use mimir_core::ssh::SshClient;
 use mimir_core::usb_key::UsbKey;
 use mimir_core::{Core, CoreOptions};
-use mimir_proto::control::Levels;
-use mimir_proto::{
-    ControlRequest, ControlResponse, ErrorCode, Event, PaneId, Request, Response, UiRequest,
-    UiResponse,
-};
+use mimir_proto::{Event, PaneId, Request, Response};
 use mimir_ui::access::{ai_state, audit_state, mcp_command, with_level, Access, GateWork};
 use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
@@ -48,7 +43,6 @@ use mimir_ui::startup::{
     RenderPath, Settings,
 };
 use mimir_ui::terminal;
-use mimir_ui::test_interface::answer;
 use mimir_ui::theme::TextSize;
 use mimir_ui::workspace::Ask;
 use mimir_ui::workspace::{self, FirstPanes, Workspace, WorkspaceEvent};
@@ -68,10 +62,6 @@ const LAYOUT_QUIET: Duration = Duration::from_millis(300);
 /// What GPUI calls the window system that lets a program say where its
 /// window goes, and tells it where the window is. Wayland does neither.
 const X11: &str = "X11";
-/// Requests of the test interface waiting for the window.
-const QUESTION_QUEUE: usize = 16;
-/// How long the test interface waits for the window to answer.
-const WINDOW_PATIENCE: Duration = Duration::from_secs(10);
 /// What the gate of AI access asks of the window and the window has not
 /// read yet.
 const ASK_QUEUE: usize = 32;
@@ -106,10 +96,16 @@ fn main() -> ExitCode {
         Ok(Command::Run(options)) => options,
         Ok(Command::Help) => {
             println!("{}", t!("cli.help"));
+            #[cfg(feature = "test-mode")]
+            println!("\n{}", t!("cli.help_test_mode"));
             return ExitCode::SUCCESS;
         }
         Ok(Command::Version) => {
             println!("mimir {}", env!("CARGO_PKG_VERSION"));
+            // A program built with test mode says so, with the mark the
+            // release build looks for (`docs/SPEC.md`, "Testmodus").
+            #[cfg(feature = "test-mode")]
+            println!("{} [{}]", t!("cli.version_test_mode"), mimir_ui::test_mode::MARK);
             return ExitCode::SUCCESS;
         }
         Ok(Command::Mcp(instance)) => return serve_agent(instance),
@@ -313,7 +309,7 @@ fn main() -> ExitCode {
     // is not the test's.
     #[cfg(feature = "system-keyring")]
     {
-        if options.test_socket.is_none() {
+        if !options.is_driven_by_a_test() {
             core_options.keyring = Some(Box::new(
                 mimir_core::keyring_system::SystemKeyring::of_session(),
             ));
@@ -323,11 +319,13 @@ fn main() -> ExitCode {
     // machine goes to sleep, and the core locks the vault then. A run that
     // a test drives does not listen: the user's own screen lock is not the
     // test's.
-    if options.test_socket.is_none() {
+    if !options.is_driven_by_a_test() {
         core_options.screen_lock_bus = Some(mimir_core::screen_lock::ScreenLockBus::System);
     }
-    if let (Some(ssh), Some(config)) = (&mut core_options.ssh, &options.test_ssh_config) {
-        ssh.config = Some(config.clone());
+    // Only a run a test drives reads another configuration of `ssh`, and
+    // only a program built with test mode can be such a run.
+    if let (Some(ssh), Some(config)) = (&mut core_options.ssh, options.ssh_config_of_a_test()) {
+        ssh.config = Some(config.to_owned());
     }
     let data_directory = core_options.data.clone();
     // The settings files of Claude Code the page "Hooks" shows: Mimir's
@@ -519,14 +517,15 @@ fn main() -> ExitCode {
         .and_then(|directory| mimir_core::store::Store::open(directory).ok())
         .map(PaneFolders::new);
 
-    // Test mode: a socket on which a test drives the program.
-    let (questions, questions_receiver) = mpsc::channel(QUESTION_QUEUE);
-    let control = match &options.test_socket {
+    // Test mode: a socket on which a test drives the program. Only a
+    // program built with test mode has this code (`docs/SPEC.md`,
+    // "Testmodus"); the opening is a line of the audit log.
+    #[cfg(feature = "test-mode")]
+    let driven = match &options.test_socket {
         Some(path) => {
             let _inside = runtime.enter();
-            let handler = control_handler(core.clone(), questions, access.clone());
-            match ControlServer::bind(path, handler) {
-                Ok(server) => Some(server),
+            match mimir_ui::test_mode::open(path, core.clone(), access.clone()) {
+                Ok(driven) => Some(driven),
                 Err(error) => {
                     eprintln!(
                         "mimir: {}",
@@ -537,6 +536,11 @@ fn main() -> ExitCode {
             }
         }
         None => None,
+    };
+    #[cfg(feature = "test-mode")]
+    let (control, questions_receiver) = match driven {
+        Some(driven) => (Some(driven.server), Some(driven.questions)),
+        None => (None, None),
     };
     // What the last run left of the window: the list of open sessions as
     // entries, and the geometry of this device in its file, which names
@@ -683,6 +687,7 @@ fn main() -> ExitCode {
         core: core.clone(),
         events,
         notices,
+        #[cfg(feature = "test-mode")]
         questions: questions_receiver,
         asks: asks_receiver,
         access,
@@ -690,7 +695,7 @@ fn main() -> ExitCode {
         ai_unavailable,
         quit: quit_receiver,
         fixed: options.fixed_window(),
-        test_interface: control.is_some(),
+        test_interface: options.is_driven_by_a_test(),
         persistence,
         beside: !only_run.keeps_the_window(),
         software,
@@ -740,9 +745,12 @@ fn main() -> ExitCode {
         let close = async move { access.close().await };
         steps.push((ending::CLIENTS_DEADLINE, Box::pin(close)));
     }
-    if let Some(control) = control {
-        let close = async move { control.close().await };
-        steps.push((ending::TEST_DEADLINE, Box::pin(close)));
+    #[cfg(feature = "test-mode")]
+    {
+        if let Some(control) = control {
+            let close = async move { control.close().await };
+            steps.push((ending::TEST_DEADLINE, Box::pin(close)));
+        }
     }
     steps.push((ending::CORE_DEADLINE, Box::pin(core.stop())));
     let ended = runtime.block_on(ending::each_in_time(steps));
@@ -756,15 +764,14 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// A request of the test interface for the window, and where its answer goes.
-type Question = (UiRequest, oneshot::Sender<ControlResponse>);
-
 /// What the interface gets from `main` once it runs.
 struct Start {
     core: Core,
     events: Receiver<Event>,
     notices: Vec<String>,
-    questions: Receiver<Question>,
+    /// What the test socket asks of the window, in a run a test drives.
+    #[cfg(feature = "test-mode")]
+    questions: Option<Receiver<mimir_ui::test_mode::Question>>,
     /// What the gate of AI access asks of the window.
     asks: Receiver<Ask>,
     /// The access of AI clients, if this run can offer it.
@@ -778,7 +785,8 @@ struct Start {
     /// What a test fixed about the window: where it opens, and how large
     /// if the test says so. Nothing outside test mode.
     fixed: Fixed,
-    /// Whether a test drives this run.
+    /// Whether a test drives this run: never in a program without test
+    /// mode.
     test_interface: bool,
     /// What keeps the programs of the panes alive.
     persistence: Persistence,
@@ -909,136 +917,6 @@ fn serve_agent(named: Option<Instance>) -> ExitCode {
     }
 }
 
-/// Answers the requests of the test interface: those for the core by the
-/// core, those for the window by handing them to the interface thread.
-fn control_handler(
-    core: Core,
-    questions: mpsc::Sender<Question>,
-    access: Option<Arc<Access>>,
-) -> Handler {
-    Arc::new(move |request| {
-        let core = core.clone();
-        let questions = questions.clone();
-        let access = access.clone();
-        Box::pin(async move {
-            // Isolation holds in test mode too: a pane the user isolated is
-            // not there for whoever comes in through this socket, in the
-            // words used for a pane that does not exist.
-            let touched = match &request {
-                ControlRequest::Core(request) => request.pane(),
-                ControlRequest::Ui(UiRequest::PaneGeometry { pane }) => Some(*pane),
-                ControlRequest::Ui(UiRequest::ShowRecord {
-                    pane: Some(pane), ..
-                }) => Some(*pane),
-                ControlRequest::Ui(_) => None,
-            };
-            let isolated = touched.is_some_and(|pane| {
-                access
-                    .as_ref()
-                    .is_some_and(|access| access.gate.is_isolated(pane.0))
-            });
-            if let (true, Some(pane)) = (isolated, touched) {
-                return ControlResponse::Core(Response::Error {
-                    code: ErrorCode::UnknownPane,
-                    message: format!("there is no pane {pane}"),
-                });
-            }
-            let request = match request {
-                ControlRequest::Core(request) => {
-                    let mut response = core.request(request).await;
-                    // The answer about all panes names panes too: what the
-                    // agent of an isolated pane does is not told through
-                    // this socket either.
-                    if let (Response::Agents { agents }, Some(access)) = (&mut response, &access) {
-                        agents.retain(|agent| !access.gate.is_isolated(agent.pane.0));
-                    }
-                    // Nor what runs in an isolated pane and where.
-                    if let (Response::PaneForegrounds { foregrounds }, Some(access)) =
-                        (&mut response, &access)
-                    {
-                        foregrounds.retain(|front| !access.gate.is_isolated(front.pane.0));
-                    }
-                    // Nor how loaded the host of an isolated pane is: that
-                    // it is open, and where, is not told either.
-                    if let (Response::PaneLoads { loads }, Some(access)) = (&mut response, &access)
-                    {
-                        loads.retain(|load| !access.gate.is_isolated(load.pane.0));
-                    }
-                    // Nor where in Git an isolated pane works.
-                    if let (Response::PaneBranches { branches }, Some(access)) =
-                        (&mut response, &access)
-                    {
-                        branches.retain(|branch| !access.gate.is_isolated(branch.pane.0));
-                    }
-                    // Nor where the shell of an isolated pane works.
-                    if let (Response::SessionDirectories { directories }, Some(access)) =
-                        (&mut response, &access)
-                    {
-                        directories.retain(|place| !access.gate.is_isolated(place.pane.0));
-                    }
-                    return ControlResponse::Core(response);
-                }
-                // What the user does with the switches of the page about
-                // AI: the gate is told, and a client that is connected when
-                // access goes off is disconnected at once.
-                ControlRequest::Ui(UiRequest::SetAiAccess {
-                    enabled,
-                    read,
-                    navigate,
-                    write,
-                    run,
-                }) => {
-                    let Some(access) = access else {
-                        return ControlResponse::Core(Response::Error {
-                            code: ErrorCode::Unavailable,
-                            message: "AI clients cannot connect in this run".to_owned(),
-                        });
-                    };
-                    access.gate.set_settings(AccessSettings {
-                        enabled,
-                        levels: Levels {
-                            read,
-                            navigate,
-                            write,
-                            run,
-                        },
-                    });
-                    if !enabled {
-                        access.disconnect_all();
-                    }
-                    return ControlResponse::Core(Response::Done);
-                }
-                ControlRequest::Ui(request) => request,
-            };
-            let (reply, answer) = oneshot::channel();
-            let asked = questions.send((request, reply)).await.is_ok();
-            match tokio::time::timeout(WINDOW_PATIENCE, answer).await {
-                Ok(Ok(mut response)) if asked => {
-                    // The window leaves isolated panes out already; the
-                    // gate has the last word, as for the core's answers.
-                    if let (
-                        ControlResponse::Ui(UiResponse::PanesShown {
-                            panes, hooks_offer, ..
-                        }),
-                        Some(access),
-                    ) = (&mut response, &access)
-                    {
-                        panes.retain(|shown| !access.gate.is_isolated(shown.pane.0));
-                        if hooks_offer.is_some_and(|pane| access.gate.is_isolated(pane.0)) {
-                            *hooks_offer = None;
-                        }
-                    }
-                    response
-                }
-                _ => ControlResponse::Core(Response::Error {
-                    code: ErrorCode::Busy,
-                    message: "the window did not answer".to_owned(),
-                }),
-            }
-        })
-    })
-}
-
 /// Makes, confirms, takes from a file or writes into one a set of approvals,
 /// as the user asked on the page "AI". What the window says about it; `None`
 /// where the page itself shows what came of it. Reads and writes the disk:
@@ -1080,7 +958,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         core,
         mut events,
         notices,
-        mut questions,
+        #[cfg(feature = "test-mode")]
+        questions,
         mut asks,
         access,
         gate_work,
@@ -1159,7 +1038,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             app_id: Some(instance::current().app_id()),
             window_bounds: Some(window_bounds),
             titlebar: Some(TitlebarOptions {
-                title: Some(instance::current().window_title().into()),
+                title: Some(window_title(test_interface).into()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -1889,23 +1768,14 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         .detach();
     }
 
-    // Questions of the test interface; there are none outside test mode.
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        while let Some((request, reply)) = questions.recv().await {
-            let response = cx.update(|cx| {
-                window.update(cx, |workspace, window, cx| {
-                    answer(&request, workspace, window, cx)
-                })
-            });
-            let _ = reply.send(response.unwrap_or_else(|_| {
-                ControlResponse::Core(Response::Error {
-                    code: ErrorCode::Stopped,
-                    message: "the window is gone".to_owned(),
-                })
-            }));
+    // Questions of the test interface: only a program built with test mode
+    // has any, and only in a run a test drives.
+    #[cfg(feature = "test-mode")]
+    {
+        if let Some(questions) = questions {
+            mimir_ui::test_mode::answer_questions(cx, window, questions);
         }
-    })
-    .detach();
+    }
 
     // What the gate of AI access asks of the window.
     cx.spawn(async move |cx: &mut AsyncApp| {
@@ -1973,6 +1843,18 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 workspace.handle_event(Event::CoreFailed {}, window, cx);
             });
         });
+    }
+}
+
+/// The title of the window: the one of its instance, and in a run a test
+/// drives the word for that beside it (`docs/SPEC.md`, "Testmodus": test
+/// mode shows itself where the instance does, not on one page alone).
+fn window_title(test_interface: bool) -> String {
+    let title = instance::current().window_title();
+    if test_interface {
+        t!("window.test_mode", title = title).into_owned()
+    } else {
+        title
     }
 }
 

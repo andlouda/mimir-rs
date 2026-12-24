@@ -38,6 +38,8 @@ docker run --rm --cpus "$CPUS" --user "$(id -u):$(id -g)" \
     rustup toolchain install
     rustc --version
     cargo fmt --all --check
-    cargo clippy --workspace --all-targets --locked -- -D warnings
-    cargo test --workspace --locked
+    cargo clippy --workspace --all-targets --locked --features mimir-ui/test-mode -- -D warnings
+    cargo clippy --workspace --lib --bins --locked -- -D warnings
+    cargo test -p mimir-ui --test without_test_mode --locked
+    cargo test --workspace --locked --features mimir-ui/test-mode
   '

@@ -81,6 +81,19 @@ require_built() { # <program>
 require_built mimir
 require_built mimir-hook
 
+# A release program has no test mode (docs/SPEC.md, "Testmodus"): the build
+# above names no feature, and what it made is looked at all the same. Every
+# program built with the feature `test-mode` holds this text
+# (crates/mimir-ui/src/test_mode.rs, MARK; ci/check.sh sees to it that it
+# does), and no other program does. One that holds it is removed, and
+# nothing is stamped.
+TEST_MODE_MARK='mimir-test-interface-is-in-this-program'
+if grep -a -q -F -e "$TEST_MODE_MARK" -- "$release/mimir"; then
+  rm -f -- "$release/mimir" "$release/mimir-hook"
+  echo "ci/build-release.sh: the program was built with test mode (it holds '$TEST_MODE_MARK'); a release program must not. Look for a feature of mimir-ui switched on in Cargo.toml or in the settings of cargo" >&2
+  exit 1
+fi
+
 # What was built has to be what was looked at: nothing changed meanwhile.
 refuse_dirty "after the build"
 now="$(git_here rev-parse --verify 'HEAD^{commit}')"

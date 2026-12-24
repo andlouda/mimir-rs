@@ -9,6 +9,9 @@ pub mod bar_sets;
 pub mod claude_hooks;
 mod closed_codes;
 pub mod connect_failure;
+// The server of the test socket: only in a build with test mode
+// (docs/SPEC.md, "Testmodus"). A release program has no such code.
+#[cfg(feature = "test-mode")]
 pub mod control;
 mod core;
 pub mod deadlines;
@@ -78,6 +81,8 @@ pub mod ssh_agent;
 pub mod ssh_keys;
 pub mod ssh_profile;
 pub mod store;
+#[cfg(feature = "test-mode")]
+pub mod test_mode;
 pub mod tmux;
 pub mod tmux_offer;
 pub mod usb_key;

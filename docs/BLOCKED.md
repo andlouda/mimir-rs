@@ -2782,3 +2782,38 @@ Offen, je eine Zeile:
 - KR-L10: Auch ohne ein Profil mit Schlüsselbund fragt Mimir mit der Profilliste den Sitzungsbus (nicht den Schlüsselbund), wem der Name gehört; der Satz in den Einstellungen könnte das genauer sagen.
 - Ein nicht benutzter Schlüsselbund wird beim Löschen eines Profils, dessen Siegel nicht zählt, übersprungen wie einer, der nicht antwortet (Punkt 2 der "Weiteren Entscheidungen beim Bau").
 - Den Lauf von Hand (`e2e/keyring-gnome-manual.sh`) hat noch niemand gemacht; ob `gnome-keyring-daemon` in der Sandbox ohne weitere Dateien aus `/etc` startet, zeigt er.
+
+## Prüfung vom 25. Dezember 2026: Testmodus, Start-Umgebung, Portabilität (Zweig `w-no-test-mode`; geschrieben, nicht gebaut, nicht geprüft, nicht formatiert)
+
+Befunde T4 und T5 (`threat-model.md`), S1 (`spec-vs-code.md`), T7 (`logs-transparency.md`), L8 (`tools-gate.md`), P2, P4, P6, P7, P8 und P11 (`portability.md`), alle unter `target/m2/audit/`. Ein Commit je Befund. Ohne `cargo`, ohne `rustfmt`: **weder übersetzt noch getestet noch formatiert.**
+
+### Testmodus (T4, S1, T7, L8)
+
+Entscheidungen beim Bau:
+
+1. **Feature statt Laufzeitprüfung.** Die Prüfer nennen zwei Wege: die Schalter nur in einem Build mit Feature, oder sie für die eigene Instanz ablehnen und sichtbar machen. Gewählt ist das Feature (`test-mode` in `mimir-ui` und `mimir-core`), weil nur das die Klasse schließt: Was nicht im Programm ist, schaltet keine geänderte Startzeile ein. Sichtbar (Fenstertitel, Seite "KI", `--version`, `--help`) und im Audit-Log ist der Testmodus zusätzlich, für die Programme, die ihn haben.
+2. **Was hinter dem Feature liegt:** die fünf Schalter und ihre Felder in `Options` (`startup.rs`), `mimir_ui::test_interface`, `mimir_ui::test_mode` (neu; der Handler des Sockets ist aus `main.rs` dorthin gezogen), `workspace/shown.rs`, `mimir_core::control` (der Server des Sockets), `mimir_core::test_mode` (neu; die Zeilen im Audit-Log) und die Rolle `test` an der Steuerschnittstelle. **Nicht** dahinter: die Typen der Nachrichten in `mimir-proto` (`ControlRequest`, `UiRequest`, `TestPage`; reine Daten, ohne das Feature von niemandem benutzt), die Texte in den Übersetzungsdateien (rust-i18n bindet jede Datei ganz ein; deshalb sucht der Release-Build nach einem eigenen Kennzeichen und nicht nach `--test-socket`), das Feld `test_interface` im Zustand der Seite "KI" (ein Wahrheitswert, den ohne das Feature nichts auf wahr setzen kann: `Options::is_driven_by_a_test` ist dort fest `false`) und die Methoden `…_for_test` in `workspace/record.rs` (die Tests der Seiten rufen sie direkt; sie hängen an keinem Socket).
+3. **Die Rolle `test` (L8)** ist an das Feature gebunden, nicht an `--test-socket` in diesem Lauf: Ein Programm mit Testmodus nimmt sie auch ohne den Schalter an. Der Prüfer schlug den Lauf vor; das Feature ist die engere Grenze für alles, was ausgeliefert wird, und die Tests des Kerns haben kein Programm mit Schaltern.
+4. **Eine Zeile je Anfrage (T7),** nicht eine je Verbindung und nicht gedrosselt. Preis: ein `fsync` je Anfrage der Tests; die Gesamttests fragen in Schleifen. Ob `e2e/latency.sh` dadurch andere Zahlen misst, ist nicht gemessen. Wenn ja: die Messung über den Socket von der Zeile trennen, nicht die Zeile streichen.
+5. **Ohne Audit-Log öffnet der Test-Socket trotzdem** und schreibt nichts (steht in SPEC als Grenze). Grund: Ein zweites Mimir derselben Instanz ("Zwei Mimir nebeneinander") bekommt keinen Steuersocket und damit kein `Access`; ein Test, der es bedient, hätte sonst keine Testschnittstelle. Ob ein Gesamttest das heute tut, ist nicht nachgesehen; die sichere Annahme für die Stabilität der Tests ist, dass ja. Betrifft nur Programme mit Testmodus. Sauberer wäre, das Log unabhängig vom Steuersocket zu öffnen; das ist eine Änderung an `access.rs` und nicht Teil dieses Befunds.
+6. **`--test-ssh-config` gilt nur noch mit `--test-socket`** (`Options::ssh_config_of_a_test`), wie Position und Größe schon bisher.
+
+Geänderte bestehende Tests, mit Grund:
+
+- `crates/mimir-core/tests/access.rs`: `the_name_a_client_gives_itself_is_cut_and_cleaned`, `the_welcome_carries_the_levels_of_the_moment_and_the_guide` und `every_hello_is_one_entry_in_the_log` meldeten ihren Client mit der Rolle `test` an, ohne dass es um die Rolle ging. Sie melden ihn jetzt als `mcp` an (im dritten steht entsprechend `role: "mcp"` in der erwarteten Zeile), damit sie mit und ohne Feature dasselbe prüfen. Die Rolle `test` hat zwei eigene Tests bekommen, einen je Build.
+- `crates/mimir-core/tests/control.rs`, `crates/mimir-ui/tests/test_interface.rs`: ganz hinter dem Feature, wie der Code, den sie prüfen. `ci/check.sh` lässt sie mit dem Feature laufen.
+- `crates/mimir-ui/tests/startup.rs`: die sechs Tests der Testschalter hinter dem Feature; die Zeile zu `--test-socket` ohne Pfad aus `wrong_arguments_are_refused_by_name` in einen eigenen Test hinter dem Feature gezogen, unverändert.
+- `crates/mimir-ui/tests/question_bar.rs`: `a_question_stands_in_the_bar_while_a_page_is_shown` hinter dem Feature (zeigt die Seite über `show_page_for_test`).
+
+Wo `--features` jetzt nötig ist (für den, der baut):
+
+- `ci/check.sh`: Clippy und Tests über den Workspace mit `--features mimir-ui/test-mode`; davor Clippy `--workspace --lib --bins` ohne Feature und zwei kleine Testläufe ohne Feature (`-p mimir-ui --test without_test_mode`, `-p mimir-core --test access -- a_program_without_test_mode`). Das baut Kern und Oberfläche ein zweites Mal im Debug-Profil.
+- `ci/run-in-container.sh`, `.github/workflows/ci.yml`, `docs/LOOP-PROMPT.md` (Schritt 5): dieselben Aufrufe.
+- Alle `e2e/*.sh` außer `keyring-gnome-manual.sh`: `cargo build -p mimir-ui --bin mimir --features test-mode`; sie prüfen das Programm vorher (`require_test_mode` in `probe/headless.sh`).
+- `ci/build-release.sh`: unverändert ohne Feature, danach die Suche nach dem Kennzeichen.
+- `target/preview` (das Programm, das der Eigentümer startet) wird ohne Feature gebaut. Wer es bisher mit `--test-*` gestartet hat, braucht dafür einen eigenen Build.
+
+Offen:
+
+- `cargo test --workspace` ohne Feature läuft weiter durch, prüft aber weniger (die Dateien hinter dem Feature sind dann leer). Wer von Hand prüft, nimmt `ci/check.sh`.
+- Dass ohne das Feature nichts als toter Code gemeldet wird (Clippy `--lib --bins`), ist gelesen, nicht übersetzt: jede Funktion, die `shown.rs` und `test_interface.rs` rufen, hat einen zweiten Aufrufer oder ist öffentlich.

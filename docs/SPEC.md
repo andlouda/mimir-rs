@@ -41,9 +41,38 @@ Alle Tests laufen auf dem Pi ohne Bildschirm, damit auch ein Coding-Agent sie do
 | Oberfläche | Ansichten, Tastatur, Maus, Auswahl | GPUIs Testumgebung mit simulierter Eingabe, ohne Fenster |
 | Gesamte App | echte App unter einem unsichtbaren Wayland- oder X11-Server mit Software-Rendering; Zwischenablage, Bild-Upload, Inbox | Steuerschnittstelle des Kerns für Aktionen und Abfragen, Bildschirmfotos für die Darstellung |
 
-Die Steuerschnittstelle dient damit zugleich als Testzugang. Ein kleiner Teil davon (Pane öffnen, Text senden, Inhalt lesen, Zwischenablage abfragen) entsteht deshalb schon in Meilenstein 1 und ist nur in einem Testmodus aktiv; die Freigabe für die KI folgt in Meilenstein 5.
+Die Steuerschnittstelle dient damit zugleich als Testzugang. Ein kleiner Teil davon (Pane öffnen, Text senden, Inhalt lesen, Zwischenablage abfragen) entsteht deshalb schon in Meilenstein 1 und ist nur in einem Testmodus aktiv, den Release-Programme nicht enthalten (Abschnitt "Testmodus"); die Freigabe für die KI folgt in Meilenstein 5.
 
 (Ergänzt am 21. Dezember 2026 für den Gesamttest "Hooks über SSH", `e2e/ssh-hooks.sh`:) Die Testschnittstelle (`--test-socket`, sonst nicht da) beantwortet `panes_shown`: je Pane in der Reihenfolge der Sidebar, was die Zeile der Sidebar und die Zeile der Übersicht über seinen Agenten sagen (Zustand, worauf er wartet, Zahl der Unteragenten), die Quelle der Übersicht (`hooks` oder `file`) und das Kennzeichen der Hooks seines Hosts (`on`, `no_events`, `off`, `none`); dazu die offene Seite, die Ansicht der Übersicht, auf der Seite Hooks das Bedienelement mit der Tastatur (nach seiner Art), ob dort ein Plan auf das Ja wartet und was aus dem letzten wurde, und das Pane mit dem Angebot zum Einrichten. Nur feste Wörter und Zahlen, kein Name, kein Host, kein Pfad; isolierte Panes fehlen. Nur für Tests, und nur weil eine Taste oder ein Zeiger dorthin im Testlauf nicht sicher zu treffen ist: `show_page` (Übersicht in einer Ansicht, Hooks, zurück zu den Panes, wie der Weg des Nutzers dorthin), `open_profile_pane` (wie "Verbinden" auf der Seite SSH) und `answer_hooks_offer` (wie die beiden Knöpfe des Angebots; "Einrichten" schreibt nichts). Das Ja zum Plan gibt ein Test nur mit echten Tasten auf der Seite Hooks.
+
+### Testmodus
+
+(Eigener Abschnitt seit dem 25. Dezember 2026, Befunde T4, S1, T7 und L8 der Prüfung vom selben Tag. Vorher standen die Testschalter in dem Programm, das der Nutzer startet: Eine geänderte Startzeile, etwa in der `.desktop`-Datei, genügte, um die Testschnittstelle zu öffnen, und `--test-ssh-config` galt sogar ohne sie.)
+
+**Was er ist.** Der Testmodus ist der Weg, auf dem die Tests der gesamten App das Programm bedienen und befragen: die Schalter `--test-socket`, `--test-position`, `--test-size`, `--test-ssh-config` und `--test-hardware-key`, der Test-Socket (ein Unix-Socket nur für den eigenen Nutzer, eine JSON-Zeile je Anfrage), die Rolle `test` an der Steuerschnittstelle und alles, was nur für sie da ist.
+
+**Release-Programme enthalten ihn nicht.** Der Testmodus ist ein Cargo-Feature (`test-mode` in `mimir-ui`, dazu in `mimir-core`), das der Release-Build nie einschaltet.
+
+- Ohne das Feature kennt das Programm die Schalter nicht: `mimir --test-socket …` ist ein falsches Argument und endet mit Status 2, bevor etwas gelesen oder geöffnet wird. Vom Test-Socket, von den Antworten des Fensters an einen Test und von den Schaltern ist nichts hineinkompiliert; die Rolle `test` wird an der Steuerschnittstelle abgelehnt wie jedes andere unbekannte Wort.
+- `ci/build-release.sh` baut ohne das Feature und sucht danach im gebauten Programm nach dem Kennzeichen der Testschnittstelle (ein fester Text, den jedes Programm mit Testmodus enthält und kein anderes). Findet es ihn, löscht es die Programme und stempelt nichts; `ci/install-local.sh` installiert nur Gestempeltes.
+- `ci/check.sh` baut und testet mit dem Feature, weil fast jeder Test des Fensters und jeder Gesamttest über diese Schnittstelle geht. Zusätzlich prüft es das Programm ohne das Feature (Clippy über Bibliothek und Programme; ein Test, dass der Optionsparser keinen der Schalter kennt; ein Test, dass kein Client als `test` angenommen wird) und sieht nach, dass das getestete Programm das Kennzeichen wirklich enthält: Sonst fände die Suche des Release-Builds in keinem Programm etwas.
+- Die Gesamttests (`e2e/`) prüfen vor dem Start, dass ihr Programm den Testmodus hat, und sagen sonst, wie es zu bauen ist (`cargo build -p mimir-ui --bin mimir --features test-mode`).
+
+**Was er auslässt.** Die Testschnittstelle kann, was das Fenster kann. Eine Anfrage an den Kern geht an den Kern wie eine des Fensters:
+
+- keine Stufen, keine Rückfragen, keine Freigaberegeln, keine Sätze von Freigaben; auch was auf der Liste "Ausnahmen von der Werkzeugregel" steht (Tresor, Hooks), ist erreichbar;
+- sie schaltet den KI-Zugang und alle vier Stufen (`set_ai_access`);
+- ein Lauf mit `--test-socket` hat keinen System-Schlüsselbund, keinen Hardware-Schlüssel (außer mit `--test-hardware-key`), hört nicht auf Bildschirmsperre und Ruhezustand (der Tresor sperrt dann nicht mit dem Bildschirm) und schickt keine Benachrichtigungen an den Desktop;
+- `--test-position`, `--test-size` und `--test-ssh-config` gelten nur zusammen mit `--test-socket`. Ohne ihn ändern sie nichts.
+
+**Was trotzdem gilt.**
+
+- Isolierte Panes sind für die Testschnittstelle nicht da, mit denselben Worten wie für ein Pane, das es nicht gibt.
+- Jede Anfrage ist eine Zeile im Audit-Log, bevor sie ausgeführt wird: Rolle `test`, Client `test-socket`, Werkzeug `test_request_core` oder `test_request_window`, dazu die Nummer des Panes, das sie nennt (nie die eines isolierten). Das Öffnen des Sockets ist die Zeile `test_interface_opened`. Die Zeilen tragen feste Wörter und sonst nichts von der Anfrage. Lässt sich die Zeile nicht schreiben, wird die Anfrage nicht ausgeführt, und der Socket öffnet nicht. Diese Wörter kann nur ein Programm mit Testmodus schreiben und nur mit der Rolle `test`.
+- Grenze: Ein Lauf ohne Audit-Log (kein Zustandsverzeichnis, oder ein anderes Mimir derselben Instanz hält den Steuersocket) öffnet den Test-Socket trotzdem und schreibt dann nichts. Das betrifft nur Programme mit Testmodus.
+- Der Testmodus zeigt sich: Der Fenstertitel trägt den Zusatz "(Testmodus)" neben dem Namen der Instanz, die Seite "KI" sagt in ihrer Zusammenfassung und in einem eigenen Absatz, dass die Testschnittstelle offen ist und was sie auslässt, `mimir --version` nennt den Testmodus und das Kennzeichen, `mimir --help` die Schalter. Ein Programm mit Testmodus, das ohne `--test-socket` gestartet wurde, verhält sich wie ein Release-Programm; die Einstellungsseite nennt unter "Womit dieser Lauf gestartet wurde" die Features des Programms.
+
+**Für wen.** Ein Programm mit Testmodus ist für Tests und Entwicklung. Es wird nicht installiert und nicht weitergegeben.
 
 ### Ergebnis der GPUI-Probe auf dem Raspberry Pi
 

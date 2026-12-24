@@ -6,7 +6,7 @@
 # made-up session file in an own HOME; nothing of the user is touched, and
 # no real agent runs. Private display servers, as in e2e/run.sh.
 #
-# Build first:  cargo build -p mimir-ui --bin mimir
+# Build first:  cargo build -p mimir-ui --bin mimir --features test-mode
 # Usage:        e2e/agent-panel.sh [x11|wayland|all] [work-dir]
 set -u
 
@@ -16,6 +16,7 @@ WHICH="${1:-all}"
 WORK="${2:-$REPO/target/e2e-agent}"
 
 [ -x "$MIMIR" ] || { echo "missing $MIMIR; build it first" >&2; exit 2; }
+require_test_mode "$MIMIR"
 case "$WHICH" in x11 | wayland | all) ;; *) sed -n '2,10p' "${BASH_SOURCE[0]}"; exit 2 ;; esac
 
 # The program chooses software rendering by itself where it has to.

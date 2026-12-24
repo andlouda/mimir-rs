@@ -5,7 +5,7 @@
 # pixel. Once with the machine at rest and once with every core busy,
 # without and with tmux. Nothing touches the session of the user.
 #
-# Build first:  cargo build -p mimir-ui --bin mimir
+# Build first:  cargo build -p mimir-ui --bin mimir --features test-mode
 # Usage:        e2e/latency.sh [work-dir]
 # Environment:  MODES ("none tmux"), LOADS ("0 4": busy loops beside the
 #               program), SAMPLES (60), LIMIT_MS (none: only measure),
@@ -24,6 +24,7 @@ WINDOW_Y=0
 FAILS=0
 
 [ -x "$MIMIR" ] || { echo "missing $MIMIR; build it first" >&2; exit 2; }
+require_test_mode "$MIMIR"
 
 # The program chooses software rendering by itself where it has to.
 ICD=""
