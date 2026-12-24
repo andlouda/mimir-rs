@@ -1813,6 +1813,8 @@ async fn serve(
                 record,
                 at_ms,
             }) => {
+                // No time of the record goes back (`crate::record_clock`).
+                let at_ms = crate::record_clock::not_before(at_ms);
                 let level = state.record_level(&site);
                 let entry = record.entry(level, pane.0, &site, at_ms);
                 state.keep_record(pane, entry, at_ms);
@@ -1824,6 +1826,7 @@ async fn serve(
                 verdict,
                 at_ms,
             }) => {
+                let at_ms = crate::record_clock::not_before(at_ms);
                 let level = state.record_level(&site);
                 let entry = record::check_entry(&call, &verdict, level, pane.0, &site, at_ms);
                 // A verdict without a decision is no entry, and no drop.
@@ -4343,8 +4346,10 @@ impl State {
                     let _ = reply.send(Response::Done);
                     return;
                 };
+                // Taken here, in the order the window said it, and never
+                // earlier than an entry that was taken before.
+                let now = crate::record_clock::now_ms();
                 tokio::spawn(async move {
-                    let now = crate::hook_server::now_ms();
                     let sealed =
                         tokio::task::spawn_blocking(move || store.seal(pane.0, isolated, now))
                             .await;
