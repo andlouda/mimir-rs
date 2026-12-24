@@ -46,7 +46,10 @@ use super::{never_implements, SecretError, KEY_LENGTH};
 /// A key of 32 bytes: the key of the vault, a key made from a master
 /// password or from the answer of a hardware key, a key for one purpose.
 /// See the description of this module.
-pub(crate) struct VaultKey(Arc<Zeroizing<[u8; KEY_LENGTH]>>);
+///
+/// The type can be named outside the core (`Vault::purpose_key` hands one
+/// out); what is in it can be read only inside.
+pub struct VaultKey(Arc<Zeroizing<[u8; KEY_LENGTH]>>);
 
 impl VaultKey {
     /// A key whose bytes `fill` writes, in the place where they stay. If

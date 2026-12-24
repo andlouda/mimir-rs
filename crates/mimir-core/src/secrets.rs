@@ -162,7 +162,7 @@ mod key_material;
 mod open_key;
 mod own;
 
-pub(crate) use key_material::VaultKey;
+pub use key_material::VaultKey;
 pub use own::{
     is_own, on_new_key, retired_number, OnNewKey, OwnSecret, MAX_RETIRED, OWN, OWN_SECRETS,
     RECORD_KEY_RETIRED,
@@ -2321,7 +2321,9 @@ impl Vault {
         Ok(Some(head))
     }
 
-    /// The head of format 3, or `None` for a vault of an older format.
+    /// Tests only: the head of format 3, or `None` for a vault of an older
+    /// format.
+    #[cfg(test)]
     fn current_head(&self) -> Result<Option<Head>, SecretError> {
         match self.head()?.ok_or(SecretError::NotSetUp)? {
             HeadOnDisk::Now(head) if head.format == FORMAT => Ok(Some(head)),
