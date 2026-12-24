@@ -2782,3 +2782,44 @@ Offen, je eine Zeile:
 - KR-L10: Auch ohne ein Profil mit Schlüsselbund fragt Mimir mit der Profilliste den Sitzungsbus (nicht den Schlüsselbund), wem der Name gehört; der Satz in den Einstellungen könnte das genauer sagen.
 - Ein nicht benutzter Schlüsselbund wird beim Löschen eines Profils, dessen Siegel nicht zählt, übersprungen wie einer, der nicht antwortet (Punkt 2 der "Weiteren Entscheidungen beim Bau").
 - Den Lauf von Hand (`e2e/keyring-gnome-manual.sh`) hat noch niemand gemacht; ob `gnome-keyring-daemon` in der Sandbox ohne weitere Dateien aus `/etc` startet, zeigt er.
+
+## Prüfung `store-files` (SF-1 bis SF-12, 25. Dezember 2026; geschrieben auf `w-store-open`, weder übersetzt noch getestet noch formatiert)
+
+Befunde aus `target/m2/audit/store-files.md`, ein Commit je Befund auf `w-store-open` (Basis `main` bei 3b42ac2). Ohne `cargo`, ohne `rustfmt`: Der Bauende muss `cargo fmt`, `clippy` und die Tests laufen lassen.
+
+Entscheidungen beim Schreiben (nach "Sicherheit und Stabilität zuerst"):
+
+1. **SF-1, "isoliert, bis es bekannt ist":** Bekannt wird es in einem Lauf mit nicht benutzbarem Datenverzeichnis nur durch das Wort des Nutzers im Fenster. Also beginnt jedes Pane isoliert, und der Nutzer hebt es Pane für Pane auf. Das Tor verbirgt zusätzlich jedes Pane, von dem es kein solches Wort gehört hat, auch eines, das ihm das Fenster nie genannt hat. Die Alternative (nicht aufhebbar bis zum Neustart) wäre strenger, hätte aber jede Arbeit mit einem KI-Client blockiert, bis der Nutzer das Verzeichnis repariert; die Stufe 1 je Pane gilt ohnehin weiter.
+2. **SF-1, Stufe je Pane:** In so einem Lauf lässt sich keine höhere Stufe setzen, auch nicht für ein freigegebenes Pane. Die gespeicherte Grenze ist nicht lesbar, und ein Klick im Fenster kann sie nicht ersetzen, ohne dass der Nutzer weiß, was dort stand. Die Seite "KI" zeigt die Stufe 1 in diesem Lauf nicht in ihrer Liste der Panes an (die Liste kommt aus den gespeicherten Stufen); der stehende Hinweis sagt es.
+3. **SF-1, das Fenster behält nichts:** Bei nicht benutzbarem Verzeichnis liest das Fenster auch die alte `layout.json` nicht und schreibt nichts. Die Datei kann jeder Prozess des Nutzers hinlegen, und was ein solcher Lauf schriebe, würde der nächste Start über die Einträge hinweg übernehmen. Folge: Die Anordnung und die Fenstergröße gelten für diesen Lauf nicht; Sitzungen in tmux laufen weiter und stehen in der Seitenleiste.
+4. **SF-1, Selbstsperre:** 5 Minuten (die kürzeste Wahl), weil die Wahl des Nutzers nicht lesbar ist. Die Seite "Tresor" zeigt 5 Minuten wie eine Wahl; den Grund nennt nur der stehende Hinweis. Ein eigener Grund in `VaultAutoLockWhy` wäre richtiger, hätte aber `mimir-proto`, beide Sprachdateien und die Seite berührt.
+5. **SF-1, Log-Zeile:** auf die Standardfehlerausgabe (`mimir: the data directory … cannot be used (…)`), nicht ins Audit-Log. Die Wörter des Audit-Logs sind eine geschlossene Liste in `audit.rs` mit eigenen Tests; ein neues Wort dort ist eine eigene Änderung in einer fremden Datei. **Offen für den Zusammenführenden.**
+6. **SF-1, keine Reparatur durch Mimir:** Mimir schließt ein Verzeichnis mit fremdem Schreibrecht und Inhalt nicht selbst und ersetzt eine beschädigte `device` nie. Der Hinweis nennt die Zeile.
+7. **SF-1, Quelltext-Test:** Er sperrt `Store::open` außerhalb von `store.rs` und `data_place.rs` bis zum Testmodul am Ende einer Datei (`#[cfg(test)]` vor `mod …`), und überall das Wegwerfen des Fehlers mit `.ok()` auf derselben oder der nächsten Zeile, auch hinter `DataPlace::at`. Ein einzelnes `#[cfg(test)]` an einer Funktion mitten in der Datei öffnet nichts.
+8. **SF-2, gerade angelegter Schlüssel:** gilt als geprüft, ohne Ableitung, weil der Eintrag aus dem Speicher des Programms kommt (nicht von der Platte gelesen) und derselbe Aufruf das Geheimnis eben abgelegt hat. Nötig, weil der Stellvertreter für `ssh-keygen` in den Tests ein Handle schreibt, dessen Kopf sich nicht lesen lässt; bei einem echten Handle wäre die Ableitung möglich.
+9. **SF-2, Hardware-Schlüssel:** Der öffentliche Teil wird aus den ersten 180 Bytes des Handles gelesen (Format `openssh-key-v1`, von Hand zerlegt: Magie, drei Zeichenketten, Anzahl 1, öffentlicher Blob). Lässt sich der Kopf nicht lesen, entscheidet das Siegel. **Nicht gegen ein echtes Handle geprüft** (kein FIDO-Schlüssel am Entwicklungsrechner).
+10. **SF-2, Fingerabdruck:** Für "nicht der Schlüssel im Tresor" schickt der Kern auch keinen Fingerabdruck; für "nicht prüfbar" schon (der Nutzer soll den Schlüssel wiedererkennen), aber ohne Befehl und öffentliche Zeile.
+11. **SF-3, kein "darf von aus auf Aktionen heben":** Die Prüfung schlug vor, ein Eintrag ohne Siegel dürfe ein versiegeltes "aus" auf "Was getan wurde" heben. Nicht gebaut: Eine versiegelte Wahl des Nutzers ("nichts aufzeichnen") würde sonst von jeder Datei still überschrieben. Ein Eintrag ohne Siegel entscheidet nichts; die Seite nennt ihn.
+12. **SF-3, Übergang:** Wer vor diesem Stand mit Tresor "aus" oder "mit Prompts" gewählt hat, hat keinen versiegelten Eintrag; für ihn gilt "Was getan wurde", bis er neu wählt. Bei "aus" zeichnet Mimir damit bis dahin wieder auf, was getan wurde. Das ist die Folge der Vorgabe "ein Eintrag ohne Siegel senkt nie auf aus"; die Seite Hooks sagt es. **Für den Eigentümer:** Soll ein einmaliger Übergang den vorhandenen Eintrag beim ersten Öffnen des Tresors versiegeln? Das wäre bequem, versiegelt aber auch einen untergeschobenen.
+13. **SF-3, Siegel neu anlegen:** `Seals::start_anew` trägt die Stufe der Aufzeichnung und die SSH-Schlüssel nicht hinüber (sie stehen nicht in `STRICT_KINDS`). Schlüssel werden beim nächsten Auflisten mit offenem Tresor neu geprüft und versiegelt; die Stufe muss der Nutzer neu wählen.
+14. **SF-4, keine Ablehnung wegen Hooks:** Die Prüfung schlug vor, ohne `--force` abzulehnen, solange `~/.claude/settings.json` Mimirs Einträge hat, und die Hosts aus dem Speicher zu nennen. Gebaut ist die feste Liste "Was bleibt" vor jedem Löschen und die Ablehnung wegen des tmux-Servers. Die Datei des Nutzers liest die Deinstallation nicht.
+15. **SF-5, "mit Grenze":** verstanden als die Altersgrenze `MARK_AGE_MS`. `Store::purge_marks` selbst bleibt ohne Obergrenze der Dateien (es ist der Rückweg für eine Art, die über das Limit gewachsen ist).
+
+Geänderte bestehende Tests, mit Grund:
+
+- `crates/mimir-ui/tests/kept_places.rs`: `remembered_host_sessions` nimmt jetzt den Ort (`DataPlace`) statt eines Pfads; eine Zeile.
+- `crates/mimir-ui/tests/ssh_page.rs`, `tests/ssh_page_fit.rs`, `tests/support/workspace.rs`: `SshKeyInfo` hat das neue Feld `standing`; je eine Zeile (`Checked`).
+- `crates/mimir-core/src/installer/installer_tests.rs`: `World::variable` nennt jetzt `TMUX_TMPDIR` im Testverzeichnis (eine Zeile; die Datei hat damit 799 Zeilen). Sonst hätten die Tests den echten tmux-Server des Nutzers unter `/tmp` gesehen und abgelehnt, sobald auf dem Rechner ein Mimir läuft.
+- Keine Erwartung eines bestehenden Tests wurde geändert, keiner gelöscht oder übersprungen.
+
+Offen, je eine Zeile:
+
+- SF-6 (Rest): `record.rs` (`open_append`, `remove`, die Leser), `audit.rs:1857` und `settings_page.rs` lesen weiter erst den Namen; der Quelltext-Test, der `File::open`/`fs::read` außerhalb von `plain_file` sperrt, fehlt.
+- SF-7: `XDG_RUNTIME_DIR` wird genommen, wie die Umgebung es nennt; die Prüfung "gehört dem Nutzer und 0700" für die Basis fehlt.
+- SF-8: `claim_socket` nimmt und bindet nicht unter einer Sperre; zwei Starts zugleich können sich den Socket nehmen.
+- SF-9: Reste eines abgebrochenen Laufs neben `~/.claude/settings.json`, neben der Einstellungsdatei und tote `hook-*.sock` werden nicht geräumt.
+- SF-10: Die Liste der Orte nennt die Logs nur, während ihr Dienst läuft; `~/.claude/settings.json` steht nicht in der Liste; `bar_set/` hat keinen Ort.
+- SF-11: `pane_number` nach unten: die höchste vergebene Nummer steht nicht im Siegel-Index.
+- SF-12: erledigt mit SF-1 (`isolated_host_sessions` gibt `None`, und `None` isoliert alles).
+- SF-1: Die Liste "Was bleibt" steht nicht auf der Seite "Installiertes Programm" (SF-4), und die Seite "KI" hat keinen eigenen Satz für ein nicht benutzbares Datenverzeichnis; beides sagt der stehende Hinweis bzw. die Deinstallation.
+- `record::local_level_in` und `set_local_level_in` (rohes Lesen ohne Siegel) bleiben öffentlich, weil `tests/record.rs` sie benutzt; der Kern ruft sie nicht mehr auf.

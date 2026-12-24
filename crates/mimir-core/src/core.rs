@@ -893,10 +893,6 @@ impl Core {
         if vault.is_some() {
             crate::seal::use_for_process(seals.clone());
         }
-        // After how long without use the vault locks itself: the user's
-        // setting, 30 minutes where there is none (decision D2), and no
-        // longer than that while its seal cannot be read (finding M7; read
-        // again at every opening of the vault).
         // The level of the record for this machine, as the user chose it:
         // an entry nobody sealed decides nothing, and while the seals
         // cannot be read the default holds (`crate::record_level`; read
@@ -905,6 +901,10 @@ impl Core {
             store.as_deref(),
             &seals,
         ));
+        // After how long without use the vault locks itself: the user's
+        // setting, 30 minutes where there is none (decision D2), and no
+        // longer than that while its seal cannot be read (finding M7; read
+        // again at every opening of the vault).
         let auto_lock = match &place {
             crate::data_place::DataPlace::Open(store) => {
                 crate::vault_lock::setting_in(store, &seals)
