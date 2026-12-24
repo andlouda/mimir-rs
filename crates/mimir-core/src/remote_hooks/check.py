@@ -1,5 +1,5 @@
 import _signal; _signal.alarm(3); import errno, json, os, re, signal, socket, sys
-R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s).", "bar": "Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.", "may": "Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user."}
+R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s).", "bar": "Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.", "may": "Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user.", "hook": "Mimir blocks this call: it can change the settings or the program of the checking hook (rule %s). Do not look for another way to do it; tell the user."}
 A = sys.argv[1:2] == ["autonomous"]
 H = (sys.argv[3:4] or [""])[0]
 B = [x.split(":") for x in H[4:].split(",")] if H[:4] == "bar=" else None
@@ -22,13 +22,13 @@ def out(x):
 def none():
     out("none")
 def say(d, r):
-    out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d if d == "ask" or r == "ssh_files" else "bar" if r == "bar" else "may"] % r}}))
+    out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d if d == "ask" or r == "ssh_files" else "bar" if r == "bar" else "hook" if r == "hook_files" else "may"] % r}}))
 def fail(r):
     if o == "deny":
         say("deny", "ssh_files")
     if o == "bar":
         say("deny", "bar")
-    if B is not None and A and o in ("hidden_glob", "own_directory"):
+    if B is not None and A and o in ("hidden_glob", "own_directory", "hook_files"):
         say("deny", o)
     say("ask", "hidden_glob" if o == "hidden_glob" else r)
 def away(r):
@@ -323,6 +323,30 @@ def fr(t):
         if "glob" in c:
             g = mg(g, jb(r, c["glob"]))
     return g
+RD = ("cat", "head", "tail", "less", "more", "bat", "nl", "wc", "grep", "egrep", "fgrep", "rg", "ag", "ls", "stat", "file", "diff", "cmp", "jq", "sha256sum", "md5sum", "readlink", "realpath", "test", "[", "cd", "pushd", "du", "tree", "strings")
+def im(n, x):
+    if x == n:
+        return True
+    q = gp(x)
+    return bool(q) and not (n[:1] == "." and not x[:1] == ".") and nm(q, n) >= 0
+def hn(t):
+    C = cc(t)
+    if not C:
+        return False
+    if im(".claude", C[-1]):
+        return True
+    if len(C) > 1 and im(".claude", C[-2]) and (im("settings.json", C[-1]) or im("settings.local.json", C[-1])):
+        return True
+    return len(C) > 1 and C[-1] == "mimir-hook"
+def hw(x):
+    return any(hn(t) for v in (x, x.split("=")[-1]) for t in (br(eg(v)) or []))
+def hf(s):
+    for u in re.split(r"[;|&<>()`\n\r]+", s):
+        w = u.split()
+        i = fp(w)
+        if (i == len(w) or w[i].split("/")[-1] not in RD) and any(map(hw, w)):
+            return True
+    return False
 def gd(x):
     y = x.replace("_", "")
     if y[:2] in ("--", "+-"):
@@ -397,6 +421,8 @@ def vd(v, h=False):
             g = g or "undecided"
         if h and rc(s):
             g = g or "own_directory"
+        if h and hf(s):
+            g = g or "hook_files"
         for x in w:
             b = br(x)
             if b is None:
@@ -505,10 +531,10 @@ def lb(v):
 def off(t):
     if J is not None and dp(J):
         return "deny"
-    r = [vd(v, t == "Bash") for v in c.values()] + [fr(t)]
+    r = [vd(v, t == "Bash") for v in c.values()] + [fr(t), "hook_files" if t in ("Edit", "Write", "MultiEdit", "NotebookEdit") and any(map(hw, c.values())) else None]
     if B is not None and t == "Bash" and lb(c.get("command", "")):
         return "deny" if "deny" in r else "bar"
-    for k in ("deny", "hidden_glob", "own_directory", "undecided"):
+    for k in ("deny", "hidden_glob", "own_directory", "hook_files", "undecided"):
         if k in r:
             return k
     return "variables" if t == "Bash" and re.search("[$`]", c.get("command", "")) else None

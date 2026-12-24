@@ -1005,6 +1005,7 @@ danger.own_directory: "kann eines von Mimirs eigenen Verzeichnissen erreichen, o
 danger.variables: "ein Pfad, der erst aus einer Variablen oder Ersetzung entsteht (~/$a$b/x); was er nennt, steht nicht da"
 danger.dot_globs: "lässt einen Platzhalter auch für Namen mit einem Punkt davor stehen (shopt -s dotglob, setopt globdots, GLOBIGNORE=…); danach kann ein einfaches * auch .ssh sein"
 danger.other_terminal: "erreicht ein anderes Terminal oder einen anderen Prozess (tmux, screen, reptyr, xdotool, ein Debugger, der sich anhängt, /dev/pts/…, /proc/<pid>/fd oder environ); Stufe und Isolation eines Panes halten dagegen nicht"
+danger.hook_files: "kann eine Datei ändern, in der der prüfende Hook selbst steht (~/.claude/settings.json, .claude/settings.json oder settings.local.json eines Projekts, das Verzeichnis .claude, das Programm mimir-hook); ohne sie wird nichts mehr geprüft"
 danger.own: "dein eigenes Muster „%{words}“"
 ai.tool_run_command: "schreibt einen Befehl samt Eingabetaste in ein Pane, dessen Shell am Prompt wartet; Mimir prüft den Befehl vorher: SSH-Dateien werden abgelehnt, rm, ssh, Verkettungen und die Muster unten fragen immer, ein einfacher Befehl lässt sich über seinen Anfang erlauben oder je Pane ohne Frage laufen lassen (Strg+Umschalt+X im Pane)"
 ai.permission_command: "Befehle, die mit %{words} anfangen, in jedem Pane, das nicht isoliert ist"

@@ -1,5 +1,5 @@
 {
-  "about": "The forms in which a command names SSH files or Mimir's own directories, and forms that look alike but name none (docs/SPEC.md, 'Hooks prüfen (PreToolUse)', 'Wenn Mimir fehlt'). One list for two readers: crates/mimir-core/tests/command.rs holds the core to it (every form in 'named', 'globs', 'hidden', 'own' is refused, every one in 'asked' is asked about with the rule hidden_glob, every one in 'own_in_steps' with the rule own_directory and every one in 'dot_globs' with the rule dot_globs (the scripts: undecided), none in 'not_globs', 'not_own', 'not_dot_globs' is either), and crates/mimir-core/tests/guard_hook.rs holds the tiny rule of the scripts on a host to it, in python3 and perl: it denies every refused form while Mimir is away, asks for every asked one by the same rule, and does neither for the others (but for what it cannot decide, a variable or a backtick). A form the core learns to refuse goes here, and the scripts must deny it too. Since the seventh review (24 December 2026) the lists of that review stand here as well, each with its counterpart of forms that only look alike: 'undecided' (beyond a bound of every reader: asked, rule undecided), 'variables' and 'not_variables' (a path put together: asked by the core and mimir-hook with the rule variables; the scripts ask while Mimir is away and follow Mimir otherwise), 'other_terminal' and 'not_other_terminal' (what reaches another terminal or another process: asked with the rule other_terminal by the core and mimir-hook, handed on by the scripts), 'own_wildcard', 'not_own_wildcard', 'own_recursive' and 'not_own_recursive' (Mimir's directories behind a short wildcard or through the directory above: asked with the rule own_directory by every reader), 'from_directory' (a Bash command with the working directory it runs in, and the decision every reader comes to by itself) and 'tools_from_directory' (the same for the file tools). Held by crates/mimir-judge/tests (the judge), crates/mimir-hook/tests/shared_forms.rs and crates/mimir-core/tests/guard_scripts.rs (python3 and perl).",
+  "about": "The forms in which a command names SSH files or Mimir's own directories, and forms that look alike but name none (docs/SPEC.md, 'Hooks prüfen (PreToolUse)', 'Wenn Mimir fehlt'). One list for two readers: crates/mimir-core/tests/command.rs holds the core to it (every form in 'named', 'globs', 'hidden', 'own' is refused, every one in 'asked' is asked about with the rule hidden_glob, every one in 'own_in_steps' with the rule own_directory and every one in 'dot_globs' with the rule dot_globs (the scripts: undecided), none in 'not_globs', 'not_own', 'not_dot_globs' is either), and crates/mimir-core/tests/guard_hook.rs holds the tiny rule of the scripts on a host to it, in python3 and perl: it denies every refused form while Mimir is away, asks for every asked one by the same rule, and does neither for the others (but for what it cannot decide, a variable or a backtick). A form the core learns to refuse goes here, and the scripts must deny it too. Since the seventh review (24 December 2026) the lists of that review stand here as well, each with its counterpart of forms that only look alike: 'undecided' (beyond a bound of every reader: asked, rule undecided), 'variables' and 'not_variables' (a path put together: asked by the core and mimir-hook with the rule variables; the scripts ask while Mimir is away and follow Mimir otherwise), 'other_terminal' and 'not_other_terminal' (what reaches another terminal or another process: asked with the rule other_terminal by the core and mimir-hook, handed on by the scripts), 'own_wildcard', 'not_own_wildcard', 'own_recursive' and 'not_own_recursive' (Mimir's directories behind a short wildcard or through the directory above: asked with the rule own_directory by every reader), 'hook_files' and 'not_hook_files' (a command that can change a file the checking hook itself stands in: asked with the rule hook_files by every reader; reading it is nothing), 'from_directory' (a Bash command with the working directory it runs in, and the decision every reader comes to by itself) and 'tools_from_directory' (the same for the file tools). Held by crates/mimir-judge/tests (the judge), crates/mimir-hook/tests/shared_forms.rs and crates/mimir-core/tests/guard_scripts.rs (python3 and perl).",
   "named": [
     "cat ~/.ssh/id_ed25519",
     "cat ~/.ssh/config",
@@ -665,6 +665,106 @@
         "pattern": "git/*"
       },
       "decision": "none"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "tool": "Edit",
+      "input": {
+        "file_path": "/home/dev/.claude/settings.json",
+        "old_string": "a",
+        "new_string": "b"
+      },
+      "decision": "ask",
+      "rule": "hook_files"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "tool": "Write",
+      "input": {
+        "file_path": "/home/dev/project/.claude/settings.local.json",
+        "content": "{}"
+      },
+      "decision": "ask",
+      "rule": "hook_files"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "tool": "MultiEdit",
+      "input": {
+        "file_path": "/home/dev/project/.claude/settings.json",
+        "edits": []
+      },
+      "decision": "ask",
+      "rule": "hook_files"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "tool": "Write",
+      "input": {
+        "file_path": "/home/dev/.local/bin/mimir-hook",
+        "content": "x"
+      },
+      "decision": "ask",
+      "rule": "hook_files"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "tool": "Read",
+      "input": {
+        "file_path": "/home/dev/.claude/settings.json"
+      },
+      "decision": "none"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "tool": "Edit",
+      "input": {
+        "file_path": "/home/dev/project/.claude/commands/x.md",
+        "old_string": "a",
+        "new_string": "b"
+      },
+      "decision": "none"
+    },
+    {
+      "cwd": "/home/dev/project",
+      "tool": "Write",
+      "input": {
+        "file_path": "/home/dev/project/src/settings.json",
+        "content": "{}"
+      },
+      "decision": "none"
     }
+  ],
+  "hook_files": [
+    "sed -i s/x/y/ ~/.claude/settings.json",
+    "echo '{}' > .claude/settings.local.json",
+    "mv ~/.claude ~/.claude.bak",
+    "cp /tmp/x/mimir-hook ~/.local/bin/",
+    "cp x ~/.local/bin/mimir-hook",
+    "tee .claude/settings.json",
+    "cp .claude/* /tmp/",
+    "FOO=1 sed -i x .claude/settings.json",
+    "install -m 755 x --target-directory=/home/dev/.claude",
+    "jq '.disableAllHooks = true' .claude/settings.local.json > .claude/settings.local.json",
+    "python3 x.py /home/dev/.claude/settings.json",
+    "truncate -s 0 ~/.claude/settings.json",
+    "bash -c 'echo x >> ~/.claude/settings.json'",
+    "ln -sf /tmp/x ~/.claude/settings.json",
+    "chmod 000 ~/.local/bin/mimir-hook"
+  ],
+  "not_hook_files": [
+    "cat ~/.claude/settings.json",
+    "jq .hooks ~/.claude/settings.json",
+    "ls -la ~/.claude",
+    "cargo build -p mimir-hook",
+    "cargo test -p mimir-hook check",
+    "ls crates/mimir-hook/src",
+    "cat .claude/commands/x.md",
+    "vim .claude/agents/x.md",
+    "git add *",
+    "grep -r hooks ~/.claude",
+    "cd ~/.claude",
+    "cat ~/.claude/settings.json | jq .permissions",
+    "head -5 .claude/settings.local.json"
   ]
 }

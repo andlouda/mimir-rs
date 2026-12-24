@@ -372,6 +372,9 @@ fn the_scripts_reach_the_cores_decision_for_mimirs_directories_without_their_nam
         ("own_recursive", Some("ask")),
         ("not_own_wildcard", None),
         ("not_own_recursive", None),
+        // Finding R18: the files the hook itself stands in.
+        ("hook_files", Some("ask")),
+        ("not_hook_files", None),
     ] {
         let all = forms(section);
         assert!(all.len() >= 5, "{section}");
@@ -442,6 +445,13 @@ fn the_scripts_reach_the_cores_decision_for_mimirs_directories_without_their_nam
         let (decision, reason) = told(&output).expect("a decision");
         assert_eq!(decision, "deny", "{:?}", checker.kind);
         assert!(reason.contains("own_directory"), "{reason}");
+    }
+    // The reason for a denial of a file of the hook is the core's, word for
+    // word.
+    let denied = mimir_core::guard::Verdict::deny("hook_files");
+    let reason = mimir_core::guard::reason(&denied).replace("(rule hook_files)", "(rule %s)");
+    for script in [PYTHON, PERL] {
+        assert!(script.contains(&reason), "{reason}");
     }
 }
 

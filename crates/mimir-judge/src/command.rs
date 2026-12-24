@@ -43,6 +43,7 @@ use crate::limits::Limit;
 use crate::names;
 
 mod built;
+mod hook_files;
 mod own_directory;
 mod reach;
 
@@ -138,11 +139,19 @@ pub enum Pattern {
     /// same user, so such a command is asked about every time and is never
     /// simple (finding R5 of the seventh review).
     OtherTerminal,
+    /// Changing a file the checking hook itself stands in: a settings file
+    /// of Claude Code (`~/.claude/settings.json`, a project's
+    /// `.claude/settings.json` and `.claude/settings.local.json`), the
+    /// directory `.claude`, or the program `mimir-hook`. The agent that is
+    /// checked may write them, and without them nothing is checked, so it
+    /// is asked about every time (finding R18 of the seventh review).
+    /// Reading them asks nothing.
+    HookFiles,
 }
 
 impl Pattern {
     /// Every fixed pattern, in the order the page "AI" lists them.
-    pub const ALL: [Pattern; 16] = [
+    pub const ALL: [Pattern; 17] = [
         Pattern::RecursiveRoot,
         Pattern::Delete,
         Pattern::Disk,
@@ -159,6 +168,7 @@ impl Pattern {
         Pattern::VariableInPath,
         Pattern::DotGlobs,
         Pattern::OtherTerminal,
+        Pattern::HookFiles,
     ];
 
     /// The pattern as one fixed word, for the page and the translations.
@@ -181,6 +191,7 @@ impl Pattern {
             Pattern::VariableInPath => "variables",
             Pattern::DotGlobs => "dot_globs",
             Pattern::OtherTerminal => "other_terminal",
+            Pattern::HookFiles => "hook_files",
         }
     }
 }
@@ -1451,6 +1462,9 @@ fn judge_segment(segment: &Segment, own: &[Vec<String>], depth: usize, found: &m
     if segment.piped && runs_shell(&segment.words) {
         found.dangers.push(Danger::Pattern(Pattern::PipeToShell));
     }
+    if hook_files::changes_hook_file(&segment.words, &segment.targets) {
+        found.dangers.push(Danger::Pattern(Pattern::HookFiles));
+    }
     judge_words(&segment.words, own, depth, found);
     // Braces are written out into words of their own before a shell looks
     // for the program: `{rm,-rf,x}` is `rm -rf x`.
@@ -2097,6 +2111,12 @@ fn written_named(word: &str) -> Named {
     } else {
         possible
     }
+}
+
+/// Whether a path names a file the checking hook itself stands in
+/// ([`Pattern::HookFiles`]): a file tool that writes there is asked about.
+pub fn names_hook_file(path: &str) -> bool {
+    hook_files::names_hook_file(path)
 }
 
 /// Whether a working directory lies in an SSH directory or in one of

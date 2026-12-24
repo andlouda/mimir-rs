@@ -269,3 +269,33 @@ fn a_call_is_judged_from_the_directory_it_runs_in() {
         (Decision::Deny, "own_directory")
     );
 }
+
+/// Finding R18 of the seventh review: the settings files the checking hook
+/// stands in, and the program `mimir-hook`, are files the checked agent may
+/// write, and the judge neither refused nor asked.
+///
+/// The production change this fails for: a command or a writing file tool
+/// that names one of these files getting no question
+/// (`hook_files::changes_hook_file`, `call::verdict`), or a question for
+/// merely reading one, or for the package `mimir-hook` named to cargo.
+#[test]
+fn what_can_change_a_file_of_the_hook_is_asked_about_and_reading_it_is_not() {
+    asked_for("hook_files", Pattern::HookFiles);
+    not_asked_for("not_hook_files", Pattern::HookFiles);
+    for command in forms("not_hook_files") {
+        assert_eq!(
+            verdict(&bash(&command), &[]).decision,
+            Decision::None,
+            "{command}"
+        );
+    }
+    // Where nobody is there to answer and the hook holds nothing but a bar
+    // list, the list is only as firm as these files: denied, with its own
+    // reason.
+    let call = bash("sed -i s/x/y/ ~/.claude/settings.json");
+    let told = mimir_judge::call::verdict_only_bar(&call, &[], true);
+    assert_eq!((told.decision, told.rule), (Decision::Deny, "hook_files"));
+    assert!(mimir_judge::call::reason(&told).contains("checking hook"));
+    let told = mimir_judge::call::verdict_only_bar(&call, &[], false);
+    assert_eq!((told.decision, told.rule), (Decision::Ask, "hook_files"));
+}

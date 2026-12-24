@@ -1,6 +1,6 @@
 BEGIN { alarm 3 } use Errno qw(ENOENT ECONNREFUSED); use IO::Socket::UNIX; use JSON::PP;
 $SIG{PIPE} = q{IGNORE};
-my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).}, bar => q{Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.}, may => q{Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user.});
+my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).}, bar => q{Mimir blocks this call: the user bars this kind of command on this host (rule %s). Do not look for another way to do it; tell the user.}, may => q{Mimir blocks this call: it can reach SSH files or directories of Mimir (rule %s). Write the path out, or tell the user.}, hook => q{Mimir blocks this call: it can change the settings or the program of the checking hook (rule %s). Do not look for another way to do it; tell the user.});
 my $A = (($ARGV[0] // q{}) eq q{autonomous});
 my $H = $ARGV[2] // q{};
 my $B = $H =~ s/\Abar=// ? [map { [split /:/, $_, -1] } split /,/, $H, -1] : undef;
@@ -16,14 +16,14 @@ my $Z = 0;
 sub out_ { return if $Z++; alarm(0); syswrite(STDOUT, $_[0] . qq{\n}); exit 0; }
 sub say_ {
     my ($d, $r) = @_;
-    out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{($d eq q{ask} or $r eq q{ssh_files}) ? $d : $r eq q{bar} ? $r : q{may}}, $r)}}));
+    out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{($d eq q{ask} or $r eq q{ssh_files}) ? $d : $r eq q{bar} ? $r : $r eq q{hook_files} ? q{hook} : q{may}}, $r)}}));
 }
 sub fail_ {
     my ($r) = @_;
     my $is = $o // q{};
     say_(q{deny}, q{ssh_files}) if $is eq q{deny};
     say_(q{deny}, q{bar}) if $is eq q{bar};
-    say_(q{deny}, $is) if $B and $A and ($is eq q{hidden_glob} or $is eq q{own_directory});
+    say_(q{deny}, $is) if $B and $A and ($is eq q{hidden_glob} or $is eq q{own_directory} or $is eq q{hook_files});
     say_(q{ask}, $is eq q{hidden_glob} ? $is : $r);
 }
 sub away_ {
@@ -425,6 +425,45 @@ sub fr_ {
     }
     return $g;
 }
+my %RD = map { $_ => 1 } qw(cat head tail less more bat nl wc grep egrep fgrep rg ag ls stat file diff cmp jq sha256sum md5sum readlink realpath test [ cd pushd du tree strings);
+sub im_ {
+    my ($n, $x) = @_;
+    return 1 if $x eq $n;
+    my $q = gp_($x);
+    return 0 unless $q;
+    return 0 if $n =~ /\A\./ and not $x =~ /\A\./;
+    return nm_($q, $n, 0) >= 0 ? 1 : 0;
+}
+sub hn_ {
+    my @C = cc_($_[0]);
+    return 0 unless @C;
+    return 1 if im_(q{.claude}, $C[-1]);
+    return 1 if @C > 1 and im_(q{.claude}, $C[-2]) and (im_(q{settings.json}, $C[-1]) or im_(q{settings.local.json}, $C[-1]));
+    return (@C > 1 and $C[-1] eq q{mimir-hook}) ? 1 : 0;
+}
+sub hw_ {
+    my ($x) = @_;
+    my @p = split /=/, $x, -1;
+    for my $v ($x, $p[-1] // q{}) {
+        my $e = br_(eg_($v));
+        next unless $e;
+        for my $t (@$e) { return 1 if hn_($t); }
+    }
+    return 0;
+}
+sub hf_ {
+    for my $u (split /[;|&<>()`\n\r]+/, $_[0]) {
+        my @w = split q{ }, $u;
+        my $i = 0;
+        $i++ while $i < @w and $w[$i] =~ /\A(?:[\x7b\x7d\x21]|if|then|else|elif|do|while|until|time|coproc|[A-Za-z_][A-Za-z0-9_]*=.*)\z/s;
+        if ($i < @w) {
+            my @p = split m{/}, $w[$i], -1;
+            next if $RD{$p[-1] // q{}};
+        }
+        for my $x (@w) { return 1 if hw_($x); }
+    }
+    return 0;
+}
 sub br_ {
     my ($w) = @_;
     $w =~ s/\{([^{},]*)\}/index($1, q{..}) >= 0 ? q{*} : chr(123) . $1 . chr(125)/ge;
@@ -498,6 +537,7 @@ sub vd_ {
         $g ||= q{own_directory} if rl_(@w);
         $g ||= q{undecided} if g4_($q);
         $g ||= q{own_directory} if $h and rc_($q);
+        $g ||= q{hook_files} if $h and hf_($q);
         for my $w (@w) {
             my $e = br_($w);
             unless ($e) {
@@ -631,8 +671,9 @@ sub off_ {
     my %r;
     for my $v (values %$c) { $r{vd_($v, $n eq q{Bash})} = 1; }
     $r{fr_($n) // q{}} = 1;
+    $r{hook_files} = 1 if $n =~ /\A(?:Edit|Write|MultiEdit|NotebookEdit)\z/ and grep { hw_($_) } values %$c;
     return $r{deny} ? q{deny} : q{bar} if $B and $n eq q{Bash} and lb_($c->{command} // q{});
-    for my $k (qw(deny hidden_glob own_directory undecided)) { return $k if $r{$k}; }
+    for my $k (qw(deny hidden_glob own_directory hook_files undecided)) { return $k if $r{$k}; }
     return q{variables} if $n eq q{Bash} and ($c->{command} // q{}) =~ /[\$`]/;
     return undef;
 }

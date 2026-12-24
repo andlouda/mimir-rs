@@ -2354,3 +2354,19 @@ Teil c (ohne Tresor wartet ein fremd geschriebener Rechte-Eintrag auf den Nutzer
 - `crates/mimir-core/src/remote_hooks.rs`: Der Kommentar über `CHECK_PYTHON` beschreibt die kleine Regel; er nennt die neuen Regeln und `cwd` noch nicht.
 
 **Teil d** steht in der Spezifikation: bei "Mimirs Verzeichnisse ohne ihren Namen" und bei "Ohne Tresor".
+
+### R18: Die Dateien, in denen der Hook steht
+
+**Frage 1: Ablehnen oder fragen?** Der Befund sagt fragen. Ablehnen würde den Nutzer aussperren, der seinen Agenten bittet, eine Berechtigung in `.claude/settings.json` einzutragen; das ist gewöhnliche Arbeit. **Entscheidung:** fragen (`hook_files`), jedes Mal.
+
+**Frage 2: Lesen und Schreiben unterscheiden?** Für die Datei-Werkzeuge ist es klar (Read, Glob, Grep lesen). Für Bash nicht: Der Richter weiß nicht, was ein Programm mit einem Pfad tut. **Entscheidung:** Ein Befehl, der mit einem Programm beginnt, das nur liest (feste Liste, 30 Namen), fragt nicht; jeder andere, der eine der Dateien nennt, fragt, und jede Umleitung in eine. Das fragt auch `cp ~/.claude/settings.json /tmp/backup` (ein Lesen) und `git add .claude/settings.json`. Großzügig mit Absicht: Die Liste der Leser ist kurz und prüfbar, die Liste der Schreiber wäre es nie.
+
+**Frage 3: `mimir-hook` als Wort?** Nein. In diesem Repository heißt ein Paket so; `cargo test -p mimir-hook` darf nicht fragen. Es zählt ein Pfad, dessen letzter Teil `mimir-hook` ist.
+
+**Frage 4: Auf einem autonomen Host mit Sperrliste?** Dort entscheidet der Hook sonst nichts außer der Sperre. Aber die Sperre steht in eben dieser Datei. **Entscheidung:** wie `hidden_glob` und `own_directory`: gefragt, wo jemand antwortet, abgelehnt, wo nicht. Der Grund sagt dem Agenten, dass es um die Einstellungen des Hooks geht (eigener Satz, im Kern und in beiden Skripten wortgleich). **Folge, die der Eigentümer kennen soll:** Ein autonomer Agent auf einem solchen Host kann die Einstellungsdateien von Claude Code nicht mehr ändern, auch nicht die eines Projekts.
+
+**Frage 5: Das Arbeitsverzeichnis?** Nicht einbezogen: `sed -i … settings.json` aus `~/.claude` heraus fragt nicht. Die Regel für relative Wörter kennt kein Programm, und `cat settings.json` aus `.claude` würde sonst fragen. Steht in der Spezifikation unter "Was das nicht ist".
+
+**Nicht gebaut (anderes Thema, Seite Hooks):** das Angebot der verwalteten Einstellungen von Claude Code als der eine Ort, den ein Agent nicht ändern kann. In der Spezifikation als "noch zu bauen" beschrieben. Ob Claude Code `disableAllHooks` aus einer Projektdatei beachtet, ist weiter ungeprüft; die Regel fragt in jedem Fall.
+
+**Datei außerhalb des Themas:** `crates/mimir-ui/src/ai_page.rs`, ein weiterer Zweig in `danger_name`; die Sätze `danger.hook_files` stehen in beiden Sprachdateien.

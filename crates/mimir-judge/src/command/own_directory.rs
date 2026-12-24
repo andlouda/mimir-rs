@@ -25,6 +25,7 @@
 //! they must know the directory for what it is. The rule that refuses the
 //! name written out stays as generous as it was.
 
+use super::hook_files;
 use super::reach::{self, plain_components};
 use super::{
     base_name, decode_escapes, expand_braces, extglob_as_braces, first_names, flatten,
@@ -364,6 +365,13 @@ pub(super) fn judge_readings(command: &str, directory: Option<&str>, found: &mut
             .any(|words| recurses_into_user_directory(words, directory));
         if recurses {
             found.dangers.push(Danger::Pattern(Pattern::OwnDirectory));
+        }
+        // The files of the hook, in the words of the scripts as well.
+        if plain
+            .iter()
+            .any(|words| hook_files::changes_hook_file(words, &[]))
+        {
+            found.dangers.push(Danger::Pattern(Pattern::HookFiles));
         }
         let Some(directory) = directory else {
             continue;

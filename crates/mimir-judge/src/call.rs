@@ -38,7 +38,7 @@ pub const MAX_INPUT: usize = 8 << 20;
 /// Every word a verdict may name as its rule. The first stand for the
 /// classes of [`command::judge`]; the others say why a call could not be
 /// judged.
-pub const RULES: [&str; 31] = [
+pub const RULES: [&str; 32] = [
     // Refused: SSH files.
     "ssh_files",
     // The dangers.
@@ -65,6 +65,8 @@ pub const RULES: [&str; 31] = [
     "dot_globs",
     // Another terminal, or the inside of another process.
     "other_terminal",
+    // A file the checking hook itself stands in.
+    "hook_files",
     "own",
     // Why a call was not judged, in the core and in the hook.
     "unreadable",
@@ -437,10 +439,18 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
     {
         return Verdict::ask(pattern.word());
     }
-    match reached {
-        Reached::Asks(pattern) => Verdict::ask(pattern.word()),
-        _ => Verdict::NONE,
+    if let Reached::Asks(pattern) = reached {
+        return Verdict::ask(pattern.word());
     }
+    // A tool that writes, onto a file the hook itself stands in.
+    if matches!(call.tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
+        && call
+            .judged()
+            .any(|(_, value)| command::names_hook_file(value))
+    {
+        return Verdict::ask(command::Pattern::HookFiles.word());
+    }
+    Verdict::NONE
 }
 
 /// The verdict on a call on a host whose hook decides nothing but its bar
@@ -449,9 +459,10 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
 /// - What names SSH files or Mimir's directories is denied, as in [`verdict`].
 /// - A command on the bar list is denied.
 /// - What can stand for such files without naming them (a wildcard behind a
-///   dot, Mimir's directory in two steps) is asked about; where nobody is
-///   there to answer (`autonomous`) it is denied: this protection does not
-///   depend on the mode.
+///   dot, Mimir's directory in two steps), and what can change a file the
+///   hook itself stands in (without which the bar list holds nothing), is
+///   asked about; where nobody is there to answer (`autonomous`) it is
+///   denied: this protection does not depend on the mode.
 /// - What cannot be read to its end is asked about, and where nobody is there
 ///   it is no decision: the bar was looked for by the names written out in
 ///   it.
@@ -483,7 +494,7 @@ pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> V
                 .iter()
                 .map(command::Danger::word)
                 .collect();
-            if let Some(rule) = ["hidden_glob", "own_directory"]
+            if let Some(rule) = ["hidden_glob", "own_directory", "hook_files"]
                 .into_iter()
                 .find(|rule| words.contains(rule))
             {
@@ -500,7 +511,7 @@ pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> V
         }
     }
     match (usual.decision, usual.rule) {
-        (Decision::Ask, rule @ ("hidden_glob" | "own_directory")) => may_reach(rule),
+        (Decision::Ask, rule @ ("hidden_glob" | "own_directory" | "hook_files")) => may_reach(rule),
         // Braces beyond counting, in a path.
         (Decision::Ask, "undecided") if autonomous => Verdict::NONE,
         // Every other danger is no decision on such a host, for a path as
@@ -517,6 +528,10 @@ pub fn reason(verdict: &Verdict) -> String {
     match verdict.decision {
         Decision::Deny if verdict.rule == "bar" => format!(
             "Mimir blocks this call: the user bars this kind of command on this host (rule {}). Do not look for another way to do it; tell the user.",
+            verdict.rule
+        ),
+        Decision::Deny if verdict.rule == "hook_files" => format!(
+            "Mimir blocks this call: it can change the settings or the program of the checking hook (rule {}). Do not look for another way to do it; tell the user.",
             verdict.rule
         ),
         Decision::Deny if verdict.rule != "ssh_files" => format!(
