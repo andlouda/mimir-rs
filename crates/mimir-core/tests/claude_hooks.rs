@@ -574,6 +574,78 @@ fn saving_writes_only_the_hooks_keeps_a_backup_and_logs_one_entry() {
     assert_eq!(log.entries().len(), 1);
 }
 
+/// Finding M10 of the council, on this machine.
+#[test]
+fn the_backup_from_before_mimir_stays_when_a_file_with_its_entries_is_written() {
+    let (_outer, file) = place();
+    let original = "{ \"model\" : \"opus\" }\n";
+    put(&file, original);
+    let backup = backup_path(&file);
+    let log = Recorder::default();
+    let write = |hooks: &Value| {
+        let seen = load(&file).seen;
+        let saved = save(
+            &file,
+            &seen,
+            hooks,
+            request(Which::User, Change::Written),
+            &log,
+        );
+        assert_eq!(saved, Ok(Saved::Written));
+    };
+    let ours = add_recommended(&Value::Null, &hook_command(Path::new(HOOK))).unwrap();
+    write(&ours);
+    assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+    // A second write, over a file that has Mimir's entries.
+    let mut more = ours.clone();
+    more["Stop"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"hooks": [{"type": "command", "command": "mine"}]}));
+    write(&more);
+    assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+    // Without entries of Mimir's the file is the user's again, and the next
+    // write keeps that one.
+    let mine = json!({"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]});
+    write(&mine);
+    assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+    let users = fs::read_to_string(&file).unwrap();
+    write(&ours);
+    assert_eq!(fs::read_to_string(&backup).unwrap(), users);
+}
+
+/// A log during whose entry another program writes the file.
+struct Meanwhile(PathBuf);
+
+impl AuditSink for Meanwhile {
+    fn record(&self, _entry: &AuditEntry) -> Result<(), AuditError> {
+        fs::write(&self.0, "{\"model\":\"sonnet\"}").map_err(|_| AuditError)
+    }
+}
+
+/// Finding M16 of the council, on this machine: what Claude Code writes
+/// into the file while Mimir prepares the new one is not lost.
+#[test]
+fn a_file_that_changes_while_the_new_one_is_prepared_is_not_overwritten() {
+    let (_outer, file) = place();
+    put(&file, "{\"model\":\"opus\"}");
+    let loaded = load(&file);
+    let hooks = add_recommended(&loaded.hooks, &hook_command(Path::new(HOOK))).unwrap();
+
+    let saved = save(
+        &file,
+        &loaded.seen,
+        &hooks,
+        request(Which::User, Change::RecommendedOn),
+        &Meanwhile(file.clone()),
+    );
+
+    assert_eq!(saved, Err(SaveError::Changed));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{\"model\":\"sonnet\"}");
+    // Neither a backup nor a temporary file is left.
+    assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+}
+
 #[test]
 fn a_new_file_is_made_for_its_owner_alone_in_a_directory_for_its_owner_alone() {
     let outer = tempfile::tempdir().unwrap();

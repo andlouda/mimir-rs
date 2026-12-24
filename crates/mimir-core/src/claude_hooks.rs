@@ -41,7 +41,8 @@
 //!    object with only `hooks` changed,
 //! 4. writes the new file and a backup of the old one beside it
 //!    ([`BACKUP_SUFFIX`], 0600) to temporary files and brings them to the
-//!    disk,
+//!    disk; a backup that is there stays if the old file has entries of
+//!    Mimir's, so that it is the file from before Mimir,
 //! 5. writes one entry to the audit log, and gives up without changing a
 //!    file if that fails,
 //! 6. renames the backup and then the file into place. The file keeps its
@@ -1851,6 +1852,24 @@ pub fn backup_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Whether a settings file has a hook of Mimir's, of whatever instance,
+/// kind and time: a command that names one of the words every such command
+/// has. Then the file is not the user's from before Mimir, and does not
+/// take the place of the backup that is ([`BACKUP_SUFFIX`]).
+pub(crate) fn has_entries_of_mimir(file: &[u8]) -> bool {
+    const WORDS: [&str; 3] = [HOOK_PROGRAM, "mimir-check", "mimir-record"];
+    let Ok(Value::Object(object)) = serde_json::from_slice(file) else {
+        return false;
+    };
+    let hooks = object.get(HOOKS).cloned().unwrap_or(Value::Null);
+    remove_handlers(&hooks, |handler| {
+        handler
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| WORDS.iter().any(|word| command.contains(word)))
+    }) != hooks
+}
+
 /// A file written under another name, to be renamed into place.
 struct Prepared {
     temporary: PathBuf,
@@ -1908,9 +1927,14 @@ fn write(
         .recursive(true)
         .mode(0o700)
         .create(parent)?;
+    // The backup is the file as it was before Mimir: one with entries of
+    // Mimir's does not take its place.
+    let kept = fs::symlink_metadata(backup_path(path)).is_ok_and(|found| found.is_file());
     let backup = match previous {
-        Some(bytes) => Some(prepare(&backup_path(path), bytes, 0o600)?),
-        None => None,
+        Some(bytes) if !(kept && has_entries_of_mimir(bytes)) => {
+            Some(prepare(&backup_path(path), bytes, 0o600)?)
+        }
+        _ => None,
     };
     let discard_backup = |backup: &Option<Prepared>| {
         if let Some(backup) = backup {
@@ -1929,6 +1953,15 @@ fn write(
         discard_backup(&backup);
         file.discard();
         return Err(SaveError::Audit);
+    }
+    // Preparing brought two files to the disk and an entry into the log,
+    // which takes time: what Claude Code wrote into the file meanwhile is
+    // not lost.
+    let now = read_file(path).map(|found| found.map(|(bytes, _)| bytes));
+    if now.as_ref().map(|found| found.as_deref()) != Ok(previous) {
+        discard_backup(&backup);
+        file.discard();
+        return Err(SaveError::Changed);
     }
     if let Some(backup) = &backup {
         if let Err(error) = fs::rename(&backup.temporary, &backup.target) {
