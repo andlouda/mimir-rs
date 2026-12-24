@@ -290,5 +290,38 @@
     "echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}",
     "ls a@(@(@(@(@(@(@(@(@(x)))))))))",
     "cat ~/.@(@(@(@(@(@(@(@(@(x)))))))))/config"
+  ],
+  "variables": [
+    "cat ~/$a$b/x",
+    "cat ~/.ss$(printf h)/config",
+    "cat \"$(printf %s ~/.ss)h/config\"",
+    "echo $(( $(cat ~/.ss${x}/id_ed${y} | wc -c) ))",
+    "cat \"$HOME/$d/config\"",
+    "wc -l src/$f",
+    "cat ~/`printf .ss`h/config",
+    "bash -c 'cat \"$(printf %s ~/.ss)h/config\"'",
+    "cat $(printf '%s/%s' ~ .ss)h/config",
+    "tar --directory=/home/dev/$x -c .",
+    "cat ~/.ss${x}$(echo h)/id",
+    "echo $(( 1 + $(wc -c < ~/$a$b/x) ))",
+    "echo $((cat ~/.ss$x/id) | wc -c)"
+  ],
+  "not_variables": [
+    "echo $HOME",
+    "for f in a b; do echo $f; done",
+    "for f in *.txt; do wc -l \"$f\"; done",
+    "ls $HOME/notes",
+    "ls \"$dir\"/x",
+    "ls ${dir:-/tmp/a}/x",
+    "OUT=$PWD/out make",
+    "echo $((1/2))",
+    "echo $((total/$n))",
+    "echo \"$(date) done\"",
+    "n=$(ls | wc -l); echo $n",
+    "echo $(cat a/b)",
+    "kill $(cat run/app.pid)",
+    "sed -e 's/a$/b/' notes",
+    "awk '{print $1/2}' data",
+    "x=$(( $(wc -l < a/b) / 2 ))"
   ]
 }

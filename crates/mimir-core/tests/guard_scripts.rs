@@ -260,3 +260,45 @@ fn each_script_has_one_place_that_writes_and_it_writes_once() {
     );
     assert!(out.trim_end().ends_with("exit 0; }"), "{out}");
 }
+
+/// Findings R2 and R4 of the seventh review, for the scripts. A path that
+/// is put together holds a `$` or a backtick, which the tiny rule cannot
+/// decide: while Mimir is away it asks, on an autonomous host too, and
+/// with Mimir there it follows Mimir, which now reads these forms
+/// (`mimir-judge/tests/shared_forms.rs`). What runs over a bound of the
+/// scripts themselves is asked about whatever a socket says.
+///
+/// The production change this fails for: a script that says `none` for a
+/// `$` while Mimir is away, one that asks by itself for an everyday
+/// variable although Mimir said `none`, or a bound of a script (braces,
+/// extended globs inside each other) whose overflow is "nothing".
+#[test]
+fn the_scripts_follow_the_lists_for_variables_and_for_what_they_do_not_read() {
+    let place = tempfile::tempdir().unwrap();
+    let gone = place.path().join("gone.sock");
+    let variables = forms("variables");
+    assert!(variables.len() >= 10);
+    for socket in [Some(gone.as_path()), None] {
+        for (kind, command, said) in each_told(&variables, HostAgents::Autonomous, socket) {
+            let (decision, _) = said.unwrap_or_else(|| panic!("{kind:?} said nothing: {command}"));
+            assert_eq!(decision, "ask", "{kind:?} {command}");
+        }
+    }
+    // Somebody answers `none` to everything.
+    let (_place, socket, _seen) = answering(b"none\n");
+    let everyday = forms("not_variables");
+    assert!(everyday.len() >= 10);
+    for (kind, command, said) in each_told(&everyday, HostAgents::Personal, Some(&socket)) {
+        assert_eq!(said, None, "{kind:?} {command}");
+    }
+    let unread = forms("undecided");
+    assert!(unread.len() >= 3);
+    for agents in HostAgents::ALL {
+        for (kind, command, said) in each_told(&unread, agents, Some(&socket)) {
+            let (decision, reason) =
+                said.unwrap_or_else(|| panic!("{kind:?} said nothing: {command}"));
+            assert_eq!(decision, "ask", "{kind:?} {command}");
+            assert!(reason.contains("undecided"), "{kind:?} {command}: {reason}");
+        }
+    }
+}

@@ -2283,3 +2283,19 @@ Geschrieben in einer eigenen Arbeitskopie, ohne `cargo` (Regel für Schreiber): 
 4. **`ssh -i` jenseits der Schritte:** Die Ablehnung eines Schlüssels hinter `-i` hängt am Verfolgen der Befehle. Jenseits der Grenze sucht der Kern sie jetzt so, wie die Skripte es in jeder Länge tun (ein `ssh`-Programm, danach ein kurzes Optionswort mit `i`), damit Polsterung aus der Ablehnung keine Frage macht.
 
 **Nicht geändert:** Auf einem autonomen Host mit Sperrliste ist `undecided` ohne Antwortenden weiter keine Entscheidung (Spezifikation, "Was der prüfende Hook auf einem Host tut"). Das ist die Wahl des Nutzers für solche Hosts, keine Lücke des Richters.
+
+### R4: Wörter sind Shell-Wörter; eine gemeinsame Liste für Q5
+
+**Frage 1:** Der Befund will die Wörter "aus dem Lexer". Der Lexer des Richters (`lex`) nimmt Anführungszeichen ab und schneidet an jeder Klammer; die Regel für zusammengesetzte Pfade liest aber absichtlich auch in einfachen Anführungszeichen (`bash -c 'cat ~/$a$b/x'`), weil eine Shell sie noch einmal lesen kann. Welcher Leser also?
+
+**Entscheidung:** Ein eigener kleiner Leser nur für diese Regel (`command/built.rs`, `levels`): Er kennt `$(…)`, `$((…))`, Backticks und die Anführungszeichen *innerhalb* einer Ersetzung (damit ein `)` darin sie nicht beendet), liest die äußere Zeile aber ohne Rücksicht auf Anführungszeichen wie bisher. Jede Ebene wird nach der alten Wortregel geprüft; für eine Ersetzung steht in der Ebene darum eine Marke. Ein Durchgang mit eigenem Stapel: Verschachtelung beliebiger Tiefe kostet nicht mehr als die Länge des Textes, es gibt hier also keine neue Grenze, die überlaufen könnte (R2).
+
+**Frage 2:** Was ist `$((…))`? bash liest `$((a) )` und `$((a); (b))` als Befehle, nicht als Rechnung (ausprobiert mit bash 5.2; dash meldet einen Fehler).
+
+**Entscheidung:** Eine Rechnung ist es nur, wenn die innere Klammer mit `))` schließt. Ihr Inneres wird nicht mehr weggeworfen: Befehle darin sind eigene Ebenen, und Wörter darin zählen, wenn sie wie ein Pfad anfangen. So fragt `$((summe/$n))` nicht, `$((cat ~/.ss$x/id) | wc -c)` aber schon.
+
+**Frage 3:** Sollen `echo $HOME` und Schleifen still bleiben? Ja (Auftrag: autonome Agenten dürfen nicht an jedem `$` stehen bleiben). Die Liste `not_variables` hält das fest, auch für `mimir-hook` und, mit einem antwortenden Mimir, für die Skripte.
+
+**Bleibt, bewusst:** Eine Ersetzung am Anfang eines Pfades fragt (`"$(dirname "$0")/.."`, `$(git rev-parse --show-toplevel)/x`). Das war seit Q5 so und ist die Regel des Befunds ("eine Ersetzung und ein Pfadteil irgendwo im Wort"). Es ist die häufigste Rückfrage dieser Regel im Alltag; wenn sie stört, wäre der Ausweg eine Liste von Befehlen, deren Ausgabe als Verzeichnis gilt (`pwd`, `dirname`, `mktemp`, `git rev-parse`). Frage an den Eigentümer, nicht selbst entschieden, weil es die Regel lockert.
+
+**Die Skripte:** unverändert. Sie fragen bei jedem `$` und jedem Backtick, solange Mimir fehlt. Neu ist nur, dass `tests/guard_scripts.rs` sie an die Listen hält.

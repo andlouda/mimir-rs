@@ -42,6 +42,8 @@ use crate::bar;
 use crate::limits::Limit;
 use crate::names;
 
+mod built;
+
 /// The most bytes a command of `run_command` may have.
 pub const MAX_COMMAND: usize = 4096;
 /// The most words a rule for commands may have.
@@ -298,7 +300,7 @@ pub fn judge(command: &str, own: &[Vec<String>]) -> Judgment {
     if names_own_directory_in_steps(command) {
         found.dangers.push(Danger::Pattern(Pattern::OwnDirectory));
     }
-    if builds_a_path(command) {
+    if built::builds_a_path(command) {
         found.dangers.push(Danger::Pattern(Pattern::VariableInPath));
     }
     if lets_globs_take_dots(command) {
@@ -2133,82 +2135,6 @@ fn names_own_directory(components: &[&str]) -> bool {
                 .into_iter()
                 .any(|name| names::is_a_directory(name) || is_glob_of_own(name, names::DIRECTORY))
     })
-}
-
-/// Whether a word of a command is a path that is put together
-/// ([`Pattern::VariableInPath`]). Read from the text as it stands, also in
-/// quotes: a shell may read them once more.
-fn builds_a_path(command: &str) -> bool {
-    // A calculation is a number, whatever stands in it: `$((1/2))` is no
-    // path, and `id_$((n))` is still put together.
-    let mut plain = String::with_capacity(command.len());
-    let mut rest = command;
-    while let Some(at) = rest.find("$((") {
-        plain.push_str(&rest[..at]);
-        plain.push_str("$N");
-        rest = rest[at..].split_once("))").map_or("", |(_, behind)| behind);
-    }
-    plain.push_str(rest);
-    plain
-        .split(|character: char| {
-            character.is_whitespace() || matches!(character, ';' | '|' | '&' | '<' | '>')
-        })
-        .filter(|word| word.contains('/'))
-        .any(|word| {
-            let quote = |character| matches!(character, '"' | '\'');
-            // Behind the name of an option or a variable that gets a value.
-            let first = word.find('/').unwrap_or(word.len());
-            let start = word[..first]
-                .rfind('=')
-                .filter(|at| !word[..*at].contains('$'))
-                .map_or(0, |at| at + 1);
-            let path = word[start..].trim_start_matches(quote);
-            if path.starts_with("http://") || path.starts_with("https://") {
-                return false;
-            }
-            let below = after_variable(path)
-                .map(|rest| rest.trim_start_matches(quote))
-                .filter(|rest| rest.starts_with('/'))
-                .unwrap_or(path);
-            has_variable(below)
-        })
-}
-
-/// What stands behind the variable a text begins with (`$name`, `${…}` with
-/// everything up to its closing brace). `None` if it begins with none.
-fn after_variable(text: &str) -> Option<&str> {
-    let behind = text.strip_prefix('$')?;
-    if !behind.starts_with('{') {
-        let name = |character: char| character.is_ascii_alphanumeric() || character == '_';
-        let rest = behind.trim_start_matches(name);
-        return (rest.len() < behind.len()).then_some(rest);
-    }
-    let mut depth = 0_usize;
-    for (at, byte) in behind.bytes().enumerate() {
-        match byte {
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&behind[at + 1..]);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Whether a text holds a variable or a substitution: `$name`, `${…}`,
-/// `$(…)` or a backtick. A `$` before anything else (the end of a regular
-/// expression) is none.
-fn has_variable(text: &str) -> bool {
-    text.contains('`')
-        || text.match_indices('$').any(|(at, _)| {
-            text[at + 1..].starts_with(|next: char| {
-                next.is_ascii_alphanumeric() || matches!(next, '_' | '{' | '(')
-            })
-        })
 }
 
 /// Whether a command tells a shell that a wildcard also stands for names
