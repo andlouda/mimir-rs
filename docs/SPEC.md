@@ -96,6 +96,8 @@ Folgen für Mimir:
 
 **Welcher Software-Treiber** (Befund P7 der Prüfung vom 25. Dezember 2026). Zeichnet Mimir in Software, nennt es dem Vulkan-Loader genau eine Beschreibungsdatei von Mesas Software-Treiber (`lvp_icd.<Architektur>.json` in `/etc/vulkan/icd.d`, `/usr/local/share/vulkan/icd.d` oder `/usr/share/vulkan/icd.d`), und zwar die der Architektur des laufenden Programms. Liegen Dateien für zwei Architekturen nebeneinander (32-Bit-Mesa neben 64-Bit, etwa mit Steam), gewinnt nicht mehr die erste nach Namen. Ohne Datei der eigenen Architektur gilt eine, die keine Architektur nennt; die einer anderen Architektur nie. Die Datei steht in `VK_ICD_FILENAMES` und in `VK_DRIVER_FILES` (aktuelle Loader lesen die zweite zuerst), beide nur für Mimirs Fenster; die Programme in den Panes behalten die Werte des Nutzers.
 
+**Schriften** (Befund P8 der Prüfung vom 25. Dezember 2026). Mimir zeichnet Terminal und Bedienelemente in "DejaVu Sans Mono" und Fließtext in "DejaVu Sans" und liefert keine Schriftdatei mit. Beim Start sieht es nach, ob beide Familien installiert sind. Fehlt eine, sagt das Fenster es als Meldung, mit der Folge (Ersatzschrift, die Spalten des Terminals stehen womöglich nicht untereinander) und den Paketen, die sie bringen (Debian und Ubuntu `fonts-dejavu-core`, Fedora `dejavu-sans-mono-fonts` und `dejavu-sans-fonts`, Arch `ttf-dejavu`). Gezeichnet wird bis dahin in dem, was GPUI als Ersatz findet. Noch nicht gebaut: eine eigene Wahl einer anderen installierten Festbreitenschrift und eine Einstellung dafür.
+
 ## Umfang
 
 Aus der Go-Version kommt etwa ein Drittel der Funktionen mit; neu sind Einmal-Freigabe, Sitzungs-Browser, Kostenübersicht, Port-Weiterleitung und die Steuerschnittstelle für die KI.

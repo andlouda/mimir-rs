@@ -1049,7 +1049,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         no_window,
         core,
         mut events,
-        notices,
+        mut notices,
         #[cfg(feature = "test-mode")]
         questions,
         mut asks,
@@ -1083,6 +1083,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             fill_background: !software,
         })
     });
+    // The typefaces Mimir is drawn in: where one is not installed the
+    // window says so, with the package that has it (`docs/SPEC.md`,
+    // "Schriften"). GPUI draws in a substitute meanwhile.
+    let installed = cx.update(|cx| cx.text_system().all_font_names());
+    notices.extend(mimir_ui::fonts::notice(&installed));
     cx.spawn(async move |cx: &mut AsyncApp| {
         if quit.recv().await.is_some() {
             cx.update(|cx| cx.quit());
