@@ -263,13 +263,18 @@ async fn a_call_that_is_dropped_while_its_question_stands_is_refused_in_the_log(
     tokio::task::yield_now().await;
 
     // The question went with it, and the log says what became of the
-    // call: not confirmed, never only "allowed".
+    // call: not confirmed, never only "allowed". The gate writes that away
+    // from its own threads, and nobody is left who waits for it: so this
+    // does, in real time, for the clock of the test stands still.
     assert!(asked.answer.send(Verdict::Once).is_err());
-    assert_eq!(
-        setup.log.outcomes(),
-        [
-            AuditOutcome::Allowed,
-            AuditOutcome::Refused(RefusalCode::NotConfirmed)
-        ]
-    );
+    let expected = [
+        AuditOutcome::Allowed,
+        AuditOutcome::Refused(RefusalCode::NotConfirmed),
+    ];
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while setup.log.outcomes() != expected && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(setup.log.outcomes(), expected);
 }
