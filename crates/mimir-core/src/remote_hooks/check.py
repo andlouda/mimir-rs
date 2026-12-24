@@ -859,7 +859,7 @@ def hl():
         if select.select([r], [], [], 0.3)[0]:
             d = os.read(r, 16384)
         os.kill(k, 9)
-        os.waitpid(k, os.WNOHANG)
+        os.waitpid(k, 0)
     except OSError:
         pass
     return [x for x in d.decode("utf-8", "replace").split("\0") if pk(x) and len(x) > 1]

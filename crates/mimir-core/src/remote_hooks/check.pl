@@ -1056,7 +1056,7 @@ eval {
             vec($v, fileno($hr), 1) = 1;
             sysread($hr, $d, 16384) if select($v, undef, undef, 0.3) > 0;
             kill 9, $k;
-            waitpid($k, 1);
+            waitpid($k, 0);
             for my $y (split /\0/, $d) {
                 utf8::decode($y);
                 push @HM, $y if pk_($y) and length($y) > 1 and not grep { $_ eq $y } @HM;
