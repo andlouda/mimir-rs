@@ -1551,9 +1551,9 @@ async fn next_seen(screen_lock: &mut Option<mpsc::Receiver<Seen>>) -> Seen {
 /// How long the panes get to end when the core stops: a program that does
 /// not end at a hangup is killed after two seconds, and a tmux client gets
 /// five to hand over what was typed.
-const PANES_END: std::time::Duration = std::time::Duration::from_secs(6);
+const PANES_END: std::time::Duration = crate::deadlines::END_PANES;
 /// How long the connections to all hosts get to end after that.
-const HOSTS_END: std::time::Duration = std::time::Duration::from_secs(5);
+const HOSTS_END: std::time::Duration = crate::deadlines::END_HOSTS;
 /// How long the window gets to hear that the core failed, before the core
 /// ends what is left of it.
 const LAST_WORD: std::time::Duration = std::time::Duration::from_secs(5);

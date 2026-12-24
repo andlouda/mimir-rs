@@ -26,6 +26,12 @@ Grundlage: `target/m2/patch-review-core.md`. Je Befund ein Commit. Nichts davon 
 - **Maus am Inhalt erkannt, nicht an einem neuen Feld der Anfrage:** Das Fenster schickt Tasten und Mausmeldungen als dieselbe Anfrage. Ein neues Feld hätte jede Stelle geändert, die diese Anfrage baut, auch in Dateien anderer Themen. Die Form einer Mausmeldung (`ESC [ <` Zahlen `M`, `ESC [ M` und drei Werte) schickt keine Taste, und Eingefügtes kommt auf einem anderen Weg.
 - **Upload ohne getippten Pfad:** Die Antwort `Uploaded` sagt, dass der Pfad im Pane steht. Wo das Pane ihn nicht annahm, antwortet der Kern jetzt mit der Ablehnung für Eingabe (`busy`) und einem Text, der sagt, dass die Datei auf dem Host liegt und wo. Ein eigenes Feld in `Uploaded` wäre genauer, ändert aber `crates/mimir-core/tests/ssh.rs`; das habe ich nicht angefasst. Die Meldung im Fenster beginnt deshalb weiter mit "Hochladen fehlgeschlagen" und nennt dann den Pfad: offen für den Einbau.
 
+**C9, eine Stelle für alle Fristen**
+
+- **Frage:** 4 Sekunden für die zwei Schritte des Endes oder 1,5 Sekunden für das Protokoll? **Entschieden:** 4 Sekunden für die Schritte, das Protokoll bleibt bei 3. Ein kürzeres Warten hätte auf einer langsamen Karte mehr Aufrufe abgelehnt (das ist C20). Das Ende dauert im schlimmsten Fall 22,5 statt rund 19 Sekunden; das trifft nur zu, wenn alles hängt.
+- **Dazu:** Nach einem Eintrag, der an der Sperre eines anderen Programms aufgegeben hat, warten die nächsten 30 Sekunden lang nur 250 Millisekunden. Sonst hätten vier Einträge am Ende zwölf Sekunden gebraucht, und keine Frist hätte gepasst. Das gilt nur für die Sperre anderer Programme, nicht für das Warten der eigenen Threads aufeinander.
+- **Eine Stelle:** `crates/mimir-core/src/deadlines.rs`, mit Prüfungen beim Bauen. `audit.rs`, `core.rs` und `ending.rs` nehmen ihre Zahlen von dort.
+
 ## Siebte Prüfung, Kern (R1, R3c, R6 bis R10, R23 bis R26, R28): Entscheidungen beim Bau (24. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.

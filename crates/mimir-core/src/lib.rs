@@ -9,6 +9,7 @@ pub mod bar_sets;
 pub mod claude_hooks;
 pub mod connect_failure;
 pub mod control;
+pub mod deadlines;
 mod core;
 mod end_now;
 pub mod forge;

@@ -13,23 +13,27 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
+// The numbers stand in one place, with what has to hold among them and
+// with the patience of the log (`mimir_core::deadlines`; finding C9 of the
+// review of 24 December 2026).
+
 /// How long the clients of AI access get to hear that Mimir ends.
-pub const CLIENTS_DEADLINE: Duration = Duration::from_secs(2);
+pub const CLIENTS_DEADLINE: Duration = mimir_core::deadlines::END_CLIENTS;
 /// The same for the test interface.
-pub const TEST_DEADLINE: Duration = Duration::from_secs(1);
+pub const TEST_DEADLINE: Duration = mimir_core::deadlines::END_TEST;
 /// How long the core gets after that: it ends within its own deadlines
 /// (about eleven seconds at most).
-pub const CORE_DEADLINE: Duration = Duration::from_secs(12);
+pub const CORE_DEADLINE: Duration = mimir_core::deadlines::END_CORE;
 /// How long the last changes about the access of clients get to be written,
 /// before anything else ends.
-pub const CHANGES_DEADLINE: Duration = Duration::from_secs(2);
+pub const CHANGES_DEADLINE: Duration = mimir_core::deadlines::END_CHANGES;
 /// The file a run leaves beside the geometry if it did not come to its end
 /// in time: the next start says so ([`was_missed`]).
 pub const MISSED_FILE: &str = "end-missed";
 /// How long writing that note may take: the disk may be what was slow.
-const NOTE_DEADLINE: Duration = Duration::from_millis(500);
+const NOTE_DEADLINE: Duration = mimir_core::deadlines::END_NOTE;
 /// How long threads that read or write a file get after that.
-pub const THREADS_DEADLINE: Duration = Duration::from_secs(1);
+pub const THREADS_DEADLINE: Duration = mimir_core::deadlines::END_THREADS;
 
 /// How long after the first a repeat of the same signal counts as asked
 /// twice. What ends a session sends its signals within milliseconds of each

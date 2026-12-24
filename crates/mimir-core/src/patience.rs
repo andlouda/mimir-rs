@@ -25,6 +25,11 @@ impl Deadline {
         Self(Instant::now() + wait)
     }
 
+    /// This deadline, or `wait` from now if that is sooner.
+    pub(crate) fn at_most(self, wait: Duration) -> Self {
+        Self(self.0.min(Instant::now() + wait))
+    }
+
     /// Tries until something comes, at least once; `None` when the time is
     /// over.
     fn keep_trying<T>(self, mut attempt: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {

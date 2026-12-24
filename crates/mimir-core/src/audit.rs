@@ -126,8 +126,9 @@ use crate::patience::Deadline;
 /// the write of one line; one that was stopped with it in its hands holds it
 /// for good, and nothing here stands still with it (finding R6 of the
 /// seventh review). An entry that gives up is not written, and its caller
-/// does what it does for a log that cannot be written.
-pub const RECORD_PATIENCE: Duration = Duration::from_secs(3);
+/// does what it does for a log that cannot be written. The number stands
+/// with every other deadline it has to fit ([`crate::deadlines`]).
+pub const RECORD_PATIENCE: Duration = crate::deadlines::LOG_ENTRY;
 
 /// The roles a client can have, as they stand in `AuditEntry::role`.
 pub const ROLES: [&str; 4] = ["mcp", "built_in", "voice", "test"];
@@ -857,6 +858,14 @@ struct State {
     /// written, open for appending. Whether it still has the name is looked
     /// up before every entry.
     current: Option<File>,
+    /// When an entry last gave up because another program kept the lock on
+    /// the directory for its whole patience. The entries right behind it
+    /// try the lock and wait only a moment
+    /// ([`crate::deadlines::LOG_ENTRY_BEHIND`]): ten of them in a row do
+    /// not stand still for thirty seconds, and the end of the program does
+    /// not miss its deadline over them (finding C9 of the review of 24
+    /// December 2026).
+    gave_up: Option<std::time::Instant>,
 }
 
 impl AuditLog {
@@ -940,6 +949,7 @@ impl AuditLog {
                 old_files: limits.old_files.min(MAX_OLD_FILES),
             },
             state: Mutex::new(State {
+                gave_up: None,
                 handle,
                 current: None,
             }),
@@ -1067,8 +1077,26 @@ impl AuditLog {
             source,
         };
         let file = {
-            let _alone =
-                Held::alone(&state.handle, deadline).map_err(|source| self.at_directory(source))?;
+            let behind = state
+                .gave_up
+                .is_some_and(|at| at.elapsed() < crate::deadlines::LOG_HELD_MEMORY);
+            let patience = if behind {
+                deadline.at_most(crate::deadlines::LOG_ENTRY_BEHIND)
+            } else {
+                deadline
+            };
+            let _alone = match Held::alone(&state.handle, patience) {
+                Ok(alone) => {
+                    state.gave_up = None;
+                    alone
+                }
+                Err(source) => {
+                    if source.kind() == io::ErrorKind::TimedOut && !behind {
+                        state.gave_up = Some(std::time::Instant::now());
+                    }
+                    return Err(self.at_directory(source));
+                }
+            };
             // The file that is open is used only while it has the name of
             // the log. Another window may have moved it away since.
             let kept = match state.current.take() {
