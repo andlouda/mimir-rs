@@ -1099,6 +1099,7 @@ impl Workspace {
                     label: t!("question.resume_line").into_owned(),
                     text: visible_text(&line),
                 },
+                LineKnown::Shown => Part::Words(t!("question.resume_line_shown").into_owned()),
                 LineKnown::Asked => Part::Words(t!("question.resume_line_asked").into_owned()),
                 LineKnown::Unknown => Part::Words(t!("question.resume_line_unknown").into_owned()),
             });
@@ -1154,6 +1155,15 @@ impl Workspace {
                 }
         });
         if !counts {
+            return;
+        }
+        // No yes to a resume whose line the user could not read.
+        let unread = verdict != Verdict::Refuse
+            && self
+                .questions
+                .front()
+                .is_some_and(|first| self.resume_line_unread(&first.question.tool));
+        if unread {
             return;
         }
         self.question_words = None;
@@ -1253,7 +1263,9 @@ impl Workspace {
             }
         };
         let no_color = pale_until(first.takes_answers(now));
-        let yes_color = pale_until(first.takes_yes(now));
+        let yes_color = pale_until(
+            first.takes_yes(now) && !self.resume_line_unread(&first.question.tool),
+        );
         let answer = |name: &'static str, label: String, color: u32| {
             div()
                 .id(name)
@@ -1950,7 +1962,7 @@ impl Workspace {
                 // opens none, and that pane keeps the name it has.
                 let (opened, answered) = oneshot::channel();
                 let opened = self.naming_new_pane(name, opened, window, cx);
-                let wanted = super::past_sessions::Wanted { project, session };
+                let wanted = super::past_sessions::Wanted::named(project, session);
                 self.resume_for_client(profile, wanted, (opened, answered), reply, window, cx);
             }
             Tool::ListForwards {} => self.forwards_for_client(reply, window, cx),

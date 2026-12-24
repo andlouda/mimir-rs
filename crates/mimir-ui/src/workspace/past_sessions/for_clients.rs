@@ -18,6 +18,9 @@ use crate::split::Edge;
 /// What a client is told for a session that is not there, is not one it
 /// may know of, or is on no machine the window knows.
 const NO_SUCH_SESSION: &str = "There is no such session.";
+/// What a client is told where a pane would have to be opened for a
+/// session whose line the user was not shown in the question.
+const NO_LINE_SHOWN: &str = "The line that would run was not shown to the user: nothing was started.";
 
 /// The most lines kept for questions that stand: the oldest goes first.
 const MAX_QUESTION_LINES: usize = 8;
@@ -47,8 +50,13 @@ impl QuestionLine {
 pub(crate) enum LineKnown {
     /// The core is still asked.
     Asked,
-    /// The line, exactly as the core will type and send it.
+    /// The line as the core told it to the user's window. The core is
+    /// handed it back with the request and sends its own only if it is
+    /// exactly this one.
     Line(String),
+    /// The core gave no line, and a pane shows the session: it gets the
+    /// keyboard, and nothing runs while it does.
+    Shown,
     /// The core named none: it reads the directory only when the session
     /// is resumed, or does not list the session for the user.
     Unknown,
@@ -128,15 +136,24 @@ impl Workspace {
         // As the user: only this answer carries the line.
         let listed = self.client.send(Request::AgentSessions { profile: machine });
         cx.spawn(async move |this, cx| {
-            let line = match listed.await {
+            let listed = match listed.await {
                 Response::AgentSessions { sessions, .. } => sessions
                     .into_iter()
-                    .find(|listed| listed.project == named[1] && listed.session == named[2])
-                    .and_then(|listed| listed.resume_line)
-                    .map(|line| line.into_string()),
+                    .find(|listed| listed.project == named[1] && listed.session == named[2]),
                 _ => None,
             };
-            let found = line.is_some();
+            // The line wherever the core gave one, also for a session a
+            // pane shows: the gate asks for it then too, and that pane may
+            // be gone by the time the call is carried out.
+            let known = match listed {
+                Some(listed) => match (listed.resume_line, listed.pane) {
+                    (Some(line), _) => LineKnown::Line(line.into_string()),
+                    (None, Some(_)) => LineKnown::Shown,
+                    (None, None) => LineKnown::Unknown,
+                },
+                None => LineKnown::Unknown,
+            };
+            let found = matches!(known, LineKnown::Line(_));
             let kept = this.update(cx, |this, cx| {
                 let kept = this
                     .past
@@ -146,7 +163,7 @@ impl Workspace {
                 let Some(kept) = kept else {
                     return false;
                 };
-                kept.line = Some(line.map_or(LineKnown::Unknown, LineKnown::Line));
+                kept.line = Some(known);
                 cx.notify();
                 true
             });
@@ -175,6 +192,26 @@ impl Workspace {
             .map_or(LineKnown::Unknown, |kept| {
                 kept.line.clone().unwrap_or(LineKnown::Asked)
             })
+    }
+
+    /// Whether a question cannot be answered with a yes: it is about a
+    /// client's resume, and the line that would run does not stand in it
+    /// (the core is still asked, or named none). Nobody says yes to a line
+    /// they could not read (finding R3-M1 of the review of 25 December
+    /// 2026).
+    pub(crate) fn resume_line_unread(&self, tool: &mimir_proto::control::Tool) -> bool {
+        match tool {
+            mimir_proto::control::Tool::ResumeAgentSession {
+                profile,
+                project,
+                session,
+                ..
+            } => matches!(
+                self.resume_line_for_question(profile, project, session),
+                LineKnown::Asked | LineKnown::Unknown
+            ),
+            _ => false,
+        }
     }
 
     /// The machine a tool names: `None` for this machine, the id of a
@@ -221,6 +258,8 @@ impl Workspace {
                     sessions,
                     more,
                     marks_unknown,
+                    // Why is the window's to know, not a client's.
+                    marks_why: _,
                 } => Ok(Carried::AgentSessions {
                     connected,
                     readable,
@@ -268,6 +307,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (opened, answered) = pane;
+        // The line that stood in the question the user answered, and no
+        // other: without one no pane is opened for this call.
+        let shown = match self.resume_line_for_question(&profile, &wanted.project, &wanted.session)
+        {
+            LineKnown::Line(line) => Some(line),
+            _ => None,
+        };
+        let wanted = Wanted {
+            line: shown,
+            ..wanted
+        };
         let profile = match self.machine_for_client(profile) {
             Ok(profile) => profile,
             Err(refused) => {
@@ -302,6 +352,11 @@ impl Workspace {
                     Some(pane) => {
                         this.show_pane_of_session(pane, window, cx);
                         Ok(Some(pane))
+                    }
+                    // Nothing shows it (any more), and the user read no
+                    // line for this call: nothing is opened.
+                    None if wanted.line.is_none() => {
+                        Err(refusal(RefusalCode::Invalid, NO_LINE_SHOWN))
                     }
                     None => {
                         match profile {

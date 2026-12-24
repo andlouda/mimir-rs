@@ -44,6 +44,7 @@ fn core_lists(setup: &mut Setup, id: &str) {
         sessions: vec![past(id)],
         more: 0,
         marks_unknown: false,
+        marks_why: None,
     });
 }
 
@@ -59,6 +60,9 @@ fn typing_of(pane: u64, id: &str) -> Request {
         pane: PaneId(pane),
         project: PROJECT.to_owned(),
         session: id.to_owned(),
+        // The line the row showed, as the core gave it: the core holds its
+        // own against it.
+        expected: Some(Said::new(format!("cd '/home/u/proj' && claude --resume {id}"))),
     }
 }
 
@@ -361,8 +365,10 @@ fn the_wish_goes_with_the_users_yes_to_the_pane_that_answer_opens(cx: &mut TestA
     let mut setup = resumed_in_a_pane_that_will_ask(cx);
     asks_about_its_way(&mut setup, 4);
     // While the question stands the core is not asked: no shell comes in
-    // this pane, however long the user takes.
-    pass(&mut setup, Duration::from_secs(900));
+    // this pane. (A minute, not a quarter of an hour: since finding R3-M6
+    // a wish that waits at a question has the two minutes of every wish;
+    // `tests/workspace_resume_bound.rs` holds what happens after them.)
+    pass(&mut setup, Duration::from_secs(60));
     assert!(typings(&mut setup).is_empty());
     assert_eq!(notice_of(&mut setup), None);
 

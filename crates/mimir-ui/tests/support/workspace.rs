@@ -73,6 +73,13 @@ struct FakeCore {
     /// What the core answers when it is asked to lift the mark of a session
     /// that ran isolated; without a word it has lifted it.
     lift_answer: RefCell<Option<Response>>,
+    /// What the core says of the panes that run or ran isolated; without a
+    /// word there is none.
+    isolated_records: RefCell<Option<Response>>,
+    /// The line the session file names "by now": a request to type that
+    /// was shown another one (or none) is refused for good, as the core
+    /// refuses a line that differs. Without a word every line is taken.
+    resume_expects: RefCell<Option<String>>,
     /// Whether the answer to a pane on a host waits until the test gives
     /// it ([`Self::open_held_host_pane`]): a login that is under way.
     host_panes_held: Cell<bool>,
@@ -830,13 +837,31 @@ impl CoreClient for FakeCore {
                         sessions: Vec::new(),
                         more: 0,
                         marks_unknown: false,
+                        marks_why: None,
                     })
+            }
+            Request::TypeResume { expected, .. }
+                if self.resume_expects.borrow().as_ref().is_some_and(|now| {
+                    expected.as_ref().map(mimir_proto::Said::as_str) != Some(now.as_str())
+                }) =>
+            {
+                Response::Error {
+                    code: ErrorCode::Invalid,
+                    message: "the session names another directory than the line that was shown"
+                        .to_owned(),
+                }
             }
             Request::TypeResume { .. } => self
                 .resume_answers
                 .borrow_mut()
                 .pop_front()
                 .unwrap_or(Response::Done),
+            Request::IsolatedPaneRecords {} => self.isolated_records.borrow().clone().unwrap_or(
+                Response::IsolatedPaneRecords {
+                    records: Vec::new(),
+                    more: false,
+                },
+            ),
             Request::LiftIsolatedMark { .. } => {
                 self.lift_answer.borrow().clone().unwrap_or(Response::Done)
             }

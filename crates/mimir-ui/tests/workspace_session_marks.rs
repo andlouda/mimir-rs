@@ -39,6 +39,7 @@ fn core_lists(setup: &mut Setup, sessions: Vec<PastSession>, marks_unknown: bool
         sessions,
         more: 0,
         marks_unknown,
+        marks_why: None,
     });
 }
 

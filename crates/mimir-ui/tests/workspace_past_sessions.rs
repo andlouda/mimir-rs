@@ -50,6 +50,7 @@ fn core_lists(setup: &mut Setup, sessions: Vec<PastSession>) {
         sessions,
         more: 0,
         marks_unknown: false,
+        marks_why: None,
     });
 }
 
@@ -83,6 +84,9 @@ fn typing_of(pane: u64, id: &str) -> Request {
         pane: PaneId(pane),
         project: PROJECT.to_owned(),
         session: id.to_owned(),
+        // The line the row showed, as the core gave it: the core holds its
+        // own against it.
+        expected: Some(Said::new(format!("cd '/home/u/proj' && claude --resume {id}"))),
     }
 }
 
@@ -554,6 +558,20 @@ fn the_list_for_a_client_is_asked_as_a_clients_and_names_no_word_of_a_session(
     assert!(asked(&mut setup).is_empty());
 }
 
+/// What the gate asks before the question about a client's resume: whether
+/// the window can show the line. The window keeps the line for the call.
+fn the_gate_asks_for_the_line(setup: &mut Setup, id: &str) -> bool {
+    let (answer, mut shown) = tokio::sync::oneshot::channel();
+    let session = [THIS_MACHINE.to_owned(), PROJECT.to_owned(), id.to_owned()];
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::ResumeLine { session, answer }, window, cx)
+        });
+    setup.cx.run_until_parked();
+    shown.try_recv().expect("the window answered")
+}
+
 fn resume_tool(id: &str) -> Tool {
     Tool::ResumeAgentSession {
         profile: THIS_MACHINE.to_owned(),
@@ -572,6 +590,9 @@ fn a_client_resumes_a_listed_session_in_a_new_pane_and_hears_that_it_was_typed(
 ) {
     let mut setup = open_two(cx);
     core_lists(&mut setup, vec![past(NEWEST, None)]);
+    // As the gate does before the question (finding R3-M1: without a line
+    // that was shown no pane opens; see `tests/workspace_resume_bound.rs`).
+    assert!(the_gate_asks_for_the_line(&mut setup, NEWEST));
     setup.core.take();
 
     assert_eq!(
@@ -674,6 +695,7 @@ fn a_client_hears_that_nothing_was_typed_when_the_shell_never_waited(cx: &mut Te
     short_patience(&mut setup);
     core_lists(&mut setup, vec![past(NEWEST, None)]);
     core_answers_typing(&mut setup, vec![not_yet(); 50]);
+    assert!(the_gate_asks_for_the_line(&mut setup, NEWEST));
     setup.core.take();
 
     let (reply, mut answer) = tokio::sync::oneshot::channel();
