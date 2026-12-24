@@ -2889,3 +2889,16 @@ Offen, je eine Zeile:
 - `RLIMIT_NOFILE`: nirgends beachtet; wie viele Deskriptoren ein Pane braucht, hat niemand gezählt.
 
 Nicht beauftragt und nicht angefasst: P1 (x86-64 nie gebaut), P3 (4 GB je Testprogramm), P5 (Eingabemethoden), P9, P10.
+
+### Nach der Prüfung des Zweigs (`target/m2/patch-review-no-test-mode.md`, NT-M1 bis NT-M6 und die kleinen Befunde)
+
+Ein Commit je Befund, wieder ohne `cargo` und ohne `rustfmt`. Was sich gegenüber den Abschnitten oben geändert hat, steht dort an Ort und Stelle (T5 Punkt 4 und 8, P2 Punkt 3, P4 ganz neu, Testmodus Punkt 4 und die Liste der Aufrufe). Offen geblieben, je eine Zeile:
+
+- NT-M3: Der Zweig `no_window` (GPUI meldet beim Öffnen einen Fehler) hat keinen Test; eine Anzeige auf einem anderen Rechner und `WAYLAND_SOCKET` werden nicht gefragt (NT-L10 damit entschieden: nicht fragen, nicht ablehnen).
+- NT-M4: Die Benachrichtigung auf dem Desktop bei einer Ablehnung braucht einen Benachrichtigungsdienst; ohne ihn bleibt es bei der Ausgabe. Ein eigenes kleines Fenster ist nicht gebaut. Die stehende Meldung (`Workspace::set_standing_notice`) hat keinen Test im Fenster.
+- NT-M5: Mit dem Feature `system-keyring` gibt der Schlüsselbund in einem Lauf mit geschlossenem Tresor weiter Geheimnisse heraus (ab Werk aus). Ob ein bestehender Test der Seite Tresor ein Formular bei ungeschütztem Speicher ohne Wahl erwartet, zeigt erst der Lauf.
+- NT-M6: `ci/build-preview.sh` ist nicht gelaufen; `mimir-dev` und `STAND.txt` in `target/preview` pflegt weiter, wer baut.
+- NT-L2: Die mildere Regel für `LD_LIBRARY_PATH` und für sitzungsweite `LD_PRELOAD` (gtk3-nocsd, jemalloc) ist eine Frage an den Eigentümer; heute gilt: Tresor zu.
+- NT-L8: Die Rolle `test` nimmt jedes Programm mit Feature an, auch ohne `--test-socket` (so entschieden, sie gibt keine Rechte).
+- NT-L11: Die Meldung zu fehlenden Schriften teilt sich die eine Zeile der Startmeldungen mit den übrigen; die beiden Sicherheitsmeldungen stehen seit NT-M4 für sich.
+- NT-L12: Drei Fassungen von Kern und Oberfläche in `target/debug` (ohne Feature, `test-mode`, `system-keyring`), dazu `target/test-mode` und `target/preview`: nach der ersten vollen Prüfung die Grenze von `ci/tidy-target.sh` ansehen.
