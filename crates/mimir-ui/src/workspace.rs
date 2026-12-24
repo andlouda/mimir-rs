@@ -74,6 +74,7 @@ mod access;
 mod agent;
 mod arrange;
 mod branch;
+mod closed;
 mod connection_test;
 mod held_input;
 mod host_clipboard;
@@ -955,6 +956,10 @@ pub struct Workspace {
     /// Panes whose isolation the user lifted, and not something the window
     /// learned about them.
     lifted_by_user: HashSet<PaneId>,
+    /// The panes whose title is not told to a client: it is of a time that
+    /// is closed to clients (`closed`). With each how many more places the
+    /// core will say it closes; at none, the next title is told again.
+    titles_held: HashMap<PaneId, u8>,
     /// The panes whose request the core has answered: the window knows
     /// what they are.
     answered: HashSet<PaneId>,
@@ -1234,6 +1239,7 @@ impl Workspace {
             unclaimed: HashSet::new(),
             was_isolated: HashSet::new(),
             lifted_by_user: HashSet::new(),
+            titles_held: HashMap::new(),
             answered: HashSet::new(),
             uploads: HashMap::new(),
             questions: VecDeque::new(),
@@ -2401,6 +2407,8 @@ impl Workspace {
                 if let Some(held) = self.panes.get(&pane) {
                     held.view.update(cx, |view, _| view.close_to_clients());
                 }
+                // Nor the title it has from that time.
+                self.hold_title(pane);
             }
             // An isolated pane's entry in the inbox shows no more than
             // that its agent waits.
@@ -2747,6 +2755,7 @@ impl Workspace {
                 }
             }
             Event::Title { pane, title } => {
+                self.title_was_set(pane);
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.title = title;
                     self.update_sidebar(cx);
@@ -2971,6 +2980,9 @@ impl Workspace {
                 self.was_isolated.insert(pane);
                 self.set_isolated(pane, true, cx);
             }
+            // The core closed what the pane holds at this place of its
+            // stream: the window's copy follows, and the title of before.
+            Event::PaneClosedToClients { pane } => self.closed_to_clients(pane, cx),
             // `ssh-keygen` for a key on the hardware key has ended.
             Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, window, cx),
             // The vault was locked (`docs/SPEC.md`, "Selbstsperre des
@@ -3416,6 +3428,7 @@ impl Workspace {
         self.unclaimed.remove(&id);
         self.was_isolated.remove(&id);
         self.lifted_by_user.remove(&id);
+        self.titles_held.remove(&id);
         self.answered.remove(&id);
         self.asking_to_close.remove(&id);
         let detached = self.detaching.remove(&id);

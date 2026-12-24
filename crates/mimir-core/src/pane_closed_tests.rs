@@ -1,0 +1,152 @@
+//! What a pane closes to clients when its isolation is lifted, and what a
+//! pane says that begins closed (`docs/SPEC.md`, "Isolation: was über ein
+//! Terminal hinaus gilt", findings I1 and I8 of the audit of the
+//! isolation). Nothing here waits for a time: the output is handed to the
+//! pane directly, in the order it would arrive.
+
+use super::*;
+use crate::pty::PtyCommand;
+
+const SIZE: PtySize = PtySize {
+    columns: 80,
+    rows: 24,
+};
+
+fn terminal() -> Terminal {
+    let options = mimir_term::TerminalOptions {
+        scrollback: 100,
+        clipboard_write: false,
+    };
+    Terminal::with_options(80, 24, options)
+}
+
+/// A pane without its task, with a program that says nothing by itself.
+fn pane() -> Pane {
+    let program = PtyCommand::new("/bin/sh").arg("-c").arg("exec cat");
+    let (pty, _events) = Pty::spawn(program, SIZE).unwrap();
+    Pane {
+        id: PaneId(1),
+        terminal: terminal(),
+        in_session: Arc::new(AtomicBool::new(false)),
+        backend: Some(Backend::Pty(pty)),
+        outbox: VecDeque::new(),
+        exit_reported: false,
+        clipboard_write: false,
+        to_close: Arc::new(AtomicBool::new(false)),
+        close_tail: 0,
+        closes_if_resumed: false,
+        input: InputLatch::default(),
+        answers: Vec::new(),
+        answers_since: None,
+    }
+}
+
+/// What a client reads of everything the pane holds.
+fn read_by_a_client(pane: &Pane) -> String {
+    reading::read(&pane.terminal, ReadScope::All, None, None).text
+}
+
+/// The events of the pane so far, each as one letter: `o` for output, `c`
+/// for "closed to clients", `-` for any other.
+fn events(pane: &Pane) -> String {
+    pane.outbox
+        .iter()
+        .map(|event| match event {
+            Event::Output { .. } => 'o',
+            Event::PaneClosedToClients { .. } => 'c',
+            _ => '-',
+        })
+        .collect()
+}
+
+/// Finding I8: output the program wrote before the user lifted the
+/// isolation, and Mimir had not read yet, landed behind the mark and was
+/// open. Fails if the pane closes without taking what waits first (take
+/// `take_what_waits` out of this test and of `Pane::run`), if the pieces
+/// that arrive right after are not closed as well (`close_tail` left at 0
+/// in `Pane::handle`), or if the window is not told each of these places.
+#[tokio::test]
+async fn output_on_its_way_when_an_isolation_is_lifted_is_closed_with_the_rest() {
+    let mut pane = pane();
+    let (program, mut waiting) = mpsc::channel(8);
+    pane.output(b"shown while isolated\r\n".to_vec(), &mut waiting);
+    // In the queue of the pane when the lifting comes.
+    program
+        .try_send(PtyEvent::Output(b"waiting in the queue\r\n".to_vec()))
+        .unwrap();
+
+    // The lifting, as `Pane::run` takes it.
+    pane.to_close.store(true, Ordering::SeqCst);
+    pane.take_what_waits(&mut waiting);
+    let (reply, _) = oneshot::channel();
+    pane.handle(Command::CloseToClients { reply });
+    assert_eq!(read_by_a_client(&pane).trim(), "");
+
+    // Still in the pipe then: the next two pieces that arrive.
+    pane.output(b"in the pipe, one\r\n".to_vec(), &mut waiting);
+    pane.output(b"in the pipe, two\r\n".to_vec(), &mut waiting);
+    assert_eq!(read_by_a_client(&pane).trim(), "");
+    // And what comes after that is new.
+    pane.output(b"written after the lifting\r\n".to_vec(), &mut waiting);
+
+    assert_eq!(read_by_a_client(&pane).trim(), "written after the lifting");
+    // The window closes its copy at the same three places of the stream.
+    assert_eq!(events(&pane), "oocococo");
+}
+
+/// Finding I1: a pane whose terminal begins closed (it enters a session in
+/// which a pane ran isolated) tells the window right behind its own first
+/// word, before any output. Fails if `start` does not look at the
+/// terminal it is given.
+#[tokio::test]
+async fn a_pane_that_begins_closed_says_so_before_any_output() {
+    let program = PtyCommand::new("/bin/sh").arg("-c").arg("exec cat");
+    let (pty, pty_events) = Pty::spawn(program, SIZE).unwrap();
+    let mut closed = terminal();
+    closed.close_to_clients();
+    let (events, mut told) = mpsc::channel(1);
+    let pane = PaneId(9);
+    let _handle = start(
+        pane,
+        closed,
+        Backend::Pty(pty),
+        pty_events,
+        events,
+        false,
+        Begins::default(),
+    );
+
+    assert!(matches!(
+        told.recv().await,
+        Some(Event::PaneOpened { pane: opened, .. }) if opened == pane
+    ));
+    assert_eq!(told.recv().await, Some(Event::PaneClosedToClients { pane }));
+}
+
+/// A terminal that begins closed keeps the picture tmux rebuilds in it
+/// from clients, and gives them what the program writes afterwards: the
+/// way a pane comes back into a session in which a pane ran isolated.
+/// Fails if a terminal closed before it held anything forgets that at the
+/// end of the picture (`Terminal::close_to_clients` on an empty terminal
+/// leaving `closed` unset).
+#[tokio::test]
+async fn a_terminal_that_begins_closed_closes_the_picture_tmux_hands_back() {
+    let mut pane = pane();
+    pane.terminal.close_to_clients();
+    let (_program, mut waiting) = mpsc::channel(8);
+    let mut picture = mimir_term::PICTURE_BEGINS.to_vec();
+    picture.extend_from_slice(b"typed while isolated\r\nand its answer\r\n$ ");
+    picture.extend_from_slice(mimir_term::PICTURE_ENDS);
+
+    pane.output(picture, &mut waiting);
+    assert_eq!(read_by_a_client(&pane).trim(), "");
+
+    pane.output(b"ls\r\nnew output\r\n".to_vec(), &mut waiting);
+    let read = read_by_a_client(&pane);
+    assert!(
+        !read.contains("typed while isolated"),
+        "the picture is open"
+    );
+    assert!(!read.contains("and its answer"), "the picture is open");
+    assert!(read.contains("new output"));
+}

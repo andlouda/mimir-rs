@@ -2889,6 +2889,16 @@ pub enum Event {
     PaneWasIsolated {
         pane: PaneId,
     },
+    /// Everything the terminal of this pane holds at this place of its
+    /// stream is closed to clients (`docs/SPEC.md`, "Isolation: was über
+    /// ein Terminal hinaus gilt"): its isolation was lifted, output that
+    /// was on its way then arrived, or it entered a session in which a
+    /// pane ran isolated. The window closes its own copy of the terminal
+    /// at the same place and holds the title of before back. It only ever
+    /// closes more; nothing opens by it.
+    PaneClosedToClients {
+        pane: PaneId,
+    },
     /// The vault was locked: on request, after the time without use,
     /// because the machine was suspended, or because the screen was
     /// locked. Its key, the copies logins held

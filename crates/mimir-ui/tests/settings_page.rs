@@ -923,6 +923,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::Installation,
         PlaceKind::RunLock,
         PlaceKind::LastWays,
+        PlaceKind::IsolatedPanes,
     ];
     // Every kind there is: a new one has to say what is kept there too.
     assert_eq!(kinds.as_slice(), PlaceKind::ALL.as_slice());
@@ -945,6 +946,10 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
     // What is remembered about a session is its name, never what it showed.
     let sessions = mimir_ui::text(place_key(PlaceKind::HostSessions), "en");
     assert!(sessions.contains("Nothing a session showed"), "{sessions}");
+    // Which pane ran isolated is written down, and nothing out of it
+    // (`docs/SPEC.md`, "Isolation: was über ein Terminal hinaus gilt").
+    let isolated = mimir_ui::text(place_key(PlaceKind::IsolatedPanes), "en");
+    assert!(isolated.contains("Nothing out of the pane"), "{isolated}");
     // The pane numbers are a number of this device and nothing else.
     let numbers = mimir_ui::text(place_key(PlaceKind::PaneNumbers), "en");
     assert!(numbers.contains("never given twice"), "{numbers}");

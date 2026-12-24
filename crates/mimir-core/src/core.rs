@@ -438,11 +438,18 @@ enum Envelope {
         anew: bool,
         /// Whether the directory that was asked for is not there.
         at_home: bool,
+        /// Whether the session is there, for the marks of the sessions
+        /// panes ran isolated in (`closed`); `None` where tmux did not
+        /// say.
+        there: Option<bool>,
         columns: u16,
         rows: u16,
         isolated: bool,
         reply: oneshot::Sender<Response>,
     },
+    /// tmux has said whether a session of this machine is there that a
+    /// pane is to be opened in and that the marks concern (`closed`).
+    OpenMarked(Box<closed::MarkedOpen>),
     /// A round over the agents of all panes is done, and this is what it
     /// found; `None` if it did not come to an end. The core answers who
     /// waits for it and keeps what is to be remembered.
@@ -918,6 +925,11 @@ impl Core {
             pane_hosts: HashMap::new(),
             profiles: Profiles::open(options.data.as_deref()).sealed_by(seals.clone()),
             host_sessions: HostSessions::open(options.data.as_deref()),
+            closed_sessions: crate::closed_sessions::ClosedSessions::open(
+                options.data.as_deref(),
+                vault.clone(),
+                vault_seen.clone(),
+            ),
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
             vault,
@@ -925,6 +937,7 @@ impl Core {
             vault_seen,
             vault_markers,
             begins_isolated: false,
+            begins_closed: false,
             sources,
             askpass,
             ssh_key_runtime,
@@ -1397,6 +1410,9 @@ struct State {
     profiles: Profiles,
     /// The sessions on hosts that the next run opens again.
     host_sessions: HostSessions,
+    /// The sessions panes ran isolated in, and the panes that are isolated
+    /// now (`crate::closed_sessions`).
+    closed_sessions: crate::closed_sessions::ClosedSessions,
     ssh_directory: Option<PathBuf>,
     /// Where the profiles of the Go version would be.
     go_profiles: Option<PathBuf>,
@@ -1416,6 +1432,11 @@ struct State {
     /// (`pane::start`). Set around the one call that opens it and nowhere
     /// else.
     begins_isolated: bool,
+    /// The pane that is opened right now enters a session a pane ran
+    /// isolated in: everything up to that moment is closed to clients
+    /// ([`State::adopt`]). Set around the one call that opens it, like
+    /// `begins_isolated`.
+    begins_closed: bool,
     /// The sources of secrets of this run: the vault and, if the run
     /// reaches it, the system's keyring. A profile names its own.
     sources: Sources,
@@ -1764,13 +1785,18 @@ async fn serve(
                 directory,
                 anew,
                 at_home,
+                there,
                 columns,
                 rows,
                 isolated,
                 reply,
             }) => {
+                // A session that is there is entered: its pane begins as
+                // the marks of the session say.
+                state.enters_here(&session, there);
                 let opened =
                     state.open_pane(None, directory, Some(session), columns, rows, isolated);
+                state.not_entering();
                 let response = match opened {
                     Response::PaneOpened { pane } => Response::PaneReopened {
                         pane,
@@ -1781,6 +1807,7 @@ async fn serve(
                 };
                 let _ = reply.send(response);
             }
+            Some(Envelope::OpenMarked(marked)) => state.opened_marked(*marked),
             Some(Envelope::AgentsFound(found)) => state.agents_found(found),
             Some(Envelope::HookCandidates { mark, reply }) => {
                 let _ = reply.send(state.hook_candidates(&mark));
@@ -1905,6 +1932,14 @@ impl State {
                 columns,
                 rows,
             } => {
+                // A session a pane ran isolated in, or one nobody can say
+                // that of: tmux is asked first whether it is there.
+                if self.marks_concern(session.as_deref()) {
+                    if let Some(session) = session {
+                        self.open_marked(command, directory, session, (columns, rows), reply);
+                    }
+                    return;
+                }
                 let opened = self.open_pane(command, directory, session, columns, rows, false);
                 let _ = reply.send(opened);
                 return;
@@ -3638,6 +3673,7 @@ impl State {
     fn forget_pane(&mut self, pane: PaneId) -> Option<PaneHandle> {
         self.sessions.remove(&pane);
         self.remote_sessions.remove(&pane);
+        self.closed_sessions.gone(pane.0);
         self.way_questions.remove(&pane);
         self.pane_marks.remove(&pane);
         self.local_marks.remove(&pane);
@@ -3941,10 +3977,23 @@ impl State {
         }
         let host = Arc::clone(&self.host);
         let back = self.back.clone();
+        let marked = self
+            .marks_concern(Some(session.as_str()))
+            .then(|| self.closed_sessions.clone());
         tokio::spawn(async move {
             // tmux says "none" also when it does not answer: a session that
             // is there after all is shown as it is, and is not new.
             let anew = !host.sessions().await.contains(&session);
+            // For the marks "it did not answer" is not "none": then the
+            // session counts as there, and its pane begins closed.
+            let there = match marked {
+                Some(sessions) => {
+                    let there = closed::is_there(&*host, &session).await;
+                    let _ = tokio::task::spawn_blocking(move || sessions.refresh()).await;
+                    there
+                }
+                None => Some(!anew),
+            };
             let (directory, at_home) = match directory {
                 Some(directory) => match host.is_directory(&directory).await {
                     Some(false) => (None, true),
@@ -3963,6 +4012,7 @@ impl State {
                         directory,
                         anew,
                         at_home,
+                        there,
                         columns,
                         rows,
                         isolated,
@@ -4342,19 +4392,39 @@ impl State {
                         handle.close_to_clients();
                     }
                 }
+                // Which pane runs isolated is written down, for the
+                // session it is held in (`crate::closed_sessions`): from
+                // this moment on in memory, and on the disk before the
+                // window hears "done".
+                let noted = self.note_isolation(pane, isolated);
+                let not_written = || {
+                    error(
+                        ErrorCode::Unavailable,
+                        "the entry of the isolated pane could not be written",
+                    )
+                };
                 let Some(store) = store else {
-                    let _ = reply.send(Response::Done);
+                    answer_later(reply, move || {
+                        if noted.write() {
+                            Response::Done
+                        } else {
+                            not_written()
+                        }
+                    });
                     return;
                 };
                 // Taken here, in the order the window said it, and never
                 // earlier than an entry that was taken before.
                 let now = crate::record_clock::now_ms();
                 tokio::spawn(async move {
-                    let sealed =
-                        tokio::task::spawn_blocking(move || store.seal(pane.0, isolated, now))
-                            .await;
+                    let sealed = tokio::task::spawn_blocking(move || {
+                        let written = noted.write();
+                        store.seal(pane.0, isolated, now).map(|()| written)
+                    })
+                    .await;
                     let response = match sealed {
-                        Ok(Ok(())) => Response::Done,
+                        Ok(Ok(true)) => Response::Done,
+                        Ok(Ok(false)) => not_written(),
                         Ok(Err(failure)) => error(ErrorCode::Unavailable, failure.to_string()),
                         Err(_) => error(ErrorCode::Unavailable, "the seal could not be written"),
                     };
@@ -4613,7 +4683,18 @@ impl State {
             scrollback: self.options.scrollback,
             clipboard_write,
         };
-        let terminal = Terminal::with_options(columns.into(), rows.into(), options);
+        let mut terminal = Terminal::with_options(columns.into(), rows.into(), options);
+        // The pane enters a session a pane ran isolated in
+        // (`crate::closed_sessions`). On this machine it is in the session
+        // from its first byte: its terminal begins closed, and the picture
+        // tmux rebuilds in it is closed with its end. On a host the pane
+        // logs in first and hears later whether the session was there
+        // (`PtyEvent::Kept`): it closes then.
+        let marked = std::mem::take(&mut self.begins_closed);
+        let in_session = backend.in_tmux();
+        if marked && in_session {
+            terminal.close_to_clients();
+        }
         let pane = PaneId(self.numbers.give());
         let handle = pane::start(
             pane,
@@ -4622,7 +4703,10 @@ impl State {
             backend_events,
             self.events.clone(),
             clipboard_write,
-            std::mem::take(&mut self.begins_isolated),
+            pane::Begins {
+                isolated: std::mem::take(&mut self.begins_isolated),
+                closes_if_resumed: marked && !in_session,
+            },
         );
         self.panes.insert(pane, handle);
         if let Some(process) = process {
@@ -5093,6 +5177,7 @@ impl State {
         }
         let profiles = self.profiles.clone();
         let remembered = self.host_sessions.clone();
+        let closed = self.closed_sessions.clone();
         let back = self.back.clone();
         let client = self.options.ssh.clone();
         let asked_client = client.clone();
@@ -5154,8 +5239,13 @@ impl State {
                     }
                     Some(name) => {
                         let known = remembered.knows(&id, name);
-                        // Also where the entries cannot be read.
-                        let was_isolated = remembered.was_isolated(name);
+                        // Also where the entries cannot be read. And
+                        // where the entry of the pane that showed the
+                        // session last says that its isolation stood
+                        // (`crate::closed_sessions`), read now.
+                        closed.refresh();
+                        let was_isolated = remembered.was_isolated(name)
+                            || closed.begins_isolated(Some(id.as_str()), name);
                         Ok((profile, known, was_isolated, seen))
                     }
                     None => Ok((profile, false, false, seen)),
@@ -5462,6 +5552,7 @@ impl State {
             // A session that is only named, not remembered, has to be on
             // the host: naming it makes none.
             let must_be_there = matches!(taken_up, Some((_, false)));
+            let taken_up_here = taken_up.is_some();
             // A new name is the session's for good.
             let session = match taken_up {
                 Some((name, _)) => name,
@@ -5473,6 +5564,13 @@ impl State {
             let (staged, stages) = Staged::new(size);
             let (to_pane, from_stages) = mpsc::channel(STAGE_QUEUE);
             let opened = Session::new(Backend::Staged(staged), from_stages);
+            // A session that is taken up and that a pane ran isolated in:
+            // once the pane hears that it has entered it, everything up to
+            // that moment is closed to clients.
+            self.begins_closed = taken_up_here
+                && self
+                    .closed_sessions
+                    .begins_closed(Some(host.profile_id()), &session);
             let pane = self.adopt(opened, size.columns, size.rows, clipboard_write);
             self.pane_hosts.insert(pane, Arc::clone(&host));
             self.remote_sessions.insert(pane, session.clone());
@@ -7705,6 +7803,8 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
         ))
     }
 }
+
+mod closed;
 
 #[cfg(test)]
 mod failed_tests;

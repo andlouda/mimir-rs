@@ -1,0 +1,259 @@
+//! What a pane showed while it was isolated stays closed to clients when
+//! its session is entered again (`docs/SPEC.md`, "Isolation: was über ein
+//! Terminal hinaus gilt", finding I1 of the audit of the isolation): after
+//! the pane was detached and its session opened again (scenario B of the
+//! audit), and after the core was stopped and another one took the session
+//! up (the restart, and what scenario A comes to on this machine: a new
+//! pane with a new terminal that tmux fills with its whole history).
+//!
+//! tmux is a real one, on a socket of its own in a temporary directory;
+//! the user's tmux is never touched. Without tmux on the machine the tests
+//! say so and do nothing.
+//!
+//! Both tests fail if the mark lives in the terminal of the pane alone
+//! again: in `State::adopt`, take out `terminal.close_to_clients()` for a
+//! pane that enters a marked session, or in the handler of
+//! `Request::SealRecord`, take out `self.note_isolation(pane, isolated)`.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
+use mimir_proto::{Event, PaneId, ReadScope, Request, Response};
+use tokio::sync::mpsc::Receiver;
+use tokio::time::timeout;
+
+const PATIENCE: Duration = Duration::from_secs(20);
+/// Ends a script and everything it started after ten minutes, in case a
+/// test run is interrupted and cannot end its tmux server.
+const WATCHDOG: &str = "(sleep 600; kill -HUP 0) >/dev/null 2>&1 & ";
+/// Stands for what the user typed while the pane was isolated: no real
+/// content.
+const SECRET: &str = "MARKER-0f4d-typed-while-isolated";
+/// Reads three lines, one after the other, and says each on a line of its
+/// own; then it stays.
+const SCRIPT: &str = r#"stty -echo; printf 'before\n'; read a; printf 'got:%s.\n' "$a"; read b; printf 'then:%s.\n' "$b"; read c; printf 'last:%s.\n' "$c"; sleep 600"#;
+
+/// A tmux server for one test, ended when the test ends, also if it fails.
+struct Server {
+    directory: tempfile::TempDir,
+}
+
+impl Server {
+    fn start() -> Option<Self> {
+        match std::process::Command::new("tmux").arg("-V").output() {
+            Ok(_) => Some(Self {
+                directory: tempfile::tempdir().expect("a temporary directory"),
+            }),
+            Err(_) => {
+                eprintln!("skipped: tmux is not installed");
+                None
+            }
+        }
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.directory.path().join("tmux.socket")
+    }
+
+    /// A core that keeps its data in `data`.
+    fn core(&self, data: &Path) -> (Core, Receiver<Event>) {
+        Core::start(CoreOptions {
+            shell: "/bin/sh".into(),
+            tmux: TmuxServer {
+                socket: TmuxSocket::Path(self.socket()),
+                ..TmuxServer::default()
+            },
+            data: Some(data.to_owned()),
+            ..CoreOptions::default()
+        })
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("tmux")
+            .arg("-S")
+            .arg(self.socket())
+            .args(["-f", "/dev/null", "kill-server"])
+            .output();
+    }
+}
+
+async fn open(core: &Core, session: &str) -> PaneId {
+    let request = Request::OpenPane {
+        command: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!("{WATCHDOG}{SCRIPT}"),
+        ]),
+        directory: None,
+        session: Some(session.into()),
+        columns: 80,
+        rows: 24,
+    };
+    match timeout(PATIENCE, core.request(request)).await {
+        Ok(Response::PaneOpened { pane }) => pane,
+        other => panic!("the pane did not open: {other:?}"),
+    }
+}
+
+async fn read(core: &Core, pane: PaneId, scope: ReadScope) -> String {
+    let request = Request::ReadPane {
+        pane,
+        scope,
+        lines: None,
+        since: None,
+    };
+    match core.request(request).await {
+        Response::PaneContent { text, .. } => text,
+        other => panic!("no content: {other:?}"),
+    }
+}
+
+/// Reads the pane as a client does until it shows `needle`.
+async fn shows(core: &Core, pane: PaneId, needle: &str) {
+    for _ in 0..400 {
+        if read(core, pane, ReadScope::All).await.contains(needle) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the pane never showed {needle:?}");
+}
+
+async fn typed(core: &Core, pane: PaneId, line: &str) {
+    let request = Request::Input {
+        pane,
+        bytes: format!("{line}\n").into_bytes(),
+    };
+    assert_eq!(core.request(request).await, Response::Done);
+}
+
+async fn isolation(core: &Core, pane: PaneId, isolated: bool) {
+    let said = core.request(Request::SealRecord { pane, isolated }).await;
+    assert_eq!(said, Response::Done, "the mark was not written");
+}
+
+/// Takes the events so that the panes never wait for their client, and
+/// keeps which pane said what, without the output.
+fn kept(mut events: Receiver<Event>) -> Arc<Mutex<Vec<Event>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let keeping = Arc::clone(&seen);
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            if !matches!(event, Event::Output { .. }) {
+                keeping.lock().unwrap().push(event);
+            }
+        }
+    });
+    seen
+}
+
+#[tokio::test]
+async fn what_a_pane_showed_while_isolated_stays_closed_when_its_session_is_entered_again() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, events) = server.core(data.path());
+    let _seen = kept(events);
+    let pane = open(&core, "pane-7").await;
+    shows(&core, pane, "before").await;
+
+    // The user isolates the pane, works with a secret, and lifts.
+    isolation(&core, pane, true).await;
+    typed(&core, pane, SECRET).await;
+    shows(&core, pane, &format!("got:{SECRET}.")).await;
+    isolation(&core, pane, false).await;
+    let lifted = read(&core, pane, ReadScope::All).await;
+    assert!(!lifted.contains(SECRET), "open in the pane it was typed in");
+
+    // Scenario B: the pane is detached, and its session opened again. The
+    // new pane has a new terminal, filled from the history of tmux.
+    let detached = timeout(PATIENCE, core.request(Request::DetachPane { pane })).await;
+    assert_eq!(detached.expect("detaches in time"), Response::Done);
+    let again = open(&core, "pane-7").await;
+    assert_ne!(again, pane);
+    typed(&core, again, "after").await;
+    shows(&core, again, "then:after.").await;
+    for scope in [ReadScope::All, ReadScope::Screen] {
+        let read = read(&core, again, scope).await;
+        assert!(!read.contains(SECRET), "open after detach and re-open");
+        assert!(!read.contains("before"), "what was before it is open");
+    }
+
+    // The restart: another core takes the session up.
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+    let (core, events) = server.core(data.path());
+    let _seen = kept(events);
+    let later = open(&core, "pane-7").await;
+    typed(&core, later, "x").await;
+    shows(&core, later, "last:x.").await;
+    let read = read(&core, later, ReadScope::All).await;
+    assert!(!read.contains(SECRET), "open after a restart");
+    assert!(!read.contains("got:"), "open after a restart");
+}
+
+/// A pane that was isolated when it went is isolated when its session is
+/// entered again, on this machine as on a host (finding R8 of the seventh
+/// review, for the sessions of this machine): the core says so in front of
+/// the pane's own first word. And a session of the same name that is new
+/// is nobody's past.
+#[tokio::test]
+async fn a_session_left_isolated_is_entered_isolated_and_a_new_one_of_its_name_is_not() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, events) = server.core(data.path());
+    let seen = kept(events);
+    let pane = open(&core, "pane-3").await;
+    shows(&core, pane, "before").await;
+    isolation(&core, pane, true).await;
+    typed(&core, pane, SECRET).await;
+    shows(&core, pane, &format!("got:{SECRET}.")).await;
+    let detached = timeout(PATIENCE, core.request(Request::DetachPane { pane })).await;
+    assert_eq!(detached.expect("detaches in time"), Response::Done);
+
+    let again = open(&core, "pane-3").await;
+    typed(&core, again, "after").await;
+    shows(&core, again, "then:after.").await;
+    assert!(!read(&core, again, ReadScope::All).await.contains(SECRET));
+    {
+        let seen = seen.lock().unwrap();
+        let place = |wanted: &Event| seen.iter().position(|event| event == wanted);
+        let isolated = place(&Event::PaneWasIsolated { pane: again });
+        let opened = seen
+            .iter()
+            .position(|event| matches!(event, Event::PaneOpened { pane, .. } if *pane == again));
+        assert!(isolated.is_some(), "the pane did not begin isolated");
+        assert!(isolated < opened, "said after the pane's own first word");
+        let closed = place(&Event::PaneClosedToClients { pane: again });
+        assert!(closed > opened, "the window was not told to close its copy");
+    }
+
+    // The session ends, and a new one gets its name: nothing of the old
+    // one is the new one's.
+    let ended = timeout(PATIENCE, core.request(Request::ClosePane { pane: again })).await;
+    assert_eq!(ended.expect("closes in time"), Response::Done);
+    for _ in 0..400 {
+        let listed = core.request(Request::ListSessions {}).await;
+        if matches!(&listed, Response::Sessions { sessions } if sessions.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let new = open(&core, "pane-3").await;
+    shows(&core, new, "before").await;
+    let seen = seen.lock().unwrap();
+    assert!(
+        !seen.contains(&Event::PaneWasIsolated { pane: new }),
+        "a new session began isolated"
+    );
+    assert!(
+        !seen.contains(&Event::PaneClosedToClients { pane: new }),
+        "a new session began closed"
+    );
+}
