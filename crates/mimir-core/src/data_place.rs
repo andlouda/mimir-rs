@@ -266,89 +266,456 @@ mod tests {
         ));
     }
 
-    /// The store of a run is opened in this module and nowhere else, and
-    /// nothing drops why it did not open. Read from the sources of every
-    /// crate, directories below `src` included.
+    /// The production code of every crate: each file below a `src/`, at any
+    /// depth, with comments, the insides of string and character literals
+    /// and everything that only a test build has made blank (lines keep
+    /// their numbers). Returns the name of each file below `crates/` and
+    /// that code.
     ///
-    /// Fails where production code calls `Store::open` (as `core.rs`,
-    /// `host_sessions.rs`, `pane_numbers.rs`, `profiles.rs` and the
-    /// window's `main.rs` did, each with `.ok()` or `let Ok(..) else`), or
-    /// opens a place and makes an `Option` of it in one step.
-    #[test]
-    fn no_production_code_opens_the_store_but_here() {
-        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let mut stack: Vec<PathBuf> = std::fs::read_dir(&crates)
-            .unwrap()
-            .map(|entry| entry.unwrap().path().join("src"))
-            .filter(|source| source.is_dir())
-            .collect();
-        assert!(stack.len() >= 5, "the crates were found: {}", stack.len());
-        let mut seen = 0;
-        while let Some(directory) = stack.pop() {
-            for entry in std::fs::read_dir(&directory).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                if path.extension().is_none_or(|ending| ending != "rs") {
-                    continue;
-                }
-                seen += 1;
-                // The store itself, and this module, name the function.
-                let own = path.ends_with("mimir-core/src/store.rs")
-                    || path.ends_with("mimir-core/src/data_place.rs");
-                // A file of tests alone.
-                let name = path.file_name().and_then(|name| name.to_str()).unwrap();
-                if own || name.ends_with("_tests.rs") || name == "tests.rs" {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&path).unwrap();
-                let mut in_tests = false;
-                let mut for_tests = false;
-                let mut before = "";
-                for (number, line) in text.lines().enumerate() {
-                    // From the module of tests on: it stands at the end of
-                    // its file. A single item for tests in the middle of a
-                    // file opens nothing.
-                    let word = line.trim();
-                    if word == "#[cfg(test)]" {
-                        for_tests = true;
-                    } else if !word.starts_with("#[") {
-                        in_tests |= for_tests && word.starts_with("mod ");
-                        for_tests = false;
-                    }
-                    let opens = opens_store(line);
-                    assert!(
-                        in_tests || !opens,
-                        "{}:{} opens the store itself; take a `DataPlace`",
-                        path.display(),
-                        number + 1
-                    );
-                    // Among tests too, the mistake itself is barred: an
-                    // opening whose failure is dropped, on its line or the
-                    // next, also that of a place.
-                    let here = (opens || opens_place(line)) && line.contains(".ok()");
-                    let below = (opens_store(before) || opens_place(before))
-                        && word.starts_with(".ok()");
-                    assert!(
-                        !here && !below,
-                        "{}:{} drops why the store did not open",
-                        path.display(),
-                        number + 1
-                    );
-                    before = line;
+    /// **At the merge with `w-tests-honest` this function goes**, and its
+    /// callers read `mimir_testkit::sources::production_sources(
+    /// &program_crates(), AtLeast { .. })` instead (`Source::name`,
+    /// `Source::code`; there the text of literals stays, so the needles
+    /// below are looked for in the same way). It follows the rules of that
+    /// reader, so that neither sees less than the other (finding SO-4 of
+    /// the review of 25 December 2026, TQ-5 there):
+    ///
+    /// - what stands under `#[cfg(test)]` or `#[cfg(all(test, ..))]` ends
+    ///   by the structure of the code (its `;`, or the `}` that closes its
+    ///   first `{`; for a field or an arm also a `,`), not at a cut;
+    /// - a module declared `#[cfg(test)] mod name;` is found as Rust finds
+    ///   it (`name.rs`, `name/mod.rs`, `#[path]` behind the attribute), and
+    ///   its file and directory are left out; no file is left out for its
+    ///   name;
+    /// - it panics where it cannot decide: a comment or literal without an
+    ///   end, an item without an end, a test module without a file, and
+    ///   where it read fewer files or less code than the tree has had
+    ///   since this was written.
+    fn production_sources() -> Vec<(String, String)> {
+        const ITEM_WORDS: [&str; 17] = [
+            "pub",
+            "fn",
+            "mod",
+            "impl",
+            "struct",
+            "enum",
+            "union",
+            "use",
+            "const",
+            "static",
+            "type",
+            "trait",
+            "unsafe",
+            "async",
+            "extern",
+            "macro_rules",
+            "macro",
+        ];
+        fn is_name(byte: u8) -> bool {
+            byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
+        }
+        fn blank(code: &mut [u8]) {
+            for byte in code {
+                if *byte != b'\n' {
+                    *byte = b' ';
                 }
             }
         }
-        assert!(seen > 50, "the sources were read: {seen}");
+        // Behind the literal that begins with `quote` at `at`: its closing
+        // quote, which no backslash stands before.
+        fn closing(path: &Path, bytes: &[u8], at: usize, quote: u8) -> usize {
+            let mut end = at + 1;
+            loop {
+                match bytes.get(end).copied() {
+                    None => panic!("{}: a literal does not end", path.display()),
+                    Some(b'\\') => end += 2,
+                    Some(byte) if byte == quote => return end,
+                    Some(_) => end += 1,
+                }
+            }
+        }
+        // The text with comments and the insides of literals as blanks.
+        fn code_of(path: &Path, text: &str) -> Vec<u8> {
+            let bytes = text.as_bytes();
+            let mut code = bytes.to_vec();
+            let mut at = 0;
+            while at < bytes.len() {
+                let rest = &bytes[at..];
+                let begins_word = |at: usize| at == 0 || !is_name(bytes[at - 1]);
+                if rest.starts_with(b"//") {
+                    let end = rest
+                        .iter()
+                        .position(|byte| *byte == b'\n')
+                        .map_or(bytes.len(), |length| at + length);
+                    blank(&mut code[at..end]);
+                    at = end;
+                } else if rest.starts_with(b"/*") {
+                    let (mut depth, mut end) = (0_usize, at);
+                    loop {
+                        assert!(end < bytes.len(), "{}: a comment does not end", path.display());
+                        if bytes[end..].starts_with(b"/*") {
+                            depth += 1;
+                            end += 2;
+                        } else if bytes[end..].starts_with(b"*/") {
+                            depth -= 1;
+                            end += 2;
+                            if depth == 0 {
+                                break;
+                            }
+                        } else {
+                            end += 1;
+                        }
+                    }
+                    blank(&mut code[at..end]);
+                    at = end;
+                } else if bytes[at] == b'r'
+                    && (begins_word(at)
+                        || (matches!(bytes[at - 1], b'b' | b'c') && begins_word(at - 1)))
+                {
+                    let hashes = rest[1..].iter().take_while(|byte| **byte == b'#').count();
+                    if rest.get(1 + hashes) != Some(&b'"') {
+                        // `r#name` is a name, and `r` may be one.
+                        at += 1;
+                        continue;
+                    }
+                    let open = at + 2 + hashes;
+                    let mut end = open;
+                    loop {
+                        assert!(end < bytes.len(), "{}: a literal does not end", path.display());
+                        let closes = bytes[end] == b'"'
+                            && bytes[end + 1..]
+                                .iter()
+                                .take_while(|byte| **byte == b'#')
+                                .count()
+                                >= hashes;
+                        if closes {
+                            break;
+                        }
+                        end += 1;
+                    }
+                    blank(&mut code[open..end]);
+                    at = end + 1 + hashes;
+                } else if bytes[at] == b'"' {
+                    let end = closing(path, bytes, at, b'"');
+                    blank(&mut code[at + 1..end]);
+                    at = end + 1;
+                } else if bytes[at] == b'\'' && rest.get(1) == Some(&b'\\') {
+                    let end = closing(path, bytes, at, b'\'');
+                    blank(&mut code[at + 1..end]);
+                    at = end + 1;
+                } else if bytes[at] == b'\'' {
+                    // One character and a quote: a literal. Else the mark
+                    // of a lifetime or a label.
+                    let width = text[at + 1..].chars().next().map_or(0, char::len_utf8);
+                    let literal = width > 0
+                        && bytes[at + 1] != b'\''
+                        && bytes.get(at + 1 + width) == Some(&b'\'');
+                    if literal {
+                        blank(&mut code[at + 1..at + 1 + width]);
+                        at += width + 2;
+                    } else {
+                        at += 1;
+                    }
+                } else {
+                    at += 1;
+                }
+            }
+            code
+        }
+        fn skip_blanks(code: &[u8], at: usize) -> usize {
+            let blanks = code[at.min(code.len())..]
+                .iter()
+                .take_while(|byte| byte.is_ascii_whitespace())
+                .count();
+            at + blanks
+        }
+        // The attribute that begins with the `#` at `at`: its words without
+        // blanks, whether it is an inner one, and where it ends.
+        fn attribute(code: &[u8], at: usize) -> Option<(String, bool, usize)> {
+            let mut open = skip_blanks(code, at + 1);
+            let inner = code.get(open) == Some(&b'!');
+            if inner {
+                open = skip_blanks(code, open + 1);
+            }
+            if code.get(open) != Some(&b'[') {
+                return None;
+            }
+            let mut depth = 0_usize;
+            let mut words = Vec::new();
+            for index in open..code.len() {
+                match code[index] {
+                    b'[' => depth += 1,
+                    b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            let words = String::from_utf8_lossy(&words).into_owned();
+                            return Some((words, inner, index + 1));
+                        }
+                    }
+                    _ => {}
+                }
+                if index != open && !code[index].is_ascii_whitespace() {
+                    words.push(code[index]);
+                }
+            }
+            None
+        }
+        // Where the thing that begins at `start` ends.
+        fn end_of(path: &Path, code: &[u8], start: usize) -> usize {
+            let word = code[start..].iter().take_while(|byte| is_name(**byte)).count();
+            let word = String::from_utf8_lossy(&code[start..start + word]).into_owned();
+            let item = ITEM_WORDS.contains(&word.as_str());
+            let mut depth = 0_usize;
+            for at in start..code.len() {
+                match code[at] {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => {
+                        if depth == 0 {
+                            // What it stands in ends here: it ended before.
+                            return at;
+                        }
+                        depth -= 1;
+                        if depth == 0 && code[at] == b'}' {
+                            return at + 1;
+                        }
+                    }
+                    b';' if depth == 0 => return at + 1,
+                    b',' if depth == 0 && !item => return at + 1,
+                    _ => {}
+                }
+            }
+            panic!("{}: what stands under cfg(test) at byte {start} has no end", path.display());
+        }
+        fn walk(directory: &Path, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else if path.extension().is_some_and(|ending| ending == "rs") {
+                    found.push(path);
+                }
+            }
+        }
+
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_owned();
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(&crates).unwrap() {
+            let source = entry.unwrap().path().join("src");
+            if source.is_dir() {
+                walk(&source, &mut files);
+            }
+        }
+        files.sort();
+        let mut test_files: Vec<PathBuf> = Vec::new();
+        let mut test_directories: Vec<PathBuf> = Vec::new();
+        let mut read = Vec::new();
+        for path in files {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut code = code_of(&path, &text);
+            let here = path.parent().unwrap();
+            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            // Where the modules of this file are.
+            let base = if matches!(stem.as_str(), "mod" | "lib" | "main") {
+                here.to_owned()
+            } else {
+                here.join(&stem)
+            };
+            let mut at = 0;
+            while let Some(found) = code[at..].iter().position(|byte| *byte == b'#') {
+                let hash = at + found;
+                let Some((words, inner, behind)) = attribute(&code, hash) else {
+                    at = hash + 1;
+                    continue;
+                };
+                let test_only = words == "cfg(test)"
+                    || words == "cfg(all(test))"
+                    || words.starts_with("cfg(all(test,");
+                if !test_only {
+                    at = hash + 1;
+                    continue;
+                }
+                if inner {
+                    test_files.push(path.clone());
+                    break;
+                }
+                // The attributes behind it, a `#[path]` among them.
+                let mut start = skip_blanks(&code, behind);
+                let mut named = None;
+                while code.get(start) == Some(&b'#') {
+                    let (words, _, behind) = attribute(&code, start)
+                        .unwrap_or_else(|| panic!("{}: an attribute does not end", path.display()));
+                    if words.starts_with("path=") {
+                        // Its text is blank in the code: read from the file.
+                        let inside = text[start..behind].split('"').nth(1);
+                        named = Some(inside.expect("a path in quotes").to_owned());
+                    }
+                    start = skip_blanks(&code, behind);
+                }
+                let end = end_of(&path, &code, start);
+                // A module? `mod name;` has its code in a file of its own.
+                let head: String = String::from_utf8_lossy(&code[start..end])
+                    .split_whitespace()
+                    .collect();
+                let head = head.strip_prefix("pub").map_or(head.as_str(), |rest| {
+                    match rest.strip_prefix('(').and_then(|inside| inside.split_once(')')) {
+                        Some((_, rest)) => rest,
+                        None => rest,
+                    }
+                });
+                if let Some(rest) = head.strip_prefix("mod") {
+                    let length = rest.bytes().take_while(|byte| is_name(*byte)).count();
+                    let (name, rest) = rest.split_at(length);
+                    if !name.is_empty() && rest.starts_with('{') {
+                        test_directories.push(base.join(name));
+                    } else if !name.is_empty() && rest.starts_with(';') {
+                        let file = match &named {
+                            Some(named) => here.join(named),
+                            None if base.join(format!("{name}.rs")).is_file() => {
+                                base.join(format!("{name}.rs"))
+                            }
+                            None => base.join(name).join("mod.rs"),
+                        };
+                        assert!(
+                            file.is_file(),
+                            "{}: the file of the test module {name} is not found",
+                            path.display()
+                        );
+                        let directory = match &named {
+                            Some(_) if file.file_stem().is_some_and(|stem| stem == "mod") => {
+                                file.parent().unwrap().to_owned()
+                            }
+                            Some(_) => file.with_extension(""),
+                            None => base.join(name),
+                        };
+                        test_files.push(file);
+                        test_directories.push(directory);
+                    }
+                }
+                blank(&mut code[hash..end]);
+                at = end;
+            }
+            read.push((path, code));
+        }
+        let sources: Vec<(String, String)> = read
+            .into_iter()
+            .filter(|(path, _)| {
+                !test_files.contains(path)
+                    && !test_directories.iter().any(|below| path.starts_with(below))
+            })
+            .map(|(path, code)| {
+                let name = path.strip_prefix(&crates).unwrap().to_string_lossy().into_owned();
+                (name, String::from_utf8(code).expect("whole characters were made blanks"))
+            })
+            .collect();
+        let bytes: usize = sources
+            .iter()
+            .map(|(_, code)| code.bytes().filter(|byte| !byte.is_ascii_whitespace()).count())
+            .sum();
+        // 223 files and 2.5 MB of code on 25 December 2026.
+        assert!(
+            sources.len() >= 200 && bytes >= 2_000_000,
+            "the sources were not read whole: {} files, {bytes} bytes of code",
+            sources.len()
+        );
+        sources
     }
 
-    fn opens_store(line: &str) -> bool {
-        line.contains("Store::open(") || line.contains("Store::open_with_clock(")
+    /// The places in the production code where `needle` stands, blanks
+    /// aside: the name of the file and how often.
+    fn places_of(sources: &[(String, String)], needle: &str) -> Vec<(String, usize)> {
+        sources
+            .iter()
+            .filter_map(|(name, code)| {
+                let squeezed: String = code.split_whitespace().collect();
+                let count = squeezed.matches(needle).count();
+                (count > 0).then(|| (name.clone(), count))
+            })
+            .collect()
     }
 
-    fn opens_place(line: &str) -> bool {
-        line.contains("DataPlace::at(")
+    /// The store of a run is opened in this module and nowhere else; each
+    /// door to a place has its one caller; no checker is made from an
+    /// `Option` of a store; and the level of the record is not read around
+    /// its seal. Read from the production code of every crate
+    /// ([`production_sources`]), blanks aside, so that a call over several
+    /// lines, `.map(Store::open)` or a renamed `Store` is seen as well, and
+    /// a comment or a string that names one of them is not.
+    ///
+    /// Fails where production code opens a store itself (as `core.rs`,
+    /// `host_sessions.rs`, `pane_numbers.rs`, `profiles.rs` and the
+    /// window's `main.rs` did, each with `.ok()` or `let Ok(..) else`), and
+    /// where a second caller of a door appears.
+    #[test]
+    fn no_production_code_opens_the_store_but_here() {
+        let sources = production_sources();
+        let once = |name: &str| vec![(name.to_owned(), 1)];
+        let own = "mimir-core/src/data_place.rs";
+        let outside = |needle: &str, homes: &[&str]| -> Vec<(String, usize)> {
+            places_of(&sources, needle)
+                .into_iter()
+                .filter(|(name, _)| !homes.contains(&name.as_str()))
+                .collect()
+        };
+        // The store: opened here (and by itself, as `Self::open..`).
+        for opener in ["Store::open", "Store>::open", "Storeas"] {
+            let found = outside(opener, &[own]);
+            assert!(found.is_empty(), "{opener} in {found:?}: take a `DataPlace`");
+        }
+        // The doors: the program's in the window, the embedded core's in
+        // the start of the core, and the way to `NoPlace` nowhere else.
+        let program = places_of(&sources, "DataPlace::of_program(");
+        assert_eq!(program, once("mimir-ui/src/main.rs"));
+        let embedded = places_of(&sources, "DataPlace::of_embedded(");
+        assert_eq!(embedded, once("mimir-core/src/core.rs"));
+        // The fail-open constructor of the checker (SO-7), and the level of
+        // the record read without its seal (SO-5), each with its home.
+        for (inner, home) in [
+            ("DataPlace::at(", own),
+            ("Nowhere(", own),
+            ("Checker::new(", "mimir-core/src/hook_server.rs"),
+            ("local_level_in(", "mimir-core/src/record.rs"),
+        ] {
+            let found = outside(inner, &[home]);
+            assert!(found.is_empty(), "{inner} in {found:?}");
+        }
+    }
+
+    /// The reader itself, on a made-up text: what it must not see and what
+    /// it must. Fails where a test item is cut at the wrong place, or a
+    /// comment or literal is read as code.
+    #[test]
+    fn the_reader_of_sources_reads_code_and_only_production_code() {
+        // Through the same function: this very file has all of it. The
+        // needles are split so that they are not found as literals here.
+        let sources = production_sources();
+        let own = &sources
+            .iter()
+            .find(|(name, _)| name == "mimir-core/src/data_place.rs")
+            .expect("this file is read")
+            .1;
+        let squeezed: String = own.split_whitespace().collect();
+        // Production code is there, with its lines in place.
+        assert!(squeezed.contains(&["Store", "::open(directory)"].concat()));
+        let line = own.lines().position(|line| line.contains("pub enum DataPlace"));
+        let real = include_str!("data_place.rs")
+            .lines()
+            .position(|line| line.contains("pub enum DataPlace"));
+        assert!(line.is_some() && line == real);
+        // The tests of this file are not, nor a comment, nor a string.
+        assert!(!squeezed.contains("fnused()"));
+        assert!(!squeezed.contains("tempfile"));
+        assert!(!squeezed.contains("Until25December"));
+        assert!(!squeezed.contains("cannotbeused"));
+        // A file declared under `#[cfg(test)] mod x;` is left out by that
+        // declaration, and the code behind the declaration is still read.
+        let names: Vec<&str> = sources.iter().map(|(name, _)| name.as_str()).collect();
+        assert!(!names.contains(&"mimir-core/src/installer/installer_tests.rs"));
+        assert!(!names.contains(&"mimir-core/src/installer/data_tests.rs"));
+        let installer = &sources
+            .iter()
+            .find(|(name, _)| name == "mimir-core/src/installer/mod.rs")
+            .expect("the installer is read")
+            .1;
+        assert!(installer.contains("pub fn layout"), "read behind `mod x_tests;`");
     }
 }
