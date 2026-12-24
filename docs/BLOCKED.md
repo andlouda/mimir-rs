@@ -2782,3 +2782,87 @@ Offen, je eine Zeile:
 - KR-L10: Auch ohne ein Profil mit Schlüsselbund fragt Mimir mit der Profilliste den Sitzungsbus (nicht den Schlüsselbund), wem der Name gehört; der Satz in den Einstellungen könnte das genauer sagen.
 - Ein nicht benutzter Schlüsselbund wird beim Löschen eines Profils, dessen Siegel nicht zählt, übersprungen wie einer, der nicht antwortet (Punkt 2 der "Weiteren Entscheidungen beim Bau").
 - Den Lauf von Hand (`e2e/keyring-gnome-manual.sh`) hat noch niemand gemacht; ob `gnome-keyring-daemon` in der Sandbox ohne weitere Dateien aus `/etc` startet, zeigt er.
+
+## Schreiber w-agent-state: Prüfung `agents-data` (A1 bis A6, B1 bis B7) und Hooks M4, M5 (25. Dezember 2026, geschrieben ohne Bauen und ohne Lauf)
+
+Basis `main` 3b42ac2. Nichts davon wurde übersetzt oder getestet; die Notizen für den Bauenden stehen in `target/m2/patches/w-agent-state.NOTES.txt`.
+
+### Gegen ein echtes Claude Code auszuprobieren (Prämissen von A1, A2, A3 und A6)
+
+Der Code ist so gebaut, dass beide möglichen Verhalten sicher sind; im Zweifel bleibt "wartet auf dich" stehen. Ausprobiert und in `docs/PROBE-RESULTS.md` eingetragen werden muss:
+
+1. **Reihenfolge der Hooks bei einer Erlaubnis:** Kommt `PreToolUse` vor `PermissionRequest` desselben Aufrufs? Trägt `PermissionRequest` eine `tool_use_id` und, in einem Unteragenten, eine `agent_id`? (Ohne Kennung bindet Mimir an alle offenen Aufrufe des Agenten; das hält "wartet" länger.)
+2. **Andere Aufrufe während einer offenen Frage:** Schickt Claude Code `PreToolUse`/`PostToolUse` anderer Aufrufe (zweiter Unteragent, zweiter Aufruf derselben Nachricht), während ein Dialog offen ist? (Prämisse von A1. Wenn nein, schadet die neue Regel nicht.)
+3. **Zwischen "ja" und `PostToolUse`:** Kommt ein Ereignis, wenn der Nutzer erlaubt hat und der Befehl lange läuft? (Prämisse von A3. Mimir verlässt sich nicht darauf und nimmt die gesehene Antwort im Pane.)
+4. **Abgelehnte Erlaubnis:** Kommt `PostToolUse`, `PostToolUseFailure` oder nichts? (Bei "nichts" endet die Frage durch die gesehene Antwort, sonst erst mit `Stop`.)
+5. **Tasten der Dialoge:** Beantworten Enter, Escape und die Ziffern 1 bis 9 jeden Erlaubnis-Dialog, und gibt es Dialoge mit mehreren Schritten, in denen Enter noch nicht die Antwort ist? (Dann versteckt Mimir das Warten einen Schritt zu früh; eine neue Meldung `permission_prompt` holt es zurück. Prüfen, ob sie kommt.)
+6. **Doppelte Meldung:** Schickt Claude Code zu einer Frage `PermissionRequest` und zusätzlich `Notification` mit `permission_prompt`, und in welcher Reihenfolge? Kommt die Meldung über SSH auch für eine zweite Frage, während die erste offen ist? (Über SSH ohne `PermissionRequest`-Hook gäbe es sonst nur eine gezählte Frage je Art.)
+7. **`claude -p` aus dem Bash-Tool:** Welche Hooks feuert die innere Sitzung (`SessionStart`, `UserPromptSubmit`, `Stop`, `SessionEnd`?), und steht zwischen den beiden Prozessen eine Shell, oder wird die Shell durch `exec` zum inneren Claude Code? Heißt der Prozess in `/proc/<pid>/cmdline` `claude` oder `node …/cli.js`?
+8. **Verkürzen der Sitzung (compact):** Feuert danach `SessionStart` mit `source` `compact`, mit derselben `session_id`, mitten im Zug, ohne `SessionEnd`? (Lokal: nichts ändert sich. Über SSH zählt es bis zur nächsten Runde als innere Sitzung; ein `Stop` in diesen höchstens zwei Sekunden ginge verloren, der Abgleich mit der Datei sagt dann nach 5 Runden "unbekannt".)
+9. **`/clear` und `/resume`:** Kommt `SessionEnd` vor `SessionStart`? (B6: Über SSH sind es zwei Prozesse; die Reihenfolge ist nicht sicher.)
+10. **`stop_reason` in der Sitzungsdatei:** Schreibt das aktuelle Claude Code Text- und Denkblöcke vor dem Tool-Aufruf derselben Nachricht mit `"stop_reason":null`, und den letzten Block eines Zugs mit `"end_turn"`? (Prämisse von A6. Eine echte Datei als Fixture aufnehmen, ohne Inhalt des Nutzers.)
+11. **`idle_prompt` mit laufenden Unteragenten im Hintergrund:** Kommt die Meldung dann? (Nach 10 Minuten Stille beendet sie die Zählung.)
+12. **Unteragenten und die Datei des Managers:** Ändert sich die Sitzungsdatei des Managers, während nur seine Unteragenten arbeiten? (Der Abgleich nimmt an: nein.)
+
+### Entscheidungen (Frage, Entscheidung, Grund)
+
+- **A1, ohne Kennungen über SSH: Welcher Aufruf fragt?** Gezählt: Eine Frage endet erst, wenn weniger Aufrufe offen sind als Fragen. Die Alternative (die Frage gehört dem zuletzt geöffneten Aufruf) versteckt ein Warten, wenn ein älterer Aufruf zuerst endet. Folge: Über SSH bleibt "wartet" bei einem Manager mit offenem `Agent`-Aufruf stehen, bis die Antwort im Pane gesehen wird oder der Zug endet. Richtig behoben wäre es mit `tool_use_id` und `agent_id` in der Zeile des Hosts; das ändert den Befehl auf dem Host und die eingerichteten Einträge und ist hier nicht gebaut. **Frage an den Eigentümer:** Soll der Befehl auf dem Host diese beiden Kennungen (feste Form, kein Text) mitschicken?
+- **A1/A3, was ist eine Antwort des Nutzers?** Enter, Escape allein, eine einzelne Ziffer; für Eingaben nur Enter. Die Frage endet sofort, nicht erst beim nächsten Ereignis: Sonst bliebe genau das Szenario von A3 (zehn Minuten Build ohne Ereignis) falsch. Auch die Eingabe eines KI-Clients über `send_input` zählt: Sie beantwortet den Dialog genauso.
+- **A2, lokal: Ablehnen oder annehmen und nicht werten?** Ablehnen mit Eintrag `barred` im Hook-Log, damit das Log sagt, was geschah. Stehen die zwei Prozesse direkt übereinander, wird angenommen und die Sitzung entscheidet (ein Startskript namens `claude` vor dem Programm darf die Hooks nicht abschalten).
+- **A2, über SSH:** Zählung innerer Sitzungen nur für Panes, die eine Runde gebunden hat; ohne Runde bleibt alles wie vor dem Befund. Grund: Nur die Runde kann eine falsche Zählung heilen.
+- **A3, "unbekannt" statt "fertig"**, wenn Hooks und Datei sich widersprechen: Mimir rät nicht.
+- **A5, Lesen des Angehängten ohne neue Host-Funktion:** über den Inhalt zusammengefügt (1024 Bytes Überlappung, genau ein Treffer), damit `host.rs` und `ssh.rs` (fremde Themen) unberührt bleiben. Der Kern hält dafür das Ende von höchstens 4 Sitzungen im Arbeitsspeicher. **Frage an den Eigentümer:** Ist das für isolierte Panes recht? (Es ist derselbe Text, den das Panel im selben Prozess zeigt; nichts davon wird geschrieben.)
+- **A5, Geduld je Host:** zwei Fragen je Host zugleich, damit ein Host, der wieder antwortet, sofort gehört wird (das verlangt der bestehende Test `a_host_that_does_not_answer_in_time_is_left_out_and_holds_up_nothing_else`) und ein langsamer nicht ewig "unbeantwortet" bleibt.
+- **A6:** `Ending::Unclosed` in `mimir-agents`; `state()` liest es weiter als "fertig" (Regel der Go-Version), der Kern hält es eine Runde zurück. Das Panel eines Panes ohne Runde zeigt wie bisher "fertig".
+- **M4, wo die verlorenen Zeilen stehen:** als Feld `lost_lines` in `PaneChecks` (ein Konstruktor im Code) statt in `PaneAgent` (rund fünfzig Konstruktoren in Tests fremder Themen).
+- **Entscheidungen der Helfer** (A4, Meldungen, M5) stehen unten.
+
+### Geänderte Erwartungen bestehender Tests
+
+- `hooks.rs`, `what_the_agent_waits_for_comes_from_the_permission_and_the_notices`: "Every one of these ends the wait" verlangte, dass jedes Tool-Ereignis ein Warten beendet. Das ist Befund A1. Jetzt: Das Ende des fragenden Aufrufs, `Stop`, Prompt und `SessionStart` beenden es; Ereignisse anderer Aufrufe nicht (neuer zweiter Teil).
+- `hooks.rs`, `a_manager_whose_turn_ends_while_subagents_run_works_and_waits_for_them`: Die Anfrage nennt jetzt den Unteragenten `s1`, dessen Aufruf `b1` es ist (vorher `s2`, während `b1` zu `s1` gehörte; nach der neuen Regel beendet das Ende eines fremden Aufrufs die Frage nicht).
+- `hooks.rs`, `every_event_has_its_own_word_in_the_audit_log`: ein Wort mehr (`record_dropped`, M5).
+- `mimir-agents/tests/state.rs`, `after_its_answer_the_agent_is_done` und `an_entry_that_claude_code_made_itself_does_not_change_the_state`: `Ending::Unclosed` statt `Ending::Answer`, weil die Fixture `ANSWER` keinen `stop_reason` hat (A6). Der Zustand bleibt "fertig".
+- `mimir-agents/tests/transcript.rs`, `mimir-ui/tests/inbox.rs`, `mimir-core/tests/record.rs`, `tests/record_sealed.rs`: siehe die Abschnitte der Helfer unten.
+
+### Nicht gebaut (je eine Zeile)
+
+- **A5, ein Skript je Host und Runde:** braucht `ssh.rs` (fremdes Thema); die Runde fragt weiter je Pane nach erstem Prozess, Verzeichnis und Liste. Gebaut sind Geduld je Host, kleineres Lesen und das Teilen der Runde mit Panel und Inbox.
+- **A5, Hook-Ereignisse sofort ans Fenster:** braucht ein neues Ereignis im Protokoll und im Fenster; die Lampe folgt weiter der Runde (2 Sekunden).
+- **A3/M4, lokaler Socket:** Die acht Verbindungen von `hook_server.rs` sind geblieben; eine dort ungelesen abgewiesene Zeile lässt sich keinem Pane zuordnen. Lokal wird die Datei bei Hook-Zustand nicht gelesen, also auch nicht abgeglichen.
+- **B2 in `mimir-agents/src/files.rs`:** dieselbe Stelle; `O_NOFOLLOW|O_NONBLOCK` braucht dort `rustix` oder `libc` als neue Abhängigkeit der Kiste (Sache des Eigentümers). In `host.rs` ist es behoben.
+- **B3 (`read_agent` liest die Sitzung, auch auf Hosts ohne `agent_host`):** braucht eine neue Anfrage und Hunks in `workspace/access.rs`. Gemildert: Kennt die Runde das Pane, fragt `read_agent` den Host nicht mehr nach Prozessen, und es wird nur Angehängtes gelesen.
+- **B4:** siehe Abschnitt des Helfers unten.
+- **B5 über SSH:** Das Skript auf dem Host müsste nach Zeit sortieren (`ssh.rs`); lokal ist es behoben.
+- **B6:** über SSH gemildert (ein `SessionStart` mitten im Zug ersetzt nichts mehr, wenn die Runde das Pane kennt); die umgekehrte Reihenfolge am Prompt heilt weiter mit dem nächsten Ereignis.
+- **B7 (der Satz an den Client soll "ein Programm namens …" sagen):** `mcp.rs`, fremdes Thema, nicht angefasst.
+
+### Helfer: A4, Text eines Befehls
+
+- Frage: Wie erfährt das Fenster, dass der Leser gekappt hat? Entscheidung: am Text selbst. Das Kennzeichen ` …` ist vier Bytes lang, ein gekappter Text ist deshalb immer länger als 16384 Bytes, ein ganzer nie. Grund: Ein eigenes Feld hätte `mimir-proto`, `agent.rs` und viele Tests geändert; das Fenster spiegelt die zwei Zahlen, ein Test hält sie zusammen.
+- Frage: Wie zeigt die Inbox Zeichen, die nicht zu sehen sind? Entscheidung: über `visible_text`, zeilenweise. Folge: Einrückungen ab drei Leerzeichen stehen als `⟨␣×N⟩`, ESC als `^[` statt `\u{1b}`. Grund: eine Regel für alle Stellen, an denen der Nutzer entscheidet.
+- Geänderte Erwartungen:
+  - `crates/mimir-agents/tests/transcript.rs`: `the_line_of_a_tool_is_one_plain_line` und `the_line_of_a_tool_is_cut_to_its_limit` sind ersetzt durch `on_what_a_tool_was_called_is_handed_on_as_it_was_written` und `on_what_a_tool_was_called_is_cut_only_past_its_limit_and_says_so`. Grund: Die alte Regel (eine Zeile, 200 Zeichen, unsichtbare Zeichen weggelassen) war der Befund; mit ihr las sich `echo cleaning up` + Zeilenumbruch + `rm -rf ~/work` als ein harmloses `echo`.
+  - `crates/mimir-ui/tests/inbox.rs`, `a_command_is_shown_whole_with_what_does_not_show_made_visible`: ESC steht als `^[` statt `\u{1b}`. Grund: derselbe Weg wie in der Rückfrage.
+- Offen: Kein Test schickt eine Sitzungsdatei durch einen laufenden Kern und ein Fenster bis in die Inbox; `tests/command_text.rs` geht vom Leser über die von Hand nachgebaute Abbildung des Kerns zum Eintrag der Inbox. Dafür braucht `mimir-ui` die Kiste `mimir-agents` als Test-Abhängigkeit (im Workspace vorhanden, nichts Neues von außen).
+- Offen: Die Seite "Einstellungen" beschreibt die Desktop-Meldungen ohne das Zurückhalten und die 30 Sekunden.
+
+### Helfer: A6, Desktop-Meldungen
+
+- Frage: "Wartet" zurückhalten oder nicht? Entscheidung: sofort melden, begrenzt auf eine Meldung je Pane und Zustand in 30 Sekunden. Grund: Im Zweifel sieht der Nutzer, dass jemand wartet.
+- Frage: Was geschieht mit einer Meldung innerhalb der 30 Sekunden? Entscheidung: Sie wird geschuldet und nach Ablauf gemeldet, wenn der Zustand noch gilt. Grund: Eine echte zweite Frage kurz nach der ersten darf nicht stumm bleiben.
+- Geänderte Erwartungen in `crates/mimir-ui/tests/inbox.rs`: In drei Tests kommt "fertig" eine Runde später (`an_agent_that_begins_to_wait_or_finishes_behind_the_front_gets_one_notice`, `a_notice_names_the_host_and_nothing_of_the_pane_or_the_directory` mit getauschter Reihenfolge, `a_manager_that_waits_for_its_subagents_gets_no_notice_that_it_is_done`). Grund: "Fertig" muss eine Runde halten.
+- **B4 nicht gebaut.** Die Nummern der Links und Code-Blöcke (`renumber`, `Counts`) und die Tab-Reihenfolge (`Turn::stops`) brauchen `links`, `codes` und `stops` jedes Zugs der Sitzung, also das geparste Dokument, bevor ein Zug gezeigt wird. Spätes Parsen verlangt einen Umbau von Nummerierung und Tastaturweg im Panel und ist kein kleiner, lokaler Eingriff.
+
+### Helfer: M5, die Aufzeichnung lässt sich nicht mehr auswaschen
+
+1. **Wie groß ist das Budget?** 512 KiB je Pane und Stunde, in Bytes auf der Platte. 256 KiB hätten einen fleißigen Agenten mit Unteragenten beschnitten (versiegelt rund 600 Tool-Aufrufe je Stunde), und beschnittene echte Arbeit ist selbst ein Verlust an Transparenz.
+2. **Wie viel hält ein Pane?** 20 MiB statt rund 4 MiB. Nötig, damit bei diesem Budget nichts verdrängt werden kann, was jünger als ein Tag ist. Folge: Etwa zwölf voll beschriebene Panes füllen die 256 MiB; dann gehen die ältesten Dateien des ganzen Verzeichnisses, mit Wort im Hook-Log. **Frage an den Eigentümer:** die 256 MiB anheben?
+3. **Ältere verdrängen oder Neues abweisen, wenn ein Pane voll ist?** Ältere verdrängen (frühestens nach 31 Stunden, mit Wort im Log). Neues abzuweisen hätte ein langlebiges, fleißiges Pane nach wenigen Tagen für Wochen stumm gemacht.
+4. **Wann schreibt eine Verdrängung `record_dropped`?** Bei jeder Verdrängung durch eine Größe, nicht nur bei Einträgen jünger als ein Tag. Das ist einfacher, braucht keine Dateizeiten und ist eine Obermenge der Vorgabe. Die Altersgrenze schreibt nichts und ist dafür im Code nie kürzer als ein Tag.
+5. **Was, wenn das Wort nicht geschrieben werden kann?** Dann wird nicht verdrängt; die neue Zeile wird gezählt statt gespeichert. Ein Kern ohne Hook-Log verdrängt nie.
+6. **Wartende Zeilen:** Früher gingen bei vollem Speicher die ältesten; jetzt wird die neue abgewiesen und gezählt. Dieselbe Klasse von Fehler.
+7. **Unverschlüsselte Dateien:** Generationen `pane-<n>.<k>.jsonl` statt "ältere Hälfte"; vorhandene `.1.jsonl` gelten unverändert weiter.
+8. **`audit.rs` bekam mehr als das Wort:** eine eigene Schreibfunktion und eine Leseregel, weil `count` bisher nur neben einer Ablehnung mit Profil und ohne Pane stehen durfte.
+9. **Geänderte Tests:** `a_pane_keeps_two_files_at_most_and_the_store_keeps_its_size` (`tests/record.rs`) und `a_sealed_pane_keeps_two_files_of_a_run_and_old_files_go_when_tidied` (`tests/record_sealed.rs`) hielten genau den Fehler fest ("die ältesten gingen mit ihrer Datei" nach 200 bzw. 40 Zeilen in einem Augenblick). Sie heißen jetzt `…keeps_the_budget_of_its_hour…` und verlangen das Gegenteil: Die ersten Einträge bleiben, der Rest ist gezählt.
+10. **Offen:** Budget und Zählung leben je Lauf im Speicher (ein Neustart beginnt die Stunde neu; gezählte, nicht gespeicherte Zeilen stehen nirgends dauerhaft). Versiegelte Dateien früherer Läufe zählen nicht zu den 20 MiB eines Panes (kein Schlüssel); ihr `record_dropped` nennt kein Pane. Ein Budget für alles eines Panes: Eine Flut hält auch Mimirs eigene Urteile dieser Stunde aus der Aufzeichnung (sie stehen als `hook_check` im Hook-Log). `RecordStatus.limited` und `record_dropped` nennen Panes, auch isolierte; `RecordStatus` geht nur ans Fenster. Befund L4 (Hook-Einträge können das Audit-Log umwälzen, damit auch `record_dropped`) ist nicht angefasst. Die Texte `record.place` und `record.place_plain` nennen jetzt 20 MiB je Pane.
