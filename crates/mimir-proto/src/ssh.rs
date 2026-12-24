@@ -611,8 +611,29 @@ pub enum ConnectFailure {
     /// hat"): somebody on this machine put it there. Nothing went over it,
     /// and the login was ended.
     ConnectionNotOurs,
+    /// The login stands, and the shell did not start: the local file with
+    /// the user's shell settings was not sent.
+    ShellSettings { problem: ShellSettingsProblem },
     /// Something else: `ssh`'s own words in the pane are all there is.
     Other,
+}
+
+/// Why the local file with the user's shell settings was not sent to a host
+/// ([`ConnectFailure::ShellSettings`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellSettingsProblem {
+    /// It is not there, no regular file, or the system does not let it be
+    /// read.
+    Unreadable,
+    /// It is larger than what Mimir carries.
+    TooLarge,
+    /// It is not text, or has a NUL character.
+    NotText,
+    /// It changed while the pane was opened.
+    Changed,
+    /// The host did not take it in time.
+    NotTaken,
 }
 
 /// Where a profile without a seal that counts leads, for the question
@@ -636,6 +657,10 @@ pub struct UnconfirmedWay {
     /// the user's: a word for the question, never a reason not to ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<LastWay>,
+    /// The path of the local file with the user's shell settings, where the
+    /// question is about it: its lines would run on the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_settings: Option<String>,
 }
 
 impl UnconfirmedWay {

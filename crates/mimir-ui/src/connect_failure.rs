@@ -7,7 +7,7 @@
 
 use mimir_proto::ssh::{
     AcceptedKey, AuthMethod, ConnectFailure, HostKeyWeakness, KeyFileProblem, KeyLoginProblem,
-    KeyToldBy, OnlyChosenBlocked, SshAuth, SshKeyInfo, SshLogin, SshProfile,
+    KeyToldBy, OnlyChosenBlocked, ShellSettingsProblem, SshAuth, SshKeyInfo, SshLogin, SshProfile,
 };
 use rust_i18n::t;
 
@@ -240,6 +240,26 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
         ConnectFailure::ConnectionNotOurs => (
             t!("connect_failure.connection_not_ours", locale = locale),
             t!("connect_failure.todo_connection_not_ours", locale = locale),
+        ),
+        ConnectFailure::ShellSettings { problem } => (
+            t!("connect_failure.shell_settings", locale = locale),
+            match problem {
+                ShellSettingsProblem::Unreadable => {
+                    t!("connect_failure.todo_shell_unreadable", locale = locale)
+                }
+                ShellSettingsProblem::TooLarge => {
+                    t!("connect_failure.todo_shell_too_large", locale = locale)
+                }
+                ShellSettingsProblem::NotText => {
+                    t!("connect_failure.todo_shell_not_text", locale = locale)
+                }
+                ShellSettingsProblem::Changed => {
+                    t!("connect_failure.todo_shell_changed", locale = locale)
+                }
+                ShellSettingsProblem::NotTaken => {
+                    t!("connect_failure.todo_shell_not_taken", locale = locale)
+                }
+            },
         ),
         ConnectFailure::Other => (
             t!("connect_failure.other", locale = locale),

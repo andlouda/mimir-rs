@@ -194,6 +194,7 @@ fn the_question_about_the_way_names_both_hosts_and_starts_on_cancel(cx: &mut Tes
         why: mimir_proto::ProfileRestriction::VaultLocked,
         known_hosts,
         last: None,
+        shell_settings: None,
     };
     let (view, cx, events) = open(cx);
     let ask = |way: UnconfirmedWay, cx: &mut VisualTestContext| {
@@ -258,6 +259,7 @@ fn nothing_typed_into_a_shell_says_yes_to_the_way(cx: &mut TestAppContext) {
         why: mimir_proto::ProfileRestriction::VaultLocked,
         known_hosts: KnownHostsCheck::NotChecked,
         last: None,
+        shell_settings: None,
     };
     let (view, cx, events) = open(cx);
     for (typed, connect) in [
@@ -344,6 +346,7 @@ fn the_question_about_the_way_says_whether_it_is_the_way_of_the_last_time(cx: &m
         why: mimir_proto::ProfileRestriction::VaultLocked,
         known_hosts: KnownHostsCheck::NotChecked,
         last,
+        shell_settings: None,
     };
     let last = |host: &str, jump, same_known_hosts| LastWay {
         host: hop(host),
@@ -435,6 +438,7 @@ fn the_question_about_the_way_says_whether_the_settings_are_as_they_were(cx: &mu
                 same_known_hosts: None,
                 same_settings,
             }),
+            shell_settings: None,
         };
         view.update(cx, |view, cx| view.ask_about_way(way, cx));
         cx.run_until_parked();
@@ -467,6 +471,7 @@ fn a_yes_to_the_way_counts_only_once_the_question_has_stood(cx: &mut TestAppCont
         why: mimir_proto::ProfileRestriction::VaultLocked,
         known_hosts: KnownHostsCheck::NotChecked,
         last: None,
+        shell_settings: None,
     };
     let (view, cx, events) = open(cx);
     cx.update(|window, _| window.activate_window());
@@ -552,5 +557,44 @@ fn every_text_in_the_questions_before_a_login_is_written_as_what_is_asked() {
         let body = &body[..body.find("\n    }\n").expect("its end")];
         assert!(!body.contains("as_data("), "{bar}");
         assert!(body.contains("as_asked("), "{bar}");
+    }
+}
+
+/// Finding R37 of the seventh review: where the profile counts and its file
+/// with shell settings is not as it was sealed, the question names the file
+/// and says nothing of the way of the last time, which is not in doubt.
+///
+/// Fails where the bar leaves the file out.
+#[gpui::test]
+fn the_question_about_the_shell_settings_names_the_file(cx: &mut TestAppContext) {
+    use mimir_proto::ssh::{KnownHostsCheck, UnconfirmedWay, WayHop};
+    let (view, cx, _events) = open(cx);
+    for (shell_settings, about_shell) in [(Some("/home/me/remote.bashrc"), true), (None, false)] {
+        let way = UnconfirmedWay {
+            host: WayHop {
+                user: "dev".to_owned(),
+                host: "build.example".to_owned(),
+                port: 22,
+            },
+            jump: None,
+            why: if about_shell {
+                mimir_proto::ProfileRestriction::ShellSettingsChanged
+            } else {
+                mimir_proto::ProfileRestriction::VaultLocked
+            },
+            known_hosts: KnownHostsCheck::AsSealed,
+            last: None,
+            shell_settings: shell_settings.map(str::to_owned),
+        };
+        view.update(cx, |view, cx| view.ask_about_way(way, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("way-host").is_some());
+        assert_eq!(cx.debug_bounds("way-shell-settings").is_some(), about_shell);
+        assert_eq!(cx.debug_bounds("way-last").is_some(), !about_shell);
+        // It starts on "Cancel" like every such question.
+        assert_eq!(
+            view.read_with(cx, |view, _| view.way_question()),
+            Some(false)
+        );
     }
 }

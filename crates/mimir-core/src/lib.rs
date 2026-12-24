@@ -40,6 +40,7 @@ mod only_mine;
 pub mod open_link;
 pub mod open_sessions;
 pub mod other_keys;
+pub mod own_shell;
 mod pace;
 mod pane;
 pub mod pane_mark;

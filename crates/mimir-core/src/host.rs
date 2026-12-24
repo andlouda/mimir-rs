@@ -211,6 +211,9 @@ pub enum HostError {
     /// The settings file of Claude Code on the host was not written.
     #[error("{0}")]
     Settings(crate::settings_refused::SettingsRefused),
+    /// The local file with the user's shell settings was not sent.
+    #[error("{0}")]
+    ShellSettings(crate::own_shell::Refused),
     /// Mimir did not start the login, for this reason in its own words.
     #[error("Mimir did not start the login; the pane says why")]
     Unreached(mimir_proto::ssh::ConnectFailure),

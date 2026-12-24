@@ -256,7 +256,8 @@ fn sealed_fields(kind: &str) -> Option<&'static [&'static str]> {
 /// so that a sealed choice whose entry is gone or changed is still known
 /// and the strictest of what is known holds (`crate::vault_lock`; finding
 /// N9 of the fourth review), and the digest of Mimir's file of known
-/// hosts, which is kept nowhere else. The levels of panes as well
+/// hosts, which is kept nowhere else, as are those of the files with the
+/// user's shell settings (`crate::own_shell`). The levels of panes as well
 /// (`crate::access::PANE_LEVEL_KIND`): a lower level only takes rights
 /// away, so one that was removed or raised outside the window holds on. And
 /// which sets of approvals the user chose for a pane: a choice can be less
@@ -270,6 +271,7 @@ fn keeps_content(kind: &str) -> bool {
         LEVEL_KIND,
         crate::vault_lock::SETTING_KIND,
         KNOWN_HOSTS_KIND,
+        crate::own_shell::KIND,
         crate::sets::PANE_SETS_KIND,
         crate::bar_sets::BAR_KIND,
     ]

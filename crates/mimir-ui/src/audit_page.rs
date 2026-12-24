@@ -558,6 +558,8 @@ fn way_text(way: &mimir_core::audit::WayDetails) -> String {
         ProfileRestriction::VaultLocked => t!("audit.way_locked"),
         ProfileRestriction::SealsUnreadable => t!("audit.way_unreadable"),
         ProfileRestriction::NotConfirmed => t!("audit.way_not_confirmed"),
+        ProfileRestriction::ShellSettingsChanged => t!("audit.way_shell_changed"),
+        ProfileRestriction::ShellSettingsNotSealed => t!("audit.way_shell_not_sealed"),
     };
     let known_hosts = match way.known_hosts {
         KnownHostsCheck::AsSealed => t!("audit.way_known_hosts_as_sealed"),

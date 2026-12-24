@@ -1645,6 +1645,12 @@ impl TerminalView {
             mimir_proto::ProfileRestriction::NotConfirmed => {
                 t!("unconfirmed_way.why_not_confirmed")
             }
+            mimir_proto::ProfileRestriction::ShellSettingsChanged => {
+                t!("unconfirmed_way.why_shell_changed")
+            }
+            mimir_proto::ProfileRestriction::ShellSettingsNotSealed => {
+                t!("unconfirmed_way.why_shell_not_sealed")
+            }
         };
         let hosts = std::iter::once(("way-host", t!("unconfirmed_way.host"), &way.host)).chain(
             way.jump
@@ -1657,6 +1663,27 @@ impl TerminalView {
             KnownHostsCheck::NotSealed => Some(t!("unconfirmed_way.known_hosts_not_sealed")),
             KnownHostsCheck::NotChecked => Some(t!("unconfirmed_way.known_hosts_not_checked")),
         };
+        // Where the profile counts the way is not in doubt, and the question
+        // is about the file it sends there.
+        let question_words = if way.shell_settings.is_some() {
+            t!("unconfirmed_way.question_shell")
+        } else {
+            t!("unconfirmed_way.question")
+        };
+        let shell_settings = way.shell_settings.as_deref().map(|path| {
+            div()
+                .debug_selector(|| "way-shell-settings".into())
+                .pl_2()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(t!("unconfirmed_way.shell_settings").into_owned())
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .child(crate::ai_page::as_asked(path)),
+                )
+        });
         // The note of the last time, a second witness and no proof: the
         // change that happens once must not look like every other question.
         // The names of the hosts, and what the SSH settings and the login
@@ -1723,7 +1750,7 @@ impl TerminalView {
             .child(
                 div()
                     .font_weight(FontWeight::BOLD)
-                    .child(t!("unconfirmed_way.question").into_owned()),
+                    .child(question_words.into_owned()),
             );
         for (selector, label, hop) in hosts {
             bar = bar.child(
@@ -1741,18 +1768,22 @@ impl TerminalView {
                     ),
             );
         }
-        bar = bar.child(
-            div()
-                .debug_selector(move || {
-                    if differs {
-                        "way-last-differs".into()
-                    } else {
-                        "way-last".into()
-                    }
-                })
-                .when(differs, |line| line.font_weight(FontWeight::BOLD))
-                .child(last.into_owned()),
-        );
+        let about_shell = shell_settings.is_some();
+        bar = bar.children(shell_settings);
+        if !about_shell {
+            bar = bar.child(
+                div()
+                    .debug_selector(move || {
+                        if differs {
+                            "way-last-differs".into()
+                        } else {
+                            "way-last".into()
+                        }
+                    })
+                    .when(differs, |line| line.font_weight(FontWeight::BOLD))
+                    .child(last.into_owned()),
+            );
+        }
         if let (Some((selector, words)), Some(noted)) = (last_settings, &way.last) {
             bar = bar.child(
                 div()

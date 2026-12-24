@@ -43,6 +43,7 @@ use crate::host::{
 };
 use crate::key_login::{KeyHeld, KeyLogin};
 use crate::other_keys::{offered_keys, LogReading, LoginLog, PrivateConfig};
+use crate::own_shell;
 use crate::pane::Backend;
 use crate::pane_mark::{marked_root_in, PaneMark, MAX_MARKED_LISTING};
 use crate::pty::{Pty, PtyCommand, PtyEvent, PtySize};
@@ -57,7 +58,8 @@ use crate::shell_history::before_shell;
 use crate::ssh_keys::RuntimeDir;
 use crate::tmux::{check_session, ServerGate, Tmux, TmuxCommand, TmuxError};
 use mimir_proto::ssh::{
-    AcceptedKey, KeyLoginProblem, OnlyChosenBlocked, OtherKeysAnswer, SshLogin,
+    AcceptedKey, KeyLoginProblem, OnlyChosenBlocked, OtherKeysAnswer, ShellSettingsProblem,
+    SshLogin,
 };
 
 mod handed_input;
@@ -2009,14 +2011,18 @@ impl SshHost {
         mark: Option<&PaneMark>,
     ) -> Result<Session, HostError> {
         if settings.len() > MAX_SHELL_SETTINGS {
-            return Err(invalid(format!(
-                "the file with the shell settings is larger than {MAX_SHELL_SETTINGS} bytes"
+            return Err(HostError::ShellSettings(own_shell::Refused::new(
+                ShellSettingsProblem::TooLarge,
+                format!(
+                    "the file with the shell settings is larger than {MAX_SHELL_SETTINGS} bytes"
+                ),
             )));
         }
         if settings.contains('\0') {
-            return Err(invalid(
+            return Err(HostError::ShellSettings(own_shell::Refused::new(
+                ShellSettingsProblem::NotText,
                 "the file with the shell settings has a NUL character",
-            ));
+            )));
         }
         // Nothing of the host's settings is in the way of the user's own:
         // the shell starts as a clean one does, and then reads them.
@@ -3821,7 +3827,10 @@ async fn hand_over_settings(
         Ok(true)
     };
     let ready = timeout(SIDE_PATIENCE, ready).await.map_err(|_| {
-        HostError::Spawn("the host did not take the shell settings in time".to_owned())
+        HostError::ShellSettings(own_shell::Refused::new(
+            ShellSettingsProblem::NotTaken,
+            "the host did not take the shell settings in time",
+        ))
     })??;
     if ready {
         backend

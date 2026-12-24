@@ -4339,6 +4339,7 @@ fn asks_about_its_way(setup: &mut Setup) {
                 why: mimir_proto::ProfileRestriction::VaultLocked,
                 known_hosts: KnownHostsCheck::NotChecked,
                 last: None,
+                shell_settings: None,
             }),
         },
     });

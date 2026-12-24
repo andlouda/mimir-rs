@@ -2875,6 +2875,9 @@ impl Workspace {
                     mimir_proto::ProfileRestriction::NotConfirmed => {
                         t!("notice.profile_restricted_not_confirmed", pane = pane.0)
                     }
+                    // Reasons of a question alone: nothing was restricted.
+                    mimir_proto::ProfileRestriction::ShellSettingsChanged
+                    | mimir_proto::ProfileRestriction::ShellSettingsNotSealed => return,
                 };
                 self.note = Some(said.into_owned());
                 cx.notify();

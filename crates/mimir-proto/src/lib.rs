@@ -573,6 +573,13 @@ pub enum ProfileRestriction {
     SealsUnreadable,
     /// The profile carries no valid seal: it waits on the page "AI".
     NotConfirmed,
+    /// Only as the reason of a question in a pane
+    /// (`ssh::UnconfirmedWay::why`), never of a restriction: the profile
+    /// counts, and the local file with the user's shell settings it sends to
+    /// the host is not as it was sealed.
+    ShellSettingsChanged,
+    /// The same: that file was never sealed.
+    ShellSettingsNotSealed,
 }
 
 /// Why the vault was locked.

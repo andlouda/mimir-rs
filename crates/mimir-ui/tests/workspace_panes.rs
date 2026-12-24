@@ -2967,7 +2967,11 @@ fn an_isolated_pane_with_the_settings_of_its_host_says_what_is_not_promised(
         setup.event(started.clone());
         let expected = mimir_ui::text("notice.history_not_promised", "en").replace("%{pane}", "3");
         let shown = notice_of(&mut setup);
-        assert_eq!(shown.as_deref() == Some(expected.as_str()), said, "{shown:?}");
+        assert_eq!(
+            shown.as_deref() == Some(expected.as_str()),
+            said,
+            "{shown:?}"
+        );
         // Dismissed, it is not said again for this profile.
         setup
             .workspace

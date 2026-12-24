@@ -4,7 +4,7 @@
 
 use mimir_proto::ssh::{
     AcceptedKey, AuthMethod, ConnectFailure, HostKeyFingerprint, KeyFileProblem, KeyToldBy,
-    OnlyChosenBlocked, SshAuth,
+    OnlyChosenBlocked, ShellSettingsProblem, SshAuth,
 };
 use mimir_ui::connect_failure::{accepted_words, blocked_words, words};
 
@@ -57,6 +57,15 @@ fn every_failure() -> Vec<ConnectFailure> {
         KeyFileProblem::NotAKey,
     ] {
         all.push(ConnectFailure::KeyFile { problem });
+    }
+    for problem in [
+        ShellSettingsProblem::Unreadable,
+        ShellSettingsProblem::TooLarge,
+        ShellSettingsProblem::NotText,
+        ShellSettingsProblem::Changed,
+        ShellSettingsProblem::NotTaken,
+    ] {
+        all.push(ConnectFailure::ShellSettings { problem });
     }
     all
 }
