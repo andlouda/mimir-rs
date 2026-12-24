@@ -8,6 +8,7 @@ use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 
 use super::{HyperlinkSpan, Run, Terminal, TAB_WIDTH};
+use crate::limits::MAX_MARKS;
 use crate::links::MAX_ADDRESS_BYTES;
 use crate::palette::{Rgb, BACKGROUND};
 use crate::search::RowChar;
@@ -42,7 +43,7 @@ impl Terminal {
             } else {
                 cell.c
             };
-            let marks = cell.zerowidth().filter(|_| !hidden).unwrap_or_default();
+            let marks = if hidden { &[][..] } else { marks_of(cell) };
             let wide = cell.flags.contains(Flags::WIDE_CHAR);
             let mut run = self.styled_run(cell, column);
             run.text.push(character);
@@ -143,7 +144,7 @@ impl Terminal {
         let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
         let push = |text: &mut String, cell: &Cell| {
             text.push(cell.c);
-            text.extend(cell.zerowidth().unwrap_or_default());
+            text.extend(marks_of(cell));
         };
 
         let mut text = String::new();
@@ -232,7 +233,7 @@ impl Terminal {
                 width,
                 character,
             });
-            for &character in cell.zerowidth().unwrap_or_default() {
+            for &character in marks_of(cell) {
                 characters.push(RowChar {
                     column,
                     width,
@@ -281,6 +282,14 @@ impl Terminal {
         }
         spans
     }
+}
+
+/// The characters without width of a cell. The guard lets no more than
+/// [`MAX_MARKS`] into one, and no reader takes more should that ever fail:
+/// a row is read for every picture.
+fn marks_of(cell: &Cell) -> &[char] {
+    let marks = cell.zerowidth().unwrap_or_default();
+    &marks[..marks.len().min(MAX_MARKS)]
 }
 
 fn same_style(a: &Run, b: &Run) -> bool {

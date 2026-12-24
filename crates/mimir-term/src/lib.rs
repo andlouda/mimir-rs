@@ -7,6 +7,7 @@
 //! belong to Mimir, never to the program in the pane.
 
 mod copy;
+mod guard;
 mod host_clipboard;
 mod keys;
 pub mod limits;

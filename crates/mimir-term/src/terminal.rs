@@ -11,6 +11,7 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{ClipboardType, Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Processor};
 
+use crate::guard::Guard;
 use crate::limits::MAX_CLIPBOARD_STRING;
 use crate::mouse::{MouseModes, MouseReporting};
 use crate::palette::{default_color, Rgb, COLOR_COUNT};
@@ -411,8 +412,14 @@ impl Terminal {
 
     /// Shows what an open synchronized update held back.
     pub fn end_sync_update(&mut self) -> Vec<TerminalEvent> {
-        self.parser.stop_sync(&mut self.term);
+        self.stop_sync();
         self.take_events()
+    }
+
+    /// Lets the parser read what an open synchronized update held back.
+    fn stop_sync(&mut self) {
+        let mut guard = Guard::new(&mut self.term);
+        self.parser.stop_sync(&mut guard);
     }
 
     /// Feeds program output (bytes read from the PTY) into the grid. A chunk
@@ -514,7 +521,8 @@ impl Terminal {
 
     /// Hands `bytes` to the parser in pieces, with a look at the scrollback
     /// after each. A piece never ends inside a character: the parser would
-    /// lose one there (tests/split_feed.rs).
+    /// lose one there (tests/split_feed.rs). Between the parser and the grid
+    /// stands the guard with its limits.
     fn parse(&mut self, bytes: &[u8]) {
         let mut rest = bytes;
         while !rest.is_empty() {
@@ -526,7 +534,8 @@ impl Terminal {
                     whole => length = whole,
                 }
             }
-            self.parser.advance(&mut self.term, &rest[..length]);
+            let mut guard = Guard::new(&mut self.term);
+            self.parser.advance(&mut guard, &rest[..length]);
             self.settle_history();
             rest = &rest[length..];
         }

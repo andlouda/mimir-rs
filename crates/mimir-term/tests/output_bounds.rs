@@ -4,6 +4,7 @@
 //! tests run under a memory limit on a small machine): a limit is shown by
 //! what a few bytes leave behind, never by carrying out the attack.
 
+use mimir_term::limits::MAX_MARKS;
 use mimir_term::{Terminal, TerminalEvent, TerminalOptions};
 
 /// Finding T-3 of the audit of the terminal (24 December 2026): the parser
@@ -62,4 +63,169 @@ fn erasing_behind_a_control_character_is_noticed() {
     let output = term.last_command_output().expect("the output is found");
     assert_eq!(output.text, "one\ntwo");
     assert!(output.complete);
+}
+
+/// How many characters each column of a row holds: its letter and the
+/// characters without width on it.
+fn characters_by_column(term: &Terminal, line: i32) -> Vec<usize> {
+    let mut counts = vec![0; term.columns()];
+    for character in term.row_chars(line) {
+        counts[character.column] += 1;
+    }
+    counts
+}
+
+/// The most characters any cell of the terminal holds, scrollback included.
+fn most_in_a_cell(term: &Terminal) -> usize {
+    let top = -(term.history_size() as i32);
+    let bottom = term.screen_lines() as i32 - 1;
+    (top..=bottom)
+        .flat_map(|line| characters_by_column(term, line))
+        .max()
+        .unwrap_or(0)
+}
+
+/// Finding T-1: the grid library keeps the characters without width of a
+/// cell in a list without an end.
+///
+/// Fails without the cut in `Guard::input` (guard.rs): 40 marks stay.
+#[test]
+fn a_cell_keeps_a_few_characters_without_width_and_drops_the_rest() {
+    let mut term = Terminal::new(20, 4, 10);
+
+    term.feed(format!("a{}b", "\u{301}".repeat(40)).as_bytes());
+
+    assert_eq!(characters_by_column(&term, 0)[..2], [1 + MAX_MARKS, 1]);
+    assert_eq!(term.row_text(0).chars().count(), 2 + MAX_MARKS);
+    let runs = term.row_runs(0);
+    assert_eq!(runs[0].text.chars().count(), 1 + MAX_MARKS);
+    assert_eq!(runs[0].width, 1);
+}
+
+/// The same by repeating: `CSI n b` repeats the character before it, a
+/// mark as well, 65535 times for nine bytes. This is the output that takes
+/// gigabytes (the audit counts 262 KiB a sequence); three of them are
+/// enough to see whether the limit holds.
+///
+/// Fails without the cut in `Guard::input`: the cell holds 196 606 marks.
+#[test]
+fn repeating_a_character_without_width_fills_no_cell_either() {
+    let mut term = Terminal::new(20, 4, 10);
+
+    term.feed("a\u{301}".as_bytes());
+    for _ in 0..3 {
+        term.feed(b"\x1b[65535b");
+    }
+
+    assert_eq!(most_in_a_cell(&term), 1 + MAX_MARKS);
+    assert_eq!(term.row_text(0).chars().count(), 1 + MAX_MARKS);
+}
+
+/// The library chooses the cell for such a character by where the cursor
+/// is: the cell before it, its own cell while the row is full, the first
+/// cell of a wide character. The limit holds in each of them, and a wide
+/// character stays wide.
+///
+/// Fails if `Guard::cell_for_marks` looks at another cell than the library
+/// writes to, or if the cut loses the sign of a wide character.
+#[test]
+fn the_limit_holds_wherever_the_cursor_is() {
+    let marks = "\u{301}".repeat(30);
+
+    // At the very beginning: there is no cell before the cursor.
+    let mut term = Terminal::new(6, 3, 10);
+    term.feed(marks.as_bytes());
+    assert_eq!(most_in_a_cell(&term), 1 + MAX_MARKS);
+
+    // On a wide character, which has two cells.
+    let mut term = Terminal::new(6, 3, 10);
+    term.feed(format!("日{marks}").as_bytes());
+    assert_eq!(most_in_a_cell(&term), 1 + MAX_MARKS);
+    let wide = term.row_chars(0)[0];
+    assert_eq!((wide.character, wide.column, wide.width), ('日', 0, 2));
+
+    // In the last column, where the row is full and the cursor waits.
+    let mut term = Terminal::new(6, 3, 10);
+    term.feed(format!("abcdef{marks}").as_bytes());
+    assert_eq!(characters_by_column(&term, 0)[5], 1 + MAX_MARKS);
+    assert_eq!(most_in_a_cell(&term), 1 + MAX_MARKS);
+
+    // Coming back to a cell again and again.
+    let mut term = Terminal::new(6, 3, 10);
+    term.feed(b"a");
+    for _ in 0..10 {
+        term.feed("\u{301}\u{301}\u{301}\x1b[C\x1b[D".as_bytes());
+    }
+    assert_eq!(most_in_a_cell(&term), 1 + MAX_MARKS);
+}
+
+/// Numbers that look random and are the same in every run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, limit: usize) -> usize {
+        (self.roll() % limit as u64) as usize
+    }
+}
+
+/// Output of a program that means harm, `parts` pieces of it: marks,
+/// repeats, titles put aside, links, strings that never end, between text
+/// that moves the cursor every which way.
+fn hostile(dice: &mut Dice, parts: usize) -> Vec<u8> {
+    let pieces: [&[u8]; 24] = [
+        b"a",
+        b"bc d",
+        "日本".as_bytes(),
+        "\u{301}".as_bytes(),
+        "\u{301}\u{200d}\u{fe0f}\u{202e}".as_bytes(),
+        b"\x1b[65535b",
+        b"\x1b[7b",
+        b"\r\n",
+        b"\r",
+        b"\x08",
+        b"\x1b[C",
+        b"\x1b[D",
+        b"\x1b[A",
+        b"\x1b[4h",
+        b"\x1b[4l",
+        b"\x1b[2J\x1b[H",
+        b"\x1b[?7l",
+        b"\x1b[?7h",
+        b"\x1b]0;a title that is put aside over and over\x07",
+        b"\x1b[22t",
+        b"\x1b[23t",
+        b"\x1b]8;id=x;https://example.org/a/long/enough/target\x07",
+        b"\x1b]8;;\x07",
+        b"\x1b\x00]2;",
+    ];
+    let mut out = Vec::new();
+    for _ in 0..parts {
+        out.extend_from_slice(pieces[dice.below(pieces.len())]);
+    }
+    out
+}
+
+/// Whatever comes, and wherever the pieces of it end: no cell holds more
+/// than the limit.
+///
+/// Fails without the cut in `Guard::input`.
+#[test]
+fn no_output_fills_a_cell() {
+    let mut dice = Dice(0x853C_49E6_748F_EA9B);
+    for round in 0..60 {
+        let mut term = Terminal::new(2 + round % 7, 1 + round % 4, 6);
+        let output = hostile(&mut dice, 300);
+        for piece in output.chunks(1 + round % 61) {
+            term.feed(piece);
+        }
+        let most = most_in_a_cell(&term);
+        assert!(most <= 1 + MAX_MARKS, "round {round}: {most} in a cell");
+    }
 }
