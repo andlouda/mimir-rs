@@ -15,7 +15,6 @@
 //! nothing.
 
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -37,7 +36,6 @@ use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
 
 const PATIENCE: Duration = Duration::from_secs(30);
-const SSHD: &str = "/usr/sbin/sshd";
 
 /// The session file of the tests, and one prompt in it.
 const SESSION: &str = "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10.jsonl";
@@ -66,13 +64,12 @@ struct Server {
     directory: tempfile::TempDir,
     port: u16,
     user: String,
-    sshd: std::process::Child,
+    sshd: mimir_testkit::sshd::Daemon,
 }
 
 impl Server {
     fn start(tmux: bool) -> Option<Self> {
-        if !Path::new(SSHD).exists() || Command::new("ssh-keygen").arg("-?").output().is_err() {
-            eprintln!("skipped: sshd or ssh-keygen is not installed");
+        if !mimir_testkit::sshd::installed() {
             return None;
         }
         if tmux && Command::new("tmux").arg("-V").output().is_err() {
@@ -94,63 +91,35 @@ impl Server {
             std::fs::create_dir(at(private)).unwrap();
             std::fs::set_permissions(at(private), std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().port()
-        };
         let d = directory.path().display();
         let config = format!(
-            "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+            "HostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
              AuthorizedKeysFile {d}/authorized_keys\nPasswordAuthentication no\n\
              KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPrintMotd no\n\
              PrintLastLog no\nSetEnv HOME={d}/home TMUX_TMPDIR={d}/tmux \
              PATH=/usr/local/bin:/usr/bin:/bin\n"
         );
-        std::fs::write(at("sshd_config"), config).unwrap();
-        let log = std::fs::File::create(at("sshd.log")).unwrap();
-        // A group of its own, ended after ten minutes in case the test run
-        // is cut off.
-        let sshd = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!(
-                "(sleep 600; kill -TERM 0) >/dev/null 2>&1 & exec {SSHD} -D -e -f \"$0\""
-            ))
-            .arg(at("sshd_config"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(log)
-            .process_group(0)
-            .spawn()
-            .expect("sshd starts");
-        let user = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout)
-            .unwrap()
-            .trim()
-            .to_owned();
-        let server = Self {
+        // Started when it has shown this host key on its port, not when
+        // anything answers there; the port is held for it as long as it
+        // lives (`mimir_testkit::sshd`).
+        let sshd = mimir_testkit::sshd::start(&mimir_testkit::sshd::Start {
+            config: &config,
+            config_file: &at("sshd_config"),
+            log: &at("sshd.log"),
+            host_key: &at("host_key.pub"),
+        });
+        let port = sshd.port();
+        std::fs::write(
+            at("known_hosts"),
+            mimir_testkit::sshd::known_host_line(port, &at("host_key.pub")),
+        )
+        .unwrap();
+        Some(Self {
             directory,
             port,
-            user,
+            user: mimir_testkit::sshd::user(),
             sshd,
-        };
-        for _ in 0..100 {
-            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                let host_key = std::fs::read_to_string(server.path("host_key.pub")).unwrap();
-                let mut words = host_key.split_whitespace();
-                let line = format!(
-                    "[127.0.0.1]:{} {} {}\n",
-                    port,
-                    words.next().unwrap(),
-                    words.next().unwrap()
-                );
-                std::fs::write(server.path("known_hosts"), line).unwrap();
-                return Some(server);
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!(
-            "sshd does not answer: {}",
-            std::fs::read_to_string(server.path("sshd.log")).unwrap_or_default()
-        );
+        })
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -266,11 +235,7 @@ impl Drop for Server {
             .env_remove("TMUX")
             .stderr(Stdio::null())
             .status();
-        let _ = Command::new("kill")
-            .args(["-TERM", "--", &format!("-{}", self.sshd.id())])
-            .stderr(Stdio::null())
-            .status();
-        let _ = self.sshd.wait();
+        self.sshd.end();
     }
 }
 
@@ -1984,9 +1949,11 @@ async fn the_forward_of_the_hooks_neither_sends_nor_ends_the_users_own_forwards(
     // One forward of the user's that the connection makes, and one whose
     // port something else has: the connection goes on without it, but a
     // request that sent it again would fail as a whole.
-    let users = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let own = users.local_addr().unwrap().port();
-    drop(users);
+    // A port nothing listens on, held for this test until its end: one
+    // that was bound and let go again was another test's a moment later,
+    // and the user's forward could not be made (finding TQ-6).
+    let users = mimir_testkit::ports::lease();
+    let own = users.port();
     let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = busy.local_addr().unwrap().port();
     let service = echo_service();

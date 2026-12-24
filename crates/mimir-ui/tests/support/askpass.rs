@@ -7,7 +7,6 @@
 #![allow(dead_code)]
 
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -22,7 +21,6 @@ use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
 
 pub const PATIENCE: Duration = Duration::from_secs(30);
-pub const SSHD: &str = "/usr/sbin/sshd";
 pub const MASTER: &str = "a master password of the test";
 
 /// An SSH server for one test whose user key has a passphrase.
@@ -31,7 +29,7 @@ pub struct Server {
     pub port: u16,
     pub user: String,
     pub passphrase: String,
-    pub sshd: std::process::Child,
+    pub sshd: mimir_testkit::sshd::Daemon,
 }
 
 impl Server {
@@ -45,8 +43,7 @@ impl Server {
         passphrase: &str,
         more: impl Fn(&Path, &str) -> String,
     ) -> Option<Self> {
-        if !Path::new(SSHD).exists() || Command::new("ssh-keygen").arg("-?").output().is_err() {
-            eprintln!("skipped: sshd or ssh-keygen is not installed");
+        if !mimir_testkit::sshd::installed() {
             return None;
         }
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -64,37 +61,29 @@ impl Server {
             std::fs::create_dir(at(private)).unwrap();
             std::fs::set_permissions(at(private), std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().port()
-        };
         let user = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout)
             .unwrap()
             .trim()
             .to_owned();
-        let log = std::fs::File::create(at("sshd.log")).unwrap();
         let d = directory.path().display().to_string();
         let config = format!(
-            "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+            "HostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
              AuthorizedKeysFile {d}/authorized_keys\nPasswordAuthentication no\n\
              KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPrintMotd no\n\
              PrintLastLog no\nSetEnv HOME={d}/home TMUX_TMPDIR={d}/tmux \
              PATH=/usr/local/bin:/usr/bin:/bin\n{}",
             more(directory.path(), &user)
         );
-        std::fs::write(at("sshd_config"), config).unwrap();
-        let sshd = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!(
-                "(sleep 600; kill -TERM 0) >/dev/null 2>&1 & exec {SSHD} -D -e -f \"$0\""
-            ))
-            .arg(at("sshd_config"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(log)
-            .process_group(0)
-            .spawn()
-            .expect("sshd starts");
+        // Started when it has shown this host key on its port, not when
+        // anything answers there; the port is held for it as long as it
+        // lives (`mimir_testkit::sshd`).
+        let sshd = mimir_testkit::sshd::start(&mimir_testkit::sshd::Start {
+            config: &config,
+            config_file: &at("sshd_config"),
+            log: &at("sshd.log"),
+            host_key: &at("host_key.pub"),
+        });
+        let port = sshd.port();
         let server = Self {
             directory,
             port,
@@ -103,13 +92,7 @@ impl Server {
             sshd,
         };
         server.know_host_key();
-        for _ in 0..100 {
-            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                return Some(server);
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!("sshd does not answer");
+        Some(server)
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
@@ -183,11 +166,7 @@ impl Drop for Server {
             .env_remove("TMUX")
             .stderr(Stdio::null())
             .status();
-        let _ = Command::new("kill")
-            .args(["-TERM", "--", &format!("-{}", self.sshd.id())])
-            .stderr(Stdio::null())
-            .status();
-        let _ = self.sshd.wait();
+        self.sshd.end();
     }
 }
 
