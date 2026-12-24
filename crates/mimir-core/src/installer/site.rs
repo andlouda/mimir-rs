@@ -11,12 +11,14 @@
 
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use super::message::{Code, Message, Said};
 use super::way::{random_name, Directory};
 use crate::installed::{is_sum, parse, Layout, Manifest, Target, MANIFEST};
+use crate::run_lock::{lock_by, START_WAIT};
 
 /// A change that is under way, or was when a run was cut off.
 pub(super) const TRANSACTION: &str = "transaction";
@@ -176,12 +178,13 @@ impl Site {
             }
         };
         let lock = install.open_lock(LOCK)?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(Message::of(Code::AnotherRun)),
-            Err(TryLockError::Error(error)) => {
-                return Err(Message::system(&error, &install.path.join(LOCK)))
-            }
+        // Waited for as at a start of Mimir: a run that has just ended, or a
+        // program somebody was starting at that moment, holds the file for a
+        // blink longer. That is no other run.
+        match lock_by(&lock, Instant::now() + START_WAIT) {
+            Ok(true) => {}
+            Ok(false) => return Err(Message::of(Code::AnotherRun)),
+            Err(error) => return Err(Message::system(&error, &install.path.join(LOCK))),
         }
         // A run that removed everything may have taken the file away
         // between the two calls above.
