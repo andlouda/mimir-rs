@@ -10,7 +10,7 @@
 //!
 //! All of it is data from a file that an agent wrote, on a host that may
 //! be hostile, and two of the three become part of a command line
-//! (`cd -- '<directory>' && claude --resume <id>`). So:
+//! (`cd '<directory>' && claude --resume <id>`). So:
 //!
 //! - an id counts only in the narrow form [`mimir_proto::is_agent_session_id`]
 //!   takes, in which no character means anything to a shell;
