@@ -52,7 +52,9 @@
 //! Nothing here keeps state or takes the keyboard: these are the looks. A
 //! page puts its own handlers on what it gets.
 
-use gpui::{div, prelude::*, px, rgb, transparent_black, Div, Hsla, Rems, Styled, Window};
+use gpui::{
+    div, prelude::*, px, rgb, transparent_black, Div, Hsla, Rems, Stateful, Styled, Window,
+};
 
 use crate::theme::{
     m, scale, GAP, INDENT, LINE, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE, RADIUS,
@@ -325,9 +327,12 @@ pub fn main_width() -> Rems {
     m(MAIN_MAX_WIDTH)
 }
 
-/// The rail: the notes of a page, behind a hairline at its left.
-pub fn rail() -> Div {
+/// The rail: the notes of a page, behind a hairline at its left. In a
+/// window too low for all of them it scrolls on its own: no page can have a
+/// rail that cuts a note off.
+pub fn rail(name: &'static str) -> Stateful<Div> {
     div()
+        .id(name)
         .w(m(RAIL_WIDTH))
         .flex_none()
         .h_full()
@@ -338,7 +343,7 @@ pub fn rail() -> Div {
         .gap(m(PAD))
         .border_l_1()
         .border_color(rgb(LINE))
-        .overflow_hidden()
+        .overflow_y_scroll()
 }
 
 /// The name of a note in the rail.

@@ -2153,6 +2153,7 @@ settings.keyring_unreachable: "Auf diesem Desktop antwortet gerade kein Schlüss
 settings.keyring_empty: "Kein Eintrag."
 settings.keyring_entry_login: "%{name}: Passwort oder Passphrase der Anmeldung"
 settings.keyring_entry_jump: "%{name}: Passwort oder Passphrase des Jump Hosts"
+settings.keyring_entry_hop: "%{name}: Passwort oder Passphrase des Jump Hosts %{host}"
 settings.keyring_entry_other: "Unter Mimirs Kennzeichen, zu keinem Profil hier: %{label}"
 settings.keyring_entry_unnamed: "Unter Mimirs Kennzeichen, zu keinem Profil hier, ohne Beschriftung"
 notice.login_asks_keyring: "Die Anmeldung in Pane %{pane} (%{host}) fragt den Schlüsselbund des Systems nach dem gespeicherten Passwort oder der Passphrase dieses Profils. Ist der Schlüsselbund gesperrt, stellt er jetzt seine eigene Frage in seinem eigenen Fenster; sie gehört zu dieser Anmeldung. Antwortest du nicht, fragt ssh nach einer Minute im Pane. Eine Frage des Schlüsselbunds, zu der Mimir hier nichts sagt, kommt nicht von Mimir."
