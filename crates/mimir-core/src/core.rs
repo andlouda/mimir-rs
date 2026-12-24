@@ -53,8 +53,8 @@ use mimir_proto::{
     PaneChecks, RecordEntry, RecordLevel, RecordScope, RecordStatus,
 };
 use mimir_proto::{
-    KeptSecret, KeyringEntry, KeyringStanding, KeyringStatus, SecretSlot, SecretText, SshKeygenOutcome,
-    UploadSource, VaultStatus,
+    KeptSecret, KeyringEntry, KeyringStanding, KeyringStatus, SecretSlot, SecretText,
+    SshKeygenOutcome, UploadSource, VaultStatus,
 };
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
 use mimir_proto::{VaultHealth, VaultLayout, VaultLockReason, VaultLocking, VaultMemory};

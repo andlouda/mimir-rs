@@ -8582,13 +8582,32 @@ fn keyring_held(
             profiles
                 .iter()
                 .find(|profile| profile.id == secret.profile)
-                .map(|profile| (profile.name.clone(), secret.slot))
+                .map(|profile| {
+                    let host = profile
+                        .jumps
+                        .iter()
+                        .find(|jump| secret.slot.jump() == Some(jump.slot));
+                    (
+                        profile.name.clone(),
+                        secret.slot,
+                        host.map(|jump| jump.host.clone()),
+                    )
+                })
         });
         match of_profile {
-            Some((name, SecretSlot::Login)) => {
+            Some((name, SecretSlot::Login, _)) => {
                 t!("settings.keyring_entry_login", name = name).into_owned()
             }
-            Some((name, SecretSlot::Jump)) => {
+            // One of several jump hosts says which: by its host, or by its
+            // place where the profile has no jump host there any more.
+            Some((name, SecretSlot::Hop(_), Some(host))) => {
+                let host = crate::ai_page::as_data(&host);
+                t!("settings.keyring_entry_hop", name = name, host = host).into_owned()
+            }
+            Some((name, SecretSlot::Hop(place), None)) => {
+                t!("settings.keyring_entry_hop", name = name, host = place).into_owned()
+            }
+            Some((name, SecretSlot::Jump, _)) => {
                 t!("settings.keyring_entry_jump", name = name).into_owned()
             }
             None if entry.label.is_empty() => t!("settings.keyring_entry_unnamed").into_owned(),

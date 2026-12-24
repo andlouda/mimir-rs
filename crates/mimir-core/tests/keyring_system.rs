@@ -596,11 +596,7 @@ fn reading_for(
     asking: &Arc<Asking>,
 ) -> tokio::task::JoinHandle<Result<bool, KeyringError>> {
     let (keyring, asking) = (Arc::clone(keyring), Arc::clone(asking));
-    tokio::task::spawn_blocking(move || {
-        keyring
-            .get_for(NAME, &asking)
-            .map(|found| found.is_some())
-    })
+    tokio::task::spawn_blocking(move || keyring.get_for(NAME, &asking).map(|found| found.is_some()))
 }
 
 /// Finding KR-M4: a login that ends while the keyring's question is on the

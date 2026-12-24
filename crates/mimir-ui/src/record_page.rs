@@ -1508,10 +1508,8 @@ impl RecordPage {
             .into_iter()
             .enumerate()
             .map(|(index, note)| note.when(index > 0, |note| note.mt(m(PAD))));
-        page::rail()
-            .id("record-rail")
+        page::rail("record-rail")
             .debug_selector(|| "record-rail".into())
-            .overflow_y_scroll()
             .track_scroll(&self.rail_scroll)
             .children(notes)
     }

@@ -87,10 +87,13 @@ fn the_helper_of_the_stand_in_ssh() {
     std::fs::write(out, said).unwrap();
 }
 
+/// A secret in the stand-in, under its name.
+type Kept = (String, Vec<u8>);
+
 /// A keyring in memory that counts what it is asked.
 #[derive(Clone, Default)]
 struct Counting {
-    kept: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+    kept: Arc<Mutex<Vec<Kept>>>,
     gets: Arc<AtomicU32>,
     lists: Arc<AtomicU32>,
 }
@@ -483,7 +486,7 @@ async fn a_host_key_that_is_not_checked_gets_no_secret_out_of_the_keyring() {
     let failures = failures_until_the_end(&mut events, pane).await;
     assert!(
         failures.contains(&ConnectFailure::SecretWithheld {
-            jump: false,
+            hop: None,
             weakness: HostKeyWeakness::StrictOff,
         }),
         "{failures:?}"
