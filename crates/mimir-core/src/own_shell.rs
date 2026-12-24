@@ -23,7 +23,6 @@
 //! unsealed then, and no file goes along (`crate::profiles::restricted`).
 //! Without a vault nothing is sealed and nothing asked, as everywhere.
 
-use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -87,17 +86,11 @@ fn text_of(file: &Path) -> Result<String, Refused> {
             format!("the file with the shell settings is larger than {MAX_SHELL_SETTINGS} bytes"),
         )
     };
-    // Looked at before it is opened: a pipe in its place would keep the
-    // reader waiting.
-    let found = std::fs::metadata(file).map_err(unreadable)?;
-    if !found.is_file() {
-        return Err(Refused::new(
-            ShellSettingsProblem::Unreadable,
-            "the file with the shell settings cannot be read: it is no regular file",
-        ));
-    }
+    // Opened without waiting, and what was opened is asked what it is: a
+    // pipe put there after a look at the name would keep the reader waiting
+    // for good (`crate::plain_file`).
     let mut bytes = Vec::new();
-    File::open(file)
+    crate::plain_file::open(file, true)
         .map_err(unreadable)?
         .take(MAX_SHELL_SETTINGS as u64 + 1)
         .read_to_end(&mut bytes)

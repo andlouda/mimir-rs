@@ -28,7 +28,7 @@
 //! the change that does not, and against the habit.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -187,7 +187,8 @@ fn read(file: &Path) -> Option<BTreeMap<String, Way>> {
         return None;
     }
     let mut text = String::new();
-    File::open(file)
+    // Not waited for, and no link followed, whatever stands there by now.
+    crate::plain_file::open(file, false)
         .ok()?
         .take(MAX_FILE + 1)
         .read_to_string(&mut text)

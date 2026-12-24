@@ -43,6 +43,7 @@ pub mod open_sessions;
 pub mod other_keys;
 pub mod own_shell;
 mod pace;
+mod plain_file;
 mod pane;
 pub mod pane_mark;
 pub mod pane_name;
