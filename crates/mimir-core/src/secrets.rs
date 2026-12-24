@@ -368,6 +368,33 @@ pub trait HeldCopy: Send + Sync {
     /// on the thread that locks, with no lock of the vault held: it must
     /// be quick and must not call the vault.
     fn end(&self);
+
+    /// The same with what the lock was, for whoever tells others of it. A
+    /// lock of a vault that was locked already comes here as well: whatever
+    /// is held has to end at any lock.
+    fn locked(&self, _lock: LockSeen) {
+        self.end();
+    }
+}
+
+/// What a lock of the vault was, as the vault itself knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockSeen {
+    /// The vault was open until then. If not, nothing has changed.
+    pub was_open: bool,
+    /// Why the vault locked itself; `None` if somebody asked for it.
+    pub by_itself: Option<OwnLock>,
+}
+
+/// Why the vault locks itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnLock {
+    /// The key in memory does not fit the vault any more: another Mimir
+    /// gave it a new one.
+    KeyReplaced,
+    /// A new key could be neither proved nor undone
+    /// ([`SecretError::NewKeyUnproved`]).
+    NewKeyUnproved,
 }
 
 /// Seconds since the Unix epoch by the clock of the system.
@@ -2009,7 +2036,7 @@ impl Vault {
             return Ok(key);
         }
         drop(key);
-        self.lock();
+        self.lock_as(Some(OwnLock::KeyReplaced));
         Err(SecretError::Locked)
     }
 
@@ -2790,9 +2817,14 @@ impl Vault {
     /// run replaced (`still_open`), and a new key that neither proved
     /// itself nor could be undone ([`SecretError::NewKeyUnproved`]).
     pub fn lock(&self) {
+        self.lock_as(None);
+    }
+
+    /// [`Vault::lock`], with why where it is the vault's own doing.
+    fn lock_as(&self, by_itself: Option<OwnLock>) {
         // The key first, so that nothing new is handed out while the rest
         // goes ([`Vault::hold`] counts on this order).
-        *self.key() = None;
+        let was_open = self.key().take().is_some();
         self.answers().clear();
         *self.used() = None;
         let copies = std::mem::take(&mut *self.copies());
@@ -2807,7 +2839,10 @@ impl Vault {
             copy.end();
         }
         for listener in listeners {
-            listener.end();
+            listener.locked(LockSeen {
+                was_open,
+                by_itself,
+            });
         }
     }
 
@@ -3582,7 +3617,7 @@ impl Vault {
                 // The new head stands, unproved, and the old one could not
                 // be put back: the old key in memory opens nothing of what
                 // is on disk. Locked, as by any lock.
-                self.lock();
+                self.lock_as(Some(OwnLock::NewKeyUnproved));
                 Err(SecretError::NewKeyUnproved)
             }
         }

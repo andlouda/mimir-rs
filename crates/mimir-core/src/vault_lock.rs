@@ -75,7 +75,7 @@ use tokio::sync::mpsc;
 
 use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, USER};
 use crate::seal::{Reading, Seals};
-use crate::secrets::{HeldCopy, Vault};
+use crate::secrets::{HeldCopy, LockSeen, OwnLock, Vault};
 use crate::store::{Store, StoreError};
 
 /// The kind of the entries of the settings.
@@ -588,11 +588,32 @@ impl LockTeller {
 }
 
 impl HeldCopy for LockTeller {
-    /// Quick: what is told and written goes to tasks of their own.
     fn end(&self) {
-        let known = self.reasons().get(&std::thread::current().id()).copied();
-        // Nobody said why: the vault locked itself.
-        let why = known.unwrap_or(VaultLockReason::KeyReplaced);
+        self.locked(LockSeen {
+            was_open: true,
+            by_itself: None,
+        });
+    }
+
+    /// Quick: what is told and written goes to tasks of their own. A vault
+    /// that was locked already has not been locked now: nothing is told, so
+    /// nothing the user is typing goes, and nothing is written (finding R24
+    /// of the seventh review).
+    fn locked(&self, lock: LockSeen) {
+        if !lock.was_open {
+            return;
+        }
+        // The vault's own word first: it can lock itself in the middle of
+        // what somebody asked for something else.
+        let why = match lock.by_itself {
+            Some(OwnLock::KeyReplaced) => VaultLockReason::KeyReplaced,
+            Some(OwnLock::NewKeyUnproved) => VaultLockReason::NewKeyUnproved,
+            None => self
+                .reasons()
+                .get(&std::thread::current().id())
+                .copied()
+                .unwrap_or(VaultLockReason::Unnamed),
+        };
         // Told at once where there is room, so that the word comes before
         // whatever is told after the lock (`Event::CoreFailed`).
         let told = self.events.try_send(Event::VaultLocked { why });
@@ -608,7 +629,9 @@ impl HeldCopy for LockTeller {
             VaultLockReason::Suspend => "vault_locked_suspend",
             VaultLockReason::ScreenLock => "vault_locked_screen",
             VaultLockReason::KeyReplaced => "vault_locked_key_replaced",
+            VaultLockReason::NewKeyUnproved => "vault_locked_key_unproved",
             VaultLockReason::CoreEnded => "vault_locked_core_ended",
+            VaultLockReason::Unnamed => "vault_locked_unnamed",
         };
         if let Some(log) = self.log.clone() {
             self.runtime.spawn_blocking(move || {
@@ -1113,6 +1136,38 @@ mod tests {
         );
     }
 
+    /// Finding R24 of the seventh review: a lock without a label was told
+    /// as "key replaced", and a lock of a locked vault as a lock. Fails if
+    /// the teller guesses, or tells of a vault that was not open.
+    #[tokio::test]
+    async fn a_lock_is_told_as_what_it_was_and_only_if_there_was_one() {
+        let place = tempfile::tempdir().unwrap();
+        let vault = Vault::open(&place.path().join("vault"));
+        let secret = crate::secrets::Secret::new(b"not-a-real-master-password".to_vec());
+        vault.set_up(&secret).unwrap();
+        let (events, mut told) = mpsc::channel(8);
+        let teller = LockTeller::listen(&vault, events, None);
+
+        vault.lock();
+        let unnamed = Event::VaultLocked {
+            why: VaultLockReason::Unnamed,
+        };
+        assert_eq!(told.try_recv(), Ok(unnamed));
+        teller.because(VaultLockReason::Idle, || vault.lock());
+        assert!(told.try_recv().is_err(), "it was locked already");
+
+        // Its own word stands before a label for something else.
+        let own = LockSeen {
+            was_open: true,
+            by_itself: Some(OwnLock::NewKeyUnproved),
+        };
+        teller.because(VaultLockReason::Asked, || teller.locked(own));
+        let unproved = Event::VaultLocked {
+            why: VaultLockReason::NewKeyUnproved,
+        };
+        assert_eq!(told.try_recv(), Ok(unproved));
+    }
+
     #[test]
     fn the_entries_about_the_vault_are_taken_by_the_log() {
         let place = tempfile::tempdir().unwrap();
@@ -1123,7 +1178,9 @@ mod tests {
             "vault_locked_suspend",
             "vault_locked_screen",
             "vault_locked_key_replaced",
+            "vault_locked_key_unproved",
             "vault_locked_core_ended",
+            "vault_locked_unnamed",
             "vault_auto_lock_changed",
             crate::record::KEY_SWAPPED_WORD,
             crate::record::KEY_ORPHANED_WORD,

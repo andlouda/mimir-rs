@@ -591,9 +591,14 @@ pub enum VaultLockReason {
     /// The screen was locked, as logind said.
     ScreenLock,
     /// The vault locked itself: the key this run had open does not fit it
-    /// any more. Another Mimir on the same vault gave it a new key, or a
-    /// new key could be neither proved nor undone.
+    /// any more. Another Mimir on the same vault gave it a new key.
     KeyReplaced,
+    /// The vault locked itself: a new key could be neither proved nor
+    /// undone.
+    NewKeyUnproved,
+    /// It was locked, and nobody said why. Mimir names every lock it makes;
+    /// this is what is told instead of a guess if one is ever left out.
+    Unnamed,
     /// The core failed or ended: nothing would lock the vault any more, so
     /// it is locked for the rest of the run.
     CoreEnded,

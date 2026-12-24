@@ -50,6 +50,8 @@ Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
 
 **R23, Pane-Nummern:** Eine Zahl über 2^52 im Eintrag gilt als unlesbar: Weder Zählen noch die Uhr kommt je dorthin, und die Clients lesen Nummern als JSON-Zahl. Der Eintrag wird dann mit der Uhr weitergeführt, wie jeder unlesbare.
 
+**R24, Meldung der Sperre:** Der Tresor sagt selbst, ob er offen war und warum er sich sperrt; geraten wird nicht mehr. Kopien von Geheimnissen enden weiter bei jeder Sperre, auch bei der eines gesperrten Tresors.
+
 ## Sechste Prüfung (Q1 bis Q15): Entscheidungen beim Bau (ab 23. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.

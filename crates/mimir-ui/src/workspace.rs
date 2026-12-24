@@ -2898,6 +2898,12 @@ impl Workspace {
                     mimir_proto::VaultLockReason::KeyReplaced => {
                         Some(t!("notice.vault_locked_key_replaced"))
                     }
+                    mimir_proto::VaultLockReason::NewKeyUnproved => {
+                        Some(t!("notice.vault_locked_key_unproved"))
+                    }
+                    mimir_proto::VaultLockReason::Unnamed => {
+                        Some(t!("notice.vault_locked_unnamed"))
+                    }
                     // That the core failed is said by itself, for good.
                     mimir_proto::VaultLockReason::CoreEnded => None,
                 };
