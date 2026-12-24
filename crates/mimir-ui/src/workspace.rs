@@ -7710,11 +7710,12 @@ impl Workspace {
             .truncate()
             .child(self.pane_heading(id).unwrap_or_default())
             .into_any_element();
+        // As the caption shows a title: it comes from a program and is data.
         let title = pane
             .title
             .as_deref()
-            .map(str::trim)
-            .filter(|title| !title.is_empty() && self.names.contains_key(&id));
+            .and_then(shown_title)
+            .filter(|_| self.names.contains_key(&id));
         let mut shown = vec![heading];
         if let Some(title) = title {
             shown.push(
@@ -7726,7 +7727,7 @@ impl Workspace {
                     .truncate()
                     .ml(theme::m(theme::PAD))
                     .text_color(rgb(theme::TEXT_FAINT))
-                    .child(title.to_owned())
+                    .child(title)
                     .into_any_element(),
             );
         }
