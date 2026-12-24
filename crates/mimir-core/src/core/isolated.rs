@@ -20,7 +20,7 @@
 //! look for what it tells and types itself for a client.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mimir_agents::{project_directory_name, session_file_name, session_id};
@@ -47,6 +47,9 @@ const MARK_LIFTED: &str = "isolated_mark_lifted";
 /// for what was not.
 const MARK_NOT_LIFTED: &str = "isolated_mark_not_lifted";
 
+/// How often at most the open entries of earlier isolations are tried.
+const RESOLVE_EVERY_MS: u64 = 5_000;
+
 /// An isolated pane as the core watches it.
 #[derive(Clone)]
 pub(super) struct Watched {
@@ -71,6 +74,9 @@ pub(super) struct Watched {
     pub(super) advanced_ms: u64,
     /// One step at a time.
     pub(super) turn: Arc<tokio::sync::Mutex<()>>,
+    /// The session file a hook named for it last, already handed on to be
+    /// marked: a hook speaks many times a second.
+    hooked: Option<String>,
 }
 
 /// The panes the core knows as isolated. Shared with the work that left
@@ -84,6 +90,8 @@ pub(super) struct IsolatedPanes {
     pub(super) records: Arc<IsolatedRecords>,
     /// The open entries of earlier isolations are being resolved.
     resolving: Arc<AtomicBool>,
+    /// When that was last begun, by the clock of this machine; 0: never.
+    resolved_ms: Arc<AtomicU64>,
 }
 
 /// Holds [`IsolatedPanes::resolving`] until it is dropped.
@@ -103,6 +111,7 @@ impl IsolatedPanes {
             panes: Arc::default(),
             records: Arc::new(IsolatedRecords::new(vault, store)),
             resolving: Arc::default(),
+            resolved_ms: Arc::default(),
         }
     }
 
@@ -129,6 +138,7 @@ impl IsolatedPanes {
             scope: None,
             advanced_ms: 0,
             turn: Arc::default(),
+            hooked: None,
         });
     }
 
@@ -211,15 +221,41 @@ impl IsolatedPanes {
         }
     }
 
+    /// Whether a hook names this file for the pane for the first time
+    /// since the last other one; `false` for a pane that is not watched.
+    fn hook_names_anew(&self, pane: PaneId, file: &str) -> bool {
+        match self.panes().get_mut(&pane) {
+            Some(watched) if watched.hooked.as_deref() != Some(file) => {
+                watched.hooked = Some(file.to_owned());
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Forgets a pane after its last step.
     pub(super) fn gone(&self, pane: PaneId) {
         self.panes().remove(&pane);
     }
 
-    /// The one who may resolve open entries now; `None` while another does.
+    /// The one who may resolve open entries now; `None` while another
+    /// does, while the vault takes no mark, and for [`RESOLVE_EVERY_MS`]
+    /// after the last try: resolving lists a machine, and a round comes
+    /// every two seconds.
     pub(super) fn resolving(&self) -> Option<Resolving> {
-        let free = !self.resolving.swap(true, Ordering::SeqCst);
-        free.then(|| Resolving(Arc::clone(&self.resolving)))
+        if !self.records.can_mark() {
+            return None;
+        }
+        let now_ms = crate::hook_server::now_ms();
+        let last_ms = self.resolved_ms.load(Ordering::SeqCst);
+        if last_ms != 0 && now_ms.saturating_sub(last_ms) < RESOLVE_EVERY_MS {
+            return None;
+        }
+        if self.resolving.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        self.resolved_ms.store(now_ms.max(1), Ordering::SeqCst);
+        Some(Resolving(Arc::clone(&self.resolving)))
     }
 
     /// The panes that are watched, in the order of their numbers, the ones
@@ -413,6 +449,9 @@ impl State {
         let Some((Some(project), file)) = self.hooked_in(pane) else {
             return;
         };
+        if !self.isolated_panes.hook_names_anew(pane, &file) {
+            return;
+        }
         let Some(session) = session_id(&file).map(str::to_owned) else {
             return;
         };

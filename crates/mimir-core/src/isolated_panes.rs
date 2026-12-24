@@ -212,6 +212,12 @@ impl IsolatedRecords {
         self.vault.as_deref().ok_or(MarksUnknown::NoVault)
     }
 
+    /// Whether the vault can be asked for the marks right now. Reads
+    /// nothing.
+    pub fn can_mark(&self) -> bool {
+        self.vault().is_ok_and(|vault| vault.why_not().is_none())
+    }
+
     /// The key of the fingerprints, where the vault gives it now.
     fn key(&self) -> Option<Secret> {
         let read = marks::read(self.vault().ok()?, &self.seen, true).ok()?;
