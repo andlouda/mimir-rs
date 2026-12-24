@@ -20,7 +20,7 @@ mod takings;
 use std::collections::BTreeSet;
 
 use mimir_core::access::{
-    Allows, DeveloperMode, Gate, PaneSite, SealedKind, UserChange, DEVELOPER_KIND, PANE_LEVEL_KIND,
+    Allows, DeveloperMode, PaneSite, SealedKind, UserChange, DEVELOPER_KIND, PANE_LEVEL_KIND,
     RULE_KIND, SWITCH_KIND,
 };
 use mimir_core::seal::Reading;
