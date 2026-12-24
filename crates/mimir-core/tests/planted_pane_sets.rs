@@ -101,3 +101,29 @@ fn an_isolation_that_came_before_the_session_takes_the_sets_away_all_the_same() 
         assert!(!set_is_on(&gate, 1, &set), "{vault:?}: it came back");
     }
 }
+
+/// Finding L6: a file with a set was looked at and then opened by its name.
+/// Whoever may write its directory puts a pipe there in between, and the
+/// window waits for good. A link is no file either: what it leads to may
+/// change.
+///
+/// The race itself cannot be held still in a test; that a link is refused
+/// holds the way of opening by which it is closed. Fails if the file is
+/// opened by its name in the usual way.
+#[test]
+fn a_file_with_a_set_is_opened_as_what_it_is() {
+    use mimir_core::sets::read_file;
+
+    let place = tempfile::tempdir().unwrap();
+    let file = place.path().join("set.json");
+    std::fs::write(&file, "{}").unwrap();
+    assert_eq!(read_file(&file).as_deref(), Some(b"{}".as_slice()));
+    let link = place.path().join("link.json");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    assert_eq!(read_file(&link), None, "a link");
+    assert_eq!(read_file(place.path()), None, "a directory");
+    let pipe = place.path().join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.is_ok_and(|made| made.success()), "no mkfifo here");
+    assert_eq!(read_file(&pipe), None, "a pipe");
+}

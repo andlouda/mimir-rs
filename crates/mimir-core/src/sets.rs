@@ -389,14 +389,13 @@ struct SetFile {
 }
 
 /// Reads a file the user named: a plain file of at most [`MAX_FILE`] bytes.
-/// `None` for everything else; a pipe or a device is never opened.
+/// `None` for everything else, a link too. Opened without waiting, and what
+/// was opened is asked what it is: a pipe put in the place of the file after
+/// a look at it would keep the window waiting for good (finding L6 of the
+/// review of 24 December 2026 of what had landed).
 pub fn read_file(path: &Path) -> Option<Vec<u8>> {
-    let there = std::fs::metadata(path).ok()?;
-    if !there.is_file() {
-        return None;
-    }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
+    crate::plain_file::open(path, false)
         .ok()?
         .take(MAX_FILE as u64 + 1)
         .read_to_end(&mut bytes)
