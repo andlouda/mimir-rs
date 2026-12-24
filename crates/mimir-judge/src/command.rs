@@ -1553,7 +1553,7 @@ const KEYWORDS: [&str; 12] = [
 ];
 
 /// Programs that run the program named in their arguments.
-const WRAPPERS: [&str; 39] = [
+const WRAPPERS: [&str; 52] = [
     "sudo",
     "doas",
     "pkexec",
@@ -1593,6 +1593,20 @@ const WRAPPERS: [&str; 39] = [
     "dbus-run-session",
     "xvfb-run",
     "sg",
+    // Finding L11 of the third review of the judge (24 December 2026).
+    "toybox",
+    "sshpass",
+    "torsocks",
+    "proxychains",
+    "proxychains4",
+    "tsocks",
+    "firejail",
+    "prlimit",
+    "linux32",
+    "linux64",
+    "chronic",
+    "eatmydata",
+    "faketime",
 ];
 
 /// Shells: they run what they are handed as a command.
