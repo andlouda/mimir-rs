@@ -286,6 +286,10 @@ def ui(p):
     C = cc(p)
     n = len(C) - 1
     return n >= 0 and (cu(C, n) or (im(".local", C[n]) and hm(C, n - 1)))
+def ho(p):
+    C = cc(p)
+    n = len(C) - 1
+    return n >= 0 and (n == 0 or C[0] == "") and hm(C, n)
 def co(t):
     q = gp(t)
     return bool(q) and (nm(q, O) >= 0 or (nm(q, O + "-", True) >= 0 and all(type(x) is not str or x in "*?" or re.match("[a-z0-9-]", x) for x in q)))
@@ -350,6 +354,13 @@ def ud(x, D):
             if r is not None and any(ui(b + "/" + r) for b in D):
                 return True
     return False
+def fs(x, f):
+    if re.match("-[^-]", x):
+        f.update(x[1:])
+    elif x == "--dereference-recursive":
+        f.add("--recursive")
+    elif x[:2] == "--":
+        f.add(x)
 def rc(w, D):
     k = any(ui(b) for b in D)
     f = set()
@@ -357,12 +368,7 @@ def rc(w, D):
     for x in reversed(w):
         if not x[:1] == "-" and rq(x.split("/")[-1], f) and (k or d):
             return True
-        if re.match("-[^-]", x):
-            f.update(x[1:])
-        elif x == "--dereference-recursive":
-            f.add("--recursive")
-        elif x[:2] == "--":
-            f.add(x)
+        fs(x, f)
         d = d or ud(x, D)
     return False
 DO = ("--directory", "--chdir", "--cd", "--cwd", "--work-tree")
@@ -454,7 +460,7 @@ def fr(t):
     if t == "Glob" and "pattern" in cw:
         g = mg(g, jb(r, cw["pattern"]))
     if t == "Grep":
-        if ui(r):
+        if ui(r) or ho(r):
             g = mg(g, "own_directory")
         if "glob" in cw:
             g = mg(g, jb(r, cw["glob"]))
@@ -873,6 +879,7 @@ def sx(s):
     N = []
     H = []
     v = {"w": [], "t": "", "r": "", "h": False, "g": False, "p": False}
+    fl = [0, 0]
     def ew():
         if v["h"]:
             v["g"] or v["w"].append((v["t"], v["r"]))
@@ -883,7 +890,8 @@ def sx(s):
         ew()
         v["g"] = False
         if v["w"]:
-            C.append([v["w"], v["p"], k, e])
+            C.append([v["w"], v["p"], k, e, fl[0], fl[1]])
+            fl[1] = fl[0]
         v["w"] = []
         v["p"] = False
     def ad(a, b):
@@ -984,7 +992,7 @@ def sx(s):
                     q or ns(s[b:i], N)
                 del H[:]
         elif x == "&":
-            ec(0, x)
+            ec(0, "&&" if y == "&" else x)
             i += 2 if y == "&" else 1
         elif x == "|":
             ec(0, "" if y == "|" else x)
@@ -999,11 +1007,14 @@ def sx(s):
             else:
                 ec(0, x)
                 dp += 1
+                fl[0] = dp
                 i += 1
         elif x == ")":
             if dp:
                 ec(0, x)
                 dp -= 1
+                fl[0] = dp
+                fl[1] = min(fl[1], dp)
             else:
                 ec(1, x)
                 k = len(C) - 1
@@ -1139,26 +1150,140 @@ def wk(W, i, X):
             return
         else:
             return
-def sj(s, X, d=0):
+WD = {"du": ("dtBX", "", 0), "tree": ("LIPHTo", "", 0), "ls": ("IwT", "", 0), "grep": ("efmABCdD", "ef", 1), "rg": ("efgtTmABCjMrdE", "ef", 1), "ag": ("ABCmGgp", "g", 1), "ack": ("ABCmg", "fg", 1), "fd": ("eEtdcjS", "", 1)}
+WN = {"dir": "ls", "vdir": "ls", "egrep": "grep", "fgrep": "grep", "zgrep": "grep", "rgrep": "grep", "fdfind": "fd"}
+WL = ("--type", "--type-not", "--glob", "--iglob", "--max-depth", "--context", "--after-context", "--before-context", "--max-count", "--include", "--exclude", "--exclude-dir", "--ignore", "--threads", "--extension", "--sort", "--replace", "--encoding", "--regexp", "--file")
+def op(p, a):
+    n = len(a)
+    i = 0
+    if p == "find":
+        while i < n and re.match(r"-(?:[HLPD]|O[0-9]*)\Z", a[i]):
+            i += 2 if a[i] == "-D" else 1
+        j = i
+        while j < n and not re.match(r"[-()\x21]", a[j]):
+            j += 1
+        return list(range(i, j)), j <= i
+    P = [j for j in range(n) if not a[j][:1] == "-"]
+    p = WN.get(p, p)
+    if p in ("mv", "ln"):
+        return [j for j in range(n) if len(P) < 2 or not j == n - 1 or not j == P[-1]], False
+    if p not in WD:
+        return list(range(n)), False
+    v, q, k = WD[p]
+    P = []
+    while i < n:
+        x = a[i]
+        i += 1
+        if x == "--":
+            P += range(i, n)
+            break
+        if p == "fd" and x in ("-x", "-X", "--exec", "--exec-batch"):
+            break
+        if x[:2] == "--":
+            b = x.split("=")[0]
+            if b in ("--regexp", "--file", "--files"):
+                k = 0
+            if x in WL:
+                i += 1
+        elif x[:1] == "-" and len(x) > 1:
+            for j, y in enumerate(x[1:]):
+                if y in q:
+                    k = 0
+                if y in v:
+                    i += j + 2 == len(x)
+                    break
+        else:
+            P.append(i - 1)
+    return [j for j in range(n) if not (k and len(P) > k and j == P[0])], len(P) <= k
+def gt(x, D):
+    r = []
+    for t in br(eg(th(x.replace("$(pwd)", "$PWD").replace("`pwd`", "$PWD")))) or []:
+        q = rp(t)
+        r += [t] if q is None else [b + "/" + q for b in D]
+    return [nz(t) for t in r]
+def hr(w, D):
+    x, r = w
+    if x[:1] == "~" and not r[:1] == "~":
+        return False
+    return any(map(ho, gt(x, D) + gt(x.split("=")[-1], D)))
+def dj(a, b):
+    r = list(dict.fromkeys(a + b))
+    return r if len(r) <= 8 else ([x for x in r if ho(x)] + [x for x in r if not ho(x)])[:8]
+def od(T, D):
+    r = []
+    for i, x in enumerate(T):
+        y = None
+        if (x == "-C" or x in DO) and i + 1 < len(T):
+            y = T[i + 1]
+        elif x[:2] == "-C":
+            y = x[2:]
+        elif "=" in x and x.split("=")[0] in DO:
+            y = x.split("=", 1)[1]
+        if y and not y[:1] == "-" and not re.match(r"[0-9]+\Z", y):
+            r += gt(y, D)
+    return dj(r, []) or D
+def wt(w, P, D, pi):
+    T = [x[0] for x in w]
+    E = od(T, D)
+    m = False
+    for j in P:
+        p = bn(T[j])
+        f = set()
+        for x in T[j + 1:]:
+            fs(x, f)
+        if rq(p, f):
+            I, k = op(p, T[j + 1:])
+            if any(hr(w[j + 1 + i], E) for i in I) or (k and not m and not (pi and p in ("rg", "ag", "ack")) and any(map(ho, E))):
+                return True
+        m = m or p in ("xargs", "parallel")
+    return False
+def cg(T, P, D, S):
+    p = bn(T[P[-1]]) if P else ""
+    if p == "popd":
+        return S
+    if p not in ("cd", "pushd", "chdir"):
+        return None
+    for x in T[P[-1] + 1:]:
+        if x == "-" or x[:1] == "+":
+            return S
+        if not x[:1] == "-":
+            return gt(x, D)
+    return S if p == "pushd" else ["~"]
+def sj(s, X, d, D):
     if d > 6:
         X["u"] = True
         return
     C, M = sx(s)
-    for w, pi, k, e in C:
+    S = D
+    G = [(0, D)]
+    L = []
+    for w, pi, k, e, o, q in C:
+        while G[-1][0] > q:
+            G.pop()
         if k:
             continue
-        Y = {"s": 0, "u": False, "p": [], "n": M}
+        D = G[-1][1]
+        if o > G[-1][0]:
+            G.append((o, D))
+        Y = {"s": 0, "u": False, "p": [], "n": []}
         wk(w, 0, Y)
         X["u"] = X["u"] or Y["u"]
         T = [x[0] for x in w]
         if B and any(nb(r, T, j) for j in Y["p"] for r in B):
             X["b"] = True
-    X["c"] += len(M) + len(C)
+        X["h"] = X["h"] or wt(w, Y["p"], D, pi)
+        L += [(z, od(T, D)) for z in Y["n"]]
+        t = None if pi or e in ("|", "&") else cg(T, Y["p"], D, S)
+        if t:
+            G[-1] = (o, dj(t, []) if e == "&&" else dj(D, t))
+            S = dj(S, t)
+    L = [(z, S) for z in M] + L
+    X["c"] += len(L) + len(C)
     if X["c"] > 4096:
         X["u"] = True
         return
-    for z in M:
-        sj(z, X, d + 1)
+    for z, D in L:
+        sj(z, X, d + 1, D)
 RX = re.compile("(?:(?<\x21[^\\s;|&()])[0-9]+)?(?<\x21[<>])(?:&>>?|>>?[&|]?|<>?&?)(?\x21[<>(])[ \\t]*[^\\s;|&<>()`$\x7b\x7d\x21]*")
 def lb(v):
     f = set()
@@ -1182,9 +1307,11 @@ def off(t):
     if J is not None and dp(J):
         return "deny"
     r = [vd(v, t == "Bash") for v in c.values()] + [fr(t), "hook_files" if t in ("Edit", "Write", "MultiEdit", "NotebookEdit") and any(hw(v) == 2 for v in list(c.values()) + list(cw.values())) else None]
-    X = {"u": False, "b": False, "c": 0}
+    X = {"u": False, "b": False, "h": False, "c": 0}
     if t == "Bash":
-        sj(c.get("command", ""), X)
+        sj(c.get("command", ""), X, 0, [] if J is None else [nz(J)])
+    if X["h"]:
+        r.append("own_directory")
     if B is not None and t == "Bash" and (X["b"] or lb(c.get("command", ""))):
         return "deny" if "deny" in r else "bar"
     if X["u"] and B is not None and "deny" not in r:

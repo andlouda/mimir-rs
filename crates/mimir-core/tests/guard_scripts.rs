@@ -401,6 +401,9 @@ fn the_scripts_reach_the_cores_decision_for_mimirs_directories_without_their_nam
         ("own_recursive", Some("ask")),
         ("not_own_wildcard", None),
         ("not_own_recursive", None),
+        // Finding L8: a whole home (`wt`, `op`, `cg` of the scripts).
+        ("whole_home", Some("ask")),
+        ("not_whole_home", None),
         // Finding R18: the files the hook itself stands in.
         ("hook_files", Some("ask")),
         ("not_hook_files", None),

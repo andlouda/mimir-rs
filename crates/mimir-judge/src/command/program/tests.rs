@@ -10,7 +10,13 @@ fn commands(line: &str) -> Vec<Vec<String>> {
         .0
         .iter()
         .filter(|command| !command.pattern)
-        .map(|command| command.words.iter().map(|word| word.text().to_owned()).collect())
+        .map(|command| {
+            command
+                .words
+                .iter()
+                .map(|word| word.text().to_owned())
+                .collect()
+        })
         .collect()
 }
 
@@ -35,7 +41,10 @@ fn a_redirection_is_no_word_of_a_command_wherever_it_stands() {
     for (line, words) in [
         ("2>/dev/null rm -rf x", vec!["rm", "-rf", "x"]),
         ("rm x 2>/dev/null", vec!["rm", "x"]),
-        ("git 2>/dev/null push --force", vec!["git", "push", "--force"]),
+        (
+            "git 2>/dev/null push --force",
+            vec!["git", "push", "--force"],
+        ),
         ("git push 2>&1 --force", vec!["git", "push", "--force"]),
         (">out rm x", vec!["rm", "x"]),
         ("&>/dev/null rm x", vec!["rm", "x"]),
@@ -60,9 +69,15 @@ fn what_is_no_command_is_not_read_as_one_and_what_is_one_inside_is_handed_back()
     );
     assert_eq!(commands("case x in a|b) ls;; *.c) make;; esac").len(), 3);
     assert_eq!(commands("arr=(*.txt $X)"), vec![vec!["arr=(*.txt $X)"]]);
-    assert_eq!(commands("echo $((n * 2))"), vec![vec!["echo", "$((n * 2))"]]);
+    assert_eq!(
+        commands("echo $((n * 2))"),
+        vec![vec!["echo", "$((n * 2))"]]
+    );
     let nested = |line: &str| read(line).1;
-    assert_eq!(nested("echo \"a $(date +%s) b\" `id`"), vec!["date +%s", "id"]);
+    assert_eq!(
+        nested("echo \"a $(date +%s) b\" `id`"),
+        vec!["date +%s", "id"]
+    );
     assert_eq!(nested("cat <<EOF\n$(rm x)\nEOF"), vec!["rm x"]);
     assert_eq!(nested("cat <<'EOF'\n$(rm x)\nEOF"), Vec::<String>::new());
     assert_eq!(nested("echo $(( $(wc -l < f) + 1 ))"), vec!["wc -l < f"]);
@@ -129,9 +144,10 @@ fn a_command_is_followed_to_its_programs_through_what_stands_in_front() {
         ("sudo -u bob -g staff A=1 rm x", vec!["sudo", "rm"]),
         ("timeout -k 2 --signal=KILL 5 rm x", vec!["timeout", "rm"]),
         ("timeout --sig KILL 5 rm x", vec!["timeout", "rm"]),
-        ("nice -n 5 nohup stdbuf -oL setsid -w rm x", vec![
-            "nice", "nohup", "stdbuf", "setsid", "rm",
-        ]),
+        (
+            "nice -n 5 nohup stdbuf -oL setsid -w rm x",
+            vec!["nice", "nohup", "stdbuf", "setsid", "rm"],
+        ),
         ("xargs -0 -n 1 -I{} rm {}", vec!["xargs", "rm"]),
         ("exec -a name rm x", vec!["exec", "rm"]),
         ("command -p rm x", vec!["command", "rm"]),
@@ -163,8 +179,14 @@ fn a_command_is_followed_to_its_programs_through_what_stands_in_front() {
 #[test]
 fn beyond_a_bound_of_this_reading_a_command_is_unreadable() {
     assert!(!is_unreadable(&"nohup ".repeat(MAX_WALK - 1)));
-    assert!(is_unreadable(&format!("{}ls", "nohup ".repeat(MAX_WALK + 1))));
+    assert!(is_unreadable(&format!(
+        "{}ls",
+        "nohup ".repeat(MAX_WALK + 1)
+    )));
     assert!(!is_unreadable(&format!("{}ls", "eval ".repeat(MAX_DEPTH))));
-    assert!(is_unreadable(&format!("{}ls", "eval ".repeat(MAX_DEPTH + 1))));
+    assert!(is_unreadable(&format!(
+        "{}ls",
+        "eval ".repeat(MAX_DEPTH + 1)
+    )));
     assert!(is_unreadable(&"ls;".repeat(MAX_COMMANDS + 1)));
 }

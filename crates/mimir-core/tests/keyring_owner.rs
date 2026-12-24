@@ -154,7 +154,9 @@ async fn a_keyring_out_of_a_pane_is_not_offered_and_gets_nothing() {
 
     let owner = {
         let keyring = Arc::clone(&keyring);
-        away(move || keyring.owner()).await.expect("somebody answers")
+        away(move || keyring.owner())
+            .await
+            .expect("somebody answers")
     };
     assert_eq!(owner.process, Some(program.0.id()));
     assert_eq!(owner.standing, KeyringStanding::Pane);

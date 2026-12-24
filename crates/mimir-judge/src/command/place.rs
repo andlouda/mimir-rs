@@ -45,11 +45,12 @@ pub struct Place<'a> {
 
 /// The most directories one command is read from. A command that changes
 /// to more is asked about ([`Limit::Directories`]).
-const MAX_BASES: usize = Limit::Directories.bound();
+pub(super) const MAX_BASES: usize = Limit::Directories.bound();
 
 /// The options that name the directory a program is to run in, with the
 /// directory as the next word or behind `=`.
-const DIRECTORY_OPTIONS: [&str; 5] = ["--directory", "--chdir", "--cd", "--cwd", "--work-tree"];
+pub(super) const DIRECTORY_OPTIONS: [&str; 5] =
+    ["--directory", "--chdir", "--cd", "--cwd", "--work-tree"];
 
 /// Whether a character can be part of a name in a path.
 fn in_a_name(character: char) -> bool {
@@ -122,7 +123,7 @@ pub(super) fn relative_of(word: &str) -> Option<&str> {
 /// the second pass, 24 December 2026: `cd a && … && cd ../b && … && cd
 /// ../c` counted a new directory for every spelling and ran over the
 /// bound).
-fn normal(path: &str) -> String {
+pub(super) fn normal(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for (index, part) in path.split('/').enumerate() {
         match part {
@@ -154,7 +155,7 @@ fn normal(path: &str) -> String {
 
 /// Whether a word is a number: behind `-C` it is the lines of context of
 /// `grep -C 3`, not a directory.
-fn is_a_number(word: &str) -> bool {
+pub(super) fn is_a_number(word: &str) -> bool {
     !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit())
 }
 

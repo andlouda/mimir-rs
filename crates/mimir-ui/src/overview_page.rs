@@ -788,8 +788,7 @@ impl OverviewPage {
                     .into_owned(),
                     None => hooks.text(),
                 };
-                let state =
-                    crate::hooks_page::check_entry::overview_state(state, entry, only_bar);
+                let state = crate::hooks_page::check_entry::overview_state(state, entry, only_bar);
                 let tag = crate::tags::Tag {
                     text: t!("overview.host_hooks", host = host, state = state).into_owned(),
                     look: crate::tags::TagLook::Quiet,

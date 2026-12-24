@@ -93,9 +93,7 @@ pub(super) fn sound_checks(hooks: &Value) -> Vec<&str> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|group| {
-            group.get("matcher").and_then(Value::as_str) == Some(crate::guard::MATCHER)
-        })
+        .filter(|group| group.get("matcher").and_then(Value::as_str) == Some(crate::guard::MATCHER))
         .filter_map(|group| group.get("hooks").and_then(Value::as_array))
         .flatten()
         .filter(|handler| {
@@ -181,7 +179,9 @@ impl SeenChecks {
             parts.agents == wanted.agents
                 && parts.directory == self.directory
                 && parts.bar == bar
-                && wanted.checker.is_none_or(|checker| parts.checker == *checker)
+                && wanted
+                    .checker
+                    .is_none_or(|checker| parts.checker == *checker)
         };
         if self.sound.iter().any(fits) {
             HostCheckEntry::AsProfile
@@ -372,7 +372,10 @@ mod tests {
             set_up,
             Checking::OnlyBar(&checker, HostAgents::Autonomous, &bar),
         );
-        assert!(only.checking, "only bar writes the hook and the deny rules too");
+        assert!(
+            only.checking,
+            "only bar writes the hook and the deny rules too"
+        );
         assert_eq!(only.checking_mode, Some(HookMode::OnlyBar));
         assert_eq!(only.bar_rules, Some(u32::try_from(bar.len()).unwrap()));
 

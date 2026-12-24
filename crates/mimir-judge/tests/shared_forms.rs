@@ -211,6 +211,30 @@ fn mimirs_directories_behind_a_wildcard_or_through_the_directory_above_are_asked
     assert_eq!((told.decision, told.rule), (Decision::Ask, "own_directory"));
 }
 
+/// Finding L8 of the third review of the judge, and the owner's answer of 24
+/// December 2026: the home is a directory above protected files too. `tar
+/// czf x ~`, `cp -a ~/. x` and `cd ~ && tar cf x .` took `~/.ssh` with them
+/// and brought no question.
+///
+/// The production change this fails for: `judge_as` no longer asking
+/// `whole_home::is_taken`, or that rule asking about the everyday commands
+/// that name a home without taking it.
+#[test]
+fn a_command_that_takes_a_whole_home_is_asked_about_and_one_below_it_is_not() {
+    asked_for("whole_home", Pattern::OwnDirectory);
+    not_asked_for("not_whole_home", Pattern::OwnDirectory);
+    // Where nobody is there to answer it is denied, as for the directory
+    // above Mimir's.
+    let call = bash("tar czf /tmp/h.tgz ~");
+    let told = mimir_judge::call::verdict_only_bar(&call, &[], true);
+    assert_eq!(
+        (told.decision, told.rule),
+        (Decision::Deny, "own_directory")
+    );
+    let told = mimir_judge::call::verdict_only_bar(&call, &[], false);
+    assert_eq!((told.decision, told.rule), (Decision::Ask, "own_directory"));
+}
+
 /// Finding R3 of the seventh review, across two calls: Claude Code keeps
 /// the working directory between calls, so `cd ~/.local/share` and then
 /// `cat mimir-rs/…` named Mimir's directory in no call. The event names the
