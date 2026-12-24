@@ -4994,9 +4994,14 @@ mod tests {
             }
         }
         for (shell, before) in shells {
+            // Nothing of the developer's own shell settings (finding TH-12
+            // of the review): zsh reads `$ZDOTDIR`, fish
+            // `$XDG_CONFIG_HOME`, bash `$BASH_ENV`, ksh `$ENV`.
             let output = std::process::Command::new(&shell)
                 .args(before)
                 .args(["-c", &line])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
                 .env("HOME", "/nonexistent")
                 .output()
                 .unwrap_or_else(|error| panic!("{shell}: {error}"));
