@@ -173,10 +173,17 @@ pub const SET_ACTIONS: [&str; 4] = [
     "approval_set_confirmed",
 ];
 /// The words of the entries the gate writes when the user makes, changes or
-/// removes a bar list (`crate::access::Gate::add_bar_list` and its like).
-/// They belong to the role [`USER`] alone; `allowed_by` says which list, by
-/// its id (`bar:<id>`).
-pub const BAR_ACTIONS: [&str; 2] = ["bar_list_saved", "bar_list_removed"];
+/// removes a bar list (`crate::access::Gate::add_bar_list` and its like), or
+/// chooses what the checking hook of this machine does
+/// (`crate::access::Gate::local_hook_only_bar`). They belong to the role
+/// [`USER`] alone; `allowed_by` says which list, by its id (`bar:<id>`), and
+/// is left out for the one of Mimir.
+pub const BAR_ACTIONS: [&str; 4] = [
+    "bar_list_saved",
+    "bar_list_removed",
+    "local_hook_only_bar",
+    "local_hook_asks",
+];
 /// The role of an entry the core writes for a message of a hook of a coding
 /// agent, the only client such an entry may name, and the only words it may
 /// have as its tool: one for every event Mimir takes, and one for a message

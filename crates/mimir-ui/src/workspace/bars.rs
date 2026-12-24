@@ -18,6 +18,8 @@ impl Workspace {
                 known: state.unavailable.is_none() && state.seals.is_some(),
                 waits: state.seals.is_some_and(SealState::waits_for_vault),
                 lists: state.bars.clone(),
+                local: state.local_hook.clone(),
+                local_bypassing: self.bypassing(None),
             };
             page.update(cx, |page, cx| page.set_bars(view, cx));
         }

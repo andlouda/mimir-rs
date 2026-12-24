@@ -503,7 +503,8 @@ impl HooksPage {
     }
 
     /// The sections of the SSH hosts, in the order the owner gave them,
-    /// under a heading of their own; then the heading of this machine.
+    /// under a heading of their own; then the bar lists, and the heading of
+    /// this machine.
     pub(super) fn host_blocks(
         &mut self,
         stops: &mut TabStops,
@@ -518,13 +519,15 @@ impl HooksPage {
                 token: host.plan.as_ref().map(|plan| plan.token.clone()),
             })
             .collect();
-        if self.hosts.is_empty() {
+        if self.hosts.is_empty() && !self.bars.known() {
             return;
         }
         let hosts = self.hosts.clone();
         for (index, host) in hosts.iter().enumerate() {
             self.host_section(index, host, stops, blocks, cx);
         }
+        // The lists the hooks of hosts and of this machine go by.
+        self.bar_blocks(stops, blocks, cx);
         stops.push(
             blocks,
             false,

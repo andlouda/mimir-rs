@@ -1,0 +1,90 @@
+//! What the checking hook of this machine does (`docs/SPEC.md`, "Nur sperren
+//! auf diesem Rechner"): "only bar" asks less, so it is given only with the
+//! open vault, the log and a list that carries its seal, and counts only with
+//! its own; back to asking works always and at the click.
+
+mod takings;
+
+use mimir_core::access::{Gate, SealedKind, UserChange, LOCAL_ASKS, LOCAL_ONLY_BAR};
+use mimir_core::bar_sets::{BAR_KIND, LOCAL_MODE_KIND};
+use serde_json::json;
+use takings::{Setup, Vault, EVERY_VAULT, PLANTED};
+
+fn only_bars(gate: &Gate) -> bool {
+    gate.local_hook_mode().counts
+}
+
+/// Fails if going back to asking waits for the vault or the thread that
+/// writes the log, or if an old file put back counts after the next opening.
+#[test]
+fn it_asks_again_at_the_click_however_the_vault_stands() {
+    for vault in EVERY_VAULT {
+        let mut setup = Setup::new(vault);
+        let gate = setup.start();
+        assert!(!only_bars(&gate));
+        assert!(gate.local_hook_only_bar(None), "{vault:?}");
+        assert!(only_bars(&gate), "{vault:?}");
+        let id = setup.live(LOCAL_MODE_KIND).remove(0);
+        let old = setup.on_disk(LOCAL_MODE_KIND, &id).unwrap();
+        setup.lock_if_locked();
+        let begun = gate.begin(UserChange::LocalHookAsks);
+        assert!(setup.live(LOCAL_MODE_KIND).is_empty(), "{vault:?}");
+        assert!(gate.finish(begun));
+        assert_eq!(setup.said(), [LOCAL_ONLY_BAR, LOCAL_ASKS]);
+        setup.open_again();
+        let again = setup.restart();
+        assert!(!only_bars(&again), "{vault:?}");
+        if matches!(vault, Vault::Open | Vault::Locked) {
+            again.settle_seals();
+            setup.plant(LOCAL_MODE_KIND, &id, &old);
+            assert!(!only_bars(&again), "{vault:?}: the old file");
+        }
+    }
+}
+
+/// Fails if the mode can be switched on while the vault is locked, by a list
+/// nobody sealed or that is not there, or if two entries stand for it.
+#[test]
+fn it_is_switched_on_only_with_the_open_vault_and_a_list_that_stands() {
+    let setup = Setup::new(Vault::Locked);
+    let gate = setup.start();
+    let mine = gate.add_bar_list("Mine").expect("a list");
+    let planted = json!({"name": "Theirs", "rules": [["shred"]]});
+    setup.plant(BAR_KIND, PLANTED, &planted);
+    assert!(!gate.local_hook_only_bar(Some(PLANTED)));
+    assert!(!gate.local_hook_only_bar(Some("no id")));
+    assert!(gate.local_hook_only_bar(None));
+    assert!(gate.local_hook_only_bar(Some(&mine)));
+    assert_eq!(setup.live(LOCAL_MODE_KIND).len(), 1);
+    let mode = gate.local_hook_mode();
+    assert_eq!(mode.says.unwrap().bar_set, Some(mine));
+    assert!(mode.bar.contains(&vec!["rm".to_owned()]));
+    setup.lock_if_locked();
+    assert!(!only_bars(&gate), "locked: it asks");
+    assert!(!gate.local_hook_only_bar(None));
+    setup.open_again();
+    assert!(only_bars(&gate));
+}
+
+/// Fails if an entry somebody else wrote switches the hook to only bar, or
+/// if the page "AI" does not list it by the name of its list.
+#[test]
+fn one_nobody_sealed_waits_for_the_user() {
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    let mine = gate.add_bar_list("Mine").expect("a list");
+    let planted = json!({"hooks_mode": "only_bar", "bar_set": mine});
+    setup.plant(LOCAL_MODE_KIND, PLANTED, &planted);
+    assert!(!only_bars(&gate));
+    assert!(gate.local_hook_mode().says.is_some(), "said, not hidden");
+    let listed = gate.unconfirmed();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].kind, SealedKind::LocalHookMode);
+    assert_eq!(listed[0].what, "Mine");
+    assert!(gate.confirm(&listed[0]));
+    assert!(only_bars(&gate));
+    // One that says something Mimir does not write is none.
+    let odd = json!({"hooks_mode": "only_bar", "bar_set": "../x"});
+    setup.plant(LOCAL_MODE_KIND, PLANTED, &odd);
+    assert_eq!(gate.local_hook_mode().says, None);
+}

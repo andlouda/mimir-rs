@@ -1160,3 +1160,34 @@ fn checking_is_not_written_into_a_link_a_changed_or_without_the_log() {
     assert_eq!(refused, Err(SaveError::Audit));
     assert_eq!(fs::read_to_string(&file).unwrap(), "{\"model\":\"opus\"}\n");
 }
+
+/// The entry of a hook that only bars has the list as its last word, is told
+/// from one for another mode, and goes with any list behind it.
+///
+/// The production change this fails for: taking an entry with another list
+/// for the one that is to be there, leaving one with a list behind at a
+/// removal or beside a new one, or a list written in more than one word.
+#[test]
+fn a_checking_entry_with_a_bar_list_is_replaced_and_taken_out_like_any_other() {
+    let program = Path::new(HOOK);
+    let asks = claude_hooks::check_command(program);
+    assert_eq!(claude_hooks::check_command_with(program, None), asks);
+    let shipped = mimir_core::bar_sets::destructive();
+    let bars = claude_hooks::check_command_with(program, Some(&shipped));
+    let own = vec![vec!["rm".to_owned()], vec!["mkfs*".to_owned()]];
+    let bars_own = claude_hooks::check_command_with(program, Some(&own));
+    let word = bars_own.strip_prefix(&asks).expect("the same command");
+    assert_eq!(word, " 'bar=rm,mkfs*'");
+    let mut hooks = Value::Null;
+    for command in [&asks, &bars, &bars_own, &asks, &bars] {
+        hooks = claude_hooks::add_checking(&hooks, command).unwrap();
+        assert_eq!(hooks["PreToolUse"].as_array().unwrap().len(), 1);
+        for other in [&asks, &bars, &bars_own] {
+            assert_eq!(claude_hooks::is_checking_on(&hooks, other), other == command);
+            assert!(claude_hooks::is_checking_on_with_any_bar(&hooks, other));
+        }
+    }
+    let without = claude_hooks::remove_checking(&hooks, &asks);
+    assert!(!claude_hooks::is_checking_on_with_any_bar(&without, &asks));
+    assert!(without.get("PreToolUse").is_none(), "{without}");
+}

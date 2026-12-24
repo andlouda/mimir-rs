@@ -66,6 +66,16 @@
 //! - It ends with 0 and writes nothing to standard error, within three
 //!   seconds whatever happens.
 //!
+//! # Only bar
+//!
+//! A word `bar=…` behind `check` is a bar list ([`mimir_judge::bar`]): the
+//! user has the hook of this machine decide nothing else (`docs/SPEC.md`,
+//! "Nur sperren auf diesem Rechner"). Its own verdict is then the one of that
+//! mode. It is as strong as the file the entry stands in; the Mimir that is
+//! asked goes by a sealed entry, and where that says nothing of the mode its
+//! question stands, as the stricter one. A word that is no list is none, and
+//! the hook asks at dangers.
+//!
 //! A build for tests (one with debug assertions) reads a few switches
 //! behind `check` ([`Seams`]). A build that is installed has none of them:
 //! whoever writes the entry of the hook cannot point it elsewhere.
@@ -76,6 +86,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use mimir_judge::bar;
 use mimir_judge::call::{self, Call, Decision, Verdict, MAX_CHECK_LINE};
 use mimir_judge::command;
 use mimir_judge::names;
@@ -206,10 +217,14 @@ fn tells(verdict: &Verdict) -> bool {
 /// The program as `mimir-hook check`, with the words after that.
 pub(crate) fn main(words: impl Iterator<Item = String>) {
     let begun = Instant::now();
+    let mut words = words.peekable();
+    let bar = words
+        .next_if(|word| word.starts_with(bar::WORD_START))
+        .and_then(|word| bar::from_word(&word));
     let seams = Seams::read(words);
     let (done, finished) = mpsc::channel::<Verdict>();
     let worker = std::thread::Builder::new().spawn(move || {
-        let verdict = std::panic::catch_unwind(|| run(&seams, begun))
+        let verdict = std::panic::catch_unwind(|| run(&seams, bar.as_deref(), begun))
             .unwrap_or_else(|_| Verdict::ask("check_failed"));
         let _ = done.send(verdict);
     });
@@ -238,7 +253,7 @@ pub(crate) fn main(words: impl Iterator<Item = String>) {
 }
 
 /// The work of one run.
-fn run(seams: &Seams, begun: Instant) -> Verdict {
+fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
     let mut input = Vec::new();
     if std::io::stdin()
         .lock()
@@ -310,7 +325,10 @@ fn run(seams: &Seams, begun: Instant) -> Verdict {
         std::thread::sleep(longer);
     }
     // Then the judge, before anything is asked of anybody.
-    let own = *OWN.get_or_init(|| call::verdict(&call, &[]));
+    let own = *OWN.get_or_init(|| match bar {
+        Some(bar) => call::verdict_only_bar(&call, bar, false),
+        None => call::verdict(&call, &[]),
+    });
     // A working directory that is none: the call was judged without one,
     // by what it spells, and is asked about at least; nobody is sent a
     // line a core would call unreadable. Before, the judge did not run at

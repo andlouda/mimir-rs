@@ -622,9 +622,13 @@ impl Workspace {
     }
 
     /// The hosts of the panes whose profile has the checking hook decide
-    /// nothing but its bar list, by their names in the sidebar.
+    /// nothing but its bar list, by their names in the sidebar; this machine
+    /// where its own entry says so and counts.
     fn only_bar_hosts(&self) -> std::collections::BTreeSet<String> {
-        self.panes_by_host()
+        let by_host = self.panes_by_host();
+        let here = by_host.first().map(|(host, _)| host.clone());
+        let here = here.filter(|_| self.ai_state.local_hook.counts);
+        by_host
             .into_iter()
             .skip(1)
             .filter(|(_, panes)| {
@@ -640,6 +644,7 @@ impl Workspace {
                     })
             })
             .map(|(host, _)| host)
+            .chain(here)
             .collect()
     }
 
@@ -683,6 +688,8 @@ impl Workspace {
             if let Some((page, _)) = &self.hooks {
                 page.update(cx, |page, cx| page.set_hosts(views, cx));
             }
+            // How many agents of this machine run without a question.
+            self.tell_bars(cx);
         }
     }
 

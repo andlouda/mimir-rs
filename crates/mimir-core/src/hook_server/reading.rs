@@ -109,7 +109,11 @@ impl Readings {
             let _place = place;
             #[cfg(test)]
             std::thread::sleep(stall);
-            let mode = profile.and_then(|profile| modes.of(&store, &seals, &profile));
+            let mode = match profile {
+                Some(profile) => modes.of(&store, &seals, &profile),
+                // This machine: an entry of its own says the same.
+                None => crate::bar_sets::local_only_bar(&store, &seals),
+            };
             match mode {
                 Some(mode) => JudgedBy::OnlyBar(mode),
                 None => JudgedBy::Patterns(read_patterns(&store, &seals)),

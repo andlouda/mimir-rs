@@ -1001,6 +1001,8 @@ const ALL: &[Trigger] = &[
     entry("event:HooksPageEvent.BarListRemoved", RIGHTS),
     entry("event:HooksPageEvent.BarRuleAdded", RIGHTS),
     entry("event:HooksPageEvent.BarRuleRemoved", RIGHTS),
+    entry("event:HooksPageEvent.LocalOnlyBar", RIGHTS),
+    entry("event:HooksPageEvent.LocalAsks", RIGHTS),
     entry("event:HooksPageEvent.RecordLevelChosen", RECORD),
     entry("event:HooksPageEvent.RecordRequested", RECORD),
     // The page Verlauf ("Aufzeichnung der Agenten").
@@ -1486,6 +1488,8 @@ pub fn hooks_page_event(event: &HooksPageEvent) -> &'static str {
             BarChange::ListRemoved(_) => on_list!("event:HooksPageEvent.BarListRemoved"),
             BarChange::RuleAdded { .. } => on_list!("event:HooksPageEvent.BarRuleAdded"),
             BarChange::RuleRemoved { .. } => on_list!("event:HooksPageEvent.BarRuleRemoved"),
+            BarChange::LocalOnlyBar(_) => on_list!("event:HooksPageEvent.LocalOnlyBar"),
+            BarChange::LocalAsks => on_list!("event:HooksPageEvent.LocalAsks"),
         },
     }
 }

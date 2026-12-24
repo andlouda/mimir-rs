@@ -14,13 +14,13 @@
 use gpui::{
     div, prelude::*, rgb, AnyElement, Context, Div, Entity, Focusable, Subscription,
 };
-use mimir_core::access::{BarStanding, ListedBar};
+use mimir_core::access::{BarStanding, ListedBar, LocalHookMode};
 use mimir_core::bar_sets::{destructive, rule_of, PIPE};
 use rust_i18n::t;
 
 use super::{
-    control, field_row, marked, prose_row, HooksPage, HooksPageEvent, Stop, TabStops, COLUMN_GAP,
-    FAILED_MARK, KEPT_MARK,
+    control, field_row, marked, prose_row, value_row, HooksPage, HooksPageEvent, Stop, TabStops,
+    COLUMN_GAP, FAILED_MARK, KEPT_MARK,
 };
 use crate::ai_page::as_data;
 use crate::page::{self, Tone};
@@ -45,6 +45,11 @@ pub enum BarChange {
         list: String,
         rule: Vec<String>,
     },
+    /// The checking hook of this machine decides nothing but this bar list,
+    /// or with `None` the one of Mimir.
+    LocalOnlyBar(Option<String>),
+    /// The checking hook of this machine asks at dangers again.
+    LocalAsks,
 }
 
 /// What the page shows of bar lists, as the gate says it.
@@ -55,6 +60,11 @@ pub struct BarsView {
     /// The vault has to be opened before anything is taken out.
     pub waits: bool,
     pub lists: Vec<ListedBar>,
+    /// What the checking hook of this machine does.
+    pub local: LocalHookMode,
+    /// How many agents of panes on this machine said last that they run with
+    /// permissions bypassed.
+    pub local_bypassing: usize,
 }
 
 /// A control of this part. A list is named by its place among those shown,
@@ -73,6 +83,11 @@ pub(super) enum BarStop {
     Rename,
     NewField,
     AddList,
+    /// What the hook of this machine does: ask, only bar by the list of
+    /// Mimir, or by one of the user's, by its place.
+    LocalAsks,
+    LocalMimir,
+    LocalList(usize),
 }
 
 /// What the page asks before it lets something through.
@@ -139,6 +154,22 @@ impl BarsPart {
             BarStop::NewField => Some(&self.new),
             _ => None,
         }
+    }
+
+    /// The rules the hook of this machine bars by, where it decides nothing
+    /// else and that counts.
+    pub(super) fn local_bar(&self) -> Option<&[Vec<String>]> {
+        let local = &self.view.local;
+        (local.says.is_some() && local.counts).then_some(local.bar.as_slice())
+    }
+
+    /// Whether there is a gate to say anything of bar lists.
+    pub(super) fn known(&self) -> bool {
+        self.view.known
+    }
+
+    pub(super) fn waits(&self) -> bool {
+        self.view.waits
     }
 
     fn opened(&self) -> Option<&ListedBar> {
@@ -269,6 +300,22 @@ impl HooksPage {
                     BarChange::ListAdded(name)
                 })
             }
+            BarStop::LocalAsks => {
+                let on = self.bars.view.local.says.is_some();
+                on.then_some(BarChange::LocalAsks)
+            }
+            BarStop::LocalMimir | BarStop::LocalList(_) => {
+                let list = match stop {
+                    BarStop::LocalList(index) => match self.bars.view.lists.get(index) {
+                        Some(list) => Some(list.id.clone()),
+                        None => return,
+                    },
+                    _ => None,
+                };
+                let now = self.bars.view.local.says.as_ref();
+                let other = now.is_none_or(|now| now.bar_set != list);
+                (other && !self.bars.view.waits).then_some(BarChange::LocalOnlyBar(list))
+            }
             // A field takes the keyboard by its own click.
             BarStop::RuleField | BarStop::NameField | BarStop::NewField => None,
         };
@@ -276,6 +323,79 @@ impl HooksPage {
             cx.emit(HooksPageEvent::Bars(change));
         }
         cx.notify();
+    }
+
+    /// What the checking hook of this machine does, and the choice of it,
+    /// with the rest about this machine. Nothing where the gate does not
+    /// run: the hook asks then.
+    pub(super) fn local_mode_blocks(
+        &self,
+        stops: &mut TabStops,
+        blocks: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
+        let view = &self.bars.view;
+        if !view.known {
+            return;
+        }
+        let says = view.local.says.as_ref();
+        let text = match says {
+            None => t!("hooks.mode_ask"),
+            Some(_) if view.local.counts => t!("hooks.local_only_bar"),
+            Some(_) if view.waits => t!("hooks.local_waits"),
+            Some(_) => t!("hooks.local_unsealed"),
+        };
+        stops.push(
+            blocks,
+            false,
+            value_row(t!("hooks.mode").into_owned(), text.into_owned())
+                .mt(m(PAD))
+                .debug_selector(|| "hooks-local-mode".into()),
+        );
+        // What could be chosen now: asking always, only bar with the vault
+        // open and a list that carries its seal.
+        let mut offered = vec![(
+            BarStop::LocalAsks,
+            "hooks-local-asks".to_owned(),
+            t!("hooks.local_ask").into_owned(),
+            says.is_none(),
+        )];
+        if !view.waits {
+            let chosen = says.map(|says| says.bar_set.as_deref());
+            offered.push((
+                BarStop::LocalMimir,
+                "hooks-local-bar-mimir".to_owned(),
+                t!("hooks.local_bar", list = t!("hooks.bar_mimir")).into_owned(),
+                chosen == Some(None),
+            ));
+            for (index, list) in view.lists.iter().enumerate() {
+                let on = chosen == Some(Some(list.id.as_str()));
+                if on || list.standing == BarStanding::Stands {
+                    offered.push((
+                        BarStop::LocalList(index),
+                        format!("hooks-local-bar-{index}"),
+                        t!("hooks.local_bar", list = as_data(&list.name)).into_owned(),
+                        on,
+                    ));
+                }
+            }
+        }
+        let mut row = div().mt(m(PAD_SMALL)).flex().flex_wrap().gap(m(PAD));
+        for (stop, selector, label, on) in offered {
+            let tone = if on { Tone::Primary } else { Tone::Plain };
+            row = row.child(control(stops, Stop::Bar(stop), selector, label, tone, cx));
+        }
+        stops.push(blocks, false, row);
+        stops.push(blocks, false, prose_row(t!("hooks.local_help").into_owned()));
+        let mode = if view.local.counts {
+            mimir_proto::ssh::HookMode::OnlyBar
+        } else {
+            mimir_proto::ssh::HookMode::AskAtDangers
+        };
+        if let Some(warning) = super::host::bypass_block(mode, view.local_bypassing) {
+            let warning = warning.debug_selector(|| "hooks-local-bypass".into());
+            stops.push(blocks, false, warning);
+        }
     }
 
     /// The part, after the hosts whose hooks use it. Nothing where the gate

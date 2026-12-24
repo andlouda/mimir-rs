@@ -854,13 +854,31 @@ impl HooksPage {
         removed != *hooks
     }
 
-    /// The command of Mimir's checking hook, if the place of its program is
-    /// known.
+    /// The command of Mimir's checking hook for the mode that holds on this
+    /// machine, if the place of its program is known.
     pub fn check_command(&self) -> Option<String> {
-        self.setup
-            .hook_program
-            .as_deref()
-            .map(claude_hooks::check_command)
+        let program = self.setup.hook_program.as_deref()?;
+        Some(claude_hooks::check_command_with(
+            program,
+            self.bars.local_bar(),
+        ))
+    }
+
+    /// Whether Mimir's checking hook is in a file for another mode than the
+    /// one that holds: with a bar list it should not have, or without the
+    /// one it should. Not said while the vault is locked: the mode comes
+    /// back with it.
+    pub fn checking_differs(&self, which: Which) -> bool {
+        !self.bars.waits() && !self.checking_on(which) && self.checking_with_any_bar(which)
+    }
+
+    fn checking_with_any_bar(&self, which: Which) -> bool {
+        match (self.file(which), self.check_command()) {
+            (Some(file), Some(command)) => {
+                claude_hooks::is_checking_on_with_any_bar(&file.loaded.hooks, &command)
+            }
+            _ => false,
+        }
     }
 
     /// Whether Mimir's checking hook is in a file, as it was read.
@@ -868,6 +886,7 @@ impl HooksPage {
         match (self.file(which), self.check_command()) {
             (Some(file), Some(command)) => {
                 claude_hooks::is_checking_on(&file.loaded.hooks, &command)
+                    || (self.bars.waits() && self.checking_with_any_bar(which))
             }
             _ => false,
         }
@@ -1602,6 +1621,16 @@ impl HooksPage {
                 .mt(m(PAD))
                 .debug_selector(move || format!("hooks-{tag}-checking-state")),
         );
+        if self.checking_differs(which) {
+            stops.push(
+                blocks,
+                false,
+                marked(FAILED_MARK, t!("hooks.checking_differs").into_owned())
+                    .max_w(m(PROSE_WIDTH))
+                    .text_color(rgb(TEXT))
+                    .debug_selector(move || format!("hooks-{tag}-checking-differs")),
+            );
+        }
         let toggle = control(
             stops,
             Stop::Checking(which),
@@ -2352,11 +2381,11 @@ impl Render for HooksPage {
         let mut blocks: Vec<AnyElement> = Vec::new();
         // The SSH hosts first: that is where agents mostly run.
         self.host_blocks(&mut stops, &mut blocks, cx);
-        self.bar_blocks(&mut stops, &mut blocks, cx);
         stops.push(&mut blocks, false, self.program_row());
         if let Some(said) = self.compared_row() {
             stops.push(&mut blocks, false, said);
         }
+        self.local_mode_blocks(&mut stops, &mut blocks, cx);
         self.local_record_blocks(&mut stops, &mut blocks, cx);
         for index in 0..self.files.len() {
             self.file_blocks(index, &mut stops, &mut blocks, cx);

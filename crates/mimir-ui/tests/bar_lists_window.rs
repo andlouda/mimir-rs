@@ -6,8 +6,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{px, size, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext};
-use mimir_core::access::{BarStanding, ListedBar};
-use mimir_core::bar_sets::destructive;
+use mimir_core::access::{BarStanding, ListedBar, LocalHookMode};
+use mimir_core::bar_sets::{destructive, LocalMode};
+use mimir_core::claude_hooks;
 use mimir_proto::ssh::{HookMode, SshProfile, SshPurpose};
 use mimir_ui::hooks_page::{self, BarChange, BarsView, HooksPage, HooksPageEvent, HooksSetup};
 use mimir_ui::ssh_page::{self, Offered, SshPage};
@@ -35,6 +36,7 @@ fn view(standing: BarStanding, waits: bool) -> BarsView {
         known: true,
         waits,
         lists: vec![mine(standing)],
+        ..BarsView::default()
     }
 }
 
@@ -157,6 +159,94 @@ fn nothing_is_offered_that_the_gate_would_refuse(cx: &mut TestAppContext) {
     assert!(!shown(cx, "hooks-bar-rule-0") && shown(cx, "hooks-bar-remove"));
 }
 
+/// Fails if the mode of this machine cannot be chosen, is chosen while the
+/// vault is locked, or if the page shows one that does not count as one that
+/// holds.
+#[gpui::test]
+fn the_hook_of_this_machine_is_set_to_only_bar_and_back(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, 1920.);
+    let mut state = view(BarStanding::Stands, false);
+    show(&page, cx, state.clone());
+    click(cx, "hooks-local-asks");
+    assert_eq!(changes(&events), [], "it asks already");
+    click(cx, "hooks-local-bar-mimir");
+    click(cx, "hooks-local-bar-0");
+    let list = Some(LIST.to_owned());
+    let chosen = [
+        BarChange::LocalOnlyBar(None),
+        BarChange::LocalOnlyBar(list.clone()),
+    ];
+    assert_eq!(changes(&events), chosen);
+    assert!(!shown(cx, "hooks-local-bypass"));
+    state.local = LocalHookMode {
+        says: Some(LocalMode {
+            hooks_mode: HookMode::OnlyBar,
+            bar_set: list,
+        }),
+        counts: true,
+        bar: destructive(),
+    };
+    state.local_bypassing = 1;
+    show(&page, cx, state.clone());
+    assert!(shown(cx, "hooks-local-bypass"));
+    // Without its seal it does not hold: nothing to warn of.
+    state.local.counts = false;
+    show(&page, cx, state.clone());
+    assert!(!shown(cx, "hooks-local-bypass"));
+    state.waits = true;
+    show(&page, cx, state);
+    assert!(!shown(cx, "hooks-local-bar-mimir"));
+    click(cx, "hooks-local-asks");
+    assert_eq!(changes(&events).last(), Some(&BarChange::LocalAsks));
+}
+
+/// Fails if the page writes the entry of a file without the list that holds,
+/// or does not say that an entry is for another mode.
+#[gpui::test]
+fn the_entry_of_a_file_is_the_one_of_the_mode_that_holds(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("settings.json");
+    let program = home.path().join("mimir-hook");
+    let asks = claude_hooks::check_command(&program);
+    let hooks = claude_hooks::add_checking(&serde_json::Value::Null, &asks).unwrap();
+    let text = serde_json::json!({ "hooks": hooks }).to_string();
+    std::fs::write(&file, text).unwrap();
+    let setup = HooksSetup {
+        user_file: Some(file),
+        hook_program: Some(program.clone()),
+        ..HooksSetup::default()
+    };
+    cx.update(hooks_page::init);
+    let (page, cx) = cx.add_window_view(|_window, cx| HooksPage::new(setup, cx));
+    cx.simulate_resize(size(px(1920.), px(6000.)));
+    let mut state = view(BarStanding::Stands, false);
+    show(&page, cx, state.clone());
+    let which = claude_hooks::Which::User;
+    page.read_with(cx, |page, _| {
+        assert!(page.checking_on(which) && !page.checking_differs(which));
+    });
+    state.local = LocalHookMode {
+        says: Some(LocalMode {
+            hooks_mode: HookMode::OnlyBar,
+            bar_set: None,
+        }),
+        counts: true,
+        bar: destructive(),
+    };
+    show(&page, cx, state.clone());
+    assert!(shown(cx, "hooks-user-checking-differs"));
+    page.read_with(cx, |page, _| {
+        assert!(!page.checking_on(which));
+        let bars = claude_hooks::check_command_with(&program, Some(&destructive()));
+        assert_eq!(page.check_command(), Some(bars));
+    });
+    // Locked: the hook asks, and the mode comes back with the vault.
+    state.local.counts = false;
+    state.waits = true;
+    show(&page, cx, state);
+    assert!(!shown(cx, "hooks-user-checking-differs"));
+}
+
 /// Fails if the open list runs out of a narrow window.
 #[gpui::test]
 fn the_open_list_fits_a_narrow_window(cx: &mut TestAppContext) {
@@ -225,6 +315,8 @@ fn a_profile_that_only_bars_names_a_list_of_the_users(cx: &mut TestAppContext) {
 fn no_tool_changes_a_bar_list() {
     let list = LIST.to_owned();
     for change in [
+        BarChange::LocalOnlyBar(None),
+        BarChange::LocalAsks,
         BarChange::ListAdded("x".to_owned()),
         BarChange::ListRemoved(list.clone()),
         BarChange::ListNamed {

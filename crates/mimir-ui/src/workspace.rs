@@ -1647,6 +1647,10 @@ impl Workspace {
         }
         self.ai_now = Some(now);
         self.tell_bars(cx);
+        // The overview says where the checking hook only bars.
+        if before.local_hook != state.local_hook {
+            self.tell_host_hooks(cx);
+        }
         // The page "Vault" says how many entries wait to be confirmed.
         if before.unconfirmed.len() != state.unconfirmed.len() {
             let view = self.vault_view();

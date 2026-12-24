@@ -1092,8 +1092,8 @@ fn change_sets(gate: &Gate, event: &AiPageEvent) -> Option<String> {
     failed.map(|said| said.into_owned())
 }
 
-/// Begins a change of the bar lists that only takes: a rule that is put in
-/// holds when this returns. `None` for a change that gives, which is made as
+/// Begins a change of the bar lists that only takes: a rule that is put in,
+/// or a hook that is to ask again, holds when this returns. `None` for a change that gives, which is made as
 /// a whole by [`change_bars`]. For the window's thread.
 fn begin_bar_change(gate: &Gate, change: &BarChange) -> Option<Begun> {
     match change {
@@ -1101,6 +1101,7 @@ fn begin_bar_change(gate: &Gate, change: &BarChange) -> Option<Begun> {
             list: list.clone(),
             rule: rule.clone(),
         })),
+        BarChange::LocalAsks => Some(gate.begin(UserChange::LocalHookAsks)),
         _ => None,
     }
 }
@@ -1118,6 +1119,8 @@ fn change_bars(gate: &Gate, begun: Option<Begun>, change: &BarChange) -> bool {
         BarChange::ListRemoved(list) => gate.remove_bar_list(list),
         BarChange::RuleRemoved { list, rule } => gate.remove_bar_rule(list, rule),
         BarChange::RuleAdded { list, rule } => gate.add_bar_rule(list, rule),
+        BarChange::LocalOnlyBar(list) => gate.local_hook_only_bar(list.as_deref()),
+        BarChange::LocalAsks => gate.local_hook_asks(),
     }
 }
 

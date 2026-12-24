@@ -294,7 +294,8 @@ impl Checker {
     /// On a host whose profile says "only bar" the user's patterns are no part
     /// of it: what is on the bar list is denied, and nothing else is decided
     /// ([`guard::verdict_only_bar`]). `profile` is the host the check came
-    /// from; this machine always has the usual mode.
+    /// from; for this machine an entry of its own says the same
+    /// ([`crate::bar_sets::LocalMode`]).
     pub(crate) async fn judge(&self, call: Call, profile: Option<&str>) -> Verdict {
         // Without a store there are no patterns and no modes, and nothing
         // is in doubt. With one, both are read within one deadline; a store

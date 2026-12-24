@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audit::is_profile_id;
 use crate::profiles::under_seal;
-use crate::seal::{Reading, Seals};
+use crate::seal::{Reading, Seals, Verified};
 use crate::store::Store;
 
 /// The kind of the entries of the user's bar lists, one entry each.
@@ -137,6 +137,59 @@ pub fn read_bar(store: &Store, seals: &Seals, id: Option<&str>) -> Vec<Vec<Strin
         rules.truncate(MAX_BARS);
     }
     rules
+}
+
+/// The kind of the entry that says the checking hook of this machine decides
+/// nothing but a bar list. No entry: it asks at dangers.
+pub const LOCAL_MODE_KIND: &str = "local_hook_mode";
+
+/// What an entry of kind [`LOCAL_MODE_KIND`] holds. No secret. It gives, so
+/// it counts only with its seal where there is a vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalMode {
+    pub hooks_mode: HookMode,
+    /// The bar list by the id of its entry; left out for the one of Mimir.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bar_set: Option<String>,
+}
+
+impl LocalMode {
+    pub(crate) fn only_bar(list: Option<&str>) -> Self {
+        Self {
+            hooks_mode: HookMode::OnlyBar,
+            bar_set: list.map(str::to_owned),
+        }
+    }
+
+    fn is_sound(&self) -> bool {
+        self.hooks_mode == HookMode::OnlyBar && self.bar_set.as_deref().is_none_or(is_profile_id)
+    }
+}
+
+/// The entry about the hook of this machine, the newest that says "only
+/// bar", from one read with whether it counts.
+pub(crate) fn read_local(store: &Store, reading: &Reading) -> Option<(Verified, LocalMode)> {
+    reading
+        .entries(store, LOCAL_MODE_KIND)
+        .ok()?
+        .into_iter()
+        .filter_map(|read| {
+            let mode = read.shown_as::<LocalMode>().filter(LocalMode::is_sound)?;
+            Some((read, mode))
+        })
+        .max_by_key(|(read, _)| (read.modified(), read.id().to_owned()))
+}
+
+/// What the core judges a check of this machine by; `None` for the usual
+/// mode. Unlike a connected host ([`Modes`]) this machine goes back to asking
+/// when the vault locks: whoever sits at it can answer.
+pub(crate) fn local_only_bar(store: &Store, seals: &Seals) -> Option<OnlyBar> {
+    let (read, mode) = read_local(store, &seals.reading())?;
+    read.counts().then(|| OnlyBar {
+        bar: read_bar(store, seals, mode.bar_set.as_deref()),
+        autonomous: false,
+    })
 }
 
 /// What the hook of a host decides by, where its profile says "only bar".
@@ -404,5 +457,25 @@ mod tests {
             for_entry(&store, &seals, PROFILE, (HookMode::AskAtDangers, None)),
             None
         );
+    }
+
+    /// Fails if the mode of this machine counts without its seal, or goes on
+    /// while the vault is locked.
+    #[test]
+    fn the_hook_of_this_machine_only_bars_with_the_seal_and_the_vault_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let place = MemorySeals::open();
+        let seals = Seals::new(place.clone());
+        assert_eq!(local_only_bar(&store, &seals), None, "no entry: it asks");
+        let mode = LocalMode::only_bar(None);
+        store.put(LOCAL_MODE_KIND, LIST, &mode).unwrap();
+        assert_eq!(local_only_bar(&store, &seals), None, "without its seal");
+        let content = serde_json::to_value(&mode).unwrap();
+        assert!(seals.seal_written(LOCAL_MODE_KIND, LIST, &content));
+        let is = local_only_bar(&store, &seals).expect("only its bar");
+        assert!(!is.autonomous && has(&is.bar, "rm"));
+        place.lock();
+        assert_eq!(local_only_bar(&store, &seals), None, "locked: it asks");
     }
 }

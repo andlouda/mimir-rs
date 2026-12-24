@@ -16,7 +16,7 @@
 //! # What it does, and why none of it gives
 //!
 //! - **A seal without its entry goes** (a rule, a set, the switch of a pane,
-//!   the developer mode). Dropping a seal gives nothing. Whoever deletes an
+//!   the developer mode, the mode of this machine's hook). Dropping a seal gives nothing. Whoever deletes an
 //!   entry from outside makes Mimir drop its seal with it: that takes a
 //!   right the user gave, as deleting the file did already.
 //! - **The seal of a developer mode whose entry says "off" goes** where it
@@ -42,6 +42,7 @@ use super::{
     live_value, DeveloperMode, Gate, LevelValue, DEVELOPER_KIND, PANE_LEVEL_KIND, RULE_KIND,
     SWITCH_KIND,
 };
+use crate::bar_sets::LOCAL_MODE_KIND;
 use crate::seal::Reading;
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 
@@ -49,7 +50,13 @@ use crate::sets::{PANE_SETS_KIND, SET_KIND};
 pub const SEALS_SETTLED: &str = "seals_settled";
 
 /// The kinds whose seal says nothing once the entry is gone.
-const GONE_WITH_ENTRY: [&str; 4] = [RULE_KIND, SET_KIND, SWITCH_KIND, DEVELOPER_KIND];
+const GONE_WITH_ENTRY: [&str; 5] = [
+    RULE_KIND,
+    SET_KIND,
+    SWITCH_KIND,
+    DEVELOPER_KIND,
+    LOCAL_MODE_KIND,
+];
 
 /// Whether an entry as it stands on the disk says no more than what its
 /// seal was made over: the one comparison by which Mimir seals something it

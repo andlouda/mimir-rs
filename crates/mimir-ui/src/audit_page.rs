@@ -531,6 +531,8 @@ pub fn tool_text(entry: &LogRow) -> String {
         "approval_set_confirmed" => "audit.tool_approval_set_confirmed",
         "bar_list_saved" => "audit.tool_bar_list_saved",
         "bar_list_removed" => "audit.tool_bar_list_removed",
+        "local_hook_only_bar" => "audit.tool_local_hook_only_bar",
+        "local_hook_asks" => "audit.tool_local_hook_asks",
         "record_deleted" => "audit.tool_record_deleted",
         "record_plain_sealed" => "audit.tool_record_plain_sealed",
         "record_plain_removed" => "audit.tool_record_plain_removed",

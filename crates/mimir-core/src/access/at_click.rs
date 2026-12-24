@@ -197,6 +197,7 @@ impl Gate {
             UserChange::BarRuleAdded { list, rule } => {
                 self.lengthen_bar(&store, list, rule, &mut click);
             }
+            UserChange::LocalHookAsks => self.end_local_mode(&store, &mut click),
             // `begin` made one of the mode of a switch.
             UserChange::DeveloperSwitch(..)
             | UserChange::PanePlace { .. }

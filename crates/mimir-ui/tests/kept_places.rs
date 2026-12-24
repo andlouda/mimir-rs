@@ -1274,8 +1274,11 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // note of an end that was missed. One came with finding R3: which
     // entries the user wrote or confirmed without a vault. One came with
     // finding C6 of the review of it: the marker of what was taken over
-    // once. One came with the user's own bar lists of the checking hook.
-    assert_eq!(PlaceKind::ALL.len(), 47);
+    // once. Two came with the user's own bar lists of the checking hook: the
+    // lists, and that the hook of this machine goes by one.
+    assert_eq!(PlaceKind::ALL.len(), 48);
+    let mode = place(PlaceKind::LocalHookMode, "/d/mimir-rs/local_hook_mode");
+    assert!(mode.holds(Path::new("/d/mimir-rs/local_hook_mode/ab.json")));
     let bars = place(PlaceKind::BarLists, "/d/mimir-rs/bar_set");
     assert!(bars.holds(Path::new("/d/mimir-rs/bar_set/ab.json")));
     let sets = place(PlaceKind::ApprovalSets, "/d/mimir-rs/approval_set");
