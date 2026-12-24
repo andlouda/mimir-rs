@@ -34,6 +34,14 @@ pub(in super::super) struct QuestionLine {
     line: Option<LineKnown>,
 }
 
+impl QuestionLine {
+    /// Whether it is the line of this session: profile or the word for
+    /// this machine, project, id.
+    fn names(&self, named: &[String; 3]) -> bool {
+        self.profile == named[0] && self.project == named[1] && self.session == named[2]
+    }
+}
+
 /// What the window knows of the line a resume would run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LineKnown {
@@ -56,62 +64,96 @@ fn refusal(code: RefusalCode, words: &str) -> Refusal {
 impl Workspace {
     /// A question about a call comes in. For `Tool::ResumeAgentSession`
     /// the window asks the core, as the user and for the user's eyes, for
-    /// the line that would run, so that the question can show it. Called
-    /// before the question is put; with no question standing the lines of
-    /// earlier ones are dropped.
+    /// the line that would run, so that the question can show it; a line
+    /// it looked up for the gate a moment ago ([`Self::resume_line_shown`])
+    /// is the one. Called before the question is put; with no question
+    /// standing the lines of earlier ones are dropped.
     pub(crate) fn look_up_resume_line(
         &mut self,
         tool: &mimir_proto::control::Tool,
         no_question_stands: bool,
         cx: &mut Context<Self>,
     ) {
+        let named = match tool {
+            mimir_proto::control::Tool::ResumeAgentSession {
+                profile,
+                project,
+                session,
+                ..
+            } => Some([profile.clone(), project.clone(), session.clone()]),
+            _ => None,
+        };
         if no_question_stands {
-            self.past.question_lines.clear();
+            self.past
+                .question_lines
+                .retain(|kept| named.as_ref().is_some_and(|named| kept.names(named)));
         }
-        let mimir_proto::control::Tool::ResumeAgentSession {
-            profile,
-            project,
-            session,
-            ..
-        } = tool
-        else {
+        let Some(named) = named else {
             return;
         };
-        let (profile, project, session) = (profile.clone(), project.clone(), session.clone());
-        let names = |kept: &QuestionLine| {
-            kept.profile == profile && kept.project == project && kept.session == session
-        };
-        self.past.question_lines.retain(|kept| !names(kept));
+        let known = self
+            .past
+            .question_lines
+            .iter()
+            .any(|kept| kept.names(&named) && matches!(kept.line, Some(LineKnown::Line(_))));
+        if !known {
+            self.resume_line_shown(named, None, cx);
+        }
+    }
+
+    /// `Executor::shows_resume_line`: whether the window can show, in the
+    /// question that follows, the exact line a client's resume of this
+    /// session (profile or the word for this machine, project, id) would
+    /// run. It asks the core as the user, keeps the line for that question
+    /// and for nothing else, and says yes only if the core gave one.
+    /// Nothing of the line goes to the gate, the client or a log.
+    pub(crate) fn resume_line_shown(
+        &mut self,
+        named: [String; 3],
+        answer: Option<oneshot::Sender<bool>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.past.question_lines.retain(|kept| !kept.names(&named));
         if self.past.question_lines.len() >= MAX_QUESTION_LINES {
             self.past.question_lines.remove(0);
         }
+        let [profile, project, session] = named.clone();
+        let machine = (profile != THIS_MACHINE).then(|| profile.clone());
         self.past.question_lines.push(QuestionLine {
-            profile: profile.clone(),
-            project: project.clone(),
-            session: session.clone(),
+            profile,
+            project,
+            session,
             line: None,
         });
-        let machine = (profile != THIS_MACHINE).then(|| profile.clone());
         // As the user: only this answer carries the line.
         let listed = self.client.send(Request::AgentSessions { profile: machine });
         cx.spawn(async move |this, cx| {
             let line = match listed.await {
                 Response::AgentSessions { sessions, .. } => sessions
                     .into_iter()
-                    .find(|listed| listed.project == project && listed.session == session)
+                    .find(|listed| listed.project == named[1] && listed.session == named[2])
                     .and_then(|listed| listed.resume_line)
                     .map(|line| line.into_string()),
                 _ => None,
             };
-            let _ = this.update(cx, |this, cx| {
-                let kept = this.past.question_lines.iter_mut().find(|kept| {
-                    kept.profile == profile && kept.project == project && kept.session == session
-                });
-                if let Some(kept) = kept {
-                    kept.line = Some(line.map_or(LineKnown::Unknown, LineKnown::Line));
-                    cx.notify();
-                }
+            let found = line.is_some();
+            let kept = this.update(cx, |this, cx| {
+                let kept = this
+                    .past
+                    .question_lines
+                    .iter_mut()
+                    .find(|kept| kept.names(&named));
+                let Some(kept) = kept else {
+                    return false;
+                };
+                kept.line = Some(line.map_or(LineKnown::Unknown, LineKnown::Line));
+                cx.notify();
+                true
             });
+            if let Some(answer) = answer {
+                // Yes only for a line that is kept and will be shown.
+                let _ = answer.send(found && kept.unwrap_or(false));
+            }
         })
         .detach();
     }

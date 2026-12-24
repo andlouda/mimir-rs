@@ -198,3 +198,49 @@ fn the_window_hands_on_why_a_clients_list_is_empty(cx: &mut TestAppContext) {
         })
     );
 }
+
+/// Asks the window what the gate asks before a client's resume: whether it
+/// can show the line.
+fn shows_line(setup: &mut Setup) -> bool {
+    let (answer, mut shown) = tokio::sync::oneshot::channel();
+    let session = [THIS_MACHINE.to_owned(), PROJECT.to_owned(), ID.to_owned()];
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::ResumeLine { session, answer }, window, cx)
+        });
+    setup.cx.run_until_parked();
+    shown.try_recv().expect("the window answered")
+}
+
+// Fails if `Workspace::resume_line_shown`
+// (`src/workspace/past_sessions/for_clients.rs`) says yes without a line of
+// the core's (answer `true` whatever was found), or does not keep the line
+// for the question that follows (the question would ask the core again and
+// could show another).
+#[gpui::test]
+fn the_window_says_yes_to_the_gate_only_for_a_line_it_will_show(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    // No line, no session: no.
+    core_lists(&mut setup, vec![past(None, false)], false);
+    assert!(!shows_line(&mut setup));
+    core_lists(&mut setup, Vec::new(), false);
+    assert!(!shows_line(&mut setup));
+
+    core_lists(&mut setup, vec![past(Some(LINE), false)], false);
+    setup.core.take();
+    assert!(shows_line(&mut setup));
+    assert_eq!(
+        lifts_and_lists(&mut setup),
+        [Request::AgentSessions { profile: None }]
+    );
+    assert!(setup.core.for_clients.borrow().is_empty());
+
+    // The question that follows shows that very line, whatever the core
+    // would say by now, and asks nobody again.
+    core_lists(&mut setup, Vec::new(), false);
+    let _verdict = ask_the_user(&mut setup, 1, resume_tool());
+    let question = question(&mut setup).expect("a question");
+    assert!(question.contains(LINE), "{question}");
+    assert!(lifts_and_lists(&mut setup).is_empty());
+}

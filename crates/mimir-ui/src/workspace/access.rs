@@ -134,6 +134,13 @@ pub enum Ask {
         pane: u64,
         answer: oneshot::Sender<Option<bool>>,
     },
+    /// Whether the window can show the exact line a client's resume of
+    /// this session would run (profile or the word for this machine,
+    /// project, id), in the question that follows.
+    ResumeLine {
+        session: [String; 3],
+        answer: oneshot::Sender<bool>,
+    },
     /// The line at the cursor of the pane as its screen shows it.
     CursorLine {
         pane: u64,
@@ -475,6 +482,7 @@ impl Workspace {
             Ask::CarryOut(tool, reply) => self.carry_out(tool, reply, window, cx),
             Ask::Remotes { panes, answer } => self.remotes_for(panes, answer, window, cx),
             Ask::ShellWaits { pane, answer } => self.shell_waits_for(pane, answer, window, cx),
+            Ask::ResumeLine { session, answer } => self.resume_line_shown(session, Some(answer), cx),
             Ask::CursorLine { pane, answer } => {
                 // Only of a pane a client may reach.
                 let id = PaneId(pane);
