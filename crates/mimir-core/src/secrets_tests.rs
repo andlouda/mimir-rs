@@ -252,14 +252,17 @@ fn a_key_for_a_purpose_comes_from_the_open_vault_and_changes_with_its_key() {
     let vault = Vault::open(place.path());
     vault.set_up(&secret(MASTER)).unwrap();
     let rules = vault.purpose_key("approval rules").unwrap();
-    assert_eq!(*vault.purpose_key("approval rules").unwrap(), *rules);
-    assert_ne!(*vault.purpose_key("pane levels").unwrap(), *rules);
-    assert_ne!(*vault.key_in_memory().unwrap(), *rules);
+    let again = vault.purpose_key("approval rules").unwrap();
+    assert_eq!(again.as_slice(), rules.as_slice());
+    let other = vault.purpose_key("pane levels").unwrap();
+    assert_ne!(other.as_slice(), rules.as_slice());
+    assert_ne!(vault.key_in_memory().unwrap().as_slice(), rules.as_slice());
 
     vault
         .change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[])
         .unwrap();
-    assert_ne!(*vault.purpose_key("approval rules").unwrap(), *rules);
+    let renewed = vault.purpose_key("approval rules").unwrap();
+    assert_ne!(renewed.as_slice(), rules.as_slice());
     vault.lock();
     assert_eq!(
         vault.purpose_key("approval rules").map(|_| ()),

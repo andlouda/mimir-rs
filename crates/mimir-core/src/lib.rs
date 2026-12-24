@@ -78,6 +78,7 @@ pub mod ssh_agent;
 pub mod ssh_keys;
 pub mod ssh_profile;
 pub mod store;
+pub mod swap;
 pub mod tmux;
 pub mod tmux_offer;
 pub mod usb_key;

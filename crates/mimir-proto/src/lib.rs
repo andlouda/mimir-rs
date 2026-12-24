@@ -769,6 +769,27 @@ pub struct VaultMemory {
     /// the same (`Request::OpenVaultUnprotected`). Kept in memory only:
     /// the next start asks again.
     pub open_anyway: bool,
+    /// How the swap of the machine stood at the start of the run: Mimir
+    /// does not lock its memory, so what the system swaps out can end up
+    /// there. Told on the page; no part of [`VaultMemory::is_protected`].
+    pub swap: VaultSwap,
+}
+
+/// Where memory that the system swaps out ends up on this machine
+/// (`docs/SPEC.md`, "Nach der Prüfung des Tresors", V-M1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultSwap {
+    /// No swap is in use.
+    None,
+    /// Every swap area is compressed memory or on an encrypted device.
+    Kept,
+    /// At least one swap area is on a disk in clear, or cannot be told to
+    /// be encrypted: the key of an open vault can reach that disk, and a
+    /// hibernation writes it there.
+    OnDisk,
+    /// The swap areas could not be read.
+    Unknown,
 }
 
 impl VaultMemory {

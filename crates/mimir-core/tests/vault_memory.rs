@@ -36,6 +36,7 @@ const SEAL_INDEX: &str = mimir_core::seal::INDEX_NAME;
 const NOT_HARDENED: Hardened = Hardened {
     not_dumpable: false,
     no_core_file: true,
+    ..Hardened::WHOLE
 };
 
 struct Places {

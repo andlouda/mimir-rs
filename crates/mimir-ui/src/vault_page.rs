@@ -1894,6 +1894,20 @@ impl VaultPage {
         sentences
     }
 
+    /// What the page says of the swap of this machine where memory that is
+    /// swapped out can reach a disk in clear, or where that cannot be told
+    /// (`docs/SPEC.md`, "Nach der Prüfung des Tresors", V-M1): Mimir does
+    /// not lock its memory, so the key of an open vault can end up there.
+    /// `None` where there is no swap, where all of it is encrypted or in
+    /// memory, and while the owner has not said.
+    pub fn swap_says(&self) -> Option<String> {
+        match self.locking?.memory.swap {
+            mimir_proto::VaultSwap::OnDisk => Some(t!("vault.swap_on_disk").into_owned()),
+            mimir_proto::VaultSwap::Unknown => Some(t!("vault.swap_unknown").into_owned()),
+            mimir_proto::VaultSwap::None | mimir_proto::VaultSwap::Kept => None,
+        }
+    }
+
     /// How the vault locks itself, as the owner last said.
     pub fn locking(&self) -> Option<VaultLocking> {
         self.locking
@@ -5028,6 +5042,20 @@ impl VaultPage {
         }
     }
 
+    /// The swap of this machine, where the key of an open vault can reach a
+    /// disk through it ([`VaultPage::swap_says`]): one sentence with what
+    /// to do about it, while there is a vault to open or an open one.
+    /// Nothing else on the page depends on it.
+    fn swap_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
+        let Some(sentence) = self.swap_says() else {
+            return;
+        };
+        let line = said(sentence)
+            .text_color(rgb(TEXT))
+            .debug_selector(|| "vault-swap".into());
+        self.push(blocks, block().mt(m(PAD)).child(line));
+    }
+
     /// How many entries that give a right wait to be confirmed, and the way
     /// to them: setting a vault up seals nothing by itself, and the list is
     /// on another page. Nothing where none waits.
@@ -6791,6 +6819,7 @@ impl Render for VaultPage {
                     self.unlock_blocks(&mut blocks, problem, window, cx);
                 }
                 self.memory_blocks(&mut blocks, window, cx);
+                self.swap_blocks(&mut blocks);
                 // An older format says what it lacks; the keys can answer
                 // for a new key also while the vault is locked.
                 self.take_over_blocks(&mut blocks, window, cx);
@@ -6812,6 +6841,7 @@ impl Render for VaultPage {
                 // Opened without the protection of the memory: said for as
                 // long as it is open.
                 self.memory_blocks(&mut blocks, window, cx);
+                self.swap_blocks(&mut blocks);
                 // What the index found is read before anything else is
                 // done with the vault.
                 self.health_blocks(&mut blocks);

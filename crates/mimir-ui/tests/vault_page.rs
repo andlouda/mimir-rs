@@ -6964,6 +6964,7 @@ const PROTECTED: VaultMemory = VaultMemory {
     not_dumpable: true,
     no_core_file: true,
     open_anyway: false,
+    swap: mimir_proto::VaultSwap::None,
 };
 
 /// How the vault locks itself as the core says it: this choice, this time
@@ -7457,6 +7458,7 @@ const DUMPABLE: VaultMemory = VaultMemory {
     not_dumpable: false,
     no_core_file: true,
     open_anyway: false,
+    swap: mimir_proto::VaultSwap::None,
 };
 
 /// How the vault locks itself, with Mimir's memory as `memory` says.
@@ -7464,6 +7466,60 @@ fn with_memory(memory: VaultMemory) -> VaultLocking {
     VaultLocking {
         memory,
         ..locking(VaultAutoLock::After30Minutes, None)
+    }
+}
+
+/// Finding V-M1 of the audit of the vault (25 December 2026): Mimir does
+/// not lock its memory, so the page says where swap can carry the key of an
+/// open vault to a disk, and what to do about it. It shuts nothing: the
+/// vault opens as always. Nothing is said where there is no swap or all of
+/// it is kept.
+///
+/// Fails if `VaultPage::swap_says` says nothing for `OnDisk` or `Unknown`,
+/// or if `swap_blocks` is not part of the page of a locked vault.
+#[gpui::test]
+fn swap_in_clear_is_said_on_the_page_and_shuts_nothing(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, locked_with(vec![master_way()], Some(READY)));
+    let with_swap = |swap| {
+        with_memory(VaultMemory {
+            swap,
+            ..PROTECTED
+        })
+    };
+    for kept in [mimir_proto::VaultSwap::None, mimir_proto::VaultSwap::Kept] {
+        tell_locking(&page, cx, with_swap(kept));
+        assert_eq!(page.read_with(cx, |page, _| page.swap_says()), None);
+        assert!(!shown(cx, "vault-swap"), "{kept:?}");
+    }
+    for (swap, key) in [
+        (mimir_proto::VaultSwap::OnDisk, "vault.swap_on_disk"),
+        (mimir_proto::VaultSwap::Unknown, "vault.swap_unknown"),
+    ] {
+        tell_locking(&page, cx, with_swap(swap));
+        assert_eq!(
+            page.read_with(cx, |page, _| page.swap_says()),
+            Some(mimir_ui::text(key, "en")),
+            "{swap:?}"
+        );
+        for width in [NARROW, WIDE] {
+            cx.simulate_resize(size(px(width), px(TALL)));
+            assert!(shown(cx, "vault-swap"), "{swap:?} at {width}");
+            let line = bounds(cx, "vault-swap");
+            assert!(f32::from(line.right()) <= width, "fits at {width}");
+            // Nothing is shut by it.
+            assert!(shown(cx, "vault-master"), "{swap:?} at {width}");
+        }
+        assert!(!page.read_with(cx, |page, _| page.memory_shut()));
+    }
+    // What to do stands in the sentence, in both languages.
+    for locale in ["de", "en"] {
+        let says = mimir_ui::text("vault.swap_on_disk", locale);
+        for part in ["dm-crypt", "crypttab", "zram", "hibernat"] {
+            assert!(
+                says.to_lowercase().contains(&part.to_lowercase()),
+                "{part} in {locale}: {says}"
+            );
+        }
     }
 }
 
@@ -7576,6 +7632,7 @@ fn an_unprotected_memory_sets_no_vault_up(cx: &mut TestAppContext) {
             not_dumpable: true,
             no_core_file: false,
             open_anyway: false,
+            swap: mimir_proto::VaultSwap::None,
         }),
     );
     assert!(!shown(cx, "vault-set-up"));

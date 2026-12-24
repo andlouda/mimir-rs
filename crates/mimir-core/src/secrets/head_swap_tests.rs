@@ -33,7 +33,7 @@ fn id(name: &str) -> SecretId {
 }
 
 fn some_key() -> VaultKey {
-    Zeroizing::new(random::<KEY_LENGTH>().unwrap())
+    VaultKey::random().unwrap()
 }
 
 /// A way of a hardware key as a head holds it, wrapping `key`. No key of
@@ -334,7 +334,7 @@ fn a_vault_opened_in_the_first_format_keeps_to_heads_that_prove_its_key_and_neve
             unreachable!("a head of the first format");
         };
         vault
-            .keep_key(key.clone(), OpenedFrom::of_first(&parsed))
+            .keep_key(key.share(), OpenedFrom::of_first(&parsed))
             .unwrap();
     };
     opened_in_the_first_format(&vault);

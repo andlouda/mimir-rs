@@ -1554,6 +1554,12 @@ impl MemoryGuard {
             not_dumpable: self.hardened.not_dumpable,
             no_core_file: self.hardened.no_core_file,
             open_anyway: self.open_anyway.load(std::sync::atomic::Ordering::SeqCst),
+            swap: match self.hardened.swap {
+                crate::swap::Swap::None => mimir_proto::VaultSwap::None,
+                crate::swap::Swap::Kept => mimir_proto::VaultSwap::Kept,
+                crate::swap::Swap::OnDisk => mimir_proto::VaultSwap::OnDisk,
+                crate::swap::Swap::Unknown => mimir_proto::VaultSwap::Unknown,
+            },
         }
     }
 

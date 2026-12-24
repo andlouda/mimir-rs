@@ -152,13 +152,16 @@ use crate::keyring::{Keyring, KEYRING};
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+mod key_material;
 mod open_key;
 
+pub(crate) use key_material::VaultKey;
+use key_material::WorkMemory;
 use open_key::{proved_by, OpenKey, OpenedFrom};
 
 /// The largest secret the vault takes, in bytes.
@@ -1175,8 +1178,6 @@ fn entry_bound_to(id: &SecretId, version: u64) -> String {
     format!("{ENTRY_BOUND_TO_3}\0{version}\0{}", id.as_str())
 }
 
-pub(crate) type VaultKey = Zeroizing<[u8; KEY_LENGTH]>;
-
 /// The lock on the directory of the vault that keeps every other run of
 /// Mimir out (findings M4 of the second review): `flock` on the directory
 /// itself, opened without following a link. No file is made for it, so a
@@ -1538,7 +1539,7 @@ impl<'a> Derivations<'a> {
                 && made.from.expose() == from.expose()
         });
         if let Some(found) = found {
-            return Ok(found.key.clone());
+            return Ok(found.key.share());
         }
         if self.looking_up {
             self.missed = true;
@@ -1551,7 +1552,7 @@ impl<'a> Derivations<'a> {
             salt: salt.to_vec(),
             work,
             fresh: false,
-            key: key.clone(),
+            key: key.share(),
         });
         Ok(key)
     }
@@ -1575,7 +1576,7 @@ impl<'a> Derivations<'a> {
                 .as_slice()
                 .try_into()
                 .map_err(|_| SecretError::Damaged)?;
-            return Ok((salt, found.key.clone()));
+            return Ok((salt, found.key.share()));
         }
         let salt = self.noted(random::<SALT_LENGTH>())?;
         self.while_making();
@@ -1585,7 +1586,7 @@ impl<'a> Derivations<'a> {
             salt: salt.to_vec(),
             work: [MEMORY_KIB, PASSES, LANES],
             fresh: true,
-            key: key.clone(),
+            key: key.share(),
         });
         Ok((salt, key))
     }
@@ -1958,7 +1959,10 @@ impl Vault {
         let turn = self.turn()?;
         let (key, _head) = self.key_and_head(&turn, Use::Quiet)?;
         let info = format!("{SUB_KEY_BOUND_TO}\0{purpose}\u{1}");
-        Ok(hmac_sha256(key.as_slice(), info.as_bytes()))
+        VaultKey::filled(|made| {
+            hmac_sha256_into(key.as_slice(), info.as_bytes(), made);
+            Ok(())
+        })
     }
 
     fn key(&self) -> MutexGuard<'_, Option<OpenKey>> {
@@ -1968,7 +1972,7 @@ impl Vault {
     /// Tests only: the key in memory, without a look at the head.
     #[cfg(test)]
     fn key_in_memory(&self) -> Option<VaultKey> {
-        self.key().as_ref().map(|open| open.key.clone())
+        self.key().as_ref().map(|open| open.key.share())
     }
 
     /// Waits for the one before: in this run, and, while the directory of
@@ -2135,7 +2139,7 @@ impl Vault {
         match (head, stands) {
             (Some(head), Some(now)) => {
                 held.from = now;
-                let key = held.key.clone();
+                let key = held.key.share();
                 drop(open);
                 if counted == Use::Counted {
                     self.touch();
@@ -2296,7 +2300,7 @@ impl Vault {
         }
         // The key from the master password is made before the lock is
         // taken: nothing of it depends on what is on disk.
-        let key: VaultKey = Zeroizing::new(random::<KEY_LENGTH>()?);
+        let key = VaultKey::random()?;
         let (way, _) = password_way(master, &key, FORMAT, &mut self.derivations())?;
         let head = new_head(&key, ENTRIES, vec![way], &Index::default())?;
         let mut turn = self.turn()?;
@@ -2319,7 +2323,7 @@ impl Vault {
     /// with today's code of format 2 for everything after.
     #[cfg(test)]
     pub(crate) fn set_up_second_format(&self, master: &Secret) -> Result<(), SecretError> {
-        let key: VaultKey = Zeroizing::new(random::<KEY_LENGTH>()?);
+        let key = VaultKey::random()?;
         let (way, _) = password_way(master, &key, SECOND_FORMAT, &mut self.derivations())?;
         let mut turn = self.turn()?;
         let head = Head {
@@ -3664,7 +3668,7 @@ impl Vault {
         if carried.len() > MAX_LISTED {
             return Err(SecretError::TooLarge);
         }
-        let new_key: VaultKey = Zeroizing::new(random::<KEY_LENGTH>()?);
+        let new_key = VaultKey::random()?;
         // The last key from a master password comes before the first write.
         let ways = wrapped_anew(&staying, proofs, &new_key, made)?;
         self.rewrite(held, head, &carried, next, &ways, new_key)
@@ -4372,7 +4376,15 @@ fn remove_notes(entries: &Path, notes: &[String]) {
 /// the 64 bytes of a block of SHA-256. Also the HKDF of the sealed record
 /// (`crate::record_seal`), so that there is one HMAC in Mimir, tested
 /// against RFC 4231.
-pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> VaultKey {
+pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> Zeroizing<[u8; KEY_LENGTH]> {
+    let mut made = Zeroizing::new([0u8; KEY_LENGTH]);
+    hmac_sha256_into(key, message, &mut made);
+    made
+}
+
+/// [`hmac_sha256`], written into the place where it stays: for a key that
+/// is made by it ([`Vault::purpose_key`]).
+fn hmac_sha256_into(key: &[u8], message: &[u8], made: &mut [u8; KEY_LENGTH]) {
     const BLOCK: usize = 64;
     let mut block = Zeroizing::new([0u8; BLOCK]);
     if key.len() > BLOCK {
@@ -4389,9 +4401,7 @@ pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> VaultKey {
     let mut outer = Sha256::new();
     outer.update(outer_pad.as_slice());
     outer.update(inner.as_slice());
-    let mut made = Zeroizing::new([0u8; KEY_LENGTH]);
     made.copy_from_slice(outer.finalize().as_slice());
-    made
 }
 
 /// An export file as it is written. Everything but `sealed` is in clear,
@@ -4839,15 +4849,14 @@ fn password_way_as<'a>(
 /// The key a way wraps with, from what a hardware key answered: exactly
 /// as many bytes as a key has, or it is no answer.
 fn key_of_answer(answer: &Secret) -> Option<VaultKey> {
-    let bytes: [u8; KEY_LENGTH] = answer.expose().try_into().ok()?;
-    Some(Zeroizing::new(bytes))
+    VaultKey::from_slice(answer.expose())
 }
 
 /// The key of the vault out of a way's wrapping, if `own` is the key of
 /// that way and what comes out is the key the head was made with.
 fn unwrapped(own: &VaultKey, wrapped: &Sealed, bound_to: &str, head: &Head) -> Option<VaultKey> {
     let inner = open(own, wrapped, bound_to.as_bytes())?;
-    let key: VaultKey = Zeroizing::new(inner.expose().try_into().ok()?);
+    let key = VaultKey::from_slice(inner.expose())?;
     let proof = open(&key, &head.check, &head.check_bound_to())?;
     (proof.expose() == CHECK).then_some(key)
 }
@@ -4957,6 +4966,10 @@ fn key_by_answer(head: &Head, way: &str, answer: &Secret) -> Result<VaultKey, Se
 }
 
 /// The key of the vault from the master password.
+///
+/// Argon2id works in memory of Mimir's own ([`WorkMemory`]), which is wiped
+/// before it is freed, and writes the key into the place where it stays
+/// (finding V-M1 of the audit of 25 December 2026).
 fn key_from(
     master: &Secret,
     salt: &[u8],
@@ -4966,17 +4979,21 @@ fn key_from(
 ) -> Result<VaultKey, SecretError> {
     let params = Params::new(memory_kib, passes, lanes, Some(KEY_LENGTH))
         .map_err(|_| SecretError::Damaged)?;
-    let mut key = Zeroizing::new([0u8; KEY_LENGTH]);
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(master.expose(), salt, key.as_mut_slice())
-        .map_err(|_| SecretError::Io("OutOfMemory".to_owned()))?;
-    Ok(key)
+    let mut work = WorkMemory::new(params.block_count())?;
+    let argon2id = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    VaultKey::filled(|key| {
+        argon2id
+            .hash_password_into_with_memory(master.expose(), salt, key, work.blocks())
+            .map_err(|_| SecretError::Io("OutOfMemory".to_owned()))
+    })
 }
 
 /// Seals `plain` under a new random nonce, bound to `bound_to`.
 fn seal(key: &VaultKey, plain: &[u8], bound_to: &[u8]) -> Result<Sealed, SecretError> {
     let nonce = random::<NONCE_LENGTH>()?;
-    let cipher = XChaCha20Poly1305::new(&Key::from(**key));
+    // The cipher takes the key by reference and wipes its own state.
+    let cipher =
+        XChaCha20Poly1305::new_from_slice(key.as_slice()).map_err(|_| SecretError::Damaged)?;
     let payload = Payload {
         msg: plain,
         aad: bound_to,
@@ -4995,7 +5012,7 @@ fn seal(key: &VaultKey, plain: &[u8], bound_to: &[u8]) -> Result<Sealed, SecretE
 fn open(key: &VaultKey, sealed: &Sealed, bound_to: &[u8]) -> Option<Secret> {
     let nonce: [u8; NONCE_LENGTH] = unhex(&sealed.nonce)?.try_into().ok()?;
     let bytes = unhex(&sealed.sealed)?;
-    let cipher = XChaCha20Poly1305::new(&Key::from(**key));
+    let cipher = XChaCha20Poly1305::new_from_slice(key.as_slice()).ok()?;
     let payload = Payload {
         msg: &bytes,
         aad: bound_to,
@@ -5006,11 +5023,18 @@ fn open(key: &VaultKey, sealed: &Sealed, bound_to: &[u8]) -> Option<Secret> {
         .map(Secret::new)
 }
 
-/// Random bytes from the system.
+/// Random bytes from the system: for salts, nonces and names, which are
+/// no secrets. A key is filled where it stays ([`VaultKey::random`]).
 pub(crate) fn random<const N: usize>() -> Result<[u8; N], SecretError> {
     let mut bytes = [0u8; N];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    fill_random(&mut bytes)?;
     Ok(bytes)
+}
+
+/// Fills `bytes` with random bytes from the system.
+pub(crate) fn fill_random(bytes: &mut [u8]) -> Result<(), SecretError> {
+    File::open("/dev/urandom")?.read_exact(bytes)?;
+    Ok(())
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {

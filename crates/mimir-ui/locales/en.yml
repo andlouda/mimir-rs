@@ -836,6 +836,8 @@ vault.memory_this_run: "The choice holds for this run only: it is written into t
 vault.memory_open_anyway: "Open anyway for this run"
 vault.memory_chosen: "You chose to open the vault in this run all the same. The choice is in the log of hooks and ends with this run."
 vault.memory_helper: "The password helper gives no secret in this run either way: ssh asks in the pane."
+vault.swap_on_disk: "This machine uses swap that is not encrypted, or whose encryption Mimir cannot see. Mimir cannot lock its memory against being swapped out: when memory is short, the key of the open vault can reach the disk and stay there after a lock, and hibernation writes all of memory there. What helps, any one of: encrypt the swap (dm-crypt; see man 5 crypttab, option swap), keep swap in memory (zram), or switch swap off."
+vault.swap_unknown: "Mimir could not read whether this machine uses swap (/proc/swaps). Mimir cannot lock its memory against being swapped out: if swap is in use and not encrypted, the key of the open vault can reach the disk and stay there after a lock."
 vault.new_key_title: "A new key for the vault"
 vault.new_key_explained: "A new master password, or a way in less, gives the vault a new key. For that, every hardware key that stays has to answer once more, with its PIN and a touch."
 vault.old_copies: "A copy of the vault from before still opens with the old way in, with the secrets as they were then. Old files are removed, not overwritten. If the old way in may be known to someone else, change the stored passwords themselves."
