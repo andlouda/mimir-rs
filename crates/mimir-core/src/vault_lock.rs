@@ -1189,6 +1189,7 @@ mod tests {
             "vault_deletions_taken_in",
             "vault_attempts_damaged",
             "vault_opened_unprotected",
+            "vault_way_removed",
             "seals_started_anew",
         ];
         for tool in tools {

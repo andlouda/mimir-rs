@@ -295,10 +295,11 @@ pub const RECORD_ACTIONS: [&str; 6] = [
 /// (`crate::secrets::Vault::when_attempts_are_damaged`); and the user's
 /// choice on the page "Vault" to open the vault in this run although the
 /// protection of Mimir's memory did not hold (`vault_opened_unprotected`,
-/// `docs/SPEC.md`, "Tresor ohne Schutz des Speichers"). They belong to the
+/// `docs/SPEC.md`, "Tresor ohne Schutz des Speichers"); and that the user
+/// removed a way into the vault (`vault_way_removed`). They belong to the
 /// role [`USER`] alone and name nothing: no path, no secret, no name of
 /// one, nothing that was typed.
-pub const VAULT_ACTIONS: [&str; 18] = [
+pub const VAULT_ACTIONS: [&str; 19] = [
     "vault_exported",
     "vault_imported",
     "vault_master_wrong",
@@ -317,6 +318,7 @@ pub const VAULT_ACTIONS: [&str; 18] = [
     "vault_deletions_taken_in",
     "vault_attempts_damaged",
     "vault_opened_unprotected",
+    "vault_way_removed",
 ];
 /// The words of the entries the window writes when the user confirmed an
 /// entry without its seal on the page "AI", or took it away there
