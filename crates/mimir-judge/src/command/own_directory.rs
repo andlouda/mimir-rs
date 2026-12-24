@@ -131,6 +131,17 @@ pub(super) fn is_user_directory_itself(path: &str) -> bool {
         || (stands_for(components[last], ".local") && is_home(&components, last.checked_sub(1)))
 }
 
+/// Whether a path is a home itself, not something below it: `~`, `~/.`,
+/// `$HOME`, `~name`, `/home/<name>`, `~/x/..`. A home stands at the
+/// beginning of a path or at its root; `src/~` is a file. The scripts: `ho`.
+pub(super) fn is_home_itself(path: &str) -> bool {
+    let components = plain_components(path);
+    let Some(last) = components.len().checked_sub(1) else {
+        return false;
+    };
+    (last == 0 || components[0].is_empty()) && is_home(&components, Some(last))
+}
+
 /// Whether a name is a glob that can stand for the directory of production
 /// or of an instance with a name (`a-z`, `0-9` and dashes behind
 /// `mimir-rs-`), however little of it the glob names: `*`, `m*`, `*-dev`,
@@ -166,7 +177,7 @@ pub(super) fn wildcard_can_be_own(components: &[&str]) -> bool {
 /// options that make a program walk a tree, and a directory of the user's
 /// data among the words.
 #[derive(Default)]
-struct Behind {
+pub(super) struct Behind {
     /// `r` or `R` in a short cluster, each.
     lower_r: bool,
     upper_r: bool,
@@ -183,6 +194,12 @@ struct Behind {
 impl Behind {
     /// Takes one more word in.
     fn take(&mut self, word: &str, bases: &Bases) {
+        self.option(word);
+        self.user_directory |= names_user_directory_itself(word, bases);
+    }
+
+    /// Takes in what a word says as an option. The scripts: `fs`.
+    pub(super) fn option(&mut self, word: &str) {
         if is_short_cluster(word) {
             self.lower_r |= word[1..].contains('r');
             self.upper_r |= word[1..].contains('R');
@@ -193,13 +210,12 @@ impl Behind {
             "--archive" => self.archive = true,
             _ => {}
         }
-        self.user_directory |= names_user_directory_itself(word, bases);
     }
 }
 
 /// Whether a program walks, unpacks or moves a tree, with the options that
 /// stand behind it.
-fn recurses(program: &str, behind: &Behind) -> bool {
+pub(super) fn recurses(program: &str, behind: &Behind) -> bool {
     if ALWAYS_RECURSIVE.contains(&program) {
         return true;
     }
@@ -219,7 +235,7 @@ pub(super) fn written_out(word: &str) -> Option<Vec<String>> {
 }
 
 /// The word itself and what stands behind its last `=` (`--directory=x`).
-fn with_value(word: &str) -> [&str; 2] {
+pub(super) fn with_value(word: &str) -> [&str; 2] {
     [word, word.rsplit('=').next().unwrap_or(word)]
 }
 

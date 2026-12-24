@@ -710,11 +710,7 @@ impl AuditLog {
     /// a login that asked the keyring, or one of [`KEYRING_ACTIONS`], which
     /// stand nowhere without it. Fails, and writes nothing, for any other
     /// entry and for a program that is no short plain line.
-    pub fn record_with_keyring(
-        &self,
-        entry: &AuditEntry,
-        keyring: &str,
-    ) -> Result<(), AuditError> {
+    pub fn record_with_keyring(&self, entry: &AuditEntry, keyring: &str) -> Result<(), AuditError> {
         let line = encode_with(entry, Some(keyring)).ok_or(AuditError)?;
         let mut state = self.state();
         self.append(&mut state, line.as_bytes())

@@ -1191,7 +1191,9 @@ fn the_row_of_the_keyring_is_there_once_the_owner_said_what_is_held(cx: &mut Tes
     let without = bounds(cx, "settings-keyring-held");
     let two = settings_page::KeyringHeld::Entries {
         by: Some("What answers: /usr/bin/gnome-keyring-daemon".to_owned()),
-        entries: (0..20).map(|number| format!("Build box {number}")).collect(),
+        entries: (0..20)
+            .map(|number| format!("Build box {number}"))
+            .collect(),
     };
     page.update(cx, |page, cx| page.set_keyring_held(two, cx));
     cx.run_until_parked();

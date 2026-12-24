@@ -518,7 +518,7 @@ fn reached_from_directory(
             }
         }
         "Grep" => {
-            if command::is_user_directory_itself(&root) {
+            if command::holds_protected_files(&root) {
                 reached = stricter(reached, Reached::Asks(command::Pattern::OwnDirectory));
             }
             if let Some(glob) = field("glob") {

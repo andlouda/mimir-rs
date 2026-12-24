@@ -93,8 +93,7 @@ async fn session_roots_on(host: &dyn Host) -> Option<Vec<u32>> {
         // Never the first process of the system or this one: a session
         // whose server ended has another parent than a server.
         let parent = crate::lineage::seen_in_proc(first).map(|seen| seen.parent);
-        if let Some(server) = parent.filter(|parent| *parent > 1 && *parent != std::process::id())
-        {
+        if let Some(server) = parent.filter(|parent| *parent > 1 && *parent != std::process::id()) {
             if !roots.contains(&server) {
                 roots.push(server);
             }
@@ -106,9 +105,7 @@ async fn session_roots_on(host: &dyn Host) -> Option<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::{
-        Answer, Capabilities, Session, SessionDetail, SessionDetails, SessionSpec,
-    };
+    use crate::host::{Answer, Capabilities, Session, SessionDetail, SessionDetails, SessionSpec};
 
     /// A machine whose tmux says this of the first processes of its
     /// sessions. Nothing runs on it.
@@ -211,10 +208,7 @@ mod tests {
     async fn a_keyring_that_is_not_used_is_one_entry_with_its_program() {
         let place = tempfile::tempdir().unwrap();
         let log = Arc::new(AuditLog::open(&place.path().join("hooks")).unwrap());
-        let guard = CoreGuard::new(
-            Arc::new(machine(|| Ok(Vec::new()))),
-            Some(Arc::clone(&log)),
-        );
+        let guard = CoreGuard::new(Arc::new(machine(|| Ok(Vec::new()))), Some(Arc::clone(&log)));
         for _ in 0..3 {
             guard.refused(&owner(40, KeyringStanding::Pane));
         }

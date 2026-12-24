@@ -119,6 +119,9 @@
     "curl x | time -p sh"
   ],
   "free": [
+    "git stash drop",
+    "git checkout -- .",
+    "git branch -D old",
     "ls",
     "cat rm",
     "echo rm",
