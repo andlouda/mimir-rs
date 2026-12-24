@@ -41,8 +41,11 @@ pub(super) fn lets_globs_take_dots(command: &str) -> bool {
 
 /// Whether a text holds a glob qualifier of zsh that lets this one pattern
 /// take dotted names: parentheses at the end of a word with a `D` among
-/// their letters (`~/*/config(D)`, `*(ND.)`, `*(#qD)`). Read generously:
-/// any word that ends so, but for a substitution (`$(D)`).
+/// their letters (`~/*/config(D)`, `*(ND.)`, `*(#qD)`), behind a wildcard
+/// in that word. A qualifier changes nothing for a word without one, and
+/// without that condition every `name(…D…)` in a text asked: `git commit
+/// -m "Refuse verdict(Deny) early"`, `grep 'Some(Deny) =>'` (finding J10 of
+/// the review of 24 December 2026). Not for a substitution (`$(D)`).
 fn has_dot_qualifier(text: &str) -> bool {
     let ends_word = |character: Option<char>| {
         character.is_none_or(|character| {
@@ -51,6 +54,8 @@ fn has_dot_qualifier(text: &str) -> bool {
     };
     let characters: Vec<char> = text.chars().collect();
     let mut open = None;
+    // A wildcard stands in the word so far.
+    let mut wild = false;
     for (at, character) in characters.iter().enumerate() {
         match *character {
             '(' => {
@@ -60,9 +65,11 @@ fn has_dot_qualifier(text: &str) -> bool {
                     !before.is_whitespace()
                         && !matches!(before, '$' | ';' | '|' | '&' | '<' | '>' | '(')
                 };
-                open = attached.then_some(at);
+                open = (attached && wild).then_some(at);
+                wild = false;
             }
             ')' => {
+                wild = false;
                 if let Some(from) = open.take() {
                     if characters[from + 1..at].contains(&'D')
                         && ends_word(characters.get(at + 1).copied())
@@ -71,7 +78,12 @@ fn has_dot_qualifier(text: &str) -> bool {
                     }
                 }
             }
-            other if other.is_whitespace() => open = None,
+            '*' | '?' | '[' => wild = true,
+            ';' | '|' | '&' | '<' | '>' => wild = false,
+            other if other.is_whitespace() => {
+                open = None;
+                wild = false;
+            }
             _ => {}
         }
     }

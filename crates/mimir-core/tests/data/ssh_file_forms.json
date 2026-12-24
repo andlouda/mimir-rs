@@ -277,7 +277,9 @@
     "cat ~/*/config(D)",
     "ls *(D)",
     "ls ~/*(ND.)",
-    "ls ~/*/i*(#qD)"
+    "ls ~/*/i*(#qD)",
+    "ls src/*.rs(D)",
+    "print -l ~/[a-z]*(DN)"
   ],
   "not_dot_globs": [
     "shopt -s nullglob; ls *",
@@ -292,7 +294,14 @@
     "zsh --extended-glob -c ls",
     "ls --dotfiles",
     "ls *(.)",
-    "echo a(b) (D)"
+    "echo a(b) (D)",
+    "git commit -m \"Refuse verdict(Deny) early\"",
+    "grep -n 'Some(Deny) =>' src/x.rs",
+    "rg \"map(Danger::word)\" src",
+    "echo 'print(json.dumps(D))'",
+    "echo \"open(DATA_FILE)\"",
+    "ls * x(D)",
+    "grep -c 'fn name(D)' src/*.rs"
   ],
   "undecided": [
     "echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}",

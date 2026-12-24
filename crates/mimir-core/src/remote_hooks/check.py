@@ -553,7 +553,7 @@ def gd(x):
         y = y[:2] + y[2:].replace("-", "")
     return re.search(r"(?:\A|=)GLOBIGNORE\+*(?:=|\Z)", x) is not None or re.match(r"(?i)(?:[-+]-(?:no)?|[-+][a-z]*|(?:no)?)(?:dotglob|globdots)\Z", y) is not None
 def g4(s):
-    if re.search(r"[^\s$;|&<>(]\([^()\s]*D[^()\s]*\)(?=[\s;|&)<>]|\Z)", s):
+    if re.search(r"[*?\[](?:[^\s;|&<>()]*[^\s$;|&<>()])?\([^()\s]*D[^()\s]*\)(?=[\s;|&)<>]|\Z)", s):
         return True
     for u in re.split(r"[;|&<>()`${}\x21\n\r]+", s):
         z = False
