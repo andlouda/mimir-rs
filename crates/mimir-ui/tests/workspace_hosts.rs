@@ -780,6 +780,7 @@ fn a_host_key_that_changed_is_said_with_the_fingerprint_and_nothing_to_accept_it
     let fingerprint = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
     let failure = ConnectFailure::HostKeyChanged {
         fingerprint: HostKeyFingerprint::parse(fingerprint),
+        told_by: mimir_proto::ssh::KeyToldBy::Handed,
     };
     not_reached(
         &mut setup,
@@ -821,6 +822,7 @@ fn a_changed_host_key_leads_to_its_old_entry_and_on_to_a_new_connection(cx: &mut
     let changed = |old: Vec<mimir_proto::ssh::KnownHostKey>| Response::ChangedHostKey {
         host: "10.0.0.5".to_owned(),
         sent: sent.clone(),
+        told_by: mimir_proto::ssh::KeyToldBy::Handed,
         old,
         complete: true,
     };
@@ -839,6 +841,7 @@ fn a_changed_host_key_leads_to_its_old_entry_and_on_to_a_new_connection(cx: &mut
         b"Host key verification failed.\r\n",
         ConnectFailure::HostKeyChanged {
             fingerprint: Some(sent.clone()),
+            told_by: mimir_proto::ssh::KeyToldBy::Handed,
         },
     );
     *setup.core.changed_key.borrow_mut() = Some(changed(vec![entry]));
@@ -921,7 +924,10 @@ fn only_a_changed_key_with_its_fingerprint_leads_to_the_old_entry(cx: &mut TestA
     not_reached(
         &mut setup,
         b"Host key verification failed.\r\n",
-        ConnectFailure::HostKeyChanged { fingerprint: None },
+        ConnectFailure::HostKeyChanged {
+            fingerprint: None,
+            told_by: mimir_proto::ssh::KeyToldBy::Terminal,
+        },
     );
     assert!(painted(&mut setup, "pane-unreached-3"));
     assert!(!painted(&mut setup, "pane-host-key-3"));
@@ -972,6 +978,7 @@ fn the_words_about_a_failed_connection_take_at_most_half_of_a_small_pane(cx: &mu
         fingerprint: HostKeyFingerprint::parse(
             "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s",
         ),
+        told_by: mimir_proto::ssh::KeyToldBy::Terminal,
     };
     not_reached(&mut setup, b"Host key verification failed.\r\n", failure);
     setup.cx.simulate_resize(gpui::size(px(500.), px(320.)));

@@ -3,8 +3,8 @@
 //! nicht zustande kommt").
 
 use mimir_proto::ssh::{
-    AcceptedKey, AuthMethod, ConnectFailure, HostKeyFingerprint, KeyFileProblem, OnlyChosenBlocked,
-    SshAuth,
+    AcceptedKey, AuthMethod, ConnectFailure, HostKeyFingerprint, KeyFileProblem, KeyToldBy,
+    OnlyChosenBlocked, SshAuth,
 };
 use mimir_ui::connect_failure::{accepted_words, blocked_words, words};
 
@@ -33,8 +33,12 @@ fn every_failure() -> Vec<ConnectFailure> {
         ConnectFailure::NoAgent,
         ConnectFailure::HostKeyChanged {
             fingerprint: HostKeyFingerprint::parse(PRINT),
+            told_by: KeyToldBy::Handed,
         },
-        ConnectFailure::HostKeyChanged { fingerprint: None },
+        ConnectFailure::HostKeyChanged {
+            fingerprint: None,
+            told_by: KeyToldBy::Terminal,
+        },
         ConnectFailure::OtherKeys {
             offered: vec!["~/.ssh/id_work".to_owned()],
             blocked: None,
@@ -93,7 +97,10 @@ fn each_kind_has_words_of_its_own() {
         ConnectFailure::HardwareKey { not_found: true },
         ConnectFailure::HardwareKey { not_found: false },
         ConnectFailure::NoAgent,
-        ConnectFailure::HostKeyChanged { fingerprint: None },
+        ConnectFailure::HostKeyChanged {
+            fingerprint: None,
+            told_by: KeyToldBy::Terminal,
+        },
         ConnectFailure::OtherKeys {
             offered: vec![],
             blocked: None,
@@ -155,11 +162,24 @@ fn a_changed_host_key_says_how_to_check_and_shows_only_the_fingerprint() {
         let with = words(
             &ConnectFailure::HostKeyChanged {
                 fingerprint: HostKeyFingerprint::parse(PRINT),
+                told_by: KeyToldBy::Handed,
             },
             locale,
         );
         let shown = with.fingerprint.expect("a line for the fingerprint");
         assert!(shown.contains(PRINT), "{locale}: {shown}");
+        // One that only the terminal says is shown as that.
+        let by_the_terminal = words(
+            &ConnectFailure::HostKeyChanged {
+                fingerprint: HostKeyFingerprint::parse(PRINT),
+                told_by: KeyToldBy::Terminal,
+            },
+            locale,
+        );
+        let marked = by_the_terminal.fingerprint.expect("a line for it");
+        assert!(marked.contains(PRINT), "{locale}: {marked}");
+        assert!(marked.contains("erminal"), "{locale}: {marked}");
+        assert!(!shown.contains("erminal"), "{locale}: {shown}");
         // How to check, and the tool named, never a command to run.
         assert!(
             with.todo.contains("ssh-keygen -R"),
@@ -169,7 +189,10 @@ fn a_changed_host_key_says_how_to_check_and_shows_only_the_fingerprint() {
         assert!(!with.todo.contains("-f '"), "{locale}: {}", with.todo);
 
         let without = words(
-            &ConnectFailure::HostKeyChanged { fingerprint: None },
+            &ConnectFailure::HostKeyChanged {
+                fingerprint: None,
+                told_by: KeyToldBy::Terminal,
+            },
             locale,
         );
         let said = without.fingerprint.expect("a line that says there is none");

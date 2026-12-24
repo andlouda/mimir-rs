@@ -2500,6 +2500,9 @@ pub enum Response {
         host: String,
         /// The key it sent at the last attempt.
         sent: crate::ssh::HostKeyFingerprint,
+        /// Where that fingerprint comes from.
+        #[serde(default)]
+        told_by: crate::ssh::KeyToldBy,
         /// Every entry that names another key for it.
         old: Vec<crate::ssh::KnownHostKey>,
         /// False if a file `ssh` reads could not be named or read: there

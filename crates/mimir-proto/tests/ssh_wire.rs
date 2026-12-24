@@ -532,8 +532,9 @@ fn a_connection_that_was_not_made_travels_as_fixed_words_and_a_checked_fingerpri
     let print = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
     let changed = ConnectFailure::HostKeyChanged {
         fingerprint: HostKeyFingerprint::parse(print),
+        told_by: mimir_proto::ssh::KeyToldBy::Handed,
     };
-    let wire = json!({"kind": "host_key_changed", "fingerprint": print});
+    let wire = json!({"kind": "host_key_changed", "fingerprint": print, "told_by": "handed"});
     assert_eq!(as_json(&changed), wire);
     assert_eq!(
         serde_json::from_value::<ConnectFailure>(wire).unwrap(),
@@ -555,7 +556,11 @@ fn a_connection_that_was_not_made_travels_as_fixed_words_and_a_checked_fingerpri
             json!({"kind": "host_key_changed", "fingerprint": null})
         )
         .unwrap(),
-        ConnectFailure::HostKeyChanged { fingerprint: None }
+        ConnectFailure::HostKeyChanged {
+            fingerprint: None,
+            // Who does not say where it comes from has it from the terminal.
+            told_by: mimir_proto::ssh::KeyToldBy::Terminal,
+        }
     );
 }
 
@@ -593,6 +598,7 @@ fn removing_an_old_host_key_names_the_pane_both_keys_and_what_was_typed() {
     let told = Response::ChangedHostKey {
         host: "[10.0.0.5]:2222".into(),
         sent: print(sent),
+        told_by: mimir_proto::ssh::KeyToldBy::Terminal,
         old: vec![KnownHostKey {
             file: "/k/known_hosts".into(),
             own: true,
@@ -607,6 +613,7 @@ fn removing_an_old_host_key_names_the_pane_both_keys_and_what_was_typed() {
     assert_eq!(
         as_json(&told),
         json!({"type": "changed_host_key", "host": "[10.0.0.5]:2222", "sent": sent,
+               "told_by": "terminal",
                "old": [{"file": "/k/known_hosts", "own": true, "line": 7,
                         "kind": "ssh-ed25519", "fingerprint": old}],
                "complete": true})

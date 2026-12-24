@@ -18,9 +18,11 @@
 //!   what `ssh` printed, and before the login a jump host can print too. So
 //!   the name counts only if it is one `ssh` looks up for the profile of
 //!   the pane ([`of_the_pane`]; finding P11 of the fifth review). The
-//!   fingerprints of the old keys are computed from the files. That of the
-//!   new key is known from `ssh`'s words alone, as nothing keeps the key:
-//!   it is why the user reads it at the host itself and types its end.
+//!   fingerprints of the old keys are computed from the files, that of the
+//!   new one from the key `ssh` handed over ([`crate::handed_key`]). Where
+//!   it handed over none, the words on the terminal are marked as such, and
+//!   behind a jump host they do not count for the target. Either way the
+//!   user reads it at the host itself and types its end.
 //! - **Mimir's file is Mimir's.** The vault keeps a digest of it under a
 //!   seal ([`check_of`]; finding P8). A write of Mimir's seals the new
 //!   text only if the text before was as sealed, so that a line planted
@@ -359,6 +361,7 @@ pub(crate) fn changed(
     Response::ChangedHostKey {
         host: changed.name.clone(),
         sent: changed.fingerprint.clone(),
+        told_by: changed.told_by,
         old,
         complete,
     }
@@ -548,6 +551,7 @@ mod tests {
         let made_up = ChangedKey {
             name: "bank.example".to_owned(),
             fingerprint: sent.clone(),
+            told_by: mimir_proto::ssh::KeyToldBy::Terminal,
         };
         for places in [
             vec![("build.example".to_owned(), 22)],
@@ -586,6 +590,7 @@ mod tests {
         let changed = ChangedKey {
             name: "[jump.example]:2222".to_owned(),
             fingerprint: sent.clone(),
+            told_by: mimir_proto::ssh::KeyToldBy::Terminal,
         };
         let places = [
             ("build.example".to_owned(), 22),
@@ -670,6 +675,7 @@ mod tests {
         let changed = ChangedKey {
             name: "build.example".to_owned(),
             fingerprint: sent.clone(),
+            told_by: mimir_proto::ssh::KeyToldBy::Terminal,
         };
         let removed = remove(
             &setup.client,

@@ -13,7 +13,9 @@
 use std::os::unix::net::UnixListener;
 
 use mimir_core::connect_failure::{agent_missing, changed_key, classify, without_agent, MAX_READ};
-use mimir_proto::ssh::{AuthMethod, ConnectFailure, HostKeyFingerprint, KeyFileProblem, SshAuth};
+use mimir_proto::ssh::{
+    AuthMethod, ConnectFailure, HostKeyFingerprint, KeyFileProblem, KeyToldBy, SshAuth,
+};
 use mimir_proto::Exit;
 
 const FAILED: Exit = Exit::Code(255);
@@ -281,6 +283,7 @@ fn what_ssh_says_when_it_ends_chooses_one_of_mimirs_texts() {
             key,
             ConnectFailure::HostKeyChanged {
                 fingerprint: print(PRINT),
+                told_by: KeyToldBy::Terminal,
             },
         ),
         (
@@ -359,6 +362,7 @@ fn a_fingerprint_is_shown_only_in_its_exact_form() {
         let failure = classify(changed_block(&line).as_bytes(), FAILED, SshAuth::Key);
         let expected = ConnectFailure::HostKeyChanged {
             fingerprint: if shown { print(PRINT) } else { None },
+            told_by: KeyToldBy::Terminal,
         };
         assert_eq!(failure, Some(expected), "{what}: {line:?}");
     }
@@ -416,6 +420,7 @@ fn what_the_host_says_before_the_login_never_decides_and_never_comes_through() {
             ),
             ConnectFailure::HostKeyChanged {
                 fingerprint: print(PRINT),
+                told_by: KeyToldBy::Terminal,
             },
         ),
     ];

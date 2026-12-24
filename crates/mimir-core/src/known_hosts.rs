@@ -903,7 +903,7 @@ pub struct ListedKey {
 }
 
 /// The fingerprint of a key in the Base64 of a line, as `ssh` prints it.
-fn fingerprint_of(key: &str) -> Option<HostKeyFingerprint> {
+pub(crate) fn fingerprint_of(key: &str) -> Option<HostKeyFingerprint> {
     let digest = Sha256::digest(canonical(key)?);
     HostKeyFingerprint::parse(&format!("SHA256:{}", STANDARD_NO_PAD.encode(digest)))
 }

@@ -24,7 +24,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use mimir_proto::ssh::{
-    ConnectFailure, HostKeyWeakness, SshAuth, SshJump, SshProfile, SshPurpose, SshShell,
+    ConnectFailure, HostKeyWeakness, KeyToldBy, SshAuth, SshJump, SshProfile, SshPurpose, SshShell,
 };
 use mimir_proto::{
     forward_problem, Exit, ForwardProblem, HostHooksForward, HostHooksProblem, PortForward,
@@ -35,6 +35,7 @@ use tokio::sync::{mpsc, Mutex};
 use tokio::time::timeout;
 
 use crate::askpass::{Asks, Hop, Ticket};
+use crate::handed_key::{Attempt, KeyPlace, KeyTicket, Way};
 use crate::host::{
     directory_text, listing, plain_name, process_number, remote_text, Answer, Capabilities,
     FileInfo, HomePath, HooksState, Host, HostError, Session, SessionDetails, SessionSpec,
@@ -754,6 +755,9 @@ pub struct SshHost {
     port_forwards: Mutex<Vec<OpenForward>>,
     /// See [`SshHost::changed_key`].
     changed_key: std::sync::Mutex<Option<crate::connect_failure::ChangedKey>>,
+    /// The last attempt at a login: what its `ssh` handed over, and who
+    /// else could write on its terminal (`crate::handed_key`).
+    attempt: std::sync::Mutex<Attempt>,
 }
 
 /// A port forward over one of the shared connections.
@@ -973,6 +977,10 @@ impl SshHost {
             gate,
             port_forwards: Mutex::new(Vec::new()),
             changed_key: std::sync::Mutex::new(None),
+            attempt: std::sync::Mutex::new(Attempt {
+                way: Way::of(None),
+                watch: None,
+            }),
         })
     }
 
@@ -2121,13 +2129,33 @@ impl SshHost {
         let failure = crate::connect_failure::classify(output, exit, self.profile.auth)?;
         // What the last attempt found counts: another end of it says
         // nothing of a changed key any more.
+        let (failure, changed) = match failure {
+            ConnectFailure::HostKeyChanged { fingerprint, .. } => {
+                let attempt = self
+                    .attempt
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let changed = attempt.changed(crate::connect_failure::changed_key(output));
+                let failure = match &changed {
+                    Some(changed) => ConnectFailure::HostKeyChanged {
+                        fingerprint: Some(changed.fingerprint.clone()),
+                        told_by: changed.told_by,
+                    },
+                    // A block without a name Mimir reads: its fingerprint is
+                    // shown only where nobody but `ssh` could write it.
+                    None => ConnectFailure::HostKeyChanged {
+                        fingerprint: fingerprint.filter(|_| attempt.is_direct()),
+                        told_by: KeyToldBy::Terminal,
+                    },
+                };
+                (failure, changed)
+            }
+            other => (other, None),
+        };
         *self
             .changed_key
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = match &failure {
-            ConnectFailure::HostKeyChanged { .. } => crate::connect_failure::changed_key(output),
-            _ => None,
-        };
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = changed;
         // A profile with a key of Mimir's has no agent of the user in its
         // login: a refused login means that the host does not take that
         // key.
@@ -2208,6 +2236,25 @@ impl SshHost {
             return None;
         }
         String::from_utf8(printed.stdout).ok()
+    }
+
+    /// Whether the `ssh` of this client takes this value of
+    /// `KnownHostsCommand` (OpenSSH 8.5 and later): `ssh -G` reads it and
+    /// starts nothing. An `ssh` that does not know the option ends at once,
+    /// here and not at the login.
+    async fn takes_known_hosts_command(&self, command: &str) -> bool {
+        let mut ssh = self.client.process();
+        ssh.args(["-F", "/dev/null", "-o"])
+            .arg(format!("KnownHostsCommand={command}"))
+            .args(["-G", "--", "localhost"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        matches!(
+            timeout(CHECK_PATIENCE, spawn::status(&mut ssh)).await,
+            Ok(Ok(status)) if status.success()
+        )
     }
 
     /// The configuration for a login with the chosen key alone, from the
@@ -2343,17 +2390,18 @@ impl SshHost {
         // needs them.
         let mut private: Option<PrivateConfig> = None;
         let mut login_log: Option<LoginLog> = None;
+        // The way of this login, and what lets its `ssh` hand over the key
+        // the host sends.
+        let mut way = Way::of(None);
+        let mut key_ticket: Option<KeyTicket> = None;
         let arguments: Vec<OsString> = if self.control(carrier, "check").await {
             // Says that it stands, and ends.
             vec!["-O".into(), "check".into(), "--".into()]
         } else {
             helper = ticket;
             let wants_forward_check = key.is_some_and(KeyLogin::wants_forward_check);
-            let configured = if self.chosen_key() || wants_forward_check {
-                self.configured_for_login(carrier).await
-            } else {
-                None
-            };
+            let configured = self.configured_for_login(carrier).await;
+            way = Way::of(configured.as_deref());
             // A login with a chosen key offers that key alone. If the
             // user's settings add another (`IdentityFile`), or cannot be
             // read, the user chooses in the pane what is to happen
@@ -2422,6 +2470,16 @@ impl SshHost {
                     )
                 })?);
             }
+            // Never in the place of a command of the user's own, and only
+            // for an `ssh` that knows the option: another one would not
+            // even start.
+            if let Some(place) = keys.key_place.as_ref().filter(|_| !way.has_own_command) {
+                if let Some(ticket) = place.issue() {
+                    if self.takes_known_hosts_command(ticket.command()).await {
+                        key_ticket = Some(ticket);
+                    }
+                }
+            }
             // What a connection that ended badly left behind would keep
             // the new one from being shared.
             let _ = std::fs::remove_file(self.socket_of(carrier));
@@ -2436,7 +2494,7 @@ impl SshHost {
             .into_iter()
             .chain([OsString::from(&self.profile.host)])
             .collect();
-        let environment = helper.map(Ticket::environment).unwrap_or_default();
+        let mut environment = helper.map(Ticket::environment).unwrap_or_default();
         let mut first = held
             .as_ref()
             .map(KeyHeld::ssh_arguments)
@@ -2447,6 +2505,17 @@ impl SshHost {
         if let Some(log) = &login_log {
             first.extend(log.ssh_arguments());
         }
+        if let Some(ticket) = &key_ticket {
+            option(&mut first, "KnownHostsCommand", ticket.command());
+            environment.extend(ticket.environment());
+        }
+        *self
+            .attempt
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Attempt {
+            way,
+            watch: key_ticket.as_ref().map(KeyTicket::watch),
+        };
         // The paths the chosen key is given to `ssh` with: the key that got
         // in is the chosen one if `ssh` names one of them.
         let chosen = chosen_paths(&first, &self.profile, keys.home.as_deref());
@@ -2466,6 +2535,9 @@ impl SshHost {
         if let (Some(held), Some(ssh)) = (&held, ssh) {
             held.bind(ssh);
         }
+        if let (Some(ticket), Some(ssh)) = (&key_ticket, ssh) {
+            ticket.bind(ssh);
+        }
         // The turn is kept until this attempt has ended, whoever reads it.
         let (forward, forwarded) = mpsc::channel(64);
         let record = keys.record.clone();
@@ -2474,6 +2546,7 @@ impl SshHost {
             let mut held = held;
             let mut private = private;
             let mut login_log = login_log;
+            let mut key_ticket = key_ticket;
             let mut reading = LogReading::default();
             let mut pending = Vec::new();
             loop {
@@ -2509,6 +2582,7 @@ impl SshHost {
                 if ended {
                     drop(held.take());
                     drop(private.take());
+                    drop(key_ticket.take());
                     if let Some(log) = login_log.take() {
                         // What `ssh` wrote before it ended is in the pipe.
                         let mut buffer = [0u8; 4096];
@@ -3501,6 +3575,9 @@ pub(crate) struct KeysWay {
     pub(crate) home: Option<PathBuf>,
     /// Where it is written down which key got in.
     pub(crate) record: Option<Arc<AcceptedRecord>>,
+    /// Where `ssh` hands over the host key it is sent
+    /// (`crate::handed_key`), at any login.
+    pub(crate) key_place: Option<KeyPlace>,
 }
 
 /// Writes down in the log of the logins which key got in where a login

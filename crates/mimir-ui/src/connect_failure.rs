@@ -7,7 +7,7 @@
 
 use mimir_proto::ssh::{
     AcceptedKey, AuthMethod, ConnectFailure, HostKeyWeakness, KeyFileProblem, KeyLoginProblem,
-    OnlyChosenBlocked, SshAuth, SshKeyInfo, SshLogin, SshProfile,
+    KeyToldBy, OnlyChosenBlocked, SshAuth, SshKeyInfo, SshLogin, SshProfile,
 };
 use rust_i18n::t;
 
@@ -262,17 +262,26 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
     let fingerprint = match failure {
         ConnectFailure::HostKeyChanged {
             fingerprint: Some(fingerprint),
-        } => Some(
-            t!(
-                "connect_failure.fingerprint",
-                locale = locale,
-                fingerprint = fingerprint.as_str()
-            )
-            .into_owned(),
-        ),
-        ConnectFailure::HostKeyChanged { fingerprint: None } => {
-            Some(t!("connect_failure.no_fingerprint", locale = locale).into_owned())
+            told_by,
+        } => {
+            let fingerprint = fingerprint.as_str();
+            let line = match told_by {
+                KeyToldBy::Handed => t!(
+                    "connect_failure.fingerprint",
+                    locale = locale,
+                    fingerprint = fingerprint
+                ),
+                KeyToldBy::Terminal => t!(
+                    "connect_failure.fingerprint_by_terminal",
+                    locale = locale,
+                    fingerprint = fingerprint
+                ),
+            };
+            Some(line.into_owned())
         }
+        ConnectFailure::HostKeyChanged {
+            fingerprint: None, ..
+        } => Some(t!("connect_failure.no_fingerprint", locale = locale).into_owned()),
         _ => None,
     };
     ConnectFailureWords {

@@ -17,7 +17,9 @@ use std::ffi::OsStr;
 use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 
-use mimir_proto::ssh::{AuthMethod, ConnectFailure, HostKeyFingerprint, KeyFileProblem, SshAuth};
+use mimir_proto::ssh::{
+    AuthMethod, ConnectFailure, HostKeyFingerprint, KeyFileProblem, KeyToldBy, SshAuth,
+};
 use mimir_proto::Exit;
 
 /// The most bytes of the end of the output that are read.
@@ -215,6 +217,7 @@ fn host_key(before: &[String]) -> ConnectFailure {
     match changed_block(before) {
         Some(block) => ConnectFailure::HostKeyChanged {
             fingerprint: sent_fingerprint(block),
+            told_by: KeyToldBy::Terminal,
         },
         None => ConnectFailure::Other,
     }
@@ -248,6 +251,9 @@ pub struct ChangedKey {
     /// (`crate::known_hosts::known_name`).
     pub name: String,
     pub fingerprint: HostKeyFingerprint,
+    /// Whether Mimir computed the fingerprint from the key `ssh` handed
+    /// over (`crate::handed_key`), or the terminal says it.
+    pub told_by: KeyToldBy,
 }
 
 /// Which host sent which key, from the output [`classify`] reads as a
@@ -267,5 +273,6 @@ pub fn changed_key(output: &[u8]) -> Option<ChangedKey> {
     Some(ChangedKey {
         name: crate::known_hosts::known_name(name)?,
         fingerprint,
+        told_by: KeyToldBy::Terminal,
     })
 }

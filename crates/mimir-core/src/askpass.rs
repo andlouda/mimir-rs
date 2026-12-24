@@ -60,6 +60,7 @@ use zeroize::Zeroizing;
 
 use crate::access_server::remove_socket;
 use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, LOGIN, LOGIN_CLIENT};
+use crate::handed_key::{KeyPlace, Watches};
 use crate::harden::Hardened;
 use crate::hook_server::{now_ms, HookError, ACCEPT_PAUSE};
 use crate::lineage::{self, ProcessId};
@@ -391,7 +392,7 @@ impl std::fmt::Debug for Ticket {
 }
 
 /// A new token from the random source of the system.
-fn new_token() -> Option<String> {
+pub(crate) fn new_token() -> Option<String> {
     let first = crate::store::Store::new_id().ok()?;
     let second = crate::store::Store::new_id().ok()?;
     let token = first + &second;
@@ -508,6 +509,9 @@ impl Drop for AskpassListener {
 /// serving and removes the socket.
 pub struct AskpassServer {
     logins: Arc<Logins>,
+    /// The logins whose `ssh` hands over the host key it is sent
+    /// ([`crate::handed_key`]).
+    watches: Arc<Watches>,
     socket: PathBuf,
     program: PathBuf,
     task: JoinHandle<()>,
@@ -579,6 +583,12 @@ impl AskpassServer {
         })
     }
 
+    /// Where the `ssh` of a login hands over the host key it is sent
+    /// ([`crate::handed_key`]).
+    pub(crate) fn key_place(&self) -> KeyPlace {
+        KeyPlace::new(Arc::clone(&self.watches), &self.socket, &self.program)
+    }
+
     /// The log of the logins ([`LOG_DIRECTORY`]).
     pub(crate) fn log(&self) -> Arc<AuditLog> {
         Arc::clone(&self.log)
@@ -599,6 +609,7 @@ impl AskpassServer {
 /// What the connections share.
 struct Shared {
     logins: Arc<Logins>,
+    watches: Arc<Watches>,
     vault: Option<Arc<Vault>>,
     events: mpsc::Sender<Event>,
     log: Arc<AuditLog>,
@@ -613,6 +624,7 @@ pub fn start(
     events: mpsc::Sender<Event>,
 ) -> AskpassServer {
     let logins = Arc::new(Logins::default());
+    let watches = Arc::new(Watches::default());
     // Every lock of the vault, whoever locks it, ends the logins under way.
     if let Some(vault) = &vault {
         let weak: std::sync::Weak<Logins> = Arc::downgrade(&logins);
@@ -621,6 +633,7 @@ pub fn start(
     }
     let shared = Arc::new(Shared {
         logins: Arc::clone(&logins),
+        watches: Arc::clone(&watches),
         vault,
         events,
         log: Arc::clone(&listener.log),
@@ -631,6 +644,7 @@ pub fn start(
     let task = tokio::spawn(serve(listener, shared));
     AskpassServer {
         logins,
+        watches,
         socket,
         program,
         task,
@@ -702,7 +716,12 @@ async fn connection(
     let answer = match line {
         Some(line) => match serde_json::from_slice::<AskLine<'_>>(&line) {
             Ok(asked) => decide(&asked.token, &asked.prompt, sender, &shared, &mut reader).await,
-            Err(_) => None,
+            // No question: a host key, or nothing. The answer only says
+            // that it was read.
+            Err(_) => {
+                crate::handed_key::take(&line, sender, &shared.watches).await;
+                None
+            }
         },
         None => None,
     };

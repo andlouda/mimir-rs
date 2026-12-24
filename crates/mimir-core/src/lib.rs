@@ -14,6 +14,7 @@ mod end_now;
 pub mod forge;
 pub mod git_head;
 pub mod guard;
+pub mod handed_key;
 pub mod harden;
 pub mod hardware_key;
 pub mod hook_server;

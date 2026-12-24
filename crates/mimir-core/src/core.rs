@@ -4606,6 +4606,7 @@ impl State {
             answer: once.or(kept),
             runtime: self.ssh_key_runtime.clone(),
             home: self.options.home.clone(),
+            key_place: self.askpass.as_ref().map(|server| server.key_place()),
             record: self.key_log().map(|log| {
                 Arc::new(crate::ssh::AcceptedRecord {
                     log,
