@@ -4,7 +4,7 @@ A = sys.argv[1:2] == ["autonomous"]
 H = (sys.argv[3:4] or [""])[0]
 B = [x.split(":") for x in H[4:].split(",")] if H[:4] == "bar=" else None
 c = None
-ch = None
+cw = None
 J = None
 HM = []
 o = "undecided"
@@ -421,19 +421,19 @@ def fr(t):
     g = None
     if J is not None:
         for k in ("file_path", "notebook_path", "path"):
-            if k in ch:
-                g = mg(g, jb(J, ch[k]))
-    v = ch.get("path")
+            if k in cw:
+                g = mg(g, jb(J, cw[k]))
+    v = cw.get("path")
     r = J if v is None else J + "/" + v if J is not None and v[:1] not in ("/", "~") else v
     if r is None:
         return g
-    if t == "Glob" and "pattern" in ch:
-        g = mg(g, jb(r, ch["pattern"]))
+    if t == "Glob" and "pattern" in cw:
+        g = mg(g, jb(r, cw["pattern"]))
     if t == "Grep":
         if ui(r):
             g = mg(g, "own_directory")
-        if "glob" in ch:
-            g = mg(g, jb(r, ch["glob"]))
+        if "glob" in cw:
+            g = mg(g, jb(r, cw["glob"]))
     return g
 RD = ("cat", "head", "tail", "bat", "nl", "wc", "grep", "egrep", "fgrep", "rg", "ag", "ls", "stat", "file", "diff", "cmp", "jq", "sha256sum", "sha1sum", "sha512sum", "md5sum", "b3sum", "cksum", "readlink", "realpath", "test", "[", "[[", "cd", "pushd", "du", "strings", "tac", "xxd", "od", "hexdump", "base64", "cut", "uniq", "comm", "column", "basename", "dirname", "echo", "printf", "mkdir", "which", "type", "export", "true", ":", "pwd")
 RO = ("less", "more", "tree", "sort")
@@ -773,7 +773,7 @@ def lb(v):
 def off(t):
     if J is not None and dp(J):
         return "deny"
-    r = [vd(v, t == "Bash") for v in c.values()] + [fr(t), "hook_files" if t in ("Edit", "Write", "MultiEdit", "NotebookEdit") and any(hw(v) == 2 for v in list(c.values()) + list(ch.values())) else None]
+    r = [vd(v, t == "Bash") for v in c.values()] + [fr(t), "hook_files" if t in ("Edit", "Write", "MultiEdit", "NotebookEdit") and any(hw(v) == 2 for v in list(c.values()) + list(cw.values())) else None]
     if B is not None and t == "Bash" and lb(c.get("command", "")):
         return "deny" if "deny" in r else "bar"
     for k in ("deny", "hidden_glob", "own_directory", "hook_files", "undecided"):
@@ -806,7 +806,7 @@ try:
     HM = [x for x in dict.fromkeys((h, os.path.realpath(h))) if pk(x) and len(x) > 1]
 except (KeyError, OSError, ValueError):
     HM = []
-ch = {k: th(v) for k, v in c.items()}
+cw = {k: th(v) for k, v in c.items()}
 Jw = e.get("cwd")
 Jb = Jw is not None and not pk(Jw)
 Jw = None if Jb else Jw
