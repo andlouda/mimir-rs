@@ -33,11 +33,24 @@ tree_before="$(ci/tree-hash.sh || true)"
 
 # A test that needs one of these passes without having run where it is not
 # installed: said here, because the test itself cannot say it.
-for program in tmux git ssh ssh-keygen sshd python3 perl; do
+for program in tmux git ssh ssh-keygen sshd python3 perl dbus-daemon; do
   if ! command -v "$program" >/dev/null 2>&1 && [ ! -x "/usr/sbin/$program" ]; then
     echo "check: $program is not installed; the tests that need it do not run"
   fi
 done
+
+# A test that checked nothing because something is missing says so in this
+# file (crates/mimir-core/tests/support/secret_service.rs), and the summary
+# below counts and names what is in it: a test that passes prints nothing
+# that reaches this output. Where dbus-daemon is installed, a test of the
+# keyring client that skips anyway is a failure.
+MIMIR_SKIPS="$PWD/target/check-skips.log"
+export MIMIR_SKIPS
+mkdir -p target
+: >"$MIMIR_SKIPS"
+if command -v dbus-daemon >/dev/null 2>&1; then
+  export MIMIR_REQUIRE_DBUS=1
+fi
 
 cargo fmt --all --check
 nice -n 10 cargo clippy --workspace --all-targets --jobs "$JOBS" -- -D warnings
@@ -61,6 +74,12 @@ nice -n 10 cargo test --workspace --jobs "$JOBS" --no-fail-fast 2>&1 \
         printf "\n"
         exit failed > 0 || started != ended
       }'
+
+# What passed without having checked anything, by its own word.
+if [ -s "$MIMIR_SKIPS" ]; then
+  echo "tests: $(wc -l <"$MIMIR_SKIPS") skipped, counted as passed above:"
+  sort "$MIMIR_SKIPS" | uniq -c
+fi
 
 # The stamp: this tree passed. ci/install-local.sh installs only a commit
 # whose tree is among the last twenty; a check that ran before the commit

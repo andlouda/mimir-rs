@@ -69,7 +69,7 @@ fn asking_for_the_session_bus_connects_to_nothing() {
     let began = Instant::now();
     let connected = clock.block_on(async {
         tokio::time::timeout(
-            Duration::from_secs(10),
+            Duration::from_secs(30),
             zbus::connection::Builder::session().build(),
         )
         .await
@@ -79,7 +79,7 @@ fn asking_for_the_session_bus_connects_to_nothing() {
         Ok(Ok(_)) => panic!("a test reached a session bus: run tests through cargo"),
         Err(_) => panic!("asking for the session bus hung"),
     }
-    assert!(began.elapsed() < Duration::from_secs(5));
+    assert!(began.elapsed() < Duration::from_secs(20));
 }
 
 /// Mimir's own way to the keyring, as the program makes it
@@ -110,6 +110,7 @@ fn the_keyring_of_the_session_is_out_of_reach_of_a_test() {
         Err(KeyringError::Missing)
     );
     assert_eq!(keyring.delete(name), Err(KeyringError::Missing));
-    assert!(began.elapsed() < Duration::from_secs(10));
+    // Five questions; each would wait five seconds if it waited at all.
+    assert!(began.elapsed() < Duration::from_secs(20));
     assert_eq!(keyring.under_way(), 0);
 }

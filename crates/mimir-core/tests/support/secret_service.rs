@@ -147,11 +147,30 @@ async fn bus_with(startable: Option<&Path>) -> Option<Bus> {
     })
 }
 
-/// Says that a test checked nothing because `dbus-daemon` is missing.
+/// Says that a test checked nothing because `dbus-daemon` is missing, where
+/// it can be seen (finding VK-L8): a test that passes prints nothing a
+/// check shows, so the skip is also written into the file the check names
+/// (`MIMIR_SKIPS`, read by `ci/check.sh` for its summary). Where the check
+/// says that the bus must be there (`MIMIR_REQUIRE_DBUS=1`, which
+/// `ci/check.sh` sets on a machine that has `dbus-daemon`), a skip is a
+/// failure.
 fn skipped() {
     let said = "SKIPPED: dbus-daemon is not installed; nothing of the keyring client was tested";
+    assert!(
+        std::env::var_os("MIMIR_REQUIRE_DBUS").is_none_or(|must| must != "1"),
+        "{said} (MIMIR_REQUIRE_DBUS=1)"
+    );
     eprintln!("{said}");
     println!("{said}");
+    if let Some(file) = std::env::var_os("MIMIR_SKIPS") {
+        use std::io::Write;
+        let noted = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+            .and_then(|mut file| writeln!(file, "{said}"));
+        assert!(noted.is_ok(), "the skip could not be written down");
+    }
 }
 
 /// What the stand-in does when it is asked to put its question.
