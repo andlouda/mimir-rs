@@ -6,9 +6,10 @@
 //! thread that writes what the user takes away, the threads of the core and
 //! the end of the program (finding R6 of the seventh review).
 
+use std::collections::BTreeSet;
 use std::fs::{File, TryLockError};
 use std::io;
-use std::sync::{Mutex, MutexGuard, TryLockError as TryMutexError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError as TryMutexError};
 use std::time::{Duration, Instant};
 
 /// The first pause between two tries, and the longest.
@@ -71,6 +72,89 @@ impl Deadline {
     }
 }
 
+/// The order in which the threads of this program get at one thing they all
+/// wait for: the order they came in (finding C20 of the review of 24
+/// December 2026).
+///
+/// Waiting with an end means trying again and again, and whoever tries at
+/// the right moment gets the lock. Under a burst on a slow disk a thread
+/// that came first could lose every time to ones that came later, until its
+/// time was over and its entry was refused. With a turn of its own each
+/// thread waits for those before it and for nobody else.
+///
+/// A thread whose time is over before its turn gives the turn up, and the
+/// line goes on without it.
+#[derive(Debug, Default)]
+pub(crate) struct Turns {
+    line: Mutex<Line>,
+}
+
+#[derive(Debug, Default)]
+struct Line {
+    /// The number whose turn it is.
+    serving: u64,
+    /// The number the next one to come gets.
+    next: u64,
+    /// The numbers that gave up before their turn.
+    gone: BTreeSet<u64>,
+}
+
+/// The turn of one thread. Dropped, the next one in the line has it.
+#[derive(Debug)]
+pub(crate) struct Turn<'a> {
+    turns: &'a Turns,
+    number: u64,
+}
+
+impl Turns {
+    fn line(&self) -> MutexGuard<'_, Line> {
+        self.line.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes a place in the line and waits for its turn, at most until
+    /// `deadline`.
+    pub(crate) fn wait(&self, deadline: Deadline) -> io::Result<Turn<'_>> {
+        let number = {
+            let mut line = self.line();
+            let number = line.next;
+            line.next = line.next.wrapping_add(1);
+            number
+        };
+        // From here on dropping it passes the turn on or gives the place
+        // up, whichever it comes to.
+        let turn = Turn {
+            turns: self,
+            number,
+        };
+        deadline.keep_trying(|| Ok((self.line().serving == number).then_some(())))?;
+        Ok(turn)
+    }
+
+    /// How many have come so far.
+    #[cfg(test)]
+    fn came(&self) -> u64 {
+        self.line().next
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut line = self.turns.line();
+        if line.serving != self.number {
+            line.gone.insert(self.number);
+            return;
+        }
+        // On to the next one that still waits.
+        loop {
+            line.serving = line.serving.wrapping_add(1);
+            let next = line.serving;
+            if !line.gone.remove(&next) {
+                break;
+            }
+        }
+    }
+}
+
 /// What a try at a file lock came to: `None` to try again.
 fn taken(tried: Result<(), TryLockError>) -> io::Result<Option<()>> {
     match tried {
@@ -80,6 +164,9 @@ fn taken(tried: Result<(), TryLockError>) -> io::Result<Option<()>> {
         Err(TryLockError::Error(error)) => Err(error),
     }
 }
+
+#[cfg(test)]
+mod turns_tests;
 
 #[cfg(test)]
 mod tests {

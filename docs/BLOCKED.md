@@ -48,6 +48,10 @@ Grundlage: `target/m2/patch-review-core.md`. Je Befund ein Commit. Nichts davon 
 - **Frage:** Nach Herkunft der Verbindung zählen oder Plätze freihalten? **Entschieden:** freihalten. Am Unix-Socket gibt es keine Herkunft, die ein Client nicht wechseln kann (derselbe Nutzer, eine neue Prozessnummer je Versuch). Also: Die Grenze für alle hält nur den auf, von dem selbst etwas weiterläuft.
 - **Folge:** Mit Namen nach Belieben begrenzt die 16 nicht mehr, was insgesamt weiterläuft. Dafür gibt es eine feste Obergrenze von 64; darüber wird auf ein Werkzeug, dessen Client geht, nicht mehr gewartet, und sein Eintrag ist `unknown`. Ein Pane, das so noch aufgeht, zählt dann nicht mehr gegen die Grenze dieses Clients; die Grenze für alle Clients zusammen (16 Panes in einer Weile) gilt weiter.
 
+**C20, Reihenfolge am Protokoll**
+
+- Behoben mit einer Warteliste für die eigenen Threads (`patience.rs`, `Turns`). Sie macht das Warten gerecht, nicht kürzer: Auf einer Karte, die für jeden Eintrag eine halbe Sekunde braucht, gibt weiter auf, wer hinter mehr als fünf anderen steht. Das würde erst ein gemeinsames Schreiben mehrerer Einträge ändern (ein `fsync` für viele); das ist ein Umbau des Protokolls und hier nicht gemacht.
+
 ## Siebte Prüfung, Kern (R1, R3c, R6 bis R10, R23 bis R26, R28): Entscheidungen beim Bau (24. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.

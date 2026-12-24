@@ -831,6 +831,10 @@ pub struct AuditLog {
     directory: PathBuf,
     limits: Limits,
     state: Mutex<State>,
+    /// The order in which the threads of this program write their entries:
+    /// the order they came in, so that none of them loses its turn to later
+    /// ones until its patience is over ([`crate::patience::Turns`]).
+    turns: crate::patience::Turns,
     /// The refused lines of hosts whose entry of this minute is written
     /// already, and how many more of the same came since
     /// ([`AuditLog::first_refused`]).
@@ -948,6 +952,7 @@ impl AuditLog {
                 file_bytes: limits.file_bytes.min(MAX_FILE_BYTES),
                 old_files: limits.old_files.min(MAX_OLD_FILES),
             },
+            turns: crate::patience::Turns::default(),
             state: Mutex::new(State {
                 gave_up: None,
                 handle,
@@ -1014,6 +1019,8 @@ impl AuditLog {
     /// [`RECORD_PATIENCE`] if the log is somebody else's for that long.
     fn write_line(&self, line: &str) -> Result<(), AuditError> {
         let deadline = Deadline::after(RECORD_PATIENCE);
+        // One entry after the other, in the order they came.
+        let _turn = self.turns.wait(deadline).map_err(|_| AuditError)?;
         let mut state = self.state(deadline).map_err(|_| AuditError)?;
         self.append(&mut state, line.as_bytes(), deadline)
             .map_err(|_| AuditError)
