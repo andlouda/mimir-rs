@@ -677,7 +677,7 @@ pub struct Workspace {
     /// without the colour of a failure, and a failure is read first.
     note: Option<String>,
     /// The data directory does not open: what the window says about it for
-    /// as long as it runs, whenever nothing newer is to be said
+    /// as long as it runs, in a bar of its own before every other notice
     /// (`standing`). While it is there every pane begins isolated.
     data_unusable: Option<String>,
     /// The panes whose login waits for the vault to be opened, with what
@@ -2707,15 +2707,11 @@ impl Workspace {
             .as_deref()
             .or(self.notice.as_deref())
             .or(self.note.as_deref())
-            // Never clicked away: it stands whenever nothing else does.
-            .or(self.data_unusable.as_deref())
     }
 
     /// Whether what the window says is about something that went wrong.
     pub fn notice_is_failure(&self) -> bool {
-        self.core_failed.is_some()
-            || self.notice.is_some()
-            || (self.note.is_none() && self.data_unusable.is_some())
+        self.core_failed.is_some() || self.notice.is_some()
     }
 
     /// Tells the user about something that went wrong.
@@ -8254,6 +8250,8 @@ impl Render for Workspace {
             .children(self.tmux_offer_bar(window, cx))
             .children(self.ssh_key_bar(cx))
             .children(self.connection_test_bar(cx))
+            // Before every other notice, and always there (`standing`).
+            .children(self.standing_bar())
             .children(self.notice().map(str::to_owned).map(|notice| {
                 // The colour of a failure is for failures. Anything else is
                 // said on chrome that is picked out.
