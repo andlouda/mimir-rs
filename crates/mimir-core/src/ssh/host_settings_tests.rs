@@ -571,4 +571,163 @@ fn the_scripts_are_one_word_for_every_login_shell() {
         // The rule is in both.
         assert!(script.contains("only_mine()"), "{script}");
     }
+    assert!(!WRITE_PENDING.contains(['\n', '\'', '!']));
+}
+
+/// Finding M6 of the audit of the hooks on hosts (25 December 2026): a
+/// script that Mimir stopped waiting for wrote the file later on, after
+/// Mimir had said "not written". Guards the deadline of [`WRITE_SETTINGS`]:
+/// with the two tests of the clock behind the marker `commit` taken out of
+/// the script, it writes although its time is over, and the first
+/// assertion fails.
+#[test]
+fn a_script_past_its_deadline_writes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let file = home.join(".claude/settings.json");
+    std::fs::create_dir(home.join(".claude")).unwrap();
+    std::fs::write(&file, b"{}").unwrap();
+    // The clock of the host: at the start of the script, and half a minute
+    // later at every later look.
+    let late = "date() { if [ -e \"$HOME/later\" ]; then echo 1030; else : > \"$HOME/later\"; echo 1000; fi; }";
+    let script = format!("{late}; {WRITE_SETTINGS}");
+    assert_eq!(run(home, &script, Some(b"{}"), b"{\"b\":2}", "replace"), 52);
+    assert_eq!(std::fs::read(&file).unwrap(), b"{}");
+    // Nothing is left beside the file: no backup, no directory, no marker.
+    assert_eq!(names_in_claude(home), ["settings.json"]);
+    // In time, the same script writes.
+    let in_time = format!("date() {{ echo 1000; }}; {WRITE_SETTINGS}");
+    assert_eq!(run(home, &in_time, Some(b"{}"), b"{\"b\":2}", "replace"), 0);
+    assert_eq!(std::fs::read(&file).unwrap(), b"{\"b\":2}");
+    // The number in the script is the one Mimir counts with.
+    assert!(WRITE_SETTINGS.contains(&format!("-lt {WRITE_DEADLINE_SECONDS} ]")));
+    // And nothing asks the whole system to write its buffers out.
+    assert!(!WRITE_SETTINGS.contains("|| sync"));
+    assert!(!WRITE_SETTINGS.contains("; sync;"));
+}
+
+/// Finding L1 of the same audit: a file made anew was renamed into place
+/// with `mv -f`, over a file that appeared after the last look (Claude Code
+/// making its settings), which was lost without a backup. Guards the `ln`
+/// of [`WRITE_SETTINGS`]: with `mv -f -- "$t/new" "$f"` in its place the
+/// script ends with 0 and the file holds what Mimir wrote.
+#[test]
+fn a_new_file_never_replaces_one_that_appeared_meanwhile() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let file = home.join(".claude/settings.json");
+    // The script asks the clock right before it puts the file in its
+    // place: here the clock is also the program that makes one there.
+    let meanwhile = "date() { if [ -e \"$HOME/later\" ]; then printf theirs >| \"$f\"; else : > \"$HOME/later\"; fi; echo 1000; }";
+    let script = format!("{meanwhile}; {WRITE_SETTINGS}");
+    assert_eq!(run(home, &script, None, b"{\"a\":1}", "replace"), 48);
+    assert_eq!(std::fs::read(&file).unwrap(), b"theirs");
+    assert_eq!(names_in_claude(home), ["settings.json"]);
+}
+
+/// Finding M6: what Mimir says of a write whose end nobody heard. Guards
+/// [`unheard`]: answered by `found_after` alone (as before), the second and
+/// the sixth assertion say "not written" for a write that may still
+/// happen.
+#[test]
+fn a_write_that_may_still_happen_is_not_called_not_written() {
+    let old = HostFile::Regular(b"old".to_vec());
+    let (before, after) = (Some(&b"old"[..]), Some(&b"new"[..]));
+    let pending = |directories, committing| {
+        Some(Pending {
+            directories,
+            committing,
+        })
+    };
+    let not_written = Unheard::Said(Err(SettingsRefused::NotWritten));
+    let not_known = Unheard::Said(Err(SettingsRefused::NotKnown));
+    // No directory of a write is left: the script has ended.
+    assert_eq!(unheard(&old, before, after, pending(0, 0), false), not_written);
+    // One is left, and the script may still be within its time.
+    assert_eq!(unheard(&old, before, after, pending(1, 0), false), Unheard::LookAgain);
+    assert_eq!(unheard(&old, before, after, pending(1, 1), false), Unheard::LookAgain);
+    assert_eq!(unheard(&old, before, after, None, false), Unheard::LookAgain);
+    // Its time is over. A script that has not set its marker yet looks at
+    // the clock after it does and writes nothing.
+    assert_eq!(unheard(&old, before, after, pending(1, 0), true), not_written);
+    // One with the marker may be writing right now.
+    assert_eq!(unheard(&old, before, after, pending(1, 1), true), not_known);
+    assert_eq!(unheard(&old, before, after, None, true), not_known);
+    // The file says it by itself where it is the new one, or neither.
+    let new = HostFile::Regular(b"new".to_vec());
+    assert_eq!(unheard(&new, before, after, pending(1, 1), false), Unheard::Said(Ok(())));
+    let other = HostFile::Regular(b"else".to_vec());
+    assert_eq!(unheard(&other, before, after, pending(0, 0), true), not_known);
+}
+
+/// [`WRITE_PENDING`] as the host runs it: the directories of writes that
+/// are younger than a day, and which of them have the marker.
+#[test]
+fn what_a_write_left_beside_the_file_is_counted() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let claude = home.join(".claude");
+    std::fs::create_dir(&claude).unwrap();
+    let asked = || {
+        let told = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(WRITE_PENDING)
+            .arg("mimir")
+            .args([".claude", "settings.json"])
+            .env("HOME", home)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .unwrap();
+        parse_pending(&told.stdout)
+    };
+    let none = Pending {
+        directories: 0,
+        committing: 0,
+    };
+    assert_eq!(asked(), Some(none));
+    let left = |name: &str, marker: bool| {
+        let directory = claude.join(name);
+        std::fs::create_dir(&directory).unwrap();
+        if marker {
+            std::fs::write(directory.join("commit"), "").unwrap();
+        }
+        directory
+    };
+    left(".settings.json.mimir-aaaaaaaaaa", true);
+    left(".settings.json.mimir-bbbbbbbbbb", false);
+    // One of another file, and one that is older than a day: not counted.
+    left(".other.json.mimir-cccccccccc", true);
+    let old = left(".settings.json.mimir-dddddddddd", true);
+    let days_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
+    std::fs::File::open(&old)
+        .unwrap()
+        .set_modified(days_ago)
+        .unwrap();
+    assert_eq!(
+        asked(),
+        Some(Pending {
+            directories: 2,
+            committing: 1,
+        })
+    );
+    // What a host says is read strictly.
+    assert_eq!(
+        parse_pending(b"pending 2 1\n"),
+        Some(Pending {
+            directories: 2,
+            committing: 1,
+        })
+    );
+    for told in [
+        &b"pending 1 2\n"[..],
+        b"pending 1\n",
+        b"pending 1 1",
+        b"pending a 0\n",
+        b"pending 1 0 0\n",
+        b"pending 1 0\nmore\n",
+        b"",
+    ] {
+        assert_eq!(parse_pending(told), None);
+    }
 }
