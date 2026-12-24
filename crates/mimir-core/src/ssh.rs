@@ -730,9 +730,9 @@ pub struct SshHost {
     /// were made. Held across the question to `ssh`, so that forwards are
     /// made and ended one at a time.
     port_forwards: Mutex<Vec<OpenForward>>,
-    /// The last login found something at the path of its socket that its
-    /// `ssh` did not make ([`own_connection::watched`]).
-    foreign: Arc<AtomicBool>,
+    /// What the last login found at the path of its socket where that was
+    /// not what its `ssh` made ([`own_connection::watched`]).
+    not_own: Arc<own_connection::Verdict>,
     /// See [`SshHost::changed_key`].
     changed_key: std::sync::Mutex<Option<crate::connect_failure::ChangedKey>>,
     /// The last attempt at a login: what its `ssh` handed over, and who
@@ -944,7 +944,7 @@ impl SshHost {
             forwarding: std::sync::Mutex::new(Forwarding::default()),
             gate,
             port_forwards: Mutex::new(Vec::new()),
-            foreign: Arc::new(AtomicBool::new(false)),
+            not_own: Arc::default(),
             changed_key: std::sync::Mutex::new(None),
             attempt: std::sync::Mutex::new(Attempt {
                 way: Way::of(None),
@@ -2136,9 +2136,19 @@ impl SshHost {
     /// `SSH_AUTH_SOCK` names no socket says that there is no agent. That is
     /// only looked at: nothing connects to the agent for it.
     pub fn connect_failure(&self, output: &[u8], exit: Exit) -> Option<ConnectFailure> {
-        // Said by what Mimir found beside this `ssh`, not by its words.
-        if exit != Exit::Code(0) && self.foreign.load(Ordering::SeqCst) {
-            return Some(ConnectFailure::ConnectionNotOurs);
+        // Said by what Mimir found beside this `ssh`, not by its words, and
+        // before any of them: a login cut for its socket is not told from
+        // whatever a jump host printed last.
+        if exit != Exit::Code(0) {
+            match self.not_own.get() {
+                Some(own_connection::NotOwn::Foreign) => {
+                    return Some(ConnectFailure::ConnectionNotOurs)
+                }
+                Some(own_connection::NotOwn::Unproved) => {
+                    return Some(ConnectFailure::ConnectionNotProved)
+                }
+                None => {}
+            }
         }
         let failure = crate::connect_failure::classify(output, exit, self.profile.auth)?;
         // Behind a jump host the `ssh` to the target speaks last.
@@ -2346,7 +2356,7 @@ impl SshHost {
         let mut key_ticket: Option<KeyTicket> = None;
         // Whether the `ssh` to the target itself gets that.
         let mut hands_over = false;
-        self.foreign.store(false, Ordering::SeqCst);
+        self.not_own.clear();
         let stands = self.control(carrier, "check").await;
         let control_path = if stands {
             self.way_over(carrier)
@@ -2474,7 +2484,7 @@ impl SshHost {
                 carrier,
                 path: PathBuf::from(&control_path),
                 ssh,
-                foreign: Arc::clone(&self.foreign),
+                verdict: Arc::clone(&self.not_own),
             };
             events = own_connection::watched(events, login);
         }

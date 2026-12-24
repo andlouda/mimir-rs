@@ -36,6 +36,10 @@
 //!   and `ssh` closes every file it is started with but the first three.
 //! - **Nothing else counts.** Without such a connection the way is
 //!   [`NO_CONNECTION`], over which `ssh` reaches nothing.
+//! - **Not proved is not accused.** A login whose socket is not taken says
+//!   which it is ([`NotOwn`]): something no `ssh` makes for it, or a socket
+//!   that may be its own without proof. Both end the login; only the first
+//!   says that somebody put it there.
 //!
 //! What it does not stop: a process of the same user that may attach to
 //! others (`ptrace`) can take over the holder, or the master itself.
@@ -48,7 +52,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -206,51 +210,148 @@ pub(super) fn forget(name: &str, carrier: usize, ended: &Arc<OwnConnection>) {
     drop(gone);
 }
 
+/// Why what stands at the path of a login is not taken for its connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NotOwn {
+    /// Something no `ssh` makes for this login: no socket, a link, the
+    /// socket of another user, one bound under a name that is not below
+    /// the path of this login and linked there, or one a process listens on
+    /// that the `ssh` of the login did not start. Somebody put it there.
+    Foreign,
+    /// A socket that may be this login's, without proof: another process
+    /// listens than the one Mimir started, that process is not known,
+    /// nothing answered, or its name is not the one OpenSSH is known to
+    /// bind. Not a finding against anybody: an `ssh` on the search path that
+    /// is a script and does not become the real one looks like this, and so
+    /// would an OpenSSH that names its socket otherwise (review of the
+    /// patch, S6).
+    Unproved,
+}
+
+/// Whether the process that listens has nothing to do with the one Mimir
+/// started for the login: it runs, the started one runs, and it does not
+/// descend from that one. Then somebody else made the socket. `false` where
+/// that is not known: a process that has ended, or one that descends from
+/// the started one (the real `ssh` below a script of that name), which
+/// proves nothing either way.
+fn unrelated(listens: Option<u32>, maker: Option<u32>) -> bool {
+    use crate::lineage::{ancestry, seen_in_proc, ProcessId};
+    let known = |number: Option<u32>| number.and_then(ProcessId::of);
+    let (Some(listens), Some(maker)) = (known(listens), known(maker)) else {
+        return false;
+    };
+    ancestry(listens, seen_in_proc)
+        .is_some_and(|above| !above.contains(&maker) && maker.still_runs())
+}
+
+/// What the last login of a host found at the path of its socket, for the
+/// words of the pane ([`NotOwn`]); nothing where it found its own.
+#[derive(Debug, Default)]
+pub(super) struct Verdict(std::sync::atomic::AtomicU8);
+
+impl Verdict {
+    const FOREIGN: u8 = 1;
+    const UNPROVED: u8 = 2;
+
+    /// Before a login: nothing is found yet.
+    pub(super) fn clear(&self) {
+        self.0.store(0, Ordering::SeqCst);
+    }
+
+    fn set(&self, found: NotOwn) {
+        let number = match found {
+            NotOwn::Foreign => Self::FOREIGN,
+            NotOwn::Unproved => Self::UNPROVED,
+        };
+        self.0.store(number, Ordering::SeqCst);
+    }
+
+    pub(super) fn get(&self) -> Option<NotOwn> {
+        match self.0.load(Ordering::SeqCst) {
+            Self::FOREIGN => Some(NotOwn::Foreign),
+            Self::UNPROVED => Some(NotOwn::Unproved),
+            _ => None,
+        }
+    }
+}
+
 /// What stands at the path of a login.
 enum Found {
     Nothing,
     Own(OwnConnection),
-    /// Something this `ssh` did not make, or nothing that can be proved.
-    Foreign,
+    /// Not taken for the connection of the login, and why.
+    Not(NotOwn),
 }
 
 /// Looks at the path of the login of `maker`.
+///
+/// The order of the questions is the order of what can be said for
+/// certain: what it is, whose it is and under which name it was made say
+/// that somebody put it there; only then come the questions whose answer
+/// can be "not known".
 async fn look(path: &Path, maker: Option<u32>) -> Found {
     let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let socket = match rustix::fs::open(path, flags, Mode::empty()) {
         Ok(socket) => File::from(socket),
         Err(failure) if failure == rustix::io::Errno::NOENT => return Found::Nothing,
-        Err(_) => return Found::Foreign,
+        // A link (`ELOOP`) is no socket of `ssh`; anything else was not
+        // looked at.
+        Err(failure) if failure == rustix::io::Errno::LOOP => return Found::Not(NotOwn::Foreign),
+        Err(_) => return Found::Not(NotOwn::Unproved),
     };
     let Ok(seen) = socket.metadata() else {
-        return Found::Foreign;
+        return Found::Not(NotOwn::Unproved);
     };
     if !seen.file_type().is_socket() {
-        return Found::Foreign;
+        return Found::Not(NotOwn::Foreign);
+    }
+    let me = rustix::process::getuid().as_raw();
+    if seen.uid() != me {
+        return Found::Not(NotOwn::Foreign);
     }
     // Connected through the file that was opened, not through its name.
+    // Nobody listening, or no room in its queue: not known.
     let opened = format!("/proc/self/fd/{}", socket.as_raw_fd());
     let Ok(master) = tokio::net::UnixStream::connect(opened).await else {
-        return Found::Foreign;
+        return Found::Not(NotOwn::Unproved);
     };
-    let me = rustix::process::getuid().as_raw();
-    let ours = master.peer_cred().is_ok_and(|peer| {
-        peer.uid() == me
-            && maker.is_some()
-            && peer.pid().and_then(|pid| u32::try_from(pid).ok()) == maker
-    });
-    if !ours {
-        return Found::Foreign;
+    let Ok(peer) = master.peer_cred() else {
+        return Found::Not(NotOwn::Unproved);
+    };
+    if peer.uid() != me {
+        return Found::Not(NotOwn::Foreign);
     }
     // The name the listener was bound with, as the kernel says it for the
     // socket that was reached: not the name it was reached by.
-    let made_for_this_login = master
-        .peer_addr()
-        .ok()
-        .and_then(|bound| bound.as_pathname().map(|bound| bound_for(path, bound)))
-        .unwrap_or(false);
-    if !made_for_this_login {
-        return Found::Foreign;
+    let bound = master.peer_addr().ok();
+    let bound = bound.as_ref().and_then(|bound| bound.as_pathname());
+    match bound {
+        Some(bound) if bound_for(path, bound) => {}
+        // Made for this path, under a name OpenSSH is not known to bind.
+        Some(bound)
+            if bound
+                .as_os_str()
+                .as_encoded_bytes()
+                .starts_with(path.as_os_str().as_encoded_bytes()) =>
+        {
+            return Found::Not(NotOwn::Unproved)
+        }
+        // Made somewhere else and linked here: `ssh` never does that.
+        Some(_) => return Found::Not(NotOwn::Foreign),
+        None => return Found::Not(NotOwn::Unproved),
+    }
+    let listens = peer.pid().and_then(|pid| u32::try_from(pid).ok());
+    if maker.is_none() || listens != maker {
+        // Whoever listens was not started by the `ssh` of this login at
+        // all: nothing of the login made this socket.
+        let unrelated = tokio::task::spawn_blocking(move || unrelated(listens, maker))
+            .await
+            .unwrap_or(false);
+        return Found::Not(if unrelated {
+            NotOwn::Foreign
+        } else {
+            NotOwn::Unproved
+        });
     }
     Found::Own(OwnConnection {
         path: path.to_owned(),
@@ -270,8 +371,8 @@ pub(super) struct Login {
     pub(super) path: PathBuf,
     /// The number of its `ssh`; without one nothing can be proved.
     pub(super) ssh: Option<u32>,
-    /// Set where something else than the socket of this `ssh` was found.
-    pub(super) foreign: Arc<AtomicBool>,
+    /// Told where something else than the socket of this `ssh` was found.
+    pub(super) verdict: Arc<Verdict>,
 }
 
 /// What a look at a login found.
@@ -279,7 +380,7 @@ pub(super) struct Login {
 enum Seen {
     Nothing,
     Own,
-    Foreign,
+    Not,
 }
 
 impl Login {
@@ -291,9 +392,9 @@ impl Login {
                 keep(&self.name, self.carrier, made);
                 Seen::Own
             }
-            Found::Foreign => {
-                self.foreign.store(true, Ordering::SeqCst);
-                Seen::Foreign
+            Found::Not(why) => {
+                self.verdict.set(why);
+                Seen::Not
             }
         }
     }
@@ -302,7 +403,8 @@ impl Login {
 /// Hands on what the terminal of a login reports, and keeps its connection
 /// as soon as its socket stands and is proved to be its own.
 ///
-/// Something else at that path ends the login as failed. `ssh` would go on
+/// Something else at that path, or a socket that cannot be proved to be this
+/// login's, ends the login as failed. `ssh` would go on
 /// without a socket and stay in the foreground for good, logged in for
 /// nobody. Letting go of its events closes its terminal, and with that it
 /// ends (`crate::pty::Pty`).
@@ -324,7 +426,7 @@ pub(super) fn watched(
                         proved = true;
                         continue;
                     }
-                    Seen::Foreign => Some(PtyEvent::Exited(NOT_OURS)),
+                    Seen::Not => Some(PtyEvent::Exited(NOT_OURS)),
                 },
             };
             let Some(mut event) = event else {
@@ -334,7 +436,7 @@ pub(super) fn watched(
             // has seen its socket yet, now is the time.
             if !proved
                 && event == PtyEvent::Exited(Exit::Code(0))
-                && login.look().await == Seen::Foreign
+                && login.look().await == Seen::Not
             {
                 event = PtyEvent::Exited(NOT_OURS);
             }

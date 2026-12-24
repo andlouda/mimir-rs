@@ -26,7 +26,7 @@ fn login(name: &str, path: &Path, ssh: Option<u32>) -> Login {
         carrier: 0,
         path: path.to_owned(),
         ssh,
-        foreign: Arc::default(),
+        verdict: Arc::default(),
     }
 }
 
@@ -34,7 +34,7 @@ async fn proved(path: &Path) -> OwnConnection {
     match look(path, me()).await {
         Found::Own(own) => own,
         Found::Nothing => panic!("nothing found"),
-        Found::Foreign => panic!("found to be another's"),
+        Found::Not(why) => panic!("not taken for its own: {why:?}"),
     }
 }
 
@@ -59,21 +59,104 @@ async fn a_socket_counts_only_if_the_ssh_of_the_login_listens_on_it() {
 
     let _listener = master_at(&path);
     assert!(matches!(look(&path, me()).await, Found::Own(_)));
-    // Another process than the one Mimir started, or one nobody knows.
+    // Another process than the one Mimir started, or one nobody knows:
+    // never its own, whatever the reason is called (below).
     let other = std::process::id() + 1;
-    assert!(matches!(look(&path, Some(other)).await, Found::Foreign));
-    assert!(matches!(look(&path, None).await, Found::Foreign));
+    assert!(matches!(look(&path, Some(other)).await, Found::Not(_)));
+    assert!(matches!(look(&path, None).await, Found::Not(_)));
 
     // A link to a socket, a file, a socket nobody listens on.
     let link = place.path().join("link");
     std::os::unix::fs::symlink(&path, &link).unwrap();
-    assert!(matches!(look(&link, me()).await, Found::Foreign));
+    assert!(matches!(look(&link, me()).await, Found::Not(_)));
     let file = place.path().join("file");
     std::fs::write(&file, "").unwrap();
-    assert!(matches!(look(&file, me()).await, Found::Foreign));
+    assert!(matches!(look(&file, me()).await, Found::Not(_)));
     let left = place.path().join("left");
     drop(UnixListener::bind(&left).unwrap());
-    assert!(matches!(look(&left, me()).await, Found::Foreign));
+    assert!(matches!(look(&left, me()).await, Found::Not(_)));
+}
+
+/// What a look says of a path, without the connection.
+async fn said(path: &Path, maker: Option<u32>) -> Option<NotOwn> {
+    match look(path, maker).await {
+        Found::Not(why) => Some(why),
+        Found::Own(_) => None,
+        Found::Nothing => panic!("nothing found"),
+    }
+}
+
+/// Review of the patch, S6: every login whose listener was not the started
+/// process ended with "a program put it there to pass for your host", also
+/// where the `ssh` on the search path is a script that starts the real one,
+/// where the number of the process is not known, and where nothing answered.
+/// Only what no `ssh` makes for a login says that somebody put it there.
+///
+/// Fails where `look` calls a case `Foreign` that can be harmless, or one
+/// `Unproved` that nothing of the login can have made.
+#[tokio::test]
+async fn what_cannot_be_proved_is_not_called_somebody_elses() {
+    let place = tempfile::tempdir().unwrap();
+    let path = place.path().join("s");
+    let _listener = master_at(&path);
+
+    // Not known who was started; or the started process is gone.
+    assert_eq!(said(&path, None).await, Some(NotOwn::Unproved));
+    let mut gone = std::process::Command::new("/bin/true").spawn().unwrap();
+    let ended = gone.id();
+    gone.wait().unwrap();
+    assert_eq!(said(&path, Some(ended)).await, Some(NotOwn::Unproved));
+    // The listener descends from the started process, as the real `ssh`
+    // does below a script of that name: this process below the one that
+    // started the tests.
+    let above = std::os::unix::process::parent_id();
+    assert_eq!(said(&path, Some(above)).await, Some(NotOwn::Unproved));
+    // Nobody listens.
+    let left = place.path().join("left");
+    drop(master_at(&left));
+    assert_eq!(said(&left, me()).await, Some(NotOwn::Unproved));
+    // Made for this path under a name OpenSSH is not known to bind.
+    let named = place.path().join("named");
+    let _direct = UnixListener::bind(&named).unwrap();
+    assert_eq!(said(&named, me()).await, Some(NotOwn::Unproved));
+
+    // Somebody else's for certain: a process that runs and that the
+    // started one did not start listens (here the other way round: the
+    // "ssh" is a child of the listener).
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "read -r rest"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(said(&path, Some(child.id())).await, Some(NotOwn::Foreign));
+    let _ = child.kill();
+    let _ = child.wait();
+    // A link, a file.
+    let link = place.path().join("link");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert_eq!(said(&link, me()).await, Some(NotOwn::Foreign));
+    let file = place.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    assert_eq!(said(&file, me()).await, Some(NotOwn::Foreign));
+    // Made under another name and linked here (S1).
+    let elsewhere = place.path().join("made-earlier");
+    let _old = UnixListener::bind(&elsewhere).unwrap();
+    let linked = place.path().join("linked");
+    std::fs::hard_link(&elsewhere, &linked).unwrap();
+    assert_eq!(said(&linked, me()).await, Some(NotOwn::Foreign));
+}
+
+/// The pane is told which of the two it was.
+#[test]
+fn the_verdict_of_a_login_is_kept_until_the_next_one() {
+    let verdict = Verdict::default();
+    assert_eq!(verdict.get(), None);
+    verdict.set(NotOwn::Unproved);
+    assert_eq!(verdict.get(), Some(NotOwn::Unproved));
+    verdict.set(NotOwn::Foreign);
+    assert_eq!(verdict.get(), Some(NotOwn::Foreign));
+    verdict.clear();
+    assert_eq!(verdict.get(), None);
 }
 
 /// Review of the patch, S1: the kernel names the number of the process that
@@ -93,12 +176,15 @@ async fn a_listener_made_before_the_login_and_linked_to_its_path_is_anothers() {
     let elsewhere = place.path().join("made-earlier");
     let _old = UnixListener::bind(&elsewhere).unwrap();
     std::fs::hard_link(&elsewhere, &path).unwrap();
-    assert!(matches!(look(&path, me()).await, Found::Foreign));
+    assert!(matches!(
+        look(&path, me()).await,
+        Found::Not(NotOwn::Foreign)
+    ));
     std::fs::remove_file(&path).unwrap();
 
     // Bound at the path itself: `ssh` never does that.
     let _direct = UnixListener::bind(&path).unwrap();
-    assert!(matches!(look(&path, me()).await, Found::Foreign));
+    assert!(matches!(look(&path, me()).await, Found::Not(_)));
     std::fs::remove_file(&path).unwrap();
 
     // Names that are nearly the one of this login.
@@ -117,7 +203,7 @@ async fn a_listener_made_before_the_login_and_linked_to_its_path_is_anothers() {
         let _near = UnixListener::bind(&bound).unwrap();
         std::fs::hard_link(&bound, &path).unwrap();
         assert!(
-            matches!(look(&path, me()).await, Found::Foreign),
+            matches!(look(&path, me()).await, Found::Not(_)),
             "{number}: {end}"
         );
         std::fs::remove_file(&path).unwrap();
@@ -203,7 +289,7 @@ async fn a_login_whose_socket_is_its_own_is_kept_until_it_is_forgotten() {
     let name = path.to_str().unwrap();
     let (says, events) = mpsc::channel(4);
     let login = login(name, &path, me());
-    let foreign = Arc::clone(&login.foreign);
+    let verdict = Arc::clone(&login.verdict);
     let mut heard = watched(events, login);
 
     says.send(PtyEvent::Output(b"a question".to_vec()))
@@ -218,7 +304,7 @@ async fn a_login_whose_socket_is_its_own_is_kept_until_it_is_forgotten() {
     says.send(PtyEvent::Exited(Exit::Code(0))).await.unwrap();
     assert_eq!(heard.recv().await, Some(PtyEvent::Exited(Exit::Code(0))));
     assert_eq!(heard.recv().await, None);
-    assert!(!foreign.load(Ordering::SeqCst));
+    assert_eq!(verdict.get(), None);
 
     let own = of(name, 0).expect("kept");
     assert!(of(name, 1).is_none());
@@ -244,7 +330,7 @@ async fn a_login_beside_a_socket_of_another_ends_as_failed() {
         let _another = UnixListener::bind(&path).unwrap();
         let (says, events) = mpsc::channel(4);
         let login = login(name, &path, Some(std::process::id() + 1));
-        let foreign = Arc::clone(&login.foreign);
+        let verdict = Arc::clone(&login.verdict);
         if ends {
             says.send(PtyEvent::Exited(Exit::Code(0))).await.unwrap();
         }
@@ -253,7 +339,7 @@ async fn a_login_beside_a_socket_of_another_ends_as_failed() {
             .await
             .expect("the login ends by itself");
         assert_eq!(end, Some(PtyEvent::Exited(NOT_OURS)));
-        assert!(foreign.load(Ordering::SeqCst));
+        assert!(verdict.get().is_some());
         assert!(of(name, 0).is_none());
         // Its terminal is let go of, and with it `ssh`.
         says.closed().await;

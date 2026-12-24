@@ -608,12 +608,22 @@ pub enum ConnectFailure {
         hop: Option<HopAt>,
         weakness: HostKeyWeakness,
     },
-    /// Where the socket of the shared connection was to be, there was one
-    /// that the `ssh` of this login did not make (`docs/SPEC.md`, "Eine
+    /// Where the socket of the shared connection was to be, there was
+    /// something that no `ssh` makes for this login (`docs/SPEC.md`, "Eine
     /// geteilte Verbindung wird nur benutzt, wenn dieser Lauf sie gemacht
-    /// hat"): somebody on this machine put it there. Nothing went over it,
-    /// and the login was ended.
+    /// hat"): a file or a link, something that stood there before the login
+    /// began, a socket of another user, one that was made under another name
+    /// and linked there, or one on which a process listens that the `ssh` of
+    /// the login did not start. Somebody on this machine put it there.
+    /// Nothing went over it, and the login was ended.
     ConnectionNotOurs,
+    /// A socket stands where the one of this login was to be, and Mimir
+    /// cannot prove that the `ssh` it started made it: another process
+    /// listens on it (an `ssh` on the search path that is a script and
+    /// starts the real one, say), the number of the started process is not
+    /// known, or nothing answered on it. Not a finding that anybody put it
+    /// there. Nothing went over it, and the login was ended.
+    ConnectionNotProved,
     /// The login stands, and the shell did not start: the local file with
     /// the user's shell settings was not sent.
     ShellSettings { problem: ShellSettingsProblem },

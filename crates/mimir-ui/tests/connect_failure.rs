@@ -52,6 +52,7 @@ fn every_failure() -> Vec<ConnectFailure> {
             hops: Vec::new(),
         },
         ConnectFailure::ConnectionNotOurs,
+        ConnectFailure::ConnectionNotProved,
         ConnectFailure::Other,
     ]);
     for problem in [

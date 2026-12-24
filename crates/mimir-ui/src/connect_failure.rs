@@ -252,6 +252,10 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
             t!("connect_failure.connection_not_ours", locale = locale),
             t!("connect_failure.todo_connection_not_ours", locale = locale),
         ),
+        ConnectFailure::ConnectionNotProved => (
+            t!("connect_failure.connection_not_proved", locale = locale),
+            t!("connect_failure.todo_connection_not_proved", locale = locale),
+        ),
         ConnectFailure::ShellSettings { problem } => (
             t!("connect_failure.shell_settings", locale = locale),
             match problem {
