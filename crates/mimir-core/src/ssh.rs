@@ -60,6 +60,7 @@ use mimir_proto::ssh::{
     AcceptedKey, KeyLoginProblem, OnlyChosenBlocked, OtherKeysAnswer, SshLogin,
 };
 
+mod handed_input;
 mod host_settings;
 mod own_connection;
 mod way_settings;
@@ -2904,7 +2905,13 @@ impl SshHost {
         input: Option<Vec<u8>>,
         most: Most,
     ) -> Result<Vec<u8>, HostError> {
-        let remote = remote_command(script, arguments)?;
+        // What the script reads is written only once it says that it runs:
+        // a host that runs something else in its place must not get it.
+        let remote = if input.is_some() {
+            remote_command(&format!("{}{script}", handed_input::SAYS_READY), arguments)?
+        } else {
+            remote_command(script, arguments)?
+        };
         let mut ssh = self.client.process();
         // Never the one that makes a connection, never a question, and if
         // the shared connection is not there, no way around it: the other
@@ -2926,6 +2933,28 @@ impl SshHost {
         let stdin = child.stdin.take();
         let mut stdout = child.stdout.take().expect("stdout is a pipe");
         let exchange = async {
+            let mut begun = Vec::new();
+            if input.is_some() {
+                match handed_input::ready(&mut stdout).await {
+                    Some(after) => begun = after,
+                    // Nothing was sent. How `ssh` ended says why, if it did;
+                    // what runs there and says nothing of the kind is left.
+                    None => {
+                        drop(stdin);
+                        let ended = timeout(CHECK_PATIENCE, child.wait()).await;
+                        let code = match ended {
+                            Ok(Ok(status)) => status.code(),
+                            _ => None,
+                        };
+                        return match code {
+                            Some(0) | None => Err(invalid(
+                                "the host runs something else than what it was asked to",
+                            )),
+                            code => Ok((Vec::new(), code)),
+                        };
+                    }
+                }
+            }
             let write = async {
                 if let (Some(mut stdin), Some(input)) = (stdin, input) {
                     // The host may stop reading; how it ended says why.
@@ -2934,9 +2963,11 @@ impl SshHost {
                 }
             };
             let read = async {
-                let mut output = Vec::new();
+                let mut output = begun;
                 // One byte more than is taken says that there is more.
-                let limit = (most.bytes() as u64).saturating_add(1);
+                let limit = (most.bytes() as u64)
+                    .saturating_add(1)
+                    .saturating_sub(output.len() as u64);
                 let _ = (&mut stdout).take(limit).read_to_end(&mut output).await;
                 output
             };
@@ -4209,12 +4240,29 @@ pub(crate) fn remote_command(script: &str, arguments: &[&str]) -> Result<String,
     Ok(line)
 }
 
-/// A word in single quotes for a shell.
+/// A word in single quotes for a shell, whichever the user's login shell
+/// is. Not every shell takes what stands in single quotes as it is: fish
+/// reads `\\` and `\'` in them, a csh reads `!` (finding R34 of the seventh
+/// review). So a quote, a backslash and an exclamation mark stand outside of
+/// them, each behind a backslash, which every shell reads alike. A line
+/// break has no form all of them take; no script of Mimir's has one.
 pub(crate) fn quoted(word: &str) -> Result<String, HostError> {
     if word.contains('\0') {
         return Err(invalid("a word for the host has a NUL character"));
     }
-    Ok(format!("'{}'", word.replace('\'', r"'\''")))
+    let mut line = String::with_capacity(word.len() + 2);
+    line.push('\'');
+    for character in word.chars() {
+        if matches!(character, '\'' | '\\' | '!') {
+            line.push_str("'\\");
+            line.push(character);
+            line.push('\'');
+        } else {
+            line.push(character);
+        }
+    }
+    line.push('\'');
+    Ok(line)
 }
 
 #[cfg(test)]
@@ -5271,6 +5319,46 @@ mod tests {
         assert_eq!(quoted("it's").unwrap(), r"'it'\''s'");
         assert_eq!(quoted("$HOME `id` *").unwrap(), "'$HOME `id` *'");
         assert!(quoted("a\0b").is_err());
+        assert_eq!(quoted(r"a\b!").unwrap(), r"'a'\\'b'\!''");
+    }
+
+    /// Finding R34 of the seventh review: the line reaches the program as it
+    /// was meant through every login shell this machine has. fish took one
+    /// of two backslashes away, and a word that ends with one took the quote
+    /// behind it along.
+    ///
+    /// Fails on a machine with fish or tcsh where `quoted` leaves a
+    /// backslash or a `!` inside the quotes.
+    #[test]
+    fn every_login_shell_hands_a_word_on_as_it_is() {
+        let words = [
+            "plain",
+            "it's",
+            r"two \\ and one \ and",
+            "ends with \\",
+            "wait!",
+            "a!b!!",
+            "$HOME `id` * ~ {a,b} (c) ; & | < > # %",
+            "",
+        ];
+        let line = remote_command("printf \"[%s]\" \"$@\"", &words).unwrap();
+        let expected: String = words.iter().map(|word| format!("[{word}]")).collect();
+        let mut tried = 0;
+        for shell in [
+            "sh", "dash", "bash", "zsh", "ksh", "mksh", "fish", "tcsh", "csh",
+        ] {
+            let started = std::process::Command::new(shell)
+                .args(["-c", &line])
+                .env("HOME", "/nonexistent")
+                .output();
+            let Ok(output) = started else {
+                eprintln!("skipped: no {shell} here");
+                continue;
+            };
+            tried += 1;
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{shell}");
+        }
+        assert!(tried >= 1);
     }
 
     #[test]
