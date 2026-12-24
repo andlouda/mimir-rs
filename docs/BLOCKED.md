@@ -2805,3 +2805,13 @@ Geänderte bestehende Tests, mit Grund (keiner abgeschwächt; die neue Erwartung
 - `workspace_pages.rs`, `the_agent_panel_is_shown_for_a_pane_as_focus_pane_would_and_is_no_toggle`: Für ein Pane, das nicht das des Nutzers ist, wird markiert statt gezeigt (Antwort "nichts geändert"); für das Pane des Nutzers bleibt die alte Erwartung.
 
 Grenzen: siehe SPEC ("Grenzen, ehrlich"). Nicht angefasst: `Workspace::arrange_as_saved` gibt beim Start, sobald das letzte erwartete Pane da ist, dem aktiven oder ersten Pane die Tastatur; kommt in genau diesem Moment die Antwort auf ein `open_pane` eines Clients, ist es das Pane des Nutzers oder das erste der Anordnung, nie eines, das der Client nennt.
+
+### H1, zweiter Teil: Was einem Client verrät, ob der Tresor gesperrt ist
+
+**Frage:** Soll `read_record` bei gesperrtem Tresor so antworten, dass ein Client "gesperrt" nicht von "nichts da" unterscheiden kann?
+
+**Geprüft:** Was den Zustand außerdem verrät (alles Stufe 1): zurückgehaltene Panes fehlen in `list_panes` und erscheinen mit dem Öffnen; `simple_commands_unasked` in `list_panes` und die Liste in `current_access` sind bei gesperrtem Tresor leer; `list_pane_rights` zählt dann nichts von Siegeln Gedecktes; ein Aufruf der Stufe 4, den sonst eine Regel deckt, wartet auf eine Frage. Und `read_record` selbst verrät es mit jeder denkbaren Antwort, sobald das Pane eine Aufzeichnung hat: Bei gesperrtem Tresor kann der Kern sie nicht lesen, also unterscheidet sich die Antwort von der bei offenem.
+
+**Entschieden: nichts geändert**, die Grenze steht jetzt in der SPEC ("Ob der Tresor gesperrt ist, ist vor Clients nicht geheim"). Grund: Verbergen ginge nur, indem bei gesperrtem Tresor Rechte weiter gelten, deren Siegel niemand prüfen kann, oder indem `read_record` eine gesperrte Aufzeichnung als leer ausgibt (das hat die dritte Prüfung, M9, gerade abgestellt) und trotzdem beim Öffnen auffliegt. Gefährlich war der Zustand nur zusammen mit dem Wegnehmen der Tastatur; das ist mit H1 zu. Was ein Client weiterhin nicht erfährt: ob die Seite Tresor offen ist.
+
+**Offen für den Eigentümer:** Wer den Zustand vor Clients wirklich verbergen will, muss Stufe 1 für die Zeit der Sperre ganz schließen ("Tresor gesperrt: kein Client liest"). Das wäre eine eigene Einstellung; nicht gebaut.
