@@ -316,8 +316,12 @@ mod tests {
             format!("[127.0.0.1]:{port} {kind} {key}\n")
         );
 
-        drop(daemon);
+        // Ended, with the port still held: no other test can start a
+        // server there before the look (finding TH-14 of the review).
+        let mut daemon = daemon;
+        daemon.end();
         assert_eq!(shown_key(port, &kind), None);
+        drop(daemon);
     }
 
     /// A server that answers on the port with another key is not this
