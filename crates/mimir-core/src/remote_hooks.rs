@@ -365,8 +365,10 @@ pub fn check_command(checker: &HookSender, agents: HostAgents, directory: &str) 
 /// it, before its deadline and before its clean environment
 /// ([`crate::guard::former_check_prefixes`]).
 pub fn is_mimirs_check(handler: &Value) -> bool {
-    let [inheriting, previous] = crate::guard::former_check_prefixes(&check_name());
-    let starts = [check_prefix(), inheriting, previous, old_check_prefix()];
+    let starts: Vec<String> = [check_prefix(), old_check_prefix()]
+        .into_iter()
+        .chain(crate::guard::former_check_prefixes(&check_name()))
+        .collect();
     handler.get("type").and_then(Value::as_str) == Some("command")
         && handler
             .get("command")
@@ -2097,6 +2099,7 @@ mod tests {
         assert!(is_mimirs_check(&previous));
         for shell in [
             crate::guard::CHECK_SHELL,
+            crate::guard::TRUSTING_CHECK_SHELL,
             crate::guard::INHERITING_CHECK_SHELL,
             crate::guard::PREVIOUS_CHECK_SHELL,
         ] {
@@ -2108,7 +2111,7 @@ mod tests {
         // timeout.
         let shell = crate::guard::CHECK_SHELL;
         assert!(shell.starts_with(
-            "T=/usr/bin/timeout; [ -x \"$T\" ] || T=/bin/timeout; if [ -x \"$T\" ]; then "
+            "unset -f printf [ 2>/dev/null; T=/usr/bin/timeout; [ -x \"$T\" ] || T=/bin/timeout; if [ -x \"$T\" ]; then "
         ));
         assert!(shell.contains(&format!(
             "if [ -x \"$T\" ]; then set -- \"$T\" -k {} {} \"$@\"; fi; ",
@@ -2300,10 +2303,15 @@ mod tests {
         let previous = format!("{}{rest}", previous_check_prefix());
         // Written before the environment of the checker was cleaned
         // (finding P7 of the fifth review), with today's timeout.
-        let [inheriting, _] = crate::guard::former_check_prefixes(&check_name());
+        let [trusting, inheriting, _] = crate::guard::former_check_prefixes(&check_name());
         assert_ne!(inheriting, check_prefix());
         let inheriting = format!("{inheriting}{rest}");
+        // And before the shell took functions away (finding Q3 of the
+        // sixth review).
+        assert_ne!(trusting, check_prefix());
+        let trusting = format!("{trusting}{rest}");
         for (command, timeout) in [
+            (trusting, json!(15)),
             (inheriting, json!(15)),
             // Written before the deadline came, with the timeout of then.
             (previous.clone(), json!(10)),

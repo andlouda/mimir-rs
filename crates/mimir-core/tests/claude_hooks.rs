@@ -993,10 +993,15 @@ fn the_checking_entry_gives_the_deadline_time_and_older_entries_are_replaced() {
     assert!(previous.ends_with(&claude_hooks::old_check_command(program)));
     // And with today's deadline, but the environment of the agent handed to
     // the checker (finding P7 of the fifth review).
-    let [inheriting, _] = mimir_core::guard::former_check_prefixes("mimir-hook-check");
+    // And behind the shell that did not take functions away (finding Q3 of
+    // the sixth review).
+    let [trusting, inheriting, _] = mimir_core::guard::former_check_prefixes("mimir-hook-check");
     let inheriting = format!("{inheriting}{}", claude_hooks::old_check_command(program));
     assert_ne!(inheriting, command);
+    let trusting = format!("{trusting}{}", claude_hooks::old_check_command(program));
+    assert_ne!(trusting, command);
     for (old, timeout) in [
+        (trusting.as_str(), 15),
         (inheriting.as_str(), 15),
         (previous.as_str(), 10),
         (previous.as_str(), 15),

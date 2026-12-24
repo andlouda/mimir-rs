@@ -402,7 +402,7 @@ const MIMIR_VARIABLES: &str = "MIMIR";
 /// the checking hook, or with a checker that is another program (finding P7
 /// of the fifth review). The hook cleans its environment as well
 /// (`mimir_core::guard::CHECK_SHELL`).
-const START_VARIABLES: [&str; 8] = [
+const START_VARIABLES: [&str; 10] = [
     "PERLLIB",
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_SIMPLE",
@@ -411,10 +411,38 @@ const START_VARIABLES: [&str; 8] = [
     "LD_AUDIT",
     "BASH_ENV",
     "ENV",
+    // With these bash changes how it reads before its first word:
+    // `SHELLOPTS=noexec` runs nothing and ends well.
+    "SHELLOPTS",
+    "BASHOPTS",
 ];
 /// The same by what they begin with (`PERL5LIB`, `PERL5OPT`, `PYTHONPATH`,
 /// `PYTHONHOME`).
 const START_VARIABLE_FAMILIES: [&str; 2] = ["PERL5", "PYTHON"];
+
+/// What the variables begin with in which bash hands functions to the
+/// programs it starts; a shell that is bash takes them for its own.
+const FUNCTION_VARIABLES: &str = "BASH_FUNC_";
+
+/// Whether a command puts a function into the environment of what it
+/// starts: `export -f`, `declare -fx`, `typeset -xf`, also in several
+/// options. A checking hook that runs in bash would call it in the place of
+/// a word of its own (finding Q3 of the sixth review).
+fn exports_function(words: &[String]) -> bool {
+    words.iter().enumerate().any(|(at, word)| {
+        let wanted: &[char] = match word.as_str() {
+            "export" => &['f'],
+            "declare" | "typeset" => &['f', 'x'],
+            _ => return false,
+        };
+        let options: String = words[at + 1..]
+            .iter()
+            .take_while(|word| is_short_cluster(word))
+            .map(|word| &word[1..])
+            .collect();
+        wanted.iter().all(|option| options.contains(*option))
+    })
+}
 
 /// Options with which Claude Code takes other settings than those of the
 /// user, or none.
@@ -454,12 +482,16 @@ fn sets_start_variable(word: &str) -> bool {
 /// the names without spelling them (`${!M*}`, a list of all variables) is
 /// not found, and the checking hook does not rely on it (`remote_hooks`,
 /// finding N3 of the fourth review).
+///
+/// A function in the environment counts as well, by the variable bash keeps
+/// it in (`BASH_FUNC_printf%%`) and by the command that puts it there
+/// ([`exports_function`]).
 fn names_watched_variables(text: &str) -> bool {
     let decoded = decode_escapes(text);
     let bare = without_variables(text);
     let both = without_variables(&decoded);
     for form in [text, decoded.as_str(), bare.as_str(), both.as_str()] {
-        if form.contains(MIMIR_VARIABLES) {
+        if form.contains(MIMIR_VARIABLES) || form.contains(FUNCTION_VARIABLES) {
             return true;
         }
         let words = |segments: &[Segment]| -> Vec<String> {
@@ -470,15 +502,24 @@ fn names_watched_variables(text: &str) -> bool {
                 .flat_map(|word| expand_braces(word).unwrap_or_else(|| vec![word.clone()]))
                 .collect()
         };
-        let strict = words(&lex(form).segments);
-        let flat = words(&flatten(form));
+        let (segments, flattened) = (lex(form).segments, flatten(form));
+        if segments
+            .iter()
+            .chain(&flattened)
+            .any(|segment| exports_function(&segment.words))
+        {
+            return true;
+        }
+        let strict = words(&segments);
+        let flat = words(&flattened);
         if strict
             .iter()
             .any(|word| word != "ENV" && is_start_variable(word))
-            || strict
-                .iter()
-                .chain(&flat)
-                .any(|word| word.contains(MIMIR_VARIABLES) || sets_start_variable(word))
+            || strict.iter().chain(&flat).any(|word| {
+                word.contains(MIMIR_VARIABLES)
+                    || word.contains(FUNCTION_VARIABLES)
+                    || sets_start_variable(word)
+            })
         {
             return true;
         }

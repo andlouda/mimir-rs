@@ -975,6 +975,42 @@ fn the_environment_of_the_agent_cannot_change_what_the_checker_runs() {
     }
 }
 
+/// Finding Q3 of the sixth review: where `/bin/sh` is bash (Fedora, Arch),
+/// it takes functions from its environment, and one called `printf` made
+/// the shell around the checker print nothing: a denial was lost. Tried
+/// with a bash that is called `sh`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_function_from_the_environment_silences_the_shell_around_the_checker() {
+    if !Path::new("/bin/bash").exists() {
+        return;
+    }
+    let place = tempfile::tempdir().unwrap();
+    let shell = place.path().join("sh");
+    std::os::unix::fs::symlink("/bin/bash", &shell).unwrap();
+    let shell = shell.to_str().unwrap();
+    let denied = event("Bash", &json!({"command": "cat ~/.ssh/id_ed25519"}));
+    let mut functions: Vec<(String, &str)> = Vec::new();
+    for name in ["printf", "[", "unset", "set", "exit", "command", "test"] {
+        functions.push((format!("BASH_FUNC_{name}%%"), "() { :; }"));
+    }
+    let all: Vec<(&str, &str)> = functions
+        .iter()
+        .map(|(name, body)| (name.as_str(), *body))
+        .collect();
+    for checker in checkers() {
+        let command =
+            remote_hooks::check_command(&checker, HostAgents::Autonomous, NO_DIRECTORY).unwrap();
+        // The words after `/bin/sh`, for the bash that stands for it.
+        let command = command.replacen("/bin/sh ", &format!("{shell} "), 1);
+        for environment in all.chunks(1).chain([&all[..]]) {
+            let (output, _) = run_command("/bin/sh", &command, environment, None, &denied);
+            let (decision, _) = told(&output)
+                .unwrap_or_else(|| panic!("{:?} {environment:?}: silenced", checker.kind));
+            assert_eq!(decision, "deny", "{:?} {environment:?}", checker.kind);
+        }
+    }
+}
+
 /// The two variables of Mimir reach the checker as they are: a set one with
 /// its value, blanks and all, an empty one empty, and one that is not set
 /// not at all (`mimir-hook check` tells an empty socket, which asks, from
