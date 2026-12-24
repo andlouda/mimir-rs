@@ -1596,8 +1596,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 }
                                 // Kept and logged by the gate; it holds
                                 // from the next check on.
-                                AiPageEvent::DeveloperChanged(mode) => {
-                                    let change = UserChange::Developer(*mode);
+                                AiPageEvent::DeveloperChanged(switch, on) => {
+                                    let change = UserChange::DeveloperSwitch(*switch, *on);
                                     gate_work.change(&access.gate, change, shows_it());
                                 }
                                 // The user's word on the page about an

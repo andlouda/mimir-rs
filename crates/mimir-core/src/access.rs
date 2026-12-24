@@ -918,6 +918,17 @@ impl DeveloperMode {
         self.on && self.ssh
     }
 
+    /// This with one switch put to `on` and the others as they are.
+    #[must_use]
+    fn with(mut self, switch: DeveloperSwitch, on: bool) -> Self {
+        match switch {
+            DeveloperSwitch::Mode => self.on = on,
+            DeveloperSwitch::Ssh => self.ssh = on,
+            DeveloperSwitch::OffAtStart => self.off_at_start = on,
+        }
+        self
+    }
+
     /// No more than either of the two says: on only where both are, and off
     /// after every start where either is.
     #[must_use]
@@ -936,6 +947,18 @@ impl DeveloperMode {
             || (self.ssh && !before.ssh)
             || (before.off_at_start && !self.off_at_start)
     }
+}
+
+/// One switch of the developer mode, as the user presses it on the page "AI"
+/// ([`UserChange::DeveloperSwitch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeveloperSwitch {
+    /// The mode itself.
+    Mode,
+    /// SSH without a question.
+    Ssh,
+    /// Off after every start.
+    OffAtStart,
 }
 
 /// Where a pane runs, as the window says when the user switches simple
@@ -1869,6 +1892,13 @@ pub enum UserChange {
     SimpleCommands { pane: u64, site: PaneSite, on: bool },
     /// [`Gate::set_developer`]
     Developer(DeveloperMode),
+    /// One switch of the developer mode, as the page "AI" has it pressed.
+    /// [`Gate::begin`] puts it to the switches that count at that moment
+    /// ([`Gate::developer_switches`]): the page never says what the others
+    /// are, which it may have read from an entry nobody sealed, or while
+    /// the vault stood otherwise (finding E1 of the third review of 24
+    /// December 2026).
+    DeveloperSwitch(DeveloperSwitch, bool),
     /// [`Gate::set_pane_level`]
     PaneLevel { pane: u64, highest: Level },
     /// [`Gate::set_pane_place`]: no change of the user's, but what the
@@ -1901,6 +1931,10 @@ impl UserChange {
             UserChange::Isolated { isolated, .. } => *isolated,
             UserChange::SimpleCommands { on, .. } | UserChange::PaneSet { on, .. } => !on,
             UserChange::Developer(mode) => !mode.on || !mode.ssh,
+            // What `begin` makes of it is asked, never this.
+            UserChange::DeveloperSwitch(switch, on) => {
+                (*switch == DeveloperSwitch::OffAtStart) == *on
+            }
             UserChange::PaneLevel { highest, .. } => *highest < Level::Run,
             UserChange::RuleRemoved(_)
             | UserChange::SetRemoved(_)
@@ -2147,6 +2181,12 @@ impl Gate {
         // before this, and then what this takes goes over it, or it comes
         // after and sees that something was taken.
         let turn = self.kept_turn();
+        let change = match change {
+            UserChange::DeveloperSwitch(switch, on) => {
+                UserChange::Developer(self.developer_switches().with(switch, on))
+            }
+            change => change,
+        };
         let mut state = self.state();
         let takes = match &change {
             UserChange::Isolated { pane, isolated } => {
@@ -2166,6 +2206,8 @@ impl Gate {
                 on: !mode.on,
                 ssh: !mode.ssh,
             }),
+            // Made one of the mode above.
+            UserChange::DeveloperSwitch(..) => None,
             // Where it raises the level nothing is taken: of this one and
             // what is written the lower holds.
             UserChange::PaneLevel { pane, highest } => Some(Taken::Level(*pane, *highest)),
@@ -2253,6 +2295,8 @@ impl Gate {
                 }
             }
             UserChange::Developer(mode) => self.finish_developer(*mode, &begun),
+            // `begin` made one of the mode of it.
+            UserChange::DeveloperSwitch(..) => false,
             UserChange::PaneLevel { pane, highest } => {
                 // Its own word is not in the way of what holds meanwhile:
                 // where it raises the level nothing is taken.
@@ -3336,6 +3380,11 @@ impl Gate {
     /// seals, a switch that was read from an entry nobody sealed (finding
     /// D8 of the review of 24 December 2026).
     ///
+    /// Nor does an entry that is gone say anything: a mode this run read
+    /// from a file is nobody's word once the file is deleted (finding E1 of
+    /// the third review of 24 December 2026). Everything is off then, as
+    /// where there never was one.
+    ///
     /// While the seals cannot be checked nothing can be told: the switches
     /// as the stored entry has them, and the page says beside them that
     /// they do not hold. All that can be done with them then is to switch
@@ -3357,8 +3406,9 @@ impl Gate {
             return mode;
         };
         match read_developer(&store, &reading) {
-            // No entry: what this run was told, or nothing.
-            None => mode,
+            // Without seals at all an entry counts as this run was told.
+            None if matches!(reading, Reading::Unsealed) => mode,
+            None => DeveloperMode::default(),
             Some((read, stored)) if read.counts() => DeveloperMode {
                 on: mode.on && stored.on,
                 ..stored

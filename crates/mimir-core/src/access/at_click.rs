@@ -105,6 +105,11 @@ pub(super) struct Click {
     /// The switches of the developer mode as the page showed them before a
     /// change of them ([`Gate::developer_switches`]).
     pub(super) developer_before: Option<DeveloperMode>,
+    /// The rights waited for the vault at the click ([`Gate::
+    /// rights_wait_for_vault`]): then what was read there is nobody's word,
+    /// and the change only takes, also if the vault opens before it is
+    /// finished.
+    pub(super) waited: bool,
 }
 
 impl Gate {
@@ -148,6 +153,7 @@ impl Gate {
                 click.level_before = Some(self.level_as_written(*pane));
             }
             UserChange::Developer(_) => {
+                click.waited = self.rights_wait_for_vault();
                 click.developer_before = Some(self.developer_switches());
             }
             _ => {}
@@ -186,7 +192,10 @@ impl Gate {
             UserChange::PaneSet { pane, set, .. } => {
                 self.lower_pane_sets(&store, *pane, Some(set.as_str()), &mut click);
             }
-            UserChange::PanePlace { .. } | UserChange::PaneForgotten(_) => {}
+            // `begin` made one of the mode of a switch.
+            UserChange::DeveloperSwitch(..)
+            | UserChange::PanePlace { .. }
+            | UserChange::PaneForgotten(_) => {}
         }
         click
     }
@@ -331,16 +340,24 @@ impl Gate {
     /// click ([`Click`]), never with what a file says without its seal.
     ///
     /// While the seals cannot be made only what takes is done: a switch
-    /// that was to go on stays off, and the answer is `false`.
+    /// that was to go on stays off, and the answer is `false`. The same for
+    /// a change begun while they could not be made: `before` is what a file
+    /// said then, and nothing may be given over it. What holds then, and
+    /// what the log says, is what the click left on the disk.
     pub(super) fn finish_developer(&self, mode: DeveloperMode, begun: &Begun) -> bool {
         let before = begun.click.developer_before.unwrap_or_default();
-        let waits = self.rights_wait_for_vault();
-        let target = if waits { before.at_most(mode) } else { mode };
-        let store = {
-            let mut state = self.state();
-            state.developer = target;
-            state.hosts.as_ref().map(|(store, _)| store.clone())
+        let waits = begun.click.waited || self.rights_wait_for_vault();
+        let store = self.store();
+        let target = if waits {
+            let left = store
+                .as_ref()
+                .and_then(|store| stored_developer(store))
+                .map_or(mode, |(_, left)| left);
+            before.at_most(mode).at_most(left)
+        } else {
+            mode
         };
+        self.state().developer = target;
         // Panes on an SSH host ask again, and stay so when the mode comes
         // back: the user switches them on once more. Also where it comes
         // on: no switch from before it counts then.
@@ -376,7 +393,7 @@ impl Gate {
         if waits {
             // What takes is on the disk since the click; what gives waits
             // for the vault.
-            return target == mode;
+            return before.at_most(mode) == mode;
         }
         let Some(store) = store else {
             return false;

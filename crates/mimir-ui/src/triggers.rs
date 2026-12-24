@@ -1442,7 +1442,7 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
         AiPageEvent::PanePermissionsTaken(_) => {
             on_list!("event:AiPageEvent.PanePermissionsTaken")
         }
-        AiPageEvent::DeveloperChanged(_) => on_list!("event:AiPageEvent.DeveloperChanged"),
+        AiPageEvent::DeveloperChanged(..) => on_list!("event:AiPageEvent.DeveloperChanged"),
         AiPageEvent::SealConfirmed(..) => on_list!("event:AiPageEvent.SealConfirmed"),
         AiPageEvent::SealDiscarded(..) => on_list!("event:AiPageEvent.SealDiscarded"),
         AiPageEvent::NotedSealed(_) => on_list!("event:AiPageEvent.NotedSealed"),

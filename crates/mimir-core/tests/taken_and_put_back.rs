@@ -1,0 +1,111 @@
+//! What stands between a click that takes a right away and what a file says
+//! at another moment: a developer entry that was planted and is gone again,
+//! "off after every start" as a taking of its own, a level only its seal
+//! keeps, and what waits for the next opening of the vault (`docs/SPEC.md`,
+//! "Was der Nutzer am Zugang der KI ändert"; findings E1 to E4 of the third
+//! review of 24 December 2026).
+
+mod takings;
+
+use mimir_core::access::{DeveloperMode, UserChange, DEVELOPER_KIND, PANE_LEVEL_KIND, RULE_KIND};
+use mimir_core::seal::Reading;
+use mimir_core::sets::PANE_SETS_KIND;
+use mimir_proto::control::Level;
+
+use takings::{give_everything, set_is_on, Setup, Vault, DEVELOPER_ON, PLANTED};
+
+fn developer_on() -> serde_json::Value {
+    serde_json::to_value(DEVELOPER_ON).unwrap()
+}
+
+/// What the open vault keeps of a level under this id.
+fn kept_level(setup: &Setup, id: &str) -> Option<serde_json::Value> {
+    let Reading::Open(opened) = setup.seals.reading() else {
+        panic!("asked only while the vault is open");
+    };
+    opened.kept_of(PANE_LEVEL_KIND, id)
+}
+
+/// Finding E1: a developer entry planted before the start and deleted after
+/// it was still what the page showed. It went back with the switch the user
+/// pressed, and was sealed without a word in the log.
+///
+/// Fails if `Gate::developer_switches` gives what `Gate::use_store` read
+/// from the file once the file is gone.
+#[test]
+fn the_switches_of_a_planted_developer_entry_that_is_gone_again_are_nobodys() {
+    for vault in [Vault::Open, Vault::Absent, Vault::Ended] {
+        for pressed in ["mode", "off at start"] {
+            let mut setup = Setup::new(vault);
+            setup.plant(DEVELOPER_KIND, PLANTED, &developer_on());
+            let gate = setup.restart();
+            setup.store.delete(DEVELOPER_KIND, PLANTED).unwrap();
+
+            let shown = gate.developer_switches();
+            assert_eq!(shown, DeveloperMode::default(), "{vault:?}, {pressed}");
+            // The page as it was: every switch as shown, and the one the
+            // user pressed.
+            let sent = match pressed {
+                "mode" => DeveloperMode { on: true, ..shown },
+                _ => DeveloperMode {
+                    off_at_start: true,
+                    ..shown
+                },
+            };
+            assert!(gate.set_developer(sent), "{vault:?}, {pressed}");
+            assert!(!gate.developer().ssh_free(), "{vault:?}, {pressed}");
+            assert_eq!(gate.developer().on, pressed == "mode", "{vault:?}");
+            let on = gate.developer().on;
+            assert_eq!(
+                setup.said().contains(&"developer_mode_on"),
+                on,
+                "{vault:?}: what is on is in the log"
+            );
+        }
+    }
+}
+
+/// The rest of finding E1: the page sent every switch as it had read them,
+/// and one read while the vault was locked was sent after it opened. Now it
+/// sends the one switch the user pressed, and the gate puts it to what
+/// counts at that moment.
+///
+/// Fails if `Gate::begin` takes the other switches from anywhere but
+/// `Gate::developer_switches`, or if a change begun while the vault was
+/// locked gives something because the vault opened before it was finished.
+#[test]
+fn a_click_changes_the_one_switch_that_was_pressed_and_no_other() {
+    use mimir_core::access::DeveloperSwitch;
+
+    // Planted, the vault locked: the page shows the switches of the file.
+    let mut setup = Setup::new(Vault::Locked);
+    setup.plant(DEVELOPER_KIND, PLANTED, &developer_on());
+    let gate = setup.restart();
+    setup.place.lock();
+    assert_eq!(gate.developer_switches(), DEVELOPER_ON);
+    // The vault opens, and the user presses "off after every start" on the
+    // page as it still stands there.
+    setup.place.unlock();
+    let change = UserChange::DeveloperSwitch(DeveloperSwitch::OffAtStart, true);
+    assert!(gate.finish(gate.begin(change)));
+    assert!(!gate.developer().on);
+    assert!(!gate.developer_switches().ssh);
+    assert!(setup.granting_seals().is_empty() || !gate.developer_switches().on);
+
+    // The same press while it is locked, finished after it opened.
+    let mut setup = Setup::new(Vault::Locked);
+    setup.plant(DEVELOPER_KIND, PLANTED, &developer_on());
+    let gate = setup.restart();
+    setup.place.lock();
+    let begun = gate.begin(UserChange::DeveloperSwitch(
+        DeveloperSwitch::OffAtStart,
+        true,
+    ));
+    setup.place.unlock();
+    let _ = gate.finish(begun);
+    assert!(!gate.developer().on, "nobody ever switched it on");
+    assert!(!gate.developer_switches().ssh);
+    let said = setup.said();
+    assert!(!said.contains(&"developer_mode_on"), "{said:?}");
+}
+
