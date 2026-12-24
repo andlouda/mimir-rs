@@ -129,7 +129,7 @@ pub const LISTS_AT_ONCE: usize = 1;
 const SEEN_FOR: Duration = Duration::from_secs(5);
 /// How many single steps (a connection, a call) a whole call may take at
 /// their longest before it is given up as a whole.
-const STEPS: u32 = 6;
+const STEPS: u32 = 8;
 /// What the caller waits beyond the bounds of the thread, for its word.
 const BACKSTOP: Duration = Duration::from_secs(2);
 
@@ -154,9 +154,20 @@ impl Default for Patience {
 }
 
 impl Patience {
-    /// The longest a whole call takes.
-    fn whole(self) -> Duration {
+    /// The longest the work of a whole call takes: the time by which the
+    /// client itself stops, with one call's time kept back for what it
+    /// has to take back then (the keyring's question).
+    fn work(self) -> Duration {
         self.call.saturating_mul(STEPS).saturating_add(self.prompt)
+    }
+
+    /// The longest a whole call takes, taking back included. The clock
+    /// around the whole call fires only after this: the client's own
+    /// deadline ([`Client::left`]) always comes first, so a question the
+    /// keyring has put is dismissed and never left standing because the
+    /// outer bound cut the wait for it short (finding VK-L1).
+    fn whole(self) -> Duration {
+        self.work().saturating_add(self.call.saturating_mul(2))
     }
 }
 
@@ -500,6 +511,8 @@ struct Client<'a> {
     /// Every call of this connection tells the bus to start nothing for
     /// it: the call is one of a list.
     starts_nothing: bool,
+    /// When the work of this call has to be over ([`Patience::work`]).
+    until: Instant,
 }
 
 impl<'a> Client<'a> {
@@ -508,6 +521,7 @@ impl<'a> Client<'a> {
             KeyringBus::Session => zbus::connection::Builder::session(),
             KeyringBus::Address(address) => zbus::connection::Builder::address(address.as_str()),
         };
+        let until = Instant::now() + place.patience.work();
         let building = builder.method_timeout(place.patience.call).build();
         let connection = match tokio::time::timeout(place.patience.call, building).await {
             Ok(Ok(connection)) => connection,
@@ -520,7 +534,13 @@ impl<'a> Client<'a> {
             connection,
             place,
             starts_nothing,
+            until,
         })
+    }
+
+    /// How long the work of this call may still take.
+    fn left(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
     }
 
     /// One call to `destination`, with the bound of a call.
@@ -688,6 +708,11 @@ impl<'a> Client<'a> {
         let wanted = HashMap::from([(APPLICATION, application), (ID, id)]);
         let mut items = Vec::new();
         for item in self.search(&wanted).await? {
+            // Many items behind a sluggish keyring: given up as too slow
+            // here, in time, and not by the clock around the whole call.
+            if self.left().is_zero() {
+                return Err(KeyringError::Slow);
+            }
             let attributes = self.attributes(item.as_str()).await?;
             let ours = attributes.get(APPLICATION).map(String::as_str) == Some(application)
                 && attributes.get(ID).map(String::as_str) == Some(id);
@@ -705,6 +730,9 @@ impl<'a> Client<'a> {
         let wanted = HashMap::from([(APPLICATION, application)]);
         let mut entries = Vec::new();
         for item in self.search(&wanted).await? {
+            if self.left().is_zero() {
+                return Err(KeyringError::Slow);
+            }
             let attributes = self.attributes(item.as_str()).await?;
             if attributes.get(APPLICATION).map(String::as_str) != Some(application) {
                 continue;
@@ -751,6 +779,14 @@ impl<'a> Client<'a> {
         if patience.prompt.is_zero() {
             return Err(KeyringError::Locked);
         }
+        // The question is put only if there is time left to wait for it,
+        // and it is waited for no longer than the work of this call may
+        // still take: taking it back always fits before the clock around
+        // the whole call fires.
+        let wait = patience.prompt.min(self.left());
+        if wait.is_zero() {
+            return Err(KeyringError::Slow);
+        }
         // Listening before the question is put: its end is not missed.
         let rule = MatchRule::builder()
             .msg_type(MessageType::Signal)
@@ -769,7 +805,7 @@ impl<'a> Client<'a> {
         // No window of Mimir's is named: the keyring shows its own.
         self.call(prompt.as_str(), PROMPT_INTERFACE, "Prompt", &"")
             .await?;
-        match tokio::time::timeout(patience.prompt, next(&mut ended)).await {
+        match tokio::time::timeout(wait, next(&mut ended)).await {
             Ok(Some(Ok(message))) => {
                 let body = message.body();
                 // What does not read as an answer is none.
