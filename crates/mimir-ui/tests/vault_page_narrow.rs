@@ -275,6 +275,47 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
                 );
             }
 
+            // The recommendation to remove the master password, and the
+            // form it leads to: no sentence and no button past the edge.
+            {
+                let mut view = vault(VaultStatus::Unlocked);
+                view.ways.extend(["Desk key", "Spare key"].map(|name| VaultWay {
+                    id: format!("w-{name}"),
+                    kind: VaultWayKind::HardwareKey,
+                    name: name.to_owned(),
+                }));
+                let (_page, cx) = open_narrow(cx, view, text_size);
+                assert_fits(
+                    cx,
+                    &at("recommendation"),
+                    locale,
+                    &[],
+                    &[("vault-advice-remove", "vault.advice_remove")],
+                );
+                let inside = |cx: &mut VisualTestContext, part: &str| {
+                    let painted = bounds(cx, part);
+                    assert!(
+                        painted.left() >= px(0.) && painted.right() <= px(ROOM) + px(0.5),
+                        "{}: {part}: {painted:?}",
+                        at("recommendation")
+                    );
+                };
+                inside(cx, "vault-advice-remove-master");
+                inside(cx, "vault-advice-key-lost");
+                click(cx, "vault-advice-remove");
+                inside(cx, "vault-remove-key-lost");
+                assert_fits(
+                    cx,
+                    &at("remove the master password"),
+                    locale,
+                    &["vault-proof-master"],
+                    &[
+                        ("vault-remove-yes", "vault.remove_yes"),
+                        ("vault-remove-no", "vault.keep"),
+                    ],
+                );
+            }
+
             // Deleting the vault, with what arms it typed.
             {
                 let (_page, cx) = open_narrow(cx, vault(VaultStatus::Unlocked), text_size);

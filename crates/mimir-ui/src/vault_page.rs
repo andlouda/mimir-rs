@@ -109,7 +109,10 @@
 //!   and at the end of the row what can be done with it as the vault
 //!   stands. Who can get in is read before what is inside. A vault whose
 //!   ways the owner has not named shows no such table and offers nothing
-//!   that depends on one.
+//!   that depends on one. Under them stands at most one recommendation,
+//!   which can be passed over: a hardware key where there is none, a
+//!   second one beside the first, and with two of them to remove the
+//!   master password (the module `advice`).
 //! - **The kept secrets** are a table as before. A name is never cut
 //!   short: it takes another line in its cell. Under them stand Mimir's
 //!   SSH keys, read only, with what the user called them and their kind:
@@ -311,6 +314,8 @@ use crate::theme::{
     SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, WAITING,
 };
 use crate::vault_content::HoldsVaultContent;
+
+mod advice;
 
 actions!(
     vault_page,
@@ -1119,6 +1124,8 @@ enum Stop {
     WayRemove(usize),
     /// The action under the ways that adds a hardware key.
     AddKey,
+    /// The action of the recommendation to remove the master password.
+    AdviceRemove,
     /// The action of a secret's row, by its place: it asks whether to
     /// delete.
     Delete(usize),
@@ -4669,11 +4676,15 @@ impl VaultPage {
             t!("vault.form_remove").into_owned(),
         );
         self.way_block(blocks, way);
-        self.proof_blocks(blocks, true, problem, window, cx);
-
         let master = self
             .way(way)
             .is_some_and(|way| way.kind == VaultWayKind::MasterPassword);
+        // What it means is read before anything is typed for it.
+        if master {
+            self.key_lost_block(blocks);
+        }
+        self.proof_blocks(blocks, true, problem, window, cx);
+
         let question = if master {
             t!("vault.remove_question_master").into_owned()
         } else {
@@ -5770,6 +5781,7 @@ impl VaultPage {
                 .debug_selector(|| "vault-keys-unavailable".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
         }
+        self.advice_blocks(blocks, window, cx);
     }
 
     /// One row of the list of ways: what the way is, what the user called

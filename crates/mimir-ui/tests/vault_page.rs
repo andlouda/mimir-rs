@@ -689,8 +689,13 @@ fn a_secret_is_named_by_what_it_logs_in_to() {
 fn every_text_of_the_page_exists_in_german_and_english() {
     // The keys are read from the code of the page, so that none is
     // forgotten here. A key may stand on the line after the macro's name.
-    let path = format!("{}/src/vault_page.rs", env!("CARGO_MANIFEST_DIR"));
-    let source = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let source: String = ["vault_page.rs", "vault_page/advice.rs"]
+        .iter()
+        .map(|file| {
+            let path = format!("{}/src/{file}", env!("CARGO_MANIFEST_DIR"));
+            std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+        })
+        .collect();
     let keys: BTreeSet<String> = source
         .split("t!(")
         .skip(1)
