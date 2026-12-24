@@ -21,7 +21,7 @@ pub use copies::{CopyLeftBehind, CopyToAdjust};
 pub use host_sessions::{HostSession, SessionDirectory, SessionOnHost};
 pub use open_place::{OpenPart, OpenPlace, OpenWhy};
 pub use past::{
-    is_agent_session_id, PastSession, MAX_PAST_PROMPT_CHARS, MAX_PAST_SESSIONS,
+    is_agent_session_id, IsolatedPaneRecord, MarksUnknown, PastSession, MAX_PAST_PROMPT_CHARS, MAX_PAST_SESSIONS,
     MAX_SESSION_ID_CHARS, MIN_SESSION_ID_CHARS,
 };
 
@@ -129,6 +129,7 @@ impl Request {
             | Request::DescribeSessionsOnHost { .. }
             | Request::AgentSessions { .. }
             | Request::LiftIsolatedMark { .. }
+            | Request::IsolatedPaneRecords {}
             | Request::HostConnected { .. }
             | Request::EndHostSession { .. }
             | Request::Host {}
@@ -1865,6 +1866,12 @@ pub enum Request {
         /// [`PastSession::session`].
         session: String,
     },
+    /// The records that panes run or ran isolated, the newest first
+    /// (`docs/SPEC.md`, "Vermerk: lief isoliert"): single entries of the
+    /// store, readable with a locked vault. For the page of sessions; the
+    /// answer is `Response::IsolatedPaneRecords`. Refused for a client: no
+    /// tool of the control interface leads here.
+    IsolatedPaneRecords {},
     TypeResume {
         pane: PaneId,
         /// The name of the directory of the session below
@@ -1872,6 +1879,16 @@ pub enum Request {
         project: String,
         /// The id of the session ([`PastSession::session`]).
         session: String,
+        /// The line the asker was shown and said yes to
+        /// ([`PastSession::resume_line`]). The core builds its own line
+        /// from the session file as it is now and sends it only if it is
+        /// exactly this one; a difference is refused with fixed words and
+        /// `ErrorCode::Invalid`, and nothing is sent. Nobody hands the
+        /// core a line to run: this one is only compared. Required of a
+        /// client; left out by the window only where it showed none and
+        /// asked the user about that.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<Said>,
     },
     /// Whether the shared connection to the host of an SSH profile stands;
     /// the answer is `Response::HostConnection`. Only the socket of the
@@ -2628,6 +2645,15 @@ pub enum Response {
         /// out of the message when it is false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         marks_unknown: bool,
+        /// Why, for the window; never in an answer to a client.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        marks_why: Option<MarksUnknown>,
+    },
+    /// The answer to `Request::IsolatedPaneRecords`: at most 500, the
+    /// newest first. `more` says that older ones exist.
+    IsolatedPaneRecords {
+        records: Vec<IsolatedPaneRecord>,
+        more: bool,
     },
     /// What an import of the known hosts of the Go version did, counted by
     /// lines of its file. Host names are as the file has them (`host` or

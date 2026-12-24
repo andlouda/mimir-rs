@@ -91,3 +91,59 @@ pub struct PastSession {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ran_isolated: bool,
 }
+
+/// Why an answer cannot say which sessions ran isolated
+/// ([`crate::Response::AgentSessions`], `marks_unknown`). For the window
+/// alone, so that the page says what is the matter and how to get on; a
+/// client of the control interface is told only that the list is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarksUnknown {
+    /// There is no vault yet: nothing can be recognised without its key.
+    NoVault,
+    /// The vault is locked.
+    VaultLocked,
+    /// The vault has not been taken over to the form that notices a
+    /// missing entry: a deleted record would read as none.
+    NotTakenOver,
+    /// What ran isolated while the vault was locked has not been written
+    /// down yet, or could not be.
+    Owed,
+    /// The record of what ran isolated has no room left.
+    Full,
+    /// The record, or its key, cannot be read.
+    Damaged,
+}
+
+/// The record that a pane runs or ran isolated, as the user reads it on
+/// the page of sessions ([`crate::Request::IsolatedPaneRecords`]): which
+/// pane, where, from when to when. Nothing from the pane: no session, no
+/// directory, no title, no text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IsolatedPaneRecord {
+    /// The id of the entry: 32 characters of 0-9 and a-f.
+    pub id: String,
+    /// The number of the pane, which the core never gives twice.
+    pub pane: PaneId,
+    /// The name of the session Mimir held the pane in, if it held one:
+    /// a name of Mimir's own making.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_in: Option<String>,
+    /// The id of the profile of its host; left out for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Since when it ran isolated, in milliseconds since the Unix epoch,
+    /// by the clock of this machine.
+    pub since_ms: u64,
+    /// Until when; left out while it still does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<u64>,
+    /// When the user lifted a mark that rests on this record last; left
+    /// out where none was lifted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifted_ms: Option<u64>,
+    /// Whether the seal of the entry holds. An entry whose seal does not
+    /// hold is shown all the same: it documents, it grants nothing.
+    pub sealed: bool,
+}
