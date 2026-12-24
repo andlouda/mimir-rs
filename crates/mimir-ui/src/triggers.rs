@@ -254,11 +254,12 @@ impl Reason {
                  needs, a copy that was not whole); it is no function of the user."
             }
             Reason::IsolatedSessions => {
-                "The record of which sessions ran in an isolated pane does not hold yet \
-                 what a client's resume would rest on (review of w-resume-3: R3-H1, \
-                 R3-H2, R3-H3): a client that resumed one could read what was said in \
-                 isolation. Only the user resumes an earlier session, on the page of \
-                 sessions; the tool resume_agent_session is there and refuses every call."
+                "Which earlier sessions ran in an isolated pane cannot be decided soundly \
+                 yet (four reviews in a row found ways around it; the design is parked): a \
+                 client that was told of them or resumed one could learn or read what \
+                 happened in isolation. Only the user sees the earlier sessions and \
+                 resumes one, on the page of sessions; the tools list_agent_sessions and \
+                 resume_agent_session are there and refuse every call."
             }
         }
     }
@@ -329,9 +330,9 @@ impl Reason {
             }
             Reason::RootOnHost => "docs/BLOCKED.md, \"tmux fehlt: Entscheidungen beim Bau\", 1.",
             Reason::IsolatedSessions => {
-                "docs/SPEC.md, \"Ausnahmen von der Werkzeugregel\" (Eine frühere Sitzung \
-                 fortsetzen) and \"`resume_agent_session` ist zurückgehalten\"; \
-                 docs/BLOCKED.md, \"w-resume-4, Pforte\""
+                "docs/SPEC.md, \"Ausnahmen von der Werkzeugregel\" (Frühere Sitzungen) \
+                 and \"Werkzeuge für frühere Sitzungen\"; docs/BLOCKED.md, \
+                 \"w-resume-5, Pforte\""
             }
         }
     }
@@ -390,10 +391,16 @@ const CLIENT_ONLY: &[ClientOnly] = &[
                  what it may do itself.",
     },
     ClientOnly {
+        tool: "list_agent_sessions",
+        reason: "Held back: the gate refuses every call of it, so no trigger of the window \
+                 matches it. The earlier sessions are the user's own view, on the page of \
+                 sessions, until Mimir can decide soundly which of them ran isolated.",
+    },
+    ClientOnly {
         tool: "resume_agent_session",
         reason: "Held back: the gate refuses every call of it, so no trigger of the window \
-                 matches it. Resuming a session is the user's alone until the record of the \
-                 panes that ran isolated is reviewed again.",
+                 matches it. Resuming a session is the user's alone until Mimir can decide \
+                 soundly which sessions ran isolated.",
     },
     ClientOnly {
         tool: "list_pane_rights",
@@ -838,11 +845,9 @@ const ALL: &[Trigger] = &[
     // "Earlier sessions" in the band of the overview: the page Sessions.
     entry("event:OverviewPageEvent.SessionsRequested", SHOW_PAGE),
     // The page Sessions (docs/SPEC.md, "Seite Sitzungen: frühere Sitzungen
-    // fortsetzen"). Reading the list again and choosing a machine ask the
-    // core for the sessions of one machine, which is what
-    // list_agent_sessions does for a client, without what stands in a
-    // session file. "Resume" is the user's alone: resume_agent_session is
-    // held back and refuses every call (`Reason::IsolatedSessions`).
+    // fortsetzen"). Reading the list and resuming a session are the
+    // user's alone: both tools for earlier sessions are held back and
+    // refuse every call (`Reason::IsolatedSessions`).
     entry("sessions_page::Close", LEAVE_PAGE),
     entry("sessions_page::FocusNext", HAND),
     entry("sessions_page::FocusPrevious", HAND),
@@ -854,15 +859,9 @@ const ALL: &[Trigger] = &[
     entry("event:SessionsPageEvent.Closed", LEAVE_PAGE),
     // A session that runs leads to its pane.
     entry("event:SessionsPageEvent.PaneRequested", FOCUS),
-    // Only the user lifts the mark of a session that ran isolated: no
-    // client ends what keeps a session from clients.
-    entry(
-        "event:SessionsPageEvent.LiftRequested",
-        Parity::Exception(Reason::Isolation),
-    ),
     entry(
         "event:SessionsPageEvent.ListRequested",
-        tools(&["list_agent_sessions"]),
+        Parity::Exception(Reason::IsolatedSessions),
     ),
     entry(
         "event:SessionsPageEvent.ResumeRequested",
@@ -1357,9 +1356,6 @@ pub fn sessions_page_event(event: &SessionsPageEvent) -> &'static str {
             on_list!("event:SessionsPageEvent.ResumeRequested")
         }
         SessionsPageEvent::PaneRequested(_) => on_list!("event:SessionsPageEvent.PaneRequested"),
-        SessionsPageEvent::LiftRequested { .. } => {
-            on_list!("event:SessionsPageEvent.LiftRequested")
-        }
     }
 }
 

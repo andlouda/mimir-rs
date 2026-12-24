@@ -30,8 +30,8 @@ use super::{fixed, Refusal};
 /// is told. Fixed words, the same for both and for every call: nothing of
 /// the call, of a machine or of why Mimir cannot decide.
 pub(super) const HELD_BACK: &str = "Earlier sessions are not available to clients yet: \
-     the agents that run now are told by list_panes, read_agent, read_inbox and wait_for, \
-     and the user resumes an earlier session on Mimir's page of sessions.";
+     list_panes, read_agent, read_inbox and wait_for tell the agents that run now, \
+     and the user resumes a session on Mimir's page of sessions.";
 
 /// THE ONE GUARD. Refuses `list_agent_sessions` and `resume_agent_session`,
 /// always, with [`HELD_BACK`]; every other tool passes.
@@ -90,8 +90,8 @@ mod tests {
     }
 
     // Fails if the words of the one refusal name the vault, an isolation,
-    // a mark or a number: a client reads them, and none of that is a
-    // client's to know.
+    // a mark or a number, or grow beyond what a client is handed whole: a
+    // client reads them, and none of that is a client's to know.
     #[test]
     fn the_refusal_tells_a_client_nothing_of_why() {
         let words = HELD_BACK.to_lowercase();
@@ -99,5 +99,8 @@ mod tests {
             assert!(!words.contains(not_for_a_client), "{not_for_a_client}");
         }
         assert!(!words.chars().any(|character| character.is_ascii_digit()));
+        // Short enough to be read whole where an adapter cuts what Mimir
+        // says (`mimir mcp` hands on 200 characters).
+        assert!(HELD_BACK.chars().count() <= 200, "{}", HELD_BACK.len());
     }
 }

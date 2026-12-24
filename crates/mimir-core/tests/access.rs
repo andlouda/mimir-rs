@@ -18,7 +18,7 @@ use mimir_core::seal::{MemorySeals, Seals, SESSION_KIND};
 use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::control::{
-    AgentInfo, AgentSessionInfo, AgentStatus, Change, FolderInfo, Level, Levels, NamedKey, Page,
+    AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, NamedKey, Page,
     PaneInfo, PaneSide, ProfileInfo, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side,
     Tool, WaitUntil, WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_READ_LINES, MAX_WAIT_MS,
     PROTOCOL, TEXT_SIZES, THIS_MACHINE,
@@ -316,18 +316,6 @@ impl Executor for Window {
         Box::pin(async move { told })
     }
 
-    /// The earlier sessions the gate looks at before it lets one be
-    /// resumed. Not remembered among what the window was asked: it is a
-    /// look, like the one at the shell.
-    fn agent_sessions(&self, _profile: String) -> Reply<'_, Result<Carried, Refusal>> {
-        Box::pin(async { Ok(agent_sessions()) })
-    }
-
-    /// This window can show the user the line that resuming runs.
-    fn shows_resume_line(&self, _session: [String; 3]) -> Reply<'_, bool> {
-        Box::pin(async { true })
-    }
-
     fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
         self.remember(Asked::Panes);
         let panes = self.panes.lock().unwrap().clone();
@@ -378,12 +366,6 @@ impl Executor for Window {
                 folder: FOLDER.to_owned(),
             },
             Tool::ListForwards {} => Carried::Forwards(vec![dev_server()]),
-            Tool::ListAgentSessions { .. } => agent_sessions(),
-            Tool::ResumeAgentSession { .. } => Carried::Resumed {
-                pane: OPENED,
-                typed: true,
-                was_open: false,
-            },
             _ => Carried::Done,
         };
         self.remember(Asked::CarryOut(tool));
@@ -416,22 +398,6 @@ impl Executor for Window {
                 Waiting::For(waiting) => waiting.await.unwrap_or(false),
             }
         })
-    }
-}
-
-/// The one earlier session the window knows, shown by no pane.
-fn agent_sessions() -> Carried {
-    Carried::AgentSessions {
-        connected: true,
-        readable: true,
-        sessions: vec![AgentSessionInfo {
-            project: AGENT_PROJECT.to_owned(),
-            session: AGENT_SESSION.to_owned(),
-            modified_ms: 1_800_000_000_000,
-            pane: None,
-        }],
-        more: 0,
-        marks_unknown: false,
     }
 }
 
@@ -676,12 +642,14 @@ fn tools_on(pane: u64) -> Vec<Tool> {
 }
 
 /// Whether the gate holds this tool back: every call of it is refused,
-/// whatever is switched on (`docs/SPEC.md`, "`resume_agent_session` ist
-/// zurückgehalten"). `tests/agent_session_tools.rs` holds that no way lets
-/// it through, and tests what stands behind the guard with a gate opened
-/// for the test.
+/// whatever is switched on (`docs/SPEC.md`, "Werkzeuge für frühere
+/// Sitzungen"). `tests/agent_session_tools.rs` holds that no way lets
+/// either of the two through.
 fn held_back(tool: &Tool) -> bool {
-    matches!(tool, Tool::ResumeAgentSession { .. })
+    matches!(
+        tool,
+        Tool::ListAgentSessions { .. } | Tool::ResumeAgentSession { .. }
+    )
 }
 
 /// A call of every tool: those that name no pane, and the others on this

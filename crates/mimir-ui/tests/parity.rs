@@ -909,12 +909,11 @@ fn the_record_of_a_pane_from_its_menu_and_its_key_is_what_read_record_reads() {
         .any(|shortcut| shortcut.keys == "ctrl-shift-h" && shortcut.label == "keys.show_record"));
 }
 
-// Fails if the entry for "resume" on the page Sessions in `ALL` of
-// `src/triggers.rs` names a tool again instead of the exception
-// `Reason::IsolatedSessions` (the tool is held back), if
-// `resume_agent_session` leaves `CLIENT_ONLY`, if `list_agent_sessions` is
-// named by no entry, or if the key of the page is not the one of the list
-// of shortcuts.
+// Fails if the entry for "resume" or the one for reading the list on the
+// page Sessions in `ALL` of `src/triggers.rs` names a tool again instead of
+// the exception `Reason::IsolatedSessions` (both tools are held back), if
+// either tool leaves `CLIENT_ONLY`, or if the key of the page is not the
+// one of the list of shortcuts.
 #[test]
 fn the_page_of_earlier_sessions_has_its_tools() {
     // docs/SPEC.md, "Seite Sitzungen: frühere Sitzungen fortsetzen" and
@@ -931,8 +930,12 @@ fn the_page_of_earlier_sessions_has_its_tools() {
         parity(resume),
         Parity::Exception(Reason::IsolatedSessions)
     ));
+    // So is the list: the user's own view, told to no client.
     let list = triggers::sessions_page_event(&SessionsPageEvent::ListRequested(None));
-    assert_eq!(names(list), ["list_agent_sessions"]);
+    assert!(matches!(
+        parity(list),
+        Parity::Exception(Reason::IsolatedSessions)
+    ));
     // Leaving the page stays with the user, as for every page.
     assert!(matches!(
         parity(triggers::sessions_page_event(&SessionsPageEvent::Closed)),
@@ -951,23 +954,20 @@ fn the_page_of_earlier_sessions_has_its_tools() {
     assert!(shortcuts::all().iter().any(
         |shortcut| shortcut.keys == "ctrl-shift-g" && shortcut.label == "keys.open_sessions"
     ));
-    // Both tools exist. The list stands for what the user does on the
-    // page; the other matches no trigger, because it refuses every call,
-    // and says so.
+    // Both tools exist, and neither matches a trigger, because it refuses
+    // every call; each says so.
+    let alone = |name: &str| triggers::client_only().iter().find(|only| only.tool == name);
     for name in ["list_agent_sessions", "resume_agent_session"] {
         assert!(Tool::NAMES.contains(&name), "{name}");
+        let held_back = alone(name).expect("listed for clients alone");
+        assert!(held_back.reason.contains("refuses every call"), "{name}");
     }
-    let alone = |name: &str| triggers::client_only().iter().find(|only| only.tool == name);
-    assert!(alone("list_agent_sessions").is_none());
-    let held_back = alone("resume_agent_session").expect("listed for clients alone");
-    assert!(held_back.reason.contains("refuses every call"));
 }
 
 // Fails if the entries for the page of sessions in general in `ALL` of
 // `src/triggers.rs` go or change: the entry in the foot opens the page as
-// `show_page` does, a session that runs leads to its pane as `focus_pane`
-// does, and lifting the mark of a session that ran isolated is the user's
-// alone (`Reason::Isolation`), with no tool beside it.
+// `show_page` does, and a session that runs leads to its pane as
+// `focus_pane` does.
 #[test]
 fn the_sessions_in_the_foot_and_the_mark_have_their_entries() {
     let parity = |id: &str| &triggers::by_id(id).expect("on the list").parity;
@@ -979,13 +979,4 @@ fn the_sessions_in_the_foot_and_the_mark_have_their_entries() {
     assert_eq!(names(foot), ["show_page"]);
     let pane = triggers::sessions_page_event(&SessionsPageEvent::PaneRequested(PaneId(3)));
     assert_eq!(names(pane), ["focus_pane"]);
-    let lift = triggers::sessions_page_event(&SessionsPageEvent::LiftRequested {
-        profile: None,
-        project: "-home-u-proj".to_owned(),
-        session: "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e".to_owned(),
-    });
-    assert!(matches!(
-        parity(lift),
-        Parity::Exception(Reason::Isolation)
-    ));
 }
