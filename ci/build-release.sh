@@ -6,7 +6,9 @@
 #
 # cargo gets an environment that is made up here (ci/clean-env.sh): no
 # RUSTFLAGS, no wrapper around the compiler and no other target directory
-# comes from the caller.
+# comes from the caller. The flags of the compiler are the ones written
+# here and no others: they keep the paths of this machine out of the
+# programs, and a program that holds one anyway gets no stamp.
 #
 # Usage: ci/build-release.sh [jobs]
 #
@@ -53,6 +55,28 @@ rm -f -- "$stamp" "$release/mimir" "$release/mimir-hook"
 
 messages="$(mktemp -- "$ROOT/target/build-messages.XXXXXXXX")"
 trap 'rm -f -- "${messages:?}"' EXIT
+
+# Where the builder keeps things must not be in the programs: without this,
+# every panic message of a crate names /home/<user>/.cargo/registry/..., so
+# a program that is handed on tells who built it and where, and two
+# machines cannot build the same bytes (finding S2). rustc writes a neutral
+# beginning instead. Of several prefixes that fit, rustc takes the one
+# named last: the home comes first, what lies in it after it.
+builder_places=("$HOME" "$ROOT" "${RUSTUP_HOME:-$HOME/.rustup}" "$CARGO_PLACE")
+neutral_places=(/home/builder /src/mimir /rustup /cargo)
+flags=''
+separator=$'\x1f'
+for index in "${!builder_places[@]}"; do
+  place="${builder_places[index]%/}"
+  case "$place" in
+    /?*) ;;
+    # Not a path that could be told from any other: nothing to map.
+    *) continue ;;
+  esac
+  # The flags are divided by the unit separator, so a path may hold blanks.
+  flags+="${flags:+$separator}--remap-path-prefix=$place=${neutral_places[index]}"
+done
+
 made_up=(
   PATH="$SYSTEM_PATH:$CARGO_PLACE/bin"
   HOME="$HOME"
@@ -60,6 +84,10 @@ made_up=(
   # Empty and not absent: this also overrules a wrapper in a settings file.
   RUSTC_WRAPPER=
   RUSTC_WORKSPACE_WRAPPER=
+  # Set here, so that these are the only flags: cargo takes them from this
+  # variable before it looks at RUSTFLAGS or at `build.rustflags` and
+  # `target.*.rustflags` of any settings file.
+  CARGO_ENCODED_RUSTFLAGS="$flags"
 )
 for name in CARGO_HOME RUSTUP_HOME TMPDIR TERM; do
   if [ -n "${!name:-}" ]; then made_up+=("$name=${!name}"); fi
@@ -80,6 +108,39 @@ require_built() { # <program>
 }
 require_built mimir
 require_built mimir-hook
+
+# What the mapping above is for, looked at in what was built: a program
+# that still holds one of the builder's places gets no stamp, so it is not
+# installed and not handed on. A path that a crate takes from the
+# environment of its build (`env!("CARGO_MANIFEST_DIR")`) is not mapped by
+# rustc; this is where it shows. The user name is not searched for by
+# itself: a short one is in any program by chance. It is found as part of
+# the home.
+refuse_builder_places() { # <program>
+  local place found
+  for place in "${builder_places[@]}"; do
+    place="${place%/}"
+    case "$place" in
+      /?*) ;;
+      *) continue ;;
+    esac
+    found=0
+    LC_ALL=C grep -qaF -e "$place" -- "$release/$1" || found=$?
+    case "$found" in
+      1) ;;
+      0)
+        echo "ci/build-release.sh: $1 holds the path '$place' of this machine; it is not stamped. Look for it with: strings -a '$release/$1' | grep -F -e '$place'" >&2
+        exit 1
+        ;;
+      *)
+        echo "ci/build-release.sh: $1 could not be searched for the paths of this machine; it is not stamped" >&2
+        exit 1
+        ;;
+    esac
+  done
+}
+refuse_builder_places mimir
+refuse_builder_places mimir-hook
 
 # What was built has to be what was looked at: nothing changed meanwhile.
 refuse_dirty "after the build"

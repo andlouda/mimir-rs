@@ -105,5 +105,38 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# The programs that are installed (ci/build-release.sh). Every setting is
+# written out, also where it is cargo's default: what ships must not change
+# because a default did, or because a settings file of cargo says otherwise
+# for a setting nobody named here (finding S2 of the supply-chain audit).
+[profile.release]
+opt-level = 3
+# As in the tests, which are debug builds: arithmetic that would panic in a
+# test panics in the installed program too, instead of wrapping silently.
+# A wrapped length or count in a security decision is worse than a pane
+# that ends.
+overflow-checks = true
+# Stated because code depends on it: `catch_unwind` and joined threads keep
+# one failing part from taking the program down (mimir-core `core.rs`,
+# mimir-ui `access.rs`, mimir-hook `check.rs`, `main.rs`, `record.rs`), and
+# the checking hook turns a panic into "ask the user". With "abort" all of
+# that would be dead code.
+panic = "unwind"
+# No debug information and no symbol table in what ships. A panic still
+# names file and line: those are strings of the program, with the paths
+# ci/build-release.sh maps to neutral ones.
+debug = false
+strip = "symbols"
+debug-assertions = false
+# Cargo's defaults, written out. Link-time optimisation over the whole
+# program ("fat" or "thin" with one unit) was not measured and is not
+# switched on blind: GPUI and its 700 crates link for minutes on the
+# development machine (4 cores, docs/PROBE-RESULTS.md) as it is, and one
+# unit would take the build from four cores to one. A measured change is a
+# change of its own.
+lto = false
+codegen-units = 16
+incremental = false
+
 [workspace.lints.rust]
 unsafe_code = "forbid"

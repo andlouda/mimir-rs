@@ -402,9 +402,29 @@ command_rollback() {
   refresh_caches
 }
 
+# Says so when an installed program holds the path of this home in its
+# bytes: then it was built without the mapping of ci/build-release.sh
+# (finding S2), and whoever gets a copy of it reads where it was built and
+# by whom. The installation is not wrong by that, so this is a note and
+# changes nothing about how the comparison ends.
+note_builder_places() {
+  local file found
+  for file in "$BIN/mimir" "$BIN/mimir-hook"; do
+    if [ -L "$file" ] || [ ! -f "$file" ]; then continue; fi
+    found=0
+    grep -qaF -e "$HOME_DIR/" -- "$file" || found=$?
+    if [ "$found" = 0 ]; then
+      warn "$file enthält den Pfad deines Home-Verzeichnisses ($HOME_DIR). Für dich ist das ohne Folgen; gib diese Datei aber nicht weiter. Ein neuer Lauf von ci/build-release.sh baut sie ohne den Pfad."
+    fi
+  done
+}
+
 command_verify() {
+  local status=0
   find_program
-  install_files "$PROGRAM" verify || exit $?
+  install_files "$PROGRAM" verify || status=$?
+  note_builder_places
+  if [ "$status" -ne 0 ]; then exit "$status"; fi
 }
 
 command_uninstall() {
