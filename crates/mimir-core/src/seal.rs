@@ -1882,11 +1882,13 @@ fn apply(opened: &mut Opened, item: &Pending) {
             };
             // Only what the store still holds as it was written: a file
             // changed meanwhile is not sealed, and loses the seal it had.
+            // Except where the seal takes by itself: there the user's word
+            // is sealed as it was given, whatever became of its file.
             let same = matches!(
                 store.get::<Value>(kind, id),
                 Ok(Some(entry)) if entry.value.as_ref().map(|value| sealed_content(kind, value)).as_ref() == Some(content)
             );
-            if !same {
+            if !same && !takes_by_its_seal(kind, content) {
                 opened.index.seals.remove(&place);
                 return;
             }
@@ -1902,6 +1904,21 @@ fn apply(opened: &mut Opened, item: &Pending) {
             };
             opened.index.seals.insert(place, record);
         }
+    }
+}
+
+/// Whether a seal over this content holds something back with its entry gone
+/// or changed: a level of a pane, a choice of sets, a pattern, what a bar
+/// list names, a session kept isolated. What the user wrote of these while
+/// the vault was locked gets its seal at the opening also if the file says
+/// something else by then: dropping the seal of before for it left nothing
+/// at all in place of what the user had just lowered (finding E4 of the
+/// third review of 24 December 2026).
+fn takes_by_its_seal(kind: &str, content: &Value) -> bool {
+    match kind {
+        SESSION_KIND => content.get("isolated") == Some(&Value::Bool(true)),
+        crate::sets::PANE_SETS_KIND => true,
+        _ => STRICT_KINDS.contains(&kind),
     }
 }
 

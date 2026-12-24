@@ -187,3 +187,42 @@ fn a_level_only_its_seal_keeps_is_never_raised_at_the_click() {
     assert!(kept_level(&setup, &id).is_some_and(|kept| kept["highest"] == 1));
 }
 
+/// Finding E4: what the user lowered while the vault was locked got its seal
+/// at the next opening only if the file still said so. Otherwise the seal of
+/// before went, and with the file deleted there was no cap at all.
+///
+/// Fails if `apply` in `seal.rs` drops the seal of a kind that only takes
+/// because its file changed.
+#[test]
+fn what_was_lowered_while_locked_holds_whatever_became_of_its_file() {
+    for changed in ["deleted", "put back"] {
+        let setup = Setup::new(Vault::Locked);
+        let gate = setup.start();
+        let given = give_everything(&gate);
+        let level = setup.live(PANE_LEVEL_KIND)[0].clone();
+        let old = setup.on_disk(PANE_LEVEL_KIND, &level).unwrap();
+        let sets = setup.live(PANE_SETS_KIND)[0].clone();
+        setup.place.lock();
+        assert!(gate.set_pane_level(1, Level::Read));
+        let off = UserChange::PaneSet {
+            pane: 1,
+            set: given.set.clone(),
+            on: false,
+        };
+        let _ = gate.finish(gate.begin(off));
+        if changed == "deleted" {
+            setup.store.delete(PANE_LEVEL_KIND, &level).unwrap();
+            setup.store.delete(PANE_SETS_KIND, &sets).unwrap();
+        } else {
+            setup.plant(PANE_LEVEL_KIND, &level, &old);
+        }
+
+        setup.place.unlock();
+        assert_eq!(gate.pane_level(1), Level::Read, "{changed}");
+        assert!(!set_is_on(&gate, 1, &given.set), "{changed}");
+        assert!(kept_level(&setup, &level).is_some_and(|kept| kept["highest"] == 1));
+        // And a rule is as before: nothing holds it but its entry.
+        assert_eq!(gate.rules().len(), 1);
+        assert_eq!(setup.live(RULE_KIND).len(), 1);
+    }
+}
