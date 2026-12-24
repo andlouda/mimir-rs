@@ -206,8 +206,8 @@ pub const PLAIN_SEALED_WORD: &str = "record_plain_sealed";
 pub const PLAIN_REMOVED_WORD: &str = "record_plain_removed";
 /// The words in the audit log for what the check of the public key found
 /// at an opening of the vault: another key than the vault's beside the
-/// record, or a key beside it that the vault has no private half for (one
-/// of `crate::audit::VAULT_ACTIONS`).
+/// record, or a key beside it that the vault has no private half for, in
+/// which case none is made (one of `crate::audit::VAULT_ACTIONS`).
 pub const KEY_SWAPPED_WORD: &str = "vault_record_key_swapped";
 pub const KEY_ORPHANED_WORD: &str = "vault_record_key_orphaned";
 
@@ -896,9 +896,14 @@ pub enum KeyCheck {
     /// earlier version of Mimir do not open, and whoever put it there may
     /// read them. It was set right.
     Swapped,
-    /// A public key was there, and the vault has no key for the record (a
-    /// vault set up anew): one was made. What was sealed before does not
-    /// open any more.
+    /// A public key is there (beside the record, or vouched for earlier in
+    /// this run), and the vault has no key for the record. Nothing is made:
+    /// a new key would orphan everything sealed so far, and "the vault has
+    /// none" is also what a vault says whose head was put aside or that is
+    /// not the vault of this record (finding V-H1 of the audit of the vault,
+    /// 25 December 2026). Lines wait in memory and nothing is read until
+    /// the vault of the record is back, or the user ends the vault in the
+    /// window ([`RecordStore::vault_ended`]).
     Orphaned,
 }
 
@@ -1462,10 +1467,18 @@ impl RecordStore {
 
     /// The private key of the record from the vault, with the public key
     /// beside the record checked against it, and what waited in memory
-    /// sealed. A vault without a key for the record gets one.
+    /// sealed. A vault without a key for the record gets one, unless a
+    /// public key says that there was one ([`KeyCheck::Orphaned`]).
     fn key(&self, turn: &mut Turn) -> Result<PrivateKey, RecordError> {
         let vault = self.sealed_vault().ok_or(RecordError::NoVault)?;
-        let (private, check) = self.key_of(turn, vault)?;
+        let Some((private, check)) = self.key_of(turn, vault)? else {
+            // Told to the log once, and said for the run.
+            if turn.check != Some(KeyCheck::Orphaned) {
+                turn.finding = Some(KeyCheck::Orphaned);
+            }
+            turn.check = Some(KeyCheck::Orphaned);
+            return Err(RecordError::Vault(SecretError::Damaged));
+        };
         let public = private.public();
         if turn.public != Some(public) {
             // The files begun under another key say whose they are only
@@ -1556,11 +1569,13 @@ impl RecordStore {
         Some(marks)
     }
 
+    /// `Ok(None)` where the vault has no key and something says that it
+    /// had one: nothing is made then, and nothing written.
     fn key_of(
         &self,
         turn: &Turn,
         vault: &dyn RecordVault,
-    ) -> Result<(PrivateKey, KeyCheck), RecordError> {
+    ) -> Result<Option<(PrivateKey, KeyCheck)>, RecordError> {
         let on_disk = read_public(&self.directory);
         let path = self.directory.join(PUBLIC_FILE);
         match vault.record_key().map_err(vault_error)? {
@@ -1582,11 +1597,16 @@ impl RecordStore {
                 } else {
                     KeyCheck::Swapped
                 };
-                Ok((private, check))
+                Ok(Some((private, check)))
             }
             // A vault that is gone (seen in the run, its head away now)
             // never gets a new key: that would orphan the record for good.
             None if !vault.is_set_up() => Err(RecordError::NoVault),
+            // "An own secret is absent" never means "make it anew" while a
+            // witness says it existed: the public key beside the record
+            // (whatever stands in its place), or the key the vault vouched
+            // for earlier in this run.
+            None if !matches!(on_disk, OnDisk::Missing) || turn.public.is_some() => Ok(None),
             None => {
                 let private = PrivateKey::generate().map_err(RecordError::Seal)?;
                 vault
@@ -1594,12 +1614,7 @@ impl RecordStore {
                     .map_err(vault_error)?;
                 let public = private.public();
                 write_whole(&path, format!("{}\n", public.to_text()).as_bytes())?;
-                let check = if matches!(on_disk, OnDisk::Missing) && turn.public.is_none() {
-                    KeyCheck::Made
-                } else {
-                    KeyCheck::Orphaned
-                };
-                Ok((private, check))
+                Ok(Some((private, KeyCheck::Made)))
             }
         }
     }

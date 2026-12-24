@@ -706,6 +706,55 @@ fn a_vault_hidden_before_a_start_keeps_the_record_from_going_plain() {
     assert!(!next.is_sealed());
 }
 
+/// Finding V-H1 of the audit of the vault (25 December 2026), second line:
+/// a vault that says "I have no key for the record" is given none while a
+/// public key says that there was one, beside the record or vouched for
+/// earlier in the run. That is also what a vault says whose head was put
+/// aside for a moment, and what a vault says that is not the one of this
+/// record; a key made then orphans everything sealed so far.
+///
+/// Fails if `RecordStore::key_of` makes a key in its `None` arm whatever
+/// stands beside the record (as it did, calling it `Orphaned` afterwards).
+#[test]
+fn a_vault_without_the_key_of_a_record_that_has_one_is_given_no_new_key() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    let public_file = root(place.path()).join(PUBLIC_FILE);
+    let before = std::fs::read(&public_file).unwrap();
+
+    // In the same run: the vault vouched for a key, and has none now.
+    *keys.key.lock().unwrap() = None;
+    assert!(matches!(
+        store.unlocked(),
+        Err(RecordError::Vault(SecretError::Damaged))
+    ));
+    assert!(keys.key.lock().unwrap().is_none(), "no key was made");
+    assert_eq!(std::fs::read(&public_file).unwrap(), before);
+    assert_eq!(store.seal_state().check, Some(KeyCheck::Orphaned));
+    // Told for the log once, however often it is found.
+    assert_eq!(store.take_key_finding(), Some(KeyCheck::Orphaned));
+    assert!(store.unlocked().is_err());
+    assert_eq!(store.take_key_finding(), None);
+    drop(store);
+
+    // The next run knows only the file beside the record: the same.
+    let next = store_with(place.path(), &keys);
+    assert!(matches!(
+        next.unlocked(),
+        Err(RecordError::Vault(SecretError::Damaged))
+    ));
+    assert!(keys.key.lock().unwrap().is_none(), "no key was made");
+    assert_eq!(std::fs::read(&public_file).unwrap(), before);
+    assert_eq!(next.take_key_finding(), Some(KeyCheck::Orphaned));
+
+    // Something else in the place of the public key is a witness as well.
+    std::fs::write(&public_file, b"not a key\n").unwrap();
+    let other = store_with(place.path(), &keys);
+    assert!(other.unlocked().is_err());
+    assert!(keys.key.lock().unwrap().is_none(), "no key was made");
+    assert_eq!(std::fs::read(&public_file).unwrap(), b"not a key\n");
+}
+
 /// A vault gone in the run (seen, and its head away now) that still
 /// answers from memory is never given a new key of the record: that would
 /// orphan everything sealed before. Not a fault of the old code (it took

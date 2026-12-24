@@ -1677,9 +1677,10 @@ pub enum RecordKeyCheck {
     /// Another public key lay there: what was sealed to it does not open,
     /// and whoever put it there may read it. It was set right.
     Swapped,
-    /// A public key lay there and the vault has no key for the record (a
-    /// vault set up anew): a new one was made, the older record does not
-    /// open.
+    /// A public key lies there and the vault has no key for the record:
+    /// none is made (it would orphan what was sealed so far). Lines wait
+    /// and nothing is read until the vault of the record is back or the
+    /// user ends the vault (audit of the vault, 25 December 2026, V-H1).
     Orphaned,
 }
 
