@@ -63,7 +63,9 @@ fn the_address_of_the_session_bus_names_nothing() {
 #[test]
 fn asking_for_the_session_bus_connects_to_nothing() {
     let clock = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
+        // As the thread of the keyring makes it (`keyring_system.rs`): zbus
+        // may run on this runtime and then needs its sockets.
+        .enable_all()
         .build()
         .unwrap();
     let began = Instant::now();

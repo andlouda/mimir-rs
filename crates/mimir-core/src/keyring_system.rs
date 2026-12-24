@@ -250,8 +250,13 @@ impl SystemKeyring {
                 // Given back when the work is over, however it ends, and
                 // before the caller hears of it.
                 let turn = turn;
+                // With the sockets as well as the time: zbus runs on the
+                // tokio runtime it is called in wherever another crate of
+                // the program switches its feature `tokio` on, and a
+                // runtime without them panics at the first connection
+                // (finding KR-H1).
                 let clock = tokio::runtime::Builder::new_current_thread()
-                    .enable_time()
+                    .enable_all()
                     .build();
                 let answer = match clock {
                     Ok(clock) => clock.block_on(async {
@@ -267,9 +272,23 @@ impl SystemKeyring {
                 let _ = word.send(answer);
             })
             .map_err(|_| KeyringError::Missing)?;
-        heard
-            .recv_timeout(whole.saturating_add(BACKSTOP))
-            .unwrap_or(Err(KeyringError::Slow))
+        word_of(&heard, whole.saturating_add(BACKSTOP))
+    }
+}
+
+/// The word of the thread of a call, waited for no longer than `patience`.
+///
+/// A thread that ended without a word (it panicked) is a refusal, at once:
+/// it was not slow, and "did not answer in time" would send whoever looks
+/// for the mistake the wrong way (finding KR-H1).
+fn word_of(
+    heard: &mpsc::Receiver<Result<Answer, KeyringError>>,
+    patience: Duration,
+) -> Result<Answer, KeyringError> {
+    match heard.recv_timeout(patience) {
+        Ok(answer) => answer,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(KeyringError::Slow),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(KeyringError::Refused),
     }
 }
 
@@ -437,3 +456,6 @@ impl KeyringBackend for SystemKeyring {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
