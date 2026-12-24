@@ -109,3 +109,37 @@ fn a_click_changes_the_one_switch_that_was_pressed_and_no_other() {
     assert!(!said.contains(&"developer_mode_on"), "{said:?}");
 }
 
+/// Finding E2: "off after every start" was no taking. With the vault open a
+/// later taking dropped it although the log said it was on; with the vault
+/// locked it was answered with "done" and nothing was written.
+///
+/// Fails if `UserChange::takes` does not count it as one, or if
+/// `Gate::lower_developer` does not write it.
+#[test]
+fn off_after_every_start_is_done_at_the_click() {
+    let careful = DeveloperMode {
+        off_at_start: true,
+        ..DEVELOPER_ON
+    };
+    for vault in [Vault::Open, Vault::Absent, Vault::Locked] {
+        let mut setup = Setup::new(vault);
+        let gate = setup.start();
+        let given = give_everything(&gate);
+        setup.lock_if_locked();
+
+        let begun = gate.begin(UserChange::Developer(careful));
+        // Another taking before the first one is finished.
+        let rule = gate.begin(UserChange::RuleRemoved(given.rule.clone()));
+        assert!(gate.finish(begun), "{vault:?}");
+        let _ = gate.finish(rule);
+        let id = setup.live(DEVELOPER_KIND)[0].clone();
+        let kept = setup.on_disk(DEVELOPER_KIND, &id).unwrap();
+        assert_eq!(kept["off_at_start"], true, "{vault:?}: on the disk");
+        drop(gate);
+
+        let again = setup.restart();
+        setup.open_again();
+        assert!(!again.developer().on, "{vault:?}: off after the start");
+    }
+}
+

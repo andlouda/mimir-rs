@@ -277,8 +277,10 @@ impl Gate {
         }
     }
 
-    /// The click that switches the developer mode or its switch SSH off:
-    /// the stored entry says no more than `mode` afterwards.
+    /// The click that switches the developer mode or its switch SSH off, or
+    /// has the mode go off after every start (a taking like the others: it
+    /// is what the next start reads; finding E2 of the third review of 24
+    /// December 2026): the stored entry says no more than `mode` afterwards.
     ///
     /// What it is made from: the switches of the entry if it counts under
     /// the seals right now, and they are the user's word then; else

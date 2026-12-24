@@ -1930,7 +1930,7 @@ impl UserChange {
         match self {
             UserChange::Isolated { isolated, .. } => *isolated,
             UserChange::SimpleCommands { on, .. } | UserChange::PaneSet { on, .. } => !on,
-            UserChange::Developer(mode) => !mode.on || !mode.ssh,
+            UserChange::Developer(mode) => !mode.on || !mode.ssh || mode.off_at_start,
             // What `begin` makes of it is asked, never this.
             UserChange::DeveloperSwitch(switch, on) => {
                 (*switch == DeveloperSwitch::OffAtStart) == *on
