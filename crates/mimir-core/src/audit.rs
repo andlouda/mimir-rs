@@ -265,7 +265,7 @@ pub const RECORD_ACTIONS: [&str; 6] = [
 /// `docs/SPEC.md`, "Tresor ohne Schutz des Speichers"). They belong to the
 /// role [`USER`] alone and name nothing: no path, no secret, no name of
 /// one, nothing that was typed.
-pub const VAULT_ACTIONS: [&str; 15] = [
+pub const VAULT_ACTIONS: [&str; 16] = [
     "vault_exported",
     "vault_imported",
     "vault_master_wrong",
@@ -273,6 +273,7 @@ pub const VAULT_ACTIONS: [&str; 15] = [
     "vault_locked_suspend",
     "vault_locked_screen",
     "vault_locked_key_replaced",
+    "vault_locked_core_ended",
     "vault_auto_lock_changed",
     "vault_record_key_swapped",
     "vault_record_key_orphaned",
@@ -636,12 +637,7 @@ impl AuditLog {
     /// Writes the entry of the user's yes to a way ([`WAY_CONFIRMED`]) and
     /// brings it to the disk. Fails, and writes nothing, if a part does not
     /// have its form.
-    pub fn record_way(
-        &self,
-        time: u64,
-        profile: &str,
-        way: &WayDetails,
-    ) -> Result<(), AuditError> {
+    pub fn record_way(&self, time: u64, profile: &str, way: &WayDetails) -> Result<(), AuditError> {
         let line = encode_way(time, profile, way).ok_or(AuditError)?;
         let mut state = self.state();
         self.append(&mut state, line.as_bytes())

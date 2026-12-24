@@ -16,6 +16,17 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
 
+## Siebte Prüfung, Kern (R1, R3c, R6 bis R10, R23 bis R26, R28): Entscheidungen beim Bau (24. Dezember 2026)
+
+Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
+
+**R1, der Kern fällt aus**
+
+- **Gesperrt für den Rest des Laufs, nicht nur einmal.** Ein Öffnen, das beim Ausfall gerade den Schlüssel ableitet, hätte den Tresor sonst danach wieder geöffnet, und niemand hätte ihn mehr gesperrt. Nach einem Ausfall hilft nur ein Neustart; das sagt das Fenster schon.
+- **Beim ordentlichen Ende zuletzt gesperrt**, nicht zuerst: Was das Ende noch schreibt, soll versiegelt sein. Ohne Meldung und ohne Eintrag im Log.
+- **Gleiche Klasse, mitbehoben:** Endete der Beobachter von logind, galt eine Bildschirmsperre weiter als gehört, und "nur bei Bildschirmsperre und Ruhezustand" hielt den Tresor offen. Ein Kern, der ohne Meldung endet, ließ das Fenster ohne ein Wort zurück.
+- **Geänderter Test:** `vault_holders.rs` erlaubt jetzt zwei Stellen, die `forget_what_the_vault_gave` rufen (Sperre und Ausfall), und verlangt beide.
+
 ## Sechste Prüfung (Q1 bis Q15): Entscheidungen beim Bau (ab 23. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.

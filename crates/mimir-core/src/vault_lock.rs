@@ -593,22 +593,65 @@ impl HeldCopy for LockTeller {
         let known = self.reasons().get(&std::thread::current().id()).copied();
         // Nobody said why: the vault locked itself.
         let why = known.unwrap_or(VaultLockReason::KeyReplaced);
-        let events = self.events.clone();
-        self.runtime.spawn(async move {
-            let _ = events.send(Event::VaultLocked { why }).await;
-        });
+        // Told at once where there is room, so that the word comes before
+        // whatever is told after the lock (`Event::CoreFailed`).
+        let told = self.events.try_send(Event::VaultLocked { why });
+        if let Err(mpsc::error::TrySendError::Full(event)) = told {
+            let events = self.events.clone();
+            self.runtime.spawn(async move {
+                let _ = events.send(event).await;
+            });
+        }
         let tool = match why {
             VaultLockReason::Asked => return,
             VaultLockReason::Idle => "vault_locked_idle",
             VaultLockReason::Suspend => "vault_locked_suspend",
             VaultLockReason::ScreenLock => "vault_locked_screen",
             VaultLockReason::KeyReplaced => "vault_locked_key_replaced",
+            VaultLockReason::CoreEnded => "vault_locked_core_ended",
         };
         if let Some(log) = self.log.clone() {
             self.runtime.spawn_blocking(move || {
                 let _ = log.record(&vault_entry(tool));
             });
         }
+    }
+}
+
+/// The vault stays open only as long as the task of the core is there,
+/// which is what locks it by time, at a suspend and at a screen lock
+/// (finding R1 of the seventh review: a core that failed left the vault open
+/// for the rest of the run). Whoever runs that task holds this; however the
+/// task ends (stopped, failed, a panic on the way out), the vault is locked
+/// for good with it.
+pub(crate) struct OpenWithTheCore {
+    vault: Option<Arc<Vault>>,
+    teller: Option<Arc<LockTeller>>,
+}
+
+impl OpenWithTheCore {
+    pub(crate) fn new(vault: Option<Arc<Vault>>, teller: Option<Arc<LockTeller>>) -> Self {
+        Self { vault, teller }
+    }
+
+    /// Locks the vault for the rest of the run, now, and tells of it with
+    /// this reason.
+    pub(crate) fn end(&self, why: VaultLockReason) {
+        let Some(vault) = &self.vault else {
+            return;
+        };
+        match &self.teller {
+            Some(teller) => {
+                teller.because(why, || vault.lock_for_good());
+            }
+            None => vault.lock_for_good(),
+        }
+    }
+}
+
+impl Drop for OpenWithTheCore {
+    fn drop(&mut self) {
+        self.end(VaultLockReason::CoreEnded);
     }
 }
 
@@ -1080,6 +1123,7 @@ mod tests {
             "vault_locked_suspend",
             "vault_locked_screen",
             "vault_locked_key_replaced",
+            "vault_locked_core_ended",
             "vault_auto_lock_changed",
             crate::record::KEY_SWAPPED_WORD,
             crate::record::KEY_ORPHANED_WORD,

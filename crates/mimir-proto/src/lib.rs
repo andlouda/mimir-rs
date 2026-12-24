@@ -594,6 +594,9 @@ pub enum VaultLockReason {
     /// any more. Another Mimir on the same vault gave it a new key, or a
     /// new key could be neither proved nor undone.
     KeyReplaced,
+    /// The core failed or ended: nothing would lock the vault any more, so
+    /// it is locked for the rest of the run.
+    CoreEnded,
 }
 
 /// How the vault locks itself and how the master password may be tried,

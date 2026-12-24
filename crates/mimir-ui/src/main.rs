@@ -989,7 +989,10 @@ fn control_handler(
 fn change_sets(gate: &Gate, event: &AiPageEvent) -> Option<String> {
     use mimir_core::sets;
     let failed = match event {
-        AiPageEvent::SetAdded(name) => gate.add_set(name).is_none().then(|| t!("notice.set_failed")),
+        AiPageEvent::SetAdded(name) => gate
+            .add_set(name)
+            .is_none()
+            .then(|| t!("notice.set_failed")),
         AiPageEvent::SetConfirmed(id, shown) => {
             (!gate.confirm_set(id, shown)).then(|| t!("notice.set_failed"))
         }
@@ -1849,13 +1852,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             match event {
                 Event::CoreFailed {} => {
                     core_failed = true;
-                    // Nothing answers an AI client any more.
                     if let Some(access) = &access {
-                        access.gate.set_settings(AccessSettings {
-                            enabled: false,
-                            ..access.gate.settings()
-                        });
-                        access.disconnect_all();
+                        end_access(access);
                     }
                     let _ = refresh.try_send(());
                 }
@@ -1875,7 +1873,31 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             })
         });
         if delivered.is_err() {
-            break;
+            return;
         }
     }
+    // The core ended while the window is there, and that word did not come
+    // (a window that was busy for longer than the core waits with it): the
+    // same holds.
+    if !core_failed {
+        if let Some(access) = &access {
+            end_access(access);
+        }
+        let _ = refresh.try_send(());
+        cx.update(|cx| {
+            let _ = window.update(cx, |workspace, window, cx| {
+                workspace.handle_event(Event::CoreFailed {}, window, cx);
+            });
+        });
+    }
+}
+
+/// The core has failed: nothing answers an AI client any more. Access goes
+/// off, and whoever is connected is disconnected.
+fn end_access(access: &Access) {
+    access.gate.set_settings(AccessSettings {
+        enabled: false,
+        ..access.gate.settings()
+    });
+    access.disconnect_all();
 }

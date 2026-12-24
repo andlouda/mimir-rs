@@ -533,6 +533,7 @@ pub fn tool_text(entry: &LogRow) -> String {
         "vault_auto_lock_changed" => "audit.tool_vault_auto_lock_changed",
         "vault_locked_screen" => "audit.tool_vault_locked_screen",
         "vault_locked_key_replaced" => "audit.tool_vault_locked_key_replaced",
+        "vault_locked_core_ended" => "audit.tool_vault_locked_core_ended",
         "vault_record_key_swapped" => "audit.tool_vault_record_key_swapped",
         "vault_record_key_orphaned" => "audit.tool_vault_record_key_orphaned",
         "vault_seals_unreadable" => "audit.tool_vault_seals_unreadable",
@@ -573,7 +574,12 @@ fn way_text(way: &mimir_core::audit::WayDetails) -> String {
             why = why,
             known_hosts = known_hosts
         ),
-        None => t!("audit.way", host = host, why = why, known_hosts = known_hosts),
+        None => t!(
+            "audit.way",
+            host = host,
+            why = why,
+            known_hosts = known_hosts
+        ),
     }
     .into_owned()
 }
@@ -696,7 +702,11 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                         t!("audit.allowed_by_review", rule = as_data(rule))
                     }
                     Some((set, Some(rule))) => {
-                        t!("audit.allowed_by_set", set = as_data(set), rule = as_data(rule))
+                        t!(
+                            "audit.allowed_by_set",
+                            set = as_data(set),
+                            rule = as_data(rule)
+                        )
                     }
                     Some((mimir_core::sets::REVIEW, None)) => t!("audit.about_review"),
                     Some((set, None)) => t!("audit.about_set", set = as_data(set)),

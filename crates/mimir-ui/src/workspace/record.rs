@@ -285,7 +285,9 @@ impl Workspace {
     /// is read again: sealed with the vault, it says now that the vault is
     /// locked. `true` if secrets the user had typed went with it.
     ///
-    /// Called where `Event::VaultLocked` is taken and nowhere else.
+    /// Called where `Event::VaultLocked` is taken, and where
+    /// `Event::CoreFailed` is (finding R1 of the seventh review), and nowhere
+    /// else.
     pub(super) fn forget_what_the_vault_gave(&mut self, cx: &mut Context<Self>) -> bool {
         self.vault_locks = self.vault_locks.wrapping_add(1);
         let mut typed_went = false;

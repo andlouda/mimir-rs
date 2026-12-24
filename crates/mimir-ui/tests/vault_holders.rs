@@ -228,8 +228,17 @@ fn every_holder_stands_in_the_one_list_and_one_place_takes_the_lock() {
         1,
         "one place takes the lock, and it goes through the list"
     );
-    // Where it is defined, and where the event is taken.
-    assert_eq!(count("forget_what_the_vault_gave("), 2);
+    // Where it is defined, where the event is taken, and where the window
+    // hears that the core failed.
+    assert_eq!(count("forget_what_the_vault_gave("), 3);
+    let failed = files["workspace.rs"]
+        .split("Event::CoreFailed {} =>")
+        .nth(1)
+        .expect("the failure is taken in the workspace");
+    let next = failed
+        .find("forget_what_the_vault_gave(")
+        .expect("a window without a core lets go as at a lock");
+    assert!(next < 1_000, "right where the failure is taken");
     let taken = files["workspace.rs"]
         .split("Event::VaultLocked")
         .nth(1)

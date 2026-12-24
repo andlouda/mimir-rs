@@ -2654,6 +2654,11 @@ impl Workspace {
         match event {
             Event::CoreFailed {} => {
                 self.core_failed = Some(t!("notice.core_failed").into_owned());
+                // The core locked the vault before it said this. Should
+                // that word be missing, the window lets go all the same:
+                // it stays as it is for good, and nothing locks any more.
+                self.forget_what_the_vault_gave(cx);
+                cx.emit(WorkspaceEvent::VaultChanged);
                 cx.notify();
             }
             Event::PaneOpened {
@@ -2893,6 +2898,8 @@ impl Workspace {
                     mimir_proto::VaultLockReason::KeyReplaced => {
                         Some(t!("notice.vault_locked_key_replaced"))
                     }
+                    // That the core failed is said by itself, for good.
+                    mimir_proto::VaultLockReason::CoreEnded => None,
                 };
                 // What the window shows or holds that came out of the vault
                 // goes with the lock, and so do passwords typed for a

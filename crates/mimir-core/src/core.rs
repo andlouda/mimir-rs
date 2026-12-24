@@ -1476,14 +1476,18 @@ const OPENED_UNPROTECTED: &str = "vault_opened_unprotected";
 /// `crate::audit::SEAL_ACTIONS`.
 const SEALS_STARTED_ANEW: &str = "seals_started_anew";
 
-/// The next thing the watcher of logind has seen. Without a watcher, or
-/// once it has ended, this never comes.
+/// The next thing the watcher of logind has seen; that it watches nothing,
+/// once, when it has ended. Without a watcher this never comes.
 async fn next_seen(screen_lock: &mut Option<mpsc::Receiver<Seen>>) -> Seen {
     if let Some(receiver) = screen_lock {
         if let Some(seen) = receiver.recv().await {
             return seen;
         }
+        // The watcher itself has ended, which it does not do by itself
+        // while the core is there: nothing hears a screen lock any more,
+        // and the time without use has to hold again.
         *screen_lock = None;
+        return Seen::Watching(false);
     }
     std::future::pending().await
 }
@@ -1507,23 +1511,34 @@ const LAST_WORD: std::time::Duration = std::time::Duration::from_secs(5);
 /// a core that was stopped: sessions in tmux go on, and nothing is started
 /// anew. What the state was in the middle of does not matter for that: the
 /// end only takes panes and connections out of it.
+///
+/// Before that word, and before anything else, the vault is locked for the
+/// rest of the run: what locks it by time, at a suspend and at a screen lock
+/// was this task (finding R1 of the seventh review). After an ordinary stop
+/// it is locked as the last thing, so that what the end still writes is
+/// sealed.
 async fn run(
     mut state: State,
     mut envelopes: mpsc::Receiver<Envelope>,
     mut screen_lock: Option<mpsc::Receiver<Seen>>,
 ) {
+    let vault =
+        crate::vault_lock::OpenWithTheCore::new(state.vault.clone(), state.lock_teller.clone());
     let served = unless_it_panics(serve(&mut state, &mut envelopes, &mut screen_lock)).await;
     // Whoever asks from here on hears that the core has stopped.
     drop(envelopes);
     let done = match served {
         Ok(done) => done,
         Err(Panicked) => {
+            vault.end(VaultLockReason::CoreEnded);
             let told = state.events.send(Event::CoreFailed {});
             let _ = tokio::time::timeout(LAST_WORD, told).await;
             None
         }
     };
     finish(state).await;
+    // The user ended Mimir: nothing to tell or to write about it.
+    vault.end(VaultLockReason::Asked);
     if let Some(done) = done {
         let _ = done.send(());
     }
@@ -4920,9 +4935,7 @@ impl State {
             why,
             known_hosts: check,
             last: last.map(|last| LastWay {
-                same_known_hosts: digest
-                    .zip(last.known_hosts)
-                    .map(|(now, then)| now == then),
+                same_known_hosts: digest.zip(last.known_hosts).map(|(now, then)| now == then),
                 host: last.host,
                 jump: last.jump,
             }),
@@ -7180,6 +7193,9 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
         ))
     }
 }
+
+#[cfg(test)]
+mod failed_tests;
 
 #[cfg(test)]
 mod tests {
