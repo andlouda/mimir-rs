@@ -41,8 +41,12 @@
 //!   that may be its own without proof. Both end the login; only the first
 //!   says that somebody put it there.
 //!
-//! What it does not stop: a process of the same user that may attach to
-//! others (`ptrace`) can take over the holder, or the master itself.
+//! What it does not stop: this keeps Mimir from being led to a master of
+//! somebody else's. It does not keep the master from other programs of the
+//! same user: any of them can use it through its socket, whose path stood
+//! on the command line of the login, or through the holder's open file. A
+//! process of the same user that may attach to others (`ptrace`) can also
+//! take over the holder, or the master itself.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;

@@ -414,8 +414,9 @@ async fn a_connection_whose_master_has_ended_is_swept_with_its_holder() {
     assert!(of(stands_name, 0).is_some());
 
     // The master takes its socket along when it ends.
+    // (Another test may sweep at the same moment: only what is left counts.)
     std::fs::remove_file(&ended).unwrap();
-    assert!(sweep() >= 1);
+    sweep();
     assert!(of(ended_name, 0).is_none());
     assert!(of(stands_name, 0).is_some());
     // The holder is gone with it: its way leads nowhere.
