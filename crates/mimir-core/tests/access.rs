@@ -1696,13 +1696,24 @@ async fn a_call_of_level_four_asks_the_user_before_it_is_carried_out() {
 }
 
 #[tokio::test]
-async fn the_user_is_asked_for_every_call_of_level_four_and_for_no_other() {
+async fn the_user_is_asked_for_every_call_of_level_four_for_an_address_and_for_no_other() {
     let setup = setup(ALL);
     let mut expected = Vec::new();
 
     for tool in every_tool(2) {
         if tool.level() == Level::Run {
             expected.push(question(tool.clone()));
+        }
+        // An address on a host the user did not allow is asked about as
+        // the link it is, the one a client wrote and the one Mimir made of
+        // a reference alike (finding M1 of the audit of 24 December 2026;
+        // until then neither of these two asked).
+        match &tool {
+            Tool::OpenLink { .. } => expected.push(question(tool.clone())),
+            Tool::OpenReference { .. } => expected.push(question(Tool::OpenLink {
+                url: "https://gitlab.example.org/group/project/-/merge_requests/1".to_owned(),
+            })),
+            _ => {}
         }
         let name = tool.name();
         let answer = call(&setup, tool).await;
@@ -1716,8 +1727,9 @@ async fn the_user_is_asked_for_every_call_of_level_four_and_for_no_other() {
     // with a line break, a connection to a host, and opening or ending a
     // session there. The key Down is not asked about.
     // And a command, which is a chain here, a name for a pane and a name
-    // for a folder, and a port forward opened to a host.
-    assert_eq!(expected.len(), 11);
+    // for a folder, and a port forward opened to a host. And the two
+    // addresses.
+    assert_eq!(expected.len(), 13);
     assert_eq!(setup.window.questions(), expected);
     // A yes holds for one call: the same call again is asked about again.
     call(&setup, Tool::SendEnter { pane: 2 }).await;

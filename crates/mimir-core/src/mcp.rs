@@ -1687,15 +1687,15 @@ fn description(tool: &Tool) -> String {
              browser, named by the pane, the kind (merge_request, pull_request or issue) and \
              the number; Mimir makes the address itself from the Git remote of the directory \
              the pane works in (GitLab and GitHub), so you give none, and refuses a remote of \
-             another kind. At most five addresses a minute are opened for you"
+             another kind. The user is asked in Mimir's window, with the whole address, unless \
+             they allowed its host always. At most five addresses a minute are opened for you"
         }
         Tool::OpenLink { .. } => {
             "Opens an address (http or https, plain form, at most 2048 bytes) in the user's \
              browser, which is logged in. The user is asked in Mimir's window and may allow it \
              once, always for that host, or refuse; the address is then shown to them whole. \
-             Nobody is asked where the user allowed the host always, or for the page of a \
-             merge request, pull request or issue of a pane's project. At most five addresses a minute are opened \
-             for you, and each one is in the audit log"
+             Nobody is asked where the user allowed the host always, and only there. At most \
+             five addresses a minute are opened for you, and each one is in the audit log"
         }
         Tool::RunCommand { .. } => {
             "Writes a command into a pane whose shell waits at its prompt and sends Enter, in \

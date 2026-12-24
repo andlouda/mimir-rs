@@ -185,11 +185,14 @@
 //!   ([`Executor::remotes`]); the client names no address. A link has to
 //!   pass `mimir_term::links::is_web_link`, else it is refused before
 //!   anybody is asked;
-//! - a link is confirmed by the user (once, always for this host, or no)
-//!   unless a rule allows its host, or it is to the byte an address Mimir
-//!   makes itself from the remote of a pane that is not isolated
-//!   ([`forge::is_own_address`]). That a pane has a remote on the host is
-//!   not enough: the rest of the address is the client's own words;
+//! - every address, the one a client wrote and the one the gate made of a
+//!   reference alike, is confirmed by the user (once, always for this
+//!   host, or no) unless a rule allows its host ([`Gate::opening_of`], the
+//!   one place that decides it). That a pane has a remote on the host is
+//!   not enough, and neither is that the gate made the address: the remote
+//!   is a file the program in the pane can write, so its host is as much a
+//!   client's choice as an address it spells out (finding M1 of the audit
+//!   of 24 December 2026);
 //! - the audit entries of the call carry the address.
 //!
 //! The executor is only ever handed `Tool::OpenLink`, with an address that
@@ -4146,6 +4149,16 @@ impl Gate {
         };
         if let Some(opening) = &opening {
             record.address = Some(opening.url.clone());
+            // The remote was asked of a host, and that takes a while: what
+            // the user switched off or isolated meanwhile is refused before
+            // a question could be put about it.
+            if opening.ask {
+                if let Err(refusal) = self.check(&tool).await {
+                    self.note(&record, AuditOutcome::Refused(refusal.code))
+                        .await;
+                    return Err(refusal);
+                }
+            }
         }
 
         // Step 4c: a command, a text or the line before Enter is judged
@@ -4545,9 +4558,22 @@ impl Gate {
                 .as_ref()
                 .map(|judged| judged.check.sets.clone())
                 .unwrap_or_default();
+            // An address is asked about as the link it is, whichever tool
+            // made it: the user sees it whole and may allow its host.
+            let asked_about = match &opening {
+                Some(opening) => Tool::OpenLink {
+                    url: opening.url.clone(),
+                },
+                None => tool.clone(),
+            };
+            let offer = if opening.is_some() {
+                offer_for(&asked_about)
+            } else {
+                offer
+            };
             let question = Confirmation {
                 client: client.clone(),
-                tool: tool.clone(),
+                tool: asked_about,
                 // Only where the gate found something to show.
                 check: judged.map(|judged| judged.check).filter(|check| {
                     !check.dangers.is_empty() || check.shown.is_some() || !check.words.is_empty()
@@ -5327,23 +5353,7 @@ impl Gate {
                 // what passes it only.
                 let host = forge::address_host(url)
                     .ok_or_else(|| fixed(RefusalCode::Invalid, NOT_A_LINK))?;
-                // A rule lets it through and is named; an address Mimir
-                // would make itself goes through without a mark. That a pane
-                // has a remote on the host is not enough: the path and the
-                // query of any other address there are the client's own words
-                // and can carry data out.
-                let rule = self
-                    .open_hosts()
-                    .into_iter()
-                    .find(|rule| matches!(&rule.allows, Allows::Host(known) if *known == host))
-                    .map(|rule| rule.id);
-                let ask = rule.is_none() && !self.is_own_address(url).await;
-                Ok(Some(Opening {
-                    url: url.clone(),
-                    host,
-                    ask,
-                    allowed_by: rule,
-                }))
+                Ok(Some(self.opening_of(url.clone(), host)))
             }
             Tool::OpenReference { pane, kind, number } => {
                 let remotes = self.remotes_of(&[*pane]).await;
@@ -5367,39 +5377,33 @@ impl Gate {
                 })?;
                 let host = forge::address_host(&url)
                     .ok_or_else(|| fixed(RefusalCode::Invalid, NOT_A_LINK))?;
-                // The address was made by Mimir from a remote on the pane's
-                // own directory: no question.
-                Ok(Some(Opening {
-                    url,
-                    host,
-                    ask: false,
-                    allowed_by: None,
-                }))
+                // Mimir made the address, but the host in it is the
+                // remote's, and the remote is the pane's to write: the
+                // same rule as for a link.
+                Ok(Some(self.opening_of(url, host)))
             }
             _ => Ok(None),
         }
     }
 
-    /// Whether an address is, to the byte, one Mimir makes itself from the
-    /// remote of a pane that is not isolated ([`forge::is_own_address`]).
-    /// Such a one says no more than `Tool::OpenReference` could, which asks
-    /// nobody either. A host that does not answer vouches for nothing.
-    async fn is_own_address(&self, url: &str) -> bool {
-        let Ok(panes) = self.executor.panes().await else {
-            return false;
-        };
-        let open: Vec<u64> = panes
-            .iter()
-            .map(|info| info.pane)
-            .filter(|pane| !self.is_isolated(*pane))
-            .collect();
-        if open.is_empty() {
-            return false;
+    /// The one rule for every address a client has opened, whichever tool
+    /// names it: unasked only for a host the user allowed (a rule, which
+    /// the entries then name). Everything else asks with the whole address.
+    /// Who made the address decides nothing: the host of a reference comes
+    /// from the Git remote of the pane, which the program in the pane can
+    /// set to any host at all.
+    fn opening_of(&self, url: String, host: String) -> Opening {
+        let rule = self
+            .open_hosts()
+            .into_iter()
+            .find(|rule| matches!(&rule.allows, Allows::Host(known) if *known == host))
+            .map(|rule| rule.id);
+        Opening {
+            url,
+            host,
+            ask: rule.is_none(),
+            allowed_by: rule,
         }
-        self.remotes_of(&open)
-            .await
-            .iter()
-            .any(|(_, remote)| forge::is_own_address(remote, url))
     }
 
     /// The remotes of these panes, as far as the hosts say them in time.
