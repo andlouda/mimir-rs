@@ -13,11 +13,11 @@ use std::time::Duration;
 
 use mimir_core::access::{
     AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, Refusal, Reply, Role,
-    Service, LEFT_PATIENCE, MAX_PANES_PER_CLIENT,
+    Service, LEFT_PATIENCE, MAX_LEFT_PER_CLIENT, MAX_PANES_PER_CLIENT,
 };
 use mimir_core::access_server::AccessServer;
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
-use mimir_proto::control::{Levels, PaneInfo, RefusalCode, ServerMessage, Tool, WaitUntil};
+use mimir_proto::control::{Change, Levels, PaneInfo, RefusalCode, ServerMessage, Tool, WaitUntil};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
@@ -341,6 +341,122 @@ async fn a_pane_opened_for_a_client_that_left_counts_against_its_limit() {
                 ..
             }
         ),
+        "{answer:?}"
+    );
+}
+
+/// What the window says it did for `show_inbox`.
+fn shown() -> Carried {
+    Carried::Changed(Change::InboxShown {})
+}
+
+/// Finding R25 of the seventh review: a client that calls, leaves and comes
+/// back had any number of tools under way, each for up to a minute. Fails
+/// without the place each of them takes (`LeftWork`), or if a place is not
+/// given back.
+#[tokio::test]
+async fn a_client_that_leaves_again_and_again_has_a_bound_on_what_goes_on() {
+    let mut setup = setup();
+    let mut waiting = Vec::new();
+    for _ in 0..MAX_LEFT_PER_CLIENT {
+        let running = start(&setup.gate, 1, Tool::ShowInbox {});
+        waiting.push(setup.next().await);
+        running.abort();
+        let _ = running.await;
+    }
+    // Another connection of the same client: refused before anything is
+    // carried out.
+    let call = || start(&setup.gate, 2, Tool::ShowInbox {});
+    let refused = timeout(PATIENCE, call()).await.expect("in time").unwrap();
+    assert!(
+        matches!(
+            refused,
+            ServerMessage::Refused {
+                code: RefusalCode::RateLimited,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    assert!(setup.told.try_recv().is_err());
+
+    for told in waiting {
+        let _ = told.answer.send(Ok(shown()));
+    }
+    let done = [AuditOutcome::Done; MAX_LEFT_PER_CLIENT];
+    for _ in 0..400 {
+        let outcomes = setup.log.outcomes_of("show_inbox");
+        let ended = outcomes.iter().filter(|one| **one == AuditOutcome::Done);
+        if ended.count() == done.len() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The places are given back right after the entries.
+    let mut again = None;
+    for _ in 0..400 {
+        let running = start(&setup.gate, 2, Tool::ShowInbox {});
+        if let Ok(Some(told)) = timeout(Duration::from_millis(50), setup.told.recv()).await {
+            let _ = told.answer.send(Ok(shown()));
+            again = Some(running.await.unwrap());
+            break;
+        }
+        let _ = running.await;
+    }
+    assert!(
+        again.is_some_and(|answer| !matches!(answer, ServerMessage::Refused { .. })),
+        "there is room again"
+    );
+}
+
+/// A log that somebody else holds for a while.
+struct SlowLog(Mutex<()>);
+
+impl AuditSink for SlowLog {
+    fn record(&self, _entry: &AuditEntry) -> Result<(), AuditError> {
+        drop(self.0.lock().unwrap());
+        Ok(())
+    }
+}
+
+/// Finding R25: the entries were written on a thread of the core, so a log
+/// that was held stopped everything else there. Fails (the timer fires only
+/// after the log is free) if an entry of a call is written where it is
+/// decided.
+#[tokio::test]
+async fn a_log_that_is_held_stops_the_call_and_nothing_else() {
+    let (tells, mut told) = mpsc::unbounded_channel();
+    let log = Arc::new(SlowLog(Mutex::new(())));
+    let gate = Arc::new(Gate::new(Arc::new(Window { told: tells }), log.clone()));
+    gate.set_settings(setup().gate.settings());
+    let (free, wait) = std::sync::mpsc::channel::<()>();
+    let (held, holds) = std::sync::mpsc::channel::<()>();
+    let holder = {
+        let log = log.clone();
+        std::thread::spawn(move || {
+            let _turn = log.0.lock().unwrap();
+            let _ = held.send(());
+            // At most this long, so that a failure is one and no deadlock.
+            wait.recv_timeout(Duration::from_secs(5)).is_ok()
+        })
+    };
+    holds.recv().unwrap();
+
+    let running = start(&gate, 1, Tool::ShowInbox {});
+    // The one thread of this runtime goes on meanwhile.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(told.try_recv().is_err(), "not before the entry is written");
+    let _ = free.send(());
+    assert!(
+        holder.join().unwrap(),
+        "the timer fired while the log was held"
+    );
+
+    let told = timeout(PATIENCE, told.recv()).await.unwrap().unwrap();
+    let _ = told.answer.send(Ok(shown()));
+    let answer = timeout(PATIENCE, running).await.unwrap().unwrap();
+    assert!(
+        !matches!(answer, ServerMessage::Refused { .. }),
         "{answer:?}"
     );
 }

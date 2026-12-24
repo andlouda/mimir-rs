@@ -46,6 +46,8 @@ Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
 
 **R26, Fristen am Ende:** je Schritt eine statt einer für drei, dadurch im schlimmsten Fall rund 19 statt 17 Sekunden. **Geänderter Test:** `ending.rs`, `what_does_not_come_to_an_end_is_left_at_the_deadline` ist in `a_step_that_does_not_come_to_an_end_takes_nothing_from_the_next` aufgegangen; er verlangt das Alte und dazu, dass der nächste Schritt noch kommt.
 
+**R25, Einträge auf den Threads des Kerns:** Die Einträge zu einem Aufruf schreibt jetzt ein Thread für die Platte, und der Aufruf wartet darauf; die Reihenfolge im Protokoll bleibt. Geht der Client, schreibt derselbe Weg ohne ihn, auch am Ende von Mimir. Höchstens 4 Werkzeuge je Client und 16 insgesamt laufen weiter, deren Client gegangen ist; darüber wird sein nächster Aufruf abgelehnt (`rate_limited`). Der Eintrag zu einem `hello` steht weiter auf dem Thread der Verbindung, jetzt mit der Frist von drei Sekunden.
+
 ## Sechste Prüfung (Q1 bis Q15): Entscheidungen beim Bau (ab 23. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.
