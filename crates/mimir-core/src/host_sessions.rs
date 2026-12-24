@@ -120,15 +120,30 @@ impl HostSessions {
 
     /// The same, and `None` where they cannot be listed.
     fn listed(&self) -> Option<Vec<(String, Remembered)>> {
+        self.read().map(|(entries, _)| entries)
+    }
+
+    /// The entries, and whether a file among them that has the name of an
+    /// entry does not read as one: then one session is there that nothing
+    /// can be said of. `None` where they cannot be listed.
+    fn read(&self) -> Option<(Vec<(String, Remembered)>, bool)> {
         let Some(store) = &self.store else {
-            return Some(Vec::new());
+            return Some((Vec::new(), false));
         };
         let listing = store.list::<Remembered>(KIND).ok()?;
+        // A file whose name is no id is none that Mimir wrote.
+        let damaged = listing.damaged.iter().any(|damaged| {
+            damaged
+                .file
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(is_profile_id)
+        });
         let entries = listing.live().filter_map(|entry| {
             let value = entry.value.clone()?;
             belongs(&value.profile, &value.session).then(|| (entry.id.clone(), value))
         });
-        Some(entries.collect())
+        Some((entries.collect(), damaged))
     }
 
     fn said(&self) -> MutexGuard<'_, Said> {
@@ -137,9 +152,15 @@ impl HostSessions {
 
     /// The names of the sessions whose pane the user isolated, by the
     /// entries of now, whichever run wrote them. `None` where they cannot
-    /// be read: then nobody can say that one is not among them.
+    /// be read: then nobody can say that one is not among them. Also where
+    /// a single entry does not read (finding C11 of the review of 24
+    /// December 2026): it may be the one that said "isolated", and whoever
+    /// damages that one file must not lift an isolation by it.
     pub(crate) fn isolated(&self) -> Option<BTreeSet<String>> {
-        let listed = self.listed()?;
+        let (listed, damaged) = self.read()?;
+        if damaged {
+            return None;
+        }
         let names = listed
             .into_iter()
             .filter(|(_, known)| known.isolated)
@@ -151,6 +172,26 @@ impl HostSessions {
     /// say.
     pub(crate) fn hides(&self, session: &str) -> bool {
         self.isolated().is_none_or(|names| names.contains(session))
+    }
+
+    /// Whether a pane that takes this session up begins isolated. Its own
+    /// entry says it where that reads. A session without an entry that
+    /// reads begins isolated while some entry does not read, for that one
+    /// may be its own; and every session while they cannot be listed at
+    /// all. The user lifts it in the window.
+    pub(crate) fn was_isolated(&self, session: &str) -> bool {
+        let Some((entries, damaged)) = self.read() else {
+            return true;
+        };
+        let mut own = entries
+            .iter()
+            .filter(|(_, known)| known.session == session)
+            .peekable();
+        if own.peek().is_none() {
+            damaged
+        } else {
+            own.any(|(_, known)| known.isolated)
+        }
     }
 
     /// The turn of a word of the user's about an isolation: taken where the
@@ -344,6 +385,45 @@ mod tests {
         std::fs::remove_dir_all(directory.path().join(KIND)).unwrap();
         std::fs::write(directory.path().join(KIND), b"no directory").unwrap();
         assert!(another_run().hides(&late));
+    }
+
+    /// Finding C11 of the review of 24 December 2026: only a list that
+    /// could not be read hid the sessions; one damaged entry was skipped,
+    /// and with it the word that its session was isolated. Fails if
+    /// `isolated` answers while an entry does not read, or if `was_isolated`
+    /// takes a session without an entry for one nobody isolated.
+    #[test]
+    fn one_entry_that_does_not_read_hides_every_session_from_clients() {
+        let (directory, sessions) = opened();
+        let (kept, lost) = (new_name(PROFILE).unwrap(), new_name(PROFILE).unwrap());
+        sessions.remember(PROFILE, &kept);
+        sessions.remember(PROFILE, &lost);
+        sessions.keep_isolation(&lost, true, sessions.turn());
+        assert!(sessions.hides(&lost) && !sessions.hides(&kept));
+
+        // Somebody damages the one entry that says "isolated".
+        let entries = std::fs::read_dir(directory.path().join(KIND)).unwrap();
+        let mut damaged = 0;
+        for file in entries.map(|entry| entry.unwrap().path()) {
+            if std::fs::read_to_string(&file).unwrap().contains(&lost) {
+                std::fs::write(&file, "{").unwrap();
+                damaged += 1;
+            }
+        }
+        assert_eq!(damaged, 1);
+
+        let again = HostSessions::open(Some(directory.path()));
+        assert!(again.isolated().is_none(), "nobody can say which are not");
+        assert!(again.hides(&lost) && again.hides(&kept));
+        // For the user's own pane: the one nothing is known of begins
+        // isolated, the one whose entry reads does as its entry says.
+        assert!(again.was_isolated(&lost));
+        assert!(!again.was_isolated(&kept));
+        // A file that is none of Mimir's entries damages nothing.
+        let (other, clean) = opened();
+        clean.remember(PROFILE, &kept);
+        std::fs::write(other.path().join(KIND).join("notes.json"), "{").unwrap();
+        assert!(clean.isolated().is_some());
     }
 
     #[test]

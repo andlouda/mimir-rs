@@ -37,6 +37,12 @@ Grundlage: `target/m2/patch-review-core.md`. Je Befund ein Commit. Nichts davon 
 - **Frage:** Verlangt war, `was_isolated` in der Antwort mitzuführen. Die Antwort `PaneOpened` wird an 135 Stellen gebaut oder zerlegt, viele in Dateien anderer Themen und in Tests. **Entschieden:** Das Wort geht den Weg, auf dem das Fenster das Pane überhaupt erst kennenlernt: Das Pane sagt es selbst, in seiner eigenen Warteschlange, vor `PaneOpened`. Die Reihenfolge hängt damit an keinem `try_send` und an keinem Zufall zwischen zwei Aufgaben mehr. Das Fenster behandelt diese Reihenfolge schon (Test `workspace_kept_isolation.rs`).
 - **Nicht geändert:** `CoreFailed` kann bei voller Warteschlange weiter vor `VaultLocked` ankommen. Das Fenster lässt bei beiden alles aus dem Tresor los; der Befund nennt es harmlos.
 
+**C11, ein beschädigter Eintrag verbirgt alle**
+
+- **Für Clients:** Sobald ein Eintrag der gemerkten Sitzungen nicht lesbar ist, bekommt kein Client eine Sitzung ohne Pane genannt, geöffnet oder beendet, wie SPEC es für "nicht lesbar" schon sagte.
+- **Frage:** Soll dann auch jedes Pane, das du selbst wieder aufnimmst, isoliert beginnen? **Entschieden:** nur das einer Sitzung, die keinen lesbaren Eintrag hat (der beschädigte kann ihrer sein). Eine Sitzung, deren eigener Eintrag lesbar ist, beginnt, wie er es sagt. Sonst hätte eine beschädigte Datei jede Sitzung bei jedem Start isoliert, ohne Ende.
+- **Offen:** Der beschädigte Eintrag bleibt liegen, und solange er liegt, bekommen Clients keine Sitzung ohne Pane. Mimir räumt ihn nicht von selbst weg (es weiß nicht, welche Sitzung er nannte). Der Ort steht auf der Seite Einstellungen; ein Weg im Fenster, ihn zu verwerfen, fehlt noch.
+
 ## Siebte Prüfung, Kern (R1, R3c, R6 bis R10, R23 bis R26, R28): Entscheidungen beim Bau (24. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.

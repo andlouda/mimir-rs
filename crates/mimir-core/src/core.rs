@@ -4980,7 +4980,7 @@ impl State {
                     Some(name) => {
                         let known = remembered.knows(&id, name);
                         // Also where the entries cannot be read.
-                        let was_isolated = remembered.hides(name);
+                        let was_isolated = remembered.was_isolated(name);
                         Ok((profile, known, was_isolated, seen))
                     }
                     None => Ok((profile, false, false, seen)),
