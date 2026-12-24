@@ -22,6 +22,13 @@ impl Workspace {
             let entry = panes.iter().find_map(|pane| {
                 let profile = self.pane_profiles.get(pane)?;
                 let checking = self.host_hooks.checks.get(profile)?;
+                // Any part of Mimir's hooks that stands otherwise on the
+                // host than the profile says is told the same way: the tag
+                // sends the user to the page "Hooks" (finding H1 of the
+                // audit of 25 December 2026).
+                if checking.standing.differs() && !checking.entry.differs() {
+                    return Some(HostCheckEntry::Other);
+                }
                 Some(checking.entry)
             });
             if let Some(entry) = entry {

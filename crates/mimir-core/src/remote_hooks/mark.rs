@@ -143,6 +143,37 @@ pub fn count(hooks: &Value) -> Counted {
     counted
 }
 
+/// How many handlers of these hooks are this instance's of each kind, by
+/// their mark and whichever build wrote them: what a removal takes.
+pub fn count_kinds(hooks: &Value) -> Kinds {
+    let mut kinds = Kinds::default();
+    let handlers = hooks
+        .as_object()
+        .into_iter()
+        .flat_map(|events| events.values())
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|group| group.get("hooks").and_then(Value::as_array))
+        .flatten();
+    for handler in handlers {
+        match kind_of_handler(handler) {
+            Some(Kind::Report) => kinds.report += 1,
+            Some(Kind::Check) => kinds.check += 1,
+            Some(Kind::Record) => kinds.record += 1,
+            None => {}
+        }
+    }
+    kinds
+}
+
+/// What [`count_kinds`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Kinds {
+    pub report: u32,
+    pub check: u32,
+    pub record: u32,
+}
+
 /// What [`count`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Counted {

@@ -42,6 +42,7 @@ use crate::hooks_page::{HooksTag, HostOutcome, HostView};
 use crate::theme;
 
 mod entries;
+mod left;
 
 /// What the window knows about the hooks of one host besides what the
 /// core lists: the file it read there, a plan, and what came of the last
@@ -72,6 +73,10 @@ pub(super) struct HostHooksState {
     forward_read: HashSet<String>,
     /// The profile whose offer stands in a pane now.
     offer: Option<String>,
+    /// The profiles the user asked to delete in this run while Mimir's
+    /// hooks stood on their host: the first asking led to the removal, the
+    /// second deletes (`left.rs`).
+    leave_asked: HashSet<String>,
     /// Whether the hooks of the panes on this machine reach Mimir, as the
     /// core says of this machine (`HostCapabilities::hooks`); `None` while
     /// it has not said.
@@ -495,7 +500,15 @@ impl Workspace {
             let asked = state.is_some_and(|state| {
                 state.plan.is_some() || state.outcome.is_some() || state.busy > 0
             });
-            if hooks.switched_on || found || asked || hooks.forwards_agent {
+            // And every host on which the core read something of Mimir's,
+            // whatever the switch says: it can be removed only where it is
+            // shown (finding M2 of the audit of 25 December 2026).
+            let stands = self
+                .host_hooks
+                .checks
+                .get(&hooks.profile)
+                .is_some_and(|checking| checking.standing.has_mimirs());
+            if hooks.switched_on || found || asked || hooks.forwards_agent || stands {
                 views.push(self.host_view(hooks.clone()));
             }
         }
@@ -841,7 +854,17 @@ impl HostHooksState {
             .hosts
             .get(profile)
             .and_then(|state| state.file.as_ref());
-        Some(HooksTag::of_host(listed, file))
+        // Whether Mimir's reporting entries stand on the host is what the
+        // core read there, where it did (finding H1 of the audit of
+        // 25 December 2026); the file the window read once is the fallback.
+        let read = self.checks.get(profile).and_then(|checking| {
+            (checking.standing.read == mimir_proto::HostFileRead::Read)
+                .then_some(checking.standing.reporting_on > 0)
+        });
+        Some(match read {
+            Some(set_up) => HooksTag::decide(listed.switched_on, listed.active, Some(set_up)),
+            None => HooksTag::of_host(listed, file),
+        })
     }
 
     /// Whether the hooks of this machine reach Mimir, as the core said;

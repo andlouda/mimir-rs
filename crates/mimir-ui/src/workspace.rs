@@ -4605,6 +4605,12 @@ impl Workspace {
             } => self.remove_forward_from_page(profile.clone(), *local_port, cx),
             SshPageEvent::SaveRequested(request) => self.save_profile(request, window, cx),
             SshPageEvent::DeleteRequested { id } => {
+                // Mimir's hooks on the host of the profile are not left
+                // there without a word: first the plan of their removal
+                // (`workspace/host_hooks/left.rs`).
+                if self.leads_to_removal_before_delete(id, window, cx) {
+                    return;
+                }
                 let response = self.client.send(Request::DeleteProfile { id: id.clone() });
                 cx.spawn_in(window, async move |this, cx| {
                     let response = response.await;
@@ -4691,6 +4697,9 @@ impl Workspace {
                         page.update(cx, |page, cx| page.save_done(cx));
                         this.keep_secrets(profile.id.clone(), typed, window, cx);
                         this.load_profiles(window, cx);
+                        // Hooks switched off while Mimir's entries stand on
+                        // the host: said, with the way to their removal.
+                        this.after_profile_saved(&profile, window, cx);
                     }
                     Response::ProfileRefused { problems } => {
                         page.update(cx, |page, cx| page.save_refused(problems, cx));

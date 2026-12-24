@@ -65,6 +65,7 @@ use mimir_proto::ssh::{
 mod chain;
 mod handed_input;
 mod host_settings;
+mod inventory;
 mod own_connection;
 mod way_settings;
 
@@ -725,6 +726,9 @@ pub struct SshHost {
     /// What the core last read of Mimir's checking hook in the settings
     /// file of this host (`seen_checks.rs`); `None` while nothing is known.
     seen_checks: std::sync::Mutex<Option<remote_hooks::SeenChecks>>,
+    /// Everything the core last read of Mimir's hooks in the settings file
+    /// of this host, and when it looked (`standing.rs`).
+    on_host: std::sync::Mutex<standing::Kept>,
     /// What a socket for the hooks of this host needs on this machine;
     /// without it no hook of the host reaches Mimir.
     serving: Option<HookServing>,
@@ -952,6 +956,7 @@ impl SshHost {
             mode,
             record_on,
             seen_checks: std::sync::Mutex::new(None),
+            on_host: std::sync::Mutex::default(),
             serving: None,
             agent_forward: Mutex::new(None),
             hook_turn: Mutex::new(()),
@@ -3087,6 +3092,17 @@ impl Host for SshHost {
         Box::pin(self.write_settings(before, after))
     }
 
+    fn hooks_inventory(&self) -> Answer<'_, Result<remote_hooks::inventory::Found, HostError>> {
+        Box::pin(self.look_at_everything())
+    }
+
+    fn clear_hooks_leftovers<'a>(
+        &'a self,
+        clear: &'a remote_hooks::inventory::Clear,
+    ) -> Answer<'a, Result<(), HostError>> {
+        Box::pin(self.clear_leftovers(clear))
+    }
+
     fn start_hooks(&self) -> Answer<'_, HostHooksForward> {
         Box::pin(self.start_hooks_now())
     }
@@ -4074,6 +4090,7 @@ pub(crate) fn quoted(word: &str) -> Result<String, HostError> {
 }
 
 mod seen_checks;
+mod standing;
 
 #[cfg(test)]
 #[path = "ssh_probe_tests.rs"]

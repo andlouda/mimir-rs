@@ -503,6 +503,27 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(HostError::NotSupported("write the settings of Claude Code")) })
     }
 
+    /// Everything of Mimir's on the host beyond the settings file: its
+    /// directory with every socket in it and whether somebody listens
+    /// there, what stands beside the settings file, sessions on Mimir's
+    /// tmux server, uploads. Asked with a script that changes nothing, over
+    /// the connection that stands ([`crate::remote_hooks::inventory`]).
+    fn hooks_inventory(
+        &self,
+    ) -> Answer<'_, Result<crate::remote_hooks::inventory::Found, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("say what of Mimir stands there")) })
+    }
+
+    /// Takes away what a removal of Mimir's hooks leaves beside the
+    /// settings file: sockets nobody listens on, the backup of the settings
+    /// where it is the file again, a `~/.claude` that is empty then.
+    fn clear_hooks_leftovers<'a>(
+        &'a self,
+        _clear: &'a crate::remote_hooks::inventory::Clear,
+    ) -> Answer<'a, Result<(), HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("take away what Mimir left there")) })
+    }
+
     /// Forwards the socket of the hooks over the connection that stands,
     /// if the profile asks for it, and says how that went. On a connection
     /// where it was done or failed already, nothing is tried again: a

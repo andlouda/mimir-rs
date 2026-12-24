@@ -149,6 +149,13 @@ pub fn host_state_text_for(
 /// on, on but not reaching Mimir (and why, and that Claude Code asks for
 /// every checked call meanwhile), or off.
 pub fn host_checking_text(checking: &HostChecking) -> (&'static str, String) {
+    // Where the core read on the host that it stands otherwise than the
+    // switch says, that is what the row says (finding H1 of the audit of
+    // 25 December 2026): switched on and no entry there, or switched off
+    // and the entry still there, where it runs at every call.
+    if let Some(said) = super::standing::checking_override(checking) {
+        return said;
+    }
     // Switched on and reachable, but the host has no checking entry:
     // nothing checks there (finding S4).
     if let Some(said) = super::check_entry::not_set_up_text(checking) {
@@ -411,7 +418,7 @@ pub fn plan_socket_text(plan: &HostHooksPlan) -> String {
 
 /// The member `hooks` of a plan as lines to show: indented where it is
 /// JSON, as it came where it is not, every line as data.
-fn json_lines(text: &str) -> Vec<String> {
+pub(super) fn json_lines(text: &str) -> Vec<String> {
     let pretty = serde_json::from_str::<serde_json::Value>(text)
         .ok()
         .and_then(|value| serde_json::to_string_pretty(&value).ok())
@@ -645,11 +652,17 @@ impl HooksPage {
                 ),
             );
         }
+        // What the core read on the host, part by part against the
+        // profile: the rows above say what the profile wants, these say
+        // what the host has (finding H1 of the audit of 25 December 2026).
+        self.standing_blocks(index, host, stops, blocks);
         // Report, check and record in one place, with the choice of the
         // level of the record and the way to it.
         self.three_switches_row(index, host, stops, blocks);
         self.record_blocks(Some(index), host.record, stops, blocks, cx);
         self.host_file_blocks(index, host, stops, blocks);
+        // The whole member `hooks` of the file there, as data.
+        self.member_blocks(index, host, stops, blocks);
         self.host_action_blocks(index, host, stops, blocks, cx);
         if let Some(plan) = &host.plan {
             let block = self.plan_block(index, host, plan, stops, cx);
@@ -866,9 +879,20 @@ impl HooksPage {
         let offered = file.is_none_or(|file| !file.entries.is_empty());
         let all_on = file.is_some_and(|file| file.entries.iter().all(|entry| entry.on));
         let any_on = file.is_some_and(|file| file.entries.iter().any(|entry| entry.on));
+        // Whether the core read anything of Mimir's on the host: then it
+        // can be removed, whatever the switch says and whether or not the
+        // host could send (finding M2 of the audit of 25 December 2026).
+        let stands = host
+            .checking
+            .as_ref()
+            .is_some_and(|checking| checking.standing.has_mimirs());
+        let differs = host
+            .checking
+            .as_ref()
+            .is_some_and(|checking| checking.standing.differs());
         let mut row = div().mt(m(PAD_SMALL)).flex().flex_wrap().gap(m(PAD));
         if can_write && offered && host.plan.is_none() {
-            let missing = !(all_on && host.hooks.switched_on);
+            let missing = !(all_on && host.hooks.switched_on) || differs;
             row = row.child(control(
                 stops,
                 Stop::HostSetUp(index),
@@ -877,16 +901,17 @@ impl HooksPage {
                 if missing { Tone::Primary } else { Tone::Plain },
                 cx,
             ));
-            if any_on || host.hooks.switched_on {
-                row = row.child(control(
-                    stops,
-                    Stop::HostRemove(index),
-                    name("remove"),
-                    t!("hooks.host_remove").into_owned(),
-                    Tone::Plain,
-                    cx,
-                ));
-            }
+        }
+        if can_write && host.plan.is_none() && (stands || (offered && (any_on || host.hooks.switched_on)))
+        {
+            row = row.child(control(
+                stops,
+                Stop::HostRemove(index),
+                name("remove"),
+                t!("hooks.host_remove").into_owned(),
+                Tone::Plain,
+                cx,
+            ));
         }
         row = row.child(control(
             stops,
@@ -1033,6 +1058,10 @@ impl HooksPage {
                         ))
                 },
             )
+            // Which rules stay although they equal Mimir's, and for a
+            // removal everything of Mimir's on the host with what goes and
+            // what stays, and why (findings M1 and M2).
+            .children(super::standing::plan_rows(index, plan))
             .child(
                 div()
                     .flex()

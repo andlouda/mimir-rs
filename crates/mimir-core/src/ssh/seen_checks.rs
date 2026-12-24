@@ -28,14 +28,37 @@ impl SshHost {
             .seen_checks
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = SeenChecks::of(settings);
+        // Every reading of the file goes through here: the whole of what it
+        // holds of Mimir's is noted with it (finding H1 of the audit of
+        // 25 December 2026, `standing.rs`).
+        self.note_standing(Some(settings), false);
+    }
+
+    /// [`SshHost::note_checks`] for a reading right after a write of
+    /// Mimir's own: what changed is what Mimir wrote, and gets no entry
+    /// "changed on the host" in the log.
+    pub(crate) async fn look_after_write(&self) {
+        match self.read_claude_settings().await {
+            Ok(settings) => {
+                *self
+                    .seen_checks
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = SeenChecks::of(&settings);
+                self.note_standing(Some(&settings), true);
+            }
+            Err(failure) => self.note_unread(&failure),
+        }
     }
 
     /// Reads the settings file of the host over the connection that stands
     /// and notes what it holds. A host that does not answer leaves what was
     /// known: the page says what Mimir last read.
     pub(crate) async fn look_at_checks(&self) {
-        if let Ok(settings) = self.read_claude_settings().await {
-            self.note_checks(&settings);
+        match self.read_claude_settings().await {
+            Ok(settings) => self.note_checks(&settings),
+            // What was known of the checking entry stays; of the file as a
+            // whole nothing is said until it is read again.
+            Err(failure) => self.note_unread(&failure),
         }
     }
 

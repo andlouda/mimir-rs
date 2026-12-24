@@ -213,6 +213,22 @@ pub const HOOK_ACTIONS: [&str; 6] = [
 /// entry names the profile of the host.
 pub const HOST_HOOK_ACTIONS: [&str; 2] =
     ["hooks_host_recommended_on", "hooks_host_recommended_off"];
+/// What the core found or left on an SSH host about Mimir's hooks, beside
+/// what the user had it write there (findings H1 and M2 of the audit of the
+/// hooks on hosts, 25 December 2026): Mimir's part of the settings file is
+/// another one than at the reading before although Mimir did not write it
+/// (an agent or another device changed it); the user switched the hooks of
+/// a profile off, or deleted the profile, while Mimir's entries stood on
+/// the host, where they stay until "Remove"; a removal took away what was
+/// left beside the file (dead sockets, the backup that equals the file).
+/// A list of its own beside [`HOST_HOOK_ACTIONS`]: the words belong to the
+/// role [`USER`] alone, and the entry names the profile and nothing of the
+/// file.
+pub const HOST_HOOK_EVENTS: [&str; 3] = [
+    "hooks_host_changed",
+    "hooks_host_left",
+    "hooks_host_cleared",
+];
 /// The word of the entries the core writes when the user removes an old
 /// host key from Mimir's own file of known hosts (`crate::known_hosts`;
 /// `docs/SPEC.md`, "Seite 'Bekannte Hosts'"): one before the write
@@ -1341,6 +1357,7 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
             || SET_ACTIONS.contains(&tool)
             || HOOK_ACTIONS.contains(&tool)
             || HOST_HOOK_ACTIONS.contains(&tool)
+            || (HOST_HOOK_EVENTS.contains(&tool) && entry.profile.is_some())
             || (HOST_KEY_ACTIONS.contains(&tool) && entry.profile.is_some())
             || CHECK_ACTIONS.contains(&tool)
             || HOOK_PROGRAM_EVENTS.contains(&tool)

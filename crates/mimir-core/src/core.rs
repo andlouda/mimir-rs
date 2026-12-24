@@ -3542,18 +3542,29 @@ impl State {
                 return;
             }
             Request::ListChecks {} => {
-                let mut hosts: Vec<(String, Arc<SshHost>)> = self
+                let mut hosts: Vec<(String, bool, Arc<SshHost>)> = self
                     .ssh_hosts
                     .iter()
-                    .map(|(id, (_, host))| (id.clone(), Arc::clone(host)))
+                    .map(|(id, (profile, host))| {
+                        (id.clone(), profile.looks_for_agents(), Arc::clone(host))
+                    })
                     .collect();
                 hosts.sort_by(|one, other| one.0.cmp(&other.0));
                 let mut panes: Vec<PaneChecks> = self.check_counts.values().cloned().collect();
                 panes.sort_by_key(|seen| seen.pane);
                 tokio::spawn(async move {
                     let mut listed = Vec::with_capacity(hosts.len());
-                    for (profile, host) in hosts {
+                    for (profile, agents, host) in hosts {
                         let connected = host.connected().await;
+                        // What stands on the host is read again now and
+                        // then, away from this answer: the next one has it
+                        // (finding H1 of the audit of 25 December 2026). A
+                        // host that is no place for agents and reports no
+                        // hooks is never read for this.
+                        if connected && (agents || host.hooks_wanted()) {
+                            let again = Arc::clone(&host);
+                            tokio::spawn(async move { again.look_again().await });
+                        }
                         let state = host.hooks_state();
                         let switched_on = host.hooks_wanted() && host.check_wanted();
                         // A `timeout` that fails as the shell around the
@@ -3585,6 +3596,7 @@ impl State {
                             agents: host.agents(),
                             mode: host.hook_mode(),
                             entry: host.check_entry().await,
+                            standing: host.standing().await,
                         });
                     }
                     let _ = reply.send(Response::Checks {
@@ -5594,7 +5606,7 @@ async fn make_plan(
         Some(Some(reader)) => remote_hooks::Recording::With(reader, level),
         Some(None) => remote_hooks::Recording::NoReader,
     };
-    remote_hooks::plan_recorded(
+    let mut planned = remote_hooks::plan_recorded(
         profile,
         &token,
         change,
@@ -5603,7 +5615,21 @@ async fn make_plan(
         checking,
         recording,
     )
-    .map_err(|refused| error(refused.code(), refused.to_string()))
+    .map_err(|refused| error(refused.code(), refused.to_string()))?;
+    // A removal says of everything of Mimir's on the host whether it goes
+    // or stays, and why (finding M2 of the audit of 25 December 2026). A
+    // host that does not answer this leaves the plan without the list, and
+    // the page says that it could not be read: Mimir's entries can still
+    // be taken out.
+    if change == HostHooksChange::Remove {
+        if let Ok(found) = host.hooks_inventory().await {
+            let (inventory, clear) =
+                remote_hooks::inventory::for_removal(&found, &settings, &planned);
+            planned.plan.inventory = Some(inventory);
+            planned.clear = Some(clear);
+        }
+    }
+    Ok(planned)
 }
 
 /// Carries out a plan for the hooks of a host that the user said yes to:
@@ -5697,8 +5723,18 @@ async fn carry_out(
             };
             return error(code, failure.to_string());
         }
-        // Read back, never assumed: what stands there now.
-        host.look_at_checks().await;
+        // Read back, never assumed: what stands there now. What changed is
+        // Mimir's own write, and no "changed on the host" for the log.
+        host.look_after_write().await;
+    }
+    // What the removal leaves beside the file and can know to be nobody's:
+    // sockets nobody listens on, the backup where it is the file again, a
+    // `~/.claude` that is empty now. It is part of the removal the log
+    // knows of; what could not be taken stays, and the next plan lists it.
+    if let Some(clear) = planned.clear.as_ref().filter(|clear| !clear.is_nothing()) {
+        if host.clear_hooks_leftovers(clear).await.is_ok() {
+            host.log_host_event(crate::audit::HOST_HOOK_EVENTS[2]);
+        }
     }
     // The switch of the profile: on after a setup, off after a removal.
     let profiles = profiles.clone();
@@ -5718,7 +5754,24 @@ async fn carry_out(
         )
     });
     if !matches!(switched, Response::ProfileSaved { .. }) {
-        return switched;
+        // The host is changed already and the profile is not (finding L6):
+        // said in words, and the page shows the disagreement from what was
+        // just read on the host.
+        return match switched {
+            Response::Error { code, message }
+                if planned.plan.file_after != HostFileAfter::Unchanged =>
+            {
+                error(
+                    code,
+                    format!(
+                        "{message}; the settings file on the host was written already, only \
+                         the switch of the profile was not moved: the page Hooks says what \
+                         stands on the host"
+                    ),
+                )
+            }
+            other => other,
+        };
     }
     host.switch_hooks(on);
     if on {
@@ -5744,6 +5797,13 @@ fn end_forwards(host: &Arc<SshHost>) {
 fn stop_hooks(host: &Arc<SshHost>) {
     if !host.hooks_wanted() {
         return;
+    }
+    // What a setup wrote stays on the host until "Remove": where Mimir
+    // knows that its entries stand there, the log says that they were left
+    // (finding M2 of the audit of 25 December 2026), and the page Hooks
+    // goes on to show the host with "on the host, not wanted".
+    if host.has_mimirs_entries() {
+        host.log_host_event(crate::audit::HOST_HOOK_EVENTS[1]);
     }
     host.switch_hooks(false);
     let host = Arc::clone(host);

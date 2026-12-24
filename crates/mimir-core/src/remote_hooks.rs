@@ -72,9 +72,12 @@ use crate::hooks::{self, HookEventName};
 use crate::pane_mark::PaneMark;
 
 mod entry;
+pub mod inventory;
 pub mod mark;
+mod standing;
 
 pub use entry::{CheckParts, SeenChecks, WantedCheck};
+pub use standing::{HostRead, OnHost, Wanted};
 
 /// The directory below the home on the host that holds the sockets of this
 /// instance.
@@ -1098,6 +1101,10 @@ pub struct Planned {
     pub plan: HostHooksPlan,
     pub before: Seen,
     pub after: Option<Vec<u8>>,
+    /// What a removal takes away on the host beside the settings file,
+    /// read from the inventory the plan shows ([`inventory::for_removal`]);
+    /// `None` for a setup and where the host was not asked.
+    pub clear: Option<inventory::Clear>,
 }
 
 /// Exactly what a setup or a removal of Mimir's hooks writes into the
@@ -1426,6 +1433,7 @@ pub fn plan_recorded(
             None => Seen::missing(),
         },
         after,
+        clear: None,
     })
 }
 

@@ -63,6 +63,16 @@ pub fn three_switches_text(host: &HostView) -> String {
         Some(CheckState::Off) | None => t!("hooks.three_off").into_owned(),
     };
     let record = record_level_text(host.record);
+    // Where the core read on the host that a part stands otherwise than
+    // the profile says, the row says that and not the wish (finding H1 of
+    // the audit of 25 December 2026).
+    let standing = host.checking.as_ref().map(|checking| &checking.standing);
+    let other = |part: fn(&mimir_proto::HostStanding) -> mimir_proto::PartStanding| {
+        standing.and_then(|standing| super::standing::short_word(part(standing)))
+    };
+    let report = other(|standing| standing.reporting).unwrap_or(report);
+    let check = other(|standing| standing.checking).unwrap_or(check);
+    let record = other(|standing| standing.recording).unwrap_or(record);
     t!(
         "hooks.three",
         report = report,
@@ -88,7 +98,13 @@ impl HooksPage {
         blocks: &mut Vec<AnyElement>,
     ) {
         let selector = format!("hooks-host-{index}-three");
-        let mark = if HooksTag::of_host(&host.hooks, host.file.as_ref()) == HooksTag::On {
+        let differs = host
+            .checking
+            .as_ref()
+            .is_some_and(|checking| checking.standing.differs());
+        let mark = if differs {
+            super::FAILED_MARK
+        } else if HooksTag::of_host(&host.hooks, host.file.as_ref()) == HooksTag::On {
             ON_MARK
         } else {
             MISSING_MARK
