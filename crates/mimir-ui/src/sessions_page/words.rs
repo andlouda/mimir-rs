@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use mimir_proto::hidden::is_hidden;
-use mimir_proto::{PaneId, PastSession, MAX_PAST_PROMPT_CHARS};
+use mimir_proto::{MarksUnknown, PaneId, PastSession, MAX_PAST_PROMPT_CHARS};
 use rust_i18n::t;
 
 use crate::agent_panel::cleaned;
@@ -56,9 +56,11 @@ pub enum Listing {
         sessions: Vec<PastSession>,
         more: u32,
         now_ms: u64,
-        /// The core could not tell which sessions ran isolated: the vault
-        /// is locked or not set up.
+        /// The core could not tell which sessions ran isolated.
         marks_unknown: bool,
+        /// Why not, where the core said: each reason has its own words on
+        /// the page and its own way on.
+        marks_why: Option<MarksUnknown>,
     },
     /// The core refused, in its words.
     Refused(String),
@@ -128,6 +130,67 @@ pub enum Asked {
     Resume(usize),
     /// Whether to lift the mark of the session in this row.
     Lift(usize),
+}
+
+/// Where a session ran, as a row shows it: the path as data
+/// ([`as_data`]), and of a long one "…/" and its last
+/// [`DIRECTORY_PARTS`] parts. `None` for a directory the core did not
+/// read, and for one that is not an absolute path.
+pub fn directory_text(session: &PastSession) -> Option<String> {
+    let directory = session.directory.as_deref()?;
+    if !directory.starts_with('/') {
+        return None;
+    }
+    let parts: Vec<&str> = directory.split('/').filter(|part| !part.is_empty()).collect();
+    let shown = if parts.len() > DIRECTORY_PARTS {
+        format!("…/{}", parts[parts.len() - DIRECTORY_PARTS..].join("/"))
+    } else {
+        directory.to_owned()
+    };
+    Some(as_data(&shown))
+}
+
+/// The last thing the user typed in a session, as a row shows it: cleaned
+/// as the agent panel cleans every text of a session ([`cleaned`]), on one
+/// line, and cut after [`MAX_PAST_PROMPT_CHARS`] characters with the sign
+/// of a cut. `None` where the core read none, or nothing of it shows.
+pub fn prompt_text(session: &PastSession) -> Option<String> {
+    let said = session.last_prompt.as_ref()?.as_str();
+    // No more of a long text is walked through than is shown.
+    let head: String = said.chars().take(4 * MAX_PAST_PROMPT_CHARS).collect();
+    let clean = cleaned(&head);
+    let mut line = String::new();
+    let mut kept = 0;
+    for word in clean.split_whitespace() {
+        // A blank between two words, none before the first.
+        let gap = kept > 0;
+        for character in std::iter::once(' ')
+            .filter(move |_| gap)
+            .chain(word.chars())
+        {
+            if kept == MAX_PAST_PROMPT_CHARS {
+                line.push('…');
+                return Some(line);
+            }
+            line.push(character);
+            kept += 1;
+        }
+    }
+    (!line.is_empty()).then_some(line)
+}
+
+/// When a session was changed last, coarsely: its age in minutes, hours or
+/// days for [`DAYS_AS_AGE`] days, its day after that. The clock of a host
+/// may be ahead of this machine's: a change in the future was "just now".
+pub fn changed_text(modified_ms: u64, now_ms: u64) -> String {
+    let age = Duration::from_millis(now_ms.saturating_sub(modified_ms));
+    if age < Duration::from_secs(60) {
+        t!("sessions.just_now").into_owned()
+    } else if age < Duration::from_secs(DAYS_AS_AGE * 24 * 60 * 60) {
+        t!("sessions.ago", age = session_age_text(age)).into_owned()
+    } else {
+        utc_day(modified_ms)
+    }
 }
 
 /// The most characters of the line that resumes a session that are shown.
