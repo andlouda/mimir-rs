@@ -2304,7 +2304,7 @@ impl VaultPage {
     pub fn key_says(&self) -> Vec<String> {
         match self.view.key {
             None => vec![t!("vault.key_asking").into_owned()],
-            Some(KeyStatus::Unavailable) => vec![t!("vault.keys_unavailable").into_owned()],
+            Some(KeyStatus::Unavailable) => vec![keys_unavailable()],
             Some(KeyStatus::NoKey) => vec![t!("vault.key_none").into_owned()],
             Some(KeyStatus::NotSupported) => vec![t!("vault.key_unsupported").into_owned()],
             Some(KeyStatus::Ready { sends, .. }) => match sends {
@@ -5766,8 +5766,7 @@ impl VaultPage {
         }
         // Why there is no action for a hardware key, in one line.
         if self.view.key == Some(KeyStatus::Unavailable) {
-            let line = said(t!("vault.keys_unavailable").into_owned())
-                .debug_selector(|| "vault-keys-unavailable".into());
+            let line = said(keys_unavailable()).debug_selector(|| "vault-keys-unavailable".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
         }
     }
@@ -6364,6 +6363,14 @@ pub fn way_row_width(locale: &str) -> f32 {
 /// parts.
 fn block() -> Div {
     div().flex_none().w_full().px(m(PAD))
+}
+
+/// Why this run cannot talk to hardware keys, in a sentence: this build is
+/// without them (`crate::build_features`), or the run was started without
+/// one.
+fn keys_unavailable() -> String {
+    let key = crate::build_features::keys_unavailable_key(crate::build_features::HARDWARE_KEY);
+    t!(key).into_owned()
 }
 
 /// A sentence that stands in the main part: in the typeface of prose, and

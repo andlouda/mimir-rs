@@ -20,6 +20,7 @@ use mimir_core::control::{ControlServer, Handler};
 use mimir_core::installed::{Layout, WhereToLook};
 use mimir_core::instance::{self, Instance};
 use mimir_core::ssh::SshClient;
+#[cfg(feature = "hardware-key")]
 use mimir_core::usb_key::UsbKey;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::control::Levels;
@@ -112,11 +113,11 @@ fn main() -> ExitCode {
             println!("mimir {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        Ok(Command::Mcp(instance)) => return serve_agent(instance),
         Ok(Command::ThirdParty) => {
             mimir_ui::built_from::print();
             return ExitCode::SUCCESS;
         }
+        Ok(Command::Mcp(instance)) => return serve_agent(instance),
         Ok(Command::InstallFiles(task)) => {
             return if install_files::run(&task, variable) {
                 ExitCode::SUCCESS
@@ -305,7 +306,10 @@ fn main() -> ExitCode {
     // never among them, and on this device only.
     core_options.record = paths.record.clone();
     // The hardware key at a USB port, as a way into the vault. A run that
-    // a test drives gets none unless the test asks for it.
+    // a test drives gets none unless the test asks for it. A build without
+    // the feature has none either: the core then answers "unavailable", and
+    // the vault page says that this build is without hardware keys.
+    #[cfg(feature = "hardware-key")]
     if options.reaches_hardware_key() {
         core_options.hardware_key = Some(Box::new(UsbKey::new()));
     }

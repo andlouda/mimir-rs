@@ -92,6 +92,12 @@ nice -n 10 "$cargo" clippy --workspace --all-targets --jobs "$JOBS" -- -D warnin
 KEYRING=(--workspace --features mimir-ui/system-keyring)
 nice -n 10 "$cargo" clippy "${KEYRING[@]}" --lib --bins --jobs "$JOBS" -- -D warnings
 nice -n 10 "$cargo" clippy "${KEYRING[@]}" "${KEYRING_TESTS[@]}" --jobs "$JOBS" -- -D warnings
+# And once without the features that are on by default: a program without
+# the hardware key (`hardware-key`, finding S5 of the supply-chain audit)
+# has to build, with nothing of the library for such keys named outside the
+# feature. Compiled and linted, not tested once more: without the feature
+# there is one module less and no other code.
+nice -n 10 "$cargo" clippy --workspace --no-default-features --lib --bins --jobs "$JOBS" -- -D warnings
 # The summary lines of all test programs, and every failure: a failed test,
 # and a test program that ended without saying so (a signal, an allocation
 # that failed, a stack overflow), which names no test. The whole output stays

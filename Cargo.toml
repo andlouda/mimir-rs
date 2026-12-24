@@ -50,7 +50,8 @@ argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "z
 chacha20poly1305 = { version = "=0.11.0", features = ["zeroize"] }
 zeroize = { version = "=1.9.2", features = ["derive"] }
 # Talks to a FIDO2 key at a USB port (the hardware key of the vault). Needs
-# libudev-dev to build.
+# libudev-dev to build. Only with the feature `hardware-key` of mimir-core
+# and mimir-ui (on by default).
 ctap-hid-fido2 = "=3.6.1"
 # SSH keys kept in the vault (docs/SPEC.md, "SSH-Schlüssel"): Ed25519 to
 # sign through Mimir's own agent, SHA-256 for the fingerprint as OpenSSH
