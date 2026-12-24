@@ -51,7 +51,7 @@ Ersetzt die drei Punkte unter "Hook-Modus 'nur sperren'", "Offen".
 - **Nur mit dem prüfenden Hook.** Die meldende und die aufzeichnende Zeile bekommen keine Antwort, an der ein neuer Hook einen älteren Kern erkennt; ein Feld mehr hätte dort das ganze Ereignis gekostet. Folge: Wo nur gemeldet wird, steht kein Modus.
 - **Die Hooks auf den Hosts müssen neu eingerichtet werden**, weil sich beide Skripte geändert haben. Bis dahin arbeiten die alten Einträge weiter, ohne Modus; die Seite "Hooks" sagt, dass sie nicht passen.
 - Neben einem älteren Mimir braucht eine Prüfung jetzt bis zu drei Verbindungen (Version 3, 2, 1) statt zwei.
-- **Offen:** Die Wortliste (`default`, `plan`, `acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`) stammt aus dem Gedächtnis des Schreibers, ohne Netz nicht nachgeschlagen. Ein fehlendes Wort erscheint als "Modus unbekannt". Bitte einmal gegen code.claude.com/docs/en/permissions halten.
+- **Wortliste** (`default`, `plan`, `acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`): am 24. Dezember 2026 gegen code.claude.com/docs/en/hooks gehalten ("Common input fields"), sie stimmt; der Modus "Manual" kommt dort als `default` an. Ein Wort, das später dazukommt, erscheint als "Modus unbekannt".
 
 **"Nur sperren" auf diesem Rechner**
 
