@@ -11,6 +11,29 @@
 //! ([`levels`]): each `$(…)` and each pair of backticks is a command line of
 //! its own, read by the same rule, and in the line around it one mark
 //! stands for it, so that the word it belongs to stays one word.
+//!
+//! What asks is what a variable can hide (findings J12 and J13 of the
+//! review of 24 December 2026; `docs/SPEC.md`, "Was eine Variable
+//! verbirgt"). Before, any variable behind the first part of a path asked,
+//! and so did the commonest lines of a shell:
+//! `PATH="$HOME/.cargo/bin:$PATH"`, `"${f##*/}"`, `sed "s/$old/$new/"`,
+//! `cp "$f" "$out/$f"`. The rule is for a protected name that is not
+//! written down, so it asks where one can stand ([`piece_is_built`]):
+//!
+//! - a part of a path that glues written characters to a variable and can
+//!   so be `.ssh`, a key or one of Mimir's directories (`.ss$x`,
+//!   `$(printf .ss)h`, `id_ed$y`): the variable is read as a wildcard, and
+//!   what a wildcard would be refused or asked for is asked about;
+//! - a part that is a variable alone, in a path that begins in a home or
+//!   in `/etc`, where those names lie (`~/$a$b/x`, `"$HOME/$d/config"`).
+//!
+//! A `/` or `:` inside `${…}` cuts nothing, the pieces of a list between
+//! `:` are judged one by one, and what stands in single quotes is text
+//! unless the command hands its words to another reader
+//! ([`SECOND_READERS`]).
+
+use super::{is_glob_of_own, is_host_directory, names_key, Glob, SHELLS};
+use crate::names;
 
 /// What stands for a command substitution in the line around it.
 const SUBSTITUTED: &str = "$()";
@@ -55,6 +78,11 @@ struct Frame {
     /// a calculation if that one closes with `))`. Otherwise it is a
     /// substitution that begins with a subshell, as bash reads it.
     may_calculate: bool,
+    /// The word that is being read, and how many `case` in this level
+    /// have no `esac` yet: inside one a `)` ends a pattern, and which `)`
+    /// ends the substitution cannot be told from here.
+    word: String,
+    cases: usize,
 }
 
 impl Frame {
@@ -65,24 +93,48 @@ impl Frame {
             quote: Quote::None,
             parentheses: 0,
             may_calculate: false,
+            word: String::new(),
+            cases: 0,
         }
     }
 }
 
-/// The levels of a command line, the innermost first and the line itself
-/// last. One pass, with the open levels on a stack of its own: nesting of
-/// any depth costs no more than the length of the text, and there is no
-/// bound to run over.
+/// What stands for a character that has a meaning for a shell, where it
+/// stands in single quotes and has none.
+const QUOTED: char = '_';
+
+/// Programs that read a word of their command as a command line once
+/// more: for them what stands in single quotes is not mere text.
+const SECOND_READERS: [&str; 10] = [
+    "eval", "ssh", "slogin", "autossh", "mosh", "su", "xargs", "watch", "parallel", "script",
+];
+
+/// A line as it was read in its levels.
+struct Read {
+    /// The innermost level first and the line itself last.
+    levels: Vec<Level>,
+    /// Where a substitution ends could not be told (a `case` inside it):
+    /// the words around it may be cut wrongly.
+    unsure: bool,
+}
+
+/// The levels of a command line. One pass, with the open levels on a stack
+/// of its own: nesting of any depth costs no more than the length of the
+/// text, and there is no bound to run over.
 ///
-/// The line itself is read without regard to its quotes: what stands in
-/// single quotes may be read once more by a shell (`bash -c '…'`). Inside a
-/// substitution quotes are followed, so that a `)` in them does not end it.
-/// A substitution that is not closed ends with the text.
-fn levels(command: &str) -> Vec<Level> {
+/// With `quoted`, quotes are followed on the line as in a substitution:
+/// what stands in single quotes opens no level and holds no variable
+/// (finding J13: read without its quotes, a backtick in single quotes
+/// paired with a real one, and the path between them fell apart). Without,
+/// the line is read as if its quotes were not there: what stands in them
+/// may be read once more by a shell (`bash -c '…'`). A substitution that
+/// is not closed ends with the text.
+fn levels(command: &str, quoted: bool) -> Read {
     let joined = command.replace("\\\n", "");
     let characters: Vec<char> = joined.chars().collect();
     let mut done: Vec<Level> = Vec::new();
     let mut open = vec![Frame::new(Opened::Line)];
+    let mut unsure = false;
     let mut at = 0;
 
     // Ends the innermost level and leaves its mark in the one around it.
@@ -110,15 +162,37 @@ fn levels(command: &str) -> Vec<Level> {
             break;
         };
         at += 1;
-        // Inside single quotes of a substitution nothing has a meaning.
-        if frame.opened == Opened::Dollar && frame.quote == Quote::Single {
+        let substitution = frame.opened == Opened::Dollar;
+        // Where quotes are followed: in a substitution always, on the
+        // line itself if asked.
+        let follows = substitution || (frame.opened == Opened::Line && quoted);
+        // Inside single quotes nothing has a meaning.
+        if follows && frame.quote == Quote::Single {
             if character == '\'' {
                 frame.quote = Quote::None;
             }
-            frame.text.push(character);
+            let means_something = matches!(character, '$' | '`');
+            frame.text.push(if quoted && means_something {
+                QUOTED
+            } else {
+                character
+            });
             continue;
         }
-        let plain = frame.opened != Opened::Dollar || frame.quote == Quote::None;
+        let plain = !substitution || frame.quote == Quote::None;
+        if substitution && plain {
+            // The words `case` and `esac`, to know of a pattern's `)`.
+            if character.is_ascii_alphanumeric() || character == '_' {
+                frame.word.push(character);
+            } else {
+                match frame.word.as_str() {
+                    "case" => frame.cases += 1,
+                    "esac" => frame.cases = frame.cases.saturating_sub(1),
+                    _ => {}
+                }
+                frame.word.clear();
+            }
+        }
         match character {
             '\\' => {
                 // The next character stands for itself.
@@ -145,11 +219,11 @@ fn levels(command: &str) -> Vec<Level> {
                     open.push(Frame::new(Opened::Backtick));
                 }
             }
-            '\'' if frame.opened == Opened::Dollar && plain => {
+            '\'' if follows && frame.quote == Quote::None => {
                 frame.quote = Quote::Single;
                 frame.text.push(character);
             }
-            '"' if frame.opened == Opened::Dollar => {
+            '"' if follows => {
                 frame.quote = if frame.quote == Quote::Double {
                     Quote::None
                 } else {
@@ -157,12 +231,14 @@ fn levels(command: &str) -> Vec<Level> {
                 };
                 frame.text.push(character);
             }
-            '(' if frame.opened == Opened::Dollar && plain => {
+            '(' if substitution && plain => {
                 frame.parentheses += 1;
                 frame.text.push(character);
             }
-            ')' if frame.opened == Opened::Dollar && plain => {
+            ')' if substitution && plain => {
                 if frame.parentheses == 0 {
+                    // Inside a `case` this may be the end of a pattern.
+                    unsure |= frame.cases > 0;
                     close(&mut open, &mut done, false);
                 } else if frame.parentheses == 1 && frame.may_calculate && next == Some(')') {
                     at += 1;
@@ -188,94 +264,204 @@ fn levels(command: &str) -> Vec<Level> {
             calculation: false,
         });
     }
-    done
+    Read {
+        levels: done,
+        unsure,
+    }
+}
+
+/// Whether some word of a command is a program that reads a word of its
+/// own as a command line: a shell, or one of [`SECOND_READERS`].
+fn has_second_reader(command: &str) -> bool {
+    command
+        .split(|character: char| {
+            character.is_whitespace()
+                || matches!(
+                    character,
+                    ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`' | '\'' | '"' | '$' | '='
+                )
+        })
+        .map(|word| word.rsplit('/').next().unwrap_or(word))
+        .any(|name| SHELLS.contains(&name) || SECOND_READERS.contains(&name))
 }
 
 /// Whether a word of a command is a path that is put together
-/// ([`super::Pattern::VariableInPath`]), on any level of the line.
+/// ([`super::Pattern::VariableInPath`]), on any level of the line. Single
+/// quotes are honoured; where the command hands its words to a second
+/// reader, the line is also read without regard to them, and either
+/// reading asks. A substitution whose end cannot be told asks.
 pub(super) fn builds_a_path(command: &str) -> bool {
-    levels(command).iter().any(|level| {
-        level
-            .text
-            .split(|character: char| {
-                character.is_whitespace() || matches!(character, ';' | '|' | '&' | '<' | '>')
+    let finds = |quoted: bool| {
+        let read = levels(command, quoted);
+        read.unsure
+            || read.levels.iter().any(|level| {
+                level
+                    .text
+                    .split(|character: char| {
+                        character.is_whitespace()
+                            || matches!(character, ';' | '|' | '&' | '<' | '>')
+                    })
+                    .filter(|word| word.contains('/'))
+                    .any(|word| is_built(word, level.calculation))
             })
-            .filter(|word| word.contains('/'))
-            .any(|word| is_built(word, level.calculation))
-    })
+    };
+    finds(true) || (has_second_reader(command) && finds(false))
 }
 
-/// Whether one word with a `/` in it is a path that is put together. Read
-/// from the text as it stands, also in quotes: a shell may read them once
-/// more.
-///
-/// A path below a variable that stands for a whole directory (`$HOME/notes`,
-/// `"$dir"/x`, `${dir:-/tmp/a}/x`) is an everyday one and is none. A path
-/// with a substitution in it is one wherever the substitution stands
-/// (`$(pwd)/x` too): what a command prints is not written down. In a
-/// calculation a `/` divides; only what begins like a path counts there
-/// (bash reads `$((cmd) )` as a command, and so must this).
+/// What stands for a variable or a substitution in a word that is judged:
+/// a wildcard, because it can stand for any text.
+const ANYTHING: char = '*';
+
+/// A word with its quotes taken off and each variable and substitution
+/// written as [`ANYTHING`]: `$name`, `${…}` (whatever stands in it, a `/`
+/// and a `:` too), the marks of the levels, a backtick, and the special
+/// parameters. `$HOME` and `${HOME}` are written as `~`: that variable
+/// says what it is. A `$` before anything else (the end of a regular
+/// expression, the `$` of `$'…'`) stays or goes without a mark.
+fn with_wildcards(word: &str) -> String {
+    let characters: Vec<char> = word.chars().collect();
+    let mut out = String::with_capacity(word.len());
+    let mut at = 0;
+    while let Some(&character) = characters.get(at) {
+        at += 1;
+        match character {
+            '"' | '\'' => {}
+            // What a backslash stands in front of is that character.
+            '\\' => {
+                if let Some(&escaped) = characters.get(at) {
+                    out.push(escaped);
+                    at += 1;
+                }
+            }
+            '`' => out.push(ANYTHING),
+            '$' => match characters.get(at) {
+                Some('{') => {
+                    let mut depth = 0_usize;
+                    let from = at;
+                    while let Some(&inner) = characters.get(at) {
+                        at += 1;
+                        match inner {
+                            '{' => depth += 1,
+                            '}' => depth = depth.saturating_sub(1),
+                            _ => {}
+                        }
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    let name: String = characters[from..at].iter().collect();
+                    out.push(if name == "{HOME}" { '~' } else { ANYTHING });
+                }
+                Some('(') => {
+                    // The mark of a substitution.
+                    while let Some(&inner) = characters.get(at) {
+                        at += 1;
+                        if inner == ')' {
+                            break;
+                        }
+                    }
+                    out.push(ANYTHING);
+                }
+                Some(first) if first.is_ascii_alphanumeric() || *first == '_' => {
+                    let from = at;
+                    while characters
+                        .get(at)
+                        .is_some_and(|next| next.is_ascii_alphanumeric() || *next == '_')
+                    {
+                        at += 1;
+                    }
+                    let name: String = characters[from..at].iter().collect();
+                    out.push(if name == "HOME" { '~' } else { ANYTHING });
+                }
+                Some('$' | '?' | '#' | '@' | '*' | '-') => {
+                    at += 1;
+                    out.push(ANYTHING);
+                }
+                Some('"' | '\'') => {}
+                _ => out.push('$'),
+            },
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Whether one word with a `/` in it is a path that is put together.
+/// What stands in front of the path in the word (`--directory=`, `OUT=`)
+/// is cut off, an address is none, and the pieces between `:` (a list of
+/// directories, a mount, `host:path`) are judged one by one
+/// ([`piece_is_built`]).
 fn is_built(word: &str, calculation: bool) -> bool {
-    let quote = |character| matches!(character, '"' | '\'');
-    // Behind the name of an option or a variable that gets a value.
-    let first = word.find('/').unwrap_or(word.len());
-    let start = word[..first]
-        .rfind('=')
-        .filter(|at| !word[..*at].contains('$'))
-        .map_or(0, |at| at + 1);
-    let path = word[start..].trim_start_matches(quote);
-    if path.starts_with("http://") || path.starts_with("https://") {
+    let written = with_wildcards(word);
+    if !written.contains('/') || written.contains("://") {
         return false;
     }
-    let begins_like_a_path = path.starts_with('/')
-        || path.starts_with('~')
-        || path.starts_with("./")
-        || path.starts_with("../");
+    // Behind the name of an option or a variable that gets a value.
+    let first = written.find('/').unwrap_or(written.len());
+    let start = written[..first]
+        .rfind('=')
+        .filter(|at| !written[..*at].contains(ANYTHING))
+        .map_or(0, |at| at + 1);
+    written[start..]
+        .split(':')
+        .any(|piece| piece_is_built(piece, calculation))
+}
+
+/// Whether a part of a path that glues written characters to a variable
+/// (`.ss*`, `*h`, `id_ed*`) can be a protected name, with the variable
+/// read as a wildcard: what such a wildcard would be refused or asked
+/// for. A variable can also stand for the dot a hidden name begins with,
+/// which a wildcard of a shell cannot: a part that is nothing but an end
+/// of `.ssh` behind a variable counts (`$(printf .ss)h`). `$name.$ext`
+/// does not: the dot stands between two variables.
+fn can_hide(part: &str, below_etc: bool) -> bool {
+    let fits = |name: &str| Glob::of(part).and_then(|glob| glob.names_of(name));
+    let only_an_end = {
+        let end = part.trim_start_matches(ANYTHING);
+        !end.is_empty() && !end.contains(ANYTHING)
+    };
+    (fits(".ssh").is_some() && (part.starts_with('.') || only_an_end))
+        || (below_etc && fits("ssh").is_some_and(|named| named >= 2))
+        || names_key(part)
+        || is_glob_of_own(part, names::DIRECTORY)
+        || is_host_directory(part)
+}
+
+/// Whether one piece of a word is a path that is put together: a part of
+/// it can hide a protected name behind a variable ([`can_hide`]), or a
+/// part is a variable alone where such names lie, below a home or directly
+/// below `/etc`. The variable a path begins with stands for a whole
+/// directory (`$dir/x`, `"$out"/$f`) and is an everyday one, and so is
+/// the name of a user (`/home/$USER/x`). In a calculation a `/` divides;
+/// only what begins like a path counts there (bash reads `$((cmd) )` as a
+/// command, and so must this).
+fn piece_is_built(piece: &str, calculation: bool) -> bool {
+    if !piece.contains('/') || !piece.contains(ANYTHING) {
+        return false;
+    }
+    let begins_like_a_path = piece.starts_with('/')
+        || piece.starts_with('~')
+        || piece.starts_with("./")
+        || piece.starts_with("../");
     if calculation && !begins_like_a_path {
         return false;
     }
-    let below = after_variable(path)
-        .map(|rest| rest.trim_start_matches(quote))
-        .filter(|rest| rest.starts_with('/'))
-        .unwrap_or(path);
-    has_variable(below)
-}
-
-/// What stands behind the variable a text begins with (`$name`, `${…}` with
-/// everything up to its closing brace). `None` if it begins with none.
-fn after_variable(text: &str) -> Option<&str> {
-    let behind = text.strip_prefix('$')?;
-    if !behind.starts_with('{') {
-        let name = |character: char| character.is_ascii_alphanumeric() || character == '_';
-        let rest = behind.trim_start_matches(name);
-        return (rest.len() < behind.len()).then_some(rest);
-    }
-    let mut depth = 0_usize;
-    for (at, byte) in behind.bytes().enumerate() {
-        match byte {
-            b'{' => depth += 1,
-            b'}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(&behind[at + 1..]);
-                }
-            }
-            _ => {}
+    let parts: Vec<&str> = piece.split('/').collect();
+    let at_root = |name: &str| parts[0].is_empty() && parts.get(1) == Some(&name);
+    let in_a_home = parts[0].starts_with('~') || at_root("home") || at_root("root");
+    parts.iter().enumerate().any(|(at, part)| {
+        if !part.contains(ANYTHING) {
+            return false;
         }
-    }
-    None
-}
-
-/// Whether a text holds a variable or a substitution: `$name`, `${…}`,
-/// `$(…)` or a backtick. A `$` before anything else (the end of a regular
-/// expression) is none.
-fn has_variable(text: &str) -> bool {
-    text.contains('`')
-        || text.match_indices('$').any(|(at, _)| {
-            text[at + 1..].starts_with(|next: char| {
-                next.is_ascii_alphanumeric() || matches!(next, '_' | '{' | '(')
-            })
-        })
+        let below_etc = at == 2 && at_root("etc");
+        if part.chars().all(|character| character == ANYTHING) {
+            // A variable alone.
+            let names_the_user = at == 2 && at_root("home");
+            at > 0 && !names_the_user && (in_a_home || below_etc)
+        } else {
+            can_hide(part, below_etc)
+        }
+    })
 }
 
 #[cfg(test)]
