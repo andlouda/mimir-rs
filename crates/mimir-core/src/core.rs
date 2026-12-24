@@ -5824,6 +5824,11 @@ async fn fail(pane: &mpsc::Sender<PtyEvent>, failure: &HostError) {
 /// profile names, the local one if it is gone. Where its seal does not
 /// count, the source it names is not known for sure, and to delete is safe
 /// in any of them: then every source of this run.
+///
+/// A run without a place for a vault has no local source: nothing is kept
+/// there and nothing can be given from there, so it is left out. Any other
+/// source that is named and not there stays in the list as the failure it
+/// is: what was kept in it may still be.
 fn sources_to_clear(
     profiles: &Profiles,
     sources: &Sources,
@@ -5838,7 +5843,15 @@ fn sources_to_clear(
     };
     named
         .into_iter()
-        .map(|source| sources.named(source.as_deref()))
+        .filter_map(|name| {
+            let local = name
+                .as_deref()
+                .is_none_or(|name| name == crate::secrets::VAULT);
+            match sources.named(name.as_deref()) {
+                Err(SecretError::NoSuchSource) if local => None,
+                source => Some(source),
+            }
+        })
         .collect()
 }
 
