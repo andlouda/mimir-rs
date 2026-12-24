@@ -48,6 +48,8 @@ Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
 
 **R25, Einträge auf den Threads des Kerns:** Die Einträge zu einem Aufruf schreibt jetzt ein Thread für die Platte, und der Aufruf wartet darauf; die Reihenfolge im Protokoll bleibt. Geht der Client, schreibt derselbe Weg ohne ihn, auch am Ende von Mimir. Höchstens 4 Werkzeuge je Client und 16 insgesamt laufen weiter, deren Client gegangen ist; darüber wird sein nächster Aufruf abgelehnt (`rate_limited`). Der Eintrag zu einem `hello` steht weiter auf dem Thread der Verbindung, jetzt mit der Frist von drei Sekunden.
 
+**R23, Pane-Nummern:** Eine Zahl über 2^52 im Eintrag gilt als unlesbar: Weder Zählen noch die Uhr kommt je dorthin, und die Clients lesen Nummern als JSON-Zahl. Der Eintrag wird dann mit der Uhr weitergeführt, wie jeder unlesbare.
+
 ## Sechste Prüfung (Q1 bis Q15): Entscheidungen beim Bau (ab 23. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.
