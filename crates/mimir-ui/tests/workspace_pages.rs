@@ -3199,6 +3199,7 @@ fn ctrl_over_a_pane_asks_for_its_remote_once_and_a_click_on_a_reference_opens_th
     cx: &mut TestAppContext,
 ) {
     let mut setup = open(cx);
+    let opened = links_opened(&mut setup);
     *setup.core.remote.borrow_mut() = Some(GITLAB_REMOTE.to_owned());
     setup.event(Event::Output {
         pane: PaneId(1),
@@ -3240,7 +3241,7 @@ fn ctrl_over_a_pane_asks_for_its_remote_once_and_a_click_on_a_reference_opens_th
     // asked again while the answer is fresh, and hears nothing of it.
     setup.cx.simulate_click(on_it, Modifiers::control());
     setup.cx.run_until_parked();
-    assert_eq!(setup.cx.opened_url().as_deref(), Some(GITLAB_MR));
+    assert_eq!(*opened.urls.borrow(), [GITLAB_MR]);
     assert_eq!(setup.core.take(), []);
 }
 

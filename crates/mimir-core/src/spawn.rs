@@ -139,17 +139,41 @@ mod tests {
 
     /// The window starts no process itself: a start there could not take
     /// the turn of this crate.
+    ///
+    /// Nor does it let GPUI start one: on Linux `open_url` runs `xdg-open`,
+    /// `open_with_system` and `reveal_path` do the same for a path, and
+    /// `restart` runs a shell. An address goes through
+    /// [`crate::open_link`]. With `cx.open_url` back in `workspace.rs` this
+    /// fails and names the line.
     #[test]
     fn the_window_starts_no_process_itself() {
         let window = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mimir-ui/src");
         for path in sources(&window) {
             let text = std::fs::read_to_string(&path).unwrap();
             let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
-            assert!(
-                !code.contains("process::Command") && !code.contains("pty_process"),
-                "{} starts a process",
-                path.display()
-            );
+            for (number, line) in code.lines().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                let starts = [
+                    "process::Command",
+                    "pty_process",
+                    "smol::process",
+                    "open_url",
+                    "open_with_system",
+                    "reveal_path",
+                    ".restart(",
+                    "set_restart_path",
+                ]
+                .iter()
+                .any(|start| line.contains(start));
+                assert!(
+                    !starts,
+                    "{}:{} starts a process: {line}",
+                    path.display(),
+                    number + 1
+                );
+            }
         }
     }
 

@@ -1864,6 +1864,7 @@ fn a_link_chosen_in_the_panel_is_handed_to_the_system_and_closing_the_panel_give
     cx: &mut TestAppContext,
 ) {
     let mut setup = open(cx);
+    let opened = links_opened(&mut setup);
     setup.cx.simulate_keystrokes("ctrl-shift-p");
     setup.cx.run_until_parked();
     let panel = setup
@@ -1878,10 +1879,9 @@ fn a_link_chosen_in_the_panel_is_handed_to_the_system_and_closing_the_panel_give
         ))
     });
     setup.cx.run_until_parked();
-    assert_eq!(
-        setup.cx.opened_url().as_deref(),
-        Some("https://example.org/run/7")
-    );
+    assert_eq!(*opened.urls.borrow(), ["https://example.org/run/7"]);
+    // GPUI's own way starts a program around the turn of the core.
+    assert_eq!(setup.cx.opened_url(), None);
 
     // With the keyboard in the panel, its way out puts it away and the
     // keyboard is in the pane again.
@@ -1901,14 +1901,15 @@ fn a_link_chosen_in_the_panel_is_handed_to_the_system_and_closing_the_panel_give
 fn a_link_chosen_in_a_pane_is_handed_to_the_system_and_nothing_is_sent_to_the_core(
     cx: &mut TestAppContext,
 ) {
-    let setup = open(cx);
+    let mut setup = open(cx);
+    let opened = links_opened(&mut setup);
     let pane = setup.workspace.read_with(setup.cx, |workspace, _| {
         workspace
             .pane_view(PaneId(1))
             .expect("the pane exists")
             .clone()
     });
-    assert_eq!(setup.cx.opened_url(), None);
+    assert_eq!(*opened.urls.borrow(), [] as [String; 0]);
 
     // The pane has found the address in what it shows and checked it; the
     // window hands it to the system, as it does for a link of the agent
@@ -1920,10 +1921,9 @@ fn a_link_chosen_in_a_pane_is_handed_to_the_system_and_nothing_is_sent_to_the_co
     });
     setup.cx.run_until_parked();
 
-    assert_eq!(
-        setup.cx.opened_url().as_deref(),
-        Some("https://example.org/run/7")
-    );
+    assert_eq!(*opened.urls.borrow(), ["https://example.org/run/7"]);
+    // GPUI's own way starts a program around the turn of the core.
+    assert_eq!(setup.cx.opened_url(), None);
     // Choosing an address is between the user and the system: the program
     // in the pane and the core hear nothing of it.
     assert_eq!(setup.core.take(), []);
@@ -2320,6 +2320,7 @@ fn printing_a_write_shows_nothing_of_its_text() {
 #[gpui::test]
 fn a_pane_without_a_remote_has_no_link_where_a_reference_stands(cx: &mut TestAppContext) {
     let mut setup = open(cx);
+    let opened = links_opened(&mut setup);
     setup.event(Event::Output {
         pane: PaneId(1),
         bytes: b"see !243 now".to_vec(),
@@ -2347,7 +2348,7 @@ fn a_pane_without_a_remote_has_no_link_where_a_reference_stands(cx: &mut TestApp
     );
     setup.cx.simulate_click(on_it, Modifiers::control());
     setup.cx.run_until_parked();
-    assert_eq!(setup.cx.opened_url(), None);
+    assert_eq!(*opened.urls.borrow(), [] as [String; 0]);
 }
 
 // Two panes never look alike.

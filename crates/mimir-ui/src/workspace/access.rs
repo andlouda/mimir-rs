@@ -1961,7 +1961,7 @@ impl Workspace {
                 match host {
                     Some(host) => {
                         self.note = Some(t!("notice.ai_opened_link", host = host).into_owned());
-                        cx.open_url(&url);
+                        self.link_opener.open(&url);
                         let _ = reply.send(Ok(Carried::Changed(Change::LinkOpened {})));
                     }
                     None => {

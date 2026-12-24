@@ -269,7 +269,13 @@ Fünfte Prüfung, Befund P10 (23. Dezember 2026). Ein neuer Prozess erbt jede of
 
 - **Eine Stelle:** Jeder Prozess des Kerns startet über `crates/mimir-core/src/spawn.rs`, unter derselben Sperre, unter der `Pty::spawn` ein Terminal öffnet und sein Programm startet. Die Sperre gilt nur für das Öffnen und Starten, nie, während ein Programm läuft. Ein Test liest den Quelltext und scheitert an jedem anderen Start, auch im Fenster.
 - **Nicht möglich ohne `unsafe`:** das Terminal von Anfang an mit der Markierung zu öffnen. `rustix` könnte es (`OpenptFlags::CLOEXEC`), aber `pty-process` nimmt ein fremdes Terminal nur über `unsafe` (`Pty::from_fd`), und Mimir hat kein `unsafe`.
-- **Grenze:** Was GPUI selbst startet (`xdg-open` für einen Link, den du anklickst), nimmt die Sperre nicht. Es kann den Augenblick treffen.
+- **Links:** Mimir gibt eine Adresse über eine einzige Funktion an das System (`mimir_core::open_link`), nie über GPUI. Grund: `open_url` von GPUI 0.3.0 startet unter Linux zuerst `xdg-open` und fragt das Portal über D-Bus erst, wenn jeder Starter gescheitert ist; dieser Start nähme die Sperre nicht. Der Weg von Mimir:
+  - nur Adressen, die die Regel für Links bestehen (`is_web_link`), als ein einziges Argument, ohne Shell;
+  - zuerst `xdg-open`, dann `gio open`, das zweite nur, wenn das erste fehlt oder scheitert;
+  - Ein- und Ausgabe sind `/dev/null`, die Prozessgruppe ist eine eigene, und die Umgebung ist die der Programme in den Panes (der Browser bekommt also nicht die Vulkan-Wahl für Mimirs Fenster);
+  - ein Thread wartet auf das Ende des Starters.
+- **Nicht benutzt:** die übrigen Funktionen von GPUI, die Programme starten (`open_with_system`, `reveal_path`, `restart`). Derselbe Test verbietet sie im Fenster.
+- **Andere Bausteine:** `notify-rust` spricht nur D-Bus. `zbus` 5.19.0 (über GPUI) kann ein Programm nur starten, wenn die Adresse des Sitzungsbusses selbst eines nennt (`unixexec:`, `ibus:`, `launchd:`); `zbus` 6.7.0 ist ohne `unixexec` und `ibus` gebaut. Diese Adresse steht in der Umgebung des Nutzers.
 
 **Git** fragt Mimir nach dem Verzeichnis eines Panes, und dort kann ein fremdes Repository liegen, dessen eigene Einstellungen Programme nennen. Keines davon startet für eine Frage von Mimir. Jeder Aufruf geht lokal über `host::git_in`, über SSH mit denselben Schaltern im festen Skript:
 

@@ -773,6 +773,28 @@ impl CoreClient for FakeCore {
     }
 }
 
+/// Writes down the addresses the window hands on, and opens none.
+#[derive(Default)]
+struct OpenedLinks {
+    urls: RefCell<Vec<String>>,
+}
+
+impl mimir_ui::link_opener::LinkOpener for OpenedLinks {
+    fn open(&self, url: &str) {
+        self.urls.borrow_mut().push(url.to_owned());
+    }
+}
+
+/// What the window hands on to the system from now on.
+fn links_opened(setup: &mut Setup) -> Rc<OpenedLinks> {
+    let opened = Rc::new(OpenedLinks::default());
+    let opener = opened.clone();
+    setup.workspace.update(setup.cx, |workspace, _| {
+        workspace.set_link_opener(opener);
+    });
+    opened
+}
+
 struct Setup<'a> {
     core: Rc<FakeCore>,
     workspace: Entity<Workspace>,
