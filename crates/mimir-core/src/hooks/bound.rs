@@ -111,14 +111,52 @@ fn in_turn(kept: &HookState) -> bool {
     )
 }
 
-/// Whether an event from below two Claude Code right above one another is
-/// the inner one's: it names another session than the one kept, and the
-/// kept one is in its turn (an agent that sits at its prompt starts
-/// nothing; a new session there is its own, after `/clear` or `/resume`).
-pub(super) fn is_inner(before: Option<&HookState>, event: &HookEvent) -> bool {
-    match (before, event.session_id.as_deref()) {
-        (Some(kept), Some(session)) => kept.session_id != session && in_turn(kept),
-        _ => false,
+/// The Claude Code process nearest above the sender of a line, up to and
+/// with `first`, the first process of the pane: the one whose hook it is.
+/// `None` if none is found there.
+pub(crate) fn nearest(
+    chain: &[u32],
+    first: u32,
+    command_of: impl Fn(u32) -> Option<String>,
+) -> Option<u32> {
+    for process in chain {
+        let is_one = command_of(*process)
+            .as_deref()
+            .and_then(agent_for_command)
+            == Some(AgentKind::ClaudeCode);
+        if is_one {
+            return Some(*process);
+        }
+        if *process == first {
+            break;
+        }
+    }
+    None
+}
+
+/// Whether an event is one of another Claude Code than the one whose
+/// session is kept: it names another session, and
+///
+/// - it comes from another process than the events of the kept session
+///   did (`sender` against [`HookState::sender`]; review finding AS-7:
+///   decided by the process, not by whether the kept one is in its turn,
+///   so that an inner session can neither take the place of an agent at
+///   its prompt nor lock the agent out after `/resume`);
+/// - or, where no process is known on either side, the kept session is in
+///   its turn (an agent that sits at its prompt starts nothing; a new
+///   session there is its own, after `/clear` or `/resume`).
+///
+/// The same process with another session is the agent itself.
+pub(super) fn is_inner(before: Option<&HookState>, event: &HookEvent, sender: Option<u32>) -> bool {
+    let (Some(kept), Some(session)) = (before, event.session_id.as_deref()) else {
+        return false;
+    };
+    if kept.session_id == session {
+        return false;
+    }
+    match (kept.sender, sender) {
+        (Some(known), Some(sender)) => known != sender,
+        _ => in_turn(kept),
     }
 }
 

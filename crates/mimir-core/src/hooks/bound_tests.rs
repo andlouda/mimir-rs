@@ -83,25 +83,57 @@ fn the_ancestry_tells_an_inner_claude_code_from_the_agent_of_the_pane() {
     assert_eq!(above(&[30, 20, 10], 10, |_| None), Above::One);
 }
 
-// Fails without the `close && bound::is_inner(..)` step of `apply_from`.
+// Review finding AS-7. Fails if `is_inner` decides by "in its turn" where
+// the processes are known (the old `kept.session_id != session &&
+// in_turn(kept)`): sequence a let the inner session take the place of an
+// agent at its prompt and then hid the agent's own question; sequence b
+// locked the agent out after `/resume`.
 #[test]
-fn close_above_one_another_the_session_decides_while_the_agent_is_in_its_turn() {
+fn the_process_decides_whose_session_an_event_is() {
     use HookEventName as E;
-    let works = apply(None, &event(E::UserPromptSubmit, Some(OUTER)), 1, None);
-    // The inner one starts, works and stops: nothing of the pane changes.
-    let mut kept = works.clone();
-    for name in [E::SessionStart, E::UserPromptSubmit, E::Stop, E::SessionEnd] {
-        kept = apply_from(kept, &event(name, Some(INNER)), 2, None, true);
-        assert_eq!(kept, works, "{name:?}");
+    const AGENT: Option<u32> = Some(20);
+    const ITS_CHILD: Option<u32> = Some(40);
+    let from = |kept, name: E, session: &str, sender| {
+        apply_from(kept, &event(name, Some(session)), 2, None, sender)
+    };
+    // Sequence a: the agent sits at its prompt, done.
+    let mut kept = from(None, E::UserPromptSubmit, OUTER, AGENT);
+    kept = from(kept, E::Stop, OUTER, AGENT);
+    let done = kept.clone();
+    // A Claude Code it started in the background begins and works.
+    for name in [E::SessionStart, E::UserPromptSubmit, E::PreToolUse] {
+        kept = from(kept, name, INNER, ITS_CHILD);
+        assert_eq!(kept, done, "{name:?}");
     }
-    // The pane's own session goes on as ever.
-    let done = apply_from(kept, &event(E::Stop, Some(OUTER)), 3, None, true).unwrap();
-    assert_eq!(done.state, Some(AgentState::Done));
-    // At its prompt the agent starts nothing: another session there is
-    // its own (`/clear`, `/resume`), and takes the place.
-    let start = event(E::SessionStart, Some(INNER));
-    let next = apply_from(Some(done), &start, 4, None, true).unwrap();
-    assert_eq!(next.session_id, INNER);
+    // The user prompts the agent, and it asks: the pane waits.
+    kept = from(kept, E::UserPromptSubmit, OUTER, AGENT);
+    kept = from(kept, E::PermissionRequest, OUTER, AGENT);
+    assert_eq!(kept.as_ref().unwrap().state, Some(AgentState::Waiting));
+    // The inner one stops and ends: nothing of the pane changes.
+    for name in [E::Stop, E::SessionEnd] {
+        kept = from(kept, name, INNER, ITS_CHILD);
+        assert_eq!(kept.as_ref().unwrap().state, Some(AgentState::Waiting));
+    }
+    // A question of the inner one is never hidden either.
+    let asked = from(done.clone(), E::PermissionRequest, INNER, ITS_CHILD).unwrap();
+    assert_eq!(
+        (asked.state, asked.session_id.as_str()),
+        (Some(AgentState::Waiting), OUTER)
+    );
+
+    // Sequence b: interrupted (no `Stop`), then `/resume` to another
+    // session without a `SessionEnd`: the same process, so the agent.
+    let working = from(None, E::UserPromptSubmit, OUTER, AGENT);
+    let resumed = from(working.clone(), E::SessionStart, INNER, AGENT).unwrap();
+    assert_eq!(resumed.session_id, INNER);
+    let prompted = from(Some(resumed), E::UserPromptSubmit, INNER, AGENT).unwrap();
+    assert_eq!(prompted.state, Some(AgentState::Working));
+
+    // Where no process is known, the turn decides as before.
+    let unknown = from(working.clone(), E::Stop, INNER, None);
+    assert_eq!(unknown, working);
+    let at_prompt = from(done, E::SessionStart, INNER, None).unwrap();
+    assert_eq!(at_prompt.session_id, INNER);
 }
 
 // Fails without `bound::is_compaction` in `apply_from`: the start after a

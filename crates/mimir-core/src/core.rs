@@ -459,10 +459,9 @@ enum Envelope {
         mark: PaneMark,
         event: HookEvent,
         at_ms: u64,
-        /// Two Claude Code stand right above one another over the sender
-        /// ([`hooks::bound::Above::Close`]): the session decides whose
-        /// event it is.
-        close: bool,
+        /// The Claude Code process nearest above the sender, if one was
+        /// found ([`hooks::bound::nearest`]): whose hook it was.
+        sender: Option<u32>,
     },
     /// The socket of the hooks of a connection to the host of this profile
     /// asks which pane of that host has this mark.
@@ -561,7 +560,7 @@ impl CoreLink {
         mark: PaneMark,
         event: HookEvent,
         at_ms: u64,
-        close: bool,
+        sender: Option<u32>,
     ) {
         if let Some(core) = self.0.upgrade() {
             let _ = core
@@ -570,7 +569,7 @@ impl CoreLink {
                     mark,
                     event,
                     at_ms,
-                    close,
+                    sender,
                 })
                 .await;
         }
@@ -1847,8 +1846,8 @@ async fn serve(
                 mark,
                 event,
                 at_ms,
-                close,
-            }) => state.hook_event(pane, mark, &event, at_ms, close),
+                sender,
+            }) => state.hook_event(pane, mark, &event, at_ms, sender),
             Some(Envelope::AnswerDelivered { pane, keys }) => state.answer_seen(pane, keys),
             Some(Envelope::RemoteHookLost { profile, pane }) => {
                 state.hook_lines_lost(&profile, pane);
@@ -4155,7 +4154,7 @@ impl State {
         mark: PaneMark,
         event: &HookEvent,
         at_ms: u64,
-        close: bool,
+        sender: Option<u32>,
     ) {
         if !self.panes.contains_key(&pane) || self.pane_hosts.contains_key(&pane) {
             return;
@@ -4165,7 +4164,7 @@ impl State {
         }
         let before = self.hook_states.remove(&pane);
         let home = self.options.home.as_deref();
-        if let Some(kept) = hooks::apply_from(before, event, at_ms, home, close) {
+        if let Some(kept) = hooks::apply_from(before, event, at_ms, home, sender) {
             self.hook_states.insert(pane, kept);
         }
         self.check_asked_over(pane, event);
@@ -7968,7 +7967,7 @@ mod tests {
                 mark,
                 event,
                 at_ms: 1,
-                close: false,
+                sender: None,
             })
             .await;
         assert!(sent.is_ok(), "the core takes the event");

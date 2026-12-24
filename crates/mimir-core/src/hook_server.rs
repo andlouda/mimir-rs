@@ -718,15 +718,21 @@ async fn take(line: &[u8], sender: ProcessId, shared: &Shared) {
     // Whose hooks they are: the agent of the pane, or a Claude Code that
     // this agent started itself, whose session is not the pane's
     // ([`hooks::bound`]).
-    let above = match (chain, proven) {
+    let (above, sender_agent) = match (chain, proven) {
         (Some(chain), Some((_, first))) => {
             let numbers: Vec<u32> = chain.iter().map(|process| process.number).collect();
-            let looked = move || hooks::bound::above(&numbers, first, hooks::bound::command_in_proc);
+            let looked = move || {
+                let command_of = hooks::bound::command_in_proc;
+                (
+                    hooks::bound::above(&numbers, first, command_of),
+                    hooks::bound::nearest(&numbers, first, command_of),
+                )
+            };
             tokio::task::spawn_blocking(looked)
                 .await
-                .unwrap_or(hooks::bound::Above::One)
+                .unwrap_or((hooks::bound::Above::One, None))
         }
-        _ => hooks::bound::Above::One,
+        _ => (hooks::bound::Above::One, None),
     };
     let inner = above == hooks::bound::Above::Apart;
     let word = event.name.audit_word();
@@ -740,8 +746,12 @@ async fn take(line: &[u8], sender: ProcessId, shared: &Shared) {
         return;
     }
     if let (Some(pane), false) = (pane, inner) {
-        let close = above == hooks::bound::Above::Close;
-        shared.link.deliver(pane, mark, event, at_ms, close).await;
+        // Whose hook it was: the session of another process than the
+        // kept one's is not the pane's ([`hooks::bound::is_inner`]).
+        shared
+            .link
+            .deliver(pane, mark, event, at_ms, sender_agent)
+            .await;
     }
 }
 

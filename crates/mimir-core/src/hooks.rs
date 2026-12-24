@@ -361,6 +361,9 @@ pub(crate) struct HookState {
     /// The session the lines of an SSH host name, once one named one
     /// ([`bound::named_session`]). Never shown or logged.
     pub(crate) host_session: Option<String>,
+    /// The Claude Code process whose hooks told the kept session, on this
+    /// machine, once the hook server named one ([`bound::is_inner`]).
+    pub(crate) sender: Option<u32>,
     /// When the last line of that session came, in milliseconds since the
     /// Unix epoch.
     pub(crate) own_ms: u64,
@@ -386,6 +389,7 @@ impl HookState {
             inner_since_ms: 0,
             lost: 0,
             host_session: None,
+            sender: None,
             own_ms: 0,
         }
     }
@@ -490,23 +494,29 @@ pub(crate) fn apply(
     now_ms: u64,
     home: Option<&Path>,
 ) -> Option<HookState> {
-    apply_from(before, event, now_ms, home, false)
+    apply_from(before, event, now_ms, home, None)
 }
 
-/// [`apply`] for an event whose sender may be a Claude Code that the agent
-/// of the pane started itself (`close`: two agent processes stand right
-/// above one another over the sender, [`bound::Above::Close`]): such an
-/// event of another session than the one kept changes nothing while the
-/// kept one is in its turn ([`bound::is_inner`]).
+/// [`apply`] for an event of which the hook server knows whose hook sent
+/// it: `sender` is the Claude Code process nearest above the sender of the
+/// line ([`bound::nearest`]). An event of another session from another
+/// process than the kept session's is a Claude Code the agent started
+/// itself ([`bound::is_inner`]): it changes nothing of the pane, except
+/// that a question to the user is never hidden, whoever asks.
 pub(crate) fn apply_from(
     before: Option<HookState>,
     event: &HookEvent,
     now_ms: u64,
     home: Option<&Path>,
-    close: bool,
+    sender: Option<u32>,
 ) -> Option<HookState> {
-    if close && bound::is_inner(before.as_ref(), event) {
-        return before;
+    if bound::is_inner(before.as_ref(), event, sender) {
+        return match before {
+            Some(kept) if calls::Calls::is_asking(event) => {
+                Some(change(kept, event, now_ms, false))
+            }
+            other => other,
+        };
     }
     if bound::is_compaction(before.as_ref(), event) {
         // The session goes on after it was made shorter: nothing of what
@@ -532,6 +542,7 @@ pub(crate) fn apply_from(
         Some(kept) if kept.session_id == session => kept,
         _ => HookState::new(session),
     };
+    kept.sender = sender.or(kept.sender);
     if let Some(file) = event
         .transcript_path
         .as_deref()
