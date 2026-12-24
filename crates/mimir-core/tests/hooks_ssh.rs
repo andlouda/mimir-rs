@@ -1203,8 +1203,11 @@ async fn forged_lines_are_dropped_logged_and_never_reach_another_profile() {
         "{{\"v\":1,\"mark\":\"{mark_one}\",\"event\":{{\"hook_event_name\":\"Stop\",\"x\":\"{}\"}}}}",
         "x".repeat(5000)
     );
+    // A tool name is a text of the agent's making: never taken from a
+    // host. (Until 25 December 2026 this line carried a session id; ids
+    // are plain tokens and are taken now, review finding AS-2.)
     let with_session = format!(
-        "{{\"v\":1,\"mark\":\"{mark_one}\",\"event\":{{\"hook_event_name\":\"Stop\",\"session_id\":\"abc\"}}}}"
+        "{{\"v\":1,\"mark\":\"{mark_one}\",\"event\":{{\"hook_event_name\":\"Stop\",\"tool_name\":\"Bash\"}}}}"
     );
     for line in [long.as_str(), "garbage", with_session.as_str()] {
         send_raw(&host, &sender, &socket_one, line, 1, true).await;

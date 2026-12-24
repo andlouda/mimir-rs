@@ -358,6 +358,12 @@ pub(crate) struct HookState {
     /// Lines of this pane that were lost to a limit since the counts were
     /// last known to be right ([`reconcile`]): what is kept may be wrong.
     pub(crate) lost: u32,
+    /// The session the lines of an SSH host name, once one named one
+    /// ([`bound::named_session`]). Never shown or logged.
+    pub(crate) host_session: Option<String>,
+    /// When the last line of that session came, in milliseconds since the
+    /// Unix epoch.
+    pub(crate) own_ms: u64,
 }
 
 impl HookState {
@@ -379,6 +385,8 @@ impl HookState {
             inner: 0,
             inner_since_ms: 0,
             lost: 0,
+            host_session: None,
+            own_ms: 0,
         }
     }
 
@@ -540,23 +548,27 @@ pub(crate) fn apply_from(
 pub(crate) const REMOTE_SESSION: &str = "~ssh";
 
 /// Whether a line from an SSH host is one Mimir's command there sends: the
-/// name of the event and, for a notice, its kind, and nothing else. A line
-/// with a session, a path, a tool or an id is not Mimir's and is dropped
-/// whole.
+/// name of the event and, for a notice, its kind; and, since the command
+/// passes them on (branch `w-agent-ids`), the ids that tell the calls
+/// apart: the session, the call of a tool, the subagent, and for a
+/// `SessionStart` its source. Each is a plain token of the fixed form of
+/// [`HookEvent`] ([`parse_line`] has held it to that), none is a text an
+/// agent or the user wrote, and none is ever logged. A line with a path, a
+/// tool name or a reason is not Mimir's and is dropped whole.
 pub(crate) fn is_remote_event(event: &HookEvent) -> bool {
-    event.session_id.is_none()
-        && event.transcript_path.is_none()
+    event.transcript_path.is_none()
         && event.tool_name.is_none()
-        && event.tool_use_id.is_none()
-        && event.agent_id.is_none()
-        && event.source.is_none()
         && event.reason.is_none()
+        && (event.source.is_none() || event.name == HookEventName::SessionStart)
         && (event.notification_type.is_none() || event.name == HookEventName::Notification)
 }
 
 /// What the core keeps of a pane on an SSH host after an event of its
-/// hooks, from what it kept before. The events there carry no session and
-/// no ids ([`is_remote_event`]):
+/// hooks, from what it kept before. The events there carry no tool name,
+/// and ids only if the command on the host passes them on
+/// ([`is_remote_event`]). With ids the calls are told apart as on this
+/// machine ([`calls`]) and another session is known by its name
+/// ([`bound::named_session`]); without them:
 ///
 /// - `SessionStart` starts anew, `SessionEnd` keeps nothing.
 /// - Subagents are counted from `SubagentStart` and `SubagentStop`, at
@@ -572,15 +584,30 @@ pub(crate) fn apply_remote(
 ) -> Option<HookState> {
     // A session that starts or ends inside the one kept is not the
     // agent's: nothing of it restarts or ends what is kept ([`bound`]).
-    let before = match bound::inner_event(before, event, now_ms) {
+    // Where the line names its session, the name says it; else the
+    // sessions are counted.
+    let taken = if event.session_id.is_some() {
+        bound::named_session(before, event, now_ms)
+    } else {
+        bound::inner_event(before, event, now_ms)
+    };
+    let before = match taken {
         bound::Taken::Kept(kept) => return Some(kept),
         bound::Taken::Open(before) => before,
     };
-    let kept = match (event.name, before) {
+    let mut kept = match (event.name, before) {
         (HookEventName::SessionEnd, _) => return None,
         (HookEventName::SessionStart, _) | (_, None) => HookState::new(REMOTE_SESSION),
         (_, Some(kept)) => kept,
     };
+    if let Some(session) = &event.session_id {
+        if kept.host_session.is_none() {
+            kept.host_session = Some(session.clone());
+        }
+        if kept.host_session.as_ref() == Some(session) {
+            kept.own_ms = now_ms;
+        }
+    }
     Some(change(kept, event, now_ms, true))
 }
 
@@ -610,7 +637,8 @@ fn change_beneath(kept: &mut HookState, event: &HookEvent, now_ms: u64, remote: 
     // subagents (a permission the subagent asked for has been answered).
     // Over SSH there is no id to tell: after the end of the turn every tool
     // event is a subagent's.
-    let of_a_subagent = (remote || event.agent_id.is_some())
+    // A line that names its call but no subagent is the agent's own.
+    let of_a_subagent = ((remote && event.tool_use_id.is_none()) || event.agent_id.is_some())
         && matches!(
             event.name,
             HookEventName::PreToolUse
@@ -1606,22 +1634,12 @@ mod tests {
             assert!(is_remote_event(&remote(name)), "{name:?}");
         }
         assert!(is_remote_event(&remote_notice("permission_prompt")));
-        // A kind of notice on another event, a session, a path, a tool, an
-        // id: no line Mimir's command sends.
-        let not_mimirs = [
-            HookEvent {
-                notification_type: Some("idle_prompt".to_owned()),
-                ..remote(E::Stop)
-            },
+        // The ids that tell the calls apart, each a plain token: the
+        // command on the host passes them on (decision of 25 December 2026
+        // on review finding AS-2; until then a line with any of them was
+        // refused whole, `docs/BLOCKED.md`, "Schreiber w-agent-state").
+        let with_ids = [
             event(E::Stop),
-            HookEvent {
-                transcript_path: Some("/home/u/x.jsonl".to_owned()),
-                ..remote(E::Stop)
-            },
-            HookEvent {
-                tool_name: Some("Bash".to_owned()),
-                ..remote(E::PreToolUse)
-            },
             HookEvent {
                 tool_use_id: Some("t1".to_owned()),
                 ..remote(E::PreToolUse)
@@ -1631,8 +1649,31 @@ mod tests {
                 ..remote(E::SubagentStart)
             },
             HookEvent {
-                source: Some("startup".to_owned()),
+                source: Some("compact".to_owned()),
                 ..remote(E::SessionStart)
+            },
+        ];
+        for event in with_ids {
+            assert!(is_remote_event(&event), "{event:?}");
+        }
+        // A kind of notice or a source on another event, a path, a tool, a
+        // reason: no line Mimir's command sends.
+        let not_mimirs = [
+            HookEvent {
+                notification_type: Some("idle_prompt".to_owned()),
+                ..remote(E::Stop)
+            },
+            HookEvent {
+                transcript_path: Some("/home/u/x.jsonl".to_owned()),
+                ..remote(E::Stop)
+            },
+            HookEvent {
+                tool_name: Some("Bash".to_owned()),
+                ..remote(E::PreToolUse)
+            },
+            HookEvent {
+                source: Some("startup".to_owned()),
+                ..remote(E::Stop)
             },
             HookEvent {
                 reason: Some("other".to_owned()),

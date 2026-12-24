@@ -212,3 +212,41 @@ fn a_round_binds_the_state_to_the_agent_process_and_heals_the_count_of_inner_ses
         (0, Some(AgentState::Done))
     );
 }
+
+// With the session in the line of the host (branch `w-agent-ids`). Fails
+// without `bound::named_session` in `apply_remote`: the inner session's
+// `Stop` was the pane's.
+#[test]
+fn over_ssh_a_named_session_inside_a_turn_changes_nothing_but_a_question_is_never_hidden() {
+    use HookEventName as E;
+    let works = apply_remote(None, &event(E::UserPromptSubmit, Some(OUTER)), 1_000);
+    let mut kept = works.clone();
+    for name in [E::SessionStart, E::UserPromptSubmit, E::Stop, E::SessionEnd] {
+        kept = apply_remote(kept, &event(name, Some(INNER)), 2_000);
+        assert_eq!(
+            kept.as_ref().map(|kept| kept.state),
+            Some(Some(AgentState::Working)),
+            "{name:?}"
+        );
+    }
+    // Whoever asks in the pane, the pane waits.
+    let asked = apply_remote(kept.clone(), &event(E::PermissionRequest, Some(INNER)), 2_500);
+    assert_eq!(asked.unwrap().state, Some(AgentState::Waiting));
+    // The pane's own stop is its own.
+    let done = apply_remote(kept, &event(E::Stop, Some(OUTER)), 3_000).unwrap();
+    assert_eq!(done.state, Some(AgentState::Done));
+    // At its prompt another session takes the place; its end alone ends
+    // nothing.
+    let ended = apply_remote(Some(done.clone()), &event(E::SessionEnd, Some(INNER)), 3_500);
+    assert_eq!(ended.as_ref().map(|kept| kept.state), Some(Some(AgentState::Done)));
+    let next = apply_remote(Some(done), &event(E::UserPromptSubmit, Some(INNER)), 4_000).unwrap();
+    assert_eq!(next.host_session.as_deref(), Some(INNER));
+    // A session that was left without a word (interrupted, then
+    // `/resume`) keeps its place for five minutes, not for ever.
+    let left = apply_remote(None, &event(E::UserPromptSubmit, Some(OUTER)), 1_000);
+    let soon = apply_remote(left.clone(), &event(E::Stop, Some(INNER)), 1_000 + super::UNHEARD_MS - 1);
+    assert_eq!(soon.unwrap().state, Some(AgentState::Working));
+    let late = apply_remote(left, &event(E::Stop, Some(INNER)), 1_000 + super::UNHEARD_MS);
+    let late = late.unwrap();
+    assert_eq!((late.state, late.host_session.as_deref()), (Some(AgentState::Done), Some(INNER)));
+}

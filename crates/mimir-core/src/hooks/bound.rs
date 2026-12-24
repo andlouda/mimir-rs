@@ -181,6 +181,50 @@ pub(super) fn inner_event(before: Option<HookState>, event: &HookEvent, now_ms: 
     }
 }
 
+/// For how long a session that is not heard from keeps its place against
+/// the lines of another: five minutes. An agent that runs a Claude Code
+/// of its own is heard again when that one is over; one whose session was
+/// left without a word (interrupted, then `/resume`) is not.
+pub(crate) const UNHEARD_MS: u64 = 5 * 60 * 1000;
+
+/// Takes a line of an SSH host that names its session, for a state that
+/// knows the session of its pane:
+///
+/// - The same session, or the first one named: for the kept state.
+/// - Another session while the kept one is in its turn and was heard
+///   within [`UNHEARD_MS`]: a Claude Code the agent started itself.
+///   Nothing of it changes what is kept, except a question to the user:
+///   a pane in which anybody asks waits (never hidden, whoever asks).
+/// - Another session otherwise: it takes the place (after `/clear` or
+///   `/resume`); its `SessionEnd` alone ends nothing.
+pub(super) fn named_session(before: Option<HookState>, event: &HookEvent, now_ms: u64) -> Taken {
+    let Some(mut kept) = before else {
+        return Taken::Open(None);
+    };
+    let Some(session) = event.session_id.as_deref() else {
+        return Taken::Open(Some(kept));
+    };
+    let other = kept
+        .host_session
+        .as_deref()
+        .is_some_and(|known| known != session);
+    if !other {
+        return Taken::Open(Some(kept));
+    }
+    let heard = now_ms.saturating_sub(kept.own_ms) < UNHEARD_MS;
+    if in_turn(&kept) && heard {
+        if super::calls::Calls::is_asking(event) {
+            return Taken::Open(Some(kept));
+        }
+        kept.last_ms = now_ms;
+        return Taken::Kept(kept);
+    }
+    if event.name == HookEventName::SessionEnd {
+        return Taken::Kept(kept);
+    }
+    Taken::Open(None)
+}
+
 /// The agent a round found in a pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SeenAgent {

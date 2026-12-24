@@ -384,3 +384,48 @@ fn over_ssh_the_stop_of_the_manager_does_not_end_the_wait_of_a_subagent_it_no_lo
         (Some(AgentState::Done), None)
     );
 }
+
+/// A tool event of an SSH host whose command passes the ids on.
+fn remote_call(name: HookEventName, id: &str, agent: Option<&str>) -> HookEvent {
+    HookEvent {
+        tool_name: None,
+        ..call(name, id, agent)
+    }
+}
+
+// The real fix of review finding AS-2: with ids in the line of the host
+// the calls are told apart over SSH as on this machine. Fails if
+// `apply_remote` counted every call again (e.g. `Calls::take` ignoring
+// `tool_use_id` when `counting`), and if `change_beneath` took every tool
+// event after the turn for a subagent's.
+#[test]
+fn over_ssh_with_ids_a_wait_ends_with_its_own_call_and_no_other() {
+    use HookEventName as E;
+    let session = |name: E| event(name);
+    let mut events = vec![
+        session(E::UserPromptSubmit),
+        remote_call(E::SubagentStart, "x", Some("A")),
+        remote_call(E::SubagentStart, "x", Some("B")),
+        session(E::Stop),
+        // A starts a long tool, the user sends a new prompt, B asks.
+        remote_call(E::PreToolUse, "a1", Some("A")),
+        session(E::UserPromptSubmit),
+        remote_call(E::PreToolUse, "b1", Some("B")),
+        remote_call(E::PermissionRequest, "b1", Some("B")),
+    ];
+    let kept = after_remote(&events);
+    assert!(kept.is_remote());
+    assert_eq!(told(&kept), WAITS);
+    // The tool of A ends: the dialog of B is open.
+    events.push(remote_call(E::PostToolUse, "a1", Some("A")));
+    assert_eq!(told(&after_remote(&events)), WAITS);
+    // The manager ends its turn: still open.
+    events.push(session(E::Stop));
+    assert_eq!(told(&after_remote(&events)), WAITS);
+    // The call of B ends: answered. The manager waits for its subagents.
+    events.push(remote_call(E::PostToolUse, "b1", Some("B")));
+    assert_eq!(
+        told(&after_remote(&events)),
+        (Some(AgentState::Working), Some(WaitsFor::Subagents))
+    );
+}
