@@ -1223,3 +1223,41 @@ fn the_row_of_the_keyring_is_there_once_the_owner_said_what_is_held(cx: &mut Tes
     let with = bounds(cx, "settings-keyring-held");
     assert!(with.size.height > without.size.height);
 }
+
+// What Mimir is built from (docs/SPEC.md, "Bestandteile und Lizenzen").
+
+/// The page shows a summary, and the whole list only when it is opened:
+/// then in the place of the content, and Escape closes the list before it
+/// leaves the page. Fails if `render` builds the list while it is closed
+/// (the row of the first block would be painted), and if `close` leaves the
+/// page while the list is open (revert the first lines of
+/// `SettingsPage::close`).
+#[gpui::test]
+fn the_whole_list_of_parts_opens_in_the_place_of_the_content_and_escape_closes_it_first(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx, other_installation());
+    cx.focus(&page);
+
+    // Closed: no list. (The summary is the last section and may lie below
+    // what the window shows; `built_from::tests` holds what is in it.)
+    assert_eq!(cx.debug_bounds("settings-built-from-whole"), None);
+    assert!(!page.read_with(cx, |page, _| page.built_from_shown()));
+
+    page.update(cx, |page, cx| page.show_built_from(true, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-built-from-whole").is_some());
+    // The content is not built beside it.
+    assert_eq!(cx.debug_bounds("settings-built-from-licence-0"), None);
+    assert_eq!(shortcut_row_if_any(cx, 0), None);
+    // The band with the way back stays.
+    assert!(back_button(cx).size.width > px(0.));
+
+    cx.simulate_keystrokes("escape");
+    assert!(!page.read_with(cx, |page, _| page.built_from_shown()));
+    assert_eq!(*events.borrow(), [], "the first Escape closes the list");
+    assert!(shortcut_row_if_any(cx, 0).is_some());
+
+    cx.simulate_keystrokes("escape");
+    assert_eq!(*events.borrow(), [SettingsPageEvent::Closed]);
+}

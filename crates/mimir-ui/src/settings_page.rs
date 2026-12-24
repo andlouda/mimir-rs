@@ -670,6 +670,12 @@ pub struct SettingsPage {
     /// element, so that the page is where the user left it when its owner
     /// shows it again.
     scroll: ScrollHandle,
+    /// Whether the whole list of what Mimir is built from is shown in the
+    /// place of the content (`crate::built_from`).
+    built_from_open: bool,
+    /// Where that list is scrolled to: its own place, so that the page is
+    /// where it was when the list is closed.
+    built_from_scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
 
@@ -687,6 +693,8 @@ impl SettingsPage {
             keyring: None,
             _looking: None,
             scroll: ScrollHandle::new(),
+            built_from_open: false,
+            built_from_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         };
         page.look_at_the_installation(cx);
@@ -967,7 +975,50 @@ impl SettingsPage {
     }
 
     fn close(&mut self, _: &Close, _window: &mut Window, cx: &mut Context<Self>) {
+        // Escape leaves what was opened last: the whole list first, the
+        // page after it.
+        if self.built_from_open {
+            self.show_built_from(false, cx);
+            return;
+        }
         cx.emit(SettingsPageEvent::Closed);
+    }
+
+    /// Whether the whole list of what Mimir is built from is shown.
+    pub fn built_from_shown(&self) -> bool {
+        self.built_from_open
+    }
+
+    /// Shows the whole list of what Mimir is built from in the place of
+    /// the content, or the content again. It changes nothing but what the
+    /// page shows.
+    pub fn show_built_from(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.built_from_open != open {
+            self.built_from_open = open;
+            cx.notify();
+        }
+    }
+
+    /// The button that opens the whole list, or closes it. The keyboard is
+    /// on the page and never on the button; Escape closes the list.
+    fn built_from_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let open = self.built_from_open;
+        let label = if open {
+            t!("settings.built_from_close").into_owned()
+        } else {
+            let count = crate::built_from::parts().len();
+            t!("settings.built_from_open", count = count).into_owned()
+        };
+        let button = div()
+            .id("settings-built-from-toggle")
+            .debug_selector(|| "settings-built-from-toggle".into())
+            .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.show_built_from(!open, cx)),
+            )
+            .child(label);
+        page::button_look(button, Tone::Plain, false)
     }
 
     /// The way back to the panes, the last thing in the band.
@@ -1427,9 +1478,9 @@ impl Render for SettingsPage {
             .children(self.installed_program())
             .children(self.places())
             .children(Self::desktop_notices())
-            // Last, because it is long: every package the program is built
-            // from, with its licence.
-            .children(crate::built_from::section());
+            // What the program is built from, in a few rows; the whole
+            // list opens from there.
+            .children(crate::built_from::summary(self.built_from_button(cx)));
         if !wide {
             // No room for the rail: the notes are the last blocks of the
             // main part, behind a rule.
@@ -1437,6 +1488,23 @@ impl Render for SettingsPage {
                 .child(page::rule().mt(m(2. * PAD)))
                 .child(self.notes().mt(m(PAD)).max_w(m(NOTES_WIDTH)));
         }
+        // The whole list of what Mimir is built from takes the place of
+        // everything else while it is open, and is built only then.
+        let listing = self.built_from_open;
+        if listing {
+            column = div()
+                .max_w(page::main_width())
+                .px(m(2. * PAD))
+                .pb(m(2. * PAD))
+                .flex()
+                .flex_col()
+                .children(crate::built_from::whole(self.built_from_button(cx)));
+        }
+        let scroll = if listing {
+            &self.built_from_scroll
+        } else {
+            &self.scroll
+        };
         // Only this part scrolls. It sets no background: see the module
         // documentation.
         let main = div()
@@ -1446,14 +1514,15 @@ impl Render for SettingsPage {
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .track_scroll(scroll)
             .child(column);
         let body = div()
             .flex_1()
             .min_h_0()
             .flex()
             .child(main)
-            .children(wide.then(|| self.rail()));
+            // The notes are about the content, not about the list.
+            .children((wide && !listing).then(|| self.rail()));
         // The page has the keyboard as a whole, so a click anywhere on it
         // brings Escape to it.
         div()
