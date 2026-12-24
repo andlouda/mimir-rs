@@ -130,7 +130,16 @@ pub(crate) struct Seen {
 /// as the user last said yes to it. `None` if this cannot be the id of a
 /// profile.
 fn kept_name(profile: &str) -> Option<SecretId> {
-    SecretId::new(&format!("shell-settings/{profile}"))
+    SecretId::new(&format!("{KEPT_UNDER}{profile}"))
+}
+
+const KEPT_UNDER: &str = "shell-settings/";
+
+/// The profile whose text the vault keeps under this name, for its page;
+/// `None` for every other name.
+pub(crate) fn profile_of_kept(id: &SecretId) -> Option<String> {
+    let profile = id.as_str().strip_prefix(KEPT_UNDER)?;
+    crate::audit::is_profile_id(profile).then(|| profile.to_owned())
 }
 
 /// Forgets the kept text of a profile: its file is another one now, or the

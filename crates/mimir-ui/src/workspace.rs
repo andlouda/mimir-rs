@@ -845,6 +845,8 @@ pub struct Workspace {
     hooks_setup: HooksSetup,
     /// How the vault stood when the core last said so, and what it keeps.
     vault_state: Option<(VaultStatus, Vec<mimir_proto::KeptSecret>)>,
+    /// The profiles whose own shell settings the vault keeps, by id.
+    vault_shell_settings: Vec<String>,
     /// The name of the vault and the ways into it, as the core last named
     /// them.
     vault_ways: Option<(String, Vec<mimir_proto::VaultWay>)>,
@@ -1190,6 +1192,7 @@ impl Workspace {
             page_pending: None,
             hooks_setup: HooksSetup::default(),
             vault_state: None,
+            vault_shell_settings: Vec::new(),
             vault_ways: None,
             vault_key: None,
             audit_state: AuditState::default(),
@@ -3967,6 +3970,19 @@ impl Workspace {
             ways,
             key: self.vault_key,
             to_confirm: self.ai_state.unconfirmed.len(),
+            shell_settings: self
+                .vault_shell_settings
+                .iter()
+                .map(|id| KnownProfile {
+                    id: id.clone(),
+                    name: self
+                        .profiles
+                        .iter()
+                        .find(|profile| profile.id == *id)
+                        .map(|profile| profile.label())
+                        .unwrap_or_default(),
+                })
+                .collect(),
         }
     }
 
@@ -4404,7 +4420,12 @@ impl Workspace {
                     _ => None,
                 };
                 let (in_file, kept) = match response {
-                    Response::Vault { status, kept } => {
+                    Response::Vault {
+                        status,
+                        kept,
+                        shell_settings,
+                    } => {
+                        this.vault_shell_settings = shell_settings;
                         let was = this.vault_state.as_ref().map(|(status, _)| *status);
                         this.vault_state = Some((status, kept.clone()));
                         // Opened, locked, set up or ended: what the seals

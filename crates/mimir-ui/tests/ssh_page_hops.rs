@@ -173,3 +173,62 @@ fn a_refused_hop_is_opened_and_there_are_at_most_five(cx: &mut TestAppContext) {
     let open = page.read_with(cx, |page, cx| page.field_text(SshField::JumpHost, cx));
     assert_eq!(open, "hop2.example");
 }
+
+/// A hop whose fields are put away says in its row that saving forgets the
+/// secret kept for it: the user has changed its host and gone on to another
+/// hop, or has changed the user of the target, which a hop without one of
+/// its own is reached as.
+///
+/// Fails if only the fields of the open hop say it (`hop_forgets`).
+#[gpui::test]
+fn a_hop_that_is_put_away_says_that_its_secret_would_be_forgotten(cx: &mut TestAppContext) {
+    use mimir_proto::ssh::SshAuth;
+    use mimir_ui::ssh_page::KeptSecret;
+
+    let (page, cx, _saved) = open(cx);
+    let hop = |host: &str, user: &str, slot| SshJump {
+        host: host.to_owned(),
+        user: user.to_owned(),
+        auth: SshAuth::Password,
+        slot,
+        ..SshJump::default()
+    };
+    let profile = SshProfile {
+        id: "p".to_owned(),
+        host: "target.example".to_owned(),
+        user: "dev".to_owned(),
+        jumps: vec![hop("one.example", "gate", 1), hop("two.example", "", 2)],
+        ..SshProfile::default()
+    };
+    let kept = [SecretSlot::Jump, SecretSlot::Hop(2)]
+        .map(|slot| KeptSecret {
+            id: "p".to_owned(),
+            slot,
+        })
+        .to_vec();
+    cx.update(|window, cx| {
+        page.update(cx, |page, cx| {
+            page.set_profiles(vec![profile], kept, cx);
+            page.edit_profile("p", window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(!shown(cx, "ssh-hop-forgets-1") && !shown(cx, "ssh-hop-forgets-2"));
+
+    // The first hop is open: its fields say it, and once the second is
+    // open its row does.
+    type_into(cx, "jump-host", "other.example");
+    assert!(!shown(cx, "ssh-hop-forgets-1"), "said at the fields");
+    click(cx, "ssh-hop-2");
+    assert!(shown(cx, "ssh-hop-forgets-1"));
+    click(cx, "ssh-hop-1");
+    type_into(cx, "jump-host", "one.example");
+    click(cx, "ssh-hop-2");
+    assert!(!shown(cx, "ssh-hop-forgets-1"), "as it was");
+
+    // The second hop has no user of its own.
+    click(cx, "ssh-hop-1");
+    type_into(cx, "user", "root");
+    assert!(shown(cx, "ssh-hop-forgets-2"));
+    assert!(!shown(cx, "ssh-hop-forgets-1"));
+}

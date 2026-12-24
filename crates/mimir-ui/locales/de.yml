@@ -656,6 +656,8 @@ vault.empty: "Nichts wird aufbewahrt. Hier steht eine Zeile für jedes Passwort 
 vault.empty_profiles: "Kein Passwort und keine Passphrase eines SSH-Profils wird aufbewahrt. Hier steht eine Zeile für jedes, das der Tresor aufbewahrt."
 vault.column_key: "SSH-Schlüssel von Mimir"
 vault.keys_kept: "Der geheime Teil dieser Schlüssel bleibt in diesem Tresor: Ein Export nimmt ihn nicht mit. Gelöscht wird ein Schlüssel auf der Seite SSH, im Formular eines Profils."
+vault.shell_settings_kept: "Eigene Shell-Einstellungen, wie du sie zuletzt bestätigt hast: %{names}. Der Tresor behält ihren Text, damit die Frage nach einer geänderten Datei zeigen kann, was sich geändert hat."
+vault.shell_settings_gone: "Profil gelöscht (%{id})"
 vault.note_protection_title: "Wie der Tresor geschützt ist"
 vault.note_protection: "Der Tresor bewahrt Passwörter und Passphrasen deiner SSH-Profile in Dateien auf diesem Rechner auf. Sein Schlüssel wird mit Argon2id aus deinem Master-Passwort gebildet. Jedes Geheimnis wird für sich mit XChaCha20-Poly1305 versiegelt und an sein Profil gebunden, sodass sich das Geheimnis eines Profils nie für ein anderes öffnet. Mimir kann ein Geheimnis nur lesen, solange der Tresor offen ist."
 vault.note_master_title: "Das Master-Passwort"

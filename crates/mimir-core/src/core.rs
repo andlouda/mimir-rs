@@ -6008,6 +6008,7 @@ fn vault_state(vault: Option<&Vault>, seen: &crate::vault_seen::VaultSeen) -> Re
         return Response::Vault {
             status: VaultStatus::Unavailable,
             kept: Vec::new(),
+            shell_settings: Vec::new(),
         };
     };
     let status = match vault.state() {
@@ -6023,16 +6024,24 @@ fn vault_state(vault: Option<&Vault>, seen: &crate::vault_seen::VaultSeen) -> Re
     // Mimir's SSH keys are listed with the keys. The one rule that decides
     // what an export takes along decides it (`may_leave_in_export`), so the
     // count the page shows is the count that goes, also if the rule changes.
-    let mut kept: Vec<KeptSecret> = vault
-        .kept()
-        .unwrap_or_default()
+    let names = vault.kept().unwrap_or_default();
+    let mut shell_settings: Vec<String> = names
+        .iter()
+        .filter_map(crate::own_shell::profile_of_kept)
+        .collect();
+    shell_settings.sort();
+    let mut kept: Vec<KeptSecret> = names
         .iter()
         .filter(|id| crate::secrets::may_leave_in_export(id))
         .filter_map(crate::askpass::profile_secret)
         .map(|(profile, slot)| KeptSecret { profile, slot })
         .collect();
     kept.sort_by(|a, b| (&a.profile, a.slot.jump()).cmp(&(&b.profile, b.slot.jump())));
-    Response::Vault { status, kept }
+    Response::Vault {
+        status,
+        kept,
+        shell_settings,
+    }
 }
 
 /// How the vault locks itself and how the master password may be tried

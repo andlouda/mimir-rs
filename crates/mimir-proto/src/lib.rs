@@ -2429,6 +2429,12 @@ pub enum Response {
     Vault {
         status: VaultStatus,
         kept: Vec<KeptSecret>,
+        /// The ids of the profiles whose own shell settings the vault keeps
+        /// as the user last said yes to them, sorted. No secret, and never
+        /// the text: named so that nothing is in the vault that its page
+        /// does not name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        shell_settings: Vec<String>,
     },
     /// How the vault stands as a whole.
     VaultHealth {

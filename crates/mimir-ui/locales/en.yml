@@ -656,6 +656,8 @@ vault.empty: "Nothing is kept. A row stands here for each password or passphrase
 vault.empty_profiles: "No password or passphrase of an SSH profile is kept. A row stands here for each one the vault keeps."
 vault.column_key: "SSH key of Mimir"
 vault.keys_kept: "The secret part of these keys stays in this vault: an export does not take it along. A key is deleted on the page SSH, in the form of a profile."
+vault.shell_settings_kept: "Own shell settings as you last confirmed them: %{names}. The vault keeps their text so that the question about a changed file can show what changed."
+vault.shell_settings_gone: "profile deleted (%{id})"
 vault.note_protection_title: "How the vault is protected"
 vault.note_protection: "The vault keeps passwords and passphrases of your SSH profiles in files on this machine. Its key is made from your master password with Argon2id. Every secret is sealed for itself with XChaCha20-Poly1305 and bound to its profile, so that the secret of one profile never opens for another. Mimir can read a secret only while the vault is open."
 vault.note_master_title: "The master password"

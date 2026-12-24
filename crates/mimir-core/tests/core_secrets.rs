@@ -68,7 +68,7 @@ fn text(secret: &str) -> SecretText {
 
 async fn vault(core: &Core) -> (VaultStatus, Vec<KeptSecret>) {
     match ask(core, Request::Vault {}).await {
-        Response::Vault { status, kept } => (status, kept),
+        Response::Vault { status, kept, .. } => (status, kept),
         other => panic!("nothing about the vault: {other:?}"),
     }
 }
@@ -886,6 +886,7 @@ async fn a_hardware_key_becomes_a_way_in_and_opens_the_vault_alone() {
         Response::Vault {
             status: VaultStatus::Unlocked,
             kept: vec![kept(&profile, SecretSlot::Login)],
+            shell_settings: Vec::new(),
         }
     );
     timeout(PATIENCE, core.stop()).await.unwrap();
@@ -1547,6 +1548,7 @@ async fn the_vault_is_deleted_only_with_a_proof_and_its_name_typed_out() {
         Response::Vault {
             status: VaultStatus::NotSetUp,
             kept: vec![],
+            shell_settings: Vec::new(),
         }
     );
     assert!(!place.exists(), "something of the vault is left");
@@ -1602,6 +1604,7 @@ async fn a_locked_vault_is_deleted_with_a_hardware_key_as_the_proof() {
         Response::Vault {
             status: VaultStatus::NotSetUp,
             kept: vec![],
+            shell_settings: Vec::new(),
         }
     );
     assert!(!place.exists(), "something of the vault is left");

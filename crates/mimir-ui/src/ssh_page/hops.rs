@@ -192,39 +192,60 @@ impl SshPage {
         if self.keeps(jump).is_none() {
             return false;
         }
+        if let Some(slot) = self.slot_of(jump).jump() {
+            let hops = self.current_hops(&editor.draft, cx);
+            let open = hops.iter().find(|hop| hop.slot == slot);
+            return open.is_some_and(|hop| self.hop_leads_elsewhere(hop, cx));
+        }
         let typed = |input: Input| self.text(input, cx).trim().to_owned();
         let opened = &editor.opened;
+        let was = (
+            opened.host.clone(),
+            opened.user.clone(),
+            opened.port.to_string(),
+        );
+        was != (typed(Input::Host), typed(Input::User), typed(Input::Port))
+    }
+
+    /// The same for a hop whose fields are not on the page: its row says it.
+    /// The user may have changed the hop and gone on to another, or have
+    /// changed the user of the target, which a hop without one of its own
+    /// is reached as.
+    fn hop_forgets(&self, hop: &HopDraft, cx: &App) -> bool {
+        let Some(editor) = self.editor.as_ref() else {
+            return false;
+        };
+        let slot = SecretSlot::of_jump(hop.slot);
+        let mut kept = self.kept.iter();
+        !editor.draft.id.is_empty()
+            && kept.any(|kept| kept.id == editor.draft.id && kept.slot == slot)
+            && self.hop_leads_elsewhere(hop, cx)
+    }
+
+    /// Whether a hop of the editor names another host, user or port than the
+    /// hop with its place for a secret did when the editor opened. `false`
+    /// for one that was not there then.
+    fn hop_leads_elsewhere(&self, hop: &HopDraft, cx: &App) -> bool {
+        let Some(editor) = self.editor.as_ref() else {
+            return false;
+        };
+        let opened = &editor.opened;
+        let Some(before) = opened.jumps.iter().find(|jump| jump.slot == hop.slot) else {
+            return false;
+        };
+        let was = before.way_hop(&opened.user);
         // A hop without a user of its own is reached as the user of the
         // target, as it was saved and as it is typed.
-        let or_targets = |user: String, targets: String| {
-            if user.is_empty() {
-                targets
-            } else {
-                user
-            }
+        let user = match hop.user.trim() {
+            "" => self.text(Input::User, cx).trim().to_owned(),
+            own => own.to_owned(),
         };
-        let (was, now) = match self.slot_of(jump).jump() {
-            Some(slot) => {
-                let Some(hop) = opened.jumps.iter().find(|hop| hop.slot == slot) else {
-                    return false;
-                };
-                let was = hop.way_hop(&opened.user);
-                let user = or_targets(typed(Input::JumpUser), typed(Input::User));
-                (
-                    (was.host, was.user, was.port.to_string()),
-                    (typed(Input::JumpHost), user, typed(Input::JumpPort)),
-                )
-            }
-            None => (
-                (
-                    opened.host.clone(),
-                    opened.user.clone(),
-                    opened.port.to_string(),
-                ),
-                (typed(Input::Host), typed(Input::User), typed(Input::Port)),
-            ),
-        };
-        was != now
+        let now = (hop.host.trim(), user.as_str(), hop.port.trim());
+        now != (
+            was.host.as_str(),
+            was.user.as_str(),
+            was.port.to_string().as_str(),
+        )
     }
 
     /// The place of the secret of the target or of the open hop.
@@ -604,11 +625,18 @@ impl SshPage {
                 own.map(|problem| problem_text(*problem)).collect()
             })
             .unwrap_or_default();
+        // The open hop says it at its fields.
+        let forgets = !open && self.hop_forgets(hop, cx);
         gpui::div()
             .flex()
             .flex_col()
             .min_w_0()
             .child(row)
+            .children(forgets.then(|| {
+                gpui::div()
+                    .debug_selector(move || format!("ssh-hop-forgets-{number}"))
+                    .child(page::note(t!("ssh.forgotten_on_save").into_owned()))
+            }))
             .children(problems.into_iter().map(|problem| {
                 gpui::div()
                     .debug_selector(move || format!("ssh-hop-problem-{number}"))

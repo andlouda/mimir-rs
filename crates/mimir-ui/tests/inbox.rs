@@ -90,6 +90,7 @@ impl CoreClient for FakeCore {
             Request::Vault {} => Response::Vault {
                 status: VaultStatus::Locked,
                 kept: Vec::new(),
+                shell_settings: Vec::new(),
             },
             _ => Response::Done,
         };

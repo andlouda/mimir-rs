@@ -414,6 +414,7 @@ impl CoreClient for FakeCore {
             Request::Vault {} => Response::Vault {
                 status: self.vault_status(),
                 kept: self.kept.borrow().clone(),
+                shell_settings: Vec::new(),
             },
             Request::SetUpVault { .. } if self.vault_status() == VaultStatus::NotSetUp => {
                 self.vault.set(Some(VaultStatus::Unlocked));
@@ -465,6 +466,7 @@ impl CoreClient for FakeCore {
                     Response::Vault {
                         status: VaultStatus::Unlocked,
                         kept: self.kept.borrow().clone(),
+                        shell_settings: Vec::new(),
                     }
                 })
             }
@@ -507,6 +509,7 @@ impl CoreClient for FakeCore {
                 Response::Vault {
                     status: VaultStatus::NotSetUp,
                     kept: Vec::new(),
+                    shell_settings: Vec::new(),
                 }
             }
             Request::ImportGoProfiles {} => match self.old_profiles.borrow().clone() {
