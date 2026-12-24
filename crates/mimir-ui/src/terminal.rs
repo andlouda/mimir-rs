@@ -421,6 +421,8 @@ struct KeysQuestion {
     offered: Vec<String>,
     /// Why "only the chosen key" cannot be done here, if it cannot.
     blocked: Option<OnlyChosenBlocked>,
+    /// The jump hosts it is about as well, in words; empty for none.
+    at_hops: String,
     /// The answer the keyboard stands on.
     choice: KeysChoice,
     /// "Always for this profile".
@@ -688,10 +690,20 @@ impl TerminalView {
         self.keys_question = Some(KeysQuestion {
             offered,
             blocked,
+            at_hops: String::new(),
             choice,
             always: false,
         });
         cx.notify();
+    }
+
+    /// Names the jump hosts the question about other keys is about as well:
+    /// the answer holds for them too.
+    pub fn keys_asked_at(&mut self, hops: String, cx: &mut Context<Self>) {
+        if let Some(question) = &mut self.keys_question {
+            question.at_hops = hops;
+            cx.notify();
+        }
     }
 
     /// Asks the user, in the pane, whether to connect to where a profile
@@ -1502,6 +1514,14 @@ impl TerminalView {
                     .child(crate::ai_page::as_data(path)),
             );
         }
+        if !question.at_hops.is_empty() {
+            let hops = t!("other_keys.at_hops", hops = question.at_hops.as_str());
+            bar = bar.child(
+                div()
+                    .debug_selector(|| "keys-at-hops".into())
+                    .child(hops.into_owned()),
+            );
+        }
         bar = bar.child(t!("other_keys.only_means").into_owned());
         if let Some(blocked) = question.blocked {
             bar = bar.child(
@@ -1520,7 +1540,7 @@ impl TerminalView {
 
     /// The question about where a profile without a seal that counts leads,
     /// laid over the pane like the question about other keys: why it is
-    /// asked, the host and the jump host, whether that is where the profile
+    /// asked, the host and every jump host, whether that is where the profile
     /// led the last time (with the old way if not), what is wrong with
     /// Mimir's own file of known hosts if something is, and the two answers.
     /// All of these hosts came from a file: data.
@@ -1560,11 +1580,29 @@ impl TerminalView {
                 t!("unconfirmed_way.why_not_confirmed")
             }
         };
-        let hosts = std::iter::once(("way-host", t!("unconfirmed_way.host"), &way.host)).chain(
-            way.jump
-                .as_ref()
-                .map(|jump| ("way-jump", t!("unconfirmed_way.jump"), jump)),
-        );
+        // The whole way: the yes is one to every host on it.
+        let several = way.jumps.len() > 1;
+        let hosts = std::iter::once((
+            "way-host".to_owned(),
+            t!("unconfirmed_way.host").into_owned(),
+            &way.host,
+        ))
+        .chain(way.jumps.iter().enumerate().map(|(index, jump)| {
+            let number = index + 1;
+            if several {
+                (
+                    format!("way-jump-{number}"),
+                    t!("unconfirmed_way.jump_numbered", number = number).into_owned(),
+                    jump,
+                )
+            } else {
+                (
+                    "way-jump".to_owned(),
+                    t!("unconfirmed_way.jump").into_owned(),
+                    jump,
+                )
+            }
+        }));
         let known_hosts = match way.known_hosts {
             KnownHostsCheck::AsSealed => None,
             KnownHostsCheck::Differs => Some(t!("unconfirmed_way.known_hosts_differ")),
@@ -1579,13 +1617,14 @@ impl TerminalView {
             Some(_) if !differs => t!("unconfirmed_way.last_same"),
             Some(last) => {
                 let host = crate::ai_page::as_data(&last.host.to_string());
-                match &last.jump {
-                    Some(jump) => t!(
+                if last.jumps.is_empty() {
+                    t!("unconfirmed_way.last_differs", host = host)
+                } else {
+                    t!(
                         "unconfirmed_way.last_differs_jump",
                         host = host,
-                        jump = crate::ai_page::as_data(&jump.to_string())
-                    ),
-                    None => t!("unconfirmed_way.last_differs", host = host),
+                        jump = crate::way::hops(&last.jumps)
+                    )
                 }
             }
         };
@@ -1626,12 +1665,12 @@ impl TerminalView {
         for (selector, label, hop) in hosts {
             bar = bar.child(
                 div()
-                    .debug_selector(move || selector.into())
+                    .debug_selector(move || selector)
                     .pl_2()
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(label.into_owned())
+                    .child(label)
                     .child(
                         div()
                             .font_weight(FontWeight::BOLD)

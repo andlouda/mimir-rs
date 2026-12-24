@@ -337,6 +337,7 @@ impl Executor for Window {
                 profile: PROFILE.to_owned(),
                 name: PROFILE_NAME.to_owned(),
                 purpose: None,
+                via: Vec::new(),
             }]),
             Tool::ReadAgent { pane } => Carried::Agent {
                 pane: *pane,
@@ -2787,6 +2788,7 @@ async fn the_profiles_are_listed_with_their_ids_and_names_and_nothing_else() {
                 profile: PROFILE.to_owned(),
                 name: PROFILE_NAME.to_owned(),
                 purpose: None,
+                via: Vec::new(),
             }]
         ),
         other => panic!("{other:?}"),
@@ -4985,11 +4987,13 @@ async fn the_list_of_profiles_passes_on_what_each_profile_is_for() {
             profile: PROFILE.to_owned(),
             name: PROFILE_NAME.to_owned(),
             purpose: Some(mimir_proto::ssh::SshPurpose::Server),
+            via: Vec::new(),
         },
         ProfileInfo {
             profile: FOLDER.to_owned(),
             name: "Agents".to_owned(),
             purpose: Some(mimir_proto::ssh::SshPurpose::AgentHost),
+            via: Vec::new(),
         },
     ];
     setup.window.answers(Ok(Carried::Profiles(told.clone())));

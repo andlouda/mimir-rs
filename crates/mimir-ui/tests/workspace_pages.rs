@@ -4335,7 +4335,7 @@ fn asks_about_its_way(setup: &mut Setup) {
                     host: "10.6.6.6".to_owned(),
                     port: 22,
                 },
-                jump: None,
+                jumps: Vec::new(),
                 why: mimir_proto::ProfileRestriction::VaultLocked,
                 known_hosts: KnownHostsCheck::NotChecked,
                 last: None,
@@ -4408,6 +4408,7 @@ fn the_question_about_other_keys_is_answered_in_the_pane_and_the_test_names_the_
         failure: ConnectFailure::OtherKeys {
             offered: vec!["/home/dev/.ssh/id_work".to_owned()],
             blocked: None,
+            hops: Vec::new(),
         },
     });
     setup.event(Event::PaneExited {

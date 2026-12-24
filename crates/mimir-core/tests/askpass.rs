@@ -9,6 +9,9 @@
 //! `crates/mimir-ui/tests/askpass_ssh.rs`, where the program `mimir` is
 //! there to be the helper.
 
+#[path = "support/asker.rs"]
+mod asker;
+
 use std::ffi::OsString;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -48,6 +51,7 @@ fn password_hop() -> Hop {
         user: "dev".to_owned(),
         hosts: vec!["build.example".to_owned(), "10.0.0.5".to_owned()],
         asks: Asks::Password,
+        away: 0,
     }
 }
 
@@ -59,6 +63,7 @@ fn passphrase_hop(key: &str) -> Hop {
         asks: Asks::Passphrase {
             key: key.to_owned(),
         },
+        away: 0,
     }
 }
 
@@ -68,6 +73,7 @@ fn jump_hop() -> Hop {
         user: "gate".to_owned(),
         hosts: vec!["jump.example".to_owned()],
         asks: Asks::Password,
+        away: 1,
     }
 }
 
@@ -295,6 +301,16 @@ async fn ask(setup: &Setup, token: &str, asked: &str) -> Reply {
     .unwrap()
 }
 
+/// The same as the helper of the `ssh` to the jump host, which the `ssh` of
+/// the login started: a process of its own.
+async fn ask_at_the_jump_host(setup: &Setup, token: &str) -> Option<Vec<u8>> {
+    let (socket, token) = (setup.socket(), token.to_owned());
+    let asked = "gate@jump.example's password: ";
+    tokio::task::spawn_blocking(move || asker::ask_from(&socket, &token, asked, 1))
+        .await
+        .unwrap()
+}
+
 fn secret_of(reply: &Reply) -> Option<Vec<u8>> {
     match reply {
         Reply::Secret(secret) => Some(secret.to_vec()),
@@ -399,10 +415,10 @@ async fn the_jump_host_gets_its_own_secret_and_the_target_its_own() {
     let setup = setup(true, PATIENCE);
     let ticket = setup.ticket(vec![password_hop(), jump_hop()]);
 
-    let jump = ask(&setup, ticket.token(), "gate@jump.example's password: ").await;
+    let jump = ask_at_the_jump_host(&setup, ticket.token()).await;
     let target = ask(&setup, ticket.token(), DEV_ASKED).await;
 
-    assert_eq!(secret_of(&jump).as_deref(), Some(JUMP_PASSWORD));
+    assert_eq!(jump.as_deref(), Some(JUMP_PASSWORD));
     assert_eq!(secret_of(&target).as_deref(), Some(PASSWORD));
     assert_eq!(summary(&setup.logged()), [given(), given()]);
 }
@@ -558,8 +574,8 @@ async fn after_a_lock_the_token_of_a_login_under_way_gets_nothing() {
     let setup = setup(true, PATIENCE);
     let ticket = setup.ticket(vec![password_hop(), jump_hop()]);
     // The jump host got its secret while the vault was open.
-    let jump = ask(&setup, ticket.token(), "gate@jump.example's password: ").await;
-    assert_eq!(secret_of(&jump).as_deref(), Some(JUMP_PASSWORD));
+    let jump = ask_at_the_jump_host(&setup, ticket.token()).await;
+    assert_eq!(jump.as_deref(), Some(JUMP_PASSWORD));
 
     // The vault is locked and opened again before the host asks: the login
     // was under way at the lock and ended with it, also with the vault

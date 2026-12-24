@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::RecordLevel;
 
+mod hops;
+
+pub use hops::{as_chain, HopAt, HopPart, SshJump, MAX_JUMPS, MAX_JUMP_SLOT};
+
 /// The port of SSH.
 pub const SSH_PORT: u16 = 22;
 
@@ -200,30 +204,6 @@ pub struct SshKeyInfo {
     pub install_command: String,
 }
 
-/// The host a connection goes through.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SshJump {
-    pub host: String,
-    pub port: u16,
-    /// Empty: the same user as on the target.
-    pub user: String,
-    pub auth: SshAuth,
-    pub key_path: String,
-}
-
-impl Default for SshJump {
-    fn default() -> Self {
-        Self {
-            host: String::new(),
-            port: SSH_PORT,
-            user: String::new(),
-            auth: SshAuth::Agent,
-            key_path: String::new(),
-        }
-    }
-}
-
 /// Where to connect and how to log in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -237,7 +217,11 @@ pub struct SshProfile {
     pub auth: SshAuth,
     /// The private key, for `SshAuth::Key`. May start with `~/`.
     pub key_path: String,
-    pub jump: Option<SshJump>,
+    /// The hosts the connection goes through, in the order of the way
+    /// (`docs/SPEC.md`, "Ketten von Jump Hosts"). In messages and files it
+    /// is `jump`, in the form [`as_chain`] gives it.
+    #[serde(rename = "jump", default, with = "as_chain")]
+    pub jumps: Vec<SshJump>,
     /// Keep the sessions in tmux on the host, where it is installed.
     pub tmux: bool,
     /// Look for coding agents in the panes of this host.
@@ -378,7 +362,7 @@ impl Default for SshProfile {
             user: String::new(),
             auth: SshAuth::Agent,
             key_path: String::new(),
-            jump: None,
+            jumps: Vec::new(),
             tmux: true,
             agent_host: false,
             layout_on_host: false,
@@ -480,6 +464,12 @@ pub enum SshField {
     JumpPort,
     JumpUser,
     JumpKeyPath,
+    /// A field of a further jump host, counted from 1 (so from 2 here):
+    /// made with [`SshField::of_hop`].
+    Hop {
+        number: u8,
+        part: HopPart,
+    },
     ShellSettings,
     /// The key of a login with a key of Mimir's: missing (there is no such
     /// key) or invalid (no id, or a key of the other kind).
@@ -496,6 +486,10 @@ pub enum SshProblem {
     Missing,
     /// It is longer than `max` characters.
     TooLong { max: usize },
+    /// There are more than `max` of it.
+    TooMany { max: usize },
+    /// The way comes by this place already, or ends there.
+    Twice,
     /// It has a character that is not allowed there, or is out of range.
     Invalid,
 }
@@ -572,6 +566,10 @@ pub enum ConnectFailure {
         fingerprint: Option<HostKeyFingerprint>,
         #[serde(default)]
         told_by: KeyToldBy,
+        /// The jump host whose key it is, where it is not that of the host
+        /// itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hop: Option<HopAt>,
     },
     /// The login with a key of Mimir's did not start, or the host refused
     /// that key.
@@ -587,6 +585,10 @@ pub enum ConnectFailure {
         offered: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocked: Option<OnlyChosenBlocked>,
+        /// The jump hosts on the way whose login with a key file it is
+        /// about as well. One answer holds for the whole way.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hops: Vec<HopAt>,
     },
     /// The profile of the pane carries no seal that counts, so nobody can
     /// say that it still leads where the user left it (`docs/SPEC.md`,
@@ -598,11 +600,12 @@ pub enum ConnectFailure {
     /// Mimir did not give the password or passphrase the vault keeps for
     /// this login to `ssh` (`docs/SPEC.md`, "Gespeichertes Passwort oder
     /// Passphrase", "Host-Schlüssel"): the user's own SSH settings do not
-    /// really check the host key of the host (`jump`: of the jump host), so
+    /// really check the host key of the host (`hop`: of that jump host), so
     /// a host that is not the one the user means could get it. A note, not
     /// an end: `ssh` asks in the pane, and the user may answer it there.
     SecretWithheld {
-        jump: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hop: Option<HopAt>,
         weakness: HostKeyWeakness,
     },
     /// Something else: `ssh`'s own words in the pane are all there is.
@@ -616,9 +619,15 @@ pub enum ConnectFailure {
 #[serde(deny_unknown_fields)]
 pub struct UnconfirmedWay {
     pub host: WayHop,
-    /// The jump host on the way there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jump: Option<WayHop>,
+    /// The jump hosts on the way there, in the order of the way: all of
+    /// them, as the user says yes to the whole way.
+    #[serde(
+        rename = "jump",
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "as_chain"
+    )]
+    pub jumps: Vec<WayHop>,
     /// Why the seal does not count.
     pub why: crate::ProfileRestriction,
     /// Whether Mimir's own file of known hosts, which `ssh` reads for this
@@ -638,7 +647,7 @@ impl UnconfirmedWay {
     pub fn as_last_time(&self) -> Option<bool> {
         self.last
             .as_ref()
-            .map(|last| last.host == self.host && last.jump == self.jump)
+            .map(|last| last.host == self.host && last.jumps == self.jumps)
     }
 }
 
@@ -647,8 +656,13 @@ impl UnconfirmedWay {
 #[serde(deny_unknown_fields)]
 pub struct LastWay {
     pub host: WayHop,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jump: Option<WayHop>,
+    #[serde(
+        rename = "jump",
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "as_chain"
+    )]
+    pub jumps: Vec<WayHop>,
     /// Whether Mimir's own file of known hosts says what it said then;
     /// `None` where that is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]

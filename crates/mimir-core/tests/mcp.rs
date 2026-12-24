@@ -296,6 +296,7 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
                 profile: "0123456789abcdef0123456789abcdef".into(),
                 name: "Build box".into(),
                 purpose: Some(mimir_proto::ssh::SshPurpose::Server),
+                via: Vec::new(),
             }],
         },
         Tool::ReadAgent { pane } => ServerMessage::Agent {

@@ -90,6 +90,7 @@ mod simple_commands;
 mod ssh_keys;
 mod tmux_offer;
 mod unreached;
+mod way_line;
 
 pub use agent::{
     agent_width, held_agent_width, AGENTS_EVERY, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH,
@@ -2757,16 +2758,25 @@ impl Workspace {
                 if let Some(shown) = self.panes.get(&pane) {
                     // Other keys of the settings: a question in the pane,
                     // answered by the user alone.
-                    if let mimir_proto::ssh::ConnectFailure::OtherKeys { offered, blocked } =
-                        &failure
+                    if let mimir_proto::ssh::ConnectFailure::OtherKeys {
+                        offered,
+                        blocked,
+                        hops,
+                    } = &failure
                     {
                         let (offered, blocked) = (offered.clone(), *blocked);
+                        let locale = rust_i18n::locale();
+                        let hops = hops.iter().map(|hop| crate::way::hop(hop, &locale));
+                        let hops = crate::way::joined(hops);
                         if self.connection_tests.contains_key(&pane) {
                             self.login_tests.insert(pane);
                         }
                         shown
                             .view
-                            .update(cx, |view, cx| view.ask_about_keys(offered, blocked, cx));
+                            .update(cx, |view, cx| {
+                                view.ask_about_keys(offered, blocked, cx);
+                                view.keys_asked_at(hops, cx);
+                            });
                     }
                     // A profile without a seal that counts: where it leads,
                     // asked before anything connects.
@@ -3843,14 +3853,21 @@ impl Workspace {
         };
         let kept = kept
             .iter()
-            .map(|secret| KeptRow {
-                profile: secret.profile.clone(),
-                name: self
-                    .profiles
-                    .iter()
-                    .find(|profile| profile.id == secret.profile)
-                    .map(|profile| profile.label()),
-                slot: secret.slot,
+            .map(|secret| {
+                let mut profiles = self.profiles.iter();
+                let profile = profiles.find(|profile| profile.id == secret.profile);
+                let hop = profile
+                    .filter(|profile| profile.jumps.len() > 1)
+                    .and_then(|profile| {
+                        let mut jumps = profile.jumps.iter();
+                        jumps.find(|jump| secret.slot.jump() == Some(jump.slot))
+                    });
+                KeptRow {
+                    profile: secret.profile.clone(),
+                    name: profile.map(|profile| profile.label()),
+                    slot: secret.slot,
+                    hop: hop.map(|jump| jump.host.clone()),
+                }
             })
             .collect();
         let (name, ways) = self.vault_ways.clone().unwrap_or_default();
@@ -4348,7 +4365,7 @@ impl Workspace {
                     .into_iter()
                     .map(|secret| crate::ssh_page::KeptSecret {
                         id: secret.profile,
-                        jump: secret.slot == SecretSlot::Jump,
+                        slot: secret.slot,
                     })
                     .collect();
                 if let Some((page, _)) = &this.ssh {
@@ -4432,15 +4449,10 @@ impl Workspace {
             SshPageEvent::KeyIntoPaneRequested { id } => self.key_into_pane_from_page(id, cx),
             SshPageEvent::TestRequested { id } => self.test_connection(id.clone(), window, cx),
             // Nothing is kept yet, so there is nothing to forget.
-            SshPageEvent::ForgetSecretRequested { id, jump } => {
-                let slot = if *jump {
-                    SecretSlot::Jump
-                } else {
-                    SecretSlot::Login
-                };
+            SshPageEvent::ForgetSecretRequested { id, slot } => {
                 let response = self.client.send(Request::ForgetSecret {
                     profile: id.clone(),
-                    slot,
+                    slot: *slot,
                 });
                 cx.spawn_in(window, async move |this, cx| {
                     let response = response.await;
@@ -4466,13 +4478,12 @@ impl Workspace {
     fn save_profile(&mut self, request: &SaveRequest, window: &mut Window, cx: &mut Context<Self>) {
         // What was typed, wrapped at once in the form that does not show
         // itself and is wiped when it is dropped.
-        let typed: Vec<(SecretSlot, SecretText)> = [
-            (SecretSlot::Login, &request.secret),
-            (SecretSlot::Jump, &request.jump_secret),
-        ]
-        .into_iter()
-        .filter_map(|(slot, secret)| Some((slot, secret.clone()?)))
-        .collect();
+        let own = request.secret.clone();
+        let typed: Vec<(SecretSlot, SecretText)> = own
+            .map(|secret| (SecretSlot::Login, secret))
+            .into_iter()
+            .chain(request.jump_secrets.iter().cloned())
+            .collect();
         let response = self.client.send(Request::SaveProfile {
             profile: Box::new(request.profile.clone()),
         });
@@ -7455,6 +7466,8 @@ impl Workspace {
             // That the host is given the user's SSH agent, where agents
             // run: a line in the pane too.
             .children(self.agent_forward_line(id))
+            // The way through the jump hosts, while the pane is on it.
+            .children(self.way_line(id))
             // Why the connection was not made, in Mimir's words: a line in
             // the pane above what ssh said, never over it.
             .children(self.unreached_line(id, cx))

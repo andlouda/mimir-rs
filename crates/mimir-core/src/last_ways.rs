@@ -12,7 +12,7 @@
 //!   answers one: the core asks as it did, and only the window reads what
 //!   this adds ([`mimir_proto::ssh::UnconfirmedWay::last`]).
 //! - **What is noted:** user, host and port of the host and of its jump
-//!   host, and the digest of Mimir's own file of known hosts. All of it
+//!   hosts, and the digest of Mimir's own file of known hosts. All of it
 //!   stands in the profile and that file already; no secret.
 //! - **When:** as a pane is opened whose way counts, by its seal or by the
 //!   user's yes. A pane that only asks notes nothing. The digest of the file
@@ -32,7 +32,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use mimir_proto::ssh::{KnownHostsCheck, SshProfile, WayHop};
+use mimir_proto::ssh::{as_chain, KnownHostsCheck, SshProfile, WayHop};
 use serde::{Deserialize, Serialize};
 
 use crate::audit::hop_fits;
@@ -50,8 +50,13 @@ const MAX_FILE: u64 = 1 << 20;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Way {
     pub host: WayHop,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jump: Option<WayHop>,
+    #[serde(
+        rename = "jump",
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "as_chain"
+    )]
+    pub jumps: Vec<WayHop>,
     /// The digest of Mimir's own file of known hosts, empty where there was
     /// none; `None` where it is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,7 +67,7 @@ impl Way {
     /// Whether every part has the form a profile gives it.
     fn fits(&self) -> bool {
         hop_fits(&self.host)
-            && self.jump.as_ref().is_none_or(hop_fits)
+            && self.jumps.iter().all(hop_fits)
             && self.known_hosts.as_ref().is_none_or(|digest| {
                 digest.is_empty()
                     || (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -70,24 +75,11 @@ impl Way {
     }
 }
 
-/// Where a profile leads: its host, and its jump host if it has one. A jump
-/// host without a user is reached as the user of the host.
-pub(crate) fn hops_of(profile: &SshProfile) -> (WayHop, Option<WayHop>) {
-    let host = WayHop {
-        user: profile.user.clone(),
-        host: profile.host.clone(),
-        port: profile.port,
-    };
-    let jump = profile.jump.as_ref().map(|jump| WayHop {
-        user: if jump.user.is_empty() {
-            profile.user.clone()
-        } else {
-            jump.user.clone()
-        },
-        host: jump.host.clone(),
-        port: jump.port,
-    });
-    (host, jump)
+/// Where a profile leads: its host, and every jump host on the way in the
+/// order of the way. A jump host without a user is reached as the user of
+/// the host.
+pub(crate) fn hops_of(profile: &SshProfile) -> (WayHop, Vec<WayHop>) {
+    (profile.way_end(), profile.way_hops())
 }
 
 /// Mimir's own file of known hosts as it was seen, for a note: empty where
@@ -203,7 +195,7 @@ mod tests {
                 host: host.to_owned(),
                 port: 22,
             },
-            jump: None,
+            jumps: Vec::new(),
             known_hosts: known_hosts.map(str::to_owned),
         }
     }

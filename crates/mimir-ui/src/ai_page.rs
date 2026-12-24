@@ -3272,7 +3272,7 @@ pub fn unconfirmed_changes(entry: &Unconfirmed) -> Option<String> {
 
 /// What the seal of a profile without one would vouch for, in one short
 /// line below its name: what it is for, where it leads, through which jump
-/// host, and what its agents are. `None` for the other kinds, whose line
+/// hosts, and what its agents are. `None` for the other kinds, whose line
 /// says all of it. Every part came from a file: data.
 pub fn unconfirmed_details(entry: &Unconfirmed) -> Option<String> {
     // The seal of a session covers the profile it belongs to as well
@@ -3313,8 +3313,9 @@ pub fn unconfirmed_details(entry: &Unconfirmed) -> Option<String> {
         Some(other) => as_asked(other),
     };
     let mut parts = vec![purpose, as_asked(&shown.target)];
-    if let Some(jump) = &shown.jump {
-        parts.push(t!("ai.seal_shown_jump", jump = as_asked(jump)).into_owned());
+    if !shown.jumps.is_empty() {
+        let hops = crate::way::joined(shown.jumps.iter().map(|jump| as_asked(jump)));
+        parts.push(t!("ai.seal_shown_jump", jump = hops).into_owned());
     }
     let agents = match shown.agents.as_deref() {
         None | Some("personal") => t!("hooks.agents_personal_word").into_owned(),

@@ -21,7 +21,7 @@ use mimir_proto::ssh::{
     SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshPurpose,
     SshShell,
 };
-use mimir_proto::SecretText;
+use mimir_proto::{SecretSlot, SecretText};
 use mimir_ui::ssh_page::{
     self, address, parse_port, problem_text, KeptSecret, ProfileRow, SaveRequest, SshPage,
     SshPageEvent, SshView,
@@ -84,13 +84,14 @@ fn lab() -> SshProfile {
         user: "ops".into(),
         auth: SshAuth::Key,
         key_path: "~/.ssh/lab".into(),
-        jump: Some(SshJump {
+        jumps: vec![SshJump {
             host: "bastion.example.org".into(),
             port: 2200,
             user: "jump".into(),
             auth: SshAuth::Password,
             key_path: String::new(),
-        }),
+            ..SshJump::default()
+        }],
         tmux: true,
         agent_host: true,
         layout_on_host: true,
@@ -334,7 +335,10 @@ fn the_debug_output_of_a_save_request_does_not_contain_the_secrets() {
     let request = SaveRequest {
         profile: lab(),
         secret: Some(SecretText::new(PASSPHRASE.to_owned())),
-        jump_secret: Some(SecretText::new(JUMP_PASSWORD.to_owned())),
+        jump_secrets: vec![(
+            SecretSlot::Jump,
+            SecretText::new(JUMP_PASSWORD.to_owned()),
+        )],
     };
     let event = SshPageEvent::SaveRequested(request.clone());
 
@@ -355,7 +359,7 @@ fn the_debug_output_of_a_save_request_does_not_contain_the_secrets() {
     let without = SaveRequest {
         profile: build_server(),
         secret: None,
-        jump_secret: None,
+        jump_secrets: Vec::new(),
     };
     assert!(format!("{without:?}").contains("secret: None"));
 }
@@ -676,7 +680,7 @@ fn a_jump_host_without_a_user_of_its_own_is_shown_with_the_user_of_the_target(
 ) {
     let (page, cx, _events) = open(cx);
     let mut profile = lab();
-    if let Some(jump) = &mut profile.jump {
+    for jump in &mut profile.jumps {
         jump.user = String::new();
     }
     list(&page, cx, vec![profile]);
@@ -1072,7 +1076,7 @@ fn new_profile_opens_the_editor_with_the_defaults(cx: &mut TestAppContext) {
     assert_eq!(profile.auth, SshAuth::Agent);
     assert!(profile.tmux);
     assert!(!profile.clipboard_write, "the clipboard is asked for");
-    assert_eq!(profile.jump, None);
+    assert!(profile.jumps.is_empty());
     assert_eq!(field(&page, cx, SshField::Port), "22");
     assert_eq!(field(&page, cx, SshField::Name), "");
     assert!(!unsaved(&page, cx));
@@ -1266,14 +1270,14 @@ fn the_jump_switch_shows_and_hides_its_fields(cx: &mut TestAppContext) {
     for hidden in jump_fields {
         assert!(!shown(cx, hidden), "{hidden}");
     }
-    assert_eq!(draft(&page, cx).jump, None);
+    assert!(draft(&page, cx).jumps.is_empty());
 
     click(cx, "ssh-switch-jump");
 
     for there in jump_fields {
         assert!(shown(cx, there), "{there}");
     }
-    assert_eq!(draft(&page, cx).jump, Some(SshJump::default()));
+    assert_eq!(draft(&page, cx).jumps, [SshJump::default()]);
     assert_eq!(field(&page, cx, SshField::JumpPort), "22");
 
     // The jump host has the same choice of a login, with fields of its own.
@@ -1282,7 +1286,7 @@ fn the_jump_switch_shows_and_hides_its_fields(cx: &mut TestAppContext) {
     assert!(shown(cx, "ssh-field-jump-passphrase"));
     assert!(!shown(cx, "ssh-field-key-path"), "the target is as it was");
     type_into(cx, "jump-host", "bastion.example.org");
-    let jump = draft(&page, cx).jump.expect("a jump host");
+    let jump = draft(&page, cx).jumps.remove(0);
     assert_eq!(jump.host, "bastion.example.org");
     assert_eq!(jump.auth, SshAuth::Key);
 
@@ -1292,7 +1296,7 @@ fn the_jump_switch_shows_and_hides_its_fields(cx: &mut TestAppContext) {
         assert!(!shown(cx, hidden), "{hidden}");
     }
     assert!(!shown(cx, "ssh-field-jump-key-path"));
-    assert_eq!(draft(&page, cx).jump, None);
+    assert!(draft(&page, cx).jumps.is_empty());
 }
 
 #[gpui::test]
@@ -1434,7 +1438,7 @@ fn save_asks_for_the_profile_as_it_was_typed(cx: &mut TestAppContext) {
             profile: expected,
             // Nothing was typed: what is kept stays as it is.
             secret: None,
-            jump_secret: None,
+            jump_secrets: Vec::new(),
         })]
     );
     assert_eq!(
@@ -1462,7 +1466,7 @@ fn a_changed_profile_is_saved_under_its_id(cx: &mut TestAppContext) {
     assert_eq!(requests[0].profile, expected);
     assert_eq!(requests[0].profile.id, "p-lab");
     assert_eq!(requests[0].secret, None);
-    assert_eq!(requests[0].jump_secret, None);
+    assert!(requests[0].jump_secrets.is_empty());
 }
 
 #[gpui::test]
@@ -1479,7 +1483,7 @@ fn a_typed_password_travels_with_the_save(cx: &mut TestAppContext) {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].profile.auth, SshAuth::Password);
     assert_eq!(typed_secret(&requests[0].secret), Some(PASSWORD));
-    assert_eq!(requests[0].jump_secret, None);
+    assert!(requests[0].jump_secrets.is_empty());
 }
 
 #[gpui::test]
@@ -1499,7 +1503,10 @@ fn the_passphrase_of_a_key_and_the_secret_of_the_jump_host_travel_too(cx: &mut T
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].profile.key_path, "~/.ssh/id_ed25519");
     assert_eq!(typed_secret(&requests[0].secret), Some(PASSPHRASE));
-    assert_eq!(typed_secret(&requests[0].jump_secret), Some(JUMP_PASSWORD));
+    let [(SecretSlot::Jump, typed)] = &requests[0].jump_secrets[..] else {
+        panic!("one secret of the first jump host: {requests:?}");
+    };
+    assert_eq!(typed.expose(), JUMP_PASSWORD);
 }
 
 #[gpui::test]
@@ -1546,7 +1553,7 @@ fn a_kept_password_is_offered_to_be_forgotten_and_that_needs_a_second_click(
     let (page, cx, events) = open(cx);
     let kept = vec![KeptSecret {
         id: "p-pw".into(),
-        jump: false,
+        slot: SecretSlot::Login,
     }];
     page.update(cx, |page, cx| {
         page.set_profiles(vec![build_server(), with_password()], kept, cx)
@@ -1579,7 +1586,7 @@ fn a_kept_password_is_offered_to_be_forgotten_and_that_needs_a_second_click(
         *events.borrow(),
         [SshPageEvent::ForgetSecretRequested {
             id: "p-pw".into(),
-            jump: false
+            slot: SecretSlot::Login
         }]
     );
     assert_eq!(view(&page, cx), SshView::Editor);
@@ -1596,7 +1603,7 @@ fn keeping_the_secret_takes_the_question_back(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx);
     let kept = vec![KeptSecret {
         id: "p-pw".into(),
-        jump: false,
+        slot: SecretSlot::Login,
     }];
     page.update(cx, |page, cx| {
         page.set_profiles(vec![with_password()], kept, cx)
@@ -1621,7 +1628,7 @@ fn a_kept_password_is_no_passphrase_for_another_login(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx);
     let kept = vec![KeptSecret {
         id: "p-pw".into(),
-        jump: false,
+        slot: SecretSlot::Login,
     }];
     page.update(cx, |page, cx| {
         page.set_profiles(vec![with_password()], kept, cx)
@@ -1645,7 +1652,7 @@ fn the_kept_secret_of_a_jump_host_is_forgotten_on_its_own(cx: &mut TestAppContex
     let (page, cx, events) = open(cx);
     let kept = vec![KeptSecret {
         id: "p-lab".into(),
-        jump: true,
+        slot: SecretSlot::Jump,
     }];
     page.update(cx, |page, cx| page.set_profiles(vec![lab()], kept, cx));
     click(cx, "ssh-edit-0");
@@ -1659,7 +1666,7 @@ fn the_kept_secret_of_a_jump_host_is_forgotten_on_its_own(cx: &mut TestAppContex
         *events.borrow(),
         [SshPageEvent::ForgetSecretRequested {
             id: "p-lab".into(),
-            jump: true
+            slot: SecretSlot::Jump
         }]
     );
 }
@@ -2154,9 +2161,9 @@ fn tab_reaches_every_switch_and_action_and_goes_round(cx: &mut TestAppContext) {
     // From the name: host, port, user, the way of the login, the login,
     // then the switches.
     cx.simulate_keystrokes("tab tab tab tab tab tab space");
-    assert_eq!(draft(&page, cx).jump, Some(SshJump::default()));
+    assert_eq!(draft(&page, cx).jumps, [SshJump::default()]);
     cx.simulate_keystrokes("space tab space");
-    assert_eq!(draft(&page, cx).jump, None);
+    assert!(draft(&page, cx).jumps.is_empty());
     assert!(!draft(&page, cx).tmux);
     cx.simulate_keystrokes("space tab space tab space tab space");
     let profile = draft(&page, cx);
@@ -2281,7 +2288,7 @@ fn every_action_is_found_by_its_name(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx);
     let kept = vec![KeptSecret {
         id: "p-pw".into(),
-        jump: false,
+        slot: SecretSlot::Login,
     }];
     page.update(cx, |page, cx| {
         page.set_profiles(vec![build_server(), with_password()], kept, cx)
@@ -2832,7 +2839,7 @@ fn a_profile_with_a_kept_secret_logs_in_the_stored_way(cx: &mut TestAppContext) 
     let (page, cx, _events) = open(cx);
     let kept = vec![KeptSecret {
         id: "p-pw".into(),
-        jump: false,
+        slot: SecretSlot::Login,
     }];
     page.update(cx, |page, cx| {
         page.set_profiles(vec![build_server(), with_password()], kept, cx)
@@ -3074,7 +3081,7 @@ fn duplicate_opens_a_new_profile_with_the_same_settings_and_no_secret(cx: &mut T
     let (page, cx, events) = open(cx);
     let kept = vec![KeptSecret {
         id: "p-lab".into(),
-        jump: false,
+        slot: SecretSlot::Login,
     }];
     page.update(cx, |page, cx| {
         page.set_profiles(vec![build_server(), lab()], kept, cx)

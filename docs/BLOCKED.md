@@ -2232,3 +2232,17 @@ Weiter offen:
 ### Siegel neu anlegen, Tresor ohne Schutz des Speichers: Übernahme durch den Lead (23. Dezember 2026)
 
 Vom Schreiber auf den Stand nach der dritten Prüfung übertragen (dabei entschieden: "Siegel neu anlegen" trägt auch die Siegel gemerkter isolierter Sitzungen weiter, ohne Abstammung; siehe Punkt 9 oben). Im vollen Lauf gefunden: `mimir-proto/tests/wire_format.rs::an_ai_client_has_no_tool_that_manages_the_vault_or_reaches_a_hardware_key` nahm die zwei neuen Anfragen (`open_vault_unprotected`, `start_seals_anew`) schon in seine Liste auf, nannte sie aber nicht unter den erwarteten Namen; ergänzt (der Test prüft damit auch für sie, dass kein Werkzeug und kein Aufruf sie trägt). Nicht im gebauten Programm angesehen: der Block "Für diesen Lauf trotzdem öffnen" (der Testmodus härtet sich wie sonst, der Block erscheint dort nicht) und das Formular "Siegel neu anlegen"; beides nur mit den gpui-Tests geprüft, schmal und breit.
+
+## Ketten von Jump Hosts: Entscheidungen beim Schreiben (24. Dezember 2026; nicht gebaut, nicht geprüft)
+
+Festlegung in `docs/SPEC.md`, "Ketten von Jump Hosts". Der Code entstand ohne `cargo`; bauen und prüfen in der Hauptkopie.
+
+1. **Ein Feld, eine Form je Länge.** Im Code heißt die Liste `jumps`, in Dateien und Nachrichten bleibt der Name `jump`. Nicht gewählt: ein zweites Feld neben `jump` (zwei Wahrheiten, neue Siegel für alle Profile).
+2. **Geheimnis am Sprung, nicht an der Stelle** (`slot`). Nicht gewählt: Nummer der Stelle; nach dem Verschieben bekäme ein Sprung das Passwort eines anderen.
+3. **Passwort-Helfer:** Bindung über die Reihe der Prozesse zusätzlich zu den Worten. Ein `ssh`, das die eigenen Einstellungen des Nutzers dazwischenschieben (`ProxyJump` am ersten Sprung), verschiebt nichts am Ziel und bekommt selbst nichts. Startet die Shell des Nutzers den `ProxyCommand` nicht per `exec`, passt die Stelle nicht, und das Pane fragt (gesperrt statt geraten).
+4. **Anführungszeichen:** Verschachtelte Zeilen schreiben ein `'` als `'"'"'`, nicht mit Backslash: Eine fish liest Backslashes auch in einfachen Anführungszeichen. Eine Zeile über 96 KiB wird abgelehnt.
+5. **Kopie aus einer anderen Instanz behält die Kette.** Der Auftrag nannte "zurücksetzen wie andere solche Felder". Ohne die Sprünge verbände das kopierte Profil direkt, womöglich mit einem anderen Rechner derselben Adresse im lokalen Netz; die SPEC sagt "Mit kommt der Weg zum Host". **Frage an den Eigentümer**, falls es anders sein soll.
+6. **Eine Antwort für weitere Schlüssel** gilt für den ganzen Weg.
+7. **Nicht gebaut:** der Weg in der Sidebar; welcher Sprung eine andere Ablehnung (Login, Port, Name) ausgelöst hat; Schlüssel von Mimir an einem Sprung.
+8. **Geänderter Host eines Sprungs:** Wer im Formular Host oder Nutzer eines Sprungs ändert, behält dessen gespeichertes Geheimnis, wie beim Ziel. Offen, ob es dann vergessen werden soll.
+9. **Geänderte Tests:** Form (`jump` zu `jumps`, neue Felder `hop`, `hops`, `via`, `away`). Inhaltlich: das Ziel als Sprung meldet jetzt `Twice` statt `Invalid`; zwei Tests des Passwort-Helfers fragen für den Sprung aus einem eigenen Prozess; die Zeile eines Profils auf der Seite "KI" und die Zeile im Log prüfen zwei Sprünge. Die Hilfen aus `tests/askpass_ssh.rs` liegen in `tests/support/askpass.rs`.

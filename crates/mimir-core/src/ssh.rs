@@ -24,7 +24,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use mimir_proto::ssh::{
-    ConnectFailure, HostKeyWeakness, KeyToldBy, SshAuth, SshJump, SshProfile, SshPurpose, SshShell,
+    ConnectFailure, HostKeyWeakness, KeyToldBy, SshAuth, SshProfile, SshPurpose, SshShell,
 };
 use mimir_proto::{
     forward_problem, Exit, ForwardProblem, HostHooksForward, HostHooksProblem, PortForward,
@@ -34,7 +34,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex};
 use tokio::time::timeout;
 
-use crate::askpass::{Asks, Hop, Ticket};
+use crate::askpass::{Asks, Ticket};
 use crate::handed_key::{Attempt, KeyPlace, KeyTicket, Way};
 use crate::host::{
     directory_text, listing, plain_name, process_number, remote_text, Answer, Capabilities,
@@ -42,7 +42,7 @@ use crate::host::{
     MAX_DIRECTORY_BYTES, MAX_FILE_END_BYTES, MAX_LISTED_FILES, MAX_LISTING_BYTES,
 };
 use crate::key_login::{KeyHeld, KeyLogin};
-use crate::other_keys::{offered_keys, LogReading, LoginLog, PrivateConfig};
+use crate::other_keys::{LogReading, LoginLog, PrivateConfig};
 use crate::pane::Backend;
 use crate::pane_mark::{marked_root_in, PaneMark, MAX_MARKED_LISTING};
 use crate::pty::{Pty, PtyCommand, PtyEvent, PtySize};
@@ -60,6 +60,11 @@ use crate::tmux::{check_session, ServerGate, Tmux, TmuxCommand, TmuxError};
 use mimir_proto::ssh::{
     AcceptedKey, KeyLoginProblem, OnlyChosenBlocked, OtherKeysAnswer, SshLogin,
 };
+
+mod chain;
+
+pub(crate) use chain::LoginHops;
+use chain::{Chain, HopLogin};
 
 /// Seconds `ssh` waits for a host to answer.
 const CONNECT_TIMEOUT: &str = "10";
@@ -709,11 +714,8 @@ pub struct SshHost {
     /// How many sessions that stay each shared connection carries, and
     /// how many one may carry.
     carriers: Arc<std::sync::Mutex<Carriers>>,
-    /// The program that carries the connection through the jump host of
-    /// the profile, as `ssh` wants it for `ProxyCommand`.
-    jump: Option<String>,
-    /// The same as words, without what it is to do: for `ssh -G`.
-    jump_words: Option<Vec<String>>,
+    /// The way through the jump hosts of the profile.
+    chain: Chain,
     /// Held while a connection is being made, so that two panes do not
     /// make two.
     connecting: Arc<Mutex<()>>,
@@ -893,13 +895,7 @@ impl SshHost {
         for file in files.into_iter().flatten() {
             option_path(file)?;
         }
-        let (jump, jump_words) = match &profile.jump {
-            Some(jump) => (
-                Some(jump_command(&profile, jump, &client)?),
-                Some(jump_words(&profile, jump, &client)?),
-            ),
-            None => (None, None),
-        };
+        let chain = Chain::new(&profile, &client)?;
         // The name of the socket says which profile it belongs to and how
         // that profile connects: a profile that was changed does not find
         // the connection that was made before the change. The random part of
@@ -926,7 +922,7 @@ impl SshHost {
                     &profile.key_path,
                     // The way there belongs to how: another jump host,
                     // another connection. So does a key of Mimir's.
-                    &jump,
+                    chain.line(),
                     &profile.login,
                 )
             ),
@@ -961,8 +957,7 @@ impl SshHost {
                 taken: Vec::new(),
                 limit: PANES_PER_CONNECTION,
             })),
-            jump,
-            jump_words,
+            chain,
             connecting: Arc::new(Mutex::new(())),
             turn: Arc::new(Mutex::new(())),
             hooks_on,
@@ -1581,18 +1576,23 @@ impl SshHost {
 
     /// What a call of `ssh` starts with that may make the connection: it
     /// is shared, it stays for a while after its last user, and it goes
-    /// through the jump host if the profile has one. Only such a call
-    /// knows the way through the jump host; every other call is told that
-    /// there is no way but the shared connection ([`SshHost::riding`]).
+    /// through the jump hosts if the profile has any. Only such a call
+    /// knows the way through them; every other call is told that there is
+    /// no way but the shared connection ([`SshHost::riding`]).
     ///
     /// Only the login ([`SshHost::connect_with_ticket`]) and `ssh -G` for
     /// what that login would be use it; never a session.
     fn making(&self) -> Vec<OsString> {
+        Self::making_through(self.chain.line())
+    }
+
+    /// The same with this program for the way through the jump hosts.
+    fn making_through(way: Option<&str>) -> Vec<OsString> {
         let mut options = Vec::new();
         option(&mut options, "ControlMaster", "auto");
         option(&mut options, "ControlPersist", PERSIST);
-        if let Some(jump) = &self.jump {
-            option(&mut options, "ProxyCommand", jump);
+        if let Some(way) = way {
+            option(&mut options, "ProxyCommand", way);
         }
         options
     }
@@ -2101,12 +2101,12 @@ impl SshHost {
     }
 
     /// The hosts whose keys `ssh` checks on the way: this one and its jump
-    /// host.
+    /// hosts.
     pub(crate) fn places(&self) -> Vec<crate::host_keys::Place> {
         crate::host_keys::places_of(&self.profile)
     }
 
-    /// The key this host (or its jump host) sent at the last attempt in the
+    /// The key this host (or one of its jump hosts) sent at the last attempt in the
     /// place of the known one, if that is how the attempt ended.
     pub(crate) fn changed_key(&self) -> Option<crate::connect_failure::ChangedKey> {
         self.changed_key
@@ -2124,6 +2124,15 @@ impl SshHost {
     /// only looked at: nothing connects to the agent for it.
     pub fn connect_failure(&self, output: &[u8], exit: Exit) -> Option<ConnectFailure> {
         let failure = crate::connect_failure::classify(output, exit, self.profile.auth)?;
+        // Behind a jump host the `ssh` to the target speaks last.
+        let failure = match failure {
+            ConnectFailure::Other => {
+                let hops = self.profile.jumps.len();
+                crate::connect_failure::changed_at_a_hop(output, hops)
+                    .unwrap_or(ConnectFailure::Other)
+            }
+            other => other,
+        };
         // What the last attempt found counts: another end of it says
         // nothing of a changed key any more.
         let (failure, changed) = match failure {
@@ -2134,18 +2143,20 @@ impl SshHost {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let changed = attempt.changed(crate::connect_failure::changed_key(output));
                 let failure = match &changed {
-                    Some(changed) => ConnectFailure::HostKeyChanged {
+                    Some((changed, number)) => ConnectFailure::HostKeyChanged {
                         fingerprint: Some(changed.fingerprint.clone()),
                         told_by: changed.told_by,
+                        hop: number.and_then(|number| self.hop_at(number.checked_sub(1)?)),
                     },
                     // A block without a name Mimir reads: its fingerprint is
                     // shown only where nobody but `ssh` could write it.
                     None => ConnectFailure::HostKeyChanged {
                         fingerprint: fingerprint.filter(|_| attempt.is_direct()),
                         told_by: KeyToldBy::Terminal,
+                        hop: None,
                     },
                 };
-                (failure, changed)
+                (failure, changed.map(|(changed, _)| changed))
             }
             other => (other, None),
         };
@@ -2294,82 +2305,6 @@ impl SshHost {
         }
     }
 
-    /// Whether the `ssh` to the jump host of the profile forwards an agent,
-    /// as `ssh -G` says with the words it is started with (which name
-    /// `ForwardAgent=no` themselves, [`jump_words_with`]): `Some(false)`
-    /// without a jump host, `None` where `ssh -G` could not be asked.
-    async fn jump_forwards_agent(&self) -> Option<bool> {
-        let (Some(jump), Some(words)) = (&self.profile.jump, &self.jump_words) else {
-            return Some(false);
-        };
-        let (program, options) = words.split_first()?;
-        let options = options.iter().map(OsString::from).collect();
-        let dump = dump_by(ssh_process(program, self.client.agent), options, &jump.host).await?;
-        Some(crate::ssh_keys::config_forwards_agent(&dump))
-    }
-
-    /// Who may get a stored secret when the connection of this place is
-    /// made: the `ssh` to the host if `own`, the one to the jump host if
-    /// `jump` (and the profile has one). A hop is left out where the way
-    /// of logging in asks for no secret (the agent), where `ssh -G` cannot
-    /// be asked or says that host keys are not really checked
-    /// ([`weakness_in`]): a host key that is not the known one must stop a
-    /// connection before any secret is given. What was withheld for that
-    /// comes back beside the hops, for the pane to say why
-    /// ([`ConnectFailure::SecretWithheld`]).
-    pub(crate) async fn login_hops(
-        &self,
-        place: &Place,
-        own: bool,
-        jump: bool,
-        home: Option<&Path>,
-    ) -> LoginHops {
-        let mut found = LoginHops::default();
-        if own {
-            let profile = &self.profile;
-            if let Some(asks) = asks_of(profile.auth, &profile.key_path, home) {
-                let mut words = self.options_on(place.carrier);
-                words.extend(self.making());
-                let configured = configured_by(self.client.process(), words, &profile.host).await;
-                if let Some(configured) = found.checked(configured, false) {
-                    found.hops.push(Hop {
-                        slot: mimir_proto::SecretSlot::Login,
-                        user: profile.user.clone(),
-                        hosts: names_in_question(&configured, &profile.host),
-                        asks,
-                    });
-                }
-            }
-        }
-        let way = self.profile.jump.as_ref().zip(self.jump_words.as_ref());
-        if let (true, Some((to_jump, words))) = (jump, way) {
-            let user = if to_jump.user.is_empty() {
-                &self.profile.user
-            } else {
-                &to_jump.user
-            };
-            let asks = asks_of(to_jump.auth, &to_jump.key_path, home);
-            if let (Some(asks), Some((program, options))) = (asks, words.split_first()) {
-                let options = options.iter().map(OsString::from).collect();
-                let configured = configured_by(
-                    ssh_process(program, self.client.agent),
-                    options,
-                    &to_jump.host,
-                )
-                .await;
-                if let Some(configured) = found.checked(configured, true) {
-                    found.hops.push(Hop {
-                        slot: mimir_proto::SecretSlot::Jump,
-                        user: user.clone(),
-                        hosts: names_in_question(&configured, &to_jump.host),
-                        asks,
-                    });
-                }
-            }
-        }
-        found
-    }
-
     async fn connect_on(
         &self,
         carrier: usize,
@@ -2386,11 +2321,14 @@ impl SshHost {
         // log of one that goes as the user's settings say: while `ssh`
         // needs them.
         let mut private: Option<PrivateConfig> = None;
+        let mut hop_configs: Vec<Option<PrivateConfig>> = Vec::new();
         let mut login_log: Option<LoginLog> = None;
         // The way of this login, and what lets its `ssh` hand over the key
         // the host sends.
         let mut way = Way::of(None);
         let mut key_ticket: Option<KeyTicket> = None;
+        // Whether the `ssh` to the target itself gets that.
+        let mut hands_over = false;
         let arguments: Vec<OsString> = if self.control(carrier, "check").await {
             // Says that it stands, and ends.
             vec!["-O".into(), "check".into(), "--".into()]
@@ -2398,66 +2336,24 @@ impl SshHost {
             helper = ticket;
             let wants_forward_check = key.is_some_and(KeyLogin::wants_forward_check);
             let configured = self.configured_for_login(carrier).await;
-            way = Way::of(configured.as_deref());
-            // A login with a chosen key offers that key alone. If the
-            // user's settings add another (`IdentityFile`), or cannot be
-            // read, the user chooses in the pane what is to happen
-            // (`crate::other_keys`); nothing starts before the answer, so
-            // that no key comes out of the vault for it.
-            if self.chosen_key()
-                && configured
-                    .as_deref()
-                    .is_none_or(crate::ssh_keys::config_offers_other_keys)
-            {
-                let offered = configured.as_deref().map(offered_keys).unwrap_or_default();
-                let ask = |blocked| {
-                    Err(HostError::Unreached(ConnectFailure::OtherKeys {
-                        offered: offered.clone(),
-                        blocked,
-                    }))
-                };
-                match (keys.answer, configured.as_deref()) {
-                    (Some(OtherKeysAnswer::AsConfigured), _) => {
-                        // Without a place for the log the login goes all
-                        // the same, and which key got in is not known.
-                        login_log = keys
-                            .runtime
-                            .as_ref()
-                            .and_then(|runtime| LoginLog::open(runtime).ok());
-                    }
-                    (_, None) => return ask(Some(OnlyChosenBlocked::SettingsUnread)),
-                    (Some(OtherKeysAnswer::OnlyChosen), Some(dump)) => {
-                        match self.only_chosen(carrier, dump, keys.runtime.as_ref()).await {
-                            Ok(config) => private = Some(config),
-                            Err(blocked) => return ask(Some(blocked)),
-                        }
-                    }
-                    (None, Some(dump)) => {
-                        // Asked first whether the chosen key alone could
-                        // be done here; nothing of it stays.
-                        let blocked = self
-                            .only_chosen(carrier, dump, keys.runtime.as_ref())
-                            .await
-                            .err();
-                        return ask(blocked);
-                    }
-                }
-            }
+            // The same of every jump host: each is a login of its own.
+            let hops = self.hops_for_login().await;
+            way = Way::of(configured.as_deref()).through(&hops);
+            // What a login with a chosen key does where the user's settings
+            // add others: nothing starts before that is settled.
+            let settled = self
+                .settle_keys(carrier, configured.as_deref(), &hops, keys)
+                .await?;
+            private = settled.target;
+            hop_configs = settled.hops;
+            login_log = settled.log;
             if let Some(key) = key {
-                // The target's settings, and those the `ssh` to the jump
-                // host reads for it (finding V4): forwarding to either, or
-                // not known, and the key does not come out of the vault.
-                let forwards = if wants_forward_check {
-                    let target = configured
-                        .as_deref()
-                        .map(crate::ssh_keys::config_forwards_agent);
-                    match (target, self.jump_forwards_agent().await) {
-                        (Some(target), Some(jump)) => Some(target || jump),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
+                // The target's settings, and those the `ssh` to each jump
+                // host reads for it (finding V4): forwarding to any, or not
+                // known, and the key does not come out of the vault.
+                let forwards = wants_forward_check
+                    .then(|| Self::way_forwards_agent(configured.as_deref(), &hops))
+                    .flatten();
                 // Nothing falls back to another way: without the key there
                 // is no login.
                 held = Some(key.prepare(forwards).await.map_err(|_| {
@@ -2467,10 +2363,16 @@ impl SshHost {
                     )
                 })?);
             }
-            // Never in the place of a command of the user's own, and only
-            // for an `ssh` that knows the option: another one would not
-            // even start.
-            if let Some(place) = keys.key_place.as_ref().filter(|_| !way.has_own_command) {
+            // Never in the place of a command of the user's own, for any
+            // host of the way, and only for an `ssh` that knows the option:
+            // another one would not even start.
+            hands_over = !way.has_own_command;
+            let hop_hands_over: Vec<bool> = hops
+                .iter()
+                .map(|dump| !Way::of(dump.as_deref()).has_own_command)
+                .collect();
+            let anyone = hands_over || hop_hands_over.contains(&true);
+            if let Some(place) = keys.key_place.as_ref().filter(|_| anyone) {
                 if let Some(ticket) = place.issue() {
                     if self.takes_known_hosts_command(ticket.command()).await {
                         key_ticket = Some(ticket);
@@ -2480,7 +2382,20 @@ impl SshHost {
             // What a connection that ended badly left behind would keep
             // the new one from being shared.
             let _ = std::fs::remove_file(self.socket_of(carrier));
-            let mut arguments = self.making();
+            // What this login gives the `ssh` to each jump host stands in the
+            // line of the way.
+            let logins: Vec<HopLogin> = hop_hands_over
+                .into_iter()
+                .enumerate()
+                .map(|(index, hands_over)| {
+                    let ticket = key_ticket.as_ref().filter(|_| hands_over);
+                    HopLogin::new(
+                        hop_configs.get(index).and_then(Option::as_ref),
+                        ticket.map(KeyTicket::command),
+                    )
+                })
+                .collect();
+            let mut arguments = Self::making_through(self.line_for(&logins)?.as_deref());
             // No program on the host: with `ControlPersist` the
             // connection moves into the background after the login, and
             // this `ssh` ends with code 0.
@@ -2503,7 +2418,9 @@ impl SshHost {
             first.extend(log.ssh_arguments());
         }
         if let Some(ticket) = &key_ticket {
-            option(&mut first, "KnownHostsCommand", ticket.command());
+            if hands_over {
+                option(&mut first, "KnownHostsCommand", ticket.command());
+            }
             environment.extend(ticket.environment());
         }
         *self
@@ -2542,6 +2459,7 @@ impl SshHost {
             let _turn = turn;
             let mut held = held;
             let mut private = private;
+            let mut hop_configs = hop_configs;
             let mut login_log = login_log;
             let mut key_ticket = key_ticket;
             let mut reading = LogReading::default();
@@ -2579,6 +2497,7 @@ impl SshHost {
                 if ended {
                     drop(held.take());
                     drop(private.take());
+                    hop_configs.clear();
                     drop(key_ticket.take());
                     if let Some(log) = login_log.take() {
                         // What `ssh` wrote before it ended is in the pipe.
@@ -3813,149 +3732,6 @@ fn user_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"._@+\\-".contains(&byte)
 }
 
-/// The program that carries a connection through a jump host: an `ssh` of
-/// its own to the jump host that hands the bytes on to the target (`-W`).
-/// It is started like the one to the target: with Mimir's files, with the
-/// login the profile names for the jump host, and with nothing of an
-/// agent where the agent is off. It asks its own questions in the
-/// terminal, and it checks the host key of the jump host by itself.
-///
-/// `ssh` replaces `%` tokens in this line and then hands it to the user's
-/// shell, whichever that is: every word is quoted for both.
-fn jump_command(
-    profile: &SshProfile,
-    jump: &SshJump,
-    client: &SshClient,
-) -> Result<String, HostError> {
-    let words = jump_words(profile, jump, client)?;
-    let mut line = String::new();
-    for word in &words {
-        line.push_str(&proxy_word(word)?);
-        line.push(' ');
-    }
-    // The target, as `ssh` fills it in: the only tokens of the line.
-    line.push_str("'-W' '[%h]:%p' '--' ");
-    line.push_str(&proxy_word(&jump.host)?);
-    Ok(line)
-}
-
-/// The words of the program for the jump host before what it is to do: the
-/// program, then its options. [`jump_command`] makes its line of them, and
-/// the password helper asks `ssh -G` with them what `ssh` will make of the
-/// jump host (`SshHost::login_hops`).
-fn jump_words(
-    profile: &SshProfile,
-    jump: &SshJump,
-    client: &SshClient,
-) -> Result<Vec<String>, HostError> {
-    jump_words_with(profile, jump, client, users_agent())
-}
-
-/// The socket of the user's own SSH agent, as `SSH_AUTH_SOCK` named it when
-/// Mimir first asked (at the first host it made): never one of Mimir's own
-/// agents, which only ever go to an `ssh` as `-o IdentityAgent=`.
-fn users_agent() -> Option<&'static Path> {
-    static AGENT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    AGENT
-        .get_or_init(|| std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from))
-        .as_deref()
-}
-
-/// The agent the `ssh` to a jump host may ask, as its `IdentityAgent`: the
-/// user's own (`users_agent`) where the client may use an agent and its
-/// path is one `ssh` takes as it is, `none` otherwise.
-///
-/// Always named (`docs/SPEC.md`, "Jump Host und Agenten", finding V4): the
-/// `ssh` to the jump host is started by the `ssh` of the login as its
-/// `ProxyCommand`, with that one's environment, and `ssh` puts the value of
-/// its own `IdentityAgent` into `SSH_AUTH_SOCK` before it starts it. For a
-/// login with a key of Mimir's that is Mimir's agent for this login, and
-/// the `ssh` to the jump host descends from the `ssh` of the login, so the
-/// agent would answer it: the jump host would get the key and signatures
-/// that are the target's alone.
-fn jump_agent(client: &SshClient, users: Option<&Path>) -> String {
-    match users {
-        Some(path) if client.agent && crate::ssh_keys::is_safe_for_ssh(path) => {
-            path.to_str().unwrap_or("none").to_owned()
-        }
-        _ => "none".to_owned(),
-    }
-}
-
-/// [`jump_words`] with the user's own agent given.
-fn jump_words_with(
-    profile: &SshProfile,
-    jump: &SshJump,
-    client: &SshClient,
-    users: Option<&Path>,
-) -> Result<Vec<String>, HostError> {
-    check_word("jump host", &jump.host, 253, host_byte)?;
-    // Without a user of its own the jump host is asked as the target's.
-    let user = if jump.user.is_empty() {
-        &profile.user
-    } else {
-        &jump.user
-    };
-    check_word("user of the jump host", user, 128, user_byte)?;
-    if jump.port == 0 {
-        return Err(invalid("the port of the jump host is zero"));
-    }
-    let program = client
-        .program
-        .to_str()
-        .ok_or_else(|| invalid("the name of ssh is not text"))?;
-    let mut words = vec![program.to_owned()];
-    if let Some(config) = &client.config {
-        words.extend(["-F".to_owned(), option_path(config)?]);
-    }
-    let mut set = |name: &str, value: &str| {
-        words.extend(["-o".to_owned(), format!("{name}={value}")]);
-    };
-    // The way to the jump host is this program's alone: it shares none
-    // and offers none.
-    set("ControlMaster", "no");
-    set("ControlPath", "none");
-    set("ConnectTimeout", CONNECT_TIMEOUT);
-    set("ServerAliveInterval", ALIVE_INTERVAL);
-    set("ServerAliveCountMax", ALIVE_COUNT);
-    if let Some(known_hosts) = &client.known_hosts {
-        set("UserKnownHostsFile", &option_path(known_hosts)?);
-    }
-    if let Some(global) = client.global_known_hosts()? {
-        set("GlobalKnownHostsFile", &global);
-    }
-    // Never the agent of the login it is started by, and nothing is
-    // forwarded to the jump host ([`jump_agent`]).
-    set("IdentityAgent", &jump_agent(client, users));
-    set("ForwardAgent", "no");
-    match jump.auth {
-        SshAuth::Key => {
-            let path = &jump.key_path;
-            // `ssh` reads `%` in the path of a key as a token of its own,
-            // on top of the one it reads in this line.
-            if path.is_empty() || path.len() > 1024 || path.starts_with('-') || path.contains('%') {
-                return Err(invalid(
-                    "the path of the jump host's key is empty or not a path",
-                ));
-            }
-            set("IdentitiesOnly", "yes");
-            words.extend(["-i".to_owned(), path.clone()]);
-        }
-        SshAuth::Password => {
-            set("PreferredAuthentications", "password,keyboard-interactive");
-            set("PubkeyAuthentication", "no");
-        }
-        SshAuth::Agent => {}
-    }
-    words.extend([
-        "-p".to_owned(),
-        jump.port.to_string(),
-        "-l".to_owned(),
-        user.clone(),
-    ]);
-    Ok(words)
-}
-
 /// What `ssh` makes of its configuration for a host, as `ssh -G` says it:
 /// the name it writes into its questions, and whether it checks host keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3967,36 +3743,6 @@ pub(crate) struct Configured {
     /// What keeps the host key from being really checked, if anything
     /// does ([`weakness_in`]): then no stored secret is given for the host.
     pub(crate) weakened: Option<HostKeyWeakness>,
-}
-
-/// Who may get a stored secret at a login ([`SshHost::login_hops`]), and
-/// why a secret was withheld from a hop, if one was.
-#[derive(Debug, Default)]
-pub(crate) struct LoginHops {
-    pub(crate) hops: Vec<Hop>,
-    /// The first hop whose secret was withheld because its host key is not
-    /// really checked, as the pane says it.
-    pub(crate) withheld: Option<ConnectFailure>,
-}
-
-impl LoginHops {
-    /// What `ssh -G` said for a hop, if its host key is really checked;
-    /// otherwise `None`, and the reason is noted for the pane.
-    fn checked(&mut self, configured: Option<Configured>, jump: bool) -> Option<Configured> {
-        let weakness = match &configured {
-            None => Some(HostKeyWeakness::SettingsUnread),
-            Some(found) => found.weakened,
-        };
-        match weakness {
-            None => configured,
-            Some(weakness) => {
-                if self.withheld.is_none() {
-                    self.withheld = Some(ConnectFailure::SecretWithheld { jump, weakness });
-                }
-                None
-            }
-        }
-    }
 }
 
 /// Reads what `ssh -G` printed. `None` if it does not say the host name
@@ -4125,26 +3871,6 @@ fn asks_of(auth: SshAuth, key_path: &str, home: Option<&Path>) -> Option<Asks> {
     }
 }
 
-/// A word of the program for the jump host. It stands in single quotes,
-/// and a `%` is doubled so that `ssh` leaves it alone. A word with a
-/// character that some shell reads even inside single quotes is refused:
-/// a quote, an exclamation mark, a control character, and a backslash
-/// where it could take the next character or the closing quote with it.
-fn proxy_word(word: &str) -> Result<String, HostError> {
-    let read_anyway = |character: char| character.is_control() || "'!".contains(character);
-    if word.is_empty()
-        || word.chars().any(read_anyway)
-        || word.contains("\\\\")
-        || word.ends_with('\\')
-    {
-        return Err(invalid(
-            "a value for the jump host has a quote, an exclamation mark, a control \
-             character or a backslash that a shell could read as something else",
-        ));
-    }
-    Ok(format!("'{}'", word.replace('%', "%%")))
-}
-
 /// A host or a user: not empty, not too long, only the characters that are
 /// allowed there, and nothing `ssh` could read as an option.
 fn check_word(
@@ -4207,8 +3933,10 @@ pub(crate) fn quoted(word: &str) -> Result<String, HostError> {
 
 #[cfg(test)]
 mod tests {
+    use super::chain::tests::behind_a_jump_host;
     use super::*;
     use crate::shell_history::NO_HISTORY;
+    use mimir_proto::ssh::SshJump;
 
     /// Every process this module starts is made in one of these places,
     /// which give an `ssh` the environment its client allows
@@ -4235,6 +3963,11 @@ mod tests {
                 "let mut tmux = TmuxCommand::new(session, Arc::clone(&self.gate))",
             ]
         );
+        // The part about the jump hosts starts its questions to `ssh -G`
+        // through the same helper, and nothing else.
+        let chain = include_str!("ssh/chain.rs");
+        assert!(!chain.contains("Command::new"));
+        assert!(chain.contains("dump_by(ssh_process(program, self.client.agent), options, host)"));
         // Both terminal starts go through the helper before anything else.
         assert!(code.contains("let start = self.client.terminal_process(start);"));
         assert!(code.contains(".transport_withholds(self.client.withheld());"));
@@ -4363,7 +4096,7 @@ mod tests {
 
     /// A dump of `ssh -G` as OpenSSH 9 prints it for a host whose key is
     /// checked, with `changed` in the place of the line of the same key.
-    fn dump_with(changed: &[&str]) -> String {
+    pub(super) fn dump_with(changed: &[&str]) -> String {
         let normal = [
             "hostname h.example",
             "stricthostkeychecking ask",
@@ -4474,39 +4207,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hop_whose_host_key_is_not_really_checked_gets_nothing_and_the_pane_says_why() {
-        let mut found = LoginHops::default();
-        let checked = read_configured(dump_with(&[]).as_bytes());
-        assert!(found.checked(checked, false).is_some());
-        assert_eq!(found.withheld, None);
-        let weak = read_configured(dump_with(&["stricthostkeychecking accept-new"]).as_bytes());
-        assert!(found.checked(weak, true).is_none());
-        assert_eq!(
-            found.withheld,
-            Some(ConnectFailure::SecretWithheld {
-                jump: true,
-                weakness: HostKeyWeakness::AcceptNew,
-            })
-        );
-        // `ssh -G` that did not answer: nothing, and said as such; the
-        // first reason stays.
-        assert!(found.checked(None, false).is_none());
-        assert!(matches!(
-            found.withheld,
-            Some(ConnectFailure::SecretWithheld { jump: true, .. })
-        ));
-        let mut unread = LoginHops::default();
-        assert!(unread.checked(None, false).is_none());
-        assert_eq!(
-            unread.withheld,
-            Some(ConnectFailure::SecretWithheld {
-                jump: false,
-                weakness: HostKeyWeakness::SettingsUnread,
-            })
-        );
-    }
-
-    #[test]
     fn what_ssh_asks_for_follows_the_way_of_logging_in() {
         let home = Path::new("/home/dev");
         assert_eq!(
@@ -4529,77 +4229,6 @@ mod tests {
         assert_eq!(asks_of(SshAuth::Key, "~/.ssh/id_ed25519", None), None);
         // The agent holds its keys; there is nothing to ask for.
         assert_eq!(asks_of(SshAuth::Agent, "", Some(home)), None);
-    }
-
-    #[test]
-    fn the_words_for_the_jump_host_are_those_of_its_proxy_command() {
-        let host = behind_a_jump_host(SshJump {
-            host: "jump.invalid".to_owned(),
-            port: 2222,
-            user: "gate".to_owned(),
-            auth: SshAuth::Password,
-            key_path: String::new(),
-        });
-        let words = host.jump_words.clone().expect("words");
-        let line = host.jump.clone().expect("a line");
-        assert_eq!(words.first().map(String::as_str), Some("ssh"));
-        for word in &words {
-            assert!(line.contains(&proxy_word(word).unwrap()), "{word}");
-        }
-        assert!(!words.iter().any(|word| word == "-W"));
-        assert!(words.ends_with(&["-l".to_owned(), "gate".to_owned()]));
-    }
-
-    fn behind_a_jump_host(jump: SshJump) -> SshHost {
-        let profile = SshProfile {
-            id: "0123456789abcdef0123456789abcdef".to_owned(),
-            host: "target.invalid".to_owned(),
-            user: "dev".to_owned(),
-            jump: Some(jump),
-            ..SshProfile::default()
-        };
-        let client = SshClient {
-            program: "ssh".into(),
-            config: Some("/dev/null".into()),
-            known_hosts: Some("/k/known_hosts".into()),
-            own_known_hosts: None,
-            agent: false,
-            control_directory: "/nonexistent/control".into(),
-        };
-        SshHost::new(profile, client).expect("a good profile")
-    }
-
-    #[test]
-    fn the_way_through_a_jump_host_is_one_program_with_every_word_quoted() {
-        let host = behind_a_jump_host(SshJump {
-            // An address with a zone: its `%` is not a token of `ssh`.
-            host: "fe80::1%eth0".to_owned(),
-            port: 2222,
-            user: String::new(),
-            auth: SshAuth::Key,
-            key_path: "~/keys/my key".to_owned(),
-        });
-        assert_eq!(
-            host.jump.as_deref(),
-            Some(
-                "'ssh' '-F' '/dev/null' '-o' 'ControlMaster=no' '-o' 'ControlPath=none' \
-                 '-o' 'ConnectTimeout=10' '-o' 'ServerAliveInterval=15' \
-                 '-o' 'ServerAliveCountMax=2' '-o' 'UserKnownHostsFile=/k/known_hosts' \
-                 '-o' 'GlobalKnownHostsFile=/dev/null' '-o' 'IdentityAgent=none' \
-                 '-o' 'ForwardAgent=no' \
-                 '-o' 'IdentitiesOnly=yes' '-i' '~/keys/my key' '-p' '2222' '-l' 'dev' \
-                 '-W' '[%h]:%p' '--' 'fe80::1%%eth0'"
-            )
-        );
-        // The way is known only to a call that may make the connection.
-        let making = host.making();
-        assert!(making
-            .iter()
-            .any(|word| word.to_string_lossy().starts_with("ProxyCommand='ssh' ")));
-        assert!(!host
-            .options()
-            .iter()
-            .any(|word| word.to_string_lossy().contains("ProxyCommand")));
     }
 
     /// Whether these options let `ssh` make a connection or log in by
@@ -4634,7 +4263,8 @@ mod tests {
         found
     }
 
-    /// Hosts of every way to log in, with and without a jump host.
+    /// Hosts of every way to log in, without a jump host, with one and
+    /// with two.
     fn every_kind_of_host() -> Vec<SshHost> {
         let jump = SshJump {
             host: "jump.invalid".to_owned(),
@@ -4642,6 +4272,12 @@ mod tests {
             user: String::new(),
             auth: SshAuth::Key,
             key_path: "/keys/jump".to_owned(),
+            ..SshJump::default()
+        };
+        let further = SshJump {
+            host: "further.invalid".to_owned(),
+            slot: 2,
+            ..jump.clone()
         };
         let mut hosts = Vec::new();
         for (auth, key_path) in [
@@ -4649,7 +4285,7 @@ mod tests {
             (SshAuth::Password, ""),
             (SshAuth::Agent, ""),
         ] {
-            for jump in [None, Some(jump.clone())] {
+            for jumps in [vec![], vec![jump.clone()], vec![jump.clone(), further.clone()]] {
                 for login in [
                     SshLogin::Configured,
                     SshLogin::VaultKey {
@@ -4663,7 +4299,7 @@ mod tests {
                         user: "dev".to_owned(),
                         auth,
                         key_path: key_path.to_owned(),
-                        jump: jump.clone(),
+                        jumps: jumps.clone(),
                         login,
                         ..SshProfile::default()
                     };
@@ -4737,97 +4373,6 @@ mod tests {
         }
     }
 
-    /// The values of every `-o name=…` of these words, in order.
-    fn option_values(words: &[String], name: &str) -> Vec<String> {
-        let prefix = format!("{name}=");
-        words
-            .windows(2)
-            .filter(|pair| pair[0] == "-o")
-            .filter_map(|pair| pair[1].strip_prefix(&prefix).map(str::to_owned))
-            .collect()
-    }
-
-    #[test]
-    fn the_ssh_to_a_jump_host_names_its_agent_and_never_inherits_the_logins() {
-        // Mimir's agent of a login lives below the runtime directory; `ssh`
-        // puts the value of its own `IdentityAgent` into `SSH_AUTH_SOCK`
-        // for its `ProxyCommand`, so a jump `ssh` that names none would ask
-        // Mimir's agent (finding V4).
-        let mimirs = "/run/user/1000/mimir-rs/ssh-keys/0123456789abcdef/agent.sock";
-        let users = Path::new("/run/user/1000/keyring/ssh");
-        let jump = SshJump {
-            host: "bastion.invalid".to_owned(),
-            port: 22,
-            user: String::new(),
-            auth: SshAuth::Agent,
-            key_path: String::new(),
-        };
-        for login in [
-            SshLogin::Configured,
-            SshLogin::VaultKey {
-                key: "k".to_owned(),
-                ignore_forward_agent: false,
-            },
-            SshLogin::HardwareKey {
-                key: "k".to_owned(),
-            },
-        ] {
-            let profile = SshProfile {
-                id: "0123456789abcdef0123456789abcdef".to_owned(),
-                host: "target.invalid".to_owned(),
-                user: "dev".to_owned(),
-                jump: Some(jump.clone()),
-                login,
-                ..SshProfile::default()
-            };
-            for agent in [true, false] {
-                let client = SshClient {
-                    program: "ssh".into(),
-                    config: Some("/dev/null".into()),
-                    known_hosts: Some("/k/known_hosts".into()),
-                    own_known_hosts: None,
-                    agent,
-                    control_directory: "/nonexistent/control".into(),
-                };
-                for given in [
-                    Some(users),
-                    None,
-                    // A path `ssh` would read as something else is not given.
-                    Some(Path::new("/tmp/my agent/sock")),
-                    Some(Path::new("/tmp/$HOME/sock")),
-                ] {
-                    let words = jump_words_with(&profile, &jump, &client, given).unwrap();
-                    let agents = option_values(&words, "IdentityAgent");
-                    let expected = if agent && given == Some(users) {
-                        users.to_str().unwrap()
-                    } else {
-                        "none"
-                    };
-                    assert_eq!(agents, [expected], "{words:?}");
-                    assert_eq!(option_values(&words, "ForwardAgent"), ["no"], "{words:?}");
-                    assert!(
-                        !words.iter().any(|word| word.contains("mimir-rs/ssh-keys")
-                            || word.contains(mimirs)),
-                        "{words:?}"
-                    );
-                }
-            }
-        }
-        // The line `ssh` runs is made of the same words.
-        let profile = SshProfile {
-            id: "0123456789abcdef0123456789abcdef".to_owned(),
-            host: "target.invalid".to_owned(),
-            user: "dev".to_owned(),
-            jump: Some(jump),
-            ..SshProfile::default()
-        };
-        let host = SshHost::new(profile, SshClient::for_user("/nonexistent/control".into()))
-            .expect("a good profile");
-        let line = host.jump.as_deref().unwrap();
-        assert!(line.contains("'-o' 'IdentityAgent="), "{line}");
-        assert!(line.contains("'-o' 'ForwardAgent=no'"), "{line}");
-    }
-
     /// A profile that was changed gets a host of its own (`Core`), while the
     /// panes the old one opened still run on the same tmux server: both
     /// keep to one gate, and so do the panes on every shared connection.
@@ -4842,13 +4387,14 @@ mod tests {
         let client = SshClient::for_user("/nonexistent/control".into());
         let before = SshHost::new(profile.clone(), client.clone()).expect("a good profile");
         let changed = SshProfile {
-            jump: Some(SshJump {
+            jumps: vec![SshJump {
                 host: "bastion.invalid".to_owned(),
                 port: 22,
                 user: String::new(),
                 auth: SshAuth::Agent,
                 key_path: String::new(),
-            }),
+                ..SshJump::default()
+            }],
             ..profile.clone()
         };
         let after = SshHost::new(changed, client.clone()).expect("a good profile");
@@ -4868,13 +4414,14 @@ mod tests {
             id: "0123456789abcdef0123456789abcdef".to_owned(),
             host: "target.invalid".to_owned(),
             user: "dev".to_owned(),
-            jump: Some(SshJump {
+            jumps: vec![SshJump {
                 host: "bastion.invalid".to_owned(),
                 port: 22,
                 user: String::new(),
                 auth: SshAuth::Agent,
                 key_path: String::new(),
-            }),
+                ..SshJump::default()
+            }],
             ..SshProfile::default()
         };
         let mut client = SshClient::for_user("/nonexistent/control".into());
@@ -4897,7 +4444,7 @@ mod tests {
             "{options:?}"
         );
         // The jump host reads it the same way.
-        let jump = host.jump.as_deref().unwrap();
+        let jump = host.chain.line().unwrap();
         assert!(jump.contains(&format!("'-o' '{global}'")), "{jump}");
         assert!(!jump.contains("UserKnownHostsFile"), "{jump}");
 
@@ -4916,25 +4463,6 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_host_that_asks_for_a_password_is_told_to_use_no_key() {
-        let host = behind_a_jump_host(SshJump {
-            host: "bastion.invalid".to_owned(),
-            port: 22,
-            user: "ops".to_owned(),
-            auth: SshAuth::Password,
-            key_path: String::new(),
-        });
-        let jump = host.jump.as_deref().unwrap();
-        assert!(
-            jump.contains("'-o' 'PreferredAuthentications=password,keyboard-interactive'"),
-            "{jump}"
-        );
-        assert!(jump.contains("'-o' 'PubkeyAuthentication=no'"), "{jump}");
-        assert!(jump.ends_with("'-p' '22' '-l' 'ops' '-W' '[%h]:%p' '--' 'bastion.invalid'"));
-        assert!(!jump.contains("'-i'"), "{jump}");
-    }
-
-    #[test]
     fn the_connections_of_one_host_have_sockets_of_one_length_that_differ_by_their_number() {
         let host = behind_a_jump_host(SshJump {
             host: "bastion.invalid".to_owned(),
@@ -4942,6 +4470,7 @@ mod tests {
             user: String::new(),
             auth: SshAuth::Agent,
             key_path: String::new(),
+            ..SshJump::default()
         });
         let (first, second, last) = (host.socket_of(0), host.socket_of(1), host.socket_of(99));
         assert_eq!(first, host.socket);
@@ -4975,6 +4504,7 @@ mod tests {
             user: String::new(),
             auth: SshAuth::Agent,
             key_path: String::new(),
+            ..SshJump::default()
         };
         let host = behind_a_jump_host(jump("bastion.invalid"));
         let again = behind_a_jump_host(jump("bastion.invalid"));
@@ -5044,22 +4574,6 @@ mod tests {
         assert!(!host(SshLogin::Configured).forwards_agent().await);
         // The answer holds for a while.
         assert!(listed.forwards_agent().await);
-    }
-
-    #[test]
-    fn another_jump_host_is_another_connection() {
-        let jump = |host: &str| SshJump {
-            host: host.to_owned(),
-            port: 22,
-            user: String::new(),
-            auth: SshAuth::Agent,
-            key_path: String::new(),
-        };
-        let one = behind_a_jump_host(jump("one.invalid"));
-        let other = behind_a_jump_host(jump("other.invalid"));
-        let again = behind_a_jump_host(jump("one.invalid"));
-        assert_ne!(one.socket, other.socket);
-        assert_eq!(one.socket, again.socket);
     }
 
     #[test]

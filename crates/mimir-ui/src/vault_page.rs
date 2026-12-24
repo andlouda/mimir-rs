@@ -471,6 +471,9 @@ pub struct KeptRow {
     /// profile.
     pub name: Option<String>,
     pub slot: SecretSlot,
+    /// The jump host the secret is for, where the profile has several and
+    /// the word for the place would not say which.
+    pub hop: Option<String>,
 }
 
 /// One of Mimir's SSH keys, as the owner knows it: what the user called
@@ -920,11 +923,12 @@ pub fn state_text(status: Option<VaultStatus>) -> String {
 }
 
 /// Which secret of a profile, in words: that of its own login, or that of
-/// its jump host.
+/// a jump host.
 pub fn slot_text(slot: SecretSlot) -> String {
     match slot {
         SecretSlot::Login => t!("vault.slot_login").into_owned(),
         SecretSlot::Jump => t!("vault.slot_jump").into_owned(),
+        SecretSlot::Hop(place) => t!("vault.slot_jump_place", place = place).into_owned(),
     }
 }
 
@@ -2194,7 +2198,10 @@ impl VaultPage {
                 KeptLine {
                     profile,
                     id,
-                    secret: slot_text(row.slot),
+                    secret: match &row.hop {
+                        Some(host) => t!("vault.slot_hop", host = as_data(host)).into_owned(),
+                        None => slot_text(row.slot),
+                    },
                     known: row.name.is_some(),
                     asks_delete: asked == Some(index),
                 }
@@ -5553,9 +5560,11 @@ impl VaultPage {
         else {
             return as_data(name);
         };
-        let slot = match slot {
-            "login" => SecretSlot::Login,
-            "jump" => SecretSlot::Jump,
+        let place = slot.strip_prefix("jump").map(str::parse::<u8>);
+        let slot = match (slot, place) {
+            ("login", _) => SecretSlot::Login,
+            ("jump", _) => SecretSlot::Jump,
+            (_, Some(Ok(place))) => SecretSlot::Hop(place),
             _ => return as_data(name),
         };
         let called = self

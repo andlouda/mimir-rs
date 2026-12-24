@@ -209,12 +209,12 @@ async fn no_password_passphrase_seed_or_handle_leaves_by_any_answer_event_file_o
         host: "10.0.0.9".to_owned(),
         user: "dev".to_owned(),
         auth: SshAuth::Password,
-        jump: Some(SshJump {
+        jumps: vec![SshJump {
             host: "10.0.0.1".to_owned(),
             user: "dev".to_owned(),
             auth: SshAuth::Password,
             ..SshJump::default()
-        }),
+        }],
         purpose: Some(SshPurpose::Server),
         ..SshProfile::default()
     };

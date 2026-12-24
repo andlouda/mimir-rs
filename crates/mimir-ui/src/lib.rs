@@ -39,6 +39,7 @@ pub mod theme;
 pub mod triggers;
 pub mod vault_content;
 pub mod vault_page;
+pub mod way;
 pub mod workspace;
 
 /// The name of Mimir for the desktop: of its windows (Wayland app id, X11

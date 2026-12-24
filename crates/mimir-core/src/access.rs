@@ -373,6 +373,7 @@ use crate::seal::{self, Reading, SealState, Seals, Verified};
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
 
+mod hops;
 mod sets;
 
 pub use sets::{
@@ -4230,11 +4231,20 @@ impl Gate {
             .into_iter()
             .map(|info| {
                 let stands = crate::profiles::for_clients(&store, &reading, &info.profile);
-                let purpose = match stands {
-                    ForClients::Reachable(profile, _) => profile.purpose,
-                    _ => Some(mimir_proto::ssh::SshPurpose::Server),
+                // The way as well: from the same read, never as the window
+                // says it, and nothing of a profile no client reaches.
+                let (purpose, via) = match stands {
+                    ForClients::Reachable(profile, _) => (
+                        profile.purpose,
+                        profile.jumps.into_iter().map(|jump| jump.host).collect(),
+                    ),
+                    _ => (Some(mimir_proto::ssh::SshPurpose::Server), Vec::new()),
                 };
-                ProfileInfo { purpose, ..info }
+                ProfileInfo {
+                    purpose,
+                    via,
+                    ..info
+                }
             })
             .collect()
     }
@@ -5914,10 +5924,12 @@ pub struct ChangedField {
 /// names. A field that is missing and one that is null say the same. A
 /// field that holds fields of its own (a jump host, how a profile logs in)
 /// is compared field by field, as `jump.key_path`: named whole, a changed
-/// key of a jump host would read as the same jump host.
+/// key of a jump host would read as the same jump host. The hops of a chain
+/// are named by their number, as `jump.2.key_path`.
 fn changed_fields(sealed: &serde_json::Value, now: &serde_json::Value) -> Vec<ChangedField> {
     let mut found = Vec::new();
-    compare_fields("", sealed, now, &mut found);
+    let (sealed, now) = hops::numbered(sealed, now);
+    compare_fields("", &sealed, &now, &mut found);
     found
 }
 
@@ -5992,8 +6004,9 @@ pub struct ProfileShown {
     pub purpose: Option<String>,
     /// `user@host:port`, or `host:port` without a user.
     pub target: String,
-    /// The jump host as `user@host:port`; `None` without one.
-    pub jump: Option<String>,
+    /// The jump hosts as `user@host:port`, in the order of the way: every
+    /// one, as the confirmation seals the whole way.
+    pub jumps: Vec<String>,
     /// The word of what its agents are (`personal`, `autonomous`); `None`
     /// where the entry leaves it out (personal).
     pub agents: Option<String>,
@@ -6018,12 +6031,6 @@ impl ProfileShown {
         // not report are named all the same: that is what a planted "off"
         // looks like.
         let unreported = seal::checks_without_reporting(content);
-        // How the login at the jump host goes is sealed with it, and `jump`
-        // says only where it is.
-        let at_jump = ["auth", "key_path"].into_iter().filter_map(|name| {
-            let value = field_text(content.get("jump")?.get(name))?;
-            (!value.is_empty()).then(|| (format!("jump.{name}"), value))
-        });
         let also = seal::PROFILE_SEALED
             .iter()
             .filter(|name| !SHOWN_ON_THEIR_OWN.contains(name))
@@ -6035,15 +6042,15 @@ impl ProfileShown {
                 };
                 Some(((*name).to_owned(), value))
             })
-            .chain(at_jump)
+            .chain(hops::logins_in(content))
             .collect();
         Self {
             purpose: field_text(content.get("purpose")),
             target: place_words(content),
-            jump: content
-                .get("jump")
-                .filter(|jump| !jump.is_null())
-                .map(place_words),
+            jumps: hops::hops_in(content)
+                .into_iter()
+                .map(place_words)
+                .collect(),
             agents: field_text(content.get("agents")),
             also,
         }
