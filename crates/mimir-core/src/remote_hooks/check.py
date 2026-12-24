@@ -744,7 +744,7 @@ def ha(n, a):
         elif len(n) == 2 and n[0] == "-" and n[1] not in "-":
             if x[:1] == "-" and not x[:2] == "--" and n[1] in x:
                 return True
-        elif n[:2] == "--" and x[:2] == "--" and len(x) > 3 and (n.startswith(x) or x.startswith(n + "=")):
+        elif n[:2] == "--" and x[:2] == "--" and len(x) > 2 and (n.startswith(x.split("=")[0]) or x.startswith(n + "=")):
             return True
     return False
 def nb(r, w, j):

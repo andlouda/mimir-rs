@@ -55,7 +55,7 @@ pub const WORD_START: &str = "bar=";
 ///   `pkexec`, `run0`, `runuser`, `sg`.
 /// - Rights and owners of a whole tree: `chmod -R`, `chown -R`, `chgrp -R`.
 /// - The machine itself: `shutdown`, `reboot`, `poweroff`, `halt`,
-///   `systemctl` with one of these, `init 0` and `init 6`.
+///   `systemctl` with one of these, `init` and `telinit` with `0` or `6`.
 /// - Commands nobody has read: text piped into a shell.
 pub const DESTRUCTIVE: &[&str] = &[
     "rm",
@@ -106,6 +106,8 @@ pub const DESTRUCTIVE: &[&str] = &[
     "systemctl kexec",
     "init 0",
     "init 6",
+    "telinit 0",
+    "telinit 6",
     PIPE,
 ];
 
@@ -191,7 +193,7 @@ pub fn names(rule: &[String], program: &str, arguments: &[String]) -> bool {
 }
 
 /// Options of git in front of the subcommand that take the next word.
-const GIT_VALUES: [&str; 7] = [
+const GIT_VALUES: [&str; 8] = [
     "-C",
     "-c",
     "--git-dir",
@@ -199,6 +201,7 @@ const GIT_VALUES: [&str; 7] = [
     "--namespace",
     "--super-prefix",
     "--config-env",
+    "--attr-source",
 ];
 
 /// Where the subcommand of a git command stands.
@@ -218,7 +221,7 @@ fn git_subcommand(arguments: &[String]) -> Option<usize> {
 
 /// Whether a word of a rule is among the arguments: as it stands; a long
 /// option also with a value behind `=` or shortened, as programs take it
-/// (`--forc`); a short one in a cluster (`-fd`); one that ends in `*` as the
+/// (`--forc`, `--m`); a short one in a cluster (`-fd`); one that ends in `*` as the
 /// beginning of an argument; [`DELETED_REF`] as an argument that begins with
 /// a colon and names something behind it.
 fn has(need: &str, arguments: &[String]) -> bool {
@@ -240,14 +243,31 @@ fn has(need: &str, arguments: &[String]) -> bool {
                 && !argument.starts_with("--")
                 && argument.contains(letter);
         }
+        // By any beginning: `--m` is `--mirror` for git, and a beginning
+        // that two options share is an error there, so barring it costs
+        // nothing (finding S9 of the second review of what landed, 24
+        // December 2026: more than three characters were wanted).
         need.starts_with("--")
             && argument.starts_with("--")
-            && argument.len() > 3
-            && (need.starts_with(argument.as_str())
+            && argument.len() > 2
+            && (need.starts_with(argument.split('=').next().unwrap_or(argument))
                 || argument
                     .strip_prefix(need)
                     .is_some_and(|rest| rest.starts_with('=')))
     })
+}
+
+/// Whether the arguments of a `git` command are those of a push that forces
+/// or deletes, in any spelling the rules of [`DESTRUCTIVE`] for `git push`
+/// name: the question of the judge for it and the bar are one notion.
+pub fn forces_or_deletes(arguments: &[String]) -> bool {
+    DESTRUCTIVE
+        .iter()
+        .filter(|rule| rule.starts_with("git push "))
+        .any(|rule| {
+            let rule: Vec<String> = rule.split(' ').map(str::to_owned).collect();
+            names(&rule, "git", arguments)
+        })
 }
 
 /// Whether a command is on the bar list, by the reading of

@@ -1956,6 +1956,14 @@ fn judge_program(words: &[String], own: &[Vec<String>], depth: usize, found: &mu
                     found.dangers.push(Danger::Pattern(Pattern::ForcePush));
                 }
             }
+            // Every spelling the bar list knows: a long option by any
+            // beginning (`--forc`, `--del`, `--m`), and a refspec that
+            // deletes (`:branch`). One notion for the question and for
+            // the bar (finding L7 of the third review of the judge, 24
+            // December 2026).
+            if bar::forces_or_deletes(arguments) {
+                found.dangers.push(Danger::Pattern(Pattern::ForcePush));
+            }
         }
         "ssh" | "slogin" | "autossh" => {
             found.dangers.push(Danger::Remote);

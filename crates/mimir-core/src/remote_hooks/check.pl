@@ -916,8 +916,8 @@ sub ha_ {
             return 1 if index($x, substr($n, 0, $k - 1)) == 0;
         } elsif ($k == 2 and $n =~ /\A-[^-]/) {
             return 1 if $x =~ /\A-(?:[^-]|\z)/ and index($x, substr($n, 1)) >= 0;
-        } elsif ($n =~ /\A--/ and $x =~ /\A--/ and length($x) > 3) {
-            return 1 if index($n, $x) == 0 or index($x, $n . q{=}) == 0;
+        } elsif ($n =~ /\A--/ and $x =~ /\A--/ and length($x) > 2) {
+            return 1 if index($n, (split /=/, $x, -1)[0]) == 0 or index($x, $n . q{=}) == 0;
         }
     }
     return 0;
