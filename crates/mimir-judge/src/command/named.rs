@@ -27,6 +27,45 @@ pub(super) fn named_of(component: &str, name: &str) -> Option<usize> {
     Glob::of(component)?.names_of(name)
 }
 
+/// What stands in for a `]` that cannot end a class
+/// ([`closing_brackets_kept`]): a character no name holds.
+const KEPT: char = '\u{2}';
+
+/// A text in which every `]` that is quoted or stands behind a backslash is
+/// replaced by a character no name holds: for a shell it is a member of the
+/// class it stands in, never its end, so `.s[s\]]h` and `.s[s"]"]h` are
+/// `.ssh` (finding L4 of the third review of the judge, 24 December 2026).
+/// The readings drop quotes and backslashes before they read a class, and
+/// took that `]` for the end. No protected name holds a `]`, so what it is
+/// replaced by only must not end the class. The scripts: `qb`.
+pub(super) fn closing_brackets_kept(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(&one) = chars.get(at) {
+        if one == '\\' && chars.get(at + 1) == Some(&']') {
+            out.push(one);
+            out.push(KEPT);
+            at += 2;
+            continue;
+        }
+        if matches!(one, '\'' | '"') {
+            if let Some(length) = chars[at + 1..].iter().position(|other| *other == one) {
+                let end = at + 1 + length;
+                out.extend(chars[at..=end].iter().map(|inside| match inside {
+                    ']' => KEPT,
+                    other => *other,
+                }));
+                at = end + 1;
+                continue;
+            }
+        }
+        out.push(one);
+        at += 1;
+    }
+    out
+}
+
 /// Whether a part of a path is this name, or a glob that can stand for it.
 pub(super) fn stands_for(component: &str, name: &str) -> bool {
     named_of(component, name).is_some()

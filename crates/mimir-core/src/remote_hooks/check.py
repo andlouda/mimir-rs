@@ -50,6 +50,8 @@ T = "(?=" + X + r"|[*?\[-]|\Z)"
 LT = re.compile(r"(?:\A|" + X + r")(?:\.ssh" + Y + r"|id_(?:rsa|dsa|ecdsa|ed25519)(?=" + X + r"|[.*?\[_-]|\Z)|ssh-(?:keygen|add|agent|keyscan|copy-id)" + Y + r"|ssh_host_[A-Za-z0-9_.-]{0,64}_key(?=" + X + r"|\.|\Z)|\." + O + T + "|" + O + r"-(?:[A-Za-z0-9_-]{0,64}-)?record" + Y + r")|(?:\A|[" + V + r"])(?:share|state|\.?config|\.?cache|XDG_(?:DATA|STATE|CONFIG)_HOME|XDG_RUNTIME_DIR|[0-9]{1,32})\}?/" + O + T + r"|etc/ssh" + Y + r"|(?i:identityfile|certificatefile|\.p(?:em|pk)" + Y + ")")
 def dq(s):
     return re.sub(r"[\x27\x22\\]", "", s)
+def qb(s):
+    return re.sub(r"\\\]|\x27[^\x27]*\x27|\x22[^\x22]*\x22", lambda m: m.group(0).replace("]", "\x02"), s)
 def pk(x):
     return type(x) is str and x[:1] == "/" and len(x.encode("utf-8", "replace")) <= 4096 and not re.search(r"[\x00-\x1f\x7f-\x9f]", x)
 def th(s):

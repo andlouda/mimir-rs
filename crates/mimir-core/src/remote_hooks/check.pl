@@ -52,6 +52,7 @@ my $LT = join q{},
     q{|(?i:identityfile|certificatefile|\.p(?:em|pk)}, $Y, q{)};
 $LT = qr/$LT/;
 sub dq_ { my ($s) = @_; $s =~ s/[\x27\x22\\]//g; return $s; }
+sub qb_ { my ($s) = @_; $s =~ s{(\\\]|\x27[^\x27]*\x27|\x22[^\x22]*\x22)}{my $m = $1; $m =~ tr/]/\x02/; $m}ge; return $s; }
 sub jn_ { my ($s) = @_; $s =~ s/\\\n//g; return $s; }
 sub pk_ {
     my ($x) = @_;

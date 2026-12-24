@@ -556,7 +556,7 @@ pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
     let mut judgment = judge_text(line, own);
     let tokens: Vec<&str> = line.split_whitespace().collect();
     for start in 1..tokens.len().min(MAX_SHOWN_STARTS) {
-        let rest = judge(&tokens[start..].join(" "), own);
+        let rest = judge_text(&tokens[start..].join(" "), own);
         judgment.refused |= rest.refused;
         judgment.dangers.extend(rest.dangers);
     }
@@ -952,6 +952,10 @@ fn decode_escapes(text: &str) -> String {
 
 /// [`how_named`] for a text as it stands.
 fn as_written_named(text: &str) -> Named {
+    // A `]` that is quoted or behind a backslash is a member of its class,
+    // not its end: `.s[s\]]h` is `.ssh` (finding L4 of the third review of
+    // the judge, 24 December 2026).
+    let text = &named::closing_brackets_kept(text);
     let strict = lex(text);
     let flat = flatten(text);
     strongest(
@@ -1813,12 +1817,32 @@ fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut 
         found.too_deep = true;
         return;
     }
-    let Some(start) = program_start(words) else {
+    let mut read = program::Walk::default();
+    program::walk(words, 0, &mut read);
+    if read.over {
+        // More wrappers in a row than are followed.
+        found.too_deep = true;
+    }
+    // A command with anything in front of its program is never simple: a
+    // rule for `time` or `!` would cover any program.
+    if !found.flat && read.programs.first() != Some(&0) {
+        found.inline_code = true;
+    }
+    for line in &read.lines {
+        judge_nested(line, own, depth, found);
+    }
+    for start in read.programs {
+        judge_program(&words[start..], own, depth, found);
+    }
+}
+
+/// Looks at one program of a command and its arguments for dangers.
+/// `words` begin with the program.
+fn judge_program(words: &[String], own: &[Vec<String>], depth: usize, found: &mut Found) {
+    let Some((first, arguments)) = words.split_first() else {
         return;
     };
-    let words = &words[start..];
-    let program = base_name(&words[0]);
-    let arguments = &words[1..];
+    let program = base_name(first);
 
     // The bar list of a host.
     found.barred |= found
