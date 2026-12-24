@@ -708,7 +708,8 @@ fn the_question_before_resuming_names_machine_project_and_session(cx: &mut TestA
     assert!(local.contains("this machine"), "{local}");
     assert!(local.contains(PROJECT), "{local}");
     assert!(local.contains(NEWEST), "{local}");
-    assert!(local.contains("not sent"), "{local}");
+    // Since the owner's word of 24 December 2026 the line is sent.
+    assert!(local.contains("typed into its shell and sent"), "{local}");
     // Nothing of ssh for this machine.
     assert!(!local.contains("ssh"), "{local}");
 
