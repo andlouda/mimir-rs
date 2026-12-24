@@ -2207,4 +2207,3 @@ audit.tool_keyring_from_pane: "keyring not used: the program runs in a pane of M
 audit.tool_keyring_unread: "keyring not used: where the program comes from could not be read"
 audit.keyring: "(keyring: %{program})"
 settings.place_isolated_panes: "Which panes run or ran isolated, one file each: the number of the pane, the name of the session Mimir held it in, the id of the profile or none for this machine, since when, until when, and when you lifted a mark. Nothing from the pane is in them: no session of an agent, no directory, no title, no text. The page Sessions shows them under \"Isolated panes\". What Mimir recognises the sessions of such panes by lies in the vault."
-audit.tool_isolated_mark_not_lifted: "Mark of a session that ran isolated not lifted: there was none, or it could not be lifted"

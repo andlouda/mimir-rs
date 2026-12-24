@@ -2207,4 +2207,3 @@ audit.tool_keyring_from_pane: "Schlüsselbund nicht benutzt: Das Programm läuft
 audit.tool_keyring_unread: "Schlüsselbund nicht benutzt: Woher das Programm stammt, ließ sich nicht lesen"
 audit.keyring: "(Schlüsselbund: %{program})"
 settings.place_isolated_panes: "Welche Panes isoliert laufen oder liefen, je eine Datei: die Nummer des Panes, der Name der Sitzung, in der Mimir es hielt, die ID des Profils oder keines für diesen Rechner, seit wann, bis wann und wann du einen Vermerk aufgehoben hast. Nichts aus dem Pane steht darin: keine Sitzung eines Agenten, kein Verzeichnis, kein Titel, kein Text. Die Seite Sitzungen zeigt sie unter \"Isolierte Panes\". Woran Mimir die Sitzungen solcher Panes wiedererkennt, liegt im Tresor."
-audit.tool_isolated_mark_not_lifted: "Vermerk einer isoliert gelaufenen Sitzung nicht aufgehoben: Es gab keinen, oder er ließ sich nicht aufheben"
