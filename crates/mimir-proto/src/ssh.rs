@@ -640,8 +640,16 @@ pub struct UnconfirmedWay {
 
 impl UnconfirmedWay {
     /// Whether the way is the one of the last time, by Mimir's note; `None`
-    /// where there is none.
+    /// where there is none. The same names are not enough where the user's
+    /// SSH settings or the login are known to be others.
     pub fn as_last_time(&self) -> Option<bool> {
+        self.names_as_last_time().map(|same| {
+            same && self.last.as_ref().and_then(|last| last.same_settings) != Some(false)
+        })
+    }
+
+    /// Whether the profile names the hosts of the last time.
+    pub fn names_as_last_time(&self) -> Option<bool> {
         self.last
             .as_ref()
             .map(|last| last.host == self.host && last.jump == self.jump)
@@ -659,6 +667,11 @@ pub struct LastWay {
     /// `None` where that is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_known_hosts: Option<bool>,
+    /// Whether the login of the profile, and what the user's SSH settings
+    /// make of the hosts on the way (`ssh -G`), are as they were then;
+    /// `None` where that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_settings: Option<bool>,
 }
 
 /// One host on a way: who logs in where.

@@ -12,8 +12,9 @@
 //!   answers one: the core asks as it did, and only the window reads what
 //!   this adds ([`mimir_proto::ssh::UnconfirmedWay::last`]).
 //! - **What is noted:** user, host and port of the host and of its jump
-//!   host, and the digest of Mimir's own file of known hosts. All of it
-//!   stands in the profile and that file already; no secret.
+//!   host, the digest of Mimir's own file of known hosts, and that of the
+//!   login and of what the user's SSH settings make of the hosts. All of it
+//!   stands in files of the user's already; no secret.
 //! - **When:** as a pane is opened whose way counts, by its seal or by the
 //!   user's yes. A pane that only asks notes nothing. The digest of the file
 //!   of known hosts is noted for a sealed profile only while the file is as
@@ -56,6 +57,15 @@ pub(crate) struct Way {
     /// none; `None` where it is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_hosts: Option<String>,
+    /// The digest of the login and of what `ssh -G` said of the hosts
+    /// (`crate::ssh`, `way_settings`); `None` where that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<String>,
+}
+
+/// Whether this is a digest as Mimir writes one.
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 impl Way {
@@ -63,10 +73,11 @@ impl Way {
     fn fits(&self) -> bool {
         hop_fits(&self.host)
             && self.jump.as_ref().is_none_or(hop_fits)
-            && self.known_hosts.as_ref().is_none_or(|digest| {
-                digest.is_empty()
-                    || (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            })
+            && self
+                .known_hosts
+                .as_ref()
+                .is_none_or(|digest| digest.is_empty() || is_digest(digest))
+            && self.settings.as_deref().is_none_or(is_digest)
     }
 }
 
@@ -205,6 +216,7 @@ mod tests {
             },
             jump: None,
             known_hosts: known_hosts.map(str::to_owned),
+            settings: None,
         }
     }
 

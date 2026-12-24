@@ -1659,7 +1659,9 @@ impl TerminalView {
         };
         // The note of the last time, a second witness and no proof: the
         // change that happens once must not look like every other question.
-        let differs = way.as_last_time() == Some(false);
+        // The names of the hosts, and what the SSH settings and the login
+        // make of them: each says for itself whether it is as it was.
+        let differs = way.names_as_last_time() == Some(false);
         let last = match &way.last {
             None => t!("unconfirmed_way.last_not_known"),
             Some(_) if !differs => t!("unconfirmed_way.last_same"),
@@ -1686,6 +1688,20 @@ impl TerminalView {
                     t!("unconfirmed_way.last_known_hosts_differ")
                 }
             });
+        let last_settings = way.last.as_ref().map(|last| match last.same_settings {
+            Some(true) => (
+                "way-last-settings",
+                t!("unconfirmed_way.last_settings_same"),
+            ),
+            Some(false) => (
+                "way-last-settings-differ",
+                t!("unconfirmed_way.last_settings_differ"),
+            ),
+            None => (
+                "way-last-settings-not-known",
+                t!("unconfirmed_way.last_settings_not_known"),
+            ),
+        });
         // In a small pane the question scrolls rather than being cut.
         let mut bar = div()
             .id("way-question")
@@ -1737,6 +1753,16 @@ impl TerminalView {
                 .when(differs, |line| line.font_weight(FontWeight::BOLD))
                 .child(last.into_owned()),
         );
+        if let (Some((selector, words)), Some(noted)) = (last_settings, &way.last) {
+            bar = bar.child(
+                div()
+                    .debug_selector(move || selector.into())
+                    .when(noted.same_settings == Some(false), |line| {
+                        line.font_weight(FontWeight::BOLD)
+                    })
+                    .child(words.into_owned()),
+            );
+        }
         bar = bar.child(why.into_owned());
         if let Some(known_hosts) = known_hosts {
             bar = bar.child(

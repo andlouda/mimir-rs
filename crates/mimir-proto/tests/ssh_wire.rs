@@ -661,6 +661,7 @@ fn an_unconfirmed_way_and_its_answers_have_one_form() {
             host: hop("dev", "build.example", 2222),
             jump: None,
             same_known_hosts: Some(true),
+            same_settings: None,
         }),
         ..way
     };
@@ -676,6 +677,17 @@ fn an_unconfirmed_way_and_its_answers_have_one_form() {
         noted
     );
     assert_eq!(noted.as_last_time(), Some(false));
+    // The same names, and what the settings make of them (finding R31 of
+    // the seventh review).
+    for (same_settings, as_last_time) in [(None, true), (Some(true), true), (Some(false), false)] {
+        let mut way = noted.clone();
+        way.jump = None;
+        if let Some(last) = &mut way.last {
+            last.same_settings = same_settings;
+        }
+        assert_eq!(way.names_as_last_time(), Some(true));
+        assert_eq!(way.as_last_time(), Some(as_last_time), "{same_settings:?}");
+    }
     assert_eq!(hop("dev", "h", 22).to_string(), "dev@h:22");
     assert_eq!(hop("", "::1", 22).to_string(), "[::1]:22");
 

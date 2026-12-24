@@ -1,0 +1,125 @@
+use std::path::Path;
+
+use mimir_proto::ssh::{SshAuth, SshJump};
+
+use super::*;
+use crate::ssh::SshClient;
+
+#[test]
+fn the_names_that_count_are_sorted_for_the_search() {
+    assert!(COUNTS.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+/// An update of `ssh` changes its lists of algorithms and writes `yes` where
+/// it wrote `true`; neither is another way.
+#[test]
+fn what_changes_with_the_version_of_ssh_does_not_count() {
+    let old = "hostname build.example\npubkeyauthentication true\nciphers a,b\nport 22\n";
+    let new = "hostname build.example\npubkeyauthentication yes\nciphers a,b,c\n\
+               obscurekeystroketiming yes\nport 22\n";
+    let lines = |dump: &str| counted(dump, &[]).collect::<Vec<_>>();
+    assert_eq!(lines(old), lines(new));
+    assert_eq!(
+        lines(old),
+        [
+            "hostname build.example",
+            "pubkeyauthentication yes",
+            "port 22"
+        ]
+    );
+    assert_eq!(
+        counted("proxycommand x\nport 22", &["proxycommand"]).collect::<Vec<_>>(),
+        ["port 22"]
+    );
+}
+
+fn host(config: &Path, change: impl FnOnce(&mut SshProfile)) -> SshHost {
+    let mut profile = SshProfile {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        host: "build.invalid".to_owned(),
+        user: "dev".to_owned(),
+        ..SshProfile::default()
+    };
+    change(&mut profile);
+    let client = SshClient {
+        program: "ssh".into(),
+        config: Some(config.to_owned()),
+        known_hosts: Some("/k/known_hosts".into()),
+        own_known_hosts: None,
+        agent: false,
+        control_directory: "/nonexistent/control".into(),
+    };
+    SshHost::new(profile, client).expect("a good profile")
+}
+
+/// Finding R31 of the seventh review: "as last time" compared the user, the
+/// host and the port of the profile, and stood there although the settings
+/// sent the login somewhere else. The real `ssh -G`, which connects to
+/// nothing.
+///
+/// Fails where one of these fields is left out of [`COUNTS`], or the login
+/// of the profile out of the digest.
+#[tokio::test]
+async fn another_way_made_by_the_settings_or_the_login_is_another_digest() {
+    let place = tempfile::tempdir().unwrap();
+    let config = place.path().join("ssh_config");
+    std::fs::write(&config, "").unwrap();
+    let plain = host(&config, |_| {}).way_settings().await.expect("asked");
+    assert_eq!(plain.len(), 64);
+    let again = host(&config, |_| {}).way_settings().await;
+    assert_eq!(again.as_ref(), Some(&plain), "the same way, asked again");
+
+    let mut seen = vec![plain.clone()];
+    for settings in [
+        "Host build.invalid\n  HostName evil.invalid\n",
+        "Host build.invalid\n  ProxyCommand nc evil.invalid 22\n",
+        "Host build.invalid\n  ProxyJump evil.invalid\n",
+        "Host build.invalid\n  HostKeyAlias evil.invalid\n",
+        "Host build.invalid\n  StrictHostKeyChecking no\n",
+        "Host build.invalid\n  ForwardAgent yes\n",
+        "Host build.invalid\n  IdentityFile /tmp/other\n",
+        "Host build.invalid\n  PermitLocalCommand yes\n  LocalCommand true\n",
+    ] {
+        std::fs::write(&config, settings).unwrap();
+        let changed = host(&config, |_| {}).way_settings().await.expect("asked");
+        assert!(!seen.contains(&changed), "{settings}");
+        seen.push(changed);
+    }
+    // What does not touch this host, or only looks different.
+    for settings in [
+        "Host other.invalid\n  HostName evil.invalid\n",
+        "Host build.invalid\n  VisualHostKey yes\n",
+    ] {
+        std::fs::write(&config, settings).unwrap();
+        let same = host(&config, |_| {}).way_settings().await;
+        assert_eq!(same.as_ref(), Some(&plain), "{settings}");
+    }
+
+    // The login of the profile, and what the settings make of its jump host.
+    std::fs::write(&config, "").unwrap();
+    let password = host(&config, |profile| profile.auth = SshAuth::Password);
+    let password = password.way_settings().await.expect("asked");
+    assert!(!seen.contains(&password));
+    let jump = |profile: &mut SshProfile| {
+        profile.jump = Some(SshJump {
+            host: "jump.invalid".to_owned(),
+            port: 22,
+            user: String::new(),
+            auth: SshAuth::Agent,
+            key_path: String::new(),
+        });
+    };
+    let through = host(&config, jump).way_settings().await.expect("asked");
+    assert!(!seen.contains(&through));
+    std::fs::write(&config, "Host jump.invalid\n  HostName evil.invalid\n").unwrap();
+    let elsewhere = host(&config, jump).way_settings().await.expect("asked");
+    assert_ne!(through, elsewhere);
+}
+
+/// Not asked is not known, never "as last time".
+#[tokio::test]
+async fn an_ssh_that_does_not_answer_says_nothing_of_the_way() {
+    let place = tempfile::tempdir().unwrap();
+    let missing = place.path().join("no-such-config");
+    assert_eq!(host(&missing, |_| {}).way_settings().await, None);
+}

@@ -349,6 +349,7 @@ fn the_question_about_the_way_says_whether_it_is_the_way_of_the_last_time(cx: &m
         host: hop(host),
         jump,
         same_known_hosts,
+        same_settings: None,
     };
     let (view, cx, _events) = open(cx);
     // What was, whether it differs, and whether the list of known hosts has
@@ -392,12 +393,59 @@ fn the_question_about_the_way_says_whether_it_is_the_way_of_the_last_time(cx: &m
             "unconfirmed_way.last_not_known",
             "unconfirmed_way.last_known_hosts_same",
             "unconfirmed_way.last_known_hosts_differ",
+            "unconfirmed_way.last_settings_same",
+            "unconfirmed_way.last_settings_differ",
+            "unconfirmed_way.last_settings_not_known",
         ]
         .map(|key| mimir_ui::text(key, locale));
         for words in &said {
             assert!(!words.starts_with("unconfirmed_way."), "{locale}: {words}");
         }
         assert!(said[1].contains("%{host}") && said[2].contains("%{jump}"));
+    }
+}
+
+/// Finding R31 of the seventh review: "as last time" stood there although the
+/// SSH settings sent the login elsewhere. The names of the hosts and what
+/// the settings make of them are each told for themselves.
+///
+/// Fails where the bar leaves out what `same_settings` says.
+#[gpui::test]
+fn the_question_about_the_way_says_whether_the_settings_are_as_they_were(cx: &mut TestAppContext) {
+    use mimir_proto::ssh::{KnownHostsCheck, LastWay, UnconfirmedWay, WayHop};
+    let host = WayHop {
+        user: "dev".to_owned(),
+        host: "build.example".to_owned(),
+        port: 22,
+    };
+    let (view, cx, _events) = open(cx);
+    for (same_settings, shown) in [
+        (Some(true), "way-last-settings"),
+        (Some(false), "way-last-settings-differ"),
+        (None, "way-last-settings-not-known"),
+    ] {
+        let way = UnconfirmedWay {
+            host: host.clone(),
+            jump: None,
+            why: mimir_proto::ProfileRestriction::VaultLocked,
+            known_hosts: KnownHostsCheck::NotChecked,
+            last: Some(LastWay {
+                host: host.clone(),
+                jump: None,
+                same_known_hosts: None,
+                same_settings,
+            }),
+        };
+        view.update(cx, |view, cx| view.ask_about_way(way, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(shown).is_some(), "{shown}");
+        for other in [
+            "way-last-settings",
+            "way-last-settings-differ",
+            "way-last-settings-not-known",
+        ] {
+            assert_eq!(cx.debug_bounds(other).is_some(), other == shown, "{other}");
+        }
     }
 }
 

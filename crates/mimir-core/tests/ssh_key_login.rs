@@ -937,6 +937,77 @@ async fn the_question_about_a_way_says_whether_it_led_there_the_last_time() {
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
+/// Finding R31 of the seventh review: the profile names the same host, and
+/// the user's SSH settings send the login elsewhere. The question says so,
+/// and a yes that was given before does not hold for it.
+///
+/// Fails where the digest of `ssh -G` is not noted, not compared, or no part
+/// of what a yes is for (`WayAsked`).
+#[tokio::test]
+async fn settings_that_send_the_login_elsewhere_are_told_and_asked_about_again() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let dump = server.path("dump");
+    let settings = |host: &str| {
+        std::fs::write(&dump, format!("hostname {host}\nport 22\nciphers {host}\n")).unwrap();
+    };
+    settings("build.example");
+    let ssh = script(
+        &server.path("told-ssh"),
+        &format!(
+            "#!/bin/sh\nfor word; do [ \"$word\" = -G ] && exec cat '{}'; done; exit 255\n",
+            dump.display()
+        ),
+    );
+    let (core, mut events) = core_for(
+        &server,
+        &ssh,
+        Path::new("ssh-keygen"),
+        Duration::from_secs(1),
+    );
+    set_up_vault(&core).await;
+    let profile = saved(&core, server.profile(SshLogin::Configured)).await;
+    let notes = server.path("state").join(mimir_core::last_ways::FILE);
+    let pane = open_on_host(&core, &profile.id).await;
+    until_there(&mut events, pane).await;
+    let started = std::time::Instant::now();
+    while !std::fs::read_to_string(&notes)
+        .unwrap_or_default()
+        .contains("\"settings\"")
+    {
+        assert!(started.elapsed() < PATIENCE, "no settings were noted");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(ask(&core, Request::LockVault {}).await, Response::Done);
+
+    let asking = open_on_host(&core, &profile.id).await;
+    let (_, failure, _, _) = until_there(&mut events, asking).await;
+    let Some(ConnectFailure::UnconfirmedWay { way }) = failure else {
+        panic!("nothing was asked: {failure:?}");
+    };
+    assert_eq!(way.as_last_time(), Some(true), "{way:?}");
+    assert_eq!(way.last.unwrap().same_settings, Some(true));
+    // A yes to that way holds for it.
+    let pane = confirm_way(&core, asking).await;
+    let (_, failure, _, _) = until_there(&mut events, pane).await;
+    assert!(
+        !matches!(failure, Some(ConnectFailure::UnconfirmedWay { .. })),
+        "{failure:?}"
+    );
+
+    settings("evil.example");
+    let asking = open_on_host(&core, &profile.id).await;
+    let (_, failure, _, _) = until_there(&mut events, asking).await;
+    let Some(ConnectFailure::UnconfirmedWay { way }) = failure else {
+        panic!("the yes was taken for another way: {failure:?}");
+    };
+    assert_eq!(way.names_as_last_time(), Some(true));
+    assert_eq!(way.as_last_time(), Some(false), "{way:?}");
+    assert_eq!(way.last.unwrap().same_settings, Some(false));
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
 #[tokio::test]
 async fn a_vault_opened_while_the_login_waits_lets_it_go_on() {
     let Some(server) = Server::start() else {

@@ -62,6 +62,7 @@ use mimir_proto::ssh::{
 
 mod host_settings;
 mod own_connection;
+mod way_settings;
 
 use own_connection::{OwnConnection, NO_CONNECTION};
 

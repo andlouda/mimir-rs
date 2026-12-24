@@ -314,6 +314,21 @@ struct WaySeen {
     /// Where the profile led the last time, by Mimir's note
     /// (`crate::last_ways`); looked up only where the seal does not count.
     last: Option<crate::last_ways::Way>,
+    /// The digest of the login and of what the user's SSH settings make of
+    /// the way ([`settings_of_way`]); asked only where the seal does not
+    /// count.
+    settings: Option<String>,
+}
+
+/// What `ssh` makes of the way of a profile, as a digest
+/// (`SshHost::way_settings`). It connects to nothing. `None` where that
+/// could not be asked.
+async fn settings_of_way(
+    client: Option<SshClient>,
+    profile: &mimir_proto::ssh::SshProfile,
+) -> Option<String> {
+    let host = SshHost::new(profile.clone(), client?).ok()?;
+    host.way_settings().await
 }
 
 /// A way to a host as the user is asked about it, where the seal of its
@@ -325,6 +340,8 @@ struct WayAsked {
     profile: serde_json::Value,
     /// Mimir's own file of known hosts, which `ssh` reads on that way.
     known_hosts: KnownHostsSeen,
+    /// What the user's SSH settings make of the way.
+    settings: Option<String>,
 }
 
 /// The question a pane asks about its way, kept until its answer.
@@ -1227,7 +1244,11 @@ fn stopped() -> Response {
 /// digest is noted only while it is as sealed.
 fn way_to_note(
     used: &crate::profiles::ProfileUse,
-    known_hosts: &KnownHostsSeen,
+    WaySeen {
+        known_hosts,
+        settings,
+        ..
+    }: &WaySeen,
 ) -> crate::last_ways::Way {
     let (host, jump) = crate::last_ways::hops_of(used.profile());
     let shown = used.unverified().is_some();
@@ -1238,6 +1259,7 @@ fn way_to_note(
         known_hosts: (shown || as_sealed)
             .then(|| crate::last_ways::digest_seen(known_hosts))
             .flatten(),
+        settings: settings.clone(),
     }
 }
 
@@ -4774,6 +4796,7 @@ impl State {
         let remembered = self.host_sessions.clone();
         let back = self.back.clone();
         let client = self.options.ssh.clone();
+        let asked_client = client.clone();
         let last_ways = self.last_ways.clone();
         tokio::spawn(async move {
             let wanted = session.clone();
@@ -4794,6 +4817,7 @@ impl State {
                     last: profile
                         .unverified()
                         .and_then(|_| last_ways.of(&profile.profile().id)),
+                    settings: None,
                 };
                 // A name is a way into a session only if it can be one of
                 // this profile. Whether the session is to be made anew if
@@ -4812,7 +4836,7 @@ impl State {
                     None => Ok((profile, false, seen)),
                 }
             });
-            let (profile, known, seen) = match read.await {
+            let (profile, known, mut seen) = match read.await {
                 Ok(Ok((profile, known, seen))) => (Box::new(profile), known, seen),
                 Ok(Err(response)) => {
                     let _ = reply.send(response);
@@ -4826,6 +4850,11 @@ impl State {
                     return;
                 }
             };
+            // For the question, and for the yes to it: what `ssh` really does
+            // on that way.
+            if profile.unverified().is_some() {
+                seen.settings = settings_of_way(asked_client, profile.profile()).await;
+            }
             let size = PtySize { columns, rows };
             // A core that has stopped answers nothing: the reply goes with
             // the message, and the client hears that.
@@ -4860,7 +4889,7 @@ impl State {
         isolated: bool,
         (once, seen): (Option<mimir_proto::ssh::OtherKeysAnswer>, WaySeen),
     ) -> Response {
-        let noted = way_to_note(&used, &seen.known_hosts);
+        let noted = way_to_note(&used, &seen);
         let (unconfirmed, question) = match self.way_question(&used, seen, &taken_up) {
             Some((said, question)) => (Some(said), Some(question)),
             None => (None, None),
@@ -4872,10 +4901,18 @@ impl State {
         if let (Response::PaneOpened { pane }, Some(question)) = (&opened, question) {
             self.way_questions.insert(*pane, question);
         }
-        if let (Response::PaneOpened { .. }, Some(way)) = (&opened, noted) {
+        if let (Response::PaneOpened { .. }, Some(mut way)) = (&opened, noted) {
             let last_ways = self.last_ways.clone();
-            let profile = used.profile().id.clone();
-            tokio::task::spawn_blocking(move || last_ways.note(&profile, way));
+            let profile = used.profile().clone();
+            let client = self.options.ssh.clone();
+            tokio::spawn(async move {
+                // Under a valid seal nothing was asked, and nobody waited
+                // for this.
+                if way.settings.is_none() {
+                    way.settings = settings_of_way(client, &profile).await;
+                }
+                on_disk(move || last_ways.note(&profile.id, way)).await;
+            });
         }
         // The pane says that its profile was read restrictively, and why.
         if let (Response::PaneOpened { pane }, Some(why)) = (&opened, used.unverified()) {
@@ -4897,7 +4934,11 @@ impl State {
     fn way_question(
         &self,
         used: &crate::profiles::ProfileUse,
-        WaySeen { known_hosts, last }: WaySeen,
+        WaySeen {
+            known_hosts,
+            last,
+            settings,
+        }: WaySeen,
         taken_up: &Option<(String, bool)>,
     ) -> Option<(mimir_proto::ssh::ConnectFailure, WayQuestion)> {
         use mimir_proto::ssh::{ConnectFailure, LastWay, UnconfirmedWay};
@@ -4909,6 +4950,7 @@ impl State {
         let asked = WayAsked {
             profile: used.vouch().content().clone(),
             known_hosts,
+            settings: settings.clone(),
         };
         if self.confirmed_ways.get(&profile.id) == Some(&asked) {
             return None;
@@ -4920,9 +4962,8 @@ impl State {
             why,
             known_hosts: check,
             last: last.map(|last| LastWay {
-                same_known_hosts: digest
-                    .zip(last.known_hosts)
-                    .map(|(now, then)| now == then),
+                same_known_hosts: digest.zip(last.known_hosts).map(|(now, then)| now == then),
+                same_settings: settings.zip(last.settings).map(|(now, then)| now == then),
                 host: last.host,
                 jump: last.jump,
             }),
