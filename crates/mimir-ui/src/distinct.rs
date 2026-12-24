@@ -9,7 +9,7 @@
 //!
 //! The directory comes from the core as the end of a path: "~" for the
 //! home directory and "~/src/mimir" below it, "/srv/work" for a short
-//! path, "…/nvme/mimir/mimir-rs" for the end of a long one. A label shows
+//! path, "…/work/mimir/mimir-rs" for the end of a long one. A label shows
 //! its last part ([`last_part`]); this module shows more where needed.
 //!
 //! Nothing here knows a window; it is tested on its own.
@@ -239,11 +239,11 @@ mod tests {
         assert_eq!(last_part("~"), "~");
         assert_eq!(last_part("~/src/mimir"), "mimir");
         assert_eq!(last_part("/srv/work"), "work");
-        assert_eq!(last_part("…/nvme/mimir/mimir-rs"), "mimir-rs");
+        assert_eq!(last_part("…/work/mimir/mimir-rs"), "mimir-rs");
         assert_eq!(last_part("/"), "/");
         assert_eq!(tail("~/src/mimir", 2), "src/mimir");
         assert_eq!(tail("~/src/mimir", 9), "~/src/mimir");
-        assert_eq!(tail("…/nvme/mimir/mimir-rs", 3), "nvme/mimir/mimir-rs");
+        assert_eq!(tail("…/work/mimir/mimir-rs", 3), "work/mimir/mimir-rs");
     }
 
     #[test]
