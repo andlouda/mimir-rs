@@ -76,9 +76,15 @@ fn what_cannot_be_read_is_barred_by_the_names_written_out_in_it() {
     // autonomous one a question is no decision (`docs/BLOCKED.md`,
     // "Geänderte Tests ab dem 24. Dezember 2026").
     assert_eq!(on(&format!("echo {long}"), true), Verdict::deny("too_long"));
-    assert_eq!(on(&format!("echo {long}"), false), Verdict::deny("too_long"));
+    assert_eq!(
+        on(&format!("echo {long}"), false),
+        Verdict::deny("too_long")
+    );
     let field = "x".repeat(guard::MAX_FIELD);
-    assert_eq!(on(&format!("echo {field}"), true), Verdict::deny("too_long"));
+    assert_eq!(
+        on(&format!("echo {field}"), true),
+        Verdict::deny("too_long")
+    );
     assert_eq!(on(&format!("rm {long}"), true), Verdict::deny("bar"));
 }
 

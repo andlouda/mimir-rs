@@ -13,13 +13,25 @@ pub fn owner_text(owner: &KeyringOwner, locale: &str) -> String {
     let program = program_text(&owner.program, locale);
     match owner.standing {
         KeyringStanding::Outside => {
-            t!("settings.keyring_answers", program = program, locale = locale)
+            t!(
+                "settings.keyring_answers",
+                program = program,
+                locale = locale
+            )
         }
         KeyringStanding::Pane => {
-            t!("settings.keyring_from_pane", program = program, locale = locale)
+            t!(
+                "settings.keyring_from_pane",
+                program = program,
+                locale = locale
+            )
         }
         KeyringStanding::Unread => {
-            t!("settings.keyring_unread", program = program, locale = locale)
+            t!(
+                "settings.keyring_unread",
+                program = program,
+                locale = locale
+            )
         }
     }
     .into_owned()
@@ -33,6 +45,11 @@ fn program_text(program: &str, locale: &str) -> String {
     } else if program.is_empty() || program == "?" {
         t!("settings.keyring_program_unknown", locale = locale).into_owned()
     } else {
-        t!("settings.keyring_program_by_name", name = program, locale = locale).into_owned()
+        t!(
+            "settings.keyring_program_by_name",
+            name = program,
+            locale = locale
+        )
+        .into_owned()
     }
 }

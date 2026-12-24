@@ -672,10 +672,9 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
             };
             // Which program answered as the system's keyring, as data.
             let tool = match entry.keyring.as_deref() {
-                Some(program) => format!(
-                    "{tool} {}",
-                    t!("audit.keyring", program = as_data(program))
-                ),
+                Some(program) => {
+                    format!("{tool} {}", t!("audit.keyring", program = as_data(program)))
+                }
                 None => tool,
             };
             if entry.named {

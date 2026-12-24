@@ -50,7 +50,10 @@ fn perl_modules(script: &str) -> BTreeSet<String> {
 fn probed_python(probe: &str) -> BTreeSet<String> {
     let (_, rest) = probe.split_once("-I -c \"import ").expect("a python probe");
     let (names, _) = rest.split_once(';').expect("the end of the import");
-    names.split(',').map(|name| name.trim().to_owned()).collect()
+    names
+        .split(',')
+        .map(|name| name.trim().to_owned())
+        .collect()
 }
 
 /// The modules the perl part of a probe loads (`-MName`).

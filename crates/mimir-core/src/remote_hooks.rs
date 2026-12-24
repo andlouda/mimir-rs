@@ -422,9 +422,7 @@ pub fn is_checking_on(hooks: &Value, checker: Option<(&HookSender, HostAgents, &
         Some((checker, agents, directory)) => {
             is_checking_on_with(hooks, checker, agents, directory, None)
         }
-        None => entry::sound_checks(hooks)
-            .into_iter()
-            .any(is_whole_check),
+        None => entry::sound_checks(hooks).into_iter().any(is_whole_check),
     }
 }
 
@@ -1451,8 +1449,8 @@ impl RemoteHookServer {
             return Err(HostHooksProblem::NoHookServer);
         };
         let dropped = Arc::new(AtomicU64::new(0));
-        let checker = hook_server::Checker::new(serving.store.clone())
-            .sharing(Arc::clone(&serving.modes));
+        let checker =
+            hook_server::Checker::new(serving.store.clone()).sharing(Arc::clone(&serving.modes));
         checker.begins_for(profile);
         let shared = Arc::new(Shared {
             link: serving.link.clone(),
