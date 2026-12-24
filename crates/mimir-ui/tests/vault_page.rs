@@ -5762,7 +5762,7 @@ fn the_keys_do_not_scroll_while_a_field_of_a_form_has_the_keyboard(cx: &mut Test
 // What the forms paint.
 
 /// Everything the page can show that has a name, in every state and form.
-const NAMED: [&str; 67] = [
+const NAMED: [&str; 71] = [
     "vault-state",
     "vault-done",
     "vault-intro",
@@ -5825,6 +5825,11 @@ const NAMED: [&str; 67] = [
     "vault-proof-pin-kept-nowhere",
     "vault-remove-question",
     "vault-old-copies",
+    // After the audit of the vault of 25 December 2026.
+    "vault-new-key-renews",
+    "vault-new-key-ssh-keys",
+    "vault-swap",
+    "vault-keys-without-pin",
     "vault-delete-loses",
     "vault-delete-name",
     "vault-delete-name-field",
@@ -7446,6 +7451,45 @@ fn a_new_master_password_says_that_old_copies_still_open(cx: &mut TestAppContext
             old_copies.contains("passwords") || old_copies.contains("Passwörter"),
             "{locale}: {old_copies}"
         );
+    }
+}
+
+/// Finding V-M3 of the audit of the vault (25 December 2026): the form
+/// that makes a new key of the vault says what that renews by itself (the
+/// key of the record) and what it cannot, and names Mimir's SSH keys in the
+/// vault, which go on logging in for whoever read their seeds before.
+///
+/// Fails if `old_copies_block` stops at the sentence about old copies, or
+/// if `VaultPage::old_ssh_keys_says` names a key whose secret part is not
+/// in the vault (the one on a hardware key) or none at all.
+#[gpui::test]
+fn a_new_key_of_the_vault_names_what_it_renews_and_the_ssh_keys_it_cannot(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, _events) = open(cx, locked_with(vec![master_way(), desk_key()], Some(READY)));
+    click(cx, "vault-change-password");
+    assert!(shown(cx, "vault-form-change"));
+    assert!(shown(cx, "vault-new-key-renews"));
+    // No SSH key in the vault: none is named.
+    assert_eq!(page.read_with(cx, |page, _| page.old_ssh_keys_says()), None);
+    assert!(!shown(cx, "vault-new-key-ssh-keys"));
+
+    page.update(cx, |page, cx| page.set_ssh_keys(kept_keys(), cx));
+    let says = page
+        .read_with(cx, |page, _| page.old_ssh_keys_says())
+        .expect("the key in the vault is named");
+    assert!(says.contains("Laptop"), "{says}");
+    assert!(!says.contains("Stick"), "a key on a hardware key: {says}");
+    assert!(shown(cx, "vault-new-key-ssh-keys"));
+    for locale in ["en", "de"] {
+        let renews = mimir_ui::text("vault.new_key_renews", locale);
+        assert!(
+            renews.contains("record") || renews.contains("Aufzeichnung"),
+            "{locale}: {renews}"
+        );
+        let keys = mimir_ui::text("vault.new_key_ssh_keys", locale);
+        assert!(keys.contains("authorized_keys"), "{locale}: {keys}");
+        assert!(keys.contains("%{names}"), "{locale}: {keys}");
     }
 }
 

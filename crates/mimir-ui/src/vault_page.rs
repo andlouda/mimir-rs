@@ -4814,9 +4814,43 @@ impl VaultPage {
     /// What a new master password or a way in less does not do (finding
     /// M5 of the second review): a copy of the vault from before still
     /// opens with the old way in. Said where either is asked for.
+    ///
+    /// And what it renews by itself and what it cannot (finding V-M3 of the
+    /// audit of the vault, 25 December 2026): the key of the record is made
+    /// anew; stored passwords and Mimir's SSH keys in the vault are as they
+    /// were, and the keys are named, with what the user has to do on the
+    /// hosts if the old way in was in other hands.
     fn old_copies_block(&mut self, blocks: &mut Vec<AnyElement>) {
         let sentence = form_sentence("vault-old-copies", t!("vault.old_copies").into_owned());
         self.push(blocks, sentence.mt(m(PAD)));
+        let renews = form_sentence(
+            "vault-new-key-renews",
+            t!("vault.new_key_renews").into_owned(),
+        );
+        self.push(blocks, renews.mt(m(PAD_SMALL)));
+        if let Some(keys) = self.old_ssh_keys_says() {
+            let named = form_sentence("vault-new-key-ssh-keys", keys);
+            self.push(blocks, named.mt(m(PAD_SMALL)));
+        }
+    }
+
+    /// Mimir's SSH keys whose seed is in the vault, by their names, with
+    /// what a new key of the vault does not do for them: they go on logging
+    /// in, also for whoever read their seeds under the old way in. `None`
+    /// where the vault keeps no such key.
+    pub fn old_ssh_keys_says(&self) -> Option<String> {
+        let names: Vec<String> = self
+            .view
+            .ssh_keys
+            .iter()
+            .filter(|key| key.kind == SshKeyKind::VaultKey)
+            .map(|key| as_data(&key.name))
+            .collect();
+        if names.is_empty() {
+            return None;
+        }
+        let names = names.join(", ");
+        Some(t!("vault.new_key_ssh_keys", names = names).into_owned())
     }
 
     /// Where the request of a form makes a new key of the vault and some

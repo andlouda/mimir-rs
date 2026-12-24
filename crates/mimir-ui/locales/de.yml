@@ -842,6 +842,8 @@ vault.swap_unknown: "Mimir konnte nicht lesen, ob auf diesem Rechner Auslagerung
 vault.new_key_title: "Ein neuer Schlüssel für den Tresor"
 vault.new_key_explained: "Ein neues Master-Passwort oder ein Zugang weniger gibt dem Tresor einen neuen Schlüssel. Dafür muss jeder Hardware-Schlüssel, der bleibt, noch einmal antworten, mit seiner PIN und einer Berührung."
 vault.old_copies: "Eine Kopie des Tresors von vorher öffnet weiter mit dem alten Zugang, mit den Geheimnissen von damals. Alte Dateien werden entfernt, nicht überschrieben. Kann jemand anderes den alten Zugang kennen, ändere die gespeicherten Passwörter selbst."
+vault.new_key_renews: "Was der neue Schlüssel des Tresors von selbst erneuert: den Schlüssel der Aufzeichnung (Seite Verlauf). Was ab jetzt aufgezeichnet wird, liest nur, wer den Tresor von nun an öffnet; der bisherige Schlüssel bleibt im Tresor, damit Früheres lesbar bleibt. Was er nicht erneuern kann: gespeicherte Passwörter und Passphrasen und Mimirs SSH-Schlüssel im Tresor. Wer den alten Zugang und eine Kopie des Tresors hatte, hat sie weiter."
+vault.new_key_ssh_keys: "SSH-Schlüssel im Tresor, die unverändert weiter anmelden: %{names}. War der alte Zugang in fremden Händen: Lege auf der Seite SSH neue Schlüssel an, trage sie auf den Hosts ein und entferne dort die Zeilen der alten aus authorized_keys."
 vault.new_key_ask: "Den Schlüssel %{name} für den neuen Schlüssel berühren"
 vault.new_key_answered: "Hat geantwortet: %{name}"
 vault.new_key_waiting: "Muss noch antworten: %{names}"

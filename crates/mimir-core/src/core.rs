@@ -1118,6 +1118,9 @@ async fn record_status(
         key_check: seal.check.map(|check| match check {
             record::KeyCheck::Fine => mimir_proto::RecordKeyCheck::Fine,
             record::KeyCheck::Made => mimir_proto::RecordKeyCheck::Made,
+            // A new key pair after a new key of the vault: for the page a
+            // key that was made, with nothing lost.
+            record::KeyCheck::Renewed => mimir_proto::RecordKeyCheck::Made,
             record::KeyCheck::Swapped => mimir_proto::RecordKeyCheck::Swapped,
             record::KeyCheck::Orphaned => mimir_proto::RecordKeyCheck::Orphaned,
         }),
@@ -2942,15 +2945,20 @@ impl State {
             }
             Request::RemoveVaultWay { proof, way } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
+                let (record, log) = (self.record_store.clone(), self.hook_log.clone());
                 answer_later(reply, move || {
-                    let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(remove_way(vault, key, &proof, &way))
+                    let answer = either(remove_way(vault.as_deref(), key.as_deref(), &proof, &way));
+                    // A new key of the vault retired the key of the record:
+                    // the new one is made now (V-M3 of the audit of the vault).
+                    record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
+                    answer
                 });
                 return;
             }
             Request::ChangeMasterPassword { old, new } => {
                 let vault = self.vault.clone();
                 let memory = self.memory.clone();
+                let (record, log) = (self.record_store.clone(), self.hook_log.clone());
                 answer_later(reply, move || {
                     // A new key of the vault reads every secret into this
                     // memory to seal it again.
@@ -2959,7 +2967,7 @@ impl State {
                     }
                     // The old master password is the proof here, and the
                     // vault checks it before it looks at the new one.
-                    with_vault(vault.as_deref(), |vault| {
+                    let answer = with_vault(vault.as_deref(), |vault| {
                         // What the hardware keys answered for the new key
                         // of a vault of format 3; given back if no new key
                         // is made.
@@ -2970,7 +2978,11 @@ impl State {
                             vault.give_back_answers(answers);
                         }
                         Ok(changed?)
-                    })
+                    });
+                    // A new key of the vault retired the key of the record:
+                    // the new one is made now (V-M3 of the audit of the vault).
+                    record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
+                    answer
                 });
                 return;
             }
@@ -2993,9 +3005,13 @@ impl State {
             }
             Request::TakeOverVault { proof } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
+                let (record, log) = (self.record_store.clone(), self.hook_log.clone());
                 answer_later(reply, move || {
-                    let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(take_over_vault(vault, key, &proof))
+                    let answer = either(take_over_vault(vault.as_deref(), key.as_deref(), &proof));
+                    // A new key of the vault retired the key of the record:
+                    // the new one is made now (V-M3 of the audit of the vault).
+                    record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
+                    answer
                 });
                 return;
             }

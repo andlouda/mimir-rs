@@ -712,6 +712,15 @@ pub trait RecordVault: Send + Sync {
     fn record_key(&self) -> Result<Option<Secret>, SecretError>;
     /// Keeps a new private key of the record in the vault.
     fn keep_record_key(&self, key: &Secret) -> Result<(), SecretError>;
+    /// The private keys the record had before the vault got a new key (a
+    /// new key of the vault retires the key of the record, so that a new
+    /// one is made: `crate::secrets::OWN`), the newest last; for reading
+    /// what was sealed to them, and as the vault's word that the key of the
+    /// record is to be made anew. None for a vault that never retired one.
+    /// Never counts as a use of the vault.
+    fn retired_record_keys(&self) -> Result<Vec<Secret>, SecretError> {
+        Ok(Vec::new())
+    }
     /// The marks of isolation the vault keeps ([`ISOLATION_MARKS`]),
     /// `None` if it keeps none yet. Never counts as a use of the vault.
     fn isolation_marks(&self) -> Result<Option<Secret>, SecretError>;
@@ -853,6 +862,30 @@ impl RecordVault for Vault {
         self.put_quietly(&record_key_id()?, key)
     }
 
+    fn retired_record_keys(&self) -> Result<Vec<Secret>, SecretError> {
+        use crate::secrets::{retired_number, SecretSource, MAX_RETIRED, RECORD_KEY_RETIRED};
+        let mut retired: Vec<(u64, SecretId)> = SecretSource::kept(self)?
+            .into_iter()
+            .filter_map(|id| Some((retired_number(RECORD_KEY_RETIRED, &id)?, id)))
+            .collect();
+        retired.sort();
+        // The names are read from the directory, which anybody who can
+        // write it can add to: only the newest few are asked for, and each
+        // is handed out only as the vault judges it.
+        let from = retired.len().saturating_sub(MAX_RETIRED);
+        let mut keys = Vec::new();
+        for (_, id) in &retired[from..] {
+            match self.get_quietly(id) {
+                Ok(Some(key)) => keys.push(key),
+                // One that is gone or does not open reads no old file any
+                // more; nothing is made in its place.
+                Ok(None) | Err(SecretError::Damaged) => {}
+                Err(failure) => return Err(failure),
+            }
+        }
+        Ok(keys)
+    }
+
     fn isolation_marks(&self) -> Result<Option<Secret>, SecretError> {
         self.get_quietly(&isolation_marks_id()?)
     }
@@ -887,6 +920,11 @@ pub struct RecordRead {
 pub enum KeyCheck {
     /// It is the one of the key in the vault.
     Fine,
+    /// The vault got a new key and retired the key of the record
+    /// (`crate::secrets::OWN`): a new one was made, and its public half put
+    /// beside the record. What was sealed to the earlier ones still opens,
+    /// with the retired keys the vault keeps.
+    Renewed,
     /// The vault had no key for the record yet: one was made, and its
     /// public half put beside the record.
     Made,
@@ -1469,7 +1507,7 @@ impl RecordStore {
     /// beside the record checked against it, and what waited in memory
     /// sealed. A vault without a key for the record gets one, unless a
     /// public key says that there was one ([`KeyCheck::Orphaned`]).
-    fn key(&self, turn: &mut Turn) -> Result<PrivateKey, RecordError> {
+    fn key(&self, turn: &mut Turn) -> Result<ReadKeys<'_>, RecordError> {
         let vault = self.sealed_vault().ok_or(RecordError::NoVault)?;
         let Some((private, check)) = self.key_of(turn, vault)? else {
             // Told to the log once, and said for the run.
@@ -1519,7 +1557,7 @@ impl RecordStore {
     /// isolation say (which needs `private`). Marks that do not read are
     /// never written over, and nothing is lost by a write that fails: the
     /// marks wait in memory and count there.
-    fn keep_marks(&self, turn: &mut Turn, private: Option<&PrivateKey>) {
+    fn keep_marks(&self, turn: &mut Turn, private: Option<&ReadKeys<'_>>) {
         let Some(vault) = self.sealed_vault() else {
             return;
         };
@@ -1551,7 +1589,7 @@ impl RecordStore {
 
     /// What the files of isolation say of every pane, for the vault that
     /// keeps no marks yet; `None` if one of them does not read.
-    fn marks_of_files(&self, private: &PrivateKey) -> Option<Marks> {
+    fn marks_of_files(&self, private: &ReadKeys<'_>) -> Option<Marks> {
         let mut marks = Marks::new();
         for path in sealed_files(&self.directory.join(ISOLATION)) {
             if header_of(private, &path) != Some(Stream::Isolation) {
@@ -1571,52 +1609,89 @@ impl RecordStore {
 
     /// `Ok(None)` where the vault has no key and something says that it
     /// had one: nothing is made then, and nothing written.
-    fn key_of(
+    fn key_of<'a>(
         &self,
         turn: &Turn,
-        vault: &dyn RecordVault,
-    ) -> Result<Option<(PrivateKey, KeyCheck)>, RecordError> {
+        vault: &'a dyn RecordVault,
+    ) -> Result<Option<(ReadKeys<'a>, KeyCheck)>, RecordError> {
         let on_disk = read_public(&self.directory);
         let path = self.directory.join(PUBLIC_FILE);
-        match vault.record_key().map_err(vault_error)? {
-            Some(secret) => {
-                let private = PrivateKey::from_bytes(secret.expose())
-                    .ok_or(RecordError::Vault(SecretError::Damaged))?;
-                let public = private.public();
-                let on_disk_fits = match on_disk {
-                    OnDisk::Key(key) => key == public,
-                    OnDisk::Missing => true,
-                    OnDisk::Other => false,
-                };
-                let in_memory_fits = turn.public.is_none_or(|key| key == public);
-                if !matches!(on_disk, OnDisk::Key(key) if key == public) {
-                    write_whole(&path, format!("{}\n", public.to_text()).as_bytes())?;
-                }
-                let check = if on_disk_fits && in_memory_fits {
-                    KeyCheck::Fine
-                } else {
-                    KeyCheck::Swapped
-                };
-                Ok(Some((private, check)))
-            }
-            // A vault that is gone (seen in the run, its head away now)
-            // never gets a new key: that would orphan the record for good.
-            None if !vault.is_set_up() => Err(RecordError::NoVault),
-            // "An own secret is absent" never means "make it anew" while a
-            // witness says it existed: the public key beside the record
-            // (whatever stands in its place), or the key the vault vouched
-            // for earlier in this run.
-            None if !matches!(on_disk, OnDisk::Missing) || turn.public.is_some() => Ok(None),
-            None => {
-                let private = PrivateKey::generate().map_err(RecordError::Seal)?;
-                vault
-                    .keep_record_key(&Secret::new(private.expose().to_vec()))
-                    .map_err(vault_error)?;
-                let public = private.public();
-                write_whole(&path, format!("{}\n", public.to_text()).as_bytes())?;
-                Ok(Some((private, KeyCheck::Made)))
-            }
+        let Some(secret) = vault.record_key().map_err(vault_error)? else {
+            return self.key_made(turn, vault, on_disk, &path);
+        };
+        let private = PrivateKey::from_bytes(secret.expose())
+            .ok_or(RecordError::Vault(SecretError::Damaged))?;
+        let public = private.public();
+        let on_disk_fits = match on_disk {
+            OnDisk::Key(key) => key == public,
+            OnDisk::Missing => true,
+            OnDisk::Other => false,
+        };
+        let in_memory_fits = turn.public.is_none_or(|key| key == public);
+        if !matches!(on_disk, OnDisk::Key(key) if key == public) {
+            write_whole(&path, format!("{}\n", public.to_text()).as_bytes())?;
         }
+        let check = if on_disk_fits && in_memory_fits {
+            KeyCheck::Fine
+        } else {
+            KeyCheck::Swapped
+        };
+        Ok(Some((ReadKeys::of(private, vault), check)))
+    }
+
+    /// The vault has no key for the record: one is made, unless something
+    /// says that there was one (`Ok(None)`, [`KeyCheck::Orphaned`]).
+    fn key_made<'a>(
+        &self,
+        turn: &Turn,
+        vault: &'a dyn RecordVault,
+        on_disk: OnDisk,
+        path: &Path,
+    ) -> Result<Option<(ReadKeys<'a>, KeyCheck)>, RecordError> {
+        // A vault that is gone (seen in the run, its head away now) never
+        // gets a new key: that would orphan the record for good.
+        if !vault.is_set_up() {
+            return Err(RecordError::NoVault);
+        }
+        // The keys the record had before the vault got a new key.
+        let retired = retired_keys(vault).map_err(vault_error)?;
+        // "An own secret is absent" never means "make it anew" while a
+        // witness says it existed: the public key beside the record
+        // (whatever stands in its place), or the key the vault vouched for
+        // earlier in this run. Unless the vault itself says that the key is
+        // to be made anew: it keeps a retired one, which only a new key of
+        // the vault leaves behind (`crate::secrets::OWN`).
+        let witnessed = !matches!(on_disk, OnDisk::Missing) || turn.public.is_some();
+        if retired.is_empty() && witnessed {
+            return Ok(None);
+        }
+        let private = PrivateKey::generate().map_err(RecordError::Seal)?;
+        vault
+            .keep_record_key(&Secret::new(private.expose().to_vec()))
+            .map_err(vault_error)?;
+        let public = private.public();
+        write_whole(path, format!("{}\n", public.to_text()).as_bytes())?;
+        // After a new key of the vault the public key that was there is the
+        // one of a retired key. Any other was put there by somebody else.
+        let was_ours = |key: PublicKey| retired.iter().any(|old| old.public() == key);
+        let on_disk_fits = match on_disk {
+            OnDisk::Key(key) => was_ours(key),
+            OnDisk::Missing => true,
+            OnDisk::Other => false,
+        };
+        let check = if retired.is_empty() {
+            KeyCheck::Made
+        } else if on_disk_fits && turn.public.is_none_or(was_ours) {
+            KeyCheck::Renewed
+        } else {
+            KeyCheck::Swapped
+        };
+        let keys = ReadKeys {
+            now: private,
+            retired: std::cell::OnceCell::from(retired),
+            vault,
+        };
+        Ok(Some((keys, check)))
     }
 
     /// The vault was opened (or set up): the key of the record is checked
@@ -1799,7 +1874,7 @@ impl RecordStore {
 
     /// Every entry of a pane or host in the sealed record that is not
     /// older than the age limit, in no order.
-    fn gather_sealed(&self, private: &PrivateKey, want: &Want, now_ms: u64) -> RecordRead {
+    fn gather_sealed(&self, private: &ReadKeys<'_>, want: &Want, now_ms: u64) -> RecordRead {
         let cutoff = now_ms.saturating_sub(self.limits.age_ms);
         let mut read = RecordRead {
             complete: true,
@@ -1945,7 +2020,7 @@ impl RecordStore {
     /// pane.
     fn sealed_through_with(
         &self,
-        private: Option<&PrivateKey>,
+        private: Option<&ReadKeys<'_>>,
         waiting: &[(u64, bool, u64)],
         pane: u64,
     ) -> u64 {
@@ -2389,8 +2464,60 @@ fn file_of(path: &Path) -> Option<[u8; FILE_ID_LENGTH]> {
     record_seal::file_id(name.strip_suffix(SEALED_ENDING)?)
 }
 
+/// The private key of the record as the vault keeps it now, and those the
+/// record had before the vault got a new key (the newest last). Only the
+/// first is ever sealed to; the others read what was sealed to them, and
+/// are asked of the vault only when a file does not open with today's key.
+/// Each is wiped when this is dropped; it lives for as long as a read
+/// takes.
+struct ReadKeys<'a> {
+    now: PrivateKey,
+    retired: std::cell::OnceCell<Vec<PrivateKey>>,
+    vault: &'a dyn RecordVault,
+}
+
+impl<'a> ReadKeys<'a> {
+    fn of(now: PrivateKey, vault: &'a dyn RecordVault) -> Self {
+        Self {
+            now,
+            retired: std::cell::OnceCell::new(),
+            vault,
+        }
+    }
+
+    /// The public key every new line is sealed to.
+    fn public(&self) -> PublicKey {
+        self.now.public()
+    }
+
+    /// The retired keys, the newest last. A vault that does not hand them
+    /// out (locked in the meantime) gives none: what was sealed to them
+    /// then counts as not opened.
+    fn retired(&self) -> &[PrivateKey] {
+        self.retired
+            .get_or_init(|| retired_keys(self.vault).unwrap_or_default())
+    }
+}
+
+/// The retired keys of the record as the vault keeps them, the newest
+/// last. One that is no key is passed over.
+fn retired_keys(vault: &dyn RecordVault) -> Result<Vec<PrivateKey>, SecretError> {
+    Ok(vault
+        .retired_record_keys()?
+        .iter()
+        .filter_map(|key| PrivateKey::from_bytes(key.expose()))
+        .collect())
+}
+
 /// The stream the first line of a sealed file names, if it opens there.
-fn header_of(private: &PrivateKey, path: &Path) -> Option<Stream> {
+fn header_of(keys: &ReadKeys<'_>, path: &Path) -> Option<Stream> {
+    opened_header(keys, path).map(|(_, stream)| stream)
+}
+
+/// The key a sealed file opens with, by its first line, and the stream
+/// that line names. A file is sealed to one key from its first line to its
+/// last: a new key begins new files.
+fn opened_header<'k>(keys: &'k ReadKeys<'_>, path: &Path) -> Option<(&'k PrivateKey, Stream)> {
     let file = file_of(path)?;
     if regular_file(path).ok()??.len() > MAX_READ_FILE {
         return None;
@@ -2401,13 +2528,22 @@ fn header_of(private: &PrivateKey, path: &Path) -> Option<Stream> {
         .read_until(b'\n', &mut first)
         .ok()?;
     let line = first.strip_suffix(b"\n")?;
-    let plain = record_seal::open(private, &LinePlace { file, number: 0 }, line).ok()?;
-    header_from(&plain)
+    let place = LinePlace { file, number: 0 };
+    let named = |key: &'k PrivateKey| {
+        let plain = record_seal::open(key, &place, line).ok()?;
+        Some((key, header_from(&plain)?))
+    };
+    // Today's key first; the retired ones, from the newest, only for a
+    // file that it does not open.
+    named(&keys.now).or_else(|| keys.retired().iter().rev().find_map(named))
 }
 
 /// Every line of a sealed file after the first, opened, each at the place
 /// it stands; and how many did not open.
-fn lines_of(private: &PrivateKey, path: &Path) -> (Vec<Zeroizing<Vec<u8>>>, u32) {
+fn lines_of(keys: &ReadKeys<'_>, path: &Path) -> (Vec<Zeroizing<Vec<u8>>>, u32) {
+    // The key the file opens with; today's where its first line opens with
+    // none, so that every line of it counts as one that did not open.
+    let private = opened_header(keys, path).map_or(&keys.now, |(key, _)| key);
     let mut lines = Vec::new();
     let mut damaged = 0;
     let Some(file) = file_of(path) else {

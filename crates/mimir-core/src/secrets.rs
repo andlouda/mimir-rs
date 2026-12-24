@@ -160,8 +160,13 @@ use zeroize::Zeroizing;
 
 mod key_material;
 mod open_key;
+mod own;
 
 pub(crate) use key_material::VaultKey;
+pub use own::{
+    is_own, on_new_key, retired_number, OnNewKey, OwnSecret, MAX_RETIRED, OWN, OWN_SECRETS,
+    RECORD_KEY_RETIRED,
+};
 use key_material::WorkMemory;
 use open_key::{proved_by, OpenKey, OpenedFrom};
 
@@ -237,30 +242,6 @@ const LOCK_WAIT: Duration = Duration::from_secs(120);
 /// seconds of one Argon2id: five in a row is a vault being changed without
 /// a pause, and an error says so instead of working on without end.
 const DERIVE_ROUNDS: usize = 5;
-/// The secrets Mimir keeps in the vault for itself and relies on: the key
-/// and the index of the seals over rights entries and what it keeps that
-/// only makes Mimir stricter (`crate::seal`), and the
-/// private key of the record of the agents (`crate::record_seal`) and the
-/// marks of isolation of that record (`crate::record::ISOLATION_MARKS`,
-/// the third review of 22 December 2026, M6). Mimir
-/// never deletes one of them while the vault is locked, and whoever finds
-/// one gone would make it anew and lose what it protected without a word.
-/// So in a vault of format 3 a note of a deletion counts for nothing for
-/// them, and one that the sealed index lists and whose file is gone is
-/// damaged, never absent (`handed_out`).
-pub const OWN_SECRETS: [&str; 5] = [
-    crate::seal::KEY_NAME,
-    crate::seal::INDEX_NAME,
-    crate::seal::STRICT_NAME,
-    crate::record_seal::RECORD_KEY,
-    crate::record::ISOLATION_MARKS,
-];
-
-/// Whether this is one of [`OWN_SECRETS`].
-pub fn is_own(id: &SecretId) -> bool {
-    OWN_SECRETS.contains(&id.as_str())
-}
-
 /// The directory of entries of a vault that got a new key: this, and 16
 /// hex digits. A vault that was set up has [`ENTRIES`].
 const ENTRIES_PREFIX: &str = "secrets-";
@@ -3764,6 +3745,10 @@ impl Vault {
         } else {
             second_format_secrets(key, &entries)?
         };
+        // What a new key does with each of Mimir's own secrets: the key of
+        // the record is retired, so that a new one is made (`own::OWN`;
+        // finding V-M3 of the audit of 25 December 2026).
+        let (carried, next) = own::carried_under_a_new_key(carried, next)?;
         if carried.len() > MAX_LISTED {
             return Err(SecretError::TooLarge);
         }

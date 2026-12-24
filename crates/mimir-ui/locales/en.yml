@@ -842,6 +842,8 @@ vault.swap_unknown: "Mimir could not read whether this machine uses swap (/proc/
 vault.new_key_title: "A new key for the vault"
 vault.new_key_explained: "A new master password, or a way in less, gives the vault a new key. For that, every hardware key that stays has to answer once more, with its PIN and a touch."
 vault.old_copies: "A copy of the vault from before still opens with the old way in, with the secrets as they were then. Old files are removed, not overwritten. If the old way in may be known to someone else, change the stored passwords themselves."
+vault.new_key_renews: "What the new key of the vault renews by itself: the key of the record (page History). What is recorded from now on is read only by whoever opens the vault from now on; the key so far stays in the vault, so that what was recorded before can still be read. What it cannot renew: stored passwords and passphrases, and Mimir's SSH keys in the vault. Whoever had the old way in and a copy of the vault still has them."
+vault.new_key_ssh_keys: "SSH keys in the vault that go on logging in unchanged: %{names}. If the old way in was in other hands: make new keys on the page SSH, install them on the hosts and remove the lines of the old ones from authorized_keys there."
 vault.new_key_ask: "Touch the key %{name} for the new key"
 vault.new_key_answered: "Answered: %{name}"
 vault.new_key_waiting: "Still to answer: %{names}"

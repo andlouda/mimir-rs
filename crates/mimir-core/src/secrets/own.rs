@@ -1,0 +1,302 @@
+//! The secrets Mimir keeps in the vault for itself, and what a new key of
+//! the vault does with each of them.
+//!
+//! A new key of the vault (another master password, a way less, the
+//! takeover) seals every secret again, so that an old way opens nothing of
+//! what is written from then on. It does not change what the old way could
+//! read until then: whoever had the old way and a copy of the directory
+//! has every secret as it was. For a password that is the user's to change.
+//! For a long-lived key of Mimir's own it is Mimir's (finding V-M3 of the
+//! audit of the vault, 25 December 2026): the private key of the record
+//! went on sealing every new line to the same public key, readable for
+//! whoever kept the old one.
+//!
+//! So every secret of Mimir's own says here what a new key does with it
+//! ([`OWN`]), and `Vault::rekey` walks this table
+//! ([`carried_under_a_new_key`]). A secret that is added to the vault
+//! without a line here does not build: [`OWN_SECRETS`] is made from the
+//! table.
+
+use super::{Carried, SecretError, SecretId};
+
+/// What a new key of the vault does with a secret that an old way could
+/// read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnNewKey {
+    /// It is a key, and Mimir makes a new one: the secret leaves its name
+    /// and is kept under `retired` and a number, for reading what was
+    /// sealed to it. Whoever keeps the secret makes the new one when it
+    /// next finds none under the name and a retired one beside it.
+    Rotated { retired: &'static str },
+    /// It is carried as it is; `OwnSecret::why` says why that gives
+    /// nothing to whoever read it under the old key.
+    Carried,
+    /// It is carried as it is, and only the user can renew it, outside
+    /// Mimir: the forms that make a new key of the vault say so.
+    UserRenews,
+}
+
+/// One of Mimir's own secrets.
+#[derive(Debug, Clone, Copy)]
+pub struct OwnSecret {
+    /// Its name in the vault.
+    pub name: &'static str,
+    pub on_new_key: OnNewKey,
+    /// Why this is what a new key of the vault does with it.
+    pub why: &'static str,
+}
+
+/// What the retired private keys of the record are called: this, and a
+/// number that grows with every new key of the vault.
+pub const RECORD_KEY_RETIRED: &str = "record/x25519-retired/";
+/// How many retired keys of one secret the vault keeps; with one more the
+/// oldest goes. The record has an age limit of its own, so files sealed to
+/// a key that old are gone or about to go.
+pub const MAX_RETIRED: usize = 8;
+
+/// Mimir's own secrets: the key and the index of the seals over rights
+/// entries and what it keeps that only makes Mimir stricter (`crate::seal`),
+/// the private key of the record of the agents (`crate::record_seal`) and
+/// the marks of isolation of that record (`crate::record::ISOLATION_MARKS`,
+/// the third review of 22 December 2026, M6).
+pub const OWN: [OwnSecret; 5] = [
+    OwnSecret {
+        name: crate::seal::KEY_NAME,
+        on_new_key: OnNewKey::Carried,
+        why: "a seal counts only if the index of the seals in the vault holds it, and that \
+              index cannot be written without the key of the vault: the old key of the seals \
+              alone seals nothing that counts",
+    },
+    OwnSecret {
+        name: crate::seal::INDEX_NAME,
+        on_new_key: OnNewKey::Carried,
+        why: "no key: the list of what is sealed, which is no secret beyond the vault",
+    },
+    OwnSecret {
+        name: crate::seal::STRICT_NAME,
+        on_new_key: OnNewKey::Carried,
+        why: "no key: what Mimir keeps that only makes it stricter",
+    },
+    OwnSecret {
+        name: crate::record_seal::RECORD_KEY,
+        on_new_key: OnNewKey::Rotated {
+            retired: RECORD_KEY_RETIRED,
+        },
+        why: "every line of the record is sealed to its public half: with the old private \
+              key, whoever copies the record reads everything that is recorded from now on",
+    },
+    OwnSecret {
+        name: crate::record::ISOLATION_MARKS,
+        on_new_key: OnNewKey::Carried,
+        why: "no key: up to when the record of each pane is kept from clients",
+    },
+];
+
+/// The names of [`OWN`]. Mimir never deletes one of them while the vault is
+/// locked, and whoever finds one gone would make it anew and lose what it
+/// protected without a word. So in a vault of format 3 a note of a
+/// deletion counts for nothing for them, and one that the sealed index
+/// lists and whose file is gone is damaged, never absent (`handed_out`).
+pub const OWN_SECRETS: [&str; OWN.len()] = {
+    let mut names = [""; OWN.len()];
+    let mut at = 0;
+    while at < OWN.len() {
+        names[at] = OWN[at].name;
+        at += 1;
+    }
+    names
+};
+
+/// Whether this is one of Mimir's own secrets: one of [`OWN_SECRETS`], or
+/// a retired one of them.
+pub fn is_own(id: &SecretId) -> bool {
+    OWN_SECRETS.contains(&id.as_str()) || OWN.iter().any(|own| retired_of(own, id).is_some())
+}
+
+/// What a new key of the vault does with the secret of this name: for one
+/// of Mimir's own what [`OWN`] says, for a retired one that it is carried
+/// (it is kept for reading), and for every secret of the user's (a
+/// password, a passphrase, the seed of one of Mimir's SSH keys) that only
+/// the user can renew it.
+pub fn on_new_key(id: &SecretId) -> OnNewKey {
+    if let Some(own) = OWN.iter().find(|own| own.name == id.as_str()) {
+        return own.on_new_key;
+    }
+    if OWN.iter().any(|own| retired_of(own, id).is_some()) {
+        return OnNewKey::Carried;
+    }
+    OnNewKey::UserRenews
+}
+
+/// The number of `id` among the retired ones of `own`; `None` if it is
+/// none of them.
+fn retired_of(own: &OwnSecret, id: &SecretId) -> Option<u64> {
+    let OnNewKey::Rotated { retired } = own.on_new_key else {
+        return None;
+    };
+    retired_number(retired, id)
+}
+
+/// The number of a retired secret under this prefix; `None` for any other
+/// name. A number is written without a sign and without leading zeros, so
+/// that each has one name.
+pub fn retired_number(retired: &str, id: &SecretId) -> Option<u64> {
+    let digits = id.as_str().strip_prefix(retired)?;
+    let number: u64 = digits.parse().ok()?;
+    (number.to_string() == digits).then_some(number)
+}
+
+/// What a vault with a new key carries, from what the old one kept: the
+/// table [`OWN`] walked. A secret that is [`OnNewKey::Rotated`] leaves its
+/// name and gets the next retired one, with a number of a write of its own
+/// (`next` grows by one for each); of the retired ones only the newest
+/// [`MAX_RETIRED`] stay. Everything else is carried as it is.
+pub(super) fn carried_under_a_new_key(
+    mut carried: Vec<Carried>,
+    mut next: u64,
+) -> Result<(Vec<Carried>, u64), SecretError> {
+    for own in &OWN {
+        let retired = match own.on_new_key {
+            OnNewKey::Rotated { retired } => retired,
+            OnNewKey::Carried | OnNewKey::UserRenews => continue,
+        };
+        let numbers = |carried: &[Carried]| -> Vec<u64> {
+            carried
+                .iter()
+                .filter_map(|(id, _, _)| retired_number(retired, id))
+                .collect()
+        };
+        if let Some(at) = carried.iter().position(|(id, _, _)| id.as_str() == own.name) {
+            let last = numbers(&carried).into_iter().max().unwrap_or(0);
+            let number = last.checked_add(1).ok_or(SecretError::Damaged)?;
+            let id = SecretId::new(&format!("{retired}{number}")).ok_or(SecretError::Damaged)?;
+            next = next.checked_add(1).ok_or(SecretError::Damaged)?;
+            let (_, secret, _) = carried.remove(at);
+            carried.push((id, secret, next));
+        }
+        // The oldest go first.
+        let mut kept = numbers(&carried);
+        kept.sort_unstable();
+        let too_many = kept.len().saturating_sub(MAX_RETIRED);
+        for number in kept.into_iter().take(too_many) {
+            carried.retain(|(id, _, _)| retired_number(retired, id) != Some(number));
+        }
+    }
+    Ok((carried, next))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Secret;
+    use super::*;
+
+    fn id(name: &str) -> SecretId {
+        SecretId::new(name).expect("a usable name")
+    }
+
+    fn carried(name: &str, version: u64) -> Carried {
+        (id(name), Secret::new(name.as_bytes().to_vec()), version)
+    }
+
+    fn names(carried: &[Carried]) -> Vec<(String, u64)> {
+        let mut names: Vec<(String, u64)> = carried
+            .iter()
+            .map(|(id, _, version)| (id.as_str().to_owned(), *version))
+            .collect();
+        names.sort();
+        names
+    }
+
+    // Fails if a secret of Mimir's own is added to `OWN_SECRETS` by hand
+    // again, beside the table, or if a name is twice in the table.
+    #[test]
+    fn every_own_secret_says_what_a_new_key_does_with_it() {
+        assert_eq!(OWN_SECRETS.len(), OWN.len());
+        for (own, name) in OWN.iter().zip(OWN_SECRETS) {
+            assert_eq!(own.name, name);
+            assert!(!own.why.is_empty(), "{name}");
+            assert!(is_own(&id(name)), "{name}");
+            assert_eq!(on_new_key(&id(name)), own.on_new_key, "{name}");
+            let twice = OWN.iter().filter(|other| other.name == name).count();
+            assert_eq!(twice, 1, "{name}");
+        }
+        // The key of the record is the one key Mimir renews by itself.
+        assert_eq!(
+            on_new_key(&id(crate::record_seal::RECORD_KEY)),
+            OnNewKey::Rotated {
+                retired: RECORD_KEY_RETIRED
+            }
+        );
+        // What is the user's is the user's to renew: a password, and the
+        // seed of one of Mimir's SSH keys.
+        for theirs in [
+            "ssh/0123456789abcdef0123456789abcdef/login",
+            "ssh-key/fedcba9876543210fedcba9876543210/seed",
+        ] {
+            assert!(!is_own(&id(theirs)));
+            assert_eq!(on_new_key(&id(theirs)), OnNewKey::UserRenews);
+        }
+    }
+
+    #[test]
+    fn a_retired_secret_is_mimirs_own_under_exactly_one_name() {
+        let retired = id(&format!("{RECORD_KEY_RETIRED}3"));
+        assert!(is_own(&retired));
+        assert_eq!(on_new_key(&retired), OnNewKey::Carried);
+        assert_eq!(retired_number(RECORD_KEY_RETIRED, &retired), Some(3));
+        for no_number in ["03", "three", "3-4", "3_"] {
+            let named = id(&format!("{RECORD_KEY_RETIRED}{no_number}"));
+            assert_eq!(retired_number(RECORD_KEY_RETIRED, &named), None);
+            assert!(!is_own(&named), "{no_number}");
+        }
+    }
+
+    // Fails if `carried_under_a_new_key` carries the key of the record
+    // under its name (the vault would go on with the key an old way read).
+    #[test]
+    fn a_new_key_of_the_vault_retires_the_key_of_the_record_and_carries_the_rest() {
+        let record = crate::record_seal::RECORD_KEY;
+        let seal_key = crate::seal::KEY_NAME;
+        let login = "ssh/0123456789abcdef0123456789abcdef/login";
+        let before = vec![carried(record, 4), carried(seal_key, 2), carried(login, 7)];
+        let (after, next) = carried_under_a_new_key(before, 7).unwrap();
+        assert_eq!(next, 8, "the retired key is a write of its own");
+        assert_eq!(
+            names(&after),
+            vec![
+                (seal_key.to_owned(), 2),
+                (format!("{RECORD_KEY_RETIRED}1"), 8),
+                (login.to_owned(), 7),
+            ]
+        );
+        // The secret itself went along under its new name.
+        let retired = after
+            .iter()
+            .find(|(id, _, _)| id.as_str() == format!("{RECORD_KEY_RETIRED}1"))
+            .unwrap();
+        assert_eq!(retired.1.expose(), record.as_bytes());
+
+        // Without a key of the record nothing is retired.
+        let (after, next) = carried_under_a_new_key(vec![carried(login, 1)], 1).unwrap();
+        assert_eq!(names(&after), vec![(login.to_owned(), 1)]);
+        assert_eq!(next, 1);
+    }
+
+    #[test]
+    fn only_the_newest_retired_keys_stay() {
+        let record = crate::record_seal::RECORD_KEY;
+        let mut before = vec![carried(record, 100)];
+        for number in 1..=MAX_RETIRED as u64 {
+            before.push(carried(&format!("{RECORD_KEY_RETIRED}{number}"), number));
+        }
+        let (after, _) = carried_under_a_new_key(before, 100).unwrap();
+        let mut numbers: Vec<u64> = after
+            .iter()
+            .filter_map(|(id, _, _)| retired_number(RECORD_KEY_RETIRED, id))
+            .collect();
+        numbers.sort_unstable();
+        let newest = MAX_RETIRED as u64 + 1;
+        assert_eq!(numbers, (2..=newest).collect::<Vec<u64>>());
+        assert!(!after.iter().any(|(id, _, _)| id.as_str() == record));
+    }
+}
