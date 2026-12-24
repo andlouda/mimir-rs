@@ -546,6 +546,41 @@ async fn an_entry_mimir_would_not_write_is_not_used() {
     }
 }
 
+/// Finding L6 of the audit of 24 December 2026: the panes with the switch
+/// left out the isolated ones and those a seal holds back, but not a pane
+/// whose profile is a server by its entry; `current_access` told its
+/// number. Fails if `Gate::simple_commands_panes` filters with
+/// `withheld_panes` again in the place of `hidden_panes`.
+#[tokio::test]
+async fn a_pane_whose_profile_became_a_server_is_not_named_with_its_switch() {
+    let setup = setup();
+    setup.gate.set_pane_session(3, here("pane-3", MADE));
+    assert!(setup.gate.set_simple_commands(3, PaneSite::Local, true));
+    assert!(setup.gate.simple_commands_panes().contains(&3));
+
+    // The user makes the profile of the pane a server afterwards.
+    let server = SshProfile {
+        name: "mail".to_owned(),
+        host: "10.0.0.9".to_owned(),
+        purpose: Some(SshPurpose::Server),
+        ..SshProfile::default()
+    };
+    setup.store.put(PROFILE_KIND, PROFILE, &server).unwrap();
+    setup.gate.set_pane_profile(3, PROFILE.to_owned());
+
+    assert!(!setup.gate.simple_commands_panes().contains(&3));
+    assert!(!setup.gate.simple_commands_unasked(3));
+    let answer = setup.call(Tool::CurrentAccess {}).await;
+    let ServerMessage::Access {
+        simple_commands_unasked,
+        ..
+    } = answer
+    else {
+        panic!("not what a client may do: {answer:?}");
+    };
+    assert_eq!(simple_commands_unasked, Vec::<u64>::new());
+}
+
 #[tokio::test]
 async fn the_rights_in_the_panes_are_told_without_the_panes_kept_from_clients() {
     let setup = setup();

@@ -3215,15 +3215,20 @@ impl Gate {
         self.simple_commands_panes().contains(&pane)
     }
 
-    /// The panes in which simple commands run unasked right now; never an
-    /// isolated one.
+    /// The panes in which simple commands run unasked right now; never one
+    /// that is kept from clients, for whichever of the three reasons
+    /// ([`Gate::hidden_panes`], the one set every answer to a client uses):
+    /// isolated by the user, held back by a seal, or on a profile that is a
+    /// server as its entry stands now. The third was missing here until 24
+    /// December 2026 (finding L6): `current_access` named a pane whose
+    /// profile the user had made a server after switching.
     pub fn simple_commands_panes(&self) -> BTreeSet<u64> {
         let switched = self.switched_on();
         if switched.is_empty() {
             return BTreeSet::new();
         }
         let ssh_free = self.developer().ssh_free();
-        let withheld = self.withheld_panes();
+        let withheld = self.hidden_panes();
         let state = self.state();
         switched
             .into_iter()

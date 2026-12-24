@@ -2845,3 +2845,7 @@ Geänderte bestehende Tests, mit Grund: `tests/access.rs`, `ending_a_forward_and
 Dazu gehört eine Änderung an `mimir mcp` (`SocketConnection::is_open`): Bisher schlug der erste Aufruf nach einem Schließen durch Mimir mit "connection lost" fehl (nicht wiederholt, weil er ausgeführt sein könnte). Vor dem Senden lässt sich aber sicher sagen, dass nichts unterwegs ist; dann wird neu verbunden.
 
 Grenze: siehe SPEC. Ungeprüft ohne Lauf: `BufReader::fill_buf` auf dem kurz nicht blockierenden Socket (Ende des Stroms als leerer Puffer, sonst `WouldBlock`); `UnixStream::peek` ist in std noch instabil, deshalb dieser Weg.
+
+### L6: `current_access` nennt kein Pane eines Servers
+
+Gebaut wie vorgeschlagen (eine Zeile: `Gate::simple_commands_panes` filtert mit `hidden_panes()`). Damit läuft in einem solchen Pane auch kein einfacher Befehl ungefragt (derselbe Weg entscheidet das); erreicht hätte ihn ein Client ohnehin nicht, weil der Kern das Pane vorher wie ein fehlendes ablehnt. Nicht gelesen: ob das Fenster ein offenes Pane isoliert, wenn sein Profil nachträglich Server wird; der Kern hängt davon jetzt nicht mehr ab.
