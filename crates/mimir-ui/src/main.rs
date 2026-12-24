@@ -144,7 +144,7 @@ fn main() -> ExitCode {
     // "Start ohne Anzeige"): GPUI would start without one and stay, with
     // the lock of the first Mimir, its sockets and its sessions in hand.
     // Decided here, before any of them is taken.
-    let screen = start_checks::screen(variable, |path| path.exists());
+    let screen = start_checks::screen(variable, start_checks::answers);
     match &screen {
         Display::None => {
             eprintln!("mimir: {}", t!("cli.no_display"));
@@ -153,6 +153,10 @@ fn main() -> ExitCode {
         Display::WaylandGone(socket) => {
             let socket = socket.display().to_string();
             eprintln!("mimir: {}", t!("cli.no_wayland_socket", socket = socket));
+            return ExitCode::FAILURE;
+        }
+        Display::X11Gone(display) => {
+            eprintln!("mimir: {}", t!("cli.no_x11_server", display = display));
             return ExitCode::FAILURE;
         }
         Display::Wayland | Display::X11 | Display::X11Instead(_) => {}

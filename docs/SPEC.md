@@ -336,8 +336,11 @@ Keiner liest den Index, zeigt oder filtert eine Datei, signiert oder führt zusa
 
 - Nennt die Umgebung keine Anzeige (weder `WAYLAND_DISPLAY` noch `DISPLAY` gesetzt und nicht leer), endet `mimir` sofort mit einem Satz in der Sprache des Nutzers und Status 1. Das wird entschieden, bevor die Sperre des "ersten" Mimir genommen, ein Socket gebunden, eine Datei gelesen oder eine Sitzung übernommen wird. Vorher startete GPUI in diesem Fall ohne Fenster und blieb; das Mimir, das der Nutzer danach aus dem Menü startete, war dann "das zweite" und behielt nichts.
 - `GPUI_HEADLESS` gilt für Mimir nicht: Die Variable wird vor dem Start von GPUI aus Mimirs eigener Umgebung genommen (die Programme in den Panes behalten sie). Mimir läuft nie ohne Fenster, auch nicht im Testmodus; die Tests der Oberfläche brauchen dafür GPUIs Testumgebung, die Gesamttests einen eigenen Anzeige-Server.
-- Nennt `WAYLAND_DISPLAY` einen Socket, den es nicht gibt (GPUI endete daran mit einem Absturz): Ist `DISPLAY` gesetzt, läuft das Fenster unter X11, und eine Meldung sagt es; sonst endet der Start wie ohne Anzeige, mit dem Pfad im Satz.
-- Öffnet das Fenster aus einem anderen Grund nicht (`cli.no_window`), endet das Programm mit Status 1 statt 0.
+- **Gefragt wird, ob die Anzeige antwortet** (Befund NT-M3 der Prüfung des Zweigs): Mimir verbindet sich kurz mit dem Socket, den `WAYLAND_DISPLAY` nennt, oder, bei einem X-Server auf diesem Rechner (`:N`, `unix:N`), mit `/tmp/.X11-unix/XN` und dem gleichnamigen abstrakten Socket, und schließt die Verbindung wieder, ohne etwas zu sagen. Die Variablen allein genügen nicht: Eine Shell in tmux oder über ssh behält `DISPLAY`, wenn ihr Server längst weg ist, und die Socket-Datei eines abgestürzten Compositors bleibt liegen. GPUI endete an einer solchen Anzeige mit einem Absturz, nachdem Sperre, Sockets und Sitzungen schon genommen waren.
+  - Antwortet der Wayland-Socket nicht, aber ein genannter X-Server: Das Fenster läuft unter X11, und eine Meldung sagt es.
+  - Antwortet nichts von dem, was genannt ist: Der Start endet wie ohne Anzeige, mit dem Pfad oder dem Wert von `DISPLAY` im Satz.
+  - Nicht gefragt: eine Anzeige auf einem anderen Rechner (`host:N`) und ein Compositor, der seine Verbindung schon offen übergibt (`WAYLAND_SOCKET`). Antwortet eine solche Anzeige nicht, endet GPUI weiter mit seinem Absturz.
+- Öffnet das Fenster aus einem anderen Grund nicht (`cli.no_window`: GPUI meldet einen Fehler beim Öffnen, etwa ohne jeden Grafikadapter), endet das Programm mit Status 1 statt 0. Ein Absturz von GPUI selbst beim Verbinden ist davon nicht gedeckt; ihn verhindert nur die Frage oben.
 
 ### Start ohne Laufzeitverzeichnis
 

@@ -20,6 +20,9 @@ pub const HEADLESS: &str = "GPUI_HEADLESS";
 const WAYLAND: &str = "WAYLAND_DISPLAY";
 const X11: &str = "DISPLAY";
 const RUNTIME: &str = "XDG_RUNTIME_DIR";
+/// A connection to the compositor that whoever started the program
+/// already opened, by its descriptor.
+const HANDED_OVER: &str = "WAYLAND_SOCKET";
 
 /// Where the window of this run can open, by the environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,16 +31,20 @@ pub enum Screen {
     Wayland,
     /// On the X11 display the environment names.
     X11,
-    /// On X11, although the environment names a Wayland display first: its
-    /// socket (here) is not there. GPUI would end with a panic instead of
-    /// trying X11, so `WAYLAND_DISPLAY` is taken out of Mimir's own
-    /// environment and the user is told.
+    /// On X11, although the environment names a Wayland display first:
+    /// nothing answers at its socket (here). GPUI would end with a panic
+    /// instead of trying X11, so `WAYLAND_DISPLAY` is taken out of Mimir's
+    /// own environment and the user is told.
     X11Instead(PathBuf),
     /// Nowhere: neither variable is set. The run does not start.
     None,
-    /// Nowhere: the Wayland socket the environment names (here) is not
-    /// there, and no X11 display is named. The run does not start.
+    /// Nowhere: nothing answers at the Wayland socket the environment
+    /// names (here), and no X11 display is named. The run does not start.
     WaylandGone(PathBuf),
+    /// Nowhere: no X server answers at the display the environment names
+    /// (here, as `DISPLAY` says it), and no Wayland display does either.
+    /// The run does not start.
+    X11Gone(String),
 }
 
 impl Screen {
@@ -50,20 +57,76 @@ impl Screen {
 /// Variables with their new values, or `None` to take one away.
 pub type Changes = Vec<(String, Option<String>)>;
 
+/// What is asked whether it answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Door {
+    /// The socket of a Wayland compositor.
+    Wayland(PathBuf),
+    /// The X server with this number on this machine.
+    X11(u32),
+}
+
+/// The number of the X server a `DISPLAY` names, if it is one on this
+/// machine: `:N`, `:N.S` or `unix:N`. A display on another host
+/// (`host:N`), and anything else, is not asked: GPUI finds out.
+pub fn local_x11(display: &str) -> Option<u32> {
+    let rest = display
+        .strip_prefix("unix:")
+        .or_else(|| display.strip_prefix(':'))?;
+    let number = rest.split('.').next()?;
+    let plain = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+    plain.then(|| number.parse().ok())?
+}
+
+/// Whether somebody takes a connection there: the socket file of a
+/// compositor that crashed stays behind, and a `DISPLAY` outlives its
+/// server in every shell that was started under it (finding NT-M3 of the
+/// review of this branch). The connection is closed at once and nothing is
+/// said on it. For X11 the socket in `/tmp/.X11-unix` and the one of the
+/// same name without a file (the "abstract" one) are tried.
+pub fn answers(door: &Door) -> bool {
+    use std::os::unix::net::UnixStream;
+    match door {
+        Door::Wayland(socket) => UnixStream::connect(socket).is_ok(),
+        Door::X11(number) => {
+            use std::os::linux::net::SocketAddrExt as _;
+            let name = format!("/tmp/.X11-unix/X{number}");
+            UnixStream::connect(&name).is_ok()
+                || std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
+                    .and_then(|address| UnixStream::connect_addr(&address))
+                    .is_ok()
+        }
+    }
+}
+
 /// Decides where the window opens, the way GPUI 0.3.0 reads the
 /// environment (`gpui_platform_linux`, `select_backend` and
 /// `wayland_socket_path`): Wayland if `WAYLAND_DISPLAY` is set and not
-/// empty, else X11 if `DISPLAY` is. `variable` looks up a variable,
-/// `is_there` says whether something is at a path.
+/// empty, else X11 if `DISPLAY` is. Unlike GPUI it asks whether the
+/// display answers, before the run takes anything: GPUI ends with a panic
+/// at a display that does not, after the run lock, the sockets and the
+/// sessions were taken. `variable` looks up a variable, `answers` says
+/// whether somebody takes a connection.
 pub fn screen(
     variable: impl Fn(&str) -> Option<String>,
-    is_there: impl Fn(&Path) -> bool,
+    answers: impl Fn(&Door) -> bool,
 ) -> Screen {
     let set = |name: &str| variable(name).filter(|value| !value.is_empty());
-    let x11 = set(X11).is_some();
+    let x11 = set(X11);
+    // A display on another host is left to GPUI.
+    let x11_answers = |display: &str| local_x11(display).is_none_or(|n| answers(&Door::X11(n)));
     let Some(wayland) = set(WAYLAND) else {
-        return if x11 { Screen::X11 } else { Screen::None };
+        return match x11 {
+            Some(display) if x11_answers(&display) => Screen::X11,
+            Some(display) => Screen::X11Gone(display),
+            None => Screen::None,
+        };
     };
+    // A compositor that hands its connection over (`WAYLAND_SOCKET`) is
+    // not asked at the named socket: the connection is there already.
+    if set(HANDED_OVER).is_some() {
+        return Screen::Wayland;
+    }
     // As libwayland resolves it: an absolute path, or a name in the runtime
     // directory.
     let named = PathBuf::from(&wayland);
@@ -72,10 +135,14 @@ pub fn screen(
     } else {
         set(RUNTIME).map(|runtime| PathBuf::from(runtime).join(&named))
     };
-    match socket {
-        Some(socket) if is_there(&socket) => Screen::Wayland,
-        gone if x11 => Screen::X11Instead(gone.unwrap_or(named)),
-        gone => Screen::WaylandGone(gone.unwrap_or(named)),
+    let wayland_answers = socket
+        .as_ref()
+        .is_some_and(|socket| answers(&Door::Wayland(socket.clone())));
+    let gone = socket.unwrap_or(named);
+    match x11 {
+        _ if wayland_answers => Screen::Wayland,
+        Some(display) if x11_answers(&display) => Screen::X11Instead(gone),
+        _ => Screen::WaylandGone(gone),
     }
 }
 

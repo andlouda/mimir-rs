@@ -6,8 +6,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use mimir_ui::start_checks::{
-    changes_for, changes_for_runtime, checked_fallback, fallback_notice, fallback_path, look,
-    made_fallback, no_runtime_at_all, runtime, runtime_directory, screen, Looked, NoFallback,
+    answers, changes_for, changes_for_runtime, checked_fallback, fallback_notice, fallback_path, look,
+    local_x11, made_fallback, no_runtime_at_all, runtime, runtime_directory, screen, Door, Looked, NoFallback,
     NoRuntime, Runtime, Screen,
 };
 
@@ -25,8 +25,13 @@ fn looked_up(
 const THERE: &str = "/run/user/1000/wayland-0";
 const RUNTIME: (&str, &str) = ("XDG_RUNTIME_DIR", "/run/user/1000");
 
-fn there(path: &Path) -> bool {
-    path == Path::new(THERE)
+/// The displays that answer in these tests: one Wayland compositor and
+/// the X server `:0`.
+fn there(door: &Door) -> bool {
+    match door {
+        Door::Wayland(socket) => socket == Path::new(THERE),
+        Door::X11(number) => *number == 0,
+    }
 }
 
 /// Fails if `screen` in `src/start_checks.rs` takes an empty or missing
@@ -97,6 +102,136 @@ fn a_wayland_display_that_is_gone_falls_back_to_x11_or_is_refused() {
     // Nothing changes for a screen that is there.
     let (own, for_programs) = changes_for(&Screen::Wayland, alone);
     assert!(own.is_empty() && for_programs.is_empty());
+}
+
+/// Finding NT-M3 of the review: a display that is named but does not
+/// answer (a `DISPLAY` left over in a shell inside tmux, the socket file
+/// of a compositor that crashed) passed the check, and GPUI then ended
+/// with a panic after the run lock, the sockets and the sessions were
+/// taken.
+///
+/// Fails if `screen` decides from the variables alone again.
+#[test]
+fn a_display_that_is_named_but_does_not_answer_is_no_screen() {
+    // An X server that is gone.
+    assert_eq!(
+        screen(looked_up(&[("DISPLAY", ":7")]), there),
+        Screen::X11Gone(":7".to_owned())
+    );
+    assert!(!Screen::X11Gone(":7".to_owned()).is_there());
+    // A compositor that is gone and an X server that is gone.
+    assert_eq!(
+        screen(
+            looked_up(&[("WAYLAND_DISPLAY", "wayland-9"), ("DISPLAY", ":7"), RUNTIME]),
+            there
+        ),
+        Screen::WaylandGone(PathBuf::from("/run/user/1000/wayland-9"))
+    );
+    // Nothing answers anywhere: asked, not assumed.
+    assert_eq!(
+        screen(looked_up(&[("WAYLAND_DISPLAY", THERE)]), |_| false),
+        Screen::WaylandGone(PathBuf::from(THERE))
+    );
+    // A display on another host is GPUI's to find out; one handed over as
+    // an open connection is there already.
+    assert_eq!(
+        screen(looked_up(&[("DISPLAY", "far.example:10.0")]), |_| false),
+        Screen::X11
+    );
+    assert_eq!(
+        screen(
+            looked_up(&[("WAYLAND_DISPLAY", "wayland-9"), ("WAYLAND_SOCKET", "5"), RUNTIME]),
+            |_| false
+        ),
+        Screen::Wayland
+    );
+}
+
+#[test]
+fn the_number_of_an_x_server_on_this_machine_is_read_from_the_display() {
+    for (display, number) in [
+        (":0", Some(0)),
+        (":12.0", Some(12)),
+        ("unix:3", Some(3)),
+        ("localhost:10.0", None),
+        ("far.example:0", None),
+        (":", None),
+        (":x", None),
+        (":-1", None),
+        ("", None),
+        ("/private/tmp/socket:0", None),
+    ] {
+        assert_eq!(local_x11(display), number, "{display:?}");
+    }
+}
+
+/// The real question: somebody listens, or nobody does although the file
+/// of the socket is still there.
+///
+/// Fails if `answers` looks at the file instead of connecting.
+#[test]
+fn a_socket_answers_only_while_somebody_listens() {
+    let place = tempfile::tempdir().unwrap();
+    let path = place.path().join("wayland-0");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    assert!(answers(&Door::Wayland(path.clone())));
+    // The compositor is gone and its socket file stays, as after a crash.
+    drop(listener);
+    assert!(path.exists());
+    assert!(!answers(&Door::Wayland(path)));
+    assert!(!answers(&Door::Wayland(place.path().join("never-there"))));
+}
+
+/// The program itself with a `DISPLAY` nobody answers at: it ends at once
+/// with a failing exit code and a sentence in the user's language, before
+/// it has taken anything. Before, it went on to GPUI and ended in a panic
+/// (exit code 101) with the lock, the sockets and the core in hand.
+///
+/// Fails without the question `start_checks::answers` in `main`.
+#[test]
+fn the_program_started_at_a_display_nobody_answers_ends_at_once_and_takes_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    // An X server with a number no machine has.
+    let display = ":4094";
+    assert!(!answers(&Door::X11(4094)), "no X server {display} here");
+    for (language, locale) in [("de_DE.UTF-8", "de"), ("en_US.UTF-8", "en")] {
+        let place = tempfile::tempdir().unwrap();
+        let home = place.path().join("home");
+        let runtime = place.path().join("run");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir(&runtime).unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mimir"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("PATH", "/usr/bin:/bin")
+            .env("LANG", language)
+            .env("DISPLAY", display)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the program starts");
+        let code = ended_within(&mut child, Duration::from_secs(30));
+        assert_eq!(code, Some(1), "{locale}: a failing exit code, no panic");
+        let mut said = String::new();
+        {
+            use std::io::Read as _;
+            child
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut said)
+                .unwrap();
+        }
+        let wanted = mimir_ui::text("cli.no_x11_server", locale).replace("%{display}", display);
+        assert_eq!(said.trim_end(), format!("mimir: {wanted}"), "{locale}");
+        for directory in [&home, &runtime] {
+            let left: Vec<_> = std::fs::read_dir(directory).unwrap().collect();
+            assert!(left.is_empty(), "{locale}: {left:?}");
+        }
+    }
 }
 
 /// Fails if `started_with::plan` leaves `GPUI_HEADLESS` in Mimir's own
