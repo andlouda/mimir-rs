@@ -1784,7 +1784,7 @@ impl Workspace {
                         // What the user said it is for: fixed words.
                         purpose: profile.purpose,
                         // The gate says it, from its own read.
-                        via: Vec::new(),
+                        hops: 0,
                     })
                     .collect();
                 let _ = reply.send(Ok(Carried::Profiles(profiles)));

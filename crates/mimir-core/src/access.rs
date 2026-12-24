@@ -4224,25 +4224,32 @@ impl Gate {
     /// and the window's word stands.
     fn purposes_for_clients(&self, profiles: Vec<ProfileInfo>) -> Vec<ProfileInfo> {
         let Some(store) = self.store() else {
-            return profiles;
+            // Nothing of a way is the window's to say: only the core's own
+            // read of a reachable profile counts for it.
+            return profiles
+                .into_iter()
+                .map(|info| ProfileInfo { hops: 0, ..info })
+                .collect();
         };
         let reading = self.seals().reading();
         profiles
             .into_iter()
             .map(|info| {
                 let stands = crate::profiles::for_clients(&store, &reading, &info.profile);
-                // The way as well: from the same read, never as the window
-                // says it, and nothing of a profile no client reaches.
-                let (purpose, via) = match stands {
+                // The length of the way as well: from the same read, never
+                // as the window says it, and nothing of a profile no client
+                // reaches. The names of the jump hosts stay here (review of
+                // the patch for chains, S5).
+                let (purpose, hops) = match stands {
                     ForClients::Reachable(profile, _) => (
                         profile.purpose,
-                        profile.jumps.into_iter().map(|jump| jump.host).collect(),
+                        u8::try_from(profile.jumps.len()).unwrap_or(u8::MAX),
                     ),
-                    _ => (Some(mimir_proto::ssh::SshPurpose::Server), Vec::new()),
+                    _ => (Some(mimir_proto::ssh::SshPurpose::Server), 0),
                 };
                 ProfileInfo {
                     purpose,
-                    via,
+                    hops,
                     ..info
                 }
             })

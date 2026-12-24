@@ -1321,7 +1321,7 @@ impl Executor for Lister {
                 profile: PROFILE.to_owned(),
                 name: "Build box".to_owned(),
                 purpose: Some(SshPurpose::AgentHost),
-                via: Vec::new(),
+                hops: 0,
             }]))
         })
     }

@@ -2221,13 +2221,13 @@ fn the_window_tells_the_gate_which_profiles_there_are_by_id_and_name(cx: &mut Te
                 profile: build_box().id,
                 name: "Build box".to_owned(),
                 purpose: None,
-                via: Vec::new(),
+                hops: 0,
             },
             ProfileInfo {
                 profile: staging().id,
                 name: "deploy@staging.example.org".to_owned(),
                 purpose: None,
-                via: Vec::new(),
+                hops: 0,
             },
         ]))
     );
@@ -3730,13 +3730,13 @@ fn the_window_tells_the_gate_what_each_profile_is_for(cx: &mut TestAppContext) {
                 profile: build_box().id,
                 name: "Build box".to_owned(),
                 purpose: Some(mimir_proto::ssh::SshPurpose::Server),
-                via: Vec::new(),
+                hops: 0,
             },
             ProfileInfo {
                 profile: staging().id,
                 name: "deploy@staging.example.org".to_owned(),
                 purpose: Some(mimir_proto::ssh::SshPurpose::AgentHost),
-                via: Vec::new(),
+                hops: 0,
             },
         ]))
     );
