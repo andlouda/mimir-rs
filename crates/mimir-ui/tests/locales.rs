@@ -121,23 +121,47 @@ fn a_changed_locale_file_makes_cargo_build_the_strings_again() {
 }
 
 // Fails if the line of `resume_agent_session` on the page AI
-// (`ai.tool_resume_agent_session` in `locales/{de,en}.yml`) promises again
-// that the tool resumes a session: it is held back, and every call is
-// refused (docs/SPEC.md, "`resume_agent_session` ist für Clients
-// zurückgehalten"). Or if the line of `list_agent_sessions` no longer says
-// that the name of a project directory is its path.
+// (`ai.tool_resume_agent_session` in `locales/{de,en}.yml`) no longer says
+// that the command is sent, that the user is asked every time and shown
+// the line, or still says that the tool is held back or that nothing is
+// sent (docs/SPEC.md, "`resume_agent_session` für Clients"). Or if the line
+// of `list_agent_sessions` no longer says that the name of a project
+// directory is its path, or what is left out.
 #[test]
-fn the_page_ai_says_that_resuming_is_held_back_and_what_the_list_tells() {
-    for (locale, held_back, refused, path, not_said) in [
-        ("en", "held back", "refused", "its path with dashes", "types the command"),
-        ("de", "zurückgehalten", "abgelehnt", "sein Pfad mit Strichen", "tippt den Befehl"),
+fn the_page_ai_says_what_resuming_runs_and_what_the_list_tells() {
+    for (locale, sent, asked, line, not_said, path, left_out, locked) in [
+        (
+            "en",
+            "typed and sent",
+            "asked every time",
+            "the exact line",
+            ["held back", "without sending"],
+            "its path with dashes",
+            "ran in isolated panes are left out",
+            "while the vault is locked",
+        ),
+        (
+            "de",
+            "getippt und abgeschickt",
+            "jedes Mal gefragt",
+            "genau die Zeile",
+            ["zurückgehalten", "ohne ihn abzuschicken"],
+            "sein Pfad mit Strichen",
+            "in isolierten Panes liefen, fehlen",
+            "solange der Tresor gesperrt ist",
+        ),
     ] {
         let texts = entries(locale);
         let resume = &texts["ai.tool_resume_agent_session"];
-        assert!(resume.contains(held_back), "{locale}: {resume}");
-        assert!(resume.contains(refused), "{locale}: {resume}");
-        assert!(!resume.contains(not_said), "{locale}: {resume}");
+        for said in [sent, asked, line] {
+            assert!(resume.contains(said), "{locale} {said}: {resume}");
+        }
+        for gone in not_said {
+            assert!(!resume.contains(gone), "{locale} {gone}: {resume}");
+        }
         let list = &texts["ai.tool_list_agent_sessions"];
-        assert!(list.contains(path), "{locale}: {list}");
+        for said in [path, left_out, locked] {
+            assert!(list.contains(said), "{locale} {said}: {list}");
+        }
     }
 }

@@ -121,8 +121,6 @@ pub enum Reason {
     RootOnHost,
     /// Something the window reports by itself.
     NotUserTriggered,
-    /// Resuming an earlier session of an agent.
-    IsolatedSessions,
 }
 
 const PARITY_DECISIONS: &str =
@@ -130,7 +128,7 @@ const PARITY_DECISIONS: &str =
 
 impl Reason {
     /// Every reason.
-    pub const ALL: [Reason; 20] = [
+    pub const ALL: [Reason; 19] = [
         Reason::Vault,
         Reason::SshKeys,
         Reason::Hooks,
@@ -150,7 +148,6 @@ impl Reason {
         Reason::OwnQuestion,
         Reason::RootOnHost,
         Reason::NotUserTriggered,
-        Reason::IsolatedSessions,
     ];
 
     /// Why there is no tool.
@@ -183,7 +180,9 @@ impl Reason {
             }
             Reason::Isolation => {
                 "Only the user isolates a pane or ends its isolation, in the window; no \
-                 tool can change it."
+                 tool can change it. Nor does a tool lift the mark of an earlier session \
+                 that ran in an isolated pane: a client would release to itself what was \
+                 said in isolation."
             }
             Reason::ClientQuestion => {
                 "Only the user answers the question of an AI client, by a click or with \
@@ -250,13 +249,6 @@ impl Reason {
             Reason::NotUserTriggered => {
                 "The window reports this by itself (the room a pane has, a remote it \
                  needs, a copy that was not whole); it is no function of the user."
-            }
-            Reason::IsolatedSessions => {
-                "The file of a session stays when its isolated pane goes, and Mimir does \
-                 not mark which session ever ran in an isolated pane: a client that \
-                 resumed one could read what was said in isolation. Only the user \
-                 resumes an earlier session, on the page of sessions; the tool \
-                 resume_agent_session is there and refuses every call."
             }
         }
     }
@@ -326,11 +318,6 @@ impl Reason {
                  Werkzeuge: Entscheidungen beim Bau\""
             }
             Reason::RootOnHost => "docs/BLOCKED.md, \"tmux fehlt: Entscheidungen beim Bau\", 1.",
-            Reason::IsolatedSessions => {
-                "docs/SPEC.md, \"Ausnahmen von der Werkzeugregel\" (Eine frühere Sitzung \
-                 fortsetzen) and \"`resume_agent_session` ist für Clients zurückgehalten\"; \
-                 docs/BLOCKED.md, \"Prüfung RS-4 und RS-10 (Pforte)\""
-            }
         }
     }
 }
@@ -386,12 +373,6 @@ const CLIENT_ONLY: &[ClientOnly] = &[
         tool: "current_access",
         reason: "The page AI shows the user what clients may do; a client asks for \
                  what it may do itself.",
-    },
-    ClientOnly {
-        tool: "resume_agent_session",
-        reason: "Held back: the gate refuses every call of it, so no trigger of the window \
-                 matches it. Resuming a session is the user's alone until sessions of \
-                 isolated panes can be marked.",
     },
     ClientOnly {
         tool: "list_pane_rights",
@@ -837,8 +818,12 @@ const ALL: &[Trigger] = &[
     // fortsetzen"). Reading the list again and choosing a machine ask the
     // core for the sessions of one machine, which is what
     // list_agent_sessions does for a client, without what stands in a
-    // session file. "Resume" is the user's alone: resume_agent_session
-    // refuses every call.
+    // session file. "Resume" is resume_agent_session, asked every time.
+    // Lifting the mark "ran isolated" of a row, which the page gets with
+    // the record of isolated panes, is the user's alone: its entry, with
+    // the name `sessions_page_event` gives the page's event for it, is
+    // `Parity::Exception(Reason::Isolation)` (docs/SPEC.md, "Ausnahmen von
+    // der Werkzeugregel"). It is added with that event.
     entry("sessions_page::Close", LEAVE_PAGE),
     entry("sessions_page::FocusNext", HAND),
     entry("sessions_page::FocusPrevious", HAND),
@@ -854,7 +839,7 @@ const ALL: &[Trigger] = &[
     ),
     entry(
         "event:SessionsPageEvent.ResumeRequested",
-        Parity::Exception(Reason::IsolatedSessions),
+        tools(&["resume_agent_session"]),
     ),
     // The page Settings.
     entry("settings_page::Close", LEAVE_PAGE),
