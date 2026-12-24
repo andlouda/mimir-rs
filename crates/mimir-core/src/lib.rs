@@ -17,6 +17,7 @@ pub mod guard;
 pub mod handed_key;
 pub mod harden;
 pub mod hardware_key;
+pub mod hook_program;
 pub mod hook_server;
 pub mod hooks;
 pub mod host;
@@ -55,8 +56,8 @@ pub mod run_lock;
 pub mod screen_lock;
 pub mod seal;
 pub mod secrets;
-pub mod sets;
 mod sessions_on_host;
+pub mod sets;
 mod spawn;
 
 mod shell_history;
