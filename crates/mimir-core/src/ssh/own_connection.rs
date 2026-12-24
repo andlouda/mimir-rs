@@ -44,7 +44,7 @@
 //! What it does not stop: a process of the same user that may attach to
 //! others (`ptrace`) can take over the holder, or the master itself.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
@@ -167,6 +167,21 @@ impl OwnConnection {
         std::fs::symlink_metadata(&self.path)
             .is_ok_and(|found| found.dev() == self.device && found.ino() == self.inode)
     }
+
+    /// Takes the file of the socket away where a master that has ended left
+    /// it: nothing else would, as no later login has this path.
+    pub(super) fn take_away(&self) {
+        if self.at_its_path() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    /// Where the socket was made, for a test that asks which connection a
+    /// call was about.
+    #[cfg(test)]
+    pub(in crate::ssh) fn made_at(&self) -> &Path {
+        &self.path
+    }
 }
 
 /// The connections of this run: by the name of the way
@@ -189,9 +204,118 @@ pub(super) fn of(name: &str, carrier: usize) -> Option<Arc<OwnConnection>> {
 /// ended, or nobody would have logged in: what it left behind goes.
 fn keep(name: &str, carrier: usize, made: OwnConnection) {
     let before = lock(&OWN).insert((name.to_owned(), carrier), Arc::new(made));
-    if let Some(before) = before.filter(|before| before.at_its_path()) {
-        let _ = std::fs::remove_file(&before.path);
+    if let Some(before) = before {
+        before.take_away();
     }
+    // Whatever else has ended meanwhile goes now, and from here on by
+    // itself.
+    sweep();
+    sweep_from_now_on();
+}
+
+/// How often the connections of this run are looked through for those whose
+/// master has ended.
+const SWEEP_EVERY: Duration = Duration::from_secs(30);
+
+/// Forgets every connection whose socket no longer stands where its master
+/// made it: the master has ended (by itself, a while after its last user),
+/// and nothing leads to it any more. Its holder ends with it, and the file
+/// of its socket is let go of. Says how many went.
+///
+/// Without this a master that ended by itself left a sleeping `/bin/sh`, an
+/// open file and an entry behind until the next question about exactly that
+/// connection, and a profile that was edited many times one for each of its
+/// names (review of the patch, S8).
+pub(super) fn sweep() -> usize {
+    let gone: Vec<Arc<OwnConnection>> = {
+        let mut own = lock(&OWN);
+        let ended: Vec<(String, usize)> = own
+            .iter()
+            .filter(|(_, connection)| !connection.at_its_path())
+            .map(|(key, _)| key.clone())
+            .collect();
+        ended.iter().filter_map(|key| own.remove(key)).collect()
+    };
+    // Their holders end outside the lock.
+    gone.len()
+}
+
+/// Starts the one thread of this process that sweeps now and then. A thread
+/// and no task: the connections are the process's, whichever runtime made
+/// them.
+fn sweep_from_now_on() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let swept = std::thread::Builder::new()
+            .name("mimir-ssh-sweep".to_owned())
+            .spawn(|| loop {
+                std::thread::sleep(SWEEP_EVERY);
+                sweep();
+            });
+        // Without the thread the sweeps at each new connection remain.
+        drop(swept);
+    });
+}
+
+/// How old a socket nobody listens on has to be before it counts as left
+/// behind: a login of another Mimir of this user may be between making its
+/// socket and listening on it.
+const LEFT_FOR: Duration = Duration::from_secs(120);
+
+/// Takes away what masters that died left in the directory of the sockets,
+/// once in this process for each directory: before its first login there.
+/// Every login has a path of its own, so nothing else ever would (review of
+/// the patch, S8). The directory was checked to be the user's alone
+/// (`crate::ssh_keys::own_directory`).
+pub(super) async fn clear_left_behind(directory: &Path) {
+    static DONE: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+    if !lock(&DONE).insert(directory.to_owned()) {
+        return;
+    }
+    clear_dead_sockets(directory, LEFT_FOR).await;
+}
+
+/// Removes the sockets of this user in the directory that are at least this
+/// old, that no connection of this run has, and on which nobody listens: a
+/// connection attempt is refused. A socket somebody answers on is another
+/// Mimir's master, or not Mimir's business; nothing is sent to it. Says how
+/// many went.
+async fn clear_dead_sockets(directory: &Path, at_least: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return 0;
+    };
+    let me = rustix::process::getuid().as_raw();
+    let known: HashSet<PathBuf> = lock(&OWN)
+        .values()
+        .map(|connection| connection.path.clone())
+        .collect();
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(found) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let old_enough = found
+            .modified()
+            .ok()
+            .and_then(|made| made.elapsed().ok())
+            .is_some_and(|age| age >= at_least);
+        let candidate = found.file_type().is_socket()
+            && found.uid() == me
+            && old_enough
+            && !known.contains(&path);
+        if !candidate {
+            continue;
+        }
+        let refused = matches!(
+            tokio::net::UnixStream::connect(&path).await,
+            Err(failure) if failure.kind() == io::ErrorKind::ConnectionRefused
+        );
+        if refused && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// This connection has ended: nobody finds it any more. Another one that
@@ -451,6 +575,29 @@ pub(super) fn watched(
         }
     });
     forwarded
+}
+
+/// A connection for a test that starts no `ssh`: a socket this process
+/// listens on, made as OpenSSH makes the one of a master, proved and kept
+/// as the connection of this way. The listener has to be held for as long
+/// as the connection is to stand.
+#[cfg(test)]
+pub(in crate::ssh) async fn stand_in(
+    name: &str,
+    carrier: usize,
+    path: &Path,
+) -> std::os::unix::net::UnixListener {
+    let mut bound = path.as_os_str().to_owned();
+    bound.push(".Ab3dEf6hIj9lMn2p");
+    let listener = std::os::unix::net::UnixListener::bind(&bound).expect("bound");
+    std::fs::hard_link(&bound, path).expect("linked");
+    std::fs::remove_file(&bound).expect("the first name goes");
+    match look(path, Some(std::process::id())).await {
+        Found::Own(made) => keep(name, carrier, made),
+        Found::Nothing => panic!("nothing at the path"),
+        Found::Not(why) => panic!("not taken for its own: {why:?}"),
+    }
+    listener
 }
 
 #[cfg(test)]

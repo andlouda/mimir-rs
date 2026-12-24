@@ -391,3 +391,88 @@ async fn a_proved_connection_counts_only_once_its_login_has_ended_well() {
         }
     }
 }
+
+/// Review of the patch, S8: a master that ended by itself left its holder,
+/// the open file of its socket and its entry behind until somebody asked
+/// about exactly that connection.
+///
+/// Fails where `sweep` leaves a connection whose socket is gone, or takes
+/// one whose socket stands.
+#[tokio::test]
+async fn a_connection_whose_master_has_ended_is_swept_with_its_holder() {
+    let place = tempfile::tempdir().unwrap();
+    let (ended, stands) = (place.path().join("ended"), place.path().join("stands"));
+    let (ended_name, stands_name) = (ended.to_str().unwrap(), stands.to_str().unwrap());
+    let _ended_master = stand_in(ended_name, 0, &ended).await;
+    let _standing_master = stand_in(stands_name, 0, &stands).await;
+    let way = of(ended_name, 0).expect("kept").way();
+    UnixStream::connect(&way).expect("the holder keeps the socket open");
+
+    // Nothing has ended: nothing of these two goes.
+    sweep();
+    assert!(of(ended_name, 0).is_some());
+    assert!(of(stands_name, 0).is_some());
+
+    // The master takes its socket along when it ends.
+    std::fs::remove_file(&ended).unwrap();
+    assert!(sweep() >= 1);
+    assert!(of(ended_name, 0).is_none());
+    assert!(of(stands_name, 0).is_some());
+    // The holder is gone with it: its way leads nowhere.
+    assert!(UnixStream::connect(&way).is_err());
+
+    // The next connection that is kept sweeps too.
+    std::fs::remove_file(&stands).unwrap();
+    let other = place.path().join("other");
+    let _other_master = stand_in(other.to_str().unwrap(), 0, &other).await;
+    assert!(of(stands_name, 0).is_none());
+    let own = of(other.to_str().unwrap(), 0).expect("kept");
+    forget(other.to_str().unwrap(), 0, &own);
+}
+
+/// Review of the patch, S8: with a path of its own for every login nothing
+/// took away what a master that died left behind.
+///
+/// Fails where a socket somebody listens on is removed, or one of a
+/// connection of this run, or anything that is no socket; and where a dead
+/// one stays.
+#[tokio::test]
+async fn only_sockets_nobody_listens_on_are_taken_out_of_the_directory() {
+    let place = tempfile::tempdir().unwrap();
+    let at = |name: &str| place.path().join(name);
+    // Left behind by a master that died, with the first name of one too.
+    drop(UnixListener::bind(at("dead")).unwrap());
+    drop(UnixListener::bind(at("dead.Ab3dEf6hIj9lMn2p")).unwrap());
+    // The master of another Mimir of this user: it answers.
+    let _alive = UnixListener::bind(at("alive")).unwrap();
+    // A connection of this run.
+    let own = at("own");
+    let _master = stand_in(own.to_str().unwrap(), 0, &own).await;
+    std::fs::write(at("file"), "").unwrap();
+    std::fs::create_dir(at("directory")).unwrap();
+    std::os::unix::fs::symlink(at("dead"), at("link")).unwrap();
+
+    // Too young to be called left behind: a login may be at work.
+    assert_eq!(
+        clear_dead_sockets(place.path(), Duration::from_secs(3600)).await,
+        0
+    );
+    assert!(at("dead").exists());
+
+    assert_eq!(clear_dead_sockets(place.path(), Duration::ZERO).await, 2);
+    let mut left: Vec<String> = std::fs::read_dir(place.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["alive", "directory", "file", "link", "own"]);
+    // Asked once for a directory in one run.
+    drop(UnixListener::bind(at("dead")).unwrap());
+    clear_left_behind(place.path()).await;
+    assert!(
+        at("dead").exists(),
+        "younger than what counts as left behind"
+    );
+    let connection = of(own.to_str().unwrap(), 0).expect("kept");
+    forget(own.to_str().unwrap(), 0, &connection);
+}

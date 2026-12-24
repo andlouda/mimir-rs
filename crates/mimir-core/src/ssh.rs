@@ -2361,6 +2361,9 @@ impl SshHost {
         let control_path = if stands {
             self.way_over(carrier)
         } else {
+            // What masters that died left there goes before the first
+            // login of this run.
+            own_connection::clear_left_behind(&self.client.control_directory).await;
             self.new_socket(carrier)?
         };
         let arguments: Vec<OsString> = if stands {
@@ -2602,8 +2605,39 @@ impl SshHost {
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
+            // A master that was not told to end, or did not listen, and
+            // still answers: it stays the connection of this way. Forgotten,
+            // nothing of this run could reach it any more, neither to use
+            // it nor to tell it again (review of the patch, S8).
+            if own.at_its_path() && self.control(carrier, "check").await {
+                continue;
+            }
+            own.take_away();
             own_connection::forget(&self.connections, carrier, &own);
         }
+    }
+
+    /// A connection of this host for a test that starts no `ssh`: this
+    /// process listens where a master would. Gives back the listener, which
+    /// has to be held while the connection is to stand, and the path its
+    /// socket was made at.
+    #[cfg(test)]
+    pub(crate) async fn stand_in_connection(
+        &self,
+        carrier: usize,
+    ) -> (std::os::unix::net::UnixListener, PathBuf) {
+        std::fs::create_dir_all(&self.client.control_directory).expect("a directory");
+        let path = PathBuf::from(self.new_socket(carrier).expect("a path"));
+        let listener = own_connection::stand_in(&self.connections, carrier, &path).await;
+        let made_at = self.own(carrier).expect("kept").made_at().to_owned();
+        assert_eq!(made_at, path);
+        (listener, path)
+    }
+
+    /// Whether this run has the connection with this number of this host.
+    #[cfg(test)]
+    pub(crate) fn has_connection(&self, carrier: usize) -> bool {
+        self.own(carrier).is_some()
     }
 
     /// Asks one of the shared connections to forward a port of this machine
