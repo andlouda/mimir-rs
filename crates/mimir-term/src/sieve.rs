@@ -226,6 +226,8 @@ pub(crate) struct Sieve {
     holding: bool,
     /// The part of such a sequence that came with earlier output.
     held: Vec<u8>,
+    /// Characters that repeats wrote since the last question.
+    repeated: usize,
     /// What the second parser reported for the last step.
     last: Watch,
 }
@@ -322,6 +324,7 @@ impl Sieve {
                         from = at;
                     }
                     self.holding = false;
+                    self.repeated = self.repeated.saturating_add(count.min(limits.repeat));
                 }
                 Some(Found::Mark(mark)) => {
                     self.holding = false;
@@ -339,6 +342,12 @@ impl Sieve {
         } else {
             self.hand_on(bytes, &mut from, bytes.len(), sink);
         }
+    }
+
+    /// How many characters repeats wrote since this was asked last, after
+    /// their counts were made smaller.
+    pub(crate) fn take_repeated(&mut self) -> usize {
+        std::mem::take(&mut self.repeated)
     }
 
     /// How many bytes the parser may be silent for behind the last escape.

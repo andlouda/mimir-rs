@@ -374,3 +374,76 @@ fn what_is_held_back_is_handed_on_unchanged() {
         assert_eq!(sieved(&[output], LIMITS).0, output);
     }
 }
+
+/// Finding T-4: `CSI n b` writes the character before it up to 65535
+/// times, for ten bytes. The count is made as small as the grid before
+/// the library sees the sequence.
+///
+/// Fails without the branch `count > limits.repeat` in `Sieve::feed`.
+#[test]
+fn a_repeat_is_made_as_small_as_the_grid() {
+    let limits = Limits {
+        repeat: 20,
+        ..LIMITS
+    };
+    let small = |output: &[u8]| {
+        let whole = sieved(&[output], limits).0;
+        let single: Vec<&[u8]> = output.chunks(1).collect();
+        assert_eq!(sieved(&single, limits).0, whole, "byte by byte");
+        whole
+    };
+
+    assert_eq!(small(b"x\x1b[9999b!"), b"x\x1b[20b!");
+    assert_eq!(small(b"x\x1b[65535b"), b"x\x1b[20b");
+    assert_eq!(small(b"x\x1b[21;7b"), b"x\x1b[20b");
+    // Behind bytes the parser passes over, too.
+    assert_eq!(small(b"x\x1b\x00[9999b"), b"x\x1b[20b");
+    // What fits stays as it is, to the byte.
+    assert_eq!(small(b"x\x1b[20b"), b"x\x1b[20b");
+    assert_eq!(small(b"x\x1b[b\x1b[0b\x1b[7b"), b"x\x1b[b\x1b[0b\x1b[7b");
+    // Other sequences that end in the same letter are none.
+    assert_eq!(small(b"\x1b[9999 b\x1b[?9999b"), b"\x1b[9999 b\x1b[?9999b");
+    assert_eq!(small(b"\x1b]0;\x1b[9999b\x07"), b"\x1b]0;\x1b[20b\x07");
+    assert_eq!(small(b"\x1b]0;[9999b\x07"), b"\x1b]0;[9999b\x07");
+}
+
+/// A repeat that is written too long to be held back is not carried out
+/// at all: a cancel takes the place of its last byte.
+#[test]
+fn a_padded_repeat_beyond_the_limit_is_cancelled() {
+    let limits = Limits {
+        repeat: 20,
+        ..LIMITS
+    };
+    let mut output = b"x\x1b[".to_vec();
+    output.extend(std::iter::repeat_n(b'0', 40));
+    output.extend_from_slice(b"9999b!");
+
+    for pieces in [vec![&output[..]], output.chunks(1).collect(), output.chunks(7).collect()] {
+        let (bytes, _) = sieved(&pieces, limits);
+
+        let mut expected = output.clone();
+        let last = expected.len() - 2;
+        expected[last] = 0x18;
+        assert_eq!(bytes, expected);
+        let reported = seen(&bytes);
+        assert!(
+            !reported.iter().any(|seen| matches!(seen, Seen::Csi(..))),
+            "{reported:?}"
+        );
+        assert_eq!(reported.last(), Some(&Seen::Print('!')));
+    }
+}
+
+/// The work of repeats is counted, for whoever feeds in slices.
+#[test]
+fn the_characters_of_repeats_are_counted() {
+    let limits = Limits {
+        repeat: 20,
+        ..LIMITS
+    };
+    let mut sieve = Sieve::default();
+    sieve.feed(b"x\x1b[5b\x1b[9999b\x1b[b", limits, &mut |_| {});
+    assert_eq!(sieve.take_repeated(), 5 + 20 + 1);
+    assert_eq!(sieve.take_repeated(), 0);
+}

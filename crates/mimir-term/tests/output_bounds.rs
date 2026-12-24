@@ -412,3 +412,29 @@ fn term_fed(term: &mut Terminal, bytes: &[u8]) -> usize {
     term.feed(bytes);
     bytes.len()
 }
+
+/// Finding T-4: a repeat writes its character once into every cell of the
+/// screen at most. More could only push the same rows into the scrollback
+/// again, 65535 characters for ten bytes.
+///
+/// Fails without the limit in `Terminal::advance`
+/// (`repeat: repeat_limit(..)`): the repeat fills the scrollback.
+#[test]
+fn a_repeat_writes_one_screen_at_most() {
+    let mut term = Terminal::new(10, 2, 1000);
+
+    term.feed(b"x\x1b[65535b");
+
+    assert_eq!(term.all_text(), "x".repeat(1 + 10 * 2));
+    assert!(term.history_size() <= 2, "{} rows", term.history_size());
+
+    // A thousand of them are the work of a thousand screens, not of
+    // 65 million characters.
+    let mut term = Terminal::new(10, 2, 1000);
+    term.feed(b"x");
+    term.take_repeated();
+    for _ in 0..1000 {
+        term.feed(b"\x1b[65535b");
+    }
+    assert_eq!(term.take_repeated(), 1000 * 10 * 2);
+}

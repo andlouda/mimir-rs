@@ -64,10 +64,12 @@ use rust_i18n::t;
 
 use mimir_term::{
     as_one_line, encode_key, encode_mouse, link_at, reference_at, search, search_rows,
-    without_box_frame, GridPoint, KeyModifiers, Link, MouseAction, MouseButton as ReportedButton,
-    MouseReporting, Reference, Run, SearchMatch, Selection, Terminal, MAX_COLUMNS,
-    MAX_SCREEN_LINES,
+    without_box_frame, Backlog, GridPoint, KeyModifiers, Link, MouseAction,
+    MouseButton as ReportedButton, MouseReporting, Reference, Run, SearchMatch, Selection,
+    Terminal, MAX_COLUMNS, MAX_SCREEN_LINES,
 };
+
+mod slices;
 
 actions!(
     terminal,
@@ -484,6 +486,10 @@ struct Drag {
 /// One terminal pane.
 pub struct TerminalView {
     terminal: Terminal,
+    /// Output that is not in the grid yet: it is fed in slices.
+    backlog: Backlog,
+    /// The rest of that output is being fed, slice by slice.
+    feeding: bool,
     selection: Option<Selection>,
     focus_handle: FocusHandle,
     geometry: Option<Geometry>,
@@ -556,6 +562,8 @@ impl TerminalView {
     pub fn new(terminal: Terminal, cx: &mut Context<Self>) -> Self {
         Self {
             terminal,
+            backlog: Backlog::default(),
+            feeding: false,
             selection: None,
             focus_handle: cx.focus_handle(),
             geometry: None,
@@ -592,6 +600,7 @@ impl TerminalView {
     /// Keeps what the pane holds now from clients: its isolation was
     /// lifted ([`Terminal::close_to_clients`]).
     pub fn close_to_clients(&mut self) {
+        self.feed_what_waits();
         self.terminal.close_to_clients();
     }
 
@@ -944,8 +953,9 @@ impl TerminalView {
     /// Feeds program output into the grid. This grid is a copy for painting
     /// and selecting; what the program asks of the terminal is answered by
     /// the owner of the program.
+    /// In slices, so that no output stops the window (`slices.rs`).
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        self.terminal.feed(bytes);
+        self.feed_in_slices(bytes, cx);
         if let Some(search) = &mut self.search {
             // Searching all of the scrollback for every piece of output
             // would be work without end during a flood.
@@ -1165,6 +1175,7 @@ impl TerminalView {
     /// Gives the grid a new size. The owner calls this at the point in the
     /// output from which the program writes for that size.
     pub fn resize_grid(&mut self, columns: u16, rows: u16, cx: &mut Context<Self>) {
+        self.feed_what_waits();
         self.terminal.resize(columns.into(), rows.into());
         self.selection = None;
         cx.notify();

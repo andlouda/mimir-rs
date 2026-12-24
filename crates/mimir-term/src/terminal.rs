@@ -11,7 +11,7 @@ use alacritty_terminal::term::{ClipboardType, Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Processor};
 
 use crate::guard::{Guard, Titles};
-use crate::limits::{MAX_CLIPBOARD_STRING, MAX_CONTROL_STRING};
+use crate::limits::{repeat_limit, MAX_CLIPBOARD_STRING, MAX_CONTROL_STRING};
 use crate::mouse::{MouseModes, MouseReporting};
 use crate::palette::{default_color, Rgb, COLOR_COUNT};
 use crate::requests::Requests;
@@ -422,7 +422,7 @@ impl Terminal {
     /// stands.
     fn advance(&mut self, bytes: &[u8]) {
         let limits = Limits {
-            repeat: usize::MAX,
+            repeat: repeat_limit(self.columns(), self.screen_lines()),
             string: MAX_CONTROL_STRING,
             // Only a terminal that takes writes to the clipboard has to
             // let a string through that is long enough for one.
@@ -436,6 +436,12 @@ impl Terminal {
         let mut sieve = std::mem::take(&mut self.sieve);
         sieve.feed(bytes, limits, &mut |part| self.take_part(part));
         self.sieve = sieve;
+    }
+
+    /// How many characters repeats (`CSI n b`) wrote since this was asked
+    /// last: the part of the work of feeding that the bytes do not show.
+    pub fn take_repeated(&mut self) -> usize {
+        self.sieve.take_repeated()
     }
 
     /// Takes a part of the output from the sieve.

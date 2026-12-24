@@ -6,6 +6,7 @@
 //! "Terminal und Copy/Paste"): selection, scrollback and clipboard always
 //! belong to Mimir, never to the program in the pane.
 
+mod backlog;
 mod copy;
 mod guard;
 mod host_clipboard;
@@ -22,6 +23,7 @@ mod selection;
 mod sieve;
 mod terminal;
 
+pub use backlog::Backlog;
 pub use copy::{as_one_line, without_box_frame};
 pub use host_clipboard::{host_may_write, MAX_HOST_CLIPBOARD_BYTES};
 pub use keys::{encode_key, KeyModifiers};
