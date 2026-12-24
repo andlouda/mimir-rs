@@ -37,6 +37,10 @@ use mimir_proto::SecretSlot;
 /// on Linux, and the quotes of a line grow with every level.
 const MAX_WAY: usize = 96 << 10;
 
+/// The shell every line of a way is written for and run by
+/// ([`Chain::environment`]).
+pub(super) const WAY_SHELL: &str = "/bin/sh";
+
 /// The ways a host is made with: checked, and the same for every login that
 /// adds nothing of its own ([`HopLogin`]).
 #[derive(Debug, Clone, Default)]
@@ -91,6 +95,22 @@ impl Chain {
     /// The program that carries the connection to the target.
     pub(super) fn line(&self) -> Option<&str> {
         self.line.as_deref()
+    }
+
+    /// What the `ssh` of a login through jump hosts gets in its environment,
+    /// and with it every `ssh` of the way: the shell `ssh` hands its
+    /// `ProxyCommand` to. `ssh` takes `$SHELL` for that, the user's own.
+    /// The lines of the way are quoted for a shell that joins quoted pieces
+    /// that stand side by side ([`nested_word`]), and the places of the
+    /// `ssh` in the row of processes count on a shell that becomes what it
+    /// starts (`exec`); `/bin/sh` does both, some login shells do neither
+    /// (review of the patch for chains, S3). Nothing without a jump host:
+    /// then no line of Mimir's is run, and a `ProxyCommand` of the user's
+    /// own settings runs in the user's own shell as before.
+    pub(super) fn environment(&self) -> Option<(&'static str, OsString)> {
+        self.line
+            .as_ref()
+            .map(|_| ("SHELL", OsString::from(WAY_SHELL)))
     }
 }
 

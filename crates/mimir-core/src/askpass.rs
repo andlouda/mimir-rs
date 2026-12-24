@@ -781,9 +781,23 @@ async fn read_line(reader: &mut OwnedReadHalf) -> Option<Vec<u8>> {
 /// the helper is the one that asks. `None` for a process that does not
 /// descend from the `ssh` of the login. (The `ssh` of the login asking by
 /// itself, without a helper, counts as what it is.)
-fn asking_ssh(helper: &[ProcessId], login: ProcessId) -> Option<usize> {
+///
+/// Between the helper and the `ssh` of the login stands exactly one process
+/// for each `ssh` of the way, and each of them is that `ssh`
+/// (`same_program`, in the program [`lineage::each_runs_as`]): `ssh` starts
+/// its `ProxyCommand` with `exec`, in the shell Mimir names for the login
+/// (`SHELL=/bin/sh`, `crate::ssh`). A shell that stayed between two of them
+/// would shift the place of every `ssh` behind it, and the helper of one
+/// jump host would stand at the place of another (review of the patch for
+/// chains, S3). Then nobody gets anything: `None`.
+fn asking_ssh(
+    helper: &[ProcessId],
+    login: ProcessId,
+    same_program: impl FnOnce(&[ProcessId], ProcessId) -> bool,
+) -> Option<usize> {
     let steps = helper.iter().position(|process| *process == login)?;
-    Some(steps.saturating_sub(1))
+    let between = helper.get(1..steps).unwrap_or_default();
+    same_program(between, login).then(|| steps.saturating_sub(1))
 }
 
 /// The secret for this question, or `None`: then it goes to the pane.
@@ -815,7 +829,8 @@ async fn decide(
     // that read the token elsewhere is not one of them.
     let away = match login.ssh.get().copied() {
         Some(ssh) => tokio::task::spawn_blocking(move || {
-            asking_ssh(&lineage::ancestry(sender, lineage::seen_in_proc)?, ssh)
+            let ancestry = lineage::ancestry(sender, lineage::seen_in_proc)?;
+            asking_ssh(&ancestry, ssh, lineage::each_runs_as)
         })
         .await
         .unwrap_or(None),
@@ -1242,3 +1257,7 @@ fn read_answer(terminal: &mut File) -> Option<Zeroizing<Vec<u8>>> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "askpass_place_tests.rs"]
+mod place_tests;

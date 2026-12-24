@@ -56,7 +56,9 @@ fn the_words_for_the_jump_host_are_those_of_its_proxy_command() {
         key_path: String::new(),
         ..SshJump::default()
     });
-    let words = host.hop_words(0, &HopLogin::default(), true).expect("words");
+    let words = host
+        .hop_words(0, &HopLogin::default(), true)
+        .expect("words");
     let line = host.chain.line().expect("a line");
     assert_eq!(words.first().map(String::as_str), Some("ssh"));
     for word in &words {
@@ -204,8 +206,9 @@ fn the_ssh_to_a_jump_host_names_its_agent_and_never_inherits_the_logins() {
                 assert_eq!(agents, [expected], "{words:?}");
                 assert_eq!(option_values(&words, "ForwardAgent"), ["no"], "{words:?}");
                 assert!(
-                    !words.iter().any(|word| word.contains("mimir-rs/ssh-keys")
-                        || word.contains(mimirs)),
+                    !words
+                        .iter()
+                        .any(|word| word.contains("mimir-rs/ssh-keys") || word.contains(mimirs)),
                     "{words:?}"
                 );
             }
@@ -262,7 +265,6 @@ fn another_jump_host_is_another_connection() {
     assert_ne!(one.connections, other.connections);
     assert_eq!(one.connections, again.connections);
 }
-
 
 fn hop(number: u8) -> SshJump {
     SshJump {
@@ -375,10 +377,7 @@ fn a_chain_that_is_too_long_or_comes_by_a_place_twice_is_refused() {
         ..hop(1)
     };
     assert!(!refused(vec![hop(1), other_user]));
-    let other_port = SshJump {
-        port: 9,
-        ..hop(1)
-    };
+    let other_port = SshJump { port: 9, ..hop(1) };
     assert!(!refused(vec![hop(1), other_port]));
 }
 
@@ -479,4 +478,25 @@ async fn a_hop_whose_host_key_is_not_checked_is_named_and_gets_no_secret() {
     // A hop nothing is kept for is no part of it.
     let found = host.login_hops(&at, &[SecretSlot::Login], None).await;
     assert_eq!((found.hops.len(), found.withheld), (1, None));
+}
+
+/// Review of the patch for chains, S3: `ssh` hands a `ProxyCommand` to
+/// `$SHELL`, the user's own, and the lines of a way are written for
+/// `/bin/sh` alone.
+///
+/// Fails where a login through jump hosts is not given `SHELL=/bin/sh`
+/// (`Chain::environment`), or where one without any is given it.
+#[test]
+fn a_login_through_jump_hosts_names_the_shell_its_lines_are_written_for() {
+    let direct = behind(vec![]).unwrap();
+    assert_eq!(direct.chain.environment(), None);
+    for hops in [vec![hop(1)], vec![hop(1), hop(2), hop(3)]] {
+        let through = behind(hops).unwrap();
+        assert_eq!(
+            through.chain.environment(),
+            Some(("SHELL", OsString::from("/bin/sh")))
+        );
+    }
+    // The shell the tests here take the lines apart with.
+    assert_eq!(WAY_SHELL, "/bin/sh");
 }

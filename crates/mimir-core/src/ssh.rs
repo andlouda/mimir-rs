@@ -2428,6 +2428,8 @@ impl SshHost {
             .chain([OsString::from(&self.profile.host)])
             .collect();
         let mut environment = helper.map(Ticket::environment).unwrap_or_default();
+        // The shell that runs the lines of a way through jump hosts.
+        environment.extend(self.chain.environment());
         let mut first = held
             .as_ref()
             .map(KeyHeld::ssh_arguments)
@@ -4032,6 +4034,14 @@ mod tests {
         let chain = include_str!("ssh/chain.rs");
         assert!(!chain.contains("Command::new"));
         assert!(chain.contains("dump_by(ssh_process(program, self.client.agent), options, host)"));
+        // The login is given the shell of the way where it is started, in
+        // the one place a login starts.
+        assert_eq!(
+            code.matches("environment.extend(self.chain.environment());")
+                .count(),
+            // Once in `connect_on`, once here.
+            2
+        );
         // Both terminal starts go through the helper before anything else.
         assert!(code.contains("let start = self.client.terminal_process(start);"));
         assert!(code.contains(".transport_withholds(self.client.withheld());"));

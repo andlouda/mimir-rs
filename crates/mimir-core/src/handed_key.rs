@@ -233,7 +233,14 @@ pub(crate) async fn take(line: &[u8], sender: ProcessId, watches: &Watches) {
         }
     };
     let away = tokio::task::spawn_blocking(move || {
-        away_of(&lineage::ancestry(sender, lineage::seen_in_proc)?, ssh)
+        let ancestry = lineage::ancestry(sender, lineage::seen_in_proc)?;
+        let away = away_of(&ancestry, ssh)?;
+        // Behind the program and the shell of its command stands one `ssh`
+        // for each step, and nothing else: a shell between two of them
+        // would name the key of one jump host as that of another (review of
+        // the patch for chains, S3).
+        let between = ancestry.get(2..away.checked_add(2)?)?;
+        lineage::each_runs_as(between, ssh).then_some(away)
     })
     .await
     .unwrap_or(None);
