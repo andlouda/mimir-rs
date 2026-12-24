@@ -69,6 +69,8 @@ const ALIVE_COUNT: &str = "2";
 /// Seconds the shared connection stays after its last user left. Short, so
 /// that a connection nobody uses does not stay open behind the user's back.
 const PERSIST: &str = "60";
+/// How long an answer about the forwarding of the user's agent holds.
+const FORWARD_INTERVAL: Duration = Duration::from_secs(300);
 /// How long a question about the shared connection may take.
 const CHECK_PATIENCE: Duration = Duration::from_secs(5);
 /// How long a command or a file over the side channel may take.
@@ -323,9 +325,11 @@ const PREPARE_HOOK_SOCKET: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; ex
 /// device keeps it. Nothing else is touched, and a link is not followed.
 const REMOVE_HOOK_SOCKET: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; d=./$1; if [ -L "$d" ]; then exit 0; fi; for n in "$2" "$4"; do [ -n "$n" ] || continue; s=$d/$n; if [ -L "$s" ]; then :; elif [ -S "$s" ]; then rm -f -- "$s"; fi; done; case $3 in dir) rmdir -- "$d" 2>/dev/null;; esac; exit 0"#;
 /// Whether the absolute path `$1` on the host is a socket (and no link to
-/// one): 0 if it is, [`NOT_THERE`] if not.
-const CHECK_HOOK_SOCKET: &str =
-    r#"if [ -L "$1" ]; then exit 44; fi; if [ -S "$1" ]; then exit 0; fi; exit 44"#;
+/// one): 0 if it is, [`NOT_THERE`] if not. Prints which one it is: device,
+/// number and the time of its last change, or its number alone where `stat`
+/// takes no format; nothing where the host can say neither. The number
+/// alone may be given to the next file at once.
+const CHECK_HOOK_SOCKET: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; if [ -L "$1" ]; then exit 44; fi; [ -S "$1" ] || exit 44; TZ=UTC0 LC_ALL=C stat -c "%d %i %z" -- "$1" 2>/dev/null || ls -di -- "$1" 2>/dev/null || :"#;
 /// What `crate::remote_hooks::parse_settings` reads: the home, whether
 /// Claude Code is there, then the file `$1/$2` below the home and its
 /// backup, each as `<file|backup> <kind> <length>` and its bytes. Only a
@@ -764,6 +768,9 @@ pub struct SshHost {
     /// What a socket for the hooks of this host needs on this machine;
     /// without it no hook of the host reaches Mimir.
     serving: Option<HookServing>,
+    /// Whether the user's SSH settings forward their agent to this host,
+    /// and when that was asked ([`SshHost::forwards_agent`]).
+    agent_forward: Mutex<Option<(Instant, bool)>>,
     /// Held while the forwarding of the hooks is set up or ended.
     hook_turn: Mutex<()>,
     /// The forwarding of the socket of the hooks.
@@ -870,6 +877,9 @@ fn forward_of(forwarding: &Forwarding) -> HostHooksForward {
 struct Forwarded {
     /// The path on the host.
     remote: String,
+    /// Which socket stands there, as the host said right after it was
+    /// forwarded ([`CHECK_HOOK_SOCKET`]); empty if it did not say.
+    which: Vec<u8>,
     /// The socket here, served as long as this is kept.
     server: RemoteHookServer,
 }
@@ -986,6 +996,7 @@ impl SshHost {
             agents_autonomous,
             record_on,
             serving: None,
+            agent_forward: Mutex::new(None),
             hook_turn: Mutex::new(()),
             forwarding: std::sync::Mutex::new(Forwarding::default()),
             gate,
@@ -1196,12 +1207,16 @@ impl SshHost {
         forward_of(&forwarding)
     }
 
-    /// Asks the host whether the forwarded socket of the hooks is still a
-    /// socket: at the first question after it was forwarded, then at most
+    /// Asks the host whether the forwarded socket of the hooks is still
+    /// there, and still the same one: at the first question after it was forwarded, then at most
     /// once every [`SOCKET_CHECK_INTERVAL`]. One that went (taken away by
     /// someone, or by a cleaning of the host) is noted as
     /// [`HostHooksProblem::SocketGone`] and its forward ends; nothing is
     /// tried again on this connection, the next connect sets it up anew.
+    /// Another socket in its place is somebody else's, who gets what the
+    /// hooks send and answers their checks: noted as
+    /// [`HostHooksProblem::SocketReplaced`], and taken away, so that a
+    /// checked call asks the user again.
     /// While the forward is set up or ended, or the connection is not the
     /// one it was made on, nothing is asked.
     pub(crate) async fn check_hooks_socket(&self) {
@@ -1211,8 +1226,8 @@ impl SshHost {
         let now = Instant::now();
         let asked = {
             let mut forwarding = self.forwarding();
-            let remote = match &forwarding.state {
-                Some(Ok(forwarded)) => forwarded.remote.clone(),
+            let (remote, which) = match &forwarding.state {
+                Some(Ok(forwarded)) => (forwarded.remote.clone(), forwarded.which.clone()),
                 _ => return,
             };
             if !socket_check_due(forwarding.checked, now) {
@@ -1222,31 +1237,42 @@ impl SshHost {
             forwarding
                 .carrier
                 .zip(forwarding.master)
-                .map(|(carrier, master)| (carrier, master, remote))
+                .map(|(carrier, master)| (carrier, master, remote, which))
         };
-        let Some((carrier, master, remote)) = asked else {
+        let Some((carrier, master, remote, which)) = asked else {
             return;
         };
         if self.master(carrier).await != Some(master) {
             return;
         }
-        // Only a clear "no socket there" counts; a host that did not answer
-        // leaves the state as it was.
+        // Only a clear "no socket there" or "another one" counts; a host
+        // that did not answer leaves the state as it was.
         let words = [remote.as_str()];
-        match self.side_on(carrier, CHECK_HOOK_SOCKET, &words, None).await {
-            Err(HostError::Failed(NOT_THERE)) => {}
+        let problem = match self.side_on(carrier, CHECK_HOOK_SOCKET, &words, None).await {
+            Err(HostError::Failed(NOT_THERE)) => HostHooksProblem::SocketGone,
+            Ok(now) if !which.is_empty() && !now.is_empty() && now != which => {
+                HostHooksProblem::SocketReplaced
+            }
             _ => return,
-        }
+        };
         let gone = {
             let mut forwarding = self.forwarding();
             if forwarding.master != Some(master) {
                 return;
             }
-            forwarding.state.replace(Err(HostHooksProblem::SocketGone))
+            forwarding.state.replace(Err(problem))
         };
         if let Some(Ok(forwarded)) = gone {
             let (remote, local) = (&forwarded.remote, forwarded.server.path());
             let _ = self.forward_control(carrier, "cancel", remote, local).await;
+            if problem == HostHooksProblem::SocketReplaced {
+                let directory = remote_hooks::remote_directory();
+                let name = remote.rsplit('/').next().unwrap_or_default();
+                let words = [directory.as_str(), name, "socket", ""];
+                let _ = self
+                    .side_on(carrier, REMOVE_HOOK_SOCKET, &words, None)
+                    .await;
+            }
             // The socket here goes with it.
             drop(forwarded);
         }
@@ -1342,7 +1368,16 @@ impl SshHost {
             // The socket here goes with `server`.
             return Err(HostHooksProblem::ForwardRefused);
         }
-        Ok(Forwarded { remote, server })
+        // Which one it is: another one at its place later is not Mimir's.
+        let which = self
+            .side_on(carrier, CHECK_HOOK_SOCKET, &[remote.as_str()], None)
+            .await
+            .unwrap_or_default();
+        Ok(Forwarded {
+            remote,
+            which,
+            server,
+        })
     }
 
     /// Ends the forwarding of the socket of the hooks (see
@@ -1675,6 +1710,27 @@ impl SshHost {
             timeout(CHECK_PATIENCE, spawn::status(&mut ssh)).await,
             Ok(Ok(status)) if status.success()
         )
+    }
+
+    /// Whether the session of a pane on this host asks for the forwarding of
+    /// the user's agent, as `ssh -G` says with the words such a session is
+    /// started with: then every program there can log in elsewhere with the
+    /// user's keys while the pane is open. Asked anew every
+    /// [`FORWARD_INTERVAL`]; reads the settings and connects to nothing.
+    /// `false` where `ssh -G` could not be asked: this is a warning about
+    /// what is known.
+    pub(crate) async fn forwards_agent(&self) -> bool {
+        let mut asked = self.agent_forward.lock().await;
+        if let Some((at, forwards)) = *asked {
+            if at.elapsed() < FORWARD_INTERVAL {
+                return forwards;
+            }
+        }
+        let forwards = dump_by(self.client.process(), self.riding(0), &self.profile.host)
+            .await
+            .is_some_and(|dump| crate::ssh_keys::config_forwards_agent(&dump));
+        *asked = Some((Instant::now(), forwards));
+        forwards
     }
 
     /// Whether the first shared connection stands.
@@ -4866,6 +4922,44 @@ mod tests {
         // What the script prints when it is ready is what Mimir waits for.
         assert!(OWN_SHELL.contains(r#"printf "\033]mimir;settings\007""#));
         assert_eq!(SETTINGS_READY, b"\x1b]mimir;settings\x07");
+    }
+
+    /// `ForwardAgent yes` for every host, as many settings have it: told of
+    /// a pane that asks for it, and not where Mimir switches it off.
+    #[tokio::test]
+    async fn settings_that_forward_the_agent_are_told_by_what_a_session_starts_with() {
+        let place = tempfile::tempdir().unwrap();
+        let config = place.path().join("ssh_config");
+        let host = |login| {
+            let profile = SshProfile {
+                id: "0123456789abcdef0123456789abcdef".to_owned(),
+                host: "target.invalid".to_owned(),
+                user: "dev".to_owned(),
+                login,
+                ..SshProfile::default()
+            };
+            let client = SshClient {
+                program: "ssh".into(),
+                config: Some(config.clone()),
+                known_hosts: Some("/k/known_hosts".into()),
+                own_known_hosts: None,
+                agent: false,
+                control_directory: "/nonexistent/control".into(),
+            };
+            SshHost::new(profile, client).unwrap()
+        };
+        std::fs::write(&config, "Host *\n  ForwardAgent yes\n").unwrap();
+        let listed = host(SshLogin::Configured);
+        assert!(listed.forwards_agent().await);
+        let vault = SshLogin::VaultKey {
+            key: "k".to_owned(),
+            ignore_forward_agent: true,
+        };
+        assert!(!host(vault).forwards_agent().await);
+        std::fs::write(&config, "Host other\n  ForwardAgent yes\n").unwrap();
+        assert!(!host(SshLogin::Configured).forwards_agent().await);
+        // The answer holds for a while.
+        assert!(listed.forwards_agent().await);
     }
 
     #[test]

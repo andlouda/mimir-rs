@@ -34,6 +34,7 @@ fn host() -> HostView {
         },
         sender: Some(HookSenderKind::Python3),
         dropped: 3,
+        forwards_agent: false,
     };
     let mut view = HostView::new("agent-vm".into(), hooks);
     view.file = Some(HostSettingsFile {

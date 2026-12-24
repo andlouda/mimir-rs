@@ -65,6 +65,9 @@ pub(super) struct HostHooksState {
     file_asked: HashSet<String>,
     /// The profiles that were offered the setup in this run: never twice.
     offered: HashSet<String>,
+    /// The profiles whose line about the forwarded agent the user has read
+    /// in this run.
+    forward_read: HashSet<String>,
     /// The profile whose offer stands in a pane now.
     offer: Option<String>,
     /// Whether the hooks of the panes on this machine reach Mimir, as the
@@ -454,8 +457,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The sections of the page "Hooks": every host whose switch is on or
-    /// where Claude Code was found, and every host the user asked about,
+    /// The sections of the page "Hooks": every host whose switch is on,
+    /// where Claude Code was found or that is given the user's SSH agent,
+    /// and every host the user asked about,
     /// in the order the core listed them.
     fn host_views(&self) -> Vec<HostView> {
         let mut views: Vec<HostView> = Vec::new();
@@ -469,7 +473,7 @@ impl Workspace {
             let asked = state.is_some_and(|state| {
                 state.plan.is_some() || state.outcome.is_some() || state.busy > 0
             });
-            if hooks.switched_on || found || asked {
+            if hooks.switched_on || found || asked || hooks.forwards_agent {
                 views.push(self.host_view(hooks.clone()));
             }
         }
@@ -504,6 +508,7 @@ impl Workspace {
                 forward: HostHooksForward::Off,
                 sender: None,
                 dropped: 0,
+                forwards_agent: false,
             };
             views.push(self.host_view(hooks));
         }
@@ -630,6 +635,72 @@ impl Workspace {
         }
         let pane = self.pane_of_profile(&profile)?;
         Some((profile, pane))
+    }
+
+    /// Whether this pane says that the user's SSH settings forward their
+    /// agent to its host: the first pane of a host agents run on, until the
+    /// user has read it.
+    pub fn agent_forward_shown(&self, pane: PaneId) -> bool {
+        self.pane_profiles.get(&pane).is_some_and(|profile| {
+            self.host_hooks
+                .listed_for(profile)
+                .is_some_and(|host| host.forwards_agent)
+                && !self.host_hooks.forward_read.contains(profile)
+                && self.pane_of_profile(profile) == Some(pane)
+        })
+    }
+
+    /// That line, between the header of the pane and its terminal.
+    pub(super) fn agent_forward_line(&self, pane: PaneId) -> Option<Div> {
+        if !self.agent_forward_shown(pane) {
+            return None;
+        }
+        let profile = self.pane_profiles.get(&pane)?.clone();
+        let host = crate::ai_page::as_data(&self.profile_label(&profile));
+        let weak = self.weak.clone();
+        let read = div()
+            .id("agent-forward-read")
+            .debug_selector(|| "agent-forward-read".into())
+            .flex_none()
+            .px(theme::m(theme::PAD))
+            .border_1()
+            .border_color(rgb(theme::LINE))
+            .hover(|style| style.bg(rgb(theme::SURFACE_RAISED)))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let _ = crate::triggers::agent_forward_read();
+                cx.stop_propagation();
+                let profile = profile.clone();
+                let _ = weak.update(cx, |this, cx| {
+                    this.host_hooks.forward_read.insert(profile);
+                    cx.notify();
+                });
+            })
+            .child(t!("other_keys.dismiss").into_owned());
+        Some(
+            div()
+                .debug_selector(move || format!("agent-forward-{pane}"))
+                .flex_shrink_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme::m(theme::PAD))
+                .px(theme::m(theme::PAD))
+                .py(theme::m(theme::PAD_SMALL))
+                .border_b_1()
+                .border_color(rgb(theme::LINE))
+                .bg(rgb(theme::SURFACE_RAISED))
+                .text_color(rgb(theme::TEXT))
+                .font_family(theme::PROSE_FONT)
+                .text_size(theme::m(theme::PROSE_SIZE))
+                .line_height(theme::m(theme::PROSE_LINE))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(t!("agent_forward.text", host = host).into_owned()),
+                )
+                .child(read),
+        )
     }
 
     /// What the page "Hooks" shows about the SSH hosts, as the window

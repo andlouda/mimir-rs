@@ -595,6 +595,8 @@ const ALL: &[Trigger] = &[
     entry("event:TerminalViewEvent.WayAnswered", RIGHTS),
     // "Understood" under the line that names the key that got in.
     entry("click:logged-in.dismiss", HAND),
+    // "Understood" under the line about the forwarded SSH agent.
+    entry("click:agent-forward.read", HAND),
     entry("event:SshPageEvent.MakeVaultKeyRequested", SSH_KEYS),
     entry("event:SshPageEvent.MakeHardwareKeyRequested", SSH_KEYS),
     entry("event:SshPageEvent.DeleteKeyRequested", SSH_KEYS),
@@ -1346,6 +1348,12 @@ pub fn connection_test_offer(test: bool) -> &'static str {
 /// in.
 pub fn logged_in_dismiss() -> &'static str {
     on_list!("click:logged-in.dismiss")
+}
+
+/// The entry of "Understood" under the line that says that a host is given
+/// the user's SSH agent.
+pub fn agent_forward_read() -> &'static str {
+    on_list!("click:agent-forward.read")
 }
 
 /// The entry of what the page Vault asks of the window.

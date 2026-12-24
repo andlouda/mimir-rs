@@ -51,9 +51,9 @@ use tokio::time::timeout;
 use crate::access::{read_patterns, PatternReading};
 use crate::access_server::remove_socket;
 use crate::agent::Root;
-use crate::audit::CheckRecord;
 use crate::audit::{
-    AuditEntry, AuditLog, AuditOpenError, AuditOutcome, AuditSink, HOOK, HOOK_CLIENT,
+    AuditEntry, AuditLog, AuditOpenError, AuditOutcome, AuditSink, CheckRecord, RefusedKey, HOOK,
+    HOOK_CHECK, HOOK_CLIENT,
 };
 use crate::core::CoreLink;
 use crate::guard::{self, Call, CheckLine, CheckRate, Verdict};
@@ -313,9 +313,45 @@ impl Checker {
     }
 }
 
+/// For how long the refused lines of one kind of a host are one entry.
+const REFUSED_SPAN: Duration = Duration::from_secs(60);
+
+/// Whether a refused line of a host gets an entry of its own: the first of
+/// its kind in a minute does ([`AuditLog::first_refused`]), the others are
+/// one entry with their number when the minute is over. Every refused line
+/// of a host asks here, so that no host can fill the log with them.
+fn has_entry(
+    log: &Arc<AuditLog>,
+    tool: &'static str,
+    code: RefusalCode,
+    profile: &str,
+    span: Duration,
+) -> bool {
+    let key = RefusedKey {
+        profile: profile.to_owned(),
+        tool,
+        code,
+    };
+    if !log.first_refused(&key) {
+        return false;
+    }
+    let log = Arc::clone(log);
+    tokio::spawn(async move {
+        tokio::time::sleep(span).await;
+        let more = log.take_refused(&key);
+        if more > 0 {
+            let write = move || log.record_refused_more(now_ms(), &key, more);
+            let _ = tokio::task::spawn_blocking(write).await;
+        }
+    });
+    true
+}
+
 /// Writes the entry of one check into the log, away from the runtime.
 /// False if it could not be written; the verdict stands all the same: it
 /// only ever makes Claude Code stricter, or leaves it to its own rules.
+/// A check of a host for no pane, or beyond the bound of its pane, may be
+/// counted instead ([`has_entry`]).
 pub(crate) async fn record_check(
     log: &Arc<AuditLog>,
     tool: &'static str,
@@ -323,6 +359,16 @@ pub(crate) async fn record_check(
     pane: Option<PaneId>,
     profile: Option<&str>,
 ) -> bool {
+    let refused = match pane {
+        None => Some(RefusalCode::UnknownPane),
+        Some(_) if verdict.rule == "rate" => Some(RefusalCode::Busy),
+        Some(_) => None,
+    };
+    if let (Some(code), Some(profile)) = (refused, profile) {
+        if !has_entry(log, HOOK_CHECK, code, profile, REFUSED_SPAN) {
+            return true;
+        }
+    }
     let record = CheckRecord {
         time: now_ms(),
         pane: pane.map(|pane| pane.0),
@@ -672,7 +718,8 @@ async fn pane_of(chain: &[ProcessId], mark: PaneMark, link: &CoreLink) -> Option
 
 /// Writes the entry of a line into the log, away from the runtime, with the
 /// profile of the SSH host the line came from, if it came from one. False
-/// if it could not be written.
+/// if it could not be written, or if it is a refused line of a host that
+/// is only counted ([`has_entry`]).
 pub(crate) async fn record(
     log: &Arc<AuditLog>,
     word: &'static str,
@@ -680,6 +727,11 @@ pub(crate) async fn record(
     refusal: Option<RefusalCode>,
     profile: Option<&str>,
 ) -> bool {
+    if let (Some(code), Some(profile)) = (refusal, profile) {
+        if !has_entry(log, word, code, profile, REFUSED_SPAN) {
+            return false;
+        }
+    }
     let entry = AuditEntry {
         time: now_ms(),
         role: HOOK,
@@ -778,6 +830,54 @@ mod tests {
             checker.judge(bash("ls")).await,
             Verdict::ask("patterns_unknown")
         );
+    }
+
+    /// Finding M9 of the council: one host could rotate the log of all with
+    /// lines Mimir refuses.
+    #[tokio::test]
+    async fn refused_lines_of_a_host_are_one_entry_a_minute_and_their_number() {
+        const ONE: &str = "0123456789abcdef0123456789abcdef";
+        const OTHER: &str = "fedcba9876543210fedcba9876543210";
+        let place = tempfile::tempdir().unwrap();
+        let log = Arc::new(AuditLog::open(place.path()).unwrap());
+        let busy = Some(RefusalCode::Busy);
+        for _ in 0..200 {
+            record(&log, hooks::INVALID_WORD, None, busy, Some(ONE)).await;
+            record_check(&log, "Bash", &Verdict::NONE, None, Some(ONE)).await;
+        }
+        // Another host, another reason and what is taken are not held back.
+        assert!(record(&log, hooks::INVALID_WORD, None, busy, Some(OTHER)).await);
+        let protocol = Some(RefusalCode::Protocol);
+        assert!(record(&log, hooks::INVALID_WORD, None, protocol, Some(ONE)).await);
+        for _ in 0..3 {
+            assert!(record(&log, "hook_stop", Some(PaneId(3)), None, Some(ONE)).await);
+        }
+        assert_eq!(log.recent(1000).unwrap().entries.len(), 7);
+    }
+
+    #[tokio::test]
+    async fn the_number_of_refused_lines_is_written_when_their_time_is_over() {
+        const ONE: &str = "0123456789abcdef0123456789abcdef";
+        let place = tempfile::tempdir().unwrap();
+        let log = Arc::new(AuditLog::open(place.path()).unwrap());
+        let refused = |span| has_entry(&log, "hook_stop", RefusalCode::UnknownPane, ONE, span);
+        assert!(refused(Duration::from_millis(200)));
+        assert!(!refused(REFUSED_SPAN));
+        assert!(!refused(REFUSED_SPAN));
+        let mut entries = Vec::new();
+        for _ in 0..200 {
+            entries = log.recent(10).unwrap().entries;
+            if !entries.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].tool, "hook_stop");
+        assert_eq!(entries[0].profile.as_deref(), Some(ONE));
+        assert_eq!(entries[0].count, Some(2));
+        // The next one is a first one again.
+        assert!(refused(REFUSED_SPAN));
     }
 
     #[test]

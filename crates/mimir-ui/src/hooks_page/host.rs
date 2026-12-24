@@ -301,6 +301,7 @@ pub fn problem_text(problem: HostHooksProblem) -> String {
         HostHooksProblem::NotConnected => "hooks.host_problem_not_connected",
         HostHooksProblem::HostFailed => "hooks.host_problem_host_failed",
         HostHooksProblem::SocketGone => "hooks.host_problem_socket_gone",
+        HostHooksProblem::SocketReplaced => "hooks.host_problem_socket_replaced",
         HostHooksProblem::DeadlineRefused => "hooks.host_problem_deadline_refused",
     };
     t!(key, directory = own_directory()).into_owned()
@@ -561,6 +562,18 @@ impl HooksPage {
                 blocks,
                 false,
                 value_row(title, div().child(value).debug_selector(move || selector)),
+            );
+        }
+        if hooks.forwards_agent {
+            let selector = name("agent-forward");
+            let text = t!("hooks.host_agent_forward").into_owned();
+            stops.push(
+                blocks,
+                false,
+                value_row(
+                    t!("hooks.host_agent").into_owned(),
+                    marked(MISSING_MARK, text).debug_selector(move || selector),
+                ),
             );
         }
         if let Some(checking) = &host.checking {

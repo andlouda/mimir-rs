@@ -63,6 +63,7 @@ fn what_the_core_says_about_the_hooks_of_a_host_has_exactly_this_form() {
         },
         sender: Some(HookSenderKind::Python3),
         dropped: 3,
+        forwards_agent: false,
     };
     assert_eq!(
         as_json(&Response::HostHooksList {
@@ -86,6 +87,18 @@ fn what_the_core_says_about_the_hooks_of_a_host_has_exactly_this_form() {
     };
     assert_eq!(as_json(&up)["forward"], json!({"state": "up"}));
     assert_eq!(as_json(&up).get("sender"), None);
+    // Written only where it is so, and read back.
+    assert_eq!(as_json(&up).get("forwards_agent"), None);
+    let forwards = HostHooks {
+        forwards_agent: true,
+        ..up.clone()
+    };
+    let written = as_json(&forwards);
+    assert_eq!(written["forwards_agent"], json!(true));
+    assert_eq!(
+        serde_json::from_value::<HostHooks>(written).unwrap(),
+        forwards
+    );
     // Every reason has a fixed word of its own, and is read back from it.
     for (problem, word) in [
         (HostHooksProblem::NoHookServer, "no_hook_server"),
@@ -96,6 +109,7 @@ fn what_the_core_says_about_the_hooks_of_a_host_has_exactly_this_form() {
         (HostHooksProblem::NotConnected, "not_connected"),
         (HostHooksProblem::HostFailed, "host_failed"),
         (HostHooksProblem::SocketGone, "socket_gone"),
+        (HostHooksProblem::SocketReplaced, "socket_replaced"),
         (HostHooksProblem::DeadlineRefused, "deadline_refused"),
     ] {
         let forward = HostHooksForward::Failed { problem };

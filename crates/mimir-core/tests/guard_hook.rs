@@ -1003,7 +1003,9 @@ async fn no_function_from_the_environment_silences_the_shell_around_the_checker(
         // The words after `/bin/sh`, for the bash that stands for it.
         let command = command.replacen("/bin/sh ", &format!("{shell} "), 1);
         for environment in all.chunks(1).chain([&all[..]]) {
-            let (output, _) = run_command("/bin/sh", &command, environment, None, &denied);
+            // Started by the same bash: dash hands no variable of such a
+            // name on, and the shell around the checker would never see it.
+            let (output, _) = run_command(shell, &command, environment, None, &denied);
             let (decision, _) = told(&output)
                 .unwrap_or_else(|| panic!("{:?} {environment:?}: silenced", checker.kind));
             assert_eq!(decision, "deny", "{:?} {environment:?}", checker.kind);

@@ -1142,6 +1142,10 @@ pub enum HostHooksProblem {
     /// (taken away by someone, or by a cleaning of the host). Not tried
     /// again on this connection; set up anew on the next connect.
     SocketGone,
+    /// At the place of the forwarded socket stands another one that Mimir
+    /// did not put there. Mimir took it away; not tried again on this
+    /// connection, set up anew on the next connect.
+    SocketReplaced,
     /// The host's `timeout` (`/usr/bin/timeout` or `/bin/timeout`, the one
     /// the shell around the checking hook runs) does not take `-k` (an old
     /// busybox): the shell fails on it, and Claude Code asks for every
@@ -1186,6 +1190,11 @@ pub struct HostHooks {
     /// Lines of this host dropped by the limits (rate, connections) since
     /// the socket was forwarded.
     pub dropped: u64,
+    /// The user's own SSH settings forward their agent to this host, where
+    /// agents run: every program there can log in elsewhere with the
+    /// user's keys. Said only of a host agents run on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forwards_agent: bool,
 }
 
 /// What the user asks of the hooks of a host.
