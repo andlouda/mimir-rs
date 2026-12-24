@@ -64,7 +64,12 @@ mod tests {
             (&[], None),
         ] {
             let mut output = in_pieces(pieces);
-            let rest = ready(&mut output).await;
+            // What came with the mark, and what comes after it, as the
+            // caller puts the answer together.
+            let mut rest = ready(&mut output).await;
+            if let Some(rest) = &mut rest {
+                output.read_to_end(rest).await.unwrap();
+            }
             assert_eq!(rest.as_deref(), expected.map(str::as_bytes), "{pieces:?}");
         }
         // A host that never stops talking is not waited for.

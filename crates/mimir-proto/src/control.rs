@@ -1397,11 +1397,11 @@ pub struct ProfileInfo {
     /// names would tell it more of the network than it learns of the
     /// target). Missing for a direct way, and for a profile no client
     /// reaches.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "no_hops")]
     pub hops: u8,
 }
 
-fn is_zero(number: &u8) -> bool {
+fn no_hops(number: &u8) -> bool {
     *number == 0
 }
 
