@@ -339,12 +339,19 @@ fn a_program_that_is_not_written_out_is_denied_where_only_the_bar_decides() {
     for checker in checkers() {
         for agents in [HostAgents::Personal, HostAgents::Autonomous] {
             for command in unreadable {
-                let input = event(Some("/home/dev/project"), "Bash", &json!({ "command": command }));
+                let input = event(
+                    Some("/home/dev/project"),
+                    "Bash",
+                    &json!({ "command": command }),
+                );
                 let output = run_away(&checker, agents, Some(&bar[..]), &gone, &input);
                 let (decision, reason) =
                     told(&output).unwrap_or_else(|| panic!("{:?} {command}", checker.kind));
                 assert_eq!(decision, "deny", "{:?} {command}", checker.kind);
-                assert!(reason.contains("(rule program_unreadable)"), "{command}: {reason}");
+                assert!(
+                    reason.contains("(rule program_unreadable)"),
+                    "{command}: {reason}"
+                );
                 assert_eq!(
                     reason,
                     mimir_core::guard::reason(&mimir_core::guard::Verdict::deny(
@@ -353,7 +360,11 @@ fn a_program_that_is_not_written_out_is_denied_where_only_the_bar_decides() {
                 );
             }
             for command in readable {
-                let input = event(Some("/home/dev/project"), "Bash", &json!({ "command": command }));
+                let input = event(
+                    Some("/home/dev/project"),
+                    "Bash",
+                    &json!({ "command": command }),
+                );
                 let output = run_away(&checker, agents, Some(&bar[..]), &gone, &input);
                 assert_eq!(told(&output), None, "{:?} {command}", checker.kind);
             }
@@ -361,11 +372,18 @@ fn a_program_that_is_not_written_out_is_denied_where_only_the_bar_decides() {
         // With a usual entry a personal host asks by that rule, and an
         // autonomous one, which has no rule for any program, as before.
         for command in unreadable {
-            let input = event(Some("/home/dev/project"), "Bash", &json!({ "command": command }));
+            let input = event(
+                Some("/home/dev/project"),
+                "Bash",
+                &json!({ "command": command }),
+            );
             let output = run_away(&checker, HostAgents::Personal, None, &gone, &input);
             let (decision, reason) = told(&output).expect("a decision");
             assert_eq!(decision, "ask", "{:?} {command}", checker.kind);
-            assert!(reason.contains("(rule program_unreadable)"), "{command}: {reason}");
+            assert!(
+                reason.contains("(rule program_unreadable)"),
+                "{command}: {reason}"
+            );
         }
     }
 }
@@ -389,7 +407,11 @@ fn a_command_over_the_bound_of_a_field_is_never_no_decision_in_the_scripts() {
     for checker in checkers() {
         for case in cases {
             let pad = usize::try_from(case["pad"].as_u64().unwrap()).unwrap();
-            let command = format!(": {}; {}", "x".repeat(pad), case["command"].as_str().unwrap());
+            let command = format!(
+                ": {}; {}",
+                "x".repeat(pad),
+                case["command"].as_str().unwrap()
+            );
             let input = event(case["cwd"].as_str(), "Bash", &json!({ "command": command }));
             for agents in [HostAgents::Personal, HostAgents::Autonomous] {
                 let output = run_away(&checker, agents, Some(&bar[..]), &gone, &input);
@@ -398,7 +420,11 @@ fn a_command_over_the_bound_of_a_field_is_never_no_decision_in_the_scripts() {
                     Some((decision, reason)) => {
                         assert_eq!(case["decision"], decision, "{:?} {case}", checker.kind);
                         let rule = format!("(rule {})", case["rule"].as_str().unwrap());
-                        assert!(reason.contains(&rule), "{:?} {case}: {reason}", checker.kind);
+                        assert!(
+                            reason.contains(&rule),
+                            "{:?} {case}: {reason}",
+                            checker.kind
+                        );
                     }
                 }
             }

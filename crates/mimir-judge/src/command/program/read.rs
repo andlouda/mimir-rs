@@ -3,7 +3,7 @@
 //! substitutions handed back. The scripts of the checking hook on a host
 //! read the same way (`sx`, `me`, `ar`, `ns`).
 
-use super::{is_descriptor, plain_program, Command, Word};
+use super::{is_descriptor, plain_program, Command, End, Word};
 
 /// The characters from `from` up to `to`, both bounded by the end.
 fn slice(chars: &[char], from: usize, to: usize) -> String {
@@ -178,6 +178,11 @@ struct Reader {
     has: bool,
     /// The next word is the target of a redirection.
     target: bool,
+    /// The command that is being read is piped into.
+    piped: bool,
+    /// How many parentheses are open, and the fewest since the last command.
+    depth: usize,
+    floor: usize,
 }
 
 impl Reader {
@@ -204,15 +209,20 @@ impl Reader {
         self.has = false;
     }
 
-    fn end_command(&mut self, pattern: bool, by_pipe: bool) {
+    fn end_command(&mut self, pattern: bool, end: End) {
         self.end_word();
         self.target = false;
+        let piped = std::mem::take(&mut self.piped);
         if !self.words.is_empty() {
             self.commands.push(Command {
                 words: std::mem::take(&mut self.words),
                 pattern,
-                by_pipe,
+                end,
+                piped,
+                depth: self.depth,
+                floor: self.floor,
             });
+            self.floor = self.depth;
         }
     }
 }
@@ -228,7 +238,6 @@ pub(in crate::command) fn read(text: &str) -> (Vec<Command>, Vec<String>) {
     // word that ends each, whether tabs in front of it count, and whether it
     // was quoted (then nothing in the text is expanded).
     let mut heredocs: Vec<(String, bool, bool)> = Vec::new();
-    let mut depth = 0_usize;
     let mut at = 0;
     while at < count {
         let one = chars[at];
@@ -347,7 +356,7 @@ pub(in crate::command) fn read(text: &str) -> (Vec<Command>, Vec<String>) {
                 at += 1;
             }
             '\n' | '\r' | ';' => {
-                reader.end_command(false, false);
+                reader.end_command(false, End::Other);
                 at += 1;
                 if one == '\n' {
                     for (word, tabs, quoted) in heredocs.drain(..) {
@@ -372,12 +381,19 @@ pub(in crate::command) fn read(text: &str) -> (Vec<Command>, Vec<String>) {
                 }
             }
             '&' => {
-                reader.end_command(false, false);
-                at += if next == Some('&') { 2 } else { 1 };
+                let and = next == Some('&');
+                reader.end_command(false, if and { End::And } else { End::Background });
+                at += if and { 2 } else { 1 };
             }
             '|' => {
-                reader.end_command(false, next != Some('|'));
-                at += if matches!(next, Some('|' | '&')) { 2 } else { 1 };
+                let pipe = next != Some('|');
+                reader.end_command(false, if pipe { End::Pipe } else { End::Other });
+                reader.piped = pipe;
+                at += if matches!(next, Some('|' | '&')) {
+                    2
+                } else {
+                    1
+                };
             }
             '(' => {
                 if reader.has && reader.raw.ends_with('=') {
@@ -388,21 +404,22 @@ pub(in crate::command) fn read(text: &str) -> (Vec<Command>, Vec<String>) {
                     reader.add(&whole, &whole);
                     at = end;
                 } else {
-                    reader.end_command(false, false);
-                    depth += 1;
+                    reader.end_command(false, End::Other);
+                    reader.depth += 1;
                     at += 1;
                 }
             }
             ')' => {
-                if depth > 0 {
-                    reader.end_command(false, false);
-                    depth -= 1;
+                if reader.depth > 0 {
+                    reader.end_command(false, End::Other);
+                    reader.depth -= 1;
+                    reader.floor = reader.floor.min(reader.depth);
                 } else {
                     // Nothing opened it: the pattern of a `case`, with the
                     // alternatives in front of it.
-                    reader.end_command(true, false);
+                    reader.end_command(true, End::Other);
                     for command in reader.commands.iter_mut().rev() {
-                        if !(command.pattern || command.by_pipe) {
+                        if !(command.pattern || command.end == End::Pipe) {
                             break;
                         }
                         command.pattern = true;
@@ -418,6 +435,6 @@ pub(in crate::command) fn read(text: &str) -> (Vec<Command>, Vec<String>) {
             }
         }
     }
-    reader.end_command(false, false);
+    reader.end_command(false, End::Other);
     (reader.commands, reader.nested)
 }

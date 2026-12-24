@@ -28,9 +28,15 @@ fn without_mimir_a_personal_host_in_only_bar_is_not_said_to_ask_about_every_call
         agents_text_in(HostAgents::Autonomous, HookMode::OnlyBar)
     );
     let english = mimir_ui::text("hooks.agents_personal_only_bar", "en");
-    assert!(english.contains("does not ask about every checked call"), "{english}");
+    assert!(
+        english.contains("does not ask about every checked call"),
+        "{english}"
+    );
     let german = mimir_ui::text("hooks.agents_personal_only_bar", "de");
-    assert!(german.contains("fragt der Hook nicht bei jedem"), "{german}");
+    assert!(
+        german.contains("fragt der Hook nicht bei jedem"),
+        "{german}"
+    );
 }
 
 /// The help of "only bar" said "about everything else it says nothing"; it
@@ -77,8 +83,14 @@ fn the_help_of_only_bar_names_what_the_hook_asks_and_denies_beside_the_list() {
 fn a_set_is_said_to_hold_where_a_profile_switches_it_on_as_well() {
     let english = mimir_ui::text("ai.sets_what", "en");
     assert!(!english.contains("holds only in the panes"), "{english}");
-    assert!(english.contains("every pane of a host whose profile"), "{english}");
+    assert!(
+        english.contains("every pane of a host whose profile"),
+        "{english}"
+    );
     let german = mimir_ui::text("ai.sets_what", "de");
     assert!(!german.contains("gilt nur in den Panes"), "{german}");
-    assert!(german.contains("jedem Pane eines Hosts, dessen Profil"), "{german}");
+    assert!(
+        german.contains("jedem Pane eines Hosts, dessen Profil"),
+        "{german}"
+    );
 }

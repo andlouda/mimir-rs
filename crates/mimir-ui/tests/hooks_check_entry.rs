@@ -91,10 +91,8 @@ fn the_wish_of_the_profile_is_a_fact_only_where_the_host_says_the_same() {
 /// before every checked call".
 #[test]
 fn checking_without_an_entry_on_the_host_is_not_on() {
-    let (mark, on) = hooks_page::host_checking_text(&checking(
-        CheckState::On,
-        HostCheckEntry::AsProfile,
-    ));
+    let (mark, on) =
+        hooks_page::host_checking_text(&checking(CheckState::On, HostCheckEntry::AsProfile));
     assert_eq!(mark, ON_MARK);
     let (mark, said) =
         hooks_page::host_checking_text(&checking(CheckState::On, HostCheckEntry::Missing));
@@ -174,6 +172,9 @@ fn both_languages_say_that_the_host_has_the_old_entry_and_what_to_do() {
     }
     for key in ["hooks.entry_other", "overview.host_hooks_old_entry"] {
         assert!(mimir_ui::text(key, "en").contains("set up again"), "{key}");
-        assert!(mimir_ui::text(key, "de").contains("neu einrichten"), "{key}");
+        assert!(
+            mimir_ui::text(key, "de").contains("neu einrichten"),
+            "{key}"
+        );
     }
 }
