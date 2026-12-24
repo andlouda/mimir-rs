@@ -2338,3 +2338,16 @@ Entscheidungen beim Bau:
 2. **Eine Umgebung, die sich nicht lesen lässt, zählt nicht gegen den Schlüsselbund** (anders als Prozess und Abstammung): gnome-keyring schützt seinen Speicher und wäre sonst nie zu benutzen.
 3. **Auf Rechnern mit `hidepid`** lässt sich die Abstammung nicht bis zum ersten Prozess lesen; dort wird kein Schlüsselbund benutzt (im Fehlerfall sperren). Offen, ob das jemand braucht.
 4. **Ein Eintrag je Besitzer, nicht je Frage:** Seiten fragen alle paar Sekunden; derselbe nicht benutzte Besitzer steht einmal im Log der Hooks. Ohne dieses Log (kein Hook-Socket in diesem Lauf) gibt es keinen Eintrag; benutzt wird er trotzdem nicht.
+5. **Ein Feature, zwei Durchgänge** (KR-L5): `mimir-core` hat die Anbindung ab Werk nicht mehr eingeschaltet; Punkt 3 der "Weiteren Entscheidungen beim Bau" oben gilt damit nicht mehr. `ci/check.sh` läuft einmal ohne sie (so, wie das Programm ausgeliefert wird) und noch einmal nur für sie. Preis: `mimir-core` und `mimir-ui` liegen zweimal in `target/debug`, die Abhängigkeiten nicht.
+
+Geänderte bestehende Tests, mit Grund: `tests/keyring_session.rs` liegt jetzt als `src/keyring_session_tests.rs` im Kern (KR-L7: die Funktionen, die es braucht, sind nicht mehr öffentlich; Inhalt unverändert). `tests/askpass_other_source.rs` erwartet das Ende von `LoginAsksKeyring` erst, wenn das Lesen zurück ist (KR-M4). `tests/secret_sources.rs` und `tests/audit.rs` nennen die neuen Felder `owner` und `keyring`. `tests/keyring_real.rs` nimmt nur noch die eine Adresse in der Sandbox (KR-M3).
+
+Offen, je eine Zeile:
+
+- KR-L2: Die Liste in den Einstellungen faltet zwei gleiche Einträge zu einer Zeile; "zweimal" stünde dort besser, denn genau dann lehnt das Lesen ab.
+- KR-L3: Vor einer Anmeldung liest Mimir auch die Beschriftungen aller Einträge, obwohl es nur die Namen braucht; wer viele Einträge unter Mimirs Kennzeichen ablegt, macht die Anmeldung langsam.
+- KR-L8: Fragen zwei Seiten im selben Moment zum ersten Mal, sagt eine von beiden für einige Sekunden "antwortet gerade nicht".
+- KR-L9: `num-bigint` wischt seine Zwischenwerte nicht (bekannt, wie VK-L7).
+- KR-L10: Auch ohne ein Profil mit Schlüsselbund fragt Mimir mit der Profilliste den Sitzungsbus (nicht den Schlüsselbund), wem der Name gehört; der Satz in den Einstellungen könnte das genauer sagen.
+- Ein nicht benutzter Schlüsselbund wird beim Löschen eines Profils, dessen Siegel nicht zählt, übersprungen wie einer, der nicht antwortet (Punkt 2 der "Weiteren Entscheidungen beim Bau").
+- Den Lauf von Hand (`e2e/keyring-gnome-manual.sh`) hat noch niemand gemacht; ob `gnome-keyring-daemon` in der Sandbox ohne weitere Dateien aus `/etc` startet, zeigt er.

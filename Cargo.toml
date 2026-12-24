@@ -21,7 +21,7 @@ rust-version = "1.100"
 # Internal crates are added here as soon as another crate uses them.
 [workspace.dependencies]
 mimir-agents = { path = "crates/mimir-agents" }
-# Without its default feature here: the program switches the system
+# Without default features here: the program switches the system
 # keyring on with a feature of its own (`mimir-ui`, `system-keyring`), so
 # that a build for a system without one leaves it out in one place.
 mimir-core = { path = "crates/mimir-core", default-features = false }

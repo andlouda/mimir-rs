@@ -52,13 +52,38 @@ if command -v dbus-daemon >/dev/null 2>&1; then
   export MIMIR_REQUIRE_DBUS=1
 fi
 
+# The test programs of mimir-core that are empty without the feature
+# `system-keyring`, or that hold more with it.
+KEYRING_TESTS=(--test keyring_system --test keyring_lists --test keyring_owner
+  --test keyring_real --test session_bus)
+
 cargo fmt --all --check
 nice -n 10 cargo clippy --workspace --all-targets --jobs "$JOBS" -- -D warnings
+# What is behind the feature `system-keyring` is off by default and would be
+# compiled by nobody above: once more with it, for the program and for the
+# core with its tests. The features of the workspace stay as they are, so
+# that nothing else is built a second time.
+KEYRING=(--workspace --features mimir-ui/system-keyring)
+nice -n 10 cargo clippy "${KEYRING[@]}" --lib --bins --jobs "$JOBS" -- -D warnings
+nice -n 10 cargo clippy "${KEYRING[@]}" "${KEYRING_TESTS[@]}" --jobs "$JOBS" -- -D warnings
 # The summary lines of all test programs, and every failure: a failed test,
 # and a test program that ended without saying so (a signal, an allocation
 # that failed, a stack overflow), which names no test. The whole output stays
 # in target/check-tests.log for a closer look.
-nice -n 10 cargo test --workspace --jobs "$JOBS" --no-fail-fast 2>&1 \
+# The second and third run are the tests of the system keyring, with its
+# feature: its test programs, and its tests inside the core. A run that
+# fails does not keep the others from running; what failed is counted from
+# what all of them print, and a run that did not even build prints an error
+# and no result, which `built` tells.
+{
+  built=0
+  nice -n 10 cargo test --workspace --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
+  nice -n 10 cargo test "${KEYRING[@]}" "${KEYRING_TESTS[@]}" \
+    --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
+  nice -n 10 cargo test "${KEYRING[@]}" --lib \
+    --jobs "$JOBS" --no-fail-fast -- keyring lineage 2>&1 || built=$?
+  exit "$built"
+} \
   | tee target/check-tests.log \
   | awk '
       /^test result:/ { passed += $4; failed += $6; ignored += $8 }
