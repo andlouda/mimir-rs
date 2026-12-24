@@ -477,6 +477,7 @@ pub(crate) fn start(
         clipboard_write,
         input: InputLatch::default(),
         answers: Vec::new(),
+        answers_since: None,
     };
     tokio::spawn(pane.run(pty_events, events, commands_receiver, close_receiver));
     PaneHandle {
@@ -507,14 +508,23 @@ struct Pane {
     /// What the terminal owes the program: answers to its questions that
     /// came while the user's input was held. They go in with the next
     /// input that does, in front of it ([`Pane::hand_over`]; finding D14 of
-    /// the review of 24 December 2026). At most [`ANSWERS_KEPT`] bytes.
+    /// the review of 24 December 2026). At most [`ANSWERS_KEPT`] bytes, and
+    /// none older than [`ANSWER_AGE`].
     answers: Vec<u8>,
+    /// When the oldest of these answers came.
+    answers_since: Option<Instant>,
 }
 
 /// The most bytes of answers of the terminal that wait for a hold to end.
 /// An answer is a few bytes; a program that asks without end while nothing
 /// goes in does not fill the memory.
 const ANSWERS_KEPT: usize = 1024;
+
+/// How long an answer of the terminal waits for a hold to end. A program
+/// that asked and has given up since would get it as something typed, in
+/// front of the user's next key (finding E14 of the third review of 24
+/// December 2026).
+const ANSWER_AGE: Duration = Duration::from_secs(2);
 
 impl Pane {
     async fn run(
@@ -701,7 +711,9 @@ impl Pane {
                 if self.input.lets_in(backend.input_drained(), stamp) {
                     let _ = backend.try_write(answer);
                 } else if self.answers.len() + answer.len() <= ANSWERS_KEPT {
+                    self.drop_old_answers();
                     self.answers.extend_from_slice(&answer);
+                    self.answers_since.get_or_insert_with(Instant::now);
                 }
             }
         }
@@ -812,6 +824,18 @@ impl Pane {
         self.hand_over(stamp, |backend| backend.try_write(bytes))
     }
 
+    /// Forgets the answers that wait if the oldest of them is too old: they
+    /// belong together, and nobody waits for them any more.
+    fn drop_old_answers(&mut self) {
+        if self
+            .answers_since
+            .is_some_and(|since| since.elapsed() > ANSWER_AGE)
+        {
+            self.answers.clear();
+            self.answers_since = None;
+        }
+    }
+
     /// The one way of the user's and the clients' input to the program:
     /// from the first input on that the program had no room for, nothing
     /// goes in until the latch lets go ([`crate::input_latch`]).
@@ -820,6 +844,7 @@ impl Pane {
         stamp: Stamp,
         input: impl FnOnce(&Backend) -> Result<(), PtyError>,
     ) -> Response {
+        self.drop_old_answers();
         let Some(backend) = &self.backend else {
             return written(Err(PtyError::Closed));
         };
@@ -829,6 +854,7 @@ impl Pane {
         // Whatever goes in now, the user's input is not held: what the
         // terminal owes the program goes first. It is a few bytes; if the
         // program has no room for them, it has none for what follows.
+        self.answers_since = None;
         if !self.answers.is_empty() {
             let owed = std::mem::take(&mut self.answers);
             let _ = backend.try_write(owed);
@@ -1073,6 +1099,7 @@ mod tests {
             to_close: Arc::new(AtomicBool::new(false)),
             input: InputLatch::default(),
             answers: Vec::new(),
+            answers_since: None,
         }
     }
 

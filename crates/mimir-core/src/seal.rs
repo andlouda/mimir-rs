@@ -1047,6 +1047,13 @@ struct Inner {
     /// vault was said to be gone. They count for nothing without a vault;
     /// with a new one its seals decide.
     held: Mutex<Arc<HeldEntries>>,
+    /// This run was one without a vault.
+    without_vault: AtomicBool,
+    /// The entries that counted by a note of this device at the moment the
+    /// vault was set up in this run, with the digest of what each said
+    /// ([`Seals::noted`]). In memory only: after a restart each entry waits
+    /// for a yes of its own.
+    at_set_up: Mutex<Vec<known::Known>>,
 }
 
 /// The rights entries that wait for the user's confirmation without a vault
@@ -1187,6 +1194,8 @@ impl Seals {
             remembered: Mutex::new(None),
             pending: Mutex::new(Vec::new()),
             held: Mutex::default(),
+            without_vault: AtomicBool::new(false),
+            at_set_up: Mutex::default(),
         });
         let listener: Arc<dyn HeldCopy> = inner.clone();
         inner.vault.tell_on_lock(Arc::downgrade(&listener));
@@ -1240,6 +1249,7 @@ impl Seals {
                 if counts {
                     Reading::Withheld(SealState::Gone)
                 } else {
+                    inner.without_vault.store(true, Ordering::Relaxed);
                     let held = lock(&inner.held).clone();
                     if held.is_empty() {
                         Reading::Unsealed
@@ -1270,7 +1280,10 @@ impl Seals {
         if let Some(opened) = lock(&inner.cache).clone() {
             return inner.vault.is_open().then_some(opened);
         }
-        let mut opened = read_or_make(inner.vault.as_ref())?;
+        let (mut opened, made) = read_or_make(inner.vault.as_ref())?;
+        if made {
+            self.note_set_up(inner);
+        }
         let pending = std::mem::take(&mut *lock(&inner.pending));
         if !pending.is_empty() {
             for item in &pending {
@@ -1280,7 +1293,7 @@ impl Seals {
                 // Kept for the next try; what is in memory is what the
                 // vault keeps.
                 lock(&inner.pending).extend(pending);
-                opened = read_or_make(inner.vault.as_ref())?;
+                (opened, _) = read_or_make(inner.vault.as_ref())?;
             }
         }
         let opened = Arc::new(opened);
@@ -1882,11 +1895,13 @@ fn apply(opened: &mut Opened, item: &Pending) {
             };
             // Only what the store still holds as it was written: a file
             // changed meanwhile is not sealed, and loses the seal it had.
+            // Except where the seal takes by itself: there the user's word
+            // is sealed as it was given, whatever became of its file.
             let same = matches!(
                 store.get::<Value>(kind, id),
                 Ok(Some(entry)) if entry.value.as_ref().map(|value| sealed_content(kind, value)).as_ref() == Some(content)
             );
-            if !same {
+            if !same && !takes_by_its_seal(kind, content) {
                 opened.index.seals.remove(&place);
                 return;
             }
@@ -1902,6 +1917,21 @@ fn apply(opened: &mut Opened, item: &Pending) {
             };
             opened.index.seals.insert(place, record);
         }
+    }
+}
+
+/// Whether a seal over this content holds something back with its entry gone
+/// or changed: a level of a pane, a choice of sets, a pattern, what a bar
+/// list names, a session kept isolated. What the user wrote of these while
+/// the vault was locked gets its seal at the opening also if the file says
+/// something else by then: dropping the seal of before for it left nothing
+/// at all in place of what the user had just lowered (finding E4 of the
+/// third review of 24 December 2026).
+fn takes_by_its_seal(kind: &str, content: &Value) -> bool {
+    match kind {
+        SESSION_KIND => content.get("isolated") == Some(&Value::Bool(true)),
+        crate::sets::PANE_SETS_KIND => true,
+        _ => STRICT_KINDS.contains(&kind),
     }
 }
 
@@ -2150,16 +2180,16 @@ fn read_kept(vault: &dyn SealVault) -> Kept {
 }
 
 /// The key and the index as they are, or made where nothing of them was
-/// ever kept ([`read_kept`]). `None` ([`SealState::Unreadable`]) for
+/// ever kept ([`read_kept`]); and whether they were made now. `None` ([`SealState::Unreadable`]) for
 /// whatever does not read, and nothing is written over it.
 ///
 /// A key is made only where no seal can be lost by it: with no index, or
 /// an empty one. The empty index is written first, then the key, so that a
 /// crash between the two leaves an empty index and no key, which the next
 /// opening finishes.
-fn read_or_make(vault: &dyn SealVault) -> Option<Opened> {
+fn read_or_make(vault: &dyn SealVault) -> Option<(Opened, bool)> {
     let index_there = match read_kept(vault) {
-        Kept::Read(opened) => return Some(opened),
+        Kept::Read(opened) => return Some((opened, false)),
         Kept::Unreadable => return None,
         Kept::Fresh { index_there } => index_there,
     };
@@ -2174,10 +2204,11 @@ fn read_or_make(vault: &dyn SealVault) -> Option<Opened> {
     if back.as_slice() != made.0.as_slice() {
         return None;
     }
-    Some(Opened {
+    let opened = Opened {
         key: Arc::new(made),
         index: Index::default(),
-    })
+    };
+    Some((opened, true))
 }
 
 /// 32 bytes from the system's random source; `None` if it gives none.

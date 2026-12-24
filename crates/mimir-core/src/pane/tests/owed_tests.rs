@@ -55,3 +55,23 @@ async fn the_answers_that_wait_are_bounded() {
     assert!(pane.answers.len() <= ANSWERS_KEPT);
     assert!(!pane.answers.is_empty());
 }
+
+/// Fails if `Pane::hand_over` hands over an answer whatever its age: the
+/// program that asked has given up by then, and what reads the pane now gets
+/// it as something the user typed (finding E14 of the third review of 24
+/// December 2026).
+#[tokio::test(start_paused = true)]
+async fn an_answer_nobody_waits_for_any_more_is_not_put_in_front_of_the_users_key() {
+    let (mut pane, _events) = held().await;
+    pane.apply(vec![TerminalEvent::Reply(b"\x1b[5;1R".to_vec())]);
+    assert!(!pane.answers.is_empty());
+    tokio::time::advance(ANSWER_AGE * 2).await;
+    pane.drop_old_answers();
+    assert!(pane.answers.is_empty(), "too old");
+
+    // One that comes after it starts a time of its own.
+    pane.apply(vec![TerminalEvent::Reply(b"\x1b[6;1R".to_vec())]);
+    tokio::time::advance(ANSWER_AGE / 2).await;
+    pane.drop_old_answers();
+    assert_eq!(pane.answers, b"\x1b[6;1R");
+}

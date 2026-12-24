@@ -1671,10 +1671,7 @@ fn tab_reaches_every_control_in_the_order_of_the_page_and_space_presses(cx: &mut
             AiPageEvent::LevelToggled(Level::Navigate, false),
             AiPageEvent::LevelToggled(Level::Write, true),
             AiPageEvent::LevelToggled(Level::Run, true),
-            AiPageEvent::DeveloperChanged(mimir_core::access::DeveloperMode {
-                on: true,
-                ..Default::default()
-            }),
+            AiPageEvent::DeveloperChanged(mimir_core::access::DeveloperSwitch::Mode, true),
             AiPageEvent::CommandCopied,
         ]
     );
@@ -1896,7 +1893,7 @@ fn the_keys_scroll_the_page_so_that_it_can_be_read_without_a_pointer(cx: &mut Te
 fn the_developer_mode_is_switched_on_the_page_and_its_switch_ssh_shows_only_while_on(
     cx: &mut TestAppContext,
 ) {
-    use mimir_core::access::DeveloperMode;
+    use mimir_core::access::{DeveloperMode, DeveloperSwitch};
     let (page, cx, events) = open(cx, ready());
     assert!(shown(cx, "ai-developer"));
     assert!(
@@ -1912,7 +1909,7 @@ fn the_developer_mode_is_switched_on_the_page_and_its_switch_ssh_shows_only_whil
     };
     assert_eq!(
         events.borrow().last(),
-        Some(&AiPageEvent::DeveloperChanged(on))
+        Some(&AiPageEvent::DeveloperChanged(DeveloperSwitch::Mode, true))
     );
     // The page changes nothing itself: the owner answers with a new state.
     assert_eq!(state_of(&page, cx).developer, DeveloperMode::default());
@@ -1928,18 +1925,15 @@ fn the_developer_mode_is_switched_on_the_page_and_its_switch_ssh_shows_only_whil
     click(cx, "ai-developer-ssh");
     assert_eq!(
         events.borrow().last(),
-        Some(&AiPageEvent::DeveloperChanged(DeveloperMode {
-            ssh: true,
-            ..on
-        }))
+        Some(&AiPageEvent::DeveloperChanged(DeveloperSwitch::Ssh, true))
     );
     click(cx, "ai-developer-off-at-start");
     assert_eq!(
         events.borrow().last(),
-        Some(&AiPageEvent::DeveloperChanged(DeveloperMode {
-            off_at_start: true,
-            ..on
-        }))
+        Some(&AiPageEvent::DeveloperChanged(
+            DeveloperSwitch::OffAtStart,
+            true
+        ))
     );
 }
 

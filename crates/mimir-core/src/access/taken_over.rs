@@ -72,9 +72,10 @@ impl Gate {
     }
 
     /// Of the entries the page lists to be confirmed, those that counted
-    /// before there was a vault: a note of this device stands for exactly
-    /// what each of them says ([`crate::seal::Seals::noted`]). Only with
-    /// the vault open. A vault that is set up seals none of them by itself
+    /// before there was a vault: a note of this device stood for exactly
+    /// what each of them says when the vault was set up, in this run
+    /// ([`crate::seal::Seals::noted`]). After a restart none is marked, and
+    /// each waits for a yes of its own. Only with the vault open. A vault that is set up seals none of them by itself
     /// (finding D2 of the review of 24 December 2026): the page shows each,
     /// and offers one action for all ([`Gate::confirm_noted`]).
     ///
@@ -82,9 +83,6 @@ impl Gate {
     /// nothing about who wrote either. It is what the user reads before the
     /// one yes.
     pub fn noted_unconfirmed(&self) -> Vec<Unconfirmed> {
-        let Some(store) = self.store() else {
-            return Vec::new();
-        };
         let seals = self.seals();
         if !matches!(seals.reading(), Reading::Open(_)) {
             return Vec::new();
@@ -93,7 +91,7 @@ impl Gate {
             .into_iter()
             .filter(|entry| {
                 gives_as_it_is(entry.kind)
-                    && seals.noted(&store, entry.kind.store_kind(), &entry.id, &entry.content)
+                    && seals.noted(entry.kind.store_kind(), &entry.id, &entry.content)
             })
             .collect()
     }

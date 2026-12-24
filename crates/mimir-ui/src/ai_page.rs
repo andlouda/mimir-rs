@@ -97,8 +97,8 @@ use gpui::{
     ScrollHandle, Stateful, Window,
 };
 use mimir_core::access::{
-    Allows, DeveloperMode, IsolatedBySeal, ListedSet, OwnPattern, PanePermission, PaneSets, Rule,
-    SealedBefore, SealedKind, Unconfirmed,
+    Allows, DeveloperMode, DeveloperSwitch, IsolatedBySeal, ListedSet, OwnPattern, PanePermission,
+    PaneSets, Rule, SealedBefore, SealedKind, Unconfirmed,
 };
 use mimir_core::command::{Danger, Pattern};
 use mimir_core::seal::SealState;
@@ -516,9 +516,11 @@ pub enum AiPageEvent {
     SetRemoved(String),
     /// The user took a rule out of a set.
     SetRuleRemoved { set: String, rule: String },
-    /// The user switched the developer mode or one of its switches: the
-    /// whole mode as it is to be. The owner tells the gate.
-    DeveloperChanged(DeveloperMode),
+    /// The user put this switch of the developer mode to this. The owner
+    /// tells the gate, which knows what the others are: the page never
+    /// sends what it read of them (finding E1 of the third review of 24
+    /// December 2026).
+    DeveloperChanged(DeveloperSwitch, bool),
     /// The user confirmed an entry without its seal, as the page showed it:
     /// the owner has the gate seal exactly that, as the user's, and answers
     /// with a new state. If the entry says something else by now, the gate
@@ -1206,17 +1208,6 @@ enum PaneControl {
     Set(usize),
 }
 
-/// One of the switches of the developer mode.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum DeveloperSwitch {
-    /// The mode itself.
-    Mode,
-    /// SSH without a question.
-    Ssh,
-    /// Off after every start.
-    OffAtStart,
-}
-
 impl Act {
     /// Whether the owner decides where the keyboard goes after this: both
     /// of these leave the page.
@@ -1651,13 +1642,13 @@ impl AiPage {
             }
             Act::ToggleDeveloper(switch) => {
                 if self.switchable() {
-                    let mut mode = self.state.developer;
-                    match switch {
-                        DeveloperSwitch::Mode => mode.on = !mode.on,
-                        DeveloperSwitch::Ssh => mode.ssh = !mode.ssh,
-                        DeveloperSwitch::OffAtStart => mode.off_at_start = !mode.off_at_start,
-                    }
-                    cx.emit(AiPageEvent::DeveloperChanged(mode));
+                    let mode = self.state.developer;
+                    let shown = match switch {
+                        DeveloperSwitch::Mode => mode.on,
+                        DeveloperSwitch::Ssh => mode.ssh,
+                        DeveloperSwitch::OffAtStart => mode.off_at_start,
+                    };
+                    cx.emit(AiPageEvent::DeveloperChanged(switch, !shown));
                 }
             }
             // Only the entry the user saw in that row, and only on a page
@@ -2558,10 +2549,13 @@ impl AiPage {
     /// What Mimir took over once without a vault (`docs/SPEC.md`, "Ohne
     /// Tresor"): each entry in words, so that nothing counts that the page
     /// does not name. Nothing where nothing was taken over or all of it was
-    /// changed since.
+    /// changed since, and nothing once there is a vault.
     fn taken_over_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
         let listed = self.state.taken_over.clone();
-        if listed.is_empty() {
+        // With a vault its seals say what counts, and what is said here
+        // would be wrong (finding E13 of the third review of 24 December
+        // 2026).
+        if listed.is_empty() || !matches!(self.state.seals, None | Some(SealState::NoVault)) {
             return;
         }
         // The day comes from a file: shown as a day and nothing else.

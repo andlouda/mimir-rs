@@ -903,6 +903,7 @@ const ALL: &[Trigger] = &[
     entry("vault_page::ScrollToBottom", HAND),
     entry("click:vault-page.controls", VAULT),
     entry("event:VaultPageEvent.Closed", VAULT),
+    entry("event:VaultPageEvent.RightsRequested", RIGHTS),
     entry("event:VaultPageEvent.SetUpRequested", VAULT),
     entry("event:VaultPageEvent.UnlockRequested", VAULT),
     entry("event:VaultPageEvent.LockRequested", VAULT),
@@ -1373,6 +1374,7 @@ pub fn agent_forward_read() -> &'static str {
 pub fn vault_page_event(event: &VaultPageEvent) -> &'static str {
     match event {
         VaultPageEvent::Closed => on_list!("event:VaultPageEvent.Closed"),
+        VaultPageEvent::RightsRequested => on_list!("event:VaultPageEvent.RightsRequested"),
         VaultPageEvent::SetUpRequested(_) => on_list!("event:VaultPageEvent.SetUpRequested"),
         VaultPageEvent::UnlockRequested(_) => on_list!("event:VaultPageEvent.UnlockRequested"),
         VaultPageEvent::LockRequested => on_list!("event:VaultPageEvent.LockRequested"),
@@ -1442,7 +1444,7 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
         AiPageEvent::PanePermissionsTaken(_) => {
             on_list!("event:AiPageEvent.PanePermissionsTaken")
         }
-        AiPageEvent::DeveloperChanged(_) => on_list!("event:AiPageEvent.DeveloperChanged"),
+        AiPageEvent::DeveloperChanged(..) => on_list!("event:AiPageEvent.DeveloperChanged"),
         AiPageEvent::SealConfirmed(..) => on_list!("event:AiPageEvent.SealConfirmed"),
         AiPageEvent::SealDiscarded(..) => on_list!("event:AiPageEvent.SealDiscarded"),
         AiPageEvent::NotedSealed(_) => on_list!("event:AiPageEvent.NotedSealed"),

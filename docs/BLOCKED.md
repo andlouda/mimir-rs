@@ -16,6 +16,18 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
 
+## Dritte Nachprüfung der Kern-Korrekturen (24. Dezember 2026)
+
+- **E1 bis E5** sind behoben, je mit einem Test (`tests/taken_and_put_back.rs`, `tests/taken_over.rs`). Die Seite "KI" schickt vom Entwicklermodus nur noch den gedrückten Schalter; `UserChange::Developer` mit dem ganzen Modus bleibt für `discard`, Tests und den Kern selbst.
+- **E6** ist behoben: Schreiben und Siegeln sind ein Schritt gegen einen Klick, auch beim Bestätigen. Rest: Nimmst du etwas weg, während ein Bestätigen auf das Protokoll wartet, steht dort "bestätigt", und der Eintrag wartet trotzdem weiter. Das ist die strenge Seite. Kein Test führt zwei Threads gegeneinander.
+- **E7** steht als Grenze in SPEC. Besser wäre eine kurze Frist nur für den Klick (etwa 500 ms) und ein zweiter Versuch im Thread danach; das braucht eine zweite Schreibart im Tresor und kommt nach dem MVP.
+- **E8** ist offen: Nimmt der Tresor beim Öffnen das Schreiben nicht an, gilt für diese Öffnung noch, was seine Siegel vorher sagten. Das Verzeichnis des Tresors müsste dafür lesbar und nicht beschreibbar sein.
+- **E9** ist behoben: Der Thread, der die Änderung zu Ende schreibt, versucht es noch einmal.
+- **E10** ist offen: Zwischen dem Lesen und dem Siegeln des Abgleichs kann ein Klick fallen; dann steht das Siegel über der größeren Wahl, die Datei sagt weniger, und es gilt nichts. Erst eine zurückgelegte Datei gälte wieder.
+- **E11** ist offen und bleibt so: "Wegnehmen" auf einer Zeile, die eben bestätigt wurde, tut nichts. Die Regel steht danach in der Liste der Regeln und lässt sich dort entfernen. Ein Profil zu löschen, weil jemand zweimal in dieselbe Zeile geklickt hat, wäre schlimmer.
+- **E12, E13** (Texte) und **E14** (Alter einer aufgehobenen Antwort: zwei Sekunden) sind behoben.
+- **E15** (zwei Fenster) steht in SPEC; einen Satz auf der Seite eines zweiten Fensters gibt es nicht.
+
 ## Weggenommene Rechte, neu gebaut (R6; C1 bis C3; D1, D3, D5 bis D9, D11 bis D14): Entscheidungen beim Bau (24. Dezember 2026, dritter Durchgang)
 
 Grundlage: `target/m2/review-findings-7.md` (R6, R3c), `target/m2/patch-review-core.md`, `target/m2/patch-review-core-2.md`. Nichts davon ist gebaut oder gelaufen; die Tests sind geschrieben und nennen die Änderung, an der sie scheitern.
@@ -216,6 +228,11 @@ Jeder geänderte bestehende Test mit seinem Grund; keiner wurde gelöscht, abges
 - Mutationsproben vom 24. Dezember 2026 (92 Änderungen am Programm, jede muss einen Test rot machen; `target/m2/mutations-result.txt`): 89 wurden sofort erkannt, zwei Tests waren blind und sind jetzt schärfer. `mimir-core/tests/typed_input.rs::pasted_text_is_no_proof_where_an_agent_runs_or_the_program_has_the_alternate_screen` prüfte nur mit einer Shell, die nicht wartet; dort wird immer gefragt, der fremde Bildschirm entschied also nichts. Jetzt läuft jeder Fall auch mit wartender Shell. `ssh_key_login.rs::the_question_about_a_way_says_whether_it_led_there_the_last_time` sah nach, bevor eine falsche Notiz auf der Platte sein konnte, denn sie wird abseits geschrieben; jetzt wartet er eine halbe Sekunde auf sie. Die dritte Änderung (P2, gehaltene Taste) ist gleichwertig: Die Ruhezeit steht an zwei Stellen; ohne beide wird der Test rot. Ohne Test, der ihren Verlust merkt, sind die Punkte in `target/m2/mutations-none.txt` und `target/m2/mutations-2-none.txt`, vor allem die Verdrahtung in `main.rs` (S1, S3, S4, S7), der zweite Nutzer oder die geteilte Gruppe am Host-Verzeichnis (M16) und das Warten auf ein rohes Terminal (M17).
 
 - `mimir-ui/tests/record_page.rs`: Die deutsche Seite sagt jetzt "Tresor" wie die Sidebar, nicht "Vault"; der Test erwartet das neue Wort.
+
+- `mimir-core/tests/question_shown.rs::a_call_that_is_dropped_while_its_question_stands_is_refused_in_the_log`: wartet bis zu zehn Sekunden auf den zweiten Eintrag, denn die Pforte schreibt ihn mit Absicht auf einem eigenen Thread; der Test sah vorher einmal hin und war zufällig rot. Was er verlangt, ist gleich.
+- `mimir-core/tests/ssh.rs`, Hilfsfunktion `free_port`: gibt jeden Port nur einmal her und aus einem Bereich, aus dem das System keine Ports für `:0` nimmt. Vorher konnte ein anderer Test den eben freigegebenen Port bekommen, und "dort lauscht nichts" war falsch.
+- `mimir-core/tests/taken_at_click.rs`: Das Gerüst steht jetzt in `tests/takings/mod.rs`, weil drei Testprogramme es benutzen; an den Prüfungen hat sich nichts geändert.
+- `mimir-ui/tests/ai_page.rs` (zwei Tests): Das Ereignis der Seite trägt seit Befund E1 den gedrückten Schalter statt des ganzen Modus.
 
 ## Rest der Befunde des Rats (23. Dezember 2026, geschrieben ohne `cargo`; übersetzt und getestet vom Lead)
 
