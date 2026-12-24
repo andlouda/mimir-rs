@@ -3423,6 +3423,32 @@ mod tests {
             .filter(|line| tmux_words.iter().any(|word| line.contains(word)))
             .collect();
         places.sort_unstable();
+        // Without the names of the files, so that the list holds when a
+        // file is split. What the names gave is kept another way (finding
+        // TH-8 of the review): the places stand in the modules that keep
+        // a gate or hand a script to a host that does, and nowhere else.
+        let modules: std::collections::BTreeSet<&str> = sources
+            .iter()
+            .filter(|source| {
+                source
+                    .lines()
+                    .any(|(_, line)| tmux_words.iter().any(|word| line.contains(word)))
+            })
+            .map(|source| {
+                let below = source
+                    .name
+                    .strip_prefix("mimir-core/src/")
+                    .expect("a file of the core");
+                below
+                    .split(['/', '.'])
+                    .next()
+                    .expect("the name of a module")
+            })
+            .collect();
+        assert_eq!(
+            modules.into_iter().collect::<Vec<_>>(),
+            ["host", "ssh", "tmux"]
+        );
         assert_eq!(
             places,
             [
