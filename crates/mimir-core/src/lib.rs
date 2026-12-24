@@ -44,6 +44,7 @@ mod pane;
 pub mod pane_mark;
 pub mod pane_name;
 pub mod pane_numbers;
+mod patience;
 mod profiles;
 pub mod pty;
 pub mod reading;
@@ -55,8 +56,8 @@ pub mod run_lock;
 pub mod screen_lock;
 pub mod seal;
 pub mod secrets;
-pub mod sets;
 mod sessions_on_host;
+pub mod sets;
 mod spawn;
 
 mod shell_history;

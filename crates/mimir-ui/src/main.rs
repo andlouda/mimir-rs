@@ -400,12 +400,18 @@ fn main() -> ExitCode {
         });
     }
     drop(asked);
+    let missed_at_once = paths.end_missed();
     runtime.spawn(ending::obey_signals(
         asked_receiver,
         move || {
             let _ = quit.try_send(());
         },
-        || mimir_core::end_now(),
+        move || {
+            if let Some(file) = &missed_at_once {
+                ending::note_missed(file);
+            }
+            mimir_core::end_now()
+        },
     ));
 
     // The access of AI clients: the gate, its log and its socket. Access is
@@ -457,6 +463,10 @@ fn main() -> ExitCode {
         }
     };
     let gate_work_at_the_end = gate_work.clone();
+    let end_missed = paths.end_missed();
+    if only_run.keeps_the_window() && end_missed.as_deref().is_some_and(ending::was_missed) {
+        notices.push(t!("notice.end_missed").into_owned());
+    }
 
     let access_at_the_end = access.clone();
 
@@ -676,14 +686,14 @@ fn main() -> ExitCode {
     // now keeps the window, while the programs here are still ending.
     drop(only_run);
     // What the user changed last about the access of clients is written.
-    gate_work_at_the_end.done_within(ending::CHANGES_DEADLINE);
+    let written = gate_work_at_the_end.done_within(ending::CHANGES_DEADLINE);
 
     // No client is left connected and no socket is
     // left behind; then end the programs in the panes before leaving.
     // All of it has a deadline: a host that does not answer does not keep
     // the program here. What has not ended by then ends with the process;
     // sessions in tmux go on either way.
-    runtime.block_on(ending::in_time(ending::DEADLINE, async {
+    let ended = runtime.block_on(ending::in_time(ending::DEADLINE, async {
         if let Some(access) = &access_at_the_end {
             access.close().await;
         }
@@ -695,6 +705,10 @@ fn main() -> ExitCode {
     // Dropped, the runtime would wait for every thread that reads or
     // writes a file, without end.
     runtime.shutdown_timeout(ending::THREADS_DEADLINE);
+    // The next start says that something may be missing.
+    if let (false, Some(file)) = (written && ended, &end_missed) {
+        ending::note_missed(file);
+    }
     ExitCode::SUCCESS
 }
 

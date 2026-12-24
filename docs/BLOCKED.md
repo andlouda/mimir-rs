@@ -39,6 +39,11 @@ Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
 
 **R7, zweites Signal:** 400 Millisekunden, gezählt je Signal ab seinem ersten Eintreffen. **Geänderter Test:** `ending.rs`, `the_first_signal_quits_and_the_second_ends_at_once` heißt jetzt `…_and_the_same_one_again_ends_at_once` und nennt Art und Zeit jedes Signals; vorher zählten zwei beliebige Signale im selben Augenblick. Das ersetzt die Zeile "Das zweite Signal gilt ab dem ersten, gleich welcher Art" unter "Stabilität im Betrieb".
 
+**R6, Frist am Protokoll und verpasstes Ende** (der Teil von R6, der ohne die weggenommenen Rechte steht; die folgen in einem eigenen Schritt)
+
+- **Drei Sekunden** für einen Eintrag ins Protokoll. Ein anderes Mimir hält die Sperre nur für eine Zeile; auf einer langsamen Karte dauert das Schreiben selbst länger, und es zählt mit, wenn mehrere Threads anstehen.
+- **Ein verpasstes Ende wird gesagt, nicht geheilt:** Der Vermerk `end-missed` sagt beim nächsten Start einmal, dass etwas fehlen kann. Dass ein weggenommenes Recht dabei nicht zurückkommt, leistet erst der Schritt über die weggenommenen Rechte.
+
 ## Sechste Prüfung (Q1 bis Q15): Entscheidungen beim Bau (ab 23. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-6.md`. Je Befund ein Commit.

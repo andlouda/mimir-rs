@@ -78,7 +78,8 @@
 //! nothing of it is written.
 //!
 //! **An entry is on disk before `record` returns,** and an entry that cannot
-//! be written is an error. The caller then refuses the call, so nothing
+//! be written, or whose turn does not come within [`RECORD_PATIENCE`], is an
+//! error. The caller then refuses the call, so nothing
 //! happens that the log does not know of.
 //!
 //! A file that an entry would make larger than its limit is moved to
@@ -110,12 +111,23 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use mimir_proto::control::{NamedKey, RefusalCode, Tool, TEXT_SIZES};
 use mimir_proto::ssh::{KnownHostsCheck, WayHop};
 use mimir_proto::ProfileRestriction;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::patience::Deadline;
+
+/// How long an entry waits for the log at most, for the threads of this
+/// program and for other programs together. Another Mimir holds the lock for
+/// the write of one line; one that was stopped with it in its hands holds it
+/// for good, and nothing here stands still with it (finding R6 of the
+/// seventh review). An entry that gives up is not written, and its caller
+/// does what it does for a log that cannot be written.
+pub const RECORD_PATIENCE: Duration = Duration::from_secs(3);
 
 /// The roles a client can have, as they stand in `AuditEntry::role`.
 pub const ROLES: [&str; 4] = ["mcp", "built_in", "voice", "test"];
@@ -609,9 +621,7 @@ impl AuditLog {
     /// writes nothing, if a word is not one of the fixed words.
     pub fn record_check(&self, record: &CheckRecord) -> Result<(), AuditError> {
         let line = encode_check(record).ok_or(AuditError)?;
-        let mut state = self.state();
-        self.append(&mut state, line.as_bytes())
-            .map_err(|_| AuditError)
+        self.write_line(&line)
     }
 }
 
@@ -627,9 +637,7 @@ impl AuditLog {
         outcome: AuditOutcome,
     ) -> Result<(), AuditError> {
         let line = encode_host_key(time, profile, key, outcome).ok_or(AuditError)?;
-        let mut state = self.state();
-        self.append(&mut state, line.as_bytes())
-            .map_err(|_| AuditError)
+        self.write_line(&line)
     }
 }
 
@@ -639,9 +647,7 @@ impl AuditLog {
     /// have its form.
     pub fn record_way(&self, time: u64, profile: &str, way: &WayDetails) -> Result<(), AuditError> {
         let line = encode_way(time, profile, way).ok_or(AuditError)?;
-        let mut state = self.state();
-        self.append(&mut state, line.as_bytes())
-            .map_err(|_| AuditError)
+        self.write_line(&line)
     }
 }
 
@@ -689,9 +695,7 @@ impl AuditLog {
         count: u64,
     ) -> Result<(), AuditError> {
         let line = encode_refused_more(time, key, count).ok_or(AuditError)?;
-        let mut state = self.state();
-        self.append(&mut state, line.as_bytes())
-            .map_err(|_| AuditError)
+        self.write_line(&line)
     }
 }
 
@@ -963,11 +967,12 @@ impl AuditLog {
         let mut entries = Vec::new();
         let mut damaged: usize = 0;
         if wanted > 0 {
-            let state = self.state();
+            let deadline = Deadline::after(RECORD_PATIENCE);
+            let state = self.state(deadline)?;
             // No writer adds a line or moves a file while the files are
             // read, so no entry is seen twice and none is missed.
-            let _among_readers =
-                Held::among_readers(&state.handle).map_err(|source| self.at_directory(source))?;
+            let _among_readers = Held::among_readers(&state.handle, deadline)
+                .map_err(|source| self.at_directory(source))?;
             'files: for number in 0..=self.limits.old_files {
                 let Some(bytes) = read_end(&self.file(number), self.read_limit())? else {
                     continue;
@@ -993,13 +998,23 @@ impl AuditLog {
         Ok(Recent { entries, damaged })
     }
 
+    /// Adds a line and brings it to the disk, or gives up after
+    /// [`RECORD_PATIENCE`] if the log is somebody else's for that long.
+    fn write_line(&self, line: &str) -> Result<(), AuditError> {
+        let deadline = Deadline::after(RECORD_PATIENCE);
+        let mut state = self.state(deadline).map_err(|_| AuditError)?;
+        self.append(&mut state, line.as_bytes(), deadline)
+            .map_err(|_| AuditError)
+    }
+
     /// Takes the lock once and looks at the current file, so that a log that
     /// cannot be used is known when it is opened and not with the first call
     /// of a client. A file that is open to others is closed to them here.
     fn look(&self) -> Result<(), AuditOpenError> {
-        let state = self.state();
-        let _among_readers =
-            Held::among_readers(&state.handle).map_err(|source| self.at_directory(source))?;
+        let deadline = Deadline::after(RECORD_PATIENCE);
+        let state = self.state(deadline)?;
+        let _among_readers = Held::among_readers(&state.handle, deadline)
+            .map_err(|source| self.at_directory(source))?;
         open_existing(&self.file(0), false)?;
         Ok(())
     }
@@ -1007,8 +1022,10 @@ impl AuditLog {
     /// What the mutex guards. A thread that panicked with it in its hands
     /// leaves nothing behind that is trusted: whether the open file is still
     /// the log is looked up before every entry.
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self, deadline: Deadline) -> Result<MutexGuard<'_, State>, AuditOpenError> {
+        deadline
+            .mutex(&self.state)
+            .map_err(|source| self.at_directory(source))
     }
 
     /// The path of a file of the log: number 0 is the current one, the
@@ -1036,14 +1053,20 @@ impl AuditLog {
     }
 
     /// Adds a line to the log and brings it to the disk.
-    fn append(&self, state: &mut State, line: &[u8]) -> Result<(), AuditOpenError> {
+    fn append(
+        &self,
+        state: &mut State,
+        line: &[u8],
+        deadline: Deadline,
+    ) -> Result<(), AuditOpenError> {
         let path = self.file(0);
         let failed = |source| AuditOpenError::Io {
             path: path.clone(),
             source,
         };
         let file = {
-            let _alone = Held::alone(&state.handle).map_err(|source| self.at_directory(source))?;
+            let _alone =
+                Held::alone(&state.handle, deadline).map_err(|source| self.at_directory(source))?;
             // The file that is open is used only while it has the name of
             // the log. Another window may have moved it away since.
             let kept = match state.current.take() {
@@ -1124,9 +1147,7 @@ impl AuditSink for AuditLog {
     /// characters.
     fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
         let line = encode(entry).ok_or(AuditError)?;
-        let mut state = self.state();
-        self.append(&mut state, line.as_bytes())
-            .map_err(|_| AuditError)
+        self.write_line(&line)
     }
 }
 
@@ -1137,15 +1158,15 @@ struct Held<'a> {
 
 impl<'a> Held<'a> {
     /// For a writer: nobody else writes, rotates or reads meanwhile. Waits
-    /// until the others are done.
-    fn alone(directory: &'a File) -> io::Result<Self> {
-        uninterrupted(|| directory.lock())?;
+    /// until the others are done, at most until `deadline`.
+    fn alone(directory: &'a File, deadline: Deadline) -> io::Result<Self> {
+        deadline.alone(directory)?;
         Ok(Self { directory })
     }
 
     /// For a reader: other readers may read, no writer writes or rotates.
-    fn among_readers(directory: &'a File) -> io::Result<Self> {
-        uninterrupted(|| directory.lock_shared())?;
+    fn among_readers(directory: &'a File, deadline: Deadline) -> io::Result<Self> {
+        deadline.shared(directory)?;
         Ok(Self { directory })
     }
 }
@@ -1153,16 +1174,6 @@ impl<'a> Held<'a> {
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         let _ = self.directory.unlock();
-    }
-}
-
-/// Calls again what a signal interrupted while it waited.
-fn uninterrupted(mut call: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    loop {
-        match call() {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            result => return result,
-        }
     }
 }
 
