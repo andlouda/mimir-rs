@@ -135,8 +135,8 @@ fn whole_rows_within(output: &str, most: usize) -> &str {
     while !output.is_char_boundary(cut) {
         cut -= 1;
     }
-    match output[..cut].rfind('\n') {
-        Some(line_break) => &output[..line_break],
+    match mimir_proto::cut::part(output, ..cut).rfind('\n') {
+        Some(line_break) => mimir_proto::cut::part(output, ..line_break),
         None => "",
     }
 }

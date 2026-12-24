@@ -1295,7 +1295,9 @@ impl Terminal {
 
             let wraps = row[Column(last_column)].flags.contains(Flags::WRAPLINE);
             if !is_last && !wraps {
-                let kept = text[line_start..].trim_end_matches(' ').len();
+                let kept = mimir_proto::cut::part(&text, line_start..)
+                    .trim_end_matches(' ')
+                    .len();
                 text.truncate(line_start + kept);
                 text.push('\n');
             }

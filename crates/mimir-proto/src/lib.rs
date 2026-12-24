@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod control;
 pub mod copies;
+pub mod cut;
 pub mod hidden;
 pub mod open_place;
 pub mod ssh;

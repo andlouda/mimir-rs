@@ -1671,7 +1671,8 @@ async fn run(
     }
 }
 
-/// Something panicked; the panic itself has said what, on standard error.
+/// Something panicked. In the program the panic has said where, and never
+/// what (`crate::panic_words`).
 struct Panicked;
 
 /// Runs `work` to its end, or until it panics.

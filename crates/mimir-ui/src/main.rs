@@ -82,6 +82,10 @@ const VULKAN_DRIVERS: &str = "VK_ICD_FILENAMES";
 const EXIT_USAGE: u8 = 2;
 
 fn main() -> ExitCode {
+    // First of all, in every mode of the program: a panic prints where it
+    // happened and a fixed sentence, never its message, which may quote
+    // what a pane showed (`mimir_core::panic_words`).
+    mimir_core::panic_words::install();
     // Before anything else, in every mode of the program (`docs/SPEC.md`,
     // "Mimirs eigener Speicher"): no other process of the user reads this
     // one's memory, and it leaves no core file.

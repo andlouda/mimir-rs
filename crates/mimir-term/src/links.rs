@@ -53,6 +53,8 @@
 
 use std::ops::Range;
 
+use mimir_proto::cut::part;
+
 use crate::palette::{default_color, Rgb, BACKGROUND};
 use crate::search::RowChar;
 use crate::selection::GridPoint;
@@ -134,9 +136,9 @@ fn ends_address(character: char) -> bool {
 pub fn web_addresses(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     let mut from = 0;
-    while let Some(offset) = text[from..].find("http") {
+    while let Some(offset) = part(text, from..).find("http") {
         let start = from + offset;
-        let rest = &text[start..];
+        let rest = part(text, start..);
         let scheme = if rest.starts_with("https://") {
             "https://".len()
         } else if rest.starts_with("http://") {
@@ -146,12 +148,12 @@ pub fn web_addresses(text: &str) -> Vec<Range<usize>> {
             continue;
         };
         // Not in the middle of a word, as in "xhttp://".
-        let in_a_word = text[..start]
+        let in_a_word = part(text, ..start)
             .chars()
             .next_back()
             .is_some_and(char::is_alphanumeric);
         let length = rest.find(ends_address).unwrap_or(rest.len());
-        let address = without_trailing_punctuation(&rest[..length]);
+        let address = without_trailing_punctuation(part(rest, ..length));
         if !in_a_word && address.len() > scheme {
             found.push(start..start + address.len());
         }
@@ -182,7 +184,7 @@ fn without_trailing_punctuation(mut address: &str) -> &str {
                 return address;
             }
         }
-        address = &address[..address.len() - last.len_utf8()];
+        address = part(address, ..address.len() - last.len_utf8());
     }
 }
 
@@ -513,14 +515,14 @@ impl Reading {
         let mut links = Vec::new();
         let mut start = 0;
         while start < text.len() {
-            let rest = &text[start..];
+            let rest = part(text, start..);
             let length = rest.find(ends_address).unwrap_or(rest.len());
             if length == 0 {
                 // A character that no address runs across.
                 start += rest.chars().next().map_or(1, char::len_utf8);
                 continue;
             }
-            let (run, end) = (&rest[..length], start + length);
+            let (run, end) = (part(rest, ..length), start + length);
             // A run at an edge where the line goes on is only a part of
             // one, and longer than an address may be.
             let cut = (cut_above && start == 0) || (cut_below && end == text.len());
