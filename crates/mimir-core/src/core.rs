@@ -4038,6 +4038,13 @@ impl State {
                 });
             }
             Request::SealRecord { pane, isolated } => {
+                // As the record, so the scrollback: nothing up to the
+                // moment the isolation is lifted is a client's to read.
+                if !isolated {
+                    if let Some(handle) = self.panes.get(&pane) {
+                        handle.close_to_clients();
+                    }
+                }
                 let Some(store) = store else {
                     let _ = reply.send(Response::Done);
                     return;

@@ -147,10 +147,11 @@ pub fn notice_for(
 /// The notice for a question of an AI client that the user has to answer
 /// in Mimir's window, while the window is not the one the user works in.
 /// `tool` is the fixed name of the tool ([`mimir_proto::control::Tool::name`]),
-/// `number` the number of its pane as the sidebar shows it, for a tool
-/// that names a pane. Nothing else reaches it: not the name the client
+/// `number` the number of its pane as the question in the window names it,
+/// for a tool that names a pane; not its place in the sidebar, which is
+/// another number and counts the isolated panes. Nothing else reaches it: not the name the client
 /// gave itself, not the text, command, address or name it wants to send.
-pub fn question_notice(tool: &str, number: Option<usize>) -> DesktopNotice {
+pub fn question_notice(tool: &str, number: Option<u64>) -> DesktopNotice {
     let body = match number {
         Some(number) => t!("desktop_notice.question_body", tool = tool, pane = number).into_owned(),
         None => tool.to_owned(),

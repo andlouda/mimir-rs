@@ -250,3 +250,34 @@ fn the_debug_form_of_a_piece_holds_no_text_of_the_pane() {
     assert!(!printed.contains("shown-in-the-pane"), "{printed}");
     assert!(printed.contains("complete"), "{printed}");
 }
+
+/// Finding C4 of the council: once the isolation of a pane was lifted, a
+/// client read what the pane had shown while it was isolated.
+#[test]
+fn a_read_gives_nothing_of_the_time_before_the_isolation_was_lifted() {
+    use mimir_core::reading::read;
+    use mimir_proto::ReadScope;
+    let mut terminal = mimir_term::Terminal::new(40, 5, 100);
+    terminal.feed(b"secret 1\r\nsecret 2\r\n$ ");
+    let before = read(&terminal, ReadScope::All, None, None);
+    assert!(before.text.contains("secret 1") && before.complete);
+    terminal.close_to_clients();
+    for scope in [ReadScope::All, ReadScope::Screen] {
+        let piece = read(&terminal, scope, None, None);
+        assert_eq!((piece.text.as_str(), piece.complete), ("", false));
+        // Nor with a marker of an answer from before.
+        let piece = read(&terminal, scope, None, Some(0));
+        assert_eq!((piece.text.as_str(), piece.complete), ("", false));
+    }
+    let marker = read(&terminal, ReadScope::All, None, None).marker;
+    terminal.feed(b"\r\nnew\r\n");
+    for since in [None, marker] {
+        let piece = read(&terminal, ReadScope::All, None, since);
+        assert_eq!(piece.text, "new");
+    }
+    // The program shows another screen from the time of the isolation.
+    terminal.feed(b"\x1b[?1049hsecret file");
+    terminal.close_to_clients();
+    let piece = read(&terminal, ReadScope::Screen, None, None);
+    assert_eq!((piece.text.as_str(), piece.complete), ("", false));
+}

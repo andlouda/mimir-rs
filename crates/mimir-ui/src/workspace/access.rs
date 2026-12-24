@@ -559,14 +559,11 @@ impl Workspace {
             });
         if reachable {
             if !window.is_window_active() {
-                let number = question.tool.pane().and_then(|pane| {
-                    self.panes_in_order()
-                        .iter()
-                        .position(|known| *known == PaneId(pane))
-                        .map(|at| at + 1)
-                });
+                // The number the question itself names, and the log after
+                // it: one pane has one number in all that is said of a
+                // call.
                 self.notifier
-                    .show(&question_notice(question.tool.name(), number));
+                    .show(&question_notice(question.tool.name(), question.tool.pane()));
                 window.request_attention();
             }
             self.questions.push_back(Question {
@@ -1405,6 +1402,21 @@ impl Workspace {
         )
     }
 
+    /// Beside which pane one opens that a client asked for without saying
+    /// where, if the pane with the keyboard is isolated: the last one of
+    /// the split a client may know. A client neither takes room from an
+    /// isolated pane nor finds out by the panes around the new one where it
+    /// stands. `None` where the pane with the keyboard is not isolated, or
+    /// there is no other.
+    pub(super) fn beside_for_client(&self) -> Option<PaneId> {
+        self.active
+            .filter(|active| self.isolated.contains(active))?;
+        self.tree
+            .panes()
+            .into_iter()
+            .rfind(|pane| !self.isolated.contains(pane))
+    }
+
     /// The panes in the order of the sidebar, each with what a client may
     /// know of it. Title and host come from programs and profiles, the name
     /// from the user: data. The agent and its state follow the one rule of
@@ -1641,7 +1653,11 @@ impl Workspace {
                     Some(Side::Below) => Edge::Bottom,
                     Some(Side::Right) | None => Edge::Right,
                 };
-                let placement = beside.map(PaneId).or(self.active).map(|pane| (pane, edge));
+                let placement = beside
+                    .map(PaneId)
+                    .or_else(|| self.beside_for_client())
+                    .or(self.active)
+                    .map(|pane| (pane, edge));
                 let reply = self.naming_new_pane(name, reply, window, cx);
                 self.open_pane_for(placement, Some(reply), window, cx);
             }
@@ -2127,10 +2143,12 @@ impl Workspace {
                 // pane, which follows the marks of the shell. It has no
                 // lasting row numbers, so no marker; private keys are
                 // hidden on all of it before the last lines are taken.
-                let output = self
-                    .panes
-                    .get(&PaneId(pane))
-                    .and_then(|held| held.view.read(cx).terminal().last_command_output());
+                let output = self.panes.get(&PaneId(pane)).and_then(|held| {
+                    held.view
+                        .read(cx)
+                        .terminal()
+                        .last_command_output_for_clients()
+                });
                 let _ = reply.send(match output {
                     Some(output) => {
                         let (text, whole) = reading::last_lines(&output.text, lines);

@@ -60,6 +60,8 @@ pub(crate) enum Command {
         since: Option<u64>,
         reply: oneshot::Sender<Response>,
     },
+    /// Wakes the pane to do what [`PaneHandle::close_to_clients`] wants.
+    CloseToClients { reply: oneshot::Sender<Response> },
 }
 
 impl Command {
@@ -67,7 +69,8 @@ impl Command {
         let (Self::Input { reply, .. }
         | Self::Paste { reply, .. }
         | Self::Resize { reply, .. }
-        | Self::Read { reply, .. }) = self;
+        | Self::Read { reply, .. }
+        | Self::CloseToClients { reply }) = self;
         let _ = reply.send(response);
     }
 }
@@ -366,9 +369,21 @@ pub(crate) struct PaneHandle {
     /// machine, once it is in its session for one on a host, and no more
     /// once the program has ended or the way to it is lost.
     in_session: Arc<AtomicBool>,
+    /// What the terminal of the pane holds is to be kept from clients; the
+    /// pane does it before it answers the next read at the latest.
+    to_close: Arc<AtomicBool>,
 }
 
 impl PaneHandle {
+    /// Keeps everything the pane shows and has in its scrollback now from
+    /// clients: its isolation was lifted. Holds also where the pane has no
+    /// room for another command: then the next read closes it first.
+    pub(crate) fn close_to_clients(&self) {
+        self.to_close.store(true, Ordering::SeqCst);
+        let (reply, _) = oneshot::channel();
+        self.send(Command::CloseToClients { reply });
+    }
+
     /// Hands a command to the pane without waiting.
     pub(crate) fn send(&self, command: Command) {
         let is_input = matches!(command, Command::Input { .. } | Command::Paste { .. });
@@ -430,6 +445,7 @@ pub(crate) fn start(
         columns: terminal.columns() as u16,
         rows: terminal.screen_lines() as u16,
     });
+    let to_close = Arc::new(AtomicBool::new(false));
     let pane = Pane {
         id,
         terminal,
@@ -437,6 +453,7 @@ pub(crate) fn start(
         outbox,
         exit_reported: false,
         in_session: Arc::clone(&in_session),
+        to_close: Arc::clone(&to_close),
         clipboard_write,
         input: InputLatch::default(),
     };
@@ -446,6 +463,7 @@ pub(crate) fn start(
         input: Mutex::new(InputLatch::default()),
         close,
         in_session,
+        to_close,
     }
 }
 
@@ -459,6 +477,8 @@ struct Pane {
     exit_reported: bool,
     /// Shared with the handle: see `PaneHandle::in_session`.
     in_session: Arc<AtomicBool>,
+    /// Shared with the handle: see `PaneHandle::to_close`.
+    to_close: Arc<AtomicBool>,
     /// Whether the program may put text into the clipboard.
     clipboard_write: bool,
     /// Input the program had no room for ([`InputLatch`]).
@@ -677,7 +697,13 @@ impl Pane {
     }
 
     fn handle(&mut self, command: Command) {
+        if self.to_close.swap(false, Ordering::SeqCst) {
+            self.terminal.close_to_clients();
+        }
         match command {
+            Command::CloseToClients { reply } => {
+                let _ = reply.send(Response::Done);
+            }
             Command::Input { bytes, reply } => {
                 let _ = reply.send(self.write(bytes));
             }
@@ -979,6 +1005,7 @@ mod tests {
             outbox: VecDeque::new(),
             exit_reported: false,
             clipboard_write: false,
+            to_close: Arc::new(AtomicBool::new(false)),
             input: InputLatch::default(),
         }
     }
