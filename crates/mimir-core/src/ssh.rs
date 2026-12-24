@@ -68,7 +68,6 @@ mod host_settings;
 mod own_connection;
 mod way_settings;
 
-pub(crate) use chain::LoginHops;
 use chain::{Chain, HopLogin};
 use own_connection::{OwnConnection, NO_CONNECTION};
 pub(crate) use way_settings::{

@@ -199,8 +199,9 @@ impl OwnConnection {
 /// (`SshHost::connection_name`) and the number of the connection. For the
 /// whole process, because a profile that is changed and changed back finds
 /// its connection again with another host value.
-static OWN: LazyLock<Mutex<HashMap<(String, usize), Arc<OwnConnection>>>> =
-    LazyLock::new(Mutex::default);
+static OWN: LazyLock<Mutex<Connections>> = LazyLock::new(Mutex::default);
+
+type Connections = HashMap<(String, usize), Arc<OwnConnection>>;
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
