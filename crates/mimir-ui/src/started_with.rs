@@ -166,12 +166,26 @@ impl StartEnvironment {
     }
 
     /// The value of a variable at the start; the first one of that name,
-    /// as the C library reads it.
+    /// as the C library reads it. Not for a decision about what was
+    /// loaded: see [`Self::values`].
     pub fn value(&self, name: &str) -> Option<&str> {
+        self.values(name).first().copied()
+    }
+
+    /// Every value a name had at the start, in the order they stood. An
+    /// environment may hold a name twice, and its readers do not agree on
+    /// which one counts: `getenv` takes the first, the dynamic linker
+    /// walks the whole block and the last one wins. A wrapper that starts
+    /// Mimir with `LD_PRELOAD=` followed by `LD_PRELOAD=/home/u/x.so` gets
+    /// its library loaded while the first value says "empty" (finding
+    /// NT-M2 of the review of this branch). Whoever decides or shows
+    /// something looks at all of them.
+    pub fn values(&self, name: &str) -> Vec<&str> {
         self.variables
             .iter()
-            .find(|(known, _)| known == name)
+            .filter(|(known, _)| known == name)
             .map(|(_, value)| value.as_str())
+            .collect()
     }
 
     /// Why the vault stays shut in this run, if it does: the process was
@@ -183,7 +197,8 @@ impl StartEnvironment {
         }
         let loaders: Vec<&'static str> = CODE_LOADERS
             .into_iter()
-            .filter(|name| self.value(name).is_some_and(|value| !value.is_empty()))
+            // Any entry of the name that is not empty, wherever it stands.
+            .filter(|name| self.values(name).iter().any(|value| !value.is_empty()))
             .collect();
         (!loaders.is_empty()).then_some(VaultShut::CodeLoaded(loaders))
     }
@@ -318,9 +333,10 @@ pub struct StartedWith {
     pub owner: Option<Owner>,
     /// The arguments after the name of the program.
     pub arguments: Vec<String>,
-    /// Each variable of [`SHOWN`] with its value at the start, or `None`
-    /// where it was not set.
-    pub environment: Vec<(&'static str, Option<String>)>,
+    /// Each variable of [`SHOWN`] with every value it had at the start, in
+    /// the order they stood: none where it was not set, more than one
+    /// where the environment held the name more than once.
+    pub environment: Vec<(&'static str, Vec<String>)>,
     /// Whether those values are the kernel's copy of the environment.
     pub environment_known: bool,
     /// The features this program was built with; none in a release
@@ -362,7 +378,10 @@ impl StartedWith {
             arguments,
             environment: SHOWN
                 .into_iter()
-                .map(|name| (name, at_start.value(name).map(str::to_owned)))
+                .map(|name| {
+                    let values = at_start.values(name);
+                    (name, values.into_iter().map(str::to_owned).collect())
+                })
                 .collect(),
             environment_known: at_start.is_known(),
             features: features(),
@@ -520,29 +539,53 @@ pub fn rows(started: &StartedWith) -> Vec<Row> {
         ));
         return rows;
     }
-    for (name, value) in &started.environment {
+    for (name, values) in &started.environment {
         let loads_code = NOT_INHERITED.contains(name) || VULKAN_LAYER_REQUESTS.contains(name);
-        rows.push(match value {
-            Some(value) if value.is_empty() => row(
+        let shown = |value: &str| {
+            if value.is_empty() {
+                text("settings.started_empty")
+            } else {
+                shown_value(value)
+            }
+        };
+        match values.as_slice() {
+            [] => rows.push(row(
                 (*name).to_owned(),
-                text("settings.started_empty"),
+                text("settings.started_not_set"),
                 Standing::Absent,
-            ),
-            Some(value) => row(
+            )),
+            [value] if value.is_empty() => rows.push(row(
                 (*name).to_owned(),
-                shown_value(value),
+                shown(value),
+                Standing::Absent,
+            )),
+            [value] => rows.push(row(
+                (*name).to_owned(),
+                shown(value),
                 if loads_code {
                     Standing::Warning
                 } else {
                     Standing::Plain
                 },
-            ),
-            None => row(
-                (*name).to_owned(),
-                text("settings.started_not_set"),
-                Standing::Absent,
-            ),
-        });
+            )),
+            // The name stood more than once: every entry is shown, and
+            // each stands out. Which of them a reader takes differs.
+            several => {
+                for (place, value) in several.iter().enumerate() {
+                    rows.push(row(
+                        (*name).to_owned(),
+                        t!(
+                            "settings.started_doubled",
+                            place = place + 1,
+                            of = several.len(),
+                            value = shown(value)
+                        )
+                        .into_owned(),
+                        Standing::Warning,
+                    ));
+                }
+            }
+        }
     }
     rows
 }

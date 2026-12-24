@@ -375,6 +375,7 @@ settings.started_environment_unknown: "ließ sich nicht lesen (/proc/self/enviro
 settings.started_empty: "leer"
 settings.started_not_set: "nicht gesetzt"
 settings.started_cut: "%{value} … (hier gekürzt)"
+settings.started_doubled: "%{of}-mal gesetzt, Eintrag %{place}: %{value} (Programme sind sich nicht einig, welcher Eintrag zählt; der dynamische Linker nimmt den letzten)"
 settings.started_note_title: "Was Mimir damit macht"
 settings.started_note: "Mimir schützt seinen Speicher gegen Lesen von außen (ptrace, /proc, Core-Dumps). Code, den dein eigenes Konto beim Start vom System in Mimir laden lässt, kann es nicht fernhalten. Deshalb: Ist LD_PRELOAD, LD_AUDIT oder LD_LIBRARY_PATH gesetzt, bleibt der Tresor zu. Programme, die Mimir startet, erben LD_PRELOAD, LD_AUDIT und LD_LIBRARY_PATH nicht. Mimirs Fenster lädt keine impliziten Vulkan-Layer und keine, die die Umgebung verlangt; die Programme in den Panes behalten deine Vulkan-Einstellungen. Nicht abgedeckt: Vulkan-Treiber und andere Bibliotheken, die in Dateien unter deinem Home-Verzeichnis beschrieben sind, und eine Programmdatei, die dein Konto ersetzen darf. Für eine gehärtete Einrichtung das Programm so installieren, dass es root gehört."
 settings.column_setting: "Einstellung"

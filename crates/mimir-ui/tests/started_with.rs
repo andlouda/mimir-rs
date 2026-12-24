@@ -80,6 +80,42 @@ fn a_start_with_a_place_to_look_for_libraries_first_shuts_the_vault_too() {
     assert_eq!(CODE_LOADERS, NOT_INHERITED);
 }
 
+/// Finding NT-M2 of the review: the dynamic linker takes the last entry of
+/// a name, `getenv` the first. A start with `LD_PRELOAD=` followed by
+/// `LD_PRELOAD=/home/u/x.so` loaded the library, opened the vault and
+/// showed "empty".
+///
+/// Fails if `vault_shut` asks `value` (the first entry) again, or if
+/// `rows` shows one entry of a doubled name only.
+#[test]
+fn a_name_that_stands_twice_is_judged_and_shown_by_every_entry() {
+    rust_i18n::set_locale("en");
+    for entries in [
+        [("LD_PRELOAD", ""), ("LD_PRELOAD", "/home/u/x.so")],
+        [("LD_PRELOAD", "/home/u/x.so"), ("LD_PRELOAD", "")],
+    ] {
+        let at_start = StartEnvironment::from_block(&block(&entries));
+        assert_eq!(
+            at_start.vault_shut(),
+            Some(VaultShut::CodeLoaded(vec!["LD_PRELOAD"])),
+            "{entries:?}"
+        );
+        assert_eq!(at_start.values("LD_PRELOAD").len(), 2);
+        let gathered = StartedWith::gather(&at_start, None, Vec::new());
+        let rows = rows(&gathered);
+        let shown: Vec<&Row> = rows.iter().filter(|row| row.name == "LD_PRELOAD").collect();
+        assert_eq!(shown.len(), 2, "{entries:?}");
+        assert!(shown.iter().all(|row| row.standing == Standing::Warning));
+        assert!(
+            shown.iter().any(|row| row.value.contains("/home/u/x.so")),
+            "{shown:?}"
+        );
+    }
+    // Twice empty loads nothing, and is shown as doubled all the same.
+    let empty = started(&[("LD_AUDIT", ""), ("LD_AUDIT", "")]);
+    assert_eq!(empty.vault_shut(), None);
+}
+
 /// A failure locks: what cannot be read is not taken for "nothing loaded".
 ///
 /// Fails if `StartEnvironment::default` or `read_from` call an unread
