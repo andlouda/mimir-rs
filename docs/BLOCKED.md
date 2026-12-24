@@ -2782,3 +2782,40 @@ Offen, je eine Zeile:
 - KR-L10: Auch ohne ein Profil mit Schlüsselbund fragt Mimir mit der Profilliste den Sitzungsbus (nicht den Schlüsselbund), wem der Name gehört; der Satz in den Einstellungen könnte das genauer sagen.
 - Ein nicht benutzter Schlüsselbund wird beim Löschen eines Profils, dessen Siegel nicht zählt, übersprungen wie einer, der nicht antwortet (Punkt 2 der "Weiteren Entscheidungen beim Bau").
 - Den Lauf von Hand (`e2e/keyring-gnome-manual.sh`) hat noch niemand gemacht; ob `gnome-keyring-daemon` in der Sandbox ohne weitere Dateien aus `/etc` startet, zeigt er.
+
+## Ehrliche Tests: nach der Prüfung der Testqualität (25. Dezember 2026, TQ-1 bis TQ-15, P1, P3, S3, S9; geschrieben auf `w-tests-honest`, weder übersetzt noch getestet)
+
+Befunde aus `target/m2/audit/test-quality.md`, `portability.md` (P1, P3) und `supply-release.md` (S3, S9). Ohne `cargo`: **nichts davon ist übersetzt oder gelaufen**; formatiert mit `rustfmt` je Datei. Die Regeln stehen in `docs/SPEC.md`, "Automatisches Testen" (Absatz vom 25. Dezember 2026).
+
+Entscheidungen beim Bau:
+
+1. **Ein eigenes Crate für die Tests, `crates/mimir-testkit`** (nur Entwicklungsabhängigkeit, in keinem Programm): der eine Skip, die eine Programmliste, der Leser der Quellen, Port und `sshd`. Kein neues fremdes Crate; `Cargo.lock` ist von Hand um den Eintrag ergänzt (ein `cargo metadata --locked` zeigt, ob er stimmt).
+2. **Wie viel geprüft wurde, liest `ci/check.sh` nur noch aus der Skip-Datei**, nicht mehr aus einer eigenen Probe. Folge auf dem Entwicklungsrechner: Dort fehlen `zsh`, `fish`, `csh`, `tcsh`, `ksh`, `mksh`; der Test der Quotierung für Login-Shells (R34) meldet sie jetzt als Skips, **jeder Prüflauf ist damit `partial`, und `ci/install-local.sh` nimmt keinen Commit, bis sie installiert sind** (`sudo apt install zsh fish csh tcsh ksh mksh`, Sache des Eigentümers). Entschieden nach "Sicherheit zuerst": Die Regel ist sicherheitsrelevant und war mit keiner dieser Shells je gelaufen. Wer das nicht will, nimmt `ksh` und `mksh` aus `ci/test-programs.txt` und der Liste im Test; fish, zsh, csh und tcsh nennt der Befund TQ-7 ausdrücklich.
+3. **Eine leere Liste von Prüfern (`checkers()`, `readers()`) ist ein Skip, kein Fehler:** Jeder fehlende Interpreter wird einzeln gemeldet; mit `MIMIR_REQUIRE_ALL=1` scheitert der Test. Ohne die Variable bleibt ein Rechner ohne python3 und perl benutzbar, aber sein Lauf ist `partial`.
+4. **Auch die Teile, die die Shell-Tests des Installers auslassen (`SKIP …` in `ci/install-local.test.sh`, etwa wenn `strace` nicht verfolgen darf), zählen als Skips.** In einem Container, der `ptrace` verbietet, ist der Lauf mit `MIMIR_REQUIRE_ALL=1` deshalb rot; das ist gewollt und steht dann in der Ausgabe.
+5. **Kein Parser-Crate für den Leser der Quellen:** `syn` steht nur über Makros in `Cargo.lock`; als direkte Abhängigkeit wäre es neu. Der Leser geht über den Text und kennt Kommentare, Literale und Klammern; was er nicht versteht (`cfg_attr`, ein `#[path]` vor `#[cfg(test)]`), liest er als Produktionscode oder bricht laut ab. Mit einem Python-Abbild am heutigen Baum geprüft: 217 Dateien, 17 Testdateien ausgelassen, kein `#[test]` im Rest.
+6. **Der Wegwerf-`sshd` bleibt ein lauschender `sshd -D`,** kein `sshd -i` hinter einem eigenen Socket: Das hätte das Verhalten von über 150 Tests geändert, ohne dass ich es laufen lassen konnte. Der Port ist stattdessen eine Dateisperre (`/tmp/mimir-test-ports-<uid>/<port>.lock`, Bereich 28000 bis 31999), und "gestartet" heißt: `ssh-keyscan` liest von diesem Port den Host-Schlüssel dieses Servers, und sein Prozess lebt noch.
+7. **CI: Aktionen und Image stehen weiter per Tag im Workflow,** mit `TODO(owner)`: Die Hashes ließen sich ohne Netz nicht aus lokalen Dateien belegen. Der Workflow ist weiterhin nie gelaufen.
+8. **`ci/e2e.sh` ist nicht Teil von `ci/check.sh`** und kein Vermerk wird verlangt: zu schwer für den Pi neben der Arbeit. Der Vermerk `target/e2e-ok` wird geschrieben; ob `ci/install-local.sh` ihn verlangen soll, entscheidet der Eigentümer.
+9. **Der Build-Vermerk nennt Compiler und Prüfsumme von `Cargo.lock`** als zusätzliche Zeilen; `ci/install-local.sh` liest sie nicht und verlangt sie nicht.
+
+Geänderte bestehende Tests, mit Grund:
+
+- `every_login_shell_hands_a_word_on_as_it_is` (`src/ssh.rs`): Die Shells kommen aus der Programmliste und werden mit ihrem gefundenen Pfad gestartet; eine fehlende ist ein gezählter Skip statt stillem Übergehen. Neu dabei `busybox sh`. Worte und Erwartung unverändert.
+- `checkers()` / `readers()` (`tests/guard_hook.rs`, `tests/record_setup.rs`) und `has_sender()` / `has_checker()` (`tests/hooks_ssh.rs`, `hooks_ssh_status.rs`): Die Probe ist die der Liste (python3 mit `_signal, json, re, socket`, perl mit `IO::Socket::UNIX` und `JSON::PP`). Auf einem Rechner mit nur `perl-base` und ohne python3 liefen die Sender-Tests bisher und sind jetzt ein Skip.
+- `tests/guard_hook.rs`: Drei Stellen, die bisher wortlos zurückkehrten oder einen Teil ausließen (bash fehlt, `timeout` fehlt), melden einen Skip. `tests/instances.rs` ebenso für tmux.
+- `e2e/acceptance.py`, Tests 4 und 5: statt 1 s und 1,5 s Warten ein hinterhergetipptes Zeichen, auf das gewartet wird (Reihenfolge statt Zeit); Test 5 schickt dadurch am Ende zusätzlich die Zeile `:` ab, die nichts tut.
+- Ports, die ein Test als "frei" oder "geschlossen" braucht (`a_port_where_nothing_listens…`, der Nutzer-Forward in `hooks_ssh.rs`), werden als Lease gehalten statt gebunden und losgelassen; `free_port()` für die Weiterleitungen bleibt (eigener Bereich 20000 bis 27999).
+- TQ-5: Alle Tests, die Quelltext lesen, benutzen `mimir_testkit::sources` (ganze Crates, beliebige Tiefe, ohne `#[cfg(test)]`-Teile, mit Untergrenze). Ausnahmen sind nach Modul oder nach Inhalt benannt, nie nach bloßem Dateinamen. Die Prozessliste des SSH-Moduls nennt jetzt auch die Shell, die die Socket-Datei offen hält (`ssh/own_connection.rs`); sie war immer da, wurde aber nie gelesen. Die Prüfungen in `profiles.rs`, `store.rs`, `secrets_stay_in.rs` und `vault_holders.rs` lesen nur noch Produktionscode, nicht mehr Testmodule und Kommentare; für den heutigen Stand ändert sich kein Ergebnis. `spawn.rs` verbietet Prozessstarts jetzt auch in mimir-hook, -agents, -judge, -term und -proto.
+- `src/spawn.rs` (TQ-4): Ohne Zähler der wartenden Threads in `spawn::turn()` (Produktionscode, nicht gebaut) ist kein Beweis über die Reihenfolge möglich; gebaut ist: warten, bis der andere Thread schläft, dann drei eigene Programmstarts als Maß.
+
+Offen, je eine Zeile:
+
+- TQ-3 und TQ-10 (Durchläufe "kein Werkzeug erreicht …" nach Verhalten) und TQ-4 in `tests/ssh.rs`, `core.rs`, `vault_screen_lock.rs`, `askpass_other_source.rs`, `client_left.rs`, `record_hooks.rs`, `hooks_ssh.rs`, `typed_input_pty.rs`: beim Abschluss dieses Zweigs noch in Arbeit, nicht in diesem Stand enthalten.
+- TQ-8: Test 3 und "der Agent hängt das Bild an" (Test 4) bleiben SKIP; sie brauchen eine Erweiterung der Testschnittstelle (Kopierknopf im Agent-Panel finden) und einen nachgestellten Agenten.
+- TQ-11: Zeitobergrenzen, die ein belasteter Pi reißt, sind nicht angefasst (nur die 10 Minuten des Test-`sshd` sind jetzt 30).
+- TQ-12: `keyring_real.rs` und die Darstellung gegen das echte Claude Code bleiben Handläufe; `required-features` in `Cargo.toml` statt der Liste in `ci/check.sh` ist nicht gebaut (die Liste wird jetzt gegen die Dateien geprüft).
+- TQ-14: Tests, die nur eine Konstante festhalten, sind unverändert; sie zählen nicht als Abdeckung.
+- TQ-15: Login-Shell des Entwicklers im Test-`sshd`, `set_var("SHELL")` in `askpass_chain_shell.rs`, `/tmp` in `tmux_control.rs`, Knöpfe ohne Zählung in `workspace_panes.rs`: nicht angefasst.
+- Makros in `concat!`-Skripten (`git_on_host!`, `only_mine_on_host!`) sieht die Skript-Regel nicht; `terminal_keys.rs` sieht keinen Text, den eine Leiste aus einer Hilfsfunktion bezieht.
+- P1: Ein Lauf von `ci/check.sh` auf x86-64 steht weiter aus; sein Protokoll gehört nach `docs/PROBE-RESULTS.md`.
