@@ -18,7 +18,7 @@ my $Z = 0;
 sub out_ { return if $Z++; alarm(0); syswrite(STDOUT, $_[0] . qq{\n}); exit 0; }
 sub say_ {
     my ($d, $r) = @_;
-    out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{($d eq q{ask} or $r eq q{ssh_files}) ? $d : $r eq q{bar} ? $r : $r eq q{hook_files} ? q{hook} : q{may}}, $r)}}));
+    out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{$d eq q{ask} ? $d : ($RM{$r} // q{may})}, $r)}}));
 }
 sub fail_ {
     my ($r) = @_;
@@ -877,10 +877,19 @@ sub wr_ {
     for my $x (@a) { return 1 if $x =~ /\A-[A-Za-z0-9]*c/; }
     return 0;
 }
+sub fp_ {
+    my ($w) = @_;
+    my $t = 0;
+    for my $i (0 .. $#$w) {
+        my $x = $w->[$i];
+        if ($KW{$x} or $x =~ $AS) { $t = $x eq q{time} ? 1 : 0; }
+        elsif (not ($t and ($x eq q{-p} or $x eq q{--}))) { return $i; }
+    }
+    return scalar @$w;
+}
 sub ps_ {
     my ($w) = @_;
-    my $i = 0;
-    $i++ while $i < @$w and ($KW{$w->[$i]} or $w->[$i] =~ /\A[A-Za-z_][A-Za-z0-9_]*=/);
+    my $i = fp_($w);
     return () if $i >= @$w;
     my @f = ($i);
     my $p = bn_($w->[$i]);
@@ -943,7 +952,7 @@ sub rs_ {
     for my $i (reverse 0 .. $n - 1) {
         my $x = $w->[$i];
         $C[$i] = ($C[$i + 1] or $x =~ /\A-[A-Za-z0-9]*c/) ? 1 : 0;
-        $P[$i] = ($KW{$x} or $x =~ /\A[A-Za-z_][A-Za-z0-9_]*=/) ? $P[$i + 1] : $i;
+        $P[$i] = ($KW{$x} or $x =~ $AS or (($x eq q{-p} or $x eq q{--}) and $i and $w->[$i - 1] eq q{time})) ? $P[$i + 1] : $i;
         my $k = $P[$i];
         next if $k == $n;
         my $p = bn_($w->[$k]);
@@ -998,8 +1007,12 @@ sub off_ {
     for my $v (values %$c) { $r{vd_($v, $n eq q{Bash})} = 1; }
     $r{fr_($n) // q{}} = 1;
     $r{hook_files} = 1 if $n =~ /\A(?:Edit|Write|MultiEdit|NotebookEdit)\z/ and grep { hw_($_) == 2 } (values %$c, values %$ch);
-    return $r{deny} ? q{deny} : q{bar} if $B and $n eq q{Bash} and lb_($c->{command} // q{});
+    my %X = (u => 0, b => 0, c => 0);
+    sj_($c->{command} // q{}, \%X, 0) if $n eq q{Bash};
+    return $r{deny} ? q{deny} : q{bar} if $B and $n eq q{Bash} and ($X{b} or lb_($c->{command} // q{}));
+    return q{program_unreadable} if $X{u} and $B and not $r{deny};
     for my $k (@RK) { return $k if $r{$k}; }
+    return q{program_unreadable} if $X{u} and not $A;
     return q{variables} if $n eq q{Bash} and ($c->{command} // q{}) =~ /[\$`]/;
     return undef;
 }

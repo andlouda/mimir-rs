@@ -1,0 +1,196 @@
+//! The programs that run another one and whose options are known
+//! ([`super::walk`]). The scripts of the checking hook on a host hold the
+//! same table (`PT` in `remote_hooks/check.py` and `check.pl`): an option
+//! that is added here is added there, and the shared list
+//! `tests/data/bar_cases.json` of `mimir-core` gets a command with it.
+
+/// The options of a program that runs another one.
+pub(super) struct Options {
+    pub(super) name: &'static str,
+    /// Short options without a value.
+    pub(super) flags: &'static str,
+    /// Short options with a value, glued or as the next word.
+    pub(super) values: &'static str,
+    /// Long options without a value, or with one only behind `=`.
+    pub(super) long_flags: &'static [&'static str],
+    /// Long options whose value may be the next word.
+    pub(super) long_values: &'static [&'static str],
+    /// Plain words of its own in front of the program (`timeout 5 make`).
+    pub(super) own_words: usize,
+    /// Short options with which it runs no program (`command -v`).
+    pub(super) ends: &'static str,
+}
+
+/// The programs whose options are known. The scripts hold the same table
+/// (`PT`).
+pub(super) const TABLE: [Options; 13] = [
+    Options {
+        name: "time",
+        flags: "pavq",
+        values: "fo",
+        long_flags: &["portability", "append", "verbose", "quiet"],
+        long_values: &["format", "output"],
+        own_words: 0,
+        ends: "",
+    },
+    Options {
+        name: "exec",
+        flags: "cl",
+        values: "a",
+        long_flags: &[],
+        long_values: &[],
+        own_words: 0,
+        ends: "",
+    },
+    Options {
+        name: "command",
+        flags: "p",
+        values: "",
+        long_flags: &[],
+        long_values: &[],
+        own_words: 0,
+        ends: "vV",
+    },
+    Options {
+        name: "builtin",
+        flags: "",
+        values: "",
+        long_flags: &[],
+        long_values: &[],
+        own_words: 0,
+        ends: "",
+    },
+    Options {
+        name: "nohup",
+        flags: "",
+        values: "",
+        long_flags: &[],
+        long_values: &[],
+        own_words: 0,
+        ends: "",
+    },
+    Options {
+        name: "env",
+        flags: "i0v",
+        values: "uC",
+        long_flags: &[
+            "ignore-environment",
+            "null",
+            "debug",
+            "list-signal-handling",
+            "block-signal",
+            "default-signal",
+            "ignore-signal",
+        ],
+        long_values: &["unset", "chdir"],
+        own_words: 0,
+        ends: "",
+    },
+    Options {
+        name: "xargs",
+        flags: "0rtpxo",
+        values: "adEILnPs",
+        long_flags: &[
+            "null",
+            "no-run-if-empty",
+            "verbose",
+            "interactive",
+            "exit",
+            "open-tty",
+            "show-limits",
+            "eof",
+            "replace",
+            "max-lines",
+        ],
+        long_values: &[
+            "arg-file",
+            "delimiter",
+            "max-args",
+            "max-procs",
+            "max-chars",
+            "process-slot-var",
+        ],
+        own_words: 0,
+        ends: "",
+    },
+    Options {
+        name: "sudo",
+        flags: "AbEHiKknPSsBN",
+        values: "CDghpRrTtUu",
+        long_flags: &[
+            "askpass",
+            "background",
+            "preserve-env",
+            "set-home",
+            "login",
+            "remove-timestamp",
+            "reset-timestamp",
+            "non-interactive",
+            "preserve-groups",
+            "stdin",
+            "shell",
+            "bell",
+            "no-update",
+        ],
+        long_values: &[
+            "close-from",
+            "chdir",
+            "group",
+            "host",
+            "prompt",
+            "chroot",
+            "role",
+            "command-timeout",
+            "type",
+            "other-user",
+            "user",
+        ],
+        own_words: 0,
+        ends: "elVv",
+    },
+    Options {
+        name: "doas",
+        flags: "Lns",
+        values: "aCu",
+        long_flags: &[],
+        long_values: &[],
+        own_words: 0,
+        ends: "",
+    },
+    Options {
+        name: "nice",
+        flags: "0123456789",
+        values: "n",
+        long_flags: &[],
+        long_values: &["adjustment"],
+        own_words: 0,
+        ends: "",
+    },
+    Options {
+        name: "timeout",
+        flags: "v",
+        values: "ks",
+        long_flags: &["foreground", "preserve-status", "verbose"],
+        long_values: &["kill-after", "signal"],
+        own_words: 1,
+        ends: "",
+    },
+    Options {
+        name: "stdbuf",
+        flags: "",
+        values: "ioe",
+        long_flags: &[],
+        long_values: &["input", "output", "error"],
+        own_words: 0,
+        ends: "",
+    },
+    Options {
+        name: "setsid",
+        flags: "cfw",
+        values: "",
+        long_flags: &["ctty", "fork", "wait"],
+        long_values: &[],
+        own_words: 0,
+        ends: "",
+    },
+];

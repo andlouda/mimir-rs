@@ -48,6 +48,7 @@ mod hook_files;
 mod named;
 mod own_directory;
 mod place;
+mod program;
 mod reach;
 
 pub use place::Place;
@@ -152,11 +153,20 @@ pub enum Pattern {
     /// is asked about every time (finding R18 of the seventh review).
     /// Reading them asks nothing.
     HookFiles,
+    /// The program of the command is not written out: the word in its place
+    /// holds a variable, a substitution, a wildcard, a brace, `$'…'` or a
+    /// backslash, or stands behind an option no table knows
+    /// ([`program`]). What runs cannot be read, so no rule for a program
+    /// can say anything about it: asked about every time, never simple, and
+    /// denied on a host whose hook decides only its bar list (finding L1 of
+    /// the third review of the judge, findings S1 to S3 of the second
+    /// review of what landed, 24 December 2026).
+    ProgramUnreadable,
 }
 
 impl Pattern {
     /// Every fixed pattern, in the order the page "AI" lists them.
-    pub const ALL: [Pattern; 17] = [
+    pub const ALL: [Pattern; 18] = [
         Pattern::RecursiveRoot,
         Pattern::Delete,
         Pattern::Disk,
@@ -174,6 +184,7 @@ impl Pattern {
         Pattern::DotGlobs,
         Pattern::OtherTerminal,
         Pattern::HookFiles,
+        Pattern::ProgramUnreadable,
     ];
 
     /// The pattern as one fixed word, for the page and the translations.
@@ -197,6 +208,7 @@ impl Pattern {
             Pattern::DotGlobs => "dot_globs",
             Pattern::OtherTerminal => "other_terminal",
             Pattern::HookFiles => "hook_files",
+            Pattern::ProgramUnreadable => "program_unreadable",
         }
     }
 }
@@ -291,6 +303,8 @@ impl Judgment {
             return None;
         }
         // Only the options of `PLAIN_SSH_OPTIONS` stand here.
+        let mut user = None;
+        let mut port = None;
         let mut index = 0;
         while let Some(word) = arguments.get(index) {
             index += 1;
@@ -301,8 +315,23 @@ impl Judgment {
                 index -= 1;
                 break;
             };
-            if cluster.find(['p', 'l']) == Some(cluster.len() - 1) {
-                index += 1;
+            if let Some(at) = cluster.find(['p', 'l']) {
+                // The value: the rest of the cluster, or the next word.
+                let value = if at + 1 == cluster.len() {
+                    let value = arguments.get(index)?;
+                    index += 1;
+                    value.as_str()
+                } else {
+                    &cluster[at + 1..]
+                };
+                let named = if cluster[at..].starts_with('p') {
+                    &mut port
+                } else {
+                    &mut user
+                };
+                if named.replace(value).is_some() {
+                    return None;
+                }
             }
         }
         let host = arguments.get(index)?;
@@ -340,6 +369,44 @@ pub fn judge_in(command: &str, own: &[Vec<String>], directory: Option<&str>) -> 
 /// 2026), and the home is known for what it is wherever it lies (finding
 /// J4).
 pub fn judge_at(command: &str, own: &[Vec<String>], place: &Place) -> Judgment {
+    judge_as(command, own, place, true)
+}
+
+/// [`judge`] for text that is typed into a pane (`write_text`), which may
+/// be prose for a program that waits there and no command at all: every
+/// rule but the one for a program that is not written out
+/// ([`Pattern::ProgramUnreadable`]). The first word of a sentence is a
+/// program by no reading ("Don't …", "*.rs files …"), and asking for each
+/// would teach the user to confirm without looking.
+pub fn judge_text(text: &str, own: &[Vec<String>]) -> Judgment {
+    judge_as(text, own, &Place::default(), false)
+}
+
+/// The forms a command line is read in for its programs: as it stands, with
+/// its variables left out as if each were empty, and with the escapes
+/// written out that a shell decodes (`$'\x72m'`, fish: `\x72m`), each form
+/// once. The dangers and the bar list are both read from all of them, so
+/// that neither knows a spelling the other does not (finding L1 of the
+/// third review of the judge, 24 December 2026: the bar list read four
+/// forms and the dangers one).
+fn forms(command: &str) -> Vec<String> {
+    let decoded = decode_escapes(command);
+    let mut forms = vec![command.to_owned()];
+    for form in [
+        without_variables(command),
+        without_variables(&decoded),
+        decoded,
+    ] {
+        if !forms.contains(&form) {
+            forms.push(form);
+        }
+    }
+    forms
+}
+
+/// [`judge_at`]; `programs`: whether a program that is not written out is
+/// asked about ([`judge_text`] leaves that out).
+fn judge_as(command: &str, own: &[Vec<String>], place: &Place, programs: bool) -> Judgment {
     // The command as it reads with the home of its user written as `~`,
     // where the hook knows a home that no spelling tells.
     let at_home = place::at_home(command, place.homes);
@@ -349,6 +416,22 @@ pub fn judge_at(command: &str, own: &[Vec<String>], place: &Place) -> Judgment {
     let mut compound = strict.compound;
     for segment in strict.segments.iter().chain(flat.iter()) {
         judge_segment(segment, own, 0, &mut found);
+    }
+    // The other forms of the line, for what they run and name: only what
+    // they add as a danger or a refusal counts, never what they would make
+    // simple.
+    for form in forms(command).iter().skip(1) {
+        let mut other = Found::default();
+        let strict = lex(form);
+        for segment in strict.segments.iter().chain(flatten(form).iter()) {
+            judge_segment(segment, own, 0, &mut other);
+        }
+        found.refused |= other.refused;
+        found.dangers.append(&mut other.dangers);
+    }
+    let unreadable = programs && program::is_unreadable(command);
+    if unreadable {
+        found.dangers.push(Danger::Pattern(Pattern::ProgramUnreadable));
     }
     found.take(how_named(command));
     if at_home != command {
@@ -395,7 +478,7 @@ pub fn judge_at(command: &str, own: &[Vec<String>], place: &Place) -> Judgment {
         // host look for it at any length.
         found.refused |= hands_ssh_a_key(&flat);
     }
-    compound |= found.too_deep || found.inline_code;
+    compound |= found.too_deep || found.inline_code || unreadable;
 
     // A simple command: one segment, a plain program in front.
     let mut words = Vec::new();
@@ -433,20 +516,11 @@ pub(crate) fn is_barred(command: &str, bar: &[Vec<String>]) -> bool {
     if bar.is_empty() {
         return false;
     }
-    let decoded = decode_escapes(command);
-    let forms = [
-        command.to_owned(),
-        without_variables(command),
-        without_variables(&decoded),
-        decoded,
-    ];
+    let forms = forms(command);
     let pipe = bar
         .iter()
         .any(|rule| rule.len() == 1 && rule[0] == bar::PIPE);
-    forms.iter().enumerate().any(|(at, form)| {
-        if forms[..at].contains(form) {
-            return false;
-        }
+    forms.iter().any(|form| {
         let mut found = Found {
             bar,
             ..Found::default()
@@ -474,8 +548,12 @@ pub(crate) fn is_barred(command: &str, bar: &[Vec<String>]) -> bool {
 /// which part is the prompt cannot be told; so every word of the line is
 /// tried as the beginning of a command. Such a line is never simple: no rule
 /// applies to Enter.
+///
+/// The rule for a program that is not written out is left out here
+/// ([`judge_text`]): the prompt in front is no program, and nearly every
+/// prompt holds a `$`, a bracket or a `~`.
 pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
-    let mut judgment = judge(line, own);
+    let mut judgment = judge_text(line, own);
     let tokens: Vec<&str> = line.split_whitespace().collect();
     for start in 1..tokens.len().min(MAX_SHOWN_STARTS) {
         let rest = judge(&tokens[start..].join(" "), own);
@@ -1310,6 +1388,15 @@ fn lex(text: &str) -> Lexed {
                 }
                 '>' | '<' => {
                     lexed.compound = true;
+                    // The number of a descriptor (`2>`), or a name for one
+                    // (`{fd}>`), belongs to the redirection: it is no word
+                    // of the command, and never its program (finding L1 of
+                    // the third review of the judge, 24 December 2026).
+                    if has_word && program::is_descriptor(&word) {
+                        word.clear();
+                        has_word = false;
+                        loose = false;
+                    }
                     end_word(
                         &mut segment,
                         &mut word,
@@ -1323,7 +1410,10 @@ fn lex(text: &str) -> Lexed {
                     // target, not the program of a new command (finding K3
                     // of the review of the second pass, 24 December 2026).
                     segment.writes_next = character == '>';
-                    if character == '>' && matches!(chars.peek(), Some('|' | '&')) {
+                    // `<&` is one as well (`<&3`).
+                    if (character == '>' && matches!(chars.peek(), Some('|' | '&')))
+                        || (character == '<' && chars.peek() == Some(&'&'))
+                    {
                         chars.next();
                     }
                 }
@@ -1344,7 +1434,6 @@ fn lex(text: &str) -> Lexed {
                     if !segment.words.is_empty() || !segment.targets.is_empty() {
                         lexed.segments.push(std::mem::take(&mut segment));
                     }
-                    segment.piped = piped;
                 }
                 other => {
                     if other.is_control() {
@@ -1395,8 +1484,18 @@ fn flatten(text: &str) -> Vec<Segment> {
         match character {
             '\'' | '"' | '\\' => {}
             '>' | '<' => {
+                // As in `lex`: a descriptor in front belongs to the
+                // redirection, and `>&`, `>|` and `<&` are one operator.
+                if program::is_descriptor(&word) {
+                    word.clear();
+                }
                 push_word(&mut segment, &mut word, &mut to_target);
                 to_target = true;
+                if (character == '>' && matches!(chars.peek(), Some('|' | '&')))
+                    || (character == '<' && chars.peek() == Some(&'&'))
+                {
+                    chars.next();
+                }
             }
             ';' | '&' | '|' | '(' | ')' | '`' | '$' | '{' | '}' | '!' | '\n' | '\r' => {
                 push_word(&mut segment, &mut word, &mut to_target);
@@ -1408,7 +1507,6 @@ fn flatten(text: &str) -> Vec<Segment> {
                 if !segment.words.is_empty() || !segment.targets.is_empty() {
                     segments.push(std::mem::take(&mut segment));
                 }
-                segment.piped = piped;
             }
             other if other.is_whitespace() => {
                 push_word(&mut segment, &mut word, &mut to_target);
@@ -1702,7 +1800,13 @@ fn program_start(words: &[String]) -> Option<usize> {
         .position(|word| !KEYWORDS.contains(&word.as_str()) && !is_assignment(word))
 }
 
-/// Looks at the words of one command for dangers.
+/// Looks at the words of one command for dangers: at each program it
+/// runs, found by the one routine that says what a command runs
+/// ([`program::walk`]: behind assignments, keywords and wrappers with
+/// their options), and at each command line it hands on (`sh -c`, `eval`,
+/// `env -S`). Before, the program was the first word that is no keyword
+/// and no assignment, and `time -p rm x` ran `-p` (findings L1 and S1 of
+/// the reviews of 24 December 2026).
 fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut Found) {
     found.steps += 1;
     if depth > MAX_DEPTH || found.steps > MAX_STEPS {
@@ -1747,42 +1851,22 @@ fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut 
     if clears_environment(program, arguments) {
         found.dangers.push(Danger::Pattern(Pattern::MimirVariables));
     }
-    if program == "su" || SHELLS.contains(&program) {
-        // `bash -c '…'`, `su -c '…'`: the script is a command line of its
-        // own.
-        if let Some(script) = value_of_short_option(arguments, 'c') {
-            judge_nested(script, own, depth, found);
-        }
-    }
     if WRAPPERS.contains(&program) {
         // A wrapper runs another program: a rule for its name would cover
-        // any. The program is one of the next words that is no option;
-        // values of options (`-u root`, `timeout 5`) may stand in front of
-        // it, any number of them, so each such word is tried.
+        // any. What it runs is looked at by `judge_words`, which follows
+        // it there.
         found.inline_code = true;
-        for (offset, _) in arguments
-            .iter()
-            .enumerate()
-            .filter(|(_, word)| !word.starts_with('-'))
-        {
-            judge_words(&arguments[offset..], own, depth + 1, found);
-        }
     }
     if takes_code(program, arguments) {
         found.inline_code = true;
     }
     match program {
         "rm" => found.dangers.push(Danger::Remove),
-        "eval" => judge_nested(&arguments.join(" "), own, depth, found),
         "shred" | "unlink" => found.dangers.push(Danger::Pattern(Pattern::Delete)),
         "find" => {
+            // What stands behind `-exec` is looked at by `judge_words`.
             if arguments.iter().any(|word| word == "-delete") {
                 found.dangers.push(Danger::Pattern(Pattern::Delete));
-            }
-            for (index, word) in arguments.iter().enumerate() {
-                if matches!(word.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
-                    judge_words(&arguments[index + 1..], own, depth + 1, found);
-                }
             }
         }
         "chmod" | "chown" | "chgrp" => {
@@ -2933,32 +3017,15 @@ fn has_fork_bomb(text: &str) -> bool {
     false
 }
 
-/// Whether a word gives a variable its value (`NAME=value`).
+/// Whether a word gives a variable its value (`NAME=value`, `NAME+=value`,
+/// `name[0]=value`).
 fn is_assignment(word: &str) -> bool {
-    let Some((name, _)) = word.split_once('=') else {
-        return false;
-    };
-    !name.is_empty()
-        && name
-            .chars()
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && name
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+    program::is_assignment(word)
 }
 
 /// The name of a program without its directory.
 fn base_name(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
-}
-
-/// The word after a short option, alone or at the end of a cluster.
-fn value_of_short_option(words: &[String], option: char) -> Option<&str> {
-    let at = words
-        .iter()
-        .position(|word| is_short_cluster(word) && word[1..].contains(option))?;
-    words.get(at + 1).map(String::as_str)
 }
 
 fn is_short_cluster(word: &str) -> bool {

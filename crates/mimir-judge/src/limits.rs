@@ -42,7 +42,7 @@ pub enum Limit {
 
 impl Limit {
     /// Every bound.
-    pub const ALL: [Limit; 7] = [
+    pub const ALL: [Limit; 8] = [
         Limit::Length,
         Limit::Depth,
         Limit::Steps,

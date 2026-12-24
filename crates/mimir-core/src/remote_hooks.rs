@@ -2240,6 +2240,7 @@ mod tests {
                     .replace("(rule bar)", "(rule %s)")
                     .replace("(rule hidden_glob)", "(rule %s)");
                 assert!(script.contains(&reason), "{reason}");
+                assert!(script.contains(verdict.rule), "{}", verdict.rule);
             }
             assert!(script.contains(mimir_judge::bar::PIPE.trim_start_matches('@')));
             for rule in [

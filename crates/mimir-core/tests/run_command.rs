@@ -657,7 +657,12 @@ async fn the_developer_mode_with_ssh_reaches_only_the_hosts_of_profiles_that_are
         ssh: true,
         off_at_start: false,
     });
-    for command in ["ssh vm", "ssh -t dev@VM uptime"] {
+    for command in [
+        "ssh vm",
+        "ssh -t dev@VM uptime",
+        "ssh -l dev vm",
+        "ssh -p 22 vm",
+    ] {
         assert!(is_done(&call(&setup, run(1, command)).await), "{command}");
     }
     for command in [

@@ -58,7 +58,7 @@ pub const MAX_INPUT: usize = 8 << 20;
 /// Every word a verdict may name as its rule. The first stand for the
 /// classes of [`command::judge`]; the others say why a call could not be
 /// judged.
-pub const RULES: [&str; 33] = [
+pub const RULES: [&str; 34] = [
     // Refused: SSH files.
     "ssh_files",
     // The dangers.
@@ -115,6 +115,9 @@ pub const RULES: [&str; 33] = [
     "checker_failed",
     // On the bar list of the host ([`verdict_only_bar`]).
     "bar",
+    // The program of the command is not written out
+    // ([`command::Pattern::ProgramUnreadable`]).
+    "program_unreadable",
 ];
 
 /// What the hook tells Claude Code. There is no "allow".
@@ -431,7 +434,7 @@ pub fn is_directory(directory: &str) -> bool {
 /// The questions that are a denial where nobody is there to answer
 /// ([`verdict_only_bar`]), the strongest first. The scripts of the checking
 /// hook on a host return what they found in this order as well (`RK`).
-const REACHES: [command::Pattern; 3] = [
+const REACHES: [command::Pattern; 4] = [
     command::Pattern::HiddenGlob,
     command::Pattern::OwnDirectory,
     command::Pattern::HookFiles,
@@ -647,6 +650,9 @@ pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> V
                 .iter()
                 .map(command::Danger::word)
                 .collect();
+            if words.contains(&"program_unreadable") {
+                return Verdict::deny("program_unreadable");
+            }
             if let Some(rule) = REACHES
                 .into_iter()
                 .map(command::Pattern::word)
@@ -671,8 +677,8 @@ pub fn verdict_only_bar(call: &Call, bar: &[Vec<String>], autonomous: bool) -> V
         // Every other danger is no decision on such a host, for a path as
         // for a command.
         (Decision::Ask, "other_terminal") => Verdict::NONE,
-        // A call that is no call (Bash without its command), one that is too
-        // long: a failure, asked about on every host.
+        // A call that is no call (Bash without its command): a failure,
+        // asked about on every host.
         _ => usual,
     }
 }

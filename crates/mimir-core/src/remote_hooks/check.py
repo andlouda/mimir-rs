@@ -25,7 +25,7 @@ def out(x):
 def none():
     out("none")
 def say(d, r):
-    out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d if d == "ask" or r == "ssh_files" else "bar" if r == "bar" else "hook" if r == "hook_files" else "may"] % r}}))
+    out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d if d == "ask" else RM.get(r, "may")] % r}}))
 def fail(r):
     if o == "deny":
         say("deny", "ssh_files")
@@ -705,8 +705,11 @@ GV = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "
 def bn(x):
     return x.split("/")[-1]
 def fp(w):
+    t = False
     for i, x in enumerate(w):
-        if x not in KW and not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", x):
+        if x in KW or AS.match(x):
+            t = x == "time"
+        elif not (t and x in ("-p", "--")):
             return i
     return len(w)
 def wr(p, a):
@@ -767,7 +770,7 @@ def rs(w):
     for i in range(n - 1, -1, -1):
         x = w[i]
         C[i] = C[i + 1] or re.match(r"-[A-Za-z0-9]*c", x) is not None
-        P[i] = P[i + 1] if x in KW or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", x) else i
+        P[i] = P[i + 1] if x in KW or AS.match(x) or (x in ("-p", "--") and i and w[i - 1] == "time") else i
         k = P[i]
         if k == n:
             continue
@@ -815,11 +818,18 @@ def off(t):
     if J is not None and dp(J):
         return "deny"
     r = [vd(v, t == "Bash") for v in c.values()] + [fr(t), "hook_files" if t in ("Edit", "Write", "MultiEdit", "NotebookEdit") and any(hw(v) == 2 for v in list(c.values()) + list(cw.values())) else None]
-    if B is not None and t == "Bash" and lb(c.get("command", "")):
+    X = {"u": False, "b": False, "c": 0}
+    if t == "Bash":
+        sj(c.get("command", ""), X)
+    if B is not None and t == "Bash" and (X["b"] or lb(c.get("command", ""))):
         return "deny" if "deny" in r else "bar"
+    if X["u"] and B is not None and "deny" not in r:
+        return "program_unreadable"
     for k in RK:
         if k in r:
             return k
+    if X["u"] and not A:
+        return "program_unreadable"
     return "variables" if t == "Bash" and re.search("[$`]", c.get("command", "")) else None
 p = os.environ.get("MIMIR_HOOK_SOCKET", "")
 D = (sys.argv[2:3] or [""])[0]
