@@ -2498,3 +2498,21 @@ Fortsetzung des Zweigs (`w-r-judge-3`), weiter ohne `cargo`: kein Rust dieses Zw
 - **K10, neue Listen `hook_files_beside` und `not_hook_files_beside`:** Der bestehende Test des Richters verlangt für jede Form von `hook_files` die Regel `hook_files` als erste und für jede von `not_hook_files` gar keine Rückfrage. `rm -f bin/*` (vom Prüfer genannt) fragt im Kern wegen `rm`; es kann deshalb in keiner der beiden stehen. Die neuen Listen halten nur fest, ob die Gefahr `hook_files` gefunden wird.
 - **K3, Richter:** Der Lexer hält jetzt fest, welche Umleitungsziele geschrieben werden (`Segment::outputs`); nur die zählen für die Dateien des Hooks. `jq . < .claude/settings.json` fragte im Richter (in den Skripten nach der Reparatur nicht). `>|` und `>&` sind ein Operator; vorher war die Datei hinter `>|` das "Programm" eines neuen Befehls und wurde übersehen. Für alle anderen Regeln bleiben `targets` wie bisher (beide Richtungen); `2>&1` ergibt jetzt ein Ziel `1` statt eines Befehls `1`.
 - **K4, Kern geprüft:** `verdict_only_bar` wählt unter den Gefahren eines Befehls schon nach Rang; für die Datei-Werkzeuge nahm `verdict` die Frage des ersten Felds. Repariert (`call::foremost`). Was bleibt und älter ist: `dot_globs` (im Kern eine eigene Regel, in den Skripten `undecided`) ist auf einem Host mit nur einer Sperrliste im Kern "keine Entscheidung" auch dort, wo jemand antworten könnte, während die Skripte dann fragen.
+
+### K6: Das Programm des Hooks, drei Antworten, und die Liste für den, der es anbindet
+
+`hook_program.rs` ist weiter **nicht angebunden** (Seite Hooks, Start, `installed.rs` gehören zu anderen Themen). Geändert ist die Schnittstelle, damit sie beim Anbinden nicht beißt:
+
+- `HookProgram::checks()` gibt jetzt `Checks::{Compared, NotCompared, No}` statt eines `bool`; `Checks::is_on()` für die Stellen, die nur "an oder aus" brauchen.
+- `state(program, recorded, mimir_is_recorded)`: Ohne Eintrag für das Programm gilt "ohne Vergleich" nur, wenn auch das laufende `mimir` keinen hat; sonst `Changed`. Ohne das machte ein Agent aus "verändert" ein "nicht verglichen", indem er eine Zeile aus dem Eintrag der Installation nimmt.
+- `O_NOFOLLOW` ist weg: Einem Link wird gefolgt, die Summe geht über den Inhalt.
+- **Geänderter bestehender Test** (`crates/mimir-core/tests/hook_program.rs`, vom zweiten Schreiber, nie gelaufen): Der Link auf den richtigen Inhalt war `Unreadable`, jetzt `AsInstalled`; `checks()` wird gegen die drei Antworten gehalten; dazu der Fall "kein Eintrag, aber `mimir` hat einen".
+- Die Sätze `hooks.installed_program_changed` (Neustart nach einer Aktualisierung) und `hooks.installed_program_not_recorded` ("Prüfen ist an, aber …") sind in beiden Sprachdateien ergänzt.
+
+**Was genau anzubinden ist** (steht ebenso im Kopf des Moduls):
+
+1. **Der Pfad:** das Programm, das der Eintrag dieses Rechners nennt, aus dem Eintrag gelesen, und derselbe Pfad, den Mimir erwartet (neben seinem eigenen Programm). Nennt der Eintrag ein anderes Programm, ist das gar nicht "Prüfen an", was immer `state` dafür sagt.
+2. **Die Summe:** aus `installed.rs` für genau diesen Pfad, einmal beim Start gelesen und im Speicher gehalten (mit Tresor unter dem Siegel), zusammen mit der Angabe, ob das laufende `mimir` selbst einen Eintrag hat. Nie von der Platte nachlesen, um einen Unterschied zu "bestätigen": Der Eintrag ist eine Datei desselben Nutzers.
+3. **Wann:** beim Start, wann immer die Seite Hooks gezeigt wird, und dazwischen auf einem Takt oder einer Beobachtung. Billig: `stat` (Gerät, Inode, Größe, mtime, ctime) alle paar Sekunden, die Summe neu, wenn etwas abweicht.
+4. **Was auf einen Unterschied folgt:** "Prüfen aus" überall, wo der Zustand steht (Statusleiste, Seite, Werkzeuge von `mimir mcp`), ein Eintrag im Audit-Log mit Wort und Pfad, nie die Summe der fremden Datei in einem Text für eine KI.
+5. **Nicht im UI-Faden:** Die Summe liest bis zu 1 GiB.

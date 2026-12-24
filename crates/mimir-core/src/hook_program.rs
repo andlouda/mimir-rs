@@ -11,10 +11,17 @@
 //!
 //! So Mimir compares. The installer records the SHA-256 of every file it
 //! puts in place ([`crate::installed`]); this module reads the program the
-//! entry names, by its descriptor and without following a link at its end,
-//! and says whether it is that file. Mimir asks at its start and whenever
-//! the page Hooks is shown; a program that differs is shown plainly and
-//! does not count as "checking on" ([`HookProgram::checks`]).
+//! entry names, by its descriptor, and says whether it is that file. A
+//! link at the path is followed: the sum is over the content that is
+//! read, so a link to the right program is the right program, and one to
+//! another is another (`~/.local/bin/mimir-hook -> target/preview/…` is a
+//! setup an owner may use, and no alarm).
+//!
+//! **Three answers, not two** ([`HookProgram::checks`]; finding K6 of the
+//! review of the second pass): the program was compared and is what was
+//! installed; it could not be compared, because no installation recorded
+//! it; or it does not check. The page shows the middle one for what it
+//! is: "on, program not compared", with the path.
 //!
 //! **What this holds against, said plainly:** a program that was changed
 //! by anything that did not also rewrite the record of the installation.
@@ -23,7 +30,39 @@
 //! the start of Mimir and kept in memory for the run, and under a seal
 //! where there is a vault. A program run from a build directory has no
 //! record; that is said as it is ([`HookProgram::NotRecorded`]), not
-//! counted as a difference.
+//! counted as a difference. But it is believed only where the running
+//! `mimir` has no record either: if Mimir itself is in the record and the
+//! hook beside it is not, that is no build, and somebody took a line out
+//! of the record ([`state`] says `Changed`).
+//!
+//! # What whoever wires this must do
+//!
+//! Nothing calls this module yet. The page Hooks and the start of Mimir
+//! are files of other topics; whoever has them wires it, exactly so:
+//!
+//! 1. **The path.** The program the entry of this machine names, parsed
+//!    from the entry, and the same path Mimir expects (beside its own
+//!    executable). An entry that names any other program is not "checking
+//!    on" at all, whatever [`state`] says for that program.
+//! 2. **The sum.** From `installed.rs` for exactly that path, read once
+//!    at start and held in memory (under the seal where there is a
+//!    vault), together with whether the running `mimir` itself is
+//!    recorded. Never read from disk again to "confirm" a difference: the
+//!    record is a file of the same user.
+//! 3. **When.** At start, whenever the page Hooks is shown, and on a
+//!    timer or a watch in between. Start and page alone leave a replaced
+//!    program unseen for as long as nobody opens the page, and a program
+//!    that prints `none` sends Mimir nothing it could notice. The cheap
+//!    form: `stat` (device, inode, size, mtime, ctime) every few seconds,
+//!    and the sum again when one of them differs.
+//! 4. **What follows a difference.** The state of checking for this
+//!    machine is "off" everywhere it is shown (status bar, page, the
+//!    tools of `mimir mcp`), and the audit log gets an entry with the
+//!    word ([`HookProgram::word`]) and the path; never the sum of the
+//!    stranger's file in a text for an AI. After an update of Mimir under
+//!    a running Mimir the sum in memory is the old one: the text for
+//!    `changed` says "restart Mimir if you just updated it".
+//! 5. **Off the UI thread.** The sum reads up to 1 GiB.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -42,10 +81,13 @@ const MOST_PROGRAM_BYTES: u64 = 1024 * 1024 * 1024;
 pub enum HookProgram {
     /// The file has the sum the installation recorded.
     AsInstalled,
-    /// The file has another content than the installation recorded.
+    /// The file has another content than the installation recorded, or
+    /// the installation that recorded the running `mimir` has no line for
+    /// it.
     Changed,
-    /// No installation recorded this path: there is nothing to hold it
-    /// against (a build that runs from its own directory).
+    /// No installation recorded this path, nor the running `mimir`: there
+    /// is nothing to hold it against (a build that runs from its own
+    /// directory).
     NotRecorded,
     /// Nothing at the path.
     Missing,
@@ -53,13 +95,38 @@ pub enum HookProgram {
     Unreadable,
 }
 
+/// Whether an entry that names a program can count as "checking on", by
+/// what the program is. One yes or no cannot say "on, and nobody could
+/// compare the program": the page would either raise a false alarm for a
+/// build that runs from its own directory or count it as compared without
+/// a word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Checks {
+    /// The program was compared and is what was installed.
+    Compared,
+    /// The program is there and no installation recorded it: checking is
+    /// on, and the program is not compared. Shown as that, with the path.
+    NotCompared,
+    /// The program differs, is gone or cannot be read: it does not
+    /// check, whatever the entry says.
+    No,
+}
+
+impl Checks {
+    /// Whether checking counts as on at all, compared or not.
+    pub fn is_on(self) -> bool {
+        !matches!(self, Checks::No)
+    }
+}
+
 impl HookProgram {
-    /// Whether an entry that names this program can count as "checking
-    /// on": the program is what was installed, or there is no record to
-    /// hold it against. A program that differs, is gone or cannot be read
-    /// does not check, whatever the entry says.
-    pub fn checks(self) -> bool {
-        matches!(self, HookProgram::AsInstalled | HookProgram::NotRecorded)
+    /// What an entry that names this program counts as.
+    pub fn checks(self) -> Checks {
+        match self {
+            HookProgram::AsInstalled => Checks::Compared,
+            HookProgram::NotRecorded => Checks::NotCompared,
+            HookProgram::Changed | HookProgram::Missing | HookProgram::Unreadable => Checks::No,
+        }
     }
 
     /// The state as one fixed word, for the page, the translations
@@ -75,13 +142,14 @@ impl HookProgram {
     }
 }
 
-/// Opens a regular file: no link is followed at its end, and a pipe or a
-/// device in its place neither blocks nor is read.
+/// Opens a regular file, through a link if one stands at the path: what
+/// is read is what is summed, wherever it lies. A pipe or a device in its
+/// place neither blocks nor is read.
 fn open_regular(path: &Path) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags};
     let opened = rustix::fs::open(
         path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
     let file = File::from(opened);
@@ -117,14 +185,24 @@ fn sha256_of(mut file: File) -> io::Result<String> {
 /// digits; `None` where no installation names the path). The file is
 /// opened once and read through that descriptor: what is compared is what
 /// was opened, whatever is put at the path meanwhile.
-pub fn state(program: &Path, recorded: Option<&str>) -> HookProgram {
+///
+/// `mimir_is_recorded`: the installation has a line for the running
+/// `mimir` itself. Then a hook without a line is no build from its own
+/// directory, where neither has one: a line was taken out of the record,
+/// which is a file of the same user, and "changed" must not become "not
+/// compared" that way.
+pub fn state(program: &Path, recorded: Option<&str>, mimir_is_recorded: bool) -> HookProgram {
     let file = match open_regular(program) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return HookProgram::Missing,
         Err(_) => return HookProgram::Unreadable,
     };
     let Some(recorded) = recorded else {
-        return HookProgram::NotRecorded;
+        return if mimir_is_recorded {
+            HookProgram::Changed
+        } else {
+            HookProgram::NotRecorded
+        };
     };
     match sha256_of(file) {
         Ok(sum) if sum.eq_ignore_ascii_case(recorded) => HookProgram::AsInstalled,
