@@ -43,6 +43,11 @@ Grundlage: `target/m2/patch-review-core.md`. Je Befund ein Commit. Nichts davon 
 - **Frage:** Soll dann auch jedes Pane, das du selbst wieder aufnimmst, isoliert beginnen? **Entschieden:** nur das einer Sitzung, die keinen lesbaren Eintrag hat (der beschädigte kann ihrer sein). Eine Sitzung, deren eigener Eintrag lesbar ist, beginnt, wie er es sagt. Sonst hätte eine beschädigte Datei jede Sitzung bei jedem Start isoliert, ohne Ende.
 - **Offen:** Der beschädigte Eintrag bleibt liegen, und solange er liegt, bekommen Clients keine Sitzung ohne Pane. Mimir räumt ihn nicht von selbst weg (es weiß nicht, welche Sitzung er nannte). Der Ort steht auf der Seite Einstellungen; ein Weg im Fenster, ihn zu verwerfen, fehlt noch.
 
+**C13, zurückgelassene Aufrufe sperren niemand anderen aus**
+
+- **Frage:** Nach Herkunft der Verbindung zählen oder Plätze freihalten? **Entschieden:** freihalten. Am Unix-Socket gibt es keine Herkunft, die ein Client nicht wechseln kann (derselbe Nutzer, eine neue Prozessnummer je Versuch). Also: Die Grenze für alle hält nur den auf, von dem selbst etwas weiterläuft.
+- **Folge:** Mit Namen nach Belieben begrenzt die 16 nicht mehr, was insgesamt weiterläuft. Dafür gibt es eine feste Obergrenze von 64; darüber wird auf ein Werkzeug, dessen Client geht, nicht mehr gewartet, und sein Eintrag ist `unknown`. Ein Pane, das so noch aufgeht, zählt dann nicht mehr gegen die Grenze dieses Clients; die Grenze für alle Clients zusammen (16 Panes in einer Weile) gilt weiter.
+
 ## Siebte Prüfung, Kern (R1, R3c, R6 bis R10, R23 bis R26, R28): Entscheidungen beim Bau (24. Dezember 2026)
 
 Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.

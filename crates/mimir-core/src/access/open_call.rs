@@ -19,10 +19,22 @@ use super::{Carried, Clock, Refusal, Reply, State, LEFT_PATIENCE};
 use crate::audit::{AuditEntry, AuditOutcome, AuditSink};
 
 /// How many tools may still be carried out for one client after it left,
-/// and for all together, before the next call is refused: a client that
+/// and for all together, before its next call is refused: a client that
 /// calls, goes and comes back would otherwise have any number under way.
+///
+/// The bound for all together holds a client only if it left something
+/// behind itself (finding C13 of the review of 24 December 2026). A client
+/// is known by the name it gives itself: one that takes a new name for
+/// every connection filled all sixteen places, and every other client was
+/// refused for up to a minute. A client that left nothing behind always
+/// has its place.
 pub const MAX_LEFT_PER_CLIENT: usize = 4;
 pub const MAX_LEFT_ALL_CLIENTS: usize = 16;
+/// How many tools at most go on for clients that have left, whatever names
+/// they gave themselves. Beyond it a tool whose client leaves is not waited
+/// for: the window does what it was told all the same, and the log says
+/// that what came of it is not known, as it does when Mimir ends.
+pub const MAX_LEFT_KEPT: usize = 64;
 
 /// Whom something is counted for: the role and the name of a client.
 type Client = (&'static str, String);
@@ -159,13 +171,12 @@ pub(super) struct LeftWork {
 }
 
 impl LeftWork {
-    /// Whether another call of this client may begin.
+    /// Whether another call of this client may begin: it has left fewer
+    /// than its own share behind, and is held to the bound for all only if
+    /// some of what is under way is its own.
     pub(super) fn has_room(&self, client: &Client) -> bool {
-        self.all < MAX_LEFT_ALL_CLIENTS
-            && self
-                .of
-                .get(client)
-                .is_none_or(|mine| *mine < MAX_LEFT_PER_CLIENT)
+        let mine = self.of.get(client).copied().unwrap_or(0);
+        mine < MAX_LEFT_PER_CLIENT && (mine == 0 || self.all < MAX_LEFT_ALL_CLIENTS)
     }
 }
 
@@ -177,13 +188,17 @@ struct LeftPlace {
 }
 
 impl LeftPlace {
-    fn take(state: Arc<Mutex<State>>, client: Client) -> Self {
+    /// A place for one more; `None` once [`MAX_LEFT_KEPT`] are taken.
+    fn take(state: Arc<Mutex<State>>, client: Client) -> Option<Self> {
         {
             let mut held = state.lock().unwrap_or_else(PoisonError::into_inner);
+            if held.left_work.all >= MAX_LEFT_KEPT {
+                return None;
+            }
             *held.left_work.of.entry(client.clone()).or_default() += 1;
             held.left_work.all += 1;
         }
-        Self { state, client }
+        Some(Self { state, client })
     }
 }
 
@@ -251,10 +266,15 @@ impl Drop for Carrying {
         // Without a runtime (Mimir ends) the work is dropped here, and the
         // log says that what became of it is not known.
         if let Ok(runtime) = Handle::try_current() {
-            let place = self
-                .client
-                .take()
-                .map(|client| LeftPlace::take(Arc::clone(&self.state), client));
+            let place = match self.client.take() {
+                Some(client) => match LeftPlace::take(Arc::clone(&self.state), client) {
+                    Some(place) => Some(place),
+                    // No place left: nobody waits for it, and the log says
+                    // that what came of it is not known.
+                    None => return,
+                },
+                None => None,
+            };
             runtime.spawn(async move {
                 let _ = timeout(LEFT_PATIENCE, work).await;
                 drop(place);

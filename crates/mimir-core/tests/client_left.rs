@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use mimir_core::access::{
     AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, Refusal, Reply, Role,
-    Service, LEFT_PATIENCE, MAX_LEFT_PER_CLIENT, MAX_PANES_PER_CLIENT,
+    Service, LEFT_PATIENCE, MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT,
+    MAX_PANES_PER_CLIENT,
 };
 use mimir_core::access_server::AccessServer;
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
@@ -407,6 +408,111 @@ async fn a_client_that_leaves_again_and_again_has_a_bound_on_what_goes_on() {
         again.is_some_and(|answer| !matches!(answer, ServerMessage::Refused { .. })),
         "there is room again"
     );
+}
+
+/// A call on a connection of a client that calls itself `name`.
+fn start_as(
+    gate: &Arc<Gate>,
+    connection: u64,
+    name: &str,
+    tool: Tool,
+) -> JoinHandle<ServerMessage> {
+    let (gate, name) = (gate.clone(), name.to_owned());
+    tokio::spawn(async move {
+        let client = ClientInfo {
+            role: Role::Mcp,
+            name,
+        };
+        gate.call_from(connection, &client, 7, tool).await
+    })
+}
+
+/// Leaves `rounds` tools behind, each under a name of its own, as a client
+/// does that names itself anew for every connection. What the window was
+/// told, unanswered.
+async fn leave_behind(setup: &mut Setup, rounds: usize) -> Vec<Told> {
+    let mut waiting = Vec::new();
+    for round in 0..rounds {
+        let name = format!("another-name-{round}");
+        let connection = 1_000 + round as u64;
+        let running = start_as(&setup.gate, connection, &name, Tool::ShowInbox {});
+        waiting.push(setup.next().await);
+        running.abort();
+        let _ = running.await;
+    }
+    waiting
+}
+
+/// Finding C13 of the review of 24 December 2026: a client is known by the
+/// name it gives itself, so one with a new name for every connection filled
+/// all sixteen places, and every other client was refused for up to a
+/// minute. Fails if `LeftWork::has_room` holds a client that left nothing
+/// behind to the bound for all.
+#[tokio::test]
+async fn what_others_left_behind_shuts_no_other_client_out() {
+    let mut setup = setup();
+    let waiting = leave_behind(&mut setup, MAX_LEFT_ALL_CLIENTS).await;
+
+    // A client that left nothing behind is served.
+    let running = start_as(&setup.gate, 2, "claude-code", Tool::ShowInbox {});
+    let told = setup.next().await;
+    let _ = told.answer.send(Ok(shown()));
+    let answer = timeout(PATIENCE, running).await.expect("in time").unwrap();
+    assert!(
+        !matches!(answer, ServerMessage::Refused { .. }),
+        "{answer:?}"
+    );
+
+    // One that left something behind itself is held by the bound for all,
+    // as before.
+    let again = start_as(&setup.gate, 3, "another-name-0", Tool::ShowInbox {});
+    let refused = timeout(PATIENCE, again).await.expect("in time").unwrap();
+    assert!(
+        matches!(
+            refused,
+            ServerMessage::Refused {
+                code: RefusalCode::RateLimited,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    drop(waiting);
+}
+
+/// The other side of it: with names for the asking, the bound for all no
+/// longer bounds what goes on. Fails if `LeftPlace::take` gives a place
+/// beyond `MAX_LEFT_KEPT`: the tool that is left then is not waited for,
+/// and the log says at once that what came of it is not known.
+#[tokio::test]
+async fn beyond_the_most_that_is_kept_a_tool_that_is_left_is_not_waited_for() {
+    let mut setup = setup();
+    let waiting = leave_behind(&mut setup, MAX_LEFT_KEPT).await;
+    assert!(
+        !setup
+            .log
+            .outcomes_of("show_inbox")
+            .contains(&AuditOutcome::Unknown),
+        "each of those is waited for"
+    );
+
+    let running = start_as(&setup.gate, 2, "one-more", Tool::ShowInbox {});
+    let unanswered = setup.next().await;
+    running.abort();
+    let _ = running.await;
+    let mut unknown = false;
+    for _ in 0..400 {
+        unknown = setup
+            .log
+            .outcomes_of("show_inbox")
+            .contains(&AuditOutcome::Unknown);
+        if unknown {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(unknown, "said at once, not after a minute");
+    drop((waiting, unanswered));
 }
 
 /// A log that somebody else holds for a while.

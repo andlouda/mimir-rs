@@ -376,7 +376,7 @@ mod open_call;
 mod sets;
 
 use open_call::{Carrying, OpenCall};
-pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_PER_CLIENT};
+pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
 pub use sets::{
     ListedSet, PaneSets, SetOffered, SET_CONFIRMED, SET_IMPORTED, SET_OFF, SET_ON, SET_REMOVED,
     SET_SAVED,
