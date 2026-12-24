@@ -730,7 +730,7 @@ impl Core {
                 log: listener.log(),
                 directory: listener.path().parent()?.to_owned(),
                 device: device?,
-                store: store.clone(),
+                place: place.clone(),
             })
         });
         let hook_log = hook_listener.as_ref().map(HookListener::log);

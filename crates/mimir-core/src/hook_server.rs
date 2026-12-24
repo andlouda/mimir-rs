@@ -235,7 +235,11 @@ pub(crate) struct Checker {
 }
 
 impl Checker {
-    pub(crate) fn new(store: Option<Arc<Store>>) -> Self {
+    /// With this store, or without one. Not for anybody outside this
+    /// module: "no store" has two meanings, and only [`Checker::of`] tells
+    /// them apart (finding SO-7 of the review of 25 December 2026: the
+    /// sockets of SSH hosts still built their checker from an `Option`).
+    fn new(store: Option<Arc<Store>>) -> Self {
         Self {
             store,
             blind: false,

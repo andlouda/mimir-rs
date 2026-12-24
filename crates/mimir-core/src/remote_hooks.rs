@@ -1395,9 +1395,23 @@ pub(crate) struct HookServing {
     pub(crate) log: Arc<AuditLog>,
     pub(crate) directory: PathBuf,
     pub(crate) device: String,
-    /// The store with the user's own dangerous patterns, for the checking
-    /// hook.
-    pub(crate) store: Option<Arc<crate::store::Store>>,
+    /// The place of the entries of the run, with the user's own dangerous
+    /// patterns for the checking hook: the place, not a store or none, so
+    /// that a checker made from it knows a place that cannot be used
+    /// (`crate::data_place`).
+    pub(crate) place: crate::data_place::DataPlace,
+}
+
+impl HookServing {
+    /// The store, where the place is open: for what reads an entry of a
+    /// host and has nothing to read otherwise.
+    pub(crate) fn store(&self) -> Option<Arc<crate::store::Store>> {
+        match &self.place {
+            crate::data_place::DataPlace::Open(store) => Some(Arc::clone(store)),
+            crate::data_place::DataPlace::NoPlace(_)
+            | crate::data_place::DataPlace::Unusable(_) => None,
+        }
+    }
 }
 
 /// The socket of this machine that the forwarded socket of one connection
@@ -1458,7 +1472,7 @@ impl RemoteHookServer {
             return Err(HostHooksProblem::NoHookServer);
         };
         let dropped = Arc::new(AtomicU64::new(0));
-        let checker = hook_server::Checker::new(serving.store.clone());
+        let checker = hook_server::Checker::of(&serving.place);
         checker.begins_for(profile);
         let shared = Arc::new(Shared {
             link: serving.link.clone(),

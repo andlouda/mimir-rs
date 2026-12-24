@@ -1027,7 +1027,7 @@ impl SshHost {
         let Some(store) = self
             .serving
             .as_ref()
-            .and_then(|serving| serving.store.clone())
+            .and_then(|serving| serving.store())
         else {
             return Some(mimir_judge::bar::destructive());
         };
