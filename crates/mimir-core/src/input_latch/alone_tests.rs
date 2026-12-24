@@ -7,6 +7,7 @@ fn at(source: InputSource, start: Instant, ms: u64) -> Stamp {
     Stamp {
         source,
         at: start + Duration::from_millis(ms),
+        first: None,
     }
 }
 

@@ -20,7 +20,7 @@ use super::isolated::{Circle, IsolatedPanes};
 use super::{error, stopped, unknown, Envelope, State};
 use crate::agent;
 use crate::host::{Host, HostError};
-use crate::input_latch::{InputSource, Stamp};
+use crate::input_latch::{FirstLine, Stamp};
 use crate::past_sessions::{self, NoLine, Shown};
 use crate::ssh::SshHost;
 
@@ -252,6 +252,11 @@ impl State {
     /// the session file as it is now, and sends it only if the two are the
     /// same, byte for byte. A client has to name one; the window leaves it
     /// out only where it showed none and asked the user about that.
+    ///
+    /// The line is sent with a stamp that says what it is
+    /// ([`Stamp::first_line`]); where the core takes it up, in the order of
+    /// its queue, it is refused if the pane has taken text by then, and for
+    /// a client if a pane was isolated by then (`core/typed_into.rs`).
     pub(super) fn type_resume(
         &self,
         pane: PaneId,
@@ -275,11 +280,17 @@ impl State {
         // The line is sent with Enter: only into a pane that has taken no
         // text yet (`core/typed_into.rs`). Said here at once, and decided
         // again where the line is taken up.
-        let typed_into = self.typed_into.clone();
-        if typed_into.holds(pane) {
+        if self.typed_into.holds(pane) {
             let _ = reply.send(error(ErrorCode::Invalid, super::typed_into::TYPED_FIRST));
             return;
         }
+        // What the line carries to the place where it is taken up: who it
+        // is for, and how many isolations the core knew of at this moment,
+        // when `asking` above looked at what a client may resume.
+        let first = FirstLine {
+            for_client: stamp.is_client(),
+            isolations: self.typed_into.isolations(),
+        };
         // The host of the pane and where its first process is found, as
         // for every question about what runs in a pane: asked beside the
         // sessions, never over a new connection.
@@ -333,8 +344,7 @@ impl State {
             // The user's choice types it: one piece nobody typed key by
             // key. If the pane has no room for it, nothing of it is left
             // there, and the answer says so.
-            let stamp = Stamp::now(InputSource::OnBehalf);
-            typed_into.expect_first(pane);
+            let stamp = Stamp::first_line(first);
             if back
                 .send(Envelope::Request(input, stamp, typed))
                 .await

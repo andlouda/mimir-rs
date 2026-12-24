@@ -49,9 +49,10 @@ async fn the_line_is_not_sent_after_something_the_user_typed() {
     core.stop().await;
 }
 
-// Fails if `State::type_resume` in `src/core/past_sessions.rs` no longer
-// announces its line with `typed_into.expect_first(pane)`: text that
-// reached the core while the host was asked would stand before the line.
+// Fails if `State::type_resume` in `src/core/past_sessions.rs` sends its
+// line with `Stamp::now(InputSource::OnBehalf)` in the place of
+// `Stamp::first_line(first)`: text that reached the core while the host
+// was asked would stand before the line.
 #[tokio::test]
 async fn text_that_comes_while_the_host_is_asked_keeps_the_line_out() {
     let home = tempfile::tempdir().unwrap();

@@ -1777,11 +1777,14 @@ async fn serve(
                 let opened =
                     state.open_pane(None, directory, Some(session), columns, rows, isolated);
                 let response = match opened {
-                    Response::PaneOpened { pane } => Response::PaneReopened {
-                        pane,
-                        anew,
-                        at_home,
-                    },
+                    Response::PaneOpened { pane } => {
+                        state.typed_into.existed_before(pane, !anew);
+                        Response::PaneReopened {
+                            pane,
+                            anew,
+                            at_home,
+                        }
+                    }
                     other => other,
                 };
                 let _ = reply.send(response);
@@ -5446,6 +5449,7 @@ impl State {
             // A session that is only named, not remembered, has to be on
             // the host: naming it makes none.
             let must_be_there = matches!(taken_up, Some((_, false)));
+            let taken = taken_up.is_some();
             // A new name is the session's for good.
             let session = match taken_up {
                 Some((name, _)) => name,
@@ -5458,6 +5462,7 @@ impl State {
             let (to_pane, from_stages) = mpsc::channel(STAGE_QUEUE);
             let opened = Session::new(Backend::Staged(staged), from_stages);
             let pane = self.adopt(opened, size.columns, size.rows, clipboard_write);
+            self.typed_into.existed_before(pane, taken);
             self.pane_hosts.insert(pane, Arc::clone(&host));
             self.remote_sessions.insert(pane, session.clone());
             if let Some(mark) = &mark {
