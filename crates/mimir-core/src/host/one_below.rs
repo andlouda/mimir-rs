@@ -71,10 +71,13 @@ pub(super) fn list_below(home: &Path, names: &[String]) -> Result<Vec<FileInfo>,
 
 
 /// The regular files with plain names in the directories with plain names
-/// directly below the directory at the end of a path below the home; none
-/// if the path leads to no directory. At most [`MAX_LISTED_FILES`], and no
-/// more than [`MAX_SEEN_ENTRIES`] entries are looked at in all, whatever
-/// they are.
+/// directly below the directory at the end of a path below the home, the
+/// one changed last first; none if the path leads to no directory. At most
+/// [`MAX_LISTED_FILES`]: the ones changed last, of all that were found
+/// while no more than [`MAX_SEEN_ENTRIES`] entries were looked at in all,
+/// whatever they are. The cut comes after the order (finding RS-7 of the
+/// review of the earlier sessions): a tree of any size loses its oldest
+/// files, never its newest.
 ///
 /// A directory below that cannot be read, or that went away since it was
 /// seen, costs only its own files.
@@ -107,19 +110,20 @@ pub(super) fn list_one_below(home: &Path, names: &[String]) -> Result<Vec<FileBe
         }
         // The data of the entry itself: a link is not followed, so a link
         // to a directory is no directory here.
-        let Ok(metadata) = entry.metadata() else {
+        let Ok(looked_at) = entry.metadata() else {
             continue;
         };
-        if !metadata.is_dir() {
+        if !looked_at.is_dir() {
             continue;
         }
         let Ok(inside) = std::fs::read_dir(entry.path()) else {
             continue;
         };
+        let mut of_directory = Vec::new();
         for file in inside {
             seen += 1;
             if seen > MAX_SEEN_ENTRIES {
-                return Ok(files);
+                break;
             }
             let Ok(file) = file else {
                 continue;
@@ -136,7 +140,7 @@ pub(super) fn list_one_below(home: &Path, names: &[String]) -> Result<Vec<FileBe
             if !metadata.is_file() {
                 continue;
             }
-            files.push(FileBelow {
+            of_directory.push(FileBelow {
                 directory: directory.clone(),
                 file: FileInfo {
                     name,
@@ -144,11 +148,11 @@ pub(super) fn list_one_below(home: &Path, names: &[String]) -> Result<Vec<FileBe
                     size: metadata.len(),
                 },
             });
-            if files.len() >= MAX_LISTED_FILES {
-                return Ok(files);
-            }
         }
+        files.append(&mut of_directory);
     }
+    files.sort_by_key(|found| std::cmp::Reverse(found.file.modified_ms));
+    files.truncate(MAX_LISTED_FILES);
     Ok(files)
 }
 

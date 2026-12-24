@@ -3801,11 +3801,12 @@ async fn the_files_one_directory_below_are_listed_on_the_host_and_no_link_is_fol
     }
     let at = |names: &[&str]| HomePath::new(names.iter().copied()).expect("plain names");
 
-    let mut files = host
+    // As the host hands them over: the file changed last first (finding
+    // RS-7; fails if `LIST_ONE_BELOW` loses `sort -rn`).
+    let files = host
         .list_files_one_below(&at(&[".claude", "projects"]))
         .await
         .unwrap();
-    files.sort_by(|one, other| one.directory.cmp(&other.directory));
 
     // The host tells the time in whole seconds.
     let file = |directory: &str, name: &str, modified_s: u64, size: u64| FileBelow {

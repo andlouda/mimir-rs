@@ -151,21 +151,39 @@ fn a_path_that_leads_to_no_directory_lists_nothing() {
     assert_eq!(listed(home.path(), &["file", "below"]), set(&[]));
 }
 
-// Fails if `list_one_below` loses `files.len() >= MAX_LISTED_FILES`: a
-// directory tree of any size would be handed on whole.
+// Fails if `list_one_below` loses `files.truncate(MAX_LISTED_FILES)` (a
+// directory tree of any size would be handed on whole), or cuts before it
+// puts the files in order (put the `truncate` before the `sort_by_key`, or
+// stop at the bound inside the loop): the newest files would be among the
+// ones lost (finding RS-7).
 #[test]
-fn no_more_files_are_listed_than_a_listing_may_have() {
+fn the_newest_files_are_the_ones_listed_however_many_there_are() {
     let home = tempfile::tempdir().unwrap();
     let projects = home.path().join("projects");
     let half = MAX_LISTED_FILES / 2 + 3;
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
     for project in ["a", "b"] {
         std::fs::create_dir_all(projects.join(project)).unwrap();
         for number in 0..half {
-            std::fs::write(projects.join(project).join(format!("{number}.jsonl")), b"").unwrap();
+            let path = projects.join(project).join(format!("{number}.jsonl"));
+            let file = std::fs::File::create(&path).unwrap();
+            file.set_modified(old).unwrap();
         }
+    }
+    // Made last and changed last, in a directory of its own: whichever
+    // order the system lists in, it is found after the bound would have
+    // been reached, or before; it has to be the first either way.
+    for project in ["0-newest", "z-newest"] {
+        std::fs::create_dir_all(projects.join(project)).unwrap();
+        std::fs::write(projects.join(project).join("new.jsonl"), b"x").unwrap();
     }
 
     let found = list_one_below(home.path(), &names(&["projects"])).unwrap();
 
     assert_eq!(found.len(), MAX_LISTED_FILES);
+    let first: BTreeSet<&str> = found[..2].iter().map(|found| found.directory.as_str()).collect();
+    assert_eq!(first, ["0-newest", "z-newest"].into_iter().collect());
+    assert!(found
+        .windows(2)
+        .all(|pair| pair[0].file.modified_ms >= pair[1].file.modified_ms));
 }

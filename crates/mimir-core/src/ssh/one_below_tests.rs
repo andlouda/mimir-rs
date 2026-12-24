@@ -116,6 +116,10 @@ fn the_script_is_fixed_and_takes_the_names_as_words() {
     assert!(LIST_ONE_BELOW.contains("./$name"));
     assert!(!LIST_ONE_BELOW.contains(['\n', '!']));
     assert!(LIST_ONE_BELOW.contains("-mindepth 2 -maxdepth 2 -type f"));
+    // The newest first, and the cut after the order (finding RS-7): the
+    // number in the script is the bound of a listing.
+    let ordered = format!("| LC_ALL=C sort -rn | head -n {MAX_LISTED_FILES};");
+    assert!(LIST_ONE_BELOW.contains(&ordered), "{LIST_ONE_BELOW}");
     // It follows no link, and it writes nothing: no redirection but those
     // that throw away what `stat` and `find` complain about.
     assert!(!LIST_ONE_BELOW.contains("find -L") && !LIST_ONE_BELOW.contains("find -H"));

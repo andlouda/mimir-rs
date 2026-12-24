@@ -27,10 +27,18 @@ use crate::host::{
 /// have a slash in it, so a name with a line break in it makes no line
 /// that reads like a whole one with exactly one slash inside.
 ///
+/// The host puts the lines in order before anything is cut, the file
+/// changed last first (`sort -rn` on the time each line starts with), and
+/// hands on the first [`MAX_LISTED_FILES`] of them (`head`; the number in
+/// the script is that constant, which a test holds): however large the
+/// tree, the newest files are never the ones lost (finding RS-7 of the
+/// review of the earlier sessions). `sort` and `head` read and write
+/// their pipes; nothing is written on the host.
+///
 /// A file that goes away while it is listed is left out; a host without
-/// `stat -c` or `find` says that it lacks them (45). One line and no
-/// exclamation mark, like the other scripts.
-pub(super) const LIST_ONE_BELOW: &str = r##"cd -- "$HOME" || exit 125; for name in "$@"; do [ -L "./$name" ] && exit 0; [ -d "./$name" ] && cd -- "./$name" || exit 0; done; stat -c '%Y %s %n/' -- . >/dev/null 2>&1 || exit 45; find . -mindepth 2 -maxdepth 2 -type f -exec stat -c '%Y %s %n/' -- {} + 2>/dev/null; [ "$?" -lt 126 ] || exit 45; exit 0"##;
+/// `stat -c`, `find`, `sort` or `head` says that it lacks them (45). One
+/// line and no exclamation mark, like the other scripts.
+pub(super) const LIST_ONE_BELOW: &str = r##"cd -- "$HOME" || exit 125; for name in "$@"; do [ -L "./$name" ] && exit 0; [ -d "./$name" ] && cd -- "./$name" || exit 0; done; stat -c '%Y %s %n/' -- . >/dev/null 2>&1 || exit 45; for tool in find sort head; do command -v "$tool" >/dev/null 2>&1 || exit 45; done; find . -mindepth 2 -maxdepth 2 -type f -exec stat -c '%Y %s %n/' -- {} + 2>/dev/null | LC_ALL=C sort -rn | head -n 10000; exit 0"##;
 
 impl SshHost {
     /// Answers [`crate::host::Host::list_files_one_below`].
