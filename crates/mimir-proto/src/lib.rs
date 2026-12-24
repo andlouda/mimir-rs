@@ -2741,6 +2741,17 @@ pub enum Event {
         pane: PaneId,
         waits: bool,
     },
+    /// The login in a pane on a host asks the system's keyring for a
+    /// secret of its profile (`asks`), or no longer does. While it asks,
+    /// the keyring may put a question of its own on the screen, in a
+    /// window that is not Mimir's: the window says which pane that
+    /// question is for, so that a question of the keyring that comes from
+    /// nowhere is not answered by habit. It carries the pane and nothing
+    /// else: no profile, no host, nothing of the secret.
+    LoginAsksKeyring {
+        pane: PaneId,
+        asks: bool,
+    },
     /// A pane on a host was opened with its profile read restrictively,
     /// for this reason: no clipboard for the host, no own shell settings,
     /// the checking hook on, a stored secret only if the seal holds when

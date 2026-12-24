@@ -875,7 +875,7 @@ async fn fetch(
     reader: &mut OwnedReadHalf,
 ) -> Result<Zeroizing<Vec<u8>>, RefusalCode> {
     if let Some(source) = login.elsewhere.clone() {
-        return fetch_elsewhere(login, source, id, reader).await;
+        return fetch_elsewhere(shared, login, source, id, reader).await;
     }
     let Some(vault) = shared.vault.clone() else {
         return Err(RefusalCode::Busy);
@@ -917,7 +917,13 @@ async fn fetch(
 /// through `Profiles::get`, which names the vault for a profile whose seal
 /// cannot be checked), a lock of the vault ends the login, and whoever
 /// calls this asks what vouches for the profile before the secret leaves.
+///
+/// The window is told while the source is asked (`Event::LoginAsksKeyring`,
+/// finding VK-L6): the keyring may put its own question on the screen, and
+/// the user should know from Mimir which pane it is for before answering
+/// it.
 async fn fetch_elsewhere(
+    shared: &Shared,
     login: &Login,
     source: Arc<dyn SecretSource>,
     id: SecretId,
@@ -927,6 +933,26 @@ async fn fetch_elsewhere(
     if login.over.load(Ordering::SeqCst) {
         return Err(RefusalCode::NotConfirmed);
     }
+    let pane = login.pane;
+    let _ = shared
+        .events
+        .send(Event::LoginAsksKeyring { pane, asks: true })
+        .await;
+    let read = read_elsewhere(login, source, id, reader).await;
+    let _ = shared
+        .events
+        .send(Event::LoginAsksKeyring { pane, asks: false })
+        .await;
+    read
+}
+
+/// [`fetch_elsewhere`] without the words to the window.
+async fn read_elsewhere(
+    login: &Login,
+    source: Arc<dyn SecretSource>,
+    id: SecretId,
+    reader: &mut OwnedReadHalf,
+) -> Result<Zeroizing<Vec<u8>>, RefusalCode> {
     let mut reading = tokio::task::spawn_blocking(move || {
         source
             .get(&id)

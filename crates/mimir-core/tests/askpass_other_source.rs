@@ -88,7 +88,7 @@ struct Setup {
     elsewhere: Arc<Elsewhere>,
     vouches: Arc<AtomicBool>,
     _vault: Arc<Vault>,
-    _events: mpsc::Receiver<Event>,
+    events: mpsc::Receiver<Event>,
 }
 
 impl Setup {
@@ -163,7 +163,7 @@ fn setup() -> Setup {
         }),
         vouches: Arc::new(AtomicBool::new(true)),
         _vault: vault,
-        _events: receiver,
+        events: receiver,
     }
 }
 
@@ -204,7 +204,7 @@ fn withheld(code: &str) -> (String, ReadOutcome) {
 /// log entry were left out on that way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_secret_comes_from_the_source_the_profile_names_once_and_is_logged() {
-    let setup = setup();
+    let mut setup = setup();
     let ticket = setup.ticket();
     assert_eq!(
         ask(&setup, ticket.token()).await.as_deref(),
@@ -213,6 +213,26 @@ async fn the_secret_comes_from_the_source_the_profile_names_once_and_is_logged()
     assert_eq!(ask(&setup, ticket.token()).await, None);
     assert_eq!(*setup.elsewhere.read.lock().unwrap(), 1);
     assert_eq!(setup.logged(), [given(), withheld("barred")]);
+    // Finding VK-L6: the window was told that the keyring is asked for
+    // this pane, and when that was over; once, for the one read.
+    // (Would fail if `fetch_elsewhere` read the source without a word.)
+    let mut told = Vec::new();
+    while let Ok(event) = setup.events.try_recv() {
+        told.push(event);
+    }
+    assert_eq!(
+        told,
+        [
+            Event::LoginAsksKeyring {
+                pane: PANE,
+                asks: true
+            },
+            Event::LoginAsksKeyring {
+                pane: PANE,
+                asks: false
+            },
+        ]
+    );
 }
 
 /// A secret from the keyring leaves only while the profile vouches for it

@@ -678,6 +678,9 @@ pub struct Workspace {
     /// the window says about it: it goes when the login waits no longer or
     /// the pane goes.
     vault_wanted: HashMap<PaneId, String>,
+    /// The panes whose login asks the system's keyring right now, each
+    /// with what the window says about it: gone when it asks no longer.
+    keyring_asked: HashMap<PaneId, String>,
     /// The room all panes share, as painted in the last frame. Where each
     /// pane, header and border is follows from it and the tree.
     ///
@@ -1120,6 +1123,7 @@ impl Workspace {
             notice: None,
             note: None,
             vault_wanted: HashMap::new(),
+            keyring_asked: HashMap::new(),
             room: None,
             drag: None,
             persistence,
@@ -2857,6 +2861,26 @@ impl Workspace {
                         t!("notice.login_wants_vault", pane = pane.0, host = host).into_owned();
                     self.note = Some(said.clone());
                     self.vault_wanted.insert(pane, said);
+                }
+                cx.notify();
+            }
+            // The login in a pane asks the system's keyring for the stored
+            // secret of its profile. The keyring may put its own question
+            // on the screen, in a window that is not Mimir's: the user is
+            // told which pane it is for, as long as it is asked.
+            Event::LoginAsksKeyring { pane, asks } => {
+                if !asks {
+                    if let Some(said) = self.keyring_asked.remove(&pane) {
+                        if self.note.as_deref() == Some(said.as_str()) {
+                            self.note = None;
+                        }
+                    }
+                } else if self.panes.contains_key(&pane) {
+                    let host = self.pane_hosts.get(&pane).cloned().unwrap_or_default();
+                    let said =
+                        t!("notice.login_asks_keyring", pane = pane.0, host = host).into_owned();
+                    self.note = Some(said.clone());
+                    self.keyring_asked.insert(pane, said);
                 }
                 cx.notify();
             }
