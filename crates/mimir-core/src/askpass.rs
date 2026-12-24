@@ -845,6 +845,11 @@ async fn decide(
     if !whole {
         return withhold(RefusalCode::Invalid).await;
     }
+    // A login that ended while its secret was fetched gets nothing, and is
+    // not written down as given (finding VK-M2): its `ssh` is gone or going.
+    if login.over.load(Ordering::SeqCst) {
+        return withhold(RefusalCode::NotConfirmed).await;
+    }
     // The profile vouches for it as it stands now, or the secret stays.
     let vouch = Arc::clone(&login.vouch);
     if !tokio::task::spawn_blocking(move || vouch())
@@ -870,7 +875,7 @@ async fn fetch(
     reader: &mut OwnedReadHalf,
 ) -> Result<Zeroizing<Vec<u8>>, RefusalCode> {
     if let Some(source) = login.elsewhere.clone() {
-        return fetch_elsewhere(source, id).await;
+        return fetch_elsewhere(login, source, id, reader).await;
     }
     let Some(vault) = shared.vault.clone() else {
         return Err(RefusalCode::Busy);
@@ -898,21 +903,48 @@ async fn fetch(
 /// it); a keyring that stays locked, or a question nobody answers in time,
 /// is a secret not given, and `ssh` asks in the pane.
 ///
+/// A login that is over gets nothing, as one that waits for the vault
+/// gets nothing ([`wait_for_vault`]): while the source is read, the end of
+/// the login (its pane was closed, its `ssh` ended, the vault was locked)
+/// and the leaving of the helper are watched, and either ends the wait at
+/// once with nothing given. What the source hands out after that is
+/// dropped unseen and wiped. (The read itself cannot be called back: a
+/// question the keyring has put stays until the keyring's own bound for it
+/// is over and Mimir dismisses it.)
+///
 /// The vault is not waited for here: a profile gets a login from another
 /// source only while its seal counts (`LoginPlan` in the core reads it
 /// through `Profiles::get`, which names the vault for a profile whose seal
 /// cannot be checked), a lock of the vault ends the login, and whoever
 /// calls this asks what vouches for the profile before the secret leaves.
 async fn fetch_elsewhere(
+    login: &Login,
     source: Arc<dyn SecretSource>,
     id: SecretId,
+    reader: &mut OwnedReadHalf,
 ) -> Result<Zeroizing<Vec<u8>>, RefusalCode> {
-    let read = tokio::task::spawn_blocking(move || {
+    // Over before anything was asked: the source is not read at all.
+    if login.over.load(Ordering::SeqCst) {
+        return Err(RefusalCode::NotConfirmed);
+    }
+    let mut reading = tokio::task::spawn_blocking(move || {
         source
             .get(&id)
             .map(|secret| secret.map(|secret| Zeroizing::new(secret.expose().to_vec())))
-    })
-    .await;
+    });
+    let mut byte = [0_u8; 1];
+    let read = loop {
+        tokio::select! {
+            read = &mut reading => break read,
+            // The helper sends nothing after its line: anything, or its
+            // end, means it has gone.
+            _ = reader.read(&mut byte) => return Err(RefusalCode::NotConfirmed),
+            () = tokio::time::sleep(VAULT_LOOK) => {}
+        }
+        if login.over.load(Ordering::SeqCst) {
+            return Err(RefusalCode::NotConfirmed);
+        }
+    };
     match read {
         Ok(Ok(Some(secret))) => Ok(secret),
         Ok(Err(SecretError::KeyringLocked | SecretError::KeyringSlow)) => {

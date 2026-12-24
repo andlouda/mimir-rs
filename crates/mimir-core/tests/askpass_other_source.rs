@@ -50,6 +50,9 @@ struct Elsewhere {
     answers: Mutex<Result<(), SecretError>>,
     /// How often it was read.
     read: Mutex<u32>,
+    /// While set, a read does not come back: the keyring's own question is
+    /// on the screen and nobody answers it.
+    holds: AtomicBool,
 }
 
 impl SecretSource for Elsewhere {
@@ -59,6 +62,9 @@ impl SecretSource for Elsewhere {
 
     fn get(&self, _id: &SecretId) -> Result<Option<Secret>, SecretError> {
         *self.read.lock().unwrap() += 1;
+        while self.holds.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         self.answers.lock().unwrap().clone()?;
         Ok(Some(Secret::new(self.secret.clone())))
     }
@@ -153,6 +159,7 @@ fn setup() -> Setup {
             secret: IN_THE_KEYRING.to_vec(),
             answers: Mutex::new(Ok(())),
             read: Mutex::new(0),
+            holds: AtomicBool::new(false),
         }),
         vouches: Arc::new(AtomicBool::new(true)),
         _vault: vault,
@@ -243,4 +250,41 @@ async fn a_keyring_that_gives_nothing_is_not_replaced_by_the_vault() {
         assert_eq!(ask(&setup, ticket.token()).await, None, "{failure:?}");
         assert_eq!(setup.logged(), [withheld(code)], "{failure:?}");
     }
+}
+
+/// Finding VK-M2: a login that ends while the keyring is still asked (the
+/// pane was closed while the keyring's question was up) gets nothing, at
+/// once, and is never written down as given. What the keyring hands out
+/// afterwards goes nowhere.
+///
+/// Would fail if: `askpass::fetch_elsewhere` waited for the source without
+/// watching `Login::over`, or `decide` wrote `login_secret_given` for a
+/// login that is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_login_that_ends_while_the_keyring_is_asked_gets_nothing_and_is_not_logged_as_given() {
+    let setup = setup();
+    setup.elsewhere.holds.store(true, Ordering::SeqCst);
+    let ticket = setup.ticket();
+    let (socket, token) = (setup.socket(), ticket.token().to_owned());
+    let asking = tokio::task::spawn_blocking(move || {
+        askpass::ask_core(&socket, &token, DEV_ASKED, PATIENCE)
+    });
+    // The source is being read, and does not come back.
+    let began = std::time::Instant::now();
+    while *setup.elsewhere.read.lock().unwrap() == 0 {
+        assert!(began.elapsed() < PATIENCE, "the source was never asked");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The login is over: its ticket goes, as when the step of `ssh` ends.
+    drop(ticket);
+    let reply = timeout(PATIENCE, asking)
+        .await
+        .expect("the helper is answered although the source still holds")
+        .unwrap();
+    assert!(matches!(reply, Reply::Pane));
+    // The source comes back now, with the secret: too late for anybody.
+    setup.elsewhere.holds.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(setup.logged(), [withheld("not_confirmed")]);
+    assert_eq!(*setup.elsewhere.read.lock().unwrap(), 1);
 }
