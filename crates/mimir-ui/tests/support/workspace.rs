@@ -70,6 +70,9 @@ struct FakeCore {
     /// type the command that resumes a session; with none left it has
     /// typed.
     resume_answers: RefCell<std::collections::VecDeque<Response>>,
+    /// What the core answers when it is asked to lift the mark of a session
+    /// that ran isolated; without a word it has lifted it.
+    lift_answer: RefCell<Option<Response>>,
     /// Whether the answer to a pane on a host waits until the test gives
     /// it ([`Self::open_held_host_pane`]): a login that is under way.
     host_panes_held: Cell<bool>,
@@ -824,6 +827,7 @@ impl CoreClient for FakeCore {
                         readable: true,
                         sessions: Vec::new(),
                         more: 0,
+                        marks_unknown: false,
                     })
             }
             Request::TypeResume { .. } => self
@@ -831,6 +835,9 @@ impl CoreClient for FakeCore {
                 .borrow_mut()
                 .pop_front()
                 .unwrap_or(Response::Done),
+            Request::LiftIsolatedMark { .. } => {
+                self.lift_answer.borrow().clone().unwrap_or(Response::Done)
+            }
             Request::InstallTmux { .. } => match self.install_fails.borrow().clone() {
                 Some(message) => Response::Error {
                     code: ErrorCode::Unavailable,

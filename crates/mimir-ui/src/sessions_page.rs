@@ -60,7 +60,8 @@ mod words;
 
 use rows::block;
 pub use words::{
-    changed_text, directory_text, prompt_text, Empty, Listing, Machine, SessionsPageEvent,
+    changed_text, directory_text, line_text, prompt_text, Asked, Empty, Listing, Machine,
+    SessionsPageEvent,
 };
 
 actions!(
@@ -118,6 +119,11 @@ enum Stop {
     Machine(usize),
     /// "Resume" at the session in this row.
     Row(usize),
+    /// "Lift the mark" at the session in this row.
+    Lift(usize),
+    /// The two answers to what the page asks.
+    Yes,
+    No,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +132,10 @@ enum Act {
     Again,
     Choose(usize),
     Resume(usize),
+    Lift(usize),
+    /// The user's yes and no to what the page asks.
+    Confirm,
+    Cancel,
 }
 
 /// The page "Sessions". See the module documentation.
@@ -134,6 +144,10 @@ pub struct SessionsPage {
     /// The place of the chosen machine in `machines`.
     chosen: usize,
     listing: Listing,
+    /// What the page asks the user right now, under the row it is about.
+    asked: Option<Asked>,
+    /// Why the core did not lift a mark, in its words.
+    lift_refused: Option<String>,
     handles: HashMap<Stop, FocusHandle>,
     order: Vec<Stop>,
     place: HashMap<Stop, usize>,
@@ -160,6 +174,8 @@ impl SessionsPage {
             machines,
             chosen: 0,
             listing: Listing::Asking,
+            asked: None,
+            lift_refused: None,
             handles: HashMap::new(),
             order: Vec::new(),
             place: HashMap::new(),
@@ -215,11 +231,37 @@ impl SessionsPage {
             return;
         }
         self.listing = listing;
+        // The rows are others now: a question about one of them is over.
+        self.asked = None;
+        self.lift_refused = None;
         cx.notify();
     }
 
     pub fn listing(&self) -> &Listing {
         &self.listing
+    }
+
+    /// What the page asks the user right now.
+    pub fn asked(&self) -> Option<Asked> {
+        self.asked
+    }
+
+    /// The core did not lift a mark, for this reason. Shown until the list
+    /// is read again.
+    pub fn set_lift_refused(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.lift_refused = Some(reason);
+        cx.notify();
+    }
+
+    /// Whether the core could not tell which sessions ran isolated.
+    pub fn marks_unknown(&self) -> bool {
+        matches!(
+            self.listing,
+            Listing::Answered {
+                marks_unknown: true,
+                ..
+            }
+        )
     }
 
     /// The sessions the page shows, in their order.
@@ -366,16 +408,72 @@ impl SessionsPage {
                 let Some(session) = self.sessions().get(row) else {
                     return;
                 };
-                let wish = SessionsPageEvent::ResumeRequested {
-                    profile: self.machine().profile.clone(),
-                    project: session.project.clone(),
-                    session: session.session.clone(),
-                    pane: session.pane,
+                // A line that runs at once is not started unread: where the
+                // row could not show it, the page asks first. Going to a
+                // pane that shows the session runs nothing.
+                if session.pane.is_none() && line_text(session).is_none() {
+                    self.ask(Asked::Resume(row), window, cx);
+                    return;
+                }
+                self.emit_resume(row, cx);
+            }
+            Act::Lift(row) => {
+                if self.may_lift(row) {
+                    self.ask(Asked::Lift(row), window, cx);
+                }
+                return;
+            }
+            Act::Confirm => match self.asked.take() {
+                Some(Asked::Resume(row)) => self.emit_resume(row, cx),
+                Some(Asked::Lift(row)) if self.may_lift(row) => {
+                    let session = &self.sessions()[row];
+                    let wish = SessionsPageEvent::LiftRequested {
+                        profile: self.machine().profile.clone(),
+                        project: session.project.clone(),
+                        session: session.session.clone(),
+                    };
+                    cx.emit(wish);
+                    self.focus_stop(Stop::Row(row), window, cx);
+                }
+                _ => {}
+            },
+            Act::Cancel => {
+                let row = match self.asked.take() {
+                    Some(Asked::Resume(row) | Asked::Lift(row)) => row,
+                    None => return,
                 };
-                cx.emit(wish);
+                self.focus_stop(Stop::Row(row), window, cx);
             }
         }
         cx.notify();
+    }
+
+    /// Asks the user, under the row it is about, with the keyboard on the
+    /// no: who is typing when the question appears does not say yes.
+    fn ask(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
+        self.asked = Some(asked);
+        self.focus_stop(Stop::No, window, cx);
+    }
+
+    /// Whether the mark of the session in this row can be lifted here: it
+    /// has one, and no pane shows the session.
+    fn may_lift(&self, row: usize) -> bool {
+        self.sessions()
+            .get(row)
+            .is_some_and(|session| session.ran_isolated && session.pane.is_none())
+    }
+
+    fn emit_resume(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(session) = self.sessions().get(row) else {
+            return;
+        };
+        let wish = SessionsPageEvent::ResumeRequested {
+            profile: self.machine().profile.clone(),
+            project: session.project.clone(),
+            session: session.session.clone(),
+            pane: session.pane,
+        };
+        cx.emit(wish);
     }
 
     fn close(&mut self, _: &Close, _window: &mut Window, cx: &mut Context<Self>) {
@@ -516,7 +614,7 @@ impl Render for SessionsPage {
         self.push(&mut blocks, block().child(machines));
         self.word_blocks(&mut blocks);
         self.session_blocks(&mut blocks, window, cx);
-        let notes = Self::notes();
+        let notes = Self::notes(self.marks_unknown());
         let rail = if page::is_wide(window) {
             Some(self.rail(notes))
         } else {

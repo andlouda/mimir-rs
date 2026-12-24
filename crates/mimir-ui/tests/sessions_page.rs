@@ -42,7 +42,14 @@ fn session(id: &str, minutes_ago: u64) -> PastSession {
         directory: Some("/home/u/proj".to_owned()),
         last_prompt: Some(Said::new("fix the failing test".to_owned())),
         pane: None,
+        resume_line: Some(Said::new(line_of(id))),
+        ran_isolated: false,
     }
+}
+
+/// The line the core would give for a session of this id.
+fn line_of(id: &str) -> String {
+    format!("cd '/home/u/proj' && claude --resume {id}")
 }
 
 fn answered(sessions: Vec<PastSession>, more: u32) -> Listing {
@@ -52,6 +59,7 @@ fn answered(sessions: Vec<PastSession>, more: u32) -> Listing {
         sessions,
         more,
         now_ms: NOW,
+        marks_unknown: false,
     }
 }
 
@@ -252,6 +260,7 @@ fn an_empty_page_says_which_of_three_things_is_missing(cx: &mut TestAppContext) 
                 sessions: Vec::new(),
                 more: 0,
                 now_ms: NOW,
+                marks_unknown: false,
             },
             Empty::NotConnected,
             "sessions-not-connected",
@@ -263,6 +272,7 @@ fn an_empty_page_says_which_of_three_things_is_missing(cx: &mut TestAppContext) 
                 sessions: Vec::new(),
                 more: 0,
                 now_ms: NOW,
+                marks_unknown: false,
             },
             Empty::NotReadable,
             "sessions-not-readable",
@@ -318,6 +328,7 @@ fn a_host_that_was_not_asked_shows_no_session_whatever_the_answer_carries(
             sessions: vec![session(NEWEST, 5)],
             more: 3,
             now_ms: NOW,
+            marks_unknown: false,
         },
     );
     assert!(page.read_with(cx, |page, _| page.sessions().is_empty()));

@@ -8,8 +8,8 @@ use mimir_proto::PastSession;
 use rust_i18n::t;
 
 use super::{
-    changed_text, directory_text, prompt_text, Act, Empty, Listing, Machine, SessionsPage, Stop,
-    PANE_COLUMN, PROSE_WIDTH, WHEN_COLUMN,
+    changed_text, directory_text, line_text, prompt_text, Act, Asked, Empty, Listing, Machine,
+    SessionsPage, Stop, PANE_COLUMN, PROSE_WIDTH, WHEN_COLUMN,
 };
 use crate::ai_page::as_data;
 use crate::page::{self, Tone};
@@ -95,14 +95,8 @@ impl SessionsPage {
         } else {
             Tone::Plain
         };
-        let resume = self.button(
-            (Stop::Row(row), Act::Resume(row)),
-            format!("sessions-resume-{row}"),
-            label,
-            tone,
-            window,
-            cx,
-        );
+        let held = self.has_keyboard(Stop::Row(row), window)
+            || self.has_keyboard(Stop::Lift(row), window);
         let when = page::cell(WHEN_COLUMN)
             .debug_selector(move || format!("sessions-when-{row}"))
             .truncate()
@@ -129,6 +123,36 @@ impl SessionsPage {
         .flex_1()
         .min_w_0()
         .truncate();
+        // The mark of a session that ran in an isolated pane: a sign and
+        // words, never colour alone. Lifting it is offered while no pane
+        // shows the session.
+        let mark = session.ran_isolated.then(|| {
+            div()
+                .debug_selector(move || format!("sessions-isolated-{row}"))
+                .flex_none()
+                .text_color(rgb(TEXT))
+                .child(t!("sessions.ran_isolated").into_owned())
+        });
+        let lift = self.may_lift(row).then(|| {
+            self.button(
+                (Stop::Lift(row), Act::Lift(row)),
+                format!("sessions-lift-{row}"),
+                t!("sessions.lift").into_owned(),
+                Tone::Plain,
+                window,
+                cx,
+            )
+        });
+        // The order of building is the order of Tab: lifting stands before
+        // resuming on the line, and is built before it.
+        let resume = self.button(
+            (Stop::Row(row), Act::Resume(row)),
+            format!("sessions-resume-{row}"),
+            label,
+            tone,
+            window,
+            cx,
+        );
         let first = div()
             .w_full()
             .flex()
@@ -137,6 +161,8 @@ impl SessionsPage {
             .child(when)
             .child(pane)
             .child(directory)
+            .children(mark)
+            .children(lift)
             .child(resume);
         let prompt = match prompt_text(session) {
             Some(prompt) => div().child(prompt),
@@ -150,6 +176,8 @@ impl SessionsPage {
         .truncate()
         // Under the directory: the two columns before it hold nothing here.
         .pl(m(WHEN_COLUMN + PANE_COLUMN + 2. * PAD));
+        let line = self.line_of(row, session, held);
+        let question = self.question_of(row, window, cx);
         block()
             .debug_selector(move || format!("sessions-row-{row}"))
             .mt(m(PAD_SMALL))
@@ -157,6 +185,92 @@ impl SessionsPage {
             .flex_col()
             .child(first)
             .child(prompt)
+            .children(line)
+            .children(question)
+    }
+
+    /// The line that "Resume" will run, under a session no pane shows: as
+    /// the core gave it, behind the sign of a prompt, cut at the edge, and
+    /// whole (wrapped) while the row has the keyboard. Where the core gave
+    /// none, the words that the directory is read at that moment.
+    fn line_of(&self, row: usize, session: &PastSession, held: bool) -> Option<Div> {
+        if session.pane.is_some() {
+            return None;
+        }
+        let indent = m(WHEN_COLUMN + PANE_COLUMN + 2. * PAD);
+        let line = match line_text(session) {
+            Some(line) => {
+                let shown = div()
+                    .debug_selector(move || format!("sessions-line-{row}"))
+                    .w_full()
+                    .min_w_0()
+                    .pl(indent)
+                    .text_color(rgb(TEXT))
+                    .child(format!("$ {line}"));
+                if held {
+                    shown
+                } else {
+                    shown.truncate()
+                }
+            }
+            None => div()
+                .debug_selector(move || format!("sessions-line-unread-{row}"))
+                .w_full()
+                .min_w_0()
+                .pl(indent)
+                .truncate()
+                .text_color(rgb(TEXT_FAINT))
+                .child(t!("sessions.line_unread").into_owned()),
+        };
+        Some(line)
+    }
+
+    /// What the page asks about this row, with its two answers: the no
+    /// first, where the keyboard goes.
+    fn question_of(&mut self, row: usize, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let words = match self.asked {
+            Some(Asked::Resume(asked)) if asked == row => t!("sessions.ask_resume"),
+            Some(Asked::Lift(asked)) if asked == row => t!("sessions.ask_lift"),
+            _ => return None,
+        };
+        let yes_label = match self.asked {
+            Some(Asked::Lift(_)) => t!("sessions.lift_yes"),
+            _ => t!("sessions.resume_yes"),
+        };
+        let no = self.button(
+            (Stop::No, Act::Cancel),
+            "sessions-ask-no".into(),
+            t!("sessions.ask_no").into_owned(),
+            Tone::Primary,
+            window,
+            cx,
+        );
+        let yes = self.button(
+            (Stop::Yes, Act::Confirm),
+            "sessions-ask-yes".into(),
+            yes_label.into_owned(),
+            Tone::Plain,
+            window,
+            cx,
+        );
+        Some(
+            div()
+                .debug_selector(|| "sessions-ask".into())
+                .w_full()
+                .mt(m(PAD_SMALL))
+                .pl(m(WHEN_COLUMN + PANE_COLUMN + 2. * PAD))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(m(PAD_SMALL))
+                .child(
+                    said(words.into_owned())
+                        .text_color(rgb(TEXT))
+                        .debug_selector(|| "sessions-ask-words".into()),
+                )
+                .child(no)
+                .child(yes),
+        )
     }
 
     /// What stands where the sessions would: that the core is asked, why it
@@ -224,6 +338,18 @@ impl SessionsPage {
         if sessions.is_empty() {
             return;
         }
+        if self.marks_unknown() {
+            let unknown = said(t!("sessions.marks_unknown").into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "sessions-marks-unknown".into());
+            self.push(blocks, block().mt(m(PAD)).child(unknown));
+        }
+        if let Some(reason) = self.lift_refused.clone() {
+            let refused = said(t!("sessions.lift_refused", reason = as_data(&reason)).into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "sessions-lift-refused".into());
+            self.push(blocks, block().mt(m(PAD)).child(refused));
+        }
         self.push(blocks, Self::column_heads());
         for (row, session) in sessions.iter().enumerate() {
             let entry = self.session_block(row, session, now_ms, window, cx);
@@ -238,14 +364,20 @@ impl SessionsPage {
 
     /// The sentences that explain: what "Resume" does, where the list comes
     /// from, and what never happens.
-    pub(super) fn notes() -> Vec<Div> {
-        vec![
+    pub(super) fn notes(marks_unknown: bool) -> Vec<Div> {
+        let mut notes = vec![
             page::note_title(t!("sessions.note_resume_title").into_owned()),
             page::note(t!("sessions.note_resume").into_owned()),
             page::note_title(t!("sessions.note_list_title").into_owned()),
             page::note(t!("sessions.note_list").into_owned()),
             page::note(t!("sessions.note_clean").into_owned()),
-        ]
+            page::note_title(t!("sessions.note_mark_title").into_owned()),
+            page::note(t!("sessions.note_mark").into_owned()),
+        ];
+        if marks_unknown {
+            notes.push(page::note(t!("sessions.note_marks_unknown").into_owned()));
+        }
+        notes
     }
 
     pub(super) fn rail(&self, notes: Vec<Div>) -> Stateful<Div> {

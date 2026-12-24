@@ -36,6 +36,9 @@ fn past(id: &str, pane: Option<u64>) -> PastSession {
         directory: Some(DIRECTORY.to_owned()),
         last_prompt: Some(Said::new(TYPED.to_owned())),
         pane: pane.map(PaneId),
+        // The row shows the line, so the click is the yes.
+        resume_line: Some(Said::new(format!("cd '/home/u/proj' && claude --resume {id}"))),
+        ran_isolated: false,
     }
 }
 
@@ -46,6 +49,7 @@ fn core_lists(setup: &mut Setup, sessions: Vec<PastSession>) {
         readable: true,
         sessions,
         more: 0,
+        marks_unknown: false,
     });
 }
 
@@ -522,6 +526,7 @@ fn the_list_for_a_client_is_asked_as_a_clients_and_names_no_word_of_a_session(
                 },
             ],
             more: 0,
+            marks_unknown: false,
         })
     );
     assert_eq!(

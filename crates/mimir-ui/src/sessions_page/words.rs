@@ -9,12 +9,14 @@
 
 use std::time::Duration;
 
+use mimir_proto::hidden::is_hidden;
 use mimir_proto::{PaneId, PastSession, MAX_PAST_PROMPT_CHARS};
 use rust_i18n::t;
 
 use crate::agent_panel::cleaned;
 use crate::ai_page::{as_data, utc_day};
 use crate::sidebar::session_age_text;
+use crate::workspace::visible_text;
 
 /// After how long a session is told by its day and not by its age.
 const DAYS_AS_AGE: u64 = 30;
@@ -54,6 +56,9 @@ pub enum Listing {
         sessions: Vec<PastSession>,
         more: u32,
         now_ms: u64,
+        /// The core could not tell which sessions ran isolated: the vault
+        /// is locked or not set up.
+        marks_unknown: bool,
     },
     /// The core refused, in its words.
     Refused(String),
@@ -86,65 +91,42 @@ pub enum SessionsPageEvent {
         session: String,
         pane: Option<PaneId>,
     },
+    /// The user wants the mark of this session lifted, and has said so
+    /// twice: the session ran in an isolated pane, and clients may be told
+    /// of it again once the core has lifted the mark.
+    LiftRequested {
+        profile: Option<String>,
+        project: String,
+        session: String,
+    },
 }
 
-/// Where a session ran, as a row shows it: the path as data
-/// ([`as_data`]), and of a long one "…/" and its last
-/// [`DIRECTORY_PARTS`] parts. `None` for a directory the core did not
-/// read, and for one that is not an absolute path.
-pub fn directory_text(session: &PastSession) -> Option<String> {
-    let directory = session.directory.as_deref()?;
-    if !directory.starts_with('/') {
+/// What the page asks the user before it does it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// Whether to resume the session in this row although the line that
+    /// will run could not be shown.
+    Resume(usize),
+    /// Whether to lift the mark of the session in this row.
+    Lift(usize),
+}
+
+/// The most characters of the line that resumes a session that are shown.
+/// A directory has at most 4096 bytes; nothing longer is a line of the
+/// core's.
+const MAX_LINE_CHARS: usize = 4400;
+
+/// The line that resumes a session, as the core will type and send it and
+/// as a row shows it: whole, the way a question shows what a client wants
+/// to run ([`visible_text`]: every key in it named, every character that
+/// does not show or that misleads written as its code), so that the user
+/// reads what will run and nothing else. The page shows it and never
+/// builds one. `None` where the core gave none, or nothing of it shows.
+pub fn line_text(session: &PastSession) -> Option<String> {
+    let line = session.resume_line.as_ref()?.as_str();
+    if !line.chars().any(|character| !character.is_whitespace() && !is_hidden(character)) {
         return None;
     }
-    let parts: Vec<&str> = directory.split('/').filter(|part| !part.is_empty()).collect();
-    let shown = if parts.len() > DIRECTORY_PARTS {
-        format!("…/{}", parts[parts.len() - DIRECTORY_PARTS..].join("/"))
-    } else {
-        directory.to_owned()
-    };
-    Some(as_data(&shown))
-}
-
-/// The last thing the user typed in a session, as a row shows it: cleaned
-/// as the agent panel cleans every text of a session ([`cleaned`]), on one
-/// line, and cut after [`MAX_PAST_PROMPT_CHARS`] characters with the sign
-/// of a cut. `None` where the core read none, or nothing of it shows.
-pub fn prompt_text(session: &PastSession) -> Option<String> {
-    let said = session.last_prompt.as_ref()?.as_str();
-    // No more of a long text is walked through than is shown.
-    let head: String = said.chars().take(4 * MAX_PAST_PROMPT_CHARS).collect();
-    let clean = cleaned(&head);
-    let mut line = String::new();
-    let mut kept = 0;
-    for word in clean.split_whitespace() {
-        // A blank between two words, none before the first.
-        let gap = kept > 0;
-        for character in std::iter::once(' ')
-            .filter(move |_| gap)
-            .chain(word.chars())
-        {
-            if kept == MAX_PAST_PROMPT_CHARS {
-                line.push('…');
-                return Some(line);
-            }
-            line.push(character);
-            kept += 1;
-        }
-    }
-    (!line.is_empty()).then_some(line)
-}
-
-/// When a session was changed last, coarsely: its age in minutes, hours or
-/// days for [`DAYS_AS_AGE`] days, its day after that. The clock of a host
-/// may be ahead of this machine's: a change in the future was "just now".
-pub fn changed_text(modified_ms: u64, now_ms: u64) -> String {
-    let age = Duration::from_millis(now_ms.saturating_sub(modified_ms));
-    if age < Duration::from_secs(60) {
-        t!("sessions.just_now").into_owned()
-    } else if age < Duration::from_secs(DAYS_AS_AGE * 24 * 60 * 60) {
-        t!("sessions.ago", age = session_age_text(age)).into_owned()
-    } else {
-        utc_day(modified_ms)
-    }
+    let head: String = line.chars().take(MAX_LINE_CHARS).collect();
+    Some(visible_text(&head))
 }

@@ -19,6 +19,33 @@ use crate::split::Edge;
 /// may know of, or is on no machine the window knows.
 const NO_SUCH_SESSION: &str = "There is no such session.";
 
+/// The most lines kept for questions that stand: the oldest goes first.
+const MAX_QUESTION_LINES: usize = 8;
+
+/// The line a client's resume would run, as the core told the user's own
+/// window: looked up when the question about that resume comes in, shown
+/// in that question and nowhere else. Nothing of it goes to the client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in super::super) struct QuestionLine {
+    profile: String,
+    project: String,
+    session: String,
+    /// `None` while the core is asked.
+    line: Option<LineKnown>,
+}
+
+/// What the window knows of the line a resume would run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LineKnown {
+    /// The core is still asked.
+    Asked,
+    /// The line, exactly as the core will type and send it.
+    Line(String),
+    /// The core named none: it reads the directory only when the session
+    /// is resumed, or does not list the session for the user.
+    Unknown,
+}
+
 fn refusal(code: RefusalCode, words: &str) -> Refusal {
     Refusal {
         code,
@@ -27,6 +54,87 @@ fn refusal(code: RefusalCode, words: &str) -> Refusal {
 }
 
 impl Workspace {
+    /// A question about a call comes in. For `Tool::ResumeAgentSession`
+    /// the window asks the core, as the user and for the user's eyes, for
+    /// the line that would run, so that the question can show it. Called
+    /// before the question is put; with no question standing the lines of
+    /// earlier ones are dropped.
+    pub(crate) fn look_up_resume_line(
+        &mut self,
+        tool: &mimir_proto::control::Tool,
+        no_question_stands: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if no_question_stands {
+            self.past.question_lines.clear();
+        }
+        let mimir_proto::control::Tool::ResumeAgentSession {
+            profile,
+            project,
+            session,
+            ..
+        } = tool
+        else {
+            return;
+        };
+        let (profile, project, session) = (profile.clone(), project.clone(), session.clone());
+        let names = |kept: &QuestionLine| {
+            kept.profile == profile && kept.project == project && kept.session == session
+        };
+        self.past.question_lines.retain(|kept| !names(kept));
+        if self.past.question_lines.len() >= MAX_QUESTION_LINES {
+            self.past.question_lines.remove(0);
+        }
+        self.past.question_lines.push(QuestionLine {
+            profile: profile.clone(),
+            project: project.clone(),
+            session: session.clone(),
+            line: None,
+        });
+        let machine = (profile != THIS_MACHINE).then(|| profile.clone());
+        // As the user: only this answer carries the line.
+        let listed = self.client.send(Request::AgentSessions { profile: machine });
+        cx.spawn(async move |this, cx| {
+            let line = match listed.await {
+                Response::AgentSessions { sessions, .. } => sessions
+                    .into_iter()
+                    .find(|listed| listed.project == project && listed.session == session)
+                    .and_then(|listed| listed.resume_line)
+                    .map(|line| line.into_string()),
+                _ => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                let kept = this.past.question_lines.iter_mut().find(|kept| {
+                    kept.profile == profile && kept.project == project && kept.session == session
+                });
+                if let Some(kept) = kept {
+                    kept.line = Some(line.map_or(LineKnown::Unknown, LineKnown::Line));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What the window knows of the line the resume a question is about
+    /// would run.
+    pub(crate) fn resume_line_for_question(
+        &self,
+        profile: &str,
+        project: &str,
+        session: &str,
+    ) -> LineKnown {
+        self.past
+            .question_lines
+            .iter()
+            .find(|kept| {
+                kept.profile == profile && kept.project == project && kept.session == session
+            })
+            .map_or(LineKnown::Unknown, |kept| {
+                kept.line.clone().unwrap_or(LineKnown::Asked)
+            })
+    }
+
     /// The machine a tool names: `None` for this machine, the id of a
     /// profile the window has, or a refusal.
     fn machine_for_client(&self, profile: String) -> Result<Option<String>, Refusal> {
@@ -70,6 +178,7 @@ impl Workspace {
                     readable,
                     sessions,
                     more,
+                    marks_unknown,
                 } => Ok(Carried::AgentSessions {
                     connected,
                     readable,
@@ -85,6 +194,9 @@ impl Workspace {
                         })
                         .collect(),
                     more,
+                    // Why the list is empty where the core could not tell
+                    // which sessions ran isolated.
+                    marks_unknown,
                 }),
                 // The words of the core may name a path: fixed words.
                 _ => Err(refusal(

@@ -41,6 +41,7 @@ use gpui::{
     Window,
 };
 
+use super::past_sessions::LineKnown;
 use super::{AllowAi, RefuseAi, Workspace};
 use crate::agent_panel::cleaned;
 use crate::ai_page::as_asked;
@@ -564,6 +565,7 @@ impl Workspace {
                 self.panes.contains_key(&pane) && !self.isolated.contains(&pane)
             });
         if reachable {
+            self.look_up_resume_line(&question.tool, self.questions.is_empty(), cx);
             if !window.is_window_active() {
                 // The number the question itself names, and the log after
                 // it: one pane has one number in all that is said of a
@@ -1075,6 +1077,24 @@ impl Workspace {
             label: label.into_owned(),
             text: visible_text(text),
         }));
+        // The line a resume starts, as the core told the user's own window,
+        // or that Mimir does not know it yet.
+        if let Tool::ResumeAgentSession {
+            profile,
+            project,
+            session,
+            ..
+        } = tool
+        {
+            parts.push(match self.resume_line_for_question(profile, project, session) {
+                LineKnown::Line(line) => Part::Framed {
+                    label: t!("question.resume_line").into_owned(),
+                    text: visible_text(&line),
+                },
+                LineKnown::Asked => Part::Words(t!("question.resume_line_asked").into_owned()),
+                LineKnown::Unknown => Part::Words(t!("question.resume_line_unknown").into_owned()),
+            });
+        }
         // The beginning a permission would be for is said here, in the text
         // that scrolls, and not on the buttons: a long beginning on a
         // button could leave the question no room.

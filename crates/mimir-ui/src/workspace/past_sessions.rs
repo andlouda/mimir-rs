@@ -44,6 +44,8 @@ use crate::split::Edge;
 
 mod for_clients;
 
+pub(super) use for_clients::LineKnown;
+
 /// How long, and how often, the window asks the core to type the command
 /// that resumes a session while the shell of its pane does not wait yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +154,10 @@ pub(super) struct Past {
     typing: HashMap<PaneId, Wish>,
     tries: u64,
     patience: Patience,
+    /// The lines that the resumes clients ask for would run, looked up for
+    /// the questions that stand (`for_clients.rs`). For the user's eyes in
+    /// the question and for nothing else; gone when no question stands.
+    pub(super) question_lines: Vec<for_clients::QuestionLine>,
 }
 
 impl Past {
@@ -215,12 +221,14 @@ fn listing_of(response: Response) -> Listing {
             readable,
             sessions,
             more,
+            marks_unknown,
         } => Listing::Answered {
             connected,
             readable,
             sessions,
             more,
             now_ms: now_ms(),
+            marks_unknown,
         },
         Response::Error { code, message } => {
             Listing::Refused(crate::refusal::reason(code, &message))
@@ -232,6 +240,7 @@ fn listing_of(response: Response) -> Listing {
             sessions: Vec::new(),
             more: 0,
             now_ms: now_ms(),
+            marks_unknown: false,
         },
     }
 }
@@ -374,7 +383,48 @@ impl Workspace {
                 };
                 self.resume(profile.clone(), wanted, *pane, window, cx);
             }
+            SessionsPageEvent::LiftRequested {
+                profile,
+                project,
+                session,
+            } => self.lift_mark(profile.clone(), project.clone(), session.clone(), cx),
         }
+    }
+
+    /// The user's yes on the page to lifting the mark of a session that
+    /// ran isolated: the core is asked, as the user, and decides and logs
+    /// it. Lifted, the list is read again; refused, the page says why in
+    /// the core's words. Nothing of it is kept here.
+    fn lift_mark(
+        &mut self,
+        profile: Option<String>,
+        project: String,
+        session: String,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = self.client.send(Request::LiftIsolatedMark {
+            profile: profile.clone(),
+            project,
+            session,
+        });
+        cx.spawn(async move |this, cx| {
+            let refused = match answer.await {
+                Response::Done => None,
+                Response::Error { code, message } => Some(crate::refusal::reason(code, &message)),
+                // No answer to this request: nothing was lifted.
+                _ => Some(t!("sessions.lift_no_answer").into_owned()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let Some(page) = this.sessions_page().cloned() else {
+                    return;
+                };
+                match refused {
+                    Some(reason) => page.update(cx, |page, cx| page.set_lift_refused(reason, cx)),
+                    None => this.ask_for_sessions(profile, cx),
+                }
+            });
+        })
+        .detach();
     }
 
     /// Gives a pane the keyboard, and brings it back first if it is
