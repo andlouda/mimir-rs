@@ -331,7 +331,9 @@
     "ls $dir/mimir-$x",
     "echo '`'; cat ~/.ss`:`$x/config",
     "cat \"$(case x in x) printf %s ~/.ss;; esac)h/config\"",
-    "tar -cf x.tar /data:$HOME/$d"
+    "tar -cf x.tar /data:$HOME/$d",
+    "cd ~ && cat .config/$m/ssh_profile/x.json",
+    "cat ~/.local/share/$m/vault.json"
   ],
   "not_variables": [
     "echo $HOME",
@@ -367,7 +369,14 @@
     "ls \"$(git rev-parse --show-toplevel)\"/src",
     "for f in *.c; do cc -c \"$f\" -o \"build/${f%.c}.o\"; done",
     "mkdir -p /tmp/build-$$/out",
-    "mv \"$name\" \"archive/$name.$ext\""
+    "mv \"$name\" \"archive/$name.$ext\"",
+    "wc -l /home/dev/proj/crates/$c/src/lib.rs",
+    "for c in core ui; do wc -l /home/dev/proj/crates/$c/src/lib.rs; done",
+    "ls ~/proj/target/$profile",
+    "cat \"$HOME/work/$repo/README.md\"",
+    "cp x /home/dev/builds/$ver/",
+    "d=$(dirname \"$0\"); cat \"$d\"/config",
+    "cat $(printf %s%s ~/.s sh)/config"
   ],
   "other_terminal": [
     "tmux send-keys -t pane-2 'ls -la' Enter",
@@ -659,7 +668,10 @@
     {"cwd": "/home/dev/project", "command": "git -C ~/.local/share status; cat */x.json", "decision": "none"},
     {"cwd": "/home/dev/project", "command": "git -C ~/.local/share grep -r host", "decision": "ask", "rule": "own_directory"},
     {"cwd": "/home/dev", "command": "cd project && cd ../.local/x/../share && ls */x.json", "decision": "ask", "rule": "own_directory"},
-    {"cwd": "/home/dev/project", "command": "cd a && cd b && cd c && cd d && ls", "decision": "ask", "rule": "undecided"}
+    {"cwd": "/home/dev/project", "command": "cd a && cd b && cd c && cd d && ls", "decision": "ask", "rule": "undecided"},
+    {"cwd": "/home/dev", "command": "m=$(ls .config | sed -n 3p); cat .config/$m/ssh_profile/x.json", "decision": "ask", "rule": "variables"},
+    {"cwd": "/home/dev", "command": "cat .local/share/$m/vault.json", "decision": "ask", "rule": "variables"},
+    {"cwd": "/home/dev", "command": "ls .config/$app", "decision": "ask", "rule": "variables"}
   ],
   "tools_from_directory": [
     {

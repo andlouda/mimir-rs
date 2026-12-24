@@ -24,14 +24,26 @@
 //!   so be `.ssh`, a key or one of Mimir's directories (`.ss$x`,
 //!   `$(printf .ss)h`, `id_ed$y`): the variable is read as a wildcard, and
 //!   what a wildcard would be refused or asked for is asked about;
-//! - a part that is a variable alone, in a path that begins in a home or
-//!   in `/etc`, where those names lie (`~/$a$b/x`, `"$HOME/$d/config"`).
+//! - a part that is a variable alone directly below a directory in which
+//!   those names lie ([`lies_where_names_lie`]): a home, `.local` in it, a
+//!   directory of the user's data, `/etc` (`"$HOME/$d/config"`,
+//!   `~/.config/$app`, `/etc/$d/x.conf`). A relative path is read from
+//!   where the command runs for that ([`Bases`]): `cat .config/$m/x` from
+//!   a home asks. Deeper down a variable hides none of them, and an
+//!   agent that writes absolute paths is not held up at each
+//!   (`wc -l /home/dev/proj/crates/$c/src/lib.rs`; finding K7 of the
+//!   review of the second pass, 24 December 2026);
+//! - two variables glued to each other, anywhere (`~/$a$b/x`).
 //!
 //! A `/` or `:` inside `${…}` cuts nothing, the pieces of a list between
 //! `:` are judged one by one, and what stands in single quotes is text
 //! unless the command hands its words to another reader
 //! ([`SECOND_READERS`]).
 
+use super::named::stands_for;
+use super::own_directory::{is_home, is_user_directory_at};
+use super::place::Bases;
+use super::reach::plain_components;
 use super::{is_glob_of_own, is_host_directory, names_key, Glob, SHELLS};
 use crate::names;
 
@@ -290,19 +302,27 @@ fn has_second_reader(command: &str) -> bool {
 /// quotes are honoured; where the command hands its words to a second
 /// reader, the line is also read without regard to them, and either
 /// reading asks. A substitution whose end cannot be told asks.
-pub(super) fn builds_a_path(command: &str) -> bool {
+/// `directory` is where the call runs, if that is known: a relative word
+/// is read from there, and from each directory the command changes to
+/// before the word ([`Bases`]).
+pub(super) fn builds_a_path(command: &str, directory: Option<&str>) -> bool {
     let finds = |quoted: bool| {
         let read = levels(command, quoted);
         read.unsure
             || read.levels.iter().any(|level| {
+                let mut bases = Bases::of(directory);
                 level
                     .text
                     .split(|character: char| {
                         character.is_whitespace()
                             || matches!(character, ';' | '|' | '&' | '<' | '>')
                     })
-                    .filter(|word| word.contains('/'))
-                    .any(|word| is_built(word, level.calculation))
+                    .filter(|word| !word.is_empty())
+                    .any(|word| {
+                        let built = word.contains('/') && is_built(word, level.calculation, &bases);
+                        bases.read(&word.replace(['"', '\''], ""));
+                        built
+                    })
             })
     };
     finds(true) || (has_second_reader(command) && finds(false))
@@ -397,8 +417,9 @@ fn with_wildcards(word: &str) -> String {
 /// What stands in front of the path in the word (`--directory=`, `OUT=`)
 /// is cut off, an address is none, and the pieces between `:` (a list of
 /// directories, a mount, `host:path`) are judged one by one
-/// ([`piece_is_built`]).
-fn is_built(word: &str, calculation: bool) -> bool {
+/// ([`piece_is_built`]). `bases` are the directories the command can run
+/// in where the word stands.
+fn is_built(word: &str, calculation: bool, bases: &Bases) -> bool {
     let written = with_wildcards(word);
     if !written.contains('/') || written.contains("://") {
         return false;
@@ -411,7 +432,35 @@ fn is_built(word: &str, calculation: bool) -> bool {
         .map_or(0, |at| at + 1);
     written[start..]
         .split(':')
-        .any(|piece| piece_is_built(piece, calculation))
+        .any(|piece| piece_is_built(piece, calculation, bases))
+}
+
+/// Whether the part at this place of a path stands directly below a
+/// directory in which protected names lie: a home (`.ssh`, `.mimir-rs`),
+/// `.local` in a home and a directory of the user's data (Mimir's
+/// directories), or `/etc` (`ssh`). A variable alone there can be one of
+/// them; four parts down in a project it cannot.
+fn lies_where_names_lie(parts: &[&str], at: usize) -> bool {
+    let Some(above) = at.checked_sub(1) else {
+        return false;
+    };
+    is_home(parts, Some(above))
+        || (stands_for(parts[above], ".local") && is_home(parts, above.checked_sub(1)))
+        || is_user_directory_at(parts, above)
+        || (above == 1 && parts[0].is_empty() && parts[1] == "etc")
+}
+
+/// Whether a path holds a part that is one variable alone where
+/// protected names lie ([`lies_where_names_lie`]), read as it stands with
+/// `.` and `..` taken out.
+fn hides_a_whole_name(path: &str) -> bool {
+    let parts = plain_components(path);
+    parts.iter().enumerate().any(|(at, part)| {
+        let mut characters = part.chars();
+        characters.next() == Some(ANYTHING)
+            && characters.next().is_none()
+            && lies_where_names_lie(&parts, at)
+    })
 }
 
 /// Whether a part of a path that glues written characters to a variable
@@ -437,15 +486,17 @@ fn can_hide(part: &str, below_etc: bool) -> bool {
 
 /// Whether one piece of a word is a path that is put together: a part of
 /// it can hide a protected name behind a variable ([`can_hide`]), or a
-/// part is a variable alone where such names lie, below a home or directly
-/// below `/etc`, or a part is two variables glued to each other, which
-/// make a name of their pieces anywhere. The variable a path begins with
-/// stands for a whole directory (`$dir/x`, `"$out"/$f`) and is an everyday
-/// one, and so is
-/// the name of a user (`/home/$USER/x`). In a calculation a `/` divides;
-/// only what begins like a path counts there (bash reads `$((cmd) )` as a
-/// command, and so must this).
-fn piece_is_built(piece: &str, calculation: bool) -> bool {
+/// part is a variable alone directly below a directory in which such
+/// names lie ([`lies_where_names_lie`]), or a part is two variables glued
+/// to each other, which make a name of their pieces anywhere. The
+/// variable a path begins with stands for a whole directory (`$dir/x`,
+/// `"$out"/$f`) and is an everyday one, and so is the name of a user
+/// (`/home/$USER/x`). A relative piece is read from each directory the
+/// command can run in (`bases`): `.config/$m/x` from a home is
+/// `~/.config/$m/x`. In a calculation a `/` divides; only what begins
+/// like a path counts there (bash reads `$((cmd) )` as a command, and so
+/// must this).
+fn piece_is_built(piece: &str, calculation: bool, bases: &Bases) -> bool {
     if !piece.contains('/') || !piece.contains(ANYTHING) {
         return false;
     }
@@ -458,25 +509,31 @@ fn piece_is_built(piece: &str, calculation: bool) -> bool {
     }
     let parts: Vec<&str> = piece.split('/').collect();
     let at_root = |name: &str| parts[0].is_empty() && parts.get(1) == Some(&name);
-    let in_a_home = parts[0].starts_with('~') || at_root("home") || at_root("root");
-    parts.iter().enumerate().any(|(at, part)| {
+    let glued = parts.iter().enumerate().any(|(at, part)| {
         if !part.contains(ANYTHING) {
             return false;
         }
-        let below_etc = at == 2 && at_root("etc");
         if part.chars().all(|character| character == ANYTHING) {
             // Two variables glued to each other make a name of their
-            // pieces, wherever they stand (`$a$b/x`).
-            if part.chars().count() > 1 {
-                return true;
-            }
-            // A variable alone.
-            let names_the_user = at == 2 && at_root("home");
-            at > 0 && !names_the_user && (in_a_home || below_etc)
+            // pieces, wherever they stand (`$a$b/x`). One alone is read
+            // below.
+            part.chars().count() > 1
         } else {
-            can_hide(part, below_etc)
+            can_hide(part, at == 2 && at_root("etc"))
         }
-    })
+    });
+    if glued {
+        return true;
+    }
+    // A variable alone: as the piece stands, and a relative one from
+    // every directory the command can run in. What begins with a
+    // variable or a dash is no relative path.
+    let relative = !piece.starts_with(['/', '~', '-', ANYTHING]);
+    hides_a_whole_name(piece)
+        || (relative
+            && bases
+                .each()
+                .any(|(base, _)| hides_a_whole_name(&format!("{}/{piece}", with_wildcards(base)))))
 }
 
 #[cfg(test)]
