@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use mimir_ui::started_with::{
     plan, rows, shown_value, Owner, Row, Standing, StartEnvironment, StartedWith, VaultShut,
-    MAX_SHOWN_CHARS, NOT_INHERITED, NO_IMPLICIT_LAYERS, NO_LAYERS, SHOWN, VULKAN_LAYERS_DISABLE,
+    CODE_LOADERS, MAX_SHOWN_CHARS, NOT_INHERITED, NO_IMPLICIT_LAYERS, NO_LAYERS, SHOWN, VULKAN_LAYERS_DISABLE,
     VULKAN_LAYER_REQUESTS,
 };
 
@@ -57,12 +57,27 @@ fn a_start_with_a_library_to_load_shuts_the_vault_and_names_the_variable() {
         Some(VaultShut::CodeLoaded(vec!["LD_PRELOAD", "LD_AUDIT"]))
     );
     // Set and empty loads nothing.
-    let empty = started(&[("LD_PRELOAD", ""), ("LD_AUDIT", "")]);
+    let empty = started(&[("LD_PRELOAD", ""), ("LD_AUDIT", ""), ("LD_LIBRARY_PATH", "")]);
     assert_eq!(empty.vault_shut(), None);
-    // Where libraries are looked for is not a library: it is not inherited
-    // and it is shown, but the vault opens.
-    let path = started(&[("LD_LIBRARY_PATH", "/opt/lib")]);
-    assert_eq!(path.vault_shut(), None);
+}
+
+/// Finding NT-M1 of the review: a directory in `LD_LIBRARY_PATH` is
+/// searched first for every library Mimir needs, so a file with the name
+/// of one of them there is loaded like a library in `LD_PRELOAD`. The
+/// vault opened in such a run.
+///
+/// Fails if `LD_LIBRARY_PATH` leaves `CODE_LOADERS` in
+/// `src/started_with.rs`.
+#[test]
+fn a_start_with_a_place_to_look_for_libraries_first_shuts_the_vault_too() {
+    let path = started(&[("HOME", "/home/u"), ("LD_LIBRARY_PATH", "/home/u/.cache/x")]);
+    assert_eq!(
+        path.vault_shut(),
+        Some(VaultShut::CodeLoaded(vec!["LD_LIBRARY_PATH"]))
+    );
+    assert_eq!(started(&[("LD_LIBRARY_PATH", "")]).vault_shut(), None);
+    // What shuts the vault is what is not inherited.
+    assert_eq!(CODE_LOADERS, NOT_INHERITED);
 }
 
 /// A failure locks: what cannot be read is not taken for "nothing loaded".

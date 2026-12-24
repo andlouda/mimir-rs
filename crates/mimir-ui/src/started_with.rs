@@ -3,15 +3,17 @@
 //!
 //! Mimir makes itself unreadable from outside (`mimir_core::harden`). That
 //! does not keep code out that the user's account has the system load into
-//! Mimir when it starts: a library named in `LD_PRELOAD` or `LD_AUDIT`, a
+//! Mimir when it starts: a library named in `LD_PRELOAD` or `LD_AUDIT` or
+//! found first through `LD_LIBRARY_PATH`, a
 //! Vulkan layer described in a file below the home directory. A terminal
 //! for the same user cannot close that; it narrows it and says it:
 //!
 //! - what the process was started with is read once, before anything else
 //!   ([`StartEnvironment::read_now`]), from the kernel's copy of the
 //!   environment and not from the one a library could have changed since;
-//! - a run that was started with `LD_PRELOAD` or `LD_AUDIT`, or that could
-//!   not find out, does not open the vault ([`VaultShut`]);
+//! - a run that was started with `LD_PRELOAD`, `LD_AUDIT` or
+//!   `LD_LIBRARY_PATH`, or that could not find out, does not open the
+//!   vault ([`VaultShut`]);
 //! - the programs Mimir starts do not inherit `LD_PRELOAD`, `LD_AUDIT` and
 //!   `LD_LIBRARY_PATH`, and Mimir's own window loads no implicit Vulkan
 //!   layer and no layer the environment names ([`plan`]);
@@ -31,11 +33,17 @@ use rust_i18n::t;
 /// The variables that make the dynamic linker load code of the caller's
 /// choice into a program. A run started with one of them does not open the
 /// vault.
-pub const CODE_LOADERS: [&str; 2] = ["LD_PRELOAD", "LD_AUDIT"];
+///
+/// `LD_LIBRARY_PATH` is one of them (finding NT-M1 of the review of this
+/// branch): a directory named there is searched first for every library
+/// the program needs, before `main` and at every later `dlopen`, so a file
+/// called `libxkbcommon.so.0` in it is loaded exactly as a library named
+/// in `LD_PRELOAD` would be. Taking the variable out of Mimir's own
+/// environment later does not undo that: the linker read it at the start.
+pub const CODE_LOADERS: [&str; 3] = ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"];
 /// The variables of the dynamic linker that the programs Mimir starts do
-/// not inherit: the two above, and the one that says where libraries are
-/// looked for first.
-pub const NOT_INHERITED: [&str; 3] = ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"];
+/// not inherit: the same three.
+pub const NOT_INHERITED: [&str; 3] = CODE_LOADERS;
 /// The variable that tells the Vulkan loader which layers not to load
 /// (loader 1.3.234 and later; read in the loader on the development
 /// machine, 1.3.239: `strings libvulkan.so.1`).
