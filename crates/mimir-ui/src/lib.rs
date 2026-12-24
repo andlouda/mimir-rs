@@ -18,6 +18,7 @@ pub mod layout;
 pub mod link_opener;
 pub mod markdown;
 pub mod only_run;
+pub mod open_place;
 pub mod overview_page;
 pub mod page;
 pub mod pane_folders;

@@ -2,7 +2,7 @@
 //! (`docs/SPEC.md`, "Hooks über SSH"): a closed list, worded by the window
 //! in the language of the user. The words here are for a log.
 
-use mimir_proto::ErrorCode;
+use mimir_proto::{ErrorCode, OpenPlace};
 
 /// Why the file on the host is as it was, or that nobody knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -13,8 +13,8 @@ pub enum SettingsRefused {
     NotPlain,
     #[error("the settings file or ~/.claude on the host belongs to another user: Mimir does not write it")]
     Foreign,
-    #[error("others can change the settings file, ~/.claude or the home on the host: Mimir does not write there")]
-    OpenToOthers,
+    #[error("others can change the settings file, ~/.claude or the home on the host ({0:?}): Mimir does not write there")]
+    OpenToOthers(OpenPlace),
     #[error("the settings file on the host changed since it was read: nothing was written")]
     Changed,
     #[error("the host lacks cmp or mktemp, without which the settings file is not written")]
@@ -34,7 +34,7 @@ impl SettingsRefused {
             Self::Link => ErrorCode::HostSettingsLink,
             Self::NotPlain => ErrorCode::HostSettingsNotPlain,
             Self::Foreign => ErrorCode::HostSettingsForeign,
-            Self::OpenToOthers => ErrorCode::HostSettingsOpen,
+            Self::OpenToOthers(_) => ErrorCode::HostSettingsOpen,
             Self::Changed => ErrorCode::HostSettingsChanged,
             Self::ToolsMissing => ErrorCode::HostSettingsTools,
             Self::NotWritten => ErrorCode::HostSettingsNotWritten,

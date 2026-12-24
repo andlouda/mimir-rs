@@ -859,8 +859,9 @@ pub enum HostFile {
     /// A regular file of another user.
     Foreign(Vec<u8>),
     /// A regular file of the login user that others can change, itself or
-    /// through a directory above it (`crate::only_mine`).
-    Open(Vec<u8>),
+    /// through a directory above it (`crate::only_mine`): which place, and
+    /// how the host knows.
+    Open(Vec<u8>, mimir_proto::OpenPlace),
     /// A link to a regular file.
     Link(Vec<u8>),
     /// A link to nothing or to no regular file.
@@ -878,7 +879,10 @@ pub enum HostFile {
 impl HostFile {
     fn bytes(&self) -> Option<&[u8]> {
         match self {
-            Self::Regular(bytes) | Self::Foreign(bytes) | Self::Open(bytes) | Self::Link(bytes) => {
+            Self::Regular(bytes)
+            | Self::Foreign(bytes)
+            | Self::Open(bytes, _)
+            | Self::Link(bytes) => {
                 Some(bytes)
             }
             _ => None,
@@ -948,7 +952,9 @@ pub fn parse_settings(told: &[u8]) -> Option<HostSettings> {
             ("missing", 0) => HostFile::Missing,
             ("file", _) => HostFile::Regular(bytes),
             ("foreign", _) => HostFile::Foreign(bytes),
-            ("open", _) => HostFile::Open(bytes),
+            (open, _) if open.starts_with("open-") => {
+                HostFile::Open(bytes, crate::only_mine::place_of_kind(open)?)
+            }
             ("link", _) => HostFile::Link(bytes),
             ("link-other", 0) => HostFile::LinkOther,
             ("dirlink", 0) => HostFile::DirectoryLink,
@@ -994,7 +1000,7 @@ fn judge(file: &HostFile) -> Judged {
             Some(HostFileReadOnly::Link)
         }
         HostFile::Foreign(_) => Some(HostFileReadOnly::Foreign),
-        HostFile::Open(_) => Some(HostFileReadOnly::OpenToOthers),
+        HostFile::Open(_, place) => Some(HostFileReadOnly::OpenToOthers(*place)),
         _ => None,
     };
     let (problem, object) = match file {
@@ -1004,7 +1010,7 @@ fn judge(file: &HostFile) -> Judged {
         HostFile::Unreadable => (Some(HostFileProblem::Unreadable), None),
         HostFile::Regular(bytes)
         | HostFile::Foreign(bytes)
-        | HostFile::Open(bytes)
+        | HostFile::Open(bytes, _)
         | HostFile::Link(bytes) => match serde_json::from_slice::<Value>(bytes) {
             Ok(Value::Object(object)) => (None, Some(object)),
             Ok(_) => (Some(HostFileProblem::NotObject), None),
@@ -1089,7 +1095,7 @@ impl PlanError {
         match self {
             Self::ReadOnly(HostFileReadOnly::Link) => ErrorCode::HostSettingsLink,
             Self::ReadOnly(HostFileReadOnly::Foreign) => ErrorCode::HostSettingsForeign,
-            Self::ReadOnly(HostFileReadOnly::OpenToOthers) => ErrorCode::HostSettingsOpen,
+            Self::ReadOnly(HostFileReadOnly::OpenToOthers(_)) => ErrorCode::HostSettingsOpen,
             Self::Invalid(_) | Self::NotEditable | Self::Ambiguous => {
                 ErrorCode::HostSettingsNotPlain
             }
@@ -1992,6 +1998,10 @@ mod tests {
 
     #[test]
     fn a_link_a_foreign_an_invalid_or_a_doubled_file_is_never_planned_for() {
+        let open_directory = || mimir_proto::OpenPlace {
+            part: mimir_proto::OpenPart::Directory,
+            why: mimir_proto::OpenWhy::Group,
+        };
         let object = br#"{"a":1}"#.to_vec();
         for (file, error) in [
             (
@@ -2011,8 +2021,8 @@ mod tests {
                 PlanError::ReadOnly(HostFileReadOnly::Foreign),
             ),
             (
-                HostFile::Open(object.clone()),
-                PlanError::ReadOnly(HostFileReadOnly::OpenToOthers),
+                HostFile::Open(object.clone(), open_directory()),
+                PlanError::ReadOnly(HostFileReadOnly::OpenToOthers(open_directory())),
             ),
             (
                 HostFile::Regular(b"{nope".to_vec()),

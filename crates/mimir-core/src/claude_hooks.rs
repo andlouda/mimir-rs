@@ -233,8 +233,9 @@ pub enum ReadOnly {
     /// The file or its directory belongs to another user.
     Foreign,
     /// Others can change the file, its directory or the one above it: they
-    /// could take the hooks out again, or put in their own.
-    OpenToOthers,
+    /// could take the hooks out again, or put in their own. Which of the
+    /// three, and how Mimir knows.
+    OpenToOthers(mimir_proto::OpenPlace),
 }
 
 /// Whether the file, or one made in its place, is the user's alone to
@@ -244,7 +245,7 @@ fn others_in(path: &Path) -> io::Result<Option<ReadOnly>> {
     Ok(match only_mine(path)? {
         Ok(()) => None,
         Err(Refused::Foreign) => Some(ReadOnly::Foreign),
-        Err(Refused::OpenToOthers) => Some(ReadOnly::OpenToOthers),
+        Err(Refused::OpenToOthers(place)) => Some(ReadOnly::OpenToOthers(place)),
     })
 }
 

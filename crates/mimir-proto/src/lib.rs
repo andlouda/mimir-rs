@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 
 pub mod control;
 pub mod hidden;
+pub mod open_place;
 pub mod ssh;
+
+pub use open_place::{OpenPart, OpenPlace, OpenWhy};
 
 /// Names a pane for as long as the core runs. Never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1246,8 +1249,8 @@ pub enum HostFileReadOnly {
     /// The file belongs to another user.
     Foreign,
     /// Others can change the file, `~/.claude` or the home: they could take
-    /// Mimir's hooks out again.
-    OpenToOthers,
+    /// Mimir's hooks out again. Which of the three, and how Mimir knows.
+    OpenToOthers(OpenPlace),
 }
 
 /// One of Mimir's recommended entries for a host, and whether it is in

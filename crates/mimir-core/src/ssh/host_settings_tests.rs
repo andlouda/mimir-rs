@@ -2,7 +2,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Stdio;
 
+use mimir_proto::{OpenPart, OpenPlace, OpenWhy};
+
 use super::*;
+use crate::only_mine::code_of;
+
+/// What the script that writes exits with for this place.
+fn open(part: OpenPart, why: OpenWhy) -> i32 {
+    code_of(OpenPlace { part, why })
+}
 
 /// Runs [`WRITE_SETTINGS`] as the host would, below a home made for the
 /// test, with `cp` as the body of a function in the place of that
@@ -106,7 +114,7 @@ fn the_settings_are_written_only_where_nobody_else_writes_and_leave_nothing_besi
         mode(bits);
         assert_eq!(
             write_settings(home, Some(b"{\"a\":1}"), b"{}", None),
-            50,
+            open(OpenPart::Directory, OpenWhy::Everybody),
             "{bits:o}"
         );
         assert_eq!(std::fs::read(&file).unwrap(), b"{\"a\":1}");
@@ -147,10 +155,15 @@ fn mode(path: &Path, bits: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
 }
 
-/// A script with other files in the place of the ones that say who is in a
-/// group on the host.
+/// The script that writes with other files in the place of the ones that
+/// say who is in a group on the host.
 fn with_accounts(place: &Path, group: &str, passwd: &str, nsswitch: &str) -> String {
-    let mut script = WRITE_SETTINGS.to_owned();
+    accounts_in(WRITE_SETTINGS, place, group, passwd, nsswitch)
+}
+
+/// The same for any script with the rule in it.
+fn accounts_in(script: &str, place: &Path, group: &str, passwd: &str, nsswitch: &str) -> String {
+    let mut script = script.to_owned();
     for (name, text) in [
         ("group", group),
         ("passwd", passwd),
@@ -176,7 +189,7 @@ fn the_settings_are_not_written_where_others_can_change_the_file_or_the_home() {
         mode(&file, bits);
         assert_eq!(
             write_settings(home, Some(b"{}"), b"{ }", None),
-            50,
+            open(OpenPart::File, OpenWhy::Everybody),
             "{bits:o}"
         );
     }
@@ -184,7 +197,11 @@ fn the_settings_are_not_written_where_others_can_change_the_file_or_the_home() {
     for bits in [0o777, 0o703] {
         mode(home, bits);
         let refused = run(home, WRITE_SETTINGS, Some(b"{}"), b"{ }", "replace");
-        assert_eq!(refused, 50, "{bits:o}");
+        assert_eq!(
+            refused,
+            open(OpenPart::Above, OpenWhy::Everybody),
+            "{bits:o}"
+        );
     }
     mode(home, 0o755);
     assert_eq!(names_in_claude(home), ["settings.json"]);
@@ -222,17 +239,24 @@ fn a_write_bit_of_the_group_counts_as_private_only_if_nobody_else_is_in_it() {
     let with_both = format!("{name}:x:{group}:{name},deploy");
     let not_listed = format!("{name}:x:{}:\n", group + 1);
     let starts_in_it = format!("{me}deploy:x:{another}:{group}::/home/deploy:/bin/sh");
+    // Review of the patch, S4: said as "the group of ~/.claude, not proved".
+    let unproved = open(OpenPart::Directory, OpenWhy::Group);
     for (group, passwd, nsswitch, expected) in [
         (&private, &me, files, 0),
         (&listed_me, &me, files, 0),
         // The name of the group is that of the user, and others are in it.
-        (&with_another, &me, files, 50),
-        (&with_both, &me, files, 50),
-        (&private, &starts_in_it, files, 50),
-        (&not_listed, &me, files, 50),
+        (&with_another, &me, files, unproved),
+        (&with_both, &me, files, unproved),
+        (&private, &starts_in_it, files, unproved),
+        (&not_listed, &me, files, unproved),
         // A directory service need not say who else is in it.
-        (&private, &me, "passwd: files sss\ngroup: files sss\n", 50),
-        (&private, &me, "passwd:files\ngroup:files ldap", 50),
+        (
+            &private,
+            &me,
+            "passwd: files sss\ngroup: files sss\n",
+            unproved,
+        ),
+        (&private, &me, "passwd:files\ngroup:files ldap", unproved),
     ] {
         let script = with_accounts(accounts.path(), group, passwd, nsswitch);
         assert_eq!(
@@ -264,7 +288,10 @@ fn an_access_control_list_is_never_private() {
         eprintln!("skipped: no access control lists here");
         return;
     }
-    assert_eq!(write_settings(home, Some(b"{}"), b"{ }", None), 50);
+    assert_eq!(
+        write_settings(home, Some(b"{}"), b"{ }", None),
+        open(OpenPart::Directory, OpenWhy::AccessList)
+    );
 }
 
 /// Finding R33: a `head` that reads ahead took bytes of the new file with
@@ -362,11 +389,177 @@ fn a_file_others_can_change_is_read_and_said_to_be_open() {
         parse_settings(&told.stdout).expect("an answer").file
     };
     assert_eq!(read(), HostFile::Regular(b"{}".to_vec()));
+    // Review of the patch, S4: with the place and the reason.
+    let said = |part| {
+        let why = OpenWhy::Everybody;
+        HostFile::Open(b"{}".to_vec(), OpenPlace { part, why })
+    };
     mode(&home.join(".claude/settings.json"), 0o666);
-    assert_eq!(read(), HostFile::Open(b"{}".to_vec()));
+    assert_eq!(read(), said(OpenPart::File));
     mode(&home.join(".claude/settings.json"), 0o600);
     mode(&home.join(".claude"), 0o777);
-    assert_eq!(read(), HostFile::Open(b"{}".to_vec()));
+    assert_eq!(read(), said(OpenPart::Directory));
+    mode(&home.join(".claude"), 0o755);
+    mode(home, 0o707);
+    assert_eq!(read(), said(OpenPart::Above));
+    mode(home, 0o700);
+    assert_eq!(read(), HostFile::Regular(b"{}".to_vec()));
+}
+
+/// Runs [`READ_SETTINGS`], or a script made of it, below this home.
+fn read_with(home: &Path, script: &str) -> HostFile {
+    let told = std::process::Command::new("/bin/sh")
+        .args(["-c", script, "mimir", ".claude", "settings.json"])
+        .env("HOME", home)
+        .output()
+        .unwrap();
+    parse_settings(&told.stdout).expect("an answer").file
+}
+
+/// Review of the patch, S4: `compat` in `nsswitch.conf` counted as a
+/// directory service, and every older Debian or SUSE host with a umask of
+/// 002 was refused. Both scripts, with accounts made for the test.
+///
+/// Fails where `compat` is refused whole (`private` in the rule), or taken
+/// for the files although a line of them hands over to NIS.
+#[test]
+fn compat_counts_as_the_files_where_no_line_starts_with_a_plus_or_a_minus() {
+    use std::os::unix::fs::MetadataExt;
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let accounts = tempfile::tempdir().unwrap();
+    assert_eq!(write_settings(home, None, b"{}", None), 0);
+    let claude = home.join(".claude");
+    mode(&claude, 0o775);
+    let (user, group) = {
+        let found = std::fs::metadata(&claude).unwrap();
+        (found.uid(), found.gid())
+    };
+    let name = std::process::Command::new("id")
+        .arg("-un")
+        .output()
+        .unwrap();
+    let name = String::from_utf8(name.stdout).unwrap().trim().to_owned();
+    let me = format!("{name}:x:{user}:{group}::/home/me:/bin/sh\n");
+    let private = format!("{name}:x:{group}:\n");
+    let compat = "passwd: compat\ngroup: compat\nshadow: compat\n";
+    let unproved = OpenPlace {
+        part: OpenPart::Directory,
+        why: OpenWhy::Group,
+    };
+    for (group, passwd, nsswitch, proved) in [
+        (private.clone(), me.clone(), compat, true),
+        (format!("{private}+:::\n"), me.clone(), compat, false),
+        (private.clone(), format!("{me}+::::::\n"), compat, false),
+        (private.clone(), format!("{me}-guest::::::"), compat, false),
+        (private.clone(), me.clone(), "group: compat nis\n", false),
+        // Without `compat` such a line is only a line of a file.
+        (
+            format!("{private}+:::\n"),
+            me.clone(),
+            "group: files\n",
+            true,
+        ),
+    ] {
+        let said = format!("{group:?} {passwd:?} {nsswitch:?}");
+        let script = with_accounts(accounts.path(), &group, &passwd, nsswitch);
+        let expected = if proved { 0 } else { code_of(unproved) };
+        assert_eq!(
+            run(home, &script, Some(b"{}"), b"{}", "keep"),
+            expected,
+            "{said}"
+        );
+        let script = accounts_in(READ_SETTINGS, accounts.path(), &group, &passwd, nsswitch);
+        let expected = if proved {
+            HostFile::Regular(b"{}".to_vec())
+        } else {
+            HostFile::Open(b"{}".to_vec(), unproved)
+        };
+        assert_eq!(read_with(home, &script), expected, "{said}");
+    }
+}
+
+/// A `ls` that says another owner of the home than there is: no test can
+/// give a directory away without being root.
+fn home_owned_by(owner: u32, script: &str) -> String {
+    format!(
+        "ls() {{ if [ \"$3\" = . ]; then echo \"drwxr-xr-x 3 {owner} {owner} 4096 Jan  1 00:00 .\"; \
+         else command ls \"$@\"; fi; }}; {script}"
+    )
+}
+
+/// Review of the patch, S4: the owner of the directory above was never
+/// asked. A home that belongs to another user who is not root passed (0755
+/// or sticky), and that user can rename `.claude` away and put another in
+/// its place. Root's is as good as the user's own, as for OpenSSH.
+///
+/// Fails without the look at the owner in `only_mine … above`, in either
+/// script.
+#[test]
+fn a_home_that_belongs_to_another_user_is_open_to_that_user() {
+    use std::os::unix::fs::MetadataExt;
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    assert_eq!(write_settings(home, None, b"{}", None), 0);
+    let me = std::fs::metadata(home).unwrap().uid();
+    let another = me + 4242;
+    let anothers = OpenPlace {
+        part: OpenPart::Above,
+        why: OpenWhy::Owner,
+    };
+    let write = |owner| {
+        let script = home_owned_by(owner, WRITE_SETTINGS);
+        run(home, &script, Some(b"{}"), b"{}", "keep")
+    };
+    let read = |owner| read_with(home, &home_owned_by(owner, READ_SETTINGS));
+    assert_eq!(write(another), code_of(anothers));
+    assert_eq!(read(another), HostFile::Open(b"{}".to_vec(), anothers));
+    for owner in [me, 0] {
+        assert_eq!(write(owner), 0, "{owner}");
+        assert_eq!(read(owner), HostFile::Regular(b"{}".to_vec()), "{owner}");
+    }
+    // Sticky does not help against the owner of the directory itself.
+    let sticky = |script: &str| home_owned_by(another, script).replace("drwxr-xr-x", "drwxrwxrwt");
+    assert_eq!(
+        run(home, &sticky(WRITE_SETTINGS), Some(b"{}"), b"{}", "keep"),
+        code_of(anothers)
+    );
+    assert_eq!(
+        read_with(home, &sticky(READ_SETTINGS)),
+        HostFile::Open(b"{}".to_vec(), anothers)
+    );
+}
+
+/// Review of the patch, S4: for a `~/.claude` of another user (root's, say)
+/// the script that reads said `open` and the one that writes `foreign`
+/// (49). No test can give a directory away, so this reads the scripts: both
+/// ask for the owner of the directory before the rule, and answer alike.
+#[test]
+fn both_scripts_call_a_directory_of_another_user_foreign() {
+    let asked = "if [ -O \"$f\" ] && [ -O \"./$1\" ]; then if only_mine \"$f\"; then";
+    assert!(READ_SETTINGS.contains(asked));
+    // Whatever fails of the two owners ends in the one `else` that is left.
+    let tail = &READ_SETTINGS[READ_SETTINGS.find(asked).unwrap()..];
+    let tail = &tail[..tail.find("n=$(wc").unwrap()];
+    assert!(
+        tail.ends_with("else k=open-file-$pw; fi; else k=foreign; fi; fi; "),
+        "{tail}"
+    );
+    assert!(WRITE_SETTINGS.contains("[ -O \"$d\" ] || exit 49; only_mine \"$d\" || no 1;"));
+    assert!(!READ_SETTINGS.contains("k=open;"));
+    assert!(!WRITE_SETTINGS.contains("exit 50"));
+    // What the write script says, read back.
+    assert_eq!(refusal(49), Some(SettingsRefused::Foreign));
+    for part in OpenPart::ALL {
+        for why in OpenWhy::ALL {
+            let place = OpenPlace { part, why };
+            assert_eq!(
+                refusal(code_of(place)),
+                Some(SettingsRefused::OpenToOthers(place))
+            );
+        }
+    }
+    assert_eq!(refusal(50), Some(SettingsRefused::NotWritten));
 }
 
 /// The login shell of the host hands a script on as one word in single

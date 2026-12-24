@@ -4,7 +4,7 @@
 
 use super::{invalid, Most, SshHost, LACKING, SSH_FAILED};
 use crate::host::HostError;
-use crate::only_mine::only_mine_on_host;
+use crate::only_mine::{only_mine_on_host, place_of_code};
 use crate::remote_hooks::{
     parse_settings, HostFile, HostSettings, CLAUDE_DIRECTORY, SETTINGS_FILE,
 };
@@ -13,21 +13,25 @@ use crate::settings_refused::SettingsRefused;
 /// What [`parse_settings`] reads: the home, whether Claude Code is there,
 /// then the file `$1/$2` below the home and its backup, each as
 /// `<file|backup> <kind> <length>` and its bytes. Only a regular file is
-/// read, and only up to 1 MiB; a pipe is never opened. The kind `open` is a
-/// file of the user's that others can change, by its own mode or by that of
-/// a directory above it ([`crate::only_mine`]).
+/// read, and only up to 1 MiB; a pipe is never opened. The kind
+/// `open-<part>-<why>` is a file of the user's that others can change, by
+/// its own mode or by that of a directory above it, with the place and the
+/// reason ([`crate::only_mine`], `place_of_kind`). A `~/.claude` of another
+/// user is `foreign`, as the script that writes refuses it (49).
 pub(super) const READ_SETTINGS: &str = concat!(
     r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; set -f; "#,
     only_mine_on_host!(),
-    r#"cd -- "$HOME" || exit 125; printf "%s\n" "$HOME"; if command -v claude >/dev/null 2>&1 || [ -d "./$1" ]; then echo "claude yes"; else echo "claude no"; fi; show() { if [ -L "./$1" ]; then echo "$3 dirlink 0"; return 0; fi; f=./$1/$2; if [ -L "$f" ]; then k=link; elif [ -e "$f" ]; then k=file; else echo "$3 missing 0"; return 0; fi; if [ -f "$f" ]; then :; else echo "$3 $k-other 0"; return 0; fi; if [ -r "$f" ]; then :; else echo "$3 unreadable 0"; return 0; fi; if [ "$k" = file ]; then if [ -O "$f" ]; then [ -O "./$1" ] && only_mine "$f" && only_mine "./$1" && only_mine . above || k=open; else k=foreign; fi; fi; n=$(wc -c < "$f" | tr -d " "); [ "$n" -ge 0 ] 2>/dev/null || { echo "$3 unreadable 0"; return 0; }; if [ "$n" -gt 1048576 ]; then echo "$3 large 0"; return 0; fi; echo "$3 $k $n"; head -c "$n" -- "$f"; }; show "$1" "$2" file; show "$1" "$2.mimir-backup" backup"#
+    r#"cd -- "$HOME" || exit 125; printf "%s\n" "$HOME"; if command -v claude >/dev/null 2>&1 || [ -d "./$1" ]; then echo "claude yes"; else echo "claude no"; fi; show() { if [ -L "./$1" ]; then echo "$3 dirlink 0"; return 0; fi; f=./$1/$2; if [ -L "$f" ]; then k=link; elif [ -e "$f" ]; then k=file; else echo "$3 missing 0"; return 0; fi; if [ -f "$f" ]; then :; else echo "$3 $k-other 0"; return 0; fi; if [ -r "$f" ]; then :; else echo "$3 unreadable 0"; return 0; fi; if [ "$k" = file ]; then if [ -O "$f" ] && [ -O "./$1" ]; then if only_mine "$f"; then if only_mine "./$1"; then only_mine . above || k=open-above-$pw; else k=open-directory-$pw; fi; else k=open-file-$pw; fi; else k=foreign; fi; fi; n=$(wc -c < "$f" | tr -d " "); [ "$n" -ge 0 ] 2>/dev/null || { echo "$3 unreadable 0"; return 0; }; if [ "$n" -gt 1048576 ]; then echo "$3 large 0"; return 0; fi; echo "$3 $k $n"; head -c "$n" -- "$f"; }; show "$1" "$2" file; show "$1" "$2.mimir-backup" backup"#
 );
 /// Writes the file `$1/$2` below the home from what it reads: first the
 /// file as it was read (`$3` bytes, or `none` for no file), then the new
 /// one (`$4` bytes, or `delete` for none). Only if the file is still
 /// exactly what was read (48 otherwise), no link (46), a regular file of
 /// the user (47, 49). The file, its directory and the home must be writable
-/// for nobody else (50), by the one rule of [`crate::only_mine`]: whoever
-/// writes there can take the hooks out again or exchange the file.
+/// for nobody else, by the one rule of [`crate::only_mine`]: whoever writes
+/// there can take the hooks out again or exchange the file. The exit code
+/// then says which of the three it is and why (60 to 74,
+/// `crate::only_mine::place_of_code`).
 ///
 /// The new file is written in a directory beside it that `mktemp` makes,
 /// with a name nobody can know before and for the user alone; nothing that
@@ -48,7 +52,7 @@ pub(super) const READ_SETTINGS: &str = concat!(
 pub(super) const WRITE_SETTINGS: &str = concat!(
     r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; "#,
     only_mine_on_host!(),
-    r#"cd -- "$HOME" || exit 125; umask 077; set -C -f; for c in cmp mktemp; do command -v "$c" >/dev/null 2>&1 || exit 45; done; d=./$1; f=$d/$2; b=$f.mimir-backup; if [ -L "$d" ]; then exit 46; fi; if [ -e "$d" ]; then [ -d "$d" ] || exit 47; else mkdir -- "$d" || exit 1; fi; [ -O "$d" ] || exit 49; only_mine "$d" || exit 50; only_mine . above || exit 50; if [ -L "$f" ]; then exit 46; fi; case $3 in none) if [ -e "$f" ]; then exit 48; fi; o=0;; *) [ -f "$f" ] || exit 48; [ -O "$f" ] || exit 49; only_mine "$f" || exit 50; o=$3;; esac; case $4 in delete) n=0;; *) n=$4;; esac; if [ -L "$b" ]; then rm -f -- "$b" || exit 1; elif [ -e "$b" ]; then [ -f "$b" ] || exit 47; fi; find "$d" -maxdepth 1 -type d -name ".$2.mimir-*" -mtime +0 -exec /bin/sh -c "rm -f -- \"\$1/in\" \"\$1/old\" \"\$1/new\"; rmdir -- \"\$1\"" mimir {} \; 2>/dev/null; t=$(mktemp -d "$d/.$2.mimir-XXXXXXXXXX") || exit 1; [ -d "$t" ] || exit 1; trap "rm -f -- \"\$t/in\" \"\$t/old\" \"\$t/new\"; rmdir -- \"\$t\"" EXIT; trap "exit 130" HUP INT TERM; cat > "$t/in" || exit 1; [ "$(wc -c < "$t/in" | tr -d " ")" = "$((o + n))" ] || exit 1; case $3 in none) ;; *) head -c "$o" < "$t/in" > "$t/old" || exit 1; [ "$(wc -c < "$t/old" | tr -d " ")" = "$o" ] || exit 1; cmp -s -- "$t/old" "$f" || exit 48;; esac; case $4 in delete) ;; *) case $3 in none) ;; *) cp -p -- "$f" "$t/new" || exit 1;; esac; tail -c "+$((o + 1))" < "$t/in" >| "$t/new" || exit 1; [ "$(wc -c < "$t/new" | tr -d " ")" = "$n" ] || exit 1; sync -- "$t/new" 2>/dev/null || sync;; esac; if [ -L "$d" ] || [ -L "$f" ]; then exit 46; fi; case $3 in none) if [ -e "$f" ]; then exit 48; fi;; *) cmp -s -- "$t/old" "$f" || exit 48; if [ "$5" = keep ] && [ -f "$b" ]; then :; else sync -- "$t/old" 2>/dev/null; mv -f -- "$t/old" "$b" || exit 1; fi;; esac; case $4 in delete) rm -f -- "$f" || exit 1;; *) mv -f -- "$t/new" "$f" || exit 1;; esac; sync -- "$d" 2>/dev/null; exit 0"#
+    r#"no() { r=0; for w in everybody group access_list owner not_read; do if [ "$w" = "$pw" ]; then break; fi; r=$((r + 1)); done; if [ "$r" -gt 4 ]; then r=4; fi; exit $((60 + $1 * 5 + r)); }; cd -- "$HOME" || exit 125; umask 077; set -C -f; for c in cmp mktemp; do command -v "$c" >/dev/null 2>&1 || exit 45; done; d=./$1; f=$d/$2; b=$f.mimir-backup; if [ -L "$d" ]; then exit 46; fi; if [ -e "$d" ]; then [ -d "$d" ] || exit 47; else mkdir -- "$d" || exit 1; fi; [ -O "$d" ] || exit 49; only_mine "$d" || no 1; only_mine . above || no 2; if [ -L "$f" ]; then exit 46; fi; case $3 in none) if [ -e "$f" ]; then exit 48; fi; o=0;; *) [ -f "$f" ] || exit 48; [ -O "$f" ] || exit 49; only_mine "$f" || no 0; o=$3;; esac; case $4 in delete) n=0;; *) n=$4;; esac; if [ -L "$b" ]; then rm -f -- "$b" || exit 1; elif [ -e "$b" ]; then [ -f "$b" ] || exit 47; fi; find "$d" -maxdepth 1 -type d -name ".$2.mimir-*" -mtime +0 -exec /bin/sh -c "rm -f -- \"\$1/in\" \"\$1/old\" \"\$1/new\"; rmdir -- \"\$1\"" mimir {} \; 2>/dev/null; t=$(mktemp -d "$d/.$2.mimir-XXXXXXXXXX") || exit 1; [ -d "$t" ] || exit 1; trap "rm -f -- \"\$t/in\" \"\$t/old\" \"\$t/new\"; rmdir -- \"\$t\"" EXIT; trap "exit 130" HUP INT TERM; cat > "$t/in" || exit 1; [ "$(wc -c < "$t/in" | tr -d " ")" = "$((o + n))" ] || exit 1; case $3 in none) ;; *) head -c "$o" < "$t/in" > "$t/old" || exit 1; [ "$(wc -c < "$t/old" | tr -d " ")" = "$o" ] || exit 1; cmp -s -- "$t/old" "$f" || exit 48;; esac; case $4 in delete) ;; *) case $3 in none) ;; *) cp -p -- "$f" "$t/new" || exit 1;; esac; tail -c "+$((o + 1))" < "$t/in" >| "$t/new" || exit 1; [ "$(wc -c < "$t/new" | tr -d " ")" = "$n" ] || exit 1; sync -- "$t/new" 2>/dev/null || sync;; esac; if [ -L "$d" ] || [ -L "$f" ]; then exit 46; fi; case $3 in none) if [ -e "$f" ]; then exit 48; fi;; *) cmp -s -- "$t/old" "$f" || exit 48; if [ "$5" = keep ] && [ -f "$b" ]; then :; else sync -- "$t/old" 2>/dev/null; mv -f -- "$t/old" "$b" || exit 1; fi;; esac; case $4 in delete) rm -f -- "$f" || exit 1;; *) mv -f -- "$t/new" "$f" || exit 1;; esac; sync -- "$d" 2>/dev/null; exit 0"#
 );
 
 /// The exit code of [`WRITE_SETTINGS`] for a file that changed since it
@@ -58,13 +62,15 @@ const CHANGED: i32 = 48;
 /// What an exit code of [`WRITE_SETTINGS`] says; each of them left the file
 /// as it was. `None` for the failure of `ssh` itself, which says nothing.
 fn refusal(code: i32) -> Option<SettingsRefused> {
+    if let Some(place) = place_of_code(code) {
+        return Some(SettingsRefused::OpenToOthers(place));
+    }
     Some(match code {
         SSH_FAILED => return None,
         46 => SettingsRefused::Link,
         47 => SettingsRefused::NotPlain,
         CHANGED => SettingsRefused::Changed,
         49 => SettingsRefused::Foreign,
-        50 => SettingsRefused::OpenToOthers,
         LACKING => SettingsRefused::ToolsMissing,
         // Ended by a signal, at any point.
         code if !(0..=128).contains(&code) => return None,
