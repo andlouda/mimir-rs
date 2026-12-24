@@ -242,7 +242,12 @@ fn backup_goes(settings: &HostSettings, planned: &Planned) -> Option<(BackupGoes
 
 /// Everything of Mimir's on the host with what this removal does to each
 /// thing. `planned` is the plan of a removal made from `settings`.
-pub fn rows(found: &Found, settings: &HostSettings, planned: &Planned) -> HostInventory {
+pub fn rows(
+    found: &Found,
+    settings: &HostSettings,
+    planned: &Planned,
+    noted: bool,
+) -> HostInventory {
     debug_assert_eq!(planned.plan.change, HostHooksChange::Remove);
     let mut rows = Vec::new();
     let mut push = |thing, count: u32, name: Option<&str>, stays: Option<StaysWhy>| {
@@ -273,6 +278,8 @@ pub fn rows(found: &Found, settings: &HostSettings, planned: &Planned) -> HostIn
         let count = u32::try_from(kept.rules.len()).unwrap_or(u32::MAX);
         push(HostThing::DenyRules, count, None, Some(why));
     }
+    // Mimir's note of whose rules stood there goes with a removal.
+    push(HostThing::RulesNote, u32::from(noted), None, None);
     let backup = backup_goes(settings, planned);
     if let Some((_, stays)) = backup {
         push(HostThing::Backup, 1, None, stays);
@@ -373,8 +380,9 @@ pub fn for_removal(
     found: &Found,
     settings: &HostSettings,
     planned: &Planned,
+    noted: bool,
 ) -> (HostInventory, Clear) {
-    let inventory = rows(found, settings, planned);
+    let inventory = rows(found, settings, planned, noted);
     let backup = backup_goes(settings, planned).map_or(BackupGoes::Keep, |(goes, _)| goes);
     let clear = clear_of(&inventory, backup);
     (inventory, clear)
@@ -451,7 +459,7 @@ mod tests {
             "directory yes\nsocket own {OWN}\nsocket dead {DEAD}\nsocket live {LIVE}\n\
              claude yes 0\ntemporary 0\nsessions 2\nuploads 3\nend\n"
         );
-        let (inventory, clear) = for_removal(&found(&told), &host, &removal);
+        let (inventory, clear) = for_removal(&found(&told), &host, &removal, false);
         for thing in [
             HostThing::ReportingEntries,
             HostThing::CheckingEntries,
@@ -496,7 +504,7 @@ mod tests {
         let alone = format!(
             "directory yes\nsocket own {OWN}\nclaude yes 0\ntemporary 0\nsessions 0\nuploads 0\nend\n"
         );
-        let (inventory, _) = for_removal(&found(&alone), &host, &removal);
+        let (inventory, _) = for_removal(&found(&alone), &host, &removal, false);
         assert!(!inventory.leaves_something());
     }
 
@@ -511,7 +519,7 @@ mod tests {
         let removal = plan("p", "t", HostHooksChange::Remove, &host, None).expect("a plan");
         assert_eq!(removal.plan.file_after, HostFileAfter::Restored);
         let told = "directory no\nclaude yes 1\ntemporary 1\nsessions 0\nuploads 0\nend\n";
-        let (inventory, clear) = for_removal(&found(told), &host, &removal);
+        let (inventory, clear) = for_removal(&found(told), &host, &removal, false);
         assert_eq!(row(&inventory, HostThing::Backup)[0].stays, None);
         assert_eq!(clear.backup, BackupGoes::IfSame);
         assert!(!clear.claude_directory);
@@ -538,7 +546,7 @@ mod tests {
             host.backup.clone(),
         );
         let removal = plan("p", "t", HostHooksChange::Remove, &later, None).expect("a plan");
-        let (inventory, clear) = for_removal(&found(told), &later, &removal);
+        let (inventory, clear) = for_removal(&found(told), &later, &removal, false);
         assert_eq!(
             row(&inventory, HostThing::Backup)[0].stays,
             Some(StaysWhy::DiffersFromFile)

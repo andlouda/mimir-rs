@@ -68,6 +68,7 @@ mod handed_input;
 mod host_settings;
 mod inventory;
 mod own_connection;
+mod rules_mark;
 mod way_settings;
 
 use chain::{Chain, HopLogin};
@@ -3110,6 +3111,17 @@ impl Host for SshHost {
         clear: &'a remote_hooks::inventory::Clear,
     ) -> Answer<'a, Result<(), HostError>> {
         Box::pin(self.clear_leftovers(clear))
+    }
+
+    fn read_rules_mark(&self) -> Answer<'_, remote_hooks::RulesMark> {
+        Box::pin(self.read_mark())
+    }
+
+    fn write_rules_mark(
+        &self,
+        write: remote_hooks::MarkWrite,
+    ) -> Answer<'_, Result<(), HostError>> {
+        Box::pin(self.write_mark(write))
     }
 
     fn start_hooks(&self) -> Answer<'_, HostHooksForward> {

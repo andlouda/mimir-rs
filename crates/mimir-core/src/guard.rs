@@ -51,7 +51,8 @@ use crate::pane_mark::PaneMark;
 mod own_rules;
 
 pub use own_rules::{
-    remove_own_deny_rules, Before as RulesBefore, Why as RulesKeptWhy, Without as RulesWithout,
+    listed as rules_listed, remove_own_deny_rules, Before as RulesBefore, Why as RulesKeptWhy,
+    Without as RulesWithout,
 };
 
 pub use mimir_judge::call::{

@@ -179,6 +179,9 @@ pub enum HostThing {
     DenyRules,
     /// The backup of the settings file from before Mimir's setup.
     Backup,
+    /// Mimir's note beside the settings file of which rules of
+    /// `permissions.deny` stood there when it added its own: one number.
+    RulesNote,
     /// Directories a write of Mimir's that was cut off left beside the
     /// settings file, each with a copy of it.
     TemporaryCopies,

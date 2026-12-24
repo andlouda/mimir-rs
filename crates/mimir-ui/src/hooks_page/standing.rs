@@ -269,6 +269,7 @@ pub fn thing_text(row: &HostThingRow) -> String {
         HostThing::RecordingEntries => t!("hooks.thing_recording", count = count).into_owned(),
         HostThing::DenyRules => t!("hooks.thing_deny", count = count).into_owned(),
         HostThing::Backup => t!("hooks.thing_backup").into_owned(),
+        HostThing::RulesNote => t!("hooks.thing_rules_note").into_owned(),
         HostThing::TemporaryCopies => t!("hooks.thing_temporary", count = count).into_owned(),
         HostThing::ClaudeDirectory => t!("hooks.thing_claude").into_owned(),
         HostThing::OwnSocket => t!("hooks.thing_own_socket", name = name).into_owned(),

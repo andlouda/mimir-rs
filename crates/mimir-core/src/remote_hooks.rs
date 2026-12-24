@@ -74,6 +74,8 @@ use crate::pane_mark::PaneMark;
 mod entry;
 pub mod inventory;
 pub mod mark;
+#[cfg(test)]
+mod rules_note_tests;
 mod standing;
 
 pub use entry::{CheckParts, SeenChecks, WantedCheck};
@@ -1123,6 +1125,9 @@ pub struct Planned {
     /// read from the inventory the plan shows ([`inventory::for_removal`]);
     /// `None` for a setup and where the host was not asked.
     pub clear: Option<inventory::Clear>,
+    /// What becomes of Mimir's note about the rules once the file is
+    /// written ([`RulesMark`]).
+    pub mark: MarkWrite,
 }
 
 /// Exactly what a setup or a removal of Mimir's hooks writes into the
@@ -1226,6 +1231,62 @@ pub fn plan_recorded(
     checking: Checking<'_>,
     recording: Recording<'_>,
 ) -> Result<Planned, PlanError> {
+    plan_marked(
+        profile,
+        token,
+        change,
+        settings,
+        sender,
+        checking,
+        recording,
+        RulesMark::None,
+    )
+}
+
+/// What Mimir noted beside the settings file of a host when it added its
+/// rules of `permissions.deny`: which of them stood there already
+/// (`settings.json.mimir-rules`, one number, [`crate::guard::rules_listed`];
+/// finding HT-M4 of the review of 25 December 2026). The backup only knows
+/// the file from before the first setup; a rule the user added later, and a
+/// file Mimir made that Claude Code rewrote since, are told by this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RulesMark {
+    /// The host has none: a setup of before, or one that never checked.
+    /// The backup says what it can.
+    None,
+    /// These rules were the user's when Mimir added its own.
+    Listed(u16),
+    /// There is one and it cannot be read, or the host did not say: nobody
+    /// knows whose the rules are, and none is taken.
+    NotKnown,
+}
+
+/// What a plan does with the note of [`RulesMark`] once the file is
+/// written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkWrite {
+    /// Nothing.
+    Leave,
+    /// The plan adds Mimir's rules where they were not: these stood there
+    /// before.
+    Set(u16),
+    /// The plan takes Mimir's rules out: the note has done its work.
+    Remove,
+}
+
+/// [`plan_recorded`] with what Mimir noted on the host about the rules of
+/// `permissions.deny` ([`RulesMark`]).
+#[allow(clippy::too_many_arguments)]
+pub fn plan_marked(
+    profile: &str,
+    token: &str,
+    change: HostHooksChange,
+    settings: &HostSettings,
+    sender: Option<&HookSender>,
+    checking: Checking<'_>,
+    recording: Recording<'_>,
+    mark: RulesMark,
+) -> Result<Planned, PlanError> {
     let judged = judge(&settings.file);
     if let Some(read_only) = judged.read_only {
         return Err(PlanError::ReadOnly(read_only));
@@ -1248,7 +1309,15 @@ pub fn plan_recorded(
     // without one is from before them, also one that has Mimir's reporting
     // entries (a write over a file Mimir made leaves that file as the
     // backup). One with a checking entry says nothing of the user's rules.
+    // What Mimir noted when it added the rules goes before all of that
+    // (finding HT-M4 of the review of 25 December 2026): it knows a rule
+    // the user added after the first setup, and a file Mimir made that was
+    // rewritten since. A note that cannot be read knows nothing.
     let rules_before = match &settings.backup {
+        _ if mark != RulesMark::None => match mark {
+            RulesMark::Listed(bits) => crate::guard::RulesBefore::Listed(bits),
+            _ => crate::guard::RulesBefore::NotKnown,
+        },
         HostFile::Regular(backup) if !checks_already(backup) => {
             crate::guard::RulesBefore::File(backup)
         }
@@ -1262,7 +1331,11 @@ pub fn plan_recorded(
         }
         _ => crate::guard::RulesBefore::NotKnown,
     };
-    let rules_out = if checked_before {
+    // With a note on the host the rules it does not name are Mimir's
+    // whatever became of the checking entry (finding HT-L7: an agent that
+    // took the entry out left sixteen rules nobody named).
+    let rules_known = checked_before || mark != RulesMark::None;
+    let rules_out = if rules_known {
         crate::guard::remove_own_deny_rules(&before_permissions, rules_before)
     } else {
         crate::guard::RulesWithout {
@@ -1274,8 +1347,23 @@ pub fn plan_recorded(
     // Whether this plan takes Mimir's rules out: only then does it say
     // which of them stay.
     let takes_rules = match (change, checking) {
-        (HostHooksChange::Remove, _) | (HostHooksChange::SetUp, Checking::Off) => checked_before,
+        (HostHooksChange::Remove, _) | (HostHooksChange::SetUp, Checking::Off) => rules_known,
         _ => false,
+    };
+    // The note: set where this plan adds Mimir's rules and none is there
+    // yet (what stands in the file now is the user's), taken away with the
+    // rules. A setup over rules Mimir added before leaves it as it is.
+    let mark_write = match (change, checking) {
+        (HostHooksChange::SetUp, Checking::With(..) | Checking::OnlyBar(..)) => {
+            if mark == RulesMark::None && !checked_before {
+                MarkWrite::Set(crate::guard::rules_listed(&before_permissions))
+            } else {
+                MarkWrite::Leave
+            }
+        }
+        (HostHooksChange::SetUp, Checking::NoChecker) => MarkWrite::Leave,
+        _ if mark != RulesMark::None => MarkWrite::Remove,
+        _ => MarkWrite::Leave,
     };
     let (after_hooks, after_permissions, after, file_after) = match change {
         HostHooksChange::SetUp => {
@@ -1452,6 +1540,7 @@ pub fn plan_recorded(
         },
         after,
         clear: None,
+        mark: mark_write,
     })
 }
 
@@ -1955,13 +2044,9 @@ mod tests {
         };
         let backup = match (planned.plan.file_after, before.file.bytes()) {
             (HostFileAfter::Unchanged, _) | (_, None) => before.backup.clone(),
-            // As the host is told: the backup from before Mimir stays.
-            (_, Some(old))
-                if claude_hooks::has_entries_of_mimir(old)
-                    && before.backup != HostFile::Missing =>
-            {
-                before.backup.clone()
-            }
+            // As the host is told: the backup from before Mimir stays, and
+            // a file with Mimir's entries never becomes one (HT-M3).
+            (_, Some(old)) if claude_hooks::has_entries_of_mimir(old) => before.backup.clone(),
             (_, Some(old)) => HostFile::Regular(old.to_vec()),
         };
         settings(file, backup)

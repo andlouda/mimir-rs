@@ -524,6 +524,22 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(HostError::NotSupported("take away what Mimir left there")) })
     }
 
+    /// What Mimir noted beside the settings file about the rules of
+    /// `permissions.deny` that stood there when it added its own
+    /// ([`crate::remote_hooks::RulesMark`]). A host that cannot be asked
+    /// leaves it not known: then no rule is taken.
+    fn read_rules_mark(&self) -> Answer<'_, crate::remote_hooks::RulesMark> {
+        Box::pin(async { crate::remote_hooks::RulesMark::NotKnown })
+    }
+
+    /// Writes that note, or takes it away.
+    fn write_rules_mark(
+        &self,
+        _write: crate::remote_hooks::MarkWrite,
+    ) -> Answer<'_, Result<(), HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("note whose rules stood there")) })
+    }
+
     /// Forwards the socket of the hooks over the connection that stands,
     /// if the profile asks for it, and says how that went. On a connection
     /// where it was done or failed already, nothing is tried again: a

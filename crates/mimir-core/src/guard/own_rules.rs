@@ -30,6 +30,34 @@ pub enum Before<'a> {
     /// It cannot be said: the backup is gone, cannot be read, or is not to
     /// be believed (a link, another user's, open to others).
     NotKnown,
+    /// Mimir noted, when it added its rules, which of [`DENY_RULES`] stood
+    /// there already: bit `n` for the rule at place `n` ([`listed`]). This
+    /// is what the user had at that moment, whatever stood in the file at
+    /// the first setup (finding HT-M4 of the review of 25 December 2026).
+    Listed(u16),
+}
+
+/// Which of [`DENY_RULES`] stand in these permissions, as the bits of a
+/// number: bit `n` for the rule at place `n`.
+pub fn listed(permissions: &Value) -> u16 {
+    let deny = permissions.get("deny").and_then(Value::as_array);
+    let mut bits = 0;
+    for (place, rule) in DENY_RULES.into_iter().enumerate() {
+        if deny.is_some_and(|deny| deny.iter().any(|one| one.as_str() == Some(rule))) {
+            bits |= 1 << place;
+        }
+    }
+    bits
+}
+
+/// The rules a number of [`listed`] names.
+fn of_bits(bits: u16) -> Vec<&'static str> {
+    DENY_RULES
+        .into_iter()
+        .enumerate()
+        .filter(|(place, _)| bits & (1 << place) != 0)
+        .map(|(_, rule)| rule)
+        .collect()
 }
 
 /// Why rules that equal Mimir's stay.
@@ -83,6 +111,7 @@ pub fn remove_own_deny_rules(permissions: &Value, before: Before<'_>) -> Without
         Before::NoFile => Some(Vec::new()),
         Before::File(file) => rules_in(file),
         Before::NotKnown => None,
+        Before::Listed(bits) => Some(of_bits(bits)),
     };
     let standing = |permissions: &Value| -> Vec<&'static str> {
         let deny = permissions.get("deny").and_then(Value::as_array);
@@ -167,6 +196,35 @@ mod tests {
         let without = remove_own_deny_rules(&added, Before::File(b"{\"model\":\"x\"}"));
         assert_eq!(without.permissions, Value::Null);
         assert_eq!(without.why, None);
+    }
+
+    /// Finding HT-M4 of the review of 25 December 2026: the user added a
+    /// rule between a setup without checking and one with it. The backup
+    /// is from before both and does not have it; what Mimir noted when it
+    /// added its own rules does. Guards `Before::Listed`: answered from
+    /// the backup (`Before::File`), the user's rule goes with Mimir's.
+    #[test]
+    fn a_rule_added_after_the_first_setup_stays_by_what_mimir_noted() {
+        let later = json!({"deny": ["Edit(**/*.pem)", "Read(./.env)"]});
+        let noted = listed(&later);
+        assert_eq!(of_bits(noted), ["Edit(**/*.pem)"]);
+        let added = add_deny_rules(&later).unwrap();
+        assert_eq!(listed(&added), u16::MAX);
+        let backup = b"{\"model\":\"opus\"}";
+        assert_eq!(
+            remove_own_deny_rules(&added, Before::File(backup)).permissions,
+            json!({"deny": ["Read(./.env)"]})
+        );
+        let without = remove_own_deny_rules(&added, Before::Listed(noted));
+        assert_eq!(without.permissions, later);
+        assert_eq!(without.kept, ["Edit(**/*.pem)"]);
+        assert_eq!(without.why, Some(Why::YoursBefore));
+        // Nothing noted as the user's: every rule of Mimir's goes, also
+        // from a file that is no longer the one Mimir made.
+        let all = add_deny_rules(&Value::Null).unwrap();
+        let none = remove_own_deny_rules(&all, Before::Listed(0));
+        assert_eq!(none.permissions, Value::Null);
+        assert_eq!(listed(&Value::Null), 0);
     }
 
     /// Where nobody can say whose the rules are, none is taken: a rule too

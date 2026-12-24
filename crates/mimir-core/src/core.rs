@@ -5606,7 +5606,12 @@ async fn make_plan(
         Some(Some(reader)) => remote_hooks::Recording::With(reader, level),
         Some(None) => remote_hooks::Recording::NoReader,
     };
-    let mut planned = remote_hooks::plan_recorded(
+    // What Mimir noted on the host about the rules of `permissions.deny`
+    // when it added its own (finding HT-M4 of the review of 25 December
+    // 2026). A host that does not say leaves it not known, and then no
+    // rule is taken.
+    let mark = host.read_rules_mark().await;
+    let mut planned = remote_hooks::plan_marked(
         profile,
         &token,
         change,
@@ -5614,6 +5619,7 @@ async fn make_plan(
         sender.as_ref(),
         checking,
         recording,
+        mark,
     )
     .map_err(|refused| error(refused.code(), refused.to_string()))?;
     // A removal says of everything of Mimir's on the host whether it goes
@@ -5623,8 +5629,9 @@ async fn make_plan(
     // be taken out.
     if change == HostHooksChange::Remove {
         if let Ok(found) = host.hooks_inventory().await {
+            let noted = mark != remote_hooks::RulesMark::None;
             let (inventory, clear) =
-                remote_hooks::inventory::for_removal(&found, &settings, &planned);
+                remote_hooks::inventory::for_removal(&found, &settings, &planned, noted);
             planned.plan.inventory = Some(inventory);
             planned.clear = Some(clear);
         }
@@ -5727,6 +5734,11 @@ async fn carry_out(
         // Mimir's own write, and no "changed on the host" for the log.
         host.look_after_write().await;
     }
+    // Mimir's note about the rules: set once the file with Mimir's rules
+    // stands, taken away once they are out. A note that could not be
+    // written leaves the question to the backup, and one that could not be
+    // taken away is listed by the next plan.
+    let _ = host.write_rules_mark(planned.mark).await;
     // What the removal leaves beside the file and can know to be nobody's:
     // sockets nobody listens on, the backup where it is the file again, a
     // `~/.claude` that is empty now. It is part of the removal the log
