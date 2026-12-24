@@ -304,8 +304,17 @@ pub const VAULT_ACTIONS: [&str; 18] = [
 /// `docs/SPEC.md`, "Siegel über Einträge, die Rechte geben oder etwas
 /// verbergen"), and the one the core writes before it makes the key and
 /// the index of the seals anew (`seals_started_anew`, "Siegel neu
-/// anlegen"). They belong to the role [`USER`] alone and name nothing.
-pub const SEAL_ACTIONS: [&str; 3] = ["seal_confirmed", "seal_discarded", "seals_started_anew"];
+/// anlegen"). And the one the gate writes when, with the vault open, it
+/// dropped seals whose entries the user had taken away while it was locked,
+/// or sealed what the user had lowered then (`seals_settled`,
+/// `crate::access::Gate::settle_seals`). They belong to the role [`USER`]
+/// alone and name nothing.
+pub const SEAL_ACTIONS: [&str; 4] = [
+    "seal_confirmed",
+    "seal_discarded",
+    "seals_started_anew",
+    "seals_settled",
+];
 /// The role of an entry the core writes when Mimir, as the password helper
 /// of `ssh`, gave a stored secret for a login or withheld it
 /// (`crate::askpass`), the only client such an entry may name, and the only

@@ -470,6 +470,12 @@ fn main() -> ExitCode {
         }
     };
     let gate_work_at_the_end = gate_work.clone();
+    // What the user took away while the vault was locked, in a run that
+    // ended before the vault opened: its seals go now, if the vault is
+    // open. One run does this, the one that keeps the window.
+    if let (true, Some(access)) = (only_run.keeps_the_window(), &access) {
+        gate_work.settle(&access.gate, || {});
+    }
     let end_missed = paths.end_missed();
     if only_run.keeps_the_window() && end_missed.as_deref().is_some_and(ending::was_missed) {
         notices.push(t!("notice.end_missed").into_owned());
@@ -1754,8 +1760,13 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     }
                     // The vault opened or locked: what the seals let
                     // through is read anew below, and the marks of the
-                    // panes follow at once.
-                    WorkspaceEvent::VaultChanged => {}
+                    // panes follow at once. The seals of what the user
+                    // took away while it was locked go now.
+                    WorkspaceEvent::VaultChanged => {
+                        if let (false, Some(access)) = (beside, &access) {
+                            gate_work.settle(&access.gate, shows_it());
+                        }
+                    }
                 }
                 // Whatever it was, the page shows what is true afterwards.
                 let _ = refresh.try_send(());

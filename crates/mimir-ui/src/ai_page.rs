@@ -283,6 +283,11 @@ pub struct AiState {
     /// The sets that are on in each pane, as the gate says
     /// (`Gate::pane_sets`).
     pub pane_sets: std::collections::BTreeMap<u64, PaneSets>,
+    /// How many seals stand for an entry the user took away, because the
+    /// vault did not take the write that drops them (`Gate::seals_left`).
+    /// Until they are gone, the old file put back would count again; the
+    /// page says so.
+    pub seals_left: usize,
 }
 
 impl AiState {
@@ -2568,6 +2573,14 @@ impl AiPage {
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-seals-panes".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(panes));
+        }
+        // Seals that could not go with their entries: said, with what that
+        // means until they are gone.
+        if self.state.seals_left > 0 {
+            let left = prose(t!("ai.seals_left", count = self.state.seals_left).into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "ai-seals-left".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(left));
         }
         if let Some(way) = way {
             let open = self.button(

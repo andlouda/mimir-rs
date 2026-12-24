@@ -301,10 +301,12 @@
 //! developer mode without one is off, a profile without one is a server,
 //! and a pane brought back from a remembered session without one is kept
 //! from clients like an isolated one ([`Gate::hold_pane`]). While the
-//! vault is locked nothing counts as sealed, and the window cannot change
-//! rights entries ([`Gate::rights_wait_for_vault`]); opening it releases
-//! what its seals vouch for at once, because every check reads them anew.
-//! Without a vault every entry counts as stored, as before seals. The
+//! vault is locked nothing counts as sealed, and the window gives no right
+//! ([`Gate::rights_wait_for_vault`]); opening it releases what its seals
+//! vouch for at once, because every check reads them anew. Taking a right
+//! away works whatever the vault says, and is whole at the click
+//! ([`Gate::begin`], `at_click`). Without a vault an entry that gives a
+//! right counts once the user wrote or confirmed it ([`crate::seal`]). The
 //! user's own patterns always hold; their removal holds only when the user
 //! removed them in the window with the vault open, and where that cannot
 //! be said every command asks ([`PatternReading::doubtful`]). The gate
@@ -372,9 +374,13 @@ use crate::seal::{self, Reading, SealState, Seals, Verified};
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
 
+mod at_click;
+mod lowered;
 mod open_call;
 mod sets;
 
+use at_click::Click;
+pub use lowered::SEALS_SETTLED;
 use open_call::{Carrying, OpenCall};
 pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
 pub use sets::{
@@ -895,9 +901,38 @@ pub struct DeveloperMode {
 }
 
 impl DeveloperMode {
+    /// The least a developer mode can say: off, no switch, and off after
+    /// every start. What is written and shown where the switches of the
+    /// stored entry are nobody's word: it does not carry its seal, or that
+    /// cannot be told (finding D8 of the review of 24 December 2026).
+    pub const LEAST: Self = Self {
+        on: false,
+        ssh: false,
+        off_at_start: true,
+    };
+
     /// Whether the switch SSH counts right now.
     pub fn ssh_free(self) -> bool {
         self.on && self.ssh
+    }
+
+    /// No more than either of the two says: on only where both are, and off
+    /// after every start where either is.
+    #[must_use]
+    pub fn at_most(self, other: Self) -> Self {
+        Self {
+            on: self.on && other.on,
+            ssh: self.ssh && other.ssh,
+            off_at_start: self.off_at_start || other.off_at_start,
+        }
+    }
+
+    /// Whether this gives something `before` did not: a switch that is on
+    /// now and was not, or a mode that no longer goes off at the start.
+    fn gives_beyond(self, before: Self) -> bool {
+        (self.on && !before.on)
+            || (self.ssh && !before.ssh)
+            || (before.off_at_start && !self.off_at_start)
     }
 }
 
@@ -1762,6 +1797,10 @@ struct State {
     /// the number of the change: it holds already ([`Gate::begin`]).
     taken: BTreeMap<u64, Taken>,
     changes: u64,
+    /// How many changes that take a right away were begun. Whatever gives a
+    /// right is written only if this is what it was when the giving was
+    /// begun ([`Gate::gives`]): the user's later "no" stands.
+    takes: u64,
 }
 
 /// A right the user took away.
@@ -1810,10 +1849,16 @@ impl State {
 
 /// Something the user changes in the window about what clients may do.
 ///
-/// Each of these is written into the audit log and the store, and either
-/// can keep a writer waiting: another Mimir holds the lock of the log, the
-/// disk is slow. So the window's thread only begins a change
-/// ([`Gate::begin`]), and another thread finishes it ([`Gate::finish`]).
+/// Each of these is written into the audit log and the store. The log can
+/// keep a writer waiting: another Mimir holds its lock. So the window's
+/// thread only begins a change ([`Gate::begin`]), and another thread
+/// finishes it ([`Gate::finish`]).
+///
+/// What takes a right away is whole when `begin` returns: the stored entry
+/// is gone or says less, and so does its seal as far as the vault lets it
+/// (`at_click`). `finish` writes the log for it. What gives a right is done
+/// by `finish` alone, after its entry in the log, and only if nothing was
+/// taken away since it was begun ([`Gate::gives`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UserChange {
     /// [`Gate::set_isolated`]
@@ -1843,6 +1888,26 @@ pub enum UserChange {
     PaneForgotten(u64),
 }
 
+impl UserChange {
+    /// Whether it takes a right away or may: decided by what it says and
+    /// never by what is stored at that moment, for that is what the change
+    /// before it may still be about to write (finding C2 of the review of
+    /// 24 December 2026). A level below the highest caps the pane, also
+    /// where it raises what is written.
+    fn takes(&self) -> bool {
+        match self {
+            UserChange::Isolated { isolated, .. } => *isolated,
+            UserChange::SimpleCommands { on, .. } | UserChange::PaneSet { on, .. } => !on,
+            UserChange::Developer(mode) => !mode.on || !mode.ssh,
+            UserChange::PaneLevel { highest, .. } => *highest < Level::Run,
+            UserChange::RuleRemoved(_)
+            | UserChange::SetRemoved(_)
+            | UserChange::SetRuleRemoved { .. } => true,
+            UserChange::PanePlace { .. } | UserChange::PaneForgotten(_) => false,
+        }
+    }
+}
+
 /// A change that was begun and has to be finished.
 #[derive(Debug)]
 #[must_use = "a change that is begun has to be finished"]
@@ -1852,6 +1917,11 @@ pub struct Begun {
     taken: Option<u64>,
     /// The pane that was forgotten had a switch that lived in memory.
     dropped: bool,
+    /// How many takings were begun up to this change, itself included:
+    /// what it gives is written only while that is still so.
+    seen: u64,
+    /// What the click itself did on the disk.
+    click: Click,
 }
 
 /// What [`Gate::may_switch_on`] found.
@@ -1938,6 +2008,12 @@ pub struct Gate {
     /// or an end of the developer mode finds the entry a switching has just
     /// written. Taken before `state`, never while it is held.
     switching: Mutex<()>,
+    /// The turn at what the store keeps of rights: a click that takes one
+    /// away, and the one write of a change that gives one. Held for writes
+    /// of the store and of the seals only, never while anything waits for
+    /// the log or for `switching`; taken after `switching` where both are,
+    /// and never with `state` locked.
+    kept: Mutex<()>,
     /// The agents, and the bell every wait listens to.
     agents: watch::Sender<Agents>,
     /// Makes the keys of refused questions, so that no text is kept.
@@ -1999,8 +2075,10 @@ impl Gate {
                 closed: BTreeSet::new(),
                 taken: BTreeMap::new(),
                 changes: 0,
+                takes: 0,
             })),
             switching: Mutex::new(()),
+            kept: Mutex::new(()),
             agents: watch::Sender::new(Agents::default()),
             hasher: RandomState::new(),
             began: system_clock(),
@@ -2049,14 +2127,24 @@ impl Gate {
         self.finish(self.begin(UserChange::Isolated { pane, isolated }));
     }
 
-    /// Begins a change of the user's in the window. Never waits for a disk,
-    /// a lock of another program or a thread that does: for the window's
-    /// own thread. Whatever takes a right away holds when this returns: an
-    /// isolation, a switch that goes off, a rule that is removed. What
+    /// Begins a change of the user's in the window. Never waits for the
+    /// audit log, a lock of another program or a thread that does: for the
+    /// window's own thread. Whatever takes a right away holds when this
+    /// returns, in this run and after it: an isolation, a switch that goes
+    /// off, a rule that is removed. Its entry is written here, with one
+    /// write of the store, and where the vault is open its seal with one of
+    /// the vault (`at_click`; finding R6 of the seventh review). While the
+    /// vault is locked or gone the entry is written all the same: no entry,
+    /// or one that says less than its seal, gives nothing
+    /// (`docs/SPEC.md`, "Was der Nutzer am Zugang der KI ändert"). What
     /// gives a right holds once the change is finished, after its entry in
     /// the log.
     pub fn begin(&self, change: UserChange) -> Begun {
         let mut dropped = false;
+        // One at the disk at a time: a write that gives is either done
+        // before this, and then what this takes goes over it, or it comes
+        // after and sees that something was taken.
+        let turn = self.kept_turn();
         let mut state = self.state();
         let takes = match &change {
             UserChange::Isolated { pane, isolated } => {
@@ -2112,63 +2200,90 @@ impl Gate {
             state.taken.insert(number, takes);
             number
         });
+        if change.takes() {
+            state.takes = state.takes.wrapping_add(1);
+        }
+        let seen = state.takes;
         drop(state);
+        // On the disk before the page says it: the entry, and its seal as
+        // far as the vault lets it. Never the log.
+        let click = self.take_at_click(&change);
+        drop(turn);
         self.ring();
         Begun {
             change,
             taken,
             dropped,
+            seen,
+            click,
         }
     }
 
-    /// Finishes a change: writes it down and logs it. May wait. The answer
-    /// is that of the function of the change ([`UserChange`]); `true` for
-    /// one that answers nothing. Changes are finished in the order they
-    /// were begun.
+    /// Finishes a change: logs it, and writes it down where it gives a
+    /// right. May wait. The answer is that of the function of the change
+    /// ([`UserChange`]); `true` for one that answers nothing. Changes are
+    /// finished in the order they were begun.
     pub fn finish(&self, begun: Begun) -> bool {
-        let done = match begun.change {
+        let click = &begun.click;
+        let done = match &begun.change {
             UserChange::Isolated { pane, isolated } => {
-                // The isolation holds already; the switch goes with its
-                // entry.
-                if isolated {
+                // The isolation holds already, and the click took the
+                // switch and the sets of its session. Here what lived in
+                // memory goes, and the log hears of it.
+                if *isolated {
                     let _turn = self.switching();
-                    if self.take_switch(pane) {
-                        self.note_simple(pane, false);
+                    if self.take_switch(*pane) || click.removed > 0 {
+                        self.note_simple(*pane, false);
                     }
-                    self.drop_sets_of(pane);
+                    self.sets_taken(*pane, click);
                 }
                 true
             }
             UserChange::SimpleCommands { pane, site, on } => {
-                self.set_simple_commands(pane, site, on)
+                if *on {
+                    self.switch_simple_on(*pane, *site, begun.seen)
+                } else {
+                    let _turn = self.switching();
+                    if self.take_switch(*pane) || click.removed > 0 {
+                        self.note_simple(*pane, false);
+                    }
+                    false
+                }
             }
-            UserChange::Developer(mode) => self.set_developer(mode),
+            UserChange::Developer(mode) => self.finish_developer(*mode, &begun),
             UserChange::PaneLevel { pane, highest } => {
-                // Its own word is not in the way of what it is compared
-                // with: whether it raises the level is what is written.
+                // Its own word is not in the way of what holds meanwhile:
+                // where it raises the level nothing is taken.
                 if let Some(number) = begun.taken {
-                    let lowers = highest < self.level_as_written(pane);
+                    let lowers = click.level_before.is_some_and(|before| *highest < before);
                     if !lowers {
                         self.state().taken.remove(&number);
                     }
                 }
-                self.set_pane_level(pane, highest)
+                self.finish_pane_level(*pane, *highest, &begun)
             }
             UserChange::PanePlace {
                 pane,
                 profile,
                 session,
             } => {
-                self.set_pane_place(pane, profile, session);
+                self.set_pane_place(*pane, profile.clone(), session.clone());
                 true
             }
-            UserChange::RuleRemoved(id) => self.remove_rule(&id),
-            UserChange::PaneSet { pane, set, on } => self.set_pane_set(pane, &set, on),
-            UserChange::SetRemoved(id) => self.remove_set(&id),
-            UserChange::SetRuleRemoved { set, rule } => self.remove_set_rule(&set, &rule),
+            // Gone since the click, with its seal.
+            UserChange::RuleRemoved(_) => click.removed > 0 && !click.failed && !click.seal_left,
+            UserChange::PaneSet { pane, set, on } => {
+                if *on {
+                    self.switch_pane_set_on(*pane, set, begun.seen)
+                } else {
+                    self.finish_pane_set_off(*pane, set, click)
+                }
+            }
+            UserChange::SetRemoved(id) => self.finish_set_removed(id, click),
+            UserChange::SetRuleRemoved { set, .. } => self.finish_set_rule_removed(set, click),
             UserChange::PaneForgotten(pane) => {
                 if begun.dropped {
-                    self.note_simple(pane, false);
+                    self.note_simple(*pane, false);
                 }
                 true
             }
@@ -2339,14 +2454,16 @@ impl Gate {
     /// is a vault; else it lives for this run only. While the vault cannot
     /// be opened for seals ([`Gate::rights_wait_for_vault`]) no switch
     /// holds and none can be switched on: nothing is written or logged.
+    /// Switching off takes the entry away at once, whatever the vault
+    /// says ([`Gate::begin`]).
     pub fn set_simple_commands(&self, pane: u64, site: PaneSite, on: bool) -> bool {
+        self.finish(self.begin(UserChange::SimpleCommands { pane, site, on }))
+    }
+
+    /// Switches simple commands on in a pane, for a change that was begun
+    /// when `seen` takings had been ([`Gate::gives`]).
+    fn switch_simple_on(&self, pane: u64, site: PaneSite, seen: u64) -> bool {
         let _turn = self.switching();
-        if !on {
-            if self.take_switch(pane) {
-                self.note_simple(pane, false);
-            }
-            return false;
-        }
         if self.rights_wait_for_vault() {
             return false;
         }
@@ -2375,7 +2492,7 @@ impl Gate {
         // An isolation or an end of the developer mode that comes now waits
         // for its turn and takes the entry away again; what counts is
         // looked up below.
-        let kept = self.keep_switch(&store, &session);
+        let kept = self.keep_switch(&store, &session, seen);
         if kept {
             self.state().simple.remove(&pane);
         }
@@ -2425,8 +2542,9 @@ impl Gate {
 
     /// Writes the switch of a session as on, and seals it where there is a
     /// vault. `true` if the entry counts now; else none is left. Called
-    /// with the turn at the switches.
-    fn keep_switch(&self, store: &Store, session: &PaneSession) -> bool {
+    /// with the turn at the switches. Not written if the user took
+    /// something away since `seen` ([`Gate::gives`]).
+    fn keep_switch(&self, store: &Store, session: &PaneSession, seen: u64) -> bool {
         let value = SwitchValue::on(session);
         let there = stored_switches(store, &Reading::Unsealed)
             .into_iter()
@@ -2436,8 +2554,8 @@ impl Gate {
             Ok(id) => id,
             Err(_) => return false,
         };
-        if store.put(SWITCH_KIND, &id, &value).is_ok() && self.sealed_now(SWITCH_KIND, &id, &value)
-        {
+        let written = self.gives(seen, || store.put(SWITCH_KIND, &id, &value).is_ok());
+        if written == Some(true) && self.sealed_now(SWITCH_KIND, &id, &value) {
             self.state().ended_switches.remove(&id);
             return true;
         }
@@ -2500,7 +2618,7 @@ impl Gate {
     pub fn set_pane_session(&self, pane: u64, session: PaneSession) {
         self.set_pane_place(pane, session.profile.clone(), session.session.clone());
         let _turn = self.switching();
-        let (isolated, early, store) = {
+        let (isolated, early, store, seen) = {
             let mut state = self.state();
             if state.closed.contains(&pane) {
                 return;
@@ -2508,8 +2626,10 @@ impl Gate {
             state.sessions.insert(pane, session.clone());
             (
                 state.isolated.contains(&pane),
-                state.simple.contains_key(&pane),
+                // Not one the user has just switched off again.
+                state.simple.contains_key(&pane) && !state.takes_simple(pane),
                 state.hosts.as_ref().map(|(store, _)| store.clone()),
+                state.takes,
             )
         };
         if let Some(store) = store {
@@ -2525,11 +2645,11 @@ impl Gate {
             if early
                 && !isolated
                 && !self.rights_wait_for_vault()
-                && self.keep_switch(&store, &session)
+                && self.keep_switch(&store, &session, seen)
             {
                 self.state().simple.remove(&pane);
             }
-            self.settle_pane_sets(pane, &session, &store);
+            self.settle_pane_sets(pane, &session, &store, seen);
         }
         self.ring();
     }
@@ -2603,9 +2723,8 @@ impl Gate {
         // Given before the session was known: kept from now on, and never
         // in the place of a lower one the session has already.
         if let (Some(early), Some(store)) = (early, store) {
-            let known = read_levels(&store, &self.seals()).known_for(&place);
-            let level = known.map_or(early, |known| known.min(early));
-            if self.keep_level(&store, &place, level) {
+            let _kept = self.kept_turn();
+            if self.level_at_most(&store, &place, early) {
                 self.state().own_levels.remove(&pane);
             }
         }
@@ -2680,8 +2799,16 @@ impl Gate {
     /// cannot be opened for seals ([`Gate::rights_wait_for_vault`]) nothing
     /// changes, and none is raised without its entry in the log.
     pub fn set_pane_level(&self, pane: u64, highest: Level) -> bool {
+        self.finish(self.begin(UserChange::PaneLevel { pane, highest }))
+    }
+
+    /// What is left of a change of the level of a pane after its click:
+    /// the log, and the write itself where it raises the level. What the
+    /// pane had before is what the click found ([`Click`]): lowered, it is
+    /// on the disk already.
+    fn finish_pane_level(&self, pane: u64, highest: Level, begun: &Begun) -> bool {
         let _turn = self.switching();
-        let before = self.level_as_written(pane);
+        let before = begun.click.level_before.unwrap_or(Level::Run);
         let raises = highest > before;
         if raises && self.rights_wait_for_vault() {
             return false;
@@ -2706,14 +2833,23 @@ impl Gate {
             return false;
         }
         let kept = match (place, store) {
-            (Some(place), Some(store)) => {
-                let settled = !raises || self.settle_unreadable_levels(&store, &place);
-                settled
+            // Raising gives: written only if the user took nothing away
+            // since ([`Gate::gives`]).
+            (Some(place), Some(store)) if raises => {
+                self.settle_unreadable_levels(&store, &place)
                     && if highest == Level::Run {
-                        self.take_level(&store, &place)
+                        self.take_level(&store, &place, begun.seen)
                     } else {
-                        self.keep_level(&store, &place, highest)
+                        self.keep_level(&store, &place, highest, begun.seen)
                     }
+            }
+            // The highest level, and it had no other: nothing is kept.
+            (Some(_), Some(_)) if highest == Level::Run => true,
+            // Lowered, or as it was: the click wrote it, and here only
+            // what it could not.
+            (Some(place), Some(store)) => {
+                let _kept = self.kept_turn();
+                self.level_at_most(&store, &place, highest)
             }
             // For this run only.
             _ => false,
@@ -2770,18 +2906,61 @@ impl Gate {
         ids
     }
 
-    /// Writes this level for a session, in the place of any it had, and
-    /// seals it where there is a vault, now or at its next opening in this
-    /// run. `false` if it could not be written. Called with the turn at the
+    /// Makes sure that the store holds no more than `highest` for a
+    /// session: writes it unless an entry says that or less already, and
+    /// seals what it wrote where there is a vault, now or at its next
+    /// opening in this run. Never raises what is written, so it needs no
+    /// word of the log and no open vault. `false` if it could not be
+    /// written. Called with the turn at the disk ([`Gate::kept_turn`]).
+    fn level_at_most(&self, store: &Arc<Store>, place: &SessionPlace, highest: Level) -> bool {
+        let ids = self.level_ids(store, place);
+        let lower_already = ids.iter().any(|id| {
+            live_value(store, PANE_LEVEL_KIND, id)
+                .as_ref()
+                .and_then(LevelValue::read)
+                .is_some_and(|level| level.is_for(place) && level.highest <= highest)
+        });
+        if lower_already {
+            return true;
+        }
+        let id = match ids.first().cloned().map_or_else(Store::new_id, Ok) {
+            Ok(id) => id,
+            Err(_) => return false,
+        };
+        let value = LevelValue::of(place, highest);
+        if store.put(PANE_LEVEL_KIND, &id, &value).is_err() {
+            return false;
+        }
+        // Without its seal it counts all the same, and is listed on the
+        // page "AI".
+        let _ = self.sealed_now_or_at_opening(store, PANE_LEVEL_KIND, &id, &value);
+        for other in ids.iter().filter(|other| **other != id) {
+            self.end_level(store, other);
+        }
+        true
+    }
+
+    /// Writes this level for a session where it raises what the session
+    /// had, in the place of any it had, and seals it where there is a
+    /// vault, now or at its next opening in this run. `false` if it could
+    /// not be written, or was not because the user took something away
+    /// since `seen` ([`Gate::gives`]). Called with the turn at the
     /// switches.
-    fn keep_level(&self, store: &Arc<Store>, place: &SessionPlace, highest: Level) -> bool {
+    fn keep_level(
+        &self,
+        store: &Arc<Store>,
+        place: &SessionPlace,
+        highest: Level,
+        seen: u64,
+    ) -> bool {
         let mut ids = self.level_ids(store, place).into_iter();
         let id = match ids.next().map_or_else(Store::new_id, Ok) {
             Ok(id) => id,
             Err(_) => return false,
         };
         let value = LevelValue::of(place, highest);
-        if store.put(PANE_LEVEL_KIND, &id, &value).is_err() {
+        let written = self.gives(seen, || store.put(PANE_LEVEL_KIND, &id, &value).is_ok());
+        if written != Some(true) {
             return false;
         }
         // Without its seal it counts all the same, and is listed on the
@@ -2796,11 +2975,14 @@ impl Gate {
 
     /// Takes the level of a session away as the user wants it: the seal
     /// first, so that a level never ends while its seal stands. `false` if
-    /// something of it is left, and then it holds on.
-    fn take_level(&self, store: &Store, place: &SessionPlace) -> bool {
+    /// something of it is left, and then it holds on. That gives, so no
+    /// entry goes if the user took something away since `seen`
+    /// ([`Gate::gives`]).
+    fn take_level(&self, store: &Store, place: &SessionPlace, seen: u64) -> bool {
         let seals = self.seals();
         self.level_ids(store, place).iter().all(|id| {
-            seals.unseal(PANE_LEVEL_KIND, id) && store.delete(PANE_LEVEL_KIND, id).is_ok()
+            seals.unseal(PANE_LEVEL_KIND, id)
+                && self.gives(seen, || store.delete(PANE_LEVEL_KIND, id).is_ok()) == Some(true)
         })
     }
 
@@ -2840,13 +3022,12 @@ impl Gate {
             .filter(|place| *place != raised && reading.known_for(place).is_none())
             .cloned()
             .collect();
-        others
-            .iter()
-            .all(|place| self.keep_level(store, place, Level::Read))
-            && reading.unreadable.iter().all(|id| {
-                self.seals().unseal(PANE_LEVEL_KIND, id)
-                    && store.delete(PANE_LEVEL_KIND, id).is_ok()
-            })
+        others.iter().all(|place| {
+            let _kept = self.kept_turn();
+            self.level_at_most(store, place, Level::Read)
+        }) && reading.unreadable.iter().all(|id| {
+            self.seals().unseal(PANE_LEVEL_KIND, id) && store.delete(PANE_LEVEL_KIND, id).is_ok()
+        })
     }
 
     /// Writes the highest level a pane has now into the log. It holds
@@ -3142,99 +3323,61 @@ impl Gate {
         self.seal_state().waits_for_vault()
     }
 
-    /// The developer mode as the user left it, whether it holds or not:
-    /// for the switches of the page "AI", which say beside them whether it
-    /// holds ([`Gate::developer`]).
+    /// The switches of the developer mode as the page "AI" shows them, and
+    /// as a change of the user's is compared with them.
+    ///
+    /// Where the seals can be checked, or there is no vault: the switches
+    /// of the entry that counts, and the mode on only if this run has it on
+    /// (one that goes off after every start is off). An entry that does not
+    /// count says nothing of any switch: [`DeveloperMode::LEAST`], and the
+    /// page lists it to be confirmed. So the page never sends, and nothing
+    /// seals, a switch that was read from an entry nobody sealed (finding
+    /// D8 of the review of 24 December 2026).
+    ///
+    /// While the seals cannot be checked nothing can be told: the switches
+    /// as the stored entry has them, and the page says beside them that
+    /// they do not hold. All that can be done with them then is to switch
+    /// off, and that writes the least there is (`at_click`).
     pub fn developer_switches(&self) -> DeveloperMode {
-        self.state().developer
+        let (mode, store, seals) = {
+            let state = self.state();
+            (
+                state.developer,
+                state.hosts.as_ref().map(|(store, _)| store.clone()),
+                state.seals.clone(),
+            )
+        };
+        let reading = match seals.reading() {
+            Reading::Withheld(_) => return mode,
+            reading => reading,
+        };
+        let Some(store) = store else {
+            return mode;
+        };
+        match read_developer(&store, &reading) {
+            // No entry: what this run was told, or nothing.
+            None => mode,
+            Some((read, stored)) if read.counts() => DeveloperMode {
+                on: mode.on && stored.on,
+                ..stored
+            },
+            Some(_) => DeveloperMode::LEAST,
+        }
     }
 
     /// Switches the developer mode as the user did on the page "AI". It
     /// holds from the next check on, also for a call whose question
     /// stands, and is kept in the store. Every switch that changed is in
-    /// the audit log. `false` if it could not be kept, logged or sealed;
-    /// it is the user's setting for this run all the same, and holds as far
-    /// as its seal says ([`Gate::developer`]). While the vault is there and
-    /// cannot be opened for seals ([`Gate::rights_wait_for_vault`]) nothing
-    /// changes, nothing is logged and nothing is written: `false`. Only the
-    /// window calls this: there is no tool for it, and there must never be
-    /// one.
+    /// the audit log. `false` if it could not be kept, logged or sealed.
+    ///
+    /// What it switches off is off when the click returns, in the store as
+    /// well, whatever the vault says ([`Gate::begin`]). What it switches on
+    /// waits for the log and needs the vault where there is one: while the
+    /// vault cannot be opened for seals ([`Gate::rights_wait_for_vault`])
+    /// nothing goes on, and the answer is `false`. Only the window calls
+    /// this: there is no tool for it, and there must never be one.
     pub fn set_developer(&self, mode: DeveloperMode) -> bool {
-        if self.rights_wait_for_vault() {
-            return false;
-        }
-        let (before, store) = {
-            let mut state = self.state();
-            let before = state.developer;
-            state.developer = mode;
-            (before, state.hosts.as_ref().map(|(store, _)| store.clone()))
-        };
-        // Panes on an SSH host ask again, and stay so when the mode comes
-        // back: the user switches them on once more. Also where it comes
-        // on: no switch from before it counts then.
-        if !(before.ssh_free() && mode.ssh_free()) {
-            self.end_ssh_switches();
-        }
-        let mut kept = true;
-        let switches = [
-            (
-                before.on,
-                mode.on,
-                "developer_mode_on",
-                "developer_mode_off",
-            ),
-            (
-                before.ssh,
-                mode.ssh,
-                "developer_ssh_on",
-                "developer_ssh_off",
-            ),
-            (
-                before.off_at_start,
-                mode.off_at_start,
-                "developer_off_at_start_on",
-                "developer_off_at_start_off",
-            ),
-        ];
-        for (was, is, on, off) in switches {
-            if was != is {
-                let entry = AuditEntry {
-                    time: (self.clock)(),
-                    role: USER_ROLE,
-                    client: WINDOW.to_owned(),
-                    tool: if is { on } else { off },
-                    level: None,
-                    pane: None,
-                    profile: None,
-                    key: None,
-                    size: None,
-                    address: None,
-                    allowed_by: None,
-                    named: false,
-                    outcome: AuditOutcome::Done,
-                    local_port: None,
-                    remote_port: None,
-                    ssh_key: None,
-                };
-                kept &= self.audit.record(&entry).is_ok();
-            }
-        }
-        let Some(store) = store else {
-            return false;
-        };
-        let id = match stored_developer(&store) {
-            Some((id, _)) => id,
-            None => match Store::new_id() {
-                Ok(id) => id,
-                Err(_) => return false,
-            },
-        };
-        if !(kept && store.put(DEVELOPER_KIND, &id, &mode).is_ok()) {
-            return false;
-        }
-        // The user switched it in the window: sealed now where there is a
-        // vault (it is open: a locked one refused above).
-        self.sealed_now(DEVELOPER_KIND, &id, &mode)
+        self.finish(self.begin(UserChange::Developer(mode)))
     }
 
     /// Seals an entry the user just wrote in the window, where there is a
@@ -3471,18 +3614,16 @@ impl Gate {
 
     /// Removes a rule by the id of its entry; the entry stays as a mark that
     /// it was deleted. Takes effect at once. `true` if a rule was removed.
-    /// Only the window calls this. While the vault cannot be opened for
-    /// seals nothing is removed: `false` (no rule counts then anyway).
+    /// Only the window calls this.
+    ///
+    /// The entry goes at the click, whatever the vault says
+    /// ([`Gate::begin`]): its seal first where the vault is open, so that a
+    /// copy of the file put back allows nothing. While the vault is locked
+    /// the seal goes at its next opening, in this run or a later one
+    /// ([`Gate::settle_seals`]); a rule without its entry allows nothing
+    /// meanwhile.
     pub fn remove_rule(&self, id: &str) -> bool {
-        if self.rights_wait_for_vault() {
-            return false;
-        }
-        let Some(store) = self.store() else {
-            return false;
-        };
-        // Its seal goes first, so that a copy of the file put back allows
-        // nothing; without that nothing is deleted.
-        self.delete_with_seal(&store, RULE_KIND, id)
+        self.finish(self.begin(UserChange::RuleRemoved(id.to_owned())))
     }
 
     /// Every entry that would grant a right or hide less than the

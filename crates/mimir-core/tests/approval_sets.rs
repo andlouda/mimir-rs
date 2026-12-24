@@ -470,8 +470,11 @@ async fn a_set_that_goes_off_or_goes_away_allows_nothing_from_the_moment_of_the_
     assert!(setup.kept(SET_KIND).is_empty());
 }
 
+/// Since 24 December 2026 (finding D7) a set can be removed while the
+/// vault is locked, like everything that takes a right away: that call is
+/// in `tests/taken_at_click.rs` now. What gives stays refused.
 #[tokio::test]
-async fn with_the_vault_locked_no_set_allows_anything_and_none_can_be_changed() {
+async fn with_the_vault_locked_no_set_allows_anything_and_none_can_be_given() {
     let setup = setup();
     let own = setup.own_set("MR review", &["git diff"]);
     assert!(setup.gate.set_pane_set(1, REVIEW, true));
@@ -483,7 +486,6 @@ async fn with_the_vault_locked_no_set_allows_anything_and_none_can_be_changed() 
     assert_eq!(setup.gate.add_set("Another"), None);
     assert!(!setup.gate.add_set_rule(&own, &words("git status")));
     assert!(!setup.gate.set_pane_set(2, REVIEW, true));
-    assert!(!setup.gate.remove_set(&own));
     // Open again everything is as it was.
     setup.place.unlock();
     assert!(setup.unasked(1, "ls").await);

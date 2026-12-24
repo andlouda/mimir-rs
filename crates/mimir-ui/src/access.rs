@@ -453,6 +453,21 @@ impl GateWork {
         });
     }
 
+    /// Has the gate bring the seals in line with what the user took away
+    /// while the vault was locked, in this run or an earlier one
+    /// (`Gate::settle_seals`), after everything before it; then `after` is
+    /// called there. For the start and for every time the vault opened or
+    /// locked, in the run that keeps the window: nothing a client may do
+    /// depends on it, it only ends the time in which an old file put back
+    /// would count again.
+    pub fn settle(&self, gate: &Arc<Gate>, after: impl FnOnce() + Send + 'static) {
+        let gate = Arc::clone(gate);
+        self.push(move || {
+            gate.settle_seals();
+            after();
+        });
+    }
+
     /// Waits until everything handed over so far is done, for at most
     /// `wait`. `false` if it was not by then.
     pub fn done_within(&self, wait: Duration) -> bool {
@@ -525,6 +540,7 @@ pub fn ai_state(
         pane_levels: access.gate.pane_levels(),
         sets: access.gate.sets(),
         pane_sets: access.gate.pane_sets(),
+        seals_left: access.gate.seals_left(),
     }
 }
 

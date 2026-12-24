@@ -649,7 +649,9 @@ async fn a_level_that_is_lowered_holds_before_it_is_written_and_a_raised_one_aft
 
     let lowered = setup.gate.begin(level(Level::Read));
     assert_eq!(setup.gate.pane_level(1), Level::Read);
-    assert!(setup.kept().is_empty(), "nothing is written yet");
+    // Since 24 December 2026 (finding R6): what takes is written at the
+    // click, so that an end before `finish` loses nothing.
+    assert_eq!(setup.kept().len(), 1, "written at the click");
     assert!(setup.gate.finish(lowered));
     assert_eq!(setup.kept().len(), 1);
     assert_eq!(setup.gate.pane_level(1), Level::Read);

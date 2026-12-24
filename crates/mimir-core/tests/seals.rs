@@ -340,9 +340,14 @@ fn opening_the_vault_releases_everything_at_once_without_a_restart() {
 }
 
 /// The lead's decision 2: the restrictive reading is never kept as if it
-/// were the user's. Whatever the gate is asked or told while the vault is
-/// locked, nothing is written into the store or the vault; opening it gives
-/// back exactly what was stored.
+/// were the user's. Whatever the gate is asked while the vault is locked,
+/// and whatever would give a right, nothing is written into the store or
+/// the vault; opening it gives back exactly what was stored.
+///
+/// Since 24 December 2026 (finding D7 of the review of that day) what the
+/// user takes away is written while the vault is locked: the two calls
+/// that did so here (`set_developer` to off, `remove_rule`) are in
+/// `tests/taken_at_click.rs` now, where they change the store on purpose.
 #[test]
 fn nothing_is_written_while_the_vault_is_locked_and_opening_restores_exactly_what_was_kept() {
     let setup = setup();
@@ -380,12 +385,7 @@ fn nothing_is_written_while_the_vault_is_locked_and_opening_restores_exactly_wha
     let _ = setup.gate.withheld_panes();
     let _ = setup.gate.pattern_reading();
     let _ = setup.gate.is_isolated(2);
-    assert!(
-        !setup.gate.set_developer(DeveloperMode::default()),
-        "refused: it waits for the vault"
-    );
     assert!(!setup.gate.add_rule(&Allows::Tool("close_pane".to_owned())));
-    assert!(!setup.gate.remove_rule(&rule.id));
     assert!(!setup.gate.remove_own_pattern(&pattern));
     assert!(setup.gate.rights_wait_for_vault());
     // And a new gate, as after a restart with the vault locked.
@@ -500,12 +500,14 @@ fn an_older_version_put_back_grants_nothing() {
     setup.store.put(DEVELOPER_KIND, &id, &older).unwrap();
     let gate = setup.restart();
 
+    // Since 24 December 2026 (finding D8): what a file says without its
+    // seal is not shown as the switches.
     assert_eq!(
         gate.developer_switches(),
-        DEVELOPER_ON,
-        "what the file says"
+        DeveloperMode::LEAST,
+        "an entry that does not count says nothing of any switch"
     );
-    assert!(!gate.developer().on, "but it does not hold");
+    assert!(!gate.developer().on, "and it does not hold");
     // A removed rule put back is no better.
     assert!(gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
     let rule = gate.rules()[0].id.clone();
@@ -648,7 +650,8 @@ fn the_developer_mode_written_by_hand_is_off_and_listed() {
     setup.store.put(DEVELOPER_KIND, &id, &DEVELOPER_ON).unwrap();
     let gate = setup.restart();
 
-    assert_eq!(gate.developer_switches(), DEVELOPER_ON);
+    // Since 24 December 2026 (finding D8): its switches are not shown.
+    assert_eq!(gate.developer_switches(), DeveloperMode::LEAST);
     assert!(!gate.developer().on, "no seal, no developer mode");
     assert!(gate
         .unconfirmed()
@@ -1431,12 +1434,16 @@ fn a_pattern_added_while_locked_is_sealed_at_the_next_opening() {
         .any(|entry| entry.kind == SealedKind::PatternRemoved && entry.id == id));
 }
 
-/// A rule is deleted only when its seal is gone: a seal left behind would
-/// make a copy of the file put back count again. Before, the rule was
-/// deleted and `true` said although its seal stayed, and the copy put
-/// back allowed again.
+/// A seal left behind would make a copy of the file put back count again.
+/// Before the third review, the rule was deleted and `true` said although
+/// its seal stayed, and the copy put back allowed again.
+///
+/// Since 24 December 2026 (findings R6 and D7) the rule goes all the same:
+/// taking away does not wait for the vault. But it is not said removed, the
+/// page says that a seal is left, and the seal goes as soon as the vault
+/// takes the write.
 #[test]
-fn a_rule_whose_seal_cannot_be_dropped_is_not_deleted() {
+fn a_rule_whose_seal_cannot_be_dropped_is_gone_but_not_said_removed() {
     let setup = setup();
     assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
     let rule = setup.gate.rules()[0].clone();
@@ -1449,14 +1456,14 @@ fn a_rule_whose_seal_cannot_be_dropped_is_not_deleted() {
         .unwrap();
     setup.place.set_refuse_writes(true);
     assert!(!setup.gate.remove_rule(&rule.id), "said removed");
-    // Nothing changed: the rule is there and counts, as the page shows.
-    assert_eq!(setup.gate.rules().len(), 1);
-
-    // Once the seal can go, the rule goes with it, and a copy put back
-    // allows nothing.
-    setup.place.set_refuse_writes(false);
-    assert!(setup.gate.remove_rule(&rule.id));
+    // The rule allows nothing any more, and the page says what is left.
     assert!(setup.gate.rules().is_empty());
+    assert_eq!(setup.gate.seals_left(), 1);
+
+    // Once the seal can go it goes, and a copy put back allows nothing.
+    setup.place.set_refuse_writes(false);
+    assert_eq!(setup.gate.settle_seals(), 1);
+    assert_eq!(setup.gate.seals_left(), 0);
     setup.store.put(RULE_KIND, &rule.id, &copy).unwrap();
     assert!(setup.gate.rules().is_empty(), "the copy put back counts");
 }
