@@ -10,10 +10,13 @@ K = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
 P = ("ssh-keygen", "ssh-add", "ssh-agent", "ssh-keyscan", "ssh-copy-id")
 U = ("share", "state", "config", ".config", "cache", ".cache", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR")
 S = ("ssh", "scp", "sftp", "sshfs", "autossh", "mosh")
+Z = []
 def out(x):
+    Z.append(x)
+    if len(Z) > 1:
+        return
     signal.alarm(0)
-    sys.stdout.write(x + "\n")
-    sys.stdout.flush()
+    os.write(1, (x + "\n").encode())
     os._exit(0)
 def none():
     out("none")

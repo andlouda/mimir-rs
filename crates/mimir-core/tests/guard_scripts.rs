@@ -1,0 +1,251 @@
+//! The two scripts of the checking hook on a host (python3 and perl) held
+//! to the shared lists of the seventh review, and to what they must never
+//! do, whatever arrives when (`docs/SPEC.md`, "Hooks prüfen (PreToolUse)";
+//! `tests/data/ssh_file_forms.json`). `tests/guard_hook.rs` holds them to
+//! the older lists and to the core behind a socket; this file starts no
+//! core.
+//!
+//! Without python3 (or perl with `JSON::PP`) the tests for that program
+//! say so and do nothing.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+use mimir_core::remote_hooks::{self, HookSender};
+use mimir_proto::ssh::HostAgents;
+use mimir_proto::HookSenderKind;
+use serde_json::{json, Value};
+
+const PYTHON: &str = include_str!("../src/remote_hooks/check.py");
+const PERL: &str = include_str!("../src/remote_hooks/check.pl");
+const FORMS: &str = include_str!("data/ssh_file_forms.json");
+const MARK: &str = "0123456789abcdef0123456789abcdef";
+/// A directory of Mimir's sockets that is not there: a hook without a
+/// socket in its environment finds no Mimir in it.
+const NO_DIRECTORY: &str = "/nonexistent/mimir-test/.mimir-rs";
+/// How long a run may take before the test gives it up.
+const BOUND: Duration = Duration::from_secs(10);
+
+/// The checkers this machine has, by kind and path.
+fn checkers() -> Vec<HookSender> {
+    let mut found = Vec::new();
+    for (kind, paths, probe) in [
+        (
+            HookSenderKind::Python3,
+            ["/usr/bin/python3", "/bin/python3", "/usr/local/bin/python3"],
+            &["-I", "-c", "import _signal, json, socket; socket.AF_UNIX"][..],
+        ),
+        (
+            HookSenderKind::Perl,
+            ["/usr/bin/perl", "/bin/perl", "/usr/local/bin/perl"],
+            &["-MIO::Socket::UNIX", "-MJSON::PP", "-e", "1"][..],
+        ),
+    ] {
+        let works = paths.iter().find(|path| {
+            Command::new(path)
+                .args(probe)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        });
+        if let Some(path) = works {
+            found.push(HookSender {
+                kind,
+                path: (*path).to_owned(),
+            });
+        }
+    }
+    if found.is_empty() {
+        eprintln!("skipped: neither python3 nor perl with JSON::PP is installed");
+    }
+    found
+}
+
+/// One section of the shared forms.
+fn forms(section: &str) -> Vec<String> {
+    let all: Value = serde_json::from_str(FORMS).unwrap();
+    all[section]
+        .as_array()
+        .unwrap_or_else(|| panic!("no section {section}"))
+        .iter()
+        .map(|form| form.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// An event of `PreToolUse` as Claude Code hands it to a hook, from this
+/// working directory.
+fn event_in(directory: &str, tool: &str, input: &Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "session_id": "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10",
+        "transcript_path": "/home/dev/.claude/projects/x/0b7d1c9e.jsonl",
+        "cwd": directory,
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": tool,
+        "tool_input": input,
+        "tool_use_id": "toolu_01ABC",
+    }))
+    .unwrap()
+}
+
+/// An event from the directory of a project.
+fn event(tool: &str, input: &Value) -> Vec<u8> {
+    event_in("/home/dev/project", tool, input)
+}
+
+/// Runs the command of the checking hook as Claude Code does (`sh -c`),
+/// for agents of this kind, with this socket in its environment (none: the
+/// variable is not set).
+fn run_hook(
+    checker: &HookSender,
+    agents: HostAgents,
+    socket: Option<&Path>,
+    input: &[u8],
+) -> Output {
+    let command = remote_hooks::check_command(checker, agents, NO_DIRECTORY)
+        .expect("a command for the checker");
+    let mut hook = Command::new("/bin/sh");
+    hook.arg("-c")
+        .arg(command)
+        .env_remove("MIMIR_HOOK_SOCKET")
+        .env("MIMIR_PANE_MARK", MARK)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(socket) = socket {
+        hook.env("MIMIR_HOOK_SOCKET", socket);
+    }
+    let mut child = hook.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let input = input.to_vec();
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(child.wait_with_output());
+    });
+    receiver.recv_timeout(BOUND).expect("the hook ends").unwrap()
+}
+
+/// What the hook told Claude Code: the decision and the reason, or
+/// nothing. It always ends with 0.
+fn told(output: &Output) -> Option<(String, String)> {
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if output.stdout.is_empty() {
+        return None;
+    }
+    let said: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("no JSON: {:?}", String::from_utf8_lossy(&output.stdout)));
+    let specific = &said["hookSpecificOutput"];
+    Some((
+        specific["permissionDecision"].as_str().unwrap().to_owned(),
+        specific["permissionDecisionReason"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    ))
+}
+
+/// A socket in a directory of its own that answers every connection with
+/// this line, and hands what it was sent to `seen`.
+fn answering(line: &'static [u8]) -> (tempfile::TempDir, PathBuf, std::sync::mpsc::Receiver<Vec<u8>>) {
+    let place = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(place.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = place.path().join("hook.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (sender, seen) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut sent = Vec::new();
+            let _ = BufReader::new(&stream).read_until(b'\n', &mut sent);
+            let _ = sender.send(sent);
+            let mut stream = stream;
+            let _ = stream.write_all(line);
+        }
+    });
+    (place, socket, seen)
+}
+
+/// Runs these Bash commands through every checker, a few at a time, and
+/// gives each with what the hook told.
+fn each_told(
+    commands: &[String],
+    agents: HostAgents,
+    socket: Option<&Path>,
+) -> Vec<(HookSenderKind, String, Option<(String, String)>)> {
+    let mut all = Vec::new();
+    for checker in checkers() {
+        // A few at a time: each run starts an interpreter.
+        for chunk in commands.chunks(4) {
+            let runs: Vec<_> = chunk
+                .iter()
+                .map(|command| {
+                    let (checker, command) = (checker.clone(), command.clone());
+                    let socket = socket.map(Path::to_path_buf);
+                    std::thread::spawn(move || {
+                        let input = event("Bash", &json!({ "command": command }));
+                        let output = run_hook(&checker, agents, socket.as_deref(), &input);
+                        (command, told(&output))
+                    })
+                })
+                .collect();
+            for run in runs {
+                let (command, said) = run.join().unwrap();
+                all.push((checker.kind, command, said));
+            }
+        }
+    }
+    all
+}
+
+/// Finding R36 of the seventh review: the scripts could print two lines.
+/// An answer was being written when the alarm came; the handler wrote the
+/// question behind it, and the shell around the checker reads two lines as
+/// a failure: a denial became a question. Now one function writes, once,
+/// in one call to the system, and whoever comes second writes nothing.
+///
+/// The production change this fails for: a second place that writes to the
+/// standard output, a buffered write (which the handler could add to), or
+/// the guard in front of the write taken away.
+#[test]
+fn each_script_has_one_place_that_writes_and_it_writes_once() {
+    // python3: `os.write` of the whole line, behind the guard.
+    assert_eq!(PYTHON.matches("os.write(1,").count(), 1);
+    assert!(!PYTHON.contains("sys.stdout"));
+    assert!(!PYTHON.contains("print("));
+    let out = PYTHON
+        .split_once("def out(x):\n")
+        .expect("the function that writes")
+        .1;
+    let body = out.split_once("\ndef ").expect("its end").0;
+    let guard = body.find("if len(Z) > 1:\n        return").expect("the guard");
+    let write = body.find("os.write(1,").expect("the write");
+    assert!(body.starts_with("    Z.append(x)\n"), "{body}");
+    assert!(guard < write, "{body}");
+    assert!(body.trim_end().ends_with("os._exit(0)"), "{body}");
+
+    // perl: `syswrite` of the whole line, behind the guard.
+    assert_eq!(PERL.matches("syswrite(STDOUT,").count(), 1);
+    assert!(!PERL.contains("print STDOUT"));
+    assert!(!PERL.contains("print q") && !PERL.contains("print $"));
+    let out = PERL
+        .lines()
+        .find(|line| line.starts_with("sub out_ "))
+        .expect("the function that writes");
+    assert!(
+        out.starts_with("sub out_ { return if $Z++; alarm(0); syswrite(STDOUT,"),
+        "{out}"
+    );
+    assert!(out.trim_end().ends_with("exit 0; }"), "{out}");
+}

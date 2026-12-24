@@ -2250,3 +2250,11 @@ Geschrieben in einer eigenen Arbeitskopie, ohne `cargo` (Regel für Schreiber): 
 **Was bleibt:** `printf` ist kein besonderes Kommando. Es steht hinter `unset -f printf`; `printf` ist für jede bash ein Bezeichner, anders als `[`. Wer es ganz ohne will, braucht einen zweiten Prozess nur für die Ausgabe.
 
 **Geänderte bestehende Tests (die Hülle hat einen neuen Text, nichts abgeschwächt):** `crates/mimir-core/src/remote_hooks.rs` (der Test, der den Anfang der Hülle und ihre Stelle für `env` wörtlich nennt, und die Liste der Hüllen ohne `'` und `!`, jetzt mit `BRACKET_CHECK_SHELL`), `crates/mimir-core/src/ssh.rs` (`the_probe_of_the_deadline_runs_the_timeout_of_the_shell_as_it_does`: die Hülle sucht `timeout` an denselben zwei Stellen in derselben Reihenfolge, aber nicht mehr mit denselben Wörtern wie die Probe), `crates/mimir-core/tests/claude_hooks.rs` und noch einmal `remote_hooks.rs` (`former_check_prefixes` gibt jetzt vier frühere Hüllen, die neueste zuerst; die Tests nehmen die zweite und dritte statt der ersten und zweiten). Die Probe `HOOK_DEADLINE` in `ssh.rs` benutzt weiter `[ -x … ]`: Sie läuft in Mimirs eigener Verbindung, nicht in der Umgebung eines Agenten.
+
+### R36: Jedes Skript schreibt genau einmal
+
+**Frage:** Wie kommen zwei Zeilen zustande, obwohl `out` den Wecker abschaltet, bevor es schreibt? Ein Signal, das vor `alarm(0)` schon angekommen war, läuft in python3 und perl erst zwischen zwei Anweisungen: nach dem gepufferten Schreiben der ersten Zeile und vor dem Ende. Der Wecker schrieb dann seine Rückfrage dahinter.
+
+**Entscheidung:** In beiden Skripten schreibt nur noch `out`, mit einem einzigen Systemaufruf (`os.write`, `syswrite`), und nur der erste Aufruf. Ein zweiter Aufruf (aus dem Wecker heraus, während der erste noch läuft) kehrt zurück, ohne zu schreiben; der erste schreibt danach zu Ende. Die erste Antwort gilt, weil sie die ist, die rechtzeitig fertig war. Geprüft an einer Wegwerfkopie der Funktion unter `/tmp` (python3, perl): Ein Wecker mitten in `out` ergibt eine Zeile.
+
+**Test:** `tests/guard_scripts.rs::each_script_has_one_place_that_writes_and_it_writes_once` liest die Texte. Ein Test, der den Augenblick wirklich trifft, wäre ein Wettlauf und damit wackelig; deshalb hält der Test die Struktur fest (eine Stelle, ein Aufruf, Riegel davor).
