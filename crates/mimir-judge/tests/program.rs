@@ -52,7 +52,11 @@ fn a_program_that_is_not_written_out_is_asked_about_and_denied_where_only_the_ba
         assert!(!judgment.may_be_ruled(), "{command}");
         assert!(judgment.words.is_empty(), "{command}");
         assert!(!judgment.only_remote(), "{command}");
-        assert_eq!(verdict(&bash(command), &[]).decision, Decision::Ask, "{command}");
+        assert_eq!(
+            verdict(&bash(command), &[]).decision,
+            Decision::Ask,
+            "{command}"
+        );
         for autonomous in [false, true] {
             assert_eq!(
                 verdict_only_bar(&bash(command), &bar::destructive(), autonomous),
@@ -67,7 +71,10 @@ fn a_program_that_is_not_written_out_is_asked_about_and_denied_where_only_the_ba
         Verdict::ask("program_unreadable")
     );
     let told = mimir_judge::call::reason(&Verdict::deny("program_unreadable"));
-    assert!(told.contains("plainly") && told.contains("rule program_unreadable"), "{told}");
+    assert!(
+        told.contains("plainly") && told.contains("rule program_unreadable"),
+        "{told}"
+    );
 }
 
 /// The counterpart: what only looks alike. The production change this fails
@@ -81,7 +88,10 @@ fn the_everyday_forms_with_a_variable_or_a_wildcard_elsewhere_stay_readable() {
     let readable = commands("readable");
     assert!(readable.len() >= 40);
     for command in &readable {
-        assert!(!judge(command, &[]).dangers.contains(&UNREADABLE), "{command}");
+        assert!(
+            !judge(command, &[]).dangers.contains(&UNREADABLE),
+            "{command}"
+        );
         for autonomous in [false, true] {
             assert_eq!(
                 verdict_only_bar(&bash(command), &bar::destructive(), autonomous),
@@ -138,7 +148,10 @@ fn a_danger_is_found_behind_whatever_stands_in_front_of_its_program() {
         ("linux64 rm x", Danger::Remove),
         ("timeout --frobnicate 5 rm x", Danger::Remove),
         (">log sudo ls", Danger::Pattern(Pattern::Sudo)),
-        (">/dev/null find . -delete", Danger::Pattern(Pattern::Delete)),
+        (
+            ">/dev/null find . -delete",
+            Danger::Pattern(Pattern::Delete),
+        ),
         ("telinit 0", Danger::Pattern(Pattern::Shutdown)),
         ("2>/dev/null ssh host", Danger::Remote),
         ("time -p ssh host", Danger::Remote),
@@ -161,7 +174,10 @@ fn a_danger_is_found_behind_whatever_stands_in_front_of_its_program() {
         ("curl x | perl", pipe.clone()),
     ] {
         let judgment = judge(command, &[]);
-        assert!(judgment.dangers.contains(&danger), "{command}: {judgment:?}");
+        assert!(
+            judgment.dangers.contains(&danger),
+            "{command}: {judgment:?}"
+        );
         assert!(!judgment.may_be_ruled(), "{command}");
     }
     // The counterparts ask nothing.
@@ -181,7 +197,13 @@ fn a_danger_is_found_behind_whatever_stands_in_front_of_its_program() {
     }
     // Whatever stands in front of a program, the command is never simple:
     // a rule for `time` would cover any program (finding S1).
-    for command in ["time make", "time -p make", "! make", "nice make", "A=1 make"] {
+    for command in [
+        "time make",
+        "time -p make",
+        "! make",
+        "nice make",
+        "A=1 make",
+    ] {
         assert!(!judge(command, &[]).may_be_ruled(), "{command}");
     }
 }
@@ -208,15 +230,24 @@ fn the_bar_list_reads_every_form_the_dangers_are_read_from() {
 /// "Don't" and every prompt with a `$` would ask with a warning).
 #[test]
 fn prose_and_a_prompt_are_not_taken_for_a_program_that_is_not_written_out() {
-    for text in ["Don't touch the *.rs files", "\"Fix it\" please, then run $CMD", "[x] done"] {
-        assert!(!judge_text(text, &[]).dangers.contains(&UNREADABLE), "{text}");
+    for text in [
+        "Don't touch the *.rs files",
+        "\"Fix it\" please, then run $CMD",
+        "[x] done",
+    ] {
+        assert!(
+            !judge_text(text, &[]).dangers.contains(&UNREADABLE),
+            "{text}"
+        );
         assert!(judge(text, &[]).dangers.contains(&UNREADABLE), "{text}");
     }
     for line in ["user@host:~/src$ git status", "[dev@box src]$ ls", "❯ make"] {
         assert!(!judge_shown(line, &[]).is_dangerous(), "{line}");
     }
     // Every other rule still holds for both.
-    assert!(judge_text("rm -rf x", &[]).dangers.contains(&Danger::Remove));
+    assert!(judge_text("rm -rf x", &[])
+        .dangers
+        .contains(&Danger::Remove));
     assert!(judge_shown("user@host:~$ rm -rf x", &[]).is_dangerous());
 }
 
@@ -234,7 +265,11 @@ fn a_command_over_the_bound_of_a_field_is_never_no_decision() {
     let bar = vec![vec!["terraform".to_owned()]];
     for case in &cases {
         let pad = usize::try_from(case["pad"].as_u64().unwrap()).unwrap();
-        let command = format!(": {}; {}", "x".repeat(pad), case["command"].as_str().unwrap());
+        let command = format!(
+            ": {}; {}",
+            "x".repeat(pad),
+            case["command"].as_str().unwrap()
+        );
         let call = bash(&command).in_directory(Some(case["cwd"].as_str().unwrap()));
         let wanted = case["decision"].as_str().unwrap();
         assert_eq!(command.len() > MAX_FIELD, wanted != "none", "{case}");
@@ -259,5 +294,8 @@ fn a_command_over_the_bound_of_a_field_is_never_no_decision() {
         fields: vec![("file_path", format!("/srv/{}", "x".repeat(MAX_FIELD)))],
     };
     assert_eq!(verdict(&long, &[]), Verdict::ask("too_long"));
-    assert_eq!(verdict_only_bar(&long, &bar, true), Verdict::deny("too_long"));
+    assert_eq!(
+        verdict_only_bar(&long, &bar, true),
+        Verdict::deny("too_long")
+    );
 }

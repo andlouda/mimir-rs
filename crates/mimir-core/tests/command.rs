@@ -631,8 +631,8 @@ fn disguises_that_are_not_caught_are_named_here() {
     // warning, but asked every time (inline code is never simple).
     let judgment = judge("python3 -c 'import shutil'", &[]);
     assert!(!judgment.is_dangerous() && !judgment.may_be_ruled());
-    // A whole home taken along names no SSH file: only a sandbox holds
-    // that.
+    // A whole home taken along names no SSH file: asked about (the list
+    // `whole_home`), not refused.
     assert!(!judge("tar cf /tmp/x.tar /home/t3", &[]).refused);
     // A glob without three plain characters of a key name, in a directory
     // nobody names.

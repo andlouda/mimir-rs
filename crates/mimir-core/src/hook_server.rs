@@ -317,8 +317,7 @@ impl Checker {
         };
         match by {
             reading::JudgedBy::OnlyBar(mode) => {
-                guard::only_bar_within(call, mode.bar, mode.autonomous, guard::JUDGE_PATIENCE)
-                    .await
+                guard::only_bar_within(call, mode.bar, mode.autonomous, guard::JUDGE_PATIENCE).await
             }
             reading::JudgedBy::Patterns(read) => {
                 guard::verdict_within(call, read, guard::JUDGE_PATIENCE).await

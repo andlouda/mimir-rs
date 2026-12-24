@@ -38,7 +38,9 @@ fn how_the_entry_on_a_host_stands_has_exactly_this_form() {
     });
     assert_eq!(as_json(&checking(HostCheckEntry::Unknown)), base);
     assert_eq!(
-        serde_json::from_value::<HostChecking>(base.clone()).unwrap().entry,
+        serde_json::from_value::<HostChecking>(base.clone())
+            .unwrap()
+            .entry,
         HostCheckEntry::Unknown
     );
     for (entry, word) in [

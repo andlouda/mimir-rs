@@ -365,6 +365,10 @@ sub ui_ {
     return 0 unless @C;
     return (cu_(\@C, $#C) or (im_(q{.local}, $C[-1]) and hm_(\@C, $#C - 1))) ? 1 : 0;
 }
+sub ho_ {
+    my @C = cc_($_[0]);
+    return (@C and (@C == 1 or $C[0] eq q{}) and hm_(\@C, $#C)) ? 1 : 0;
+}
 sub co_ {
     my $q = gp_($_[0]);
     return 0 unless $q;
@@ -473,6 +477,13 @@ sub ud_ {
     }
     return 0;
 }
+sub fs_ {
+    my ($x, $f) = @_;
+    if ($x =~ /\A-[^-]/) { $f->{$_} = 1 for split //, substr($x, 1); }
+    elsif ($x eq q{--dereference-recursive}) { $f->{q{--recursive}} = 1; }
+    elsif ($x =~ /\A--/) { $f->{$x} = 1; }
+    return;
+}
 sub rc_ {
     my ($w, $D) = @_;
     my $k = 0;
@@ -484,9 +495,7 @@ sub rc_ {
             my @p = split m{/}, $x, -1;
             return 1 if rq_($p[-1] // q{}, \%f) and ($k or $d);
         }
-        if ($x =~ /\A-[^-]/) { $f{$_} = 1 for split //, substr($x, 1); }
-        elsif ($x eq q{--dereference-recursive}) { $f{q{--recursive}} = 1; }
-        elsif ($x =~ /\A--/) { $f{$x} = 1; }
+        fs_($x, \%f);
         $d ||= ud_($x, $D);
     }
     return 0;
@@ -591,7 +600,7 @@ sub fr_ {
     return $g unless defined $r;
     $g = mg_($g, scalar jb_($r, $ch->{pattern})) if $t eq q{Glob} and exists $ch->{pattern};
     if ($t eq q{Grep}) {
-        $g = mg_($g, q{own_directory}) if ui_($r);
+        $g = mg_($g, q{own_directory}) if ui_($r) or ho_($r);
         $g = mg_($g, scalar jb_($r, $ch->{glob})) if exists $ch->{glob};
     }
     return $g;
@@ -1046,6 +1055,7 @@ sub ns_ {
 sub sx_ {
     my ($s) = @_;
     my (@C, @N, @H, @w);
+    my $fl = 0;
     my ($t, $r, $h, $g, $p, $dp, $i, $n) = (q{}, q{}, 0, 0, 0, 0, 0, length $s);
     my $ew = sub {
         if ($h) {
@@ -1057,7 +1067,10 @@ sub sx_ {
     my $ec = sub {
         $ew->();
         $g = 0;
-        push @C, [[@w], $p, $_[0], $_[1]] if @w;
+        if (@w) {
+            push @C, [[@w], $p, $_[0], $_[1], $dp, $fl];
+            $fl = $dp;
+        }
         @w = ();
         $p = 0;
     };
@@ -1155,7 +1168,7 @@ sub sx_ {
                 @H = ();
             }
         } elsif ($x eq q{&}) {
-            $ec->(0, $x);
+            $ec->(0, $y eq q{&} ? q{&&} : $x);
             $i += $y eq q{&} ? 2 : 1;
         } elsif ($x eq q{|}) {
             $ec->(0, $y eq q{|} ? q{} : $x);
@@ -1176,6 +1189,7 @@ sub sx_ {
             if ($dp) {
                 $ec->(0, $x);
                 $dp--;
+                $fl = $dp if $dp < $fl;
             } else {
                 $ec->(1, $x);
                 my $k = $#C;
@@ -1293,24 +1307,143 @@ sub wk_ {
         }
     }
 }
+my %WD = (du => [q{dtBX}, q{}, 0], tree => [q{LIPHTo}, q{}, 0], ls => [q{IwT}, q{}, 0], grep => [q{efmABCdD}, q{ef}, 1], rg => [q{efgtTmABCjMrdE}, q{ef}, 1], ag => [q{ABCmGgp}, q{g}, 1], ack => [q{ABCmg}, q{fg}, 1], fd => [q{eEtdcjS}, q{}, 1]);
+my %WN = (dir => q{ls}, vdir => q{ls}, egrep => q{grep}, fgrep => q{grep}, zgrep => q{grep}, rgrep => q{grep}, fdfind => q{fd});
+my %WL = map { $_ => 1 } qw(--type --type-not --glob --iglob --max-depth --context --after-context --before-context --max-count --include --exclude --exclude-dir --ignore --threads --extension --sort --replace --encoding --regexp --file);
+sub op_ {
+    my ($p, @a) = @_;
+    my ($n, $i) = (scalar(@a), 0);
+    if ($p eq q{find}) {
+        while ($i < $n and $a[$i] =~ /\A-(?:[HLPD]|O[0-9]*)\z/) { $i += $a[$i] eq q{-D} ? 2 : 1; }
+        my $j = $i;
+        $j++ while $j < $n and not $a[$j] =~ /\A[-()\x21]/;
+        return ([$i .. $j - 1], $j <= $i ? 1 : 0);
+    }
+    my @P = grep { not $a[$_] =~ /\A-/ } 0 .. $n - 1;
+    $p = $WN{$p} // $p;
+    return ([grep { @P < 2 or not $_ == $n - 1 or not $_ == $P[-1] } 0 .. $n - 1], 0) if $p eq q{mv} or $p eq q{ln};
+    return ([0 .. $n - 1], 0) unless $WD{$p};
+    my ($v, $q, $k) = @{$WD{$p}};
+    @P = ();
+    while ($i < $n) {
+        my $x = $a[$i++];
+        if ($x eq q{--}) { push @P, $i .. $n - 1; last; }
+        last if $p eq q{fd} and $x =~ /\A(?:-x|-X|--exec|--exec-batch)\z/;
+        if ($x =~ /\A--/) {
+            $k = 0 if $x =~ /\A--(?:regexp|file|files)(?:=|\z)/;
+            $i++ if $WL{$x};
+        } elsif ($x =~ /\A-./s) {
+            for my $j (1 .. length($x) - 1) {
+                my $y = substr($x, $j, 1);
+                $k = 0 if index($q, $y) >= 0;
+                next if index($v, $y) < 0;
+                $i++ if $j + 1 == length $x;
+                last;
+            }
+        } else {
+            push @P, $i - 1;
+        }
+    }
+    return ([grep { not ($k and @P > $k and $_ == $P[0]) } 0 .. $n - 1], @P <= $k ? 1 : 0);
+}
+sub gt_ {
+    my ($x, $D) = @_;
+    $x =~ s/\x24\(pwd\)|`pwd`/\x24PWD/g;
+    my @r;
+    for my $t (@{br_(eg_(th_($x))) || []}) {
+        my $q = rp_($t);
+        push @r, defined $q ? (map { $_ . q{/} . $q } @$D) : ($t);
+    }
+    return map { nz_($_) } @r;
+}
+sub hr_ {
+    my ($w, $D) = @_;
+    my ($x, $r) = @$w;
+    return 0 if $x =~ /\A~/ and not $r =~ /\A~/;
+    my @p = split /=/, $x, -1;
+    for my $t (gt_($x, $D), gt_($p[-1] // q{}, $D)) { return 1 if ho_($t); }
+    return 0;
+}
+sub dj_ {
+    my %s;
+    my @r = grep { not $s{$_}++ } @_;
+    return @r if @r <= 8;
+    return ((grep { ho_($_) } @r), (grep { not ho_($_) } @r))[0 .. 7];
+}
+sub od_ {
+    my ($T, $D) = @_;
+    my @r;
+    for my $i (0 .. $#$T) {
+        my ($x, $y) = ($T->[$i], q{});
+        if (($x eq q{-C} or $DO{$x}) and $i < $#$T) { $y = $T->[$i + 1]; }
+        elsif ($x =~ /\A-C(.*)\z/s) { $y = $1; }
+        elsif ($x =~ /\A([^=]*)=(.*)\z/s and $DO{$1}) { $y = $2; }
+        push @r, gt_($y, $D) if length $y and not $y =~ /\A(?:-|[0-9]+\z)/;
+    }
+    return @r ? [dj_(@r)] : $D;
+}
+sub wt_ {
+    my ($w, $P, $D, $pi) = @_;
+    my @T = map { $_->[0] } @$w;
+    my $E = od_(\@T, $D);
+    my $m = 0;
+    for my $j (@$P) {
+        my $p = bn_($T[$j]);
+        my @a = @T[$j + 1 .. $#T];
+        my %f;
+        fs_($_, \%f) for @a;
+        if (rq_($p, \%f)) {
+            my ($I, $k) = op_($p, @a);
+            for my $i (@$I) { return 1 if hr_($w->[$j + 1 + $i], $E); }
+            return 1 if $k and not $m and not ($pi and $p =~ /\A(?:rg|ag|ack)\z/) and grep { ho_($_) } @$E;
+        }
+        $m = 1 if $p eq q{xargs} or $p eq q{parallel};
+    }
+    return 0;
+}
+sub cg_ {
+    my ($T, $P, $D, $S) = @_;
+    my $p = @$P ? bn_($T->[$P->[-1]]) : q{};
+    return @$S if $p eq q{popd};
+    return () unless $p =~ /\A(?:cd|pushd|chdir)\z/;
+    for my $x (@{$T}[$P->[-1] + 1 .. $#$T]) {
+        return @$S if $x eq q{-} or $x =~ /\A\+/;
+        return gt_($x, $D) unless $x =~ /\A-/;
+    }
+    return $p eq q{pushd} ? @$S : (q{~});
+}
 sub sj_ {
-    my ($s, $X, $d) = @_;
+    my ($s, $X, $d, $D) = @_;
     if ($d > 6) { $X->{u} = 1; return; }
     my ($C, $M) = sx_($s);
+    my $S = $D;
+    my @G = ([0, $D]);
+    my @L;
     for my $c (@$C) {
+        pop @G while $G[-1][0] > $c->[5];
         next if $c->[2];
-        my %Y = (s => 0, u => 0, p => [], n => $M);
+        $D = $G[-1][1];
+        push @G, [$c->[4], $D] if $c->[4] > $G[-1][0];
+        my %Y = (s => 0, u => 0, p => [], n => []);
         wk_($c->[0], 0, \%Y);
         $X->{u} = 1 if $Y{u};
-        next unless $B;
         my @T = map { $_->[0] } @{$c->[0]};
+        $X->{h} = 1 if not $X->{h} and wt_($c->[0], $Y{p}, $D, $c->[1]);
+        push @L, map { [$_, od_(\@T, $D)] } @{$Y{n}};
+        my @t = ($c->[1] or $c->[3] eq q{|} or $c->[3] eq q{&}) ? () : cg_(\@T, $Y{p}, $D, $S);
+        if (@t) {
+            $G[-1] = [$c->[4], [$c->[3] eq q{&&} ? dj_(@t) : dj_(@$D, @t)]];
+            $S = [dj_(@$S, @t)];
+        }
+        next unless $B;
         for my $r (@$B) {
             for my $j (@{$Y{p}}) { $X->{b} = 1 if nb_($r, \@T, $j); }
         }
     }
-    $X->{c} += @$M + @$C;
+    @L = ((map { [$_, $S] } @$M), @L);
+    $X->{c} += @L + @$C;
     if ($X->{c} > 4096) { $X->{u} = 1; return; }
-    sj_($_, $X, $d + 1) for @$M;
+    sj_($_->[0], $X, $d + 1, $_->[1]) for @L;
 }
 my $RX = join q{}, q{(?:(?<}, chr(33), q{[^\s;|&()])[0-9]+)?(?<}, chr(33), q{[<>])(?:&>>?|>>?[&|]?|<>?&?)(?}, chr(33), q{[<>(])[ \t]*[^\s;|&<>()`\x24\x7b\x7d\x21]*};
 $RX = qr/$RX/;
@@ -1349,8 +1482,9 @@ sub off_ {
     for my $v (values %$c) { $r{vd_($v, $n eq q{Bash})} = 1; }
     $r{fr_($n) // q{}} = 1;
     $r{hook_files} = 1 if $n =~ /\A(?:Edit|Write|MultiEdit|NotebookEdit)\z/ and grep { hw_($_) == 2 } (values %$c, values %$ch);
-    my %X = (u => 0, b => 0, c => 0);
-    sj_($c->{command} // q{}, \%X, 0) if $n eq q{Bash};
+    my %X = (u => 0, b => 0, h => 0, c => 0);
+    sj_($c->{command} // q{}, \%X, 0, [defined $J ? nz_($J) : ()]) if $n eq q{Bash};
+    $r{own_directory} = 1 if $X{h};
     return $r{deny} ? q{deny} : q{bar} if $B and $n eq q{Bash} and ($X{b} or lb_($c->{command} // q{}));
     return q{program_unreadable} if $X{u} and $B and not $r{deny};
     for my $k (@RK) { return $k if $r{$k}; }
