@@ -42,6 +42,7 @@ use crate::host::{
     MAX_DIRECTORY_BYTES, MAX_FILE_END_BYTES, MAX_LISTED_FILES, MAX_LISTING_BYTES,
 };
 use crate::key_login::{KeyHeld, KeyLogin};
+use crate::only_mine::only_mine_on_host;
 use crate::other_keys::{LogReading, LoginLog, PrivateConfig};
 use crate::own_shell;
 use crate::pane::Backend;
@@ -331,8 +332,16 @@ fn level_index(level: RecordLevel) -> u8 {
 /// alone, and takes away an old socket `$2` in it, which `sshd` cannot
 /// replace. The directory must be no link (46), a directory (47), the
 /// user's own (49) and closed to everyone else (50); at the place of the
-/// socket only a socket is removed (51 for anything else). Prints the home.
-const PREPARE_HOOK_SOCKET: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; umask 077; d=./$1; if [ -L "$d" ]; then exit 46; fi; if [ -e "$d" ]; then [ -d "$d" ] || exit 47; else mkdir -- "$d" || exit 1; fi; [ -O "$d" ] || exit 49; case $(LC_ALL=C ls -ld -- "$d") in "drwx------ "*|"drwx------. "*) ;; *) exit 50;; esac; s=$d/$2; if [ -L "$s" ]; then exit 51; fi; if [ -e "$s" ]; then [ -S "$s" ] || exit 51; rm -f -- "$s" || exit 1; fi; printf "%s\n" "$HOME""#;
+/// socket only a socket is removed (51 for anything else). The home above
+/// it must be one nobody else can change either (50, by the one rule of
+/// [`crate::only_mine`]; finding L2 of the audit of the hooks on hosts,
+/// 25 December 2026): whoever writes there can put a directory of their own
+/// in the place of Mimir's and take what the hooks send. Prints the home.
+const PREPARE_HOOK_SOCKET: &str = concat!(
+    r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; umask 077; "#,
+    only_mine_on_host!(),
+    r#"d=./$1; if [ -L "$d" ]; then exit 46; fi; if [ -e "$d" ]; then [ -d "$d" ] || exit 47; else mkdir -- "$d" || exit 1; fi; [ -O "$d" ] || exit 49; case $(LC_ALL=C ls -ld -- "$d") in "drwx------ "*|"drwx------. "*) ;; *) exit 50;; esac; only_mine . above || exit 50; s=$d/$2; if [ -L "$s" ]; then exit 51; fi; if [ -e "$s" ]; then [ -S "$s" ] || exit 51; rm -f -- "$s" || exit 1; fi; printf "%s\n" "$HOME""#
+);
 /// Takes the sockets `$2` and `$4` (either may be empty) out of the
 /// directory `$1` below the home, each only if it is a socket, and with `$3`
 /// = `dir` the directory too if nothing else is in it: a socket of another

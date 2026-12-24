@@ -45,7 +45,7 @@
       "kind": "report",
       "since": "b212ae1",
       "date": "2026-12-23",
-      "today": true,
+      "today": false,
       "script": "cat >/dev/null 2>&1; m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; [ ${#m} -eq 32 ] || exit 0; [ -z \"$(printf %s \"$m\" | tr -d 0123456789abcdef)\" ] || exit 0; [ -S \"$s\" ] || exit 0; case \"$s\" in */.mimir-rs\"${0#mimir-hook}\"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) exit 0;; esac; e=$1; n=$2; shift 2; if [ -n \"$n\" ]; then l=\"{\\\"v\\\":1,\\\"mark\\\":\\\"$m\\\",\\\"event\\\":{\\\"hook_event_name\\\":\\\"$e\\\",\\\"notification_type\\\":\\\"$n\\\"}}\"; else l=\"{\\\"v\\\":1,\\\"mark\\\":\\\"$m\\\",\\\"event\\\":{\\\"hook_event_name\\\":\\\"$e\\\"}}\"; fi; printf \"%s\\n\" \"$l\" | \"$@\" \"$s\" >/dev/null 2>&1; exit 0",
       "tail": "Stop '' /usr/bin/perl -e 'exit 0;'"
     },
@@ -53,7 +53,7 @@
       "kind": "record",
       "since": "b212ae1",
       "date": "2026-12-23",
-      "today": true,
+      "today": false,
       "script": "case \"${MIMIR_HOOK_SOCKET-}\" in */.mimir-rs\"${0#mimir-record}\"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) cat >/dev/null 2>&1; exit 0;; esac; exec \"$@\"",
       "tail": "/usr/bin/python3 -I -c 'pass' actions"
     },
@@ -88,6 +88,22 @@
       "today": true,
       "script": "set +efu; unset -f printf; T=/usr/bin/timeout; if { :; } 2>/dev/null <\"$T\"; then :; else T=/bin/timeout; fi; if { :; } 2>/dev/null <\"$T\"; then set -- \"$T\" -k 2 5 \"$@\"; fi; E=/usr/bin/env; if { :; } 2>/dev/null <\"$E\"; then :; else E=/bin/env; fi; unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT; o=$(\"$E\" -i PATH=/usr/bin:/bin ${MIMIR_HOOK_SOCKET+\"MIMIR_HOOK_SOCKET=$MIMIR_HOOK_SOCKET\"} ${MIMIR_PANE_MARK+\"MIMIR_PANE_MARK=$MIMIR_PANE_MARK\"} \"$@\" 2>/dev/null); c=$?; N=$(printf \"\\nx\"); N=${N%x}; case \"$c:$o\" in *\"$N\"*) ;; \"0:none\") exit 0;; \"0:{\\\"hookSpecificOutput\\\":\"*) printf \"%s\\n\" \"$o\"; exit 0;; esac; printf \"%s\\n\" \"{\\\"hookSpecificOutput\\\":{\\\"hookEventName\\\":\\\"PreToolUse\\\",\\\"permissionDecision\\\":\\\"ask\\\",\\\"permissionDecisionReason\\\":\\\"Mimir asks the user to confirm this call (rule checker_failed).\\\"}}\"; exit 0",
       "tail": "/usr/bin/python3 -I -c 'print(1)' personal /home/dev/.mimir-rs"
+    },
+    {
+      "kind": "report",
+      "since": "w-hooks-truth L2",
+      "date": "2026-12-25",
+      "today": true,
+      "script": "cat >/dev/null 2>&1; m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; [ ${#m} -eq 32 ] || exit 0; [ -z \"$(printf %s \"$m\" | tr -d 0123456789abcdef)\" ] || exit 0; [ -S \"$s\" ] || exit 0; [ -O \"$s\" ] || exit 0; [ -O \"${s%/*}\" ] || exit 0; case \"$s\" in */.mimir-rs\"${0#mimir-hook}\"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) exit 0;; esac; e=$1; n=$2; shift 2; if [ -n \"$n\" ]; then l=\"{\\\"v\\\":1,\\\"mark\\\":\\\"$m\\\",\\\"event\\\":{\\\"hook_event_name\\\":\\\"$e\\\",\\\"notification_type\\\":\\\"$n\\\"}}\"; else l=\"{\\\"v\\\":1,\\\"mark\\\":\\\"$m\\\",\\\"event\\\":{\\\"hook_event_name\\\":\\\"$e\\\"}}\"; fi; printf \"%s\\n\" \"$l\" | \"$@\" \"$s\" >/dev/null 2>&1; exit 0",
+      "tail": "Stop '' /usr/bin/perl -e 'exit 0;'"
+    },
+    {
+      "kind": "record",
+      "since": "w-hooks-truth L2",
+      "date": "2026-12-25",
+      "today": true,
+      "script": "case \"${MIMIR_HOOK_SOCKET-}\" in */.mimir-rs\"${0#mimir-record}\"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) cat >/dev/null 2>&1; exit 0;; esac; s=${MIMIR_HOOK_SOCKET-}; if [ -n \"$s\" ]; then if [ -O \"$s\" ] && [ -O \"${s%/*}\" ]; then :; else cat >/dev/null 2>&1; exit 0; fi; fi; exec \"$@\"",
+      "tail": "/usr/bin/python3 -I -c 'pass' actions"
     }
   ]
 }
