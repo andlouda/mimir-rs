@@ -28,6 +28,14 @@ const PREFIX: &str = "unix:path=";
 /// started without cargo. Run tests through cargo.
 #[test]
 fn the_address_of_the_session_bus_names_nothing() {
+    assert_nothing_is_there();
+}
+
+/// What the test above holds. The other tests of this file ask for the
+/// session bus on purpose, and each asks this first (finding KR-L6): tests
+/// run in any order, and one started without cargo would otherwise have
+/// reached the real bus before anything failed.
+fn assert_nothing_is_there() {
     let address = std::env::var(VARIABLE).unwrap_or_else(|_| {
         panic!("{VARIABLE} is not set: run tests through cargo (.cargo/config.toml)")
     });
@@ -62,6 +70,7 @@ fn the_address_of_the_session_bus_names_nothing() {
 /// address (zbus would connect to `$XDG_RUNTIME_DIR/bus`, the real bus).
 #[test]
 fn asking_for_the_session_bus_connects_to_nothing() {
+    assert_nothing_is_there();
     let clock = tokio::runtime::Builder::new_current_thread()
         // As the thread of the keyring makes it (`keyring_system.rs`): zbus
         // may run on this runtime and then needs its sockets.
@@ -98,6 +107,7 @@ fn the_keyring_of_the_session_is_out_of_reach_of_a_test() {
     use mimir_core::keyring_system::SystemKeyring;
     use mimir_core::secrets::Secret;
 
+    assert_nothing_is_there();
     let keyring = SystemKeyring::of_session();
     let began = Instant::now();
     assert!(!keyring.available());
