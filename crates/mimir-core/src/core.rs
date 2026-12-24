@@ -3273,15 +3273,16 @@ impl State {
             // The SSH keys of Mimir (`docs/SPEC.md`, "SSH-Schlüssel"): for
             // the window alone, no tool leads here.
             Request::ListSshKeys {} => {
-                let store = self.data_store.clone();
+                let (store, vault) = (self.data_store.clone(), self.vault.clone());
+                let seals = self.profiles.seals().clone();
                 answer_later(reply, move || {
                     let Some(store) = store else {
                         return no_data();
                     };
-                    match KeyStore::new(&store).list() {
-                        Ok(keys) => Response::SshKeys {
-                            keys: keys.iter().filter_map(crate::key_login::info).collect(),
-                        },
+                    // Each entry held against the vault: only a key that is
+                    // the vault's has a command (`crate::key_vouch`).
+                    match crate::key_vouch::listed(&store, vault.as_deref(), &seals) {
+                        Ok(keys) => Response::SshKeys { keys },
                         Err(failure) => ssh_key_refusal(failure),
                     }
                 });
@@ -3290,6 +3291,7 @@ impl State {
             Request::MakeVaultSshKey { name } => {
                 let (store, vault, log) =
                     (self.data_store.clone(), self.vault.clone(), self.key_log());
+                let seals = self.profiles.seals().clone();
                 answer_later(reply, move || {
                     let Some(store) = store else {
                         return no_data();
@@ -3310,7 +3312,7 @@ impl State {
                         let _ = keys.delete(&made.id, &*vault);
                         return no_key_log();
                     }
-                    match crate::key_login::info(&made) {
+                    match made_key_info(&made, &seals) {
                         Some(key) => Response::SshKeyMade { key: Box::new(key) },
                         None => error(
                             ErrorCode::Unavailable,
@@ -3332,6 +3334,7 @@ impl State {
             Request::DeleteSshKey { id } => {
                 let (store, vault, log) =
                     (self.data_store.clone(), self.vault.clone(), self.key_log());
+                let seals = self.profiles.seals().clone();
                 answer_later(reply, move || {
                     let Some(store) = store else {
                         return no_data();
@@ -3353,7 +3356,12 @@ impl State {
                         return no_key_log();
                     }
                     match keys.delete(&id, &*vault) {
-                        Ok(_) => Response::Done,
+                        Ok(_) => {
+                            // Its seal goes with it, now or at the next
+                            // opening: a copy put back is no key.
+                            seals.dropped(crate::ssh_keys::KIND, &id);
+                            Response::Done
+                        }
                         Err(failure) => ssh_key_refusal(failure),
                     }
                 });
@@ -5052,6 +5060,7 @@ impl State {
         let (to_pane, from_watch) = mpsc::channel(STAGE_QUEUE);
         let pane = self.adopt(Session::new(backend, from_watch), columns, rows, false);
         let events = self.events.clone();
+        let seals = self.profiles.seals().clone();
         tokio::spawn(async move {
             // The end of what ssh-keygen wrote, to tell a refused
             // `verify-required` from any other failure.
@@ -5078,8 +5087,9 @@ impl State {
                 };
                 let outcome = if exit == Exit::Code(0) {
                     let (store, vault, log) = (store.clone(), vault.clone(), log.clone());
+                    let seals = seals.clone();
                     tokio::task::spawn_blocking(move || {
-                        keep_hardware_key(keygen, &store, &vault, &log)
+                        keep_hardware_key(keygen, &store, &vault, &log, &seals)
                     })
                     .await
                     .unwrap_or(SshKeygenOutcome::Failed)
@@ -6046,6 +6056,7 @@ fn keep_hardware_key(
     store: &crate::store::Store,
     vault: &Vault,
     log: &AuditLog,
+    seals: &crate::seal::Seals,
 ) -> SshKeygenOutcome {
     let keys = KeyStore::new(store);
     let Ok(made) = keygen.finish(&keys, vault) else {
@@ -6055,10 +6066,24 @@ fn keep_hardware_key(
         let _ = keys.delete(&made.id, vault);
         return SshKeygenOutcome::Failed;
     }
-    match crate::key_login::info(&made) {
+    match made_key_info(&made, seals) {
         Some(key) => SshKeygenOutcome::Made { key },
         None => SshKeygenOutcome::Failed,
     }
+}
+
+/// What the window is told of a key that was just made. The entry is the
+/// one this call wrote, from the secret it has just put into the vault, and
+/// it is taken from memory, not read back from the disk: so it is the
+/// vault's key, and it is sealed as such (`crate::key_vouch`), which keeps
+/// it checked once the vault is locked.
+fn made_key_info(
+    made: &crate::store::Entry<crate::ssh_keys::KeyEntry>,
+    seals: &crate::seal::Seals,
+) -> Option<mimir_proto::ssh::SshKeyInfo> {
+    let value = made.value.as_ref()?;
+    crate::key_vouch::seal(seals, &made.id, value);
+    crate::key_vouch::info(made, mimir_proto::ssh::SshKeyStanding::Checked)
 }
 
 /// The answer of a core that has no place for its data.

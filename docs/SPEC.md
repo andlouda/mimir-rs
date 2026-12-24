@@ -1691,6 +1691,20 @@ Bis dahin galt ein Datenverzeichnis, das sich nicht öffnen ließ, als "kein Dat
 
 **Der Isolationsweg, ganz gelesen** (die Prüfung hatte nur den Start gelesen): Ohne Speicher antwortete `Gate::isolated_by_seal` "nichts ist isoliert", `HostSessions` "keine Sitzung, keine isoliert", und `isolated_host_sessions` machte aus "lässt sich nicht sagen" eine leere Menge (SF-12). Ein KI-Client konnte damit eine Sitzung ohne Pane, deren Pane im letzten Lauf isoliert war, auflisten (`list_host_sessions`), als nicht isoliertes Pane öffnen (`open_host_session`) und beenden (`end_host_session`), lokal wie auf einem Host. Alle drei Stellen antworten jetzt "lässt sich nicht sagen", und wer fragt, isoliert alles.
 
+## Der Eintrag eines SSH-Schlüssels wird am Tresor geprüft
+
+(Nachtrag vom 25. Dezember 2026, Befund SF-2 der Prüfung `store-files`; ergänzt "SSH-Schlüssel: auf dem Hardware-Schlüssel und im Tresor".)
+
+Der Eintrag eines Schlüssels (Art `ssh_key`) ist eine Datei im Datenverzeichnis und wurde bisher nur gegen sich selbst geprüft (Zeile, Art, Fingerabdruck derselben Zeile). Ein Prozess des Nutzers konnte seine eigene öffentliche Zeile und ihren Fingerabdruck hineinschreiben und den Namen stehen lassen; die Seite bot dann unter dem Namen des Nutzers den Befehl an, der die fremde Zeile in `authorized_keys` eines Hosts einträgt.
+
+- **Der Tresor entscheidet.** Bei offenem Tresor leitet der Kern den öffentlichen Schlüssel neu ab: aus dem Seed eines Schlüssels im Tresor, oder er liest ihn aus dem öffentlichen Kopf des Handles eines Hardware-Schlüssels (nur die ersten 180 Bytes der Datei, darin steht nichts Geheimes). Nur wenn das genau der Schlüssel des Eintrags ist, gilt der Eintrag als **geprüft**. Ein anderer Schlüssel oder kein Geheimnis unter dieser ID: **nicht der Schlüssel im Tresor**. Damit ist auch die Art festgehalten: Ein Schlüssel im Tresor hat einen Seed und kein Handle.
+- **Siegel mit Inhalt.** Ein Schlüssel wird beim Anlegen versiegelt (Art `ssh_key`, Inhalt im Siegel aufbewahrt); ein älterer Schlüssel bekommt sein Siegel, sobald er bei offenem Tresor geprüft ist. Ist der Tresor später im Lauf gesperrt, gilt ein Eintrag weiter als geprüft, solange er genau dem entspricht, was das zuletzt gelesene Siegel aufbewahrt. Das Siegel wird beim Löschen des Schlüssels entfernt.
+- **Lässt sich nicht prüfen** (Tresor seit dem Start gesperrt, fehlt oder antwortet nicht): **nicht prüfbar**. Der Schlüssel wird mit Name, Art und Fingerabdruck gezeigt, mit dem Satz, dass erst der offene Tresor sagen kann, ob dieser Eintrag der Schlüssel im Tresor ist.
+- **Nur ein geprüfter Schlüssel hat etwas zum Eintragen.** Der Kern schickt Befehl und öffentliche Zeile nur für einen geprüften Schlüssel (`SshKeyInfo::command`, `::checked_public_key`); sonst sind beide leer, und für "nicht der Schlüssel im Tresor" auch der Fingerabdruck. Seite und Pane-Menü zeigen dann weder "In das Pane" noch "Befehl kopieren" noch "Öffentlichen Schlüssel kopieren", sondern den Grund. Löschen bleibt möglich.
+- Ein gerade angelegter Schlüssel gilt als geprüft: Der Eintrag ist der, den derselbe Aufruf aus dem eben abgelegten Geheimnis geschrieben hat, und er wird aus dem Speicher des Programms genommen, nicht von der Platte zurückgelesen.
+
+Mimirs eigene Anmeldung prüfte den Seed schon vorher gegen den Eintrag (`VaultSigningKey::load`) und schlägt bei einem untergeschobenen Eintrag fehl; neu ist, dass die Seite denselben Eintrag nicht mehr anbietet.
+
 ## Annahmen und offene Punkte
 
 **Annahmen, die du nicht ausdrücklich bestätigt hast:**

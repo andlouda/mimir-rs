@@ -202,8 +202,51 @@ pub struct SshKeyInfo {
     /// The public key line.
     pub public_key: String,
     /// The one line of `sh` that puts the key on a host, as the core made
-    /// it from the checked public key.
+    /// it from the checked public key. Empty unless `standing` is
+    /// [`SshKeyStanding::Checked`]: read it through
+    /// [`SshKeyInfo::command`].
     pub install_command: String,
+    /// Whether the core could hold this entry against the vault. Only a
+    /// checked key has a command or a public key to hand out.
+    pub standing: SshKeyStanding,
+}
+
+/// Whether the entry of an SSH key of Mimir's is the key the vault holds
+/// (finding SF-2 of the audit of 25 December 2026). The entry is a file
+/// anybody of the user's can write; the vault is not. A planted public key
+/// under the user's own name for a key must never become the line the user
+/// puts on a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshKeyStanding {
+    /// The public key was made anew from the secret in the open vault (the
+    /// seed, or the handle's public part) and is the one of the entry; or,
+    /// with the vault locked, the entry is as the seal this run last read
+    /// kept it.
+    Checked,
+    /// The vault is locked, missing or does not answer, and no seal read in
+    /// this run vouches for the entry: nothing can be said, and nothing is
+    /// handed out until the vault is open.
+    NotCheckable,
+    /// The vault is open and holds another key under this id, or none:
+    /// this entry is not the key in the vault.
+    NotTheVaultKey,
+}
+
+impl SshKeyInfo {
+    /// The command that puts the key on a host, only for a key the core
+    /// checked against the vault.
+    pub fn command(&self) -> Option<&str> {
+        (self.standing == SshKeyStanding::Checked && !self.install_command.is_empty())
+            .then_some(self.install_command.as_str())
+    }
+
+    /// The public key line, only for a key the core checked against the
+    /// vault.
+    pub fn checked_public_key(&self) -> Option<&str> {
+        (self.standing == SshKeyStanding::Checked && !self.public_key.is_empty())
+            .then_some(self.public_key.as_str())
+    }
 }
 
 /// Where to connect and how to log in.

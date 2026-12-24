@@ -144,7 +144,7 @@ use gpui::{
 };
 use mimir_proto::ssh::{
     HookMode, HostAgents, OtherKeysAnswer, SshAuth, SshField, SshFieldProblem, SshKey, SshKeyInfo,
-    SshKeyKind, SshLogin, SshProblem, SshProfile, SshPurpose, SshShell, SSH_PORT,
+    SshKeyKind, SshKeyStanding, SshLogin, SshProblem, SshProfile, SshPurpose, SshShell, SSH_PORT,
 };
 use mimir_proto::{
     ForwardProblem, PortForward, RecordLevel, SecretSlot, SecretText, FORWARD_BIND,
@@ -369,6 +369,17 @@ pub fn key_kind_text(kind: SshKeyKind) -> String {
             verify_required: false,
         } => t!("ssh_keys.kind_hardware").into_owned(),
         SshKeyKind::VaultKey => t!("ssh_keys.kind_vault").into_owned(),
+    }
+}
+
+/// What is said of a key whose entry the core could not hold against the
+/// vault, in the place of its command and its public key; `None` for a
+/// checked one (`docs/SPEC.md`, "Der Eintrag wird am Tresor geprüft").
+pub fn key_standing_text(standing: SshKeyStanding) -> Option<String> {
+    match standing {
+        SshKeyStanding::Checked => None,
+        SshKeyStanding::NotCheckable => Some(t!("ssh_keys.not_checkable").into_owned()),
+        SshKeyStanding::NotTheVaultKey => Some(t!("ssh_keys.not_the_vault_key").into_owned()),
     }
 }
 
@@ -2844,16 +2855,21 @@ impl SshPage {
         let Some(key) = self.ssh_key(id) else {
             return;
         };
-        let (text, said) = if command {
-            (
-                key.install_command.clone(),
-                t!("ssh_keys.command_copied").into_owned(),
-            )
+        // Only of a key the core held against the vault: an entry that is
+        // not the vault's key gives nothing to put on a host.
+        let copied = if command {
+            key.command()
+                .map(|text| (text.to_owned(), t!("ssh_keys.command_copied").into_owned()))
         } else {
-            (
-                key.public_key.clone(),
-                t!("ssh_keys.public_copied").into_owned(),
-            )
+            key.checked_public_key()
+                .map(|text| (text.to_owned(), t!("ssh_keys.public_copied").into_owned()))
+        };
+        let Some((text, said)) = copied else {
+            if let Some(why) = key_standing_text(key.standing) {
+                self.key_said = Some((id.to_owned(), why));
+                cx.notify();
+            }
+            return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.key_said = Some((id.to_owned(), said));
@@ -4321,8 +4337,11 @@ impl SshPage {
                 cx,
             );
         }
+        // The command and the public key only of a key the core held
+        // against the vault; of any other one, why there is none.
+        let checked = key.command().is_some();
         let mut row = page::beside();
-        if self.paste_target {
+        if self.paste_target && checked {
             row = row.child(self.button(
                 Button {
                     stop: Some(Stop::KeyIntoPane(index)),
@@ -4335,28 +4354,38 @@ impl SshPage {
                 cx,
             ));
         }
-        let command = self.button(
-            Button {
-                stop: Some(Stop::KeyCommand(index)),
-                act: Act::CopyKeyCommand(key.id.clone()),
-                selector: format!("ssh-key-command-{index}"),
-                label: t!("ssh_keys.copy_command").into_owned(),
-                tone: Tone::Plain,
-            },
-            window,
-            cx,
-        );
-        let public = self.button(
-            Button {
-                stop: Some(Stop::KeyPublic(index)),
-                act: Act::CopyPublicKey(key.id.clone()),
-                selector: format!("ssh-key-public-{index}"),
-                label: t!("ssh_keys.copy_public").into_owned(),
-                tone: Tone::Plain,
-            },
-            window,
-            cx,
-        );
+        if checked {
+            let command = self.button(
+                Button {
+                    stop: Some(Stop::KeyCommand(index)),
+                    act: Act::CopyKeyCommand(key.id.clone()),
+                    selector: format!("ssh-key-command-{index}"),
+                    label: t!("ssh_keys.copy_command").into_owned(),
+                    tone: Tone::Plain,
+                },
+                window,
+                cx,
+            );
+            let public = self.button(
+                Button {
+                    stop: Some(Stop::KeyPublic(index)),
+                    act: Act::CopyPublicKey(key.id.clone()),
+                    selector: format!("ssh-key-public-{index}"),
+                    label: t!("ssh_keys.copy_public").into_owned(),
+                    tone: Tone::Plain,
+                },
+                window,
+                cx,
+            );
+            row = row.child(command).child(public);
+        }
+        let standing = key_standing_text(key.standing).map(|words| {
+            div()
+                .debug_selector(|| "ssh-key-standing".into())
+                .min_w_0()
+                .text_color(rgb(TEXT))
+                .child(words)
+        });
         let delete = self.button(
             Button {
                 stop: Some(Stop::KeyDelete(index)),
@@ -4379,10 +4408,7 @@ impl SshPage {
                     .text_color(rgb(TEXT))
                     .child(said.clone())
             });
-        row.child(command)
-            .child(public)
-            .child(delete)
-            .children(said)
+        row.children(standing).child(delete).children(said)
     }
 
     /// Under the field of a secret that is kept: the action that forgets

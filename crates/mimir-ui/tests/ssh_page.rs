@@ -2855,6 +2855,7 @@ fn ssh_keys() -> Vec<SshKeyInfo> {
         install_command: format!(
             "umask 077; mkdir -p ~/.ssh && chmod 700 ~/.ssh && grep -qxF '{line}' ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' '{line}' >> ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys"
         ),
+        standing: mimir_proto::ssh::SshKeyStanding::Checked,
     }
     };
     vec![
@@ -3041,6 +3042,53 @@ fn the_copy_buttons_put_exactly_the_command_or_the_public_key_on_the_clipboard(
     assert_eq!(copied.as_deref(), Some(key.public_key.as_str()));
     // Copying asks nothing of the owner.
     assert_eq!(*events.borrow(), []);
+}
+
+/// Finding SF-2 of the audit of 25 December 2026: the page offered the
+/// command of whatever the entry of a key said, also where the entry was
+/// not the key in the vault. Fails where `key_actions` builds the buttons
+/// of the command, the public key or "into the pane" for a key that is not
+/// `SshKeyStanding::Checked`, or does not say why there are none.
+#[gpui::test]
+fn a_key_that_is_not_checked_against_the_vault_offers_nothing_to_put_on_a_host(
+    cx: &mut TestAppContext,
+) {
+    use mimir_proto::ssh::SshKeyStanding;
+
+    let (page, cx, _events) = open(cx);
+    // As the core sends such a key: without command and public key.
+    let mut keys = ssh_keys();
+    keys[0].standing = SshKeyStanding::NotTheVaultKey;
+    keys[0].install_command = String::new();
+    keys[0].public_key = String::new();
+    page.update(cx, |page, cx| {
+        page.set_ssh_keys(keys, cx);
+        page.set_paste_target(true, cx);
+    });
+    cx.run_until_parked();
+    click(cx, "ssh-new");
+    click(cx, "ssh-way-vault-key");
+    assert!(shown(cx, "ssh-key-standing"), "it says why");
+    for offered in [
+        "ssh-key-command-0",
+        "ssh-key-public-0",
+        "ssh-key-into-pane-0",
+    ] {
+        assert!(!shown(cx, offered), "{offered}");
+    }
+    // It can still be deleted.
+    assert!(shown(cx, "ssh-key-delete-0"));
+    // Each standing but "checked" has its words.
+    use mimir_ui::ssh_page::key_standing_text;
+    assert!(key_standing_text(SshKeyStanding::Checked).is_none());
+    assert!(key_standing_text(SshKeyStanding::NotCheckable).is_some());
+    assert!(key_standing_text(SshKeyStanding::NotTheVaultKey).is_some());
+    // A key that claims a command without being checked gives none either.
+    let mut claimed = ssh_keys().remove(0);
+    claimed.standing = SshKeyStanding::NotTheVaultKey;
+    assert_eq!(claimed.command(), None);
+    assert_eq!(claimed.checked_public_key(), None);
+    assert!(ssh_keys().remove(0).command().is_some());
 }
 
 #[gpui::test]

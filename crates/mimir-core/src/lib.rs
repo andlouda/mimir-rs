@@ -32,6 +32,7 @@ pub mod installed;
 pub mod installer;
 pub mod instance;
 mod key_login;
+mod key_vouch;
 pub mod keyring;
 mod keyring_guard;
 // The real keyring: Mimir's own client of the Secret Service API
