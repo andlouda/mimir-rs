@@ -6185,3 +6185,64 @@ fn drawn_in_software_the_sidebar_leaves_its_ground_to_the_cleared_window(cx: &mu
     // The hairline that sets the sidebar apart stays.
     assert!(!painted(cx, mimir_ui::theme::LINE).is_empty());
 }
+
+// The entry of the sessions (24 December 2026, the owner's wish to see how
+// many sessions there are): under the overview's, with the number of those
+// that run.
+
+fn set_running(sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext, running: usize) {
+    sidebar.update(cx, |sidebar, cx| sidebar.set_running_sessions(running, cx));
+}
+
+// Fails if the arm for `PageKind::Sessions` in `Sidebar::page_entry`
+// (`src/sidebar.rs`) no longer shows the number of sessions that run
+// (`sessions_count`), shows one while none runs, or if `Sidebar::foot`
+// leaves the entry out at any width.
+#[gpui::test]
+fn the_entry_of_the_sessions_says_how_many_run_and_asks_for_its_page(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, overview());
+    let count = |cx: &mut VisualTestContext| cx.debug_bounds("sidebar-foot-sessions-count");
+
+    // None runs: the word alone.
+    assert!(cx.debug_bounds("sidebar-sessions").is_some());
+    assert_eq!(count(cx), None);
+    for running in [1, 3, 12] {
+        set_running(&sidebar, cx, running);
+        let own = cx.debug_bounds("sidebar-sessions").expect("the entry");
+        let number = count(cx).unwrap_or_else(|| panic!("no number for {running}"));
+        assert!(inside(number, own), "{number:?} in {own:?}");
+        let name = entry_part(cx, "name", "sidebar-sessions").expect("the word");
+        assert!(name.right() <= number.left() + px(1.), "{name:?} {number:?}");
+        assert_eq!(sidebar.read_with(cx, |sidebar, _| sidebar.running_sessions()), running);
+    }
+    set_running(&sidebar, cx, 0);
+    assert_eq!(count(cx), None);
+
+    // A click asks for the page; open, the entry carries the bar.
+    let own = cx.debug_bounds("sidebar-sessions").expect("the entry");
+    click(cx, own);
+    assert_eq!(*events.borrow(), [SidebarEvent::SessionsRequested]);
+    show_page(&sidebar, cx, Some(PageKind::Sessions));
+    let bar = open_mark(cx).expect("the page of the sessions is open");
+    let own = cx.debug_bounds("sidebar-sessions").expect("the entry");
+    assert!(inside(bar, own), "{bar:?} in {own:?}");
+
+    // It stays in the narrowest sidebar, with its number, second.
+    set_running(&sidebar, cx, 3);
+    set_width(&sidebar, cx, SIDEBAR_MIN_WIDTH);
+    assert_eq!(read_order(cx)[1], "sidebar-sessions");
+    assert!(count(cx).is_some());
+}
+
+// Fails if `PageKind::Sessions` gets keys (`PageKind::keys`): whether the
+// foot shows keys would then hang on this entry too, in either language.
+// Or if its word changes (`sidebar.sessions` in the locales).
+#[test]
+fn the_entry_of_the_sessions_has_its_word_and_shows_no_keys() {
+    for locale in ["de", "en"] {
+        let texts = FootTexts::in_language(locale);
+        assert_eq!(texts.key(PageKind::Sessions), None, "{locale}");
+        let word = if locale == "de" { "Sitzungen" } else { "Sessions" };
+        assert_eq!(texts.name(PageKind::Sessions), word);
+    }
+}
