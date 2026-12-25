@@ -200,12 +200,16 @@ impl State {
             let Ok(response) = answer.await else {
                 return;
             };
-            if !matches!(response, Response::Error { .. }) {
+            // The asker has its answer first: the queue of the core must
+            // not hold it up (review finding AS2-9). "Taken" means written
+            // to the terminal of the pane, not arrived on a host.
+            let taken = !matches!(response, Response::Error { .. });
+            let _ = reply.send(response);
+            if taken {
                 if let Some(back) = back.upgrade() {
                     let _ = back.send(Envelope::AnswerDelivered { pane, keys }).await;
                 }
             }
-            let _ = reply.send(response);
         });
         taken
     }
