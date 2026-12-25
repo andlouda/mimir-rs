@@ -13,7 +13,7 @@ use gpui::{
     WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
-use mimir_core::access::{AccessSettings, Begun, Gate, PaneSession, SealedKind, UserChange};
+use mimir_core::access::{AccessSettings, PaneSession, SealedKind, UserChange};
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
 use mimir_core::installed::{self, Layout, WhereToLook};
@@ -29,7 +29,8 @@ use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending::{self, EndSignal};
 use mimir_ui::hook_watch::HookWatch;
-use mimir_ui::hooks_page::{BarChange, HooksSetup};
+use mimir_ui::gate_changes::{change_bars, change_sets};
+use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::install_files;
 use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
 use mimir_ui::link_opener::SystemLinkOpener;
@@ -1085,72 +1086,6 @@ fn serve_agent(named: Option<Instance>) -> ExitCode {
     }
 }
 
-/// Makes, confirms, takes from a file or writes into one a set of approvals,
-/// as the user asked on the page "AI". What the window says about it; `None`
-/// where the page itself shows what came of it. Reads and writes the disk:
-/// not for the window's thread.
-fn change_sets(gate: &Gate, event: &AiPageEvent) -> Option<String> {
-    use mimir_core::sets;
-    let failed = match event {
-        AiPageEvent::SetAdded(name) => gate
-            .add_set(name)
-            .is_none()
-            .then(|| t!("notice.set_failed")),
-        AiPageEvent::SetConfirmed(id, shown) => {
-            (!gate.confirm_set(id, shown)).then(|| t!("notice.set_failed"))
-        }
-        AiPageEvent::SetImportRequested(path) => {
-            let taken = sets::read_file(path).and_then(|bytes| gate.import_set(&bytes));
-            taken.is_none().then(|| t!("notice.set_import_failed"))
-        }
-        AiPageEvent::SetExportRequested(id, path) => {
-            let written = gate
-                .export_set(id)
-                .is_some_and(|bytes| sets::write_file(path, &bytes).is_ok());
-            // Nothing on the page tells of a file that was written.
-            Some(if written {
-                t!("notice.set_exported")
-            } else {
-                t!("notice.set_export_failed")
-            })
-        }
-        _ => None,
-    };
-    failed.map(|said| said.into_owned())
-}
-
-/// Begins a change of the bar lists that only takes: a rule that is put in,
-/// or a hook that is to ask again, holds when this returns. `None` for a change that gives, which is made as
-/// a whole by [`change_bars`]. For the window's thread.
-fn begin_bar_change(gate: &Gate, change: &BarChange) -> Option<Begun> {
-    match change {
-        BarChange::RuleAdded { list, rule } => Some(gate.begin(UserChange::BarRuleAdded {
-            list: list.clone(),
-            rule: rule.clone(),
-        })),
-        BarChange::LocalAsks => Some(gate.begin(UserChange::LocalHookAsks)),
-        _ => None,
-    }
-}
-
-/// Does or finishes a change of the bar lists, as the user asked on the page
-/// "Hooks". `false` if it was not made. Writes the log: not for the window's
-/// thread.
-fn change_bars(gate: &Gate, begun: Option<Begun>, change: &BarChange) -> bool {
-    if let Some(begun) = begun {
-        return gate.finish(begun);
-    }
-    match change {
-        BarChange::ListAdded(name) => gate.add_bar_list(name).is_some(),
-        BarChange::ListNamed { list, name } => gate.name_bar_list(list, name),
-        BarChange::ListRemoved(list) => gate.remove_bar_list(list),
-        BarChange::RuleRemoved { list, rule } => gate.remove_bar_rule(list, rule),
-        BarChange::RuleAdded { list, rule } => gate.add_bar_rule(list, rule),
-        BarChange::LocalOnlyBar(list) => gate.local_hook_only_bar(list.as_deref()),
-        BarChange::LocalAsks => gate.local_hook_asks(),
-    }
-}
-
 /// Opens the window and hands the core's events to its workspace until
 /// either is gone.
 async fn run(cx: &mut AsyncApp, start: Start) {
@@ -1643,12 +1578,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     // logged and kept it.
                     WorkspaceEvent::Bars(change) => {
                         if let Some(access) = &access {
-                            let gate = access.gate.clone();
-                            let begun = begin_bar_change(&gate, change);
-                            let (change, after) = (change.clone(), shows_it());
+                            let after = shows_it();
                             let (tell, told) = oneshot::channel();
-                            gate_work.push(move || {
-                                let _ = tell.send(change_bars(&gate, begun, &change));
+                            change_bars(&gate_work, &access.gate, change.clone(), move |made| {
+                                let _ = tell.send(made);
                                 after();
                             });
                             let workspace = emitter.downgrade();
@@ -1738,11 +1671,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 | AiPageEvent::SetConfirmed(..)
                                 | AiPageEvent::SetImportRequested(_)
                                 | AiPageEvent::SetExportRequested(..) => {
-                                    let (gate, event) = (access.gate.clone(), event.clone());
+                                    let event = event.clone();
                                     let after = shows_it();
                                     let (tell, told) = oneshot::channel();
-                                    gate_work.push(move || {
-                                        let _ = tell.send(change_sets(&gate, &event));
+                                    gate_work.give(&access.gate, move |gate, clicked| {
+                                        let _ = tell.send(change_sets(gate, clicked, &event));
                                         after();
                                     });
                                     let workspace = emitter.downgrade();
@@ -1768,10 +1701,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // says something else by now, nothing is
                                 // sealed, and the page shows it anew.
                                 AiPageEvent::SealConfirmed(entry) => {
-                                    let (gate, entry) = (access.gate.clone(), entry.clone());
+                                    let entry = entry.clone();
                                     let after = shows_it();
-                                    gate_work.push(move || {
-                                        gate.confirm(&entry);
+                                    gate_work.give(&access.gate, move |gate, clicked| {
+                                        gate.confirm(clicked, &entry);
                                         after();
                                     });
                                 }
@@ -1780,10 +1713,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // showed, each sealed and logged by the
                                 // gate if it still says exactly that.
                                 AiPageEvent::NotedSealed(shown) => {
-                                    let (gate, shown) = (access.gate.clone(), shown.clone());
+                                    let shown = shown.clone();
                                     let after = shows_it();
-                                    gate_work.push(move || {
-                                        gate.confirm_noted(&shown);
+                                    gate_work.give(&access.gate, move |gate, clicked| {
+                                        gate.confirm_noted(clicked, &shown);
                                         after();
                                     });
                                 }

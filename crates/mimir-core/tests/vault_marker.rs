@@ -305,7 +305,7 @@ async fn the_users_word_that_the_vault_is_gone_removes_the_markers_and_is_logged
         .iter()
         .find(|entry| entry.kind == mimir_core::access::SealedKind::Rule)
         .expect("the rule is listed");
-    assert!(window.confirm(rule));
+    assert!(window.confirm(window.clicked(), rule));
     assert_eq!(window.rules().len(), 1, "confirmed, it counts as stored");
     // The entries about the vault stand in the log of hooks, beside the
     // one of the control interface.

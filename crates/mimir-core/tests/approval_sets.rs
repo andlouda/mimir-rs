@@ -207,7 +207,7 @@ impl Setup {
 
     /// A set of the user's with these beginnings.
     fn own_set(&self, name: &str, beginnings: &[&str]) -> String {
-        let id = self.gate.add_set(name).expect("a set");
+        let id = self.gate.add_set(self.gate.clicked(), name).expect("a set");
         for beginning in beginnings {
             assert!(self.gate.add_set_rule(&id, &words(beginning)));
         }
@@ -504,7 +504,7 @@ async fn with_the_vault_locked_no_set_allows_anything_and_none_can_be_given() {
     );
     assert!(!setup.unasked(1, "git diff").await);
     assert!(setup.gate.pane_sets().is_empty());
-    assert_eq!(setup.gate.add_set("Another"), None);
+    assert_eq!(setup.gate.add_set(setup.gate.clicked(), "Another"), None);
     assert!(!setup.gate.add_set_rule(&own, &words("git status")));
     assert!(!setup.gate.set_pane_set(2, REVIEW, true));
     // Open again everything is as it was.
@@ -536,7 +536,7 @@ async fn a_set_or_a_choice_changed_outside_the_window_allows_nothing_until_it_is
         .find(|entry| entry.kind == SealedKind::ApprovalSet)
         .expect("listed");
     assert!(shown.what.contains("make"), "{}", shown.what);
-    assert!(setup.gate.confirm(shown));
+    assert!(setup.gate.confirm(setup.gate.clicked(), shown));
     assert!(setup.unasked(1, "make").await);
 
     // A choice planted for another pane.
@@ -741,7 +741,7 @@ async fn an_answer_puts_the_beginning_into_a_set_that_is_on_in_the_pane() {
 #[tokio::test]
 async fn a_set_from_a_file_is_off_until_the_user_confirmed_what_was_shown() {
     let setup = setup();
-    let id = setup.gate.import_set(&review().set.to_file()).unwrap();
+    let id = setup.gate.import_set(setup.gate.clicked(), &review().set.to_file()).unwrap();
     assert!(!setup.gate.set_pane_set(1, &id, true));
     let shown = setup
         .gate
@@ -752,8 +752,8 @@ async fn a_set_from_a_file_is_off_until_the_user_confirmed_what_was_shown() {
     assert!(!shown.counts);
     let mut other = shown.set.set.clone();
     other.rules.pop();
-    assert!(!setup.gate.confirm_set(&id, &other), "not what was shown");
-    assert!(setup.gate.confirm_set(&id, &shown.set.set));
+    assert!(!setup.gate.confirm_set(setup.gate.clicked(), &id, &other), "not what was shown");
+    assert!(setup.gate.confirm_set(setup.gate.clicked(), &id, &shown.set.set));
     assert!(setup.gate.set_pane_set(1, &id, true));
     assert!(setup.unasked(1, "ls").await);
 }
@@ -763,7 +763,7 @@ async fn no_set_is_switched_on_or_made_without_its_entry_in_the_log() {
     let setup = setup();
     *setup.log.broken.lock().unwrap() = true;
     assert!(!setup.gate.set_pane_set(1, REVIEW, true));
-    assert_eq!(setup.gate.add_set("MR review"), None);
+    assert_eq!(setup.gate.add_set(setup.gate.clicked(), "MR review"), None);
     *setup.log.broken.lock().unwrap() = false;
     assert!(setup.gate.pane_sets().is_empty());
     assert!(setup.kept(SET_KIND).is_empty());
@@ -828,7 +828,7 @@ async fn a_client_reads_the_names_of_the_sets_and_no_tool_changes_one() {
         swept
             .gate
             .set_pane_session(names.pane, here("pane-1", MADE));
-        let own = swept.gate.add_set("MR review").expect("a set");
+        let own = swept.gate.add_set(swept.gate.clicked(), "MR review").expect("a set");
         assert!(swept.gate.add_set_rule(&own, &words("git diff")));
         assert!(swept.gate.set_pane_set(names.pane, &own, true));
         own

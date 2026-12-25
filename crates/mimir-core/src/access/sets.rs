@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Gate, PaneSession, SessionPlace, Taken, Unconfirmed, UserChange};
+use super::{Clicked, Gate, PaneSession, SessionPlace, Taken, Unconfirmed, UserChange};
 use crate::audit::is_profile_id;
 use crate::seal::{Reading, Verified};
 use crate::sets::{
@@ -820,19 +820,19 @@ impl Gate {
     /// Makes a new set of the user's without a rule. Its id, or `None` if
     /// the name is none, there are [`MAX_SETS`], the vault has to be opened
     /// first, or it could not be kept or logged.
-    pub fn add_set(&self, name: &str) -> Option<String> {
-        self.new_set(&SetValue::named(name)?, SET_SAVED)
+    pub fn add_set(&self, clicked: Clicked, name: &str) -> Option<String> {
+        self.new_set(clicked, &SetValue::named(name)?, SET_SAVED)
     }
 
     /// Takes a set from the content of a file. It allows nothing and cannot
     /// be switched on until the user has seen its rules and confirmed it
     /// ([`Gate::confirm_set`]). `None` as for [`Gate::add_set`], and for a
     /// file that is none ([`SetValue::from_file`]).
-    pub fn import_set(&self, bytes: &[u8]) -> Option<String> {
-        self.new_set(&SetValue::from_file(bytes)?, SET_IMPORTED)
+    pub fn import_set(&self, clicked: Clicked, bytes: &[u8]) -> Option<String> {
+        self.new_set(clicked, &SetValue::from_file(bytes)?, SET_IMPORTED)
     }
 
-    fn new_set(&self, set: &SetValue, action: &'static str) -> Option<String> {
+    fn new_set(&self, clicked: Clicked, set: &SetValue, action: &'static str) -> Option<String> {
         if self.rights_wait_for_vault() {
             return None;
         }
@@ -841,8 +841,8 @@ impl Gate {
             return None;
         }
         let id = Store::new_id().ok()?;
-        let seen = self.takes_seen();
-        self.write_set(&store, &id, set, action, seen).then_some(id)
+        self.write_set(&store, &id, set, action, clicked)
+            .then_some(id)
     }
 
     /// The set in this entry as the content of a file; also of the one that
@@ -856,8 +856,8 @@ impl Gate {
 
     /// The user confirmed a set that came from a file, as the page showed it
     /// (`shown`). If its entry says something else by now nothing is done.
-    pub fn confirm_set(&self, id: &str, shown: &SetValue) -> bool {
-        self.change_set(id, SET_CONFIRMED, |set| {
+    pub fn confirm_set(&self, clicked: Clicked, id: &str, shown: &SetValue) -> bool {
+        self.change_set(clicked, id, SET_CONFIRMED, |set| {
             let same = set == shown && set.unconfirmed;
             set.unconfirmed = false;
             same
@@ -866,8 +866,9 @@ impl Gate {
 
     /// Puts a rule by its beginning into a set, as the user answered the
     /// question before a command. `true` if it is in there afterwards.
+    /// Called where the answer comes in, with nothing queued in between.
     pub fn add_set_rule(&self, id: &str, words: &[String]) -> bool {
-        self.change_set(id, SET_SAVED, |set| {
+        self.change_set(self.clicked(), id, SET_SAVED, |set| {
             !set.unconfirmed && set.add_beginning(words)
         })
     }
@@ -894,6 +895,7 @@ impl Gate {
     /// not count: the rest of it would get the seal with the change.
     fn change_set(
         &self,
+        clicked: Clicked,
         id: &str,
         action: &'static str,
         change: impl FnOnce(&mut SetValue) -> bool,
@@ -905,8 +907,7 @@ impl Gate {
             return false;
         };
         // What is read below is written back with the change: not if the
-        // user took something away in between ([`Gate::gives`]).
-        let seen = self.takes_seen();
+        // user took something away since the click ([`Gate::gives`]).
         let read = match self.seals().reading().entry(&store, SET_KIND, id) {
             Ok(Some(read)) => read,
             _ => return false,
@@ -914,21 +915,21 @@ impl Gate {
         let Some(mut set) = read.counted_as::<SetValue>().filter(SetValue::is_sound) else {
             return false;
         };
-        change(&mut set) && set.is_sound() && self.write_set(&store, id, &set, action, seen)
+        change(&mut set) && set.is_sound() && self.write_set(&store, id, &set, action, clicked)
     }
 
     /// Logs, writes and seals a set. No right without its entry in the log,
-    /// and none if the user took something away since `seen`.
+    /// and none if the user took something away since `clicked`.
     fn write_set(
         &self,
         store: &Arc<Store>,
         id: &str,
         set: &SetValue,
         action: &'static str,
-        seen: u64,
+        clicked: Clicked,
     ) -> bool {
         let write = || store.put(SET_KIND, id, set).is_ok() && self.sealed_now(SET_KIND, id, set);
-        self.note_set(action, None, id) && self.gives(seen, write) == Some(true)
+        self.note_set(action, None, id) && self.gives(clicked.seen, write) == Some(true)
     }
 
     /// Writes an entry of the user's about a set. `false` if the log does

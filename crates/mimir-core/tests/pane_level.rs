@@ -516,7 +516,7 @@ async fn a_sealed_level_holds_when_its_entry_is_gone_raised_or_broken() {
     // Or says that the removal was theirs.
     std::fs::remove_file(&file).unwrap();
     let listed = setup.gate.unconfirmed();
-    assert!(setup.gate.confirm(&listed[0]));
+    assert!(setup.gate.confirm(setup.gate.clicked(), &listed[0]));
     assert_eq!(setup.gate.pane_level(1), Level::Run);
 }
 

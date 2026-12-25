@@ -112,16 +112,35 @@ pub(super) struct Click {
     pub(super) waited: bool,
 }
 
+/// The moment the user chose something that gives: how many takings had been
+/// begun by then. Every function that gives takes one, made with
+/// [`Gate::clicked`] on the window's thread before the work is handed to
+/// another; a job that made its own when its turn came would count a later
+/// "no" as already seen and write over it (finding M1 of the review of 25
+/// December 2026).
+#[derive(Debug, Clone, Copy)]
+#[must_use = "it belongs to the change the user has just chosen"]
+pub struct Clicked {
+    pub(super) seen: u64,
+}
+
 impl Gate {
+    /// The user has just chosen something that gives. Never waits: for the
+    /// window's own thread, before anything is queued.
+    pub fn clicked(&self) -> Clicked {
+        Clicked {
+            seen: self.takes_seen(),
+        }
+    }
+
     /// The turn at what the store keeps of rights, see the field `kept`.
     pub(super) fn kept_turn(&self) -> MutexGuard<'_, ()> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// How many takings were begun so far: asked before anything is read
-    /// that a write which gives is made from, and handed to [`Gate::gives`]
-    /// with that write.
-    pub(super) fn takes_seen(&self) -> u64 {
+    /// How many takings were begun so far, for [`Gate::clicked`] alone: what
+    /// it says is handed to [`Gate::gives`] with the write.
+    fn takes_seen(&self) -> u64 {
         self.state().takes
     }
 

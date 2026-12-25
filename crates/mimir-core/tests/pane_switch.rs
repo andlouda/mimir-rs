@@ -354,14 +354,14 @@ async fn a_planted_switch_without_its_seal_does_not_hold_and_is_listed_to_confir
         .store
         .put(SWITCH_KIND, &id, &value("pane-1", MADE + 5))
         .unwrap();
-    assert!(!setup.gate.confirm(&listed[0]));
+    assert!(!setup.gate.confirm(setup.gate.clicked(), &listed[0]));
     // Confirmed as shown, it holds.
     setup
         .store
         .put(SWITCH_KIND, &id, &value("pane-1", MADE))
         .unwrap();
     let listed = setup.gate.unconfirmed();
-    assert!(setup.gate.confirm(&listed[0]));
+    assert!(setup.gate.confirm(setup.gate.clicked(), &listed[0]));
     assert!(setup.runs_unasked(1).await);
     assert!(setup.gate.unconfirmed().is_empty());
 

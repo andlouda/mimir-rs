@@ -15,7 +15,7 @@
 
 use super::at_click::Click;
 use super::named_list::NamedList;
-use super::{Gate, SealedKind, Unconfirmed, UserChange};
+use super::{Clicked, Gate, SealedKind, Unconfirmed, UserChange};
 use crate::audit::AuditEntry;
 use crate::bar_sets::{named_in_log, read_bar, read_local, LocalMode, LOCAL_MODE_KIND};
 use crate::seal::Reading;
@@ -82,14 +82,13 @@ impl Gate {
     /// list, or with `None` the one of Mimir. `false`, and nothing written,
     /// while the vault has to be opened first, for a list that does not
     /// carry its seal, and if the log does not take it.
-    pub fn local_hook_only_bar(&self, list: Option<&str>) -> bool {
+    pub fn local_hook_only_bar(&self, clicked: Clicked, list: Option<&str>) -> bool {
         if self.rights_wait_for_vault() {
             return false;
         }
         let Some(store) = self.store() else {
             return false;
         };
-        let seen = self.takes_seen();
         let Some(in_force) = self.list_in_force(&store, list) else {
             return false;
         };
@@ -113,7 +112,7 @@ impl Gate {
             store.put(LOCAL_MODE_KIND, &id, &mode).is_ok()
                 && self.sealed_now(LOCAL_MODE_KIND, &id, &mode)
         };
-        self.gives(seen, write) == Some(true)
+        self.gives(clicked.seen, write) == Some(true)
     }
 
     /// Writes that the hook of this machine decides nothing but this list

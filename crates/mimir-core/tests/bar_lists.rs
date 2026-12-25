@@ -52,9 +52,9 @@ fn a_new_list_is_a_copy_of_the_one_of_mimir_and_the_users_word() {
     assert_eq!((lists[0].name.as_str(), &lists[0].rules), ("Mine", &all));
     assert_eq!(lists[0].standing, BarStanding::Stands);
     assert!(gate.unconfirmed().is_empty());
-    assert!(gate.name_bar_list(&id, "Others"));
+    assert!(gate.name_bar_list(gate.clicked(), &id, "Others"));
     assert_eq!(gate.bar_lists()[0].name, "Others");
-    assert!(!gate.name_bar_list(&id, ""));
+    assert!(!gate.name_bar_list(gate.clicked(), &id, ""));
     for _ in 1..MAX_BAR_LISTS {
         assert!(gate.add_bar_list("More").is_some());
     }
@@ -92,21 +92,21 @@ fn taking_a_rule_or_a_list_out_waits_for_the_vault() {
     let gate = setup.start();
     let id = gate.add_bar_list("Mine").expect("a list");
     setup.lock_if_locked();
-    assert!(!gate.remove_bar_rule(&id, &rule("rm")));
-    assert!(!gate.name_bar_list(&id, "Other"));
-    assert!(!gate.remove_bar_list(&id));
+    assert!(!gate.remove_bar_rule(gate.clicked(), &id, &rule("rm")));
+    assert!(!gate.name_bar_list(gate.clicked(), &id, "Other"));
+    assert!(!gate.remove_bar_list(gate.clicked(), &id));
     assert!(bars(&setup, &id, "rm"));
     setup.open_again();
-    assert!(gate.remove_bar_rule(&id, &rule("rm")));
+    assert!(gate.remove_bar_rule(gate.clicked(), &id, &rule("rm")));
     assert!(!bars(&setup, &id, "rm") && bars(&setup, &id, "dd"));
-    assert!(!gate.remove_bar_rule(&id, &rule("rm")), "gone already");
+    assert!(!gate.remove_bar_rule(gate.clicked(), &id, &rule("rm")), "gone already");
     assert_eq!(standing(&gate, &id), BarStanding::Stands);
     let left = gate.bar_lists().remove(0).rules;
     for (at, known) in left.iter().enumerate() {
-        assert_eq!(gate.remove_bar_rule(&id, known), at + 1 < left.len());
+        assert_eq!(gate.remove_bar_rule(gate.clicked(), &id, known), at + 1 < left.len());
     }
     // A list that is gone: the one of Mimir holds, and nothing is left.
-    assert!(gate.remove_bar_list(&id));
+    assert!(gate.remove_bar_list(gate.clicked(), &id));
     assert!(gate.bar_lists().is_empty() && gate.unconfirmed().is_empty());
     assert!(bars(&setup, &id, "rm"));
 }
@@ -126,8 +126,8 @@ fn what_a_seal_keeps_of_a_list_outlasts_every_change_over_a_shortened_one() {
         setup.open_again();
         assert!(bars(&setup, &id, "rm") && bars(&setup, &id, "make clean"));
         assert_eq!(standing(&gate, &id), BarStanding::Waits, "{vault:?}");
-        assert!(!gate.remove_bar_rule(&id, &rule("rm")));
-        assert!(!gate.remove_bar_rule(&id, &rule("make clean")));
+        assert!(!gate.remove_bar_rule(gate.clicked(), &id, &rule("rm")));
+        assert!(!gate.remove_bar_rule(gate.clicked(), &id, &rule("make clean")));
         assert!(bars(&setup, &id, "make clean"), "{vault:?}");
         // Kept: what the seal keeps goes back.
         waiting(&gate, SealedKind::BarListRemoved);
@@ -139,7 +139,7 @@ fn what_a_seal_keeps_of_a_list_outlasts_every_change_over_a_shortened_one() {
         assert!(bars(&setup, &id, "rm"));
         let gone = waiting(&gate, SealedKind::BarListRemoved);
         assert!(gone.what.contains("Mine: rm"), "{}", gone.what);
-        assert!(gate.confirm(&gone));
+        assert!(gate.confirm(gate.clicked(), &gone));
         assert!(gate.bar_lists().is_empty() && gate.unconfirmed().is_empty());
     }
 }
@@ -159,12 +159,12 @@ fn a_list_nobody_sealed_holds_and_waits_with_everything_it_says() {
     assert_eq!(standing(&gate, PLANTED), BarStanding::Waits);
     // Nothing is made from what nobody sealed: no rule goes out of it, and
     // no new name seals the rest.
-    assert!(!gate.remove_bar_rule(PLANTED, &rule("dd")));
-    assert!(!gate.name_bar_list(PLANTED, "Mine"));
+    assert!(!gate.remove_bar_rule(gate.clicked(), PLANTED, &rule("dd")));
+    assert!(!gate.name_bar_list(gate.clicked(), PLANTED, "Mine"));
     assert!(bars(&setup, PLANTED, "dd"));
     let shown = waiting(&gate, SealedKind::BarList);
     assert_eq!(shown.what, "Theirs: make clean, dd, rm");
-    assert!(gate.confirm(&shown));
+    assert!(gate.confirm(gate.clicked(), &shown));
     assert_eq!(standing(&gate, PLANTED), BarStanding::Stands);
 }
 
@@ -186,8 +186,8 @@ fn what_gives_needs_its_entry_in_the_log_and_what_takes_does_not() {
     let gate = Gate::with_clock(Arc::new(Window), Arc::new(Refusing), || 1_000_000);
     gate.use_seals(setup.seals.clone());
     gate.use_store(setup.store.clone(), setup.directory.path().to_owned());
-    assert!(!gate.remove_bar_rule(&id, &rule("rm")));
-    assert!(!gate.remove_bar_list(&id));
+    assert!(!gate.remove_bar_rule(gate.clicked(), &id, &rule("rm")));
+    assert!(!gate.remove_bar_list(gate.clicked(), &id));
     assert_eq!(gate.add_bar_list("Another"), None);
     assert!(gate.add_bar_rule(&id, &rule("make clean")));
     assert!(bars(&setup, &id, "rm") && bars(&setup, &id, "make clean"));
@@ -204,7 +204,7 @@ fn the_log_says_which_list_was_changed() {
     gate.use_seals(setup.seals.clone());
     gate.use_store(setup.store.clone(), setup.directory.path().to_owned());
     let id = gate.add_bar_list("Mine").expect("a list");
-    assert!(gate.remove_bar_list(&id));
+    assert!(gate.remove_bar_list(gate.clicked(), &id));
     let said: Vec<(String, Option<String>)> = log
         .recent(10)
         .unwrap()
@@ -235,8 +235,8 @@ fn an_entry_put_back_under_the_id_of_a_deleted_list_takes_nothing_away() {
         let setup = Setup::new(Vault::Locked);
         let gate = setup.start();
         let id = gate.add_bar_list("Mine").expect("a list");
-        assert!(gate.local_hook_only_bar(Some(&id)));
-        assert!(gate.remove_bar_list(&id));
+        assert!(gate.local_hook_only_bar(gate.clicked(), Some(&id)));
+        assert!(gate.remove_bar_list(gate.clicked(), &id));
         let planted = json!({"name": "Mine", "rules": [["make", "clean"]]});
         setup.plant(BAR_KIND, &id, &planted);
         let mode = gate.local_hook_mode();
@@ -290,7 +290,7 @@ fn a_list_is_deleted_only_as_the_user_sealed_it_and_all_or_nothing() {
     let whole = setup.on_disk(BAR_KIND, &id).unwrap();
     let short = json!({"name": "Mine", "rules": [["shred"]]});
     setup.plant(BAR_KIND, &id, &short);
-    assert!(!gate.remove_bar_list(&id));
+    assert!(!gate.remove_bar_list(gate.clicked(), &id));
     assert!(bars(&setup, &id, "zz-own"));
 
     setup.plant(BAR_KIND, &id, &whole);
@@ -300,11 +300,11 @@ fn a_list_is_deleted_only_as_the_user_sealed_it_and_all_or_nothing() {
     let mode = |mode| std::fs::Permissions::from_mode(mode);
     let before = std::fs::metadata(&kind).unwrap().permissions();
     std::fs::set_permissions(&kind, mode(0o500)).unwrap();
-    let removed = gate.remove_bar_list(&id);
+    let removed = gate.remove_bar_list(gate.clicked(), &id);
     std::fs::set_permissions(&kind, before).unwrap();
     assert!(!removed);
     assert_eq!(standing(&gate, &id), BarStanding::Stands, "its seal");
     assert!(bars(&setup, &id, "zz-own"));
-    assert!(gate.remove_bar_list(&id));
+    assert!(gate.remove_bar_list(gate.clicked(), &id));
     assert!(gate.bar_lists().is_empty());
 }

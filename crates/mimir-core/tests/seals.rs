@@ -173,7 +173,7 @@ fn confirm_listed(gate: &Gate, kind: SealedKind, id: &str) -> bool {
     let shown = listed
         .iter()
         .find(|entry| entry.kind == kind && entry.id == id);
-    shown.is_some_and(|entry| gate.confirm(entry))
+    shown.is_some_and(|entry| gate.confirm(gate.clicked(), entry))
 }
 
 fn client() -> ClientInfo {
@@ -1250,7 +1250,7 @@ async fn no_control_tool_seals_or_confirms() {
     let swept = swept_gate::swept();
     let listed = waiting(&swept);
     let before = swept.protected();
-    assert!(swept.gate.confirm(&listed[0]));
+    assert!(swept.gate.confirm(swept.gate.clicked(), &listed[0]));
     assert!(!swept_gate::changed(&before, &swept.protected()).is_empty());
 
     for wire in [
@@ -1298,7 +1298,7 @@ async fn confirming_seals_what_the_page_showed_and_not_what_the_file_says_now() 
     };
     setup.store.put(PROFILE_KIND, PROFILE, &moved).unwrap();
 
-    assert!(!setup.gate.confirm(&shown), "not what the user saw");
+    assert!(!setup.gate.confirm(setup.gate.clicked(), &shown), "not what the user saw");
     let tool = Tool::ListHostSessions {
         profile: PROFILE.to_owned(),
     };

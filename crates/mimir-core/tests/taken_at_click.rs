@@ -148,7 +148,7 @@ fn with_the_vault_locked_everything_is_taken_away_at_once_and_stays_so_when_it_o
 fn with_the_vault_locked_nothing_is_given() {
     let setup = Setup::new(Vault::Locked);
     let gate = setup.start();
-    let set = gate.add_set("Review").expect("a set");
+    let set = gate.add_set(gate.clicked(), "Review").expect("a set");
     setup.place.lock();
 
     assert!(!gate.set_developer(DEVELOPER_ON));
@@ -315,7 +315,7 @@ fn a_level_that_is_raised_and_then_lowered_never_ends_above_the_users_last_word(
 fn what_was_begun_to_be_given_before_a_taking_is_not_given() {
     let setup = Setup::new(Vault::Open);
     let gate = setup.start();
-    let set = gate.add_set("Review").expect("a set");
+    let set = gate.add_set(gate.clicked(), "Review").expect("a set");
     assert!(gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
     let rule = gate.rules()[0].id.clone();
 
@@ -387,7 +387,7 @@ fn a_planted_entry_that_a_click_lowers_gives_nothing_and_gets_no_seal_that_gives
         // One real set, so that a choice can name something that counts,
         // and so that the planted set is one Mimir could have written: a
         // copy of it under another id.
-        let real = gate.add_set("Real").expect("a set");
+        let real = gate.add_set(gate.clicked(), "Real").expect("a set");
         assert!(gate.add_set_rule(&real, &words("git diff")));
         assert!(gate.add_set_rule(&real, &words("git status")));
         let before = match vault {

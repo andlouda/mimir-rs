@@ -386,6 +386,7 @@ mod sets;
 mod taken_over;
 
 use at_click::Click;
+pub use at_click::Clicked;
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use local_mode::{LocalHookMode, LOCAL_ASKS, LOCAL_ONLY_BAR};
 pub use lowered::SEALS_SETTLED;
@@ -3894,14 +3895,13 @@ impl Gate {
     /// done, if the vault is not open, the entry is not listed as shown, the
     /// bar list it names does not stand ([`NamedList`]) or the audit log does
     /// not take the entry for it.
-    pub fn confirm(&self, shown: &Unconfirmed) -> bool {
+    ///
+    /// Not sealed either if the user took something away since `clicked`
+    /// (finding E6 of the third review of 24 December 2026).
+    pub fn confirm(&self, clicked: Clicked, shown: &Unconfirmed) -> bool {
         let Some(store) = self.store() else {
             return false;
         };
-        // Asked before anything is read: what the user takes away while the
-        // log keeps this waiting is not sealed as it was before (finding E6
-        // of the third review of 24 December 2026).
-        let seen = self.takes_seen();
         let Some(now) = self
             .unconfirmed()
             .into_iter()
@@ -3983,7 +3983,7 @@ impl Gate {
                 }
             }
         };
-        let done = self.gives(seen, seal) == Some(true);
+        let done = self.gives(clicked.seen, seal) == Some(true);
         if done && now.kind == SealedKind::Developer {
             // What the user confirmed is what holds now.
             if let Ok(mode) = serde_json::from_value::<DeveloperMode>(now.content.clone()) {

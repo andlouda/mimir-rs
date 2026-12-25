@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use mimir_core::access::{
-    Carried, Confirmation, Executor, Gate, Offer, Refusal, Reply, Shown, UserChange, Verdict,
+    Carried, Clicked, Confirmation, Executor, Gate, Offer, Refusal, Reply, Shown, UserChange,
+    Verdict,
 };
 use mimir_core::access_server::{AccessServer, Connected};
 use mimir_core::audit::AuditLog;
@@ -451,6 +452,16 @@ impl GateWork {
             gate.finish(begun);
             after();
         });
+    }
+
+    /// Hands the thread a change that gives, with the moment of the click:
+    /// call it on the window's thread when the user has chosen, and use the
+    /// [`Clicked`] it hands over. What the user takes away before its turn
+    /// comes is then not written over (`Gate::clicked`).
+    pub fn give(&self, gate: &Arc<Gate>, change: impl FnOnce(&Gate, Clicked) + Send + 'static) {
+        let clicked = gate.clicked();
+        let gate = Arc::clone(gate);
+        self.push(move || change(&gate, clicked));
     }
 
     /// Has the gate bring the seals in line with what the user took away
