@@ -608,6 +608,27 @@ async fn ending_a_name_retires_its_marks_only_on_status_0_and_never_those_of_a_r
     }
 }
 
+/// Finding IK3-9 of the third review: the core answered whoever asked
+/// whether a process runs in an isolated pane; only the test socket turned
+/// the question away. Fails if the arm of `Request::FromIsolatedPane` does
+/// not look at who asks.
+#[tokio::test]
+async fn whether_a_process_runs_in_an_isolated_pane_is_told_to_no_client() {
+    let host = Scripted::new(Tmux::Refuses);
+    let (core, _events) = Core::start_on(CoreOptions::default(), host as Arc<dyn Host>);
+    let asked = Request::FromIsolatedPane { pid: 1 };
+    match core.send_for_client(asked.clone()).await {
+        Response::Error { code, .. } => assert_eq!(code, ErrorCode::Invalid),
+        other => panic!("told to a client: {other:?}"),
+    }
+    // Mimir's own look at who connects is answered: nothing is isolated.
+    let nothing = Response::FromIsolatedPane {
+        isolated: false,
+        placed: false,
+    };
+    assert_eq!(core.request(asked).await, nothing);
+}
+
 /// Fails if the core lifts the isolation of a pane that came back from
 /// before in a run whose data directory cannot be used: in the arm of
 /// `Request::SealRecord`, take out the question `may_lift`. A pane that is

@@ -3715,6 +3715,16 @@ impl State {
                 return;
             }
             Request::FromIsolatedPane { pid } => {
+                // Mimir's own look at who connects asks this, and nobody
+                // else: refused by who asks, whatever let the request
+                // through (finding IK3-9 of the third review).
+                if stamp.is_client() {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "whether a process runs in an isolated pane is asked by Mimir alone",
+                    ));
+                    return;
+                }
                 self.from_isolated_pane(pid, reply);
                 return;
             }
