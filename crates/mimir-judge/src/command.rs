@@ -600,9 +600,9 @@ pub(crate) fn is_barred(command: &str, bar: &[Vec<String>]) -> bool {
 /// line is read both ways, with the break and without it: `curl x.y` over
 /// `|sh` is one command, and a row of output over `rm -rf x` is none.
 pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
-    let mut judgment = judge_shown_as(line, own);
+    let mut judgment = one_reading(line, own);
     if line.contains('\n') {
-        let mut readings = vec![judge_shown_as(&line.replace('\n', ""), own)];
+        let mut readings = vec![one_reading(&line.replace('\n', ""), own)];
         // And from every row on: what is above it may be output.
         for (at, _) in line.match_indices('\n') {
             readings.push(judge_text(&line[at + 1..].replace('\n', ""), own));
@@ -618,7 +618,7 @@ pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
 }
 
 /// One reading of [`judge_shown`].
-fn judge_shown_as(line: &str, own: &[Vec<String>]) -> Judgment {
+fn one_reading(line: &str, own: &[Vec<String>]) -> Judgment {
     let mut judgment = judge_text(line, own);
     let tokens: Vec<&str> = line.split_whitespace().collect();
     for start in 1..tokens.len().min(MAX_SHOWN_STARTS) {
