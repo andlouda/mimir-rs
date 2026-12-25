@@ -34,12 +34,18 @@ const MADE: u64 = 1_700_000_000;
 struct Log {
     entries: Mutex<Vec<AuditEntry>>,
     broken: Mutex<bool>,
+    /// Happens once, while the next entry is written.
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl AuditSink for Log {
     fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
         if *self.broken.lock().unwrap() {
             return Err(AuditError);
+        }
+        let step = self.meanwhile.lock().unwrap().take();
+        if let Some(step) = step {
+            step();
         }
         self.entries.lock().unwrap().push(entry.clone());
         Ok(())
@@ -705,6 +711,145 @@ async fn what_happens_to_the_named_session_never_ends_the_choice_of_the_sealed_o
         }
         assert!(!setup.unasked(2, "ls").await, "isolate: {isolate}");
     }
+}
+
+/// Finding H1.1 of the review of the fixes of 25 December 2026: the entry of
+/// an empty choice says another time now, and then the host says when the
+/// session was really made. The changed entry is one for an earlier session of
+/// the name and goes; the seal is not its own and stays.
+///
+/// Fails if `seal::same_session` leaves the time of a choice of sets out.
+#[tokio::test]
+async fn a_changed_time_does_not_end_the_choice_once_the_session_is_known() {
+    let mut setup = setup();
+    let profile = agent_host(&[REVIEW]);
+    setup.store.put(PROFILE_KIND, PROFILE, &profile).unwrap();
+    let content = serde_json::to_value(&profile).unwrap();
+    assert!(setup.seals.seal_written(PROFILE_KIND, PROFILE, &content));
+    let show = |setup: &Setup| {
+        setup.gate.set_pane_profile(2, PROFILE.to_owned());
+        setup.gate.set_pane_session(2, on_host("work", MADE));
+    };
+    show(&setup);
+    assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+    setup.restart();
+    let (id, mut choice) = setup.kept(PANE_SETS_KIND).remove(0);
+    choice["created"] = json!(MADE + 1);
+    setup.store.put(PANE_SETS_KIND, &id, &choice).unwrap();
+    show(&setup);
+    assert!(!setup.unasked(2, "ls").await);
+    // Nor after one more start, with the entry gone.
+    setup.restart();
+    show(&setup);
+    assert!(!setup.unasked(2, "ls").await);
+    // The user can always choose anew.
+    assert!(setup.gate.set_pane_set(2, REVIEW, true));
+    assert!(setup.unasked(2, "ls").await);
+}
+
+/// Finding H1.2: the user confirms a changed choice, and its file goes away
+/// while the log is written. The choice its seal was made for is kept.
+///
+/// Fails if `Gate::keep_choice_of_other_session` reads the file again instead
+/// of comparing with what gets the seal.
+#[tokio::test]
+async fn a_file_that_goes_while_the_log_is_written_does_not_end_the_sealed_choice() {
+    let mut setup = setup();
+    let own = setup.own_set("deploy", &["git diff"]);
+    let profile = agent_host(&[REVIEW, &own]);
+    setup.store.put(PROFILE_KIND, PROFILE, &profile).unwrap();
+    let content = serde_json::to_value(&profile).unwrap();
+    assert!(setup.seals.seal_written(PROFILE_KIND, PROFILE, &content));
+    setup.gate.set_pane_profile(2, PROFILE.to_owned());
+    setup.gate.set_pane_session(2, on_host("work", MADE));
+    assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+    setup.restart();
+    let (id, mut choice) = setup.kept(PANE_SETS_KIND).remove(0);
+    choice["session"] = json!("other");
+    setup.store.put(PANE_SETS_KIND, &id, &choice).unwrap();
+    let listed = setup.gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == SealedKind::PaneSets)
+        .expect("listed");
+    let (store, gone) = (setup.store.clone(), id.clone());
+    *setup.log.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        store.delete(PANE_SETS_KIND, &gone).unwrap();
+    }));
+    let _ = setup.gate.confirm(setup.gate.clicked(), shown);
+    assert!(setup.log.meanwhile.lock().unwrap().is_none(), "it went");
+    setup.gate.set_pane_profile(2, PROFILE.to_owned());
+    setup.gate.set_pane_session(2, on_host("work", MADE));
+    assert!(
+        !setup.unasked(2, "ls").await,
+        "the user switched it off here"
+    );
+    assert!(setup.unasked(2, "git diff").await, "and left this on");
+}
+
+/// Finding M3.1 of the same review: a changed choice is taken away. The page
+/// says that the sealed one comes back, and in the session the entry names
+/// nothing is on, not the sets of its profile either.
+///
+/// Fails if `Gate::discard_pane_sets` leaves the named session without a
+/// choice, writes over an entry the page did not show, or if
+/// `Unconfirmed::is_of_other_session` does not tell it.
+#[tokio::test]
+async fn taking_a_changed_choice_away_switches_nothing_on_in_the_named_session() {
+    let mut setup = setup();
+    let own = setup.own_set("deploy", &["git diff"]);
+    let profile = agent_host(&[REVIEW, &own]);
+    setup.store.put(PROFILE_KIND, PROFILE, &profile).unwrap();
+    let content = serde_json::to_value(&profile).unwrap();
+    assert!(setup.seals.seal_written(PROFILE_KIND, PROFILE, &content));
+    setup.gate.set_pane_profile(2, PROFILE.to_owned());
+    setup.gate.set_pane_session(2, on_host("work", MADE));
+    assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+    setup.restart();
+    let (id, mut choice) = setup.kept(PANE_SETS_KIND).remove(0);
+    choice["session"] = json!("other");
+    setup.store.put(PANE_SETS_KIND, &id, &choice).unwrap();
+    setup.gate.set_pane_profile(3, PROFILE.to_owned());
+    setup.gate.set_pane_session(3, on_host("other", MADE));
+    let shown = |setup: &Setup| {
+        let listed = setup.gate.unconfirmed();
+        let mut found = listed.into_iter();
+        found
+            .find(|entry| entry.kind == SealedKind::PaneSets)
+            .expect("listed")
+    };
+    let first = shown(&setup);
+    assert!(first.is_of_other_session());
+    // The file changes once more after the page showed it.
+    choice["sets"] = json!([REVIEW]);
+    setup.store.put(PANE_SETS_KIND, &id, &choice).unwrap();
+    assert!(!setup.gate.discard(setup.gate.clicked(), &first));
+    let now = shown(&setup);
+    assert!(setup.gate.discard(setup.gate.clicked_away(&now), &now));
+    assert!(!setup.unasked(3, "ls").await && !setup.unasked(3, "git diff").await);
+    setup.gate.set_pane_profile(2, PROFILE.to_owned());
+    setup.gate.set_pane_session(2, on_host("work", MADE));
+    assert!(setup.unasked(2, "git diff").await && !setup.unasked(2, "ls").await);
+}
+
+/// Finding H1.3: a set is switched on and the disk does not take the new
+/// choice. The one that stood stands on.
+///
+/// Fails if `Gate::write_pane_sets` ends the choices before although nothing
+/// came in their place. Fails as root, whom no permission of a file stops.
+#[tokio::test]
+async fn a_choice_that_cannot_be_written_leaves_the_one_before() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = setup();
+    let own = setup.own_set("deploy", &["git diff"]);
+    assert!(setup.gate.set_pane_set(1, &own, true));
+    let kind = setup.directory.path().join(PANE_SETS_KIND);
+    let before = std::fs::metadata(&kind).unwrap().permissions();
+    std::fs::set_permissions(&kind, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let on = setup.gate.set_pane_set(1, REVIEW, true);
+    std::fs::set_permissions(&kind, before).unwrap();
+    assert!(!on);
+    assert!(setup.unasked(1, "git diff").await && !setup.unasked(1, "ls").await);
 }
 
 /// The seal of a profile without the fields that came later is the one it

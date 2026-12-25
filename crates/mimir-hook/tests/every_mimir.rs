@@ -716,3 +716,26 @@ fn a_mimir_in_the_fallback_directory_is_asked_and_nobody_else_there() {
     assert_eq!(ask(other.path()), None);
     assert!(saw.try_recv().is_err(), "not asked through a link");
 }
+
+/// Finding M5.1 of the review of the fixes of 25 December 2026: a healthy Mimir
+/// in the directory of the system bars the call, and the directory in `/tmp`
+/// is one others may enter. The healthy one is asked, and its no holds; where
+/// it says nothing the call is a question.
+///
+/// Fails if a place that cannot be looked at ends the look at the others.
+#[test]
+fn a_place_that_cannot_be_looked_at_keeps_no_other_mimir_from_denying() {
+    let user = std::fs::metadata("/proc/self").map(|found| found.uid());
+    let base = tempfile::tempdir().unwrap();
+    let opened_up = base.path().join(format!("mimir-rs-{}", user.unwrap()));
+    std::fs::create_dir(&opened_up).unwrap();
+    std::fs::set_permissions(&opened_up, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let more = ["--fallback", base.path().to_str().unwrap()];
+    for (answer, expected) in [(&b"deny own\n"[..], "deny"), (&b"none\n"[..], "ask")] {
+        let runtime = tempfile::tempdir().unwrap();
+        let (_, saw) = listens(runtime.path(), "mimir-rs", answer, Duration::ZERO);
+        let (output, _) = check_with(runtime.path(), None, &more, &event("make deploy"));
+        assert_eq!(told(&output).expect("a decision").0, expected);
+        assert!(saw.try_recv().is_ok(), "the healthy one was asked");
+    }
+}

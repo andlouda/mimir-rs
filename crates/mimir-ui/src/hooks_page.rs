@@ -903,6 +903,14 @@ impl HooksPage {
         }
     }
 
+    /// Whether Mimir's checking hook is in a file while no entry can hold the
+    /// bar list that applies: it cannot be set up anew then, and is offered to
+    /// be taken out (`docs/SPEC.md`: "Herausnehmen geht immer"; finding H2.1 of
+    /// the review of the fixes of 25 December 2026).
+    fn checking_only_goes(&self, which: Which) -> bool {
+        self.check_command().is_none() && self.checking_with_any_bar(which)
+    }
+
     /// Whether calls are checked by the hook of this file: it is set up, and
     /// its program is the one that was installed, or one nobody can
     /// compare.
@@ -1298,8 +1306,8 @@ impl HooksPage {
             Stop::SetUp(which) => self.set_up_recommended(which, cx),
             Stop::RemoveRecommended(which) => self.remove_recommended(which, cx),
             Stop::Checking(which) => {
-                let on = !self.checking_on(which);
-                self.set_checking(which, on, cx);
+                let there = self.checking_on(which) || self.checking_only_goes(which);
+                self.set_checking(which, !there, cx);
             }
             Stop::Edit(which, row) => self.start_edit(which, row, cx),
             Stop::Delete(which, row) => self.remove_row(which, row, cx),
@@ -1641,7 +1649,17 @@ impl HooksPage {
                 .mt(m(PAD))
                 .debug_selector(move || format!("hooks-{tag}-checking-state")),
         );
-        if self.checking_differs(which) {
+        let only_goes = self.checking_only_goes(which);
+        if only_goes {
+            stops.push(
+                blocks,
+                false,
+                marked(FAILED_MARK, t!("hooks.checking_only_goes").into_owned())
+                    .max_w(m(PROSE_WIDTH))
+                    .text_color(rgb(TEXT))
+                    .debug_selector(move || format!("hooks-{tag}-checking-only-goes")),
+            );
+        } else if self.checking_differs(which) {
             stops.push(
                 blocks,
                 false,
@@ -1655,7 +1673,7 @@ impl HooksPage {
             stops,
             Stop::Checking(which),
             format!("hooks-{tag}-checking"),
-            if checking {
+            if checking || only_goes {
                 t!("hooks.checking_remove").into_owned()
             } else {
                 t!("hooks.checking_set_up").into_owned()

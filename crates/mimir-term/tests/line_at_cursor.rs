@@ -152,3 +152,40 @@ fn all_the_lines_together_have_one_bound() {
     let terminal = screen(10, "$ echo\r\n> ab");
     assert_eq!(terminal.line_at_cursor(), "$ echo\n> ab");
 }
+
+/// Finding M7.1 of the review of the fixes of 25 December 2026: a row of a
+/// command that begins and ends with a character of a box, over the end of the
+/// command that only begins with one.
+///
+/// Fails if the row below need not end with one to make a frame.
+#[test]
+fn a_row_that_only_begins_like_a_box_closes_none() {
+    let terminal = screen(10, "$ echo abc\x1b[2;1H│cccccccc│\x1b[3;1H│z");
+    assert_eq!(terminal.line_at_cursor(), "$ echo abc\n│cccccccc│\n│z");
+}
+
+/// Findings M8.1 and M8.2: rows of one letter and blanks the terminal broke
+/// itself, and one row whose cell holds any number of combining characters.
+/// Both are beyond the bound, and both say so.
+///
+/// Fails if the bytes are counted from rows without their blanks, or if the row
+/// of the cursor never counts as too long.
+#[test]
+fn blanks_and_combining_characters_count_as_bytes() {
+    let mut terminal = Terminal::new(1_000, 8, 100);
+    let row = format!("a{}", " ".repeat(999));
+    let _ = terminal.feed(row.repeat(20).as_bytes());
+    let _ = terminal.feed(b"x");
+    let line = terminal.line_at_cursor();
+    assert!(line.len() <= (16 << 10) + 1, "{}", line.len());
+    assert!(line.starts_with(CUT_SHORT) && line.ends_with('x'));
+
+    let mut terminal = Terminal::new(20, 8, 100);
+    let _ = terminal.feed(b"$ first\r\n> a");
+    let _ = terminal.feed("\u{301}".repeat(9_000).as_bytes());
+    let _ = terminal.feed(b" id_rsa");
+    let line = terminal.line_at_cursor();
+    assert!(line.starts_with(CUT_SHORT), "it says that not all is there");
+    assert!(line.ends_with(" id_rsa"), "and what is there stays");
+    assert!(!line.contains("first"));
+}

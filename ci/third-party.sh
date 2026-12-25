@@ -415,22 +415,30 @@ fi
 if [ "$mode" = texts ]; then
   # Each text once, with the packages it came with.
   : >"$work/texts"
+  # Every list is written down before it is read: a program that fails inside
+  # `< <(...)` leaves a shorter list and tells nobody (finding L1 of the review
+  # of the fixes of 25 December 2026). Here it ends the script (`set -e`).
+  awk -F '\t' '{ printf "%s\t%s\t%s\n", $1, $2, $6 }' "$work/rows" >"$work/packages"
   while IFS=$'\t' read -r name version place; do
+    find "$place" -maxdepth 1 -type f \
+      \( -iname 'licen[sc]e*' -o -iname 'copying*' -o -iname 'notice*' \
+      -o -iname 'unlicense*' -o -iname 'copyright*' -o -iname 'authors*' \) >"$work/found"
+    sort -o "$work/found" "$work/found"
     while IFS= read -r file; do
       line="$(sha256sum <"$file")"
       printf '%s\t%s\t%s %s\n' "${line%% *}" "$file" "$name" "$version" >>"$work/texts"
-    done < <(find "$place" -maxdepth 1 -type f \
-      \( -iname 'licen[sc]e*' -o -iname 'copying*' -o -iname 'notice*' \
-      -o -iname 'unlicense*' -o -iname 'copyright*' -o -iname 'authors*' \) | sort)
+    done <"$work/found"
     # The C code inside the hardware key's HID library has its own.
     if [ "$name" = hidapi ] && [ -d "$place/etc/hidapi" ]; then
+      find "$place/etc/hidapi" -maxdepth 1 -type f -iname 'licen[sc]e*' >"$work/found"
+      sort -o "$work/found" "$work/found"
       while IFS= read -r file; do
         line="$(sha256sum <"$file")"
         printf '%s\t%s\t%s %s (C code of HIDAPI)\n' "${line%% *}" "$file" "$name" "$version" \
           >>"$work/texts"
-      done < <(find "$place/etc/hidapi" -maxdepth 1 -type f -iname 'licen[sc]e*' | sort)
+      done <"$work/found"
     fi
-  done < <(awk -F '\t' '{ printf "%s\t%s\t%s\n", $1, $2, $6 }' "$work/rows")
+  done <"$work/packages"
   echo "Licence and notice files of the packages Mimir is built from."
   echo "Each text stands once, below the packages that carry it. The list of"
   echo "all packages with the licence that is taken is THIRD-PARTY.md."

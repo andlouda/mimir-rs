@@ -790,7 +790,7 @@ impl Opened {
         [crate::sets::PANE_SETS_KIND, LEVEL_KIND].contains(&kind)
             && self
                 .kept_of(kind, id)
-                .is_some_and(|kept| !same_session(&kept, said))
+                .is_some_and(|kept| !same_session(kind, &kept, said))
     }
 
     /// Whether a record of this kind keeps no content, or one its seal
@@ -807,11 +807,17 @@ impl Opened {
     }
 }
 
-/// Whether two entries about a session name the same one, by the profile of
-/// its host (left out or `null`: this machine) and its name.
-pub(crate) fn same_session(one: &Value, other: &Value) -> bool {
+/// Whether two entries of this kind name the same session, by everything
+/// the kind knows a session by: the profile of its host (left out or `null`:
+/// this machine), its name, and for a choice of sets when it was made. A part
+/// that is left out here is one by which a changed entry could speak for the
+/// seal of another session (finding H1 of the review of 25 December 2026, and
+/// H1.1 of the review of its fix: the time was left out).
+pub(crate) fn same_session(kind: &str, one: &Value, other: &Value) -> bool {
     let profile = |value: &Value| value.get("profile").filter(|id| !id.is_null()).cloned();
-    profile(one) == profile(other) && one.get("session") == other.get("session")
+    profile(one) == profile(other)
+        && one.get("session") == other.get("session")
+        && (kind != crate::sets::PANE_SETS_KIND || one.get("created") == other.get("created"))
 }
 
 /// How the seals read right now: what a check decides on.

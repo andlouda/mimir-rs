@@ -219,12 +219,16 @@ impl Gate {
         if !value.is_sound() {
             return false;
         }
-        // Left behind without its seal it does not count, and nothing is on.
+        // Whether it is in the store, and whether it carries its seal. Left
+        // behind without its seal it does not count, and nothing is on.
         let put = || {
-            store.put(PANE_SETS_KIND, &id, &value).is_ok()
-                && self.sealed_now(PANE_SETS_KIND, &id, &value)
+            let stored = store.put(PANE_SETS_KIND, &id, &value).is_ok();
+            (
+                stored,
+                stored && self.sealed_now(PANE_SETS_KIND, &id, &value),
+            )
         };
-        let written = match given {
+        let (stored, written) = match given {
             // Not if the user took something away since it was begun: then
             // the choice that stands stays as it is.
             Some(seen) => match self.gives(seen, put) {
@@ -233,6 +237,11 @@ impl Gate {
             },
             None => put(),
         };
+        // Nothing came in the place of the one before, so that one stays: with
+        // it gone the profile would decide again after the next start.
+        if !stored {
+            return false;
+        }
         // Only then the one before: while both are there neither counts, and
         // the profile never decides in between.
         self.end_pane_sets(store, |known, value| {
@@ -306,41 +315,71 @@ impl Gate {
     /// its seal: an empty one stands in its place, sealed, so that taking it
     /// away never brings the sets of the profile back. Where the seal was made
     /// for another session, what it keeps goes back into the store instead:
-    /// taking the changed entry away must not end the choice for that one.
+    /// taking the changed entry away must not end the choice for that one. The
+    /// session the entry names gets the empty choice then in an entry of its
+    /// own, unless it has one. That switches on again what the seal names, so
+    /// it is done only to the entry the page showed (finding M3.1 of the review
+    /// of the fixes of 25 December 2026), and the page says it
+    /// ([`Unconfirmed::is_of_other_session`]).
     pub(in crate::access) fn discard_pane_sets(
         &self,
         store: &Store,
-        id: &str,
+        shown: &Unconfirmed,
         clicked: Clicked,
     ) -> bool {
         let _turn = self.switching();
-        if let Some(kept) = self.choice_of_other_session(store, id) {
-            // That switches on again what the seal names.
-            let put_back = || store.put(PANE_SETS_KIND, id, &kept).is_ok();
-            return self.gives(clicked.seen, put_back) == Some(true);
-        }
-        let Ok(Some(entry)) = store.get::<PaneSetsValue>(PANE_SETS_KIND, id) else {
+        let id = shown.id.as_str();
+        let Some(said) = crate::access::live_value(store, PANE_SETS_KIND, id) else {
             return false;
         };
-        let Some(value) = entry.value else {
+        let Ok(value) = serde_json::from_value::<PaneSetsValue>(said.clone()) else {
             return false;
         };
         let none = PaneSetsValue {
             sets: BTreeSet::new(),
             ..value
         };
+        if let Some(kept) = self.choice_of_other_session(id, &said) {
+            let put_back = || {
+                shown.is_still_said(store)
+                    && self.keep_off(store, id, &none)
+                    && store.put(PANE_SETS_KIND, id, &kept).is_ok()
+            };
+            return self.gives(clicked.seen, put_back) == Some(true);
+        }
         store.put(PANE_SETS_KIND, id, &none).is_ok() && self.sealed_now(PANE_SETS_KIND, id, &none)
     }
 
+    /// Writes and seals this empty choice in an entry of its own, unless one
+    /// beside the entry `id` names the session already: two would stand in
+    /// each other's way.
+    fn keep_off(&self, store: &Store, id: &str, none: &PaneSetsValue) -> bool {
+        let has_one = Reading::Unsealed
+            .entries(store, PANE_SETS_KIND)
+            .unwrap_or_default()
+            .iter()
+            .filter(|read| read.id() != id)
+            .filter_map(Verified::shown_as::<PaneSetsValue>)
+            .any(|value| value.names(none.profile.as_deref(), &none.session));
+        has_one
+            || Store::new_id().is_ok_and(|other| {
+                store.put(PANE_SETS_KIND, &other, none).is_ok()
+                    && self.sealed_now(PANE_SETS_KIND, &other, none)
+            })
+    }
+
     /// What the seal of this entry keeps, where it was made for another
-    /// session than the entry names now.
-    fn choice_of_other_session(&self, store: &Store, id: &str) -> Option<serde_json::Value> {
+    /// session than the one `said` names.
+    fn choice_of_other_session(
+        &self,
+        id: &str,
+        said: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
         let Reading::Open(opened) = self.seals().reading() else {
             return None;
         };
-        let said = crate::access::live_value(store, PANE_SETS_KIND, id)?;
         opened
-            .seals_other_session(PANE_SETS_KIND, id, &said)
+            .seals_other_session(PANE_SETS_KIND, id, said)
             .then(|| opened.kept_of(PANE_SETS_KIND, id))
             .flatten()
     }
@@ -349,8 +388,24 @@ impl Gate {
     /// that seal was made for another session, its choice is kept in an entry
     /// of its own first. `false` if it could not be, and then nothing may be
     /// confirmed. Called with the turn at the disk.
-    pub(in crate::access) fn keep_choice_of_other_session(&self, store: &Store, id: &str) -> bool {
-        let Some(kept) = self.choice_of_other_session(store, id) else {
+    ///
+    /// Compared with `content`, which is what gets the seal, and never with
+    /// what the file says by now: one that is gone or changed back meanwhile
+    /// would say that there is nothing to keep (finding H1.2 of the review of
+    /// the fixes of 25 December 2026). A seal that does not say whose choice it
+    /// keeps is not replaced either.
+    pub(in crate::access) fn keep_choice_of_other_session(
+        &self,
+        store: &Store,
+        id: &str,
+        content: &serde_json::Value,
+    ) -> bool {
+        if let Reading::Open(opened) = self.seals().reading() {
+            if opened.has_seal(PANE_SETS_KIND, id) && opened.kept_of(PANE_SETS_KIND, id).is_none() {
+                return false;
+            }
+        }
+        let Some(kept) = self.choice_of_other_session(id, content) else {
             return true;
         };
         Store::new_id().is_ok_and(|other| {

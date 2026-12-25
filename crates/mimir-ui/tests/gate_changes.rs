@@ -104,3 +104,99 @@ fn a_rule_put_in_again_outlasts_its_removal_that_still_waits() {
     assert!(work.done_within(LONG));
     assert!(!bars());
 }
+
+/// Finding M1.3 of the review of the fixes of 25 December 2026: on the page
+/// "AI" the user confirms the mode of this machine's hook, and switches it off
+/// in the same row, which is still there. The hook asks, whether the thread
+/// had got to the yes by then or not.
+///
+/// Fails, with the thread held, if `GateWork::take_away` counts nothing as
+/// taken and `Gate::discard` asks for the row to be listed; with the yes
+/// carried out, if `Gate::discard` asks for that.
+#[test]
+fn switching_off_outlasts_a_yes_to_the_same_row() {
+    for waits in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let gate = gate(directory.path());
+        let store = Store::open(&directory.path().join("data")).unwrap();
+        let planted = serde_json::json!({"hooks_mode": "only_bar"});
+        let id = "bb11bb11bb11bb11bb11bb11bb11bb11";
+        store.put("local_hook_mode", id, &planted).unwrap();
+        let shown = gate.unconfirmed().remove(0);
+        let work = GateWork::start().expect("a thread");
+        let go = held(&work);
+        let (yes, no) = (shown.clone(), shown.clone());
+        work.give(&gate, move |gate, clicked| {
+            gate.confirm(clicked, &yes);
+        });
+        if !waits {
+            go.send(()).unwrap();
+            assert!(work.done_within(LONG));
+            assert!(gate.local_hook_mode().counts, "the yes was carried out");
+        }
+        work.take_away(&gate, &shown, move |gate, clicked| {
+            gate.discard(clicked, &no);
+        });
+        if waits {
+            go.send(()).unwrap();
+        }
+        assert!(work.done_within(LONG));
+        assert!(!gate.local_hook_mode().counts, "waits: {waits}");
+        assert_eq!(gate.local_hook_mode().says, None, "waits: {waits}");
+    }
+}
+
+/// Finding H4.1 of the review of the fixes of 25 December 2026: the user
+/// confirms a list, and before the thread got to it a mode that names the list.
+/// At that click the page still said that the list comes first, so the mode
+/// waits on. The same for a choice on the page "Hooks" behind a rule that is
+/// taken out.
+///
+/// Fails if `Gate::confirm` looks at the list only when its turn comes, or if
+/// `change_bars` does not take the list along from the click.
+#[test]
+fn a_mode_is_given_only_by_the_list_as_it_was_at_the_click() {
+    let directory = tempfile::tempdir().unwrap();
+    let gate = gate(directory.path());
+    let store = Store::open(&directory.path().join("data")).unwrap();
+    let list = "bb11bb11bb11bb11bb11bb11bb11bb11";
+    let planted = serde_json::json!({"name": "Theirs", "rules": [["shred"], ["dd"]]});
+    store.put("bar_set", list, &planted).unwrap();
+    let mode = serde_json::json!({"hooks_mode": "only_bar", "bar_set": list});
+    store.put("local_hook_mode", list, &mode).unwrap();
+    let work = GateWork::start().expect("a thread");
+    let go = held(&work);
+    let shown = gate.unconfirmed();
+    assert_eq!(shown.len(), 2);
+    let (modes, lists): (Vec<_>, Vec<_>) =
+        shown.into_iter().partition(|entry| entry.list.is_some());
+    for entry in lists.into_iter().chain(modes) {
+        work.give(&gate, move |gate, clicked| {
+            gate.confirm(clicked, &entry);
+        });
+    }
+    go.send(()).unwrap();
+    assert!(work.done_within(LONG));
+    let left = gate.unconfirmed();
+    assert_eq!(left.len(), 1, "the list has its seal, the mode waits");
+    assert!(!gate.local_hook_mode().counts);
+    // Now the page shows that the list stands.
+    assert!(gate.confirm(gate.clicked(), &left[0]));
+    assert!(gate.local_hook_mode().counts);
+
+    change_bars(&work, &gate, BarChange::LocalAsks, |_| {});
+    let go = held(&work);
+    let taken = BarChange::RuleRemoved {
+        list: list.to_owned(),
+        rule: rule("dd"),
+    };
+    change_bars(&work, &gate, taken, |_| {});
+    let chosen = || BarChange::LocalOnlyBar(Some(list.to_owned()));
+    change_bars(&work, &gate, chosen(), |_| {});
+    go.send(()).unwrap();
+    assert!(work.done_within(LONG));
+    assert!(!gate.local_hook_mode().counts, "chosen with one rule more");
+    change_bars(&work, &gate, chosen(), |_| {});
+    assert!(work.done_within(LONG));
+    assert!(gate.local_hook_mode().counts);
+}

@@ -412,9 +412,10 @@ struct LineRoom {
 }
 
 impl LineRoom {
-    /// Whether this row still fits; notes it if not.
+    /// Whether this row still fits; notes it if not. Counted is what the row
+    /// adds to the line, blanks and combining characters as well.
     fn takes(&mut self, terminal: &Terminal, row: i32) -> bool {
-        let size = terminal.row_text(row).len() + 1;
+        let size = terminal.row_bytes(row) + 1;
         match (self.rows.checked_sub(1), self.bytes.checked_sub(size)) {
             (Some(rows), Some(bytes)) => {
                 (self.rows, self.bytes) = (rows, bytes);
@@ -1248,6 +1249,24 @@ impl Terminal {
         self.text_between(GridPoint::new(line, 0), GridPoint::new(line, end))
     }
 
+    /// The most bytes a row adds to a line of several rows. A row that goes on
+    /// in the next one keeps the blanks at its end there, so all of its cells
+    /// count (finding M8.1 of the review of the fixes of 25 December 2026: rows
+    /// of one letter and 999 blanks counted two bytes each).
+    fn row_bytes(&self, line: i32) -> usize {
+        if !self.row_wraps(line) {
+            return self.row_text(line).len();
+        }
+        let row = &self.term.grid()[Line(line)];
+        (0..self.columns())
+            .map(|column| {
+                let cell = &row[Column(column)];
+                let marks = cell.zerowidth().unwrap_or_default();
+                cell.c.len_utf8() + marks.iter().map(|mark| mark.len_utf8()).sum::<usize>()
+            })
+            .sum()
+    }
+
     /// The line the cursor stands in, as the screen shows it: the rows the
     /// pane width broke it into joined again, without trailing blanks. What
     /// a program in the pane would run on Enter, prompt included.
@@ -1281,9 +1300,13 @@ impl Terminal {
             bytes: MOST_BYTES,
             cut: false,
         };
-        // The row of the cursor is there whatever it holds.
-        let _ = room.takes(self, cursor);
-        room.cut = false;
+        // The row of the cursor is there whatever it holds: a name in it is
+        // refused, however long it is. But a cell takes any number of combining
+        // characters, and a row beyond the bound says so and leaves room for no
+        // other (finding M8.2 of the same review).
+        if !room.takes(self, cursor) {
+            (room.rows, room.bytes) = (0, 0);
+        }
         let mut last = cursor;
         while last < bottom && self.row_wraps(last) && room.takes(self, last + 1) {
             last += 1;
@@ -1363,21 +1386,36 @@ impl Terminal {
     /// A frame is told by more than the last column, for anything may stand
     /// there in the middle of a command (finding M7 of the review of 25
     /// December 2026: `echo xy|` over `wc` was asked about as `wc`): the row
-    /// begins with a box-drawing character too, and the row below it with one
-    /// in the same column. A pipe of ASCII is never one; a box drawn with them
-    /// is shown whole.
+    /// begins with a box-drawing character too, and the row below it begins and
+    /// ends with one in the same columns (finding M7.1 of the review of the
+    /// fixes of that day: it was enough that the row below began with one). A
+    /// pipe of ASCII is never one; a box drawn with them is shown whole.
+    ///
+    /// Limit (finding M7.2): where the blank between two words fell on the last
+    /// column and the row has no mark, nothing tells it from a row that ends
+    /// one column earlier, as output does all the time. It ends the line.
     fn row_goes_on(&self, row: i32) -> bool {
         if self.alternate_screen() {
             return false;
         }
-        let last = GridPoint::new(row, self.columns() - 1);
-        let text = self.text_between(last, last);
-        let Some(edge) = text.chars().next().filter(|edge| !edge.is_whitespace()) else {
+        let last = self.columns() - 1;
+        let Some(edge) = self.drawn_at(row, last) else {
             return false;
         };
         let begins = self.frame_begins(row);
-        let boxed = draws_boxes(edge) && begins.is_some() && begins == self.frame_begins(row + 1);
+        let boxed = draws_boxes(edge)
+            && begins.is_some()
+            && begins == self.frame_begins(row + 1)
+            && self.drawn_at(row + 1, last).is_some_and(draws_boxes);
         !boxed
+    }
+
+    /// The character in this cell, or the wide one whose second half it is;
+    /// `None` for a blank.
+    fn drawn_at(&self, row: i32, column: usize) -> Option<char> {
+        let cell = GridPoint::new(row, column);
+        let text = self.text_between(cell, cell);
+        text.chars().next().filter(|drawn| !drawn.is_whitespace())
     }
 
     /// The column of the first character of a row, if that is a box-drawing

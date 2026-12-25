@@ -376,3 +376,66 @@ fn the_old_list_never_goes_over_a_rule_put_in_since() {
         assert!(!bars(&setup, &id, "make clean") && bars(&setup, &id, "rm"));
     }
 }
+
+/// Finding M3.3 of the review of the fixes of 25 December 2026: the file is
+/// changed by somebody else while the log is written, past the gate. What the
+/// page did not show is not written over.
+///
+/// Fails if `Gate::discard` compares the content only before the log.
+#[test]
+fn the_old_list_goes_over_nothing_that_came_while_the_log_was_written() {
+    let setup = Setup::new(Vault::Open);
+    let log = Arc::new(Meanwhile::default());
+    let gate = Gate::with_clock(Arc::new(Window), log.clone(), || 1_000_000);
+    gate.use_seals(setup.seals.clone());
+    gate.use_store(setup.store.clone(), setup.directory.path().to_owned());
+    let id = gate.add_bar_list("Mine").expect("a list");
+    let short = json!({"name": "Mine", "rules": [["shred"]]});
+    setup.plant(BAR_KIND, &id, &short);
+    let shown = waiting(&gate, SealedKind::BarListRemoved);
+    let (store, place) = (setup.store.clone(), id.clone());
+    let longer = json!({"name": "Mine", "rules": [["shred"], ["make", "clean"]]});
+    *log.0.lock().unwrap() = Some(Box::new(move || {
+        store.put(BAR_KIND, &place, &longer).unwrap();
+    }));
+    assert!(!gate.discard(gate.clicked(), &shown));
+    assert!(bars(&setup, &id, "make clean") && bars(&setup, &id, "rm"));
+}
+
+/// Finding M2.1 of the review of the fixes of 25 December 2026: an entry that
+/// is no list is not sealed by a yes, and goes when the user takes it away.
+/// One that was sealed before Mimir looked does not take Mimir's rules away,
+/// and can be deleted.
+///
+/// Fails if `Gate::confirm` does not ask `Unconfirmed::is_no_list`, if
+/// `read_bar` lets the sealed one stand alone, or if `Gate::remove_bar_list`
+/// asks for a sound list.
+#[test]
+fn what_is_no_list_is_never_sealed_and_can_always_be_deleted() {
+    let many: Vec<Vec<String>> = (0..=bar::MAX_BARS)
+        .map(|number| vec![format!("tool{number}")])
+        .collect();
+    for odd in [
+        json!({"name": "", "rules": [["shred"]]}),
+        json!({"name": "Theirs", "rules": []}),
+        json!({"name": "Theirs", "rules": many}),
+    ] {
+        let setup = Setup::new(Vault::Open);
+        let gate = setup.start();
+        setup.plant(BAR_KIND, PLANTED, &odd);
+        let shown = waiting(&gate, SealedKind::BarList);
+        assert!(shown.is_no_list(), "{odd}");
+        assert!(!gate.confirm(gate.clicked(), &shown), "{odd}");
+        assert_eq!(standing(&gate, PLANTED), BarStanding::Waits, "{odd}");
+        assert!(discard_listed(&gate, SealedKind::BarList, PLANTED), "{odd}");
+        assert!(gate.bar_lists().is_empty(), "{odd}");
+
+        // As a version before left it.
+        setup.plant(BAR_KIND, PLANTED, &odd);
+        assert!(setup.seals.seal_written(BAR_KIND, PLANTED, &odd));
+        assert_eq!(standing(&gate, PLANTED), BarStanding::Unusable, "{odd}");
+        assert!(bars(&setup, PLANTED, "rm"), "{odd}");
+        assert!(gate.remove_bar_list(gate.clicked(), PLANTED), "{odd}");
+        assert!(gate.bar_lists().is_empty(), "{odd}");
+    }
+}

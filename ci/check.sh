@@ -313,12 +313,12 @@ extent=whole
 # `required` that is missing makes the check partial by itself, whatever
 # the tests wrote. A test that returns early without the one skip helper
 # cannot then make such a machine count as whole.
-if [ -n "$missing" ] && grep -qv $'\textra$' <<<"$missing"; then
+if [ -n "$missing" ] && found_in -qv $'\textra$' <<<"$missing"; then
   extent=partial
   echo "check: required programs are missing; this check is partial"
 fi
 if [ -s "$MIMIR_SKIPS" ]; then
-  if grep -qv '^NOT PROVEN ' "$MIMIR_SKIPS"; then extent=partial; fi
+  if found_in -qv '^NOT PROVEN ' "$MIMIR_SKIPS"; then extent=partial; fi
   echo "tests: $(wc -l <"$MIMIR_SKIPS") skipped or not proven, counted as passed above:"
   sort "$MIMIR_SKIPS" | uniq -c
   if [ "$REQUIRE_ALL" = 1 ]; then

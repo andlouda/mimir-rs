@@ -329,7 +329,7 @@ pub(super) fn unconfirmed_sets(store: &Store, reading: &Reading) -> Vec<Unconfir
                     read.shown_only(),
                 );
                 waits.switches_on = Some(switches_on);
-                Some(waits)
+                Some(waits.compared(reading, PANE_SETS_KIND))
             }),
     );
     found
@@ -427,7 +427,13 @@ impl Gate {
     /// question before a command. `true` if it is in there afterwards.
     /// Called where the answer comes in, with nothing queued in between.
     pub fn add_set_rule(&self, id: &str, words: &[String]) -> bool {
-        self.change_set(self.clicked(), id, SET_SAVED, |set| {
+        self.add_set_rule_at(self.clicked(), id, words)
+    }
+
+    /// The same for an answer that came in at `clicked`, where something was
+    /// waited for since.
+    pub(super) fn add_set_rule_at(&self, clicked: Clicked, id: &str, words: &[String]) -> bool {
+        self.change_set(clicked, id, SET_SAVED, |set| {
             !set.unconfirmed && set.add_beginning(words)
         })
     }
@@ -507,6 +513,16 @@ impl Gate {
     /// without one where none does. `false` if the log does not take it, or
     /// the choice is none.
     pub(super) fn note_sets_confirmed(&self, content: &serde_json::Value) -> bool {
+        self.note_sets_of(content, SET_ON)
+    }
+
+    /// Writes that they are off after all: the confirmation was logged, and
+    /// then not carried out.
+    pub(super) fn note_sets_not_confirmed(&self, content: &serde_json::Value) {
+        let _ = self.note_sets_of(content, SET_OFF);
+    }
+
+    fn note_sets_of(&self, content: &serde_json::Value, action: &'static str) -> bool {
         let Ok(value) = serde_json::from_value::<PaneSetsValue>(content.clone()) else {
             return false;
         };
@@ -520,7 +536,7 @@ impl Gate {
         value
             .sets
             .iter()
-            .all(|set| self.note_set(SET_ON, pane, set))
+            .all(|set| self.note_set(action, pane, set))
     }
 
     /// The names of the sets that exist and count, with how many rules each

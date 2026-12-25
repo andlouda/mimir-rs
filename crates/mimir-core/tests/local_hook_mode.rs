@@ -153,3 +153,54 @@ fn a_mode_is_confirmed_only_after_the_list_it_names() {
     assert!(only_bars(&gate));
     assert_eq!(setup.said().last(), Some(&LOCAL_ONLY_BAR));
 }
+
+/// Finding M3.2 of the review of the fixes of 25 December 2026: a newer entry
+/// nobody sealed stands in front of the user's own, and the user switches it
+/// off on the page "AI". The hook asks; the older one does not hold again.
+///
+/// Fails if `Gate::discard` deletes only the entry the page lists.
+#[test]
+fn switching_a_planted_mode_off_brings_no_older_one_back() {
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    assert!(gate.local_hook_only_bar(gate.clicked(), None));
+    let own = setup.live(LOCAL_MODE_KIND).remove(0);
+    let mine = gate.add_bar_list("Mine").expect("a list");
+    // The newest counts; of two of the same moment the one with the later id.
+    let later = "ffffffffffffffffffffffffffffffff";
+    assert!(own.as_str() < later);
+    let planted = json!({"hooks_mode": "only_bar", "bar_set": mine});
+    setup.plant(LOCAL_MODE_KIND, later, &planted);
+    assert!(!only_bars(&gate));
+    let listed = gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == SealedKind::LocalHookMode)
+        .expect("listed");
+    assert!(gate.discard(gate.clicked_away(shown), shown));
+    assert_eq!(gate.local_hook_mode().says, None, "it asks");
+    assert!(setup.live(LOCAL_MODE_KIND).is_empty());
+}
+
+/// Finding H4.3 of the review of the fixes of 25 December 2026: the user takes
+/// something away while the log takes the entry that the mode goes on. It is not
+/// written, and the log says last that the hook asks.
+///
+/// Fails if `Gate::local_hook_only_bar_by` or `Gate::confirm` leaves its entry
+/// standing alone.
+#[test]
+fn a_mode_that_was_logged_and_not_written_is_logged_as_off() {
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    let clicked = gate.clicked();
+    let _ = gate.finish(gate.begin(UserChange::LocalHookAsks));
+    assert!(!gate.local_hook_only_bar(clicked, None));
+    assert_eq!(setup.said(), [LOCAL_ONLY_BAR, LOCAL_ASKS]);
+    let planted = json!({"hooks_mode": "only_bar"});
+    setup.plant(LOCAL_MODE_KIND, PLANTED, &planted);
+    let shown = gate.unconfirmed().remove(0);
+    let clicked = gate.clicked();
+    let _ = gate.add_bar_rule("no list", &["make".to_owned()]);
+    assert!(!gate.confirm(clicked, &shown));
+    assert_eq!(setup.said()[3..], [LOCAL_ONLY_BAR, LOCAL_ASKS]);
+}

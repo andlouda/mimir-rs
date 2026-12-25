@@ -36,7 +36,8 @@ pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
             let mut readings = vec![one_reading(&line.replace('\n', ""), own, &mut work)];
             // And from every row on: what is above it may be output.
             for (row, (at, _)) in line.match_indices('\n').enumerate() {
-                if row == Limit::ShownRows.bound() {
+                // Nor is another reading put together once the work is used up.
+                if work.over || row == Limit::ShownRows.bound() {
                     work.over = true;
                     break;
                 }
@@ -49,7 +50,7 @@ pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
         }
     }
     if work.over {
-        judgment.refused |= spells_barred_name(line);
+        judgment.refused |= too_long_names_barred(line);
         judgment.dangers.push(Danger::Pattern(Pattern::ManyBraces));
     }
     judgment.dangers.sort();

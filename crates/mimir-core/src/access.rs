@@ -391,7 +391,7 @@ pub use at_click::Clicked;
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use local_mode::{LocalHookMode, LOCAL_ASKS, LOCAL_ONLY_BAR};
 pub use lowered::SEALS_SETTLED;
-pub use named_list::NamedList;
+pub use named_list::{ListInForce, NamedList};
 use open_call::{Carrying, OpenCall};
 pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
 pub use sets::{
@@ -2998,9 +2998,9 @@ impl Gate {
             _ => seals.remembered_of(PANE_LEVEL_KIND).unwrap_or_default(),
         };
         found.retain(|(id, value)| {
-            !kept
-                .iter()
-                .any(|(known, sealed)| known == id && !seal::same_session(sealed, value))
+            !kept.iter().any(|(known, sealed)| {
+                known == id && !seal::same_session(PANE_LEVEL_KIND, sealed, value)
+            })
         });
         found.extend(kept);
         let mut ids: Vec<String> = found
@@ -3910,12 +3910,16 @@ impl Gate {
         else {
             return false;
         };
-        if now.content != shown.content {
+        if now.content != shown.content || now.is_no_list() {
             return false;
         }
         // An entry that names a bar list is confirmed only while that list
-        // carries its seal, now and when this one gets its own.
-        let Some(list) = self.list_in_force_of(&store, &now.content) else {
+        // carries its seal, with the same content when the page showed it, now
+        // and when this one gets its own.
+        let list = self
+            .list_in_force_of(&store, &now.content)
+            .filter(|list| list.is_as_shown(shown.list_says.as_ref()));
+        let Some(list) = list else {
             return false;
         };
         if !self.note_user(SEAL_CONFIRMED) {
@@ -3962,7 +3966,7 @@ impl Gate {
             SealedKind::PaneLevel => seals.seal_written(PANE_LEVEL_KIND, id, &now.content),
             SealedKind::ApprovalSet => seals.seal_written(SET_KIND, id, &now.content),
             SealedKind::PaneSets => {
-                self.keep_choice_of_other_session(&store, id)
+                self.keep_choice_of_other_session(&store, id, &now.content)
                     && seals.seal_written(PANE_SETS_KIND, id, &now.content)
             }
             SealedKind::BarList => seals.seal_written(BAR_KIND, id, &now.content),
@@ -3985,6 +3989,14 @@ impl Gate {
             }
         };
         let done = self.gives(clicked.seen, seal) == Some(true);
+        if !done {
+            // The log said that it goes on, and it did not.
+            match now.kind {
+                SealedKind::PaneSets => self.note_sets_not_confirmed(&now.content),
+                SealedKind::LocalHookMode => self.note_only_bar_not_given(),
+                _ => {}
+            }
+        }
         if done && now.kind == SealedKind::Developer {
             // What the user confirmed is what holds now.
             if let Ok(mode) = serde_json::from_value::<DeveloperMode>(now.content.clone()) {
@@ -4008,23 +4020,35 @@ impl Gate {
     /// a seal kept goes over an entry that may hold more, or a pattern, a
     /// level or a bar list goes) is a gift like the others (finding M3 of the
     /// review of 25 December 2026): only while the entry says what the page
-    /// showed, and not if the user took something away since `clicked`.
+    /// showed, also at the moment of the write, and not if the user took
+    /// something away since `clicked`.
+    ///
+    /// An entry that is not listed any more because a yes of the user's to the
+    /// same row was carried out first is taken away all the same: the later
+    /// word holds (finding M1.3 of the review of the fixes of that day).
     pub fn discard(&self, clicked: Clicked, shown: &Unconfirmed) -> bool {
         let Some(store) = self.store() else {
             return false;
         };
         let (kind, id) = (shown.kind, shown.id.as_str());
-        let Some(now) = self.listed(kind, id) else {
-            return false;
+        let as_shown = || {
+            self.listed(kind, id)
+                .is_some_and(|now| now.content == shown.content)
         };
-        if gives_when_discarded(kind) && now.content != shown.content {
-            return false;
-        }
-        if !self.note_user(SEAL_DISCARDED) {
+        let may = if gives_when_discarded(kind) {
+            as_shown()
+        } else {
+            self.listed(kind, id).is_some() || shown.is_still_said(&store)
+        };
+        if !may || !self.note_user(SEAL_DISCARDED) {
             return false;
         }
         let seals = self.seals();
-        let given = |write: &dyn Fn() -> bool| self.gives(clicked.seen, write) == Some(true);
+        // The log may have kept this waiting: the entry is looked at once more
+        // in the one step with the write.
+        let given = |write: &dyn Fn() -> bool| {
+            self.gives(clicked.seen, || as_shown() && write()) == Some(true)
+        };
         // What the seal of the entry keeps goes back into the store, read in
         // the one step with the write.
         let put_back = |stored_kind: &str| {
@@ -4103,11 +4127,14 @@ impl Gate {
             SealedKind::PatternRemoved => put_back(DANGER_KIND),
             SealedKind::PaneLevel => given(&|| self.delete_with_seal(&store, PANE_LEVEL_KIND, id)),
             SealedKind::ApprovalSet => self.delete_with_seal(&store, SET_KIND, id),
-            SealedKind::PaneSets => self.discard_pane_sets(&store, id, clicked),
+            SealedKind::PaneSets => self.discard_pane_sets(&store, shown, clicked),
             // Kept: what its seal keeps goes back into the store.
             SealedKind::PaneLevelRemoved => put_back(PANE_LEVEL_KIND),
             SealedKind::BarList => given(&|| self.delete_with_seal(&store, BAR_KIND, id)),
-            SealedKind::LocalHookMode => self.delete_with_seal(&store, LOCAL_MODE_KIND, id),
+            // Every entry of the mode, as the choice on the page "Hooks" does
+            // it: an older one with its seal would hold again behind the one
+            // that goes.
+            SealedKind::LocalHookMode => self.local_hook_asks(),
             SealedKind::BarListRemoved => put_back(BAR_KIND),
         };
         self.ring();
@@ -4676,6 +4703,9 @@ impl Gate {
             // the call back): the log says it was not confirmed.
             open.stands(AuditOutcome::Refused(RefusalCode::NotConfirmed));
             let verdict = self.ask_user(question, offer).await;
+            // The moment of the answer: what the user takes away from here on
+            // is the later word, whatever is waited for in between.
+            let clicked = self.clicked();
             // Answered, and nothing is carried out yet.
             open.stands(AuditOutcome::ClientLeft);
             if verdict == Verdict::Refuse {
@@ -4700,18 +4730,20 @@ impl Gate {
             if verdict == Verdict::Refuse {
                 return Err(fixed(RefusalCode::NotConfirmed, NOT_CONFIRMED));
             }
-            answered = Some((verdict, words, sets, isolations));
+            answered = Some((verdict, words, sets, isolations, clicked));
         }
         // Right before the call is carried out, on every path: access, the
         // level and the pane are looked at once more. The user may have
         // switched them off, isolated the pane or closed it while a
         // question stood or the remotes were looked up.
         self.check(&tool).await?;
-        if let Some((verdict, words, sets, isolations)) = answered {
+        if let Some((verdict, words, sets, isolations, clicked)) = answered {
             // Only now is a permission kept: one for a pane that was
             // isolated while the question stood would outlast the isolation.
             let opening = opening.as_ref();
-            self.keep(record, &tool, opening, verdict, &words, &sets, isolations);
+            self.keep(
+                record, &tool, opening, verdict, &words, &sets, isolations, clicked,
+            );
             // And what the user said yes to: the line, or the waiting
             // shell.
             self.still_as_asked(&tool, line_asked.as_deref()).await?;
@@ -5073,6 +5105,7 @@ impl Gate {
         words: &[String],
         sets: &[SetOffered],
         isolations: u64,
+        clicked: Clicked,
     ) {
         if self.isolations(tool) != isolations {
             return;
@@ -5095,7 +5128,7 @@ impl Gate {
             // Only into a set the question named.
             Verdict::CommandIntoSet { words: count, set } => {
                 if let Some(set) = sets.get(set) {
-                    let _ = self.add_set_rule(&set.id, &words[..count]);
+                    let _ = self.add_set_rule_at(clicked, &set.id, &words[..count]);
                 }
                 return;
             }
@@ -6186,6 +6219,8 @@ pub struct Unconfirmed {
     /// The bar list the entry names, for the mode of this machine's hook and
     /// for a profile. One that does not stand is to be confirmed first.
     pub list: Option<NamedList>,
+    /// What that list said when this was read, where it stood.
+    list_says: Option<serde_json::Value>,
     /// What was sealed for this entry before, against what it says now
     /// (finding P16 of the fifth review): the page marks what changed.
     pub before: SealedBefore,
@@ -6206,9 +6241,19 @@ impl Unconfirmed {
             profile: None,
             switches_on: None,
             list: None,
+            list_says: None,
             before: SealedBefore::Unknown,
             content: serde_json::Value::Null,
         }
+    }
+
+    /// The same entry with the bar list it names, as that stands.
+    fn naming(mut self, list: Option<(NamedList, Option<serde_json::Value>)>) -> Self {
+        (self.list, self.list_says) = match list {
+            Some((list, says)) => (Some(list), says),
+            None => (None, None),
+        };
+        self
     }
 
     /// The same entry with what its seal kept, as this reading of the seals
@@ -6238,6 +6283,7 @@ impl Unconfirmed {
             profile,
             switches_on: None,
             list: None,
+            list_says: None,
             before: SealedBefore::Unknown,
             content,
         }
@@ -6247,6 +6293,34 @@ impl Unconfirmed {
     /// for this list.
     pub fn content(&self) -> &serde_json::Value {
         &self.content
+    }
+
+    /// An entry of a bar list that is none Mimir could use: no name, no rule,
+    /// too many of them, or something else in it. It cannot be confirmed (its
+    /// seal would vouch for a list that can be neither used nor changed), only
+    /// taken away or put back.
+    pub fn is_no_list(&self) -> bool {
+        matches!(self.kind, SealedKind::BarList | SealedKind::BarListRemoved)
+            && !self.content.is_null()
+            && crate::bar_sets::BarValue::sound_in(&self.content).is_none()
+    }
+
+    /// Whether the store still holds the entry with the very content shown,
+    /// sealed or not.
+    fn is_still_said(&self, store: &Store) -> bool {
+        let kind = self.kind.store_kind();
+        live_value(store, kind, &self.id)
+            .is_some_and(|now| seal::sealed_content(kind, &now) == self.content)
+    }
+
+    /// A choice of sets whose seal was made for another session than the
+    /// entry names now. Whatever the user answers, the choice of that other
+    /// session holds again, and the page says so.
+    pub fn is_of_other_session(&self) -> bool {
+        let tells =
+            |field: &ChangedField| ["profile", "session", "created"].contains(&field.name.as_str());
+        self.kind == SealedKind::PaneSets
+            && matches!(&self.before, SealedBefore::Kept(changed) if changed.iter().any(tells))
     }
 }
 
@@ -6494,9 +6568,9 @@ fn unconfirmed_profiles(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
                 .filter(|name| !name.is_empty())
                 .or_else(|| value.get("host").and_then(serde_json::Value::as_str))
                 .unwrap_or_default();
-            let mut waits = Unconfirmed::of(kind, read.id().to_owned(), name.to_owned(), value)
-                .compared(reading, seal::PROFILE_KIND);
-            waits.list = NamedList::in_content(store, reading, value);
+            let waits = Unconfirmed::of(kind, read.id().to_owned(), name.to_owned(), value)
+                .compared(reading, seal::PROFILE_KIND)
+                .naming(NamedList::in_content(store, reading, value));
             Some(waits)
         })
         .collect()

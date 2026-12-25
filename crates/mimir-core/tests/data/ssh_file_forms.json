@@ -1250,6 +1250,18 @@
     {"cwd": "/home/dev/project", "pad": 17000, "command": "cat ~/.s?h/known_hosts", "decision": "deny", "rule": "too_long"},
     {"cwd": "/home/dev/project", "pad": 17000, "command": "cat ~/.ssh/config", "decision": "deny", "rule": "ssh_files"},
     {"cwd": "/home/dev/project", "pad": 17000, "command": "cat /tmp/mimir-rs-1000/mimir-rs/control.sock", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat //tmp/./mimir-rs-1000/x", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat /srv/../tmp/mimir-rs-1000/x", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat $TMPDIR/mimir-rs-1000/x", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat ${TMPDIR}/mimir-rs-1000/x", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat /tmp/mimir-rs-1111111111111111111111111111111111111111/x", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat ${XDG_DATA_HOME}/mimir-rs/approval_rule/x.json", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "ls ~/.local/share/x/../mimir-rs", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "ssh -i key host", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "slogin -i key host", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat ~/tmp/mimir-rs-1000/x", "decision": "deny", "rule": "too_long"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat /tmp/mimir-rs-notes.txt", "decision": "deny", "rule": "too_long"},
+    {"cwd": "/home/dev/.ssh", "pad": 17000, "command": "ls", "decision": "deny", "rule": "ssh_files"},
     {"cwd": "/home/dev/project", "pad": 16000, "command": "ls", "decision": "none"}
   ]
 }

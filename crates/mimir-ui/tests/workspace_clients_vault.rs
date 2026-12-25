@@ -423,6 +423,40 @@ fn no_master_password_is_asked_for_until_the_core_said_the_vault_may_open(cx: &m
     assert!(setup.cx.debug_bounds("vault-master").is_some());
 }
 
+/// Findings M6.1 and M6.2 of the review of the fixes of 25 December 2026: the
+/// core never answers the question, or it never gets to it because the
+/// profiles were not named. The page is not shut for good: it asks again.
+///
+/// Fails if the clock of `Workspace::keep_asking_vault_locking` starts only
+/// with an answer.
+#[gpui::test]
+fn the_vault_opens_also_after_an_answer_that_never_came(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.locking_hangs.set(true);
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("vault-master").is_none());
+    setup.core.locking_hangs.set(false);
+    setup.cx.executor().advance_clock(Duration::from_secs(1));
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("vault-master").is_some());
+}
+
+/// The second half: the profiles are never named.
+///
+/// Fails if how the vault stands is asked only behind them.
+#[gpui::test]
+fn the_vault_opens_also_where_the_profiles_are_not_named(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.profiles_busy.set(true);
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("vault-master").is_none());
+    setup.cx.executor().advance_clock(Duration::from_secs(1));
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("vault-master").is_some());
+}
+
 /// The same finding: a start that shut the vault is known before the page
 /// is made, and shows its reason without a word of the core.
 ///

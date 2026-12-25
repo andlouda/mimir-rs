@@ -26,6 +26,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::at_click::Click;
+use super::named_list::under_its_seal;
 use super::{live_value, Clicked, Gate, SealedKind, Unconfirmed, UserChange};
 use crate::audit::AuditEntry;
 use crate::bar_sets::{named_in_log, read_bar, BarValue, BAR_KIND, MAX_BAR_LISTS};
@@ -47,6 +48,10 @@ pub enum BarStanding {
     Waits,
     /// The seals cannot be checked right now.
     Untold,
+    /// It carries its seal and is no list Mimir can use (no name, no rule, too
+    /// many): sealed by a version that did not look. It holds beside Mimir's
+    /// own, and the user can only delete it.
+    Unusable,
 }
 
 /// A bar list as the page "Hooks" shows it.
@@ -136,8 +141,9 @@ impl Gate {
         let seals = self.seals();
         let reading = seals.reading();
         let withheld = matches!(reading, Reading::Withheld(_));
-        let standing = |counts: bool| match (withheld, counts) {
+        let standing = |counts: bool, value: &Value| match (withheld, counts) {
             (true, _) => BarStanding::Untold,
+            (false, true) if BarValue::sound_in(value).is_none() => BarStanding::Unusable,
             (false, true) => BarStanding::Stands,
             (false, false) => BarStanding::Waits,
         };
@@ -147,7 +153,8 @@ impl Gate {
             .iter()
             .map(|read| {
                 let name = name_in(read.shown_only(), read.id());
-                (read.id().to_owned(), name, standing(read.counts()))
+                let stands = standing(read.counts(), read.shown_only());
+                (read.id().to_owned(), name, stands)
             })
             .collect();
         let kept = match &reading {
@@ -158,7 +165,7 @@ impl Gate {
         for (id, value) in kept {
             if !known.iter().any(|(listed, ..)| *listed == id) {
                 let name = name_in(&value, &id);
-                known.push((id, name, standing(false)));
+                known.push((id, name, standing(false, &value)));
             }
         }
         known.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
@@ -273,7 +280,9 @@ impl Gate {
     /// the vault has to be opened first, nor without its entry in the log, nor
     /// for a list that was changed outside the window: that one is confirmed
     /// or put back on the page "AI" first, where the user sees what was
-    /// sealed (finding M2 of the review of 25 December 2026).
+    /// sealed (finding M2 of the review of 25 December 2026). One that carries
+    /// its seal and is no list goes as well: it is all that can be done with it
+    /// ([`BarStanding::Unusable`]).
     pub fn remove_bar_list(&self, clicked: Clicked, id: &str) -> bool {
         if self.rights_wait_for_vault() {
             return false;
@@ -281,7 +290,8 @@ impl Gate {
         let Some(store) = self.store() else {
             return false;
         };
-        let Some(list) = self.list_in_force(&store, Some(id)) else {
+        let says = || under_its_seal(&store, &self.seals().reading(), id);
+        let Some(list) = says() else {
             return false;
         };
         if !self.note_bar(BAR_REMOVED, id) {
@@ -291,7 +301,7 @@ impl Gate {
         // seal, and what it keeps bars on. The other way round a failed write
         // left an entry nobody vouches for as all there was of the list.
         let remove = || {
-            self.still_in_force(&store, &list)
+            says().as_ref() == Some(&list)
                 && store.delete(BAR_KIND, id).is_ok()
                 && self.seals().unseal(BAR_KIND, id)
         };

@@ -71,6 +71,14 @@ impl BarValue {
         list.is_sound().then_some(list)
     }
 
+    /// The list a stored value says, if it is a sound one: the one question
+    /// whoever seals a list, uses it or changes it asks.
+    pub fn sound_in(value: &serde_json::Value) -> Option<Self> {
+        serde_json::from_value::<Self>(value.clone())
+            .ok()
+            .filter(Self::is_sound)
+    }
+
     /// Whether the window may write it. A list without a rule bars nothing
     /// and is none.
     pub fn is_sound(&self) -> bool {
@@ -136,7 +144,12 @@ pub fn read_bar(store: &Store, seals: &Seals, id: Option<&str>) -> Vec<Vec<Strin
     if let Some(sealed) = kept {
         // What the user sealed holds, whatever the entry says now, and only
         // where there is such a word does Mimir's list step back.
-        told = sealed.is_some_and(|value| read_rules(&value, &mut rules).is_some());
+        // One that is no list the window could have made is no such word: its
+        // rules hold beside Mimir's (finding M2.1 of the review of the fixes
+        // of 25 December 2026).
+        told = sealed.is_some_and(|value| {
+            read_rules(&value, &mut rules).is_some() && BarValue::sound_in(&value).is_some()
+        });
     }
     if !told {
         rules.extend(bar::destructive());

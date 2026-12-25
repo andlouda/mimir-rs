@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use mimir_core::access::{
-    Carried, Clicked, Confirmation, Executor, Gate, Offer, Refusal, Reply, Shown, UserChange,
-    Verdict,
+    Carried, Clicked, Confirmation, Executor, Gate, Offer, Refusal, Reply, Shown, Unconfirmed,
+    UserChange, Verdict,
 };
 use mimir_core::access_server::{AccessServer, Connected};
 use mimir_core::audit::AuditLog;
@@ -460,6 +460,19 @@ impl GateWork {
     /// comes is then not written over (`Gate::clicked`).
     pub fn give(&self, gate: &Arc<Gate>, change: impl FnOnce(&Gate, Clicked) + Send + 'static) {
         let clicked = gate.clicked();
+        let gate = Arc::clone(gate);
+        self.push(move || change(&gate, clicked));
+    }
+
+    /// The same for an entry of the page "AI" the user takes away: a taking
+    /// from this moment on, where it is one (`Gate::clicked_away`).
+    pub fn take_away(
+        &self,
+        gate: &Arc<Gate>,
+        shown: &Unconfirmed,
+        change: impl FnOnce(&Gate, Clicked) + Send + 'static,
+    ) {
+        let clicked = gate.clicked_away(shown);
         let gate = Arc::clone(gate);
         self.push(move || change(&gate, clicked));
     }

@@ -1732,29 +1732,33 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // deleted but isolated: the gate marks its
                                 // entry, and the window isolates its pane
                                 // as the user's own isolation.
-                                AiPageEvent::SealDiscarded(entry) => {
-                                    let entry = entry.clone();
+                                AiPageEvent::SealDiscarded(shown) => {
+                                    let entry = shown.clone();
                                     let after = shows_it();
                                     let (tell, told) = oneshot::channel();
-                                    gate_work.give(&access.gate, move |gate, clicked| {
-                                        let kind = entry.kind;
-                                        let panes = gate.panes_of_entry(&entry.id);
-                                        // A session kept isolated is named
-                                        // by what the page listed: its
-                                        // panes are found by the name of
-                                        // the session.
-                                        let session = (kind == SealedKind::SessionRemoved)
-                                            .then(|| entry.what.clone());
-                                        if gate.discard(clicked, &entry) {
-                                            let panes = if kind == SealedKind::Session {
-                                                panes
-                                            } else {
-                                                Vec::new()
-                                            };
-                                            let _ = tell.send((panes, session));
-                                        }
-                                        after();
-                                    });
+                                    gate_work.take_away(
+                                        &access.gate,
+                                        shown,
+                                        move |gate, clicked| {
+                                            let kind = entry.kind;
+                                            let panes = gate.panes_of_entry(&entry.id);
+                                            // A session kept isolated is named
+                                            // by what the page listed: its
+                                            // panes are found by the name of
+                                            // the session.
+                                            let session = (kind == SealedKind::SessionRemoved)
+                                                .then(|| entry.what.clone());
+                                            if gate.discard(clicked, &entry) {
+                                                let panes = if kind == SealedKind::Session {
+                                                    panes
+                                                } else {
+                                                    Vec::new()
+                                                };
+                                                let _ = tell.send((panes, session));
+                                            }
+                                            after();
+                                        },
+                                    );
                                     let workspace = emitter.downgrade();
                                     cx.spawn(async move |cx: &mut AsyncApp| {
                                         let Ok((panes, session)) = told.await else {
