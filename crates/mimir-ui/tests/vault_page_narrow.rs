@@ -279,11 +279,12 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
             // form it leads to: no sentence and no button past the edge.
             {
                 let mut view = vault(VaultStatus::Unlocked);
-                view.ways.extend(["Desk key", "Spare key"].map(|name| VaultWay {
-                    id: format!("w-{name}"),
-                    kind: VaultWayKind::HardwareKey,
-                    name: name.to_owned(),
-                }));
+                view.ways
+                    .extend(["Desk key", "Spare key"].map(|name| VaultWay {
+                        id: format!("w-{name}"),
+                        kind: VaultWayKind::HardwareKey,
+                        name: name.to_owned(),
+                    }));
                 let (_page, cx) = open_narrow(cx, view, text_size);
                 assert_fits(
                     cx,
