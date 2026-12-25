@@ -74,9 +74,12 @@ use crate::pane_mark::PaneMark;
 mod entry;
 pub mod inventory;
 pub mod mark;
-#[cfg(test)]
-mod rules_note_tests;
 mod standing;
+// Behind a path, so that the text up to the tests of this file stays one
+// piece for the checks that read it (`tests/instance.rs`).
+#[cfg(test)]
+#[path = "remote_hooks/rules_note_tests.rs"]
+mod rules_note_tests;
 
 pub use entry::{CheckParts, SeenChecks, WantedCheck};
 pub use standing::{HostRead, Noticed, OnHost, Seen, Wanted};
