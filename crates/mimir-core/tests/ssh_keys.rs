@@ -198,8 +198,7 @@ fn the_fingerprint_has_the_form_openssh_shows() {
 
 #[test]
 fn the_fingerprint_is_the_one_ssh_keygen_shows() {
-    if Command::new("ssh-keygen").arg("-?").output().is_err() {
-        eprintln!("skipped: ssh-keygen is not installed");
+    if mimir_testkit::programs::need("ssh-keygen").is_none() {
         return;
     }
     let place = tempfile::tempdir().unwrap();

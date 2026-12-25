@@ -316,6 +316,17 @@ async fn a_keyring_that_gives_nothing_is_not_replaced_by_the_vault() {
 ///
 /// Would fail if: `fetch_elsewhere` did not call `Asking::call_off`, or
 /// sent `asks: false` when it stopped waiting.
+///
+/// No pause stands for a proof here (finding TQ-4). The helper has its
+/// answer only after `fetch_elsewhere` has returned, so a "no longer
+/// asked" that is sent when the waiting stops is among the events by then,
+/// and the look right after the answer finds it. After the last event
+/// ("no longer asked", sent once the source has returned) nothing of this
+/// login runs any more, and the log is written before the helper is
+/// answered: both looks at the end are behind everything that could
+/// change them. What order cannot show: a "no longer asked" sent from a
+/// task of its own that does not wait for the source, if that task has not
+/// run when the helper has its answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_login_that_ends_while_the_keyring_is_asked_gets_nothing_and_is_not_logged_as_given() {
     let mut setup = setup();
@@ -340,16 +351,20 @@ async fn a_login_that_ends_while_the_keyring_is_asked_gets_nothing_and_is_not_lo
     assert!(matches!(reply, Reply::Pane));
     let asking = setup.elsewhere.asking.lock().unwrap().clone();
     assert!(asking.is_some_and(|asking| asking.is_called_off()));
-    // The keyring still asks: the window goes on saying so.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The keyring still asks: the window goes on saying so. The helper is
+    // answered, so everything said up to that answer is here.
     let asks = |asks| Event::LoginAsksKeyring { pane: PANE, asks };
     assert_eq!(setup.events.try_recv(), Ok(asks(true)));
     assert!(setup.events.try_recv().is_err(), "it was said too early");
+    // Nothing is written down as given: the log has its one entry before
+    // the helper is answered.
+    assert_eq!(setup.logged(), [withheld("not_confirmed")]);
     // The source comes back now, with the secret: too late for anybody.
     setup.elsewhere.holds.store(false, Ordering::SeqCst);
     let told = timeout(PATIENCE, setup.events.recv()).await.unwrap();
     assert_eq!(told, Some(asks(false)));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // That word is the last thing done for this login, after the source
+    // has returned with the secret: what the log holds now is all of it.
     assert_eq!(setup.logged(), [withheld("not_confirmed")]);
     assert_eq!(*setup.elsewhere.read.lock().unwrap(), 1);
 }

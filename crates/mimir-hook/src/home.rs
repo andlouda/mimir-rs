@@ -52,8 +52,12 @@ fn getent_until(until: Instant) -> Instant {
 
 /// The home in one line of the account database
 /// (`name:password:uid:gid:comment:home:shell`), if the line is that of
-/// this user and names an absolute path.
+/// this user and names an absolute path. A line that begins with `#` is a
+/// comment, as the C library reads the file.
 fn home_in_line(line: &str, uid: u32) -> Option<String> {
+    if line.trim_start().starts_with('#') {
+        return None;
+    }
     let mut fields = line.split(':');
     // The name and the password.
     fields.next()?;

@@ -328,6 +328,21 @@ async fn an_isolated_pane_is_recorded_but_no_client_ever_reads_it() {
     core.stop().await;
 }
 
+/// Fails if a line that comes while the level is off is kept all the same
+/// (`Envelope::Record` in `src/core.rs` not asking `record_level`, or
+/// `AgentRecord::entry` in `src/record.rs` giving an entry at
+/// `RecordLevel::Off`): the record then has two entries, the one of
+/// "while-off" first.
+///
+/// That nothing is kept is not waited out with a clock (finding TQ-4). A
+/// second line follows once the level is on again. The core takes lines
+/// and requests from one queue in the order they came, and a line is in
+/// that queue before its sender is answered: when the second line is in
+/// the record, the first was decided before it. What order cannot show:
+/// each entry is written by a task of its own, so an entry of "while-off"
+/// that was wrongly kept could reach the disk after the second one. The
+/// record and the disk are therefore looked at again at the end of the
+/// test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn off_records_nothing_and_deleting_removes_and_is_logged() {
     let places = places();
@@ -342,16 +357,19 @@ async fn off_records_nothing_and_deleting_removes_and_is_logged() {
     };
     assert_eq!(status.local, RecordLevel::Off);
     send(&places, tool("while-off")).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(read(&core, pane, false).await.is_empty());
-    assert!(!all_bytes(&places.record).contains("while-off"));
 
     core.request(Request::SetLocalRecordLevel {
         level: RecordLevel::Actions,
     })
     .await;
     send(&places, tool("kept-then-deleted")).await;
-    record_has(&core, pane, 1).await;
+    let kept: Vec<_> = record_has(&core, pane, 1)
+        .await
+        .into_iter()
+        .map(|entry| entry.subject.unwrap())
+        .collect();
+    assert_eq!(kept, ["kept-then-deleted"], "only the line after the off");
+    assert!(!all_bytes(&places.record).contains("while-off"));
     let deleted = core
         .request(Request::DeleteRecord {
             scope: RecordScope::Pane { pane },
@@ -397,6 +415,8 @@ async fn off_records_nothing_and_deleting_removes_and_is_logged() {
     };
     assert_eq!(status.local, RecordLevel::Prompts);
     again.stop().await;
+    // Still nothing of the line that came while the level was off.
+    assert!(!all_bytes(&places.record).contains("while-off"));
 }
 
 /// With a vault the core seals the record ("Verschlüsselt mit dem Vault"):

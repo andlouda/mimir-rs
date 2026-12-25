@@ -620,7 +620,10 @@ fn keys_typed_ahead_into_the_pane_never_answer_the_question_that_came_meanwhile(
 /// for a word of Mimir's. Fails with `as_data` in one of the two bars.
 #[test]
 fn every_text_in_the_questions_before_a_login_is_written_as_what_is_asked() {
-    let source = include_str!("../src/terminal.rs");
+    // The terminal view in whatever files it is (finding TQ-5: the bars
+    // were looked for in `terminal.rs` by name). What this still cannot
+    // see: a text that a bar gets from a helper outside its own body.
+    let source = mimir_testkit::sources::module_code("mimir-ui", "terminal");
     for bar in ["fn keys_question_bar", "fn way_question_bar"] {
         let from = source.find(bar).expect("the bar");
         let body = &source[from..];

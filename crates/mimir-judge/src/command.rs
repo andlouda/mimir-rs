@@ -50,6 +50,7 @@ mod own_directory;
 mod place;
 mod program;
 mod reach;
+mod ssh_keys;
 mod whole_home;
 
 pub use place::Place;
@@ -517,7 +518,7 @@ fn judge_as(command: &str, own: &[Vec<String>], place: &Place, programs: bool) -
         // What the unread part can still be refused for without being
         // followed: a key file handed to `ssh` (`-i`), as the scripts on a
         // host look for it at any length.
-        found.refused |= hands_ssh_a_key(&flat);
+        found.refused |= ssh_keys::hands_ssh_a_key(command);
     }
     compound |= found.too_deep || found.inline_code || unreadable;
 
@@ -1828,68 +1829,6 @@ fn wraps_a_shell(words: &[String], wrapper: usize, name: &str, runs: &[bool]) ->
     false
 }
 
-/// Whether some `ssh` (or one of its kin) among these commands is handed a
-/// key file by `-i`, read from the words alone, in their order, without
-/// following wrappers: the look that is left for a command too long to be
-/// followed ([`judge`]). The scripts of the checking hook on a host look
-/// the same way, at any length (`si`).
-///
-/// Only the options of that `ssh` itself count: those in front of the
-/// host, and those behind it up to the first word that is none, where the
-/// command for the host begins. Before, any later word with an `i` behind
-/// a dash counted, and the scripts denied `ssh host 'grep -i x f'` and
-/// `ssh host find . -print` (finding J19 of the review of 24 December
-/// 2026).
-fn hands_ssh_a_key(segments: &[Segment]) -> bool {
-    // Where the reading stands: not behind an `ssh`, among its options in
-    // front of the host, or behind the host.
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum At {
-        Elsewhere,
-        Options,
-        BehindHost,
-    }
-    let mut place = At::Elsewhere;
-    // The next word is the value of an option.
-    let mut value = false;
-    for word in segments.iter().flat_map(|segment| &segment.words) {
-        if place != At::Elsewhere {
-            if std::mem::take(&mut value) {
-                continue;
-            }
-            if is_short_cluster(word) {
-                for (at, option) in word[1..].char_indices() {
-                    if option == 'i' {
-                        return true;
-                    }
-                    if SSH_VALUE_OPTIONS.contains(option) {
-                        value = word[1 + at + option.len_utf8()..].is_empty();
-                        break;
-                    }
-                }
-                continue;
-            }
-            if word.starts_with('-') {
-                continue;
-            }
-            if place == At::Options {
-                place = At::BehindHost;
-                continue;
-            }
-        }
-        let name = word.rsplit(['=', '/']).next().unwrap_or(word);
-        place = if matches!(
-            name,
-            "ssh" | "slogin" | "scp" | "sftp" | "sshfs" | "autossh" | "mosh"
-        ) {
-            At::Options
-        } else {
-            At::Elsewhere
-        };
-    }
-    false
-}
-
 /// Where the program of a command stands: after keywords and assignments.
 fn program_start(words: &[String]) -> Option<usize> {
     words
@@ -2540,11 +2479,12 @@ pub fn path_from(directory: &str, path: &str) -> Reached {
 }
 
 /// Whether a path is a directory of the user's data, settings, state, cache
-/// or sockets itself (or `.local` in a home), or a home itself: a tool that
-/// searches a whole tree from there reads Mimir's directories, or the SSH
-/// keys, with the rest.
-pub fn holds_protected_files(path: &str) -> bool {
-    own_directory::is_user_directory_itself(path) || own_directory::is_home_itself(path)
+/// or sockets itself (or `.local` in a home), a home itself, or a directory
+/// above one (`/`, `/home`, those above `homes`): a tool that searches a
+/// whole tree from there reads Mimir's directories, or the SSH keys, with
+/// the rest.
+pub fn holds_protected_files(path: &str, homes: &[&str]) -> bool {
+    own_directory::is_user_directory_itself(path) || own_directory::holds_a_home(path, homes)
 }
 
 /// What cuts one part of a path into the names it holds: `--file=.ssh`,

@@ -6,8 +6,12 @@
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# On the disk of the repository, not under /tmp.
-WORK="$HERE/../target/tidy-test"
+# On the disk of the repository, not under /tmp; a directory of this run
+# alone, so that two runs side by side (two checkouts never share it, two
+# test programs of one could) do not remove each other's files.
+mkdir -p "$HERE/../target"
+WORK="$(mktemp -d -- "$HERE/../target/tidy-test.XXXXXXXX")" || exit 1
+trap 'rm -rf -- "${WORK:?}"' EXIT
 FAILS=0
 check() { # <what> <command...>
   local what="$1"

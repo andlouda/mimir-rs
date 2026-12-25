@@ -207,13 +207,17 @@ fn answering(
     (place, socket, seen)
 }
 
+/// The checker, the name of the event, and what the hook told: its verdict
+/// and its words, or nothing.
+type Told = (HookSenderKind, String, Option<(String, String)>);
+
 /// Runs these events through every checker, a few at a time, and gives
 /// each, by its name, with what the hook told.
 fn each_event_told(
     events: &[(String, Vec<u8>)],
     agents: HostAgents,
     socket: Option<&Path>,
-) -> Vec<(HookSenderKind, String, Option<(String, String)>)> {
+) -> Vec<Told> {
     let mut all = Vec::new();
     for checker in checkers() {
         // A few at a time: each run starts an interpreter.
@@ -239,11 +243,7 @@ fn each_event_told(
 }
 
 /// [`each_event_told`] for Bash commands from the directory of a project.
-fn each_told(
-    commands: &[String],
-    agents: HostAgents,
-    socket: Option<&Path>,
-) -> Vec<(HookSenderKind, String, Option<(String, String)>)> {
+fn each_told(commands: &[String], agents: HostAgents, socket: Option<&Path>) -> Vec<Told> {
     let events: Vec<(String, Vec<u8>)> = commands
         .iter()
         .map(|command| {
@@ -449,7 +449,7 @@ fn the_scripts_reach_the_cores_decision_for_mimirs_directories_without_their_nam
     }
     // On a host that decides nothing but its bar list and whose agents work
     // on their own, what can reach Mimir's directories is denied.
-    let bar = vec![vec!["terraform".to_owned()]];
+    let bar = [vec!["terraform".to_owned()]];
     for checker in checkers() {
         let command = remote_hooks::check_command_with(
             &checker,
@@ -662,7 +662,7 @@ fn the_scripts_know_the_home_of_their_user_and_send_it() {
 fn the_scripts_bar_a_pipe_into_a_shell_only_where_a_shell_is_the_program() {
     let place = tempfile::tempdir().unwrap();
     let gone = place.path().join("gone.sock");
-    let bar = vec![vec![mimir_judge::bar::PIPE.to_owned()]];
+    let bar = [vec![mimir_judge::bar::PIPE.to_owned()]];
     for checker in checkers() {
         let command = remote_hooks::check_command_with(
             &checker,

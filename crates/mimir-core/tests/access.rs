@@ -28,6 +28,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+// Which tool can name a pane, asked of the wire.
+#[path = "support/tool_sweep.rs"]
+mod tool_sweep;
+
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The id of the calls of these tests.
 const ID: u64 = 7;
@@ -719,6 +723,18 @@ fn every_tool(pane: u64) -> Vec<Tool> {
     tools
 }
 
+/// The calls of these tests are a call of every tool, and the calls "on a
+/// pane" (`tools_on`, which the sweeps over isolated, missing and held
+/// panes use) are exactly the tools that can name a pane. Which those are
+/// is asked of the wire form of each tool (`tool_sweep::takes_a_pane`),
+/// not counted by hand: before, a number (`NAMES.len() - 28`) pinned the
+/// split, and a new tool with a pane put into the upper list with the
+/// number raised to 29 was swept by none of them (finding TQ-10).
+///
+/// Fails if a tool that can name a pane is missing from `tools_on`: for
+/// example with the `Tool::FocusPane { pane }` taken out of `tools_on`
+/// and put into the upper list of `every_tool`, or with a new tool that
+/// has a field `pane` and is listed only there.
 #[test]
 fn the_calls_of_these_tests_cover_every_tool() {
     let mut names: Vec<&str> = every_tool(1).iter().map(Tool::name).collect();
@@ -728,20 +744,44 @@ fn the_calls_of_these_tests_cover_every_tool() {
     all.sort_unstable();
 
     assert_eq!(names, all);
-    // Every tool but the list can name a pane.
-    let mut on_a_pane: Vec<&str> = tools_on(1).iter().map(Tool::name).collect();
-    on_a_pane.sort_unstable();
-    on_a_pane.dedup();
-    // The lists, the connection to a host and the sessions there name
-    // none, nor does `open_link`, nor who waits, the inbox and the side as
-    // a whole, nor the text size of the window, nor the tools for folders
-    // but the one that puts a pane into one, nor the overview, nor what a
-    // client may do, nor the port forwards, nor the sidebar, a page and a
-    // width (21 December 2026: four more), nor what an AI may do in each
-    // pane (`list_pane_rights`). The wait names a pane but
-    // stands with the others: it reaches no window.
-    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 28);
-    assert!(tools_on(1).iter().all(|tool| tool.pane() == Some(1)));
+    let on_a_pane = tools_on(1);
+    assert!(on_a_pane.iter().all(|tool| tool.pane() == Some(1)));
+    // The calls that stand before them in `every_tool` name no pane. The
+    // one exception: the wait names a pane but stands with the others,
+    // because it reaches no window; its own tests are below.
+    let every = every_tool(1);
+    let without_a_pane = &every[..every.len() - on_a_pane.len()];
+    for tool in without_a_pane {
+        assert!(
+            (tool.pane().is_none() || tool.name() == "wait_for") && tool.second_pane().is_none(),
+            "{} names a pane and is not among the calls on a pane",
+            tool.name()
+        );
+    }
+    // Every tool that can name a pane, by its wire form, is among the
+    // calls on a pane, in every field in which it can; and no other is.
+    for name in Tool::NAMES {
+        let among = on_a_pane.iter().any(|tool| tool.name() == name);
+        assert_eq!(
+            tool_sweep::takes_a_pane(name),
+            among || name == "wait_for",
+            "{name}: whether it can name a pane, and whether it is called on one"
+        );
+        for field in tool_sweep::PANE_FIELDS {
+            if name != "wait_for" && tool_sweep::takes_pane_in(name, field) {
+                assert!(
+                    on_a_pane.iter().any(|tool| {
+                        tool.name() == name
+                            && serde_json::to_value(tool)
+                                .unwrap()
+                                .get(field)
+                                .is_some_and(|pane| !pane.is_null())
+                    }),
+                    "{name} can name a pane in `{field}`, and no call on a pane does"
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]

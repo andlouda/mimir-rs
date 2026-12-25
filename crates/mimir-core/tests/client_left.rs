@@ -8,6 +8,7 @@
 //! future of the call when it is gone.
 
 use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -510,13 +511,41 @@ async fn beyond_the_most_that_is_kept_a_tool_that_is_left_is_not_waited_for() {
     drop((waiting, unanswered));
 }
 
-/// A log that somebody else holds for a while.
-struct SlowLog(Mutex<()>);
+/// A log that somebody else holds for a while. It counts the entries it
+/// has taken.
+struct SlowLog(Mutex<()>, AtomicUsize);
 
 impl AuditSink for SlowLog {
     fn record(&self, _entry: &AuditEntry) -> Result<(), AuditError> {
         drop(self.0.lock().unwrap());
+        self.1.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+}
+
+/// A window that notes, each time it is handed a tool, how many entries
+/// the log had taken by then.
+struct WindowBehindTheLog {
+    window: Window,
+    log: Arc<SlowLog>,
+    written_when_told: Arc<Mutex<Vec<usize>>>,
+}
+
+impl Executor for WindowBehindTheLog {
+    fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
+        self.window.panes()
+    }
+
+    fn carry_out(&self, tool: Tool) -> Reply<'_, Result<Carried, Refusal>> {
+        self.written_when_told
+            .lock()
+            .unwrap()
+            .push(self.log.1.load(Ordering::SeqCst));
+        self.window.carry_out(tool)
+    }
+
+    fn confirm(&self, question: Confirmation) -> Reply<'_, bool> {
+        self.window.confirm(question)
     }
 }
 
@@ -524,11 +553,24 @@ impl AuditSink for SlowLog {
 /// that was held stopped everything else there. Fails (the timer fires only
 /// after the log is free) if an entry of a call is written where it is
 /// decided.
+///
+/// That the call itself waits for its entry is shown by order and not by
+/// a look after a pause (finding TQ-4): the window notes, at the moment it
+/// is handed the tool, how many entries the log had taken. Fails with 0
+/// there if the gate hands a tool to the window before the entry of the
+/// call is written (`Gate::call` in `src/access.rs`: the entry of the
+/// asked call written behind `carry_out`, or not waited for).
 #[tokio::test]
 async fn a_log_that_is_held_stops_the_call_and_nothing_else() {
     let (tells, mut told) = mpsc::unbounded_channel();
-    let log = Arc::new(SlowLog(Mutex::new(())));
-    let gate = Arc::new(Gate::new(Arc::new(Window { told: tells }), log.clone()));
+    let log = Arc::new(SlowLog(Mutex::new(()), AtomicUsize::new(0)));
+    let written_when_told = Arc::new(Mutex::new(Vec::new()));
+    let window = WindowBehindTheLog {
+        window: Window { told: tells },
+        log: log.clone(),
+        written_when_told: written_when_told.clone(),
+    };
+    let gate = Arc::new(Gate::new(Arc::new(window), log.clone()));
     gate.set_settings(setup().gate.settings());
     let (free, wait) = std::sync::mpsc::channel::<()>();
     let (held, holds) = std::sync::mpsc::channel::<()>();
@@ -544,9 +586,10 @@ async fn a_log_that_is_held_stops_the_call_and_nothing_else() {
     holds.recv().unwrap();
 
     let running = start(&gate, 1, Tool::ShowInbox {});
-    // The one thread of this runtime goes on meanwhile.
+    // The one thread of this runtime goes on meanwhile: this timer fires
+    // while the log is held, which the holder says below. It is no wait
+    // for something that must not happen.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(told.try_recv().is_err(), "not before the entry is written");
     let _ = free.send(());
     assert!(
         holder.join().unwrap(),
@@ -554,6 +597,13 @@ async fn a_log_that_is_held_stops_the_call_and_nothing_else() {
     );
 
     let told = timeout(PATIENCE, told.recv()).await.unwrap().unwrap();
+    // Not before the entry is written: the log had taken it when the
+    // window was handed the tool.
+    let noted = written_when_told.lock().unwrap().clone();
+    assert!(
+        noted.first().is_some_and(|written| *written >= 1),
+        "handed over before the entry was written: {noted:?}"
+    );
     let _ = told.answer.send(Ok(shown()));
     let answer = timeout(PATIENCE, running).await.unwrap().unwrap();
     assert!(

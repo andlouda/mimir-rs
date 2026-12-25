@@ -9,5 +9,9 @@ rust-version.workspace = true
 alacritty_terminal.workspace = true
 mimir-proto.workspace = true
 
+[dev-dependencies]
+# The one skip of the tests, and the list of programs they need.
+mimir-testkit.workspace = true
+
 [lints]
 workspace = true

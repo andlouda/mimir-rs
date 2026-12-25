@@ -287,8 +287,17 @@ def ui(p):
     n = len(C) - 1
     return n >= 0 and (cu(C, n) or (im(".local", C[n]) and hm(C, n - 1)))
 def ho(p):
+    p = nz(p)
+    m = re.match(r"(?:~([A-Za-z0-9_.]*)|\$HOME|\$\{HOME\})(?=/\.\.(?:/|\Z))", p)
+    if m:
+        p = th(nz(("/home/" + m.group(1) if m.group(1) else HM[0] if HM else "/home/x") + p[m.end():]))
     C = cc(p)
     n = len(C) - 1
+    if p[:1] == "/":
+        for h in ["/home"] + HM:
+            H = h.rstrip("/").split("/")
+            if n < len(H) and all(im(H[i], C[i]) for i in range(1, n + 1)):
+                return True
     return n >= 0 and (n == 0 or C[0] == "") and hm(C, n)
 def co(t):
     q = gp(t)
@@ -1153,6 +1162,7 @@ def wk(W, i, X):
 WD = {"du": ("dtBX", "", 0), "tree": ("LIPHTo", "", 0), "ls": ("IwT", "", 0), "grep": ("efmABCdD", "ef", 1), "rg": ("efgtTmABCjMrdE", "ef", 1), "ag": ("ABCmGgp", "g", 1), "ack": ("ABCmg", "fg", 1), "fd": ("eEtdcjS", "", 1)}
 WN = {"dir": "ls", "vdir": "ls", "egrep": "grep", "fgrep": "grep", "zgrep": "grep", "rgrep": "grep", "fdfind": "fd"}
 WL = ("--type", "--type-not", "--glob", "--iglob", "--max-depth", "--context", "--after-context", "--before-context", "--max-count", "--include", "--exclude", "--exclude-dir", "--ignore", "--threads", "--extension", "--sort", "--replace", "--encoding", "--regexp", "--file")
+WP = ("--search-path", "--base-directory")
 def op(p, a):
     n = len(a)
     i = 0
@@ -1164,13 +1174,16 @@ def op(p, a):
             j += 1
         return list(range(i, j)), j <= i
     P = [j for j in range(n) if not a[j][:1] == "-"]
+    N = [j for j in range(n) if not a[j][:9] == "--exclude" and not (j and a[j - 1] in ("--exclude", "--exclude-dir"))]
     p = WN.get(p, p)
     if p in ("mv", "ln"):
-        return [j for j in range(n) if len(P) < 2 or not j == n - 1 or not j == P[-1]], False
+        return [j for j in N if len(P) < 2 or not j == n - 1 or not j == P[-1]], False
     if p not in WD:
-        return list(range(n)), False
+        return N, False
     v, q, k = WD[p]
     P = []
+    G = []
+    l = True
     while i < n:
         x = a[i]
         i += 1
@@ -1181,9 +1194,15 @@ def op(p, a):
             break
         if x[:2] == "--":
             b = x.split("=")[0]
-            if b in ("--regexp", "--file", "--files"):
+            g = re.match(r"--(?:reg(?:e|ex|exp)?|files?)\Z", b)
+            if g:
                 k = 0
-            if x in WL:
+            if b in WP:
+                l = False
+                G.append(i if x == b else i - 1)
+            elif not g and b not in WL and not b[:9] == "--exclude" and "=" in x:
+                G.append(i - 1)
+            if x in WL or x in WP or (g and x == b and not x == "--files"):
                 i += 1
         elif x[:1] == "-" and len(x) > 1:
             for j, y in enumerate(x[1:]):
@@ -1194,7 +1213,7 @@ def op(p, a):
                     break
         else:
             P.append(i - 1)
-    return [j for j in range(n) if not (k and len(P) > k and j == P[0])], len(P) <= k
+    return [j for j in G + P[k:] if j < n], l and len(P) <= k
 def gt(x, D):
     r = []
     for t in br(eg(th(x.replace("$(pwd)", "$PWD").replace("`pwd`", "$PWD")))) or []:

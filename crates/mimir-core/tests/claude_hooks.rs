@@ -848,20 +848,127 @@ fn the_audit_log_takes_and_returns_every_word_of_a_write_of_hooks() {
 
 // No AI reaches the hooks.
 
+/// Whether a source file (by its place below `crates/`) is part of the
+/// control interface: the gate with all its modules, the server in front
+/// of it, the MCP side, and the messages. By directory, so that a module
+/// the gate is split into is read as well.
+fn is_of_the_control_interface(name: &str) -> bool {
+    [
+        "mimir-core/src/access",
+        "mimir-core/src/access_server",
+        "mimir-core/src/mcp",
+        "mimir-proto/src/control",
+    ]
+    .iter()
+    .any(|part| {
+        name.strip_prefix(part)
+            .is_some_and(|rest| rest == ".rs" || rest.starts_with('/'))
+    })
+}
+
+/// The modules of the core the code of the control interface names
+/// (`crate::…`) and may name. None of them holds the hooks of Claude Code
+/// or of a host, the checking hook, the record of the agents, the vault or
+/// a key. A module more is a decision: it is added here with its reason.
+const MODULES_OF_THE_GATE: [&str; 13] = [
+    "access",
+    "audit",
+    "command",
+    "forge",
+    "host_sessions",
+    "instance",
+    "pace",
+    "pane_name",
+    "profiles",
+    "seal",
+    "sets",
+    "store",
+    "tmux",
+];
+
+/// No tool has a name about hooks, and no file of the control interface
+/// names what sets hooks up, checks with them or keeps their record, or
+/// any module of the core beyond [`MODULES_OF_THE_GATE`].
+///
+/// The files are every production file of the gate, of its server, of the
+/// MCP side and of the messages, found by directory
+/// (`mimir_testkit::sources`), with a floor. Before, three files were read
+/// by name: `src/access/*.rs` (seven files) was not, so a tool handled in
+/// `src/access/sets.rs` could have called the hooks unseen (findings TQ-3
+/// and TQ-5), and a split of `access.rs` would have left nearly nothing.
+///
+/// What a tool does once the window carries it out is swept by behaviour
+/// in `mimir-ui/tests/workspace_tool_sweep.rs`
+/// (`no_tool_the_window_carries_out_asks_the_core_for_what_no_tool_may_reach`).
+///
+/// Fails if a file of the control interface reaches the hooks: for example
+/// with `let _ = crate::claude_hooks::settings_path;` or
+/// `use crate::remote_hooks;` in `src/access/sets.rs`.
 #[test]
 fn no_tool_of_the_control_interface_reads_or_changes_hooks() {
+    use mimir_testkit::sources::{production_sources, AtLeast};
+
     for name in mimir_proto::control::Tool::NAMES {
         assert!(!name.contains("hook"), "{name}");
         assert!(!name.contains("settings"), "{name}");
     }
-    let sources = [
-        ("access.rs", include_str!("../src/access.rs")),
-        ("mcp.rs", include_str!("../src/mcp.rs")),
-        (
-            "control.rs",
-            include_str!("../../mimir-proto/src/control.rs"),
-        ),
-    ];
+    let all = production_sources(
+        &["mimir-core", "mimir-proto"],
+        AtLeast {
+            files: 100,
+            bytes: 1_200_000,
+        },
+    );
+    let sources: Vec<_> = all
+        .iter()
+        .filter(|source| is_of_the_control_interface(&source.name))
+        .collect();
+    // The gate and its seven modules, the server, the MCP side and the
+    // messages were eleven files with 265 kB of code when this was
+    // written.
+    let code: usize = sources
+        .iter()
+        .map(|source| {
+            source
+                .code
+                .bytes()
+                .filter(|byte| !byte.is_ascii_whitespace())
+                .count()
+        })
+        .sum();
+    assert!(
+        sources.len() >= 10 && code >= 240_000,
+        "the control interface was not read whole: {} files, {code} bytes",
+        sources.len()
+    );
+    for part in ["mimir-core/src/access", "mimir-proto/src/control"] {
+        assert!(
+            sources.iter().any(|source| source.name.starts_with(part)),
+            "{part} was not read"
+        );
+    }
+    // A module of the core the gate names is one it may name.
+    for source in sources
+        .iter()
+        .filter(|source| source.name.starts_with("mimir-core/"))
+    {
+        for (at, _) in source.code.match_indices("crate::") {
+            let named: String = source.code[at + "crate::".len()..]
+                .chars()
+                .take_while(|letter| letter.is_ascii_alphanumeric() || *letter == '_')
+                .collect();
+            assert!(
+                MODULES_OF_THE_GATE.contains(&named.as_str()),
+                "{} names crate::{named}, which is not among the modules the control \
+                 interface may use (a group `crate::{{…}}` is to be written out)",
+                source.name
+            );
+        }
+    }
+    let sources: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|source| (source.name.as_str(), source.text.as_str()))
+        .collect();
     for (name, source) in sources {
         assert!(!source.contains("claude_hooks"), "{name}");
         // Nor those of an SSH host: no tool switches them on or off or

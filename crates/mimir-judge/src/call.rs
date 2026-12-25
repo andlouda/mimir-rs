@@ -524,11 +524,13 @@ fn stricter(one: Reached, other: Reached) -> Reached {
 /// of the user's data itself (finding R3 of the seventh review: `path` and
 /// `pattern` named Mimir's directory in two fields, and each was read
 /// alone). `fields` are the judged fields and `directory` the working
-/// directory, each with the home of the user written as `~`.
+/// directory, each with the home of the user written as `~`; `homes` is
+/// that home as the account database has it.
 fn reached_from_directory(
     tool: &str,
     fields: &[(&str, String)],
     directory: Option<&str>,
+    homes: &[&str],
 ) -> Reached {
     let field = |wanted: &str| {
         fields
@@ -563,7 +565,7 @@ fn reached_from_directory(
             }
         }
         "Grep" => {
-            if command::holds_protected_files(&root) {
+            if command::holds_protected_files(&root, homes) {
                 reached = stricter(reached, Reached::Asks(command::Pattern::OwnDirectory));
             }
             if let Some(glob) = field("glob") {
@@ -639,7 +641,7 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
             .map(|(_, value)| value)
             .chain(written.iter().map(|(_, value)| value.as_str()))
     };
-    let reached = reached_from_directory(call.tool, &written, directory);
+    let reached = reached_from_directory(call.tool, &written, directory, &homes);
     if reached == Reached::Refused || values().any(command::path_names_ssh_files) {
         return Verdict::deny("ssh_files");
     }

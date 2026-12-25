@@ -161,14 +161,7 @@ impl Drop for Place {
 }
 
 fn tmux_is_installed() -> bool {
-    let installed = std::process::Command::new("tmux")
-        .arg("-V")
-        .output()
-        .is_ok();
-    if !installed {
-        eprintln!("skipped: tmux is not installed");
-    }
-    installed
+    mimir_testkit::programs::need("tmux").is_some()
 }
 
 fn script(session: Option<&str>, script: &str) -> SessionSpec {

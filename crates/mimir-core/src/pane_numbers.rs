@@ -386,6 +386,9 @@ mod tests {
         // Past the first block, so that one was reserved ahead.
         let given: Vec<u64> = (0..BLOCK + 3).map(|_| crashed.give()).collect();
         let highest = given.iter().copied().max().unwrap();
+        // A crash ends the thread that reserves ahead too. Here it lives on
+        // and could take a block in the middle of the runs below.
+        lock(crashed.keeper.as_ref().unwrap()).over = true;
         std::mem::forget(crashed);
 
         let mut next = PaneNumbers::open(Some(data.path()));
