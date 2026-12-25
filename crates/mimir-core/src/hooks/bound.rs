@@ -363,6 +363,27 @@ pub(crate) fn at_round(kept: &mut HookState, seen: SeenAgent, asked_ms: u64) -> 
     true
 }
 
+/// The panes whose hook state began after the host was asked the question
+/// that is answered now (review finding AS2-3): the answer says nothing of
+/// them, also not that no agent runs there. Their state stays, as that of
+/// a pane whose host did not answer; the answer to a later question
+/// decides. `answered` is each answered pane with when its question was
+/// asked.
+pub(crate) fn born_after(
+    states: &std::collections::HashMap<mimir_proto::PaneId, HookState>,
+    answered: &[(mimir_proto::PaneId, u64)],
+) -> Vec<mimir_proto::PaneId> {
+    answered
+        .iter()
+        .filter(|(pane, asked_ms)| {
+            states
+                .get(pane)
+                .is_some_and(|kept| kept.born_ms > *asked_ms)
+        })
+        .map(|(pane, _)| *pane)
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "bound_tests.rs"]
 mod tests;

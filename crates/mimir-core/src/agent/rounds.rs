@@ -177,6 +177,7 @@ pub(crate) async fn asked(hosts: Vec<OnHost>, patience: Duration, turns: &Turns)
     let asked_panes: HashSet<PaneId> = unanswered.iter().copied().collect();
     let mut found = Vec::new();
     let mut answered_for: HashSet<PaneId> = HashSet::new();
+    let mut answered: Vec<(PaneId, u64)> = Vec::new();
     for (key, under_way) in &mut turns.asking {
         let (over, still): (Vec<Asking>, Vec<Asking>) = std::mem::take(under_way)
             .into_iter()
@@ -210,11 +211,16 @@ pub(crate) async fn asked(hosts: Vec<OnHost>, patience: Duration, turns: &Turns)
                         // process is gone since) is not in its answer.
                         .filter(|one: &InPane| asked_panes.contains(&one.agent.pane)),
                 );
+                answered.extend(newest.panes.iter().map(|pane| (*pane, asked_ms)));
                 answered_for.extend(newest.panes);
             }
             // The host said its connection is not there: the end of the
             // connection of its panes, and so an answer about them.
-            Some(Err(HostError::NotConnected)) => answered_for.extend(newest.panes),
+            Some(Err(HostError::NotConnected)) => {
+                let asked_ms = newest.asked_ms;
+                answered.extend(newest.panes.iter().map(|pane| (*pane, asked_ms)));
+                answered_for.extend(newest.panes);
+            }
             // Failed otherwise, too slow for good, or the task died: no
             // answer.
             _ => {
@@ -223,7 +229,12 @@ pub(crate) async fn asked(hosts: Vec<OnHost>, patience: Duration, turns: &Turns)
         }
     }
     unanswered.retain(|pane| !answered_for.contains(pane));
-    Round { found, unanswered }
+    answered.retain(|(pane, _)| asked_panes.contains(pane));
+    Round {
+        found,
+        unanswered,
+        answered,
+    }
 }
 
 #[cfg(test)]

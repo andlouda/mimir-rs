@@ -456,3 +456,50 @@ fn once_a_host_names_its_sessions_a_line_without_one_ends_no_question() {
         Some(AgentState::Working)
     );
 }
+
+// Review finding AS2-3. Fails without `born_after` (and its use in
+// `State::agents_found`): the host was asked while no agent ran in the
+// pane; the agent started and asked for a permission; the old answer
+// ("no Claude Code there") then took the state away, and the pane was
+// told from the file: working, dialog open. Not walked through the core
+// itself: that needs a host that answers late.
+#[test]
+fn an_answer_that_found_no_agent_says_nothing_of_a_state_that_began_after_its_question() {
+    use std::collections::HashMap;
+
+    use mimir_proto::PaneId;
+    use HookEventName as E;
+
+    // t=1000: the user starts Claude Code, and it asks.
+    let mut states = HashMap::new();
+    let asks = at_times(
+        &[
+            (remote(E::SessionStart), 1_000),
+            (remote(E::UserPromptSubmit), 1_100),
+            (remote(E::PreToolUse), 1_200),
+            (remote(E::PermissionRequest), 1_300),
+        ],
+        false,
+    )
+    .unwrap();
+    states.insert(PaneId(1), asks.clone());
+    // An older state in another pane, of an agent that has ended since.
+    states.insert(PaneId(2), asks);
+    // The answers come: pane 1 was asked about at t=0, pane 2 at t=5000,
+    // pane 3 has no state at all.
+    let answered = [(PaneId(1), 0), (PaneId(2), 5_000), (PaneId(3), 0)];
+    assert_eq!(super::born_after(&states, &answered), [PaneId(1)]);
+    // What is kept for pane 1 is what its hooks say: it waits.
+    let before = mimir_proto::PaneAgent {
+        pane: PaneId(1),
+        kind: mimir_proto::AgentKind::ClaudeCode,
+        directory: None,
+        state: AgentState::Unknown,
+        running: None,
+        from_hooks: true,
+        subagents: 0,
+        waits_for: None,
+    };
+    let listed = crate::hooks::told_agent(&before, &states[&PaneId(1)]).unwrap();
+    assert_eq!(listed.state, AgentState::Waiting);
+}

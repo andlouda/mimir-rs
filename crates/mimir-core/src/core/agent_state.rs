@@ -68,6 +68,44 @@ impl State {
         }
     }
 
+    /// The panes of an answer in which it found no agent although their
+    /// hook state began after the question was asked
+    /// ([`hooks::bound::born_after`]).
+    pub(super) fn answered_too_early(
+        &self,
+        found: &[agent::InPane],
+        answered: &[(PaneId, u64)],
+    ) -> Vec<PaneId> {
+        hooks::bound::born_after(&self.hook_states, answered)
+            .into_iter()
+            .filter(|pane| self.panes.contains_key(pane))
+            .filter(|pane| found.iter().all(|one| one.agent.pane != *pane))
+            .collect()
+    }
+
+    /// The agent of a pane nobody answered about, by what its hooks say
+    /// now: as the answer before listed it, or, where none did (the agent
+    /// is new), as Claude Code, whose hooks they are.
+    pub(super) fn listed_from_hooks(&self, pane: PaneId) -> Option<mimir_proto::PaneAgent> {
+        let kept = self.hook_states.get(&pane)?;
+        match self.last_agents.get(&pane) {
+            Some(before) => hooks::told_agent(before, kept),
+            None => hooks::told_agent(
+                &mimir_proto::PaneAgent {
+                    pane,
+                    kind: mimir_proto::AgentKind::ClaudeCode,
+                    directory: None,
+                    state: mimir_proto::AgentState::Unknown,
+                    running: None,
+                    from_hooks: true,
+                    subagents: 0,
+                    waits_for: None,
+                },
+                kept,
+            ),
+        }
+    }
+
     /// What the hooks of a pane say now, for a round
     /// ([`hooks::reconcile::seen_at`]).
     pub(super) fn hooked_now(&self, pane: PaneId) -> Option<agent::Hooked> {

@@ -530,6 +530,12 @@ pub(crate) struct Round {
     /// that none does. A host that said it is not connected has answered:
     /// the connection of its panes has ended.
     pub(crate) unanswered: Vec<PaneId>,
+    /// The panes that were answered about, each with when its host was
+    /// asked the question this is the answer to, in milliseconds since
+    /// the Unix epoch: an answer says nothing of what began after its
+    /// question, also not that no agent runs there (review finding
+    /// AS2-3).
+    pub(crate) answered: Vec<(PaneId, u64)>,
 }
 
 /// Finds what [`mimir_proto::Request::Agents`] asks for: every host is

@@ -3922,7 +3922,12 @@ impl State {
     /// as before: half an answer would show it as if no agent ran there.
     fn agents_found(&mut self, found: Option<agent::Round>) {
         let askers = self.agent_askers.take().unwrap_or_default();
-        let Some(agent::Round { found, unanswered }) = found else {
+        let Some(agent::Round {
+            found,
+            unanswered,
+            answered,
+        }) = found
+        else {
             // The round died. Nothing is known, and nothing stays
             // remembered from before it of the session files. What hooks
             // told stays: nothing said that it is over.
@@ -3952,16 +3957,21 @@ impl State {
             .iter()
             .filter_map(|one| Some((one.agent.pane, one.remembered.clone()?)))
             .collect();
-        let unanswered: HashSet<PaneId> = unanswered
+        let mut unanswered: HashSet<PaneId> = unanswered
             .into_iter()
             .filter(|pane| self.panes.contains_key(pane))
             .collect();
+        // An answer that found no agent says nothing of a hook state that
+        // began after its question was asked: such a pane counts as not
+        // answered about, and is listed by what its hooks say.
+        unanswered.extend(self.answered_too_early(&found, &answered));
         let mut agents: Vec<PaneAgent> = found.into_iter().map(|one| one.agent).collect();
         let mut kept: Vec<PaneId> = unanswered.iter().copied().collect();
         kept.sort_unstable();
-        agents.extend(kept.into_iter().filter_map(|pane| {
-            hooks::told_agent(self.last_agents.get(&pane)?, self.hook_states.get(&pane)?)
-        }));
+        agents.extend(
+            kept.into_iter()
+                .filter_map(|pane| self.listed_from_hooks(pane)),
+        );
         agents.sort_by_key(|agent| agent.pane);
         // What hooks said of an agent that is gone goes with it; what they
         // said of one on a host that did not answer stays.
