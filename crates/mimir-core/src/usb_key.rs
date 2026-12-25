@@ -508,6 +508,26 @@ mod tests {
         assert_eq!(format!("{same:?}"), "Answered(..)");
     }
 
+    // Fails if a wrong PIN, a touch that did not come, or a refusal after
+    // which the tries could not be read is taken for "the key cannot do the
+    // protection" (a second attempt would then follow a wrong PIN).
+    #[test]
+    fn only_a_plain_cannot_with_the_tries_read_is_tried_again_without_protection() {
+        use crate::hardware_key::{protection_refused, Attempt, Held};
+        let refused = |why, left| Attempt::<Made>::Refused { why, left };
+        assert!(protection_refused(&refused(KeyError::NotSupported, Some(8))));
+        assert!(!protection_refused(&refused(KeyError::NotSupported, None)));
+        assert!(!protection_refused(&refused(KeyError::WrongPin, Some(7))));
+        assert!(!protection_refused(&refused(KeyError::NotTouched, Some(8))));
+        assert!(!protection_refused(&refused(KeyError::NoKey, Some(8))));
+        assert!(!protection_refused(&Attempt::<Made>::Held(Held::RunLimit)));
+        let done = Attempt::Done(Made {
+            credential: vec![1],
+            pin: PinBound::Required,
+        });
+        assert!(!protection_refused(&done));
+    }
+
     #[test]
     fn a_pin_that_is_no_text_reaches_no_key() {
         let pin = Secret::new(vec![0xff, 0xfe, 0x31, 0x32]);

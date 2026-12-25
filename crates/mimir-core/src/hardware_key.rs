@@ -191,6 +191,24 @@ impl fmt::Debug for WithoutPin {
     }
 }
 
+/// Whether a key refused to make a credential with the protection of its
+/// PIN in a way that is worth one more attempt without it: the key said
+/// "this I cannot do" (not "wrong PIN", not "nobody touched me"), and its
+/// count of tries could be read afterwards, so that nobody guesses whether
+/// a try is gone. Some keys list `credProtect` and refuse it for a
+/// credential that is not kept on the key; such a key becomes a way in
+/// without the protection, recorded and told as "not bound", instead of
+/// failing with no reason.
+pub fn protection_refused<T>(attempt: &Attempt<T>) -> bool {
+    matches!(
+        attempt,
+        Attempt::Refused {
+            why: KeyError::NotSupported,
+            left: Some(_),
+        }
+    )
+}
+
 /// What binds the PIN of a key into its credential, from what the key
 /// claimed and from what it did when it was asked without the PIN: the same
 /// answer as with the PIN is "not bound", whatever the key claimed; a

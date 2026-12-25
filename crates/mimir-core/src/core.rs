@@ -6621,7 +6621,21 @@ fn add_key(
     // it granted; that is kept with the way, and the page warns of a way
     // whose PIN is not bound (audit of the vault, 25 December 2026, V-M2).
     let made = turn.make_protected_credential(&pin, confirmed, RELYING_PARTY, &vault.name());
-    let made = key_said(made)?;
+    let made = if crate::hardware_key::protection_refused(&made) {
+        // The key cannot make this credential with the protection of its
+        // PIN (some list it and refuse it for a credential they do not
+        // keep). It becomes a way in without it, through the guard once
+        // more with every safeguard, and is recorded as "not bound": the
+        // page names it with the warning. If the key cannot do this either,
+        // the answer says what it said.
+        let plain = turn.make_credential(&pin, confirmed, RELYING_PARTY, &vault.name());
+        crate::hardware_key::Made {
+            credential: key_said(plain)?,
+            pin: crate::hardware_key::PinBound::No,
+        }
+    } else {
+        key_said(made)?
+    };
     let question = KeyQuestion::for_new_key(made.credential).map_err(vault_refusal)?;
     let answer = key_said(turn.answer(
         &pin,
