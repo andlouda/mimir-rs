@@ -3265,3 +3265,37 @@ Zweig `w-hooks-truth`, Quelle `target/m2/audit/hooks-host.md` (alles außer M4 u
 - **H1, Werkzeuge und Seite KI:** Kein Werkzeug der Steuerschnittstelle und kein Text der Seite KI sagt etwas über den Stand der Hooks eines Hosts (geprüft per Suche); dort war nichts zu ändern. Die Testschnittstelle (`panes_shown`) nimmt ihr Kennzeichen der Hooks aus derselben Stelle wie die Seitenleiste (`HostHooksState::tag_for`), die jetzt den gelesenen Stand benutzt.
 - **H1, kein Fenstertest:** Die neuen Zeilen der Seite sind nur als Worte getestet (`mimir-ui/tests/hooks_standing.rs`), nicht gerendert; ob sie schmal und breit gut stehen, ist nicht angesehen.
 - **M4, M5:** nicht angefasst (Zweig `w-agent-state`).
+
+## Prüfung des Zweigs `w-hooks-truth`: HT-H1, HT-M1 bis HT-M5, Lows (25. Dezember 2026; ungebaut und ungetestet geschrieben, alle Skripte gelaufen)
+
+Quelle `target/m2/patch-review-hooks-truth.md`. Weiter kein `cargo`. Jedes geänderte Skript für den Host ist in leeren Scratch-Homes unter dash, bash als `sh`, `bash --posix` und busybox sh gelaufen; die Läufe stehen im Bericht. Ausnahme: `PREPARE_HOOK_SOCKET` ist seit der ersten Runde unverändert und dort nur unter dash gelaufen; die Sicherheitsprüfung des Werkzeugs hat den Lauf unter den anderen Shells abgelehnt (das Skript enthält ein `rm`), und ich habe sie nicht umgangen.
+
+### Entscheidungen
+
+- **HT-H1, was gesucht wurde:** jedes `case`-Muster und jeder `[ ]`-Test mit einer Expansion in Anführungszeichen, die leer sein kann, in `remote_hooks.rs`, `guard.rs`, `ssh.rs`, `ssh/*.rs`, `only_mine.rs`. Ausprobiert unter den vier Shells: nur die Form `"${0#Wort}"` im Muster verhält sich verschieden (bash passt nicht); `"$var"`, `"${var}"`, `"${var-}"`, `"${var#x}"` mit einer gewöhnlichen leeren Variablen passen überall. Betroffen waren nur `HOOK_SCRIPT` und `RECORD_SHELL`. Die Shell um den Prüfer und die übrigen Skripte haben die Form nicht; ein Test hält sie aus den heutigen Skripten heraus. **Die Liste der Formen:** Die Zwischenform der ersten Runde (L2 ohne den Fix) hat nie ein Build geschrieben und steht nicht in der Liste; die Form vom 23. Dezember steht, wie sie war.
+- **HT-M1:** Für einen Host, zu dem der Kern geantwortet hat, sind die Worte eine vollständige Funktion von `HostStanding` (`hooks_page::standing::said`). **Frage:** Was sagt das Kennzeichen bei ausgeschaltetem Schalter und ungelesenem Host? **Entscheidung:** "Hooks aus": ohne Schalter leitet Mimir keinen Socket weiter, also kommen keine Ereignisse an, was das Kennzeichen meint; dass auf dem Host etwas stehen kann, sagt die Seite Hooks ("nicht bekannt", "Das Profil sagt: aus"). **Geänderte Erwartung:** zwei Testhelfer, die `standing` auf "nicht gelesen" ließen und "an" erwarteten.
+- **HT-M2, Protokoll und Rolle:** dasselbe Protokoll wie die Einträge "Hooks eines Hosts eingerichtet/entfernt" (der Kern hat nur dieses eine; `hook_log`), aber eine eigene Rolle `core` mit dem Client `mimir` für `hooks_host_changed` und `hooks_host_unreadable`. Dass Zeilen eines Hosts dieses Protokoll umwälzen können (L4), bleibt Sache von `w-audit-chain`. **Der Fingerabdruck** liegt im Speicher (`host_hooks_seen`, ID des Profils); er gibt kein Recht und trägt kein Siegel. Wer die Datei des Speichers ändern kann, kann einen Eintrag "geändert" verhindern oder auslösen; das ist dieselbe Grenze wie bei `last_ways`.
+- **HT-M3:** unter `keep` nie eine Sicherung. **Nicht geändert:** die Datei dieses Rechners (`claude_hooks::write`) macht weiter eine Sicherung aus einer Datei mit Mimirs meldenden Einträgen, wenn es noch keine gibt; ein Test dort verlässt sich darauf, dass sie Byte für Byte zurückkommt.
+- **HT-M4:** gebaut ist nicht die leere Sicherung als Marke "vorher keine Datei", sondern die Notiz `settings.json.mimir-rules` mit dem, was beim Hinzufügen schon dastand. Sie beantwortet beide Fälle des Befunds (Regel zwischen zwei Einrichtungen; von Mimir angelegte, später umgeschriebene Datei) und braucht keine Änderung am Schreibskript und an der Form der Antwort beim Lesen. **Grenze:** Lässt sich die Notiz nach dem Schreiben der Datei nicht schreiben, entscheidet später die Sicherung wie vor der Notiz. Die Datei dieses Rechners hat keine Notiz.
+- **HT-M5:** "nicht geschrieben" nach einem verlorenen Ende frühestens nach 21 Sekunden.
+
+### Geänderte Tests (zweite Runde)
+
+- `ssh/host_settings_tests.rs`, `the_backup_from_before_mimir_stays_through_every_later_write`: hielt fest, dass unter `keep` ohne Sicherung die alte Datei zur Sicherung wird. Jetzt: es entsteht keine. Grund: HT-M3.
+- `ssh/host_settings_tests.rs`, `a_write_that_may_still_happen_is_not_called_not_written` und `what_a_write_left_beside_the_file_is_counted` (beide aus der ersten Runde): "kein Verzeichnis" heißt vor Ablauf der Frist "noch einmal sehen"; eine Marke zählt nur mit laufendem Prozess. Grund: HT-M5, HT-L4.
+- `remote_hooks.rs`, Testhelfer `carried`: bildet den Host nach, der aus einer Datei mit Mimirs Einträgen keine Sicherung macht. Grund: HT-M3.
+- `tests/claude_hooks.rs`, `taking_checking_out_without_the_backup_changes_only_its_members`: hält wieder die genaue Liste der Regeln fest (war in der ersten Runde gelockert).
+- `mimir-ui/tests/hooks_check_entry.rs` (Helfer `checking`) und `mimir-ui/tests/hooks_page.rs` (`a_timeout_without_its_kill_option…`): `standing` sagt jetzt, was der Kern gelesen hat; mit "nicht gelesen" sagt die Zeile "nicht bekannt". Grund: HT-M1.
+- `tests/audit.rs`: der Test der ersten Runde für die Wörter des Protokolls ist durch einen für beide Rollen ersetzt.
+
+### Offen, je eine Zeile
+
+- **HT-L2:** Ein Socket, der gebunden ist und noch nicht hört, gilt als tot und wird beim Entfernen gelöscht; in der SPEC gesagt, nicht geschlossen.
+- **HT-L5:** Die Frist des Schreibskripts traut einer Uhr; ein Rückwärtssprung der Uhr des Hosts während eines Stillstands lässt es spät schreiben.
+- **HT-L8, Rest:** "an" sieht weiter nicht auf den Sender des Eintrags; ein anderes Programm an seiner Stelle ändert aber den Fingerabdruck und steht als "geändert" im Protokoll.
+- **HT-L11, Rest:** Der Abschnitt `hooks` auf der Seite ist die Lesung des Fensters, die Zeilen darüber die des Kerns; die Seite sagt das jetzt, sie führt beides nicht zusammen.
+- **Seite Hooks ohne gezeigten Host:** Ein Agenten-Host mit ausgeschaltetem Schalter, auf dem nichts von Mimir steht, wird alle 30 Sekunden gelesen und hat keinen Abschnitt, der das sagt.
+- **Zwei Versionen auf zwei Geräten:** Ein älteres Mimir kennt die neuen Einträge nicht und setzt seine daneben; die Seite sagt jetzt "älter oder neuer", mehr nicht.
+- **Kein Test durch `carry_out`:** Einrichten und Entfernen auf einem leeren Host ist als Lauf der Skripte gezeigt und für den Plan getestet, nicht als ein Test durch den Kern.
+- **Fingerabdruck über einen Neustart:** die Entscheidung (`Seen`) ist getestet, das Lesen und Schreiben des Eintrags im Speicher nicht.
+- **`PREPARE_HOOK_SOCKET` unter bash und busybox:** nicht gelaufen (siehe oben).
