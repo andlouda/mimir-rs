@@ -27,6 +27,8 @@ Vorgabe des Eigentümers: "ja genau empfehlung master passwort zu loeschen nachd
 5. *Die Warnung "Key weg = Daten weg" steht auch im Formular,* gleich welche Schaltfläche es geöffnet hat.
 6. *Log:* Beim Schreiben gefunden: Das Entfernen eines Zugangs stand bisher nicht im Log, obwohl die Entscheidung davon ausging. Neu: `vault_way_removed`, geschrieben nach dem Entfernen. Hinzufügen eines Schlüssels, neues Master-Passwort und Löschen des Tresors stehen weiterhin nicht im Log. **Frage an den Eigentümer:** Sollen sie es?
 
+**Seit dem 25. Dezember 2026 ausgesetzt** (Entscheidung 20): Die Seite rät nicht mehr, das Master-Passwort zu entfernen, solange zwei Einträge ein Gerät sein können. Der Rat kommt mit `excludeList` zurück (Zweig `w-vault-head`).
+
 **Offen, wichtig für diese Empfehlung:** Mimir lässt denselben Hardware-Schlüssel zweimal als Zugang eintragen (`core.rs`, `add_key`, vergleicht nicht mit den vorhandenen). Zwei Zugänge können also ein einziges Gerät sein; geht es verloren, sind ohne Master-Passwort alle Geheimnisse weg. Die Seite sagt das jetzt. Besser wäre, der Kern lehnte es ab: beim Anlernen dem Schlüssel die Credentials der vorhandenen Zugänge als Ausschlussliste mitgeben (CTAP2 `excludeList`). Nicht gebaut, weil es den Weg zum Schlüssel ändert und eine Probe am echten Gerät braucht.
 
 ## Sperrlisten, Modus des Agenten, "Nur sperren" auf diesem Rechner: Entscheidungen beim Bau (24. Dezember 2026)

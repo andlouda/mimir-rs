@@ -1124,8 +1124,6 @@ enum Stop {
     WayRemove(usize),
     /// The action under the ways that adds a hardware key.
     AddKey,
-    /// The action of the recommendation to remove the master password.
-    AdviceRemove,
     /// The action of a secret's row, by its place: it asks whether to
     /// delete.
     Delete(usize),
@@ -5838,7 +5836,7 @@ impl VaultPage {
             let line = said(keys_unavailable()).debug_selector(|| "vault-keys-unavailable".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
         }
-        self.advice_blocks(blocks, window, cx);
+        self.advice_blocks(blocks);
     }
 
     /// One row of the list of ways: what the way is, what the user called
