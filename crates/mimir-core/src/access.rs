@@ -4647,10 +4647,13 @@ impl Gate {
                 },
                 None => tool.clone(),
             };
-            let offer = if opening.is_some() {
-                offer_for(&asked_about)
-            } else {
-                offer
+            // A host that came from the Git remote of a pane is not
+            // allowed for good from this question: the program in the
+            // pane chose it. Once or no (finding GF-L5).
+            let offer = match (&opening, &tool) {
+                (Some(_), Tool::OpenReference { .. }) => Offer::Once,
+                (Some(_), _) => offer_for(&asked_about),
+                (None, _) => offer,
             };
             let question = Confirmation {
                 client: client.clone(),

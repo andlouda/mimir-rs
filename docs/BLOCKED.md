@@ -3015,3 +3015,23 @@ Gebaut: `mimir-core/src/access/widening.rs` (`Widening`, `Ticket`, `Gate::ask_to
 Geänderte bestehende Tests, mit Grund: Wo Tests die Ereignisse des Fensters vergleichen, gibt es jetzt `WideningAsked` und `WideningDropped`, und `Confirmed` trägt das Ticket; der Helfer `decided` lässt beides weg (`workspace_hosts.rs`, `workspace_pages.rs`, `workspace_confirm_lift.rs`). `workspace_pages.rs`, `a_switch_on_the_page_about_ai_is_passed_on_and_decides_nothing_here`: Der Schalter "Zugang ein" wird erst nach der Leiste weitergegeben (die alte Erwartung "ein Klick schaltet ein" ist der Befund). Im Kern: `tests/answer_way.rs` hat den Test von `note_confirmed` verloren; was er prüfte, prüft `tests/widening.rs` für alle acht Erweiterungen.
 
 Ungeprüft ohne Lauf: ob Tests der Seite KI oder des Hauptprogramms Schalter über das echte Tor einschalten und das Ergebnis sofort erwarten (über `GateWork` geht es jetzt nur mit Ticket).
+
+### Die kleinen Befunde der Prüfung (GF-L1 bis GF-L8)
+
+- **GF-L1** (gebaut): Die Werkzeuge zum Anordnen halten sich von jedem Pane fern, das Clients vorenthalten ist: isoliert, von einem Siegel zurückgehalten, Server (`Workspace::kept_from_clients`).
+- **GF-L2, GF-L3, GF-L4** (gebaut, im Commit zu GF-H1).
+- **GF-L5** (gebaut): Die Frage zu einem Verweis bietet nur "einmal" und "nein"; ein Host wird nur aus der Frage zu einem `open_link` oder in den Einstellungen dauerhaft erlaubt. `http://` fragt auch auf einem erlaubten Host. Geänderter Test: `tests/open_links.rs`, der auf diesem Zweig neue Test "immer für einen Verweis erlaubt den Host" ist umgekehrt.
+- **GF-L6** (nichts zu bauen): Der Beweis vor ungefragter Eingabe wird direkt vor der Übergabe wiederholt; der eine Schritt bis zum Fenster bleibt, die SPEC sagt es.
+- **GF-L7** (in der SPEC genannt): Ein Client der Stufe 2 kann die Tastatur immer wieder zu niemandem schicken; die Seite KI bleibt dabei offen.
+- **GF-L8** (in der SPEC genannt): Ein Pane des Nutzers kann ohne Tastatur bleiben, wenn es kommt, während ein Pane eines Clients unterwegs ist, und seine Antwort es nicht meldet; ein Klick hilft.
+
+### Die acht Fragen an den Eigentümer: vorerst entschieden (Entscheidung der Hauptsitzung nach den Empfehlungen des Prüfers; der Eigentümer kann jede zurücknehmen)
+
+1. **Agent-Panel für ein Pane, das nicht das aktive ist:** nein. Es bleibt bei "markiert, nichts geändert".
+2. **Ein Werkzeug "Tastatur nehmen":** wird nicht gebaut.
+3. **Den Sperrzustand des Tresors verbergen (Stufe 1 schließen, solange gesperrt):** jetzt nicht. GF-H1 ist zu; als Einstellung später möglich.
+4. **`github.com` und `gitlab.com` ab Werk erlaubt:** nein.
+5. **`remove_forward` auf Stufe 4:** bleibt, wie gebaut (Stufe 2, fragt außer für die eigene Weiterleitung).
+6. **Ist die Wartezeit von 270 Sekunden tragbar:** nein; die Verzögerung ist entfernt, die Grenze steht in der SPEC (GF-M2).
+7. **L2, was das Log von einem Befehl behält:** Empfehlung Option A (der ganze Befehl, versiegelt in der Aufzeichnung). **Nicht gebaut**, weil es eine Entscheidung des Eigentümers über zwei seiner eigenen Vorgaben ist; steht weiter oben als Frage.
+8. **H2, das Ja als Tastenkombination:** Empfehlung Option A (Berührung des Hardware-Schlüssels für das, was immer fragt), B als Netz, die Art der Sitzung auf der Seite KI; dieselbe Berührung für die Leiste und ihre Geschwister (GF-M4: das Ticket ist dafür gebaut). **Nicht gebaut**; der Zweig `w-watch-touch` bringt die Berührung.

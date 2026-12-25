@@ -331,7 +331,9 @@ async fn a_reference_on_a_host_the_user_did_not_allow_asks_with_the_whole_addres
         asked[0].tool,
         link("https://gitlab.evil.example/c2VjcmV0/x/-/issues/7")
     );
-    assert_eq!(*setup.window.offers.lock().unwrap(), [Offer::Host]);
+    // Once or no: a host the program in the pane chose is not allowed
+    // for good from this question (finding GF-L5 of the review).
+    assert_eq!(*setup.window.offers.lock().unwrap(), [Offer::Once]);
     // The log names the tool the client called, with the address.
     let entries = entries(&setup);
     assert!(entries.iter().all(|entry| entry.tool == "open_reference"));
@@ -341,17 +343,25 @@ async fn a_reference_on_a_host_the_user_did_not_allow_asks_with_the_whole_addres
     );
 }
 
-/// "Always" to the question about a reference allows the host, by the same
-/// rule a link makes, and the next reference and the next link there ask
-/// nobody.
+/// The question about a reference offers no "always for this host": the
+/// host came from the Git remote, which the program in the pane writes
+/// (finding GF-L5). A host is allowed from the question about a link, or
+/// in the settings; then the next reference and the next link there ask
+/// nobody. Fails if a reference's question offers `Offer::Host` again.
 #[tokio::test]
-async fn always_for_a_reference_allows_its_host_for_references_and_links_alike() {
+async fn a_host_is_not_allowed_for_good_from_the_question_about_a_reference() {
     let setup = setup();
     says(&setup, Verdict::Always);
 
     let first = call(&setup, reference(2, ReferenceKind::Issue, 1)).await;
-    assert!(is_done(&first), "{first:?}");
-    assert_eq!(questions(&setup), 1);
+    assert_eq!(code_of(&first), RefusalCode::NotConfirmed);
+    assert!(setup.gate.open_hosts().is_empty());
+    assert!(carried(&setup).is_empty());
+
+    // Allowed through the question about a link the user was shown whole.
+    let by_link = call(&setup, link("https://github.com/owner/repo")).await;
+    assert!(is_done(&by_link), "{by_link:?}");
+    assert_eq!(questions(&setup), 2);
     let hosts: Vec<_> = setup
         .gate
         .open_hosts()
@@ -365,9 +375,13 @@ async fn always_for_a_reference_allows_its_host_for_references_and_links_alike()
     let third = call(&setup, link("https://github.com/owner/repo/issues/3")).await;
     assert!(is_done(&second), "{second:?}");
     assert!(is_done(&third), "{third:?}");
-    assert_eq!(questions(&setup), 1);
-    // The other host of a remote was not allowed by that.
-    let other = call(&setup, reference(1, ReferenceKind::Issue, 4)).await;
+    assert_eq!(questions(&setup), 2);
+    // Not without TLS: the same host over http asks all the same.
+    let plain = call(&setup, link("http://github.com/owner/repo/issues/3")).await;
+    assert_eq!(code_of(&plain), RefusalCode::NotConfirmed);
+    // The other host of a remote was not allowed by that. (Another
+    // client: this one has had its five addresses of the minute.)
+    let other = call_as(&setup, "another", reference(1, ReferenceKind::Issue, 4)).await;
     assert_eq!(code_of(&other), RefusalCode::NotConfirmed);
 }
 

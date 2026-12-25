@@ -41,7 +41,16 @@ impl Workspace {
     fn folder_holds_isolated(&self, folder: &str) -> bool {
         self.pane_folder
             .iter()
-            .any(|(pane, id)| id == folder && self.isolated.contains(pane))
+            .any(|(pane, id)| id == folder && self.kept_from_clients(*pane))
+    }
+
+    /// Whether a pane is one no AI client reaches, for any of the reasons
+    /// the gate knows: the user isolated it, a seal holds it back until
+    /// the vault is open, or it is a pane of a server. The arranging tools
+    /// keep away from all three alike (finding GF-L1: they looked at the
+    /// user's isolation only).
+    pub(super) fn kept_from_clients(&self, pane: PaneId) -> bool {
+        self.isolated.contains(&pane) || self.is_withheld(pane) || self.is_server_pane(pane)
     }
 
     /// Whether a tool arranges a folder that holds an isolated pane
@@ -61,7 +70,13 @@ impl Workspace {
     /// A client moves no border an isolated pane stands at and no pane
     /// whose going or coming reshapes one (finding L7).
     fn reshapes_an_isolated_pane(&self, after: &SplitTree<PaneId>) -> bool {
-        if self.isolated.is_empty() {
+        let kept: Vec<PaneId> = self
+            .panes
+            .keys()
+            .copied()
+            .filter(|pane| self.kept_from_clients(*pane))
+            .collect();
+        if kept.is_empty() {
             return false;
         }
         // Any room does: only whether the shares differ matters.
@@ -79,8 +94,7 @@ impl Workspace {
                 .find(|(shown, _)| *shown == pane)
                 .map(|(_, rect)| *rect)
         };
-        self.isolated
-            .iter()
+        kept.iter()
             .any(|pane| place(&before, *pane) != place(&after, *pane))
     }
 
@@ -180,7 +194,7 @@ impl Workspace {
         hosts.iter().enumerate().any(|(place, (name, panes))| {
             name == host
                 && (place == 0 || !panes.is_empty())
-                && !panes.iter().any(|pane| self.isolated.contains(pane))
+                && !panes.iter().any(|pane| self.kept_from_clients(*pane))
         })
     }
 
@@ -239,7 +253,7 @@ impl Workspace {
                     .filter(|(name, _)| *name == host)
                     .flat_map(|(_, panes)| panes)
                     .any(|other| {
-                        self.isolated.contains(other) && self.git_tops.get(other) == Some(&path)
+                        self.kept_from_clients(*other) && self.git_tops.get(other) == Some(&path)
                     });
                 if shared_with_isolated {
                     return Err(no_such(NO_GROUP));

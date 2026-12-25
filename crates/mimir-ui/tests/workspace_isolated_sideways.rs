@@ -175,3 +175,34 @@ fn a_group_with_an_isolated_pane_is_folded_for_no_client(cx: &mut TestAppContext
         &mimir_ui::sidebar::Target::Host(here)
     ));
 }
+
+/// Finding GF-L1 of the review: a pane a seal holds back until the vault
+/// is open is kept from clients as an isolated one is, and the arranging
+/// tools keep away from it alike. Fails if `kept_from_clients` looks at
+/// the user's isolation only.
+#[gpui::test]
+fn a_pane_a_seal_holds_back_is_not_reshaped_either(cx: &mut TestAppContext) {
+    let mut setup = open_three(cx);
+    // The gate says that pane 3 is held back by a seal.
+    let state = mimir_ui::ai_page::AiState {
+        withheld_panes: [3].into_iter().collect(),
+        ..access_on()
+    };
+    setup.workspace.update_in(setup.cx, |workspace, _, cx| {
+        workspace.set_ai_state(state, 1_766_160_000_000, cx)
+    });
+    setup.cx.run_until_parked();
+    let before = setup.shares();
+
+    let answer = carry(
+        &mut setup,
+        Tool::ResizeSplit {
+            pane: 2,
+            side: Side::Right,
+            percent: 10,
+        },
+    );
+
+    assert_eq!(code_of(answer), Err(RefusalCode::Invalid));
+    assert_eq!(setup.shares(), before);
+}

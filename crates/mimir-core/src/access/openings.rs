@@ -94,11 +94,14 @@ impl Gate {
             .into_iter()
             .find(|rule| matches!(&rule.allows, Allows::Host(known) if *known == host))
             .map(|rule| rule.id);
+        // An address without TLS is asked about also on an allowed host:
+        // what it carries is readable on the way (finding T3, GF-L5).
+        let plain = url.starts_with("http://");
         Opening {
             url,
             host,
-            ask: rule.is_none(),
-            allowed_by: rule,
+            ask: rule.is_none() || plain,
+            allowed_by: rule.filter(|_| !plain),
         }
     }
 
