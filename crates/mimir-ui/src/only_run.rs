@@ -20,15 +20,17 @@ use rust_i18n::t;
 use crate::places::Paths;
 use crate::startup::Persistence;
 
-/// The kinds of entries that come and go with every session. None of them
-/// grants a right, and none is asked for a deleted entry.
-const CHURNING_KINDS: [&str; 5] = [
+/// The kinds of entries that come and go with every session. None is asked
+/// for a deleted entry, so its mark gives and takes nothing.
+const CHURNING_KINDS: [&str; 6] = [
     crate::session_list::KIND,
     mimir_core::HOST_SESSION_KIND,
     crate::pane_names::KIND,
     crate::pane_folders::MEMBER_KIND,
     // A note that is gone and one that never was say the same.
     mimir_core::seal::KNOWN_KIND,
+    // A new entry for every click on a set in a pane.
+    mimir_core::sets::PANE_SETS_KIND,
 ];
 
 /// What this run may keep of the window.

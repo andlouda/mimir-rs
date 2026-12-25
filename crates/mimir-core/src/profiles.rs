@@ -1215,6 +1215,12 @@ mod tests {
             agents: HostAgents::Autonomous,
             hooks_record: RecordLevel::Off,
             other_keys: Some(mimir_proto::ssh::OtherKeysAnswer::AsConfigured),
+            // What the hook entry on the host is written with, from this
+            // very profile (`SshHost::switch_mode`): the laxer mode is the
+            // user's word, and counts only with the seal (finding L3 of the
+            // review of 24 December 2026 of what had landed).
+            hooks_mode: HookMode::OnlyBar,
+            bar_set: Some("aa11aa11aa11aa11aa11aa11aa11aa11".to_owned()),
             ..agent_host()
         };
         let Response::ProfileSaved { profile } = profiles.save(&wide) else {
@@ -1236,6 +1242,8 @@ mod tests {
             assert_eq!(got.purpose, Some(SshPurpose::Server));
             assert_eq!(got.secret_source, None);
             assert_eq!(got.other_keys, None);
+            assert_eq!(got.hooks_mode, HookMode::AskAtDangers);
+            assert_eq!(got.bar_set, None);
             assert_eq!(
                 (got.host.as_str(), got.user.as_str(), got.key_path.as_str()),
                 ("10.0.0.5", "dev", "~/.ssh/id_build"),

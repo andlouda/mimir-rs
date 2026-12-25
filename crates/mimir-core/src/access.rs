@@ -2704,7 +2704,7 @@ impl Gate {
             {
                 self.state().simple.remove(&pane);
             }
-            self.settle_pane_sets(pane, &session, &store, seen);
+            self.settle_pane_sets(pane, &session, &store, isolated, seen);
         }
         self.ring();
     }
@@ -3847,6 +3847,11 @@ impl Gate {
             return false;
         };
         if now.content != shown.content || !self.note_user(SEAL_CONFIRMED) {
+            return false;
+        }
+        // What a yes switches on stands in the log like every other way to
+        // switch it on, and nothing is sealed without that.
+        if now.kind == SealedKind::PaneSets && !self.note_sets_confirmed(&now.content) {
             return false;
         }
         let seals = self.seals();
@@ -6017,6 +6022,18 @@ impl SealedKind {
     }
 }
 
+/// What confirming the sets of a pane would switch on: its name alone would
+/// read like a seal that was lost (finding L1 of the review of 24 December
+/// 2026 of what had landed). Every part came from a file: data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchesOn {
+    /// Each set by its id, with its name; `None` where there is none.
+    pub sets: Vec<(String, Option<String>)>,
+    /// What the profile of the host is called, or its id where no profile
+    /// has it; `None` for a session on this machine.
+    pub host: Option<String>,
+}
+
 /// An entry the page "AI" lists for the user to confirm or take away.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unconfirmed {
@@ -6032,6 +6049,9 @@ pub struct Unconfirmed {
     /// beside its name (finding M2 of the third review). `None` for every
     /// other kind, whose `what` says all of it.
     pub profile: Option<ProfileShown>,
+    /// For the sets of a pane: which it would switch on, and where. `None`
+    /// for every other kind.
+    pub switches_on: Option<SwitchesOn>,
     /// What was sealed for this entry before, against what it says now
     /// (finding P16 of the fifth review): the page marks what changed.
     pub before: SealedBefore,
@@ -6050,6 +6070,7 @@ impl Unconfirmed {
             id,
             what,
             profile: None,
+            switches_on: None,
             before: SealedBefore::Unknown,
             content: serde_json::Value::Null,
         }
@@ -6080,6 +6101,7 @@ impl Unconfirmed {
             id,
             what,
             profile,
+            switches_on: None,
             before: SealedBefore::Unknown,
             content,
         }
@@ -6284,6 +6306,21 @@ fn stored_rules(store: &Store, reading: &Reading) -> Vec<(Rule, Verified)> {
     rules
 }
 
+/// What a profile is called, for an entry that names it by its id: as its
+/// entry says, sealed or not. The id where there is no such profile.
+fn called(store: &Store, profile: &str) -> String {
+    live_value(store, seal::PROFILE_KIND, profile)
+        .as_ref()
+        .and_then(|value| {
+            let text = |field: &str| value.get(field).and_then(serde_json::Value::as_str);
+            text("name")
+                .filter(|name| !name.is_empty())
+                .or_else(|| text("host"))
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| profile.to_owned())
+}
+
 /// The profiles without their seal, by their names and with what their
 /// seal would vouch for, each from one read.
 fn unconfirmed_profiles(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
@@ -6395,6 +6432,7 @@ impl RemovedSession {
                 id: self.id,
                 what: self.name,
                 profile: None,
+                switches_on: None,
                 before: SealedBefore::Unknown,
                 content: serde_json::Value::Null,
             },

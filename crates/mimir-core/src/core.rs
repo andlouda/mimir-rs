@@ -2937,9 +2937,10 @@ impl State {
             }
             Request::RemoveVaultWay { proof, way } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
+                let log = self.hook_log.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(remove_way(vault, key, &proof, &way))
+                    either(remove_way(vault, key, &proof, &way, log.as_deref()))
                 });
                 return;
             }
@@ -6582,12 +6583,19 @@ fn add_key(
     Ok(vault_ways(vault))
 }
 
-/// Removes a way into the open vault, unless too few would be left.
+/// The word of the entry [`remove_way`] writes; one of
+/// `crate::audit::VAULT_ACTIONS`.
+const WAY_REMOVED: &str = "vault_way_removed";
+
+/// Removes a way into the open vault, unless too few would be left. The
+/// log of hooks is told once the way is gone: a removal that is refused is
+/// not in it as one that happened.
 fn remove_way(
     vault: Option<&Vault>,
     key: Option<&Mutex<KeyGuard>>,
     proof: &VaultProof,
     way: &str,
+    log: Option<&AuditLog>,
 ) -> Result<Response, Response> {
     let vault = proved(vault, key, proof)?;
     // In format 3 the vault gets a new key: the master password of the
@@ -6603,6 +6611,11 @@ fn remove_way(
         vault.give_back_answers(answers);
     }
     removed.map_err(vault_refusal)?;
+    // The way is gone, and nothing brings it back: an entry that cannot be
+    // written does not make this a refusal.
+    if let Some(log) = log {
+        let _ = log.record(&crate::vault_lock::vault_entry(WAY_REMOVED));
+    }
     Ok(vault_ways(vault))
 }
 

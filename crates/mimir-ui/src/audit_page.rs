@@ -553,6 +553,7 @@ pub fn tool_text(entry: &LogRow) -> String {
         "vault_deletions_taken_in" => "audit.tool_vault_deletions_taken_in",
         "vault_attempts_damaged" => "audit.tool_vault_attempts_damaged",
         "vault_opened_unprotected" => "audit.tool_vault_opened_unprotected",
+        "vault_way_removed" => "audit.tool_vault_way_removed",
         "seal_confirmed" => "audit.tool_seal_confirmed",
         "seal_discarded" => "audit.tool_seal_discarded",
         "seals_started_anew" => "audit.tool_seals_started_anew",

@@ -18,10 +18,19 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 
 ## Das Programm des prüfenden Hooks (24. Dezember 2026)
 
-**Anbinden von `hook_program` (24. Dezember 2026):** Die fünf Punkte aus dem Kopf des Moduls sind gebaut (`mimir_core::hook_program::Watch`, `mimir_ui::hook_watch`). Zwei Abweichungen, selbst entschieden:
+**Anbinden von `hook_program` (24. Dezember 2026):** Die fünf Punkte aus dem Kopf des Moduls sind gebaut (`mimir_core::hook_program::Tracked`, `mimir_core::installed::recorded`, `mimir_ui::hook_watch`). Zwei Abweichungen, selbst entschieden:
 
 - **Die Summe liegt unter keinem Siegel, auch mit Tresor nicht.** Mit einem Siegel müsste jede Aktualisierung von Mimir auf der Seite "KI" bestätigt werden, und bei gesperrtem Tresor (nach jedem Start) wüsste Mimir nicht, was gilt. Die Lücke: Wer Programm und Eintrag der Installation zusammen ändert, während kein Mimir läuft. SPEC sagt es.
 - **Das Protokoll nennt den Pfad nicht.** Ein Eintrag hat kein Feld dafür, und es gibt nur diesen einen Ort. Die Seite und die Meldung nennen ihn.
+
+## Prüfung des Gelandeten (24. Dezember 2026)
+
+- **L1, L2, L6** sind behoben, je ein Commit mit Test; L4 (`git push origin :branch`) ist mit dem vierten Durchgang des Richters behoben. **L3** trifft nicht zu: Das Profil, aus dem ein Host gemacht wird, kommt über die Siegel (`profiles::restricted`), und eines ohne gültiges Siegel hat dort die übliche Betriebsart; jetzt hält das ein Test.
+- **L5** ist offen: Zwischen dem Nachsehen der Erlaubnis und dem Ausführen liegt der Eintrag im Protokoll (höchstens drei Sekunden). Eine Regel oder ein Set, das in dieser Zeit weggenommen wird, lässt diesen einen Aufruf noch durch. Isolieren und das Senken der Stufe prüft Mimir danach noch einmal; für die Erlaubnis selbst müsste die ganze Entscheidung wiederholt werden.
+- **L7** ist behoben (nur der Lauf mit dem Fenster hinterlässt den Vermerk). Eine fremde Datei dieses Namens lässt die Meldung einmal erscheinen; das bleibt.
+- **L8** ist offen: Leser des Protokolls stehen nicht in der Reihe der Schreiber. Unter einer Flut von Einträgen kann die Seite "Protokoll" einmal nichts zeigen; "Erneut lesen" hilft.
+- **L9** ist behoben, soweit es wächst: Löschvermerke der Wahl eines Panes werden wie die der Sitzungen nach ihrer Frist entfernt. Dass jeder einfache Befehl die Art zweimal liest, bleibt.
+- **L10** ist offen: Das Wort `-#` in einer Regel lässt ein Programm höchstens scheitern. Der Export eines Sets steht nicht im Protokoll; er gibt kein Recht. `access/sets.rs` (über 800 Zeilen) kommt mit dem Aufräumen dran.
 
 ## Dritte Nachprüfung der Kern-Korrekturen (24. Dezember 2026)
 

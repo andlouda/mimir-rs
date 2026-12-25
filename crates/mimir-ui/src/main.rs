@@ -741,6 +741,7 @@ fn main() -> ExitCode {
 
     // The window is gone and its last picture is written: a Mimir started
     // now keeps the window, while the programs here are still ending.
+    let kept_the_window = only_run.keeps_the_window();
     drop(only_run);
     // What the user changed last about the access of clients is written.
     let written = gate_work_at_the_end.done_within(ending::CHANGES_DEADLINE);
@@ -765,7 +766,9 @@ fn main() -> ExitCode {
     // writes a file, without end.
     runtime.shutdown_timeout(ending::THREADS_DEADLINE);
     // The next start says that something may be missing.
-    if let (false, Some(file)) = (written && ended, &end_missed) {
+    // Said at the next start of the run that keeps the window: another one
+    // beside it says nothing in its name.
+    if let (false, true, Some(file)) = (written && ended, kept_the_window, &end_missed) {
         ending::note_missed(file);
     }
     ExitCode::SUCCESS
