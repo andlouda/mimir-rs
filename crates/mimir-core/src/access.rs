@@ -6432,6 +6432,7 @@ impl RemovedSession {
                 id: self.id,
                 what: self.name,
                 profile: None,
+                switches_on: None,
                 before: SealedBefore::Unknown,
                 content: serde_json::Value::Null,
             },
