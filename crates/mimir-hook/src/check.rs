@@ -17,8 +17,8 @@
 //!   review of the second pass). The socket the variable names is the
 //!   Mimir of the pane: it gets the call with the mark of the pane, has
 //!   the whole patience, and whatever it says or fails to say counts.
-//!   Beside it every other listener of this user in the place of Mimir's
-//!   sockets is asked, so that a variable an agent forged does not keep
+//!   Beside it every other listener of this user in the places of Mimir's
+//!   sockets ([`places`]) is asked, so that a variable an agent forged does not keep
 //!   the call from the real Mimir.
 //! - **No listener has to prove that it is Mimir** (finding K1). The proof
 //!   of J9 opened `/proc/<pid>/exe` of the listener; Mimir makes itself not
@@ -81,6 +81,7 @@
 //! whoever writes the entry of the hook cannot point it elsewhere.
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex, OnceLock};
@@ -157,8 +158,12 @@ static SO_FAR: Mutex<Option<Verdict>> = Mutex::new(None);
 #[derive(Default)]
 struct Seams {
     /// `--runtime`: the directory in which the runtime directories of
-    /// every Mimir of this user lie, instead of `/run/user/<uid>`.
+    /// every Mimir of this user lie, instead of `/run/user/<uid>`. With it
+    /// the place below `/tmp` is not looked at, unless `--fallback` names one.
     runtime: Option<PathBuf>,
+    /// `--fallback`: the directory in which the runtime directory of a login
+    /// without one lies, instead of `/tmp`.
+    fallback: Option<PathBuf>,
     /// `--home`: the home of this user, instead of what the account
     /// database says.
     home: Option<String>,
@@ -178,6 +183,7 @@ impl Seams {
         while let (Some(switch), Some(value)) = (words.next(), words.next()) {
             match switch.as_str() {
                 "--runtime" => seams.runtime = Some(PathBuf::from(value)),
+                "--fallback" => seams.fallback = Some(PathBuf::from(value)),
                 "--home" => seams.home = Some(value),
                 "--slow-judge" => {
                     seams.slow_judge = value.parse().ok().map(Duration::from_millis);
@@ -354,11 +360,7 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
         return Verdict::ask("too_long");
     };
     let named = std::env::var_os(super::SOCKET_VARIABLE).map(PathBuf::from);
-    let system = PathBuf::from("/run/user").join(rustix::process::getuid().as_raw().to_string());
-    let others = other_sockets(
-        named.as_deref(),
-        seams.runtime.as_deref().unwrap_or(&system),
-    );
+    let others = places(seams).and_then(|places| other_sockets(named.as_deref(), &places));
 
     let asked = Instant::now();
     // Nobody is waited for beyond the end of the run.
@@ -552,20 +554,65 @@ fn spells_what_is_refused(call: &Call) -> bool {
     })
 }
 
+/// The places in which the runtime directories of every Mimir of this user
+/// lie: the one the system gives this user, and the one a Mimir makes itself
+/// in a login without that (finding M5 of the review of 25 December 2026: only
+/// the first was looked at, so the user's own patterns and the list a sealed
+/// entry names did not reach an agent outside a pane). No variable moves
+/// either: the shell around this program hands it no `XDG_RUNTIME_DIR`, an
+/// agent could set that as well.
+fn places(seams: &Seams) -> Result<Vec<PathBuf>, Verdict> {
+    let user = rustix::process::getuid().as_raw();
+    let system = PathBuf::from("/run/user").join(user.to_string());
+    let base = match (&seams.runtime, &seams.fallback) {
+        (_, Some(base)) => Some(base.clone()),
+        (Some(_), None) => None,
+        (None, None) => Some(PathBuf::from(names::FALLBACK_BASE)),
+    };
+    let mut places = vec![seams.runtime.clone().unwrap_or(system)];
+    if let Some(base) = base {
+        places.extend(fallback_place(&base, user)?);
+    }
+    Ok(places)
+}
+
+/// The runtime directory below `base` that a Mimir of this user made: a real
+/// directory, this user's, with exactly its mode, as the program checks it
+/// (`mimir-ui`, `checked_fallback`). Everybody may write in `/tmp`, so a link
+/// there, a file, or a directory of somebody else is none, and nobody in it is
+/// asked. One of this user's own that others may enter is not asked either,
+/// and a Mimir may be listening in it: that is a question.
+fn fallback_place(base: &Path, user: u32) -> Result<Option<PathBuf>, Verdict> {
+    let place = base.join(names::fallback_directory(user));
+    let found = match std::fs::symlink_metadata(&place) {
+        Ok(found) => found,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Verdict::ask("check_failed")),
+    };
+    if !found.is_dir() || found.uid() != user {
+        return Ok(None);
+    }
+    if found.mode() & 0o7777 != names::FALLBACK_MODE {
+        return Err(Verdict::ask("check_failed"));
+    }
+    Ok(Some(place))
+}
+
 /// The sockets of every Mimir of this user that may listen beside the one
-/// the variable of the pane names, in the place the system gives this user
-/// (`runtime`), which no variable moves: the shell around this program
-/// hands it no `XDG_RUNTIME_DIR`, an agent could set that as well. A place
-/// that is not there has none. A place that cannot be read, an entry that
+/// the variable of the pane names, in these places ([`places`]), with one
+/// bound for all of them. A place that is not there has none. A place that cannot be read, an entry that
 /// cannot, and more directories of Mimir's name than [`MAX_MIMIRS`] are a
 /// question: what was not asked is never "nothing" (finding J16).
-fn other_sockets(named: Option<&Path>, runtime: &Path) -> Result<Vec<PathBuf>, Verdict> {
+fn other_sockets(named: Option<&Path>, places: &[PathBuf]) -> Result<Vec<PathBuf>, Verdict> {
     let not_asked = Verdict::ask("check_failed");
-    let found = match std::fs::read_dir(runtime) {
-        Ok(found) => found,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(_) => return Err(not_asked),
-    };
+    let mut found = Vec::new();
+    for place in places {
+        match std::fs::read_dir(place) {
+            Ok(entries) => found.push(entries),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(not_asked),
+        }
+    }
     // The same file by another spelling is the same socket.
     let same = |one: &Path, other: &Path| {
         one == other
@@ -575,7 +622,7 @@ fn other_sockets(named: Option<&Path>, runtime: &Path) -> Result<Vec<PathBuf>, V
             }
     };
     let mut sockets = Vec::new();
-    for entry in found {
+    for entry in found.into_iter().flatten() {
         let Ok(entry) = entry else {
             return Err(not_asked);
         };

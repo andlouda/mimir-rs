@@ -97,6 +97,8 @@ pub mod whole_file;
 
 /// The judge of commands, which the checking hook carries as well.
 pub use mimir_judge::command;
+/// Where a login without a runtime directory has one, and its mode.
+pub use mimir_judge::names::{FALLBACK_BASE, FALLBACK_MODE};
 
 pub use crate::core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 pub use crate::end_now::end_now;
