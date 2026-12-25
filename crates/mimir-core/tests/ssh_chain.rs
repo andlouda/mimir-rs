@@ -76,6 +76,7 @@ impl Way {
             assert!(made.success());
         }
         self.private(&format!("home_{index}"));
+        self.private(&format!("tmux_{index}"));
         let d = self.directory.path().display();
         // Without `Port` and `ListenAddress`: the helper holds a port for
         // this server and writes both.
@@ -83,7 +84,8 @@ impl Way {
             "HostKey {d}/host_{index}\nPidFile none\n\
              AuthorizedKeysFile {d}/user_{index}.pub\nPasswordAuthentication no\n\
              KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPrintMotd no\n\
-             PrintLastLog no\nSetEnv HOME={d}/home_{index} PATH=/usr/local/bin:/usr/bin:/bin\n"
+             PrintLastLog no\nSetEnv HOME={d}/home_{index} TMUX_TMPDIR={d}/tmux_{index} \
+             PATH=/usr/local/bin:/usr/bin:/bin\n"
         );
         // Started when it has shown its own host key on its port, not
         // when anything answers there: with several servers side by side

@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 use mimir_proto::{Event, PaneId, ReadScope, Request, Response};
+use mimir_testkit::tmux::Guard;
 use tokio::sync::mpsc::Receiver;
 
 /// Ends a script and everything it started after ten minutes, in case a
@@ -39,14 +40,18 @@ fn mouse_taker(file: &Path, count: usize) -> String {
 
 /// A tmux server for one test, ended when the test ends, also if it fails.
 struct Server {
+    /// Before the directory: it ends the server whose socket lies there.
+    _tmux: Guard,
     directory: tempfile::TempDir,
 }
 
 impl Server {
     fn start() -> Option<Self> {
         mimir_testkit::programs::need("tmux")?;
+        let directory = tempfile::tempdir().expect("a temporary directory");
         Some(Self {
-            directory: tempfile::tempdir().expect("a temporary directory"),
+            _tmux: Guard::at(directory.path().join("tmux.socket")),
+            directory,
         })
     }
 
@@ -63,16 +68,6 @@ impl Server {
             },
             ..CoreOptions::default()
         })
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = std::process::Command::new("tmux")
-            .arg("-S")
-            .arg(self.socket())
-            .args(["-f", "/dev/null", "kill-server"])
-            .output();
     }
 }
 

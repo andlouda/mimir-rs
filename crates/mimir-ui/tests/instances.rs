@@ -12,6 +12,7 @@ use mimir_core::instance::Instance;
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 use mimir_proto::ssh::{SshLogin, SshProfile, SshPurpose};
 use mimir_proto::{ErrorCode, RecordLevel, Request, Response, SecretText, VaultStatus};
+use mimir_testkit::tmux::Guard;
 use mimir_ui::places::{listen_for_hooks, listen_for_logins, places, Paths, Running};
 use tokio::time::timeout;
 
@@ -20,6 +21,8 @@ const MASTER: &str = "not a real master password";
 
 /// The directories of one user, for both instances.
 struct User {
+    /// No tmux server outlives its test, also one that failed.
+    _tmux: [Guard; 2],
     _root: tempfile::TempDir,
     base: PathBuf,
 }
@@ -33,7 +36,12 @@ impl User {
             std::fs::create_dir(&path).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        Self { _root: root, base }
+        let guard = |name: &str| Guard::at(base.join("tmux").join(name));
+        Self {
+            _tmux: [guard("mimir"), guard("mimir-dev")],
+            _root: root,
+            base,
+        }
     }
 
     fn paths(&self, instance: &Instance) -> Paths {
@@ -103,20 +111,6 @@ impl User {
             }
         }
         found
-    }
-}
-
-impl Drop for User {
-    /// No tmux server outlives its test, also one that failed.
-    fn drop(&mut self) {
-        for name in ["mimir", "mimir-dev"] {
-            let _ = std::process::Command::new("tmux")
-                .arg("-S")
-                .arg(self.base.join("tmux").join(name))
-                .args(["-f", "/dev/null", "kill-server"])
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
     }
 }
 

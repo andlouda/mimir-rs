@@ -58,6 +58,10 @@ esac
 # not change meanwhile was checked. Empty where git cannot say.
 tree_before="$(ci/tree-hash.sh || true)"
 
+# The tmux servers of tests that are there already, from a run that was cut
+# off. Only a new one is this run's, and it fails the check at the end.
+tmux_before="$(ci/tmux-left.sh)"
+
 # The programs the tests need: the list and the rule the tests themselves
 # use (ci/test-programs.txt, crates/mimir-testkit/src/programs.rs), not a
 # second probe of this script. A test that needs a missing one says so
@@ -287,6 +291,15 @@ for name in "${RELEASED_MODE[@]}"; do
 done
 if [ "$(released_passed target/check-released-ui.log)" -lt 1 ]; then
   echo "check: no other test of the released window ran (see target/check-released-ui.log)" >&2
+  exit 1
+fi
+
+# A tmux server outlives whoever started it. One that a test left runs until
+# the machine is started anew (crates/mimir-testkit/src/tmux.rs).
+tmux_new="$(LC_ALL=C comm -13 <(printf '%s\n' "$tmux_before") <(ci/tmux-left.sh))"
+if [ -n "$tmux_new" ]; then
+  echo "check: the tests left tmux servers behind, on these sockets:" >&2
+  printf '%s\n' "$tmux_new" >&2
   exit 1
 fi
 

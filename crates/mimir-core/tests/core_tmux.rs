@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 use mimir_proto::{ErrorCode, Event, PaneId, ReadScope, Request, Response};
+use mimir_testkit::tmux::Guard;
 use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
 
@@ -29,14 +30,18 @@ const WATCHDOG: &str = "(sleep 600; kill -HUP 0) >/dev/null 2>&1 & ";
 
 /// A tmux server for one test, ended when the test ends, also if it fails.
 struct Server {
+    /// Before the directory: it ends the server whose socket lies there.
+    tmux: Guard,
     directory: tempfile::TempDir,
 }
 
 impl Server {
     fn start() -> Option<Self> {
         mimir_testkit::programs::need("tmux")?;
+        let directory = tempfile::tempdir().expect("a temporary directory");
         Some(Self {
-            directory: tempfile::tempdir().expect("a temporary directory"),
+            tmux: Guard::at(directory.path().join("tmux.socket")),
+            directory,
         })
     }
 
@@ -53,16 +58,6 @@ impl Server {
             },
             ..CoreOptions::default()
         })
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = std::process::Command::new("tmux")
-            .arg("-S")
-            .arg(self.socket())
-            .args(["-f", "/dev/null", "kill-server"])
-            .output();
     }
 }
 
@@ -170,12 +165,7 @@ async fn without_pane(core: &Core) -> Vec<String> {
 /// Ends the tmux server of the test with all its sessions, as a restart of
 /// the machine does.
 fn restart_the_machine(server: &Server) {
-    let _ = std::process::Command::new("tmux")
-        .arg("-S")
-        .arg(server.socket())
-        .args(["-f", "/dev/null", "kill-server"])
-        .env_remove("TMUX")
-        .output();
+    server.tmux.end();
 }
 
 /// When the session of a pane was made, as the core tells it.

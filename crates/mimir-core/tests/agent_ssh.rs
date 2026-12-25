@@ -173,14 +173,7 @@ impl Drop for Server {
                 .stderr(Stdio::null())
                 .status();
         }
-        // Sessions on the "host" outlive their connection, as they should:
-        // the tmux server of this test is ended by its own socket.
-        let _ = Command::new("tmux")
-            .args(["-L", "mimir", "-f", "/dev/null", "kill-server"])
-            .env("TMUX_TMPDIR", self.path("tmux"))
-            .env_remove("TMUX")
-            .stderr(Stdio::null())
-            .status();
+        // With it goes what its sessions left running in tmux.
         self.sshd.end();
     }
 }

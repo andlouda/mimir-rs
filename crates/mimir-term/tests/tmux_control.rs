@@ -56,8 +56,13 @@ impl Server {
             NEXT_SERVER.fetch_add(1, Ordering::Relaxed)
         );
         let dir = std::env::temp_dir().join(&socket);
-        std::fs::create_dir_all(&dir).expect("create scratch directory");
+        std::fs::create_dir_all(dir.join("tmux")).expect("create scratch directory");
         Some(Self { socket, dir })
+    }
+
+    /// The directory of the socket, which no other server has.
+    fn sockets(&self) -> PathBuf {
+        self.dir.join("tmux")
     }
 
     /// A tmux command line for this server with a clean environment, so that
@@ -69,7 +74,7 @@ impl Server {
             .env_clear()
             .env("PATH", path)
             .env("HOME", &self.dir)
-            .env("TMUX_TMPDIR", &self.dir)
+            .env("TMUX_TMPDIR", self.sockets())
             .env("LANG", "C.UTF-8")
             .env("TERM", "dumb")
             .env("SHELL", "/bin/sh")
@@ -163,7 +168,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.tmux().arg("kill-server").output();
+        mimir_testkit::tmux::end_all_in(&self.sockets());
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

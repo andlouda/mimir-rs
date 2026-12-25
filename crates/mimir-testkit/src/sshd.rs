@@ -24,7 +24,7 @@
 //! the business of the test: they differ between the test programs.
 
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -65,6 +65,8 @@ pub struct Daemon {
     /// The server, which is also the first of a process group of its own.
     child: Child,
     lease: Lease,
+    /// Where the tmux servers of its sessions have their sockets.
+    tmux: PathBuf,
     ended: bool,
 }
 
@@ -89,6 +91,7 @@ pub fn installed() -> bool {
 pub fn start(start: &Start<'_>) -> Daemon {
     let sshd = crate::programs::find("sshd").expect("sshd is installed: ask `installed` first");
     let (kind, key) = public_key(start.host_key);
+    let tmux = tmux_directory(start.config);
     for _ in 0..PORTS_TRIED {
         let lease = ports::lease();
         let port = lease.port();
@@ -117,6 +120,7 @@ pub fn start(start: &Start<'_>) -> Daemon {
         let mut daemon = Daemon {
             child,
             lease,
+            tmux: tmux.clone(),
             ended: false,
         };
         match daemon.shows(port, &kind, &key, start.log, PATIENCE) {
@@ -144,7 +148,9 @@ impl Daemon {
         self.child.id()
     }
 
-    /// Ends the server and everything in its group, and waits for it.
+    /// Ends the server and everything in its group, and waits for it; then
+    /// what its sessions left running in tmux, which outlives them. In this
+    /// order: a login still on its way would start tmux anew.
     /// The port stays this server's until it is dropped. A second call
     /// does nothing.
     pub fn end(&mut self) {
@@ -157,6 +163,7 @@ impl Daemon {
             .stderr(Stdio::null())
             .status();
         let _ = self.child.wait();
+        crate::tmux::end_all_in(&self.tmux);
     }
 
     /// Waits until the server shows this key on this port, for at most
@@ -208,6 +215,20 @@ impl Drop for Daemon {
     fn drop(&mut self) {
         self.end();
     }
+}
+
+/// The directory the configuration gives the sessions as `TMUX_TMPDIR`.
+///
+/// # Panics
+///
+/// When it gives none: tmux in a session would be that of the user who runs
+/// the test.
+fn tmux_directory(config: &str) -> PathBuf {
+    config
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("TMUX_TMPDIR="))
+        .map(PathBuf::from)
+        .expect("the configuration of a test server sets TMUX_TMPDIR (`SetEnv`)")
 }
 
 /// The kind and the key of a public key file (`ssh-ed25519 AAAA… comment`).
@@ -287,7 +308,8 @@ mod tests {
     ///
     /// Fails if `start` returns before the server answers (`shows` giving
     /// `Came::Shown` at once), and if `end` does not end the server: the
-    /// port then still shows a key afterwards.
+    /// port then still shows a key afterwards. Fails as well if `end` leaves
+    /// what the sessions started in tmux.
     #[test]
     fn a_started_server_shows_its_own_key_and_ends_with_its_handle() {
         if !installed() {
@@ -299,7 +321,8 @@ mod tests {
         let d = place.path().display();
         let config = format!(
             "HostKey {d}/host_key\nPidFile none\nPasswordAuthentication no\n\
-             KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\n"
+             KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\n\
+             SetEnv TMUX_TMPDIR={d}/tmux\n"
         );
         let daemon = start(&Start {
             config: &config,
@@ -319,8 +342,21 @@ mod tests {
         // Ended, with the port still held: no other test can start a
         // server there before the look (finding TH-14 of the review).
         let mut daemon = daemon;
+        // What a session left running, as tmux does: in no group of the
+        // server's, known by its environment alone.
+        let mut left = Command::new("sleep")
+            .arg("60")
+            .env("TMUX_TMPDIR", at("tmux"))
+            .process_group(0)
+            .spawn()
+            .expect("sleep starts");
         daemon.end();
         assert_eq!(shown_key(port, &kind), None);
+        let status = left.wait().expect("it can be asked");
+        assert!(
+            !status.success(),
+            "it was ended, and did not come to its end"
+        );
         drop(daemon);
     }
 
@@ -345,7 +381,8 @@ mod tests {
         let d = place.path().display();
         let config = format!(
             "HostKey {d}/host_key\nPidFile none\nPasswordAuthentication no\n\
-             KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\n"
+             KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\n\
+             SetEnv TMUX_TMPDIR={d}/tmux\n"
         );
         let foreign = start(&Start {
             config: &config,
@@ -366,6 +403,7 @@ mod tests {
         let mut this = Daemon {
             child,
             lease: ports::lease(),
+            tmux: at("tmux"),
             ended: false,
         };
         let waited = Duration::from_secs(1);
