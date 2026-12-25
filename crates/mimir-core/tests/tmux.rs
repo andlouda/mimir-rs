@@ -47,7 +47,7 @@ const WATCHDOG: &str = "(sleep 600; kill -HUP 0) >/dev/null 2>&1 & ";
 /// test fails.
 struct Server {
     /// Before the directory: it ends the server whose socket lies there.
-    guard: Guard,
+    _tmux: Guard,
     directory: tempfile::TempDir,
 }
 
@@ -57,7 +57,7 @@ impl Server {
         mimir_testkit::programs::need("tmux")?;
         let directory = tempfile::tempdir().expect("a temporary directory");
         Some(Self {
-            guard: Guard::at(directory.path().join("tmux.socket")),
+            _tmux: Guard::at(directory.path().join("tmux.socket")),
             directory,
         })
     }
