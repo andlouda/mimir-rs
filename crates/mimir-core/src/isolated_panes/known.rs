@@ -19,6 +19,26 @@
 //! The same for the sessions named by entries that do not read as a whole.
 //! So what is on the disk can take a mark away only between two runs (the
 //! stated limit of plain files), never from under a running one.
+//!
+//! # Whether the isolation of a session stood (finding IK3-2)
+//!
+//! It used to be said by the entry with the newest `since_ms`. Two things
+//! broke that. A clock set back between two runs (this machine has no
+//! battery for its clock) put a new entry before an old one, and a session
+//! left isolated came back open because an older lifting was "the newest".
+//! And an entry put on the disk with a later time and the end "lifted"
+//! switched the carry-over off, also against what the run itself had
+//! noted. Now ([`Known::stood`]):
+//!
+//! - **What this run noted last of the session decides**, by the order in
+//!   which it noted, not by any clock, and whatever the disk says.
+//! - Where this run noted nothing, an entry from the disk that stood is
+//!   overruled only by one that was lifted and **began after it had
+//!   ended**.
+//! - So that "after" holds across runs, **no time of an entry is ever
+//!   given twice or earlier than a time already in an entry**
+//!   ([`Known::tick`]): the times of this kind of entry are the wall clock
+//!   or, while that is behind, one millisecond after the last one.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -48,6 +68,12 @@ pub(super) struct Known {
     /// The sessions named by entries that did not read as a whole, at any
     /// reading of this run.
     half: BTreeSet<SessionKey>,
+    /// In which turn this run wrote each of its entries last.
+    written: BTreeMap<String, u64>,
+    /// How many times this run wrote an entry.
+    turns: u64,
+    /// The latest time in any entry this run has read or written.
+    latest_ms: u64,
     /// The panes that are isolated right now.
     pub(super) now: HashMap<u64, Period>,
     /// What the window was told last of entries that do not read.
@@ -67,6 +93,9 @@ impl Known {
             here: BTreeMap::new(),
             marks: BTreeMap::new(),
             half: BTreeSet::new(),
+            written: BTreeMap::new(),
+            turns: 0,
+            latest_ms: 0,
             now: HashMap::new(),
             said_unread: None,
             carried: HashSet::new(),
@@ -74,10 +103,37 @@ impl Known {
         }
     }
 
+    /// A time for an entry: the wall clock as the caller read it, or, if
+    /// that is not later than every time this run has read in an entry or
+    /// given, one millisecond after the latest of those. Never the same
+    /// twice, never back.
+    pub(super) fn tick(&mut self, now_ms: u64) -> u64 {
+        let time = now_ms.max(self.latest_ms.saturating_add(1));
+        self.latest_ms = time;
+        time
+    }
+
+    /// Holds the clock of the entries up to the times these entries name.
+    pub(super) fn heed(&mut self, entries: &Entries) {
+        for kept in &entries.kept {
+            let entry = &kept.entry;
+            let times = [
+                Some(entry.since_ms),
+                entry.until_ms,
+                entry.lifted_ms,
+                entry.session_over_ms,
+            ];
+            for time in times.into_iter().flatten() {
+                self.latest_ms = self.latest_ms.max(time);
+            }
+        }
+    }
+
     /// Takes a reading of the disk: it adds to the marks and never takes
     /// from them.
     pub(super) fn read(&mut self, disk: Option<Entries>) {
         if let Some(entries) = &disk {
+            self.heed(entries);
             for kept in &entries.kept {
                 // What this run wrote, retired or knows already is not the
                 // disk's to change.
@@ -94,6 +150,8 @@ impl Known {
     /// Takes the entry of a period into what this run wrote, and names it
     /// for the disk.
     pub(super) fn keep(&mut self, period: Period) -> Vec<String> {
+        self.turns += 1;
+        self.written.insert(period.id.clone(), self.turns);
         if period.entry.marks() {
             self.marks.insert(period.id.clone(), period.entry.clone());
         } else {
@@ -148,12 +206,28 @@ impl Known {
     }
 
     /// Whether the isolation of this session stood when a pane showed it
-    /// last: a pane that enters it begins isolated.
+    /// last: a pane that enters it begins isolated. See the top of this
+    /// file for the rule.
     pub(super) fn stood(&self, profile: Option<&str>, held_in: &str) -> bool {
-        self.half_reads(profile, held_in)
-            || self
-                .of(profile, held_in)
-                .last()
-                .is_some_and(|(_, entry)| entry.stood())
+        if self.half_reads(profile, held_in) {
+            return true;
+        }
+        let its = self.of(profile, held_in);
+        // What this run noted last of the session.
+        let noted_here = its
+            .iter()
+            .filter_map(|(id, entry)| Some((*self.written.get(*id)?, *entry)))
+            .max_by_key(|(turn, _)| *turn);
+        if let Some((_, entry)) = noted_here {
+            return entry.stood();
+        }
+        // The disk alone: one that stood, unless a lifting began after it
+        // had ended. One without an end has none to begin after.
+        its.iter().any(|(_, stood)| {
+            stood.stood()
+                && !its.iter().any(|(_, lifted)| {
+                    !lifted.stood() && stood.until_ms.is_some_and(|until| lifted.since_ms > until)
+                })
+        })
     }
 }

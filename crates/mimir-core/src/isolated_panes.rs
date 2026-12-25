@@ -22,10 +22,11 @@
 //!   nobody is asked whether the session is there: a question that can
 //!   fail must not be what opens. Lifting an isolation never takes a mark
 //!   away.
-//! - **Whether the isolation still stood** is said by the newest entry of
-//!   the session: without an end, or ended because the pane went, a pane
-//!   that enters it begins isolated as well
-//!   ([`IsolatedPanes::begins_isolated`]).
+//! - **Whether the isolation still stood** is said by what this run noted
+//!   last of the session, and where it noted nothing, by the entries: one
+//!   without an end, or ended because the pane went, that no later
+//!   lifting overruled. Then a pane that enters the session begins
+//!   isolated as well ([`IsolatedPanes::begins_isolated`], `known`).
 //! - **Not every isolation is one to write down.** A pane isolated only
 //!   until the window knows whose it is ([`IsolatedHow::Provisional`]) is
 //!   kept in memory, for the look at who runs inside an isolated pane, and
@@ -169,7 +170,13 @@ impl IsolatedPanes {
         let Some(entries) = self.on_disk() else {
             return;
         };
-        let now_ms = crate::record_clock::now_ms();
+        // Not earlier than any time an entry names: also where the clock
+        // of this machine was set back since.
+        let now_ms = {
+            let mut known = self.known();
+            known.heed(&entries);
+            known.tick(crate::record_clock::now_ms())
+        };
         for kept in entries.kept {
             if kept.entry.until_ms.is_some() {
                 continue;
@@ -311,6 +318,9 @@ impl IsolatedPanes {
         now_ms: u64,
     ) -> Vec<String> {
         let mut known = self.known();
+        // The time of the entry: never one that was given before, never
+        // earlier than one an entry names (`Known::tick`).
+        let now_ms = known.tick(now_ms);
         // Nothing a host chose is written: a name that is not of Mimir's
         // own making goes in as its digest.
         let held_in = held_in.map(|name| pane_records::held_as(&name));
@@ -426,6 +436,7 @@ impl IsolatedPanes {
     /// that, and its session, if it goes on, is entered isolated.
     pub(crate) fn gone(&self, pane: u64, now_ms: u64) -> Vec<String> {
         let mut known = self.known();
+        let now_ms = known.tick(now_ms);
         known.carried.remove(&pane);
         known.entered.remove(&pane);
         let Some(mut period) = known.now.remove(&pane) else {
@@ -445,6 +456,7 @@ impl IsolatedPanes {
     pub(crate) fn retire(&self, profile: Option<&str>, session: &str, now_ms: u64) -> Vec<String> {
         let session = &pane_records::held_as(session);
         let mut known = self.known();
+        let now_ms = known.tick(now_ms);
         let its: Vec<(String, PaneEntry)> = known
             .of(profile, session)
             .into_iter()

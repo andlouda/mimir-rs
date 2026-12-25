@@ -193,14 +193,14 @@ fn a_session_mimir_ended_marks_nothing_and_stays_as_what_was() {
     // The pane is closed while it is isolated: the session ends with it.
     assert!(panes.write(&panes.gone(3, 2_000)));
     assert!(panes.begins_isolated(None, "pane-3"));
-    assert!(panes.write(&panes.retire(None, "pane-3", 2_000)));
+    assert!(panes.write(&panes.retire(None, "pane-3", 3_000)));
 
     for panes in [opened(place.path()), panes] {
         assert_eq!(panes.begins_closed(None, "pane-3"), None);
         assert!(!panes.begins_isolated(None, "pane-3"));
         let entries = panes.entries();
         assert_eq!(entries.kept.len(), 1, "what was is still written");
-        assert_eq!(entries.kept[0].entry.session_over_ms, Some(2_000));
+        assert_eq!(entries.kept[0].entry.session_over_ms, Some(3_000));
         assert_eq!(entries.intervals(None).len(), 1);
     }
 }
@@ -256,6 +256,96 @@ fn what_the_disk_loses_or_rewrites_during_a_run_takes_no_mark_from_the_run() {
     let _ = panes.write(&panes.retire(None, "pane-3", 9_500));
     panes.refresh();
     assert_eq!(panes.begins_closed(None, "pane-3"), None);
+}
+
+/// Finding IK3-2 (a) of the third review: "did the isolation stand" was
+/// said by the entry with the newest `since_ms`. Run 1 isolates and lifts;
+/// the machine comes up with its clock behind; run 2 isolates again and
+/// the pane goes; the session came back open, because the older lifting
+/// had the later time. Fails if the times of the entries follow the wall
+/// clock back again (`Known::tick` handing `now_ms` on as it is), or if
+/// `Known::stood` asks the newest `since_ms` again.
+#[test]
+fn a_clock_set_back_between_two_runs_does_not_make_an_older_lifting_the_last_word() {
+    let place = tempfile::tempdir().unwrap();
+    // Run 1, late by its clock: isolated, and lifted.
+    let first = opened(place.path());
+    told(&first, 2, "pane-2", None, Some(IsolatedHow::User), 50_000);
+    told(&first, 2, "pane-2", None, None, 51_000);
+    drop(first);
+
+    // Run 2, with the clock set back: isolated again, and the pane goes
+    // while the isolation stands.
+    let second = opened(place.path());
+    told(&second, 5, "pane-2", None, Some(IsolatedHow::User), 17_000);
+    assert!(second.write(&second.gone(5, 18_000)));
+    assert!(second.begins_isolated(None, "pane-2"));
+    drop(second);
+
+    // Run 3 has the disk alone to go by.
+    let third = opened(place.path());
+    assert!(
+        third.begins_isolated(None, "pane-2"),
+        "an older lifting was taken for the last word"
+    );
+    let again = third
+        .entries()
+        .kept
+        .into_iter()
+        .find(|kept| kept.entry.pane == 5)
+        .expect("the entry of run 2");
+    assert!(
+        again.entry.since_ms > 51_000,
+        "an entry began before one that was there: {:?}",
+        again.entry
+    );
+    // A pane takes the session up isolated, and the user lifts: that is
+    // the last word then, in this run and in the next.
+    told(
+        &third,
+        6,
+        "pane-2",
+        None,
+        Some(IsolatedHow::Carried),
+        19_000,
+    );
+    assert!(third.begins_isolated(None, "pane-2"));
+    told(&third, 6, "pane-2", None, None, 19_500);
+    assert!(!third.begins_isolated(None, "pane-2"));
+    drop(third);
+    assert!(!opened(place.path()).begins_isolated(None, "pane-2"));
+}
+
+/// Finding IK3-2 (b): an entry put on the disk with a later time and the
+/// end "lifted" switched the carry-over off, also against an isolation the
+/// run itself had noted. Fails if what this run noted last of a session no
+/// longer outranks the disk (in `Known::stood`, take out the look at
+/// `written`).
+#[test]
+fn an_entry_put_on_the_disk_does_not_lift_what_this_run_noted() {
+    let place = tempfile::tempdir().unwrap();
+    let panes = opened(place.path());
+    told(&panes, 3, "pane-3", None, Some(IsolatedHow::User), 1_000);
+    assert!(panes.write(&panes.gone(3, 2_000)));
+
+    let planted = serde_json::json!({
+        "pane": 9,
+        "held_in": "pane-3",
+        "since_ms": 9_000_000u64,
+        "until_ms": 9_000_001u64,
+        "ended": "lifted",
+        "lifted_ms": 9_000_001u64,
+        "how": "user",
+    });
+    let store = Store::open(place.path()).unwrap();
+    store
+        .put(KIND, &Store::new_id().unwrap(), &planted)
+        .unwrap();
+    panes.refresh();
+    assert!(
+        panes.begins_isolated(None, "pane-3"),
+        "a file lifted what this run noted"
+    );
 }
 
 /// Fails if an entry that does not read is passed over, or if one of them
