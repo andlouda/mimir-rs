@@ -161,8 +161,10 @@ use zeroize::Zeroizing;
 mod key_material;
 mod open_key;
 mod own;
+mod way_pins;
 
 pub use key_material::VaultKey;
+pub use way_pins::WAY_PINS;
 pub use own::{
     is_own, on_new_key, retired_number, OnNewKey, OwnSecret, OWN, OWN_SECRETS, RECORD_KEY_RETIRED,
 };
@@ -1066,8 +1068,10 @@ enum WayOnDisk {
         /// from before, which reads as it always did.
         ///
         /// What stands here is part of what the wrapped key is bound to
-        /// ([`WayOnDisk::bound_to`]): whoever writes the head cannot turn
-        /// "not bound" into "bound" without making the way open nothing.
+        /// ([`WayOnDisk::bound_to`]), so a changed word makes the way open
+        /// nothing. It is still only a hint, read without a key: what the
+        /// key granted is kept under the key of the vault (`way_pins`), and
+        /// a new key of the vault wraps the way with that, never with this.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pin: Option<PinOnDisk>,
     },
@@ -2745,8 +2749,7 @@ impl Vault {
         pin: PinBound,
     ) -> Result<Way, SecretError> {
         let turn = self.turn()?;
-        let (key, mut head) = self.ways_to_change(&turn)?;
-        let held = turn.held()?;
+        let (key, head) = self.ways_to_change(&turn)?;
         if head.ways.len() >= MAX_WAYS {
             return Err(SecretError::TooManyWays);
         }
@@ -2760,6 +2763,19 @@ impl Vault {
         }
         let id = hex(&random::<8>()?);
         let pin = PinOnDisk::of(pin);
+        // What the key granted is kept under the key of the vault first:
+        // the word in the head is only a hint (`way_pins`). If the way is
+        // not written after this, the list names a way that is not there,
+        // which says nothing to anybody.
+        if let Some(pin) = pin {
+            self.keep_pin(&turn, &key, HeadOnDisk::Now(head), &id, pin)?;
+        }
+        // The head as it stands now: keeping the list wrote its index.
+        let (key, mut head) = self.ways_to_change(&turn)?;
+        let held = turn.held()?;
+        if head.ways.len() >= MAX_WAYS {
+            return Err(SecretError::TooManyWays);
+        }
         let way = WayOnDisk::HardwareKey {
             wrapped: seal(
                 &own,
@@ -3297,20 +3313,31 @@ impl Vault {
     fn get_as(&self, id: &SecretId, counted: Use) -> Result<Option<Secret>, SecretError> {
         let turn = self.turn()?;
         let (key, head) = self.key_and_head(&turn, counted)?;
+        self.secret_under(&key, &head, id)
+    }
+
+    /// The secret of this name under a key and the head it was proved
+    /// against ([`Vault::key_and_head`], or a head a way just opened).
+    fn secret_under(
+        &self,
+        key: &VaultKey,
+        head: &HeadOnDisk,
+        id: &SecretId,
+    ) -> Result<Option<Secret>, SecretError> {
         let head = match head {
             HeadOnDisk::Now(head) => head,
             // A vault that was opened in the first format and could not be
             // moved over: its entries are those of format 2.
             HeadOnDisk::First(_) => {
-                return unlisted_secret(&key, &self.entries_named(ENTRIES)?, id);
+                return unlisted_secret(key, &self.entries_named(ENTRIES)?, id);
             }
         };
         let entries = self.entries_named(head.entries_name())?;
         if head.format == FORMAT {
-            let index = open_index(&key, &head)?;
-            return handed_out(id, judge(&key, &entries, &index, id)?);
+            let index = open_index(key, head)?;
+            return handed_out(id, judge(key, &entries, &index, id)?);
         }
-        unlisted_secret(&key, &entries, id)
+        unlisted_secret(key, &entries, id)
     }
 }
 
@@ -3368,16 +3395,29 @@ impl Vault {
     fn put_as(&self, id: &SecretId, secret: &Secret, counted: Use) -> Result<(), SecretError> {
         let turn = self.turn()?;
         let (key, head) = self.key_and_head(&turn, counted)?;
+        self.put_under(&turn, &key, head, id, secret)
+    }
+
+    /// Keeps a secret under a key and the head it was proved against, with
+    /// the turn in hand.
+    fn put_under(
+        &self,
+        turn: &Turn<'_>,
+        key: &VaultKey,
+        head: HeadOnDisk,
+        id: &SecretId,
+        secret: &Secret,
+    ) -> Result<(), SecretError> {
         if secret.expose().len() > MAX_SECRET {
             return Err(SecretError::TooLarge);
         }
         let entries = self.entries_of(Some(&head))?;
         match head {
             HeadOnDisk::Now(head) if head.format == FORMAT => {
-                self.put_listed(turn.held()?, &key, head, &entries, id, secret)
+                self.put_listed(turn.held()?, key, head, &entries, id, secret)
             }
             HeadOnDisk::Now(_) | HeadOnDisk::First(_) => {
-                let sealed = seal(&key, secret.expose(), bound_to(id).as_bytes())?;
+                let sealed = seal(key, secret.expose(), bound_to(id).as_bytes())?;
                 let entry = Entry {
                     id: id.as_str().to_owned(),
                     version: None,
@@ -3781,7 +3821,10 @@ impl Vault {
         // (a miss writes nothing, [`Vault::after_deriving`]): the ways that
         // stay, wrapping the new key.
         let new_key = VaultKey::random()?;
-        let ways = wrapped_anew(&staying, proofs, &new_key, made)?;
+        // What each hardware key granted for its PIN, as the vault keeps it
+        // under its key: the word in the head is never taken for it.
+        let pins = self.pins_under(key, &HeadOnDisk::Now(head.clone()))?;
+        let ways = wrapped_anew(&staying, proofs, &new_key, made, &pins)?;
         let entries = self.entries_named(head.entries_name())?;
         // Deletions while the vault was locked are taken in first, by the
         // one place that takes them in and tells of it (`settled`): a new
@@ -4139,6 +4182,7 @@ fn wrapped_anew<'a>(
     proofs: &Proofs<'a>,
     new_key: &VaultKey,
     made: &mut Derivations<'a>,
+    pins: &std::collections::BTreeMap<String, PinOnDisk>,
 ) -> Result<Vec<(WayOnDisk, VaultKey)>, SecretError> {
     let mut ways = Vec::with_capacity(staying.len());
     for way in staying {
@@ -4151,7 +4195,6 @@ fn wrapped_anew<'a>(
                 id,
                 name,
                 credential,
-                pin,
                 ..
             } => {
                 let answer = proofs
@@ -4161,12 +4204,15 @@ fn wrapped_anew<'a>(
                     .ok_or(SecretError::KeysNeeded)?;
                 let own = key_of_answer(&answer.answer).ok_or(SecretError::Wrong)?;
                 // The credential stays the one the key made, and with it
-                // what the key said of its PIN then: a new key of the vault
-                // never makes a way say more, or less, than it did.
+                // what the key granted for its PIN then, as the vault keeps
+                // it under its key (`way_pins`). The word in the head is not
+                // asked: whoever wrote "bound" there does not get it made
+                // genuine by a new key (review of 25 December 2026, VH-M2).
+                let pin = pins.get(id).copied();
                 let wrapped = seal(
                     &own,
                     new_key.as_slice(),
-                    key_way_bound_to(id, *pin, FORMAT).as_bytes(),
+                    key_way_bound_to(id, pin, FORMAT).as_bytes(),
                 )?;
                 ways.push((
                     WayOnDisk::HardwareKey {
@@ -4176,7 +4222,7 @@ fn wrapped_anew<'a>(
                         credential: credential.clone(),
                         salt: hex(&answer.salt),
                         wrapped,
-                        pin: *pin,
+                        pin,
                     },
                     own,
                 ));

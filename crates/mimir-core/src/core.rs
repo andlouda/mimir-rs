@@ -6662,6 +6662,7 @@ fn vault_health(vault: Option<&Vault>) -> Response {
         keys_to_ask: Vec::new(),
         keys_answered: Vec::new(),
         keys_without_pin: Vec::new(),
+        keys_pin_changed: Vec::new(),
     };
     let Some(vault) = vault else {
         return Response::VaultHealth {
@@ -6698,18 +6699,33 @@ fn vault_health(vault: Option<&Vault>) -> Response {
     // Known without the key of the vault, so also while it is locked: the
     // hardware keys whose PIN is not known to be part of what they answer
     // with (audit of the vault, 25 December 2026, V-M2).
-    health.keys_without_pin = vault
-        .ways()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|way| way.kind == WayKind::HardwareKey)
-        .filter(|way| !way.pin.is_some_and(crate::hardware_key::PinBound::holds))
-        .map(|way| VaultWay {
+    // The word in the head is a hint anybody who can write the file can
+    // change. What each key granted is kept under the key of the vault, and
+    // read while it is open: a key is named if either says "not bound", and
+    // a way whose head says something else than the vault keeps is named as
+    // changed (review of 25 December 2026, VH-M2).
+    let kept = vault.kept_pins().ok();
+    for way in vault.ways().unwrap_or_default() {
+        if way.kind != WayKind::HardwareKey {
+            continue;
+        }
+        let unknown = crate::hardware_key::PinBound::Unknown;
+        let hint = way.pin.unwrap_or(unknown);
+        let sealed = kept
+            .as_ref()
+            .map(|kept| kept.get(&way.id).copied().unwrap_or(unknown));
+        let told = VaultWay {
             id: way.id,
             kind: VaultWayKind::HardwareKey,
             name: way.name,
-        })
-        .collect();
+        };
+        if sealed.is_some_and(|sealed| sealed != hint) {
+            health.keys_pin_changed.push(told.clone());
+        }
+        if !hint.holds() || sealed.is_some_and(|sealed| !sealed.holds()) {
+            health.keys_without_pin.push(told);
+        }
+    }
     Response::VaultHealth {
         health: Box::new(health),
     }

@@ -139,6 +139,9 @@ fn nobody_who_writes_the_head_makes_a_way_say_more_of_its_pin_than_its_key_did()
             "{claimed:?}"
         );
     }
+    // The vault keeps under its key what the key granted, whatever the
+    // head says.
+    assert_eq!(vault.kept_pins().unwrap().get(&way.id), Some(&PinBound::No));
     // A word that is none is a head that is none.
     with_pin(Some("always"));
     assert_eq!(vault.ways().map(|_| ()), Err(SecretError::Damaged));
@@ -146,4 +149,56 @@ fn nobody_who_writes_the_head_makes_a_way_say_more_of_its_pin_than_its_key_did()
     with_pin(Some("no"));
     assert_eq!(opens(&vault, &way, 3), Ok(()));
     assert_eq!(pins(&vault), vec![None, Some(PinBound::No)]);
+}
+
+// Review of 25 December 2026, VH-M2. Fails if `wrapped_anew` takes what a
+// way says of its PIN from the head (`pin: *pin`) instead of from what the
+// vault keeps under its key: the forged word would be bound into the new
+// wrapping and be genuine from then on.
+#[test]
+fn a_forged_word_in_the_head_is_not_made_genuine_by_a_new_key_of_the_vault() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Vault::open(&directory);
+    vault.set_up(&secret(MASTER)).unwrap();
+    let way = add_key(&vault, 3, Some(PinBound::No));
+    // Added as before this was recorded: the vault keeps nothing for it.
+    let old = add_key(&vault, 4, None);
+
+    // Whoever can write the directory calls both bound.
+    let real = std::fs::read_to_string(directory.join(HEAD)).unwrap();
+    let mut head: serde_json::Value = serde_json::from_str(&real).unwrap();
+    for forged in head["ways"].as_array_mut().unwrap() {
+        if forged["kind"] == "hardware_key" {
+            let fields = forged.as_object_mut().unwrap();
+            fields.insert("pin".to_owned(), serde_json::Value::from("required"));
+        }
+    }
+    std::fs::write(directory.join(HEAD), head.to_string()).unwrap();
+    // The head says so, and the vault knows better.
+    let bound = Some(PinBound::Required);
+    assert_eq!(pins(&vault), vec![None, bound, bound]);
+    let kept = vault.kept_pins().unwrap();
+    assert_eq!(kept.get(&way.id), Some(&PinBound::No));
+    assert_eq!(kept.get(&old.id), None);
+    assert_eq!(opens(&vault, &way, 3), Err(SecretError::Wrong));
+
+    // A new key of the vault: the ways are wrapped with what the vault
+    // keeps. They open again, and say what their keys granted.
+    let answers = answers_for_a_new_key(&vault);
+    vault
+        .change_master_password(&secret(MASTER), &secret(NEW_MASTER), &answers)
+        .unwrap();
+    assert_eq!(
+        pins(&vault),
+        vec![None, Some(PinBound::No), Some(PinBound::Unknown)]
+    );
+    assert_eq!(opens(&vault, &way, 3), Ok(()));
+    assert_eq!(opens(&vault, &old, 4), Ok(()));
+    assert_eq!(
+        vault.kept_pins().unwrap().get(&way.id),
+        Some(&PinBound::No),
+        "the list went along under the new key"
+    );
+    assert!(vault.findings().unwrap().is_clean());
 }

@@ -576,6 +576,12 @@ pub struct VaultHealth {
     /// files of the vault and such a key may need a touch and no PIN. Known
     /// without the key of the vault (audit of 25 December 2026, V-M2).
     pub keys_without_pin: Vec<VaultWay>,
+    /// The hardware keys whose way says in the head of the vault something
+    /// else about the PIN than the vault keeps under its key: the head was
+    /// changed by somebody else. Known only while the vault is open. Such a
+    /// key does not open the vault until the vault gets a new key, which
+    /// wraps the way with what the vault keeps.
+    pub keys_pin_changed: Vec<VaultWay>,
 }
 
 /// After how long without use the open vault locks itself (`docs/SPEC.md`,

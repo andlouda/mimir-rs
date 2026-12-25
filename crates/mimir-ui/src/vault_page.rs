@@ -1908,6 +1908,20 @@ impl VaultPage {
         Some(t!("vault.keys_without_pin", names = names).into_owned())
     }
 
+    /// What the page says of the hardware keys whose way in the head of the
+    /// vault says something else about the PIN than the vault keeps under
+    /// its key: the file was changed by somebody else. `None` where none
+    /// does, and while the vault is locked (only its key reads what it
+    /// keeps).
+    pub fn pin_changed_says(&self) -> Option<String> {
+        let keys = &self.health.as_ref()?.keys_pin_changed;
+        if keys.is_empty() {
+            return None;
+        }
+        let names = Self::key_names(keys);
+        Some(t!("vault.keys_pin_changed", names = names).into_owned())
+    }
+
     /// What the page says of the swap of this machine where memory that is
     /// swapped out can reach a disk in clear, or where that cannot be told
     /// (`docs/SPEC.md`, "Nach der Prüfung des Tresors", V-M1): Mimir does
@@ -5094,13 +5108,18 @@ impl VaultPage {
     /// ([`VaultPage::pin_says`]): one sentence right above the ways, as
     /// bright as text that is read.
     fn pin_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
-        let Some(sentence) = self.pin_says() else {
-            return;
-        };
-        let line = said(sentence)
-            .text_color(rgb(TEXT))
-            .debug_selector(|| "vault-keys-without-pin".into());
-        self.push(blocks, block().mt(m(PAD)).child(line));
+        if let Some(sentence) = self.pin_says() {
+            let line = said(sentence)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-keys-without-pin".into());
+            self.push(blocks, block().mt(m(PAD)).child(line));
+        }
+        if let Some(changed) = self.pin_changed_says() {
+            let line = said(changed)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-keys-pin-changed".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        }
     }
 
     /// The swap of this machine, where the key of an open vault can reach a

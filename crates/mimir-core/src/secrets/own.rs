@@ -54,7 +54,7 @@ pub const RECORD_KEY_RETIRED: &str = "record/x25519-retired/";
 /// the private key of the record of the agents (`crate::record_seal`) and
 /// the marks of isolation of that record (`crate::record::ISOLATION_MARKS`,
 /// the third review of 22 December 2026, M6).
-pub const OWN: [OwnSecret; 5] = [
+pub const OWN: [OwnSecret; 6] = [
     OwnSecret {
         name: crate::seal::KEY_NAME,
         on_new_key: OnNewKey::Carried,
@@ -79,6 +79,12 @@ pub const OWN: [OwnSecret; 5] = [
         },
         why: "every line of the record is sealed to its public half: with the old private \
               key, whoever copies the record reads everything that is recorded from now on",
+    },
+    OwnSecret {
+        name: super::WAY_PINS,
+        on_new_key: OnNewKey::Carried,
+        why: "no key: what each hardware key granted for its PIN, which a new key of the \
+              vault reads to wrap the ways",
     },
     OwnSecret {
         name: crate::record::ISOLATION_MARKS,

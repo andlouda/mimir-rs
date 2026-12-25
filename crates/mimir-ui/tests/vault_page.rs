@@ -5762,7 +5762,7 @@ fn the_keys_do_not_scroll_while_a_field_of_a_form_has_the_keyboard(cx: &mut Test
 // What the forms paint.
 
 /// Everything the page can show that has a name, in every state and form.
-const NAMED: [&str; 71] = [
+const NAMED: [&str; 72] = [
     "vault-state",
     "vault-done",
     "vault-intro",
@@ -5830,6 +5830,7 @@ const NAMED: [&str; 71] = [
     "vault-new-key-ssh-keys",
     "vault-swap",
     "vault-keys-without-pin",
+    "vault-keys-pin-changed",
     "vault-delete-loses",
     "vault-delete-name",
     "vault-delete-name-field",

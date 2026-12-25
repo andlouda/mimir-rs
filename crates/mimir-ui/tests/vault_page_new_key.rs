@@ -88,6 +88,7 @@ fn health(layout: VaultLayout, to_ask: Vec<VaultWay>, answered: &[&str]) -> Vaul
         keys_to_ask: to_ask,
         keys_answered: answered.iter().map(|id| (*id).to_owned()).collect(),
         keys_without_pin: Vec::new(),
+        keys_pin_changed: Vec::new(),
     }
 }
 
@@ -414,6 +415,23 @@ fn a_key_whose_pin_is_not_bound_is_named_on_the_page(cx: &mut TestAppContext) {
     assert!(says.contains("Spare key"), "{says}");
     assert!(!says.contains("Desk key"), "{says}");
     assert!(shown(cx, "vault-keys-without-pin"));
+    // A way whose head says something else than the vault keeps: named as
+    // changed (VH-M2 of the review of 25 December 2026). Fails if
+    // `VaultPage::pin_changed_says` does not name `keys_pin_changed`.
+    assert_eq!(page.read_with(cx, |page, _| page.pin_changed_says()), None);
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            keys_pin_changed: vec![desk_key()],
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    let changed = page
+        .read_with(cx, |page, _| page.pin_changed_says())
+        .expect("the changed way is named");
+    assert!(changed.contains("Desk key"), "{changed}");
+    assert!(shown(cx, "vault-keys-pin-changed"));
     // What it means and what helps, in both languages.
     for locale in ["de", "en"] {
         let text = mimir_ui::text("vault.keys_without_pin", locale);
