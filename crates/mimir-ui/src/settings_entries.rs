@@ -165,22 +165,12 @@ impl SettingsEntries {
 /// settings is left as it is and reported; the next start tries again, so a
 /// file the user mends is taken over then.
 pub fn take_over(old: &Path, entries: &SettingsEntries) -> TakeOver {
-    match std::fs::metadata(old) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return TakeOver::Nothing,
-        Err(error) => {
-            return TakeOver::Failed {
-                reason: error.to_string(),
-            }
-        }
-        Ok(_) => {}
-    }
-    let bytes = match std::fs::read(old) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return TakeOver::Failed {
-                reason: error.to_string(),
-            }
-        }
+    // Anybody of the user's can put a file back under this name after the
+    // takeover: only a regular file of a settings file's size is read.
+    let bytes = match crate::layout::read_small(old, "a settings file") {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return TakeOver::Nothing,
+        Err(reason) => return TakeOver::Failed { reason },
     };
     // The file is read by the reader of before, which says what is wrong
     // with it in the words of before.

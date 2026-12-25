@@ -26,7 +26,7 @@ use std::ffi::OsString;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use mimir_proto::ssh::{KeyLoginProblem, SshKeyInfo, SshKeyKind, SshLogin};
+use mimir_proto::ssh::{KeyLoginProblem, SshLogin};
 use mimir_proto::{Event, PaneId};
 use tokio::sync::mpsc;
 
@@ -34,11 +34,8 @@ use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, LOGIN, LOGIN_C
 use crate::hook_server::now_ms;
 use crate::secrets::{Secret, SecretError, SecretSource, Vault};
 use crate::ssh_agent::{AgentForLogin, SshProcess, VaultSigningKey};
-use crate::ssh_keys::{
-    handle_secret_id, install_command, HandleFile, KeyEntry, KeyError, KeyKind, KeyStore,
-    RuntimeDir,
-};
-use crate::store::{Entry, Store};
+use crate::ssh_keys::{handle_secret_id, HandleFile, KeyError, KeyKind, KeyStore, RuntimeDir};
+use crate::store::Store;
 
 /// How often a login that waits for the vault looks whether it is open.
 const VAULT_LOOK: Duration = Duration::from_millis(100);
@@ -364,26 +361,6 @@ fn key_entry(
         remote_port: None,
         ssh_key: Some(key.to_owned()),
     }
-}
-
-/// What the window is told of a key: its public parts and the command
-/// that puts it on a host. `None` for an entry that does not hold
-/// together.
-pub(crate) fn info(entry: &Entry<KeyEntry>) -> Option<SshKeyInfo> {
-    let value = entry.value.as_ref()?;
-    let install = install_command(value).ok()?;
-    let public = value.public().ok()?;
-    Some(SshKeyInfo {
-        id: entry.id.clone(),
-        name: value.name.clone(),
-        kind: match value.kind {
-            KeyKind::HardwareKey { verify_required } => SshKeyKind::HardwareKey { verify_required },
-            KeyKind::VaultKey => SshKeyKind::VaultKey,
-        },
-        fingerprint: value.fingerprint.clone(),
-        public_key: public.line(),
-        install_command: install,
-    })
 }
 
 #[cfg(test)]

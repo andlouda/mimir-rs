@@ -75,6 +75,16 @@ fn the_installer_passes_its_own_tests_and_its_manifest_is_read() {
     assert!(manifest.installed_at > 1_700_000_000);
 }
 
+/// What an uninstall does with the user's data: nothing while a Mimir or its
+/// tmux server may run, and only after the word.
+///
+/// Fails if `Data::require_no_socket` (`mimir-core`) finds no socket, or if
+/// `Data::remove` leaves one of the directories.
+#[test]
+fn an_uninstall_removes_the_data_only_when_nothing_runs() {
+    passes("install-data.test.sh", None);
+}
+
 /// What a commit has to have shown, and that no script believes the
 /// environment of its caller (finding R15 of the seventh review).
 #[test]

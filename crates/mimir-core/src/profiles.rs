@@ -330,12 +330,21 @@ pub(crate) struct Profiles {
 
 impl Profiles {
     /// Opens the profiles below the data directory of the core.
+    #[cfg(test)]
     pub(crate) fn open(data: Option<&Path>) -> Self {
-        let store = match data {
-            None => Err("the core was started without a place for its data".to_owned()),
-            Some(directory) => Store::open(directory)
-                .map(Arc::new)
-                .map_err(|failure| failure.to_string()),
+        Self::of(&crate::data_place::DataPlace::of_embedded(data))
+    }
+
+    /// The profiles in the place of the entries of this run
+    /// (`crate::data_place`), or why there are none to be had.
+    pub(crate) fn of(place: &crate::data_place::DataPlace) -> Self {
+        use crate::data_place::DataPlace;
+        let store = match place {
+            DataPlace::NoPlace(_) => {
+                Err("the core was started without a place for its data".to_owned())
+            }
+            DataPlace::Unusable(unusable) => Err(unusable.reason.clone()),
+            DataPlace::Open(store) => Ok(Arc::clone(store)),
         };
         Self {
             store,

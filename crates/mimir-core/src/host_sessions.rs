@@ -25,13 +25,13 @@
 //! nobody: sessions work all the same, they are just not opened again.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mimir_proto::HostSession;
 use serde::{Deserialize, Serialize};
 
+use crate::data_place::DataPlace;
 use crate::store::Store;
 use crate::tmux::check_session;
 
@@ -61,7 +61,9 @@ type Said = HashMap<String, (u64, bool)>;
 /// The remembered sessions, or nothing if the core has no place for them.
 #[derive(Clone)]
 pub(crate) struct HostSessions {
-    store: Option<Arc<Store>>,
+    /// The place of the entries. One that cannot be used is not "none":
+    /// then nothing can be said of any session ([`HostSessions::read`]).
+    place: DataPlace,
     /// Shared by every clone, and held for as long as an entry is written:
     /// two words about one session come to the disk in the order they were
     /// said, on whatever thread.
@@ -101,14 +103,26 @@ pub(crate) fn belongs(profile: &str, session: &str) -> bool {
 
 impl HostSessions {
     /// Opens the remembered sessions below the data directory of the core.
-    pub(crate) fn open(data: Option<&Path>) -> Self {
-        let store = data
-            .and_then(|directory| Store::open(directory).ok())
-            .map(Arc::new);
+    #[cfg(test)]
+    pub(crate) fn open(data: Option<&std::path::Path>) -> Self {
+        Self::of(DataPlace::of_embedded(data))
+    }
+
+    /// The remembered sessions in the place of the entries of this run.
+    pub(crate) fn of(place: DataPlace) -> Self {
         Self {
-            store,
+            place,
             said: Arc::default(),
             turns: Arc::default(),
+        }
+    }
+
+    /// The store, where entries can be written: nothing is written without
+    /// a place, nor into one that cannot be used.
+    fn store(&self) -> Option<&Arc<Store>> {
+        match &self.place {
+            DataPlace::Open(store) => Some(store),
+            DataPlace::NoPlace(_) | DataPlace::Unusable(_) => None,
         }
     }
 
@@ -125,10 +139,16 @@ impl HostSessions {
 
     /// The entries, and whether a file among them that has the name of an
     /// entry does not read as one: then one session is there that nothing
-    /// can be said of. `None` where they cannot be listed.
+    /// can be said of. `None` where they cannot be listed, also where the
+    /// data directory does not open (finding SF-1 of the audit of 25
+    /// December 2026: that was "no sessions, none isolated", so that
+    /// damaging the directory lifted every isolation kept in it).
     fn read(&self) -> Option<(Vec<(String, Remembered)>, bool)> {
-        let Some(store) = &self.store else {
-            return Some((Vec::new(), false));
+        let store = match &self.place {
+            // Nothing was ever kept: there are none.
+            DataPlace::NoPlace(_) => return Some((Vec::new(), false)),
+            DataPlace::Unusable(_) => return None,
+            DataPlace::Open(store) => store,
         };
         let listing = store.list::<Remembered>(KIND).ok()?;
         // A file whose name is no id is none that Mimir wrote.
@@ -208,7 +228,7 @@ impl HostSessions {
             return;
         }
         said.insert(session.to_owned(), (turn, isolated));
-        let Some(store) = &self.store else {
+        let Some(store) = self.store() else {
             return;
         };
         for (id, known) in self.entries() {
@@ -244,7 +264,7 @@ impl HostSessions {
     /// nothing. A name that could not be a session of that profile is not
     /// written.
     pub(crate) fn remember(&self, profile: &str, session: &str) {
-        let Some(store) = &self.store else {
+        let Some(store) = self.store() else {
             return;
         };
         let said = self.said();
@@ -267,7 +287,7 @@ impl HostSessions {
     /// Forgets a session: it is over. The entry keeps its place with a
     /// mark that says when it went.
     pub(crate) fn forget(&self, session: &str) {
-        let Some(store) = &self.store else {
+        let Some(store) = self.store() else {
             return;
         };
         let mut said = self.said();

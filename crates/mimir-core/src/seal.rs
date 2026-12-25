@@ -280,6 +280,13 @@ fn keeps_content(kind: &str) -> bool {
         crate::own_shell::KIND,
         crate::sets::PANE_SETS_KIND,
         crate::bar_sets::BAR_KIND,
+        // The entry of an SSH key of Mimir's: with the vault locked it is
+        // the key only while it is what its seal kept (`crate::key_vouch`).
+        crate::ssh_keys::KIND,
+        // The level of the record for this machine: a choice nobody sealed
+        // neither switches the record off nor adds the prompts
+        // (`crate::record_level`).
+        crate::record::LEVEL_KIND,
     ]
     .contains(&kind)
 }
@@ -2076,7 +2083,12 @@ const STRICT_KINDS: [&str; 4] = [
 fn remember(opened: &Opened) -> Remembered {
     STRICT_KINDS
         .into_iter()
-        .chain([KNOWN_HOSTS_KIND])
+        .chain([
+            KNOWN_HOSTS_KIND,
+            // Read while the vault is locked, and carried nowhere.
+            crate::ssh_keys::KIND,
+            crate::record::LEVEL_KIND,
+        ])
         .map(|kind| (kind, opened.kept(kind)))
         .collect()
 }

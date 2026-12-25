@@ -92,12 +92,8 @@ struct Marker {
 /// When a marker was written and what it lists; nothing for one that does
 /// not read. That it stands there is what counts.
 fn listed(marker: &Path) -> (Option<u64>, Vec<Known>) {
-    let small =
-        fs::symlink_metadata(marker).is_ok_and(|seen| seen.is_file() && seen.len() <= MAX_BYTES);
-    if !small {
-        return (None, Vec::new());
-    }
-    fs::read(marker)
+    // Asked of the open file, never of the name first (`crate::plain_file`).
+    crate::plain_file::read(marker, MAX_BYTES, false)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Marker>(&bytes).ok())
         .filter(|marker| marker.v == VERSION)

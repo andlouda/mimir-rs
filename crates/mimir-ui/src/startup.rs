@@ -363,19 +363,20 @@ fn read_object(
         path: path.to_owned(),
         reason,
     };
-    match std::fs::read_to_string(path) {
-        Ok(content) => {
-            // A list would pass for a struct whose fields all have
-            // defaults; the file has to be an object.
-            let value: serde_json::Value =
-                serde_json::from_str(&content).map_err(|error| invalid(error.to_string()))?;
-            match value {
-                serde_json::Value::Object(object) => Ok(Some(object)),
-                _ => Err(invalid("the settings are not a JSON object".to_owned())),
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(invalid(error.to_string())),
+    // Only a regular file of a settings file's size, asked of the open
+    // file and never waited for (`layout::read_small`).
+    let Some(bytes) = crate::layout::read_small(path, "a settings file").map_err(&invalid)? else {
+        return Ok(None);
+    };
+    let content =
+        String::from_utf8(bytes).map_err(|_| invalid(crate::layout::NOT_TEXT.to_owned()))?;
+    // A list would pass for a struct whose fields all have defaults; the
+    // file has to be an object.
+    let value: serde_json::Value =
+        serde_json::from_str(&content).map_err(|error| invalid(error.to_string()))?;
+    match value {
+        serde_json::Value::Object(object) => Ok(Some(object)),
+        _ => Err(invalid("the settings are not a JSON object".to_owned())),
     }
 }
 
@@ -409,13 +410,7 @@ pub fn vault_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> 
 /// Where tmux puts the socket of Mimir's own server (`tmux -L mimir`) for
 /// the user with this number.
 pub fn tmux_socket(variable: impl Fn(&str) -> Option<String>, user: u32) -> PathBuf {
-    let directory = variable("TMUX_TMPDIR")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    directory
-        .join(format!("tmux-{user}"))
-        .join(mimir_core::instance::current().tmux_server())
+    mimir_core::instance::current().tmux_socket(variable, user)
 }
 
 /// What the machine offers for drawing.

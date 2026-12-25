@@ -224,6 +224,10 @@ struct Shared {
 /// the count of checks of each pane in the current second.
 pub(crate) struct Checker {
     store: Option<Arc<Store>>,
+    /// There is a data directory and it does not open
+    /// (`crate::data_place`): which patterns hold cannot be said, so every
+    /// command is asked about. Never set for a core without a place.
+    blind: bool,
     /// The seals the patterns are read with; `None`: those of the process
     /// ([`seal::for_process`]), set by the core that has the vault.
     seals: Option<Seals>,
@@ -236,9 +240,14 @@ pub(crate) struct Checker {
 }
 
 impl Checker {
-    pub(crate) fn new(store: Option<Arc<Store>>) -> Self {
+    /// With this store, or without one. Not for anybody outside this
+    /// module: "no store" has two meanings, and only [`Checker::of`] tells
+    /// them apart (finding SO-7 of the review of 25 December 2026: the
+    /// sockets of SSH hosts still built their checker from an `Option`).
+    fn new(store: Option<Arc<Store>>) -> Self {
         Self {
             store,
+            blind: false,
             seals: None,
             rate: std::sync::Mutex::new(CheckRate::default()),
             modes: Arc::default(),
@@ -250,6 +259,21 @@ impl Checker {
     /// this run shares (`HookServing::modes` in `crate::remote_hooks`).
     pub(crate) fn sharing(self, modes: Arc<crate::bar_sets::Modes>) -> Self {
         Self { modes, ..self }
+    }
+
+    /// The checker of a run, by the place of its entries: without a place
+    /// there are no patterns and nothing is in doubt; with one that cannot
+    /// be used there may be patterns nobody can read, and everything is in
+    /// doubt (finding SF-1 of the audit of 25 December 2026).
+    pub(crate) fn of(place: &crate::data_place::DataPlace) -> Self {
+        match place {
+            crate::data_place::DataPlace::NoPlace(_) => Self::new(None),
+            crate::data_place::DataPlace::Unusable(_) => Self {
+                blind: true,
+                ..Self::new(None)
+            },
+            crate::data_place::DataPlace::Open(store) => Self::new(Some(Arc::clone(store))),
+        }
     }
 
     /// Reads the mode of a host whose connection begins, so that a vault that
@@ -297,12 +321,16 @@ impl Checker {
     /// from; for this machine an entry of its own says the same
     /// ([`crate::bar_sets::LocalMode`]).
     pub(crate) async fn judge(&self, call: Call, profile: Option<&str>) -> Verdict {
-        // Without a store there are no patterns and no modes, and nothing
-        // is in doubt. With one, both are read within one deadline; a store
+        // Without a place there are no patterns and no modes, and nothing is
+        // in doubt; with a place that does not open everything is (`blind`,
+        // finding SF-1). With a store, both are read within one deadline; a store
         // that does not answer in time is patterns in doubt
         // ([`reading::Readings::read`], finding S11).
         let by = match &self.store {
-            None => reading::JudgedBy::Patterns(PatternReading::default()),
+            None => reading::JudgedBy::Patterns(PatternReading {
+                patterns: Vec::new(),
+                doubtful: self.blind,
+            }),
             Some(store) => {
                 let seals = self.seals.clone().unwrap_or_else(seal::for_process);
                 self.readings
@@ -472,9 +500,9 @@ where
 }
 
 /// Serves the socket until the core stops (and drops this). The socket is
-/// removed when this ends. `store` holds the user's own dangerous patterns
-/// for the checking hook.
-pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, store: Option<Arc<Store>>) {
+/// removed when this ends. `checker` reads the user's own dangerous patterns
+/// for the checking hook ([`Checker::of`]).
+pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, checker: Checker) {
     let Some(listener) = hooks
         .listener
         .take()
@@ -486,7 +514,7 @@ pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, store: Option
     let shared = Arc::new(Shared {
         link,
         log: Arc::clone(&hooks.log),
-        checker: Checker::new(store),
+        checker,
     });
     let free = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut connections = JoinSet::new();
@@ -867,6 +895,43 @@ mod tests {
         let open = Checker::with_seals(Some(store), Seals::new(MemorySeals::open()));
         assert_eq!(
             open.judge(bash("terraform apply"), None).await,
+            Verdict::NONE
+        );
+    }
+
+    /// Finding SF-1 of the audit of 25 December 2026: a data directory that
+    /// did not open gave the checker no store, and "no store" meant "no
+    /// patterns, nothing in doubt". One byte appended to `device` took the
+    /// user's own patterns from the hook. Fails where `Checker::of` makes
+    /// `Checker::new(None)` of an unusable place, or `patterns` answers
+    /// `PatternReading::default()` without a store.
+    #[tokio::test]
+    async fn the_checking_hook_asks_while_the_data_directory_does_not_open() {
+        use crate::data_place::DataPlace;
+
+        let place = tempfile::tempdir().unwrap();
+        drop(Store::open(place.path()).unwrap());
+        let device = place.path().join("device");
+        let mut bytes = std::fs::read(&device).unwrap();
+        bytes.push(b'x');
+        std::fs::write(&device, bytes).unwrap();
+        let unusable = DataPlace::of_program(Some(place.path()));
+        assert!(unusable.unusable().is_some());
+        let checker = Checker::of(&unusable);
+        assert_eq!(
+            checker.judge(bash("terraform apply"), None).await,
+            Verdict::ask("patterns_unknown")
+        );
+        // A denial stays a denial.
+        assert_eq!(
+            checker.judge(bash("cat ~/.ssh/id_ed25519"), None).await,
+            Verdict::deny("ssh_files")
+        );
+        // A core that was started without a place has no patterns, and
+        // nothing is in doubt: as before.
+        let without = Checker::of(&DataPlace::of_embedded(None));
+        assert_eq!(
+            without.judge(bash("terraform apply"), None).await,
             Verdict::NONE
         );
     }

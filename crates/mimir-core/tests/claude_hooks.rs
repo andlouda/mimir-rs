@@ -985,8 +985,12 @@ fn no_tool_of_the_control_interface_reads_or_changes_hooks() {
                 .take_while(|letter| letter.is_ascii_alphanumeric() || *letter == '_')
                 .collect();
             let of_the_bars = named == "bar_sets" && MAY_NAME_THE_BARS.contains(&&*source.name);
+            // The place of the entries, whether it opens or not: only where
+            // the gate is given it.
+            let of_the_place =
+                named == "data_place" && source.name == "mimir-core/src/access/place.rs";
             assert!(
-                of_the_bars || MODULES_OF_THE_GATE.contains(&named.as_str()),
+                of_the_bars || of_the_place || MODULES_OF_THE_GATE.contains(&named.as_str()),
                 "{} names crate::{named}, which is not among the modules the control \
                  interface may use (a group `crate::{{…}}` is to be written out)",
                 source.name

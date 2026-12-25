@@ -93,6 +93,7 @@ mod shell_tag;
 mod shown;
 mod simple_commands;
 mod ssh_keys;
+mod standing;
 mod tmux_offer;
 mod unreached;
 mod way_line;
@@ -692,6 +693,10 @@ pub struct Workspace {
     /// their wish, what an AI client did. It is said in the same place and
     /// without the colour of a failure, and a failure is read first.
     note: Option<String>,
+    /// The data directory does not open: what the window says about it for
+    /// as long as it runs, in a bar of its own before every other notice
+    /// (`standing`). While it is there every pane begins isolated.
+    data_unusable: Option<String>,
     /// The panes whose login waits for the vault to be opened, with what
     /// the window says about it: it goes when the login waits no longer or
     /// the pane goes.
@@ -843,6 +848,9 @@ pub struct Workspace {
     vault_clipboard: Entity<VaultClipboard>,
     /// The level of the record of this machine, as the core said it last.
     record_local: mimir_proto::RecordLevel,
+    /// What the store says of that level where the core does not follow it
+    /// (`RecordStatus::local_stored`), for the page "Hooks".
+    record_stored: Option<mimir_proto::RecordLevel>,
     /// The page with the vault while it is shown. It is not kept behind
     /// the panes: what was typed into it goes with it.
     vault: Option<(Entity<VaultPage>, Subscription)>,
@@ -1044,6 +1052,13 @@ pub struct Workspace {
     /// left from a session of the same name that is gone: it is removed,
     /// not taken over.
     new_sessions: HashSet<String>,
+    /// Every session of this machine that this run made, for as long as
+    /// it runs (`standing`): any other one is from before this run.
+    made_here: HashSet<String>,
+    /// The sessions the list of the last run names, where this run keeps
+    /// one (`standing`): a session from before that it does not name
+    /// begins isolated.
+    named_sessions: Option<std::collections::BTreeSet<String>>,
     /// The field in which the user names a pane, while it is open.
     naming: Option<Naming>,
     /// The folders of the sidebar, in their order. Kept in the store where
@@ -1209,6 +1224,7 @@ impl Workspace {
             vault_locks: 0,
             vault_clipboard: cx.new(|_| VaultClipboard::default()),
             record_local: mimir_proto::RecordLevel::default(),
+            record_stored: None,
             vault: None,
             hooks: None,
             overview: None,
@@ -1249,6 +1265,7 @@ impl Workspace {
             no_history_file: HashSet::new(),
             server_opening: 0,
             unclaimed: HashSet::new(),
+            data_unusable: None,
             was_isolated: HashSet::new(),
             lifted_by_user: HashSet::new(),
             answered: HashSet::new(),
@@ -1276,6 +1293,8 @@ impl Workspace {
             names: HashMap::new(),
             pane_names: None,
             new_sessions: HashSet::new(),
+            made_here: HashSet::new(),
+            named_sessions: None,
             naming: None,
             folders: Vec::new(),
             pane_folder: HashMap::new(),
@@ -2464,6 +2483,11 @@ impl Workspace {
     /// nothing into it: the user is told so, and what to do (docs/SPEC.md,
     /// "Kein gemeinsamer Verlauf der Shell").
     pub(super) fn isolate_by_user(&mut self, pane: PaneId, isolated: bool, cx: &mut Context<Self>) {
+        // While the data directory does not open, only a pane this run
+        // made is let go (`standing`, finding SO-2).
+        if !isolated && self.refuses_to_let_go(pane, cx) {
+            return;
+        }
         // What the user decides is no longer provisional.
         self.unclaimed.remove(&pane);
         if isolated {
@@ -3212,6 +3236,7 @@ impl Workspace {
             // Nothing that is kept for a session of this name is this
             // session's.
             self.new_sessions.insert(name.clone());
+            self.made_here.insert(name.clone());
             name
         });
         self.request_pane(placement, session, opened, window, cx);
@@ -3306,8 +3331,15 @@ impl Workspace {
         // entry, and one a seal keeps isolated is isolated, before anybody
         // can ask for it.
         self.session_shown(pane, &name, cx);
+        // A session from before this run that nothing kept names: nothing
+        // says that it was not isolated (`standing`, finding SO-1).
+        let unnamed = self.is_unnamed_from_before(&name);
         self.sessions.insert(pane, name);
         if was_isolated {
+            self.set_isolated(pane, true, cx);
+        }
+        if unnamed {
+            self.was_isolated.insert(pane);
             self.set_isolated(pane, true, cx);
         }
         self.session_known(pane, cx);
@@ -3413,6 +3445,13 @@ impl Workspace {
         // the core's answer says whose it is, no client hears of it.
         if self.server_opening > 0 && !self.answered.contains(&id) {
             self.unclaimed.insert(id);
+            self.set_isolated(id, true, cx);
+        }
+        // The data directory does not open (`standing`): which pane the
+        // user had isolated cannot be read, so each begins isolated, as one
+        // that was isolated before. The user ends it in the window.
+        if self.data_unusable.is_some() {
+            self.was_isolated.insert(id);
             self.set_isolated(id, true, cx);
         }
         // The same settings as the grid in the core, so that both hold the
@@ -8325,6 +8364,8 @@ impl Render for Workspace {
             .children(self.tmux_offer_bar(window, cx))
             .children(self.ssh_key_bar(cx))
             .children(self.connection_test_bar(cx))
+            // Before every other notice, and always there (`standing`).
+            .children(self.standing_bar())
             .children(self.notice().map(str::to_owned).map(|notice| {
                 // The colour of a failure is for failures. Anything else is
                 // said on chrome that is picked out.

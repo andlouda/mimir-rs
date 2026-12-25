@@ -59,7 +59,7 @@ Entfernt genau die Dateien des Manifests, dazu leere Verzeichnisse, die das Skri
 ci/install-local.sh --uninstall --with-data
 ```
 
-Löscht zusätzlich die Daten der produktiven Instanz, **samt Tresor und allen Geheimnissen darin**. Das Skript zeigt vorher die Verzeichnisse, verlangt an einem Terminal das Wort `LOESCHEN` und lehnt ab, solange Mimir oder eine seiner SSH-Verbindungen läuft. Lässt sich das nicht feststellen (nach `su` oder in manchen SSH-Sitzungen fehlt `XDG_RUNTIME_DIR`), löscht es nichts; melde dich dann als dieser Nutzer richtig an. Die Daten einer Entwicklungsinstanz fasst es nie an.
+Löscht zusätzlich die Daten der produktiven Instanz, **samt Tresor und allen Geheimnissen darin**. Das Skript zeigt vorher die Verzeichnisse, verlangt an einem Terminal das Wort `LOESCHEN` und lehnt ab, solange Mimir, eine seiner SSH-Verbindungen **oder Mimirs eigener tmux-Server** läuft. Der tmux-Server läuft mit den Programmen der Panes weiter, wenn das Fenster schließt (das ist die Vorgabe); das Skript nennt dann seinen Socket und die Zeile, die ihn beendet (`tmux -S <Socket> kill-server`, das beendet auch die Programme darin). Lässt sich das nicht feststellen (nach `su` oder in manchen SSH-Sitzungen fehlt `XDG_RUNTIME_DIR`), löscht es nichts; melde dich dann als dieser Nutzer richtig an. Die Daten einer Entwicklungsinstanz fasst es nie an.
 
 Nicht gelöscht wird, was Mimir im **Schlüsselbund des Systems** abgelegt hat (nur, wenn du ihn als Quelle für Geheimnisse gewählt hast). Diese Einträge tragen das Merkmal `application=mimir`. Du siehst sie im Programm für den Schlüsselbund (GNOME: "Passwörter und Verschlüsselung", KDE: KWallet) und kannst sie dort löschen, oder mit `secret-tool`:
 
@@ -67,6 +67,25 @@ Nicht gelöscht wird, was Mimir im **Schlüsselbund des Systems** abgelegt hat (
 secret-tool search --all application mimir   # ansehen; zeigt auch die Geheimnisse
 secret-tool clear application mimir          # löschen
 ```
+
+### Was bleibt
+
+Keine Deinstallation, auch nicht `--with-data`, entfernt das Folgende. Das Skript nennt dieselbe Liste, bevor es etwas löscht. Einiges davon entfernt nur Mimir selbst sauber: **Tu es auf der Seite Hooks, solange Mimir noch installiert ist und seine Profile noch hat.**
+
+| Was bleibt | Wo | So entfernst du es |
+| --- | --- | --- |
+| Mimirs eigener tmux-Server mit den Programmen seiner Panes (auch Agenten); sie laufen weiter, wenn das Fenster schließt | Socket `$TMUX_TMPDIR/tmux-<UID>/mimir`, sonst `/tmp/tmux-<UID>/mimir` | Ansehen: `tmux -L mimir ls`. Alle beenden: `tmux -L mimir kill-server`. Ohne `--with-data` läuft er nach der Deinstallation weiter; mit `--with-data` muss er vorher beendet sein. |
+| Mimirs Hooks für Claude Code auf diesem Rechner und die Kopie der Datei von vorher | `~/.claude/settings.json`, `~/.claude/settings.json.mimir-backup` | Vorher auf der Seite Hooks entfernen. Von Hand: die Einträge, die `mimir-hook` nennen, aus `settings.json` löschen; die Kopie selbst löschen, wenn du sie nicht mehr brauchst. Bleiben die Einträge ohne das Programm, fragt Claude Code bei jedem geprüften Aufruf nach. |
+| Auf jedem SSH-Host: Mimirs Verzeichnis mit dem Hook-Programm und den Sockets der Hooks | `~/.mimir-rs` auf dem Host | Vorher auf der Seite Hooks des Hosts entfernen. Von Hand auf dem Host: `rm -rf ~/.mimir-rs` |
+| Auf jedem SSH-Host: Mimirs Hooks für Claude Code und die Kopie von vorher | `~/.claude/settings.json`, `~/.claude/settings.json.mimir-backup` auf dem Host | Vorher auf der Seite Hooks des Hosts entfernen. Von Hand: die Einträge, die `~/.mimir-rs` nennen, aus `settings.json` löschen. |
+| Auf jedem SSH-Host: tmux-Sitzungen, die Mimir angelegt hat, mit ihren Programmen | tmux-Server `mimir` des Hosts, Sitzungen `mimir-…` | Ansehen: `tmux -L mimir ls`. Eine beenden: `tmux -L mimir kill-session -t <Name>`. Alle: `tmux -L mimir kill-server` |
+| Auf jedem SSH-Host: Bilder, die du in ein Pane eingefügt hast | `~/.cache/mimir/paste` auf dem Host | `rm -rf ~/.cache/mimir/paste` |
+| Einträge im Schlüsselbund des Systems (nur, wenn du ihn als Quelle gewählt hast) | Merkmal `application=mimir` | siehe oben: `secret-tool clear application mimir` |
+| Leere Verzeichnisse der Sockets | `$XDG_RUNTIME_DIR/mimir-rs/` | verschwinden mit der Abmeldung |
+| Die Daten von Instanzen mit Namen (Entwicklung) | `mimir-rs-<Name>…` unter den XDG-Verzeichnissen | mit Absicht nie; von Hand löschen |
+| Auf den Hosts: die Zeilen deiner SSH-Schlüssel | `~/.ssh/authorized_keys` auf dem Host | von Hand; Mimir sagt das beim Löschen eines Schlüssels |
+
+Mit `--with-data` gehen auch die Einträge, die sagen, auf welchen Hosts noch Sitzungen und Hooks von Mimir sind. Sieh dir das vorher in Mimir an (Seitenleiste und Seite Hooks); danach weiß es nur noch der Host.
 
 ## Wo alles liegt
 

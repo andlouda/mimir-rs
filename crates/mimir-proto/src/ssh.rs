@@ -202,8 +202,72 @@ pub struct SshKeyInfo {
     /// The public key line.
     pub public_key: String,
     /// The one line of `sh` that puts the key on a host, as the core made
-    /// it from the checked public key.
+    /// it from the checked public key. Empty unless `standing` is
+    /// [`SshKeyStanding::Checked`]: read it through
+    /// [`SshKeyInfo::command`].
     pub install_command: String,
+    /// Whether the core could hold this entry against the vault. Only a
+    /// checked key has a command or a public key to hand out.
+    pub standing: SshKeyStanding,
+}
+
+/// Whether the entry of an SSH key of Mimir's is the key the vault holds
+/// (finding SF-2 of the audit of 25 December 2026). The entry is a file
+/// anybody of the user's can write; the vault is not. A planted public key
+/// under the user's own name for a key must never become the line the user
+/// puts on a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshKeyStanding {
+    /// The public key was made anew from the secret in the open vault (the
+    /// seed, or the handle's public part) and is the one of the entry; or,
+    /// with the vault locked, the entry is as the seal this run last read
+    /// kept it.
+    Checked,
+    /// The vault is locked, missing or does not answer, and no seal read in
+    /// this run vouches for the entry: nothing can be said, and nothing is
+    /// handed out until the vault is open.
+    NotCheckable,
+    /// The vault is open and holds another key under this id, or none:
+    /// this entry is not the key in the vault.
+    NotTheVaultKey,
+    /// The key is the vault's, but the file of its entry says something
+    /// else than what was sealed when it was made (its name, its comment):
+    /// what is shown and handed out is what the seal kept, and the seal is
+    /// left as it is (finding SO-11 of the review of 25 December 2026: a
+    /// name changed outside Mimir was sealed anew without a word, and the
+    /// user could be led to put key "staging" on the host meant for
+    /// "prod").
+    ShownAsSealed,
+    /// The vault is open and holds the handle of this hardware key, but
+    /// the public part in its head does not read (a layout Mimir does not
+    /// know), and no seal vouches for the entry: it cannot be checked, and
+    /// opening the vault does not change that (finding SO-10).
+    HandleNotRead,
+}
+
+impl SshKeyStanding {
+    /// Whether the core hands out a command and a public key line for a
+    /// key that stands like this.
+    pub fn is_offered(self) -> bool {
+        matches!(self, Self::Checked | Self::ShownAsSealed)
+    }
+}
+
+impl SshKeyInfo {
+    /// The command that puts the key on a host, only for a key the core
+    /// checked against the vault.
+    pub fn command(&self) -> Option<&str> {
+        (self.standing.is_offered() && !self.install_command.is_empty())
+            .then_some(self.install_command.as_str())
+    }
+
+    /// The public key line, only for a key the core checked against the
+    /// vault.
+    pub fn checked_public_key(&self) -> Option<&str> {
+        (self.standing.is_offered() && !self.public_key.is_empty())
+            .then_some(self.public_key.as_str())
+    }
 }
 
 /// Where to connect and how to log in.

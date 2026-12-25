@@ -1045,11 +1045,7 @@ impl SshHost {
         if mode != mimir_proto::ssh::HookMode::OnlyBar {
             return None;
         }
-        let Some(store) = self
-            .serving
-            .as_ref()
-            .and_then(|serving| serving.store.clone())
-        else {
+        let Some(store) = self.serving.as_ref().and_then(|serving| serving.store()) else {
             return Some(mimir_judge::bar::destructive());
         };
         let profile = self.profile.id.clone();

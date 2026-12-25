@@ -79,15 +79,9 @@ pub fn geometry_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBu
 /// if there is no file or it is of another version. The error says why the
 /// file could not be read; it never quotes the file.
 fn read_geometry(path: &Path) -> Result<Option<serde_json::Map<String, Value>>, String> {
-    let size = match std::fs::metadata(path) {
-        Ok(file) => file.len(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+    let Some(content) = layout::read_small(path, "a geometry")? else {
+        return Ok(None);
     };
-    if size > layout::MAX_BYTES {
-        return Err(format!("{size} bytes are too many for a geometry"));
-    }
-    let content = std::fs::read(path).map_err(|error| error.to_string())?;
     let value: Value = serde_json::from_slice(&content).map_err(|error| {
         format!(
             "it is not JSON (line {}, column {})",
@@ -245,6 +239,22 @@ pub fn isolate_also(kept: &mut Kept, sessions: BTreeSet<String>) {
     layout.isolated.extend(sessions);
     layout.isolated.sort();
     layout.isolated.dedup();
+}
+
+/// Isolates every session what the last run kept names: it cannot be said
+/// which of them the user isolated (finding SF-12 of the audit of 25
+/// December 2026: "cannot be said" was an empty set, and isolated nothing).
+pub fn isolate_all(kept: &mut Kept) {
+    let names = kept.layout.as_ref().map(sessions_of).unwrap_or_default();
+    isolate_also(kept, names);
+}
+
+/// Every session of this machine that what the last run kept names, in
+/// its arrangement or as isolated: a session from before the run that is
+/// not among them (and has no entry either) was kept by nobody, and its
+/// pane begins isolated (`Workspace::sessions_named_by_the_list`).
+pub fn named_sessions(kept: &Kept) -> BTreeSet<String> {
+    kept.layout.as_ref().map(sessions_of).unwrap_or_default()
 }
 
 /// Every session a layout names: in its tree, minimised or isolated.
@@ -616,24 +626,14 @@ pub fn take_over(
     store: &Store,
     hosts: &HashMap<String, String>,
 ) -> TakeOver {
-    match std::fs::metadata(old) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return TakeOver::Nothing,
-        Err(error) => {
-            return TakeOver::Failed {
-                reason: error.to_string(),
-            }
-        }
-        Ok(_) => {}
-    }
     // That it can be read at all, apart from what it says: a file that
-    // cannot be read now may be read at the next start.
-    let bytes = match std::fs::read(old) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return TakeOver::Failed {
-                reason: error.to_string(),
-            }
-        }
+    // cannot be read now may be read at the next start. Anybody of the
+    // user's can put a file back under this name after the takeover: only
+    // a regular file of a layout's size is read.
+    let bytes = match layout::read_small(old, "a layout") {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return TakeOver::Nothing,
+        Err(reason) => return TakeOver::Failed { reason },
     };
     // A file of another version is not this program's to take over.
     if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {

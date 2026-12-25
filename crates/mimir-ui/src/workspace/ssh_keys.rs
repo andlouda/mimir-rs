@@ -31,7 +31,7 @@ use mimir_proto::{PaneId, Request, Response, SshKeygenOutcome, VaultWayKind};
 use rust_i18n::t;
 
 use super::{Workspace, FIRST_COLUMNS, FIRST_ROWS};
-use crate::ssh_page::key_kind_text;
+use crate::ssh_page::{key_kind_text, key_standing_text};
 use crate::theme;
 
 /// The least width the words of a key keep beside its buttons, at the
@@ -152,8 +152,14 @@ impl Workspace {
         if !self.panes.contains_key(&pane) {
             return;
         }
-        // The core made it of the checked key: one line, nothing to end it.
-        let command = key.install_command.clone();
+        // The core made it of the key it held against the vault: one line,
+        // nothing to end it. Of an entry it could not check there is none,
+        // and the user is told why.
+        let Some(command) = key.command().map(str::to_owned) else {
+            self.notice = key_standing_text(key.standing);
+            cx.notify();
+            return;
+        };
         if command.contains(['\n', '\r']) {
             return;
         }
@@ -189,10 +195,18 @@ impl Workspace {
         let Some(key) = self.known_key(id) else {
             return;
         };
-        let (text, said) = if command {
-            (key.install_command.clone(), t!("ssh_keys.command_copied"))
+        // Only of a key the core held against the vault.
+        let copied = if command {
+            key.command()
+                .map(|text| (text.to_owned(), t!("ssh_keys.command_copied")))
         } else {
-            (key.public_key.clone(), t!("ssh_keys.public_copied"))
+            key.checked_public_key()
+                .map(|text| (text.to_owned(), t!("ssh_keys.public_copied")))
+        };
+        let Some((text, said)) = copied else {
+            self.notice = key_standing_text(key.standing);
+            cx.notify();
+            return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.note = Some(said.into_owned());
@@ -540,6 +554,27 @@ impl Workspace {
             // group, beside the words where there is room and under them
             // where there is not. Only where the group alone is wider than
             // the bar do its buttons go under each other, each whole.
+            // Of an entry the core could not hold against the vault there is
+            // nothing to write or copy: the words say why instead.
+            let unchecked = key.command().is_none();
+            if let Some(why) = key_standing_text(key.standing).filter(|_| unchecked) {
+                rows = rows.child(
+                    div()
+                        .debug_selector(move || format!("key-picker-{index}"))
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_y(theme::m(theme::PAD_SMALL))
+                        .child(div().min_w_0().child(words))
+                        .child(
+                            div()
+                                .debug_selector(move || format!("key-picker-standing-{index}"))
+                                .min_w_0()
+                                .child(why),
+                        ),
+                );
+                continue;
+            }
             let buttons = div()
                 .debug_selector(move || format!("key-picker-buttons-{index}"))
                 .flex_none()
