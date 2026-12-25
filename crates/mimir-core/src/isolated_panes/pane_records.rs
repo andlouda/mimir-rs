@@ -10,9 +10,10 @@
 //! removed, the note of that.
 //!
 //! This file is the one shape of the entry and the one way to read it:
-//! [`read`] gives [`Entries`], and every question about them is a method
-//! there (all of them, "ran isolated" for a session, the times a machine
-//! had an isolated pane). [`super::IsolatedPanes`] is the one writer.
+//! [`read`] gives [`Entries`], and the one rule of when an isolation has
+//! an end is here ([`counted_ends`]). [`super::IsolatedPanes`] is the one
+//! writer; what marks a session is asked of the memory of the run
+//! (`super::known`), what is told of the entries of `super::read_side`.
 //!
 //! - **Read with tolerance.** A field that is added later does not make an
 //!   older Mimir refuse the entry. An entry that does not read as a whole
@@ -38,9 +39,28 @@ use crate::store::{Store, StoreError};
 
 /// The kind of the entries in the store.
 pub const KIND: &str = "isolated_pane";
-/// The most entries that are kept. Beyond, the oldest go that mark no
-/// session any more ([`Entries::to_prune`]).
-pub const MAX_ENTRIES: usize = 2000;
+/// The most entries that are kept. Beyond, those go that mark no session
+/// any more, the ones that ended longest ago first ([`Entries::to_prune`]),
+/// and one entry says up to when that reaches ([`Horizon`]). Every reading
+/// reads every file of the kind, which is why there is a bound at all;
+/// 20 000 entries are about 6 MB.
+pub const MAX_ENTRIES: usize = 20_000;
+/// The id of the one entry that says since when the entries are whole
+/// ([`Horizon`]).
+pub const HORIZON_ID: &str = "00000000000000000000000000000000";
+
+/// The one entry of the kind that is no pane's: entries that had ended at
+/// or before `known_since_ms` were let go, so of the time up to then the
+/// entries that are left are not all that was. Of a time after it they
+/// are. Without this, letting entries go would either be silent (a
+/// session of long ago resumed as "never isolated") or make everything
+/// unknown for good (finding (b) of the third review). Told with the
+/// entries (`super::read_side::Records::known_since_ms`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Horizon {
+    /// In milliseconds since the Unix epoch.
+    pub known_since_ms: u64,
+}
 
 /// How an isolation ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,9 +219,12 @@ pub struct Entries {
     /// How many files of the kind are no entry Mimir can place at all:
     /// each could concern any session.
     pub unjudged: u32,
-    /// Entries were let go (there were more than [`MAX_ENTRIES`]): the
-    /// ones that are left are not everything that was.
+    /// Entries went and left their note: the ones that are left are not
+    /// everything that was.
     pub pruned: bool,
+    /// Up to when entries were let go, as the entry of that says
+    /// ([`Horizon`]); `None` where there is none.
+    pub known_since_ms: Option<u64>,
 }
 
 /// What a session is called in an entry: its name, if the name is of
@@ -234,9 +257,9 @@ pub fn held_as(name: &str) -> String {
     format!("sha256-{digest}")
 }
 
-/// One time span in which a pane was isolated, as it counts for "was a
-/// pane of this machine isolated then": the one rule of when an isolation
-/// has an end.
+/// One time span in which a pane was isolated, as far as its own entry
+/// says: a part of the one rule of when an isolation has an end
+/// ([`counted_ends`], which is what to ask).
 ///
 /// A lift ends it. A pane that went while it was isolated ended it only
 /// if the pane was held in no session (its program ended with it), or
@@ -254,6 +277,48 @@ pub fn interval_of(entry: &PaneEntry) -> Interval {
     }
 }
 
+/// **The one rule of when an isolation has an end**, for "was a pane of
+/// this machine isolated then" (decision (a) after the third review: this
+/// rule and no second one beside it). For each of these entries, in their
+/// order, until when its isolation counts; `None` while it does.
+///
+/// - What the entry itself says ([`interval_of`]): a lift; a pane without
+///   a session that went; a session Mimir learned is over.
+/// - A pane that went while it was isolated, in a session that runs on:
+///   the isolation goes on until a later pane took the session up, which
+///   is where an entry of the same session **begins after this one
+///   ended**. That entry says how it went on. (The times of the entries
+///   never repeat and never go back, `known.rs`; an entry that began
+///   before this one ended is no later one, whatever its place in a
+///   list.)
+/// - Otherwise it has no end: "only a lift ends it" alone would leave
+///   every pane that was closed while isolated standing for good.
+pub fn counted_ends(kept: &[Kept]) -> Vec<Option<u64>> {
+    kept.iter()
+        .map(|one| {
+            let entry = &one.entry;
+            interval_of(entry).until_ms.or_else(|| {
+                let (session, went) = (entry.session()?, entry.until_ms?);
+                kept.iter()
+                    .map(|later| &later.entry)
+                    .filter(|later| later.since_ms > went)
+                    .filter(|later| later.session().as_ref() == Some(&session))
+                    .map(|later| later.since_ms)
+                    .min()
+            })
+        })
+        .collect()
+}
+
+/// The [`Horizon`] a value of the kind is, if it is that and no entry of
+/// a pane.
+fn horizon_in(value: &Value) -> Option<Horizon> {
+    if value.get("pane").is_some() {
+        return None;
+    }
+    serde_json::from_value::<Horizon>(value.clone()).ok()
+}
+
 /// Reads the entries of a store. An error only where the kind cannot be
 /// listed at all.
 pub fn read(store: &Store) -> Result<Entries, StoreError> {
@@ -268,6 +333,11 @@ pub fn read(store: &Store) -> Result<Entries, StoreError> {
         let Some(value) = &found.value else {
             continue;
         };
+        if let Some(horizon) = horizon_in(value) {
+            let since = entries.known_since_ms.unwrap_or(0);
+            entries.known_since_ms = Some(since.max(horizon.known_since_ms));
+            continue;
+        }
         match serde_json::from_value::<PaneEntry>(value.clone()) {
             Ok(entry) if entry.is_sound() => entries.kept.push(Kept {
                 id: found.id.clone(),
@@ -297,87 +367,51 @@ fn named_in(value: &Value) -> Option<SessionKey> {
 }
 
 impl Entries {
-    /// The entries that still mark this session, oldest first.
-    fn of(&self, profile: Option<&str>, held_in: &str) -> Vec<&Kept> {
-        let mut found: Vec<&Kept> = self
-            .kept
-            .iter()
-            .filter(|kept| kept.entry.marks())
-            .filter(|kept| kept.entry.profile.as_deref() == profile)
-            .filter(|kept| kept.entry.held_in.as_deref() == Some(held_in))
-            .collect();
-        // On a tie the one that stood comes last: the reading that keeps
-        // more back.
-        found.sort_by_key(|kept| (kept.entry.since_ms, kept.entry.stood()));
-        found
-    }
-
-    fn half_reads(&self, profile: Option<&str>, held_in: &str) -> bool {
-        self.half_read
-            .iter()
-            .any(|(of, name)| of.as_deref() == profile && name == held_in)
-    }
-
-    /// Whether a pane ran isolated in this session, as far as the entries
-    /// that read say. For the page; who decides what a client may read
-    /// asks [`Entries::closes`].
-    pub fn ran_isolated(&self, profile: Option<&str>, held_in: &str) -> bool {
-        !self.of(profile, held_in).is_empty() || self.half_reads(profile, held_in)
-    }
-
-    /// Whether a pane that enters this session begins closed to clients: a
-    /// pane ran isolated in it, or an entry that cannot be placed could be
-    /// its own.
-    pub fn closes(&self, profile: Option<&str>, held_in: &str) -> bool {
-        self.unjudged > 0 || self.ran_isolated(profile, held_in)
-    }
-
-    /// The newest entry that marks this session.
-    pub fn newest(&self, profile: Option<&str>, held_in: &str) -> Option<&Kept> {
-        self.of(profile, held_in).last().copied()
-    }
-
-    /// Whether the isolation of this session stood when a pane showed it
-    /// last: a pane that enters it begins isolated.
-    pub fn stood(&self, profile: Option<&str>, held_in: &str) -> bool {
-        self.half_reads(profile, held_in)
-            || self
-                .newest(profile, held_in)
-                .is_some_and(|kept| kept.entry.stood())
-    }
-
-    /// The times panes of one profile were isolated ([`interval_of`]),
+    /// The times panes of one profile were isolated ([`counted_ends`]),
     /// oldest first: `profile` is its id, `None` for panes without one.
     /// Entries whose session is over count as well: this is what was.
-    /// Which profiles are one machine is not said here
-    /// (`Request::IsolatedPanes`).
+    /// Which profiles are one machine is not said here.
     pub fn intervals(&self, profile: Option<&str>) -> Vec<Interval> {
         let mut intervals: Vec<Interval> = self
             .kept
             .iter()
-            .filter(|kept| kept.entry.profile.as_deref() == profile)
-            .map(|kept| interval_of(&kept.entry))
+            .zip(counted_ends(&self.kept))
+            .filter(|(kept, _)| kept.entry.profile.as_deref() == profile)
+            .map(|(kept, until_ms)| Interval {
+                since_ms: kept.entry.since_ms,
+                until_ms,
+            })
             .collect();
         intervals.sort_by_key(|interval| interval.since_ms);
         intervals
     }
 
-    /// The ids of the entries that go when there are more than `most`: the
-    /// oldest that have ended and mark no session (their pane had none, or
-    /// the session is over). Never one that marks a session, never one
+    /// When an entry that has ended and marks nothing was over for good:
+    /// the latest time it names.
+    fn over_at(entry: &PaneEntry) -> u64 {
+        let times = [entry.until_ms, entry.lifted_ms, entry.session_over_ms];
+        times
+            .into_iter()
+            .flatten()
+            .fold(entry.since_ms, |latest, time| latest.max(time))
+    }
+
+    /// The entries that go when there are more than `most`, each with its
+    /// id and when it was over: those that have ended and mark no session
+    /// (their pane had none, or the session is over), the ones that were
+    /// over longest ago first. Never one that marks a session, never one
     /// that stands.
-    pub fn to_prune(&self, most: usize) -> Vec<String> {
+    pub fn to_prune(&self, most: usize) -> Vec<(String, u64)> {
         let over = self.kept.len().saturating_sub(most);
-        let mut done: Vec<&Kept> = self
+        let mut done: Vec<(String, u64)> = self
             .kept
             .iter()
             .filter(|kept| kept.entry.until_ms.is_some() && !kept.entry.marks())
+            .map(|kept| (kept.id.clone(), Self::over_at(&kept.entry)))
             .collect();
-        done.sort_by_key(|kept| kept.entry.since_ms);
-        done.into_iter()
-            .take(over)
-            .map(|kept| kept.id.clone())
-            .collect()
+        done.sort_by(|one, other| (one.1, &one.0).cmp(&(other.1, &other.0)));
+        done.truncate(over);
+        done
     }
 
     /// The same entries with those of `here` in the place of the ones

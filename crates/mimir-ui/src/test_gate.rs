@@ -255,10 +255,9 @@ mod tests {
         for decision in around(false) {
             assert!(passes(&decision), "{decision:?}");
         }
-        // Which panes ran isolated is never told through this socket.
+        // Whether a process runs in an isolated pane is never asked
+        // through this socket.
         for ever in [false, true] {
-            let told = core(Request::IsolatedPanes {}, ever);
-            assert_eq!(told, Decision::Refused(FOR_THE_WINDOW_ALONE));
             let asked = core(Request::FromIsolatedPane { pid: 1 }, ever);
             assert_eq!(asked, Decision::Refused(FOR_THE_WINDOW_ALONE));
         }

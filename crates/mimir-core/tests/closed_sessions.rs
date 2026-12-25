@@ -16,15 +16,14 @@
 //! again: in `State::adopt`, take out `terminal.close_to_clients()` for a
 //! pane that enters a marked session, or in the handler of
 //! `Request::SealRecord`, take out `self.note_isolation(..)`. The second
-//! fails as well if a session Mimir ended, and tmux lists no longer, keeps
-//! its marks (`retire_if_gone` taken out of the `ClosePane` arm).
+//! fails as well if a session Mimir ended keeps its marks (`retiring.over()`
+//! taken out of the `ClosePane` arm).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
-use mimir_proto::isolated::IsolatedPanesTold;
 use mimir_proto::{ClosedWhy, Event, IsolatedHow, PaneId, ReadScope, Request, Response};
 use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
@@ -280,33 +279,25 @@ async fn a_session_left_isolated_is_entered_isolated_and_a_new_one_of_its_name_i
     // one is the new one's.
     let ended = timeout(PATIENCE, core.request(Request::ClosePane { pane: again })).await;
     assert_eq!(ended.expect("closes in time"), Response::Done);
-    // The marks retire once tmux itself lists its sessions without it.
-    let mut retired = false;
-    for _ in 0..400 {
-        if let Response::IsolatedPanes {
-            panes: IsolatedPanesTold::Yes { entries, .. },
-        } = core.request(Request::IsolatedPanes {}).await
-        {
-            retired = entries.iter().all(|entry| entry.session_over_ms.is_some());
-        }
-        if retired {
+    // The marks go behind the answer of the closing, on tmux's own word
+    // to the pane: the first pane that gets the name may still come before
+    // that, the one after it not.
+    let mut new = (true, true);
+    for _ in 0..3 {
+        let next = open(&core, "pane-3").await;
+        new = began(&seen, next).await;
+        if new == (false, false) {
+            shows(&core, next, "before").await;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let ended = timeout(PATIENCE, core.request(Request::ClosePane { pane: next })).await;
+        assert_eq!(ended.expect("closes in time"), Response::Done);
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    assert!(retired, "the marks of a session Mimir ended did not retire");
-    let new = open(&core, "pane-3").await;
-    shows(&core, new, "before").await;
-    let seen = seen.lock().unwrap();
-    assert!(
-        !seen.contains(&Event::PaneWasIsolated { pane: new }),
-        "a new session began isolated"
-    );
-    assert!(
-        !seen
-            .iter()
-            .any(|event| matches!(event, Event::PaneClosedToClients { pane, .. } if *pane == new)),
-        "a new session began closed"
+    assert_eq!(
+        new,
+        (false, false),
+        "a new session began (isolated, closed) under the name of one Mimir ended"
     );
 }
 

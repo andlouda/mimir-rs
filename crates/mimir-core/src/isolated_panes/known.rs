@@ -168,6 +168,13 @@ impl Known {
         self.here.insert(id, entry);
     }
 
+    /// A reading of the disk as it is told: with what marked a session
+    /// when this run first read it in the place of what the disk says of
+    /// it now, and what this run wrote over both.
+    pub(super) fn told(&self, disk: Entries) -> Entries {
+        disk.with(&self.marks).with(&self.here)
+    }
+
     /// The entries that mark a session, each with its id.
     pub(super) fn marking(&self) -> impl Iterator<Item = (&String, &PaneEntry)> {
         self.marks.iter()

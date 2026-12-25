@@ -10,10 +10,11 @@
 //! whole history, and a client read what the pane had shown while it was
 //! isolated. The mark belongs to the **session**.
 //!
-//! - **One shape, one writer.** The entry is [`pane_records::PaneEntry`];
-//!   [`IsolatedPanes`] is the only thing that writes one. Whoever reads
-//!   them (the core for a pane that enters a session, the page of the
-//!   sessions) reads [`pane_records::Entries`].
+//! - **One shape, one writer, one read side.** The entry is
+//!   [`pane_records::PaneEntry`]; [`IsolatedPanes`] is the only thing that
+//!   writes one; whoever wants to know what was (the page of the
+//!   sessions, the resuming of an earlier session) asks
+//!   [`read_side::entries_of`].
 //! - **A session a pane ran isolated in is marked** until Mimir learns
 //!   that the session is over: it ended the session itself, and tmux
 //!   itself said so ([`IsolatedPanes::retire`]). The mark is the
@@ -57,9 +58,11 @@ use crate::store::Store;
 
 mod known;
 pub mod pane_records;
+pub mod read_side;
 
 use known::{Known, Period};
-use pane_records::{Ended, Entries, Made, PaneEntry, KIND, MAX_ENTRIES};
+use pane_records::{Ended, Entries, Horizon, Made, PaneEntry, HORIZON_ID, KIND, MAX_ENTRIES};
+pub use read_side::{Records, Unknown};
 
 /// Where the entries are kept.
 #[derive(Clone)]
@@ -94,30 +97,6 @@ impl Place {
     }
 }
 
-/// The entries of the panes that ran isolated are not known as a whole,
-/// and why: never a reason to take a pane for one that did not run
-/// isolated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unknown {
-    /// The core has no place for data in this run.
-    NoPlace,
-    /// It has one, and it cannot be used.
-    PlaceUnusable,
-    /// Entries do not read, or cannot be listed.
-    Unread,
-    /// Entries were let go since: the ones left are not all that was.
-    LetGo,
-}
-
-/// Every entry of the panes that ran isolated, with its id in the store,
-/// or that they are not known as a whole ([`IsolatedPanes::records`]).
-/// The one function the reader of the earlier sessions needs: it has the
-/// shape of `isolation_read::IsolationRecords::entries`. Reads the disk:
-/// not to be called on the runtime.
-pub(crate) fn entries_of(panes: &IsolatedPanes) -> Result<Vec<pane_records::Kept>, Unknown> {
-    panes.records()
-}
-
 /// A session a pane ran isolated in, as one entry marks it
 /// ([`IsolatedPanes::marked`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +122,12 @@ impl IsolatedPanes {
     /// Reads the entries of the place, and lets the oldest go where there
     /// are too many. Reads the disk: for the start of the core.
     pub(crate) fn of(place: Place) -> Self {
+        Self::keeping(place, MAX_ENTRIES)
+    }
+
+    /// The same with another bound on how many entries are kept: the
+    /// bound itself is too many files for a test.
+    fn keeping(place: Place, most: usize) -> Self {
         let panes = Self {
             place,
             known: Arc::new(Mutex::new(Known::new())),
@@ -150,7 +135,7 @@ impl IsolatedPanes {
         // Before anything is taken into the memory of the run: an entry
         // an earlier run left without an end gets one, and the oldest go.
         panes.end_what_stood();
-        panes.prune();
+        panes.prune(most);
         panes.refresh();
         panes
     }
@@ -205,30 +190,30 @@ impl IsolatedPanes {
         }
     }
 
-    /// Every entry, with its id in the store, or that they are not known:
+    /// Every entry as it is told (`read_side`), or that they are not known:
     /// the place cannot be used or is none, the entries cannot be listed,
-    /// one of them does not read, or entries were let go since. Never a
-    /// part of them. What this run was told is among them whether or not
-    /// the disk took it. Reads the disk: blocking.
-    pub(crate) fn records(&self) -> Result<Vec<pane_records::Kept>, Unknown> {
+    /// one of them does not read, or entries went and nothing says up to
+    /// when. Never a part of them. What this run was told is among them
+    /// whether or not the disk took it, and so is what marked a session
+    /// when this run read it. Judged and built from one look at what is
+    /// known (finding IK3-7: a second look could give a part). Reads the
+    /// disk: blocking.
+    pub(crate) fn records(&self) -> Result<Records, Unknown> {
         self.refresh();
-        {
-            let known = self.known();
-            match (&self.place, &known.disk) {
-                (Place::NoPlace, _) => return Err(Unknown::NoPlace),
-                (Place::Unusable, _) => return Err(Unknown::PlaceUnusable),
-                (Place::Open(_), None) => return Err(Unknown::Unread),
-                (Place::Open(_), Some(disk)) => {
-                    if disk.unjudged > 0 || !disk.half_read.is_empty() {
-                        return Err(Unknown::Unread);
-                    }
-                    if disk.pruned {
-                        return Err(Unknown::LetGo);
-                    }
-                }
-            }
+        let known = self.known();
+        let disk = match (&self.place, &known.disk) {
+            (Place::NoPlace, _) => return Err(Unknown::NoPlace),
+            (Place::Unusable, _) => return Err(Unknown::PlaceUnusable),
+            (Place::Open(_), None) => return Err(Unknown::Unread),
+            (Place::Open(_), Some(disk)) => disk,
+        };
+        if disk.unjudged > 0 || !disk.half_read.is_empty() {
+            return Err(Unknown::Unread);
         }
-        Ok(self.entries().kept)
+        if disk.pruned && disk.known_since_ms.is_none() {
+            return Err(Unknown::LetGo);
+        }
+        Ok(Records::of(known.told(disk.clone())))
     }
 
     /// Whether the place of the entries cannot be used in this run.
@@ -236,37 +221,45 @@ impl IsolatedPanes {
         matches!(self.place, Place::Unusable)
     }
 
-    /// Lets the oldest entries go that have ended and mark no session,
-    /// where there are more than [`MAX_ENTRIES`], and the notes of entries
-    /// that went long ago.
-    fn prune(&self) {
+    /// Lets entries go that have ended and mark no session, where there
+    /// are more than `most` ([`MAX_ENTRIES`]), the ones that were over
+    /// longest ago first, and the notes of entries that went long ago.
+    /// Before any goes, the one entry that says up to when entries were
+    /// let go is written ([`Horizon`]); if it cannot be, none goes.
+    fn prune(&self, most: usize) {
         let Place::Open(store) = &self.place else {
             return;
         };
         let Some(entries) = self.on_disk() else {
             return;
         };
-        let going = entries.to_prune(MAX_ENTRIES);
-        if going.is_empty() {
+        let going = entries.to_prune(most);
+        let Some(latest) = going.iter().map(|(_, over_at)| *over_at).max() else {
+            return;
+        };
+        let horizon = Horizon {
+            known_since_ms: latest.max(entries.known_since_ms.unwrap_or(0)),
+        };
+        if store.put(KIND, HORIZON_ID, &horizon).is_err() {
             return;
         }
-        for id in &going {
+        for (id, _) in &going {
             let _ = store.delete(KIND, id);
         }
         let _ = store.purge_marks(KIND, crate::store::MARK_AGE_MS);
     }
 
     /// The entries as they are told: what the disk said last, with what
-    /// this run wrote in its place. Entries that cannot be listed could
-    /// concern any session. What marks a session is not asked of these
-    /// (`known`).
+    /// marked a session when this run read it and what this run wrote in
+    /// its place. Entries that cannot be listed could concern any
+    /// session. What marks a session is not asked of these (`known`).
     pub(crate) fn entries(&self) -> Entries {
         let known = self.known();
         let disk = known.disk.clone().unwrap_or_else(|| Entries {
             unjudged: 1,
             ..Entries::default()
         });
-        disk.with(&known.here)
+        known.told(disk)
     }
 
     /// Whether a pane that enters this session begins with everything up

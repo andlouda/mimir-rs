@@ -13,7 +13,6 @@ pub mod control;
 pub mod copies;
 pub mod cut;
 pub mod hidden;
-pub mod isolated;
 pub mod open_place;
 pub mod reach;
 pub mod ssh;
@@ -218,7 +217,6 @@ impl Request {
             | Request::MakeHardwareSshKey { .. }
             | Request::DeleteSshKey { .. }
             | Request::FromIsolatedPane { .. }
-            | Request::IsolatedPanes {}
             | Request::ListPanes {} => None,
         }
     }
@@ -2304,12 +2302,6 @@ pub enum Request {
     /// that it does; 0 stands for a process the system did not name, of
     /// which nothing can be told. Answer: `Response::FromIsolatedPane`.
     FromIsolatedPane { pid: u32 },
-    /// The panes that ran isolated, as the core has written them down, and
-    /// the times each machine had an isolated pane (`crate::isolated`).
-    /// For the window alone: the core refuses it for a client of the
-    /// control interface, and no tool leads here. Answer:
-    /// `Response::IsolatedPanes`.
-    IsolatedPanes {},
     /// Where the record is and how it stands. Answer:
     /// `Response::RecordStatus`.
     RecordStatus {},
@@ -2750,11 +2742,6 @@ pub enum Response {
         isolated: bool,
         #[serde(default)]
         placed: bool,
-    },
-    /// The answer to `Request::IsolatedPanes`: every entry and the times
-    /// of each machine, or that they are not known as a whole.
-    IsolatedPanes {
-        panes: isolated::IsolatedPanesTold,
     },
     Host {
         name: String,

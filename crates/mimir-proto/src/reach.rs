@@ -69,7 +69,7 @@ impl Request {
             } => Reach::RecordOfMany,
             // Whether a process runs in an isolated pane is asked by Mimir's
             // own look at its clients, and by nobody from outside.
-            Request::IsolatedPanes {} | Request::FromIsolatedPane { .. } => Reach::WindowOnly,
+            Request::FromIsolatedPane { .. } => Reach::WindowOnly,
             Request::RecordStatus {}
             | Request::SealPlainRecord {}
             | Request::RemovePlainRecord {}

@@ -136,7 +136,7 @@ fn an_entry_names_the_pane_and_holds_nothing_out_of_it() {
     );
     let read = pane_records::read(&Store::open(place.path()).unwrap()).unwrap();
     assert_eq!(read.kept.len(), 1);
-    assert!(read.ran_isolated(Some(PROFILE), ON_HOST));
+    assert!(read.kept[0].entry.marks());
     let whole = Interval {
         since_ms: 1_000,
         until_ms: Some(2_000),
@@ -509,10 +509,14 @@ fn only_entries_that_have_ended_and_mark_nothing_are_let_go() {
     .collect();
     let entries = Entries::default().with(&here);
 
-    assert_eq!(entries.to_prune(5), [""; 0]);
-    assert_eq!(entries.to_prune(3), ["b", "d"]);
+    let going = |most: usize| -> Vec<String> {
+        let going = entries.to_prune(most);
+        going.into_iter().map(|(id, _)| id).collect()
+    };
+    assert_eq!(going(5), [""; 0]);
+    assert_eq!(going(3), ["b", "d"]);
     // More cannot go than have ended and mark nothing.
-    assert_eq!(entries.to_prune(0), ["b", "d", "e"]);
+    assert_eq!(going(0), ["b", "d", "e"]);
 }
 
 /// A core without a place for data keeps nothing and is unsure of
@@ -601,36 +605,6 @@ fn an_entry_a_run_left_without_an_end_gets_the_end_that_its_pane_went() {
     let spans = entries.intervals(None);
     let ended: Vec<bool> = spans.iter().map(|span| span.until_ms.is_some()).collect();
     assert!(ended.contains(&true) && ended.contains(&false), "{spans:?}");
-}
-
-/// The reader of the earlier sessions gets every entry or none
-/// (`entries_of`). Fails if a part of the entries is handed out where one
-/// does not read, where entries were let go, or where the place is none
-/// or cannot be used.
-#[test]
-fn the_entries_are_handed_out_as_a_whole_or_not_at_all() {
-    let place = tempfile::tempdir().unwrap();
-    let panes = opened(place.path());
-    assert_eq!(entries_of(&panes), Ok(Vec::new()));
-    told(&panes, 3, "pane-3", None, Some(IsolatedHow::User), 1_000);
-    let whole = entries_of(&panes).expect("known");
-    assert_eq!(whole.len(), 1);
-    assert_eq!(whole[0].id.len(), 32);
-    assert_eq!(whole[0].entry.held_in.as_deref(), Some("pane-3"));
-
-    let store = Store::open(place.path()).unwrap();
-    let odd = serde_json::json!({"pane": "nine", "held_in": "pane-9", "since_ms": 5});
-    let id = Store::new_id().unwrap();
-    store.put(KIND, &id, &odd).unwrap();
-    assert_eq!(entries_of(&panes), Err(Unknown::Unread));
-    // Taken out again, with the note of that: what was is not whole.
-    store.delete(KIND, &id).unwrap();
-    assert_eq!(entries_of(&panes), Err(Unknown::LetGo));
-
-    let nowhere = IsolatedPanes::of(Place::NoPlace);
-    assert_eq!(entries_of(&nowhere), Err(Unknown::NoPlace));
-    let unusable = IsolatedPanes::of(Place::Unusable);
-    assert_eq!(entries_of(&unusable), Err(Unknown::PlaceUnusable));
 }
 
 /// Finding IK2-9: in a run whose place cannot be used, only a pane that
