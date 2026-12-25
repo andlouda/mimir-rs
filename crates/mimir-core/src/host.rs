@@ -307,6 +307,17 @@ pub trait Host: Send + Sync + 'static {
     /// session that is not there is gone already: that is no failure.
     fn end_session<'a>(&'a self, name: &'a str) -> Answer<'a, Result<(), HostError>>;
 
+    /// Ends a session as [`Host::end_session`] does, and says whether tmux
+    /// itself said that it ended one: `kill-session` ran and ended with
+    /// status 0. `false` wherever that is not known: tmux said no (there
+    /// was no session of that name, or no server), or the host has no way
+    /// to tell. Only `true` lets the marks of a session a pane ran
+    /// isolated in go (`core/closed.rs`; finding IK3-1 of the third
+    /// review: a kill that failed was answered `Ok` and retired them).
+    fn end_session_heard<'a>(&'a self, name: &'a str) -> Answer<'a, Result<bool, HostError>> {
+        Box::pin(async move { self.end_session(name).await.map(|()| false) })
+    }
+
     /// What tmux itself lists of the sessions on Mimir's own server there,
     /// for whoever has to know that the list is whole
     /// (`crate::sessions_listed`): whether a session a pane ran isolated in
@@ -867,6 +878,10 @@ impl Host for LocalHost {
     }
 
     fn end_session<'a>(&'a self, name: &'a str) -> Answer<'a, Result<(), HostError>> {
+        Box::pin(async move { self.end_session_heard(name).await.map(|_| ()) })
+    }
+
+    fn end_session_heard<'a>(&'a self, name: &'a str) -> Answer<'a, Result<bool, HostError>> {
         Box::pin(async move {
             // The name goes into a tmux target: only a plain one may.
             check_session(name).map_err(|failure| HostError::Invalid(failure.to_string()))?;
@@ -878,9 +893,10 @@ impl Host for LocalHost {
             let mut tmux = self.tmux(&["kill-session", "-t", &target]);
             tmux.stdout(Stdio::null());
             // tmux says no when the session or the server is not there:
-            // then it is gone already, which is what was asked for.
+            // then it is gone already, which is what was asked for. Only
+            // status 0 says that tmux ended a session of that name.
             match timeout(TMUX_PATIENCE, spawn::status(&mut tmux)).await {
-                Ok(_) => Ok(()),
+                Ok(ended) => Ok(ended.is_ok_and(|status| status.success())),
                 Err(_) => Err(HostError::Spawn("tmux did not answer in time".to_owned())),
             }
         })

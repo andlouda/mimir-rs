@@ -15,8 +15,11 @@
 //!   them (the core for a pane that enters a session, the page of the
 //!   sessions) reads [`pane_records::Entries`].
 //! - **A session a pane ran isolated in is marked** until Mimir learns
-//!   that the session is over: it ended the session itself, or tmux shows
-//!   another session under its name ([`IsolatedPanes::retire`]). A pane
+//!   that the session is over: it ended the session itself, and tmux
+//!   itself said so ([`IsolatedPanes::retire`]). The mark is the
+//!   session's, not its name's: an entry says when tmux made the session
+//!   and under which id ([`pane_records::Made`]), and a session tmux lists
+//!   under another name with both is that session. A pane
 //!   that enters a marked session begins with everything up to that
 //!   moment closed to clients ([`IsolatedPanes::begins_closed`]), and
 //!   nobody is asked whether the session is there: a question that can
@@ -56,7 +59,7 @@ mod known;
 pub mod pane_records;
 
 use known::{Known, Period};
-use pane_records::{Ended, Entries, PaneEntry, KIND, MAX_ENTRIES};
+use pane_records::{Ended, Entries, Made, PaneEntry, KIND, MAX_ENTRIES};
 
 /// Where the entries are kept.
 #[derive(Clone)]
@@ -113,6 +116,20 @@ pub enum Unknown {
 /// not to be called on the runtime.
 pub(crate) fn entries_of(panes: &IsolatedPanes) -> Result<Vec<pane_records::Kept>, Unknown> {
     panes.records()
+}
+
+/// A session a pane ran isolated in, as one entry marks it
+/// ([`IsolatedPanes::marked`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Marked {
+    /// The name it is held under in the entry (`pane_records::held_as`).
+    pub(crate) held_in: String,
+    /// What tells it from every other session, if tmux said so when the
+    /// pane was isolated.
+    pub(crate) made: Option<Made>,
+    /// Whether the isolation of that name stood when a pane showed it
+    /// last.
+    pub(crate) stood: bool,
 }
 
 /// The panes that ran isolated. Cheap to clone; every clone is the same.
@@ -274,13 +291,38 @@ impl IsolatedPanes {
         self.known().stood(profile, &pane_records::held_as(session))
     }
 
-    /// When tmux said the session was made that the newest mark of this
-    /// name is for; `None` where there is no mark, or tmux did not say.
-    pub(crate) fn made(&self, profile: Option<&str>, session: &str) -> Option<u64> {
+    /// The sessions of one profile (`None`: this machine) that a pane ran
+    /// isolated in, one for each entry that marks: under which name, what
+    /// tells the session from every other, and whether the isolation of
+    /// that name stood. From memory.
+    pub(crate) fn marked(&self, profile: Option<&str>) -> Vec<Marked> {
         let known = self.known();
-        let session = pane_records::held_as(session);
-        let (_, newest) = known.of(profile, &session).pop()?;
-        newest.session_made
+        known
+            .marking()
+            .filter(|(_, entry)| entry.profile.as_deref() == profile)
+            .filter_map(|(_, entry)| {
+                let held_in = entry.held_in.clone()?;
+                let stood = known.stood(profile, &held_in);
+                Some(Marked {
+                    held_in,
+                    made: entry.made(),
+                    stood,
+                })
+            })
+            .collect()
+    }
+
+    /// Whether tmux is asked for its sessions before a pane enters this
+    /// session: the isolation of the name stood (does the pane begin
+    /// isolated as well?), or a session of this profile is marked with
+    /// what tells it from every other (is the session under this name one
+    /// of those, renamed?). From memory.
+    pub(crate) fn asks_first(&self, profile: Option<&str>, session: &str) -> bool {
+        let known = self.known();
+        known.stood(profile, &pane_records::held_as(session))
+            || known
+                .marking()
+                .any(|(_, entry)| entry.profile.as_deref() == profile && entry.made().is_some())
     }
 
     /// What the window is to be told of entries that do not read, if it
@@ -355,6 +397,12 @@ impl IsolatedPanes {
                 period.real = true;
                 period.entry.how = how;
             }
+            if moved {
+                // Another session: when the one before was made says
+                // nothing of this one.
+                period.entry.session_made = None;
+                period.entry.session_id = None;
+            }
             period.entry.held_in = held_in;
             period.entry.profile = profile;
             let period = period.clone();
@@ -374,6 +422,7 @@ impl IsolatedPanes {
                 held_in,
                 profile,
                 session_made: None,
+                session_id: None,
                 since_ms: now_ms,
                 until_ms: None,
                 ended: None,
@@ -400,13 +449,15 @@ impl IsolatedPanes {
         })
     }
 
-    /// tmux said when the session of an isolated pane was made.
-    pub(crate) fn set_made(&self, pane: u64, made: u64) -> Vec<String> {
+    /// tmux said when the session of an isolated pane was made, and under
+    /// which id it keeps it.
+    pub(crate) fn set_made(&self, pane: u64, made: Made) -> Vec<String> {
         let mut known = self.known();
         let Some(period) = known.now.get_mut(&pane).filter(|period| period.real) else {
             return Vec::new();
         };
-        period.entry.session_made = Some(made);
+        period.entry.session_made = Some(made.at);
+        period.entry.session_id = made.id;
         let period = period.clone();
         known.keep(period)
     }
@@ -450,16 +501,32 @@ impl IsolatedPanes {
         known.keep(period)
     }
 
-    /// Mimir learned that a session is over: it ended the session itself,
-    /// or tmux shows another one under its name. Its entries mark nothing
-    /// from now on; they stay as what was.
-    pub(crate) fn retire(&self, profile: Option<&str>, session: &str, now_ms: u64) -> Vec<String> {
+    /// Mimir ended a session, and tmux itself said that it is over
+    /// (`core/closed.rs`, `Ended`). The entries of its name mark nothing
+    /// from now on, and stay as what was: all but those whose session tmux
+    /// still shows under another name. `alive` is what tells each session
+    /// tmux still lists from every other; an entry that could be one of
+    /// them stays a mark (finding IK3-1: a renamed session must not lose
+    /// its mark because its old name was ended). An entry that does not
+    /// say when its session was made goes with the name.
+    pub(crate) fn retire(
+        &self,
+        profile: Option<&str>,
+        session: &str,
+        now_ms: u64,
+        alive: &[Made],
+    ) -> Vec<String> {
         let session = &pane_records::held_as(session);
         let mut known = self.known();
         let now_ms = known.tick(now_ms);
         let its: Vec<(String, PaneEntry)> = known
             .of(profile, session)
             .into_iter()
+            .filter(|(_, entry)| {
+                !entry
+                    .made()
+                    .is_some_and(|made| alive.iter().any(|one| made.could_be(*one)))
+            })
             .map(|(id, entry)| (id.clone(), entry.clone()))
             .collect();
         let mut changed = Vec::new();

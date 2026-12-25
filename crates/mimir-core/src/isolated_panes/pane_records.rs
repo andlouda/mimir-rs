@@ -66,10 +66,16 @@ pub struct PaneEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// When tmux says that session was made, in seconds by the clock of
-    /// its machine: what tells it from a later session of the same name.
-    /// `None` where tmux did not say.
+    /// its machine: with [`PaneEntry::session_id`] what tells it from
+    /// every other session, whatever it is called ([`Made`]). `None` where
+    /// tmux did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_made: Option<u64>,
+    /// The number in the id tmux gave that session (`$3` is 3): a server
+    /// never gives one twice, and a session keeps it when it is renamed.
+    /// `None` where tmux did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<u64>,
     /// Since when it was isolated, in milliseconds since the Unix epoch.
     pub since_ms: u64,
     /// When the isolation ended, however it did; `None` while it stands,
@@ -97,6 +103,33 @@ pub struct PaneEntry {
 /// and its name.
 pub type SessionKey = (Option<String>, String);
 
+/// What tells a session of a tmux server from every other one, whatever
+/// it is called (finding IK3-1 of the third review: the mark belonged to
+/// the name, and `tmux rename-session` moved a live session out from under
+/// it). Numbers tmux printed, nothing a program in a pane chooses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Made {
+    /// When tmux says the session was made, in seconds by the clock of
+    /// its machine.
+    pub at: u64,
+    /// The number in tmux's id of the session, where tmux said it.
+    pub id: Option<u64>,
+}
+
+impl Made {
+    /// Whether the two could be one session: made in the same second,
+    /// and with the same id where both have one. Where an id is missing
+    /// the second alone decides: two sessions made in the same second are
+    /// then not told apart, which closes more, never less.
+    pub fn could_be(self, other: Made) -> bool {
+        self.at == other.at
+            && match (self.id, other.id) {
+                (Some(one), Some(another)) => one == another,
+                _ => true,
+            }
+    }
+}
+
 impl PaneEntry {
     /// The session of the entry, if its pane was held in one.
     pub fn session(&self) -> Option<SessionKey> {
@@ -107,6 +140,15 @@ impl PaneEntry {
     /// end, or its end is that the pane went.
     pub fn stood(&self) -> bool {
         self.until_ms.is_none() || self.ended == Some(Ended::Gone)
+    }
+
+    /// What tells the session of the entry from every other, if tmux
+    /// said when it was made.
+    pub fn made(&self) -> Option<Made> {
+        Some(Made {
+            at: self.session_made?,
+            id: self.session_id,
+        })
     }
 
     /// Whether the entry still marks its session.

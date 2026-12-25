@@ -186,6 +186,7 @@ mod tests {
             held_in: held_in.map(str::to_owned),
             profile: profile.map(str::to_owned),
             session_made: Some(1_766_000_000),
+            session_id: None,
             since_ms: pane * 1_000,
             until_ms: None,
             ended: None,

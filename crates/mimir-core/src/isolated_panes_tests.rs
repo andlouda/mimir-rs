@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use super::pane_records::{self, Interval};
+use super::pane_records::{self, Interval, Made};
 use super::*;
 
 const PROFILE: &str = "0123456789abcdef0123456789abcdef";
@@ -111,7 +111,11 @@ fn an_entry_names_the_pane_and_holds_nothing_out_of_it() {
         Some(IsolatedHow::User),
         1_000,
     );
-    assert!(panes.write(&panes.set_made(7, 1_766_000_000)));
+    let made = Made {
+        at: 1_766_000_000,
+        id: Some(4),
+    };
+    assert!(panes.write(&panes.set_made(7, made)));
     told(&panes, 7, ON_HOST, Some(PROFILE), None, 2_000);
 
     assert_eq!(
@@ -121,6 +125,7 @@ fn an_entry_names_the_pane_and_holds_nothing_out_of_it() {
             "held_in": ON_HOST,
             "profile": PROFILE,
             "session_made": 1_766_000_000u64,
+            "session_id": 4,
             "since_ms": 1_000,
             "until_ms": 2_000,
             "ended": "lifted",
@@ -193,7 +198,7 @@ fn a_session_mimir_ended_marks_nothing_and_stays_as_what_was() {
     // The pane is closed while it is isolated: the session ends with it.
     assert!(panes.write(&panes.gone(3, 2_000)));
     assert!(panes.begins_isolated(None, "pane-3"));
-    assert!(panes.write(&panes.retire(None, "pane-3", 3_000)));
+    assert!(panes.write(&panes.retire(None, "pane-3", 3_000, &[])));
 
     for panes in [opened(place.path()), panes] {
         assert_eq!(panes.begins_closed(None, "pane-3"), None);
@@ -253,7 +258,7 @@ fn what_the_disk_loses_or_rewrites_during_a_run_takes_no_mark_from_the_run() {
 
     // Only this run takes a mark out (whether the disk takes the entry
     // back after its removal is not the point here).
-    let _ = panes.write(&panes.retire(None, "pane-3", 9_500));
+    let _ = panes.write(&panes.retire(None, "pane-3", 9_500, &[]));
     panes.refresh();
     assert_eq!(panes.begins_closed(None, "pane-3"), None);
 }
@@ -348,6 +353,51 @@ fn an_entry_put_on_the_disk_does_not_lift_what_this_run_noted() {
     );
 }
 
+/// Finding IK3-1 of the third review: the mark belonged to the name, so
+/// ending the old name of a renamed session retired the mark of a session
+/// that lives on. Fails if `retire` lets go of an entry whose session tmux
+/// still shows (take the look at `alive` out), or if two sessions made in
+/// the same second are taken for one although tmux gave them different
+/// ids (`Made::could_be` comparing the second alone).
+#[test]
+fn a_session_tmux_still_shows_under_another_name_keeps_its_mark_when_its_name_is_ended() {
+    let made = Made {
+        at: 100,
+        id: Some(2),
+    };
+    let panes = IsolatedPanes::of(Place::NoPlace);
+    let session = Some("pane-3".to_owned());
+    let noted = panes.note(3, session, None, Some(IsolatedHow::User), 1_000);
+    assert_eq!(noted.len(), 1);
+    assert_eq!(panes.set_made(3, made).len(), 1);
+    assert_eq!(panes.gone(3, 2_000).len(), 1);
+    assert_eq!(
+        panes.marked(None),
+        [Marked {
+            held_in: "pane-3".to_owned(),
+            made: Some(made),
+            stood: true,
+        }]
+    );
+
+    // tmux still shows that session, whatever it is called now.
+    assert!(panes.retire(None, "pane-3", 3_000, &[made]).is_empty());
+    assert!(panes.begins_closed(None, "pane-3").is_some());
+    // Where tmux gave no id, the second it was made in is all there is.
+    let without_id = Made { at: 100, id: None };
+    assert!(panes
+        .retire(None, "pane-3", 3_000, &[without_id])
+        .is_empty());
+    // Another session made in the same second is another session.
+    let sibling = Made {
+        at: 100,
+        id: Some(7),
+    };
+    assert_eq!(panes.retire(None, "pane-3", 3_000, &[sibling]).len(), 1);
+    assert_eq!(panes.begins_closed(None, "pane-3"), None);
+    assert!(panes.marked(None).is_empty());
+}
+
 /// Fails if an entry that does not read is passed over, or if one of them
 /// closes and isolates every session for good and without a word (finding
 /// IK-1 and the last point of IK-14 of the review).
@@ -439,6 +489,7 @@ fn only_entries_that_have_ended_and_mark_nothing_are_let_go() {
             held_in: held_in.map(str::to_owned),
             profile: None,
             session_made: None,
+            session_id: None,
             since_ms: pane,
             until_ms: until,
             ended: until.map(|_| Ended::Lifted),

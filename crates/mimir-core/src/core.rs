@@ -410,6 +410,10 @@ enum Envelope {
         /// The entry of the session says that its pane was isolated
         /// (`Event::PaneWasIsolated`).
         was_isolated: bool,
+        /// The session is, or cannot be told from, one a pane ran isolated
+        /// in under another name (`closed::entered_on_host`): the pane
+        /// begins closed as that one.
+        as_marked: bool,
         /// The user's answer to the question about other keys, for this
         /// one login (`Request::AnswerOtherKeys`).
         once: Option<mimir_proto::ssh::OtherKeysAnswer>,
@@ -438,16 +442,16 @@ enum Envelope {
         anew: bool,
         /// Whether the directory that was asked for is not there.
         at_home: bool,
-        /// What tmux shows under this name, for a session whose isolation
-        /// stood (`closed::shown`).
-        shown: closed::Shown,
+        /// What tmux shows of the session, where it was asked
+        /// (`closed::seen`).
+        shown: closed::Seen,
         columns: u16,
         rows: u16,
         isolated: bool,
         reply: oneshot::Sender<Response>,
     },
     /// tmux was asked about a session of this machine that a pane is to
-    /// be opened in and whose isolation stood (`closed`).
+    /// be opened in (`closed`).
     OpenMarked(Box<closed::MarkedOpen>),
     /// A round over the agents of all panes is done, and this is what it
     /// found; `None` if it did not come to an end. The core answers who
@@ -1753,6 +1757,7 @@ async fn serve(
                 test,
                 isolated,
                 was_isolated,
+                as_marked,
                 once,
                 seen,
                 reply,
@@ -1766,8 +1771,9 @@ async fn serve(
                 // client for that moment (finding C10 of the review of 24
                 // December 2026).
                 state.begins_isolated = was_isolated;
+                state.begins_closed = as_marked.then_some(mimir_proto::ClosedWhy::SessionUnjudged);
                 let opened = state.open_on_host(*profile, session, size, test, isolated, said);
-                state.begins_isolated = false;
+                state.not_entering();
                 let _ = reply.send(opened);
             }
             Some(Envelope::WayConfirmed {
@@ -1944,8 +1950,9 @@ impl State {
                 columns,
                 rows,
             } => {
-                // A session whose isolation stood: its pane begins isolated,
-                // unless tmux itself shows another session under the name.
+                // A session whose isolation stood, or any session while one
+                // of this machine is marked with what tells it from every
+                // other: tmux is asked first what it shows under the name.
                 if self.asks_tmux_first(session.as_deref()) {
                     if let Some(session) = session {
                         self.open_marked(command, directory, session, (columns, rows), reply);
@@ -1954,7 +1961,7 @@ impl State {
                 }
                 // Closed by the name alone, with no question to anybody.
                 if let Some(session) = &session {
-                    self.enters_here(session, closed::Shown::Same);
+                    self.enters_here(session, closed::Seen::unasked());
                 }
                 let opened = self.open_pane(command, directory, session, columns, rows, false);
                 self.not_entering();
@@ -1996,13 +2003,10 @@ impl State {
                                 if let Ok(response) = closed.await {
                                     let _ = reply.send(response);
                                 }
-                                let heard = killed.load(std::sync::atomic::Ordering::SeqCst);
-                                let witness = if heard {
-                                    closed::Witness::Heard
-                                } else {
-                                    closed::Witness::Asked
-                                };
-                                retiring.over(witness).await;
+                                // Only on tmux's own word to the pane.
+                                if killed.load(std::sync::atomic::Ordering::SeqCst) {
+                                    retiring.over().await;
+                                }
                             });
                         }
                     },
@@ -2225,12 +2229,17 @@ impl State {
                 let host = Arc::clone(&self.host);
                 let isolated = self.isolated_panes.clone();
                 tokio::spawn(async move {
-                    let ended = match host.end_session(&session).await {
-                        Ok(()) => {
-                            // Mimir ended it: its marks retire if tmux
-                            // itself says that it is gone.
-                            let asked = Arc::clone(&host);
-                            closed::retire_if_gone(isolated, asked, None, session).await;
+                    let ended = match host.end_session_heard(&session).await {
+                        Ok(heard) => {
+                            // Only where tmux itself said that it ended a
+                            // session of that name can its marks retire: a
+                            // kill that found none ended nothing.
+                            if heard {
+                                let asked = Arc::clone(&host);
+                                closed::Ended::new(isolated, asked, None, session)
+                                    .over()
+                                    .await;
+                            }
                             Response::Done
                         }
                         Err(failure) => error(ErrorCode::Unavailable, failure.to_string()),
@@ -2379,14 +2388,17 @@ impl State {
                     }
                     let ended = match host {
                         Some(host) if host.connected().await => {
-                            match host.end_session(&session).await {
-                                Ok(()) => {
+                            match host.end_session_heard(&session).await {
+                                Ok(heard) => {
                                     let (gone, of) = (session.clone(), Some(profile));
                                     on_disk(move || remembered.forget(&session)).await;
-                                    // Mimir ended it: its marks retire if
-                                    // tmux there says that it is gone.
-                                    let asked = Arc::clone(&host) as Arc<dyn Host>;
-                                    closed::retire_if_gone(isolated, asked, of, gone).await;
+                                    // Only where tmux there said that it
+                                    // ended a session of that name can its
+                                    // marks retire.
+                                    if heard {
+                                        let asked = Arc::clone(&host) as Arc<dyn Host>;
+                                        closed::Ended::new(isolated, asked, of, gone).over().await;
+                                    }
                                     Response::Done
                                 }
                                 Err(failure) => error(ErrorCode::Unavailable, failure.to_string()),
@@ -4043,18 +4055,18 @@ impl State {
         }
         let host = Arc::clone(&self.host);
         let back = self.back.clone();
-        // For a session whose isolation stood tmux is asked as well
-        // whether it shows another session under the name.
-        let stood = self
-            .asks_tmux_first(Some(session.as_str()))
-            .then(|| self.isolated_panes.made(None, &session));
+        // Where a mark could concern the session, tmux is asked as well
+        // what it shows under the name (`State::asks_tmux_first`).
+        let asks = self.asks_tmux_first(Some(session.as_str()));
+        let marks = self.isolated_panes.clone();
         tokio::spawn(async move {
             // tmux says "none" also when it does not answer: a session that
             // is there after all is shown as it is, and is not new.
             let anew = !host.sessions().await.contains(&session);
-            let shown = match stood {
-                Some(made) => closed::shown(&*host, &session, made).await,
-                None => closed::Shown::Same,
+            let shown = if asks {
+                closed::seen(&*host, &marks, &session).await
+            } else {
+                closed::Seen::unasked()
             };
             let (directory, at_home) = match directory {
                 Some(directory) => match host.is_directory(&directory).await {
@@ -5268,6 +5280,13 @@ impl State {
         let profiles = self.profiles.clone();
         let remembered = self.host_sessions.clone();
         let closed = self.isolated_panes.clone();
+        let marks = closed.clone();
+        // The connection of the profile, if one stands: tmux there can be
+        // asked what it shows under the name of a session to take up.
+        let live = self
+            .ssh_hosts
+            .get(&profile)
+            .map(|(_, host)| Arc::clone(host));
         let back = self.back.clone();
         let client = self.options.ssh.clone();
         let asked_client = client.clone();
@@ -5341,7 +5360,7 @@ impl State {
                     None => Ok((profile, false, false, seen)),
                 }
             });
-            let (profile, known, was_isolated, mut seen) = match read.await {
+            let (profile, known, mut was_isolated, mut seen) = match read.await {
                 Ok(Ok((profile, known, was, seen))) => (Box::new(profile), known, was, seen),
                 Ok(Err(response)) => {
                     let _ = reply.send(response);
@@ -5360,6 +5379,23 @@ impl State {
             if profile.unverified().is_some() {
                 seen.settings = settings_of_way(asked_client, profile.profile()).await;
             }
+            // A session that is taken up while one of this profile is
+            // marked with what tells it from every other: is it that one
+            // under another name (finding IK3-1)? Asked of tmux there
+            // where a connection stands.
+            let mut as_marked = false;
+            if let (Some(name), false) = (&session, way == Way::Test) {
+                let id = profile.profile().id.clone();
+                if marks.asks_first(Some(id.as_str()), name) {
+                    let asked = match &live {
+                        Some(host) if host.connected().await => Some(closed::list(&**host).await),
+                        _ => None,
+                    };
+                    let other = closed::entered_on_host(&marks, &id, name, known, asked);
+                    as_marked = other.is_some();
+                    was_isolated |= other == Some(true);
+                }
+            }
             let size = PtySize { columns, rows };
             // A core that has stopped answers nothing: the reply goes with
             // the message, and the client hears that.
@@ -5372,6 +5408,7 @@ impl State {
                         test: way == Way::Test,
                         isolated: way == Way::IsolatedPane,
                         was_isolated,
+                        as_marked,
                         once,
                         seen: Box::new(seen),
                         reply,
@@ -5657,9 +5694,13 @@ impl State {
             // A session that is taken up and that a pane ran isolated in:
             // once the pane hears that it has entered it, everything up to
             // that moment is closed to clients.
+            // The same where it is, or cannot be told from, a session
+            // marked under another name (said with the request).
+            let as_marked = self.begins_closed.take();
             self.begins_closed = self
                 .isolated_panes
                 .begins_closed(Some(host.profile_id()), &session)
+                .or(as_marked)
                 .filter(|_| taken_up_here);
             self.say_unread_entries();
             let pane = self.adopt(opened, size.columns, size.rows, clipboard_write);

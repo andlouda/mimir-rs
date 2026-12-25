@@ -386,3 +386,66 @@ async fn the_last_session_of_the_server_takes_its_marks_along_when_its_pane_is_c
         "a brand-new session began (isolated, closed) under the name of one Mimir ended"
     );
 }
+
+/// Scenario A of finding IK3-1 of the third review, with a real tmux: the
+/// mark belonged to the name of the session, and `tmux rename-session`
+/// (which the agent in the isolated pane can run itself) moved the live
+/// session out from under it. Entered under its new name it came back
+/// open and not isolated, with its whole history. Fails if the core tells
+/// a session by its name alone again (`closed::judged` without the look at
+/// the other marks, or `IsolatedPanes::asks_first` asking for marked names
+/// only); and fails if tmux does not keep the time and the id of a session
+/// over a rename, which the rule rests on and which is from tmux's manual,
+/// not from its source.
+#[tokio::test]
+async fn a_session_renamed_while_isolated_is_entered_closed_and_isolated_under_its_new_name() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, events) = server.core(data.path());
+    let seen = kept(events);
+    // Another session, made in the same moment: it must not be taken for
+    // the marked one.
+    let other = open(&core, "pane-9").await;
+    let pane = open(&core, "pane-2").await;
+    shows(&core, other, "before").await;
+    shows(&core, pane, "before").await;
+    isolation(&core, pane, true).await;
+    typed(&core, pane, SECRET).await;
+    shows(&core, pane, &format!("got:{SECRET}.")).await;
+
+    // A program of the same user renames the session, and the pane goes.
+    let renamed = std::process::Command::new("tmux")
+        .arg("-S")
+        .arg(server.socket())
+        .args([
+            "-f",
+            "/dev/null",
+            "rename-session",
+            "-t",
+            "=pane-2",
+            "pane-41",
+        ])
+        .output()
+        .expect("tmux runs");
+    assert!(renamed.status.success(), "tmux did not rename the session");
+    let detached = timeout(PATIENCE, core.request(Request::DetachPane { pane })).await;
+    assert_eq!(detached.expect("detaches in time"), Response::Done);
+
+    let again = open(&core, "pane-41").await;
+    assert_eq!(
+        began(&seen, again).await,
+        (true, true),
+        "(isolated, closed) of the renamed session"
+    );
+    typed(&core, again, "after").await;
+    shows(&core, again, "then:after.").await;
+    assert!(!read(&core, again, ReadScope::All).await.contains(SECRET));
+
+    // The session beside it is entered as it is.
+    let detached = timeout(PATIENCE, core.request(Request::DetachPane { pane: other })).await;
+    assert_eq!(detached.expect("detaches in time"), Response::Done);
+    let beside = open(&core, "pane-9").await;
+    assert_eq!(began(&seen, beside).await, (false, false));
+}

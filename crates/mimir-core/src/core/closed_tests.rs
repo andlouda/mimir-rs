@@ -5,9 +5,11 @@
 //!
 //! [`Scripted`] is a host whose panes are staged programs that never run,
 //! and whose tmux says what the test tells it to: its sessions listed
-//! whole, a list that was not read whole, "no", or nothing at all. The
-//! core on it is the real one, asked through its requests and watched
-//! through its events.
+//! whole (a session under another name with what tells it from every
+//! other included), a list that was not read whole, "no", or nothing at
+//! all; and whether `kill-session` ended with status 0. The core on it is
+//! the real one, asked through its requests and watched through its
+//! events.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -16,10 +18,11 @@ use mimir_proto::{ClosedWhy, ErrorCode, Event, IsolatedHow, PaneId, Request, Res
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-use super::{shown, Ended, Shown, Witness};
+use super::{seen_in, Ended, Seen, Shown};
 use crate::core::{Core, CoreOptions};
 use crate::host::{Answer, Capabilities, Host, HostError, Session, SessionSpec};
-use crate::isolated_panes::{IsolatedPanes, Place};
+use crate::isolated_panes::pane_records::Made;
+use crate::isolated_panes::{IsolatedPanes, Marked, Place};
 use crate::pane::{Backend, Staged, Stages};
 use crate::pty::{Kept, PtyEvent};
 use crate::sessions_listed::{Listed, ListedSession};
@@ -42,6 +45,8 @@ enum Tmux {
 /// A host with a scripted tmux. See the top of this file.
 struct Scripted {
     tmux: Mutex<Tmux>,
+    /// Whether `kill-session` for a name ends with status 0.
+    kills: Mutex<bool>,
     /// What keeps the panes it opened open, the newest last.
     panes: Mutex<Vec<(Stages, mpsc::Sender<PtyEvent>)>>,
 }
@@ -50,6 +55,7 @@ impl Scripted {
     fn new(tmux: Tmux) -> Arc<Self> {
         Arc::new(Self {
             tmux: Mutex::new(tmux),
+            kills: Mutex::new(true),
             panes: Mutex::new(Vec::new()),
         })
     }
@@ -57,6 +63,11 @@ impl Scripted {
     /// From now on tmux answers this.
     fn now(&self, tmux: Tmux) {
         *self.tmux.lock().unwrap_or_else(PoisonError::into_inner) = tmux;
+    }
+
+    /// From now on `kill-session` ends with status 0, or does not.
+    fn kills(&self, heard: bool) {
+        *self.kills.lock().unwrap_or_else(PoisonError::into_inner) = heard;
     }
 
     fn says(&self) -> Tmux {
@@ -118,6 +129,10 @@ impl Host for Scripted {
 
     fn end_session<'a>(&'a self, _name: &'a str) -> Answer<'a, Result<(), HostError>> {
         Box::pin(async { Ok(()) })
+    }
+
+    fn end_session_heard<'a>(&'a self, _name: &'a str) -> Answer<'a, Result<bool, HostError>> {
+        Box::pin(async move { Ok(*self.kills.lock().unwrap_or_else(PoisonError::into_inner)) })
     }
 
     fn sessions_listed(&self) -> Answer<'_, Result<Listed, HostError>> {
@@ -248,83 +263,193 @@ async fn left_isolated() -> (Core, Arc<Scripted>, mpsc::Receiver<Event>) {
     (core, host, events)
 }
 
+/// A mark of the session `name`, made at `at` under tmux's id `id`.
+fn mark(name: &str, made: Option<(u64, Option<u64>)>, stood: bool) -> Marked {
+    Marked {
+        held_in: name.to_owned(),
+        made: made.map(|(at, id)| Made { at, id }),
+        stood,
+    }
+}
+
+const SAME: Seen = Seen {
+    shown: Shown::Same,
+    other: None,
+};
+const NO_SUCH: Seen = Seen {
+    shown: Shown::NoSuch,
+    other: None,
+};
+const UNJUDGED: Seen = Seen {
+    shown: Shown::Unjudged,
+    other: None,
+};
+
 /// Fails if anything but a list read whole counts as "tmux itself listed
-/// its sessions": in `closed::shown`, take `Listed::Refused`,
-/// `Listed::Partial` or no answer for a list without the session.
-#[tokio::test]
-async fn only_a_list_read_whole_says_that_a_session_is_not_there() {
+/// its sessions" (in `closed::seen_in`, take `Listed::Refused`,
+/// `Listed::Partial` or no answer for a list without the session), or if
+/// a session of the name that is another one than the entry says counts
+/// as the same.
+#[test]
+fn only_a_list_read_whole_says_that_a_session_of_a_name_is_not_there() {
+    let marks = [mark("pane-1", Some((100, Some(0))), true)];
+    let whole = |sessions: Vec<ListedSession>| Listed::Whole(sessions);
     let undated = ListedSession {
         created: None,
         ..session("pane-1", 100, 0)
     };
     let cases = [
-        (Tmux::Lists(Vec::new()), Shown::NoSuch),
-        (Tmux::Lists(vec![session("pane-2", 100, 1)]), Shown::NoSuch),
-        (Tmux::Lists(vec![session("pane-1", 100, 0)]), Shown::Same),
-        // Made at another time than the entry says: nobody can judge.
-        (
-            Tmux::Lists(vec![session("pane-1", 101, 0)]),
-            Shown::Unjudged,
-        ),
+        (Some(whole(Vec::new())), NO_SUCH),
+        (Some(whole(vec![session("pane-2", 100, 1)])), NO_SUCH),
+        (Some(whole(vec![session("pane-1", 100, 0)])), SAME),
+        // Made at another time than the entry says, or under another id:
+        // nobody can judge.
+        (Some(whole(vec![session("pane-1", 101, 0)])), UNJUDGED),
+        (Some(whole(vec![session("pane-1", 100, 5)])), UNJUDGED),
         // tmux did not say when it was made: taken for the same.
-        (Tmux::Lists(vec![undated]), Shown::Same),
-        (Tmux::Partial, Shown::Unjudged),
-        (Tmux::Refuses, Shown::Unjudged),
-        (Tmux::Fails, Shown::Unjudged),
+        (Some(whole(vec![undated])), SAME),
+        (Some(Listed::Partial), UNJUDGED),
+        (Some(Listed::Refused), UNJUDGED),
+        (None, UNJUDGED),
     ];
-    for (tmux, wanted) in cases {
-        let host = Scripted::new(tmux.clone());
-        assert_eq!(shown(&*host, "pane-1", Some(100)).await, wanted, "{tmux:?}");
+    for (listed, wanted) in cases {
+        assert_eq!(
+            seen_in(&marks, listed.as_ref(), "pane-1"),
+            wanted,
+            "{listed:?}"
+        );
     }
 }
 
-/// A record of its own in which a pane ran isolated in `pane-1` and went
-/// while the isolation stood.
+/// Finding IK3-1, on entering: the mark belonged to the name. Fails if a
+/// session tmux lists under another name with what tells the marked one
+/// from every other is not taken for the marked one (in `closed::judged`,
+/// leave `others` empty), if a session that merely was made in the same
+/// second is (tmux's ids not compared, or the marked one listed under its
+/// own name not looked at), or if a question that failed lets a session
+/// of the profile in as if nothing were marked (`closed::unjudged`).
+#[test]
+fn a_session_listed_under_another_name_with_what_tells_the_marked_one_is_the_marked_one() {
+    let stood = [mark("pane-1", Some((100, Some(0))), true)];
+    let lifted = [mark("pane-1", Some((100, Some(0))), false)];
+    let whole = |sessions: Vec<ListedSession>| Some(Listed::Whole(sessions));
+    let as_marked = |stood: bool| Seen {
+        shown: Shown::Same,
+        other: Some(stood),
+    };
+    let without_id = ListedSession {
+        id: None,
+        ..session("pane-2", 100, 9)
+    };
+    let undated = ListedSession {
+        created: None,
+        ..session("pane-2", 100, 9)
+    };
+
+    // Renamed: the session of the mark, under the name to be entered.
+    let renamed = whole(vec![session("pane-41", 100, 0)]);
+    assert_eq!(
+        seen_in(&stood, renamed.as_ref(), "pane-41"),
+        as_marked(true)
+    );
+    assert_eq!(
+        seen_in(&lifted, renamed.as_ref(), "pane-41"),
+        as_marked(false)
+    );
+    // Made in the same second, and tmux's ids differ: another session.
+    let beside = whole(vec![session("pane-1", 100, 0), session("pane-2", 100, 1)]);
+    assert_eq!(seen_in(&stood, beside.as_ref(), "pane-2"), SAME);
+    let alone = whole(vec![session("pane-2", 100, 1)]);
+    assert_eq!(seen_in(&stood, alone.as_ref(), "pane-2"), SAME);
+    // Made in the same second and no id to compare: another session only
+    // while tmux lists the marked one under its own name as well.
+    let beside = whole(vec![session("pane-1", 100, 0), without_id.clone()]);
+    assert_eq!(seen_in(&stood, beside.as_ref(), "pane-2"), SAME);
+    let alone = whole(vec![without_id]);
+    assert_eq!(seen_in(&stood, alone.as_ref(), "pane-2"), as_marked(true));
+    // No time at all for the session to be entered: it could be the
+    // marked one, unless that is listed as itself.
+    let alone = whole(vec![undated.clone()]);
+    assert_eq!(seen_in(&stood, alone.as_ref(), "pane-2"), as_marked(true));
+    let beside = whole(vec![session("pane-1", 100, 0), undated]);
+    assert_eq!(seen_in(&stood, beside.as_ref(), "pane-2"), SAME);
+    // Made at another time: another session.
+    let later = whole(vec![session("pane-3", 300, 4)]);
+    assert_eq!(seen_in(&stood, later.as_ref(), "pane-3"), SAME);
+
+    // No list to judge by: the session cannot be told from the marked
+    // one. tmux's "no" is no list either, but through a server that is
+    // not there no session is entered.
+    let unjudged = Seen {
+        shown: Shown::Unjudged,
+        other: Some(true),
+    };
+    assert_eq!(seen_in(&stood, Some(&Listed::Partial), "pane-5"), unjudged);
+    assert_eq!(seen_in(&stood, None, "pane-5"), unjudged);
+    assert_eq!(seen_in(&stood, Some(&Listed::Refused), "pane-5"), UNJUDGED);
+    // A mark that does not say when its session was made tells nothing
+    // apart: the stated limit.
+    let undated_mark = [mark("pane-1", None, true)];
+    assert_eq!(seen_in(&undated_mark, renamed.as_ref(), "pane-41"), SAME);
+    assert_eq!(seen_in(&undated_mark, None, "pane-5"), UNJUDGED);
+}
+
+/// A record of its own in which a pane ran isolated in `pane-1` (made at
+/// 100, tmux's id 0) and went while the isolation stood.
 fn marked() -> IsolatedPanes {
     let panes = IsolatedPanes::of(Place::NoPlace);
     let session = Some("pane-1".to_owned());
     let noted = panes.note(1, session, None, Some(IsolatedHow::User), 1_000);
     assert_eq!(noted.len(), 1);
+    let made = Made {
+        at: 100,
+        id: Some(0),
+    };
+    assert_eq!(panes.set_made(1, made).len(), 1);
     assert_eq!(panes.gone(1, 2_000).len(), 1);
     assert!(panes.begins_isolated(None, "pane-1"));
     panes
 }
 
-/// Finding IK3-3 and the rule of retiring. Fails if a mark retires where
-/// nothing says that its session is over (in `Ended::is_over`: a list that
-/// was not read whole, no answer, or tmux's "no" without tmux's own word
-/// before it, taken for "over"), and fails if the last session of a
-/// server keeps its marks although the pane's own client heard tmux end
-/// it (`Listed::Refused` not taken behind `Witness::Heard`).
+/// The rule of retiring, behind tmux's own word that it ended the session
+/// (findings IK3-1 and IK3-3). Fails if a mark retires where tmux's list
+/// does not say that the name is free (in `Ended::left`: a list that was
+/// not read whole or no answer taken for one), if a session tmux still
+/// shows under another name loses its mark (the sessions of the list not
+/// handed to `retire`), or if the last session of a server keeps its
+/// marks (`Listed::Refused` not taken).
 #[tokio::test]
-async fn the_marks_of_a_session_retire_on_tmuxs_own_word_and_never_on_a_question_that_failed() {
-    let without = Tmux::Lists(vec![session("pane-2", 100, 1)]);
-    let still = Tmux::Lists(vec![session("pane-1", 100, 0)]);
+async fn behind_tmuxs_own_word_the_marks_retire_unless_tmux_still_shows_the_session() {
+    let undated = ListedSession {
+        created: None,
+        ..session("pane-2", 100, 1)
+    };
     let cases = [
-        (without.clone(), Witness::Heard, true),
-        (without, Witness::Asked, true),
+        // Another session made in the same second.
+        (Tmux::Lists(vec![session("pane-2", 100, 1)]), true),
+        (Tmux::Lists(Vec::new()), true),
         // The server ended with its last session.
-        (Tmux::Refuses, Witness::Heard, true),
-        // The same answer with nothing before it says nothing.
-        (Tmux::Refuses, Witness::Asked, false),
-        // The session is still listed: the client ended for another
-        // reason.
-        (still, Witness::Heard, false),
-        (Tmux::Partial, Witness::Heard, false),
-        (Tmux::Fails, Witness::Heard, false),
-        (Tmux::Fails, Witness::Asked, false),
+        (Tmux::Refuses, true),
+        // The name is still listed: the client ended for another reason.
+        (Tmux::Lists(vec![session("pane-1", 100, 0)]), false),
+        // The session lives on under another name.
+        (Tmux::Lists(vec![session("pane-41", 100, 0)]), false),
+        // A session nobody can tell from it.
+        (Tmux::Lists(vec![undated]), false),
+        (Tmux::Partial, false),
+        (Tmux::Fails, false),
     ];
-    for (tmux, witness, retires) in cases {
+    for (tmux, retires) in cases {
         let panes = marked();
         let host = Scripted::new(tmux.clone());
         let asked = Arc::clone(&host) as Arc<dyn Host>;
         Ended::new(panes.clone(), asked, None, "pane-1".to_owned())
-            .over(witness)
+            .over()
             .await;
         assert_eq!(
             panes.begins_closed(None, "pane-1").is_none(),
             retires,
-            "{tmux:?} behind {witness:?}"
+            "{tmux:?}"
         );
     }
 }
@@ -332,9 +457,8 @@ async fn the_marks_of_a_session_retire_on_tmuxs_own_word_and_never_on_a_question
 /// Fails if a pane that enters a session whose isolation stood begins
 /// open or not isolated on any answer of tmux but "my sessions are these,
 /// and none has this name": in `State::enters_here`, let `Shown::Unjudged`
-/// count as `Shown::NoSuch`, or in `closed::shown`, see the test above.
-/// Fails as well if the name alone no longer closes (take
-/// `self.begins_closed = ..` out of `enters_here`).
+/// count as `Shown::NoSuch`. Fails as well if the name alone no longer
+/// closes (take `self.begins_closed = ..` out of `enters_here`).
 #[tokio::test]
 async fn a_session_left_isolated_is_entered_closed_and_isolated_unless_tmux_lists_none_of_its_name()
 {
@@ -343,15 +467,14 @@ async fn a_session_left_isolated_is_entered_closed_and_isolated_unless_tmux_list
         isolated: true,
         closed: Some(ClosedWhy::SessionUnjudged),
     };
+    let entered = Began {
+        isolated: true,
+        closed: Some(ClosedWhy::Entered),
+    };
     let cases = [
-        (
-            Tmux::Lists(vec![session("pane-1", 100, 0)]),
-            Began {
-                isolated: true,
-                closed: Some(ClosedWhy::Entered),
-            },
-        ),
+        (Tmux::Lists(vec![session("pane-1", 100, 0)]), entered),
         (Tmux::Lists(vec![session("pane-1", 101, 0)]), unjudged),
+        (Tmux::Lists(vec![session("pane-1", 100, 5)]), unjudged),
         (Tmux::Partial, unjudged),
         (Tmux::Refuses, unjudged),
         (Tmux::Fails, unjudged),
@@ -365,13 +488,7 @@ async fn a_session_left_isolated_is_entered_closed_and_isolated_unless_tmux_list
             },
         ),
         // And the mark is still there afterwards.
-        (
-            Tmux::Lists(vec![session("pane-1", 100, 0)]),
-            Began {
-                isolated: true,
-                closed: Some(ClosedWhy::Entered),
-            },
-        ),
+        (Tmux::Lists(vec![session("pane-1", 100, 0)]), entered),
     ];
     for (tmux, wanted) in cases {
         host.now(tmux.clone());
@@ -381,49 +498,114 @@ async fn a_session_left_isolated_is_entered_closed_and_isolated_unless_tmux_list
     }
 }
 
-/// Fails if the marks of a session Mimir ended by its name retire on
-/// anything but tmux's own list, read whole, without it: in
-/// `closed::retire_if_gone`, take out the question. `EndSession` answers "done" in every
-/// case, as before.
+/// Scenario A of finding IK3-1: `pane-1` runs isolated, a program renames
+/// its session (`tmux rename-session`), the pane goes, and the session is
+/// entered under its new name. It was entered open and not isolated, with
+/// tmux's whole history. Fails if the core asks tmux only about names
+/// that are marked (`IsolatedPanes::asks_first` looking at the name
+/// alone), or if `State::enters_here` does not take `Seen::other`.
 #[tokio::test]
-async fn the_marks_of_a_session_mimir_ended_retire_only_when_tmux_lists_its_sessions_without_it() {
+async fn a_session_renamed_under_its_mark_is_entered_closed_and_isolated_under_any_name() {
     let (core, host, mut events) = left_isolated().await;
+    let nothing = Began {
+        isolated: false,
+        closed: None,
+    };
+    let as_marked = Began {
+        isolated: true,
+        closed: Some(ClosedWhy::SessionUnjudged),
+    };
+    let cases = [
+        // The session of the mark under another name.
+        (
+            Tmux::Lists(vec![session("pane-41", 100, 0)]),
+            "pane-41",
+            as_marked,
+        ),
+        // Another session made in the same second: tmux's ids differ.
+        (
+            Tmux::Lists(vec![session("pane-1", 100, 0), session("pane-2", 100, 1)]),
+            "pane-2",
+            nothing,
+        ),
+        // A session of another time.
+        (
+            Tmux::Lists(vec![session("pane-3", 300, 4)]),
+            "pane-3",
+            nothing,
+        ),
+        // A new session where tmux has no server: nothing to be entered.
+        (Tmux::Refuses, "pane-5", nothing),
+        // No list to tell it from the marked one by.
+        (Tmux::Partial, "pane-5", as_marked),
+        (Tmux::Fails, "pane-5", as_marked),
+    ];
+    for (tmux, name, wanted) in cases {
+        host.now(tmux.clone());
+        let (pane, began) = enters(&core, &host, &mut events, name).await;
+        assert_eq!(began, wanted, "{name} with {tmux:?}");
+        closes(&core, &host, pane).await;
+    }
+}
+
+/// The marks of a session Mimir ended by its name (`EndSession`), and
+/// scenario B of finding IK3-1: after a rename the kill of the old name
+/// fails, was answered `Ok`, tmux's list did not name the old name, and
+/// the mark of a session that lives on retired. Fails if a kill that did
+/// not end with status 0 retires anything (`end_session` instead of
+/// `end_session_heard` in the arm of `Request::EndSession`, or its answer
+/// not looked at), or see the test of `Ended` above. `EndSession` answers
+/// "done" in every case, as before.
+#[tokio::test]
+async fn ending_a_name_retires_its_marks_only_on_status_0_and_never_those_of_a_renamed_session() {
     let end = Request::EndSession {
         session: "pane-1".to_owned(),
     };
+    let without = Tmux::Lists(vec![session("pane-2", 100, 1)]);
+    let renamed = Tmux::Lists(vec![session("pane-41", 100, 0)]);
+    // What tmux says after the end, whether the kill ended with status 0,
+    // and the name under which the marked session is entered afterwards.
     let stays = [
-        Tmux::Fails,
-        Tmux::Refuses,
-        Tmux::Partial,
-        Tmux::Lists(vec![session("pane-1", 100, 0)]),
+        // The kill found no session of that name (it was renamed).
+        (renamed.clone(), false, "pane-41"),
+        (without.clone(), false, "pane-1"),
+        // The kill ended some session of that name, and the marked one
+        // lives on under another name.
+        (renamed, true, "pane-41"),
+        (Tmux::Lists(vec![session("pane-1", 100, 0)]), true, "pane-1"),
+        (Tmux::Partial, true, "pane-1"),
+        (Tmux::Fails, true, "pane-1"),
     ];
-    for tmux in stays {
+    let (core, host, mut events) = left_isolated().await;
+    for (tmux, heard, name) in stays {
         host.now(tmux.clone());
+        host.kills(heard);
         assert_eq!(core.request(end.clone()).await, Response::Done, "{tmux:?}");
-        host.now(Tmux::Lists(vec![session("pane-1", 100, 0)]));
-        let (pane, began) = enters(&core, &host, &mut events, "pane-1").await;
+        host.now(Tmux::Lists(vec![session(name, 100, 0)]));
+        let (pane, began) = enters(&core, &host, &mut events, name).await;
         assert!(
             began.isolated && began.closed.is_some(),
-            "the mark went on {tmux:?}: {began:?}"
+            "the mark went on {tmux:?} with status 0: {heard}; {began:?}"
         );
         closes(&core, &host, pane).await;
     }
-    // tmux lists its sessions, and none has the name: the marks retire,
-    // and a new session of the name is nobody's past.
-    host.now(Tmux::Lists(vec![session("pane-2", 100, 1)]));
-    assert_eq!(core.request(end).await, Response::Done);
-    host.now(Tmux::Lists(vec![
-        session("pane-1", 200, 2),
-        session("pane-2", 100, 1),
-    ]));
-    let (_pane, began) = enters(&core, &host, &mut events, "pane-1").await;
-    assert_eq!(
-        began,
-        Began {
+    // tmux ended the session, and shows none that could be it: the marks
+    // retire, and a new session of the name is nobody's past.
+    for tmux in [without, Tmux::Refuses] {
+        let (core, host, mut events) = left_isolated().await;
+        host.now(tmux.clone());
+        assert_eq!(core.request(end.clone()).await, Response::Done);
+        host.now(Tmux::Lists(vec![
+            session("pane-1", 200, 2),
+            session("pane-2", 100, 1),
+        ]));
+        let (_pane, began) = enters(&core, &host, &mut events, "pane-1").await;
+        let new = Began {
             isolated: false,
-            closed: None
-        }
-    );
+            closed: None,
+        };
+        assert_eq!(began, new, "{tmux:?}");
+    }
 }
 
 /// Fails if the core lifts the isolation of a pane that came back from

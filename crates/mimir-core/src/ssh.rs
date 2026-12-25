@@ -3185,6 +3185,10 @@ impl Host for SshHost {
     }
 
     fn end_session<'a>(&'a self, name: &'a str) -> Answer<'a, Result<(), HostError>> {
+        Box::pin(async move { self.end_session_heard(name).await.map(|_| ()) })
+    }
+
+    fn end_session_heard<'a>(&'a self, name: &'a str) -> Answer<'a, Result<bool, HostError>> {
         Box::pin(async move {
             // The name goes into a tmux target: only a plain one may.
             check_session(name).map_err(|failure| invalid(failure.to_string()))?;
@@ -3193,9 +3197,11 @@ impl Host for SshHost {
             // it. The gate is held until the host has answered.
             let _ending = self.gate.ending().await;
             match self.side(END_SESSION, &[name], None).await {
+                // Status 0: tmux there ended a session of that name.
+                Ok(_) => Ok(true),
                 // tmux says no when the session or its server is not
                 // there: then it is gone already, which is what was asked.
-                Ok(_) | Err(HostError::Failed(_)) => Ok(()),
+                Err(HostError::Failed(_)) => Ok(false),
                 Err(other) => Err(other),
             }
         })
