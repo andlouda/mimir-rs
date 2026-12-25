@@ -251,7 +251,7 @@ pub fn module_code(crate_name: &str, module: &str) -> String {
 pub fn production_code(text: &str) -> String {
     let parted = part(text);
     if parted.whole_file {
-        return blanked(text, &[0..text.len()]);
+        return blanked(text, std::slice::from_ref(&(0..text.len())));
     }
     parted.code
 }

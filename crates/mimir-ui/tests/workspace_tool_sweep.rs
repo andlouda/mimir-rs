@@ -153,13 +153,28 @@ const STATUS_READS: [&str; 13] = [
     "RecordStatus",
 ];
 
+/// The one status a tool makes the window read without a page: after every
+/// connect it asks how the hooks of the hosts stand (`docs/SPEC.md`, "Hooks
+/// über SSH"; `src/workspace/host_hooks.rs`), for the marks in the sidebar
+/// and the overview. The answer goes to the window, never to the client.
+const READ_AFTER_A_CONNECT: [(&str, &str); 4] = [
+    ("open_host_session", "ListHostHooks"),
+    ("open_host_session", "ListChecks"),
+    ("connect_profile", "ListHostHooks"),
+    ("connect_profile", "ListChecks"),
+];
+
 /// The calls of the sweep the window is expected to refuse, each with the
 /// code and the reason. A refusal that is not listed here fails the sweep:
 /// a call the window refuses sends nothing and proves nothing, so it must
-/// not count as swept unseen (finding TH-3 of the review). Empty when this
-/// was written: the calls are made so that the window can carry each out.
-/// Whoever adds one says why the call cannot be made to pass instead.
-const REFUSED_BY_THE_WINDOW: [(&str, RefusalCode, &str); 0] = [];
+/// not count as swept unseen (finding TH-3 of the review). The other
+/// calls are made so that the window can carry each out. Whoever adds one
+/// says why the call cannot be made to pass instead.
+const REFUSED_BY_THE_WINDOW: [(&str, RefusalCode, &str); 1] = [(
+    "open_reference",
+    RefusalCode::Invalid,
+    "the gate makes a link of it and hands the window that; `open_link` is swept",
+)];
 
 /// How a request is called: the name of its variant.
 fn request_name(request: &Request) -> String {
@@ -181,6 +196,38 @@ fn carried_out(setup: &mut Setup, tool: Tool) -> Option<Result<Carried, Refusal>
         });
     setup.cx.run_until_parked();
     answer.try_recv().ok()
+}
+
+/// A window that has what the calls name: pane 1 in a session of Mimir's
+/// tmux and in a Git directory, pane 2 beside it, the profiles, and a
+/// folder, whose id this gives.
+fn with_all_a_tool_names<'a>(
+    cx: &'a mut TestAppContext,
+    kept: &std::path::Path,
+) -> (Setup<'a>, String) {
+    let mut setup = open_with_sessions(cx, &["pane-1"], false);
+    setup.announce(1);
+    setup.split_right(2);
+    let profiles = [build_box(), staging()];
+    setup.core.profiles.borrow_mut().extend(profiles);
+    let store = mimir_core::store::Store::open(kept).expect("the store opens");
+    let folders = mimir_ui::pane_folders::PaneFolders::new(store);
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.keep_pane_folders(folders);
+            workspace.load_profiles(window, cx);
+        });
+    setup.cx.run_until_parked();
+    let made = Tool::CreateFolder {
+        name: "swept".to_owned(),
+    };
+    assert!(matches!(carried_out(&mut setup, made), Some(Ok(_))));
+    let folder = folder_id(&mut setup, "swept");
+    *setup.core.branches.borrow_mut() = vec![in_git(1, "main", None, Some("~/mimir-rs"))];
+    a_branch_round(&mut setup);
+    setup.core.take();
+    (setup, folder)
 }
 
 /// Every tool there is, carried out by the real window with panes 1 and 2
@@ -208,20 +255,29 @@ fn carried_out(setup: &mut Setup, tool: Tool) -> Option<Result<Carried, Refusal>
 fn no_tool_the_window_carries_out_asks_the_core_for_what_no_tool_may_reach(
     cx: &mut TestAppContext,
 ) {
-    let mut setup = with_two_profiles(cx);
+    let kept = tempfile::tempdir().expect("a directory");
+    let (mut setup, folder) = with_all_a_tool_names(cx, kept.path());
     // An address goes to this, never to the system.
     let _opened = links_opened(&mut setup);
-    let names = tool_sweep::Names::for_profile(&build_box().id);
+    let names = tool_sweep::Names {
+        folder,
+        ..tool_sweep::Names::for_profile(&build_box().id)
+    };
     assert_eq!((names.pane, names.other), (1, 2), "the panes of `open_two`");
     let mut calls = tool_sweep::realistic(&names);
     // The calls that take the pane away come behind the others, which
     // need it; the pages come last, so that no page is shown, and asks for
-    // what it shows, while another tool is looked at.
+    // what it shows, while another tool is looked at. The session of the
+    // host is ended before another call opens it: one that a pane shows is
+    // reached as that pane. The group of the pane is folded before the pane
+    // goes into the folder, and the folder goes last of what names it.
     calls.sort_by_key(|tool| match tool.name() {
-        "detach_pane" => 1,
-        "close_pane" => 2,
-        "show_page" => 3,
-        _ => 0,
+        "end_host_session" | "fold_group" => 0,
+        "remove_folder" => 2,
+        "detach_pane" => 3,
+        "close_pane" => 4,
+        "show_page" => 5,
+        _ => 1,
     });
 
     // The control of the status reads: left alone, the window of this
@@ -245,6 +301,8 @@ fn no_tool_the_window_carries_out_asks_the_core_for_what_no_tool_may_reach(
     let mut next_pane = 3;
     let (mut carried, mut pending, mut refused) = (0, 0, 0);
     let mut asked_at_all = std::collections::BTreeSet::new();
+    let mut unexpected = Vec::new();
+    let mut status_reads = std::collections::BTreeSet::new();
     for tool in calls {
         // The gate answers these itself: the window is never handed them.
         if matches!(
@@ -265,14 +323,9 @@ fn no_tool_the_window_carries_out_asks_the_core_for_what_no_tool_may_reach(
                 let expected = REFUSED_BY_THE_WINDOW
                     .iter()
                     .any(|(name, code, _)| *name == tool.name() && *code == refusal.code);
-                assert!(
-                    expected,
-                    "{}: the window refused the call ({:?}), so the sweep did not try it; make \
-                     the call one the window carries out, or list it in REFUSED_BY_THE_WINDOW \
-                     with the reason",
-                    tool.name(),
-                    refusal.code
-                );
+                if !expected {
+                    unexpected.push(format!("{}: {refusal:?}", tool.name()));
+                }
                 refused += 1;
             }
         }
@@ -309,21 +362,31 @@ fn no_tool_the_window_carries_out_asks_the_core_for_what_no_tool_may_reach(
                  MAY_BE_ASKED or NEVER_ASKED",
                 tool.name()
             );
-            assert!(
-                tool.name() == "show_page" || !STATUS_READS.contains(&name.as_str()),
-                "{} made the window ask the core for {name}: only a page that is shown reads \
-                 the state of the vault, the keys, the hooks or the record",
-                tool.name()
-            );
+            let known = tool.name() == "show_page"
+                || !STATUS_READS.contains(&name.as_str())
+                || READ_AFTER_A_CONNECT.contains(&(tool.name(), name.as_str()));
+            if !known {
+                status_reads.insert(format!("{}: {name}", tool.name()));
+            }
             asked_at_all.insert(format!("{}: {name}", tool.name()));
         }
     }
 
+    assert!(
+        unexpected.is_empty(),
+        "the window refused these calls, so the sweep did not try them; make each a call the \
+         window carries out, or list it in REFUSED_BY_THE_WINDOW with the reason: {unexpected:#?}"
+    );
+    assert!(
+        status_reads.is_empty(),
+        "these made the window read the state of the vault, the keys, the hooks or the record, \
+         which only a page that is shown does: {status_reads:?}"
+    );
+
     // Each class by itself: the sum alone would let refusals or calls
     // without an answer stand in for calls that were carried out. A call
     // waits only for a pane it opened; nearly all are carried out at once.
-    // (The numbers are from reading the tools, not from a run: 45 calls at
-    // least, of which a handful open a pane.)
+    // (45 calls at least, of which a handful open a pane.)
     let counted = format!("{carried} carried out, {pending} waiting for a pane, {refused} refused");
     assert!(carried >= 35, "{counted}");
     assert!(pending <= 8, "{counted}");
