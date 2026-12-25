@@ -3,6 +3,8 @@
 //! ein Terminal hinaus gilt", finding I1 of the audit of the isolation and
 //! IK-1 to IK-4 of the review).
 
+use std::collections::BTreeMap;
+
 use super::pane_records::{self, Interval};
 use super::*;
 
@@ -201,6 +203,59 @@ fn a_session_mimir_ended_marks_nothing_and_stays_as_what_was() {
         assert_eq!(entries.kept[0].entry.session_over_ms, Some(2_000));
         assert_eq!(entries.intervals(None).len(), 1);
     }
+}
+
+/// Finding IK3-4 of the third review: the marks were asked of the last
+/// reading of the disk, so an entry of an earlier run that was removed or
+/// rewritten while Mimir ran stopped marking its session in the middle of
+/// the run. Fails if `Known::read` lets a reading replace or remove a mark
+/// the run knows (in `known.rs`, insert without the look at what is known,
+/// or clear the marks first).
+#[test]
+fn what_the_disk_loses_or_rewrites_during_a_run_takes_no_mark_from_the_run() {
+    let place = tempfile::tempdir().unwrap();
+    let before = opened(place.path());
+    told(&before, 3, "pane-3", None, Some(IsolatedHow::User), 1_000);
+    assert!(before.write(&before.gone(3, 2_000)));
+    drop(before);
+
+    // This run only read the entry: it wrote nothing.
+    let panes = opened(place.path());
+    let marked = |panes: &IsolatedPanes| {
+        panes.begins_closed(None, "pane-3") == Some(ClosedWhy::Entered)
+            && panes.begins_isolated(None, "pane-3")
+    };
+    assert!(marked(&panes));
+    let store = Store::open(place.path()).unwrap();
+    let listing = store.list::<PaneEntry>(KIND).unwrap();
+    let found = listing.live().next().expect("the entry");
+    let id = found.id.clone();
+    let mut entry = found.value.clone().expect("it reads");
+
+    // Rewritten on the disk: lifted, and its session declared over.
+    entry.ended = Some(Ended::Lifted);
+    entry.lifted_ms = entry.until_ms;
+    entry.session_over_ms = Some(9_000);
+    store.put(KIND, &id, &entry).unwrap();
+    panes.refresh();
+    assert!(marked(&panes), "a rewritten entry took the mark");
+
+    // Removed from the disk.
+    store.delete(KIND, &id).unwrap();
+    panes.refresh();
+    assert!(marked(&panes), "a removed entry took the mark");
+
+    // What the disk adds, counts.
+    let added = serde_json::json!({"pane": 8, "held_in": "pane-8", "since_ms": 5});
+    store.put(KIND, &Store::new_id().unwrap(), &added).unwrap();
+    panes.refresh();
+    assert!(panes.begins_closed(None, "pane-8").is_some());
+
+    // Only this run takes a mark out (whether the disk takes the entry
+    // back after its removal is not the point here).
+    let _ = panes.write(&panes.retire(None, "pane-3", 9_500));
+    panes.refresh();
+    assert_eq!(panes.begins_closed(None, "pane-3"), None);
 }
 
 /// Fails if an entry that does not read is passed over, or if one of them

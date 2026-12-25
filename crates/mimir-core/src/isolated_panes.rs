@@ -40,9 +40,9 @@
 //!   holds in memory, and the window is told that it ends with the run.
 //!
 //! What this run was told counts at once, from memory, whether or not the
-//! disk took it.
+//! disk took it. And what marked a session when this run read it marks it
+//! until this run retires it, whatever the disk says later (`known`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(test)]
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -51,8 +51,10 @@ use mimir_proto::{ClosedWhy, IsolatedHow};
 
 use crate::store::Store;
 
+mod known;
 pub mod pane_records;
 
+use known::{Known, Period};
 use pane_records::{Ended, Entries, PaneEntry, KIND, MAX_ENTRIES};
 
 /// Where the entries are kept.
@@ -112,35 +114,6 @@ pub(crate) fn entries_of(panes: &IsolatedPanes) -> Result<Vec<pane_records::Kept
     panes.records()
 }
 
-/// An isolation that stands in this run.
-#[derive(Debug, Clone)]
-struct Period {
-    /// The id of its entry.
-    id: String,
-    entry: PaneEntry,
-    /// Whether it is one to write down: not one that only stands until the
-    /// window knows whose pane it is.
-    real: bool,
-}
-
-struct Known {
-    /// What the disk said when it was last read; `None` where the entries
-    /// could not be listed.
-    disk: Option<Entries>,
-    /// The entries this run wrote or changed, by their ids.
-    here: BTreeMap<String, PaneEntry>,
-    /// The panes that are isolated right now.
-    now: HashMap<u64, Period>,
-    /// What the window was told last of entries that do not read.
-    said_unread: Option<u32>,
-    /// The panes the core itself began isolated, because the isolation of
-    /// their session stood: never "only until the pane is placed".
-    carried: HashSet<u64>,
-    /// The panes that began closed: they entered a session of before this
-    /// run, or one nobody can say that of.
-    entered: HashSet<u64>,
-}
-
 /// The panes that ran isolated. Cheap to clone; every clone is the same.
 #[derive(Clone)]
 pub(crate) struct IsolatedPanes {
@@ -149,23 +122,18 @@ pub(crate) struct IsolatedPanes {
 }
 
 impl IsolatedPanes {
-    /// Reads the entries of the place once, and lets the oldest go where
-    /// there are too many. Reads the disk: for the start of the core.
+    /// Reads the entries of the place, and lets the oldest go where there
+    /// are too many. Reads the disk: for the start of the core.
     pub(crate) fn of(place: Place) -> Self {
         let panes = Self {
             place,
-            known: Arc::new(Mutex::new(Known {
-                disk: None,
-                here: BTreeMap::new(),
-                now: HashMap::new(),
-                said_unread: None,
-                carried: HashSet::new(),
-                entered: HashSet::new(),
-            })),
+            known: Arc::new(Mutex::new(Known::new())),
         };
-        panes.refresh();
+        // Before anything is taken into the memory of the run: an entry
+        // an earlier run left without an end gets one, and the oldest go.
         panes.end_what_stood();
         panes.prune();
+        panes.refresh();
         panes
     }
 
@@ -173,15 +141,20 @@ impl IsolatedPanes {
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Reads the entries again. Reads the disk: not for the core's own
-    /// task.
-    pub(crate) fn refresh(&self) {
-        let disk = match &self.place {
+    /// What the disk says now; `None` where the entries cannot be listed.
+    fn on_disk(&self) -> Option<Entries> {
+        match &self.place {
             Place::NoPlace => Some(Entries::default()),
             Place::Open(store) => pane_records::read(store).ok(),
             Place::Unusable => None,
-        };
-        self.known().disk = disk;
+        }
+    }
+
+    /// Reads the entries again: what marks a session is added to, never
+    /// taken from (`known`). Reads the disk: not for the core's own task.
+    pub(crate) fn refresh(&self) {
+        let disk = self.on_disk();
+        self.known().read(disk);
     }
 
     /// An entry of an earlier run without an end: that run ended without a
@@ -193,11 +166,10 @@ impl IsolatedPanes {
         let Place::Open(store) = &self.place else {
             return;
         };
-        let Some(entries) = self.known().disk.clone() else {
+        let Some(entries) = self.on_disk() else {
             return;
         };
         let now_ms = crate::record_clock::now_ms();
-        let mut ended = false;
         for kept in entries.kept {
             if kept.entry.until_ms.is_some() {
                 continue;
@@ -205,10 +177,7 @@ impl IsolatedPanes {
             let mut entry = kept.entry;
             entry.until_ms = Some(now_ms.max(entry.since_ms));
             entry.ended = Some(Ended::Gone);
-            ended |= store.put(KIND, &kept.id, &entry).is_ok();
-        }
-        if ended {
-            self.refresh();
+            let _ = store.put(KIND, &kept.id, &entry);
         }
     }
 
@@ -250,7 +219,7 @@ impl IsolatedPanes {
         let Place::Open(store) = &self.place else {
             return;
         };
-        let Some(entries) = self.known().disk.clone() else {
+        let Some(entries) = self.on_disk() else {
             return;
         };
         let going = entries.to_prune(MAX_ENTRIES);
@@ -261,12 +230,12 @@ impl IsolatedPanes {
             let _ = store.delete(KIND, id);
         }
         let _ = store.purge_marks(KIND, crate::store::MARK_AGE_MS);
-        self.refresh();
     }
 
-    /// The entries as they count now: what the disk said, with what this
-    /// run wrote in its place. Entries that cannot be listed could concern
-    /// any session.
+    /// The entries as they are told: what the disk said last, with what
+    /// this run wrote in its place. Entries that cannot be listed could
+    /// concern any session. What marks a session is not asked of these
+    /// (`known`).
     pub(crate) fn entries(&self) -> Entries {
         let known = self.known();
         let disk = known.disk.clone().unwrap_or_else(|| Entries {
@@ -281,10 +250,10 @@ impl IsolatedPanes {
     /// waits, and asks nobody whether the session is there.
     pub(crate) fn begins_closed(&self, profile: Option<&str>, session: &str) -> Option<ClosedWhy> {
         let session = &pane_records::held_as(session);
-        let entries = self.entries();
-        if entries.ran_isolated(profile, session) {
+        let known = self.known();
+        if known.ran_isolated(profile, session) {
             Some(ClosedWhy::Entered)
-        } else if entries.unjudged > 0 {
+        } else if known.could_concern_any() {
             Some(ClosedWhy::Unjudged)
         } else {
             None
@@ -295,16 +264,16 @@ impl IsolatedPanes {
     /// isolation of the pane that showed it last was never lifted. From
     /// memory: never waits.
     pub(crate) fn begins_isolated(&self, profile: Option<&str>, session: &str) -> bool {
-        self.entries()
-            .stood(profile, &pane_records::held_as(session))
+        self.known().stood(profile, &pane_records::held_as(session))
     }
 
     /// When tmux said the session was made that the newest mark of this
     /// name is for; `None` where there is no mark, or tmux did not say.
     pub(crate) fn made(&self, profile: Option<&str>, session: &str) -> Option<u64> {
-        let entries = self.entries();
+        let known = self.known();
         let session = pane_records::held_as(session);
-        entries.newest(profile, &session)?.entry.session_made
+        let (_, newest) = known.of(profile, &session).pop()?;
+        newest.session_made
     }
 
     /// What the window is to be told of entries that do not read, if it
@@ -355,7 +324,7 @@ impl IsolatedPanes {
             period.entry.until_ms = Some(now_ms);
             period.entry.ended = Some(Ended::Lifted);
             period.entry.lifted_ms = Some(now_ms);
-            return keep(&mut known, period);
+            return known.keep(period);
         };
         // What the core began isolated itself is carried over from the
         // pane before, whatever the window knew when it said so.
@@ -380,7 +349,7 @@ impl IsolatedPanes {
             period.entry.profile = profile;
             let period = period.clone();
             return if period.real {
-                keep(&mut known, period)
+                known.keep(period)
             } else {
                 Vec::new()
             };
@@ -406,7 +375,7 @@ impl IsolatedPanes {
         };
         known.now.insert(pane, period.clone());
         if real {
-            keep(&mut known, period)
+            known.keep(period)
         } else {
             Vec::new()
         }
@@ -429,7 +398,7 @@ impl IsolatedPanes {
         };
         period.entry.session_made = Some(made);
         let period = period.clone();
-        keep(&mut known, period)
+        known.keep(period)
     }
 
     /// The core begins this pane isolated itself: the isolation of its
@@ -467,7 +436,7 @@ impl IsolatedPanes {
         }
         period.entry.until_ms = Some(now_ms);
         period.entry.ended = Some(Ended::Gone);
-        keep(&mut known, period)
+        known.keep(period)
     }
 
     /// Mimir learned that a session is over: it ended the session itself,
@@ -475,25 +444,21 @@ impl IsolatedPanes {
     /// from now on; they stay as what was.
     pub(crate) fn retire(&self, profile: Option<&str>, session: &str, now_ms: u64) -> Vec<String> {
         let session = &pane_records::held_as(session);
-        let entries = self.entries();
         let mut known = self.known();
+        let its: Vec<(String, PaneEntry)> = known
+            .of(profile, session)
+            .into_iter()
+            .map(|(id, entry)| (id.clone(), entry.clone()))
+            .collect();
         let mut changed = Vec::new();
-        for kept in entries.kept {
-            let entry = kept.entry;
-            let its = entry.marks()
-                && entry.profile.as_deref() == profile
-                && entry.held_in.as_deref() == Some(session);
-            if !its {
-                continue;
-            }
-            let mut entry = entry;
+        for (id, mut entry) in its {
             entry.session_over_ms = Some(now_ms);
             if entry.until_ms.is_none() {
                 entry.until_ms = Some(now_ms);
                 entry.ended = Some(Ended::Gone);
             }
-            known.here.insert(kept.id.clone(), entry);
-            changed.push(kept.id);
+            known.retired(id.clone(), entry);
+            changed.push(id);
         }
         changed
     }
@@ -524,13 +489,6 @@ impl IsolatedPanes {
         }
         written
     }
-}
-
-/// Takes the entry of a period into what this run wrote, and names it for
-/// the disk.
-fn keep(known: &mut Known, period: Period) -> Vec<String> {
-    known.here.insert(period.id.clone(), period.entry);
-    vec![period.id]
 }
 
 #[cfg(test)]
