@@ -81,9 +81,7 @@ impl Gate {
     pub(super) fn still_in_force(&self, store: &Store, list: &ListInForce) -> bool {
         match &list.0 {
             None => true,
-            Some((id, says)) => {
-                standing(store, &self.seals().reading(), id).as_ref() == Some(says)
-            }
+            Some((id, says)) => standing(store, &self.seals().reading(), id).as_ref() == Some(says),
         }
     }
 }

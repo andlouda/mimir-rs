@@ -639,17 +639,27 @@ async fn a_choice_changed_to_another_session_switches_nothing_on_in_either() {
         choice[field] = other;
         setup.store.put(PANE_SETS_KIND, &id, &choice).unwrap();
         setup.gate.set_pane_profile(2, PROFILE.to_owned());
-        setup.gate.set_pane_place(2, Some(PROFILE.to_owned()), "work".to_owned());
-        assert!(!setup.unasked(2, "ls").await, "{field}: the pane of the seal");
+        setup
+            .gate
+            .set_pane_place(2, Some(PROFILE.to_owned()), "work".to_owned());
+        assert!(
+            !setup.unasked(2, "ls").await,
+            "{field}: the pane of the seal"
+        );
         setup.gate.set_pane_profile(3, PROFILE.to_owned());
-        setup.gate.set_pane_place(3, Some(PROFILE.to_owned()), "other".to_owned());
+        setup
+            .gate
+            .set_pane_place(3, Some(PROFILE.to_owned()), "other".to_owned());
         if field == "session" {
             assert!(!setup.unasked(3, "ls").await, "the pane it names now");
         }
         // The other session is found, and ends: the seal is not its own.
         setup.gate.set_pane_session(3, on_host("other", MADE + 5));
         setup.gate.end_switch(3, Some(PROFILE), "other");
-        assert!(!setup.unasked(2, "ls").await, "{field}: after the other one");
+        assert!(
+            !setup.unasked(2, "ls").await,
+            "{field}: after the other one"
+        );
     }
 }
 
@@ -680,7 +690,9 @@ async fn what_happens_to_the_named_session_never_ends_the_choice_of_the_sealed_o
         choice["session"] = json!("other");
         setup.store.put(PANE_SETS_KIND, &id, &choice).unwrap();
         setup.gate.set_pane_profile(2, PROFILE.to_owned());
-        setup.gate.set_pane_place(2, Some(PROFILE.to_owned()), "work".to_owned());
+        setup
+            .gate
+            .set_pane_place(2, Some(PROFILE.to_owned()), "work".to_owned());
         setup.gate.set_pane_profile(3, PROFILE.to_owned());
         setup.gate.set_pane_session(3, on_host("other", MADE));
         if isolate {
@@ -750,7 +762,10 @@ async fn an_answer_puts_the_beginning_into_a_set_that_is_on_in_the_pane() {
 #[tokio::test]
 async fn a_set_from_a_file_is_off_until_the_user_confirmed_what_was_shown() {
     let setup = setup();
-    let id = setup.gate.import_set(setup.gate.clicked(), &review().set.to_file()).unwrap();
+    let id = setup
+        .gate
+        .import_set(setup.gate.clicked(), &review().set.to_file())
+        .unwrap();
     assert!(!setup.gate.set_pane_set(1, &id, true));
     let shown = setup
         .gate
@@ -761,8 +776,13 @@ async fn a_set_from_a_file_is_off_until_the_user_confirmed_what_was_shown() {
     assert!(!shown.counts);
     let mut other = shown.set.set.clone();
     other.rules.pop();
-    assert!(!setup.gate.confirm_set(setup.gate.clicked(), &id, &other), "not what was shown");
-    assert!(setup.gate.confirm_set(setup.gate.clicked(), &id, &shown.set.set));
+    assert!(
+        !setup.gate.confirm_set(setup.gate.clicked(), &id, &other),
+        "not what was shown"
+    );
+    assert!(setup
+        .gate
+        .confirm_set(setup.gate.clicked(), &id, &shown.set.set));
     assert!(setup.gate.set_pane_set(1, &id, true));
     assert!(setup.unasked(1, "ls").await);
 }
@@ -837,7 +857,10 @@ async fn a_client_reads_the_names_of_the_sets_and_no_tool_changes_one() {
         swept
             .gate
             .set_pane_session(names.pane, here("pane-1", MADE));
-        let own = swept.gate.add_set(swept.gate.clicked(), "MR review").expect("a set");
+        let own = swept
+            .gate
+            .add_set(swept.gate.clicked(), "MR review")
+            .expect("a set");
         assert!(swept.gate.add_set_rule(&own, &words("git diff")));
         assert!(swept.gate.set_pane_set(names.pane, &own, true));
         own

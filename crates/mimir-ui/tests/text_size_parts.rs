@@ -300,7 +300,9 @@ fn the_table_of_the_vault_keeps_its_columns_and_rows_apart_at_a_larger_size(
     cx: &mut TestAppContext,
 ) {
     cx.update(vault_page::init);
-    let (_page, cx) = cx.add_window_view(|_window, cx| VaultPage::new(unlocked(), Some(VaultMemory::PROTECTED), cx));
+    let (_page, cx) = cx.add_window_view(|_window, cx| {
+        VaultPage::new(unlocked(), Some(VaultMemory::PROTECTED), cx)
+    });
     cx.simulate_resize(size(px(2400.), px(2400.)));
     cx.run_until_parked();
     let at_default = table(cx);

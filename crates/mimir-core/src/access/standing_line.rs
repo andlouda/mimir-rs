@@ -28,9 +28,7 @@ pub(super) fn judge(line: &str, own: &[Vec<String>]) -> Judgment {
     let (line, cut) = uncut(line);
     let mut judgment = command::judge_shown(line, own);
     if cut {
-        judgment
-            .dangers
-            .push(Danger::Pattern(Pattern::ManyBraces));
+        judgment.dangers.push(Danger::Pattern(Pattern::ManyBraces));
         judgment.dangers.sort();
         judgment.dangers.dedup();
     }

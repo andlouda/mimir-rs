@@ -407,9 +407,7 @@ fn setting_the_vault_up_hands_the_master_password_to_the_core_and_to_nobody_else
 /// Fails if `Workspace::ask_vault_locking` drops an answer that does not say
 /// it, or if the page shows the field before.
 #[gpui::test]
-fn no_master_password_is_asked_for_until_the_core_said_the_vault_may_open(
-    cx: &mut TestAppContext,
-) {
+fn no_master_password_is_asked_for_until_the_core_said_the_vault_may_open(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     setup.core.locking_busy.set(1);
     choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);

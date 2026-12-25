@@ -379,8 +379,8 @@ mod at_click;
 mod bars;
 mod hops;
 mod local_mode;
-mod named_list;
 mod lowered;
+mod named_list;
 mod open_call;
 mod sets;
 mod standing_line;
@@ -4101,9 +4101,7 @@ impl Gate {
             // Kept: the words its seal keeps go back into the store, under
             // its id, and its seal stays as it was.
             SealedKind::PatternRemoved => put_back(DANGER_KIND),
-            SealedKind::PaneLevel => {
-                given(&|| self.delete_with_seal(&store, PANE_LEVEL_KIND, id))
-            }
+            SealedKind::PaneLevel => given(&|| self.delete_with_seal(&store, PANE_LEVEL_KIND, id)),
             SealedKind::ApprovalSet => self.delete_with_seal(&store, SET_KIND, id),
             SealedKind::PaneSets => self.discard_pane_sets(&store, id, clicked),
             // Kept: what its seal keeps goes back into the store.

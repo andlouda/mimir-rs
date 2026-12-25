@@ -118,11 +118,7 @@ fn a_mode_is_confirmed_only_after_the_list_it_names() {
     let setup = Setup::new(Vault::Open);
     let gate = setup.start();
     let list = "cc11cc11cc11cc11cc11cc11cc11cc11";
-    setup.plant(
-        BAR_KIND,
-        list,
-        &json!({"name": "", "rules": [["shred"]]}),
-    );
+    setup.plant(BAR_KIND, list, &json!({"name": "", "rules": [["shred"]]}));
     let planted = json!({"hooks_mode": "only_bar", "bar_set": list});
     setup.plant(LOCAL_MODE_KIND, PLANTED, &planted);
     let mode = |gate: &Gate| {

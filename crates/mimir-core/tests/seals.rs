@@ -1307,7 +1307,10 @@ async fn confirming_seals_what_the_page_showed_and_not_what_the_file_says_now() 
     };
     setup.store.put(PROFILE_KIND, PROFILE, &moved).unwrap();
 
-    assert!(!setup.gate.confirm(setup.gate.clicked(), &shown), "not what the user saw");
+    assert!(
+        !setup.gate.confirm(setup.gate.clicked(), &shown),
+        "not what the user saw"
+    );
     let tool = Tool::ListHostSessions {
         profile: PROFILE.to_owned(),
     };
@@ -1608,7 +1611,11 @@ fn a_session_removed_outside_the_window_is_kept_isolated_or_let_go_on_the_page()
     );
     assert!(setup.store.delete(SESSION_KIND, &entry).unwrap());
 
-    assert!(discard_listed(&setup.gate, SealedKind::SessionRemoved, &entry));
+    assert!(discard_listed(
+        &setup.gate,
+        SealedKind::SessionRemoved,
+        &entry
+    ));
     let stored = setup
         .store
         .raw_get::<serde_json::Value>(SESSION_KIND, &entry)

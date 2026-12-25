@@ -89,7 +89,11 @@ async fn a_sealed_level_holds_when_its_entry_is_gone_raised_or_broken() {
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0].kind, SealedKind::PaneLevelRemoved);
     assert_eq!(listed[0].what, "pane-1");
-    assert!(discard_listed(&setup.gate, SealedKind::PaneLevelRemoved, &id));
+    assert!(discard_listed(
+        &setup.gate,
+        SealedKind::PaneLevelRemoved,
+        &id
+    ));
     assert_eq!(setup.kept(), [(id.clone(), level_of("pane-1", 2))]);
     assert!(setup.gate.unconfirmed().is_empty());
 

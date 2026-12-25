@@ -71,28 +71,29 @@ use environment::{
 use escapes::{as_written_named, decode_escapes};
 use glob::{expand_braces, Glob, Piece};
 use lexing::{flatten, lex, Found, Segment};
+pub use own_names::{
+    at_home, directory_is_protected, holds_protected_files, names_hook_file, names_hook_file_of,
+    path_from, Reached,
+};
 use own_names::{
     extglob_as_braces, extglob_is_left, first_names, is_glob_of_own, is_host_directory, names_in,
     names_key, names_own_directory_in_steps, ranges_as_wildcards, word_named, written_named,
     PLAIN_OF_KEY,
 };
-pub use own_names::{
-    at_home, directory_is_protected, holds_protected_files, names_hook_file, names_hook_file_of,
-    path_from, Reached,
-};
 pub use place::Place;
 pub use private_keys::{hide_private_keys, mark_private_keys, KeyMark};
 pub use rule_words::{covers, is_pattern_words, is_rule_words, suggested_words};
+pub use segment::SHELLS;
+pub use segment::SHELLS;
 use segment::{
     judge_segment, names_key_option, program_start, runs_shell, KEY_NAMES, KEY_PROGRAMS,
     SSH_VALUE_OPTIONS, WRAPPERS, WRAPPERS_WITH_A_VALUE,
 };
-pub use segment::SHELLS;
-pub use shown::judge_shown;
 use shapes::{
-    base_name, begins, has_fork_bomb, is_assignment, is_disk_device, is_plain_word, is_root_or_home,
-    is_short_cluster, is_subcommand,
+    base_name, begins, has_fork_bomb, is_assignment, is_disk_device, is_plain_word,
+    is_root_or_home, is_short_cluster, is_subcommand,
 };
+pub use shown::judge_shown;
 
 /// The most bytes a command of `run_command` may have.
 pub const MAX_COMMAND: usize = 4096;

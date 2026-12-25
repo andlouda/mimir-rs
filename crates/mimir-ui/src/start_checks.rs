@@ -289,7 +289,9 @@ pub fn checked_fallback(
             Err(NoFallback::NotADirectory(directory))
         }
         Some(found) if found.owner != user => Err(NoFallback::Foreign(directory)),
-        Some(found) if found.mode != mimir_core::FALLBACK_MODE => Err(NoFallback::WrongMode(directory)),
+        Some(found) if found.mode != mimir_core::FALLBACK_MODE => {
+            Err(NoFallback::WrongMode(directory))
+        }
         Some(_) => Ok(directory),
     }
 }

@@ -108,11 +108,17 @@ fn taking_a_rule_or_a_list_out_waits_for_the_vault() {
     setup.open_again();
     assert!(gate.remove_bar_rule(gate.clicked(), &id, &rule("rm")));
     assert!(!bars(&setup, &id, "rm") && bars(&setup, &id, "dd"));
-    assert!(!gate.remove_bar_rule(gate.clicked(), &id, &rule("rm")), "gone already");
+    assert!(
+        !gate.remove_bar_rule(gate.clicked(), &id, &rule("rm")),
+        "gone already"
+    );
     assert_eq!(standing(&gate, &id), BarStanding::Stands);
     let left = gate.bar_lists().remove(0).rules;
     for (at, known) in left.iter().enumerate() {
-        assert_eq!(gate.remove_bar_rule(gate.clicked(), &id, known), at + 1 < left.len());
+        assert_eq!(
+            gate.remove_bar_rule(gate.clicked(), &id, known),
+            at + 1 < left.len()
+        );
     }
     // A list that is gone: the one of Mimir holds, and nothing is left.
     assert!(gate.remove_bar_list(gate.clicked(), &id));

@@ -6167,9 +6167,7 @@ fn ssh_key_refusal(failure: SshKeyError) -> Response {
         wrong @ (SshKeyError::InvalidName | SshKeyError::NoSuchKey) => {
             error(ErrorCode::Invalid, wrong.to_string())
         }
-        on_disk @ SshKeyError::HandleOnDisk => {
-            error(ErrorCode::HandleOnDisk, on_disk.to_string())
-        }
+        on_disk @ SshKeyError::HandleOnDisk => error(ErrorCode::HandleOnDisk, on_disk.to_string()),
         other => error(ErrorCode::Unavailable, other.to_string()),
     }
 }

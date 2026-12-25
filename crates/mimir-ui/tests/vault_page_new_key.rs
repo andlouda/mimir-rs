@@ -13,8 +13,8 @@ use std::rc::Rc;
 
 use gpui::{px, size, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext};
 use mimir_proto::{
-    KeySends, KeyStatus, SecretText, VaultHealth, VaultLayout, VaultMemory, VaultProof, VaultStatus,
-    VaultWay, VaultWayKind,
+    KeySends, KeyStatus, SecretText, VaultHealth, VaultLayout, VaultMemory, VaultProof,
+    VaultStatus, VaultWay, VaultWayKind,
 };
 use mimir_ui::page::WIDE_FROM;
 use mimir_ui::vault_page::{self, KeptRow, VaultPage, VaultPageEvent, VaultRefusal, VaultView};
@@ -95,7 +95,8 @@ fn open(
     view: VaultView,
 ) -> (Entity<VaultPage>, &mut VisualTestContext, Events) {
     cx.update(vault_page::init);
-    let (page, cx) = cx.add_window_view(|_window, cx| VaultPage::new(view, Some(VaultMemory::PROTECTED), cx));
+    let (page, cx) =
+        cx.add_window_view(|_window, cx| VaultPage::new(view, Some(VaultMemory::PROTECTED), cx));
     let events = Events::default();
     cx.update(|_, cx| {
         let events = events.clone();
