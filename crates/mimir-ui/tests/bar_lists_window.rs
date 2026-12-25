@@ -156,7 +156,9 @@ fn nothing_is_offered_that_the_gate_would_refuse(cx: &mut TestAppContext) {
     assert!(shown(cx, "hooks-bar-rule-add"));
     show(&page, cx, view(BarStanding::Waits, false));
     assert!(shown(cx, "hooks-bar-0-waits"));
-    assert!(!shown(cx, "hooks-bar-rule-0") && shown(cx, "hooks-bar-remove"));
+    // Deleting it needs the seal like taking a rule out (finding M2 of the
+    // review of 25 December 2026; this asked for the control before).
+    assert!(!shown(cx, "hooks-bar-rule-0") && !shown(cx, "hooks-bar-remove"));
 }
 
 /// Fails if the mode of this machine cannot be chosen, is chosen while the

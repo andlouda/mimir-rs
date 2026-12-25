@@ -268,10 +268,12 @@ impl Gate {
         })
     }
 
-    /// Removes a bar list, whether it carries its seal or not. A profile
-    /// that names it has the one that comes with Mimir from then on. That
-    /// gives, so not while the vault has to be opened first, nor without its
-    /// entry in the log.
+    /// Removes a bar list that carries its seal. A profile that names it has
+    /// the one that comes with Mimir from then on. That gives, so not while
+    /// the vault has to be opened first, nor without its entry in the log, nor
+    /// for a list that was changed outside the window: that one is confirmed
+    /// or put back on the page "AI" first, where the user sees what was
+    /// sealed (finding M2 of the review of 25 December 2026).
     pub fn remove_bar_list(&self, id: &str) -> bool {
         if self.rights_wait_for_vault() {
             return false;
@@ -280,11 +282,20 @@ impl Gate {
             return false;
         };
         let seen = self.takes_seen();
-        if !self.bar_lists().iter().any(|list| list.id == id) || !self.note_bar(BAR_REMOVED, id) {
+        let Some(list) = self.list_in_force(&store, Some(id)) else {
+            return false;
+        };
+        if !self.note_bar(BAR_REMOVED, id) {
             return false;
         }
-        // The seal first: an entry left behind without one holds on.
-        let remove = || self.seals().unseal(BAR_KIND, id) && store.delete(BAR_KIND, id).is_ok();
+        // The entry first: what stays behind if one of the two fails is the
+        // seal, and what it keeps bars on. The other way round a failed write
+        // left an entry nobody vouches for as all there was of the list.
+        let remove = || {
+            self.still_in_force(&store, &list)
+                && store.delete(BAR_KIND, id).is_ok()
+                && self.seals().unseal(BAR_KIND, id)
+        };
         self.gives(seen, remove) == Some(true)
     }
 

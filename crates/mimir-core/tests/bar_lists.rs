@@ -5,6 +5,7 @@
 
 mod takings;
 
+use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use mimir_core::access::{BarStanding, Gate, SealedKind, UserChange, BAR_REMOVED, BAR_SAVED};
@@ -271,4 +272,39 @@ fn a_sealed_rule_is_not_pushed_out_by_others() {
     let holds = read_bar(&setup.store, &setup.seals, Some(&id));
     assert_eq!(holds.len(), bar::MAX_BARS + 1);
     assert_eq!(bar::to_word(&holds), None, "no entry names fewer");
+}
+
+/// Finding M2 of the review of 25 December 2026: a sealed list that was
+/// shortened outside is not deleted as if it were the user's; and where the
+/// disk does not take the deletion of one that stands, its seal goes on
+/// barring.
+///
+/// Fails if `Gate::remove_bar_list` does not ask for the seal, or drops it
+/// before the entry is gone.
+#[test]
+fn a_list_is_deleted_only_as_the_user_sealed_it_and_all_or_nothing() {
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    let id = gate.add_bar_list("Mine").expect("a list");
+    assert!(gate.add_bar_rule(&id, &rule("zz-own")));
+    let whole = setup.on_disk(BAR_KIND, &id).unwrap();
+    let short = json!({"name": "Mine", "rules": [["shred"]]});
+    setup.plant(BAR_KIND, &id, &short);
+    assert!(!gate.remove_bar_list(&id));
+    assert!(bars(&setup, &id, "zz-own"));
+
+    setup.plant(BAR_KIND, &id, &whole);
+    assert_eq!(standing(&gate, &id), BarStanding::Stands);
+    // The disk takes nothing for this moment.
+    let kind = setup.directory.path().join(BAR_KIND);
+    let mode = |mode| std::fs::Permissions::from_mode(mode);
+    let before = std::fs::metadata(&kind).unwrap().permissions();
+    std::fs::set_permissions(&kind, mode(0o500)).unwrap();
+    let removed = gate.remove_bar_list(&id);
+    std::fs::set_permissions(&kind, before).unwrap();
+    assert!(!removed);
+    assert_eq!(standing(&gate, &id), BarStanding::Stands, "its seal");
+    assert!(bars(&setup, &id, "zz-own"));
+    assert!(gate.remove_bar_list(&id));
+    assert!(gate.bar_lists().is_empty());
 }

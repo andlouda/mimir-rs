@@ -175,7 +175,7 @@ impl BarsPart {
         self.view.lists.iter().find(|list| list.id == *open)
     }
 
-    /// Whether a rule may be taken out of this list now.
+    /// Whether a rule may be taken out of this list now, or the list deleted.
     fn gives(&self, list: &ListedBar) -> bool {
         !self.view.waits && list.standing == BarStanding::Stands
     }
@@ -249,7 +249,7 @@ impl HooksPage {
                 None
             }
             BarStop::Remove => {
-                if self.bars.opened().is_some() && !self.bars.view.waits {
+                if self.bars.opened().is_some_and(|list| self.bars.gives(list)) {
                     self.bars.asking = Some(Asking::List);
                 }
                 None
@@ -271,9 +271,12 @@ impl HooksPage {
             BarStop::AddRule => {
                 let rule = rule_of(&typed(&self.bars.rule, cx));
                 self.bars.no_rule = rule.is_none();
-                // One that is in the list already changes nothing.
+                // One that is in the list already changes nothing. Of a list
+                // without its seal the page shows what holds, Mimir's own
+                // rules among them, so there the gate looks at the entry.
                 let change = self.bars.opened().zip(rule).map(|(list, rule)| {
-                    (!list.rules.contains(&rule)).then(|| BarChange::RuleAdded {
+                    let has = list.standing == BarStanding::Stands && list.rules.contains(&rule);
+                    (!has).then(|| BarChange::RuleAdded {
                         list: list.id.clone(),
                         rule,
                     })
@@ -627,7 +630,7 @@ impl HooksPage {
             );
             stops.push(blocks, false, opened_block().child(field.child(rename)));
         }
-        if !self.bars.view.waits {
+        if gives {
             let remove = control(
                 stops,
                 Stop::Bar(BarStop::Remove),
