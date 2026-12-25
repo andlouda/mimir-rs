@@ -7,6 +7,7 @@
 //! No secret in this file is anyone's: the words are made up for the tests.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::way_pins::WaysStand;
 use super::*;
@@ -223,6 +224,30 @@ fn vault_with_every_own_secret(directory: &Path) -> (Vault, Way) {
     (vault, proved)
 }
 
+/// What became of the file of a secret while the vault was locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spoiled {
+    /// Deleted.
+    Gone,
+    /// There, and it does not open: one character of what is sealed in it
+    /// is another (a disk fault; a file put in its place reads the same).
+    Corrupt,
+}
+
+fn spoil(file: &Path, how: Spoiled) {
+    if how == Spoiled::Gone {
+        std::fs::remove_file(file).unwrap();
+        return;
+    }
+    let mut entry: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let sealed = entry["sealed"].as_str().unwrap().to_owned();
+    let last = if sealed.ends_with('0') { "1" } else { "0" };
+    let changed = format!("{}{last}", &sealed[..sealed.len() - 1]);
+    entry["sealed"] = serde_json::Value::from(changed);
+    std::fs::write(file, entry.to_string()).unwrap();
+}
+
 // VH2-M2: one test for every secret of Mimir's own. Its file is deleted
 // while the vault is locked; the vault still opens, and every act of
 // managing it still has a path: a key added, a way removed, the master
@@ -234,6 +259,22 @@ fn vault_with_every_own_secret(directory: &Path) -> (Vault, Way) {
 // is added to `OWN` whose `when_gone` does not hold.
 #[test]
 fn with_the_file_of_any_own_secret_gone_the_vault_opens_and_can_still_be_managed() {
+    every_own_secret_spoiled(Spoiled::Gone);
+}
+
+// Third review of 25 December 2026, VH3-M3: the same for a file that is
+// there and does not open. Before, a corrupt or replaced file of Mimir's
+// own stopped every new key of the vault for good (no way removed, no
+// master password changed), and the page offered nothing for it.
+//
+// Fails if `Vault::rekey` stops at a secret of Mimir's own that is
+// `Foreign` or `RolledBack` instead of treating it as one that is gone.
+#[test]
+fn with_the_file_of_any_own_secret_corrupt_the_vault_opens_and_can_still_be_managed() {
+    every_own_secret_spoiled(Spoiled::Corrupt);
+}
+
+fn every_own_secret_spoiled(how: Spoiled) {
     let mut names: Vec<String> = OWN.iter().map(|own| own.name.to_owned()).collect();
     names.push(format!("{RECORD_KEY_RETIRED}1"));
     for name in names {
@@ -241,7 +282,7 @@ fn with_the_file_of_any_own_secret_gone_the_vault_opens_and_can_still_be_managed
         let directory = place.path().join("vault");
         let (vault, proved) = vault_with_every_own_secret(&directory);
         vault.lock();
-        std::fs::remove_file(file_of(&directory, &name)).unwrap();
+        spoil(&file_of(&directory, &name), how);
 
         vault.unlock(&secret(MASTER)).unwrap();
         assert!(vault.is_open(), "{name}");
@@ -250,7 +291,19 @@ fn with_the_file_of_any_own_secret_gone_the_vault_opens_and_can_still_be_managed
             matches!(vault.get(&id(&name)), Err(SecretError::Damaged)),
             "{name}"
         );
-        assert_eq!(vault.findings().unwrap().missing, [id(&name)], "{name}");
+        let found = vault.findings().unwrap();
+        let (missing, foreign) = match how {
+            Spoiled::Gone => (vec![id(&name)], Vec::new()),
+            Spoiled::Corrupt => (Vec::new(), vec![id(&name)]),
+        };
+        assert_eq!(found.missing, missing, "{name}");
+        assert_eq!(found.foreign, foreign, "{name}");
+        // What a new key of the vault will make final is told beforehand.
+        assert_eq!(
+            vault.own_given_up().unwrap(),
+            [given_up(&id(&name)).expect("one of Mimir's own")],
+            "{name}"
+        );
         if name == WAY_PINS {
             assert_eq!(vault.ways_stand(), Ok(WaysStand::Lost));
         }
@@ -300,4 +353,46 @@ fn with_the_file_of_any_own_secret_gone_the_vault_opens_and_can_still_be_managed
             assert!(matches!(now, Ok(None)), "{name}");
         }
     }
+}
+
+// Third review of 25 December 2026, "blind spots": a real keeper run over
+// the mark. The key of the seals is gone, a new key of the vault leaves
+// `GONE` in its place, and the seals read that as "unreadable", never as
+// "none, make them"; the user's act writes real ones over it.
+//
+// Fails if `seal::read_kept` takes the mark for a key or for "never made",
+// or if `Seals::start_anew` cannot write over it.
+#[test]
+fn the_seals_read_the_mark_of_a_gone_key_as_unreadable_and_are_made_anew_over_it() {
+    use crate::seal::{SealState, Seals};
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Arc::new(Vault::open(&directory));
+    vault.set_up(&secret(MASTER)).unwrap();
+    let open = SealState::Open {
+        rollback_checked: true,
+    };
+    assert_eq!(Seals::of_vault(vault.clone()).state(), open);
+    vault.lock();
+    std::fs::remove_file(file_of(&directory, crate::seal::KEY_NAME)).unwrap();
+    vault.unlock(&secret(MASTER)).unwrap();
+    assert_eq!(Seals::of_vault(vault.clone()).state(), SealState::Unreadable);
+
+    vault
+        .change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[])
+        .unwrap();
+    let kept = vault.get(&id(crate::seal::KEY_NAME)).unwrap().expect("the mark");
+    assert_eq!(kept.expose(), GONE);
+    // A fresh look, as after a start: still unreadable, nothing made.
+    let seals = Seals::of_vault(vault.clone());
+    assert_eq!(seals.state(), SealState::Unreadable);
+    assert_eq!(
+        vault.get(&id(crate::seal::KEY_NAME)).unwrap().unwrap().expose(),
+        GONE
+    );
+    // The user's act.
+    assert!(seals.start_anew());
+    assert_eq!(seals.state(), open);
+    assert_eq!(Seals::of_vault(vault.clone()).state(), open);
+    assert!(vault.findings().unwrap().is_clean());
 }

@@ -1,5 +1,6 @@
 //! What the log says when the ways into the vault are changed while the
-//! vault cannot vouch for them.
+//! vault cannot vouch for them, and when a new key of the vault gives up
+//! a secret of Mimir's own.
 //!
 //! Third review of the vault's patch (25 December 2026):
 //!
@@ -11,6 +12,11 @@
 //!   user's confirmation of the list as the form showed it, logged as that.
 //!   Nothing here stops anything: the proofs of the ways decide who gets a
 //!   new key of the vault.
+//! - **VH3-M4.** A new key of the vault makes final what was missing or did
+//!   not open among Mimir's own secrets (`crate::secrets::GivenUp`): one
+//!   entry for each, before the vault is rewritten. The entry says that
+//!   the new key was asked for in that state; the forms said before what
+//!   follows from it.
 //!
 //! The entries are the window's, name nothing beside their word
 //! (`crate::audit::VAULT_ACTIONS`) and are written as far as the log can be
@@ -49,9 +55,18 @@ pub(crate) enum Act {
 /// locked vault, no vault).
 pub(crate) struct Before(Option<WaysStand>);
 
-/// Looked at before the change.
-pub(crate) fn before(vault: Option<&Vault>) -> Before {
-    Before(vault.and_then(|vault| vault.ways_stand().ok()))
+/// Looked at before the change. For a new key of the vault, every secret
+/// of Mimir's own that it will give up is written into the log now.
+pub(crate) fn before(vault: Option<&Vault>, log: Option<&AuditLog>, act: Act) -> Before {
+    let Some(vault) = vault else {
+        return Before(None);
+    };
+    if act == Act::NewKey {
+        for kind in vault.own_given_up().unwrap_or_default() {
+            write(log, kind.word());
+        }
+    }
+    Before(vault.ways_stand().ok())
 }
 
 /// After the change: if it was made (`answer` is no refusal) while the

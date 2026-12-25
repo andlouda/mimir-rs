@@ -166,8 +166,8 @@ mod way_pins;
 pub use key_material::{key_memory, KeyMemory, VaultKey};
 pub use way_pins::{WaysStand, WAY_PINS};
 pub use own::{
-    is_own, on_new_key, retired_number, when_gone, OnNewKey, OwnFamily, OwnSecret, WhenGone,
-    GONE, MANY_RETIRED, OWN, OWN_FAMILIES, OWN_SECRETS, RECORD_KEY_RETIRED,
+    given_up, is_own, on_new_key, retired_number, when_gone, GivenUp, OnNewKey, OwnFamily,
+    OwnSecret, WhenGone, GONE, MANY_RETIRED, OWN, OWN_FAMILIES, OWN_SECRETS, RECORD_KEY_RETIRED,
 };
 use key_material::WorkMemory;
 use open_key::{proved_by, OpenKey, OpenedFrom};
@@ -3919,9 +3919,24 @@ impl Vault {
             // isolation), or nothing where "none" does no harm. The page
             // names it as missing before (second review of 25 December
             // 2026, VH2-M2).
+            //
+            // One of Mimir's own that is there and does not open (a disk
+            // fault, an old copy put back, a file put in its place) is
+            // treated as one that is gone: the mark or the strictest
+            // reading is as strict as "damaged", and whoever can spoil the
+            // file can delete it, so nothing is given away; while stopping
+            // here froze the ways for good (third review, VH3-M3). An old
+            // copy or a foreign file under a name of the user's still stops
+            // the new key.
             let found = self.findings_with(key, head)?;
-            if !found.rolled_back.is_empty() || !found.foreign.is_empty() {
-                return Err(SecretError::Inconsistent);
+            let mut gone = found.missing.clone();
+            for id in found.rolled_back.iter().chain(&found.foreign) {
+                if !is_own(id) {
+                    return Err(SecretError::Inconsistent);
+                }
+                if !gone.contains(id) {
+                    gone.push(id.clone());
+                }
             }
             let index = open_index(key, head)?;
             let mut carried = Vec::new();
@@ -3933,7 +3948,7 @@ impl Vault {
             }
             // Left out, or its strictest reading in its place (`own`).
             let now_ms = system_seconds().saturating_mul(1000);
-            own::carried_for_the_gone(carried, index.next, &found.missing, now_ms)?
+            own::carried_for_the_gone(carried, index.next, &gone, now_ms)?
                 .ok_or(SecretError::Inconsistent)?
         } else {
             second_format_secrets(key, &entries)?

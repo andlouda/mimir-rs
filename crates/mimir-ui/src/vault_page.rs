@@ -298,8 +298,8 @@ use gpui::{
 use mimir_proto::ssh::SshKeyKind;
 use mimir_proto::{
     ErrorCode, KeyHeld, KeyRefusal, KeySends, KeyStatus, SecretSlot, SecretText, VaultAutoLock,
-    VaultAutoLockWhy, VaultHealth, VaultLayout, VaultLocking, VaultMemory, VaultProof, VaultStatus,
-    VaultWay, VaultWayKind,
+    VaultAutoLockWhy, VaultGivenUp, VaultHealth, VaultLayout, VaultLocking, VaultMemory,
+    VaultProof, VaultStatus, VaultWay, VaultWayKind,
 };
 use rust_i18n::t;
 
@@ -1952,6 +1952,39 @@ impl VaultPage {
         }
         let names = Self::key_names(keys);
         Some(t!("vault.keys_pin_claimed", names = names).into_owned())
+    }
+
+    /// What the forms that make a new key of the vault say before they are
+    /// sent, while a secret of Mimir's own is missing or does not open:
+    /// what becomes final by sending (third review of 25 December 2026,
+    /// VH3-M4). `None` while nothing is given up.
+    pub fn gives_up_says(&self) -> Option<String> {
+        let kinds = &self.health.as_ref()?.new_key_gives_up;
+        if kinds.is_empty() {
+            return None;
+        }
+        let what = kinds
+            .iter()
+            .map(|kind| match kind {
+                VaultGivenUp::Seals => t!("vault.gives_up_seals"),
+                VaultGivenUp::EarlierRecord => t!("vault.gives_up_record"),
+                VaultGivenUp::IsolationMarks => t!("vault.gives_up_marks"),
+                VaultGivenUp::WayRecord => t!("vault.gives_up_ways"),
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        Some(t!("vault.new_key_gives_up", what = what).into_owned())
+    }
+
+    /// What the page says while the marks of isolation in the vault are
+    /// missing or do not read: no client reads the record of any pane, and
+    /// the way out is named (third review, VH3-M3). `None` otherwise.
+    pub fn marks_unreadable_says(&self) -> Option<String> {
+        self.health
+            .as_ref()?
+            .new_key_gives_up
+            .contains(&VaultGivenUp::IsolationMarks)
+            .then(|| t!("vault.marks_unreadable").into_owned())
     }
 
     /// What the page says of the sealed files of isolation that were set
@@ -5021,6 +5054,12 @@ impl VaultPage {
             let named = form_sentence("vault-new-key-ssh-keys", keys);
             self.push(blocks, named.mt(m(PAD_SMALL)));
         }
+        // What sending this form makes final, where files of Mimir's own
+        // are missing from the vault.
+        if let Some(given_up) = self.gives_up_says() {
+            let line = form_sentence("vault-new-key-gives-up", given_up);
+            self.push(blocks, line.mt(m(PAD_SMALL)));
+        }
     }
 
     /// Mimir's SSH keys whose seed is in the vault, by their names, with
@@ -5380,6 +5419,12 @@ impl VaultPage {
         }
         if let Some(aside) = self.set_aside_says() {
             let line = said(aside).debug_selector(|| "vault-record-set-aside".into());
+            self.push(blocks, block().mt(m(PAD)).child(line));
+        }
+        if let Some(marks) = self.marks_unreadable_says() {
+            let line = said(marks)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-marks-unreadable".into());
             self.push(blocks, block().mt(m(PAD)).child(line));
         }
         if !self.record_orphaned() {

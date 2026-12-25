@@ -279,7 +279,7 @@ pub const RECORD_ACTIONS: [&str; 6] = [
 /// `docs/SPEC.md`, "Tresor ohne Schutz des Speichers"). They belong to the
 /// role [`USER`] alone and name nothing: no path, no secret, no name of
 /// one, nothing that was typed.
-pub const VAULT_ACTIONS: [&str; 22] = [
+pub const VAULT_ACTIONS: [&str; 27] = [
     "vault_exported",
     "vault_imported",
     "vault_master_wrong",
@@ -297,6 +297,11 @@ pub const VAULT_ACTIONS: [&str; 22] = [
     crate::vault_ways_log::CHANGED_WHILE_DIFFERING,
     crate::vault_ways_log::CHANGED_WHILE_LOST,
     crate::vault_ways_log::WAYS_CONFIRMED,
+    "vault_given_up_seals",
+    "vault_given_up_record_key",
+    "vault_given_up_earlier_record_key",
+    "vault_given_up_isolation_marks",
+    "vault_given_up_way_record",
     "vault_seals_unreadable",
     "vault_gone_confirmed",
     "vault_deletions_taken_in",

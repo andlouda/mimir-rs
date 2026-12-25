@@ -1006,6 +1006,68 @@ fn after_the_key_is_made_anew_unreadable_isolation_files_are_set_aside_and_panes
     assert_eq!(next.isolation_set_aside(), 1);
 }
 
+/// Third review of 25 December 2026, "blind spots": the record's keeper run
+/// over the mark a new key of the vault leaves for a key that was gone
+/// (`mimir_core::secrets::GONE`), with a real vault.
+///
+/// Fails if `RecordStore::key_of` takes the mark for a key or makes one in
+/// its place without the user's act, if `orphaned` does not see it, if the
+/// act cannot write a key over it, or if a later new key of the vault does
+/// not retire and renew that key as any other.
+#[test]
+fn the_record_reads_the_mark_of_a_gone_key_as_orphaned_and_the_act_writes_a_key_over_it() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Arc::new(Vault::open(&directory));
+    let master = Secret::new(b"not-a-real-master-password".to_vec());
+    let new_master = Secret::new(b"not-another-real-master-password".to_vec());
+    vault.set_up(&master).unwrap();
+    let shared: Arc<dyn RecordVault> = vault.clone();
+    let store = RecordStore::with_vault(&root(place.path()), RecordLimits::default(), Some(shared))
+        .unwrap();
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Made);
+    store.append(&entry(3, NOW, "before"), NOW).unwrap();
+    let public = std::fs::read(root(place.path()).join(PUBLIC_FILE)).unwrap();
+
+    // The file of the key is lost, and the vault gets a new key.
+    vault.lock();
+    std::fs::remove_file(directory.join("secrets").join("record.x25519.json")).unwrap();
+    vault.unlock(&master).unwrap();
+    vault.change_master_password(&master, &new_master, &[]).unwrap();
+    let name = SecretId::new(record_seal::RECORD_KEY).unwrap();
+    let kept = vault.get(&name).unwrap().expect("the mark");
+    assert_eq!(kept.expose(), mimir_core::secrets::GONE);
+
+    // Nothing is made by an opening; the record is orphaned.
+    assert!(store.unlocked().is_err());
+    assert!(store.key_is_orphaned());
+    assert_eq!(
+        std::fs::read(root(place.path()).join(PUBLIC_FILE)).unwrap(),
+        public
+    );
+    assert_eq!(
+        vault.get(&name).unwrap().unwrap().expose(),
+        mimir_core::secrets::GONE
+    );
+
+    // The user's act writes a real key over the mark.
+    store.make_key_anew(NOW + 5).unwrap();
+    assert!(!store.key_is_orphaned());
+    store.unlocked().unwrap();
+    assert_ne!(
+        vault.get(&name).unwrap().unwrap().expose(),
+        mimir_core::secrets::GONE
+    );
+    store.append(&entry(3, NOW + 6, "after"), NOW + 6).unwrap();
+    assert_eq!(read_pane(&store, 3, NOW + 7), ["after"]);
+    // And a later new key of the vault retires it and a new one is made,
+    // as for any key of the record.
+    vault.change_master_password(&new_master, &master, &[]).unwrap();
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
+    assert_eq!(RecordVault::retired_record_keys(&*vault).unwrap().len(), 1);
+    assert_eq!(read_pane(&store, 3, NOW + 8), ["after"]);
+}
+
 /// Third review of 25 December 2026, VH3-M2: the floor is kept before the
 /// key is made. Marks in the vault that do not read stop the act with
 /// nothing changed, the record still orphaned, so that it can be repeated;

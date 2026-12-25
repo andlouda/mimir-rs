@@ -618,6 +618,33 @@ pub struct VaultHealth {
     /// them. They are kept beside the record and read as nothing; the
     /// record of every pane up to that moment stays closed to clients.
     pub record_set_aside: u32,
+    /// What a new key of the vault (another master password, a way
+    /// removed, the take-over) would make final now, because a secret of
+    /// Mimir's own in the vault is missing or does not open. Each kind
+    /// once. The forms that make a new key say it before they are sent,
+    /// and the core writes it into the log. Known only while the vault is
+    /// open.
+    pub new_key_gives_up: Vec<VaultGivenUp>,
+}
+
+/// What a new key of the vault makes final when a secret of Mimir's own is
+/// missing or does not open (`VaultHealth::new_key_gives_up`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultGivenUp {
+    /// The seals over rights entries: they have to be made anew, and every
+    /// entry that grants rights confirmed again.
+    Seals,
+    /// What was recorded sealed before: it does not open any more (the key
+    /// of the record, or one it had before, is gone).
+    EarlierRecord,
+    /// The marks of isolation: the record of every pane up to then stays
+    /// closed to clients. Until then no client reads the record of any
+    /// pane, and a new key of the vault is the way out.
+    IsolationMarks,
+    /// What the vault keeps of its ways: nothing is known of the PIN of
+    /// any hardware key until it is added again.
+    WayRecord,
 }
 
 /// After how long without use the open vault locks itself (`docs/SPEC.md`,

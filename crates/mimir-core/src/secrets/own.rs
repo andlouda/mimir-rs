@@ -41,31 +41,9 @@
 //! (review of 25 December 2026, VH-M5). They are comments because their
 //! names are not on this branch.
 //!
-//! - `w-audit-chain`, by that branch's own rule (its `docs/SPEC.md`,
-//!   "Epochen", and its notes; second review of 25 December 2026, VH2-M6):
-//!   - `crate::audit::chain::KEY_NAME` (`mimir-log-key`): **`Rotated`**,
-//!     `retired: crate::audit::chain::RETIRED_PREFIX`
-//!     (`mimir-log-key-retired/`). The heads in the vault hold the newest
-//!     keyed line of each log, not every line: whoever read the key under
-//!     an old way could append keyed lines that count until the next head.
-//!     A new key begins an epoch; the first line of the new epoch binds
-//!     the last of the old, so the chain does not break at the seam. The
-//!     chain makes its new key itself when it finds none under the name.
-//!     `when_gone`: `MarkedGone` if the chain reads a value that is no
-//!     key as "there was one" and begins an epoch (the lines of before
-//!     then read as "written under a key that is no more"); `LeftOut`
-//!     only if finding none can never pass for a first start.
-//!   - `crate::audit::chain::HEADS_NAME` (`mimir-log-heads`): `Carried`,
-//!     no key. `when_gone`: that branch has to say (a head that is gone
-//!     must not read as "no line was ever written": `Strictest`, or
-//!     `LeftOut` only if the chain tells a missing head by a witness).
-//!   - a line in [`OWN_FAMILIES`] for the retired keys of the chain
-//!     (`retired_number(RETIRED_PREFIX, ..)`, as a fn item): `Carried`,
-//!     kept for checking the lines written under them. `when_gone`:
-//!     `LeftOut`; their lines read as of a key that is no more.
-//!
-//!   (An earlier form of this comment said `Carried` for the key, and
-//!   named a secret `mimir-log-keys-retired`: neither is that branch's.)
+//! - `w-audit-chain`: parked. Nothing of the chain of the logs is in this
+//!   table, and nothing is to be added for it (third review of 25 December
+//!   2026): [`OWN`] has six lines and [`OWN_FAMILIES`] one.
 //! - `w-watch-touch`, `crate::key_yes::SECRET` (`mimir/yes-by-key`):
 //!   `Carried`. The setting and the public key of the touch credential; no
 //!   key material, and the credential stays the same key on the same
@@ -84,7 +62,7 @@
 //! Every entry needs its `when_gone` ([`WhenGone`]): the table does not
 //! build without it.
 
-use super::{Carried, SecretError, SecretId};
+use super::{Carried, SecretError, SecretId, Vault};
 
 /// What a new key of the vault does with a secret that an old way could
 /// read.
@@ -342,6 +320,93 @@ pub(super) fn carried_under_a_new_key(
     Ok((carried, next))
 }
 
+/// What a new key of the vault makes final when a secret of Mimir's own is
+/// missing or does not open: said in the forms that make a new key before
+/// they are sent, and written into the log for each such secret before the
+/// vault is rewritten (third review of 25 December 2026, VH3-M4; before,
+/// it went without a word).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GivenUp {
+    /// The key or the index of the seals over rights entries (or what is
+    /// kept beside them): the seals have to be made anew, and every entry
+    /// confirmed again.
+    Seals,
+    /// The key of the record: it has to be made anew, and what was
+    /// recorded sealed before does not open any more.
+    RecordKey,
+    /// A key the record had before: what was sealed to it does not open
+    /// any more.
+    EarlierRecordKey,
+    /// The marks of isolation: the record of every pane up to now stays
+    /// closed to clients.
+    IsolationMarks,
+    /// The record of the ways: nothing is known of the PIN of any hardware
+    /// key until it is added again.
+    WayRecord,
+}
+
+impl GivenUp {
+    /// Every kind, for the lists that have to know them all.
+    pub const ALL: [Self; 5] = [
+        Self::Seals,
+        Self::RecordKey,
+        Self::EarlierRecordKey,
+        Self::IsolationMarks,
+        Self::WayRecord,
+    ];
+
+    /// The word of its entry in the log (`crate::audit::VAULT_ACTIONS`).
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Seals => "vault_given_up_seals",
+            Self::RecordKey => "vault_given_up_record_key",
+            Self::EarlierRecordKey => "vault_given_up_earlier_record_key",
+            Self::IsolationMarks => "vault_given_up_isolation_marks",
+            Self::WayRecord => "vault_given_up_way_record",
+        }
+    }
+}
+
+/// What is given up with this secret of Mimir's own; `None` for a secret
+/// of the user's.
+pub fn given_up(id: &SecretId) -> Option<GivenUp> {
+    let name = id.as_str();
+    let seals = [
+        crate::seal::KEY_NAME,
+        crate::seal::INDEX_NAME,
+        crate::seal::STRICT_NAME,
+    ];
+    if seals.contains(&name) {
+        Some(GivenUp::Seals)
+    } else if name == crate::record_seal::RECORD_KEY {
+        Some(GivenUp::RecordKey)
+    } else if name == crate::record::ISOLATION_MARKS {
+        Some(GivenUp::IsolationMarks)
+    } else if name == super::WAY_PINS {
+        Some(GivenUp::WayRecord)
+    } else if is_retired_record_key(name) {
+        Some(GivenUp::EarlierRecordKey)
+    } else {
+        None
+    }
+}
+
+impl Vault {
+    /// The secrets of Mimir's own in the open vault that are missing or do
+    /// not open, one entry for each: what a new key of the vault would make
+    /// final now ([`GivenUp`]). Empty for a vault without an index.
+    pub fn own_given_up(&self) -> Result<Vec<GivenUp>, SecretError> {
+        let found = self.findings()?;
+        Ok(found
+            .missing
+            .iter()
+            .chain(&found.rolled_back)
+            .chain(&found.foreign)
+            .filter_map(given_up)
+            .collect())
+    }
+}
+
 /// What stands in the place of a secret that is [`WhenGone::MarkedGone`]:
 /// no key (not 32 bytes), no index and no list (no JSON).
 pub const GONE: &[u8] = b"mimir: gone";
@@ -445,6 +510,22 @@ mod tests {
             .is_none());
     }
 
+    // Third review, VH3-M4. Fails if a secret of Mimir's own has no word
+    // for what is given up with it (a line added to `OWN` without one), or
+    // if a secret of the user's has one.
+    #[test]
+    fn every_own_secret_says_what_is_given_up_with_it() {
+        for own in &OWN {
+            assert!(given_up(&id(own.name)).is_some(), "{}", own.name);
+        }
+        let retired = id(&format!("{RECORD_KEY_RETIRED}3"));
+        assert_eq!(given_up(&retired), Some(GivenUp::EarlierRecordKey));
+        assert_eq!(given_up(&id("ssh/0123456789abcdef0123456789abcdef/login")), None);
+        for kind in GivenUp::ALL {
+            assert!(crate::audit::VAULT_ACTIONS.contains(&kind.word()), "{kind:?}");
+        }
+    }
+
     // Fails if `carried_under_a_new_key` retires the mark of a key that is
     // gone: its name would be empty, and its keeper would make a new key
     // without a word.
@@ -521,9 +602,6 @@ mod tests {
         }
         // Names other branches use, and the user's: no family's.
         for theirs in [
-            "mimir-log-key",
-            "mimir-log-heads",
-            "mimir-log-key-retired/3",
             "mimir/yes-by-key",
             "sessions/isolated-key",
             "sessions/isolated-marks",

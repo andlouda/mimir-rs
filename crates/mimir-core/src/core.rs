@@ -2977,7 +2977,7 @@ impl State {
                     // the head: made while they read "changed" or "lost",
                     // that is logged (`vault_ways_log`).
                     let act = crate::vault_ways_log::Act::KeyAdded;
-                    let before = crate::vault_ways_log::before(vault);
+                    let before = crate::vault_ways_log::before(vault, log.as_deref(), act);
                     let answer = either(add_key(vault, key, &proof, &name, &pin, confirmed));
                     crate::vault_ways_log::after(&before, act, &answer, log.as_deref());
                     answer
@@ -2989,7 +2989,8 @@ impl State {
                 let (record, log) = (self.record_store.clone(), self.hook_log.clone());
                 answer_later(reply, move || {
                     let act = crate::vault_ways_log::Act::NewKey;
-                    let before = crate::vault_ways_log::before(vault.as_deref());
+                    let before =
+                        crate::vault_ways_log::before(vault.as_deref(), log.as_deref(), act);
                     let answer = either(remove_way(vault.as_deref(), key.as_deref(), &proof, &way));
                     crate::vault_ways_log::after(&before, act, &answer, log.as_deref());
                     // A new key of the vault retired the key of the record:
@@ -3010,7 +3011,8 @@ impl State {
                         return refused;
                     }
                     let act = crate::vault_ways_log::Act::NewKey;
-                    let before = crate::vault_ways_log::before(vault.as_deref());
+                    let before =
+                        crate::vault_ways_log::before(vault.as_deref(), log.as_deref(), act);
                     // The old master password is the proof here, and the
                     // vault checks it before it looks at the new one.
                     let answer = with_vault(vault.as_deref(), |vault| {
@@ -3069,7 +3071,8 @@ impl State {
                 let (record, log) = (self.record_store.clone(), self.hook_log.clone());
                 answer_later(reply, move || {
                     let act = crate::vault_ways_log::Act::NewKey;
-                    let before = crate::vault_ways_log::before(vault.as_deref());
+                    let before =
+                        crate::vault_ways_log::before(vault.as_deref(), log.as_deref(), act);
                     let answer = either(take_over_vault(vault.as_deref(), key.as_deref(), &proof));
                     crate::vault_ways_log::after(&before, act, &answer, log.as_deref());
                     // A new key of the vault retired the key of the record:
@@ -6760,6 +6763,7 @@ fn vault_health(vault: Option<&Vault>) -> Response {
         ways_unvouched: false,
         ways_differing: Vec::new(),
         record_set_aside: 0,
+        new_key_gives_up: Vec::new(),
     };
     let Some(vault) = vault else {
         return Response::VaultHealth {
@@ -6778,6 +6782,21 @@ fn vault_health(vault: Option<&Vault>) -> Response {
             health.rolled_back = names(found.rolled_back);
             health.foreign = names(found.foreign);
             health.deleted_while_locked = names(found.deleted_while_locked);
+        }
+        // What a new key of the vault would make final now: said in the
+        // forms before they are sent (third review, VH3-M4).
+        for kind in vault.own_given_up().unwrap_or_default() {
+            use crate::secrets::GivenUp;
+            use mimir_proto::VaultGivenUp as Told;
+            let told = match kind {
+                GivenUp::Seals => Told::Seals,
+                GivenUp::RecordKey | GivenUp::EarlierRecordKey => Told::EarlierRecord,
+                GivenUp::IsolationMarks => Told::IsolationMarks,
+                GivenUp::WayRecord => Told::WayRecord,
+            };
+            if !health.new_key_gives_up.contains(&told) {
+                health.new_key_gives_up.push(told);
+            }
         }
     }
     let answered = vault.answered();

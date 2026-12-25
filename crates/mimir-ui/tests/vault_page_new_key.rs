@@ -96,6 +96,7 @@ fn health(layout: VaultLayout, to_ask: Vec<VaultWay>, answered: &[&str]) -> Vaul
         ways_unvouched: false,
         ways_differing: Vec::new(),
         record_set_aside: 0,
+        new_key_gives_up: Vec::new(),
     }
 }
 
@@ -562,6 +563,35 @@ fn an_orphaned_record_offers_to_make_its_key_anew_and_says_what_is_lost(cx: &mut
     assert!(shown(cx, "vault-record-anew-does"));
     assert_eq!(events.borrow().len(), sent_before, "nothing is sent by the action");
     assert!(page.read_with(cx, |page, _| page.record_orphaned()));
+    // Third review, VH3-M4 and VH3-M3: what a new key of the vault would
+    // make final is said before a form is sent, and marks of isolation
+    // that do not read have their way out named. Fails if
+    // `VaultPage::gives_up_says` or `marks_unreadable_says` says nothing
+    // for `new_key_gives_up`, or something while it is empty.
+    assert_eq!(page.read_with(cx, |page, _| page.gives_up_says()), None);
+    assert_eq!(page.read_with(cx, |page, _| page.marks_unreadable_says()), None);
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            new_key_gives_up: vec![
+                mimir_proto::VaultGivenUp::Seals,
+                mimir_proto::VaultGivenUp::IsolationMarks,
+            ],
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    let given_up = page
+        .read_with(cx, |page, _| page.gives_up_says())
+        .expect("said");
+    assert!(given_up.contains(&mimir_ui::text("vault.gives_up_seals", "en")));
+    assert!(given_up.contains(&mimir_ui::text("vault.gives_up_marks", "en")));
+    assert!(!given_up.contains(&mimir_ui::text("vault.gives_up_record", "en")));
+    assert_eq!(
+        page.read_with(cx, |page, _| page.marks_unreadable_says()),
+        Some(mimir_ui::text("vault.marks_unreadable", "en"))
+    );
+    assert!(shown(cx, "vault-marks-unreadable"));
     // What was set aside by the act is said afterwards (VH2-M3). Fails if
     // `VaultPage::set_aside_says` says nothing for `record_set_aside`.
     assert_eq!(page.read_with(cx, |page, _| page.set_aside_says()), None);
