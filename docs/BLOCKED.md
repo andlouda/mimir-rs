@@ -3299,3 +3299,36 @@ Quelle `target/m2/patch-review-hooks-truth.md`. Weiter kein `cargo`. Jedes geän
 - **Kein Test durch `carry_out`:** Einrichten und Entfernen auf einem leeren Host ist als Lauf der Skripte gezeigt und für den Plan getestet, nicht als ein Test durch den Kern.
 - **Fingerabdruck über einen Neustart:** die Entscheidung (`Seen`) ist getestet, das Lesen und Schreiben des Eintrags im Speicher nicht.
 - **`PREPARE_HOOK_SOCKET` unter bash und busybox:** nicht gelaufen (siehe oben).
+
+## Kennungen in der Zeile des Hosts (Zweig `w-agent-ids`, 25. Dezember 2026; Rust ungebaut und ungetestet geschrieben, die Skripte gelaufen)
+
+Befund A1 (`target/m2/audit/agents-data.md`), Befunde AS-2 und AS-6 (`target/m2/patch-review-agent-state.md`). Entscheidung der Hauptsitzung: Die Kennungen gehen in die Zeile, die der meldende Befehl auf dem Host schickt. Basis: `w-hooks-truth` beim Stand `c251f730` (mit HT-H1 bis HT-M2; der Zweig wuchs während des Schreibens zweimal, dieser hier ist jedes Mal nachgezogen). SPEC: "Hooks über SSH", "Was den Host verlässt".
+
+**Gehört zusammen mit `w-agent-state`, der Kern zuerst.** Dieser Zweig ändert nur, was der Host schickt. `hooks::is_remote_event` verwirft auf diesem Zweig weiter jede Zeile mit `session_id`, `tool_use_id`, `agent_id` oder `source`, und `session_id` steht in jeder Eingabe von Claude Code: Ein Host, der mit diesem Zweig allein eingerichtet wird, meldet nichts mehr. Die Tests über SSH (`tests/hooks_ssh.rs`) merken das nicht, weil sie den Befehl ohne Eingabe starten.
+
+### Entscheidungen
+
+- **Wer liest die Eingabe?** Der Interpreter, der schon sendet, mit seinem eigenen JSON-Leser; die Shell liest nichts und setzt keine Zeile mehr zusammen. Die Shell prüft wie bisher Kennung, Socket, Besitzer und Instanz und reicht dem Sender Socket, Kennung, Ereignis und Art als Wörter und die Eingabe als Eingabe. Der Sender prüft die vier Wörter noch einmal, bevor er sie schreibt.
+- **Der JSON-Leser ist keine Voraussetzung.** `JSON::PP` und `json` werden erst geladen, wenn die Eingabe zerlegt wird (`require` in einem `eval`, `from json import loads` in einem `try`). **Frage:** Soll die Probe nach einem Sender (`ssh.rs`, `HOOK_SENDER`) sie verlangen? **Entscheidung:** nein. Ein Host mit perl ohne `JSON::PP` (oder einem python3 ohne `json`) hätte sonst gar keine Hooks mehr; so meldet er ohne Kennungen wie bisher. Der Test `ssh_probe_tests` liest nur, was ein Skript oben lädt, und bleibt deshalb unverändert; `report_tests` hält fest, dass die beiden Leser nicht oben geladen werden. **Offen:** Die Seite Hooks sagt nicht, dass ein Host ohne Kennungen meldet.
+- **Grenze 1 MiB, und eine Sekunde für die Kennungen.** Über der Grenze, bei allem, was kein JSON-Objekt ist, und wenn Lesen und Zerlegen länger als eine Sekunde dauern, geht die Zeile ohne Kennungen; danach eine Sekunde für den Socket. **Frage:** Eine Frist für alles oder zwei? **Entscheidung:** zwei. Mit einer Frist für alles kostete eine große Eingabe auf einem langsamen Host das ganze Ereignis (gemessen auf dem Pi: `JSON::PP` braucht für 1 MiB 0,7 bis 1,1 Sekunden, `json` in Python 0,1), und ein verlorenes `PermissionRequest` ist der teure Fehler. Folge: Mit perl kommen Ereignisse mit Eingaben ab etwa einem halben MiB auf langsamen Hosts ohne Kennungen an.
+- **Die Frist endet den Sender nicht mehr durch das Signal.** Der Sender fängt das Signal und endet selbst mit 0. Vorher endete er durch `SIGALRM`, und bash schreibt dann "Alarm clock" auf die Fehlerausgabe des Hooks.
+- **Eine Zahl ist keine Kennung.** `"tool_use_id": 123` fehlt in der Zeile, in beiden Interpretern (in perl eigens geprüft, weil dort eine Zahl wie ein Text aussieht).
+- **`source` nur bei `SessionStart`**, entschieden am Wort des Eintrags, nicht an `hook_event_name` der Eingabe.
+- **Die Eingabe wird weiter weggelesen**, wo der Befehl nichts schickt (kein Pane von Mimir, andere Instanz) und nach dem Senden der Rest einer zu langen Eingabe: Claude Code schreibt sie in eine Pipe, wie vorher `cat >/dev/null`.
+- **Ein Eintrag ohne seine Wörter** (von Hand gekürzt) endete in dash mit dem Fehler von `shift` (2, für Claude Code "blockieren"). Jetzt prüft die Shell die Zahl der Wörter vorher und endet mit 0.
+- **bash als `/bin/sh` (HT-H1).** Der neue Text der Shell behält die Form aus HT-H1 (`i=${0#mimir-hook}`, im Muster `"$i"`); der Test `no_script_of_today_cuts_a_word_inside_a_case_pattern` und `tests/host_commands_arrive.rs` gelten für ihn unverändert. Beim Schreiben unabhängig nachgestellt (bash 5.2.15: das alte Muster trifft nicht, auch als `sh` und mit `--posix`), der neue Text ist im Scratch-Verzeichnis unter dash, bash und busybox gelaufen.
+- **Neue Form des Skripts:** `HOOK_SCRIPT` hat einen neuen Eintrag in `tests/data/host_entry_forms.json`; die Form von `w-hooks-truth HT-H1` steht dort jetzt mit `"today": false`. `RECORD_SHELL` ist unverändert. Jeder eingerichtete Host zeigt beim Melden "von einer anderen Version" und wird einmal neu eingerichtet.
+
+### Geänderte Tests (25. Dezember 2026)
+
+- `crates/mimir-core/src/remote_hooks.rs`, `the_command_is_fixed_words_in_quotes_that_always_ends_with_0`: Vier Erwartungen nannten den alten Text der Shell (`cat >/dev/null 2>&1; ` am Anfang, `|| exit 0` hinter den Prüfungen, die Zeile als Text der Shell, das Ende). Die Shell setzt keine Zeile mehr zusammen und liest die Eingabe nur noch weg, wo sie nichts schickt; die Erwartungen nennen jetzt den neuen Text, und die Zeile hält `remote_hooks/report_tests.rs` an den Sendern fest. Keine Erwartung gestrichen: Kennung, Socket, kein einfaches Anführungszeichen, kein Ausrufezeichen, Ende mit 0, zwei Sekunden stehen weiter da.
+- `crates/mimir-core/tests/data/host_entry_forms.json`: der meldende Eintrag von HT-H1 von `"today": true` auf `false`, ein neuer. Kein Eintrag entfernt.
+
+### Offen, je eine Zeile
+
+- **Kern:** `is_remote_event` und `apply_remote` nehmen die Felder erst mit `w-agent-state` an; dort auch der Satz der SPEC in "Hooks über SSH" ("eine Zeile vom Host mit einem anderen Feld … wird ganz verworfen").
+- **Mit Kennung begonnen, ohne beendet:** Ein `PreToolUse` kann seine Kennung tragen und das `PostToolUse` desselben Aufrufs nicht (Ausgabe über 1 MiB, oder perl zu langsam). Der Kern muss ein Ende ohne Kennung zählen, ohne eine offene Frage zu schließen.
+- **Welcher Interpreter:** Die Probe nimmt perl vor python3. Für die Kennungen wäre python3 der bessere erste (zehnmal schneller beim Zerlegen); nicht geändert, weil das den Sender jedes Hosts wechselt.
+- **Umgebung von perl:** `PERL5LIB` und `PERL5OPT` gelten für den Sender wie bisher (perl kennt kein `-I` wie python); wer die Umgebung eines Panes setzt, kann ihm ein anderes `JSON::PP` unterschieben. Das kann, wer das kann, auch ohne Mimir; die Zeile prüft der Kern.
+- **Seite Hooks:** kein eigener Satz dazu, was der meldende Hook eines Hosts schickt; der Plan zeigt den ganzen Befehl.
+- **Nicht gelaufen:** kein `cargo`. Die beiden Sender und die Shell sind im Scratch-Verzeichnis mit dash und bash, perl 5.36 und python 3.11 gegen einen eigenen Socket gelaufen (jede Eingabe aus `tests/hooks_host_ids.rs`, dazu eine Eingabe, die nie endet, und eine von 30 MiB; ein Durchlauf auch unter busybox): jedes Mal Ende mit 0, keine Ausgabe, die erwartete Zeile, in beiden Interpretern dieselbe.
