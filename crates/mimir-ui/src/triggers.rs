@@ -557,6 +557,7 @@ const ALL: &[Trigger] = &[
     entry("menu:terminal.copy-address", CLIPBOARD),
     entry("menu:terminal.copy", CLIPBOARD),
     entry("menu:terminal.copy-one-line", CLIPBOARD),
+    entry("menu:terminal.copy-raw", CLIPBOARD),
     entry("menu:terminal.paste", tools(&["write_text"])),
     entry("menu:terminal.copy-output", CLIPBOARD),
     entry("menu:terminal.rename-pane", tools(&["name_pane"])),
@@ -620,6 +621,7 @@ const ALL: &[Trigger] = &[
     entry("event:TerminalViewEvent.RecordRequested", READ_RECORD),
     entry("event:TerminalViewEvent.Resize", NOT_USER),
     entry("event:TerminalViewEvent.OutputWaits", NOT_USER),
+    entry("event:TerminalViewEvent.CopyBlanked", NOT_USER),
     entry("event:TerminalViewEvent.HoldOutput", NOT_USER),
     entry("click:close-question.close", tools(&["close_pane"])),
     entry("click:close-question.detach", tools(&["detach_pane"])),
@@ -1234,6 +1236,7 @@ pub fn terminal_event(event: &TerminalViewEvent) -> &'static str {
         }
         TerminalViewEvent::Resize { .. } => on_list!("event:TerminalViewEvent.Resize"),
         TerminalViewEvent::OutputWaits(_) => on_list!("event:TerminalViewEvent.OutputWaits"),
+        TerminalViewEvent::CopyBlanked(_) => on_list!("event:TerminalViewEvent.CopyBlanked"),
         TerminalViewEvent::HoldOutput(_) => on_list!("event:TerminalViewEvent.HoldOutput"),
     }
 }

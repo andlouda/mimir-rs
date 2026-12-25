@@ -156,19 +156,101 @@ fn a_link_is_made_of_what_is_seen() {
 }
 
 /// Characters that take no room stay on the cell of the letter before
-/// them, and the pane paints them with it (a selector chooses the form of
-/// an emoji, a joiner joins two). Handed out they are not: `rm\u{200b} -rf`
-/// reads as one command and is another, and a mark of direction lays text
-/// out in another order than it is run.
+/// them, and the pane paints them with it. Those that belong to the text
+/// are copied with it: a joiner makes one emoji of several and one
+/// conjunct of two letters, a selector chooses the form (`❤️` is a heart
+/// and U+FE0F). The others are not handed out: `rm\u{200b} -rf` reads as
+/// one command and is another, and a mark of direction lays text out in
+/// another order than it is run.
+///
+/// Fails if a copy takes every mark, or none of those that do not show.
 #[test]
-fn characters_that_do_not_show_are_not_copied() {
-    let term = terminal("ab\u{200b}c\u{202e}d\u{301}e\u{2066}\u{feff}\u{fe0f}f");
+fn of_characters_that_do_not_show_only_those_that_belong_to_the_text_are_copied() {
+    let written = "ab\u{200b}c\u{202e}d\u{301}e\u{2066}\u{feff}\u{fe0f}f\u{200d}g\u{200c}h";
+    let term = terminal(written);
 
-    assert_eq!(term.row_text(0), "abcd\u{301}ef");
-    assert_eq!(term.numbered_lines(0)[0].text, "abcd\u{301}ef");
-    // The picture is as the program wrote it.
+    let copied = "abcd\u{301}e\u{fe0f}f\u{200d}g\u{200c}h";
+    assert_eq!(term.row_text(0), copied);
+    assert_eq!(term.numbered_lines(0)[0].text, copied);
+    // Three cells hold a character that was left out: b, c and e.
+    let whole = term.copy_between(GridPoint::new(0, 0), GridPoint::new(0, 99));
+    assert_eq!((whole.text.as_str(), whole.blanked), (copied, 3));
+    assert_eq!(term.numbered_lines(0)[0].blanked, 3);
+    // The picture is as the program wrote it, and so is the raw text.
     let painted: String = term.row_runs(0).into_iter().map(|run| run.text).collect();
-    assert_eq!(painted, "ab\u{200b}c\u{202e}d\u{301}e\u{2066}\u{feff}\u{fe0f}f");
+    assert_eq!(painted, written);
+    assert_eq!(
+        term.raw_text_between(GridPoint::new(0, 0), GridPoint::new(0, 99)),
+        written
+    );
+}
+
+/// What is seen goes by how bright text and what is behind it are (the
+/// contrast of the WCAG, at least 1.3), in both directions: the examples
+/// of the review of 25 December 2026 (finding TB-6). By the measure of
+/// before (48 steps in one colour) the first group was not copied although
+/// anybody reads it, and the second was copied although nobody can.
+///
+/// Fails with any measure that goes by the distance of the numbers.
+#[test]
+fn what_is_seen_goes_by_brightness() {
+    let seen = [
+        // Comments and line numbers of the Nord theme in an editor: 1.7.
+        ("Nord comments", "\x1b[38;2;76;86;106;48;2;46;52;64m"),
+        // Colour 240 on 236: 1.85.
+        ("240 on 236", "\x1b[38;5;240;48;5;236m"),
+        // The dimmed colour of ordinary text on the black of the pane.
+        ("dimmed text", "\x1b[2m"),
+        // The lightest of the four darkest greys on black: 1.39.
+        ("grey 235", "\x1b[38;5;235m"),
+        // Two dark colours that are not equally bright: 1.7.
+        ("dark red on dark blue", "\x1b[38;2;120;0;0;48;2;0;0;40m"),
+    ];
+    for (what, sequence) in seen {
+        let term = terminal(&format!("a {sequence}read by anybody\x1b[0m b"));
+        let copied = term.copy_between(GridPoint::new(0, 0), GridPoint::new(0, 99));
+        assert_eq!(copied.text, "a read by anybody b", "{what}");
+        assert_eq!(copied.blanked, 0, "{what}");
+    }
+
+    let unseen = [
+        // 48 steps of blue or of red on black: 1.04 and 1.13.
+        ("blue 48 on black", "\x1b[38;2;0;0;48m"),
+        ("red 48 on black", "\x1b[38;2;48;0;0m"),
+        // The three darkest greys on black: 1.05 to 1.23.
+        ("grey 232", "\x1b[38;5;232m"),
+        ("grey 234", "\x1b[38;5;234m"),
+        // White on nearly white: 1.14.
+        ("white on nearly white", "\x1b[38;2;255;255;255;48;2;240;240;240m"),
+    ];
+    for (what, sequence) in unseen {
+        let term = terminal(&format!("a {sequence}seen by nobody\x1b[0m b"));
+        let copied = term.copy_between(GridPoint::new(0, 0), GridPoint::new(0, 99));
+        assert_eq!(copied.text, format!("a {} b", blanks("seen by nobody")), "{what}");
+        assert_eq!(copied.blanked, 12, "{what}");
+        assert_eq!(search(&term, "nobody", true), [], "{what}");
+    }
+}
+
+/// Nothing is left out silently: whoever takes text is told how many cells
+/// hold something that is not in it. The number, never what it is.
+#[test]
+fn what_is_left_out_is_counted() {
+    for (way, sequence) in ways_not_to_show() {
+        let mut term = terminal("$ cat README");
+        term.mark_command_submitted();
+        term.feed(format!("\r\n{SHOWN}{sequence}{HIDDEN}\x1b[0m end\r\n$ ").as_bytes());
+        let cells = HIDDEN.chars().filter(|character| *character != ' ').count();
+
+        let output = term.last_command_output().expect("the command wrote");
+        assert_eq!(output.blanked, cells, "{way}");
+        let lines = term.numbered_lines(0);
+        assert_eq!(
+            lines.iter().map(|line| line.blanked).collect::<Vec<_>>(),
+            [0, cells, 0],
+            "{way}"
+        );
+    }
 }
 
 #[test]

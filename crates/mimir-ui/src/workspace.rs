@@ -6699,6 +6699,10 @@ impl Workspace {
             }
             // The header says that output waits.
             TerminalViewEvent::OutputWaits(_) => cx.notify(),
+            TerminalViewEvent::CopyBlanked(count) => {
+                self.notice = Some(t!("notice.copy_blanked", count = count).into_owned());
+                cx.notify();
+            }
             TerminalViewEvent::HoldOutput(held) => {
                 drop(self.client.send(Request::HoldOutput { pane, held: *held }));
             }

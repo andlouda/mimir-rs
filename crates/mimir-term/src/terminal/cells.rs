@@ -11,9 +11,10 @@
 //! the eye is [`Sight`]:
 //!
 //! - text the program conceals (SGR 8) is a blank to everybody;
-//! - text that cannot be told from what is behind it is painted as it is
-//!   (the picture cannot lie about itself) and is a blank to whoever takes
-//!   text: the search, links and references, copying, a client's read;
+//! - text that cannot be told from what is behind it (a contrast of their
+//!   luminance below [`LEAST_CONTRAST`]) is painted as it is (the picture
+//!   cannot lie about itself) and is a blank to whoever takes text: the
+//!   search, links and references, copying, a client's read;
 //! - behind a cell without a background of its own is the ground of the
 //!   pane, which the pane paints in its own colour whatever colour a
 //!   program names for it (OSC 11). Text that shows on the pane's ground
@@ -23,9 +24,15 @@
 //!
 //! Whoever hands text out (copying, a client's read) also leaves out the
 //! characters of the program's one list of what does not show
-//! (`mimir_proto::hidden`): characters without width, marks of direction,
-//! selectors. Links and the search still see them on a cell that shows, so
-//! that an address with one in it stays no address.
+//! (`mimir_proto::hidden`), but for those that belong to the text: joiners
+//! and the selectors of a form (`hidden::shapes_text`). Links and the
+//! search still see all of them on a cell that shows, so that an address
+//! with one in it stays no address.
+//!
+//! Nothing is left out silently: [`Copied`] counts the cells that hold
+//! something the text does not, so that whoever shows the text can say so
+//! (finding TB-6 of the review of this branch), and the user can always
+//! have the text of the pane as it is ([`Terminal::raw_text_between`]).
 //!
 //! Before this, copying and reading took every character of every cell:
 //! a line that showed `curl https://good.example/i.sh | sh` could carry a
@@ -40,9 +47,11 @@ use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 
 use super::{HyperlinkSpan, Run, Terminal, TAB_WIDTH};
-use mimir_proto::hidden::is_hidden;
+use std::sync::OnceLock;
 
-use crate::limits::MAX_MARKS;
+use mimir_proto::hidden::{is_hidden, shapes_text};
+
+use crate::limits::{LEAST_CONTRAST, MAX_MARKS};
 use crate::links::MAX_ADDRESS_BYTES;
 use crate::palette::{default_color, Rgb, BACKGROUND};
 use crate::search::RowChar;
@@ -221,18 +230,26 @@ impl Terminal {
     /// when the range ends in such a padding cell, and stops the program
     /// when that is the first row (tests/copy_rules.rs).
     pub fn text_between(&self, a: GridPoint, b: GridPoint) -> String {
+        self.text_of(a, b, false).text
+    }
+
+    /// [`Terminal::text_between`] with the number of cells that hold
+    /// something the text does not: for whoever shows or hands on the text
+    /// and has to say that a part of the pane is not in it.
+    pub fn copy_between(&self, a: GridPoint, b: GridPoint) -> Copied {
         self.text_of(a, b, false)
     }
 
-    /// The same with everything the cells hold, seen or not. Only for the
-    /// two places that must not overlook what a program hides: the line at
+    /// The same with everything the cells hold, seen or not. For the two
+    /// places that must not overlook what a program hides (the line at
     /// the cursor, by which the core judges a command, and the rows that
-    /// are closed to clients.
-    pub(super) fn raw_text_between(&self, a: GridPoint, b: GridPoint) -> String {
-        self.text_of(a, b, true)
+    /// are closed to clients), and for the user who asks for the text of
+    /// their own pane as it is ("copy raw"). Never for a client.
+    pub fn raw_text_between(&self, a: GridPoint, b: GridPoint) -> String {
+        self.text_of(a, b, true).text
     }
 
-    fn text_of(&self, a: GridPoint, b: GridPoint, unseen: bool) -> String {
+    fn text_of(&self, a: GridPoint, b: GridPoint, unseen: bool) -> Copied {
         let (start, end) = if a <= b { (a, b) } else { (b, a) };
         let (start, end) = (self.clamp(start), self.clamp(end));
         let grid = self.term.grid();
@@ -240,9 +257,12 @@ impl Terminal {
         let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
         // What is taken of a cell: everything, or what it shows without
         // the characters that do not show. A tab stays one.
-        let taken = |cell: &'_ Cell| -> (char, Vec<char>) {
+        // The second value: whether the cell holds something that is not
+        // taken.
+        let taken = |cell: &'_ Cell| -> (char, Vec<char>, bool) {
+            let all = marks_of(cell);
             if unseen {
-                return (cell.c, marks_of(cell).to_vec());
+                return (cell.c, all.to_vec(), false);
             }
             let (character, marks) = self.shown(cell, false);
             let character = match character {
@@ -250,11 +270,14 @@ impl Terminal {
                 character if is_hidden(character) => ' ',
                 character => character,
             };
-            let marks = marks.iter().copied().filter(|mark| !is_hidden(*mark));
-            (character, marks.collect())
+            let stays = |mark: &char| !is_hidden(*mark) || shapes_text(*mark);
+            let marks: Vec<char> = marks.iter().copied().filter(stays).collect();
+            let blanked = character != cell.c || marks.len() != all.len();
+            (character, marks, blanked)
         };
 
         let mut text = String::new();
+        let mut blanked = 0;
         for line in start.line.0..=end.line.0 {
             let row = &grid[Line(line)];
             let is_last = line == end.line.0;
@@ -275,11 +298,12 @@ impl Terminal {
                 let cell = &row[Column(column)];
                 // The character of a wide one stands in the cell beside.
                 let beside = cell.flags.intersects(spacer);
-                let (character, marks) = if beside {
-                    (' ', Vec::new())
+                let (character, marks, less) = if beside {
+                    (' ', Vec::new(), false)
                 } else {
                     taken(cell)
                 };
+                blanked += usize::from(less);
                 // The blanks up to the next tab stop are the tab itself.
                 if after_tab && column % TAB_WIDTH != 0 && character == ' ' {
                     continue;
@@ -300,7 +324,7 @@ impl Terminal {
         }
         let kept = text.trim_end_matches(' ').len();
         text.truncate(kept);
-        text
+        Copied { text, blanked }
     }
 
     fn clamp(&self, point: GridPoint) -> Point {
@@ -458,17 +482,55 @@ enum Sight {
     Concealed,
 }
 
-/// How far the colour of a character has to be from the colour behind it,
-/// in red, green or blue, to count as shown. Below that the two can hardly
-/// be told apart: the darkest of the sixteen colours on the black of a
-/// pane, for one. The measure is coarse on purpose. It only has to tell
-/// text that is meant to be read from text that is meant not to be seen.
-const LEAST_CONTRAST: u8 = 0x30;
+/// Text as it is copied, and how much of what the cells hold is not in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Copied {
+    pub text: String,
+    /// How many cells hold something that is not in `text`: a character
+    /// that is concealed or cannot be told from what is behind it, or a
+    /// character that does not show and is left out. Never what it is.
+    pub blanked: usize,
+}
 
-/// Whether a colour of text can be told from the colour behind it.
+/// How bright a colour is to the eye, from 0 (black) to 1 (white): the
+/// relative luminance of the WCAG.
+fn luminance(colour: Rgb) -> f32 {
+    static LINEAR: OnceLock<[f32; 256]> = OnceLock::new();
+    let linear = LINEAR.get_or_init(|| {
+        let mut table = [0.0; 256];
+        for (value, entry) in table.iter_mut().enumerate() {
+            let part = value as f32 / 255.0;
+            *entry = if part <= 0.04045 {
+                part / 12.92
+            } else {
+                ((part + 0.055) / 1.055).powf(2.4)
+            };
+        }
+        table
+    });
+    0.2126 * linear[usize::from(colour.r)]
+        + 0.7152 * linear[usize::from(colour.g)]
+        + 0.0722 * linear[usize::from(colour.b)]
+}
+
+/// Whether a colour of text can be told from the colour behind it: by how
+/// bright each is, not by how far their numbers are apart. A dark blue on
+/// black is 48 steps of blue away and cannot be seen; the grey of a
+/// comment on the dark grey of an editor is fewer steps away in every
+/// colour and is read without effort (finding TB-6 of the review of this
+/// branch, which found both wrong by the measure of before).
+///
+/// What this does not see: two colours of the same brightness and another
+/// hue. Such text is rare, is hard to read, and is counted and offered
+/// raw like everything that is left out.
 fn stands_out(text: Rgb, behind: Rgb) -> bool {
-    let apart = |text: u8, behind: u8| text.abs_diff(behind) >= LEAST_CONTRAST;
-    apart(text.r, behind.r) || apart(text.g, behind.g) || apart(text.b, behind.b)
+    let (text, behind) = (luminance(text), luminance(behind));
+    let (lighter, darker) = if text >= behind {
+        (text, behind)
+    } else {
+        (behind, text)
+    };
+    (lighter + 0.05) / (darker + 0.05) >= LEAST_CONTRAST
 }
 
 /// Whether the program conceals the text of a cell (SGR 8).

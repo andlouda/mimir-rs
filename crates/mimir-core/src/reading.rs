@@ -28,6 +28,11 @@ pub struct Piece {
     /// What to give as `since` to read what comes after this; `None` where
     /// rows have no lasting numbers.
     pub marker: Option<u64>,
+    /// How many cells of the lines of this piece hold something that is
+    /// not in `text` because the screen does not show it (docs/SPEC.md,
+    /// "Kopiert und gelesen wird, was zu sehen ist"). The number, never
+    /// what it is.
+    pub blanked: usize,
 }
 
 impl std::fmt::Debug for Piece {
@@ -38,6 +43,7 @@ impl std::fmt::Debug for Piece {
             .field("bytes", &self.text.len())
             .field("complete", &self.complete)
             .field("marker", &self.marker)
+            .field("blanked", &self.blanked)
             .finish()
     }
 }
@@ -87,6 +93,7 @@ pub fn read(
             text: String::new(),
             complete: false,
             marker: None,
+            blanked: 0,
         };
     };
     // Only lines that are open from their first row on.
@@ -140,6 +147,7 @@ pub fn cut(rows: &Rows, lines: Option<u32>, since: Option<u64>) -> Piece {
         text: shown(rows, first),
         complete,
         marker: rows.marker,
+        blanked: rows.part[first..].iter().map(|line| line.blanked).sum(),
     }
 }
 

@@ -325,6 +325,7 @@ impl Executor for Window {
                 text: SHOWN.to_owned(),
                 complete: true,
                 marker: None,
+                blanked: 0,
             },
             Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
                 Carried::Opened { pane: OPENED }
@@ -2210,6 +2211,7 @@ async fn what_the_window_gives_back_reaches_the_client_if_it_fits_the_call() {
         text: SHOWN.to_owned(),
         complete: false,
         marker: None,
+        blanked: 0,
     }));
     let cut = call(&setup, read(3)).await;
 
@@ -2221,6 +2223,7 @@ async fn what_the_window_gives_back_reaches_the_client_if_it_fits_the_call() {
             text: SHOWN.to_owned(),
             complete: true,
             marker: None,
+            blanked: 0,
         }
     );
     assert_eq!(
@@ -2238,6 +2241,7 @@ async fn what_the_window_gives_back_reaches_the_client_if_it_fits_the_call() {
             text: SHOWN.to_owned(),
             complete: false,
             marker: None,
+            blanked: 0,
         }
     );
 }
@@ -2249,6 +2253,7 @@ async fn an_answer_that_does_not_fit_the_call_is_not_passed_on() {
         text: SHOWN.to_owned(),
         complete: true,
         marker: None,
+        blanked: 0,
     };
     let open = Tool::OpenPane {
         beside: None,
@@ -2442,6 +2447,7 @@ async fn neither_the_log_nor_a_refusal_holds_the_text_of_a_call_or_of_a_pane() {
         text: SHOWN.to_owned(),
         complete: true,
         marker: None,
+        blanked: 0,
     }));
     answers.push(call(&setup, write(1, TYPED)).await);
     // With the level switched off, and with access switched off.
@@ -2519,6 +2525,7 @@ fn what_a_tool_gave_does_not_show_the_content_when_it_is_printed() {
         text: SHOWN.to_owned(),
         complete: true,
         marker: None,
+        blanked: 0,
     };
 
     let printed = format!("{carried:?}");
@@ -2648,6 +2655,7 @@ async fn a_read_in_pieces_reaches_the_window_with_its_bounds_and_brings_back_the
         text: SHOWN.to_owned(),
         complete: false,
         marker: Some(41),
+        blanked: 0,
     }));
 
     let answer = call(&setup, tool.clone()).await;
@@ -2660,6 +2668,7 @@ async fn a_read_in_pieces_reaches_the_window_with_its_bounds_and_brings_back_the
             text: SHOWN.to_owned(),
             complete: false,
             marker: Some(41),
+            blanked: 0,
         }
     );
     assert_eq!(setup.window.carried(), [tool]);
@@ -2760,6 +2769,7 @@ async fn a_piece_that_starts_or_ends_inside_a_private_key_reaches_no_client_with
                 text: text.clone(),
                 complete: false,
                 marker: None,
+                blanked: 0,
             }));
             let answer = call(&setup, read_piece(1, what, Some(3), None)).await;
             match answer {
@@ -2877,6 +2887,7 @@ async fn an_answer_that_is_no_list_of_profiles_is_not_passed_on_as_one() {
         text: SHOWN.to_owned(),
         complete: true,
         marker: None,
+        blanked: 0,
     }));
 
     let answer = call(&setup, Tool::ListProfiles {}).await;
@@ -3279,6 +3290,7 @@ async fn an_answer_about_an_agent_that_does_not_fit_the_call_is_not_passed_on() 
         text: SHOWN.to_owned(),
         complete: true,
         marker: None,
+        blanked: 0,
     };
     let cases = [
         // The agent of another pane than the one that was asked about.

@@ -176,6 +176,7 @@ fn responses() {
             rows: 24,
             complete: true,
             marker: None,
+            blanked: 0,
         }),
         json!({
             "type": "pane_content", "text": "a\nb", "columns": 80, "rows": 24, "complete": true
@@ -189,6 +190,7 @@ fn responses() {
             rows: 24,
             complete: false,
             marker: Some(17),
+            blanked: 0,
         }),
         json!({
             "type": "pane_content", "text": "b", "columns": 80, "rows": 24, "complete": false,
@@ -489,6 +491,7 @@ fn every_message_survives_a_round_trip() {
         rows: 2,
         complete: true,
         marker: None,
+        blanked: 0,
     };
     let text = serde_json::to_string(&response).unwrap();
     assert_eq!(serde_json::from_str::<Response>(&text).unwrap(), response);

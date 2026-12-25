@@ -38,6 +38,6 @@ pub use references::{reference_at, references, GridReference, Reference, Referen
 pub use search::{search, search_rows, RowChar, SearchMatch, MAX_SEARCH_MATCHES};
 pub use selection::{GridPoint, Selection};
 pub use terminal::{
-    CommandOutput, HyperlinkSpan, NumberedLine, Run, Terminal, TerminalEvent, TerminalOptions,
-    MAX_COLUMNS, MAX_SCREEN_LINES,
+    CommandOutput, Copied, HyperlinkSpan, NumberedLine, Run, Terminal, TerminalEvent,
+    TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES,
 };

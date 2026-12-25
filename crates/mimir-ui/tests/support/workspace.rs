@@ -669,6 +669,7 @@ impl CoreClient for FakeCore {
                 rows: 24,
                 complete: true,
                 marker: None,
+                blanked: 0,
             },
             Request::Agents {} => {
                 self.states_asked.set(self.states_asked.get() + 1);

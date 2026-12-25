@@ -69,6 +69,7 @@ use mimir_term::{
     Terminal, MAX_COLUMNS, MAX_SCREEN_LINES,
 };
 
+mod copying;
 mod slices;
 
 actions!(
@@ -105,6 +106,10 @@ pub enum TerminalViewEvent {
     /// the picture is behind what the program wrote. The owner says so
     /// where the user looks.
     OutputWaits(bool),
+    /// A copy left out what this many cells hold, because the screen does
+    /// not show it. The owner tells the user, who can have it all the same
+    /// ("Copy raw" in the menu of the pane).
+    CopyBlanked(usize),
     /// More output waits than the grid takes in time: the owner asks the
     /// core to hold the output of this pane back (`true`), or to let it
     /// flow again (`false`).
@@ -2183,7 +2188,7 @@ impl TerminalView {
             return;
         }
         self.autoscroll = None;
-        if let Some(text) = self.selected_text().filter(|text| !text.is_empty()) {
+        if let Some(text) = self.selected_text_told(cx).filter(|text| !text.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             cx.write_to_primary(ClipboardItem::new_string(text));
         }
@@ -2260,7 +2265,7 @@ impl TerminalView {
     }
 
     fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.selected_text().filter(|text| !text.is_empty()) {
+        if let Some(text) = self.selected_text_told(cx).filter(|text| !text.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
@@ -2277,7 +2282,7 @@ impl TerminalView {
     /// Copies the selection as one line: for an address or a command that
     /// the program itself broke into lines.
     fn copy_as_one_line(&mut self, cx: &mut Context<Self>) {
-        let line = self.selected_text().map(|text| as_one_line(&text));
+        let line = self.selected_text_told(cx).map(|text| as_one_line(&text));
         if let Some(line) = line.filter(|line| !line.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(line));
         }
@@ -2298,6 +2303,7 @@ impl TerminalView {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(output.text));
+        self.tell_blanked(output.blanked, cx);
         if !output.complete {
             cx.emit(TerminalViewEvent::OutputIncomplete);
         }
@@ -2594,6 +2600,16 @@ impl TerminalView {
                 keys: None,
                 enabled: true,
                 action: Self::copy_menu_address,
+            });
+        }
+        // Only where a copy of the selection would leave something out.
+        if self.selection_blanked() > 0 {
+            entries.push(MenuEntry {
+                selector: "menu-copy-raw",
+                label: t!("menu.copy_raw").into_owned(),
+                keys: None,
+                enabled: true,
+                action: Self::copy_raw,
             });
         }
         entries.extend([

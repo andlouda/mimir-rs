@@ -2459,6 +2459,12 @@ pub enum Response {
         complete: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         marker: Option<u64>,
+        /// How many cells of what was read hold something that is not in
+        /// `text`, because the screen does not show it: concealed text,
+        /// text in the colour of what is behind it, characters that do
+        /// not show. Only the number.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        blanked: u32,
     },
     /// The panes in the order they were opened.
     Panes {

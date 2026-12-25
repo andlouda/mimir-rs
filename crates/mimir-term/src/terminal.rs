@@ -21,6 +21,8 @@ use crate::Mark;
 
 mod cells;
 
+pub use cells::Copied;
+
 /// Rows the grid may hold beyond the scrollback the owner asked for, until
 /// the next look at it.
 const HISTORY_SLACK: usize = 4096;
@@ -156,6 +158,9 @@ pub struct CommandOutput {
     pub text: String,
     /// False if the first rows have left the scrollback already.
     pub complete: bool,
+    /// How many cells of it hold something that is not in `text`, because
+    /// it is not to be seen ([`Copied::blanked`]).
+    pub blanked: usize,
 }
 
 /// One line of text as it is copied (rows that wrap only because of the
@@ -167,6 +172,9 @@ pub struct NumberedLine {
     /// How many rows it takes.
     pub rows: u64,
     pub text: String,
+    /// How many of its cells hold something that is not in `text`,
+    /// because it is not to be seen ([`Copied::blanked`]).
+    pub blanked: usize,
 }
 
 /// Settings of a terminal.
@@ -714,12 +722,13 @@ impl Terminal {
             while end < bottom && self.row_wraps(end) {
                 end += 1;
             }
-            let text =
-                self.text_between(GridPoint::new(start, 0), GridPoint::new(end, last_column));
+            let copied =
+                self.copy_between(GridPoint::new(start, 0), GridPoint::new(end, last_column));
             lines.push(NumberedLine {
                 row: self.row_number(start),
                 rows: (end - start + 1) as u64,
-                text,
+                text: copied.text,
+                blanked: copied.blanked,
             });
             start = end + 1;
         }
@@ -809,15 +818,16 @@ impl Terminal {
                 start += 1;
             }
             if start < end {
-                let text = self.text_between(
+                let copied = self.copy_between(
                     GridPoint::new(self.line_of(start) as i32, 0),
                     GridPoint::new(self.line_of(end - 1) as i32, last_column),
                 );
-                let text = text.trim_end_matches('\n');
+                let text = copied.text.trim_end_matches('\n');
                 if !text.trim().is_empty() {
                     return Some(CommandOutput {
                         text: text.to_owned(),
                         complete,
+                        blanked: copied.blanked,
                     });
                 }
             }

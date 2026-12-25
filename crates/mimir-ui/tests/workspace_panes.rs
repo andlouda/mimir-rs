@@ -1637,6 +1637,7 @@ fn a_read_in_pieces_reaches_the_core_with_its_bounds(cx: &mut TestAppContext) {
             text: "Cargo.toml".to_owned(),
             complete: true,
             marker: None,
+            blanked: 0,
         })
     );
     assert_eq!(

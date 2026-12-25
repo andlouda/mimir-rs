@@ -841,6 +841,7 @@ impl Pane {
                     rows: self.terminal.screen_lines() as u16,
                     complete: piece.complete,
                     marker: piece.marker,
+                    blanked: u32::try_from(piece.blanked).unwrap_or(u32::MAX),
                 });
             }
         }
