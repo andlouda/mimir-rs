@@ -143,16 +143,17 @@ pub fn is_bar_words(words: &[String]) -> bool {
         && !words[0].starts_with('-')
 }
 
-/// The rules as one word of the hook entry: `bar=rm,git:push:-f`. Rules that
-/// can be none are left out; [`MAX_BARS`] at most.
-pub fn to_word(bar: &[Vec<String>]) -> String {
-    let rules: Vec<String> = bar
-        .iter()
-        .filter(|rule| is_bar_words(rule))
-        .take(MAX_BARS)
-        .map(|rule| rule.join(":"))
-        .collect();
-    format!("{WORD_START}{}", rules.join(","))
+/// The rules as one word of the hook entry: `bar=rm,git:push:-f`. `None`
+/// where the word could not say all of them: no rule, more than [`MAX_BARS`],
+/// or one that can be none. Never a shorter list than the one that was given:
+/// what an entry does not name is not barred while Mimir is away (finding H2
+/// of the review of 25 December 2026).
+pub fn to_word(bar: &[Vec<String>]) -> Option<String> {
+    let whole = (1..=MAX_BARS).contains(&bar.len()) && bar.iter().all(|rule| is_bar_words(rule));
+    whole.then(|| {
+        let rules: Vec<String> = bar.iter().map(|rule| rule.join(":")).collect();
+        format!("{WORD_START}{}", rules.join(","))
+    })
 }
 
 /// The rules of such a word; `None` for one that is not exactly as
@@ -163,7 +164,7 @@ pub fn from_word(word: &str) -> Option<Vec<Vec<String>>> {
         .split(',')
         .map(|rule| rule.split(':').map(str::to_owned).collect())
         .collect();
-    (rules.iter().all(|rule| is_bar_words(rule)) && to_word(&rules) == word).then_some(rules)
+    (to_word(&rules).as_deref() == Some(word)).then_some(rules)
 }
 
 /// Whether a rule names a command: its program and its arguments.

@@ -1317,11 +1317,14 @@ fn checking_is_not_written_into_a_link_a_changed_or_without_the_log() {
 fn a_checking_entry_with_a_bar_list_is_replaced_and_taken_out_like_any_other() {
     let program = Path::new(HOOK);
     let asks = claude_hooks::check_command(program);
-    assert_eq!(claude_hooks::check_command_with(program, None), asks);
+    assert_eq!(
+        claude_hooks::check_command_with(program, None).as_ref(),
+        Some(&asks)
+    );
     let shipped = mimir_core::bar_sets::destructive();
-    let bars = claude_hooks::check_command_with(program, Some(&shipped));
+    let bars = claude_hooks::check_command_with(program, Some(&shipped)).unwrap();
     let own = vec![vec!["rm".to_owned()], vec!["mkfs*".to_owned()]];
-    let bars_own = claude_hooks::check_command_with(program, Some(&own));
+    let bars_own = claude_hooks::check_command_with(program, Some(&own)).unwrap();
     let word = bars_own.strip_prefix(&asks).expect("the same command");
     assert_eq!(word, " 'bar=rm,mkfs*'");
     let mut hooks = Value::Null;

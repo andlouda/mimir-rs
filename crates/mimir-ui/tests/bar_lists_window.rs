@@ -238,7 +238,20 @@ fn the_entry_of_a_file_is_the_one_of_the_mode_that_holds(cx: &mut TestAppContext
     page.read_with(cx, |page, _| {
         assert!(!page.checking_on(which));
         let bars = claude_hooks::check_command_with(&program, Some(&destructive()));
-        assert_eq!(page.check_command(), Some(bars));
+        assert_eq!(page.check_command(), bars);
+        assert!(page.check_command().is_some());
+    });
+    // More rules than an entry holds (finding H2): nothing is written that
+    // names fewer, and the entry that is there can still be taken out. Fails
+    // if `check_command_with` shortens the list.
+    let mut long = state.clone();
+    for number in 0..20 {
+        long.local.bar.push(vec![format!("tool{number}")]);
+    }
+    show(&page, cx, long);
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.check_command(), None);
+        assert!(page.checking_differs(which));
     });
     // Locked: the hook asks, and the mode comes back with the vault.
     state.local.counts = false;

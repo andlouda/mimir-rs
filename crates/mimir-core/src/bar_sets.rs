@@ -96,7 +96,8 @@ fn read_rules(value: &serde_json::Value, known: &mut Vec<Vec<String>>) -> Option
     whole.then_some(())
 }
 
-/// The bar list of this id as it holds now; without an id the one that comes
+/// The bar list of this id as it holds now, whole: more than [`MAX_BARS`]
+/// rules where lists come together; without an id the one that comes
 /// with Mimir. Where there is a vault, the one of Mimir is left out only for a
 /// list whose seal keeps what the user confirmed: an id can be named before
 /// its list exists, or after the user removed it, and whoever writes an entry
@@ -142,13 +143,9 @@ pub fn read_bar(store: &Store, seals: &Seals, id: Option<&str>) -> Vec<Vec<Strin
     }
     rules.sort();
     rules.dedup();
-    // More than one word of the entry holds only where two lists came
-    // together; the whole of Mimir's own goes first then.
-    if rules.len() > MAX_BARS {
-        let own = bar::destructive();
-        rules.sort_by_key(|rule| !own.contains(rule));
-        rules.truncate(MAX_BARS);
-    }
+    // All of it, also where lists came together to more than one entry may
+    // hold: a cut would let somebody push a sealed rule out with others. What
+    // goes into a hook entry is refused there ([`bar::to_word`]).
     rules
 }
 

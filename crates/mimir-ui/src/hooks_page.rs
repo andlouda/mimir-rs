@@ -308,6 +308,9 @@ pub enum Outcome {
     NoAudit,
     /// The place of Mimir's hook is not known in this run.
     NoProgram,
+    /// The bar list that holds has more rules than an entry can name, and it
+    /// is never shortened.
+    BarNotWhole,
     /// The change could not be made to the hooks.
     Edit(EditError),
     /// The file was not written.
@@ -855,13 +858,18 @@ impl HooksPage {
     }
 
     /// The command of Mimir's checking hook for the mode that holds on this
-    /// machine, if the place of its program is known.
+    /// machine, if the place of its program is known and an entry can hold
+    /// the bar list whole.
     pub fn check_command(&self) -> Option<String> {
         let program = self.setup.hook_program.as_deref()?;
-        Some(claude_hooks::check_command_with(
-            program,
-            self.bars.local_bar(),
-        ))
+        claude_hooks::check_command_with(program, self.bars.local_bar())
+    }
+
+    /// The same without a list, by which an entry with any list is found and
+    /// taken out.
+    fn check_command_without_bar(&self) -> Option<String> {
+        let program = self.setup.hook_program.as_deref()?;
+        Some(claude_hooks::check_command(program))
     }
 
     /// Whether Mimir's checking hook is in a file for another mode than the
@@ -873,7 +881,7 @@ impl HooksPage {
     }
 
     fn checking_with_any_bar(&self, which: Which) -> bool {
-        match (self.file(which), self.check_command()) {
+        match (self.file(which), self.check_command_without_bar()) {
             (Some(file), Some(command)) => {
                 claude_hooks::is_checking_on_with_any_bar(&file.loaded.hooks, &command)
             }
@@ -903,9 +911,18 @@ impl HooksPage {
     /// file (`on`), or takes both out, and writes it at once, as the
     /// recommended hooks are written.
     pub fn set_checking(&mut self, which: Which, on: bool, cx: &mut Context<Self>) {
-        let Some(command) = self.check_command() else {
+        let Some(without_bar) = self.check_command_without_bar() else {
             self.tell(which, Outcome::NoProgram, cx);
             return;
+        };
+        let command = if on {
+            let Some(command) = self.check_command() else {
+                self.tell(which, Outcome::BarNotWhole, cx);
+                return;
+            };
+            command
+        } else {
+            without_bar
         };
         let Some(audit) = self.setup.audit.clone() else {
             self.tell(which, Outcome::NoAudit, cx);
@@ -2327,6 +2344,7 @@ pub fn outcome_text(outcome: &Outcome) -> String {
         Outcome::SaveFirst => t!("hooks.save_first").into_owned(),
         Outcome::NoAudit => t!("hooks.no_audit").into_owned(),
         Outcome::NoProgram => t!("hooks.no_program").into_owned(),
+        Outcome::BarNotWhole => t!("hooks.bar_not_whole").into_owned(),
         Outcome::Edit(error) => edit_error_text(*error),
         Outcome::Save(error) => match error {
             SaveError::Invalid(_) => t!("hooks.error_invalid").into_owned(),

@@ -2407,6 +2407,8 @@ pub enum ErrorCode {
     HostNoChecker,
     /// The path of the home on the host cannot stand in a checking hook.
     HostHomeUnusable,
+    /// The bar list of the profile has more rules than a hook entry holds.
+    HostBarNotWhole,
     /// The log could not take the entry, so nothing was done.
     LogNotWritten,
     /// The file is on the host, and the path the host named for it is none

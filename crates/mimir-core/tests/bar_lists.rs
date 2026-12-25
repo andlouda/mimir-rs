@@ -248,3 +248,27 @@ fn an_entry_put_back_under_the_id_of_a_deleted_list_takes_nothing_away() {
         assert_eq!(gate.bar_lists().len(), 1, "it is shown");
     }
 }
+
+/// Finding H2 of the review of 25 December 2026: the entry of a sealed list
+/// is changed outside so that, together with what the seal keeps, there are
+/// more rules than one entry holds. The rule only the seal still names bars
+/// on.
+///
+/// Fails if `read_bar` cuts what came together at `MAX_BARS`: "zz-own" sorts
+/// last and would be gone.
+#[test]
+fn a_sealed_rule_is_not_pushed_out_by_others() {
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    let id = gate.add_bar_list("Mine").expect("a list");
+    assert!(gate.add_bar_rule(&id, &rule("zz-own")));
+    let mut rules = bar::destructive();
+    while rules.len() < bar::MAX_BARS {
+        rules.push(vec![format!("aa{}", rules.len())]);
+    }
+    setup.plant(BAR_KIND, &id, &json!({"name": "Mine", "rules": rules}));
+    assert!(bars(&setup, &id, "zz-own"));
+    let holds = read_bar(&setup.store, &setup.seals, Some(&id));
+    assert_eq!(holds.len(), bar::MAX_BARS + 1);
+    assert_eq!(bar::to_word(&holds), None, "no entry names fewer");
+}
