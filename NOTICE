@@ -1,12 +1,7 @@
 Mimir
-Copyright (c) <YEAR> <COPYRIGHT HOLDER>
-    ^^^ PLACEHOLDER. The owner fills in this line together with the choice
-    of the licence; until then this file names nobody.
+Copyright 2026 The Mimir authors
 
-The licence of Mimir is not chosen yet: the owner's decision is open.
-The entry `license = "MIT"` in Cargo.toml and in the AppStream file is from
-before that decision. There is no licence text in this repository yet; it
-is added as the file LICENSE once the owner has decided.
+Licensed under the Apache License, Version 2.0; see the file LICENSE.
 
 Mimir is built from packages of other authors. Each of them, with its
 version and the licence it is used under, is listed in THIRD-PARTY.md;

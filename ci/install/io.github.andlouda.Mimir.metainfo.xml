@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.andlouda.Mimir</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>Apache-2.0</project_license>
   <name>Mimir</name>
   <summary>Terminal for coding agents on SSH hosts</summary>
   <summary xml:lang="de">Terminal für Coding-Agenten auf SSH-Hosts</summary>
