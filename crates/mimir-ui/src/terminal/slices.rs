@@ -104,9 +104,9 @@ impl TerminalView {
 
     /// Feeds the grid one slice and tells the owner what changed for it.
     fn work_a_slice(&mut self, cx: &mut Context<Self>) {
-        let columns = self.terminal.columns();
+        let size = self.grid_size();
         self.backlog.work(&mut self.terminal);
-        if self.terminal.columns() != columns {
+        if self.grid_size() != size {
             // A new size took its turn: the cells of a selection are
             // others now.
             self.selection = None;
@@ -149,13 +149,17 @@ impl TerminalView {
         if self.backlog.is_empty() {
             return;
         }
-        let columns = self.terminal.columns();
+        let size = self.grid_size();
         self.backlog.finish(&mut self.terminal);
-        if self.terminal.columns() != columns {
+        if self.grid_size() != size {
             self.selection = None;
         }
         self.tell_owner(cx);
         cx.notify();
+    }
+
+    fn grid_size(&self) -> (usize, usize) {
+        (self.terminal.columns(), self.terminal.screen_lines())
     }
 
     /// Whether output waits that is not in the grid yet.

@@ -50,7 +50,7 @@ fn a_control_string_begun_behind_a_control_character_is_cut_too() {
 /// scrollback: `clear; cat file` then lost the output of the command
 /// (tests/command_output.rs has the case without the control character).
 ///
-/// Fails without `Mark::ScreenErased` and `Mark::ScrollbackErased` coming
+/// Fails without `Sign::ScreenErased` and `Sign::ScrollbackErased` coming
 /// from what the parser reports (`Watch::csi_dispatch` in sieve.rs).
 #[test]
 fn erasing_behind_a_control_character_is_noticed() {

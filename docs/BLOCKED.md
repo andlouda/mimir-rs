@@ -2812,3 +2812,49 @@ Nicht gebaut, je eine Zeile:
 - **Frage zur SPEC:** "Rahmenzeichen von Agenten-Boxen werden entfernt" gilt auch für Abnahmetest 2 ("byte-gleich"): Eine Zeile der Quelle, die wie ein Rahmen aussieht, fällt beim Kopieren weg. Welche Regel geht vor?
 - **Antworten an das Programm** sind in der Zahl nicht begrenzt (65 000 Anfragen in einem Stück Ausgabe ergeben 65 000 kleine Ereignisse); der Kern behält davon 1024 Bytes. Im Rahmen des Grundsatzes (ein Vielfaches der Bytes), aber unschön.
 - **Einfügen:** Ein Tabulator übersteht das Säubern, und einzeiliger Text geht ohne Klammern an ein Programm ohne Modus 2004: Dort ist Tab eine Taste (bekannt aus der fünften Prüfung).
+
+## Terminal: nach der Prüfung von `w-term-bounds` (25. Dezember 2026, TB-1 bis TB-15; geschrieben ohne Bauen, weder übersetzt noch getestet noch formatiert)
+
+Befunde aus `target/m2/patch-review-term-bounds.md`, auf demselben Zweig, ein Commit je Befund. Die Regel, die entscheidet (Hauptsitzung): Was der Kern beurteilt, was ein Client liest und was der Nutzer sieht, ist derselbe Stand des Gitters, oder Mimir sagt, dass es nicht so ist. Dieser Abschnitt ersetzt im Abschnitt davor die Entscheidungen 6 und 8 und die Zeilen zu T-7, T-9 und zur SPEC-Frage.
+
+Entscheidungen der Hauptsitzung (nach den Empfehlungen der Prüfung), gebaut:
+
+1. **Marken sind Ereignisse, nie Bytes (TB-1, TB-7).** `mimir_proto::PaneMark` geht als `PtyEvent::Marked` vom tmux-Strom zum Pane, als `Event::Mark` vom Pane an die Clients und als Eintrag in den Rückstand des Fensters. `Terminal::mark` ist der eine Weg, sie anzuwenden; der Kern ruft für sein Gitter nichts anderes auf. Was in der Ausgabe hinter `ESC ] mimir;` steht, wird verworfen.
+2. **Kontrast nach Helligkeit, Schwelle 1,3 (TB-6).** Verborgener Text (SGR 8) ist immer verborgen. Was ausgelassen wird, wird gezählt und gesagt: Meldezeile und "Roh kopieren" für den Nutzer, das Feld `blanked` für einen Client.
+3. **Verbinder und Variantenwähler bleiben in Kopien (TB-9)**; Richtungszeichen und die übrigen unsichtbaren Zeichen nicht.
+4. **OSC 52 (T-9):** verworfen wird ein Schreiben nur mit Richtungszeichen, Tags oder anderen Steuerzeichen.
+5. **"Byte-gleich" geht vor dem Entfernen von Rahmen:** Ein Rahmen fällt nur mit einer ganzen Box.
+6. **T-7 ist gebaut**, in einem eigenen Modul.
+7. **Adressraum-Grenze: nicht gebaut.** Erst messen; dann `RLIMIT_DATA` oder ein systemd-Scope mit `MemoryMax`, nicht `RLIMIT_AS`.
+
+Entscheidungen beim Bau:
+
+1. **Wie tmux-Marken zum Pane kommen.** Der tmux-Strom schreibt weiter in einen Puffer und merkt sich daneben, vor welchem Byte eine Marke steht; das Ereignis an das Pane trägt dann Stücke (Bytes oder Marke). So blieb die Schleife des tmux-Clients, wie sie war. Eine Marke mit einer geheimen Zufallszahl in den Bytes wäre kleiner gewesen und ist verworfen: Sie stünde in jedem Mitschnitt.
+2. **Welche Entscheidungen alles Wartende füttern (TB-2).** Die fünf Stellen, an denen das Fenster für den Kern oder einen Client aus seinem Gitter liest (`Ask::CursorLine`, `BracketedPaste`, `AlternateScreen`, die Form einer Taste, die ein Client schickt, die letzte Ausgabe für einen Client), und das Schließen für Clients. Nicht: was der Nutzer selbst mit der Hand tut (Tasten, Markieren, Klick auf einen Link, Enter). Das richtet sich nach dem Bild, das er sieht, und der Kopf des Panes sagt, dass es zurück ist. Das Einfügen entscheidet ohnehin der Kern an seinem Gitter. Grund: Ein Tastendruck, der erst Megabytes füttert, käme zu spät; Strg+C muss durchgehen.
+3. **Aus dem Gitter des Kerns statt des Fensters** (die andere Möglichkeit der Anweisung) ist nicht gebaut: Es bräuchte eine neue Anfrage je Entscheidung durch die Zugangsprüfung. Das Füttern vor der Entscheidung ist begrenzt, weil das Fenster die Ausgabe des Panes über 1 MiB beim Kern anhalten lässt; was dann noch unterwegs ist (bis zu acht Ereignisse von je 256 KiB), kommt dazu. Im schlimmsten Fall sind das einige Sekunden auf dem Pi, in denen das Fenster steht, bevor die Frage vor Enter erscheint. Offen, ob das reicht.
+4. **Anhalten je Pane (TB-8):** `Request::HoldOutput`. Ein Halt endet nach zwei Sekunden von selbst und wird mit jedem Stück Ausgabe, das noch kommt, neu erbeten, damit ein Client, der fort ist, kein Pane für immer anhält. Die Anfrage hat keine eigene Stufe: Sie kommt vom Fenster; ob ein Client von außen sie schicken kann, habe ich nicht geprüft (er könnte ein Pane damit bremsen, nicht mehr).
+5. **Was als Arbeit zählt (TB-4):** Nur Bekanntes ist billig; jede unbekannte Sequenz zählt als ein Bildschirm, Löschen und Einfügen in der Zeile als eine Zeile. Folge: Ein Programm, das viele unbekannte Sequenzen schreibt, sieht sein eigenes Pane im Fenster langsamer.
+6. **Wo Mimir eine Aktualisierung selbst beendet (TB-5):** nach den Bytes, die die Bibliothek für sie hält (`Processor::sync_bytes_count`), plus der gezählten Arbeit, auf das Byte genau; während eine Aktualisierung offen ist, bekommt die Bibliothek nie mehr, als sie knapp über die Grenze bringt.
+7. **T-7, enger als im Audit:** Ein Klick tut nur dann nichts, wenn Ausgabe den Link unter dem ruhenden Zeiger in den letzten 300 ms geändert hat. Eine Wartezeit nach jeder Bewegung des Zeigers (der Vorschlag des Audits) hätte 30 bestehende Tests geändert und jeden Klick verzögert; der Angriff braucht den Wechsel durch Ausgabe.
+8. **"Roh kopieren"** steht nur im Menü, wo eine Kopie der Auswahl etwas ausließe: Das Menü hat an jeder Breite Platz für seine Einträge, und ein neuer fester Eintrag hätte das verschoben.
+9. **Zwei gleich helle Farben verschiedenen Tons** gelten als nicht zu sehen (Kontrast der Helligkeit allein). Selten; gezählt und roh angeboten.
+
+Geänderte bestehende Tests, mit Grund (keiner gelockert, um zu bestehen):
+
+- `mimir-term/tests/closed_to_clients.rs::a_picture_rebuilt_from_the_history_of_tmux_is_closed_as_a_whole`: nimmt die Marken als `Terminal::mark` statt als Bytes (es gibt sie als Bytes nicht mehr); dass eine Marke in Stücken ankommen kann, entfällt damit.
+- `mimir-core/src/tmux.rs`, Tests: Die Konstanten für die Marken sind dort eigene Platzhalter, die der Helfer an die Stellen der Marken setzt; die Erwartungen sind dieselben.
+- `mimir-core/tests/{tmux,ssh,ssh_chain,host}.rs`: Die Helfer lesen über `pty::recv_plain`, weil Ausgabe mit Marken ein eigenes Ereignis ist.
+- `mimir-term/tests/copy_transforms.rs`: sieben Tests nach der neuen Regel für Rahmen (ein Rand allein bleibt; Zeilen aus einer Box ohne deren Ränder bleiben; zwei Tests füttern die Box jetzt ganz; eine Box mit einer Tabellenzeile behält ihren Rahmen).
+- `mimir-term/tests/command_output.rs`, `mimir-core/tests/reading.rs` und alle Tests, die `Carried::Content`, `ServerMessage::Content` oder `Response::PaneContent` bauen: das neue Feld `blanked: 0`.
+- Meine eigenen Tests des ersten Durchgangs in `sync_update.rs`, `backlog.rs`, `terminal_slices.rs`, `sync_mark.rs`, `shown.rs` sind an die neuen Schnittstellen angepasst.
+
+Offen:
+
+- **TB-12:** Eine Wiederholung, deren Zahl verkleinert wird, verliert ein Steuerzeichen, das mitten in ihr stand (`ESC [ 9 LF 9 b`).
+- **TB-15:** `kept_beside_the_grid` zählt nur den Bildschirm, der gerade gezeigt wird.
+- **TB-14:** Der Spielraum von 4096 Zeilen je Gitter ist nicht angefasst.
+- **Dass ein Rahmen entfernt wurde, sagt die Meldezeile nicht** (Teil der Empfehlung zu "byte-gleich").
+- **Die Seite "Log" führt Schreiben eines Hosts in die Zwischenablage nicht auf** (Teil der Empfehlung zu T-9).
+- **Die Antwort auf das Lesen einer Ressource über MCP** (ohne strukturierte Antwort) nennt `blanked` nicht; die Antwort des Werkzeugs `read_pane` tut es.
+- **`Request::HoldOutput` und `Event::Mark`** haben keinen Test des Drahtformats in `mimir-proto/tests`.
+- **Enter des Nutzers während eines Rückstands** merkt sich die Stelle des Befehls nach dem Bild, das er sieht.
