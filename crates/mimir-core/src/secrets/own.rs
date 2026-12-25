@@ -222,7 +222,7 @@ pub const OWN: [OwnSecret; 6] = [
         when_gone: WhenGone::LeftOut {
             way_out: "the ways cannot be vouched for, the page says so, and every change of \
                       the ways (a new key of the vault too, in the same step) writes the \
-                      record anew from the head, every PIN as a claim",
+                      record anew from the head, with nothing known of any PIN",
         },
     },
     OwnSecret {

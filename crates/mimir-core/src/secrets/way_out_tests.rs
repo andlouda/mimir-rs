@@ -267,12 +267,16 @@ fn with_the_file_of_any_own_secret_gone_the_vault_opens_and_can_still_be_managed
             let marks: serde_json::Value = serde_json::from_slice(kept.expose()).unwrap();
             assert!(marks["floor"].as_u64().unwrap() > 0);
         } else if name == WAY_PINS {
-            // Written anew from the head: what was proved is a claim now.
+            // Written anew from the head, and of the PIN of a key from
+            // before nothing is known: not what the head says of it, which
+            // whoever deleted the record could have written (third review
+            // of 25 December 2026, VH3-M5; before, the head's word was kept
+            // as a claim). Fails if the head's `pin` is taken for a lost
+            // record.
             assert_eq!(vault.ways_stand(), Ok(WaysStand::Same));
-            assert_eq!(
-                vault.kept_pins().unwrap().get(&proved.id),
-                Some(&PinBound::Required)
-            );
+            assert_eq!(vault.kept_pins().unwrap().get(&proved.id), None);
+            let way = vault.ways().unwrap().into_iter().find(|way| way.id == proved.id);
+            assert_eq!(way.expect("the way stays").pin, Some(PinBound::Unknown));
         } else if matches!(when_gone(&id(&name)), Some(WhenGone::MarkedGone { .. })) {
             // A key or an index: its keeper must never find "none" and
             // make a new one without a word. The mark is no key and reads

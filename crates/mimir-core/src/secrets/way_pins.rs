@@ -52,8 +52,11 @@
 //!   the vault lists this secret and its file is gone or does not open,
 //!   the ways cannot be vouched for. The page says so, and every act of
 //!   managing the ways still works after its ordinary proofs: the record is
-//!   written anew from the head, and what the head says of each PIN counts
-//!   as a claim, never as proved.
+//!   written anew from the head, and of the PIN of every hardware key
+//!   nothing is known from then on. What the head says of it is not taken,
+//!   not even as a claim: whoever can delete the record can write the head
+//!   (third review of 25 December 2026, VH3-M5). The page tells such a key
+//!   as "not bound or unknown" until it is added again.
 //! - A vault that never had a hardware key keeps no record: it has the one
 //!   way of its master password, and nothing is compared.
 
@@ -177,23 +180,6 @@ fn record_id() -> Result<SecretId, SecretError> {
     SecretId::new(WAY_PINS).ok_or(SecretError::Damaged)
 }
 
-/// What the head says of the PIN of each hardware key, taken as a claim:
-/// for a record that is lost. "Proved" is never taken from a head.
-fn claims_of<'a>(ways: impl Iterator<Item = &'a WayOnDisk>) -> BTreeMap<String, PinOnDisk> {
-    ways.filter_map(|way| match way {
-        WayOnDisk::HardwareKey { id, pin, .. } => {
-            let claimed = match (*pin)? {
-                PinOnDisk::Proved | PinOnDisk::Required => PinOnDisk::Required,
-                PinOnDisk::ByVersion => PinOnDisk::ByVersion,
-                PinOnDisk::No => PinOnDisk::No,
-            };
-            Some((id.clone(), claimed))
-        }
-        WayOnDisk::MasterPassword { .. } => None,
-    })
-    .collect()
-}
-
 fn as_secret(kept: &Kept) -> Result<Secret, SecretError> {
     serde_json::to_vec(kept)
         .map(Secret::new)
@@ -276,7 +262,7 @@ impl Vault {
     /// granted for its PIN, as the vault keeps it. A way that stays and of
     /// which the head says something else than the record stops the new key
     /// ([`SecretError::Inconsistent`]): it is removed first, or put right.
-    /// Where the record is lost, what the head says counts as a claim.
+    /// Where the record is lost, nothing is known of any PIN.
     pub(super) fn ways_for_new_key(
         &self,
         key: &VaultKey,
@@ -286,7 +272,7 @@ impl Vault {
         let kept = self.kept_under(key, &HeadOnDisk::Now(head.clone()))?;
         if kept.lost {
             return Ok(ForNewKey {
-                pins: claims_of(staying.iter().copied()),
+                pins: BTreeMap::new(),
                 kept_before: true,
             });
         }
@@ -322,13 +308,14 @@ impl Vault {
     ) -> Result<(), SecretError> {
         let mut kept = self.kept_under(key, &head)?;
         if kept.lost {
-            // Written anew from the head as it is: claims, and its ways.
+            // Written anew from the head as it is: its ways, and of their
+            // PINs nothing.
             let now: &[WayOnDisk] = match &head {
                 HeadOnDisk::Now(head) => &head.ways,
                 HeadOnDisk::First(_) => &[],
             };
             kept = Kept {
-                ways: claims_of(now.iter()),
+                ways: BTreeMap::new(),
                 list: Some(listed(now)),
                 ..Kept::default()
             };
