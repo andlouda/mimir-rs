@@ -287,8 +287,15 @@ impl Local {
     /// The same by the place of the entries ([`holds_in`]).
     pub fn of(place: &DataPlace, seals: &Seals) -> Self {
         let local = Self::default();
-        local.set(holds_in(place, seals));
+        local.read(place, seals);
         local
+    }
+
+    /// Reads the level by the place and the seals into this one: for a
+    /// level that had to be shared (the default, until then) before the
+    /// seals of the run were there.
+    pub fn read(&self, place: &DataPlace, seals: &Seals) {
+        self.set(holds_in(place, seals));
     }
 
     /// The level that holds, and what the store says where that differs.
