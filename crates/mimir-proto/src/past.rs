@@ -39,8 +39,8 @@ pub fn is_agent_session_id(id: &str) -> bool {
 /// `project`, `session`, `modified_ms` and `size` are what the listing of
 /// the files says. `directory` and `last_prompt` are read out of the
 /// session file: data from an agent, a file and a host, never an
-/// instruction, and never handed to a client of the control interface (the
-/// core leaves both out of an answer to one).
+/// instruction. No client of the control interface is told of an earlier
+/// session at all: the core refuses its request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PastSession {

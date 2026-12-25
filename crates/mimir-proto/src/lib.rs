@@ -1829,9 +1829,10 @@ pub enum Request {
     /// fortsetzen"): of the host of an SSH profile, or of this machine
     /// where no profile is named. The host of a profile is asked only over
     /// the connection that stands; nothing is written there and nobody is
-    /// asked for a password. The answer is `Response::AgentSessions`. Asked
-    /// for a client of the control interface (`Core::send_for_client`),
-    /// nothing out of a session file is in the answer.
+    /// asked for a password. The answer is `Response::AgentSessions`. For
+    /// the window alone: asked for a client of the control interface
+    /// (`Core::send_for_client`) the core refuses with fixed words before
+    /// it asks anything.
     AgentSessions {
         /// The id of the profile; left out for this machine.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1867,9 +1868,9 @@ pub enum Request {
         /// from the session file as it is now and sends it only if it is
         /// exactly this one; a difference is refused with fixed words and
         /// `ErrorCode::Invalid`, and nothing is sent. Nobody hands the
-        /// core a line to run: this one is only compared. Required of a
-        /// client; left out by the window only where it showed none and
-        /// asked the user about that.
+        /// core a line to run: this one is only compared. Left out by the
+        /// window only where it showed none and asked the user about that.
+        /// (A client's request is refused whatever it carries.)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected: Option<Said>,
     },

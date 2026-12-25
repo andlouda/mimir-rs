@@ -187,8 +187,8 @@ pub enum Page {
     Log,
     /// The earlier sessions of Claude Code (`docs/SPEC.md`, "Seite
     /// Sitzungen: frühere Sitzungen fortsetzen"). It is shown to the user;
-    /// nothing of it goes to the client: what a client may know of them is
-    /// what `Tool::ListAgentSessions` answers.
+    /// nothing of it goes to the client, and no tool tells a client of
+    /// earlier sessions.
     Sessions,
 }
 
@@ -584,29 +584,23 @@ pub enum Tool {
     /// for it, never which: no tool reads those. It switches nothing. The
     /// answer is `ServerMessage::PaneRights`.
     ListPaneRights {},
-    /// Returns the earlier sessions of Claude Code on the host of a
-    /// profile, or of this machine ([`THIS_MACHINE`]), the one changed last
-    /// first: for each the name of its project directory, its id, when it
-    /// was changed last and the pane that shows it, if the client may know
-    /// that pane. Nothing out of a session file: not the directory it
-    /// names, not what was typed. A session that could be the one of an
-    /// isolated pane is left out. The answer is
-    /// `ServerMessage::AgentSessions`.
+    /// The earlier sessions of Claude Code on the host of a profile, or of
+    /// this machine ([`THIS_MACHINE`]). **Held back: every call is refused**
+    /// with one fixed sentence, whatever it names (`docs/SPEC.md`,
+    /// "Werkzeuge für frühere Sitzungen"). Which earlier sessions ran in
+    /// isolated panes cannot be decided soundly yet, so a client is told
+    /// of none. The tool keeps its place in the protocol for the design
+    /// that is parked.
     ListAgentSessions { profile: String },
-    /// Resumes an earlier session of Claude Code as the page of sessions
-    /// does: a pane on the host of the profile, or on this machine
-    /// ([`THIS_MACHINE`]), with the command that resumes the session typed
-    /// into its shell and not sent. A session that a pane shows already
-    /// gets the keyboard instead. The user confirms it every time. With
-    /// `name` the new pane gets that name, as with `ConnectProfile`. The
-    /// answer is `ServerMessage::Resumed`.
+    /// Resuming an earlier session of Claude Code. **Held back: every call
+    /// is refused**, like `ListAgentSessions` and for its reason. The user
+    /// resumes a session on the page of sessions. The fields are those of
+    /// the parked design.
     ResumeAgentSession {
         profile: String,
-        /// The name of the project directory, as `ListAgentSessions` gave
-        /// it.
+        /// The name of the project directory of the session.
         project: String,
-        /// The id of the session, as `ListAgentSessions` gave it.
-        session: String,
+        /// The id of the session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
@@ -1355,12 +1349,10 @@ pub struct AgentInfo {
     pub directory: Option<String>,
 }
 
-/// An earlier session of Claude Code as a client is told about it
-/// (`Tool::ListAgentSessions`): what the listing of the files of its host
-/// says, and nothing that stands in the session file. Not the directory
-/// the session ran in and not what was typed: both are read out of the
-/// file, and nothing out of a session file has a place here (see
-/// [`AgentInfo`]).
+/// An earlier session of Claude Code in the form of the parked design
+/// for clients (`Tool::ListAgentSessions`, which is held back: nothing
+/// builds this today, and no client is told of an earlier session). The
+/// form has no field for anything that stands in a session file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSessionInfo {
@@ -1850,10 +1842,10 @@ pub enum ServerMessage {
     /// The answer to `Tool::ListForwards`: the forwards that stand, by
     /// profile and port.
     Forwards { id: u64, forwards: Vec<PortForward> },
-    /// The answer to `Tool::ListAgentSessions`: the earlier sessions of
-    /// Claude Code, the one changed last first. `connected` is false if
-    /// the host could not be asked, `readable` if it lets no files be
-    /// read; with either the list is empty and says nothing.
+    /// The answer the parked design gave to `Tool::ListAgentSessions`.
+    /// The tool is held back and always refused: nothing builds this
+    /// message today. It keeps its place so that the protocol need not
+    /// change when the design comes back.
     AgentSessions {
         id: u64,
         connected: bool,
@@ -1863,12 +1855,10 @@ pub enum ServerMessage {
         /// kept from clients. Never how many, and never which.
         more: bool,
     },
-    /// The answer to `Tool::ResumeAgentSession`: the pane of the session.
-    /// `typed` says that the command that resumes it stands in the input
-    /// of the pane, not sent; it is false where the shell of the pane did
-    /// not wait at its prompt in time, and then nothing was typed.
-    /// `was_open`: a pane showed the session already and got the keyboard;
-    /// nothing was opened or typed.
+    /// The answer the parked design gave to `Tool::ResumeAgentSession`:
+    /// the pane of the session, whether the line was typed and sent, and
+    /// whether a pane showed the session already. The tool is held back
+    /// and always refused: nothing builds this message today.
     Resumed {
         id: u64,
         pane: u64,
