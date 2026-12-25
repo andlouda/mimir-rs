@@ -37,7 +37,7 @@ fn the_release_build_and_the_check_look_for_the_mark_of_the_program() {
     }
     let release = script("ci/build-release.sh");
     assert!(
-        release.contains(r#"grep -a -q -F -e "$TEST_MODE_MARK" -- "$release/mimir""#),
+        release.contains(r#"found_in -a -q -F -e "$TEST_MODE_MARK" -- "$release/mimir""#),
         "ci/build-release.sh does not look into the program it built"
     );
 }
@@ -56,7 +56,7 @@ fn the_release_build_and_the_check_look_for_the_mark_of_the_program() {
 fn the_preview_is_built_without_test_mode_and_the_test_program_has_its_own_place() {
     let preview = script("ci/build-preview.sh");
     assert!(
-        preview.contains(r#"if grep -a -q -F -e "$TEST_MODE_MARK" -- "$built/mimir"; then"#),
+        preview.contains(r#"if found_in -a -q -F -e "$TEST_MODE_MARK" -- "$built/mimir"; then"#),
         "ci/build-preview.sh does not look into the program it built"
     );
     assert!(
@@ -64,7 +64,7 @@ fn the_preview_is_built_without_test_mode_and_the_test_program_has_its_own_place
         "the preview is built with the default features, which ship"
     );
     // The mark is looked for before anything is put into target/preview.
-    let looked = preview.find("grep -a -q -F").unwrap();
+    let looked = preview.find("found_in -a -q -F").unwrap();
     let put = preview.find(r#"mv -f -- "$preview/$program.new""#).unwrap();
     assert!(looked < put);
 

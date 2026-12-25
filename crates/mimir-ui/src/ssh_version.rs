@@ -54,7 +54,11 @@ mod tests {
         assert_eq!(notice(LocalSsh::Unknown), None);
         let helper = notice(found(8, 0)).expect("8.0 never asks the helper");
         let host_keys = notice(found(8, 4)).expect("8.4 hands over no host key");
-        assert_ne!(helper, host_keys);
+        // Two sentences: the version named in them tells them apart as well,
+        // so it is their keys that are compared.
+        let key = |major, minor| notice_key(OpenSshVersion { major, minor }.lacks());
+        assert_eq!(key(8, 0), Some("notice.ssh_old_helper"));
+        assert_eq!(key(8, 4), Some("notice.ssh_old_host_keys"));
         assert!(helper.contains("8.0"), "{helper}");
         assert!(host_keys.contains("8.4"), "{host_keys}");
     }

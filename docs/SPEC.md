@@ -1896,7 +1896,8 @@ Nachtrag vom 25. Dezember 2026 (Prüfung "supply-release", Befunde S1, S2, S4, S
 
 ### Installation aus einem anderen Verzeichnis
 
-- `ci/install-local.sh --from VERZEICHNIS` nimmt Kopien der hier gebauten Programme. Commit und Prüfsummen kommen immer aus `target/release/mimir-build.txt` dieses Arbeitsverzeichnisses; eine Datei neben den Programmen bürgt für nichts.
+- `ci/install-local.sh --from VERZEICHNIS` nimmt Kopien der hier gebauten Programme. Commit und Prüfsummen kommen immer aus `target/release/mimir-build.txt` dieses Arbeitsverzeichnisses; eine Datei neben den Programmen bürgt für nichts. Verglichen, gestartet und installiert wird je eine Kopie in einem Verzeichnis, das nur dir offen ist (`target/install.*`, danach wieder fort): Wird das Programm am genannten Ort danach ausgetauscht, ändert das nichts (Befund H5 der Prüfung vom 25. Dezember 2026).
+- Die Skripte unterscheiden "nicht gefunden" von "nicht lesbar" (Befund L1): Wo ein Nein etwas durchlässt (das Kennzeichen des Testmodus im Programm, eine nicht erlaubte Lizenz, ein Lizenztext), endet das Skript, wenn es nicht nachsehen konnte. Die drei Tests, dass das ausgelieferte Programm keinen Testmodus hat, laufen in `ci/check.sh` für sich und werden beim Namen verlangt (Befund L2).
 
 ## Annahmen und offene Punkte
 

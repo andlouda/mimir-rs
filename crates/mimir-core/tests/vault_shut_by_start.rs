@@ -231,6 +231,15 @@ fn proof_requests(proof: fn() -> VaultProof) -> Vec<(&'static str, Request)> {
                 confirmed: false,
             },
         ),
+        (
+            // The one that reaches `prove` with no check of its own before.
+            "ExportVault",
+            Request::ExportVault {
+                proof: proof(),
+                file: "/nonexistent/mimir-export".to_owned(),
+                passphrase: text("a-made-up-passphrase-of-the-test"),
+            },
+        ),
         ("StartSealsAnew", Request::StartSealsAnew { proof: proof() }),
         ("TakeOverVault", Request::TakeOverVault { proof: proof() }),
         (

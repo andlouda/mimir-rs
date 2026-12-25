@@ -2594,7 +2594,10 @@ impl SshPage {
                 let before = draft.approval_sets.len();
                 // Sets of the user's that the profile names stay.
                 draft.approval_sets.retain(|set| set != review);
-                if draft.approval_sets.len() == before {
+                // No more than a pane can have on: the core cuts a longer
+                // list, and the one of Mimir sorts last.
+                let most = mimir_core::sets::MAX_PANE_SETS;
+                if draft.approval_sets.len() == before && before < most {
                     draft.approval_sets.push(review.to_owned());
                 }
             }
