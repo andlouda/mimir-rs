@@ -1983,7 +1983,15 @@ fn a_timeout_without_its_kill_option_on_the_host_is_named_on_the_page() {
         agents: mimir_proto::ssh::HostAgents::Autonomous,
         mode: Default::default(),
         entry: Default::default(),
-        standing: Default::default(),
+        // The core read the host, and the entry stands there as the profile
+        // says: only then does the row speak of the way to Mimir (finding
+        // HT-M1 of the review of 25 December 2026; with nothing read the
+        // row says "not known").
+        standing: mimir_proto::HostStanding {
+            read: mimir_proto::HostFileRead::Read,
+            checking: mimir_proto::PartStanding::AsWanted,
+            ..Default::default()
+        },
     };
     let (mark, said) = hooks_page::host_checking_text(&checking);
     assert_ne!(mark, ON_MARK);

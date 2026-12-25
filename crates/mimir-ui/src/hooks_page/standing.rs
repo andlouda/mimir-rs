@@ -97,7 +97,27 @@ fn level_word(standing: &HostStanding) -> String {
 
 /// Whether the core has read the settings file of the host, with the mark.
 pub fn read_text(standing: &HostStanding, connected: bool) -> (&'static str, String) {
-    match standing.read {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| u64::try_from(since.as_millis()).ok());
+    read_text_at(standing, connected, now)
+}
+
+/// From how many minutes on the page says how old a reading is.
+pub const AGE_SAID_FROM_MINUTES: u64 = 3;
+
+/// [`read_text`] at this time (milliseconds since the Unix epoch). A
+/// reading that is [`AGE_SAID_FROM_MINUTES`] old or older says its age: the
+/// core reads again only while the window asks and the connection stands,
+/// and what stands here is as old as its last try (finding HT-L11 of the
+/// review of 25 December 2026). Without a time nothing is said of the age.
+pub fn read_text_at(
+    standing: &HostStanding,
+    connected: bool,
+    now: Option<u64>,
+) -> (&'static str, String) {
+    let (mark, text) = match standing.read {
         HostFileRead::NotRead => (KEPT_MARK, t!("hooks.stands_not_read").into_owned()),
         HostFileRead::CannotBeRead => (FAILED_MARK, t!("hooks.stands_unreadable").into_owned()),
         HostFileRead::Read if standing.writing => {
@@ -105,6 +125,78 @@ pub fn read_text(standing: &HostStanding, connected: bool) -> (&'static str, Str
         }
         HostFileRead::Read if connected => (ON_MARK, t!("hooks.stands_read").into_owned()),
         HostFileRead::Read => (KEPT_MARK, t!("hooks.stands_read_offline").into_owned()),
+    };
+    let minutes = now
+        .zip(standing.read_at)
+        .and_then(|(now, read_at)| now.checked_sub(read_at))
+        .map(|age| age / 60_000)
+        .filter(|minutes| *minutes >= AGE_SAID_FROM_MINUTES);
+    match minutes {
+        // A reading that is old is no longer "read" with a tick.
+        Some(minutes) => (
+            if mark == ON_MARK { KEPT_MARK } else { mark },
+            format!(
+                "{text} {}",
+                t!("hooks.stands_read_age", minutes = minutes)
+            ),
+        ),
+        None => (mark, text),
+    }
+}
+
+/// What a surface may say of one part of Mimir's hooks on a host. A total
+/// function of what the core read and what the profile wants: the one way
+/// to "on" is a file that was read and holds what the profile says (finding
+/// HT-M1 of the review of 25 December 2026: where the core said "unknown"
+/// the pages went on saying the wish of the profile as the state of the
+/// host).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    /// Read, and the host has what the profile wants.
+    On,
+    /// Read, the profile wants none and the host has none.
+    Off,
+    /// The file was not read in this run.
+    NotKnown,
+    /// The file cannot be read, or this part of it cannot be judged.
+    CannotBeRead,
+    /// Read, and the host stands otherwise than the profile says.
+    Differs(PartStanding),
+}
+
+/// [`Said`] for a part of this standing; `wanted` is the switch of the
+/// profile for that part.
+pub fn said(standing: &HostStanding, part: PartStanding, wanted: bool) -> Said {
+    match (standing.read, part) {
+        (HostFileRead::NotRead, _) => Said::NotKnown,
+        (HostFileRead::CannotBeRead, _) | (HostFileRead::Read, PartStanding::Unknown) => {
+            Said::CannotBeRead
+        }
+        (HostFileRead::Read, PartStanding::AsWanted) if wanted => Said::On,
+        (HostFileRead::Read, PartStanding::AsWanted) => Said::Off,
+        (HostFileRead::Read, other) => Said::Differs(other),
+    }
+}
+
+/// The sentence of a row for a host whose file was not read or cannot be
+/// read: that it is not known, what the profile says, and what to do.
+/// `None` where the file was read.
+pub fn not_known_text(standing: &HostStanding, wanted: bool) -> Option<(&'static str, String)> {
+    let wish = if wanted {
+        t!("hooks.wish_on").into_owned()
+    } else {
+        t!("hooks.wish_off").into_owned()
+    };
+    match standing.read {
+        HostFileRead::Read => None,
+        HostFileRead::NotRead => Some((
+            KEPT_MARK,
+            t!("hooks.host_not_known", wish = wish).into_owned(),
+        )),
+        HostFileRead::CannotBeRead => Some((
+            FAILED_MARK,
+            t!("hooks.host_cannot_be_read", wish = wish).into_owned(),
+        )),
     }
 }
 
@@ -218,26 +310,81 @@ pub fn short_word(part: PartStanding) -> Option<String> {
     })
 }
 
+/// The few words of a part for the row "In short" where the core answered
+/// about the host: `None` only where the file was read and the host has
+/// what the profile says, and then the row says how the way to Mimir
+/// stands. Everything else has words of its own here, "not known" and
+/// "cannot be read" among them (finding HT-M1).
+pub fn short_said(standing: &HostStanding, part: PartStanding) -> Option<String> {
+    match said(standing, part, true) {
+        Said::On | Said::Off => None,
+        Said::NotKnown => Some(t!("hooks.three_not_known").into_owned()),
+        Said::CannotBeRead => Some(t!("hooks.three_cannot_be_read").into_owned()),
+        Said::Differs(part) => short_word(part),
+    }
+}
+
 /// The sentence of the row "Checking" where the host is known to stand
 /// otherwise than the switch says: switched on and no entry there (nothing
 /// is checked), or switched off and the entry still there (it runs at
 /// every call, and Mimir answers it). `None` wherever the state the core
 /// told stands as it is.
 pub fn checking_override(checking: &HostChecking) -> Option<(&'static str, String)> {
-    match (checking.state, checking.standing.checking) {
-        (CheckState::On | CheckState::Unreachable, PartStanding::WantedNotOnHost) => Some((
-            FAILED_MARK,
-            t!("hooks.host_checking_not_set_up").into_owned(),
-        )),
-        (CheckState::Off, PartStanding::OnHostNotWanted) => Some((
+    let standing = &checking.standing;
+    let wanted = checking.state != CheckState::Off;
+    // Not read, or not readable: nothing is "on" and nothing is "off".
+    if let Some(not_known) = not_known_text(standing, wanted) {
+        return Some(not_known);
+    }
+    match said(standing, standing.checking, wanted) {
+        // The host has what the profile says: the row says how the way to
+        // Mimir stands (on, not reached and why, off).
+        Said::On | Said::Off => None,
+        Said::NotKnown | Said::CannotBeRead => Some((
             FAILED_MARK,
             t!(
-                "hooks.host_checking_off_but_there",
-                mode = mode_word(checking.standing.checking_mode)
+                "hooks.host_cannot_be_read",
+                wish = if wanted {
+                    t!("hooks.wish_on")
+                } else {
+                    t!("hooks.wish_off")
+                }
             )
             .into_owned(),
         )),
-        _ => None,
+        Said::Differs(PartStanding::WantedNotOnHost) => Some((
+            FAILED_MARK,
+            t!("hooks.host_checking_not_set_up").into_owned(),
+        )),
+        Said::Differs(PartStanding::OnHostNotWanted) => Some((
+            FAILED_MARK,
+            t!(
+                "hooks.host_checking_off_but_there",
+                mode = mode_word(standing.checking_mode)
+            )
+            .into_owned(),
+        )),
+        // An entry there that does not check as the profile says: the
+        // sentence of the part, never "on".
+        Said::Differs(_) => Some(part_text(Part::Checking, standing)),
+    }
+}
+
+/// The sentence of the row "Hooks" of a host where the core answered about
+/// it and the host is known to stand otherwise than "events arrive", or is
+/// not known: `None` where the file was read and Mimir's reporting entries
+/// stand there as the profile says, and then the row says how the way to
+/// Mimir stands.
+pub fn reporting_override(
+    standing: &HostStanding,
+    switched_on: bool,
+) -> Option<(&'static str, String)> {
+    if let Some(not_known) = not_known_text(standing, switched_on) {
+        return Some(not_known);
+    }
+    match said(standing, standing.reporting, switched_on) {
+        Said::On | Said::Off => None,
+        _ => Some(part_text(Part::Reporting, standing)),
     }
 }
 

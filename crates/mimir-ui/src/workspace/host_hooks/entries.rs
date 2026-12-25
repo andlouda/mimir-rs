@@ -29,6 +29,11 @@ impl Workspace {
                 if checking.standing.differs() && !checking.entry.differs() {
                     return Some(HostCheckEntry::Other);
                 }
+                // A file that cannot be read says nothing of the entry,
+                // whatever was read before it (finding HT-M1).
+                if checking.standing.read != mimir_proto::HostFileRead::Read {
+                    return Some(HostCheckEntry::Unknown);
+                }
                 Some(checking.entry)
             });
             if let Some(entry) = entry {

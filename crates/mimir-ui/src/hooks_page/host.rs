@@ -113,7 +113,11 @@ pub fn host_state_text_for(
     hooks: &HostHooks,
     file: Option<&HostSettingsFile>,
 ) -> (&'static str, String) {
-    let tag = HooksTag::of_host(hooks, file);
+    host_state_text_of(hooks, HooksTag::of_host(hooks, file))
+}
+
+/// [`host_state_text`] for a tag that is decided already.
+pub fn host_state_text_of(hooks: &HostHooks, tag: HooksTag) -> (&'static str, String) {
     if hooks.active && tag == HooksTag::OnWithoutEvents {
         let why = t!("hooks.not_set_up_yet").into_owned();
         let said = t!("hooks.host_on_without_events", why = why).into_owned();
@@ -236,6 +240,10 @@ pub enum HooksTag {
     OnWithoutEvents,
     /// The switch of the profile is off.
     Off,
+    /// The switch is on and the core could not say what the host has: its
+    /// settings file was not read in this run, or cannot be read (finding
+    /// HT-M1 of the review of 25 December 2026). Never "on".
+    NotKnown,
 }
 
 impl HooksTag {
@@ -273,12 +281,34 @@ impl HooksTag {
         )
     }
 
+    /// The tag of a host the core answered about ([`HostStanding`]): the
+    /// one source of what the host has. The file the window read is not
+    /// asked. "On" needs a file that was read and holds Mimir's reporting
+    /// entries; with the switch on and nothing read it is "not known".
+    pub fn of_standing(hooks: &HostHooks, standing: &mimir_proto::HostStanding) -> Self {
+        if !hooks.switched_on {
+            return Self::Off;
+        }
+        match standing.read {
+            mimir_proto::HostFileRead::Read => Self::decide(
+                true,
+                hooks.active,
+                Some(
+                    standing.reporting_on > 0
+                        && standing.reporting == mimir_proto::PartStanding::AsWanted,
+                ),
+            ),
+            _ => Self::NotKnown,
+        }
+    }
+
     /// The short words of the tag.
     pub fn text(self) -> String {
         match self {
             Self::On => t!("hooks.host_tag_on").into_owned(),
             Self::OnWithoutEvents => t!("hooks.host_tag_no_events").into_owned(),
             Self::Off => t!("hooks.host_tag_off").into_owned(),
+            Self::NotKnown => t!("hooks.host_tag_not_known").into_owned(),
         }
     }
 }
@@ -538,7 +568,16 @@ impl HooksPage {
             page::section(title).debug_selector(move || selector),
         );
         let hooks = &host.hooks;
-        let (mark, state) = host_state_text_for(hooks, host.file.as_ref());
+        // Where the core answered about the host, what it read there is
+        // the one source of this row; the file the window read once is
+        // asked only where the core said nothing at all (finding HT-M1).
+        let standing = host.checking.as_ref().map(|checking| &checking.standing);
+        let (mark, state) = standing
+            .and_then(|standing| super::standing::reporting_override(standing, hooks.switched_on))
+            .unwrap_or_else(|| match standing {
+                Some(standing) => host_state_text_of(hooks, HooksTag::of_standing(hooks, standing)),
+                None => host_state_text_for(hooks, host.file.as_ref()),
+            });
         let selector = name("state");
         stops.push(
             blocks,

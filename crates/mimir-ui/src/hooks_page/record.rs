@@ -48,14 +48,25 @@ pub fn record_level_text(level: RecordLevel) -> String {
     }
 }
 
+/// The tag of a host as the page has it: from what the core read where it
+/// answered about the host, from the file the window read only where it
+/// said nothing (finding HT-M1 of the review of 25 December 2026).
+fn host_tag(host: &HostView) -> HooksTag {
+    match &host.checking {
+        Some(checking) => HooksTag::of_standing(&host.hooks, &checking.standing),
+        None => HooksTag::of_host(&host.hooks, host.file.as_ref()),
+    }
+}
+
 /// Report, check and record of a host in one sentence of fixed words,
 /// each part a name and its state. Reporting is said as the tag says it
 /// ([`HooksTag::decide`]): on only where events can arrive.
 pub fn three_switches_text(host: &HostView) -> String {
-    let report = match HooksTag::of_host(&host.hooks, host.file.as_ref()) {
+    let report = match host_tag(host) {
         HooksTag::On => t!("hooks.three_on").into_owned(),
         HooksTag::OnWithoutEvents => t!("hooks.three_no_events").into_owned(),
         HooksTag::Off => t!("hooks.three_off").into_owned(),
+        HooksTag::NotKnown => t!("hooks.three_not_known").into_owned(),
     };
     let check = match host.checking.as_ref().map(|checking| checking.state) {
         Some(CheckState::On) => t!("hooks.three_on").into_owned(),
@@ -68,7 +79,7 @@ pub fn three_switches_text(host: &HostView) -> String {
     // the audit of 25 December 2026).
     let standing = host.checking.as_ref().map(|checking| &checking.standing);
     let other = |part: fn(&mimir_proto::HostStanding) -> mimir_proto::PartStanding| {
-        standing.and_then(|standing| super::standing::short_word(part(standing)))
+        standing.and_then(|standing| super::standing::short_said(standing, part(standing)))
     };
     let report = other(|standing| standing.reporting).unwrap_or(report);
     let check = other(|standing| standing.checking).unwrap_or(check);
@@ -104,7 +115,7 @@ impl HooksPage {
             .is_some_and(|checking| checking.standing.differs());
         let mark = if differs {
             super::FAILED_MARK
-        } else if HooksTag::of_host(&host.hooks, host.file.as_ref()) == HooksTag::On {
+        } else if host_tag(host) == HooksTag::On {
             ON_MARK
         } else {
             MISSING_MARK

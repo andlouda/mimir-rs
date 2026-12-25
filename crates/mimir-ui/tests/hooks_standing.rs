@@ -10,9 +10,9 @@ use mimir_proto::{
 };
 use mimir_ui::hooks_page::standing::{
     check_note, checking_override, inventory_line, inventory_sum, kept_rules_text, part_text,
-    read_text, short_word, Part,
+    read_text, read_text_at, reporting_override, short_word, Part,
 };
-use mimir_ui::hooks_page::{self, three_switches_text, HostView, ON_MARK};
+use mimir_ui::hooks_page::{self, three_switches_text, HooksTag, HostView, ON_MARK};
 
 /// A host read by the core, with every part as its profile says.
 fn as_wanted() -> HostStanding {
@@ -155,11 +155,97 @@ fn checking_that_stands_on_the_host_although_switched_off_is_not_off() {
     assert!(differs.contains(&short_word(PartStanding::WantedNotOnHost).unwrap()));
     assert_eq!(short_word(PartStanding::AsWanted), None);
     assert_eq!(short_word(PartStanding::Unknown), None);
-    // A host the core read nothing about says what it always said.
+    // A host the core read nothing on does not say what a host that was
+    // read says (finding HT-M1; until then it said the same).
+    let unread = view("vm", Some(checking(CheckState::On, HostStanding::default())));
+    assert_ne!(three_switches_text(&unread), agreed);
+}
+
+/// Finding HT-M1 of the review of 25 December 2026: where the core answers
+/// "not read" or "cannot be read", no surface says "on" or "off" from the
+/// switches. The scenario: an agent replaces the settings file with
+/// something Mimir does not take; switches on, socket forwarded.
+///
+/// Guards `checking_override`, `reporting_override`, `short_said` and
+/// `HooksTag::of_standing`, one assertion per surface: with the words taken
+/// from the switches where the standing is unknown (as before), each
+/// `assert_ne!` against the words of a host that was read fails.
+#[test]
+fn a_file_that_cannot_be_read_is_on_nowhere() {
+    let read = view("vm", Some(checking(CheckState::On, as_wanted())));
+    let on_checking = hooks_page::host_checking_text(read.checking.as_ref().unwrap());
+    let on_short = three_switches_text(&read);
+    assert_eq!(on_checking.0, ON_MARK);
     assert_eq!(
-        three_switches_text(&view("vm", Some(checking(CheckState::On, HostStanding::default())))),
-        agreed
+        HooksTag::of_standing(&read.hooks, &as_wanted()),
+        HooksTag::On
     );
+    assert_eq!(reporting_override(&as_wanted(), true), None);
+    let on_word = mimir_ui::text("hooks.three_on", "en");
+    assert!(on_short.contains(&on_word));
+    for standing in [
+        HostStanding {
+            read: HostFileRead::CannotBeRead,
+            ..HostStanding::default()
+        },
+        HostStanding::default(),
+    ] {
+        let unread = view("vm", Some(checking(CheckState::On, standing.clone())));
+        // The row "Checking".
+        let said = hooks_page::host_checking_text(unread.checking.as_ref().unwrap());
+        assert_ne!(said.0, ON_MARK, "{}", said.1);
+        assert_ne!(said.1, on_checking.1);
+        // The row "Hooks".
+        let hooks_row = reporting_override(&standing, true).expect("a sentence of its own");
+        assert_ne!(hooks_row.0, ON_MARK, "{}", hooks_row.1);
+        // The row "In short": none of its three parts is "on".
+        let short = three_switches_text(&unread);
+        assert_ne!(short, on_short);
+        assert!(!short.contains(&format!(": {on_word}")), "{short}");
+        // The tag of the sidebar, the overview and the test interface.
+        assert_eq!(
+            HooksTag::of_standing(&unread.hooks, &standing),
+            HooksTag::NotKnown
+        );
+        assert_ne!(HooksTag::NotKnown.text(), HooksTag::On.text());
+        // Each part says "not known" where it says anything.
+        for part in Part::ALL {
+            assert_ne!(part_text(part, &standing).0, ON_MARK);
+        }
+        // The same with the switch off: not "off" as a fact of the host.
+        let off = hooks_page::host_checking_text(&checking(CheckState::Off, standing.clone()));
+        let read_off = hooks_page::host_checking_text(&checking(CheckState::Off, {
+            let mut nothing = as_wanted();
+            nothing.checking_mode = None;
+            nothing.checking_agents = None;
+            nothing
+        }));
+        assert_ne!(off.1, read_off.1);
+    }
+    // An entry on the host that does not check as the profile says is not
+    // "on" either, although the switch is on and Mimir is reached.
+    let mut other = as_wanted();
+    other.checking = PartStanding::Other;
+    let said = hooks_page::host_checking_text(&checking(CheckState::On, other.clone()));
+    assert_ne!(said.0, ON_MARK);
+    assert_eq!(said, part_text(Part::Checking, &other));
+    // Entries that stand on the host of another version, or only in part,
+    // do not make the tag "on".
+    let mut partial = as_wanted();
+    partial.reporting = PartStanding::Other;
+    assert_ne!(
+        HooksTag::of_standing(&read.hooks, &partial),
+        HooksTag::On
+    );
+    // A reading that is old says how old, and is no tick any more.
+    let mut old = as_wanted();
+    old.read_at = Some(1_000_000);
+    let fresh = read_text_at(&old, true, Some(1_000_000 + 60_000));
+    let stale = read_text_at(&old, true, Some(1_000_000 + 10 * 60_000));
+    assert_eq!(fresh.0, ON_MARK);
+    assert_ne!(stale.0, ON_MARK);
+    assert!(stale.1.starts_with(&fresh.1) && stale.1.contains("10"), "{}", stale.1);
+    assert_eq!(read_text_at(&old, true, None), fresh);
 }
 
 /// Finding M2: the plan of a removal says of each thing whether it goes or

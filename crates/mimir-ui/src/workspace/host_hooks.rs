@@ -857,12 +857,11 @@ impl HostHooksState {
         // Whether Mimir's reporting entries stand on the host is what the
         // core read there, where it did (finding H1 of the audit of
         // 25 December 2026); the file the window read once is the fallback.
-        let read = self.checks.get(profile).and_then(|checking| {
-            (checking.standing.read == mimir_proto::HostFileRead::Read)
-                .then_some(checking.standing.reporting_on > 0)
-        });
-        Some(match read {
-            Some(set_up) => HooksTag::decide(listed.switched_on, listed.active, Some(set_up)),
+        // Where the core answered about the host at all, that is the one
+        // source, "not known" included; the window's own file is no
+        // fallback for it (finding HT-M1 of the review of that day).
+        Some(match self.checks.get(profile) {
+            Some(checking) => HooksTag::of_standing(listed, &checking.standing),
             None => HooksTag::of_host(listed, file),
         })
     }
