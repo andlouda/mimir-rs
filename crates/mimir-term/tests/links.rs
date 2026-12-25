@@ -557,11 +557,16 @@ fn the_grid_finds_what_the_rule_finds_in_the_same_text() {
 #[test]
 fn the_line_at_the_cursor_is_read_across_the_rows_the_width_broke_it_into() {
     let mut term = Terminal::new(10, 4, 100);
-    term.feed(b"first\r\n$ rm -rf /tmp/abcdef");
+    term.feed(b"first\r\n$ rm -rf /tmp/abcde");
     assert!(term.row_wraps(1));
-    assert_eq!(term.line_at_cursor(), "$ rm -rf /tmp/abcdef");
+    assert_eq!(term.line_at_cursor(), "$ rm -rf /tmp/abcde");
     term.feed(b"\r\n$ ");
     assert_eq!(term.line_at_cursor(), "$");
+    // A row that is full to its last column may go on: too much is shown
+    // rather than the end of a command alone (`tests/line_at_cursor.rs`).
+    let mut term = Terminal::new(10, 4, 100);
+    term.feed(b"$ rm -rf /tmp/abcdef\r\n$ ls");
+    assert_eq!(term.line_at_cursor(), "$ rm -rf /tmp/abcdef\n$ ls");
 }
 
 // Text a program linked to a target of its own (OSC 8): Claude Code shows
