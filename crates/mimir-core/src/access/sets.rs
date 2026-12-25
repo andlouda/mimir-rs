@@ -930,7 +930,13 @@ impl Gate {
     /// question before a command. `true` if it is in there afterwards.
     /// Called where the answer comes in, with nothing queued in between.
     pub fn add_set_rule(&self, id: &str, words: &[String]) -> bool {
-        self.change_set(self.clicked(), id, SET_SAVED, |set| {
+        self.add_set_rule_at(self.clicked(), id, words)
+    }
+
+    /// The same for an answer that came in at `clicked`, where something was
+    /// waited for since.
+    pub(super) fn add_set_rule_at(&self, clicked: Clicked, id: &str, words: &[String]) -> bool {
+        self.change_set(clicked, id, SET_SAVED, |set| {
             !set.unconfirmed && set.add_beginning(words)
         })
     }

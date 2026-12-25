@@ -277,22 +277,23 @@ impl HooksPage {
             BarStop::AddRule => {
                 let rule = rule_of(&typed(&self.bars.rule, cx));
                 self.bars.no_rule = rule.is_none();
-                // One that is in the list already changes nothing. Of a list
-                // without its seal the page shows what holds, Mimir's own
-                // rules among them, so there the gate looks at the entry.
-                let change = self.bars.opened().zip(rule).map(|(list, rule)| {
-                    let has = list.standing == BarStanding::Stands && list.rules.contains(&rule);
-                    (!has).then(|| BarChange::RuleAdded {
+                // Sent also for one the list shows already: its removal may
+                // still wait for its turn, and then this is the later word
+                // (finding M1.1 of the review of the fixes of 25 December 2026).
+                let change = self
+                    .bars
+                    .opened()
+                    .zip(rule)
+                    .map(|(list, rule)| BarChange::RuleAdded {
                         list: list.id.clone(),
                         rule,
-                    })
-                });
+                    });
                 if change.is_some() {
                     self.bars
                         .rule
                         .update(cx, |field, cx| field.set_text("", cx));
                 }
-                change.flatten()
+                change
             }
             BarStop::Rename => {
                 let name = typed(&self.bars.name, cx);
@@ -310,10 +311,10 @@ impl HooksPage {
                     BarChange::ListAdded(name)
                 })
             }
-            BarStop::LocalAsks => {
-                let on = self.bars.view.local.says.is_some();
-                on.then_some(BarChange::LocalAsks)
-            }
+            // Always, whatever the page shows: "only bar" may still wait for
+            // its turn (finding M1.2 of the same review). What takes is never
+            // left out by what a page has seen.
+            BarStop::LocalAsks => Some(BarChange::LocalAsks),
             BarStop::LocalMimir | BarStop::LocalList(_) => {
                 let list = match stop {
                     BarStop::LocalList(index) => match self.bars.view.lists.get(index) {

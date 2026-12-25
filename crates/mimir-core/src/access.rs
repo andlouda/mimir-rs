@@ -4707,6 +4707,9 @@ impl Gate {
             // the call back): the log says it was not confirmed.
             open.stands(AuditOutcome::Refused(RefusalCode::NotConfirmed));
             let verdict = self.ask_user(question, offer).await;
+            // The moment of the answer: what the user takes away from here on
+            // is the later word, whatever is waited for in between.
+            let clicked = self.clicked();
             // Answered, and nothing is carried out yet.
             open.stands(AuditOutcome::ClientLeft);
             if verdict == Verdict::Refuse {
@@ -4731,18 +4734,20 @@ impl Gate {
             if verdict == Verdict::Refuse {
                 return Err(fixed(RefusalCode::NotConfirmed, NOT_CONFIRMED));
             }
-            answered = Some((verdict, words, sets, isolations));
+            answered = Some((verdict, words, sets, isolations, clicked));
         }
         // Right before the call is carried out, on every path: access, the
         // level and the pane are looked at once more. The user may have
         // switched them off, isolated the pane or closed it while a
         // question stood or the remotes were looked up.
         self.check(&tool).await?;
-        if let Some((verdict, words, sets, isolations)) = answered {
+        if let Some((verdict, words, sets, isolations, clicked)) = answered {
             // Only now is a permission kept: one for a pane that was
             // isolated while the question stood would outlast the isolation.
             let opening = opening.as_ref();
-            self.keep(record, &tool, opening, verdict, &words, &sets, isolations);
+            self.keep(
+                record, &tool, opening, verdict, &words, &sets, isolations, clicked,
+            );
             // And what the user said yes to: the line, or the waiting
             // shell.
             self.still_as_asked(&tool, line_asked.as_deref()).await?;
@@ -5104,6 +5109,7 @@ impl Gate {
         words: &[String],
         sets: &[SetOffered],
         isolations: u64,
+        clicked: Clicked,
     ) {
         if self.isolations(tool) != isolations {
             return;
@@ -5126,7 +5132,7 @@ impl Gate {
             // Only into a set the question named.
             Verdict::CommandIntoSet { words: count, set } => {
                 if let Some(set) = sets.get(set) {
-                    let _ = self.add_set_rule(&set.id, &words[..count]);
+                    let _ = self.add_set_rule_at(clicked, &set.id, &words[..count]);
                 }
                 return;
             }

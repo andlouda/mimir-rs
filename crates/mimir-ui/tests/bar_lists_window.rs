@@ -4,9 +4,11 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{px, size, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext};
 use mimir_core::access::{BarStanding, ListedBar, LocalHookMode};
+use mimir_core::audit::AuditLog;
 use mimir_core::bar_sets::{destructive, LocalMode};
 use mimir_core::claude_hooks;
 use mimir_proto::ssh::{HookMode, SshProfile, SshPurpose};
@@ -126,6 +128,40 @@ fn taking_something_out_is_asked_and_putting_something_in_is_not(cx: &mut TestAp
     assert_eq!(changes(&events), [taken, put, BarChange::ListRemoved(list)]);
 }
 
+/// Findings M1.1 and M1.2 of the review of the fixes of 25 December 2026: the
+/// thread that writes is busy, so the page shows what was before. A rule taken
+/// out and put in again, and "only bar" followed by asking, both reach the
+/// gate as they were clicked.
+///
+/// Fails if the page leaves out what it shows as so already.
+#[gpui::test]
+fn a_later_no_is_sent_whatever_the_page_still_shows(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, 1920.);
+    show(&page, cx, view(BarStanding::Stands, false));
+    let first = destructive().remove(0);
+    click(cx, "hooks-bar-0-open");
+    click(cx, "hooks-bar-rule-0");
+    click(cx, "hooks-bar-yes");
+    click(cx, "hooks-field-bar-rule");
+    cx.simulate_input(&first.join(" "));
+    click(cx, "hooks-bar-rule-add");
+    let list = LIST.to_owned();
+    let (taken, put) = (first.clone(), first);
+    let expected = [
+        BarChange::RuleRemoved {
+            list: list.clone(),
+            rule: taken,
+        },
+        BarChange::RuleAdded { list, rule: put },
+    ];
+    assert_eq!(changes(&events), expected);
+    events.borrow_mut().clear();
+    click(cx, "hooks-local-bar-mimir");
+    click(cx, "hooks-local-asks");
+    let expected = [BarChange::LocalOnlyBar(None), BarChange::LocalAsks];
+    assert_eq!(changes(&events), expected);
+}
+
 /// Fails if a line that is no rule is sent, or if a name makes no list.
 #[gpui::test]
 fn a_line_that_is_no_rule_is_said_and_a_name_makes_a_list(cx: &mut TestAppContext) {
@@ -185,8 +221,11 @@ fn the_hook_of_this_machine_is_set_to_only_bar_and_back(cx: &mut TestAppContext)
     let (page, cx, events) = open(cx, 1920.);
     let mut state = view(BarStanding::Stands, false);
     show(&page, cx, state.clone());
+    // Sent although it asks already (finding M1.2; this wanted no event before):
+    // the page cannot know what still waits for its turn.
     click(cx, "hooks-local-asks");
-    assert_eq!(changes(&events), [], "it asks already");
+    assert_eq!(changes(&events), [BarChange::LocalAsks]);
+    events.borrow_mut().clear();
     click(cx, "hooks-local-bar-mimir");
     click(cx, "hooks-local-bar-0");
     let list = Some(LIST.to_owned());
@@ -229,9 +268,11 @@ fn the_entry_of_a_file_is_the_one_of_the_mode_that_holds(cx: &mut TestAppContext
     let hooks = claude_hooks::add_checking(&serde_json::Value::Null, &asks).unwrap();
     let text = serde_json::json!({ "hooks": hooks }).to_string();
     std::fs::write(&file, text).unwrap();
+    let log = AuditLog::open(&home.path().join("log")).unwrap();
     let setup = HooksSetup {
-        user_file: Some(file),
+        user_file: Some(file.clone()),
         hook_program: Some(program.clone()),
+        audit: Some(Arc::new(log)),
         ..HooksSetup::default()
     };
     cx.update(hooks_page::init);
@@ -271,6 +312,17 @@ fn the_entry_of_a_file_is_the_one_of_the_mode_that_holds(cx: &mut TestAppContext
         assert_eq!(page.check_command(), None);
         assert!(page.checking_differs(which));
     });
+    // And by the control of the page (finding H2.1). Fails if it only ever
+    // asks for a setup that is refused.
+    let entry = std::fs::read(&file).unwrap();
+    assert!(shown(cx, "hooks-user-checking-only-goes"));
+    click(cx, "hooks-user-checking");
+    let left = std::fs::read_to_string(&file).unwrap();
+    assert!(!left.contains("mimir-hook"), "{left}");
+    assert!(!shown(cx, "hooks-user-checking-only-goes"));
+    // Back, for what follows.
+    std::fs::write(&file, entry).unwrap();
+    click(cx, "hooks-again");
     // Locked: the hook asks, and the mode comes back with the vault.
     state.local.counts = false;
     state.waits = true;

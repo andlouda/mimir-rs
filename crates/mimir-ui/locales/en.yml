@@ -2315,3 +2315,4 @@ ai.seal_sets_other: "Your seal was made for another session. Whichever you choos
 ai.seal_no_list: "It is not a list Mimir can use (it needs a name and 1 to 64 rules), so it cannot be confirmed. Take it away; then make a new one on the page Hooks if you need it."
 hooks.bar_unusable: "This list carries your seal, but it is not one Mimir can use (it needs a name and 1 to 64 rules). Its rules hold together with Mimir's own. You can delete it and make a new one."
 ssh.bar_waits: "A bar list without your seal cannot be chosen here, and while the vault is locked none can. Confirm it on the page AI or open the vault, then choose it."
+hooks.checking_only_goes: "The entry in this file does not fit what the hook is to do now, and the bar list that holds has more rules than fit into one. Decide about the list on the page AI, then set up checking anew. Until then you can take the entry out."

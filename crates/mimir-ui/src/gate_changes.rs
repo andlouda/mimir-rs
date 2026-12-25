@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use mimir_core::access::{Begun, Clicked, Gate, ListInForce, UserChange};
+use mimir_core::access::{BarStanding, Begun, Clicked, Gate, ListInForce, UserChange};
 use rust_i18n::t;
 
 use crate::access::GateWork;
@@ -96,6 +96,20 @@ fn finish_bars(
     }
 }
 
+/// Whether what the change asks for is so already: a rule that is in the list,
+/// a hook that asks. Then nothing had to be written, and nothing failed.
+fn is_so(gate: &Gate, change: &BarChange) -> bool {
+    match change {
+        BarChange::RuleAdded { list, rule } => gate.bar_lists().iter().any(|known| {
+            known.id == *list
+                && known.standing == BarStanding::Stands
+                && known.rules.contains(rule)
+        }),
+        BarChange::LocalAsks => gate.local_hook_mode().says.is_none(),
+        _ => false,
+    }
+}
+
 /// A change of the bar lists or of the hook of this machine, as the user has
 /// just chosen it: for the window's thread. `after` is called on the other
 /// one, with whether it was made.
@@ -111,6 +125,6 @@ pub fn change_bars(
         _ => None,
     };
     work.give(gate, move |gate, clicked| {
-        after(finish_bars(gate, clicked, begun, list, &change));
+        after(finish_bars(gate, clicked, begun, list, &change) || is_so(gate, &change));
     });
 }
