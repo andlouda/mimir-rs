@@ -107,7 +107,7 @@ world() {
   mkdir -p "$H" "$WORK/run" "$REPO/ci"
   places
   cp "$HERE/clean-env.sh" "$HERE/install-local.sh" "$HERE/tree-hash.sh" "$HERE/check.sh" \
-    "$HERE/tidy-target.sh" "$HERE/build-release.sh" \
+    "$HERE/tidy-target.sh" "$HERE/tmux-left.sh" "$HERE/build-release.sh" \
     "$HERE/test-programs.sh" "$HERE/test-programs.txt" \
     "$HERE/keep-test-program.sh" "$REPO/ci/"
   cp -r "$HERE/install" "$REPO/ci/"

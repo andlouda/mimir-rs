@@ -163,6 +163,10 @@ say_built() { # <program> <path>
 case "$1" in
   test)
     if [ "$does" = edit ]; then echo changed >>version; fi
+    # A test that starts a tmux server and does not end it.
+    if [ "$does" = left ] && [ ! -e "$(cat "$here/left")" ]; then
+      tmux -S "$(cat "$here/left")" -f /dev/null new-session -d 'sleep 60'
+    fi
     passed=1
     case "$*" in
       # The tests of the program as it is released, by their names.
@@ -237,6 +241,24 @@ echo fail >"$CARGO/does"
 run_script check.sh
 check "a check that fails ends so" [ "$STATUS" -ne 0 ]
 check "and leaves no stamp" not_stamped
+# A tmux server that the tests leave behind is a failure, by its socket; one
+# that was there before is not this run's.
+if command -v tmux >/dev/null; then
+  LEFT="$(mktemp -d /tmp/.tmpXXXXXX)"
+  echo "$LEFT/tmux.socket" >"$CARGO/left"
+  echo left >"$CARGO/does"
+  run_script check.sh
+  check "a tmux server left by a test fails the check" [ "$STATUS" -ne 0 ]
+  check "which names it" said "$LEFT/tmux.socket"
+  check "and leaves no stamp" not_stamped
+  run_script check.sh
+  check "one that was there before the tests does not" ended_well
+  tmux -S "$LEFT/tmux.socket" -f /dev/null kill-server
+  rm -rf -- "$LEFT"
+  # That check was green and stamped this tree: the next ones need another.
+  echo another >"$REPO/new-file"
+  g commit -q -a -m "another tree"
+fi
 # What is tested without test mode, and the mark that tells the two programs
 # apart (docs/SPEC.md, "Testmodus").
 echo hollow >"$CARGO/does"

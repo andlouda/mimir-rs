@@ -12,6 +12,7 @@
 //!   build has.
 //! - [`ports`] and [`sshd`]: a port no other test has, held as long as it
 //!   is used, and the throwaway SSH server on it.
+//! - [`tmux`]: the end of every tmux server a test starts.
 //!
 //! No program links this crate; it is a development dependency only. It
 //! knows nothing of Mimir itself, so every crate can use it, the core in
@@ -22,5 +23,6 @@ pub mod programs;
 pub mod skip;
 pub mod sources;
 pub mod sshd;
+pub mod tmux;
 
 pub use skip::skip;

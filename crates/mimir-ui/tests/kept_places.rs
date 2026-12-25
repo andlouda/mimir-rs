@@ -47,6 +47,7 @@ use mimir_proto::ssh::{SshAuth, SshProfile, SshPurpose};
 use mimir_proto::{
     Event, PaneId, ReadScope, RecordLevel, RecordScope, Request, Response, SecretSlot, SecretText,
 };
+use mimir_testkit::tmux::Guard;
 use mimir_ui::access::Access;
 use mimir_ui::layout::{Kept, Layout, PanelPlace, WindowPlace, VERSION};
 use mimir_ui::only_run::OnlyRun;
@@ -141,6 +142,8 @@ fn contains(haystack: &[u8], needle: &str) -> bool {
 // The machine: a fresh directory for every place of the environment.
 
 struct Machine {
+    /// Before the directory: it ends the server whose socket lies there.
+    _tmux: Guard,
     /// Removed with the machine.
     _root: tempfile::TempDir,
     /// The environment Mimir sees, instead of the one of this process.
@@ -182,6 +185,7 @@ impl Machine {
         std::fs::create_dir(tmux_directory).unwrap();
         std::fs::set_permissions(tmux_directory, std::fs::Permissions::from_mode(0o700)).unwrap();
         Self {
+            _tmux: Guard::at(&tmux_socket),
             _root: root,
             environment,
             paths,
@@ -256,12 +260,6 @@ impl Machine {
 
 impl Drop for Machine {
     fn drop(&mut self) {
-        let _ = Command::new("tmux")
-            .arg("-S")
-            .arg(&self.tmux_socket)
-            .args(["-f", "/dev/null", "kill-server"])
-            .stderr(Stdio::null())
-            .status();
         if let Some(sockets) = &self.paths.ssh_sockets {
             for socket in std::fs::read_dir(sockets).into_iter().flatten().flatten() {
                 let _ = Command::new("ssh")
@@ -392,12 +390,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = Command::new("tmux")
-            .args(["-L", "mimir", "-f", "/dev/null", "kill-server"])
-            .env("TMUX_TMPDIR", self.path("tmux"))
-            .env_remove("TMUX")
-            .stderr(Stdio::null())
-            .status();
+        // With it goes what its sessions left running in tmux.
         self.sshd.end();
     }
 }

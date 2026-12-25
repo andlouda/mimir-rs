@@ -18,6 +18,7 @@ use mimir_core::host::{
 use mimir_core::pty::{PtyEvent, PtySize};
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 use mimir_proto::{ErrorCode, GitAt, GitHead, Request, Response};
+use mimir_testkit::tmux::Guard;
 use tokio::time::timeout;
 
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -32,13 +33,17 @@ const WATCHDOG: &str = "(sleep 600; kill -HUP 0) >/dev/null 2>&1 & ";
 /// A directory with the socket of a tmux server for one test, ended with
 /// the test.
 struct Place {
+    /// Before the directory: it ends the server whose socket lies there.
+    tmux: Guard,
     directory: tempfile::TempDir,
 }
 
 impl Place {
     fn new() -> Self {
+        let directory = tempfile::tempdir().expect("a temporary directory");
         Self {
-            directory: tempfile::tempdir().expect("a temporary directory"),
+            tmux: Guard::at(directory.path().join("tmux.socket")),
+            directory,
         }
     }
 
@@ -147,16 +152,6 @@ impl Idle {
 impl Drop for Idle {
     fn drop(&mut self) {
         self.end();
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        let _ = std::process::Command::new("tmux")
-            .arg("-S")
-            .arg(self.socket())
-            .args(["-f", "/dev/null", "kill-server"])
-            .output();
     }
 }
 

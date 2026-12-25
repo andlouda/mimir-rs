@@ -14,6 +14,7 @@ use mimir_core::pty::{Exit, PtyEvent, PtySize};
 use mimir_core::tmux::{PasteError, ServerGate, Tmux, TmuxCommand, TmuxError};
 use mimir_core::TmuxSocket;
 use mimir_term::Terminal;
+use mimir_testkit::tmux::Guard;
 use tokio::sync::mpsc::Receiver;
 use tokio::time::{sleep, timeout, timeout_at, Instant};
 
@@ -45,6 +46,8 @@ const WATCHDOG: &str = "(sleep 600; kill -HUP 0) >/dev/null 2>&1 & ";
 /// A tmux server for one test. It is ended when the test ends, also when the
 /// test fails.
 struct Server {
+    /// Before the directory: it ends the server whose socket lies there.
+    guard: Guard,
     directory: tempfile::TempDir,
 }
 
@@ -53,7 +56,10 @@ impl Server {
     fn start() -> Option<Self> {
         mimir_testkit::programs::need("tmux")?;
         let directory = tempfile::tempdir().expect("a temporary directory");
-        Some(Self { directory })
+        Some(Self {
+            guard: Guard::at(directory.path().join("tmux.socket")),
+            directory,
+        })
     }
 
     fn socket(&self) -> PathBuf {
@@ -119,16 +125,6 @@ impl Server {
             .arg(format!("={name}"))
             .output()
             .is_ok_and(|output| output.status.success())
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = std::process::Command::new("tmux")
-            .arg("-S")
-            .arg(self.socket())
-            .args(["-f", "/dev/null", "kill-server"])
-            .output();
     }
 }
 
