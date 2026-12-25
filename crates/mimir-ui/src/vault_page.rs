@@ -683,6 +683,10 @@ pub enum VaultPageEvent {
     /// Opened from the page "AI" ([`VaultPage::open_seals_anew`]); the
     /// answer comes back in [`VaultPage::seals_made_anew`].
     SealsAnewRequested { proof: VaultProof },
+    /// Make the key of the orphaned record of the agents anew, with this
+    /// way in once more (`docs/SPEC.md`, "Schlüssel der Aufzeichnung neu
+    /// anlegen"). A request of its own: it does nothing to the seals.
+    RecordKeyAnewRequested { proof: VaultProof },
 }
 
 /// Stands for something typed where an event is printed.
@@ -799,6 +803,10 @@ impl fmt::Debug for VaultPageEvent {
                 .debug_struct("SealsAnewRequested")
                 .field("proof", &ProofShown(proof))
                 .finish(),
+            Self::RecordKeyAnewRequested { proof } => formatter
+                .debug_struct("RecordKeyAnewRequested")
+                .field("proof", &ProofShown(proof))
+                .finish(),
         }
     }
 }
@@ -857,9 +865,9 @@ impl VaultPageEvent {
             Self::UnlockWithKeyRequested { .. } | Self::NewKeyAnswerRequested { .. } => {
                 (NotThisKey, Failed)
             }
-            Self::TakeOverRequested { .. } | Self::SealsAnewRequested { .. } => {
-                (WrongProof, Failed)
-            }
+            Self::TakeOverRequested { .. }
+            | Self::SealsAnewRequested { .. }
+            | Self::RecordKeyAnewRequested { .. } => (WrongProof, Failed),
             // A way in was asked for once more: the proof is wrong.
             Self::AddKeyRequested { .. } => (WrongProof, NameRefused),
             Self::RemoveWayRequested { .. } => (WrongProof, Failed),
@@ -1199,6 +1207,9 @@ enum Form {
     /// Make the key and the index of the seals anew, while they do not
     /// read. Opened only from the page "AI".
     SealsAnew,
+    /// Make the key of the orphaned record anew. Opened from the action
+    /// the page shows while the record is orphaned.
+    RecordKeyAnew,
 }
 
 /// The open form, and the action it was opened from: where the keyboard
@@ -1373,6 +1384,7 @@ enum Done {
     TakenOver,
     /// The key and the index of the seals are made anew.
     SealsAnew,
+    RecordKeyAnew,
 }
 
 impl Done {
@@ -1380,6 +1392,7 @@ impl Done {
         match self {
             Done::Answered => t!("vault.done_answered").into_owned(),
             Done::SealsAnew => t!("vault.done_seals_anew").into_owned(),
+            Done::RecordKeyAnew => t!("vault.done_record_key_anew").into_owned(),
             Done::TakenOver => t!("vault.done_taken_over").into_owned(),
             Done::Added => t!("vault.done_added").into_owned(),
             Done::Removed => t!("vault.done_removed").into_owned(),
@@ -1745,6 +1758,7 @@ impl VaultPage {
                     Form::RemoveWay { .. } => Some(Done::Removed),
                     Form::ChangePassword => Some(Done::Changed),
                     Form::SealsAnew => Some(Done::SealsAnew),
+                    Form::RecordKeyAnew => Some(Done::RecordKeyAnew),
                     // These two end in another state of the vault.
                     Form::KeyUnlock { .. } | Form::DeleteVault => None,
                     // Their owner says what came of them in words of its
@@ -2377,7 +2391,8 @@ impl VaultPage {
             | Form::DeleteVault
             | Form::Export
             | Form::TakeOver
-            | Form::SealsAnew => (proof == 1).then_some(1),
+            | Form::SealsAnew
+            | Form::RecordKeyAnew => (proof == 1).then_some(1),
             Form::ChangePassword | Form::Import => None,
         }
     }
@@ -2545,7 +2560,8 @@ impl VaultPage {
             | Form::DeleteVault
             | Form::Export
             | Form::TakeOver
-            | Form::SealsAnew => self.proof_by() == Some(ProofBy::Key),
+            | Form::SealsAnew
+            | Form::RecordKeyAnew => self.proof_by() == Some(ProofBy::Key),
             Form::ChangePassword | Form::Import => false,
         }
     }
@@ -2592,6 +2608,10 @@ impl VaultPage {
             // Only an open vault, with a way in to prove it by. Whether the
             // seals read is the core's to say: the page "AI" asks for it.
             Form::SealsAnew => open && !self.view.ways.is_empty(),
+            // Only while the owner says that the record is orphaned.
+            Form::RecordKeyAnew => {
+                open && !self.view.ways.is_empty() && self.record_orphaned()
+            }
             Form::AddKey => open && !self.view.ways.is_empty(),
             // Only a way whose removal leaves enough ways in: the core
             // would refuse any other, always.
@@ -2636,9 +2656,11 @@ impl VaultPage {
         match form {
             Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => self.keys_usable(),
             Form::AddKey => self.keys_usable() && self.can_prove(),
-            Form::RemoveWay { .. } | Form::DeleteVault | Form::TakeOver | Form::SealsAnew => {
-                self.can_prove()
-            }
+            Form::RemoveWay { .. }
+            | Form::DeleteVault
+            | Form::TakeOver
+            | Form::SealsAnew
+            | Form::RecordKeyAnew => self.can_prove(),
             // An export that would hold nothing is not offered: the
             // section says why instead.
             Form::Export => self.can_prove() && !self.view.kept.is_empty(),
@@ -2696,7 +2718,7 @@ impl VaultPage {
             Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => {
                 pin_missing.then_some(Problem::PinEmpty)
             }
-            Form::TakeOver | Form::SealsAnew => {
+            Form::TakeOver | Form::SealsAnew | Form::RecordKeyAnew => {
                 self.proof_missing(cx).then_some(Problem::ProofEmpty)
             }
             Form::AddKey => {
@@ -3329,6 +3351,12 @@ impl VaultPage {
                 };
                 VaultPageEvent::SealsAnewRequested { proof }
             }
+            Form::RecordKeyAnew => {
+                let Some(proof) = self.proof(confirmed, cx) else {
+                    return;
+                };
+                VaultPageEvent::RecordKeyAnewRequested { proof }
+            }
             Form::AddKey => {
                 let Some(proof) = self.proof(confirmed, cx) else {
                     return;
@@ -3449,7 +3477,13 @@ impl VaultPage {
         let careful = importing
             || matches!(
                 self.shown_form(),
-                Some(Form::RemoveWay { .. } | Form::DeleteVault | Form::TakeOver | Form::SealsAnew)
+                Some(
+                    Form::RemoveWay { .. }
+                        | Form::DeleteVault
+                        | Form::TakeOver
+                        | Form::SealsAnew
+                        | Form::RecordKeyAnew
+                )
             );
         if careful {
             self.focus_stop(Stop::Cancel, window, cx);
@@ -3722,7 +3756,9 @@ impl VaultPage {
             Act::ToConfirm => cx.emit(VaultPageEvent::RightsRequested),
             // The form with the proof and what it does; nothing is sent
             // before the user sends that form.
-            Act::RecordKeyAnew => self.open_seals_anew(cx),
+            Act::RecordKeyAnew => {
+                self.place_form(Form::RecordKeyAnew, Stop::RecordKeyAnew, cx);
+            }
             Act::OpenAnyway => {
                 if self.memory_shut() {
                     self.said = None;
@@ -4338,6 +4374,7 @@ impl VaultPage {
             }
             Form::TakeOver => self.take_over_form_blocks(blocks, problem, window, cx),
             Form::SealsAnew => self.seals_anew_form_blocks(blocks, problem, window, cx),
+            Form::RecordKeyAnew => self.record_key_anew_form_blocks(blocks, problem, window, cx),
         }
     }
 
@@ -5087,15 +5124,6 @@ impl VaultPage {
             t!("vault.seals_anew_after").into_owned(),
         );
         self.push(blocks, after.mt(m(PAD_SMALL)));
-        // The same act makes the key of an orphaned record anew: said
-        // before the user sends it, with what is lost by it.
-        if self.record_orphaned() {
-            let record = form_sentence(
-                "vault-record-anew-does",
-                t!("vault.record_anew_does").into_owned(),
-            );
-            self.push(blocks, record.mt(m(PAD_SMALL)));
-        }
         self.proof_blocks(blocks, true, problem, window, cx);
         let by_key = self.proof_by() == Some(ProofBy::Key);
         let send = (!by_key || self.key_takes_pin()).then(|| Button {
@@ -5119,6 +5147,59 @@ impl VaultPage {
                 stop: Stop::Cancel,
                 act: Act::Cancel,
                 selector: "vault-seals-anew-no".into(),
+                label: t!("vault.seals_anew_no").into_owned(),
+                tone: Tone::Primary,
+            },
+            above,
+            marked,
+        };
+        self.form_ends(blocks, ends, window, cx);
+    }
+
+    /// The form that makes the key of the orphaned record anew: what it
+    /// does and what is lost by it, said before anything is sent, a way in
+    /// once more, and nothing about the seals (a form of its own since the
+    /// second review of 25 December 2026, VH2-M4).
+    fn record_key_anew_form_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form_head(
+            blocks,
+            "vault-form-record-key-anew",
+            t!("vault.record_anew_title").into_owned(),
+        );
+        let does = form_sentence(
+            "vault-record-anew-does",
+            t!("vault.record_anew_does").into_owned(),
+        );
+        self.push(blocks, does.mt(m(PAD)));
+        self.proof_blocks(blocks, true, problem, window, cx);
+        let by_key = self.proof_by() == Some(ProofBy::Key);
+        let send = (!by_key || self.key_takes_pin()).then(|| Button {
+            stop: Stop::Submit,
+            act: Act::Submit,
+            selector: "vault-record-anew-yes".into(),
+            label: t!("vault.record_anew").into_owned(),
+            tone: Tone::Plain,
+        });
+        let going_on = if by_key {
+            self.touch_going_on()
+        } else {
+            going_on("vault-working", t!("vault.record_anew_working").into_owned())
+        };
+        let above = self.said_at(Place::Answers, problem);
+        let marked = above.is_some();
+        let ends = Ends {
+            send,
+            going_on,
+            leave: Button {
+                stop: Stop::Cancel,
+                act: Act::Cancel,
+                selector: "vault-record-anew-no".into(),
                 label: t!("vault.seals_anew_no").into_owned(),
                 tone: Tone::Primary,
             },

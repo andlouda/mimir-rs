@@ -502,9 +502,9 @@ async fn record_orphaned(core: &Core) -> bool {
 /// after its entry in the log. The passwords of the vault are not touched,
 /// and the vault is not deleted for it.
 ///
-/// Fails if `start_seals_anew` in the core refuses while only the record is
-/// orphaned ("the seals read"), makes the key without the proof, or makes
-/// it without the entry `vault_record_key_anew`.
+/// Fails if `make_record_key_anew` in the core makes the key without the
+/// proof or without the entry `vault_record_key_anew`, or if it touches the
+/// seals (second review, VH2-M4: two requests, each does its own).
 #[tokio::test]
 async fn the_key_of_an_orphaned_record_is_made_anew_by_its_request_with_a_proof_and_logged() {
     let places = places();
@@ -551,7 +551,7 @@ async fn the_key_of_an_orphaned_record_is_made_anew_by_its_request_with_a_proof_
     // A wrong proof: nothing, though the vault is open.
     let wrong = ask(
         &core,
-        Request::StartSealsAnew {
+        Request::MakeRecordKeyAnew {
             proof: by_master(OTHER_MASTER),
         },
     )
@@ -564,13 +564,15 @@ async fn the_key_of_an_orphaned_record_is_made_anew_by_its_request_with_a_proof_
     // The user's request with the proof: logged, then made.
     let done = ask(
         &core,
-        Request::StartSealsAnew {
+        Request::MakeRecordKeyAnew {
             proof: by_master(MASTER),
         },
     )
     .await;
     assert_eq!(done, Response::Done);
     assert!(logged_by_user(&places).contains(&"vault_record_key_anew".to_owned()));
+    // Nothing was done to the seals by it.
+    assert!(!logged_by_user(&places).contains(&"seals_started_anew".to_owned()));
     assert!(!record_orphaned(&core).await);
     assert_ne!(std::fs::read(&public).unwrap(), first_public);
     // The vault is the one it was, with what it kept.
@@ -585,7 +587,7 @@ async fn the_key_of_an_orphaned_record_is_made_anew_by_its_request_with_a_proof_
     // A second time there is nothing to make anew.
     let again = ask(
         &core,
-        Request::StartSealsAnew {
+        Request::MakeRecordKeyAnew {
             proof: by_master(MASTER),
         },
     )

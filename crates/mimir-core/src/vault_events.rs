@@ -164,6 +164,9 @@ pub fn named(request: &Request) -> Named {
         Request::OpenVaultUnprotected {} => event("vault_opened_unprotected", None, None),
         Request::ConfirmVaultGone {} => event("vault_gone_confirmed", None, None),
         Request::StartSealsAnew { proof } => event("seals_started_anew", Some(proof), None),
+        Request::MakeRecordKeyAnew { proof } => {
+            event(crate::record::KEY_ANEW_WORD, Some(proof), None)
+        }
         // The secret of one profile, and the user's own lock: events for
         // the branch that writes the entries, so events here.
         Request::StoreSecret { .. } => event(SECRET_STORED, None, None),
@@ -232,6 +235,7 @@ mod tests {
             "ChangeMasterPassword",
             "HardwareKey",
             "StartSealsAnew",
+            "MakeRecordKeyAnew",
             "StoreSecret",
             "ForgetSecret",
         ] {

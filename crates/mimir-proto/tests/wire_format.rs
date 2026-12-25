@@ -1565,6 +1565,17 @@ fn requests_that_manage_the_vault() -> Vec<(Request, Value)> {
                 "proof": {"by": "master", "master": TYPED_MASTER},
             }),
         ),
+        // Second review of the vault (25 December 2026, VH2-M4): a request
+        // of its own for the key of the record.
+        (
+            Request::MakeRecordKeyAnew {
+                proof: proof_by_master(),
+            },
+            json!({
+                "type": "make_record_key_anew",
+                "proof": {"by": "master", "master": TYPED_MASTER},
+            }),
+        ),
     ]
 }
 
@@ -1857,6 +1868,7 @@ fn an_ai_client_has_no_tool_that_manages_the_vault_or_reaches_a_hardware_key() {
             "confirm_vault_gone",
             "open_vault_unprotected",
             "start_seals_anew",
+            "make_record_key_anew",
         ]
     );
     for (name, (_, wire)) in names.iter().zip(&requests) {

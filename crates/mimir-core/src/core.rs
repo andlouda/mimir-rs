@@ -2804,15 +2804,19 @@ impl State {
             Request::StartSealsAnew { proof } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
-                let record = self.record_store.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    let anew = OwnAnew {
-                        seals: &seals,
-                        record: record.as_deref(),
-                        log: log.as_deref(),
-                    };
-                    either(start_seals_anew(vault, key, &anew, &proof))
+                    either(start_seals_anew(vault, key, &seals, log.as_deref(), &proof))
+                });
+                return;
+            }
+            Request::MakeRecordKeyAnew { proof } => {
+                let (vault, key) = (self.vault.clone(), self.key.clone());
+                let (record, log) = (self.record_store.clone(), self.hook_log.clone());
+                answer_later(reply, move || {
+                    let (vault, key) = (vault.as_deref(), key.as_deref());
+                    let (record, log) = (record.as_deref(), log.as_deref());
+                    either(make_record_key_anew(vault, key, record, log, &proof))
                 });
                 return;
             }
@@ -6863,65 +6867,71 @@ fn take_over_vault(
 /// enough: a process that finds it open must not take the alarm away.
 /// Nothing is sealed by it ([`crate::seal::Seals::start_anew`]); every
 /// rights entry then waits on the page "AI" for the user to confirm it.
-///
-/// The same act makes the key of an orphaned record anew
-/// (`RecordStore::make_key_anew`; review of 25 December 2026): what of
-/// Mimir's own in the vault is gone and cannot be told from "taken away" is
-/// made anew only here, by the user, with a proof, and after its own entry
-/// in the log (`vault_record_key_anew`). Each of the two only where it is
-/// needed; where neither is, nothing happens and nothing is logged.
 fn start_seals_anew(
     vault: Option<&Vault>,
     key: Option<&Mutex<KeyGuard>>,
-    anew: &OwnAnew<'_>,
+    seals: &crate::seal::Seals,
+    log: Option<&AuditLog>,
     proof: &VaultProof,
 ) -> Result<Response, Response> {
     let vault = proved(vault, key, proof)?;
     vault_open(vault)?;
-    let seals_gone = anew.seals.state() == crate::seal::SealState::Unreadable;
-    let record_orphaned = anew.record.is_some_and(RecordStore::key_is_orphaned);
-    // Said before the log is written: what reads is not made anew.
-    if !seals_gone && !record_orphaned {
+    // Said before the log is written: seals that read are not made anew.
+    if seals.state() != crate::seal::SealState::Unreadable {
         return Err(error(
             ErrorCode::Invalid,
             "the seals read: there is nothing to make anew",
         ));
     }
-    if seals_gone {
-        seals_logged(anew.log)?;
-        if !anew.seals.start_anew() {
-            return Err(error(
-                ErrorCode::Unavailable,
-                "the vault did not take the new key or index of the seals",
-            ));
-        }
-    }
-    if let Some(record) = anew.record.filter(|_| record_orphaned) {
-        // In the log first, or it does not happen.
-        let refused = || {
-            error(
-                ErrorCode::Unavailable,
-                "the log cannot be written: the key of the record was not made anew",
-            )
-        };
-        let log = anew.log.ok_or_else(refused)?;
-        log.record(&crate::vault_lock::vault_entry(record::KEY_ANEW_WORD))
-            .map_err(|_| refused())?;
-        record.make_key_anew().map_err(|_| {
-            error(
-                ErrorCode::Unavailable,
-                "the vault did not take the new key of the record",
-            )
-        })?;
+    seals_logged(log)?;
+    if !seals.start_anew() {
+        return Err(error(
+            ErrorCode::Unavailable,
+            "the vault did not take the new key or index of the seals",
+        ));
     }
     Ok(Response::Done)
 }
 
-/// What [`start_seals_anew`] makes anew, and where it says so.
-struct OwnAnew<'a> {
-    seals: &'a crate::seal::Seals,
-    record: Option<&'a RecordStore>,
-    log: Option<&'a AuditLog>,
+/// Makes the key of an orphaned record anew (`RecordStore::make_key_anew`;
+/// `docs/SPEC.md`, "Schlüssel der Aufzeichnung neu anlegen"): the user's
+/// act of its own, with the vault open and a fresh proof, and only after
+/// its entry in the log of hooks (`vault_record_key_anew`). It does this
+/// and nothing else: the seals have their own request, so that what the
+/// user agreed to on a form is what happens (second review of 25 December
+/// 2026, VH2-M4). Refused while the record is not orphaned.
+fn make_record_key_anew(
+    vault: Option<&Vault>,
+    key: Option<&Mutex<KeyGuard>>,
+    record: Option<&RecordStore>,
+    log: Option<&AuditLog>,
+    proof: &VaultProof,
+) -> Result<Response, Response> {
+    let vault = proved(vault, key, proof)?;
+    vault_open(vault)?;
+    let Some(record) = record.filter(|record| record.key_is_orphaned()) else {
+        return Err(error(
+            ErrorCode::Invalid,
+            "the record has its key: there is nothing to make anew",
+        ));
+    };
+    // In the log first, or it does not happen.
+    let refused = || {
+        error(
+            ErrorCode::Unavailable,
+            "the log cannot be written: the key of the record was not made anew",
+        )
+    };
+    let log = log.ok_or_else(refused)?;
+    log.record(&crate::vault_lock::vault_entry(record::KEY_ANEW_WORD))
+        .map_err(|_| refused())?;
+    record.make_key_anew().map_err(|_| {
+        error(
+            ErrorCode::Unavailable,
+            "the vault did not take the new key of the record",
+        )
+    })?;
+    Ok(Response::Done)
 }
 
 /// Writes the entry of making the seals anew into the log of hooks; without

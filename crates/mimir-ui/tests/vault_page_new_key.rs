@@ -502,8 +502,12 @@ fn an_orphaned_record_offers_to_make_its_key_anew_and_says_what_is_lost(cx: &mut
     assert!(shown(cx, "vault-record-orphaned"));
     let sent_before = events.borrow().len();
     click(cx, "vault-record-key-anew");
-    // The form, and nothing sent yet.
-    assert!(shown(cx, "vault-form-seals-anew"));
+    // The form of its own (second review, VH2-M4), and nothing sent yet:
+    // it says nothing about the seals. Fails if the action opens the form
+    // that makes the seals anew.
+    assert!(shown(cx, "vault-form-record-key-anew"));
+    assert!(!shown(cx, "vault-form-seals-anew"));
+    assert!(!shown(cx, "vault-seals-anew-does"));
     assert!(shown(cx, "vault-record-anew-does"));
     assert_eq!(events.borrow().len(), sent_before, "nothing is sent by the action");
     assert!(page.read_with(cx, |page, _| page.record_orphaned()));

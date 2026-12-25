@@ -152,6 +152,7 @@ impl Request {
             | Request::ConfirmVaultGone {}
             | Request::OpenVaultUnprotected {}
             | Request::StartSealsAnew { .. }
+            | Request::MakeRecordKeyAnew { .. }
             | Request::ExportVault { .. }
             | Request::ReadVaultExport { .. }
             | Request::ImportVault { .. }
@@ -589,9 +590,8 @@ pub struct VaultHealth {
     /// The record of the agents has a public key beside it and the open
     /// vault has no key for it: nothing is recorded to disk and nothing is
     /// read until the vault it belongs to is back, or the user makes the
-    /// key anew on the page "Vault" (`Request::StartSealsAnew`, which makes
-    /// anew what of Mimir's own in the vault is gone). Said only in the
-    /// answer to `Request::VaultHealth`.
+    /// key anew on the page "Vault" (`Request::MakeRecordKeyAnew`). Said
+    /// only in the answer to `Request::VaultHealth`.
     pub record_orphaned: bool,
     /// The ways in the head of the vault (their ids and kinds) are others
     /// than the vault keeps under its key: somebody else changed the file,
@@ -2135,11 +2135,17 @@ pub enum Request {
     /// entry is then listed on the page "AI" for the user to confirm
     /// again. Refused (`ErrorCode::Invalid`) while the seals read. No tool
     /// of the control interface sends this. Answered `Response::Done`.
-    ///
-    /// The same request makes the key of an orphaned record anew
-    /// (`VaultHealth::record_orphaned`): earlier sealed files of the record
-    /// stay on disk and do not open any more.
     StartSealsAnew { proof: VaultProof },
+    /// Makes the key of the record of the agents anew, while the record is
+    /// orphaned (`VaultHealth::record_orphaned`: the open vault has no key
+    /// for it, or the key does not read). Only with the vault open and a
+    /// fresh proof; written into the log of hooks first
+    /// (`vault_record_key_anew`). What was recorded sealed before stays on
+    /// disk and does not open with this vault any more. Does nothing else:
+    /// the seals have their own request. Refused (`ErrorCode::Invalid`)
+    /// while the record is not orphaned. No tool of the control interface
+    /// sends this. Answered `Response::Done`.
+    MakeRecordKeyAnew { proof: VaultProof },
     /// Writes every secret of the open vault into a new file, sealed under
     /// `passphrase` (`docs/SPEC.md`, "Export und Import"). Only with a
     /// proof; `file` is an absolute path where nothing is yet. There is no
