@@ -74,6 +74,7 @@ fn host(mode: HookMode, bypassing: usize) -> HostView {
         checker: Some(HookSenderKind::Python3),
         agents: HostAgents::Autonomous,
         mode,
+        entry: mimir_proto::HostCheckEntry::AsProfile,
     });
     view.bypassing = bypassing;
     view

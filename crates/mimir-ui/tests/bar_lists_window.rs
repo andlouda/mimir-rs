@@ -111,7 +111,7 @@ fn taking_something_out_is_asked_and_putting_something_in_is_not(cx: &mut TestAp
         list: list.clone(),
         rule: destructive().remove(0),
     };
-    assert_eq!(changes(&events), [taken.clone()]);
+    assert_eq!(changes(&events), std::slice::from_ref(&taken));
     click(cx, "hooks-field-bar-rule");
     cx.simulate_input("make  clean");
     click(cx, "hooks-bar-rule-add");

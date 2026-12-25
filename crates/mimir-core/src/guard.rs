@@ -50,8 +50,8 @@ use crate::pane_mark::PaneMark;
 
 pub use mimir_judge::call::{
     hook_output, is_directory, judged_fields, reason, verdict, verdict_only_bar, Call, Decision,
-    Verdict, DIRECTORY, HOME, MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION, NEWER,
-    PERMISSION_MODE, PLACED_VERSION, RULES, TOOLS,
+    Verdict, DIRECTORY, HOME, MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION,
+    NEWER, PERMISSION_MODE, PLACED_VERSION, RULES, TOOLS,
 };
 
 /// The matcher of the group of the checking hook: letters and `|` only,

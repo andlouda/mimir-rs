@@ -179,9 +179,12 @@ fn a_socket_in_the_variable_does_not_keep_the_call_from_the_real_mimir() {
     assert!(took < BOUND, "{took:?}");
     // Both were asked about the same call. The mark of the pane went to
     // the socket the variable names, and to nobody else.
-    let to_named = sent(&forged_saw);
+    let mut to_named = sent(&forged_saw);
     let to_real = sent(&real_saw);
     assert_eq!(to_named["mark"], MARK);
+    // So did the permission mode of the agent, which is about its pane.
+    let mode = to_named["check"].as_object_mut().unwrap();
+    assert_eq!(mode.remove("permission_mode"), Some("default".into()));
     assert_eq!(to_real.get("mark"), None, "{to_real}");
     assert_eq!(to_named["check"], to_real["check"]);
     assert_eq!(to_real["check"]["tool_input"]["command"], "make deploy");
