@@ -84,7 +84,9 @@ mod tests {
     /// tmux.rs, each of which started its programs without the turn.
     ///
     /// Every crate that is linked into Mimir is read, and the hook program
-    /// too (which starts nothing today). The two files that may are told
+    /// too. That one is a process of its own, which opens no terminal and so
+    /// has none to hand on; what it may start is one program, `getent`, in
+    /// one place ([`OF_THE_HOOK`]). The two files that may are told
     /// by what they hold, not by their names: the one with the turn itself,
     /// and the one that opens the terminal. Finding TQ-5: a file was cut at
     /// its first test module, and only the core was read. To see it fail:
@@ -107,6 +109,7 @@ mod tests {
         assert_eq!(sources.iter().filter(with_turn).count(), 1);
         assert_eq!(sources.iter().filter(with_terminal).count(), 1);
         let mut around = Vec::new();
+        let mut of_the_hook = 0;
         for source in &sources {
             if with_turn(&source) {
                 continue;
@@ -128,7 +131,11 @@ mod tests {
                     && ["pty_process::", "openpt", ".spawn(pts)"]
                         .iter()
                         .any(|open| line.contains(open));
-                if starts || opens {
+                if starts && !opens && source.name == OF_THE_HOOK {
+                    assert!(source.code.contains("Command::new(program)"));
+                    assert!(source.code.contains("GETENT.iter()"));
+                    of_the_hook += 1;
+                } else if starts || opens {
                     around.push(format!("{}:{number}: {line}", source.name));
                 }
             }
@@ -142,7 +149,11 @@ mod tests {
             }
         }
         assert!(around.is_empty(), "started around the turn: {around:#?}");
+        assert_eq!(of_the_hook, 1, "one start in {OF_THE_HOOK}");
     }
+
+    /// Where the hook program asks `getent` for the home of its user.
+    const OF_THE_HOOK: &str = "mimir-hook/src/home.rs";
 
     /// The window starts no process itself: a start there could not take
     /// the turn of this crate.
