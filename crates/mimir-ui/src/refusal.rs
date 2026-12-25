@@ -27,6 +27,7 @@ pub fn key(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::HostNoChecker => "refusal.host_no_checker",
         ErrorCode::HostHomeUnusable => "refusal.host_home_unusable",
         ErrorCode::HostBarNotWhole => "refusal.host_bar_not_whole",
+        ErrorCode::HandleOnDisk => "refusal.handle_on_disk",
         ErrorCode::LogNotWritten => "refusal.log_not_written",
         ErrorCode::UploadPathRefused => "refusal.upload_path_refused",
         ErrorCode::StoredSecretLeft => "refusal.stored_secret_left",

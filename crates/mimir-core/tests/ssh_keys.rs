@@ -813,6 +813,37 @@ fn the_handle_of_a_login_is_a_private_file_that_goes() {
     assert!(is_empty(runtime.path()));
 }
 
+/// The review of 25 December 2026: in a login without a runtime directory of
+/// the system Mimir's lies below `/tmp`, often a disk. No handle is written
+/// there, neither for a login nor by `ssh-keygen`; a key of the vault, of
+/// which only the public part lies there, works.
+///
+/// Fails if `HandleFile::write` or `HardwareKeygen::prepare` takes
+/// `RuntimeDir::fresh` for `RuntimeDir::fresh_for_handle`.
+#[test]
+fn no_handle_is_written_below_the_fallback_directory() {
+    let base = tempfile::tempdir().unwrap();
+    let user = std::fs::metadata(base.path()).unwrap().uid();
+    let fallback = base.path().join(format!("mimir-rs-{user}"));
+    let path = fallback.join("mimir-rs").join("ssh-keys");
+    let runtime = RuntimeDir::open_with(&path, base.path()).unwrap();
+    let handle = Secret::new(FAKE_HANDLE.as_bytes().to_vec());
+    assert!(matches!(
+        HandleFile::write(&runtime, &handle),
+        Err(KeyError::HandleOnDisk)
+    ));
+    assert!(matches!(
+        HardwareKeygen::prepare(&runtime, "stick", true),
+        Err(KeyError::HandleOnDisk)
+    ));
+    assert!(is_empty(runtime.path()), "nothing was made");
+    assert!(runtime.fresh().is_ok());
+    // A directory beside it is none, also with a name that begins so.
+    let beside = base.path().join(format!("mimir-rs-{user}0")).join("keys");
+    let runtime = RuntimeDir::open_with(&beside, base.path()).unwrap();
+    assert!(HandleFile::write(&runtime, &handle).is_ok());
+}
+
 // Agent forwarding in the user's configuration.
 
 #[test]

@@ -2409,6 +2409,9 @@ pub enum ErrorCode {
     HostHomeUnusable,
     /// The bar list of the profile has more rules than a hook entry holds.
     HostBarNotWhole,
+    /// The handle of a hardware key would lie below `/tmp`: this login has no
+    /// runtime directory of its own.
+    HandleOnDisk,
     /// The log could not take the entry, so nothing was done.
     LogNotWritten,
     /// The file is on the host, and the path the host named for it is none
