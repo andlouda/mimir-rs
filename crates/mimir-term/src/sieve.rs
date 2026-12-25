@@ -86,6 +86,12 @@ pub(crate) enum Part<'a> {
 pub(crate) struct Limits {
     /// How often a repeat writes at most ([`crate::limits::repeat_limit`]).
     pub repeat: usize,
+    /// How many cells the screen has: what a sequence that works on all of
+    /// the screen counts as.
+    pub screen: usize,
+    /// How many cells a row has: what a sequence that works on a row
+    /// counts as.
+    pub row: usize,
     /// How long a control string may be, in bytes behind its escape.
     pub string: usize,
     /// The same for a write to the clipboard (`OSC 52`).
@@ -101,6 +107,58 @@ struct Watch {
     /// is over.
     over: bool,
     found: Option<Found>,
+    /// How many sequences it read that work on all of the screen, and how
+    /// many that work on a row.
+    screens: usize,
+    rows: usize,
+}
+
+/// What a sequence costs the grid beyond its bytes.
+enum Cost {
+    Nothing,
+    Row,
+    Screen,
+}
+
+/// What a control sequence costs. Only what is known to be cheap is
+/// cheap: colours, the cursor and where it goes, tabs, the region that
+/// scrolls, queries, switches that leave the screen alone. A sequence
+/// nobody knows counts as a screen; it can then only slow its own pane
+/// down (finding TB-4 of the review of this branch: work was counted for
+/// repeats alone, and `ESC # 8` or `CSI 2 J` cost a screen for three
+/// bytes all the same).
+fn cost_of_sequence(params: &Params, intermediates: &[u8], action: char) -> Cost {
+    match (intermediates, action) {
+        // A repeat is counted by its count.
+        ([], 'b') => Cost::Nothing,
+        ([], 'A'..='I' | 'Z' | 'a' | 'c'..='h' | 'l'..='n' | 'r'..='u') => Cost::Nothing,
+        ([], 'K' | 'X' | '@' | 'P') | ([b'?'], 'K') => Cost::Row,
+        // Switches: the other screen and the width cost a screen.
+        ([b'?'], 'h' | 'l') => {
+            let whole = |mode: &u16| matches!(*mode, 3 | 47 | 1047 | 1049);
+            if params.iter().flatten().any(whole) {
+                Cost::Screen
+            } else {
+                Cost::Nothing
+            }
+        }
+        ([b'?'], 'n' | 'u' | 'm') | ([b'$'] | [b'?', b'$'], 'p') | ([b' '], 'q') => Cost::Nothing,
+        ([b'>'], 'c' | 'm' | 'u') | ([b'='], 'c' | 'u') | ([b'<'], 'u') => Cost::Nothing,
+        _ => Cost::Screen,
+    }
+}
+
+/// The same for an escape sequence.
+fn cost_of_escape(intermediates: &[u8], byte: u8) -> Cost {
+    match (intermediates, byte) {
+        // Save and restore, the keypad, a line down or up, a tab stop,
+        // the end of a string, who the terminal is.
+        ([], b'7' | b'8' | b'=' | b'>' | b'D' | b'E' | b'H' | b'M' | b'Z' | b'\\') => Cost::Nothing,
+        // A set of characters.
+        ([b'(' | b')' | b'*' | b'+'], _) => Cost::Nothing,
+        // A full reset, the screen full of letters, and what nobody knows.
+        _ => Cost::Screen,
+    }
 }
 
 enum Found {
@@ -113,6 +171,14 @@ impl Watch {
     fn ended(&mut self) {
         self.acted = true;
         self.over = true;
+    }
+
+    fn costs(&mut self, cost: Cost) {
+        match cost {
+            Cost::Nothing => {}
+            Cost::Row => self.rows += 1,
+            Cost::Screen => self.screens += 1,
+        }
     }
 }
 
@@ -148,9 +214,13 @@ impl Perform for Watch {
 
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
         self.ended();
-        // The library does nothing with a sequence it could not take whole,
-        // and these three have no byte between parameter and final byte.
-        if ignore || !intermediates.is_empty() {
+        // The library does nothing with a sequence it could not take whole.
+        if ignore {
+            return;
+        }
+        self.costs(cost_of_sequence(params, intermediates, action));
+        // These three have no byte between parameter and final byte.
+        if !intermediates.is_empty() {
             return;
         }
         // The first parameter, as the library reads it.
@@ -170,6 +240,7 @@ impl Perform for Watch {
 
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
         self.ended();
+        self.costs(cost_of_escape(intermediates, byte));
         if byte == b'c' && intermediates.is_empty() {
             self.found = Some(Found::Sign(Sign::ScrollbackErased));
         }
@@ -205,8 +276,10 @@ pub(crate) struct Sieve {
     holding: bool,
     /// The part of such a sequence that came with earlier output.
     held: Vec<u8>,
-    /// Characters that repeats wrote since the last question.
-    repeated: usize,
+    /// What the output cost beyond its bytes since the last question, in
+    /// cells: the characters repeats wrote, and a screen or a row for every
+    /// sequence that works on one.
+    work: usize,
     /// What the second parser reported for the last step.
     last: Watch,
 }
@@ -226,7 +299,7 @@ impl Sieve {
             if byte == ESCAPE {
                 // What was held from earlier output is no repeat.
                 self.hand_on_held(sink);
-                self.step(&bytes[at..at + 1]);
+                self.step(&bytes[at..at + 1], limits);
                 self.holding = true;
                 self.silent = 0;
                 self.overrun = 0;
@@ -277,7 +350,7 @@ impl Sieve {
                 }
             }
 
-            let taken = self.step(run);
+            let taken = self.step(run, limits);
             at += taken;
             match self.take_found() {
                 None => {
@@ -308,7 +381,7 @@ impl Sieve {
                         from = at;
                     }
                     self.holding = false;
-                    self.repeated = self.repeated.saturating_add(count.min(limits.repeat));
+                    self.work = self.work.saturating_add(count.min(limits.repeat));
                 }
                 Some(Found::Sign(sign)) => {
                     self.holding = false;
@@ -328,10 +401,10 @@ impl Sieve {
         }
     }
 
-    /// How many characters repeats wrote since this was asked last, after
-    /// their counts were made smaller.
-    pub(crate) fn take_repeated(&mut self) -> usize {
-        std::mem::take(&mut self.repeated)
+    /// What the output cost beyond its bytes since this was asked last, in
+    /// cells.
+    pub(crate) fn take_work(&mut self) -> usize {
+        std::mem::take(&mut self.work)
     }
 
     /// How many bytes the parser may be silent for behind the last escape.
@@ -353,7 +426,7 @@ impl Sieve {
 
     /// Lets the second parser read `bytes`, up to and with the byte that
     /// ends something worth a [`Found`]. Returns how many bytes it read.
-    fn step(&mut self, bytes: &[u8]) -> usize {
+    fn step(&mut self, bytes: &[u8], limits: Limits) -> usize {
         let mut watch = Watch::default();
         let mut taken = self.twin.advance_until_terminated(&mut watch, bytes);
         if taken == 0 {
@@ -374,6 +447,9 @@ impl Sieve {
         } else {
             self.silent += taken;
         }
+        let cost = (watch.screens.saturating_mul(limits.screen))
+            .saturating_add(watch.rows.saturating_mul(limits.row));
+        self.work = self.work.saturating_add(cost);
         self.last = watch;
         taken
     }

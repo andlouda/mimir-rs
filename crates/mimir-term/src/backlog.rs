@@ -95,8 +95,8 @@ impl Backlog {
 
     fn feed(&mut self, terminal: &mut Terminal, most: usize) {
         let mut work: usize = 0;
-        // Repeats from before this slice are not its work.
-        terminal.take_repeated();
+        // What was counted before this slice is not its work.
+        terminal.take_work();
         while work < most || self.waiting > MAX_BACKLOG {
             match self.items.front() {
                 None => break,
@@ -111,7 +111,7 @@ impl Backlog {
                     terminal.feed(&bytes[self.fed..end]);
                     work = work
                         .saturating_add(end - self.fed)
-                        .saturating_add(terminal.take_repeated());
+                        .saturating_add(terminal.take_work());
                     self.waiting -= end - self.fed;
                     self.fed = end;
                     if end == length {

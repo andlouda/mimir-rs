@@ -53,7 +53,7 @@ fn one_go_takes_a_slice_of_the_work_and_no_more() {
 /// Ten bytes of a repeat are a screen full of work. A slice counts it.
 ///
 /// Fails if `Backlog::feed` counts bytes alone (without
-/// `Terminal::take_repeated`): all of this output is one slice.
+/// `Terminal::take_work`): all of this output is one slice.
 #[test]
 fn repeats_count_as_the_work_they_are() {
     let mut term = Terminal::new(80, 24, 100);
@@ -69,6 +69,42 @@ fn repeats_count_as_the_work_they_are() {
     let fed = output.len() - backlog.len();
     assert!(fed <= 4 * SLICE_PIECE, "{fed} bytes of repeats in one slice");
     assert!(fed >= SLICE_PIECE, "a slice is at least a piece");
+}
+
+/// Finding TB-4 of the review of this branch: the same holds for every
+/// sequence that makes the grid work on the whole screen. `ESC # 8` fills
+/// it with letters for three bytes, `ESC c` resets it for two; a slice of
+/// 256 KiB of either was 87 000 screens in one go.
+///
+/// Fails if only repeats are counted (`cost_of_sequence` and
+/// `cost_of_escape` in sieve.rs).
+#[test]
+fn every_sequence_that_costs_a_screen_counts_as_one() {
+    for sequence in [&b"\x1b#8"[..], b"\x1bc", b"\x1b[2J", b"\x1b[?1049h\x1b[?1049l", b"\x1b[9S"] {
+        let mut term = Terminal::new(80, 24, 100);
+        let mut backlog = Backlog::default();
+        let output = sequence.repeat(2000);
+        backlog.push(&output);
+
+        backlog.work(&mut term);
+
+        let fed = output.len() - backlog.len();
+        assert!(
+            fed <= 4 * SLICE_PIECE,
+            "{fed} bytes of {:?} in one slice",
+            sequence.escape_ascii()
+        );
+    }
+
+    // What a program writes all the time is counted by its bytes: colours
+    // and the cursor leave a slice as long as it was.
+    let mut term = Terminal::new(80, 24, 100);
+    let mut backlog = Backlog::default();
+    let output = b"\x1b[1;31mred\x1b[0m\x1b[5;5Hat a place\r\n".repeat(12 * 1024);
+    backlog.push(&output);
+    backlog.work(&mut term);
+    let fed = output.len() - backlog.len();
+    assert!((SLICE_WORK..SLICE_WORK + SLICE_PIECE).contains(&fed), "{fed}");
 }
 
 /// Fails if slices change what arrives: a piece that ends inside a

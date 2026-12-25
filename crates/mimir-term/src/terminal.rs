@@ -454,6 +454,8 @@ impl Terminal {
     fn advance(&mut self, bytes: &[u8]) {
         let limits = Limits {
             repeat: repeat_limit(self.columns(), self.screen_lines()),
+            screen: self.columns() * self.screen_lines(),
+            row: self.columns(),
             string: MAX_CONTROL_STRING,
             // Only a terminal that takes writes to the clipboard has to
             // let a string through that is long enough for one.
@@ -469,10 +471,12 @@ impl Terminal {
         self.sieve = sieve;
     }
 
-    /// How many characters repeats (`CSI n b`) wrote since this was asked
-    /// last: the part of the work of feeding that the bytes do not show.
-    pub fn take_repeated(&mut self) -> usize {
-        self.sieve.take_repeated()
+    /// What the output cost beyond its bytes since this was asked last,
+    /// in cells: the characters repeats (`CSI n b`) wrote, and a screen or
+    /// a row for every sequence that works on one. The part of the work of
+    /// feeding that the bytes do not show.
+    pub fn take_work(&mut self) -> usize {
+        self.sieve.take_work()
     }
 
     /// Takes a part of the output from the sieve.

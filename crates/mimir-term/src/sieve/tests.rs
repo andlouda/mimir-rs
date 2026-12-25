@@ -12,6 +12,8 @@ const STRING: usize = 64;
 
 const LIMITS: Limits = Limits {
     repeat: usize::MAX,
+    screen: 1000,
+    row: 10,
     string: STRING,
     clipboard_string: STRING,
 };
@@ -458,6 +460,58 @@ fn the_characters_of_repeats_are_counted() {
     };
     let mut sieve = Sieve::default();
     sieve.feed(b"x\x1b[5b\x1b[9999b\x1b[b", limits, &mut |_| {});
-    assert_eq!(sieve.take_repeated(), 5 + 20 + 1);
-    assert_eq!(sieve.take_repeated(), 0);
+    assert_eq!(sieve.take_work(), 5 + 20 + 1);
+    assert_eq!(sieve.take_work(), 0);
+}
+
+/// Finding TB-4 of the review of this branch: work was counted for repeats
+/// alone. Every sequence that makes the library work on the whole screen
+/// counts as a screen now, one that works on a row as a row, and only
+/// what is known to be cheap counts nothing.
+///
+/// Fails without `Watch::costs` in `csi_dispatch` and `esc_dispatch`.
+#[test]
+fn a_sequence_counts_as_the_work_it_is() {
+    let work = |output: &[u8]| {
+        let mut sieve = Sieve::default();
+        sieve.feed(output, LIMITS, &mut |_| {});
+        sieve.feed(b"\x18", LIMITS, &mut |_| {});
+        sieve.take_work()
+    };
+    // The review's list, each a screen (1000 cells here).
+    for screen in [
+        &b"\x1bc"[..],
+        b"\x1b#8",
+        b"\x1b[?1049h",
+        b"\x1b[?1049l",
+        b"\x1b[?25;1049h",
+        b"\x1b[?3h",
+        b"\x1b[?47l",
+        b"\x1b[5S",
+        b"\x1b[5T",
+        b"\x1b[5L",
+        b"\x1b[5M",
+        b"\x1b[2J",
+        b"\x1b[J",
+        b"\x1b[?2J",
+        // And what nobody knows.
+        b"\x1b[5z",
+        b"\x1b[5 z",
+        b"\x1bn",
+        b"\x1b#3",
+    ] {
+        assert_eq!(work(screen), 1000, "{:?}", screen.escape_ascii());
+    }
+    for row in [&b"\x1b[K"[..], b"\x1b[2K", b"\x1b[5X", b"\x1b[5@", b"\x1b[5P", b"\x1b[?K"] {
+        assert_eq!(work(row), 10, "{:?}", row.escape_ascii());
+    }
+    // What a program writes all the time costs its bytes.
+    let cheap: &[u8] = b"text\r\n\x1b[1;31m\x1b[0m\x1b[5;5H\x1b[A\x1b[10G\x1b[?25l\x1b[?2004h\
+        \x1b[?1000h\x1b[?2026h\x1b[?2026l\x1b[1;10r\x1b[s\x1b[u\x1b7\x1b8\x1b(B\x1b)0\x1b=\x1b>\
+        \x1bM\x1bD\x1bE\x1bH\x1b[6n\x1b[c\x1b[>c\x1b[18t\x1b[22t\x1b[4h\x1b[4l\x1b[2 q\
+        \x1b[?2026$p\x1b]0;title\x1b\\\x1b]8;;\x07\x1b[3g\x1b[2I\x1b[2Z\x1b[5d\x1b[5e\x1b[5;5f";
+    assert_eq!(work(cheap), 0);
+    // A sequence the library does not take whole does nothing.
+    assert_eq!(work(b"\x1b[!!!2J"), 0);
+    assert_eq!(work(b"\x1b[2J\x1b[K\x1b[2J"), 2010);
 }

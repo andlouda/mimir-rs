@@ -438,9 +438,9 @@ fn a_repeat_writes_one_screen_at_most() {
     // 65 million characters.
     let mut term = Terminal::new(10, 2, 1000);
     term.feed(b"x");
-    term.take_repeated();
+    term.take_work();
     for _ in 0..1000 {
         term.feed(b"\x1b[65535b");
     }
-    assert_eq!(term.take_repeated(), 1000 * 10 * 2);
+    assert_eq!(term.take_work(), 1000 * 10 * 2);
 }
