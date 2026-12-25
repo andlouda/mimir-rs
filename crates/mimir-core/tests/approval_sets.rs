@@ -600,6 +600,92 @@ async fn the_sets_of_a_profile_are_on_in_its_panes_until_the_user_chooses_otherw
     assert!(setup.unasked(2, "ls").await);
 }
 
+/// Finding H1 of the review of 25 December 2026: the entry of a choice says
+/// another session, host or time now. The user had switched the set of the
+/// profile off; nothing brings it back, neither in the pane of the seal nor
+/// in the one the entry names, over a restart and whatever happens to the
+/// other session.
+///
+/// Fails if `Choices::read` puts the id of an entry into `live` without
+/// asking `read.counts()`.
+#[tokio::test]
+async fn a_choice_changed_to_another_session_switches_nothing_on_in_either() {
+    for (field, other) in [
+        ("session", json!("other")),
+        ("profile", Value::Null),
+        ("created", json!(MADE + 1)),
+    ] {
+        let mut setup = setup();
+        let profile = agent_host(&[REVIEW]);
+        setup.store.put(PROFILE_KIND, PROFILE, &profile).unwrap();
+        let content = serde_json::to_value(&profile).unwrap();
+        assert!(setup.seals.seal_written(PROFILE_KIND, PROFILE, &content));
+        setup.gate.set_pane_profile(2, PROFILE.to_owned());
+        setup.gate.set_pane_session(2, on_host("work", MADE));
+        assert!(setup.unasked(2, "ls").await, "by its profile");
+        assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+
+        setup.restart();
+        let (id, mut choice) = setup.kept(PANE_SETS_KIND).remove(0);
+        choice[field] = other;
+        setup.store.put(PANE_SETS_KIND, &id, &choice).unwrap();
+        setup.gate.set_pane_profile(2, PROFILE.to_owned());
+        setup.gate.set_pane_place(2, Some(PROFILE.to_owned()), "work".to_owned());
+        assert!(!setup.unasked(2, "ls").await, "{field}: the pane of the seal");
+        setup.gate.set_pane_profile(3, PROFILE.to_owned());
+        setup.gate.set_pane_place(3, Some(PROFILE.to_owned()), "other".to_owned());
+        if field == "session" {
+            assert!(!setup.unasked(3, "ls").await, "the pane it names now");
+        }
+        // The other session is found, and ends: the seal is not its own.
+        setup.gate.set_pane_session(3, on_host("other", MADE + 5));
+        setup.gate.end_switch(3, Some(PROFILE), "other");
+        assert!(!setup.unasked(2, "ls").await, "{field}: after the other one");
+    }
+}
+
+/// The write side of the same finding: isolating the pane the changed entry
+/// names, or taking that entry away on the page "AI", leaves the choice for
+/// the pane of the seal.
+///
+/// Fails if `Gate::lower_pane_sets` writes over an entry whose seal was made
+/// for another session, or if `Gate::discard_pane_sets` seals an empty
+/// choice for the session the entry names.
+#[tokio::test]
+async fn what_happens_to_the_named_session_never_ends_the_choice_of_the_sealed_one() {
+    for isolate in [true, false] {
+        let mut setup = setup();
+        let own = setup.own_set("deploy", &["git diff"]);
+        let profile = agent_host(&[REVIEW, &own]);
+        setup.store.put(PROFILE_KIND, PROFILE, &profile).unwrap();
+        let content = serde_json::to_value(&profile).unwrap();
+        assert!(setup.seals.seal_written(PROFILE_KIND, PROFILE, &content));
+        setup.gate.set_pane_profile(2, PROFILE.to_owned());
+        setup.gate.set_pane_session(2, on_host("work", MADE));
+        // One of the two off: the choice is not empty, so the page lists it.
+        assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+        assert!(!setup.unasked(2, "ls").await);
+
+        setup.restart();
+        let (id, mut choice) = setup.kept(PANE_SETS_KIND).remove(0);
+        choice["session"] = json!("other");
+        setup.store.put(PANE_SETS_KIND, &id, &choice).unwrap();
+        setup.gate.set_pane_profile(2, PROFILE.to_owned());
+        setup.gate.set_pane_place(2, Some(PROFILE.to_owned()), "work".to_owned());
+        setup.gate.set_pane_profile(3, PROFILE.to_owned());
+        setup.gate.set_pane_session(3, on_host("other", MADE));
+        if isolate {
+            setup.gate.set_isolated(3, true);
+        } else {
+            assert!(setup.gate.discard(SealedKind::PaneSets, &id));
+            // The sealed choice is back as it was.
+            setup.gate.set_pane_session(2, on_host("work", MADE));
+            assert!(setup.unasked(2, "git diff").await);
+        }
+        assert!(!setup.unasked(2, "ls").await, "isolate: {isolate}");
+    }
+}
+
 /// The seal of a profile without the fields that came later is the one it
 /// had before there were such fields, and a field put in beside it breaks it.
 #[test]

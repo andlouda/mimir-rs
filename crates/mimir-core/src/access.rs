@@ -2954,7 +2954,30 @@ impl Gate {
         self.level_ids_where(store, |level| level.is_for(place))
     }
 
-    /// The ids of the entries and seals of the levels `wanted` names.
+    /// Takes entries away that name this session while their seal was made
+    /// for another one: the user raises the level of this session, and what
+    /// the seal keeps for the other holds on. Called where a level is given.
+    fn free_from_other_levels(&self, store: &Store, place: &SessionPlace) {
+        let Reading::Open(opened) = self.seals().reading() else {
+            return;
+        };
+        let Ok(listing) = store.list::<serde_json::Value>(PANE_LEVEL_KIND) else {
+            return;
+        };
+        for entry in listing.live() {
+            let of_other = entry.value.as_ref().is_some_and(|value| {
+                LevelValue::read(value).is_some_and(|level| level.is_for(place))
+                    && opened.seals_other_session(PANE_LEVEL_KIND, &entry.id, value)
+            });
+            if of_other {
+                let _ = store.delete(PANE_LEVEL_KIND, &entry.id);
+            }
+        }
+    }
+
+    /// The ids of the entries and seals of the levels `wanted` names. An
+    /// entry whose seal was made for another session is not among them: what
+    /// is done to these ids is done to their seals.
     fn level_ids_where(&self, store: &Store, wanted: impl Fn(&LevelValue) -> bool) -> Vec<String> {
         let seals = self.seals();
         let mut found: Vec<(String, serde_json::Value)> = store
@@ -2966,10 +2989,16 @@ impl Gate {
                     .collect()
             })
             .unwrap_or_default();
-        found.extend(match seals.reading() {
+        let kept = match seals.reading() {
             Reading::Open(opened) => opened.kept(PANE_LEVEL_KIND),
             _ => seals.remembered_of(PANE_LEVEL_KIND).unwrap_or_default(),
+        };
+        found.retain(|(id, value)| {
+            !kept
+                .iter()
+                .any(|(known, sealed)| known == id && !seal::same_session(sealed, value))
         });
+        found.extend(kept);
         let mut ids: Vec<String> = found
             .into_iter()
             .filter(|(_, value)| LevelValue::read(value).is_some_and(|level| wanted(&level)))
@@ -3040,6 +3069,7 @@ impl Gate {
         };
         let value = LevelValue::of(place, highest);
         let written = self.gives(seen, || {
+            self.free_from_other_levels(store, place);
             let put = store.put(PANE_LEVEL_KIND, &id, &value).is_ok();
             if put {
                 // Without its seal it counts all the same, and is listed on
@@ -3068,6 +3098,7 @@ impl Gate {
         // One step: a seal that went while its entry stayed would leave a
         // cap that ends with the file.
         let taken = self.gives(seen, || {
+            self.free_from_other_levels(store, place);
             self.level_ids(store, place).iter().all(|id| {
                 seals.unseal(PANE_LEVEL_KIND, id) && store.delete(PANE_LEVEL_KIND, id).is_ok()
             })
@@ -3078,7 +3109,15 @@ impl Gate {
     /// Ends one entry of [`PANE_LEVEL_KIND`] whose pane or session is gone:
     /// its seal goes now or at the next opening of the vault in this run.
     fn end_level(&self, store: &Store, id: &str) {
-        self.seals().dropped(PANE_LEVEL_KIND, id);
+        let seals = self.seals();
+        // Locked since the start, only the entry says whose level it is:
+        // whether its seal says the same is looked at when the vault opens.
+        let untold = matches!(seals.reading(), Reading::Withheld(_))
+            && seals.remembered_of(PANE_LEVEL_KIND).is_none();
+        match live_value(store, PANE_LEVEL_KIND, id).filter(|_| untold) {
+            Some(said) => seals.dropped_as(PANE_LEVEL_KIND, id, &said),
+            None => seals.dropped(PANE_LEVEL_KIND, id),
+        }
         // One that stays keeps a session of that name at a lower level.
         let _ = store.delete(PANE_LEVEL_KIND, id);
     }
@@ -3906,7 +3945,10 @@ impl Gate {
             }
             SealedKind::PaneLevel => seals.seal_written(PANE_LEVEL_KIND, id, &now.content),
             SealedKind::ApprovalSet => seals.seal_written(SET_KIND, id, &now.content),
-            SealedKind::PaneSets => seals.seal_written(PANE_SETS_KIND, id, &now.content),
+            SealedKind::PaneSets => {
+                self.keep_choice_of_other_session(&store, id)
+                    && seals.seal_written(PANE_SETS_KIND, id, &now.content)
+            }
             SealedKind::BarList => seals.seal_written(BAR_KIND, id, &now.content),
             SealedKind::LocalHookMode => seals.seal_written(LOCAL_MODE_KIND, id, &now.content),
             // The user says the change was theirs: the entry as the page
