@@ -108,6 +108,7 @@ impl Request {
             | Request::ChangedHostKey { pane }
             | Request::RemoveHostKey { pane, .. }
             | Request::ShellWaits { pane }
+            | Request::HoldOutput { pane, .. }
             | Request::TmuxOffer { pane }
             | Request::InstallTmux { pane }
             | Request::SealRecord { pane, .. }
@@ -1847,6 +1848,14 @@ pub enum Request {
     /// a directory outside a repository and a repository without that
     /// remote have no answer.
     PaneRemote { pane: PaneId },
+    /// Holds the output of the pane back, or lets it flow again. A client
+    /// that keeps a grid of its own for the pane asks for this while more
+    /// output waits for that grid than it takes in time: the core then
+    /// does not read the program of this pane, and the other panes go on
+    /// (docs/SPEC.md, "Das Fenster bleibt bedienbar"). A hold ends by
+    /// itself after a few seconds unless it is asked for again, so a
+    /// client that has gone cannot stop a pane for good.
+    HoldOutput { pane: PaneId, held: bool },
     /// Asks whether the shell of the pane waits at its prompt: the first
     /// process of the pane is a shell and nothing it started holds the
     /// terminal. Asked of the pane's host; a host that cannot tell says no.

@@ -2,7 +2,7 @@
 //! darf"): the window's grid takes a slice of work at a time, so that no
 //! output keeps the window from drawing, taking keys and closing a pane.
 
-use mimir_term::limits::{MAX_BACKLOG, SLICE_PIECE, SLICE_WORK};
+use mimir_term::limits::{BACKLOG_RELEASE, MAX_BACKLOG, SLICE_PIECE, SLICE_WORK};
 use mimir_term::{Backlog, Terminal};
 
 /// Lines of text with a repeat now and then, about `bytes` long.
@@ -150,19 +150,76 @@ fn everything_that_waits_is_fed_before_what_needs_the_grid_whole() {
     assert_eq!(term.line_at_cursor(), "the end");
 }
 
-/// Output that comes faster than it is fed for good must not pile up.
+/// Finding TB-8 of the review of this branch: above its limit the backlog
+/// was fed in one go again, which is the very thing slices are there to
+/// prevent. It never is now: it says that it is over its limit, so that
+/// its owner holds the output back at its source, and when that may flow
+/// again.
 ///
-/// Fails without `self.len() > MAX_BACKLOG` in `Backlog::feed`.
+/// Fails if `Backlog::feed` feeds more than a slice because much waits.
 #[test]
-fn no_more_waits_than_the_limit() {
+fn a_backlog_over_its_limit_says_so_and_still_takes_one_slice_at_a_time() {
     let mut term = Terminal::new(80, 24, 100);
     let mut backlog = Backlog::default();
     let line = "0123456789abcde\r\n".repeat(1024);
-    while backlog.len() < MAX_BACKLOG + 2 * SLICE_WORK {
+    while backlog.len() <= MAX_BACKLOG + SLICE_WORK {
         backlog.push(line.as_bytes());
     }
+    assert!(backlog.is_over_limit());
+    assert!(!backlog.may_be_released());
+    let before = backlog.len();
 
     backlog.work(&mut term);
 
-    assert!(backlog.len() <= MAX_BACKLOG, "{} bytes wait", backlog.len());
+    let fed = before - backlog.len();
+    assert!((SLICE_WORK..SLICE_WORK + SLICE_PIECE).contains(&fed), "{fed}");
+    assert!(backlog.is_over_limit(), "{} bytes wait", backlog.len());
+
+    while backlog.len() > BACKLOG_RELEASE {
+        assert!(!backlog.may_be_released());
+        backlog.work(&mut term);
+    }
+    assert!(backlog.may_be_released());
+    assert!(!backlog.is_over_limit());
+}
+
+/// A new size stands in line with the output: what came before it is laid
+/// out for the old size, what comes behind it for the new one. Before,
+/// everything that waited was fed in one go when the size changed.
+///
+/// Fails if a size is applied before the output that came before it.
+#[test]
+fn a_new_size_takes_its_turn_among_the_output() {
+    let before = "x".repeat(60);
+    // The owner of the pane: output, the new size, output.
+    let mut owner = Terminal::new(80, 24, 100);
+    owner.feed(before.as_bytes());
+    owner.feed(b"\r\n\x1b[5;70Hfar right");
+    owner.resize(40, 10);
+    owner.feed(b"\r\nafter");
+
+    let mut copy = Terminal::new(80, 24, 100);
+    let mut backlog = Backlog::default();
+    // Much waits before it, so the size cannot be applied at once.
+    let flood = "0123456789abcde\r\n".repeat(20 * 1024);
+    let mut with_flood = Terminal::new(80, 24, 100);
+    with_flood.feed(flood.as_bytes());
+    with_flood.feed(before.as_bytes());
+    with_flood.feed(b"\r\n\x1b[5;70Hfar right");
+    with_flood.resize(40, 10);
+    with_flood.feed(b"\r\nafter");
+
+    backlog.push(flood.as_bytes());
+    backlog.push(before.as_bytes());
+    backlog.push(b"\r\n\x1b[5;70Hfar right");
+    backlog.push_size(40, 10);
+    backlog.push(b"\r\nafter");
+    backlog.work(&mut copy);
+    assert_eq!(copy.columns(), 80, "the size waits behind the output");
+    backlog.finish(&mut copy);
+
+    assert_eq!(copy.columns(), 40);
+    assert_eq!(copy.all_text(), with_flood.all_text());
+    assert_eq!(copy.cursor(), with_flood.cursor());
+    assert!(owner.all_text().ends_with("after"));
 }

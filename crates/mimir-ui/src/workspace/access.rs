@@ -480,9 +480,10 @@ impl Workspace {
                 let line = if self.isolated.contains(&id) {
                     None
                 } else {
-                    self.panes
-                        .get(&id)
-                        .map(|held| held.view.read(cx).terminal().line_at_cursor())
+                    self.panes.get(&id).map(|held| {
+                        held.view
+                            .update(cx, |view, cx| view.settled(cx).line_at_cursor())
+                    })
                 };
                 let _ = answer.send(line);
             }
@@ -494,7 +495,10 @@ impl Workspace {
                 } else {
                     self.panes
                         .get(&id)
-                        .map(|held| held.view.read(cx).terminal().bracketed_paste())
+                        .map(|held| {
+                            held.view
+                                .update(cx, |view, cx| view.settled(cx).bracketed_paste())
+                        })
                         .map(|marked| marked && !self.escaped.contains(&id))
                 };
                 let _ = answer.send(bracketed);
@@ -507,7 +511,10 @@ impl Workspace {
                 } else {
                     self.panes
                         .get(&id)
-                        .map(|held| held.view.read(cx).terminal().alternate_screen())
+                        .map(|held| {
+                            held.view
+                                .update(cx, |view, cx| view.settled(cx).alternate_screen())
+                        })
                 };
                 let _ = answer.send(alternate);
             }
@@ -2031,7 +2038,10 @@ impl Workspace {
                 let application_cursor = self
                     .panes
                     .get(&PaneId(pane))
-                    .is_some_and(|held| held.view.read(cx).terminal().application_cursor());
+                    .is_some_and(|held| {
+                        held.view
+                            .update(cx, |view, cx| view.settled(cx).application_cursor())
+                    });
                 let Some(bytes) = key_bytes(key, application_cursor) else {
                     let _ = reply.send(Err(refusal(
                         RefusalCode::Invalid,
@@ -2195,9 +2205,7 @@ impl Workspace {
                 // hidden on all of it before the last lines are taken.
                 let output = self.panes.get(&PaneId(pane)).and_then(|held| {
                     held.view
-                        .read(cx)
-                        .terminal()
-                        .last_command_output_for_clients()
+                        .update(cx, |view, cx| view.settled(cx).last_command_output_for_clients())
                 });
                 let _ = reply.send(match output {
                     Some(output) => {

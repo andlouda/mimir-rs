@@ -101,6 +101,14 @@ actions!(
 pub enum TerminalViewEvent {
     /// Typed input for the program.
     Input(Vec<u8>),
+    /// Output waits that is not in the grid of the pane yet, or no longer:
+    /// the picture is behind what the program wrote. The owner says so
+    /// where the user looks.
+    OutputWaits(bool),
+    /// More output waits than the grid takes in time: the owner asks the
+    /// core to hold the output of this pane back (`true`), or to let it
+    /// flow again (`false`).
+    HoldOutput(bool),
     /// Text the user wants to paste; the owner applies the paste rules.
     /// `confirmed` is the user's yes to a question from `ask_to_paste`.
     Paste { text: String, confirmed: bool },
@@ -490,6 +498,8 @@ pub struct TerminalView {
     backlog: Backlog,
     /// The rest of that output is being fed, slice by slice.
     feeding: bool,
+    /// What the owner was told about it.
+    told: slices::Told,
     selection: Option<Selection>,
     focus_handle: FocusHandle,
     geometry: Option<Geometry>,
@@ -564,6 +574,7 @@ impl TerminalView {
             terminal,
             backlog: Backlog::default(),
             feeding: false,
+            told: slices::Told::default(),
             selection: None,
             focus_handle: cx.focus_handle(),
             geometry: None,
@@ -599,8 +610,8 @@ impl TerminalView {
 
     /// Keeps what the pane holds now from clients: its isolation was
     /// lifted ([`Terminal::close_to_clients`]).
-    pub fn close_to_clients(&mut self) {
-        self.feed_what_waits();
+    pub fn close_to_clients(&mut self, cx: &mut Context<Self>) {
+        self.feed_what_waits(cx);
         self.terminal.close_to_clients();
     }
 
@@ -1175,9 +1186,7 @@ impl TerminalView {
     /// Gives the grid a new size. The owner calls this at the point in the
     /// output from which the program writes for that size.
     pub fn resize_grid(&mut self, columns: u16, rows: u16, cx: &mut Context<Self>) {
-        self.feed_what_waits();
-        self.terminal.resize(columns.into(), rows.into());
-        self.selection = None;
+        self.size_in_its_turn(columns, rows, cx);
         cx.notify();
     }
 

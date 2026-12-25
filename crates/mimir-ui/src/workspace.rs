@@ -80,6 +80,7 @@ mod host_clipboard;
 mod host_hooks;
 mod hosts_without_pane;
 mod known_hosts;
+mod output_waits;
 mod overview;
 mod pane_rights;
 mod record;
@@ -2399,7 +2400,7 @@ impl Workspace {
             // what the last command wrote.
             if !isolated {
                 if let Some(held) = self.panes.get(&pane) {
-                    held.view.update(cx, |view, _| view.close_to_clients());
+                    held.view.update(cx, |view, cx| view.close_to_clients(cx));
                 }
             }
             // An isolated pane's entry in the inbox shows no more than
@@ -6696,6 +6697,11 @@ impl Workspace {
                     cell_height: *cell_height,
                 }));
             }
+            // The header says that output waits.
+            TerminalViewEvent::OutputWaits(_) => cx.notify(),
+            TerminalViewEvent::HoldOutput(held) => {
+                drop(self.client.send(Request::HoldOutput { pane, held: *held }));
+            }
             TerminalViewEvent::OutputIncomplete => {
                 self.notice = Some(t!("notice.output_incomplete").into_owned());
                 cx.notify();
@@ -7660,6 +7666,9 @@ impl Workspace {
                                 .text_color(rgb(theme::TEXT_FAINT))
                                 .child(t!("pane.program_has_mouse").into_owned()),
                         )
+                    })
+                    .when(pane.view.read(cx).output_waits(), |header| {
+                        header.child(output_waits::mark(id))
                     })
                     .children(tag_row),
             )

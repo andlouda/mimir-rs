@@ -65,6 +65,12 @@ pub(crate) enum Command {
     },
     /// Wakes the pane to do what [`PaneHandle::close_to_clients`] wants.
     CloseToClients { reply: oneshot::Sender<Response> },
+    /// Holds the output of the program back or lets it flow again
+    /// (`Request::HoldOutput`).
+    HoldOutput {
+        held: bool,
+        reply: oneshot::Sender<Response>,
+    },
 }
 
 impl Command {
@@ -82,6 +88,7 @@ impl Command {
         | Self::Paste { reply, .. }
         | Self::Resize { reply, .. }
         | Self::Read { reply, .. }
+        | Self::HoldOutput { reply, .. }
         | Self::CloseToClients { reply }) = self;
         let _ = reply.send(response);
     }
@@ -478,6 +485,7 @@ pub(crate) fn start(
         input: InputLatch::default(),
         answers: Vec::new(),
         answers_since: None,
+        output_held: None,
     };
     tokio::spawn(pane.run(pty_events, events, commands_receiver, close_receiver));
     PaneHandle {
@@ -513,6 +521,9 @@ struct Pane {
     answers: Vec<u8>,
     /// When the oldest of these answers came.
     answers_since: Option<Instant>,
+    /// Until when the output of the program is not read, because a client
+    /// asked for that (`Request::HoldOutput`).
+    output_held: Option<Instant>,
 }
 
 /// The most bytes of answers of the terminal that wait for a hold to end.
@@ -535,6 +546,13 @@ impl Pane {
         mut close: oneshot::Receiver<CloseRequest>,
     ) {
         let reply = loop {
+            let held = self.output_held;
+            let hold_ends = async {
+                match held {
+                    Some(until) => sleep_until(until).await,
+                    None => pending().await,
+                }
+            };
             let deadline = self.terminal.sync_deadline().map(Instant::from_std);
             let sync_timeout = async {
                 match deadline {
@@ -560,7 +578,9 @@ impl Pane {
                     Err(_) => break None,
                 },
                 event = pty_events.recv(),
-                    if self.backend.is_some() && self.outbox.len() < OUTBOX_LIMIT =>
+                    if self.backend.is_some()
+                        && self.outbox.len() < OUTBOX_LIMIT
+                        && held.is_none() =>
                 {
                     match event {
                         Some(PtyEvent::Output(bytes)) => self.output(bytes, &mut pty_events),
@@ -573,6 +593,7 @@ impl Pane {
                     }
                 }
                 () = sync_timeout => self.mark(mimir_proto::PaneMark::UpdateEnds),
+                () = hold_ends => self.output_held = None,
             }
         };
         self.close(reply, pty_events, events).await;
@@ -800,6 +821,10 @@ impl Pane {
                     Some(last @ Event::Resized { .. }) => *last = resized,
                     _ => self.outbox.push_back(resized),
                 }
+                let _ = reply.send(Response::Done);
+            }
+            Command::HoldOutput { held, reply } => {
+                self.hold_output(held);
                 let _ = reply.send(Response::Done);
             }
             Command::Read {
@@ -1105,6 +1130,7 @@ mod tests {
             input: InputLatch::default(),
             answers: Vec::new(),
             answers_since: None,
+            output_held: None,
         }
     }
 

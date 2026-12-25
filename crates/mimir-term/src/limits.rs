@@ -60,9 +60,14 @@ pub const SLICE_WORK: usize = 256 * 1024;
 /// the work so far is looked at.
 pub const SLICE_PIECE: usize = 512;
 
-/// The most output that may wait for such a terminal, in bytes. Beyond it
-/// the output is fed at once, as it was before there were slices.
-pub const MAX_BACKLOG: usize = 4 * 1024 * 1024;
+/// The most output that may wait for such a terminal before its owner
+/// holds the output back at its source, in bytes ([`crate::Backlog`]).
+/// What is on its way by then still arrives; nothing is ever fed in one go
+/// to catch up.
+pub const MAX_BACKLOG: usize = 1024 * 1024;
+
+/// How little has to wait before output that was held back flows again.
+pub const BACKLOG_RELEASE: usize = SLICE_WORK;
 
 /// Cuts `text` to at most `most` bytes, on a whole character.
 pub(crate) fn cut(text: &mut String, most: usize) {
