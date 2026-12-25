@@ -182,9 +182,22 @@ pub const MAX_ID: usize = 200;
 /// The work Argon2id does for a new vault: 64 MiB of memory, three passes,
 /// one lane. An opened head may ask for more, up to the limits below, and
 /// never for less.
-const MEMORY_KIB: u32 = 64 * 1024;
-const PASSES: u32 = 3;
-const LANES: u32 = 1;
+const MEMORY_KIB: u32 = WORK[0];
+const PASSES: u32 = WORK[1];
+const LANES: u32 = WORK[2];
+/// The one place the work is set: memory in KiB, passes, lanes.
+#[cfg(not(test))]
+const WORK: [u32; 3] = [64 * 1024, 3, 1];
+/// In the unit tests of this crate only: the smallest work Argon2id takes
+/// (8 KiB, one pass, one lane), so that the many vaults the tests set up
+/// and open cost milliseconds and no memory to speak of on the Pi. Never
+/// in a program: the tests in `tests/` build the crate as a program does
+/// and keep the real work, and so does every release.
+#[cfg(test)]
+const WORK: [u32; 3] = [8, 1, 1];
+// What a program is built with never asks for less than this.
+#[cfg(not(test))]
+const _: () = assert!(WORK[0] >= 64 * 1024 && WORK[1] >= 3 && WORK[2] >= 1);
 /// More than this a head does not get: a file must not be able to make the
 /// program fill the machine's memory.
 const MOST_MEMORY_KIB: u32 = 1024 * 1024;
@@ -5594,3 +5607,7 @@ mod low_tests;
 #[cfg(test)]
 #[path = "secrets/witness_tests.rs"]
 mod witness_tests;
+
+#[cfg(test)]
+#[path = "secrets/only_way_tests.rs"]
+mod only_way_tests;
