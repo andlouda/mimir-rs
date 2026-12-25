@@ -83,3 +83,17 @@ e2e/sidebar-folders.sh [x11|wayland|all] [Arbeitsordner, Standard target/e2e-sid
 ```
 
 Ablauf: zweites Pane mit Strg+Shift+D; Ordner "proj" über das Menü der Zeile von Pane 1 (Rechtsklick, "In einen neuen Ordner", Name, Enter); Pane 2 in 24 kleinen Schritten auf die Kopfzeile des Ordners ziehen (Bild `drag-into.png` mitten im Ziehen, bei gedrückter Taste); wieder heraus auf die Zeile dieses Rechners (`drag-out.png`); ein Ziehen, das auf den Panes endet, ändert nichts; nach einem Neustart sind beide Panes wieder im Ordner; zuletzt ein Neustart in einem niedrigen Fenster (1000x300) mit sechs Panes mehr: Das Rad blättert die Liste, und das letzte Pane, am oberen Rand der Liste gehalten, blättert sie von selbst bis zum Ordner und kommt hinein (`drag-edge-scroll.png`). Wohin gezogen wird, sagt die Testschnittstelle mit `{"type":"sidebar_rows"}`: jede gezeichnete Zeile mit Art (`folder`, `pane`, `host`, ...), Pane-Nummer, Ordner-ID und Lage im Fenster, dazu jedes Pane mit seinem Ordner. Das Fenster steht bei 0,0, Fensterpixel sind also Bildschirmpixel.
+
+### Abnahmetests: `run.sh`, `ssh-accept.sh`, zusammen über `ci/e2e.sh`
+
+```sh
+cargo build --locked --offline -p mimir-ui --bin mimir
+ci/e2e.sh [x11|wayland|all]        # beide Skripte; hinterlässt bei Erfolg target/e2e-ok
+```
+
+`e2e/acceptance.py` fährt die Abnahmetests aus `docs/SPEC.md` ("Terminal und Copy/Paste") gegen das laufende Programm: lokal (`run.sh`) die Tests 1, 2, 5 und 6, in einem Pane auf einem Wegwerf-SSH-Host (`ssh-accept.sh`) dazu den Upload aus Test 4. Jeweils unter X11 und Wayland, mit und ohne tmux.
+
+- **Test 6** (`!243` anklicken): Die Shell des Panes legt selbst ein Git-Verzeichnis mit einem GitLab-Remote an (`gitlab.example.org`, wird nie kontaktiert), gibt `see !243 here` aus, und der Test klickt mit echtem Zeiger und gehaltenem Strg darauf. Was den Browser öffnen würde, ist ein Stellvertreter für `xdg-open`, den der Lauf an den Anfang des `PATH` des Programms stellt (`<Lauf>/bin/xdg-open`): Er öffnet nichts und schreibt seine Worte nach `<Lauf>/opened`. Bestanden ist, wenn dort genau die Adresse des Merge Requests steht und sonst nichts. Der Klick wird wiederholt, bis etwas geöffnet wurde (Mimir fragt das Remote erst, wenn Strg gedrückt wird), nie nach einer festen Wartezeit.
+- **"Nichts lief vor Enter"** (Tests 4 und 5) ist über die Reihenfolge belegt, nicht über eine Wartezeit: Hinter das Eingefügte tippt der Test ein Zeichen und wartet, bis die Shell es zeigt. Die Shell verarbeitet ihre Eingabe der Reihe nach; wäre ein eingefügter Zeilenumbruch ein Enter gewesen, wäre der Befehl bis dahin gelaufen.
+- **SKIP** bleiben Test 3 (Codeblock) und "der Agent hängt das Bild an" aus Test 4, mit Grund in der Ausgabe. Mit `MIMIR_REQUIRE_ALL=1` lässt ein SKIP den Lauf scheitern (`--require-all`).
+- **Nicht in `ci/check.sh`:** Der Lauf braucht Xvfb, labwc und deren Werkzeuge, ein schon gebautes Programm und auf dem Pi rund eine Viertelstunde Software-Rendering mit echten Zeigerbewegungen. Er gehört vor ein Release und nach Änderungen an Fenster, Zwischenablage oder Terminal-Element.

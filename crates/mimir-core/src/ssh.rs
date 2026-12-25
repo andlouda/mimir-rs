@@ -4086,19 +4086,49 @@ mod tests {
     use crate::shell_history::NO_HISTORY;
     use mimir_proto::ssh::SshJump;
 
+    /// The production code of this module, whatever files it is in: `ssh.rs`
+    /// and everything below `ssh/`, joined. Read through the one reader of
+    /// the tests, so that a part that moves into a new file is still read
+    /// (finding TQ-5).
+    fn code_of_this_module() -> String {
+        use mimir_testkit::sources::{production_sources, AtLeast};
+        let sources = production_sources(
+            &["mimir-core"],
+            AtLeast {
+                files: 90,
+                bytes: 1_000_000,
+            },
+        );
+        let code: String = sources
+            .iter()
+            .filter(|source| {
+                source.is("mimir-core/src/ssh.rs") || source.name.starts_with("mimir-core/src/ssh/")
+            })
+            .map(|source| format!("{}\n", source.code))
+            .collect();
+        // The module is about 106 kB of code today; a split keeps that.
+        let read = code.bytes().filter(|byte| !byte.is_ascii_whitespace());
+        assert!(read.count() > 80_000, "the module was not read whole");
+        code
+    }
+
     /// Every process this module starts is made in one of these places,
     /// which give an `ssh` the environment its client allows
     /// ([`ssh_process`]). A new `Command::new` elsewhere fails here, so that
     /// no `ssh` can again start with the user's agent in `SSH_AUTH_SOCK`
     /// where the client may not ask it.
+    ///
+    /// The whole module is read, at any depth (finding TQ-5: only `ssh.rs`
+    /// and `ssh/chain.rs` were, by name). To see it fail: write
+    /// `let _ = std::process::Command::new("ssh");` into any file below
+    /// `src/ssh/`, for example `ssh/way_settings.rs`.
     #[test]
     fn every_process_of_this_module_is_started_through_the_helpers() {
-        let source = include_str!("ssh.rs");
-        let code = &source[..source.find("#[cfg(test)]\nmod tests").expect("the tests")];
+        let code = code_of_this_module();
         let mut made: Vec<&str> = code
             .lines()
             .map(str::trim)
-            .filter(|line| !line.starts_with("//") && line.contains("Command::new("))
+            .filter(|line| line.contains("Command::new("))
             .collect();
         made.sort_unstable();
         assert_eq!(
@@ -4106,16 +4136,25 @@ mod tests {
             [
                 "PtyCommand::new(\"/bin/sh\")",
                 "PtyCommand::new(&self.client.program)",
+                // No `ssh`: the shell that keeps the file of a socket open
+                // (`ssh/own_connection.rs`). It is given an empty
+                // environment, which the lines below pin.
+                "let mut command = std::process::Command::new(\"/bin/sh\");",
                 "let mut ssh = std::process::Command::new(&self.program);",
                 "let mut ssh = tokio::process::Command::new(program);",
                 "let mut tmux = TmuxCommand::new(session, Arc::clone(&self.gate))",
             ]
         );
+        let holder = code
+            .split("let mut command = std::process::Command::new(\"/bin/sh\");")
+            .nth(1)
+            .expect("the holder of a socket");
+        let holder = &holder[..holder.find(';').expect("the end of its start")];
+        assert!(holder.contains(".args([\"-c\", HOLD_SOCKET, \"mimir-connection\"])"));
+        assert!(holder.contains(".env_clear()"), "{holder}");
         // The part about the jump hosts starts its questions to `ssh -G`
         // through the same helper, and nothing else.
-        let chain = include_str!("ssh/chain.rs");
-        assert!(!chain.contains("Command::new"));
-        assert!(chain.contains("dump_by(ssh_process(program, self.client.agent), options, host)"));
+        assert!(code.contains("dump_by(ssh_process(program, self.client.agent), options, host)"));
         // The login is given the shell of the way where it is started, in
         // the one place a login starts.
         assert_eq!(
@@ -4941,12 +4980,23 @@ mod tests {
     }
 
     /// Finding R34 of the seventh review: the line reaches the program as it
-    /// was meant through every login shell this machine has. fish took one
-    /// of two backslashes away, and a word that ends with one took the quote
+    /// was meant through every login shell. fish took one of two
+    /// backslashes away, and a word that ends with one took the quote
     /// behind it along.
     ///
-    /// Fails on a machine with fish or tcsh where `quoted` leaves a
-    /// backslash or a `!` inside the quotes.
+    /// The shells are the ones of `ci/test-programs.txt`, found by its
+    /// rule. dash, bash and busybox are required: missing, they are a skip
+    /// and the check is partial. zsh, ksh, mksh, fish, tcsh and csh are
+    /// extra: missing, the rule is "not proven" for them, which the check
+    /// counts and says while it stays whole; in CI, where every test must
+    /// run, both are a failure (finding TQ-7: before, a shell that was
+    /// not installed was passed over in silence, and neither the
+    /// development machine nor CI had fish, zsh, csh or tcsh, so the rule
+    /// had only ever met `sh`, `dash` and `bash`).
+    ///
+    /// Fails for fish where `quoted` leaves a backslash inside the quotes,
+    /// and for csh and tcsh where it leaves a `!` inside them (take `'\\'`
+    /// or `'!'` out of the `matches!` in `quoted`).
     #[test]
     fn every_login_shell_hands_a_word_on_as_it_is() {
         let words = [
@@ -4961,22 +5011,44 @@ mod tests {
         ];
         let line = remote_command("printf \"[%s]\" \"$@\"", &words).unwrap();
         let expected: String = words.iter().map(|word| format!("[{word}]")).collect();
-        let mut tried = 0;
-        for shell in [
-            "sh", "dash", "bash", "zsh", "ksh", "mksh", "fish", "tcsh", "csh",
-        ] {
-            let started = std::process::Command::new(shell)
-                .args(["-c", &line])
-                .env("HOME", "/nonexistent")
-                .output();
-            let Ok(output) = started else {
-                eprintln!("skipped: no {shell} here");
-                continue;
-            };
-            tried += 1;
-            assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{shell}");
+        // The shell every machine has, and then the others with the words
+        // that stand before `-c`.
+        let no_words: &[&str] = &[];
+        let mut shells: Vec<(String, &[&str])> = vec![("/bin/sh".to_owned(), no_words)];
+        let others: [(&str, &[&str]); 9] = [
+            ("dash", &[]),
+            ("bash", &[]),
+            ("busybox", &["sh"]),
+            ("zsh", &[]),
+            ("ksh", &[]),
+            ("mksh", &[]),
+            ("fish", &[]),
+            ("tcsh", &[]),
+            ("csh", &[]),
+        ];
+        for (program, before) in others {
+            if let Some(path) = mimir_testkit::programs::need(program) {
+                shells.push((path.to_string_lossy().into_owned(), before));
+            }
         }
-        assert!(tried >= 1);
+        for (shell, before) in shells {
+            // Nothing of the developer's own shell settings (finding TH-12
+            // of the review): zsh reads `$ZDOTDIR`, fish
+            // `$XDG_CONFIG_HOME`, bash `$BASH_ENV`, ksh `$ENV`.
+            let output = std::process::Command::new(&shell)
+                .args(before)
+                .args(["-c", &line])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", "/nonexistent")
+                .output()
+                .unwrap_or_else(|error| panic!("{shell}: {error}"));
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "{shell} {before:?}"
+            );
+        }
     }
 
     #[test]
@@ -4990,21 +5062,65 @@ mod tests {
     /// Finding M19 of the council: the login shell of the host hands a
     /// script on as one word in single quotes. A csh or tcsh ends such a
     /// word at a line break and reads a `!` in it.
+    ///
+    /// Every script constant of the core is read, in whatever file it
+    /// stands (finding TQ-5: only the ones of `ssh.rs` were): each
+    /// `&str = r#"…"#`, and each string inside a `&str = concat!(…)`. What
+    /// a macro inside a `concat!` gives (`git_on_host!`) is not seen here.
+    /// To see it fail: put a `!` into `SAYS_READY` in
+    /// `ssh/handed_input.rs`, or a line break into `LOAD_SCRIPT` in
+    /// `host_load.rs`.
     #[test]
     fn no_script_has_a_line_break_or_an_exclamation_mark_for_a_login_shell_that_is_a_csh() {
-        let source = include_str!("ssh.rs");
-        let code = &source[..source.find("#[cfg(test)]\nmod tests").expect("the tests")];
-        let mut seen = 0;
-        for (start, _) in code.match_indices("&str = r#") {
-            let text = &code[start + "&str = r".len()..];
+        use mimir_testkit::sources::{production_sources, AtLeast};
+        let sources = production_sources(
+            &["mimir-core"],
+            AtLeast {
+                files: 90,
+                bytes: 1_000_000,
+            },
+        );
+        // The end of the raw string that begins at the start of `text`
+        // (behind its `r`): the script, and what follows it.
+        fn raw(text: &str) -> (&str, &str) {
             let hashes = text.len() - text.trim_start_matches('#').len();
-            let end = format!("\"{};", "#".repeat(hashes));
+            let end = format!("\"{}", "#".repeat(hashes));
             let script = &text[hashes + 1..];
-            let script = &script[..script.find(&end).expect("its end")];
-            assert!(!script.contains(['\n', '!']), "{script}");
-            seen += 1;
+            let length = script.find(&end).expect("its end");
+            (&script[..length], &script[length + end.len()..])
         }
-        assert!(seen > 20, "{seen}");
+        let (mut seen, mut joined) = (0, 0);
+        for source in &sources {
+            let code = &source.code;
+            for (start, _) in code.match_indices("&str = r#") {
+                let (script, _) = raw(&code[start + "&str = r".len()..]);
+                assert!(!script.contains(['\n', '!']), "{}: {script}", source.name);
+                seen += 1;
+            }
+            for (start, _) in code.match_indices("&str = concat!(") {
+                // Up to the `);` that ends the constant, raw string by raw
+                // string; a script holds no `);` outside of them here.
+                let mut rest = &code[start + "&str = concat!(".len()..];
+                loop {
+                    let end = rest.find(");").expect("the end of the constant");
+                    let Some(next) = rest.find("r#").filter(|next| *next < end) else {
+                        assert!(
+                            !rest[..end].contains('"'),
+                            "{}: a string in a concat! that is no raw one",
+                            source.name
+                        );
+                        break;
+                    };
+                    let (script, behind) = raw(&rest[next + 1..]);
+                    assert!(!script.contains(['\n', '!']), "{}: {script}", source.name);
+                    rest = behind;
+                }
+                joined += 1;
+            }
+        }
+        // 51 and 5 when this was written.
+        assert!(seen > 45, "{seen}");
+        assert!(joined >= 5, "{joined}");
     }
 
     #[test]

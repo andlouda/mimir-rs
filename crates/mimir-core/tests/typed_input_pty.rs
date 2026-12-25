@@ -207,21 +207,41 @@ async fn shown_until(window: &Window, events: &mut Receiver<Event>, needle: &str
     }
 }
 
-/// What the pane prints within half a second, fed into the terminal.
-async fn shown_meanwhile(window: &Window, events: &mut Receiver<Event>) -> String {
+/// The first key the dialog gets, when the user types `z` now.
+///
+/// The dialog reads one key and says which. What is typed into a pane
+/// reaches its program in the order it was typed, so a key that a client's
+/// call had sent before stands before this `z`, and the dialog names that
+/// one. No pause is needed to wait for a key that must not come (finding
+/// TQ-4 of the audit of the tests).
+async fn first_key_the_dialog_gets(window: &Window, events: &mut Receiver<Event>) -> String {
+    let typed = Request::Input {
+        pane: window.pane,
+        bytes: b"z".to_vec(),
+    };
+    assert_eq!(window.core.request(typed).await, Response::Done);
+    const TOOK: &str = "dialog-took-";
     let mut output = Vec::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
-    while let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await {
-        match event {
-            Some(Event::Output { pane, bytes }) if pane == window.pane => {
+    loop {
+        let text = String::from_utf8_lossy(&output).into_owned();
+        let key = text
+            .split_once(TOOK)
+            .and_then(|(_, after)| after.split_once('\n'))
+            .map(|(key, _)| key.trim().to_owned());
+        if let Some(key) = key {
+            return key;
+        }
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::Output { pane, bytes })) if pane == window.pane => {
                 window.screen.lock().unwrap().feed(&bytes);
                 output.extend_from_slice(&bytes);
             }
-            Some(_) => {}
-            None => break,
+            Ok(Some(Event::PaneExited { .. })) | Ok(None) | Err(_) => {
+                panic!("the dialog never said which key it got: {text:?}")
+            }
+            Ok(Some(_)) => {}
         }
     }
-    String::from_utf8_lossy(&output).into_owned()
 }
 
 fn client() -> ClientInfo {
@@ -249,6 +269,11 @@ fn code_of(answer: &ServerMessage) -> RefusalCode {
 /// full-screen agent shows it: a "1" from a client is asked, and after the
 /// user's no nothing reaches the dialog. Before, the "1" went in unasked as
 /// pasted text, and the dialog took it.
+///
+/// Fails if a text for a pane whose program shows the alternate screen is
+/// written without the question (`Gate::call` in `src/access.rs`: the look
+/// at `alternate_screen` taken out of what decides whether typed text is
+/// asked): the dialog then names `1` as the first key it got.
 #[tokio::test]
 async fn a_one_for_a_dialog_on_the_alternate_screen_is_asked_and_not_sent() {
     let (gate, window, mut events) = dialog(r"\033[?1049h\033[?2004h").await;
@@ -261,14 +286,18 @@ async fn a_one_for_a_dialog_on_the_alternate_screen_is_asked_and_not_sent() {
     assert_eq!(window.questions.lock().unwrap().len(), 1);
     assert!(window.pasted.lock().unwrap().is_empty());
     assert!(window.carried.lock().unwrap().is_empty());
-    let meanwhile = shown_meanwhile(&window, &mut events).await;
-    assert!(!meanwhile.contains("dialog-took"), "{meanwhile:?}");
+    assert_eq!(first_key_the_dialog_gets(&window, &mut events).await, "z");
     window.core.clone().stop().await;
 }
 
 /// The dialog on the main screen with the paste marks on, as Claude Code
 /// shows its permission dialog, in a pane where an agent was found: a "y"
 /// is asked and not sent, and so it is where no agent was found.
+///
+/// Fails if a text for a pane with the paste marks on is written as a
+/// paste without the question (`Gate::call` in `src/access.rs` trusting
+/// `bracketed_paste` for a short text): the dialog then names `y` as the
+/// first key it got.
 #[tokio::test]
 async fn a_y_for_the_dialog_of_an_agent_on_the_main_screen_is_asked_and_not_sent() {
     let (gate, window, mut events) = dialog(r"\033[?2004h").await;
@@ -292,8 +321,6 @@ async fn a_y_for_the_dialog_of_an_agent_on_the_main_screen_is_asked_and_not_sent
     assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
     assert_eq!(window.questions.lock().unwrap().len(), 1);
     assert!(window.pasted.lock().unwrap().is_empty());
-    let meanwhile = shown_meanwhile(&window, &mut events).await;
-    assert!(!meanwhile.contains("dialog-took"), "{meanwhile:?}");
 
     // The same dialog of a program Mimir does not know as an agent is
     // asked just as well (finding P3 of the fifth review). Before, the mode
@@ -303,7 +330,7 @@ async fn a_y_for_the_dialog_of_an_agent_on_the_main_screen_is_asked_and_not_sent
     assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
     assert_eq!(window.questions.lock().unwrap().len(), 2);
     assert!(window.pasted.lock().unwrap().is_empty());
-    let meanwhile = shown_meanwhile(&window, &mut events).await;
-    assert!(!meanwhile.contains("dialog-took"), "{meanwhile:?}");
+    // Neither `y` reached the dialog: the first key it gets is the user's.
+    assert_eq!(first_key_the_dialog_gets(&window, &mut events).await, "z");
     window.core.clone().stop().await;
 }

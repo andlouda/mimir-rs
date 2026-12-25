@@ -689,13 +689,11 @@ fn a_secret_is_named_by_what_it_logs_in_to() {
 fn every_text_of_the_page_exists_in_german_and_english() {
     // The keys are read from the code of the page, so that none is
     // forgotten here. A key may stand on the line after the macro's name.
-    let source: String = ["vault_page.rs", "vault_page/advice.rs"]
-        .iter()
-        .map(|file| {
-            let path = format!("{}/src/{file}", env!("CARGO_MANIFEST_DIR"));
-            std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
-        })
-        .collect();
+    // The whole page, in whatever files it is: its own and every part below
+    // the directory of its name (finding TQ-5: only `vault_page.rs` was read, so
+    // a text used in a part of the page was not looked for). To see it
+    // fail: use a key in a part of the page that only one language has.
+    let source = mimir_testkit::sources::module_code("mimir-ui", "vault_page");
     let keys: BTreeSet<String> = source
         .split("t!(")
         .skip(1)

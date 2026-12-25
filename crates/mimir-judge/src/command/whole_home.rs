@@ -7,7 +7,11 @@
 //! home name nothing that is protected and take `~/.ssh` with them. The
 //! home is a directory above protected files like `~/.local/share`, and the
 //! same programs are asked about for it, by the same rule
-//! ([`super::Pattern::OwnDirectory`], [`recurses`]).
+//! ([`super::Pattern::OwnDirectory`], [`recurses`]). So is every directory
+//! above a home: `/`, `/home`, and those above the home the account database
+//! names (the owner, the same day: "komplett / oder ~ soll auf jeden fall
+//! nachgefragt wreden"; [`holds_a_home`]). That an option keeps the program
+//! on one file system changes nothing.
 //!
 //! Two things are read more closely than for the directories of the user's
 //! data, because a home is where people work:
@@ -27,7 +31,7 @@
 //! `cg`, called from `sj`); the lists `whole_home` and `not_whole_home` of
 //! `ssh_file_forms.json` hold the three readers against each other.
 
-use super::own_directory::{is_home_itself, recurses, with_value, written_out, Behind};
+use super::own_directory::{holds_a_home, recurses, with_value, written_out, Behind};
 use super::place::{self, is_a_number, normal, Place, DIRECTORY_OPTIONS, MAX_BASES};
 use super::program::{read, walk, CommandWord, End, Walk, Word};
 use super::{base_name, MAX_DEPTH};
@@ -104,6 +108,9 @@ const LONG_WITH_VALUE: [&str; 20] = [
     "--file",
 ];
 
+/// Long options whose value is a place to look in. The scripts: `WP`.
+const LONG_WITH_PLACE: [&str; 2] = ["--search-path", "--base-directory"];
+
 /// The words behind a program that can name a place, by their positions,
 /// and whether it takes the directory it stands in because none does. The
 /// scripts: `op`.
@@ -130,6 +137,13 @@ fn operands(program: &str, words: &[&str]) -> (Vec<usize>, bool) {
             .map_or(count, |test| from + test);
         return ((from..to).collect(), from == to);
     }
+    // What is left out is not taken: `--exclude=/home`, `--exclude /home`.
+    let named = |at: &usize| {
+        let behind_one = at
+            .checked_sub(1)
+            .is_some_and(|before| matches!(words[before], "--exclude" | "--exclude-dir"));
+        !leaves_out(words[*at]) && !behind_one
+    };
     if matches!(program, "mv" | "ln") {
         // Into a home (`mv a.txt ~/`) takes nothing out of it, and what
         // lands there is named.
@@ -140,16 +154,24 @@ fn operands(program: &str, words: &[&str]) -> (Vec<usize>, bool) {
             .last()
             .copied()
             .filter(|last| plain.len() > 1 && last + 1 == count);
-        return ((0..count).filter(|at| Some(*at) != target).collect(), false);
+        return (
+            (0..count)
+                .filter(|at| Some(*at) != target && named(at))
+                .collect(),
+            false,
+        );
     }
     let Some(reads) = READS_WHERE_IT_STANDS
         .iter()
         .find(|reads| reads.names.contains(&program))
     else {
-        return ((0..count).collect(), false);
+        return ((0..count).filter(named).collect(), false);
     };
     let mut pattern_first = reads.pattern_first;
+    // An option names where to look.
+    let mut told = false;
     let mut plain = Vec::new();
+    let mut by_option = Vec::new();
     let mut at = 0;
     while at < count {
         let word = words[at];
@@ -164,10 +186,23 @@ fn operands(program: &str, words: &[&str]) -> (Vec<usize>, bool) {
         }
         if word.starts_with("--") {
             let name = word.split('=').next().unwrap_or(word);
-            if matches!(name, "--regexp" | "--file" | "--files") {
+            let glued = name != word;
+            let gives_pattern = matches!(
+                name,
+                "--reg" | "--rege" | "--regex" | "--regexp" | "--file" | "--files"
+            );
+            let gives_place = LONG_WITH_PLACE.contains(&name);
+            let has_value = LONG_WITH_VALUE.contains(&name);
+            if gives_pattern {
                 pattern_first = false;
             }
-            if LONG_WITH_VALUE.contains(&word) {
+            if gives_place {
+                told = true;
+                by_option.push(if glued { at - 1 } else { at });
+            } else if glued && !gives_pattern && !has_value && !leaves_out(word) {
+                by_option.push(at - 1);
+            }
+            if !glued && (has_value || gives_place || (gives_pattern && name != "--files")) {
                 at += 1;
             }
         } else if word.len() > 1 && word.starts_with('-') {
@@ -186,16 +221,18 @@ fn operands(program: &str, words: &[&str]) -> (Vec<usize>, bool) {
             plain.push(at - 1);
         }
     }
-    let alone = plain.len() <= usize::from(pattern_first);
-    // A pattern is no place, where a place stands behind it.
-    let pattern = plain
-        .first()
-        .copied()
-        .filter(|_| pattern_first && plain.len() > 1);
-    (
-        (0..count).filter(|at| Some(*at) != pattern).collect(),
-        alone,
-    )
+    // A pattern is no place: `rg /home` looks for a text.
+    let pattern = usize::from(pattern_first);
+    let alone = !told && plain.len() <= pattern;
+    by_option.extend(plain.into_iter().skip(pattern));
+    by_option.retain(|at| *at < count);
+    (by_option, alone)
+}
+
+/// Whether a word is an option that leaves something out, with its value or
+/// in front of it.
+fn leaves_out(word: &str) -> bool {
+    word.starts_with("--exclude")
 }
 
 /// The directories a word names, read from each of these. The scripts:
@@ -216,7 +253,7 @@ fn named_from(word: &str, directories: &[String], homes: &[&str]) -> Vec<String>
     named
 }
 
-/// Whether a word names a home itself, as it stands or behind its `=`. A
+/// Whether a word names a home itself or a directory above one, as it stands or behind its `=`. A
 /// quoted `~` is no home for any shell. The scripts: `hr`.
 fn names_a_home(word: &Word, directories: &[String], homes: &[&str]) -> bool {
     if word.text().starts_with('~') && !word.raw().starts_with('~') {
@@ -225,13 +262,13 @@ fn names_a_home(word: &Word, directories: &[String], homes: &[&str]) -> bool {
     with_value(word.text()).into_iter().any(|path| {
         named_from(path, directories, homes)
             .iter()
-            .any(|path| is_home_itself(path))
+            .any(|path| holds_a_home(path, homes))
     })
 }
 
 /// Each directory once, and no more than are kept anywhere; the homes among
 /// them stay. The scripts: `dj`.
-fn each_once(directories: impl IntoIterator<Item = String>) -> Vec<String> {
+fn each_once(directories: impl IntoIterator<Item = String>, homes: &[&str]) -> Vec<String> {
     let mut once: Vec<String> = Vec::new();
     for directory in directories {
         if !once.contains(&directory) {
@@ -239,7 +276,7 @@ fn each_once(directories: impl IntoIterator<Item = String>) -> Vec<String> {
         }
     }
     if once.len() > MAX_BASES {
-        once.sort_by_key(|directory| !is_home_itself(directory));
+        once.sort_by_key(|directory| !holds_a_home(directory, homes));
         once.truncate(MAX_BASES);
     }
     once
@@ -270,7 +307,7 @@ fn runs_in(words: &[&str], directories: &[String], homes: &[&str]) -> Vec<String
     if named.is_empty() {
         directories.to_vec()
     } else {
-        each_once(named)
+        each_once(named, homes)
     }
 }
 
@@ -307,7 +344,7 @@ fn takes_a_home(
             if alone
                 && !handed
                 && !reads_the_pipe
-                && directories.iter().any(|path| is_home_itself(path))
+                && directories.iter().any(|path| holds_a_home(path, homes))
             {
                 return true;
             }
@@ -353,11 +390,16 @@ fn goes_to(
 
 /// Where the next command stands, behind one that goes to `gone`: there
 /// alone behind `&&`, else there or where this one stood.
-fn stands_after(directories: &[String], gone: &[String], end: End) -> Vec<String> {
+fn stands_after(
+    directories: &[String],
+    gone: &[String],
+    end: End,
+    homes: &[&str],
+) -> Vec<String> {
     if end == End::And {
-        each_once(gone.iter().cloned())
+        each_once(gone.iter().cloned(), homes)
     } else {
-        each_once(directories.iter().chain(gone).cloned())
+        each_once(directories.iter().chain(gone).cloned(), homes)
     }
 }
 
@@ -419,9 +461,9 @@ fn taken_in(
             continue;
         }
         if let Some((_, stands)) = open.last_mut() {
-            *stands = stands_after(&directories, &gone, command.end);
+            *stands = stands_after(&directories, &gone, command.end, homes);
         }
-        seen = each_once(seen.into_iter().chain(gone));
+        seen = each_once(seen.into_iter().chain(gone), homes);
     }
     *followed += commands.len() + substitutions.len() + lines.len();
     if *followed > MAX_COMMANDS {

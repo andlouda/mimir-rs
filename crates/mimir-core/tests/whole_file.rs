@@ -125,70 +125,72 @@ fn what_a_killed_run_left_goes_and_nothing_else() {
     assert!(link.symlink_metadata().is_ok());
 }
 
-/// Every source file of the workspace, tests of their own left out.
-fn sources() -> Vec<PathBuf> {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let mut found = Vec::new();
-    let mut waiting: Vec<PathBuf> = std::fs::read_dir(crates)
-        .unwrap()
-        .map(|entry| entry.unwrap().path().join("src"))
-        .filter(|path| path.is_dir())
-        .collect();
-    while let Some(directory) = waiting.pop() {
-        for entry in std::fs::read_dir(directory).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                waiting.push(path);
-            } else if path.extension().is_some_and(|ending| ending == "rs") {
-                found.push(path);
-            }
-        }
-    }
-    found
-}
-
 /// Whoever renames a file here either moves one that is whole (a log that
 /// is rotated, an old file put aside) or writes several files in one step
 /// with random names of its own. A new name on this list needs the same
 /// reason; everything else writes with `whole_file::write`.
+///
+/// The production code of every crate is read, and a module with a reason
+/// is told by its place in its crate (its file, and the directory of its
+/// name once it is split), not by the name of a file alone (finding TQ-5:
+/// every `record.rs`, `way.rs` or `audit.rs` anywhere was let through,
+/// and `mimir-hook/src/record.rs` is one). To see it fail: write
+/// `std::fs::rename(&from, &to)?;` into `mimir-hook/src/record.rs`.
 #[test]
 fn no_source_writes_beside_and_renames_in_a_way_of_its_own() {
+    use mimir_testkit::sources::{production_sources, program_crates, AtLeast};
     const RENAME_FOR_A_REASON: [&str; 7] = [
         // The way itself.
-        "whole_file.rs",
+        "mimir-core/src/whole_file",
         // Rotates its files.
-        "audit.rs",
-        "record.rs",
+        "mimir-core/src/audit",
+        "mimir-core/src/record",
         // Writes the backup and the new file with the log in between.
-        "claude_hooks.rs",
+        "mimir-core/src/claude_hooks",
         // The vault: names and leftovers are part of its format.
-        "secrets.rs",
+        "mimir-core/src/secrets",
         // Puts a file of before aside once it was taken over.
-        "session_list.rs",
+        "mimir-ui/src/session_list",
         // The installer: between directories that are held open, several
-        // files in one change (`installer/way.rs`).
-        "way.rs",
+        // files in one change.
+        "mimir-core/src/installer/way",
     ];
+    let crates = program_crates();
+    let crates: Vec<&str> = crates.iter().map(String::as_str).collect();
+    let sources = production_sources(
+        &crates,
+        AtLeast {
+            files: 190,
+            bytes: 2_300_000,
+        },
+    );
     let mut others = Vec::new();
-    for source in sources() {
-        let name = source.file_name().unwrap().to_str().unwrap().to_owned();
-        let text = std::fs::read_to_string(&source).unwrap();
+    let mut with_a_reason = 0;
+    for source in &sources {
         assert!(
-            !text.contains("push(\".new\")"),
-            "{name} makes a fixed name beside a file"
+            !source.code.contains("push(\".new\")"),
+            "{} makes a fixed name beside a file",
+            source.name
         );
-        let renames = ["fs::rename(", "renameat(", "renameat_with("]
-            .iter()
-            .any(|call| text.contains(call));
-        // A file of tests beside its module writes nothing of the user's.
-        let of_tests = name.ends_with("_tests.rs");
-        let has_a_reason = of_tests || RENAME_FOR_A_REASON.contains(&name.as_str());
-        if renames && !has_a_reason {
-            others.push(name);
+        let has_a_reason = RENAME_FOR_A_REASON.iter().any(|module| {
+            source.name == format!("{module}.rs") || source.name.starts_with(&format!("{module}/"))
+        });
+        for (number, line) in source.lines() {
+            let renames = ["fs::rename(", "renameat(", "renameat_with("]
+                .iter()
+                .any(|call| line.contains(call));
+            if renames && has_a_reason {
+                with_a_reason += 1;
+            } else if renames {
+                others.push(format!("{}:{number}", source.name));
+            }
         }
     }
     assert!(
         others.is_empty(),
         "these rename files themselves: {others:?}"
     );
+    // The words this looks for are still the ones the code uses: ten
+    // renames with a reason when this was written.
+    assert!(with_a_reason >= 7, "{with_a_reason}");
 }

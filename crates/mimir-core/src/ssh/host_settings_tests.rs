@@ -285,7 +285,12 @@ fn an_access_control_list_is_never_private() {
         .stderr(Stdio::null())
         .status();
     if !set.is_ok_and(|status| status.success()) {
-        eprintln!("skipped: no access control lists here");
+        // Either is a skip that is counted (finding TQ-2): the program is
+        // missing, or the file system of the temporary directory has no
+        // lists.
+        if mimir_testkit::programs::need("setfacl").is_some() {
+            mimir_testkit::skip("the temporary directory has no access control lists");
+        }
         return;
     }
     assert_eq!(

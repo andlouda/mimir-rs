@@ -14,10 +14,10 @@ fn words(text: &str) -> Result<Task, String> {
 }
 
 /// Runs a test script of the installer with the program of this build.
-fn passes(script: &str, manifest_to: Option<&Path>) {
+fn passes(script_name: &str, manifest_to: Option<&Path>) {
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../ci")
-        .join(script);
+        .join(script_name);
     let mut command = Command::new("bash");
     command
         .arg(&script)
@@ -30,6 +30,12 @@ fn passes(script: &str, manifest_to: Option<&Path>) {
     let said = String::from_utf8_lossy(&output.stdout);
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{said}\n{errors}");
+    // A part the script left out because a program is missing is a skip
+    // like any other: counted by the check, and a failure where every test
+    // must run (finding TQ-2). The words are the script's own.
+    for skipped in said.lines().filter_map(|line| line.strip_prefix("SKIP")) {
+        mimir_testkit::skip(&format!("{script_name}: {}", skipped.trim()));
+    }
 }
 
 /// Runs the test script of the installer, and reads the manifest it wrote:
@@ -74,6 +80,19 @@ fn the_installer_passes_its_own_tests_and_its_manifest_is_read() {
 #[test]
 fn the_scripts_that_vouch_for_a_commit_pass_their_tests() {
     passes("install-stamps.test.sh", None);
+}
+
+/// `ci/check.sh` runs `ci/tidy-target.sh` before every build, beside the
+/// program the owner starts (`target/preview`) and the notes under
+/// `target/`. Its test guards exactly those and was run by nothing (finding
+/// TQ-9).
+///
+/// Fails if `ci/tidy-target.sh` removes anything beside `target/debug`,
+/// for example with `rm -rf -- "$ROOT/target"` in the place of
+/// `rm -rf -- "$DEBUG"`.
+#[test]
+fn the_script_that_tidies_the_build_directory_passes_its_tests() {
+    passes("tidy-target.test.sh", None);
 }
 
 /// The core gives codes, the interface has the sentences: a code without a

@@ -22,6 +22,11 @@ use mimir_proto::control::{
 };
 use serde_json::Value;
 
+#[path = "support/swept_gate.rs"]
+mod swept_gate;
+#[path = "support/tool_sweep.rs"]
+mod tool_sweep;
+
 const ID: u64 = 7;
 const GITLAB: &str = "https://gitlab.example.org/group/project.git";
 const GITHUB: &str = "git@github.com:owner/repo.git";
@@ -940,6 +945,9 @@ async fn a_call_refused_for_its_level_or_its_form_is_not_counted() {
 
 // Nothing here is a way for a client to widen its own rights.
 
+/// The names and the wire. That is a guard for whoever adds a tool, not a
+/// proof: a tool called `permit` would pass it. The proof by behaviour is
+/// `no_tool_that_is_carried_out_adds_takes_or_tells_an_allowed_host` below.
 #[test]
 fn no_tool_of_the_control_interface_reads_or_changes_the_allowed_hosts() {
     // The tools a client can call are the names of `Tool`. None of them
@@ -981,6 +989,48 @@ fn no_tool_of_the_control_interface_reads_or_changes_the_allowed_hosts() {
     // 48 since the tools for arranging the window (21 December 2026), 49
     // since what a client may do in each pane (23 December 2026).
     assert_eq!(value.as_array().unwrap().len(), 49);
+}
+
+/// With a host the user allowed for good: every tool there is, in a call
+/// that names a pane the window has and with a user who says yes (once),
+/// is carried out, and afterwards the same host and no other is allowed,
+/// nothing was written to the store or sealed, and the answer the client
+/// got does not name the host (finding TQ-3: the test above looks at names
+/// only).
+///
+/// Fails if a call adds or removes a host: for example with
+/// `Verdict::Once` treated like `Verdict::Always` for a link in
+/// `Gate::keep` (`src/access.rs`: `self.allow_open_host(..)` for both), or
+/// with a new tool that calls `allow_open_host` or `remove_rule` (it has
+/// to be given a call in `support/tool_sweep.rs`, which panics for a tool
+/// without one). And if an answer tells the allowed hosts.
+#[tokio::test]
+async fn no_tool_that_is_carried_out_adds_takes_or_tells_an_allowed_host() {
+    const ALLOWED: &str = "wiki.example.com";
+    let names = tool_sweep::Names::usual();
+    for tool in tool_sweep::realistic(&names) {
+        let swept = swept_gate::swept();
+        assert!(swept.gate.allow_open_host(ALLOWED));
+        let before = swept.protected();
+
+        let answer = swept.let_through(&tool).await;
+
+        assert_eq!(
+            swept_gate::changed(&before, &swept.protected()),
+            Vec::<String>::new(),
+            "{tool:?}"
+        );
+        assert_eq!(swept.gate.open_hosts().len(), 1, "{tool:?}");
+        let told = serde_json::to_string(&answer).unwrap();
+        assert!(!told.contains(ALLOWED), "{tool:?} tells an allowed host");
+    }
+    // What the sweep compares does see a host that is added.
+    let swept = swept_gate::swept();
+    let before = swept.protected();
+    assert!(swept.gate.allow_open_host(ALLOWED));
+    assert!(swept_gate::changed(&before, &swept.protected())
+        .iter()
+        .any(|part| part == "the allowed hosts"));
 }
 
 #[tokio::test]

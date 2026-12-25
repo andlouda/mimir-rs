@@ -386,6 +386,8 @@ fn an_option_of_the_command_for_the_host_is_no_key_file_for_ssh() {
     for command in [
         "ssh host -i keys/deploy ls",
         "ssh -p 22 -vi keys/deploy host",
+        "rsync -e 'ssh -i keys/deploy' -av src/ host:dst/",
+        "rsync -av src host: ; xargs -e ssh -i keys/deploy host",
     ] {
         let told = verdict(&bash(&format!("{padding}{command}")), &[]);
         assert_eq!(told.decision, Decision::Deny, "{command}");

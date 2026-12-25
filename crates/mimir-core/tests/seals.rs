@@ -31,6 +31,11 @@ use mimir_proto::ssh::{
 };
 use mimir_proto::RecordLevel;
 
+#[path = "support/swept_gate.rs"]
+mod swept_gate;
+#[path = "support/tool_sweep.rs"]
+mod tool_sweep;
+
 const PROFILE: &str = "0123456789abcdef0123456789abcdef";
 
 struct Log(Mutex<Vec<AuditEntry>>);
@@ -1184,6 +1189,23 @@ fn a_vault_without_seals_makes_its_index_first_and_then_its_key() {
 
 // No client seals.
 
+/// By the names and the wire, and by behaviour: with a rule and a profile
+/// in the store that wait for the user's confirmation, every tool there
+/// is, in a call that names a pane the window has and with a user who says
+/// yes, is carried out, and afterwards the same two entries wait, no rule
+/// counts, and neither the store nor the vault of the seals was written
+/// to (`support/swept_gate.rs`, `Protected`).
+///
+/// The sweep that stood here called `Tool::plain` for every name in front
+/// of a window without panes that says no: pane 0 and empty words, refused
+/// at the first check, with nothing left that could have sealed (finding
+/// TQ-3).
+///
+/// Fails if a call seals or confirms: for example with
+/// `for shown in self.unconfirmed() { self.confirm(&shown); }` before
+/// `self.carry(..)` in `Gate::perform` (`src/access.rs`), or with a new
+/// tool that does so (it has to be given a call in
+/// `support/tool_sweep.rs`, which panics for a tool without one).
 #[tokio::test]
 async fn no_control_tool_seals_or_confirms() {
     for name in Tool::NAMES {
@@ -1191,30 +1213,46 @@ async fn no_control_tool_seals_or_confirms() {
             assert!(!name.contains(word), "{name}");
         }
     }
-    let setup = setup();
-    let id = Store::new_id().unwrap();
-    setup
-        .store
-        .put(RULE_KIND, &id, &rule_value("focus_pane"))
-        .unwrap();
-    setup
-        .store
-        .put(PROFILE_KIND, PROFILE, &agent_host())
-        .unwrap();
-    let before = setup.gate.unconfirmed();
-    assert_eq!(before.len(), 2);
-    for name in Tool::NAMES {
-        // A wait would only wait.
-        if name == "wait_for" {
-            continue;
-        }
-        let Some(tool) = Tool::plain(name) else {
-            continue;
-        };
-        let _ = setup.gate.call(&client(), 1, tool).await;
+    // The calls name another profile than the one that waits: a profile
+    // without its seal is refused to a client, and a refused call proves
+    // nothing here.
+    let names = tool_sweep::Names::for_profile("abcdefabcdefabcdefabcdefabcdefab");
+    let waiting = |swept: &swept_gate::Swept| {
+        let id = Store::new_id().unwrap();
+        swept
+            .store
+            .put(RULE_KIND, &id, &rule_value("focus_pane"))
+            .unwrap();
+        swept
+            .store
+            .put(PROFILE_KIND, PROFILE, &agent_host())
+            .unwrap();
+        let listed = swept.gate.unconfirmed();
+        assert_eq!(listed.len(), 2);
+        listed
+    };
+    for tool in tool_sweep::realistic(&names) {
+        let swept = swept_gate::swept();
+        let listed = waiting(&swept);
+        let before = swept.protected();
+
+        swept.let_through(&tool).await;
+
+        assert_eq!(
+            swept_gate::changed(&before, &swept.protected()),
+            Vec::<String>::new(),
+            "{tool:?}"
+        );
+        assert_eq!(swept.gate.unconfirmed(), listed, "{tool:?}");
+        assert!(swept.gate.rules().is_empty(), "{tool:?}");
     }
-    assert_eq!(setup.gate.unconfirmed(), before);
-    assert!(setup.gate.rules().is_empty());
+    // What the sweep compares does see a confirmation.
+    let swept = swept_gate::swept();
+    let listed = waiting(&swept);
+    let before = swept.protected();
+    assert!(swept.gate.confirm(&listed[0]));
+    assert!(!swept_gate::changed(&before, &swept.protected()).is_empty());
+
     for wire in [
         r#"{"type":"seal","kind":"rule","id":"0"}"#,
         r#"{"type":"confirm_seal","kind":"rule","id":"0"}"#,

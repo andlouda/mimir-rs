@@ -1,11 +1,24 @@
 #!/usr/bin/env bash
-# Runs the checks of .github/workflows/ci.yml in a Debian 12 container on
-# this machine: format, clippy and tests with the packages from
+# Runs the check of the project (ci/check.sh, as .github/workflows/ci.yml
+# does) in a Debian 12 container on this machine, with the packages from
 # ci/debian12-packages.txt and the toolchain from rust-toolchain.toml.
+# MIMIR_REQUIRE_ALL=1 is set: the image holds every program the tests need
+# (ci/test-programs.txt), so a test that skips anything fails the run.
 #
-# The container builds as the calling user into target/ci-container/, so the
-# checkout gets no files owned by root and the normal target directory stays
-# untouched. One build at a time: do not run this next to another cargo.
+# The container runs as the calling user (never as root: the tests start a
+# private sshd, which needs a user it can look up, and they expect files of
+# others to be closed to them). The checkout is mounted read-only; the
+# build goes to target/ci-container/target, which the container sees as its
+# target/, so the normal target directory stays untouched. One build at a
+# time: do not run this next to another cargo.
+#
+# The first run fetches the crates of Cargo.lock (the check itself is
+# --locked --offline); that is the only step that asks the network, beside
+# the image and rustup.
+#
+# TODO(owner): `debian:12` is a tag and rustup comes from `curl | sh`; pin
+# the image by digest and the installer by checksum (finding S3/S9; no
+# network was at hand to look the values up).
 #
 # Usage: ci/run-in-container.sh [cpus, default 3]
 set -euo pipefail
@@ -26,10 +39,18 @@ RUN apt-get update \
 DOCKERFILE
 
 mkdir -p "$WORK/home" "$WORK/target"
+# The calling user by name inside the container: sshd and `id -un` look the
+# user up, and a number without a line in passwd is nobody.
+printf 'root:x:0:0:root:/root:/bin/bash\nci:x:%s:%s:ci:/home/ci:/bin/bash\n' \
+  "$(id -u)" "$(id -g)" >"$WORK/passwd"
+printf 'root:x:0:\nci:x:%s:\n' "$(id -g)" >"$WORK/group"
+
 docker run --rm --cpus "$CPUS" --user "$(id -u):$(id -g)" \
-  -v "$REPO":/work:ro -v "$WORK/home":/home/ci -v "$WORK/target":/target \
-  -e HOME=/home/ci -e CARGO_TARGET_DIR=/target -e CARGO_INCREMENTAL=0 \
-  -e CARGO_BUILD_JOBS="$CPUS" -w /work "$IMAGE" bash -euo pipefail -c '
+  -v "$REPO":/work:ro -v "$WORK/target":/work/target \
+  -v "$WORK/home":/home/ci \
+  -v "$WORK/passwd":/etc/passwd:ro -v "$WORK/group":/etc/group:ro \
+  -e HOME=/home/ci -e MIMIR_REQUIRE_ALL=1 -e JOBS="$CPUS" \
+  -w /work "$IMAGE" bash -euo pipefail -c '
     if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
       curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
         | sh -s -- -y --profile minimal --default-toolchain none
@@ -37,7 +58,6 @@ docker run --rm --cpus "$CPUS" --user "$(id -u):$(id -g)" \
     export PATH="$HOME/.cargo/bin:$PATH"
     rustup toolchain install
     rustc --version
-    cargo fmt --all --check
-    cargo clippy --workspace --all-targets --locked -- -D warnings
-    cargo test --workspace --locked
+    cargo fetch --locked
+    ci/check.sh
   '

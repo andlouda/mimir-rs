@@ -47,6 +47,7 @@ default = []
 system-keyring = ["dep:aes", "dep:cbc", "dep:num-bigint"]
 
 [dev-dependencies]
+mimir-testkit.workspace = true
 tempfile.workspace = true
 # Time that stands still in tests of waits (`start_paused`).
 tokio = { workspace = true, features = ["test-util"] }

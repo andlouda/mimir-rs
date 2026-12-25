@@ -427,7 +427,9 @@ run --uninstall --with-data
 check "--with-data without a terminal is refused" refused
 check "and nothing is removed, no data" holds "$DATA/mimir-rs/entry" data
 check "and no program" runs_version "$BIN/mimir" 1
-if command -v script >/dev/null 2>&1; then
+# Asked as every test asks (ci/test-programs.txt), not with a probe of this
+# script: a missing program is then missing for ci/check.sh as well.
+if [ -n "$(found_test_program script)" ]; then
   at_a_terminal nein
   check "another word is refused" refused
   check "and no data is removed" holds "$DATA/mimir-rs-vault/entry" data
@@ -435,9 +437,10 @@ if command -v script >/dev/null 2>&1; then
   # A Mimir that runs has a socket in its runtime directory. The path of a
   # socket has at most 107 bytes.
   socket="$WORK/run/mimir-rs/hook.sock"
-  if command -v python3 >/dev/null 2>&1 && [ "${#socket}" -le 107 ]; then
+  python="$(found_test_program python3)"
+  if [ -n "$python" ] && [ "${#socket}" -le 107 ]; then
     mkdir -p "$WORK/run/mimir-rs"
-    python3 -c 'import socket, sys, time
+    "$python" -c 'import socket, sys, time
 s = socket.socket(socket.AF_UNIX)
 s.bind(sys.argv[1])
 s.listen()
