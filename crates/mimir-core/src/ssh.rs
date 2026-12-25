@@ -51,6 +51,7 @@ use crate::remote_hooks::{
     self, old_socket_name, parse_sender, socket_name, usable_in_forward, HookSender, HookServing,
     HostSettings, RemoteHookServer, MAX_SOCKET_PATH as MAX_HOOK_SOCKET_PATH,
 };
+use crate::sessions_listed::Listed;
 use crate::sessions_on_host::parse_session_details;
 use crate::spawn;
 
@@ -252,6 +253,12 @@ const SESSIONS: &str = r##"unset TMUX TMUX_PANE; exec tmux -L @SERVER@ -f /dev/n
 /// own, [`WORKING_DIRECTORY`]). No tmux server there: tmux says no, and
 /// there is nothing to tell of.
 const SESSION_DETAILS: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null 2>&1 || exit 45; date +%s || exit 45; exec tmux -L @SERVER@ -f /dev/null list-panes -a -F "#{session_name}|#{session_created}|#{pane_pid}|#{session_attached}" 2>/dev/null"##;
+/// For each pane on Mimir's own tmux server on the host the name of its
+/// session, when the session was made, the first process of the pane and
+/// the id of the session, `|` between them: the words of
+/// `crate::sessions_listed::LINE_FORMAT`, read all or nothing
+/// (`crate::sessions_listed::parse`). No tmux server there: tmux says no.
+const SESSIONS_LISTED: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null 2>&1 || exit 45; exec tmux -L @SERVER@ -f /dev/null list-panes -a -F "#{session_name}|#{session_created}|#{pane_pid}|#{session_id}" 2>/dev/null"##;
 /// Ends the session `$1` on that server, this one and no other whose name
 /// starts like it.
 const END_SESSION: &str =
@@ -3156,6 +3163,22 @@ impl Host for SshHost {
                 }
                 // tmux says no when its server is not there: no session.
                 Err(HostError::Failed(code)) if code != SSH_FAILED => Ok(SessionDetails::default()),
+                Err(other) => Err(other),
+            }
+        })
+    }
+
+    fn sessions_listed(&self) -> Answer<'_, Result<Listed, HostError>> {
+        Box::pin(async move {
+            match self.side(SESSIONS_LISTED, &[], None).await {
+                // What the host printed is data, read all or nothing.
+                Ok(printed) => crate::sessions_listed::parse(&printed)
+                    .ok_or_else(|| invalid("the host listed its sessions in no form Mimir reads")),
+                Err(HostError::Failed(code)) if host_lacks(code) => {
+                    Err(HostError::NotSupported("list its sessions"))
+                }
+                // tmux ran there and said no.
+                Err(HostError::Failed(code)) if code != SSH_FAILED => Ok(Listed::Refused),
                 Err(other) => Err(other),
             }
         })

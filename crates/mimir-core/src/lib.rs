@@ -71,6 +71,7 @@ pub mod run_lock;
 pub mod screen_lock;
 pub mod seal;
 pub mod secrets;
+pub mod sessions_listed;
 mod sessions_on_host;
 pub mod sets;
 mod spawn;

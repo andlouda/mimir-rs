@@ -25,16 +25,17 @@
 //!   itself then lists its sessions without it ([`retire_if_gone`]).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use mimir_proto::{Event, IsolatedHow, PaneId, Response};
 use tokio::sync::oneshot;
 
 use super::{Envelope, State};
 use crate::agent::Root;
-use crate::host::{Host, SessionDetail};
+use crate::host::Host;
 use crate::isolated_panes::IsolatedPanes;
 use crate::peer_lineage;
-use crate::sessions_on_host::MAX_SESSIONS;
+use crate::sessions_listed::{Listed, ListedSession};
 
 /// A pane of this machine that is to be opened in a session whose
 /// isolation stood, once tmux was asked whether it shows another session
@@ -83,7 +84,10 @@ impl Noted {
 /// When tmux says a session of this host was made; `None` where it did not
 /// say, for whatever reason.
 async fn made_of(host: &dyn Host, session: &str) -> Option<u64> {
-    listed(host, session).await??.created
+    match list(host).await? {
+        Listed::Whole(sessions) => named(&sessions, session)?.created,
+        Listed::Partial | Listed::Refused => None,
+    }
 }
 
 /// What tmux shows under the name of a session whose isolation stood.
@@ -103,42 +107,71 @@ pub(super) enum Shown {
     Unjudged,
 }
 
-/// What a list of sessions that tmux itself gave says of one name: `None`
-/// where there is no such list. tmux gave one exactly where it ran and
-/// ended with status 0 (`SessionDetails::now` is set then, by
-/// `LocalHost::session_details` and by the script of a host alike) and
-/// Mimir read all of it (fewer than `MAX_SESSIONS`). "No server running",
-/// "error connecting", a tmux that could not be started and one that did
-/// not answer are all no list: that tmux's own words for "there is no
-/// such session" cannot be told from those through this door is why none
-/// of them counts as "no such session" (finding IK2-5).
-async fn listed(host: &dyn Host, session: &str) -> Option<Option<SessionDetail>> {
-    let details = host.session_details().await.ok()?;
-    if details.now.is_none() || details.sessions.len() >= MAX_SESSIONS {
-        return None;
-    }
-    Some(details.sessions.into_iter().find(|one| one.name == session))
+/// Asks tmux for its sessions (`Host::sessions_listed`). `None` where
+/// nothing came of asking: a tmux that could not be started, one that did
+/// not answer in time, a host that is not connected. The one door to
+/// tmux's list for everything in this file, so that what counts as "tmux
+/// itself listed its sessions" is decided once: only [`Listed::Whole`] is
+/// a list that can say "there is no such session". "No server running",
+/// "error connecting" ([`Listed::Refused`]), a list Mimir did not read to
+/// its end ([`Listed::Partial`]) and no answer are none (findings IK2-5 and
+/// IK3-8).
+pub(super) async fn list(host: &dyn Host) -> Option<Listed> {
+    host.sessions_listed().await.ok()
+}
+
+/// The session of this name in a list.
+fn named<'a>(sessions: &'a [ListedSession], session: &str) -> Option<&'a ListedSession> {
+    sessions.iter().find(|one| one.name == session)
 }
 
 /// Asks tmux what it shows under the name of a session; `made` is when
 /// the session of the mark was made, if tmux said so then.
 pub(super) async fn shown(host: &dyn Host, session: &str, made: Option<u64>) -> Shown {
-    match listed(host, session).await {
-        None => Shown::Unjudged,
-        Some(None) => Shown::NoSuch,
-        Some(Some(found)) => match (made, found.created) {
-            (Some(marked), Some(now)) if marked != now => Shown::Unjudged,
-            _ => Shown::Same,
+    match list(host).await {
+        Some(Listed::Whole(sessions)) => match named(&sessions, session) {
+            None => Shown::NoSuch,
+            Some(found) => match (made, found.created) {
+                (Some(marked), Some(now)) if marked != now => Shown::Unjudged,
+                _ => Shown::Same,
+            },
         },
+        Some(Listed::Partial | Listed::Refused) | None => Shown::Unjudged,
     }
 }
 
-/// Whether a session is gone by tmux's own word: a list tmux gave does
-/// not name it. Asked after Mimir itself ended the session; only then do
-/// its marks retire (finding IK2-4: "ended" was taken from a kill that
-/// can fail without saying so).
-pub(super) async fn is_gone(host: &dyn Host, session: &str) -> bool {
-    matches!(listed(host, session).await, Some(None))
+/// Whether a session is gone by tmux's own word: a list tmux gave, read
+/// whole, does not name it (`Some(true)`) or names it (`Some(false)`);
+/// `None` where there is no such list. Asked after Mimir itself ended the
+/// session; only then do its marks retire (finding IK2-4: "ended" was
+/// taken from a kill that can fail without saying so).
+pub(super) async fn is_gone(host: &dyn Host, session: &str) -> Option<bool> {
+    match list(host).await {
+        Some(Listed::Whole(sessions)) => Some(named(&sessions, session).is_none()),
+        Some(Listed::Partial | Listed::Refused) | None => None,
+    }
+}
+
+/// How often tmux is asked again while its list still names a session
+/// Mimir has just ended, and how long Mimir waits in between: the end of a
+/// session and the list are two questions, and tmux may answer the second
+/// before it is done with the first (finding IK3-5: one look, and a mark
+/// that stayed for good where the look came a moment early).
+const ASKED_AGAIN: u32 = 3;
+const AGAIN_AFTER: Duration = Duration::from_millis(400);
+
+/// [`is_gone`], asked again for a moment while a list read whole still
+/// names the session. Any other answer is taken as it is: no list is never
+/// a reason to wait for one.
+async fn gone_soon(host: &dyn Host, session: &str) -> bool {
+    for attempt in 0..=ASKED_AGAIN {
+        match is_gone(host, session).await {
+            Some(true) => return true,
+            Some(false) if attempt < ASKED_AGAIN => tokio::time::sleep(AGAIN_AFTER).await,
+            Some(false) | None => return false,
+        }
+    }
+    false
 }
 
 /// Mimir ended a session; if tmux itself says that it is gone, its marks
@@ -149,7 +182,7 @@ pub(super) async fn retire_if_gone(
     profile: Option<String>,
     session: String,
 ) {
-    if !is_gone(&*host, &session).await {
+    if !gone_soon(&*host, &session).await {
         return;
     }
     let _ = tokio::task::spawn_blocking(move || {
@@ -408,8 +441,8 @@ impl State {
 /// The first processes of these panes, and whether every one of them is
 /// known. A pane held in a session is asked of tmux: only a list tmux gave
 /// that does not name the session says that the session is over; a tmux
-/// that did not answer, or answered with an error, leaves the pane unknown
-/// (finding IK-5 of the review).
+/// that did not answer, answered with an error, or gave a list Mimir did
+/// not read whole, leaves the pane unknown (findings IK-5 and IK3-8).
 async fn first_processes(host: &dyn Host, roots: Vec<Root>) -> (Vec<u32>, bool) {
     let mut processes = Vec::new();
     let mut all_known = true;
@@ -425,17 +458,12 @@ async fn first_processes(host: &dyn Host, roots: Vec<Root>) -> (Vec<u32>, bool) 
     if sessions.is_empty() {
         return (processes, all_known);
     }
-    // `now` is there exactly where tmux listed its sessions.
-    let listed = host
-        .session_details()
-        .await
-        .ok()
-        .filter(|details| details.now.is_some());
-    let Some(details) = listed else {
+    // Only a list read whole says of a session that it is over.
+    let Some(Listed::Whole(listed)) = list(host).await else {
         return (processes, false);
     };
     for session in sessions {
-        match details.sessions.iter().find(|one| one.name == session) {
+        match named(&listed, &session) {
             // The session is over: nothing runs in it.
             None => {}
             Some(found) => match found.first {
@@ -446,3 +474,7 @@ async fn first_processes(host: &dyn Host, roots: Vec<Root>) -> (Vec<u32>, bool) 
     }
     (processes, all_known)
 }
+
+#[cfg(test)]
+#[path = "closed_tests.rs"]
+mod tests;

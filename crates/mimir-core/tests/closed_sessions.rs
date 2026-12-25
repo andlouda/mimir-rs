@@ -8,7 +8,9 @@
 //!
 //! tmux is a real one, on a socket of its own in a temporary directory;
 //! the user's tmux is never touched. Without tmux on the machine the tests
-//! say so and do nothing.
+//! check nothing, and say so where the check sees it ([`skipped`]); where
+//! the check says that tmux must be there, that is a failure. What tmux
+//! answers is scripted, without tmux, in `src/core/closed_tests.rs`.
 //!
 //! Both tests fail if the mark lives in the terminal of the pane alone
 //! again: in `State::adopt`, take out `terminal.close_to_clients()` for a
@@ -50,7 +52,7 @@ impl Server {
                 directory: tempfile::tempdir().expect("a temporary directory"),
             }),
             Err(_) => {
-                eprintln!("skipped: tmux is not installed");
+                skipped();
                 None
             }
         }
@@ -71,6 +73,32 @@ impl Server {
             data: Some(data.to_owned()),
             ..CoreOptions::default()
         })
+    }
+}
+
+/// Says that a test checked nothing because tmux is missing, where it can
+/// be seen: a test that passes prints nothing a check shows, so the skip
+/// is also written into the file the check names (`MIMIR_SKIPS`, read by
+/// `ci/check.sh` for its summary, as `tests/support/secret_service.rs`
+/// does). Where the check says that tmux must be there
+/// (`MIMIR_REQUIRE_TMUX=1`, which `ci/check.sh` sets on a machine that has
+/// tmux), a skip is a failure (finding IK3-5 of the third review).
+fn skipped() {
+    let said = "SKIPPED: tmux is not installed; nothing of the closed sessions was tested with it";
+    assert!(
+        std::env::var_os("MIMIR_REQUIRE_TMUX").is_none_or(|must| must != "1"),
+        "{said} (MIMIR_REQUIRE_TMUX=1)"
+    );
+    eprintln!("{said}");
+    println!("{said}");
+    if let Some(file) = std::env::var_os("MIMIR_SKIPS") {
+        use std::io::Write;
+        let noted = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+            .and_then(|mut file| writeln!(file, "{said}"));
+        assert!(noted.is_ok(), "the skip could not be written down");
     }
 }
 

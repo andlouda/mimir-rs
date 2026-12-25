@@ -41,6 +41,7 @@ use crate::pane::{Backend, Closing};
 use crate::pane_mark::PaneMark;
 use crate::pty::{ProcessNumber, Pty, PtyCommand, PtyError, PtyEvent, PtySize};
 use crate::remote_hooks::{HookSender, HostSettings};
+use crate::sessions_listed::Listed;
 use crate::spawn;
 
 use crate::shell_history::before_shell;
@@ -305,6 +306,17 @@ pub trait Host: Send + Sync + 'static {
     /// Ends a session by its name, whether a pane shows it or not. A
     /// session that is not there is gone already: that is no failure.
     fn end_session<'a>(&'a self, name: &'a str) -> Answer<'a, Result<(), HostError>>;
+
+    /// What tmux itself lists of the sessions on Mimir's own server there,
+    /// for whoever has to know that the list is whole
+    /// (`crate::sessions_listed`): whether a session a pane ran isolated in
+    /// is still there, under whatever name. An error where nothing came of
+    /// asking (no tmux, no answer in time, no connection): never "there is
+    /// no such session". A host without a stricter way of its own answers
+    /// from [`Host::session_details`].
+    fn sessions_listed(&self) -> Answer<'_, Result<Listed, HostError>> {
+        Box::pin(async move { self.session_details().await.map(Listed::of_details) })
+    }
 
     /// The sessions on the host with when each was made and the first
     /// process of each, and the clock of the host. A host without a tmux
@@ -963,6 +975,32 @@ impl Host for LocalHost {
         Box::pin(async move {
             let found = tokio::fs::metadata(path).await;
             Some(found.is_ok_and(|found| found.is_dir()))
+        })
+    }
+
+    /// Asked of Mimir's own tmux server with a fixed command and read all
+    /// or nothing (`crate::sessions_listed::parse`). tmux that could not be
+    /// started and tmux that did not answer are errors; tmux that ran and
+    /// said no is [`Listed::Refused`].
+    fn sessions_listed(&self) -> Answer<'_, Result<Listed, HostError>> {
+        Box::pin(async move {
+            let mut tmux = self.tmux(&[
+                "list-panes",
+                "-a",
+                "-F",
+                crate::sessions_listed::LINE_FORMAT,
+            ]);
+            let output = match timeout(TMUX_PATIENCE, spawn::output(&mut tmux)).await {
+                Ok(Ok(output)) => output,
+                Ok(Err(_)) => return Err(HostError::NotSupported("list its sessions")),
+                Err(_) => return Err(HostError::Spawn("tmux did not answer in time".to_owned())),
+            };
+            if !output.status.success() {
+                return Ok(Listed::Refused);
+            }
+            crate::sessions_listed::parse(&output.stdout).ok_or_else(|| {
+                HostError::Invalid("tmux listed its sessions in no form Mimir reads".to_owned())
+            })
         })
     }
 

@@ -71,6 +71,11 @@ mkdir -p target
 if command -v dbus-daemon >/dev/null 2>&1; then
   export MIMIR_REQUIRE_DBUS=1
 fi
+# The same for the tests of the closed sessions, which need tmux
+# (crates/mimir-core/tests/closed_sessions.rs).
+if command -v tmux >/dev/null 2>&1; then
+  export MIMIR_REQUIRE_TMUX=1
+fi
 
 # The test programs of mimir-core that are empty without the feature
 # `system-keyring`, or that hold more with it.
