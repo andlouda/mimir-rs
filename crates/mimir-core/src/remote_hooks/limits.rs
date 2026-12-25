@@ -25,8 +25,12 @@
 //!   all; one beyond is answered `ask rate` unread and costs the core
 //!   nothing. Which pane a mark names is asked of the core once in
 //!   [`MARK_KNOWN_FOR`] and remembered here ([`Marks`]), and a mark that
-//!   is not remembered is looked up only within the room of the lines of
-//!   no pane. A loss is told to the core once a second per pane, with its
+//!   is not remembered is looked up only within a room of its own
+//!   ([`MARK_LOOKUPS_PER_SECOND`]), which the lines of no pane cannot
+//!   spend; a mark of a real pane is asked again without it. A check
+//!   (a line that names `check`) skips the rate of its pane and asks the
+//!   core once for its verdict: at most what the door admits, 400 a
+//!   second. A loss is told to the core once a second per pane, with its
 //!   count ([`Rates::lost`]). So a flood costs the core's queue a bounded
 //!   number of messages a second, whatever it sends.
 //!
@@ -65,6 +69,9 @@ pub const UNKNOWN_LINES_PER_SECOND: u32 = 50;
 /// Connections one forwarded socket reads in a second, whatever they
 /// say: eight panes' worth of lines. More are turned away unread.
 pub const DOOR_LINES_PER_SECOND: u32 = 400;
+/// How often in a second the core is asked about a mark that is not
+/// known: a room of its own, beside that of the lines of no pane.
+pub const MARK_LOOKUPS_PER_SECOND: u32 = 50;
 /// For how long the pane of a mark is remembered before the core is
 /// asked again.
 pub const MARK_KNOWN_FOR: Duration = Duration::from_secs(5);
@@ -146,16 +153,65 @@ impl Door {
     }
 }
 
+/// What is to be done about the pane of a mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Known {
+    /// The core said it within [`MARK_KNOWN_FOR`]: this is it (`None`: no
+    /// pane of the host has the mark).
+    Now(Option<PaneId>),
+    /// The core said a while ago that this pane has the mark: it is asked
+    /// again, without a charge. Only the real panes of the host can stand
+    /// here, so this asking is bounded by them.
+    AskAgain,
+    /// Nothing is known of the mark, or that it named no pane a while
+    /// ago: the core is asked within the room for lookups.
+    Ask,
+    /// And that room is spent for this second: the line is lost.
+    NoRoom,
+}
+
 /// Which pane of the host each mark names, as the core said it not long
 /// ago. Only the marks that lines named; at most [`MAX_PANES`].
+///
+/// Asking the core about a mark that is not known has a room of its own
+/// ([`MARK_LOOKUPS_PER_SECOND`]; review finding AS2-4): shared with the
+/// lines of no pane, fifty such lines a second (a flood of random marks,
+/// or honestly a busy agent in a session no pane shows) would have kept
+/// every real pane of the host from being looked up again. And a mark the
+/// core last resolved to a pane is asked again without that room.
 #[derive(Debug, Default)]
 pub(crate) struct Marks {
     known: HashMap<String, (Option<PaneId>, Instant)>,
+    lookups: Option<Second>,
 }
 
 impl Marks {
+    /// What to do about this mark now. [`Known::Ask`] takes one of the
+    /// lookups of the second.
+    pub(crate) fn look(&mut self, mark: &str, now: Instant) -> Known {
+        match self.known.get(mark) {
+            Some((pane, at)) if now.duration_since(*at) < MARK_KNOWN_FOR => Known::Now(*pane),
+            Some((Some(_), _)) => Known::AskAgain,
+            _ => {
+                let room = self
+                    .lookups
+                    .get_or_insert(Second {
+                        since: now,
+                        taken: 0,
+                    })
+                    .take(now, MARK_LOOKUPS_PER_SECOND);
+                if room {
+                    Known::Ask
+                } else {
+                    Known::NoRoom
+                }
+            }
+        }
+    }
+
     /// The pane of this mark, if the core was asked within
     /// [`MARK_KNOWN_FOR`]: `Some(None)` for a mark that names no pane.
+    #[cfg(test)]
     pub(crate) fn get(&self, mark: &str, now: Instant) -> Option<Option<PaneId>> {
         let (pane, at) = self.known.get(mark)?;
         (now.duration_since(*at) < MARK_KNOWN_FOR).then_some(*pane)
@@ -163,11 +219,17 @@ impl Marks {
 
     /// The core said which pane this mark names.
     pub(crate) fn put(&mut self, mark: &str, pane: Option<PaneId>, now: Instant) {
-        if self.known.len() >= MAX_PANES {
-            self.known
-                .retain(|_, (_, at)| now.duration_since(*at) < MARK_KNOWN_FOR);
+        if !self.known.contains_key(mark) && self.known.len() >= MAX_PANES {
+            // The marks of no pane go first; those of panes stay, so that
+            // a flood of made-up marks cannot push a real one out.
+            self.known.retain(|_, (pane, at)| {
+                pane.is_some() || now.duration_since(*at) < MARK_KNOWN_FOR
+            });
+            if self.known.len() >= MAX_PANES {
+                self.known.retain(|_, (pane, _)| pane.is_some());
+            }
         }
-        if self.known.len() < MAX_PANES {
+        if self.known.contains_key(mark) || self.known.len() < MAX_PANES {
             self.known.insert(mark.to_owned(), (pane, now));
         }
     }
@@ -326,6 +388,49 @@ mod tests {
         // What the core said of a mark is asked again after a while.
         assert_eq!(marks.get(MARK, start + MARK_KNOWN_FOR), None);
         assert_eq!(marks.get("unknown", start), None);
+    }
+
+    // Review finding AS2-4. Fails if a lookup takes the room of the lines
+    // of no pane (the old `rates.take(None)` in `Shared::pane_of`), and
+    // if a mark the core resolved to a pane needs room to be asked again:
+    // fifty lines a second with marks of no pane kept every real pane of
+    // the host from being looked up, and their lines were lost.
+    #[test]
+    fn lines_of_no_pane_cannot_keep_a_real_pane_from_being_looked_up() {
+        let start = Instant::now();
+        let (mut marks, mut rates) = (Marks::default(), Rates::default());
+        // The pane is known from before.
+        assert_eq!(marks.look(MARK, start), Known::Ask);
+        marks.put(MARK, Some(PaneId(1)), start);
+        assert_eq!(marks.look(MARK, start), Known::Now(Some(PaneId(1))));
+        // Five seconds later a flood with made-up marks spends the room
+        // of the lines of no pane and the room for lookups.
+        let later = start + MARK_KNOWN_FOR;
+        for number in 0..200 {
+            let made_up = format!("{number:032x}");
+            match marks.look(&made_up, later) {
+                Known::Ask => marks.put(&made_up, None, later),
+                Known::NoRoom => {}
+                other => panic!("{other:?}"),
+            }
+            let _ = rates.take(None, later);
+        }
+        assert!(!rates.take(None, later));
+        assert_eq!(marks.look("ffffffffffffffffffffffffffffffff", later), Known::NoRoom);
+        // The real pane is asked again all the same, and has its room.
+        assert_eq!(marks.look(MARK, later), Known::AskAgain);
+        marks.put(MARK, Some(PaneId(1)), later);
+        assert_eq!(marks.look(MARK, later), Known::Now(Some(PaneId(1))));
+        assert!(rates.take(Some(PaneId(1)), later));
+        // A mark that named no pane a while ago needs room again.
+        let much_later = later + MARK_KNOWN_FOR;
+        assert_eq!(marks.look(&format!("{:032x}", 0), much_later), Known::Ask);
+        // And a full memory of made-up marks does not push the real one
+        // out.
+        for number in 0..(2 * MAX_PANES as u32) {
+            marks.put(&format!("{number:032x}"), None, much_later);
+        }
+        assert_eq!(marks.look(MARK, much_later), Known::AskAgain);
     }
 
     // Fails if `kind_of` sends every line to one queue (always `Other`):

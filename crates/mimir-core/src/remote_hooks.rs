@@ -1548,25 +1548,20 @@ impl Shared {
     }
 
     /// The pane of this host a mark names: as the core said it not long
-    /// ago, or asked of the core now, within the room of the lines of no
-    /// pane. `Err` if there is no room to ask.
+    /// ago, or asked of the core now ([`limits::Marks::look`]: a mark of
+    /// a real pane always, another within the room for lookups). `Err` if
+    /// there is no room to ask.
     async fn pane_of(&self, mark: &PaneMark) -> Result<Option<PaneId>, ()> {
         let now = Instant::now();
         let known = self
             .marks
             .lock()
-            .ok()
-            .and_then(|marks| marks.get(mark.as_str(), now));
-        if let Some(pane) = known {
-            return Ok(pane);
-        }
-        let room = self
-            .rates
-            .lock()
-            .map(|mut rates| rates.take(None, now))
-            .unwrap_or(false);
-        if !room {
-            return Err(());
+            .map(|mut marks| marks.look(mark.as_str(), now))
+            .unwrap_or(limits::Known::NoRoom);
+        match known {
+            limits::Known::Now(pane) => return Ok(pane),
+            limits::Known::NoRoom => return Err(()),
+            limits::Known::Ask | limits::Known::AskAgain => {}
         }
         let pane = self.link.remote_pane(&self.profile, mark.clone()).await;
         if let Ok(mut marks) = self.marks.lock() {
