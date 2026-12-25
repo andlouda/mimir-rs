@@ -114,6 +114,11 @@ world() {
   g init -q
   TEST_PATH=''
   EXTRA=()
+  # What ci/check.sh asks of every tree: a lock, and the list of what it
+  # names (ci/third-party.sh). The made-up one names its own package alone.
+  cp "$HERE/third-party.sh" "$HERE/licences-allowed.txt" "$REPO/ci/"
+  printf 'version = 4\n\n[[package]]\nname = "made-up"\nversion = "0.0.0"\n' >"$REPO/Cargo.lock"
+  clean "$REPO/ci/third-party.sh" >/dev/null
 }
 
 # The made-up program of a version. Where the file `cut` lies in the

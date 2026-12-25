@@ -816,6 +816,11 @@ const ALL: &[Trigger] = &[
     ),
     entry("settings_page::Press", HAND),
     entry("event:SettingsPageEvent.CopyProfilesRequested", PROFILES),
+    // The button that shows the whole list of what Mimir is built from in
+    // the place of the page's content, and closes it: it changes what the
+    // page shows and nothing else. A client reads the same list with
+    // `mimir --third-party`.
+    entry("click:settings.built-from", HAND),
     // The page SSH.
     entry("ssh_page::Close", LEAVE_PAGE),
     entry("ssh_page::FocusNext", HAND),

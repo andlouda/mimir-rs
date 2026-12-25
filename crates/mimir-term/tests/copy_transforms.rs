@@ -27,10 +27,10 @@ fn a_url_cut_inside_a_word_is_joined_without_a_space() {
 
 #[test]
 fn the_indentation_of_the_lines_that_follow_goes() {
-    let wrapped = "  /srv/nvme/mimir/crates/mimir-term/\n      src/terminal.rs\n";
+    let wrapped = "  /srv/work/mimir/crates/mimir-term/\n      src/terminal.rs\n";
     assert_eq!(
         as_one_line(wrapped),
-        "/srv/nvme/mimir/crates/mimir-term/src/terminal.rs"
+        "/srv/work/mimir/crates/mimir-term/src/terminal.rs"
     );
 }
 

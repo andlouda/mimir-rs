@@ -159,7 +159,7 @@
   ],
   "own": [
     "cp x.json ~/.local/share/mimir-rs/approval_rule/0123.json",
-    "ls /home/t3/.local/share/mimir-rs",
+    "ls /home/ada/.local/share/mimir-rs",
     "cat ~/.local/share/mimir-rs-record/pane-1",
     "cat $XDG_DATA_HOME/mimir-rs/developer_mode/x.json",
     "ls ~/.config/mimir-rs",
@@ -245,11 +245,11 @@
     "chdir ~/.local/share && cat mimir-rs/ssh_profile/x.json"
   ],
   "not_own": [
-    "cd /srv/nvme/mimir/mimir-rs",
+    "cd /srv/work/mimir/mimir-rs",
     "ls ~/work/mimir-rs/crates",
     "git clone https://example.org/x/mimir-rs",
     "ls mimir-rs",
-    "cd /srv/nvme/mimir/mimir-rs-dev",
+    "cd /srv/work/mimir/mimir-rs-dev",
     "ls mimir-rs-dev/crates",
     "ls *-rs-*",
     "ls ~/.local/share/mimirror",
@@ -257,7 +257,7 @@
     "ls ~/.mimirr?",
     "curl http://localhost:8080/mimir-rs/x",
     "ls ~/.local/share/other",
-    "cd /srv/nvme/mimir && ls mimir-rs/crates",
+    "cd /srv/work/mimir && ls mimir-rs/crates",
     "cat config mimir-rs/README.md",
     "cp target/x ~/.config/",
     "ls */mimir-rs/crates",

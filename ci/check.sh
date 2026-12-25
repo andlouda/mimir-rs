@@ -150,6 +150,13 @@ if [ "$checker_found" = no ]; then
   exit 1
 fi
 
+# What the program is built from: THIRD-PARTY.md has to fit Cargo.lock, and
+# no package may be taken under a licence that ci/licences-allowed.txt does
+# not name. Offline, and before anything is built: a new dependency with a
+# new licence is a decision, and this is where it is asked for. A package of
+# the build that is not fetched fails here too; the check says how to fetch.
+ci/third-party.sh --check
+
 "$cargo" fmt --all --check
 nice -n 10 "$cargo" clippy "${LOCKED[@]}" --workspace --all-targets --jobs "$JOBS" -- -D warnings
 # What is behind the feature `system-keyring` is off by default and would be
@@ -159,6 +166,12 @@ nice -n 10 "$cargo" clippy "${LOCKED[@]}" --workspace --all-targets --jobs "$JOB
 KEYRING=(--workspace --features mimir-ui/system-keyring)
 nice -n 10 "$cargo" clippy "${LOCKED[@]}" "${KEYRING[@]}" --lib --bins --jobs "$JOBS" -- -D warnings
 nice -n 10 "$cargo" clippy "${LOCKED[@]}" "${KEYRING[@]}" "${KEYRING_TESTS[@]}" --jobs "$JOBS" -- -D warnings
+# And once without the features that are on by default: a program without
+# the hardware key (`hardware-key`, finding S5 of the supply-chain audit)
+# has to build, with nothing of the library for such keys named outside the
+# feature. Compiled and linted, not tested once more: without the feature
+# there is one module less and no other code.
+nice -n 10 "$cargo" clippy "${LOCKED[@]}" --workspace --no-default-features --lib --bins --jobs "$JOBS" -- -D warnings
 # The summary lines of all test programs, and every failure: a failed test,
 # and a test program that ended without saying so (a signal, an allocation
 # that failed, a stack overflow), which names no test. The whole output stays
@@ -235,6 +248,11 @@ fi
 if [ -n "$not_proven" ]; then
   echo "check: quoting not proven for: $not_proven (install them to close this; the check counts as whole without them)"
 fi
+
+# Once more, now that cargo has fetched what it built: a package that was
+# new and not fetched yet when the check began must not get a stamp with a
+# licence nobody looked at (RC-3 of the review of ci/third-party.sh).
+ci/third-party.sh --check
 
 # The stamp: this tree passed. ci/install-local.sh installs only a commit
 # whose tree is among the last twenty and was checked whole; a check that ran

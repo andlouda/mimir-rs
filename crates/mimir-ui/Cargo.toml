@@ -26,7 +26,12 @@ zeroize.workspace = true
 # with `default = ["system-keyring"]`, once the manual run against a real
 # throwaway keyring has passed (`e2e/keyring-gnome-manual.sh`). Until then:
 # `cargo build -p mimir-ui --features system-keyring`.
-default = []
+default = ["hardware-key"]
+# The FIDO2 key at a USB port as a way into the vault. On by default; a
+# build without it (`--no-default-features`) carries nothing of the
+# library for such keys and does not need `libudev` to start
+# (`mimir-core`, feature `hardware-key`; docs/INSTALL.md).
+hardware-key = ["mimir-core/hardware-key"]
 # The system keyring of the desktop session as a second source of secrets
 # (docs/SPEC.md, "Der System-Schlüsselbund als zweite Quelle"). Never
 # needed to run: without a keyring on the desktop the choice is not

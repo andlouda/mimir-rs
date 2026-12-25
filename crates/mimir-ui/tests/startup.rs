@@ -719,3 +719,23 @@ fn what_an_earlier_run_left_beside_the_file_is_not_written_through() {
     assert_eq!(Settings::load(&path).unwrap().text_size, size(14));
     assert_eq!(names_in(directory.path()), ["elsewhere", "settings.json"]);
 }
+
+// What the program is built from (docs/SPEC.md, "Bestandteile und
+// Lizenzen"). Fails without the arm `"--third-party"` in
+// `parse_arguments`: the switch would be a wrong argument.
+#[test]
+fn the_list_of_what_mimir_is_built_from_is_asked_for_by_a_switch() {
+    assert_eq!(arguments(&["--third-party"]), Ok(Command::ThirdParty));
+    // Help wins over it as over everything else, and it opens no window
+    // whatever else is named.
+    assert_eq!(arguments(&["--third-party", "--help"]), Ok(Command::Help));
+    assert_eq!(
+        arguments(&["--render", "gpu", "--third-party"]),
+        Ok(Command::ThirdParty)
+    );
+    // The first of the two words that print something counts.
+    assert_eq!(
+        arguments(&["--version", "--third-party"]),
+        Ok(Command::Version)
+    );
+}

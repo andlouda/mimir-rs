@@ -60,7 +60,9 @@ Installiert Mimir für dich allein, unter deinem Home-Verzeichnis, ohne root.
   ci/install-local.sh --help        diese Hilfe
 
 Zusätze:
-  --from VERZEICHNIS   Programme von dort statt aus target/release
+  --from VERZEICHNIS   Kopien der hier gebauten Programme von dort nehmen statt
+                       aus target/release; sie müssen die Prüfsummen aus
+                       target/release/mimir-build.txt haben
   --force              auch Dateien ersetzen oder entfernen, die seit der
                        Installation verändert wurden (nie fremde Dateien)
   --with-data          nur mit --uninstall: auch Mimirs Daten löschen, samt
@@ -212,10 +214,16 @@ find_program() {
 
 NEW_COMMIT='' BUILT_COMMIT='' BUILT_MIMIR='' BUILT_HOOK=''
 
+# Which commit the programs are of, and their checksums: always from the
+# stamp ci/build-release.sh wrote in this checkout, also with --from. A
+# text file beside programs that lie elsewhere vouches for nothing: whoever
+# put the programs there could have written it too (finding S8). So --from
+# installs copies of what was built here, and nothing else.
 read_build_stamp() {
   local key value of_hash='^[0-9a-f]{64}$'
-  if [ ! -f "$FROM/mimir-build.txt" ]; then
-    die "$FROM/mimir-build.txt fehlt; so ist nicht bekannt, aus welchem Commit die Programme sind. Erst: ci/build-release.sh"
+  local stamp="$ROOT/target/release/mimir-build.txt"
+  if [ -L "$stamp" ] || [ ! -f "$stamp" ]; then
+    die "$stamp fehlt; so ist nicht bekannt, aus welchem Commit die Programme sind. Erst: ci/build-release.sh"
   fi
   while read -r key value; do
     case "$key" in
@@ -223,9 +231,9 @@ read_build_stamp() {
       mimir) BUILT_MIMIR="$value" ;;
       mimir-hook) BUILT_HOOK="$value" ;;
     esac
-  done <"$FROM/mimir-build.txt"
+  done <"$stamp"
   if ! [[ "$BUILT_MIMIR" =~ $of_hash && "$BUILT_HOOK" =~ $of_hash ]]; then
-    die "$FROM/mimir-build.txt ist unvollständig. Erst: ci/build-release.sh"
+    die "$stamp ist unvollständig. Erst: ci/build-release.sh"
   fi
 }
 
@@ -269,7 +277,7 @@ require_checked_commit() {
   esac
   read_build_stamp
   if [ "$BUILT_COMMIT" != "$NEW_COMMIT" ]; then
-    die "die Programme in $FROM sind aus dem Commit '$BUILT_COMMIT', nicht aus $NEW_COMMIT. Erst: ci/build-release.sh"
+    die "die hier gebauten Programme (target/release/mimir-build.txt) sind aus dem Commit '$BUILT_COMMIT', nicht aus $NEW_COMMIT. Erst: ci/build-release.sh"
   fi
   require_program "$FROM/mimir" "$BUILT_MIMIR"
   require_program "$FROM/mimir-hook" "$BUILT_HOOK"
@@ -402,9 +410,29 @@ command_rollback() {
   refresh_caches
 }
 
+# Says so when an installed program holds the path of this home in its
+# bytes: then it was built without the mapping of ci/build-release.sh
+# (finding S2), and whoever gets a copy of it reads where it was built and
+# by whom. The installation is not wrong by that, so this is a note and
+# changes nothing about how the comparison ends.
+note_builder_places() {
+  local file found
+  for file in "$BIN/mimir" "$BIN/mimir-hook"; do
+    if [ -L "$file" ] || [ ! -f "$file" ]; then continue; fi
+    found=0
+    grep -qaF -e "$HOME_DIR/" -- "$file" || found=$?
+    if [ "$found" = 0 ]; then
+      warn "$file enthält den Pfad deines Home-Verzeichnisses ($HOME_DIR). Für dich ist das ohne Folgen; gib diese Datei aber nicht weiter. Ein neuer Lauf von ci/build-release.sh baut sie ohne den Pfad."
+    fi
+  done
+}
+
 command_verify() {
+  local status=0
   find_program
-  install_files "$PROGRAM" verify || exit $?
+  install_files "$PROGRAM" verify || status=$?
+  note_builder_places
+  if [ "$status" -ne 0 ]; then exit "$status"; fi
 }
 
 command_uninstall() {

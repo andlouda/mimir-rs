@@ -1,159 +1,42 @@
-# gitleaks-Konfiguration (gleich in infr/infr, infr/wachposten, andre/web_networktools; Abschnitt „Secret-Scanning (gitleaks)“ in docs/status.md im Repo infr/infr).
-# Standardregeln von gitleaks (v8.30.1, u. a. private-key, age-secret-key, vault-service-token/vault-batch-token,
-# maxmind-license-key, jwt, kubernetes-secret-yaml, curl-auth-header, generic-api-key) plus Plattform-Regeln.
-# Ausnahmen nur mit Begründung; nie ganze Dateien/Verzeichnisse ohne Not ausnehmen.
-title = "infr"
+# gitleaks configuration of Mimir.
+#
+# The default rules of gitleaks (private-key, jwt, curl-auth-header,
+# generic-api-key and the others) plus a few generic ones for what this
+# program handles itself: SSH keys and encoded key material. An exception
+# needs a reason; whole files or directories are never excepted. The test
+# dummies that the rules find (key header lines, made-up bodies) are named
+# one by one in .gitleaksignore.
+title = "mimir"
 
 [extend]
 useDefault = true
 
-# --- Plattform-Regeln -------------------------------------------------------------------------------------------
-
-[[rules]]
-id = "forgejo-access-token"
-description = "Forgejo/Gitea-Access-Token (40 hex) neben forgejo/gitea/token"
-regex = '''(?i)(?:forgejo|gitea|token)[\w.-]{0,30}["']?\s*(?:[:=]|\btoken\s|\s)\s*["']?([0-9a-f]{40})\b'''
-secretGroup = 1
-entropy = 3.0
-keywords = ["forgejo", "gitea", "token"]
-
-[[rules]]
-id = "openbao-token"
-description = "OpenBao/Vault-Token (hvs./hvb./hvr., auch kurze Formen)"
-regex = '''\b(hv[sbr]\.[A-Za-z0-9_-]{24,})'''
-secretGroup = 1
-entropy = 3.5
-keywords = ["hvs.", "hvb.", "hvr."]
-
-[[rules]]
-id = "openbao-legacy-token"
-description = "OpenBao/Vault-Token im alten Format s.<24> neben bao/vault/token"
-regex = '''(?i)(?:bao|vault|token)[^\n]{0,40}?\b(s\.[A-Za-z0-9]{24})\b'''
-secretGroup = 1
-entropy = 3.5
-keywords = ["bao", "vault", "token"]
-
-[[rules]]
-id = "keycloak-client-secret"
-description = "Keycloak-Client-Secret (32 Zeichen) neben client_secret/clientSecret/KC_*SECRET"
-regex = '''(?i)(?:client[_-]?secret|kc_[a-z_]*secret|oidc[_-]?secret)["']?\s*[:=]\s*["']?([A-Za-z0-9]{32})\b'''
-secretGroup = 1
-entropy = 3.5
-keywords = ["secret"]
-
-[[rules]]
-id = "age-secret-key-any"
-description = "age-Private-Key (AGE-SECRET-KEY-1…, auch Plugin-/PQ-Varianten)"
-regex = '''\b(AGE-(?:PLUGIN-[A-Z0-9-]+-)?SECRET-KEY-1[0-9A-Z]{50,})'''
-secretGroup = 1
-keywords = ["secret-key-1"]
-
 [[rules]]
 id = "ssh-private-key"
-description = "SSH-/PEM-Private-Key-Kopf (auch ohne vollständigen Block)"
+description = "Header line of an SSH or PEM private key, also without the whole block"
 regex = '''-----BEGIN (?:OPENSSH|RSA|EC|DSA|ENCRYPTED|)\s?PRIVATE KEY-----'''
 keywords = ["private key-----"]
 
 [[rules]]
-id = "hetzner-api-token"
-description = "Hetzner-Cloud/DNS-API-Token (64 alnum) neben hcloud/hetzner"
-regex = '''(?i)(?:hcloud|hetzner|hdns)[\w.-]{0,30}["']?\s*[:=]\s*["']?([A-Za-z0-9]{64})\b'''
-secretGroup = 1
-entropy = 3.5
-keywords = ["hcloud", "hetzner", "hdns"]
-
-[[rules]]
-id = "maxmind-license-key-legacy"
-description = "MaxMind-Lizenzschlüssel (altes Format, 16 alnum) neben maxmind/license_key"
-regex = '''(?i)(?:maxmind|license[_-]?key|geoipupdate)[\w.-]{0,20}["']?\s*[:=]\s*["']?([A-Za-z0-9]{16}(?:_mmk)?)\b'''
-secretGroup = 1
-entropy = 3.0
-keywords = ["maxmind", "license", "geoipupdate"]
-
-[[rules]]
-id = "ntfy-access-token"
-description = "ntfy-Access-Token (tk_…)"
-regex = '''\b(tk_[a-z0-9]{29})\b'''
-secretGroup = 1
-entropy = 3.0
-keywords = ["tk_"]
-
-[[rules]]
-id = "ntfy-auth-url"
-description = "ntfy-URL mit Zugang im Query-Parameter auth="
-regex = '''(?i)https?://[^\s"']+[?&]auth=([A-Za-z0-9_=-]{16,})'''
-secretGroup = 1
-keywords = ["auth="]
-
-[[rules]]
-id = "kuma-push-url"
-description = "Uptime-Kuma-Push-URL mit Token"
-regex = '''/api/push/([A-Za-z0-9]{10,64})\b'''
-secretGroup = 1
-entropy = 3.0
-keywords = ["/api/push/"]
-
-[[rules]]
-id = "kubeconfig-client-key-data"
-description = "kubeconfig client-key-data (Base64-Private-Key)"
-regex = '''client-key-data:\s*["']?([A-Za-z0-9+/=]{40,})'''
-secretGroup = 1
-keywords = ["client-key-data"]
-
-[[rules]]
-id = "kubeconfig-user-token"
-description = "kubeconfig/Talos-Bootstrap-Token <6>.<16>"
-regex = '''(?i)\btoken:\s*["']?([a-z0-9]{6}\.[a-z0-9]{16})\b'''
-secretGroup = 1
-keywords = ["token"]
-
-[[rules]]
-id = "talos-secrets"
-description = "Talos-secrets.yaml-Felder (Bootstrap-Token, secretbox/aescbc, Schlüssel als Base64-PEM)"
-regex = '''(?i)\b(?:bootstraptoken|secretboxencryptionsecret|aescbcencryptionsecret|aesgcmencryptionsecret)\s*:\s*["']?([A-Za-z0-9+/=._-]{16,})'''
-secretGroup = 1
-keywords = ["bootstraptoken", "encryptionsecret"]
-
-[[rules]]
 id = "base64-pem-private-key"
-description = "Base64-kodierter PEM-Private-Key (z. B. key:/client-key-data in Talos/kubeconfig)"
+description = "A PEM private key that was encoded with Base64 once more"
 regex = '''(LS0tLS1CRUdJTi[A-Za-z0-9+/]{0,40}(?:UFJJVkFURSBLRVkt|BSSVZBVEUgS0VZLS|QUklWQVRFIEtFWS0)[A-Za-z0-9+/=]*)'''
 secretGroup = 1
 keywords = ["ls0tls1crudjti"]
 
-# --- Ausnahmen ----------------------------------------------------------------------------------------------------
+[[rules]]
+id = "age-secret-key-any"
+description = "age private key, also the plugin forms"
+regex = '''\b(AGE-(?:PLUGIN-[A-Z0-9-]+-)?SECRET-KEY-1[0-9A-Z]{50,})'''
+secretGroup = 1
+keywords = ["secret-key-1"]
 
-# sops: nur Zeilen, die tatsächlich verschlüsselt sind (ENC[AES256_GCM,data:…]) bzw. sops-Metadaten. Bewusst KEINE
-# Pfad-Ausnahme für *.sops.*: gitleaks überspringt bei einer Pfad-Regel die ganze Datei (auch mit condition = "AND"),
-# ein vergessenes `sops -e` bliebe dann unbemerkt. So wird ein Klartextwert in einer *.sops.*-Datei weiter gemeldet.
+# Placeholders and example values, in tests and in the documents.
 [[allowlists]]
-description = "sops-verschlüsselte Werte"
-regexTarget = "line"
-regexes = ['''ENC\[AES256_GCM,data:[^\]]*,type:[a-z]+\]''']
-
-[[allowlists]]
-description = "sops-Metadaten (age-Empfänger sind öffentliche Schlüssel)"
-regexTarget = "line"
-regexes = ['''^\s*-?\s*"?recipient"?\s*[:=]\s*"?age1[0-9a-z]{58}"?\s*,?$''', '''BEGIN AGE ENCRYPTED FILE''']
-
-[[allowlists]]
-description = "Hubble-Flussnamen mit „valkey“ (generic-api-key)"
-targetRules = ["generic-api-key"]
-regexTarget = "match"
-regexes = ['''valkey\s*->''']
-
-[[allowlists]]
-description = "Platzhalter und Beispielwerte"
+description = "Placeholders and example values"
 regexTarget = "secret"
 regexes = [
   '''(?i)^(?:dev|admin|user|test|demo|example)-token-[0-9]+$''',
   '''(?i)^(?:x{6,}|changeme|example|placeholder|<[^>]*>|\$\{[^}]*\}|\$[A-Z_]+|REDACTED)$''',
   '''(?i)EXAMPLE$''',
 ]
-
-[[allowlists]]
-description = "Pfade statt Werte (z. B. OpenBao-KV-Pfad kv/…/… in der Doku) bei generic-api-key"
-targetRules = ["generic-api-key"]
-regexTarget = "secret"
-regexes = ['''^[a-z0-9_.-]+(?:/[a-z0-9_.-]+){1,}$''']
-
