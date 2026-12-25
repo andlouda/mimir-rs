@@ -2793,19 +2793,6 @@ impl Vault {
         }
         let id = hex(&random::<8>()?);
         let pin = PinOnDisk::of(pin);
-        // What the key granted is kept under the key of the vault first:
-        // the word in the head is only a hint (`way_pins`). If the way is
-        // not written after this, the list names a way that is not there,
-        // which says nothing to anybody.
-        if let Some(pin) = pin {
-            self.keep_pin(&turn, &key, HeadOnDisk::Now(head), &id, pin)?;
-        }
-        // The head as it stands now: keeping the list wrote its index.
-        let (key, mut head) = self.ways_to_change(&turn)?;
-        let held = turn.held()?;
-        if head.ways.len() >= MAX_WAYS {
-            return Err(SecretError::TooManyWays);
-        }
         let way = WayOnDisk::HardwareKey {
             wrapped: seal(
                 &own,
@@ -2820,6 +2807,20 @@ impl Vault {
             pin,
         };
         let told = way.told();
+        // Which ways there are from now on, and what this key granted, are
+        // kept under the key of the vault first: the head is read without a
+        // key and is only a hint (`way_pins`). If the way is not written
+        // after this, the page says that the head and the vault disagree.
+        let mut ways = head.ways.clone();
+        ways.push(way.clone());
+        let granted = pin.map(|pin| (told.id.as_str(), pin));
+        self.keep_ways(&turn, &key, HeadOnDisk::Now(head), &ways, granted)?;
+        // The head as it stands now: keeping the list wrote its index.
+        let (_key, mut head) = self.ways_to_change(&turn)?;
+        let held = turn.held()?;
+        if head.ways.len() >= MAX_WAYS {
+            return Err(SecretError::TooManyWays);
+        }
         head.ways.push(way);
         self.write_head(held, &head)?;
         Ok(told)
@@ -2866,6 +2867,10 @@ impl Vault {
                     self.open_again_unless_locked(renewed);
                     return Ok(());
                 }
+                // Format 2: the ways the vault has from now on, noted under
+                // its key before the head says so.
+                let ways = head.ways.clone();
+                self.keep_ways(turn, &key, HeadOnDisk::Now(head.clone()), &ways, None)?;
                 self.write_head(held, &head)?;
                 let _ = sync_directory(&self.directory);
                 Ok(())
@@ -3897,6 +3902,9 @@ impl Vault {
         // the record is retired, so that a new one is made (`own::OWN`;
         // finding V-M3 of the audit of 25 December 2026).
         let (carried, next) = own::carried_under_a_new_key(carried, next)?;
+        // And the list of the ways that stay, with what each key granted.
+        let staying_ways: Vec<WayOnDisk> = ways.iter().map(|(way, _)| way.clone()).collect();
+        let (carried, next) = way_pins::carried_with_ways(carried, next, &staying_ways)?;
         if carried.len() > MAX_LISTED {
             return Err(SecretError::TooLarge);
         }

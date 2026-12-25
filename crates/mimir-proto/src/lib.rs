@@ -593,6 +593,12 @@ pub struct VaultHealth {
     /// anew what of Mimir's own in the vault is gone). Said only in the
     /// answer to `Request::VaultHealth`.
     pub record_orphaned: bool,
+    /// The ways in the head of the vault (their ids and kinds) are others
+    /// than the vault keeps under its key: somebody else changed the file,
+    /// struck a way or added a line. No way that was added so opens the
+    /// vault. Known only while the vault is open, and only for a vault that
+    /// has or had a hardware key.
+    pub ways_changed: bool,
 }
 
 /// After how long without use the open vault locks itself (`docs/SPEC.md`,

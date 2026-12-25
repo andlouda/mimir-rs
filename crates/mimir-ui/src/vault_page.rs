@@ -1948,6 +1948,16 @@ impl VaultPage {
             .is_some_and(|health| health.record_orphaned)
     }
 
+    /// What the page says where the ways in the head of the vault are
+    /// others than the vault keeps under its key. `None` where they are the
+    /// same, where the vault keeps no list, and while it is locked.
+    pub fn ways_changed_says(&self) -> Option<String> {
+        self.health
+            .as_ref()
+            .is_some_and(|health| health.ways_changed)
+            .then(|| t!("vault.ways_changed").into_owned())
+    }
+
     /// What the page says of the swap of this machine where memory that is
     /// swapped out can reach a disk in clear, or where that cannot be told
     /// (`docs/SPEC.md`, "Nach der Prüfung des Tresors", V-M1): Mimir does
@@ -5173,6 +5183,12 @@ impl VaultPage {
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "vault-keys-without-pin".into());
             self.push(blocks, block().mt(m(PAD)).child(line));
+        }
+        if let Some(changed) = self.ways_changed_says() {
+            let line = said(changed)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-ways-changed".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
         }
         if let Some(claimed) = self.pin_claimed_says() {
             let line = said(claimed).debug_selector(|| "vault-keys-pin-claimed".into());

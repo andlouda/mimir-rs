@@ -91,6 +91,7 @@ fn health(layout: VaultLayout, to_ask: Vec<VaultWay>, answered: &[&str]) -> Vaul
         keys_pin_changed: Vec::new(),
         keys_pin_claimed: Vec::new(),
         record_orphaned: false,
+        ways_changed: false,
     }
 }
 
@@ -434,6 +435,22 @@ fn a_key_whose_pin_is_not_bound_is_named_on_the_page(cx: &mut TestAppContext) {
         .expect("the changed way is named");
     assert!(changed.contains("Desk key"), "{changed}");
     assert!(shown(cx, "vault-keys-pin-changed"));
+    // A head whose ways are others than the vault keeps is said. Fails if
+    // `VaultPage::ways_changed_says` says nothing for `ways_changed`.
+    assert_eq!(page.read_with(cx, |page, _| page.ways_changed_says()), None);
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            ways_changed: true,
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    assert_eq!(
+        page.read_with(cx, |page, _| page.ways_changed_says()),
+        Some(mimir_ui::text("vault.ways_changed", "en"))
+    );
+    assert!(shown(cx, "vault-ways-changed"));
     // A key that only says so of itself is named as that (VH-M1). Fails if
     // `VaultPage::pin_claimed_says` does not name `keys_pin_claimed`.
     assert_eq!(page.read_with(cx, |page, _| page.pin_claimed_says()), None);

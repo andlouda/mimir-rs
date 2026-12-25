@@ -6721,6 +6721,7 @@ fn vault_health(vault: Option<&Vault>) -> Response {
         keys_pin_changed: Vec::new(),
         keys_pin_claimed: Vec::new(),
         record_orphaned: false,
+        ways_changed: false,
     };
     let Some(vault) = vault else {
         return Response::VaultHealth {
@@ -6762,6 +6763,9 @@ fn vault_health(vault: Option<&Vault>) -> Response {
     // read while it is open: a key is named if either says "not bound", and
     // a way whose head says something else than the vault keeps is named as
     // changed (review of 25 December 2026, VH-M2).
+    // Whether the ways in the head are the ones the vault keeps under its
+    // key; known only while it is open.
+    health.ways_changed = vault.ways_changed().unwrap_or(false);
     let kept = vault.kept_pins().ok();
     for way in vault.ways().unwrap_or_default() {
         if way.kind != WayKind::HardwareKey {

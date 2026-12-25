@@ -202,3 +202,65 @@ fn a_forged_word_in_the_head_is_not_made_genuine_by_a_new_key_of_the_vault() {
     );
     assert!(vault.findings().unwrap().is_clean());
 }
+
+// Review of 25 December 2026, VH-L1. Fails if the vault does not keep which
+// ways there are under its key (`way_pins::keep_ways`), or if
+// `Vault::ways_changed` takes any list of ways in a head that reuses the
+// real proof.
+#[test]
+fn a_way_struck_from_the_head_or_a_line_added_to_it_is_told() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Vault::open(&directory);
+    vault.set_up(&secret(MASTER)).unwrap();
+    // Only its master password, and no list: nothing is compared, and
+    // setting a vault up writes nothing beside its head.
+    assert_eq!(vault.ways_changed(), Ok(false));
+    assert!(vault.kept().unwrap().is_empty());
+
+    let first = add_key(&vault, 1, Some(PinBound::Required));
+    let _second = add_key(&vault, 2, None);
+    assert_eq!(vault.ways_changed(), Ok(false));
+    let real = std::fs::read_to_string(directory.join(HEAD)).unwrap();
+    let with_ways = |change: &dyn Fn(&mut Vec<serde_json::Value>)| {
+        let mut head: serde_json::Value = serde_json::from_str(&real).unwrap();
+        change(head["ways"].as_array_mut().unwrap());
+        std::fs::write(directory.join(HEAD), head.to_string()).unwrap();
+    };
+
+    // A way struck: the proof of the head is the real one, so the vault
+    // stays open, and says that its ways are others.
+    with_ways(&|ways| {
+        ways.pop();
+    });
+    assert_eq!(vault.ways().unwrap().len(), 2);
+    assert_eq!(vault.ways_changed(), Ok(true));
+    assert!(vault.is_open());
+    // A line added (a copy of a way under another id).
+    with_ways(&|ways| {
+        let mut added = ways[1].clone();
+        added["id"] = serde_json::Value::from("0123456789abcdef");
+        ways.push(added);
+    });
+    assert_eq!(vault.ways_changed(), Ok(true));
+    // As Mimir wrote it.
+    std::fs::write(directory.join(HEAD), &real).unwrap();
+    assert_eq!(vault.ways_changed(), Ok(false));
+
+    // A new key of the vault, and a way removed by it: the list follows.
+    let answers = answers_for_a_new_key(&vault);
+    let kept: Vec<KeyAnswer> = answers
+        .into_iter()
+        .filter(|answer| answer.way != first.id)
+        .collect();
+    let master = secret(MASTER);
+    let proofs = Proofs {
+        master: Some(&master),
+        keys: &kept,
+    };
+    vault.remove_way(&first.id, &proofs).unwrap();
+    assert_eq!(vault.ways().unwrap().len(), 2);
+    assert_eq!(vault.ways_changed(), Ok(false));
+    assert!(vault.kept_pins().unwrap().is_empty(), "the word of the way that went is gone");
+    assert!(vault.findings().unwrap().is_clean());
+}
