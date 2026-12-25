@@ -32,21 +32,42 @@ pub struct Options {
     /// Overrides the setting.
     pub rendering: Option<Rendering>,
     /// Test mode: the socket of the control interface.
+    ///
+    /// This field and the four below exist only in a program built with
+    /// the feature `test-mode` (`docs/SPEC.md`, "Testmodus"). A release
+    /// program has neither them nor their switches: there is nothing a
+    /// changed start line could switch on.
+    #[cfg(feature = "test-mode")]
     pub test_socket: Option<PathBuf>,
     /// Test mode: where on the screen the window opens, as far as the
     /// window system lets a program decide (X11 does, Wayland does not).
+    #[cfg(feature = "test-mode")]
     pub test_position: Option<(u32, u32)>,
     /// Test mode: how wide and how high the window opens.
+    #[cfg(feature = "test-mode")]
     pub test_size: Option<(u32, u32)>,
     /// Test mode: the configuration file `ssh` reads in the place of the
     /// user's own, so that a test touches nothing of the user's SSH files.
+    /// It counts only together with the socket of a test
+    /// ([`Options::ssh_config_of_a_test`]).
+    #[cfg(feature = "test-mode")]
     pub test_ssh_config: Option<PathBuf>,
     /// Test mode: the program may talk to the hardware key that is plugged
     /// in. Without it a run in test mode has no key.
+    #[cfg(feature = "test-mode")]
     pub test_hardware_key: bool,
 }
 
+/// What a program built with test mode knows more (`docs/SPEC.md`,
+/// "Testmodus").
+#[cfg(feature = "test-mode")]
 impl Options {
+    /// Whether a test drives this run: it was started with the socket of
+    /// one.
+    pub fn is_driven_by_a_test(&self) -> bool {
+        self.test_socket.is_some()
+    }
+
     /// Whether this run may talk to the hardware key that is plugged in.
     ///
     /// A hardware key counts wrong PINs and locks for good. A run that a
@@ -69,6 +90,41 @@ impl Options {
             size: self.test_size,
             position: Some(self.test_position.unwrap_or((0, 0))),
         }
+    }
+
+    /// The configuration file `ssh` reads in the place of the user's own,
+    /// in a run a test drives. Without the socket of a test the switch
+    /// counts for nothing, like the two about the window (findings T4 and
+    /// S1 of the audit of 25 December 2026: it used to count alone, and
+    /// nothing in the window said so).
+    pub fn ssh_config_of_a_test(&self) -> Option<&Path> {
+        self.test_socket.as_ref()?;
+        self.test_ssh_config.as_deref()
+    }
+}
+
+/// The same questions in a program without test mode, which every release
+/// program is: no test drives it, and nothing of a test counts.
+#[cfg(not(feature = "test-mode"))]
+impl Options {
+    /// No test drives a program without test mode.
+    pub fn is_driven_by_a_test(&self) -> bool {
+        false
+    }
+
+    /// The hardware key that is plugged in is the user's to use.
+    pub fn reaches_hardware_key(&self) -> bool {
+        true
+    }
+
+    /// Nothing about the window is fixed: it is the user's.
+    pub fn fixed_window(&self) -> Fixed {
+        Fixed::default()
+    }
+
+    /// `ssh` reads the user's own configuration.
+    pub fn ssh_config_of_a_test(&self) -> Option<&Path> {
+        None
     }
 }
 
@@ -171,11 +227,19 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
                 });
             }
             INSTANCE => options.instance = instance_named(&value_of(name)?)?,
+            // The switches of the test mode are arms of this `match` only
+            // in a program built with it. Without the feature there is no
+            // such arm: the words fall to the last one and are wrong
+            // arguments like any other (`tests/without_test_mode.rs`).
+            #[cfg(feature = "test-mode")]
             "--test-socket" => options.test_socket = Some(PathBuf::from(value_of(name)?)),
+            #[cfg(feature = "test-mode")]
             "--test-hardware-key" => options.test_hardware_key = true,
+            #[cfg(feature = "test-mode")]
             "--test-ssh-config" => {
                 options.test_ssh_config = Some(PathBuf::from(value_of(name)?));
             }
+            #[cfg(feature = "test-mode")]
             "--test-position" => {
                 let value = value_of(name)?;
                 let position = value.split_once(',').and_then(|(x, y)| {
@@ -185,6 +249,7 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
                 options.test_position =
                     Some(position.ok_or_else(|| format!("--test-position {value}"))?);
             }
+            #[cfg(feature = "test-mode")]
             "--test-size" => {
                 let value = value_of(name)?;
                 let size = value.split_once(',').and_then(|(width, height)| {
@@ -363,9 +428,65 @@ pub struct Graphics {
     pub gpu_draws_wrongly: bool,
 }
 
+/// The names Mesa gives the description file of a driver for each
+/// architecture (`lvp_icd.<name>.json`), by the name Rust has for it.
+const DRIVER_ARCHITECTURES: [(&str, &[&str]); 9] = [
+    ("x86_64", &["x86_64"]),
+    ("aarch64", &["aarch64"]),
+    ("x86", &["i686", "i586", "i386"]),
+    ("arm", &["armv7l", "armv8l", "armhf", "arm"]),
+    ("riscv64", &["riscv64"]),
+    ("powerpc64", &["ppc64le", "ppc64"]),
+    ("s390x", &["s390x"]),
+    ("loongarch64", &["loongarch64"]),
+    ("mips64", &["mips64el", "mips64"]),
+];
+
+/// The description file of the software driver for a program of this
+/// architecture, among the files of one directory (finding P7 of the audit
+/// of 25 December 2026). A machine with drivers for two architectures has
+/// two files (`lvp_icd.i686.json` beside `lvp_icd.x86_64.json` wherever
+/// the 32-bit Mesa is installed, for Steam); the first by name used to
+/// win, and a 64-bit program cannot load the 32-bit library it names.
+///
+/// The file that names this architecture wins. Without one, a file that
+/// names no architecture at all, or one this list does not know, is taken;
+/// a file that names another architecture never is.
+fn driver_for(mut drivers: Vec<PathBuf>, architecture: &str) -> Option<PathBuf> {
+    drivers.sort();
+    let own: &[&str] = DRIVER_ARCHITECTURES
+        .iter()
+        .find(|(rust, _)| *rust == architecture)
+        .map_or(&[], |(_, mesa)| *mesa);
+    // The part between `lvp_icd.` and `.json`, if there is one.
+    let named = |path: &PathBuf| {
+        let name = path.file_name()?.to_str()?;
+        let middle = name.strip_prefix("lvp_icd")?.strip_suffix(".json")?;
+        Some(middle.strip_prefix('.').unwrap_or(middle).to_owned())
+    };
+    let is_own = |path: &PathBuf| {
+        named(path).is_some_and(|name| name == architecture || own.contains(&name.as_str()))
+    };
+    let is_foreign = |path: &PathBuf| {
+        named(path).is_some_and(|name| {
+            DRIVER_ARCHITECTURES
+                .iter()
+                .any(|(_, mesa)| mesa.contains(&name.as_str()))
+        })
+    };
+    let exact = drivers.iter().find(|path| is_own(path)).cloned();
+    exact.or_else(|| drivers.into_iter().find(|path| !is_foreign(path)))
+}
+
 impl Graphics {
     /// Looks at the machine; `root` is `/` outside of tests.
     pub fn detect(root: &Path) -> Self {
+        Self::detect_for(root, std::env::consts::ARCH)
+    }
+
+    /// The same for a program of the given architecture (by Rust's name
+    /// for it, `std::env::consts::ARCH`), for tests.
+    pub fn detect_for(root: &Path, architecture: &str) -> Self {
         // Where the Vulkan loader looks for driver descriptions.
         const DRIVER_DIRECTORIES: [&str; 3] = [
             "etc/vulkan/icd.d",
@@ -373,7 +494,7 @@ impl Graphics {
             "usr/share/vulkan/icd.d",
         ];
         let software_driver = DRIVER_DIRECTORIES.iter().find_map(|directory| {
-            let mut drivers: Vec<PathBuf> = std::fs::read_dir(root.join(directory))
+            let drivers: Vec<PathBuf> = std::fs::read_dir(root.join(directory))
                 .ok()?
                 .filter_map(|entry| Some(entry.ok()?.path()))
                 .filter(|path| {
@@ -381,8 +502,7 @@ impl Graphics {
                     name.is_some_and(|name| name.starts_with("lvp_icd") && name.ends_with(".json"))
                 })
                 .collect();
-            drivers.sort();
-            drivers.into_iter().next()
+            driver_for(drivers, architecture)
         });
         Self {
             software_driver,

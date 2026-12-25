@@ -1381,10 +1381,14 @@ impl Role {
     /// Whether a client that says hello may have this role. The built-in AI
     /// and the voice control are parts of Mimir: any process of the user
     /// can say hello, so none of them is believed to be one. They will come
-    /// to the gate inside the program.
+    /// to the gate inside the program. A test is a client only of a
+    /// program built with test mode (`docs/SPEC.md`, "Testmodus"; finding
+    /// L8 of the audit of 25 December 2026): a release program refuses the
+    /// role like any other word it does not take.
     fn is_for_clients(self) -> bool {
         match self {
-            Role::Mcp | Role::Test => true,
+            Role::Mcp => true,
+            Role::Test => cfg!(feature = "test-mode"),
             Role::BuiltIn | Role::Voice => false,
         }
     }

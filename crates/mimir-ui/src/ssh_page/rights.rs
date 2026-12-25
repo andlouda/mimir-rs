@@ -107,8 +107,8 @@ impl SshPage {
         let bars = self.offered.bars.clone();
         let chosen = draft.bar_set.as_ref();
         if bars.is_empty() && chosen.is_none() {
-            let hint = prose(t!("ssh.bar_make").into_owned())
-                .debug_selector(|| "ssh-bar-make".into());
+            let hint =
+                prose(t!("ssh.bar_make").into_owned()).debug_selector(|| "ssh-bar-make".into());
             self.push(blocks, under_switch(hint));
             return;
         }
@@ -132,7 +132,11 @@ impl SshPage {
             });
         }
         let mut list = div().flex().flex_col().items_start();
-        list = list.child(div().text_color(rgb(TEXT)).child(t!("ssh.bar").into_owned()));
+        list = list.child(
+            div()
+                .text_color(rgb(TEXT))
+                .child(t!("ssh.bar").into_owned()),
+        );
         for row in rows {
             list = list.child(self.offer_row(row, window, cx));
         }

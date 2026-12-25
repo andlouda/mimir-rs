@@ -3391,3 +3391,123 @@ Kein Test gelöscht, abgeschwächt oder übersprungen. Geändert sind nur Testda
 - RC-11: `docs/INSTALL.md` zählt die Programme für die Tests nicht mehr auf, sondern verweist auf `ci/check.sh`.
 - RC-12 (was `appstreamcli` zur fehlenden Adresse sagt) und RC-13 (kein Befund): nichts geändert.
 - Zusammenführen mit `w-tests-honest` (X-1 bis X-3 der Prüfung): steht in den Notizen zum Patch.
+
+## Prüfung vom 25. Dezember 2026: Testmodus, Start-Umgebung, Portabilität (Zweig `w-no-test-mode`; geschrieben, nicht gebaut, nicht geprüft, nicht formatiert)
+
+Befunde T4 und T5 (`threat-model.md`), S1 (`spec-vs-code.md`), T7 (`logs-transparency.md`), L8 (`tools-gate.md`), P2, P4, P6, P7, P8 und P11 (`portability.md`), alle unter `target/m2/audit/`. Ein Commit je Befund. Ohne `cargo`, ohne `rustfmt`: **weder übersetzt noch getestet noch formatiert.**
+
+### Testmodus (T4, S1, T7, L8)
+
+Entscheidungen beim Bau:
+
+1. **Feature statt Laufzeitprüfung.** Die Prüfer nennen zwei Wege: die Schalter nur in einem Build mit Feature, oder sie für die eigene Instanz ablehnen und sichtbar machen. Gewählt ist das Feature (`test-mode` in `mimir-ui` und `mimir-core`), weil nur das die Klasse schließt: Was nicht im Programm ist, schaltet keine geänderte Startzeile ein. Sichtbar (Fenstertitel, Seite "KI", `--version`, `--help`) und im Audit-Log ist der Testmodus zusätzlich, für die Programme, die ihn haben.
+2. **Was hinter dem Feature liegt:** die fünf Schalter und ihre Felder in `Options` (`startup.rs`), `mimir_ui::test_interface`, `mimir_ui::test_mode` (neu; der Handler des Sockets ist aus `main.rs` dorthin gezogen), `workspace/shown.rs`, `mimir_core::control` (der Server des Sockets), `mimir_core::test_mode` (neu; die Zeilen im Audit-Log) und die Rolle `test` an der Steuerschnittstelle. **Nicht** dahinter: die Typen der Nachrichten in `mimir-proto` (`ControlRequest`, `UiRequest`, `TestPage`; reine Daten, ohne das Feature von niemandem benutzt), die Texte in den Übersetzungsdateien (rust-i18n bindet jede Datei ganz ein; deshalb sucht der Release-Build nach einem eigenen Kennzeichen und nicht nach `--test-socket`), das Feld `test_interface` im Zustand der Seite "KI" (ein Wahrheitswert, den ohne das Feature nichts auf wahr setzen kann: `Options::is_driven_by_a_test` ist dort fest `false`) und die Methoden `…_for_test` in `workspace/record.rs` (die Tests der Seiten rufen sie direkt; sie hängen an keinem Socket).
+3. **Die Rolle `test` (L8)** ist an das Feature gebunden, nicht an `--test-socket` in diesem Lauf: Ein Programm mit Testmodus nimmt sie auch ohne den Schalter an. Der Prüfer schlug den Lauf vor; das Feature ist die engere Grenze für alles, was ausgeliefert wird, und die Tests des Kerns haben kein Programm mit Schaltern.
+4. **Eine Zeile je Anfrage (T7),** nicht eine je Verbindung und nicht gedrosselt; seit der Prüfung des Zweigs (NT-L7) sagt das Log, was wirklich geschah: `allowed` vor der Ausführung, bei einem Fehler danach eine zweite Zeile `refused`, für ein isoliertes Pane nur `refused`. Eine zweite Zeile `done` für jede gelungene Anfrage gibt es mit Absicht nicht (ein zweites `fsync` je Abfrage der Tests). Offen: Kein Test treibt den Handler des Sockets selbst (dass eine Anfrage ohne schreibbares Log nicht ausgeführt wird, ist gelesen, nicht geprüft); dafür bräuchte es einen Kern, ein `Access` und ein Log, das sich mitten im Lauf nicht mehr schreiben lässt. Preis: ein `fsync` je Anfrage der Tests; die Gesamttests fragen in Schleifen. Ob `e2e/latency.sh` dadurch andere Zahlen misst, ist nicht gemessen. Wenn ja: die Messung über den Socket von der Zeile trennen, nicht die Zeile streichen.
+5. **Ohne Audit-Log öffnet der Test-Socket trotzdem** und schreibt nichts (steht in SPEC als Grenze). Grund: Ein zweites Mimir derselben Instanz ("Zwei Mimir nebeneinander") bekommt keinen Steuersocket und damit kein `Access`; ein Test, der es bedient, hätte sonst keine Testschnittstelle. Ob ein Gesamttest das heute tut, ist nicht nachgesehen; die sichere Annahme für die Stabilität der Tests ist, dass ja. Betrifft nur Programme mit Testmodus. Sauberer wäre, das Log unabhängig vom Steuersocket zu öffnen; das ist eine Änderung an `access.rs` und nicht Teil dieses Befunds.
+6. **`--test-ssh-config` gilt nur noch mit `--test-socket`** (`Options::ssh_config_of_a_test`), wie Position und Größe schon bisher.
+
+Geänderte bestehende Tests, mit Grund:
+
+- `crates/mimir-core/tests/access.rs`: `the_name_a_client_gives_itself_is_cut_and_cleaned`, `the_welcome_carries_the_levels_of_the_moment_and_the_guide` und `every_hello_is_one_entry_in_the_log` meldeten ihren Client mit der Rolle `test` an, ohne dass es um die Rolle ging. Sie melden ihn jetzt als `mcp` an (im dritten steht entsprechend `role: "mcp"` in der erwarteten Zeile), damit sie mit und ohne Feature dasselbe prüfen. Die Rolle `test` hat zwei eigene Tests bekommen, einen je Build.
+- `crates/mimir-core/tests/control.rs`, `crates/mimir-ui/tests/test_interface.rs`: ganz hinter dem Feature, wie der Code, den sie prüfen. `ci/check.sh` lässt sie mit dem Feature laufen.
+- `crates/mimir-ui/tests/startup.rs`: die sechs Tests der Testschalter hinter dem Feature; die Zeile zu `--test-socket` ohne Pfad aus `wrong_arguments_are_refused_by_name` in einen eigenen Test hinter dem Feature gezogen, unverändert.
+- `crates/mimir-ui/tests/question_bar.rs`: `a_question_stands_in_the_bar_while_a_page_is_shown` hinter dem Feature (zeigt die Seite über `show_page_for_test`).
+
+Wo `--features` jetzt nötig ist (für den, der baut):
+
+- `ci/check.sh`: Clippy und Tests über den Workspace mit `--features mimir-ui/test-mode`; davor Clippy `--workspace --lib --bins` ohne Feature und zwei kleine Testläufe ohne Feature (`-p mimir-ui --test without_test_mode`, `-p mimir-core --test access -- a_program_without_test_mode`). Das baut Kern und Oberfläche ein zweites Mal im Debug-Profil.
+- `ci/run-in-container.sh`, `.github/workflows/ci.yml`, `docs/LOOP-PROMPT.md` (Schritt 5): dieselben Aufrufe.
+- Alle `e2e/*.sh` außer `keyring-gnome-manual.sh`: `cargo build -p mimir-ui --bin mimir --features test-mode`; sie prüfen das Programm vorher (`require_test_mode` in `probe/headless.sh`).
+- `ci/build-release.sh`: unverändert ohne Feature, danach die Suche nach dem Kennzeichen.
+- `target/preview` (das Programm, das der Eigentümer startet) wird ohne Feature gebaut, und zwar von `ci/build-preview.sh [debug|release]` (nach der Prüfung des Zweigs, NT-M6; vorher von Hand aus `target/debug` kopiert, wo nach einer Prüfung jetzt das Programm mit Testschnittstelle liegt). Das Skript baut den Arbeitsstand, wie er ist, sucht das Kennzeichen und legt `mimir` und `mimir-hook` nur ab, wenn es fehlt; `STAND.txt` und `mimir-dev` dort fasst es nicht an. Mit `release` nimmt es den Stempel aus `target/release` weg, weil dort danach nicht mehr liegt, was `ci/build-release.sh` gestempelt hat.
+- Das Programm der Gesamttests liegt in `target/test-mode/` (`ci/check.sh` legt es ab, `ci/build-test-program.sh` baut es einzeln); die `e2e`-Skripte nehmen es von dort.
+- **Was ohne Feature getestet wird, und was nicht:** `ci/check.sh` lässt ohne Feature `without_test_mode`, `start_checks`, `started_with`, `startup`, `fonts` und `locales` der Oberfläche laufen und einen Test des Kerns (mit vollem Namen, und es zählt nach, dass er lief). Geschätzter Preis auf dem Pi: die sechs kleinen Testprogramme und einmal `mimir` ohne Feature zu linken, einige Minuten, nicht gemessen. Den ganzen Workspace ein zweites Mal ohne Feature zu testen hieße, jedes Testprogramm doppelt zu linken und die Laufzeit der Prüfung etwa zu verdoppeln; nicht gemacht. **Nur mit eingeschaltetem Feature getestet** bleibt damit: alles am Fenster (Seiten, Sidebar, Panes, Tastatur, Rückfragen), der ganze Kern außer dem einen Test der Rolle (Sitzungen, SSH, Tresor, Siegel, Schleuse, Audit-Log, Hooks, Aufzeichnung), `mimir-term`, `mimir-agents`, `mimir-proto`, `mimir-hook` (diese vier haben kein solches Feature und sind in beiden Läufen derselbe Code; nur `mimir-core` und `mimir-ui` unterscheiden sich, an den `cfg`-Zeilen).
+
+Offen:
+
+- `cargo test --workspace` ohne Feature läuft weiter durch, prüft aber weniger (die Dateien hinter dem Feature sind dann leer). Wer von Hand prüft, nimmt `ci/check.sh`.
+- Dass ohne das Feature nichts als toter Code gemeldet wird (Clippy `--lib --bins`), ist gelesen, nicht übersetzt: jede Funktion, die `shown.rs` und `test_interface.rs` rufen, hat einen zweiten Aufrufer oder ist öffentlich.
+
+### Womit dieser Lauf gestartet wurde (T5)
+
+Entscheidungen beim Bau:
+
+1. **Gelesen wird `/proc/self/environ` vor `harden`**, in der allerersten Zeile von `main`. Ausprobiert (ein Python-Einzeiler mit `prctl(PR_SET_DUMPABLE, 0)`, kein Programm des Projekts): Danach gehört die Datei root, und der Prozess kann sie selbst nicht mehr öffnen. Die Regel "`harden` vor allem anderen" bekommt damit eine Zeile davor, die nur eine Datei des eigenen Prozesses liest.
+2. **Kein "Trotzdem öffnen" bei `LD_PRELOAD`/`LD_AUDIT`.** Beim ungeschützten Speicher darf der Nutzer wählen, weil dort nur ein Risiko von außen entsteht. Hier kann der fremde Code schon im Prozess sein; eine Wahl im Fenster wäre eine Wahl, die dieser Code mitliest oder selbst trifft. Der Weg heraus ist, Mimir ohne die Variable zu starten.
+3. **Unlesbare Start-Umgebung sperrt den Tresor** (im Fehlerfall sperren). Auf einem Rechner ohne `/proc` oder in einer Sandbox, die `/proc/self/environ` verbirgt, öffnet der Tresor damit nie. Offen, ob das jemanden trifft; wenn ja, braucht es eine Entscheidung des Eigentümers, nicht einen stillen Rückfall auf `std::env`.
+4. **`LD_LIBRARY_PATH` schließt den Tresor ebenfalls** (berichtigt nach der Prüfung des Zweigs, NT-M1; hier stand vorher das Gegenteil mit der falschen Begründung "lädt keinen Code von selbst"). Ein dort genanntes Verzeichnis wird für jede Bibliothek, die Mimir braucht, zuerst durchsucht, vor `main` und bei jedem späteren `dlopen`; eine Datei mit dem Namen einer dieser Bibliotheken wird geladen wie eine aus `LD_PRELOAD`. Preis: Wer Mimir über einen Wrapper startet, der die Variable setzt (AppImage, Nix auf fremder Distribution, CUDA-Umgebungen), hat keinen Tresor. Nicht gebaut: die mildere Regel "zu, außer jedes genannte Verzeichnis gehört root und ist für andere nicht schreibbar"; sie wäre eine Entscheidung des Eigentümers.
+5. **Die drei `LD_*`-Variablen erben auch die Shells der Panes nicht** ("so weit sinnvoll" aus der Aufgabe, entschieden als: alle Kinder). Eine Unterscheidung zwischen Mimirs Helfern und der Shell des Nutzers gäbe es nur mit einer zweiten Umgebung im Kern (`host.rs`, `tmux.rs`, `ssh.rs`), und ein Pane, in dem der Nutzer `ssh` tippt, wäre dann wieder mit `LD_PRELOAD` unterwegs. Preis: Wer eine der Variablen in seiner Shell will, setzt sie in deren Startdateien.
+6. **Vulkan:** `VK_LOADER_LAYERS_DISABLE=~implicit~` nur für Mimir selbst, die Panes bekommen den Wert des Nutzers zurück. Name und die Werte `~implicit~`, `~all~` sind im Loader dieses Rechners nachgesehen (`strings /usr/lib/aarch64-linux-gnu/libvulkan.so.1`, Paket 1.3.239.0-1); unter `/usr/share/doc` steht dazu nichts. **Nicht nachgesehen:** ob `VK_LOADER_LAYERS_ENABLE` ein `DISABLE` übersteuert (deshalb wird es für das Fenster entfernt) und ob der Loader `VK_IMPLICIT_LAYER_PATH`/`VK_ADD_IMPLICIT_LAYER_PATH` in dieser Version kennt (entfernt werden sie so oder so). Ein Loader vor 1.3.234 kennt `VK_LOADER_LAYERS_DISABLE` nicht und lädt implizite Layer weiter; Mimir merkt das nicht.
+8. **Beweise unter demselben Schloss** (nach der Prüfung des Zweigs, NT-M5): `prove` und `proved` nehmen den Wächter als ersten Parameter; ohne ihn lässt sich kein Beweis schreiben. Das ändert auch das Verhalten auf `main` für den ungeschützten Speicher: Dort ließen sich Tresor löschen, Weg entfernen, Schlüssel hinzufügen bisher ohne "Trotzdem öffnen" beweisen; jetzt erst danach (so beauftragt). Wer in einem Lauf mit ungeschütztem Speicher den Tresor löschen will, wählt zuerst "Trotzdem öffnen". `VaultMemory` hat das neue Feld `shut_by_start` (`#[serde(default)]`); vier Literale in `crates/mimir-ui/tests/vault_page.rs` haben es bekommen. Auf der Seite hat kein Formular mehr einen Platz, solange der Tresor nicht öffnen darf (`has_place_for`); ob ein bestehender Test der Seite ein Formular (Löschen, Schlüssel hinzufügen) bei ungeschütztem Speicher ohne Wahl erwartet, ist nicht für jeden Test nachgesehen. Nicht geschlossen: Mit dem Feature `system-keyring` gibt der Schlüsselbund in einem solchen Lauf weiter Geheimnisse an den Passwort-Helfer (ab Werk aus).
+7. **Die Ablehnung im Kern ist `unavailable` mit einem englischen Satz**, kein neuer Fehlercode: Ein neuer Code hätte `mimir-proto`, `refusal.rs` und die Seite Tresor geändert, die anderen Schreibern gehören. Folge: Die Seite Tresor zeigt beim Versuch den Satz des Kerns auf Englisch; übersetzt steht der Grund in der Meldung beim Start und auf der Einstellungsseite.
+
+Offen:
+
+- (Erledigt nach der Prüfung des Zweigs: Die Meldung steht jetzt, siehe P4 Punkt 6, und die Seite Tresor zeigt den Grund statt der Felder, siehe Punkt 8.)
+- **Frage an den Eigentümer:** Soll Mimir eine Installation anbieten, die root gehört (`sudo` einmal, außerhalb von Mimir)? `docs/INSTALL.md` sagt bisher mit Absicht nein. Ohne sie bleibt "jedes Programm des Kontos kann die Programmdatei ersetzen" offen; die Einstellungsseite sagt es jetzt.
+- Vulkan-Treiber (`icd.d`) unter dem Home-Verzeichnis, GL-, Schrift- und Eingabemodule: nicht eingeengt, in SPEC als Grenze genannt.
+- Die Seite selbst (der neue Abschnitt in `settings_page.rs`) hat keinen Test im Fenster; geprüft sind die Zeilen als Daten (`tests/started_with.rs`). Angesehen im gebauten Programm, schmal und breit, hat sie noch niemand.
+- `mimir mcp`, der Passwort-Helfer und `install-files` lesen die Start-Umgebung, tun aber nichts damit: Sie öffnen keinen Tresor.
+
+### Start ohne Anzeige (P2)
+
+1. **Abgelehnt wird aus der Umgebung allein**, mit denselben Regeln, die GPUI 0.3.0 liest (`select_backend`, `wayland_socket_path`; im Quelltext nachgesehen). Nicht gewählt: die Plattform mit `gpui_platform::linux(WAYLAND | X11)` bauen, was "headless" dem Typ nach ausschlösse. Das wäre die stärkere Struktur, endet aber laut Quelltext in einem `assert!` (Absturz) statt in einem Satz, und ob `WindowingModes` so zusammengesetzt werden darf, ließ sich ohne Übersetzen nicht prüfen. Für den, der baut: wenn es geht, zusätzlich so bauen; die Prüfung davor bleibt für die Meldung.
+2. **Kein Lauf ohne Fenster, auch nicht im Testmodus.** Die Aufgabe ließ es dem Testmodus offen; kein Test braucht es.
+3. **Die Anzeige wird gefragt, nicht nur gelesen** (nach der Prüfung des Zweigs, NT-M3; vorher wurde nur nachgesehen, ob die Datei da ist): eine kurze Verbindung zum Wayland-Socket oder zum X-Server dieses Rechners, sofort wieder geschlossen. Offen: Den Zweig `no_window` (GPUI meldet beim Öffnen des Fensters einen Fehler) kann kein Test ohne eine Anzeige erreichen, die Verbindungen annimmt und Fenster ablehnt; geprüft ist der Fall davor (das Programm an einer Anzeige, die nicht antwortet: Status 1, kein Absturz). Eine Anzeige auf einem anderen Rechner und `WAYLAND_SOCKET` werden nicht gefragt.
+4. Der Test `the_program_started_without_a_display_ends_at_once_and_takes_nothing` startet das gebaute Programm und wartet höchstens 30 Sekunden (ohne die Prüfung endete es nie; die Frist ist nur das Netz, kein Maß).
+
+### Start ohne Laufzeitverzeichnis (P4; nach der Prüfung des Zweigs neu entschieden, NT-M4)
+
+1. **Ersatzverzeichnis statt Ablehnung** (Entscheidung der Hauptsitzung vom 25. Dezember 2026; hier stand zuerst die Ablehnung, mit dem falschen Einwand gegen `/tmp`: `mkdir` mit 0700 und danach `lstat` ist dort das bewährte, sichere Muster). `/tmp/mimir-rs-<uid>`, je Instanz ein Verzeichnis darunter. Abgelehnt wird nur noch, wenn auch das Ersatzverzeichnis nicht zu gebrauchen ist.
+2. **"Nicht brauchbar" heißt jeder Mangel**, nicht nur "nicht gesetzt": Auch ein `XDG_RUNTIME_DIR`, das ein Link ist, einem anderen gehört oder für andere offen ist, führt zum Ersatzverzeichnis, und die stehende Meldung nennt den Grund. Der Prüfer empfahl, ein genanntes, aber mangelhaftes Verzeichnis weiter abzulehnen; die Vorgabe sagt "ohne brauchbares". Beides ist sicher, weil nie etwas in das mangelhafte gelegt wird.
+3. **Modus genau 0700**, und ein vorhandenes Verzeichnis wird nie repariert (`chmod` auf etwas, das ein anderer angelegt haben kann, wäre der Fehler). Mit einer ungewöhnlichen `umask` (etwa 0277) entsteht das Verzeichnis enger als 0700 und wird dann abgelehnt.
+4. **Mimir setzt `XDG_RUNTIME_DIR` in der eigenen Umgebung auf das Ersatzverzeichnis**, statt den Pfad durch alle Stellen zu reichen (`Paths`, `CoreOptions::from_environment`, `ssh_keys::runtime_path`, `mcp::socket_path` lesen alle die Variable). Die Panes bekommen den alten Wert zurück. Folge, in SPEC als Grenze: kein Sitzungsbus über `$XDG_RUNTIME_DIR/bus` in einem solchen Lauf.
+5. **Die Ablehnung auf dem Desktop ist eine Benachrichtigung, kein Fenster** ("der einfachste solide Weg" war gefragt): `notify-rust` ist schon da, ein eigenes kleines Fenster hieße, GPUI nur dafür zu starten, mit denselben Risiken, an denen der Start gerade scheitert. Preis: Ohne Benachrichtigungsdienst (gerade in den Anmeldungen ohne Sitzungsbus, um die es geht) sieht der Nutzer weiter nichts. Die Ablehnungen ohne Anzeige (P2) können naturgemäß nichts zeigen.
+6. **Stehende Meldung:** Das Fenster hatte nur einen Platz für Meldungen, den die nächste ersetzt. Neu ist `Workspace::set_standing_notice`: Sie zeigt sich, wenn sonst nichts gesagt wird, und ein Klick nimmt sie nicht weg. Sie trägt jetzt auch den Grund für den Tresor, der wegen des Starts zu bleibt (offener Punkt aus T5, damit erledigt).
+7. Entfallen: der Test, der das Programm ohne `XDG_RUNTIME_DIR` startete und die Ablehnung erwartete (das Verhalten gibt es nicht mehr; das Ersatzverzeichnis des echten Nutzers unter `/tmp` soll kein Test anlegen). Die Regel ist jetzt mit einem eigenen Basisverzeichnis geprüft.
+
+### Prozessliste von busybox (P6)
+
+1. Das Wort in Klammern wird verworfen, nicht ausgewertet. Die Liste in den Tests ist auf dem Entwicklungsrechner aufgenommen (`busybox ps -eo pid=,ppid=,args=`, drei echte Zeilen) und um die Zeilen eines Agenten ergänzt, die es hier nicht gibt.
+2. Offen: die Tests gegen Hosts zusätzlich mit einem `ps`, das auf busybox zeigt, laufen lassen (Vorschlag des Prüfers; braucht eine Änderung an den Host-Tests des Kerns und ist nicht gemacht). Ob Claude Code auf Alpine als Skript oder als eigenes Programm läuft, hat niemand nachgesehen.
+
+### Software-Treiber der eigenen Architektur (P7)
+
+1. **Die Datei einer anderen Architektur gilt nie**, auch nicht als letzter Ausweg. Geänderter Test: `the_software_driver_is_found_where_vulkan_keeps_its_drivers` fragte mit `Graphics::detect` nach `lvp_icd.x86_64.json` und bestand damit auf jedem Rechner, auch auf dem Pi; er fragt jetzt mit `detect_for(…, "x86_64")` (und für die aarch64-Datei mit `"aarch64"`). Die Zusicherung ist dieselbe, die Architektur ist jetzt genannt statt egal.
+2. `VK_DRIVER_FILES` wird zusätzlich gesetzt. Dass aktuelle Loader sie vor `VK_ICD_FILENAMES` lesen, ist aus dem Befund übernommen; im Loader dieses Rechners (1.3.239) stehen beide Namen.
+3. Offen (Rest von P7): nach dem Öffnen des Fensters GPUI fragen, welchen Adapter es wirklich hat, und das auf der Einstellungsseite sagen statt "in Software" aus der Wahl zu schließen; weitere Verzeichnisse (`$XDG_DATA_HOME/vulkan/icd.d`, NixOS, Flatpak) mit Absicht nicht: Ein Verzeichnis des Nutzers ist kein Ort, aus dem Mimir sich einen Treiber nennen lässt (T5).
+
+### Schriften (P8)
+
+1. **Prüfen und sagen, kein eigener Ersatz.** Die Aufgabe nennt "prüfen und mit Meldung zurückfallen". Gebaut ist die Prüfung mit Meldung; zurück fällt GPUI selbst (seine Liste: `.ZedMono`, `.ZedSans`, Noto Sans, DejaVu Sans und andere, im Quelltext von GPUI 0.3.0 gelesen; findet es keine davon, endet es mit einem Absturz). Eine eigene Wahl einer anderen Festbreitenschrift bräuchte den Familiennamen zur Laufzeit an allen 66 Stellen, an denen heute die Konstante `MONO_FONT` steht; das ist ein eigener Umbau. Die Schriften mitzuliefern (der bessere Weg laut Prüfer; die Lizenz von DejaVu erlaubt es) heißt zwei Dateien ins Repository und ins Programm zu nehmen: Entscheidung des Eigentümers.
+2. `all_font_names` nennt je Schnitt die erste Familie; ob "DejaVu Sans Mono" dort auf jedem System genau so heißt, ist nur auf dem Papier geprüft. Stimmt der Name nicht, erscheint die Meldung zu Unrecht bei jedem Start: beim ersten Start des gebauten Programms ansehen.
+
+### Kleineres aus P11
+
+Gebaut: Eine Variable, die einen Ort nennt (`HOME`, `XDG_*`, `TMUX_TMPDIR`) und kein UTF-8 ist, zählt weiter als nicht gesetzt, aber der Start sagt es jetzt (`notice.variables_not_text`). Mit einem solchen `XDG_RUNTIME_DIR` startet Mimir seit P4 gar nicht.
+
+Offen, je eine Zeile:
+
+- `open_link.rs`: Fehlen `xdg-open` und `gio`, tut ein Klick auf einen Link nichts und sagt nichts; das Ergebnis des Fadens muss als Meldung zurück ins Fenster (Änderung an Kern und Nachrichten).
+- `ssh.rs`, `FRESH_ENVIRONMENT`: Der feste `PATH` der sauberen Shell findet auf NixOS- und Guix-Hosts nichts; `getconf PATH` des Hosts nehmen oder den `PATH` der Anmeldung behalten, wenn der feste kein `ls` hat.
+- `connect_failure.rs`: Die Gründe sind die Texte von glibc; ein `ssh` mit musl sagt es anders, der Fehler erscheint dann ohne Erklärung. Erst mit einem musl-Build wichtig.
+- `ssh.rs`, `option_path`: Ein Pfad mit Leerzeichen, Anführungszeichen, Backslash oder `%` wird für `ssh` abgelehnt (richtig); für den Pfad der geteilten Verbindung fehlt der eigene Satz und ein Test mit `HOME="/home/a b"`.
+- Hosts, die kein Linux sind (macOS, BSD): Agentenerkennung, Arbeitsverzeichnis und Seitenkanal fehlen dort still; SPEC nennt keine unterstützten Host-Systeme, und die Seite eines Hosts zeigt nicht, was ihm fehlt.
+- `lib.rs`, `locale_from`: Die Sprache folgt `LC_ALL`, `LC_MESSAGES`, `LANG`, nicht `LANGUAGE`.
+- `RLIMIT_NOFILE`: nirgends beachtet; wie viele Deskriptoren ein Pane braucht, hat niemand gezählt.
+
+Nicht beauftragt und nicht angefasst: P1 (x86-64 nie gebaut), P3 (4 GB je Testprogramm), P5 (Eingabemethoden), P9, P10.
+
+### Nach der Prüfung des Zweigs (`target/m2/patch-review-no-test-mode.md`, NT-M1 bis NT-M6 und die kleinen Befunde)
+
+Ein Commit je Befund, wieder ohne `cargo` und ohne `rustfmt`. Was sich gegenüber den Abschnitten oben geändert hat, steht dort an Ort und Stelle (T5 Punkt 4 und 8, P2 Punkt 3, P4 ganz neu, Testmodus Punkt 4 und die Liste der Aufrufe). Offen geblieben, je eine Zeile:
+
+- NT-M3: Der Zweig `no_window` (GPUI meldet beim Öffnen einen Fehler) hat keinen Test; eine Anzeige auf einem anderen Rechner und `WAYLAND_SOCKET` werden nicht gefragt (NT-L10 damit entschieden: nicht fragen, nicht ablehnen).
+- NT-M4: Die Benachrichtigung auf dem Desktop bei einer Ablehnung braucht einen Benachrichtigungsdienst; ohne ihn bleibt es bei der Ausgabe. Ein eigenes kleines Fenster ist nicht gebaut. Die stehende Meldung (`Workspace::set_standing_notice`) hat keinen Test im Fenster.
+- NT-M5: Mit dem Feature `system-keyring` gibt der Schlüsselbund in einem Lauf mit geschlossenem Tresor weiter Geheimnisse heraus (ab Werk aus). Ob ein bestehender Test der Seite Tresor ein Formular bei ungeschütztem Speicher ohne Wahl erwartet, zeigt erst der Lauf.
+- NT-M6: `ci/build-preview.sh` ist nicht gelaufen; `mimir-dev` und `STAND.txt` in `target/preview` pflegt weiter, wer baut.
+- NT-L2: Die mildere Regel für `LD_LIBRARY_PATH` und für sitzungsweite `LD_PRELOAD` (gtk3-nocsd, jemalloc) ist eine Frage an den Eigentümer; heute gilt: Tresor zu.
+- NT-L8: Die Rolle `test` nimmt jedes Programm mit Feature an, auch ohne `--test-socket` (so entschieden, sie gibt keine Rechte).
+- NT-L11: Die Meldung zu fehlenden Schriften teilt sich die eine Zeile der Startmeldungen mit den übrigen; die beiden Sicherheitsmeldungen stehen seit NT-M4 für sich.
+- NT-L12: Drei Fassungen von Kern und Oberfläche in `target/debug` (ohne Feature, `test-mode`, `system-keyring`), dazu `target/test-mode` und `target/preview`: nach der ersten vollen Prüfung die Grenze von `ci/tidy-target.sh` ansehen.

@@ -23,11 +23,7 @@ use mimir_core::ssh::SshClient;
 #[cfg(feature = "hardware-key")]
 use mimir_core::usb_key::UsbKey;
 use mimir_core::{Core, CoreOptions};
-use mimir_proto::control::Levels;
-use mimir_proto::{
-    ControlRequest, ControlResponse, ErrorCode, Event, PaneId, Request, Response, UiRequest,
-    UiResponse,
-};
+use mimir_proto::{Event, PaneId, Request, Response};
 use mimir_ui::access::{ai_state, audit_state, mcp_command, with_level, Access, GateWork};
 use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
@@ -45,12 +41,13 @@ use mimir_ui::places::{listen_for_hooks, listen_for_logins, KeptIn, Paths, Runni
 use mimir_ui::session_list::{self, Hosts, KeepAt, TakeOver};
 use mimir_ui::settings_entries::{self, SettingsEntries};
 use mimir_ui::settings_page::SettingsInfo;
+use mimir_ui::start_checks::{self, Screen as Display};
+use mimir_ui::started_with::{self, StartEnvironment, StartedWith, VaultShut};
 use mimir_ui::startup::{
     self, choose_render_path, parse_arguments, tmux_socket, Command, Graphics, Persistence,
     RenderPath, Settings,
 };
 use mimir_ui::terminal;
-use mimir_ui::test_interface::answer;
 use mimir_ui::theme::TextSize;
 use mimir_ui::workspace::Ask;
 use mimir_ui::workspace::{self, FirstPanes, Workspace, WorkspaceEvent};
@@ -70,20 +67,23 @@ const LAYOUT_QUIET: Duration = Duration::from_millis(300);
 /// What GPUI calls the window system that lets a program say where its
 /// window goes, and tells it where the window is. Wayland does neither.
 const X11: &str = "X11";
-/// Requests of the test interface waiting for the window.
-const QUESTION_QUEUE: usize = 16;
-/// How long the test interface waits for the window to answer.
-const WINDOW_PATIENCE: Duration = Duration::from_secs(10);
 /// What the gate of AI access asks of the window and the window has not
 /// read yet.
 const ASK_QUEUE: usize = 32;
 
-/// The variable that tells the Vulkan loader which drivers to use.
-const VULKAN_DRIVERS: &str = "VK_ICD_FILENAMES";
+/// The variables that tell the Vulkan loader which drivers to use: the one
+/// every loader knows, and the one current loaders read first (a value
+/// the user had there would otherwise win over Mimir's choice).
+const VULKAN_DRIVERS: [&str; 2] = ["VK_ICD_FILENAMES", "VK_DRIVER_FILES"];
 /// Exit code for wrong arguments.
 const EXIT_USAGE: u8 = 2;
 
 fn main() -> ExitCode {
+    // What this process was started with, as the kernel keeps it
+    // (`docs/SPEC.md`, "Womit dieser Lauf gestartet wurde"). Read before
+    // the next line: a process that is not dumpable cannot read its own
+    // `/proc/self/environ` any more. Nothing is done with it here.
+    let at_start = StartEnvironment::read_now();
     // Before anything else, in every mode of the program (`docs/SPEC.md`,
     // "Mimirs eigener Speicher"): no other process of the user reads this
     // one's memory, and it leaves no core file.
@@ -108,10 +108,20 @@ fn main() -> ExitCode {
         Ok(Command::Run(options)) => options,
         Ok(Command::Help) => {
             println!("{}", t!("cli.help"));
+            #[cfg(feature = "test-mode")]
+            println!("\n{}", t!("cli.help_test_mode"));
             return ExitCode::SUCCESS;
         }
         Ok(Command::Version) => {
             println!("mimir {}", env!("CARGO_PKG_VERSION"));
+            // A program built with test mode says so, with the mark the
+            // release build looks for (`docs/SPEC.md`, "Testmodus").
+            #[cfg(feature = "test-mode")]
+            println!(
+                "{} [{}]",
+                t!("cli.version_test_mode"),
+                mimir_ui::test_mode::MARK
+            );
             return ExitCode::SUCCESS;
         }
         Ok(Command::ThirdParty) => {
@@ -141,11 +151,95 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    // A run that cannot show a window does not start (`docs/SPEC.md`,
+    // "Start ohne Anzeige"): GPUI would start without one and stay, with
+    // the lock of the first Mimir, its sockets and its sessions in hand.
+    // Decided here, before any of them is taken.
+    let screen = start_checks::screen(variable, start_checks::answers);
+    match &screen {
+        Display::None => {
+            eprintln!("mimir: {}", t!("cli.no_display"));
+            return ExitCode::FAILURE;
+        }
+        Display::WaylandGone(socket) => {
+            let socket = socket.display().to_string();
+            eprintln!("mimir: {}", t!("cli.no_wayland_socket", socket = socket));
+            return ExitCode::FAILURE;
+        }
+        Display::X11Gone(display) => {
+            eprintln!("mimir: {}", t!("cli.no_x11_server", display = display));
+            return ExitCode::FAILURE;
+        }
+        Display::Wayland | Display::X11 | Display::X11Instead(_) => {}
+    }
+    // The private directory of this login (`docs/SPEC.md`, "Start ohne
+    // Laufzeitverzeichnis"): `XDG_RUNTIME_DIR` where it is usable, else a
+    // directory of this user's alone in `/tmp`, made and checked here.
+    // Where neither can be used the run does not start. A display is
+    // there, so the refusal is said on the desktop too: started from a
+    // menu, nobody reads what is printed.
+    let own_user = start_checks::own_user();
+    let made = || start_checks::made_fallback(Path::new(start_checks::FALLBACK_BASE), own_user);
+    let runtime_place = match start_checks::runtime(variable, start_checks::look, own_user, made) {
+        Ok(place) => place,
+        Err((instead_of, refused)) => {
+            let said = start_checks::no_runtime_at_all(&instead_of, &refused);
+            eprintln!("mimir: {said}");
+            start_checks::tell_desktop(&said);
+            return ExitCode::FAILURE;
+        }
+    };
     // What the user has to be told once the window is there.
     let mut notices: Vec<String> = Vec::new();
+    // A variable that names a place and is no text counts as not set; the
+    // user hears that what would be kept there is not kept.
+    let not_text = start_checks::not_text(|name| {
+        std::env::var_os(name).is_none_or(|value| value.to_str().is_some())
+    });
+    if !not_text.is_empty() {
+        notices.push(t!("notice.variables_not_text", variables = not_text.join(", ")).into_owned());
+    }
+    if let Display::X11Instead(socket) = &screen {
+        let socket = socket.display().to_string();
+        notices.push(t!("notice.x11_instead", socket = socket).into_owned());
+    }
     if !hardened.is_whole() {
         notices.push(t!("notice.not_hardened").into_owned());
     }
+    // What Mimir changes about environments because of how it was started:
+    // the programs it starts inherit no `LD_PRELOAD`, `LD_AUDIT` and
+    // `LD_LIBRARY_PATH`, and its own window loads no implicit Vulkan layer
+    // and none the environment asks for. Here, because no other thread
+    // runs yet and nothing has been started.
+    let as_it_is =
+        |name: &str| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
+    let mut start_plan = started_with::plan(as_it_is);
+    // X11 in the place of a Wayland display that is gone: for the window
+    // alone.
+    let (own, for_programs) = start_checks::changes_for(&screen, as_it_is);
+    start_plan.own.extend(own);
+    start_plan.for_programs.extend(for_programs);
+    // The fallback directory is the runtime directory for all of Mimir;
+    // the programs in the panes keep what the login had.
+    let (own, for_programs) = start_checks::changes_for_runtime(&runtime_place, as_it_is);
+    start_plan.own.extend(own);
+    start_plan.for_programs.extend(for_programs);
+    for (name, value) in &start_plan.own {
+        match value {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        }
+    }
+    // A run that was started with code loaded into it, or that cannot tell,
+    // does not open the vault, and says so for as long as it runs.
+    // What holds for the whole run stays said in the window, whatever
+    // else it says in between.
+    let mut standing: Vec<String> = Vec::new();
+    let vault_shut = at_start.vault_shut();
+    if let Some(shut) = &vault_shut {
+        standing.push(shut.notice());
+    }
+    standing.extend(start_checks::fallback_notice(&runtime_place));
     // Every place this run keeps something, worked out once: the settings,
     // the window, the core, the logs and the sockets get theirs from here,
     // and the settings page lists what the same paths make.
@@ -259,6 +353,10 @@ fn main() -> ExitCode {
     // this run, and no password helper is served (`docs/SPEC.md`, "Tresor
     // ohne Schutz des Speichers").
     core_options.memory = hardened;
+    core_options.vault_shut_by_start = vault_shut.as_ref().map(VaultShut::for_the_core);
+    // The programs in the panes draw with what the user set, not with what
+    // was set for this window.
+    core_options.environment.extend(start_plan.for_programs);
     // The sockets of shared SSH connections, where the settings page says.
     core_options.ssh = paths.ssh_sockets.clone().map(SshClient::for_user);
     // Which OpenSSH the `ssh` of this machine is, asked once: an old one
@@ -328,7 +426,7 @@ fn main() -> ExitCode {
     // is not the test's.
     #[cfg(feature = "system-keyring")]
     {
-        if options.test_socket.is_none() {
+        if !options.is_driven_by_a_test() {
             core_options.keyring = Some(Box::new(
                 mimir_core::keyring_system::SystemKeyring::of_session(),
             ));
@@ -338,11 +436,13 @@ fn main() -> ExitCode {
     // machine goes to sleep, and the core locks the vault then. A run that
     // a test drives does not listen: the user's own screen lock is not the
     // test's.
-    if options.test_socket.is_none() {
+    if !options.is_driven_by_a_test() {
         core_options.screen_lock_bus = Some(mimir_core::screen_lock::ScreenLockBus::System);
     }
-    if let (Some(ssh), Some(config)) = (&mut core_options.ssh, &options.test_ssh_config) {
-        ssh.config = Some(config.clone());
+    // Only a run a test drives reads another configuration of `ssh`, and
+    // only a program built with test mode can be such a run.
+    if let (Some(ssh), Some(config)) = (&mut core_options.ssh, options.ssh_config_of_a_test()) {
+        ssh.config = Some(config.to_owned());
     }
     let data_directory = core_options.data.clone();
     // The settings files of Claude Code the page "Hooks" shows: Mimir's
@@ -386,10 +486,12 @@ fn main() -> ExitCode {
         Ok(RenderPath::Software { driver }) => {
             // The choice is for this window only: programs in the panes keep
             // what the user had set. No other thread runs yet.
-            core_options
-                .environment
-                .push((VULKAN_DRIVERS.to_owned(), variable(VULKAN_DRIVERS)));
-            std::env::set_var(VULKAN_DRIVERS, driver);
+            for name in VULKAN_DRIVERS {
+                core_options
+                    .environment
+                    .push((name.to_owned(), variable(name)));
+                std::env::set_var(name, &driver);
+            }
             software = true;
         }
         Err(_) => {
@@ -534,14 +636,15 @@ fn main() -> ExitCode {
         .and_then(|directory| mimir_core::store::Store::open(directory).ok())
         .map(PaneFolders::new);
 
-    // Test mode: a socket on which a test drives the program.
-    let (questions, questions_receiver) = mpsc::channel(QUESTION_QUEUE);
-    let control = match &options.test_socket {
+    // Test mode: a socket on which a test drives the program. Only a
+    // program built with test mode has this code (`docs/SPEC.md`,
+    // "Testmodus"); the opening is a line of the audit log.
+    #[cfg(feature = "test-mode")]
+    let driven = match &options.test_socket {
         Some(path) => {
             let _inside = runtime.enter();
-            let handler = control_handler(core.clone(), questions, access.clone());
-            match ControlServer::bind(path, handler) {
-                Ok(server) => Some(server),
+            match mimir_ui::test_mode::open(path, core.clone(), access.clone()) {
+                Ok(driven) => Some(driven),
                 Err(error) => {
                     eprintln!(
                         "mimir: {}",
@@ -552,6 +655,11 @@ fn main() -> ExitCode {
             }
         }
         None => None,
+    };
+    #[cfg(feature = "test-mode")]
+    let (control, questions_receiver) = match driven {
+        Some(driven) => (Some(driven.server), Some(driven.questions)),
+        None => (None, None),
     };
     // What the last run left of the window: the list of open sessions as
     // entries, and the geometry of this device in its file, which names
@@ -711,6 +819,7 @@ fn main() -> ExitCode {
         core: core.clone(),
         events,
         notices,
+        #[cfg(feature = "test-mode")]
         questions: questions_receiver,
         asks: asks_receiver,
         access,
@@ -718,7 +827,7 @@ fn main() -> ExitCode {
         ai_unavailable,
         quit: quit_receiver,
         fixed: options.fixed_window(),
-        test_interface: control.is_some(),
+        test_interface: options.is_driven_by_a_test(),
         persistence,
         beside: !only_run.keeps_the_window(),
         software,
@@ -731,7 +840,10 @@ fn main() -> ExitCode {
             instance: instance::current().name().map(str::to_owned),
             production,
             installation,
+            started_with: StartedWith::gather(&at_start, this_program(), arguments_given()),
         },
+        no_window: Arc::default(),
+        standing,
         text_size: settings.text_size,
         settings_refused,
         keep_at,
@@ -747,6 +859,9 @@ fn main() -> ExitCode {
         link_opener,
     };
 
+    // Whether the window opened: a run that ends without one did not do
+    // what it was started for, and says so with its exit code.
+    let no_window_at_the_end = start.no_window.clone();
     application().run(move |cx: &mut App| {
         workspace::init(cx);
         cx.spawn(async move |cx: &mut AsyncApp| run(cx, start).await)
@@ -770,9 +885,12 @@ fn main() -> ExitCode {
         let close = async move { access.close().await };
         steps.push((ending::CLIENTS_DEADLINE, Box::pin(close)));
     }
-    if let Some(control) = control {
-        let close = async move { control.close().await };
-        steps.push((ending::TEST_DEADLINE, Box::pin(close)));
+    #[cfg(feature = "test-mode")]
+    {
+        if let Some(control) = control {
+            let close = async move { control.close().await };
+            steps.push((ending::TEST_DEADLINE, Box::pin(close)));
+        }
     }
     steps.push((ending::CORE_DEADLINE, Box::pin(core.stop())));
     let ended = runtime.block_on(ending::each_in_time(steps));
@@ -785,18 +903,24 @@ fn main() -> ExitCode {
     if let (false, true, Some(file)) = (written && ended, kept_the_window, &end_missed) {
         ending::note_missed(file);
     }
+    if no_window_at_the_end.load(std::sync::atomic::Ordering::SeqCst) {
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 
-/// A request of the test interface for the window, and where its answer goes.
-type Question = (UiRequest, oneshot::Sender<ControlResponse>);
-
 /// What the interface gets from `main` once it runs.
 struct Start {
+    /// Set when the window could not be opened.
+    no_window: Arc<std::sync::atomic::AtomicBool>,
+    /// What holds for the whole run and stays said in the window.
+    standing: Vec<String>,
     core: Core,
     events: Receiver<Event>,
     notices: Vec<String>,
-    questions: Receiver<Question>,
+    /// What the test socket asks of the window, in a run a test drives.
+    #[cfg(feature = "test-mode")]
+    questions: Option<Receiver<mimir_ui::test_mode::Question>>,
     /// What the gate of AI access asks of the window.
     asks: Receiver<Ask>,
     /// The access of AI clients, if this run can offer it.
@@ -810,7 +934,8 @@ struct Start {
     /// What a test fixed about the window: where it opens, and how large
     /// if the test says so. Nothing outside test mode.
     fixed: Fixed,
-    /// Whether a test drives this run.
+    /// Whether a test drives this run: never in a program without test
+    /// mode.
     test_interface: bool,
     /// What keeps the programs of the panes alive.
     persistence: Persistence,
@@ -931,7 +1056,26 @@ fn serve_agent(named: Option<Instance>) -> ExitCode {
         eprintln!("mimir: {}", t!("cli.cannot_start", reason = reason));
         return ExitCode::FAILURE;
     }
-    let connect = || match mimir_core::mcp::socket_path(|name| std::env::var(name).ok()) {
+    // The same private directory the window uses: `XDG_RUNTIME_DIR`, or
+    // the fallback where that is not usable. Here it is only looked at,
+    // never made: the running Mimir made it.
+    let own_user = start_checks::own_user();
+    let looked = || {
+        let fallback =
+            start_checks::fallback_path(Path::new(start_checks::FALLBACK_BASE), own_user);
+        start_checks::checked_fallback(&fallback, start_checks::look, own_user)
+    };
+    let runtime = start_checks::runtime(variable, start_checks::look, own_user, looked)
+        .ok()
+        .map(|place| place.directory().display().to_string());
+    let with_runtime = move |name: &str| {
+        if name == "XDG_RUNTIME_DIR" {
+            runtime.clone()
+        } else {
+            std::env::var(name).ok()
+        }
+    };
+    let connect = || match mimir_core::mcp::socket_path(&with_runtime) {
         Some(path) => mimir_core::mcp::SocketConnection::connect(&path),
         None => Err(std::io::ErrorKind::NotFound.into()),
     };
@@ -940,136 +1084,6 @@ fn serve_agent(named: Option<Instance>) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }
-}
-
-/// Answers the requests of the test interface: those for the core by the
-/// core, those for the window by handing them to the interface thread.
-fn control_handler(
-    core: Core,
-    questions: mpsc::Sender<Question>,
-    access: Option<Arc<Access>>,
-) -> Handler {
-    Arc::new(move |request| {
-        let core = core.clone();
-        let questions = questions.clone();
-        let access = access.clone();
-        Box::pin(async move {
-            // Isolation holds in test mode too: a pane the user isolated is
-            // not there for whoever comes in through this socket, in the
-            // words used for a pane that does not exist.
-            let touched = match &request {
-                ControlRequest::Core(request) => request.pane(),
-                ControlRequest::Ui(UiRequest::PaneGeometry { pane }) => Some(*pane),
-                ControlRequest::Ui(UiRequest::ShowRecord {
-                    pane: Some(pane), ..
-                }) => Some(*pane),
-                ControlRequest::Ui(_) => None,
-            };
-            let isolated = touched.is_some_and(|pane| {
-                access
-                    .as_ref()
-                    .is_some_and(|access| access.gate.is_isolated(pane.0))
-            });
-            if let (true, Some(pane)) = (isolated, touched) {
-                return ControlResponse::Core(Response::Error {
-                    code: ErrorCode::UnknownPane,
-                    message: format!("there is no pane {pane}"),
-                });
-            }
-            let request = match request {
-                ControlRequest::Core(request) => {
-                    let mut response = core.request(request).await;
-                    // The answer about all panes names panes too: what the
-                    // agent of an isolated pane does is not told through
-                    // this socket either.
-                    if let (Response::Agents { agents }, Some(access)) = (&mut response, &access) {
-                        agents.retain(|agent| !access.gate.is_isolated(agent.pane.0));
-                    }
-                    // Nor what runs in an isolated pane and where.
-                    if let (Response::PaneForegrounds { foregrounds }, Some(access)) =
-                        (&mut response, &access)
-                    {
-                        foregrounds.retain(|front| !access.gate.is_isolated(front.pane.0));
-                    }
-                    // Nor how loaded the host of an isolated pane is: that
-                    // it is open, and where, is not told either.
-                    if let (Response::PaneLoads { loads }, Some(access)) = (&mut response, &access)
-                    {
-                        loads.retain(|load| !access.gate.is_isolated(load.pane.0));
-                    }
-                    // Nor where in Git an isolated pane works.
-                    if let (Response::PaneBranches { branches }, Some(access)) =
-                        (&mut response, &access)
-                    {
-                        branches.retain(|branch| !access.gate.is_isolated(branch.pane.0));
-                    }
-                    // Nor where the shell of an isolated pane works.
-                    if let (Response::SessionDirectories { directories }, Some(access)) =
-                        (&mut response, &access)
-                    {
-                        directories.retain(|place| !access.gate.is_isolated(place.pane.0));
-                    }
-                    return ControlResponse::Core(response);
-                }
-                // What the user does with the switches of the page about
-                // AI: the gate is told, and a client that is connected when
-                // access goes off is disconnected at once.
-                ControlRequest::Ui(UiRequest::SetAiAccess {
-                    enabled,
-                    read,
-                    navigate,
-                    write,
-                    run,
-                }) => {
-                    let Some(access) = access else {
-                        return ControlResponse::Core(Response::Error {
-                            code: ErrorCode::Unavailable,
-                            message: "AI clients cannot connect in this run".to_owned(),
-                        });
-                    };
-                    access.gate.set_settings(AccessSettings {
-                        enabled,
-                        levels: Levels {
-                            read,
-                            navigate,
-                            write,
-                            run,
-                        },
-                    });
-                    if !enabled {
-                        access.disconnect_all();
-                    }
-                    return ControlResponse::Core(Response::Done);
-                }
-                ControlRequest::Ui(request) => request,
-            };
-            let (reply, answer) = oneshot::channel();
-            let asked = questions.send((request, reply)).await.is_ok();
-            match tokio::time::timeout(WINDOW_PATIENCE, answer).await {
-                Ok(Ok(mut response)) if asked => {
-                    // The window leaves isolated panes out already; the
-                    // gate has the last word, as for the core's answers.
-                    if let (
-                        ControlResponse::Ui(UiResponse::PanesShown {
-                            panes, hooks_offer, ..
-                        }),
-                        Some(access),
-                    ) = (&mut response, &access)
-                    {
-                        panes.retain(|shown| !access.gate.is_isolated(shown.pane.0));
-                        if hooks_offer.is_some_and(|pane| access.gate.is_isolated(pane.0)) {
-                            *hooks_offer = None;
-                        }
-                    }
-                    response
-                }
-                _ => ControlResponse::Core(Response::Error {
-                    code: ErrorCode::Busy,
-                    message: "the window did not answer".to_owned(),
-                }),
-            }
-        })
-    })
 }
 
 /// Makes, confirms, takes from a file or writes into one a set of approvals,
@@ -1142,10 +1156,13 @@ fn change_bars(gate: &Gate, begun: Option<Begun>, change: &BarChange) -> bool {
 /// either is gone.
 async fn run(cx: &mut AsyncApp, start: Start) {
     let Start {
+        no_window,
+        standing,
         core,
         mut events,
-        notices,
-        mut questions,
+        mut notices,
+        #[cfg(feature = "test-mode")]
+        questions,
         mut asks,
         access,
         gate_work,
@@ -1178,6 +1195,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             fill_background: !software,
         })
     });
+    // The typefaces Mimir is drawn in: where one is not installed the
+    // window says so, with the package that has it (`docs/SPEC.md`,
+    // "Schriften"). GPUI draws in a substitute meanwhile.
+    let installed = cx.update(|cx| cx.text_system().all_font_names());
+    notices.extend(mimir_ui::fonts::notice(&installed));
     cx.spawn(async move |cx: &mut AsyncApp| {
         if quit.recv().await.is_some() {
             cx.update(|cx| cx.quit());
@@ -1226,7 +1248,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             app_id: Some(instance::current().app_id()),
             window_bounds: Some(window_bounds),
             titlebar: Some(TitlebarOptions {
-                title: Some(instance::current().window_title().into()),
+                title: Some(window_title(test_interface).into()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -1428,6 +1450,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     workspace.show_notice(notices.join(" · "), cx)
                 });
             }
+            if !standing.is_empty() {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.set_standing_notice(Some(standing.join(" · ")), cx)
+                });
+            }
             window.focus(&workspace.focus_handle(cx), cx);
             workspace
         })
@@ -1439,6 +1466,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 "mimir: {}",
                 t!("cli.no_window", reason = format!("{error:#}"))
             );
+            no_window.store(true, std::sync::atomic::Ordering::SeqCst);
             cx.update(|cx| cx.quit());
             return;
         }
@@ -2001,23 +2029,14 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         .detach();
     }
 
-    // Questions of the test interface; there are none outside test mode.
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        while let Some((request, reply)) = questions.recv().await {
-            let response = cx.update(|cx| {
-                window.update(cx, |workspace, window, cx| {
-                    answer(&request, workspace, window, cx)
-                })
-            });
-            let _ = reply.send(response.unwrap_or_else(|_| {
-                ControlResponse::Core(Response::Error {
-                    code: ErrorCode::Stopped,
-                    message: "the window is gone".to_owned(),
-                })
-            }));
+    // Questions of the test interface: only a program built with test mode
+    // has any, and only in a run a test drives.
+    #[cfg(feature = "test-mode")]
+    {
+        if let Some(questions) = questions {
+            mimir_ui::test_mode::answer_questions(cx, window, questions);
         }
-    })
-    .detach();
+    }
 
     // What the gate of AI access asks of the window.
     cx.spawn(async move |cx: &mut AsyncApp| {
@@ -2085,6 +2104,36 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 workspace.handle_event(Event::CoreFailed {}, window, cx);
             });
         });
+    }
+}
+
+/// The file of this program, with the numbers of its owner and of the user
+/// who runs it where both can be read, for the settings page.
+fn this_program() -> Option<(PathBuf, Option<(u32, u32)>)> {
+    let program = std::env::current_exe().ok()?;
+    let owner = std::fs::metadata(&program).ok().map(|file| file.uid());
+    let user = std::fs::metadata("/proc/self").ok().map(|own| own.uid());
+    Some((program, owner.zip(user)))
+}
+
+/// The arguments this run was started with, after the name of the program,
+/// for the settings page.
+fn arguments_given() -> Vec<String> {
+    std::env::args_os()
+        .skip(1)
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The title of the window: the one of its instance, and in a run a test
+/// drives the word for that beside it (`docs/SPEC.md`, "Testmodus": test
+/// mode shows itself where the instance does, not on one page alone).
+fn window_title(test_interface: bool) -> String {
+    let title = instance::current().window_title();
+    if test_interface {
+        t!("window.test_mode", title = title).into_owned()
+    } else {
+        title
     }
 }
 

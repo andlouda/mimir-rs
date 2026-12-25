@@ -27,13 +27,13 @@
 #
 # With MIMIR_REQUIRE_ALL=1 a step that is skipped fails the run.
 #
-# Build first:  cargo build -p mimir-ui --bin mimir
+# Build first:  ci/build-test-program.sh   (the program with test mode, in target/test-mode)
 # Usage:        e2e/ssh-accept.sh [x11|wayland|all] [work-dir]
 set -u
 REQUIRE_ALL="${MIMIR_REQUIRE_ALL:-}"
 
 . "$(dirname "${BASH_SOURCE[0]}")/../probe/headless.sh"
-MIMIR="${MIMIR:-$REPO/target/debug/mimir}"
+MIMIR="${MIMIR:-$REPO/target/test-mode/mimir}"
 WHICH="${1:-all}"
 WORK="${2:-$REPO/target/e2e/ssh-accept}"
 SSHD_PROGRAM=/usr/sbin/sshd
@@ -43,6 +43,7 @@ WINDOW_X=0
 WINDOW_Y=260
 
 [ -x "$MIMIR" ] || { echo "missing $MIMIR; build it first" >&2; exit 2; }
+require_test_mode "$MIMIR"
 case "$WHICH" in x11 | wayland | all) ;; *) sed -n '2,24p' "${BASH_SOURCE[0]}"; exit 2 ;; esac
 for program in "$SSHD_PROGRAM" ssh ssh-keygen tmux; do
   command -v "$program" >/dev/null 2>&1 || { echo "missing $program" >&2; exit 2; }

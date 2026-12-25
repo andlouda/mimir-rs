@@ -31,17 +31,18 @@
 # Screenshots, 1200x800 and 640x800, are left in the work directory of each
 # series.
 #
-# Build first:  cargo build -p mimir-ui --bin mimir
+# Build first:  ci/build-test-program.sh   (the program with test mode, in target/test-mode)
 # Usage:        e2e/ssh-hooks.sh [x11|wayland|all] [work-dir]
 set -u
 
 . "$(dirname "${BASH_SOURCE[0]}")/../probe/headless.sh"
-MIMIR="${MIMIR:-$REPO/target/debug/mimir}"
+MIMIR="${MIMIR:-$REPO/target/test-mode/mimir}"
 WHICH="${1:-all}"
 WORK="${2:-$REPO/target/e2e-ssh-hooks}"
 SSHD_PROGRAM=/usr/sbin/sshd
 
 [ -x "$MIMIR" ] || { echo "missing $MIMIR; build it first" >&2; exit 2; }
+require_test_mode "$MIMIR"
 case "$WHICH" in x11 | wayland | all) ;; *) sed -n '2,26p' "${BASH_SOURCE[0]}"; exit 2 ;; esac
 for program in "$SSHD_PROGRAM" ssh ssh-keygen tmux; do
   command -v "$program" >/dev/null 2>&1 || { echo "missing $program" >&2; exit 2; }

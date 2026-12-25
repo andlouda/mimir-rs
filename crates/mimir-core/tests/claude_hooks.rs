@@ -1290,7 +1290,10 @@ fn a_checking_entry_with_a_bar_list_is_replaced_and_taken_out_like_any_other() {
         hooks = claude_hooks::add_checking(&hooks, command).unwrap();
         assert_eq!(hooks["PreToolUse"].as_array().unwrap().len(), 1);
         for other in [&asks, &bars, &bars_own] {
-            assert_eq!(claude_hooks::is_checking_on(&hooks, other), other == command);
+            assert_eq!(
+                claude_hooks::is_checking_on(&hooks, other),
+                other == command
+            );
             assert!(claude_hooks::is_checking_on_with_any_bar(&hooks, other));
         }
     }

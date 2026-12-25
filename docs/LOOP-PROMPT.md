@@ -29,7 +29,7 @@ Liegt ein unfertiger Arbeitsstand vor (uncommittete Änderungen, angefangene Auf
 2. Schreibe zuerst die Tests, die das gewünschte Verhalten festlegen, wo das möglich ist. Für Verhalten aus der Go-Version lies vorher die passende Stelle laut `docs/GO-REFERENCE.md`, vor allem deren Testdateien.
 3. Implementiere.
 4. Schlage unbekannte Schnittstellen in den Quelltexten der Crates nach (`~/.cargo/registry/src/`), nicht aus dem Gedächtnis. GPUI ist vor Version 1.0; rate keine Methodennamen.
-5. Prüfe: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
+5. Prüfe: `cargo fmt --all`, `cargo clippy --workspace --all-targets --features mimir-ui/test-mode -- -D warnings`, `cargo test --workspace --features mimir-ui/test-mode` (der Testmodus ist ein Feature, das nur die Prüfungen einschalten, siehe `docs/SPEC.md`, "Testmodus"; `ci/check.sh` prüft zusätzlich das Programm ohne ihn).
 6. Betrifft die Aufgabe die Oberfläche: Starte die App mit Software-Rendering (`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json` auf dem Pi) unter einem unsichtbaren Bildschirm-Server, bediene sie über die Steuerschnittstelle im Testmodus und sieh dir ein Bildschirmfoto an. Solange es die Steuerschnittstelle noch nicht gibt, genügt Start, Bildschirmfoto und sauberes Beenden.
 7. Committe mit einer englischen Nachricht, ein Commit je Aufgabe oder Teilschritt.
 8. Setze das Häkchen in `MILESTONES.md` erst, wenn die Aufgabe vollständig erfüllt und geprüft ist. Aktualisiere `PROGRESS.md`.

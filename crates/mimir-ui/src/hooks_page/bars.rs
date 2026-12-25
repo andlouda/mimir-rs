@@ -11,9 +11,7 @@
 //! more and is done at once. Taking one out, or a whole list, lets something
 //! through: the page asks first, and names what goes.
 
-use gpui::{
-    div, prelude::*, rgb, AnyElement, Context, Div, Entity, Focusable, Subscription,
-};
+use gpui::{div, prelude::*, rgb, AnyElement, Context, Div, Entity, Focusable, Subscription};
 use mimir_core::access::{BarStanding, ListedBar, LocalHookMode};
 use mimir_core::bar_sets::{destructive, rule_of, PIPE};
 use rust_i18n::t;
@@ -222,9 +220,8 @@ impl HooksPage {
 
     /// A control of this part was used.
     pub(super) fn bar_pressed(&mut self, stop: BarStop, cx: &mut Context<Self>) {
-        let typed = |field: &Entity<TextField>, cx: &Context<Self>| {
-            field.read(cx).text().trim().to_owned()
-        };
+        let typed =
+            |field: &Entity<TextField>, cx: &Context<Self>| field.read(cx).text().trim().to_owned();
         let change = match stop {
             BarStop::Open(index) => {
                 let Some(list) = self.bars.view.lists.get(index) else {
@@ -240,7 +237,9 @@ impl HooksPage {
                 self.bars
                     .name
                     .update(cx, |field, cx| field.set_text(name, cx));
-                self.bars.rule.update(cx, |field, cx| field.set_text("", cx));
+                self.bars
+                    .rule
+                    .update(cx, |field, cx| field.set_text("", cx));
                 None
             }
             BarStop::Rule(index) => {
@@ -280,7 +279,9 @@ impl HooksPage {
                     })
                 });
                 if change.is_some() {
-                    self.bars.rule.update(cx, |field, cx| field.set_text("", cx));
+                    self.bars
+                        .rule
+                        .update(cx, |field, cx| field.set_text("", cx));
                 }
                 change.flatten()
             }
@@ -386,7 +387,11 @@ impl HooksPage {
             row = row.child(control(stops, Stop::Bar(stop), selector, label, tone, cx));
         }
         stops.push(blocks, false, row);
-        stops.push(blocks, false, prose_row(t!("hooks.local_help").into_owned()));
+        stops.push(
+            blocks,
+            false,
+            prose_row(t!("hooks.local_help").into_owned()),
+        );
         let mode = if view.local.counts {
             mimir_proto::ssh::HookMode::OnlyBar
         } else {
@@ -490,8 +495,8 @@ impl HooksPage {
             );
         }
         if !open {
-            let rules = rules_line(&list.rules)
-                .debug_selector(move || format!("hooks-bar-{index}-rules"));
+            let rules =
+                rules_line(&list.rules).debug_selector(move || format!("hooks-bar-{index}-rules"));
             stops.push(blocks, false, rules);
             return;
         }

@@ -157,8 +157,20 @@ fi
 # the build that is not fetched fails here too; the check says how to fetch.
 ci/third-party.sh --check
 
+# The test mode (docs/SPEC.md, "Testmodus") is a feature the release build
+# never has. Nearly every test of the window and every test of the whole
+# program drives it through the test interface, so the checks build and
+# test WITH it; what ships is compiled and looked at once more WITHOUT it.
+TESTED=(--workspace --features mimir-ui/test-mode)
+# What every program built with test mode holds and no other
+# (crates/mimir-ui/src/test_mode.rs, MARK; ci/build-release.sh looks for it).
+TEST_MODE_MARK='mimir-test-interface-is-in-this-program'
+
 "$cargo" fmt --all --check
-nice -n 10 "$cargo" clippy "${LOCKED[@]}" --workspace --all-targets --jobs "$JOBS" -- -D warnings
+nice -n 10 "$cargo" clippy "${LOCKED[@]}" "${TESTED[@]}" --all-targets --jobs "$JOBS" -- -D warnings
+# The program as it is released: the default features, without test mode.
+# Its library and programs alone; most tests need the test interface.
+nice -n 10 "$cargo" clippy "${LOCKED[@]}" --workspace --lib --bins --jobs "$JOBS" -- -D warnings
 # What is behind the feature `system-keyring` is off by default and would be
 # compiled by nobody above: once more with it, for the program and for the
 # core with its tests. The features of the workspace stay as they are, so
@@ -184,10 +196,37 @@ nice -n 10 "$cargo" clippy "${LOCKED[@]}" --workspace --no-default-features --li
 # run in which no test passed is a failure: the third one picks its tests
 # by a filter on their names, and after a module was renamed it would run
 # none and be green (finding TQ-12).
+#
+# Before them, the tests about the program as it is released, without test
+# mode: that the option parser knows no switch of it and no client is
+# admitted as a test, and everything about the start of the program that
+# does not need the test interface (the checks before the window, what a
+# run was started with, the arguments, the texts), among them the tests
+# that start the built program itself. These are the only tests that run
+# against the configuration that ships; the rest of the workspace is tested
+# with test mode on, because it drives the window through the test
+# interface. A second run of everything without the feature would link
+# every test program twice (docs/PROBE-RESULTS.md, "Linken der
+# Testprogramme") and is not done. First, so that target/debug/mimir is
+# afterwards the program of the run with test mode.
+#
+# What each of the two runs printed stays in target/check-released-*.log:
+# a filter that matches no test passes with "0 tests", so the number of
+# tests that really ran is asked for below.
+RELEASED_UI=(--test without_test_mode --test start_checks --test started_with
+  --test startup --test fonts --test locales)
+RELEASED_CORE_TEST=a_program_without_test_mode_admits_no_client_as_a_test
 {
   built=0
+  echo "check-run: released-window"
+  nice -n 10 "$cargo" test "${LOCKED[@]}" -p mimir-ui "${RELEASED_UI[@]}" \
+    --jobs "$JOBS" --no-fail-fast 2>&1 | tee target/check-released-ui.log || built=$?
+  echo "check-run: released-core"
+  nice -n 10 "$cargo" test "${LOCKED[@]}" -p mimir-core --test access \
+    --jobs "$JOBS" --no-fail-fast -- --exact "$RELEASED_CORE_TEST" 2>&1 \
+    | tee target/check-released-core.log || built=$?
   echo "check-run: workspace"
-  nice -n 10 "$cargo" test "${LOCKED[@]}" --workspace --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
+  nice -n 10 "$cargo" test "${LOCKED[@]}" "${TESTED[@]}" --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
   echo "check-run: keyring-programs"
   nice -n 10 "$cargo" test "${LOCKED[@]}" "${KEYRING[@]}" "${KEYRING_TESTS[@]}" \
     --jobs "$JOBS" --no-fail-fast 2>&1 || built=$?
@@ -217,6 +256,31 @@ nice -n 10 "$cargo" clippy "${LOCKED[@]}" --workspace --no-default-features --li
         for (run in runs) if (runs[run] == 0) { printf "tests: no test passed in the run %s\n", run; empty = 1 }
         exit failed > 0 || started != ended || empty || hollow
       }'
+
+# The tests of the released configuration really ran: the one test of the
+# core by its exact name, and of the window's tests at least the three of
+# without_test_mode. A renamed test or a filter that matches nothing would
+# otherwise pass as "0 tests".
+released_passed() { # <log file>: the tests that passed in it
+  awk '/^test result: ok\./ { passed += $4 } END { print passed + 0 }' "$1"
+}
+if [ "$(released_passed target/check-released-core.log)" -ne 1 ]; then
+  echo "check: the test $RELEASED_CORE_TEST did not run without test mode (see target/check-released-core.log); was it renamed?" >&2
+  exit 1
+fi
+if [ "$(released_passed target/check-released-ui.log)" -lt 3 ]; then
+  echo "check: fewer than three tests of the released configuration ran (see target/check-released-ui.log)" >&2
+  exit 1
+fi
+
+# The program that was just tested holds the mark of the test interface,
+# and is kept for the tests of the whole program in a place of its own
+# (target/test-mode), so that nobody takes target/debug/mimir, which is the
+# program with test mode now and another one after the next cargo call,
+# for the program to hand to the user. That one is made by
+# ci/build-preview.sh.
+# shellcheck source=ci/keep-test-program.sh
+. ci/keep-test-program.sh
 
 # What passed without having checked anything, by its own word. Any such
 # line makes the check `partial`; where everything must run it is a
