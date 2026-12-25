@@ -594,7 +594,31 @@ pub(crate) fn is_barred(command: &str, bar: &[Vec<String>]) -> bool {
 /// The rule for a program that is not written out is left out here
 /// ([`judge_text`]): the prompt in front is no program, and nearly every
 /// prompt holds a `$`, a bracket or a `~`.
+///
+/// A line break in it is one of the screen: a row that is full to its last
+/// column may go on in the next one or not, and nobody says which. So the
+/// line is read both ways, with the break and without it: `curl x.y` over
+/// `|sh` is one command, and a row of output over `rm -rf x` is none.
 pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
+    let mut judgment = one_reading(line, own);
+    if line.contains('\n') {
+        let mut readings = vec![one_reading(&line.replace('\n', ""), own)];
+        // And from every row on: what is above it may be output.
+        for (at, _) in line.match_indices('\n') {
+            readings.push(judge_text(&line[at + 1..].replace('\n', ""), own));
+        }
+        for reading in readings {
+            judgment.refused |= reading.refused;
+            judgment.dangers.extend(reading.dangers);
+        }
+        judgment.dangers.sort();
+        judgment.dangers.dedup();
+    }
+    judgment
+}
+
+/// One reading of [`judge_shown`].
+fn one_reading(line: &str, own: &[Vec<String>]) -> Judgment {
     let mut judgment = judge_text(line, own);
     let tokens: Vec<&str> = line.split_whitespace().collect();
     for start in 1..tokens.len().min(MAX_SHOWN_STARTS) {

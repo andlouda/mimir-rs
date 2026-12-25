@@ -115,7 +115,12 @@ fn checking_set_up(setup: &HooksSetup) -> bool {
     [&setup.mimir_file, &setup.user_file]
         .into_iter()
         .flatten()
-        .any(|file| claude_hooks::is_checking_on(&claude_hooks::load(file).hooks, &command))
+        .any(|file| {
+            // With a bar list behind it as well: it is this program that
+            // checks.
+            let hooks = claude_hooks::load(file).hooks;
+            claude_hooks::is_checking_on_with_any_bar(&hooks, &command)
+        })
 }
 
 fn entry(tool: &'static str) -> AuditEntry {

@@ -122,19 +122,23 @@ fn asked(output: &Output) -> Option<String> {
 /// pane: every checked call asked.
 ///
 /// The production change this fails for: taking `unreadable` (or `newer`)
-/// for the verdict on a line that said where the call runs, instead of
-/// saying the call once more as version 1; or saying it more than once
-/// more.
+/// for the verdict on a line that said where the call runs or the mode of
+/// the agent, instead of saying the call once more in the next older form,
+/// down to version 1; or saying one form twice.
 #[test]
 fn a_core_of_before_is_asked_once_more_in_the_form_it_reads() {
     let refusals: [&'static [u8]; 2] = [b"ask unreadable\n", b"ask newer\n"];
     for refusal in refusals {
         let (_place, socket, seen) = core_of_before(refusal, b"none\n");
         assert_eq!(asked(&check(&socket, &event("ls"))), None);
-        let first = seen.recv_timeout(BOUND).expect("the line of today");
+        let newest = seen.recv_timeout(BOUND).expect("the line of today");
+        assert_eq!(newest["v"], 3);
+        assert_eq!(newest["check"]["permission_mode"], "default");
+        let first = seen.recv_timeout(BOUND).expect("the line with the place");
         let second = seen.recv_timeout(BOUND).expect("the line of before");
         assert_eq!(first["v"], 2);
         assert_eq!(first["check"]["cwd"], "/home/dev/project");
+        assert_eq!(first["check"].get("permission_mode"), None);
         assert_eq!(
             second,
             json!({
@@ -149,12 +153,38 @@ fn a_core_of_before_is_asked_once_more_in_the_form_it_reads() {
     let (_place, socket, _seen) = core_of_before(b"ask unreadable\n", b"ask own\n");
     let reason = asked(&check(&socket, &event("make deploy"))).expect("a question");
     assert!(reason.contains("(rule own)"), "{reason}");
-    // A core that reads neither form is asked twice and no more, and its
-    // word stands.
+    // A core that reads none of the three forms is asked three times and no
+    // more, and its word stands.
     let (_place, socket, seen) = core_of_before(b"ask unreadable\n", b"ask unreadable\n");
     let reason = asked(&check(&socket, &event("ls"))).expect("a question");
     assert!(reason.contains("(rule unreadable)"), "{reason}");
-    assert!(seen.recv_timeout(BOUND).is_ok());
-    assert!(seen.recv_timeout(BOUND).is_ok());
+    for _ in 0..3 {
+        assert!(seen.recv_timeout(BOUND).is_ok());
+    }
     assert!(seen.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+/// The program sends the permission mode of the agent as both scripts on a
+/// host do, held to their table.
+///
+/// The production change this fails for: sending what the event says as it
+/// stands, or another list of words.
+#[test]
+fn the_mode_of_the_agent_is_sent_as_one_word_of_the_list() {
+    let table: Value = serde_json::from_str(include_str!(
+        "../../mimir-core/tests/data/permission_modes.json"
+    ))
+    .unwrap();
+    for case in table["cases"].as_array().unwrap() {
+        // Every line is answered as it comes: the first one counts.
+        let (_place, socket, seen) = core_of_before(b"none\n", b"none\n");
+        let mut input: Value = serde_json::from_slice(&event("ls")).unwrap();
+        input["permission_mode"] = case[0].clone();
+        let input = serde_json::to_vec(&input).unwrap();
+        assert_eq!(asked(&check(&socket, &input)), None, "{case}");
+        let sent = seen.recv_timeout(BOUND).expect("a line");
+        assert_eq!(sent["check"]["permission_mode"], case[1], "{case}");
+        let version = if case[1].is_null() { 2 } else { 3 };
+        assert_eq!(sent["v"], version, "{case}");
+    }
 }

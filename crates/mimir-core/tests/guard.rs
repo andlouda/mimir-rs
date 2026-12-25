@@ -173,7 +173,12 @@ fn a_line_the_hook_sends_is_read_back_as_the_same_call() {
         let line = call.check_line(Some(MARK));
         let line = line.strip_suffix(b"\n").unwrap();
         match guard::read_check_line(line) {
-            CheckLine::Check { mark, call: read } => {
+            CheckLine::Check {
+                mark,
+                call: read,
+                mode,
+            } => {
+                assert_eq!(mode, None);
                 assert_eq!(
                     mark.map(|mark| mark.as_str().to_owned()).as_deref(),
                     Some(MARK)
@@ -231,7 +236,7 @@ fn what_is_not_exactly_a_check_is_asked_about_never_let_through() {
     let line =
         r#"{"v":1,"mark":"nope","check":{"tool_name":"Bash","tool_input":{"command":"rm x"}}}"#;
     match guard::read_check_line(line.as_bytes()) {
-        CheckLine::Check { mark, call } => {
+        CheckLine::Check { mark, call, .. } => {
             assert!(mark.is_none());
             assert_eq!(guard::verdict(&call, &[]), Verdict::ask("rm"));
         }
@@ -436,4 +441,48 @@ fn the_rules_for_permissions_go_in_and_out_and_leave_the_rest() {
     // Permissions of a shape Mimir does not write are not touched.
     assert!(guard::add_deny_rules(&json!({"deny": "Read(x)"})).is_err());
     assert!(guard::add_deny_rules(&json!(["x"])).is_err());
+}
+
+/// The core reads the permission mode of an agent in a line of version 3
+/// and nowhere else, as one of the words the hooks send.
+///
+/// The production change this fails for: taking any text for a mode (it
+/// would stand on a page and in the record as an agent wrote it), taking one
+/// in an older line, or a list of words that differs between the hooks and
+/// the window.
+#[test]
+fn a_permission_mode_is_one_of_a_closed_list_and_only_in_its_version() {
+    use mimir_judge::call::PERMISSION_MODES;
+    use mimir_proto::PermissionMode;
+    let words: Vec<&str> = PermissionMode::ALL.map(PermissionMode::word).to_vec();
+    assert_eq!(words, PERMISSION_MODES);
+    let call = Call::from_tool_input("Bash", &json!({"command": "ls"})).unwrap();
+    for word in PERMISSION_MODES {
+        let wire = serde_json::to_value(PermissionMode::from_word(word)).unwrap();
+        assert_eq!(wire, word);
+        let line = call.moded_check_line(Some(MARK), word);
+        match guard::read_check_line(line.strip_suffix(b"\n").unwrap()) {
+            CheckLine::Check {
+                mode, call: read, ..
+            } => {
+                assert_eq!(mode, PermissionMode::from_word(word));
+                assert_eq!(read, call, "no rule sees the mode");
+            }
+            other => panic!("{word}: {other:?}"),
+        }
+    }
+    for line in [
+        r#"{"v":3,"check":{"tool_name":"Bash","tool_input":{"command":"ls"}}}"#,
+        r#"{"v":3,"check":{"tool_name":"Bash","tool_input":{"command":"ls"},"permission_mode":"x"}}"#,
+        r#"{"v":3,"check":{"tool_name":"Bash","tool_input":{"command":"ls"},"permission_mode":7}}"#,
+        r#"{"v":2,"check":{"tool_name":"Bash","tool_input":{"command":"ls"},"permission_mode":"plan"}}"#,
+        r#"{"v":1,"check":{"tool_name":"Bash","tool_input":{"command":"ls"},"permission_mode":"plan"}}"#,
+    ] {
+        match guard::read_check_line(line.as_bytes()) {
+            CheckLine::Unreadable(verdict) => {
+                assert_eq!(verdict, Verdict::ask("unreadable"), "{line}");
+            }
+            other => panic!("{line}: {other:?}"),
+        }
+    }
 }

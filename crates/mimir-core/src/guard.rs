@@ -41,7 +41,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use mimir_proto::PaneId;
+use mimir_proto::{PaneId, PermissionMode};
 use serde_json::{Map, Value};
 
 use crate::access::PatternReading;
@@ -50,8 +50,8 @@ use crate::pane_mark::PaneMark;
 
 pub use mimir_judge::call::{
     hook_output, is_directory, judged_fields, reason, verdict, verdict_only_bar, Call, Decision,
-    Verdict, DIRECTORY, HOME, MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, NEWER,
-    PLACED_VERSION, RULES, TOOLS,
+    Verdict, DIRECTORY, HOME, MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION,
+    NEWER, PERMISSION_MODE, PLACED_VERSION, RULES, TOOLS,
 };
 
 /// The matcher of the group of the checking hook: letters and `|` only,
@@ -256,18 +256,26 @@ pub enum CheckLine {
     NotACheck,
     /// A check, read whole. A mark that is no mark makes no pane; the call
     /// is judged all the same.
-    Check { mark: Option<PaneMark>, call: Call },
+    /// `mode`: the permission mode the hook says the agent runs in. Data: it
+    /// goes to the window and the record, never into a verdict.
+    Check {
+        mark: Option<PaneMark>,
+        call: Call,
+        mode: Option<PermissionMode>,
+    },
     /// A check that is not exactly as the hook sends one: the answer.
     Unreadable(Verdict),
 }
 
 /// Reads a line (without its line break) as a check. Strict: the version
-/// 1 or [`PLACED_VERSION`], at most a mark besides, the tool one of
+/// 1, [`PLACED_VERSION`] or [`MODED_VERSION`], at most a mark besides, the tool one of
 /// [`TOOLS`], its input an object of only its judged fields, each a string
 /// without a NUL, Bash with its command, and at most where the call runs
 /// besides: its working directory (`cwd`, an absolute path; finding R3 of
 /// the seventh review) and the homes of its user (`home`, a list of one or
-/// two absolute paths; finding J4 of the review of 24 December 2026).
+/// two absolute paths; finding J4 of the review of 24 December 2026). A line
+/// of [`MODED_VERSION`], and no other, names the permission mode of the
+/// agent, a word of [`PermissionMode`].
 /// Anything else that names `check` is [`Verdict::ask`] with `unreadable`;
 /// a version above the ones read here with [`NEWER`], so that a newer hook
 /// can say it again in an older form; a line longer than
@@ -287,13 +295,14 @@ pub fn read_check_line(line: &[u8]) -> CheckLine {
     if line.len() > MAX_CHECK_LINE {
         return CheckLine::Unreadable(Verdict::ask("too_long"));
     }
-    match fields.remove("v").and_then(|v| v.as_u64()) {
-        Some(1 | PLACED_VERSION) => {}
-        Some(version) if version > PLACED_VERSION => {
+    let moded = match fields.remove("v").and_then(|v| v.as_u64()) {
+        Some(1 | PLACED_VERSION) => false,
+        Some(MODED_VERSION) => true,
+        Some(version) if version > MODED_VERSION => {
             return CheckLine::Unreadable(Verdict::ask(NEWER));
         }
         _ => return unreadable,
-    }
+    };
     let mark = match fields.remove("mark") {
         Some(Value::String(mark)) => PaneMark::parse(&mark),
         Some(_) => return unreadable,
@@ -337,6 +346,16 @@ pub fn read_check_line(line: &[u8]) -> CheckLine {
         Some(_) => return unreadable,
         None => Vec::new(),
     };
+    let mode = if moded {
+        let said = check.remove(PERMISSION_MODE);
+        let mode = said.as_ref().and_then(Value::as_str);
+        match mode.and_then(PermissionMode::from_word) {
+            Some(mode) => Some(mode),
+            None => return unreadable,
+        }
+    } else {
+        None
+    };
     if !check.is_empty() {
         return unreadable;
     }
@@ -367,6 +386,7 @@ pub fn read_check_line(line: &[u8]) -> CheckLine {
         }
         .in_directory(directory.as_deref())
         .at_homes(homes.iter().map(String::as_str)),
+        mode,
     }
 }
 

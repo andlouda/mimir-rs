@@ -84,10 +84,12 @@ use mimir_core::hook_program::{Checks, HookProgram};
 use rust_i18n::t;
 use serde_json::Value;
 
+mod bars;
 pub mod check_entry;
 mod host;
 mod record;
 
+pub use bars::{bar_rule_text, BarChange, BarsView};
 pub use host::{
     agents_text, agents_word, file_after_text, forward_text, host_checking_text, host_file_text,
     host_outcome_text, host_state_text, host_state_text_for, host_tag_text, mode_text,
@@ -287,6 +289,9 @@ pub enum HooksPageEvent {
     /// The user wants to see the record of the host of this profile, or
     /// with `None` of this machine.
     RecordRequested { profile: Option<String> },
+    /// The user changes the bar lists of the checking hook. The gate does
+    /// it, and says what holds afterwards ([`HooksPage::set_bars`]).
+    Bars(BarChange),
 }
 
 /// What the page says after an action on a file.
@@ -419,6 +424,8 @@ enum Stop {
     RecordConfirm(Option<usize>),
     RecordCancel(Option<usize>),
     RecordView(Option<usize>),
+    /// The user's bar lists.
+    Bar(bars::BarStop),
 }
 
 /// The controls of the frame being built, in the order they are read,
@@ -533,6 +540,8 @@ pub struct HooksPage {
     /// Where the warning before recording prompts stands: a host by its
     /// place, or with `None` this machine.
     record_pending: Option<Option<usize>>,
+    /// The part about bar lists.
+    bars: bars::BarsPart,
 }
 
 impl EventEmitter<HooksPageEvent> for HooksPage {}
@@ -613,6 +622,7 @@ impl HooksPage {
         ] {
             stops.handles.insert(stop, field.focus_handle(cx));
         }
+        let bars = bars::BarsPart::new(&mut stops, cx);
         let files = read_files(&setup);
         let program = setup
             .hook_program
@@ -623,6 +633,7 @@ impl HooksPage {
             files,
             program,
             form: None,
+            bars,
             form_error: None,
             fields: Fields {
                 matcher,
@@ -843,13 +854,31 @@ impl HooksPage {
         removed != *hooks
     }
 
-    /// The command of Mimir's checking hook, if the place of its program is
-    /// known.
+    /// The command of Mimir's checking hook for the mode that holds on this
+    /// machine, if the place of its program is known.
     pub fn check_command(&self) -> Option<String> {
-        self.setup
-            .hook_program
-            .as_deref()
-            .map(claude_hooks::check_command)
+        let program = self.setup.hook_program.as_deref()?;
+        Some(claude_hooks::check_command_with(
+            program,
+            self.bars.local_bar(),
+        ))
+    }
+
+    /// Whether Mimir's checking hook is in a file for another mode than the
+    /// one that holds: with a bar list it should not have, or without the
+    /// one it should. Not said while the vault is locked: the mode comes
+    /// back with it.
+    pub fn checking_differs(&self, which: Which) -> bool {
+        !self.bars.waits() && !self.checking_on(which) && self.checking_with_any_bar(which)
+    }
+
+    fn checking_with_any_bar(&self, which: Which) -> bool {
+        match (self.file(which), self.check_command()) {
+            (Some(file), Some(command)) => {
+                claude_hooks::is_checking_on_with_any_bar(&file.loaded.hooks, &command)
+            }
+            _ => false,
+        }
     }
 
     /// Whether Mimir's checking hook is in a file, as it was read.
@@ -857,6 +886,7 @@ impl HooksPage {
         match (self.file(which), self.check_command()) {
             (Some(file), Some(command)) => {
                 claude_hooks::is_checking_on(&file.loaded.hooks, &command)
+                    || (self.bars.waits() && self.checking_with_any_bar(which))
             }
             _ => false,
         }
@@ -1195,6 +1225,7 @@ impl HooksPage {
             Stop::Matcher => Some(&self.fields.matcher),
             Stop::Target => Some(&self.fields.target),
             Stop::Timeout => Some(&self.fields.timeout),
+            Stop::Bar(stop) => self.bars.field(stop),
             _ => None,
         }
     }
@@ -1277,6 +1308,7 @@ impl HooksPage {
             | Stop::RecordConfirm(_)
             | Stop::RecordCancel(_)
             | Stop::RecordView(_) => self.record_pressed(stop, cx),
+            Stop::Bar(stop) => self.bar_pressed(stop, cx),
             // A field takes the keyboard by its own click.
             Stop::Matcher | Stop::Target | Stop::Timeout => {}
         }
@@ -1589,6 +1621,16 @@ impl HooksPage {
                 .mt(m(PAD))
                 .debug_selector(move || format!("hooks-{tag}-checking-state")),
         );
+        if self.checking_differs(which) {
+            stops.push(
+                blocks,
+                false,
+                marked(FAILED_MARK, t!("hooks.checking_differs").into_owned())
+                    .max_w(m(PROSE_WIDTH))
+                    .text_color(rgb(TEXT))
+                    .debug_selector(move || format!("hooks-{tag}-checking-differs")),
+            );
+        }
         let toggle = control(
             stops,
             Stop::Checking(which),
@@ -2343,6 +2385,7 @@ impl Render for HooksPage {
         if let Some(said) = self.compared_row() {
             stops.push(&mut blocks, false, said);
         }
+        self.local_mode_blocks(&mut stops, &mut blocks, cx);
         self.local_record_blocks(&mut stops, &mut blocks, cx);
         for index in 0..self.files.len() {
             self.file_blocks(index, &mut stops, &mut blocks, cx);

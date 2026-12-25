@@ -35,7 +35,11 @@ fn record_client() {
     let record: Value = serde_json::from_slice(&std::fs::read(order).unwrap()).unwrap();
     let socket = std::env::var_os("MIMIR_HOOK_SOCKET").expect("the pane has the socket");
     let mark = std::env::var("MIMIR_PANE_MARK").expect("the pane has a mark");
-    let line = json!({"v": 1, "mark": mark, "record": record});
+    // A check is a line of its own form; its answer is a verdict.
+    let line = match record.get("check") {
+        Some(check) => json!({"v": 3, "mark": mark, "check": check}),
+        None => json!({"v": 1, "mark": mark, "record": record}),
+    };
     let mut stream = UnixStream::connect(socket).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -454,4 +458,51 @@ async fn with_a_vault_the_core_seals_the_record_and_a_locked_vault_is_said() {
         }
     }
     assert!(!all_bytes(&places.record).contains("sealed-command"));
+}
+
+/// The permission mode of an agent stands with its pane and in its record,
+/// once for each time it begins, and nothing is decided by it.
+///
+/// The production change this fails for: the core dropping the mode, writing
+/// it into the record at every call, or judging a call by it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mode_of_an_agent_is_shown_and_recorded_when_it_begins() {
+    let places = places();
+    let (core, pane) = start(&places).await;
+    let check = |command: &str, mode: &str| {
+        json!({"check": {
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "permission_mode": mode,
+        }})
+    };
+    for (command, mode) in [
+        ("ls", "plan"),
+        ("pwd", "plan"),
+        ("rm x", "bypassPermissions"),
+    ] {
+        send(&places, check(command, mode)).await;
+    }
+    let entries = record_has(&core, pane, 3).await;
+    let said: Vec<(&str, Option<&str>)> = entries
+        .iter()
+        .map(|entry| (entry.event.as_str(), entry.source.as_deref()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("PermissionMode", Some("plan")),
+            ("PermissionMode", Some("bypassPermissions")),
+            ("Check", None),
+        ]
+    );
+    let Response::Checks { panes, .. } = core.request(Request::ListChecks {}).await else {
+        panic!("no answer about checking");
+    };
+    assert_eq!(panes.len(), 1);
+    assert_eq!(
+        panes[0].permission_mode,
+        Some(mimir_proto::PermissionMode::BypassPermissions)
+    );
+    assert_eq!((panes[0].denied, panes[0].asked), (0, 1), "asked as ever");
 }

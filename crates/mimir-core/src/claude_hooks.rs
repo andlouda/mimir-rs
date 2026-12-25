@@ -1187,6 +1187,32 @@ pub fn check_command(program: &Path) -> String {
     )
 }
 
+/// [`check_command`] with the bar list behind it where the hook of this
+/// machine decides nothing else ([`crate::bar_sets::LocalMode`]): one word
+/// ([`mimir_judge::bar::to_word`]), as in the entry on a host, so that the
+/// list holds while Mimir is away.
+pub fn check_command_with(program: &Path, bar: Option<&[Vec<String>]>) -> String {
+    let command = check_command(program);
+    match bar {
+        Some(bar) => format!("{command} {}", shell_word(&mimir_judge::bar::to_word(bar))),
+        None => command,
+    }
+}
+
+/// A command of the checking hook without the bar list behind it.
+fn without_bar(command: &str) -> &str {
+    match command.rsplit_once(' ') {
+        Some((before, last))
+            if last
+                .trim_matches('\'')
+                .starts_with(mimir_judge::bar::WORD_START) =>
+        {
+            before
+        }
+        _ => command,
+    }
+}
+
 /// The command of the checking hook on this machine until 22 December
 /// 2026, without the shell around it: a `mimir-hook` that was gone let the
 /// call go on. A removal still takes it; it never counts as checking.
@@ -1236,6 +1262,25 @@ pub fn gives_the_checker_time(handler: &Value) -> bool {
 /// group of `PreToolUse` with exactly the matcher of [`crate::guard`], with
 /// a timeout that gives it time ([`gives_the_checker_time`]).
 pub fn is_checking_on(hooks: &Value, command: &str) -> bool {
+    is_checking_by(hooks, |handler| is_own(handler, command))
+}
+
+/// The same, whatever bar list the entry has behind the command: it is set
+/// up, but maybe for another mode than the one that holds.
+pub fn is_checking_on_with_any_bar(hooks: &Value, command: &str) -> bool {
+    is_checking_by(hooks, |handler| is_own_with_any_bar(handler, command))
+}
+
+/// Whether a handler has this command, with any bar list behind it or none.
+fn is_own_with_any_bar(handler: &Value, command: &str) -> bool {
+    handler.get("type").and_then(Value::as_str) == Some("command")
+        && handler
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|own| without_bar(own) == without_bar(command))
+}
+
+fn is_checking_by(hooks: &Value, own: impl Fn(&Value) -> bool) -> bool {
     hooks
         .get("PreToolUse")
         .and_then(Value::as_array)
@@ -1247,7 +1292,7 @@ pub fn is_checking_on(hooks: &Value, command: &str) -> bool {
                         .and_then(Value::as_array)
                         .is_some_and(|handlers| {
                             handlers.iter().any(|one| {
-                                is_own(one, command)
+                                own(one)
                                     && gives_the_checker_time(one)
                                     && is_plain_checking_handler(one)
                             })
@@ -1279,9 +1324,10 @@ pub fn add_checking(hooks: &Value, command: &str) -> Result<Value, EditError> {
 /// The hooks without Mimir's checking hook (every handler with exactly
 /// this command, and with the same command in its older forms: without
 /// the shell around it, and behind each shell of before
-/// ([`crate::guard::former_check_prefixes`])), by the rules of
-/// [`remove_recommended`].
+/// ([`crate::guard::former_check_prefixes`])), with any bar list behind it or
+/// none, by the rules of [`remove_recommended`].
 pub fn remove_checking(hooks: &Value, command: &str) -> Value {
+    let command = without_bar(command);
     let mut forms = vec![command.to_owned()];
     if let Some(bare) = command.strip_prefix(&crate::guard::check_prefix(CHECK_NAME)) {
         forms.push(bare.to_owned());
@@ -1292,7 +1338,7 @@ pub fn remove_checking(hooks: &Value, command: &str) -> Value {
         );
     }
     remove_handlers(hooks, |handler| {
-        forms.iter().any(|form| is_own(handler, form))
+        forms.iter().any(|form| is_own_with_any_bar(handler, form))
     })
 }
 

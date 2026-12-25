@@ -56,6 +56,9 @@ pub struct HostView {
     /// The level of the record of the agents on this host, as its profile
     /// says ("Aufzeichnung der Agenten").
     pub record: mimir_proto::RecordLevel,
+    /// How many agents of panes on this host said last that they run with
+    /// permissions bypassed (`docs/SPEC.md`, "Der Modus des Agenten").
+    pub bypassing: usize,
 }
 
 impl HostView {
@@ -70,6 +73,7 @@ impl HostView {
             outcome: None,
             checking: None,
             record: mimir_proto::RecordLevel::default(),
+            bypassing: 0,
         }
     }
 
@@ -207,6 +211,22 @@ pub fn mode_text(mode: mimir_proto::ssh::HookMode) -> String {
         mimir_proto::ssh::HookMode::AskAtDangers => t!("hooks.mode_ask").into_owned(),
         mimir_proto::ssh::HookMode::OnlyBar => t!("hooks.mode_only_bar").into_owned(),
     }
+}
+
+/// What is to be said where the hook only bars and agents run with
+/// permissions bypassed: then nobody decides about what the list does not
+/// name. Said by what the agents say of themselves, so its absence proves
+/// nothing, and the sentence says that.
+pub(super) fn bypass_block(mode: mimir_proto::ssh::HookMode, agents: usize) -> Option<Div> {
+    let met = mode == mimir_proto::ssh::HookMode::OnlyBar && agents > 0;
+    met.then(|| {
+        marked(
+            FAILED_MARK,
+            t!("hooks.mode_meets_bypass", count = agents).into_owned(),
+        )
+        .max_w(m(super::PROSE_WIDTH))
+        .text_color(rgb(TEXT))
+    })
 }
 
 /// The short word for what the agents of a host are, for the tag of the
@@ -483,7 +503,8 @@ impl HooksPage {
     }
 
     /// The sections of the SSH hosts, in the order the owner gave them,
-    /// under a heading of their own; then the heading of this machine.
+    /// under a heading of their own; then the bar lists, and the heading of
+    /// this machine.
     pub(super) fn host_blocks(
         &mut self,
         stops: &mut TabStops,
@@ -498,13 +519,15 @@ impl HooksPage {
                 token: host.plan.as_ref().map(|plan| plan.token.clone()),
             })
             .collect();
-        if self.hosts.is_empty() {
+        if self.hosts.is_empty() && !self.bars.known() {
             return;
         }
         let hosts = self.hosts.clone();
         for (index, host) in hosts.iter().enumerate() {
             self.host_section(index, host, stops, blocks, cx);
         }
+        // The lists the hooks of hosts and of this machine go by.
+        self.bar_blocks(stops, blocks, cx);
         stops.push(
             blocks,
             false,
@@ -629,6 +652,10 @@ impl HooksPage {
                     div().child(mode).debug_selector(move || selector),
                 ),
             );
+            if let Some(warning) = bypass_block(checking.mode, host.bypassing) {
+                let selector = name("bypass");
+                stops.push(blocks, false, warning.debug_selector(move || selector));
+            }
             // What the hook does while Mimir cannot be reached.
             let selector = name("agents");
             stops.push(

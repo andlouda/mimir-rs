@@ -416,7 +416,7 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// A text as one line without what does not show, cut to so many characters.
-fn one_line(text: &str, most: usize) -> String {
+pub(crate) fn one_line(text: &str, most: usize) -> String {
     let line: String = text
         .chars()
         .filter(|character| !character.is_control() && !mimir_proto::hidden::is_hidden(*character))

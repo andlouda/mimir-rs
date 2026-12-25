@@ -50,7 +50,7 @@ use mimir_proto::ssh::SshProfile;
 use mimir_proto::{forward_problem, ForwardProblem};
 use mimir_proto::{
     CheckState, HostChecking, HostFileAfter, HostHooks, HostHooksChange, HostHooksForward,
-    PaneChecks, RecordEntry, RecordLevel, RecordScope, RecordStatus,
+    PaneChecks, PermissionMode, RecordEntry, RecordLevel, RecordScope, RecordStatus,
 };
 use mimir_proto::{
     KeptSecret, KeyringEntry, KeyringStanding, KeyringStatus, SecretSlot, SecretText,
@@ -486,8 +486,11 @@ enum Envelope {
     /// this is what was decided: counted for the window, nothing of the
     /// call kept.
     Checked {
+        site: RecordSite,
         pane: PaneId,
         verdict: Verdict,
+        mode: Option<PermissionMode>,
+        at_ms: u64,
     },
     /// A line of the record of the agents was proven for this pane and is
     /// in the log of hooks: the core keeps what its level lets it keep.
@@ -570,9 +573,24 @@ impl CoreLink {
 
     /// Tells the core what the checking hook decided for the agent of a
     /// pane.
-    pub(crate) async fn checked(&self, pane: PaneId, verdict: Verdict) {
+    pub(crate) async fn checked(
+        &self,
+        site: RecordSite,
+        pane: PaneId,
+        verdict: Verdict,
+        mode: Option<PermissionMode>,
+        at_ms: u64,
+    ) {
         if let Some(core) = self.0.upgrade() {
-            let _ = core.send(Envelope::Checked { pane, verdict }).await;
+            let _ = core
+                .send(Envelope::Checked {
+                    site,
+                    pane,
+                    verdict,
+                    mode,
+                    at_ms,
+                })
+                .await;
         }
     }
 
@@ -1806,7 +1824,22 @@ async fn serve(
                 at_ms,
             }) => state.remote_hook_event(&profile, pane, &mark, &event, at_ms),
             Some(Envelope::SessionMark { pane, mark }) => state.session_mark(pane, mark),
-            Some(Envelope::Checked { pane, verdict }) => state.checked(pane, verdict),
+            Some(Envelope::Checked {
+                site,
+                pane,
+                verdict,
+                mode,
+                at_ms,
+            }) => {
+                // The record hears of a mode when it begins, once.
+                if let Some(mode) = state.checked(pane, verdict, mode) {
+                    let level = state.record_level(&site);
+                    let entry = record::mode_entry(mode, level, pane.0, &site, at_ms);
+                    if entry.is_some() {
+                        state.keep_record(pane, entry, at_ms);
+                    }
+                }
+            }
             Some(Envelope::Record {
                 site,
                 pane,
@@ -4426,10 +4459,17 @@ impl State {
     }
 
     /// What the checking hook decided for the agent of a pane: counted, and
-    /// whether Claude Code asks its user because of it now.
-    fn checked(&mut self, pane: PaneId, verdict: Verdict) {
+    /// whether Claude Code asks its user because of it now. With the mode
+    /// the agent runs in, if it said one; the answer is that mode where it
+    /// is another than before.
+    fn checked(
+        &mut self,
+        pane: PaneId,
+        verdict: Verdict,
+        mode: Option<PermissionMode>,
+    ) -> Option<PermissionMode> {
         if !self.panes.contains_key(&pane) {
-            return;
+            return None;
         }
         let counts = self.check_counts.entry(pane).or_insert_with(|| PaneChecks {
             pane,
@@ -4437,7 +4477,10 @@ impl State {
             asked: 0,
             rule: None,
             asking: None,
+            permission_mode: None,
         });
+        let begins = mode.filter(|_| counts.permission_mode != mode);
+        counts.permission_mode = mode;
         match verdict.decision {
             Decision::Deny => {
                 counts.denied = counts.denied.saturating_add(1);
@@ -4450,6 +4493,7 @@ impl State {
             }
             Decision::None => counts.asking = None,
         }
+        begins
     }
 
     /// An event of a pane that is no question to the user ends what the
@@ -4467,6 +4511,10 @@ impl State {
         }
         if let Some(counts) = self.check_counts.get_mut(&pane) {
             counts.asking = None;
+            // The next session may run in another mode.
+            if event.name == HookEventName::SessionEnd {
+                counts.permission_mode = None;
+            }
         }
     }
 

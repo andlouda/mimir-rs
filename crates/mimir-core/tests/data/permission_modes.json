@@ -1,0 +1,21 @@
+{
+  "about": "What an event of Claude Code says as permission_mode, and the word a hook sends for it; null: the line names no mode. mimir-hook and both scripts of the checking hook are held to it.",
+  "cases": [
+    ["default", "default"],
+    ["plan", "plan"],
+    ["acceptEdits", "acceptEdits"],
+    ["auto", "auto"],
+    ["dontAsk", "dontAsk"],
+    ["bypassPermissions", "bypassPermissions"],
+    ["other", "other"],
+    ["bypasspermissions", "other"],
+    ["a mode of tomorrow", "other"],
+    ["", null],
+    ["7", null],
+    [7, null],
+    [true, null],
+    [null, null],
+    [["plan"], null],
+    [{"mode": "plan"}, null]
+  ]
+}

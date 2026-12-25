@@ -1416,13 +1416,18 @@ if Jw is not None:
     n["cwd"] = Jw
 if HM:
     n["home"] = HM
+q = [(2, n)] if len(n) > 2 else []
+g = e.get("permission_mode")
+if type(g) is str and re.match("[A-Za-z]", g):
+    q.insert(0, (3, dict(n, permission_mode=g if g in ("default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions") else "other")))
 a = None
-if len(n) > 2:
-    z = (json.dumps({"v": 2, "mark": M, "check": n}) + "\n").encode()
+for v, b in q:
+    z = (json.dumps({"v": v, "mark": M, "check": b}) + "\n").encode()
     if len(z) <= 65537:
         a = ak(z)
-        if a in (b"ask unreadable\n", b"ask newer\n"):
-            a = None
+        if a not in (b"ask unreadable\n", b"ask newer\n"):
+            break
+        a = None
 if a is None:
     a = ak(l)
 o == "deny" and say("deny", "ssh_files")

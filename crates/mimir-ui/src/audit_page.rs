@@ -529,6 +529,10 @@ pub fn tool_text(entry: &LogRow) -> String {
         "approval_set_removed" => "audit.tool_approval_set_removed",
         "approval_set_imported" => "audit.tool_approval_set_imported",
         "approval_set_confirmed" => "audit.tool_approval_set_confirmed",
+        "bar_list_saved" => "audit.tool_bar_list_saved",
+        "bar_list_removed" => "audit.tool_bar_list_removed",
+        "local_hook_only_bar" => "audit.tool_local_hook_only_bar",
+        "local_hook_asks" => "audit.tool_local_hook_asks",
         "record_deleted" => "audit.tool_record_deleted",
         "record_plain_sealed" => "audit.tool_record_plain_sealed",
         "record_plain_removed" => "audit.tool_record_plain_removed",
@@ -740,7 +744,10 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                     }
                     Some((mimir_core::sets::REVIEW, None)) => t!("audit.about_review"),
                     Some((set, None)) => t!("audit.about_set", set = as_data(set)),
-                    None => t!("audit.allowed_by_rule", rule = as_data(by)),
+                    None => match mimir_core::bar_sets::read_named(by) {
+                        Some(list) => t!("audit.about_bar_list", list = as_data(list)),
+                        None => t!("audit.allowed_by_rule", rule = as_data(by)),
+                    },
                 }
             ),
             None => outcome_text(&entry.outcome),

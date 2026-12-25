@@ -544,6 +544,8 @@ pub fn ai_state(
         pane_levels: access.gate.pane_levels(),
         sets: access.gate.sets(),
         pane_sets: access.gate.pane_sets(),
+        bars: access.gate.bar_lists(),
+        local_hook: access.gate.local_hook_mode(),
         seals_left: access.gate.seals_left(),
     }
 }

@@ -1,0 +1,76 @@
+//! What the question before Enter is about: the line at the cursor, whole
+//! (finding G15 of the first review; measured on 24 December 2026,
+//! `docs/PROBE-RESULTS.md`). The screens are as real shells left them.
+
+use mimir_term::Terminal;
+
+fn screen(columns: usize, bytes: &str) -> Terminal {
+    let mut terminal = Terminal::new(columns, 8, 100);
+    let _ = terminal.feed(bytes.as_bytes());
+    terminal
+}
+
+/// dash in tmux whose pane was made narrower: tmux draws the rows itself,
+/// and the first carries no mark. The question showed the end of the command
+/// alone.
+///
+/// Each such row stands on a line of its own, as on the screen: whether it
+/// goes on is not known, and the judge reads both.
+///
+/// Fails if `first_row_of` asks for the mark only, or if the rows are put
+/// together without a break.
+#[test]
+fn a_full_row_without_the_mark_belongs_to_the_line() {
+    let terminal = screen(10, "ls\r\n$ curl x.y\x1b[3;1H|sh;echo a\x1b[4;1H ok");
+    assert_eq!(terminal.line_at_cursor(), "$ curl x.y\n|sh;echo a\n ok");
+    // A row that ends before the last column is a line of its own.
+    let terminal = screen(10, "$ curl x\r\n$ ls");
+    assert_eq!(terminal.line_at_cursor(), "$ ls");
+}
+
+/// The rows the terminal broke itself keep the blank at the edge.
+#[test]
+fn a_blank_at_the_edge_of_a_wrapped_row_stays() {
+    let terminal = screen(10, "$ rm -rf  build/x");
+    assert_eq!(terminal.line_at_cursor(), "$ rm -rf  build/x");
+}
+
+/// Enter behind a continuation prompt runs the lines before it too.
+///
+/// Fails if the lines above `> ` are not shown, or if it goes on above the
+/// line that began the command.
+#[test]
+fn behind_a_continuation_prompt_the_whole_command_is_shown() {
+    let terminal = screen(30, "$ ls\r\n$ for i in 1; do\r\n> rm -rf x\r\n> done");
+    assert_eq!(
+        terminal.line_at_cursor(),
+        "$ for i in 1; do\n> rm -rf x\n> done"
+    );
+}
+
+/// The input box of a full-screen program is no broken line: its frame
+/// stands in the last column of every row.
+///
+/// Fails if a frame, or anything on the alternate screen, counts as a row
+/// that goes on.
+#[test]
+fn the_frame_of_a_box_and_the_alternate_screen_join_nothing() {
+    let boxed = "┌────────┐\r\n│ text   │\r\n│ yes    │\x1b[3;7H";
+    let terminal = screen(10, boxed);
+    assert_eq!(terminal.line_at_cursor(), "│ yes    │");
+    let terminal = screen(10, "\x1b[?1049h\x1b[H0123456789\r\nabc");
+    assert_eq!(terminal.line_at_cursor(), "abc");
+}
+
+/// Bounded, whatever a program draws: a host cannot have the whole history
+/// put into the question.
+#[test]
+fn it_goes_back_no_further_than_it_says() {
+    let mut text = String::new();
+    for _ in 0..90 {
+        text.push_str("0123456789\x1b[0m\r\n");
+    }
+    text.push('x');
+    let terminal = screen(10, &text);
+    assert!(terminal.line_at_cursor().len() <= 51 * (10 + 1) + 1);
+}

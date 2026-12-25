@@ -391,6 +391,13 @@ struct Closed {
     on_return: bool,
 }
 
+/// What a shell of the Bourne family writes in front of every further line of
+/// a command (`PS2`).
+const CONTINUES: &str = "> ";
+/// How many rows without the mark, and how many lines before a continuation
+/// prompt, [`Terminal::line_at_cursor`] goes back at most.
+const MOST_LINES: usize = 50;
+
 impl Terminal {
     /// Creates an empty terminal with room for `scrollback` rows of history.
     /// The grid is at least two columns wide and one row high, and at most
@@ -1214,20 +1221,90 @@ impl Terminal {
     /// The line the cursor stands in, as the screen shows it: the rows the
     /// pane width broke it into joined again, without trailing blanks. What
     /// a program in the pane would run on Enter, prompt included.
+    ///
+    /// Rather more than less (finding G15, measured on 24 December 2026,
+    /// `docs/PROBE-RESULTS.md`): who draws a line says whether its rows are
+    /// one, and not everybody does. So
+    ///
+    /// - a row that is filled to the last column counts as continued without
+    ///   the mark too (a shell in tmux whose pane was made narrower leaves
+    ///   none), on a line of its own: whether it goes on is not known. What the user is asked about must not begin in the middle;
+    /// - behind a continuation prompt ([`CONTINUES`]) the lines before it
+    ///   come along, each on a line of its own, back to the one that began
+    ///   the command: Enter runs all of them.
+    ///
+    /// What is shown too much is a full row of output right above a prompt.
     pub fn line_at_cursor(&self) -> String {
         let cursor = self.cursor().line;
-        let top = -(self.history_size() as i32);
         let bottom = self.screen_lines() as i32 - 1;
-        let mut first = cursor;
-        while first > top && self.row_wraps(first - 1) {
-            first -= 1;
-        }
+        let mut first = self.first_row_of(cursor);
         let mut last = cursor;
         while last < bottom && self.row_wraps(last) {
             last += 1;
         }
+        let mut line = self.joined(first, last);
+        let top = -(self.history_size() as i32);
+        let mut lines = 0;
+        while line.starts_with(CONTINUES) && first > top && lines < MOST_LINES {
+            let above = first - 1;
+            first = self.first_row_of(above);
+            line = format!("{}\n{line}", self.joined(first, above));
+            lines += 1;
+        }
+        line
+    }
+
+    /// The first row of the line this row belongs to.
+    fn first_row_of(&self, row: i32) -> i32 {
+        let top = -(self.history_size() as i32);
+        let mut first = row;
+        let mut unmarked = 0;
+        while first > top {
+            if !self.row_wraps(first - 1) {
+                if unmarked == MOST_LINES || !self.row_goes_on(first - 1) {
+                    break;
+                }
+                unmarked += 1;
+            }
+            first -= 1;
+        }
+        first
+    }
+
+    /// Whether a row without the mark is filled to its last column with what
+    /// may be the middle of a line. Not on the alternate screen, where a
+    /// program draws whole rows, and not where the frame of a box ends.
+    fn row_goes_on(&self, row: i32) -> bool {
+        if self.alternate_screen() {
+            return false;
+        }
+        let last = GridPoint::new(row, self.columns() - 1);
+        let text = self.text_between(last, last);
+        let framed =
+            |character: char| character == '|' || ('\u{2500}'..='\u{259f}').contains(&character);
+        text.chars()
+            .next()
+            .is_some_and(|character| !character.is_whitespace() && !framed(character))
+    }
+
+    /// These rows as one text: where they carry the mark as they are copied,
+    /// and each on a line of its own where they do not, as the screen shows
+    /// them.
+    fn joined(&self, first: i32, last: i32) -> String {
         let end = self.columns() - 1;
-        self.text_between(GridPoint::new(first, 0), GridPoint::new(last, end))
+        let mut line = String::new();
+        let mut from = first;
+        for row in first..=last {
+            if row == last || !self.row_wraps(row) {
+                let part = (GridPoint::new(from, 0), GridPoint::new(row, end));
+                line.push_str(&self.text_between(part.0, part.1));
+                if row < last {
+                    line.push('\n');
+                }
+                from = row + 1;
+            }
+        }
+        line
     }
 
     /// Everything from the oldest scrollback row to the last row with content.

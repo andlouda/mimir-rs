@@ -969,3 +969,9 @@ Für Mimir heißt das: Jedes Pane ist ein Steuermodus-Client. Gefährliche Mitte
 | Nr. | Frage | Fertig, wenn |
 | --- | --- | --- |
 | - | keine; der Versuch zu Probe 6 ist nach Meilenstein 4 verlegt | - |
+
+## G15: Welche Zeile zeigt die Frage vor Enter? (24. Dezember 2026)
+
+- **Befehl:** ein Testprogramm (`target/m2/g15/line_at_cursor_shells.rs`, Ausgabe in `run.log` daneben) startet `bash --noprofile --norc -i` und `dash -i` in einem Terminal mit 40 Spalten, nackt und in einem eigenen tmux, tippt Befehle mit 38 bis 100 Zeichen und liest `line_at_cursor()`, auch nach schmaler und wieder breiter, nach Pos1 und Einfügen, nach Strg+R und in der zweiten Zeile eines `for`. zsh und fish sind auf diesem Rechner nicht installiert und nicht gemessen.
+- **Beobachtung:** bash trägt die Umbruchmarke in jedem Fall, nackt wie in tmux; die ganze Zeile steht in der Frage. **dash in tmux, nachdem das Pane schmaler wurde:** Die obere Zeile ist voll und trägt keine Marke; die Frage zeigte nur den Rest. **Zweite Zeile eines mehrzeiligen Befehls** (beide Shells): nur `> …`, obwohl Enter alles ausführt.
+- **Entscheidung:** Lieber zu viel als zu wenig. Eine bis zur letzten Spalte gefüllte Zeile ohne Marke gilt als fortgesetzt (nicht auf dem zweiten Bildschirm, nicht am Rahmen eines Kastens), und hinter einer Fortsetzungs-Eingabe (`> `) kommen die Zeilen davor mit, höchstens 50. Frage und Richter lesen denselben Text. Zu viel gezeigt wird eine genau volle Zeile Ausgabe direkt über dem Prompt. Damit ist auch gedeckt, was fish und zsh vermutlich tun (sie zeichnen selbst); gemessen ist das nicht.

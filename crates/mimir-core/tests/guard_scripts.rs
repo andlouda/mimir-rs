@@ -33,7 +33,7 @@ const BOUND: Duration = Duration::from_secs(10);
 /// Takes the homes of the user out of a line the hook sent, after a look
 /// at their form: which they are depends on the account that runs the
 /// test (finding J4 of the review of 24 December 2026). A line that says
-/// where its call runs is one of version 2.
+/// where its call runs, and the mode of its agent, is one of version 3.
 fn without_homes(sent: &mut Value) {
     let home = sent["check"]
         .as_object_mut()
@@ -47,7 +47,7 @@ fn without_homes(sent: &mut Value) {
                 "{home}"
             );
         }
-        assert_eq!(sent["v"], 2);
+        assert_eq!(sent["v"], 3);
     }
 }
 
@@ -521,16 +521,18 @@ fn the_scripts_send_the_working_directory_beside_the_input_of_the_tool() {
         let line = seen.recv_timeout(BOUND).expect("a line for Mimir");
         let mut sent: Value = serde_json::from_slice(&line).unwrap();
         without_homes(&mut sent);
-        // It says where the call runs, and so is a line of version 2.
+        // It says where the call runs and the mode of the agent, and so is
+        // a line of version 3.
         assert_eq!(
             sent,
             json!({
-                "v": 2,
+                "v": 3,
                 "mark": MARK,
                 "check": {
                     "tool_name": "Bash",
                     "tool_input": {"command": "ls"},
                     "cwd": directory,
+                    "permission_mode": "default",
                 },
             }),
             "{:?}",
@@ -546,8 +548,9 @@ fn the_scripts_send_the_working_directory_beside_the_input_of_the_tool() {
 /// host asked.
 ///
 /// The production change this fails for: a script that takes `unreadable`
-/// or `newer` for the verdict on its line of version 2 instead of saying
-/// the call once more as version 1, or that says it more than once more.
+/// or `newer` for the verdict on its line of version 3 or 2 instead of
+/// saying the call once more in the next older form, down to version 1, or
+/// that says one form twice.
 #[test]
 fn the_scripts_say_a_call_once_more_in_the_form_a_core_of_before_reads() {
     for checker in checkers() {
@@ -577,10 +580,14 @@ fn the_scripts_say_a_call_once_more_in_the_form_a_core_of_before_reads() {
             let input = event("Bash", &json!({"command": "ls"}));
             let output = run_hook(&checker, HostAgents::Personal, Some(&socket), &input);
             assert_eq!(told(&output), None, "{:?}", checker.kind);
-            let first = seen.recv_timeout(BOUND).expect("the line of today");
+            let newest = seen.recv_timeout(BOUND).expect("the line of today");
+            assert_eq!(newest["v"], 3, "{:?}", checker.kind);
+            assert_eq!(newest["check"]["permission_mode"], "default");
+            let first = seen.recv_timeout(BOUND).expect("the line with the place");
             let second = seen.recv_timeout(BOUND).expect("the line of before");
             assert_eq!(first["v"], 2, "{:?}", checker.kind);
             assert_eq!(first["check"]["cwd"], "/home/dev/project");
+            assert_eq!(first["check"].get("permission_mode"), None);
             assert_eq!(
                 second,
                 json!({
@@ -722,5 +729,33 @@ fn the_scripts_take_no_option_of_the_command_for_the_host_for_a_key_file() {
     for (kind, command, said) in each_told(&keys, HostAgents::Autonomous, Some(&gone)) {
         let (decision, _) = said.unwrap_or_else(|| panic!("{kind:?} said nothing: {command}"));
         assert_eq!(decision, "deny", "{kind:?} {command}");
+    }
+}
+
+/// Both scripts send the permission mode of the agent as `mimir-hook` does,
+/// held to one table: a word of the closed list, `other` for another word,
+/// and nothing where the event names none.
+///
+/// The production change this fails for: a script that sends what the event
+/// says as it stands, or whose list is another one.
+#[test]
+fn the_scripts_send_the_mode_of_the_agent_as_one_word_of_the_list() {
+    let table: Value = serde_json::from_str(include_str!("data/permission_modes.json")).unwrap();
+    for checker in checkers() {
+        for case in table["cases"].as_array().unwrap() {
+            let (_place, socket, seen) = answering(b"none\n");
+            let mut input: Value =
+                serde_json::from_slice(&event("Bash", &json!({"command": "ls"}))).unwrap();
+            input["permission_mode"] = case[0].clone();
+            let input = serde_json::to_vec(&input).unwrap();
+            let output = run_hook(&checker, HostAgents::Personal, Some(&socket), &input);
+            assert_eq!(told(&output), None, "{:?} {case}", checker.kind);
+            let line = seen.recv_timeout(BOUND).expect("a line for Mimir");
+            let sent: Value = serde_json::from_slice(&line).unwrap();
+            let mode = &sent["check"]["permission_mode"];
+            assert_eq!(mode, &case[1], "{:?} {case}", checker.kind);
+            let version = if case[1].is_null() { 2 } else { 3 };
+            assert_eq!(sent["v"], version, "{:?} {case}", checker.kind);
+        }
     }
 }

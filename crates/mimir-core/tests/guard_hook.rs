@@ -548,10 +548,10 @@ async fn the_hook_sends_only_the_judged_fields_and_takes_the_verdict_as_it_is() 
         }
         // Exactly the version, the mark and the call with its one field,
         // and beside it the directory the call runs in (finding R3 of the
-        // seventh review).
+        // seventh review) and the permission mode of the agent.
         assert_eq!(
             sent,
-            json!({"v": 2, "mark": MARK, "check": {"tool_name": "Write", "tool_input": {"file_path": "/a/b.rs"}, "cwd": "/home/dev/project"}})
+            json!({"v": 3, "mark": MARK, "check": {"tool_name": "Write", "tool_input": {"file_path": "/a/b.rs"}, "cwd": "/home/dev/project", "permission_mode": "default"}})
         );
         let _ = stream.write_all(b"deny ssh_files\n");
     }

@@ -14,11 +14,13 @@ pub mod copies;
 pub mod hidden;
 pub mod host_check;
 pub mod open_place;
+pub mod permission_mode;
 pub mod ssh;
 
 pub use copies::{CopyLeftBehind, CopyToAdjust};
 pub use host_check::HostCheckEntry;
 pub use open_place::{OpenPart, OpenPlace, OpenWhy};
+pub use permission_mode::PermissionMode;
 
 /// Names a pane for as long as the core runs. Never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1493,6 +1495,10 @@ pub struct PaneChecks {
     /// The rule of the question that stands now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asking: Option<String>,
+    /// The mode the agent ran in at its last checked call, if its hook said
+    /// it. Data: nothing is decided by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
 }
 
 /// How much of what the agents did Mimir records ("Aufzeichnung der
@@ -1568,8 +1574,9 @@ pub struct RecordEntry {
     /// The SSH profile of the host the pane is on; `None` on this machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// The event of Claude Code (`PostToolUse`, …), or `Check` for a
-    /// verdict of Mimir's checking hook.
+    /// The event of Claude Code (`PostToolUse`, …), `Check` for a verdict
+    /// of Mimir's checking hook, or `PermissionMode` for the mode the agent
+    /// runs in from now on, which `source` names.
     pub event: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,

@@ -31,7 +31,7 @@ const BOUND: Duration = Duration::from_secs(10);
 /// Takes the homes of the user out of a line the hook sent, after a look
 /// at their form: which they are depends on the account that runs the
 /// test (finding J4 of the review of 24 December 2026). A line that says
-/// where its call runs is one of version 2.
+/// where its call runs, and the mode of its agent, is one of version 3.
 fn without_homes(sent: &mut Value) {
     let home = sent["check"]
         .as_object_mut()
@@ -45,7 +45,7 @@ fn without_homes(sent: &mut Value) {
                 "{home}"
             );
         }
-        assert_eq!(sent["v"], 2);
+        assert_eq!(sent["v"], 3);
     }
 }
 
@@ -300,12 +300,13 @@ fn the_working_directory_goes_to_mimir_beside_the_input_of_the_tool() {
     assert_eq!(
         sent,
         json!({
-            "v": 2,
+            "v": 3,
             "mark": MARK,
             "check": {
                 "tool_name": "Bash",
                 "tool_input": {"command": "ls"},
                 "cwd": "/home/dev/project",
+                "permission_mode": "default",
             },
         })
     );

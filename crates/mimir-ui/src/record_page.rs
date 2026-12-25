@@ -328,7 +328,7 @@ impl RecordFilter {
             RecordFilter::Sessions => {
                 matches!(
                     event,
-                    "SessionStart" | "SessionEnd" | "UserPromptSubmit" | "Stop"
+                    "SessionStart" | "SessionEnd" | "UserPromptSubmit" | "Stop" | "PermissionMode"
                 )
             }
         }
@@ -349,6 +349,7 @@ pub fn result_text(entry: &RecordEntry) -> String {
         ("Stop", _) => t!("record.event_answer").into_owned(),
         ("Check", Some("deny")) => t!("record.event_denied").into_owned(),
         ("Check", _) => t!("record.event_asked").into_owned(),
+        ("PermissionMode", _) => t!("record.event_mode").into_owned(),
         (other, _) => as_data(other),
     }
 }
@@ -395,6 +396,13 @@ pub struct RecordRow {
 /// The row of an entry; `now` is the moment "how long ago" counts up to.
 pub fn row_of(entry: &RecordEntry, now: Option<u64>) -> RecordRow {
     let mut what = entry.subject.as_deref().map(as_data).unwrap_or_default();
+    if entry.event == "PermissionMode" {
+        let word = entry.source.as_deref().unwrap_or_default();
+        what = match mimir_proto::PermissionMode::from_word(word) {
+            Some(mode) => crate::tags::mode_words(mode),
+            None => as_data(word),
+        };
+    }
     if let Some(rule) = &entry.rule {
         let rule = as_data(rule);
         what = if what.is_empty() {

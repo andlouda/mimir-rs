@@ -73,6 +73,7 @@ use crate::vault_page::{
 mod access;
 mod agent;
 mod arrange;
+mod bars;
 mod branch;
 mod connection_test;
 mod held_input;
@@ -417,6 +418,10 @@ pub enum WorkspaceEvent {
     /// workspace does not decide: a switch, a disconnect. Or that page was
     /// opened and asks for what is true now.
     Ai(AiPageEvent),
+    /// The user changes the bar lists of the checking hook on the page
+    /// "Hooks": the gate does it, and the next state of AI access says what
+    /// holds.
+    Bars(crate::hooks_page::BarChange),
     /// The page with the log wants the log read: it was opened, or the
     /// user asked for it. The log is on the disk and not the window's to
     /// read.
@@ -1641,6 +1646,11 @@ impl Workspace {
             cx.notify();
         }
         self.ai_now = Some(now);
+        self.tell_bars(cx);
+        // The overview says where the checking hook only bars.
+        if before.local_hook != state.local_hook {
+            self.tell_host_hooks(cx);
+        }
         // The page "Vault" says how many entries wait to be confirmed.
         if before.unconfirmed.len() != state.unconfirmed.len() {
             let view = self.vault_view();
@@ -3911,11 +3921,13 @@ impl Workspace {
                     HooksPageEvent::RecordRequested { profile } => {
                         this.show_host_record(profile.clone(), window, cx)
                     }
+                    HooksPageEvent::Bars(change) => cx.emit(WorkspaceEvent::Bars(change.clone())),
                 },
             );
             let level = self.record_local;
             page.update(cx, |page, cx| page.set_record_level(level, cx));
             self.hooks = Some((page, events));
+            self.tell_bars(cx);
             // The level of the record of this machine is the core's.
             self.ask_record_status(cx);
             self.tell_open_page(cx);
@@ -4399,6 +4411,7 @@ impl Workspace {
             let page = cx.new(SshPage::new);
             let events = cx.subscribe_in(&page, window, Self::handle_ssh_event);
             self.ssh = Some((page, events));
+            self.tell_bars(cx);
         }
         self.ssh_shown = true;
         self.tell_open_page(cx);

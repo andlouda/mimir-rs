@@ -547,6 +547,7 @@ impl Workspace {
             view.outcome = state.outcome.clone();
         }
         view.checking = self.host_hooks.checks.get(&view.hooks.profile).cloned();
+        view.bypassing = self.bypassing(Some(&view.hooks.profile));
         if let Some(profile) = self
             .profiles
             .iter()
@@ -555,6 +556,18 @@ impl Workspace {
             view.record = profile.records();
         }
         view
+    }
+
+    /// How many agents of the panes on the host of this profile (`None`: on
+    /// this machine) said last that they run with permissions bypassed.
+    pub(super) fn bypassing(&self, profile: Option<&str>) -> usize {
+        let bypass = Some(mimir_proto::PermissionMode::BypassPermissions);
+        self.host_hooks
+            .pane_checks
+            .values()
+            .filter(|checks| checks.permission_mode == bypass)
+            .filter(|checks| self.pane_profiles.get(&checks.pane).map(String::as_str) == profile)
+            .count()
     }
 
     /// What a profile is called: its name or `user@host`, as the sidebar
@@ -609,9 +622,13 @@ impl Workspace {
     }
 
     /// The hosts of the panes whose profile has the checking hook decide
-    /// nothing but its bar list, by their names in the sidebar.
+    /// nothing but its bar list, by their names in the sidebar; this machine
+    /// where its own entry says so and counts.
     fn only_bar_hosts(&self) -> std::collections::BTreeSet<String> {
-        self.panes_by_host()
+        let by_host = self.panes_by_host();
+        let here = by_host.first().map(|(host, _)| host.clone());
+        let here = here.filter(|_| self.ai_state.local_hook.counts);
+        by_host
             .into_iter()
             .skip(1)
             .filter(|(_, panes)| {
@@ -627,6 +644,7 @@ impl Workspace {
                     })
             })
             .map(|(host, _)| host)
+            .chain(here)
             .collect()
     }
 
@@ -670,6 +688,8 @@ impl Workspace {
             if let Some((page, _)) = &self.hooks {
                 page.update(cx, |page, cx| page.set_hosts(views, cx));
             }
+            // How many agents of this machine run without a question.
+            self.tell_bars(cx);
         }
     }
 
