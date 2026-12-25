@@ -59,13 +59,18 @@ fn events(pane: &Pane) -> String {
         .collect()
 }
 
-/// What a second copy of the terminal (the window's) may read after it was
-/// fed everything the pane sent on: the same as the pane's own.
+/// What a second copy of the terminal (the window's) may read after it
+/// took everything the pane sent on, in its order: output is fed, and the
+/// core's word that the pane is closed closes. The same as the pane's own.
 fn open_in_a_copy(pane: &Pane) -> Option<u64> {
     let mut copy = terminal();
     for event in &pane.outbox {
-        if let Event::Output { bytes, .. } = event {
-            let _ = copy.feed(bytes);
+        match event {
+            Event::Output { bytes, .. } => {
+                let _ = copy.feed(bytes);
+            }
+            Event::PaneClosedToClients { .. } => copy.close_to_clients(),
+            _ => {}
         }
     }
     copy.open_to_clients()
@@ -77,8 +82,9 @@ fn open_in_a_copy(pane: &Pane) -> Option<u64> {
 /// `take_what_waits` out of `Pane::command`, the way `Pane::run` takes a
 /// command), if the pieces that arrive right after are not closed as well
 /// (`close_tail` left at 0 in `Pane::handle`), or if a copy of the
-/// terminal that is fed the output is not closed at the same places (the
-/// mark `CLOSED_HERE` left out of the output).
+/// terminal that takes the events in their order is not closed at the
+/// same places (an event left out, or put in front of its piece). No
+/// piece of output carries a mark: what closes is the core's own word.
 #[tokio::test]
 async fn output_on_its_way_when_an_isolation_is_lifted_is_closed_with_the_rest() {
     let mut pane = pane();
@@ -109,10 +115,17 @@ async fn output_on_its_way_when_an_isolation_is_lifted_is_closed_with_the_rest()
 
     assert_eq!(read_by_a_client(&pane).trim(), "written after the lifting");
     // A copy of the terminal closes at the same three places of the
-    // stream: the mark stands alone for the lifting, and in the piece
-    // itself for what was in the pipe. The window is told why each time.
+    // stream, each right behind its piece. The window is told why.
     assert_eq!(open_in_a_copy(&pane), pane.terminal.open_to_clients());
-    assert_eq!(events(&pane).replace('-', ""), "ooocococo");
+    assert_eq!(events(&pane).replace('-', ""), "oocococo");
+    for event in &pane.outbox {
+        if let Event::Output { bytes, .. } = event {
+            assert!(
+                !bytes.windows(7).any(|part| part == b"]mimir;"),
+                "a mark in bytes"
+            );
+        }
+    }
     let whys: Vec<ClosedWhy> = pane
         .outbox
         .iter()
@@ -154,11 +167,6 @@ async fn a_pane_that_begins_closed_says_so_before_any_output() {
         told.recv().await,
         Some(Event::PaneOpened { pane: opened, .. }) if opened == pane
     ));
-    let mark = Event::Output {
-        pane,
-        bytes: mimir_term::CLOSED_HERE.to_vec(),
-    };
-    assert_eq!(told.recv().await, Some(mark));
     let why = ClosedWhy::Entered;
     assert_eq!(
         told.recv().await,

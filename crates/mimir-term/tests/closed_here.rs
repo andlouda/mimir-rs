@@ -1,42 +1,25 @@
-//! The mark in the output of a pane that closes everything before it to
-//! clients (`mimir_term::CLOSED_HERE`; `docs/SPEC.md`, "Isolation: was über
-//! ein Terminal hinaus gilt", finding IK-11 of the review): every copy of
-//! the terminal closes at the same byte.
+//! Nothing a program writes into its pane says "this is closed to
+//! clients" (`docs/SPEC.md`, "Isolation: was über ein Terminal hinaus
+//! gilt", finding IK2-3 of the second review): Mimir says that beside the
+//! output, as an event of its own, and a control string of that meaning
+//! in the output is passed over like any other a terminal does not know.
 //!
-//! Fails if the terminal does not look for the mark (`Step::ClosedHere`
-//! taken out of `Terminal::feed`), or loses it at the end of a piece.
+//! Fails if the terminal obeys a mark in the bytes again
+//! (`ESC ] mimir;closed;here BEL` handled in `Terminal::feed`): a host
+//! could then close a pane of its own choosing at a byte of its choosing.
 
-use mimir_term::{Terminal, CLOSED_HERE};
+use mimir_term::Terminal;
 
 #[test]
-fn the_mark_closes_what_stands_before_it_also_split_over_two_pieces() {
+fn a_closing_mark_in_the_output_of_a_program_does_nothing() {
     let mut terminal = Terminal::new(80, 24, 100);
-    let _ = terminal.feed(b"before the mark\r\n");
+    let _ = terminal.feed(b"before\r\n\x1b]mimir;closed;here\x07after\r\n");
+    let _ = terminal.feed(b"\x1b]mimir;closed\x07\x1b]mimir;closed;here\x1b\\");
+
+    assert!(!terminal.was_closed_to_clients());
     assert_eq!(terminal.open_to_clients(), Some(0));
-
-    let (first, second) = CLOSED_HERE.split_at(7);
-    let _ = terminal.feed(first);
-    assert_eq!(terminal.open_to_clients(), Some(0), "half a mark closes");
-    let _ = terminal.feed(second);
-
-    // The row before the mark is closed; what comes after it is open.
-    assert_eq!(terminal.open_to_clients(), Some(1));
-    let _ = terminal.feed(b"after the mark\r\n");
-    assert_eq!(terminal.open_to_clients(), Some(1));
-    assert!(terminal.was_closed_to_clients());
-}
-
-/// Nothing of the mark is shown: it is a control string every terminal
-/// passes over.
-#[test]
-fn the_mark_shows_nothing() {
-    let mut marked = Terminal::new(80, 24, 100);
+    // And nothing of it is shown.
     let mut plain = Terminal::new(80, 24, 100);
-    let mut bytes = b"one".to_vec();
-    bytes.extend_from_slice(CLOSED_HERE);
-    bytes.extend_from_slice(b"two");
-    let _ = marked.feed(&bytes);
-    let _ = plain.feed(b"onetwo");
-
-    assert_eq!(marked.all_text(), plain.all_text());
+    let _ = plain.feed(b"before\r\nafter\r\n");
+    assert_eq!(terminal.all_text(), plain.all_text());
 }

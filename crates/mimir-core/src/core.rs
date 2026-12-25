@@ -938,6 +938,7 @@ impl Core {
             vault_markers,
             begins_isolated: false,
             begins_closed: None,
+            enters_new: false,
             sources,
             askpass,
             ssh_key_runtime,
@@ -1441,6 +1442,9 @@ struct State {
     /// moment is closed to clients ([`State::adopt`]). Set around the one
     /// call that opens it, like `begins_isolated`.
     begins_closed: Option<mimir_proto::ClosedWhy>,
+    /// The pane that is opened right now gets a session tmux itself said
+    /// is not there yet: a pane of this run, not one that came back.
+    enters_new: bool,
     /// The sources of secrets of this run: the vault and, if the run
     /// reaches it, the system's keyring. A profile names its own.
     sources: Sources,
@@ -1891,6 +1895,11 @@ async fn finish(mut state: State) {
         task.abort();
         let _ = task.await;
     }
+    // Every isolation that stands ends as one whose pane went: a quit in
+    // order leaves no entry without an end (`crate::isolated_panes`).
+    let isolated = state.isolated_panes.clone();
+    let _ =
+        tokio::task::spawn_blocking(move || State::isolations_end_with_the_core(&isolated)).await;
     let closing: Vec<_> = state
         .panes
         .into_values()
@@ -1937,7 +1946,7 @@ impl State {
             } => {
                 // A session whose isolation stood: its pane begins isolated,
                 // unless tmux itself shows another session under the name.
-                if self.stood_here(session.as_deref()) {
+                if self.asks_tmux_first(session.as_deref()) {
                     if let Some(session) = session {
                         self.open_marked(command, directory, session, (columns, rows), reply);
                     }
@@ -1967,10 +1976,28 @@ impl State {
                 return;
             }
             Request::ClosePane { pane } => {
-                // The session of the pane ends with it: its marks retire.
-                self.pane_goes(pane, true);
+                // The session of the pane ends with it. Its marks retire
+                // once the pane has closed and tmux itself says that the
+                // session is gone, not before and not on the kill's word.
+                let retiring = self.session_to_retire(pane);
+                self.pane_goes(pane);
                 match self.forget_pane(pane) {
-                    Some(handle) => handle.close(Closing::End, reply),
+                    Some(handle) => match retiring {
+                        None => handle.close(Closing::End, reply),
+                        Some(retiring) => {
+                            let (done, closed) = oneshot::channel();
+                            handle.close(Closing::End, done);
+                            tokio::spawn(async move {
+                                // Who asked hears as before; a pane that
+                                // answers nothing leaves them without an
+                                // answer, as before.
+                                if let Ok(response) = closed.await {
+                                    let _ = reply.send(response);
+                                }
+                                retiring.await;
+                            });
+                        }
+                    },
                     None => {
                         let _ = reply.send(unknown(pane));
                     }
@@ -1997,7 +2024,7 @@ impl State {
                 }
                 // As when the core stops: the tmux client detaches, and the
                 // session stays remembered, with the marks of its panes.
-                self.pane_goes(pane, false);
+                self.pane_goes(pane);
                 if let Some(handle) = self.forget_pane(pane) {
                     handle.close(Closing::Leave, reply);
                 }
@@ -2192,8 +2219,10 @@ impl State {
                 tokio::spawn(async move {
                     let ended = match host.end_session(&session).await {
                         Ok(()) => {
-                            // Mimir ended it: its marks retire.
-                            on_disk(move || closed::session_ended(&isolated, None, &session)).await;
+                            // Mimir ended it: its marks retire if tmux
+                            // itself says that it is gone.
+                            let asked = Arc::clone(&host);
+                            closed::retire_if_gone(isolated, asked, None, session).await;
                             Response::Done
                         }
                         Err(failure) => error(ErrorCode::Unavailable, failure.to_string()),
@@ -2344,16 +2373,12 @@ impl State {
                         Some(host) if host.connected().await => {
                             match host.end_session(&session).await {
                                 Ok(()) => {
-                                    on_disk(move || {
-                                        remembered.forget(&session);
-                                        // Mimir ended it: its marks retire.
-                                        closed::session_ended(
-                                            &isolated,
-                                            Some(profile.as_str()),
-                                            &session,
-                                        );
-                                    })
-                                    .await;
+                                    let (gone, of) = (session.clone(), Some(profile));
+                                    on_disk(move || remembered.forget(&session)).await;
+                                    // Mimir ended it: its marks retire if
+                                    // tmux there says that it is gone.
+                                    let asked = Arc::clone(&host) as Arc<dyn Host>;
+                                    closed::retire_if_gone(isolated, asked, of, gone).await;
                                     Response::Done
                                 }
                                 Err(failure) => error(ErrorCode::Unavailable, failure.to_string()),
@@ -4013,7 +4038,7 @@ impl State {
         // For a session whose isolation stood tmux is asked as well
         // whether it shows another session under the name.
         let stood = self
-            .stood_here(Some(session.as_str()))
+            .asks_tmux_first(Some(session.as_str()))
             .then(|| self.isolated_panes.made(None, &session));
         tokio::spawn(async move {
             // tmux says "none" also when it does not answer: a session that
@@ -4418,6 +4443,17 @@ impl State {
                 isolated,
                 how,
             } => {
+                // In a run whose place for the entries cannot be used, a
+                // pane that came back from before stays isolated: nothing
+                // of before can be read (`IsolatedPanes::may_lift`).
+                if !isolated && !self.isolated_panes.may_lift(pane.0) {
+                    let _ = reply.send(error(
+                        ErrorCode::Unavailable,
+                        "the data directory cannot be used: a pane that came back from before \
+                         this run stays isolated until it can",
+                    ));
+                    return;
+                }
                 // As the record, so the scrollback: nothing up to the
                 // moment the isolation is lifted is a client's to read.
                 if !isolated {
@@ -4750,6 +4786,9 @@ impl State {
         // is placed".
         if begins_isolated {
             self.isolated_panes.carried(pane.0);
+        }
+        if marked.is_some() && !std::mem::take(&mut self.enters_new) {
+            self.isolated_panes.entered(pane.0);
         }
         self.panes.insert(pane, handle);
         if let Some(process) = process {

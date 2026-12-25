@@ -29,7 +29,7 @@ use mimir_proto::{ControlRequest, PaneId, RecordScope, Request, UiRequest};
 pub const RECORD_OF_ONE_PANE: &str =
     "through the test interface the record is read for one pane, as a client reads it";
 pub const FOR_THE_WINDOW_ALONE: &str =
-    "which panes ran isolated is told to the window alone, not through the test interface";
+    "what Mimir knows of its isolated panes is for Mimir alone, not for the test interface";
 pub const AFTER_AN_ISOLATION: &str =
     "a pane was isolated in this run: the test interface does not do this any more";
 
@@ -259,6 +259,8 @@ mod tests {
         for ever in [false, true] {
             let told = core(Request::IsolatedPanes {}, ever);
             assert_eq!(told, Decision::Refused(FOR_THE_WINDOW_ALONE));
+            let asked = core(Request::FromIsolatedPane { pid: 1 }, ever);
+            assert_eq!(asked, Decision::Refused(FOR_THE_WINDOW_ALONE));
         }
         // A pane without a session, and what names nothing, stays.
         assert!(passes(&core(open_in(None), true)));

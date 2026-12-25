@@ -157,6 +157,59 @@ pub struct Entries {
     /// How many files of the kind are no entry Mimir can place at all:
     /// each could concern any session.
     pub unjudged: u32,
+    /// Entries were let go (there were more than [`MAX_ENTRIES`]): the
+    /// ones that are left are not everything that was.
+    pub pruned: bool,
+}
+
+/// What a session is called in an entry: its name, if the name is of
+/// Mimir's own making (`pane-<number>` on this machine,
+/// `mimir-<8 hex>-<12 hex>` on a host); else a digest of the name. A host
+/// can offer a session whose name ends in words of its choosing, and
+/// nothing a host chose is written into an entry (finding IK2-11 of the
+/// second review). The same for every reader and the writer: a session is
+/// looked up under what this gives.
+pub fn held_as(name: &str) -> String {
+    let hex = |part: &str, length: usize| {
+        part.len() == length
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    };
+    let on_host = name
+        .strip_prefix("mimir-")
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(owner, random)| hex(owner, 8) && hex(random, 12));
+    if on_host || mimir_proto::pane_session_number(name).is_some() {
+        return name.to_owned();
+    }
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(name.as_bytes())
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("sha256-{digest}")
+}
+
+/// One time span in which a pane was isolated, as it counts for "was a
+/// pane of this machine isolated then": the one rule of when an isolation
+/// has an end.
+///
+/// A lift ends it. A pane that went while it was isolated ended it only
+/// if the pane was held in no session (its program ended with it), or
+/// once Mimir learned that its session is over; held in a session that
+/// runs on, it is isolated still, and the agent in it goes on writing.
+pub fn interval_of(entry: &PaneEntry) -> Interval {
+    let end = match entry.ended {
+        Some(Ended::Lifted) => entry.until_ms,
+        Some(Ended::Gone) if entry.held_in.is_none() => entry.until_ms,
+        _ => entry.session_over_ms,
+    };
+    Interval {
+        since_ms: entry.since_ms,
+        until_ms: end,
+    }
 }
 
 /// Reads the entries of a store. An error only where the kind cannot be
@@ -165,6 +218,8 @@ pub fn read(store: &Store) -> Result<Entries, StoreError> {
     let listing = store.list::<Value>(KIND)?;
     let mut entries = Entries {
         unjudged: u32::try_from(listing.damaged.len()).unwrap_or(u32::MAX),
+        // An entry that went left its note: what was is not whole.
+        pruned: listing.entries.iter().any(|found| found.deleted.is_some()),
         ..Entries::default()
     };
     for found in listing.live() {
@@ -249,18 +304,17 @@ impl Entries {
                 .is_some_and(|kept| kept.entry.stood())
     }
 
-    /// The times a machine had an isolated pane, oldest first: `profile`
-    /// is the id of its profile, `None` for this one. Entries whose
-    /// session is over count as well: this is what was.
+    /// The times panes of one profile were isolated ([`interval_of`]),
+    /// oldest first: `profile` is its id, `None` for panes without one.
+    /// Entries whose session is over count as well: this is what was.
+    /// Which profiles are one machine is not said here
+    /// (`Request::IsolatedPanes`).
     pub fn intervals(&self, profile: Option<&str>) -> Vec<Interval> {
         let mut intervals: Vec<Interval> = self
             .kept
             .iter()
             .filter(|kept| kept.entry.profile.as_deref() == profile)
-            .map(|kept| Interval {
-                since_ms: kept.entry.since_ms,
-                until_ms: kept.entry.until_ms,
-            })
+            .map(|kept| interval_of(&kept.entry))
             .collect();
         intervals.sort_by_key(|interval| interval.since_ms);
         intervals

@@ -85,6 +85,11 @@ pub enum IsolatedHow {
     /// Only until the window knows whose pane it is: a pane of a server
     /// was on its way when it came. Not an isolation to write down.
     Provisional,
+    /// Because the place of Mimir's data cannot be used in this run and
+    /// nothing of before can be read: every pane begins isolated then. A
+    /// word of its own, so that it is not written down as carried over
+    /// from a pane before.
+    PlaceUnusable,
 }
 
 /// Why everything a pane holds was closed to clients
@@ -101,6 +106,11 @@ pub enum ClosedWhy {
     /// The pane entered a session of which nobody can say that: entries
     /// do not read.
     Unjudged,
+    /// The pane entered a session a pane ran isolated in, and tmux could
+    /// not say whether it is that session: it did not answer, or shows a
+    /// session that was made at another time than the entry says. The
+    /// pane begins isolated as well.
+    SessionUnjudged,
 }
 
 impl Request {
@@ -2741,13 +2751,10 @@ pub enum Response {
         #[serde(default)]
         placed: bool,
     },
-    /// The answer to `Request::IsolatedPanes`: every entry, oldest first,
-    /// the times of each machine, and how many entries do not read (they
-    /// are in neither list).
+    /// The answer to `Request::IsolatedPanes`: every entry and the times
+    /// of each machine, or that they are not known as a whole.
     IsolatedPanes {
-        entries: Vec<isolated::IsolatedPaneInfo>,
-        machines: Vec<isolated::MachineIsolation>,
-        unread: u32,
+        panes: isolated::IsolatedPanesTold,
     },
     Host {
         name: String,
@@ -2968,11 +2975,12 @@ pub enum Event {
     /// stream is closed to clients (`docs/SPEC.md`, "Isolation: was über
     /// ein Terminal hinaus gilt"): its isolation was lifted, output that
     /// was on its way then arrived, or it entered a session in which a
-    /// pane ran isolated. The window's own copy of the terminal is closed
-    /// by a mark in the output itself (`mimir_term::CLOSED_HERE`), at the
-    /// same byte; this event says why, so that the window holds the title
-    /// of before back and tells the user. It only ever closes more;
-    /// nothing opens by it.
+    /// pane ran isolated. It comes right behind the output before it, in
+    /// the same stream: the window closes its own copy of the terminal
+    /// when it takes it, holds the title of before back and tells the
+    /// user why. A word of the core's own, never bytes in the output,
+    /// which a host could send as well. It only ever closes more; nothing
+    /// opens by it.
     PaneClosedToClients {
         pane: PaneId,
         why: ClosedWhy,

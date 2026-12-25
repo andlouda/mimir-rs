@@ -3,11 +3,16 @@
 //! hinaus gilt", findings I1, I6, I7 and I8 of the audit of the isolation).
 //!
 //! - The window has its own copy of the terminal of every pane, and
-//!   answers a client's "last output" from it. That copy closes at the
-//!   byte the core closed its own, by a mark in the output of the pane
-//!   (`mimir_term::CLOSED_HERE`); the core says beside it why
-//!   (`Event::PaneClosedToClients`), and the window tells the user when a
-//!   pane begins closed ([`Workspace::closed_to_clients`]).
+//!   answers a client's "last output" from it. The core says where it
+//!   closed its own, right behind the output before that place
+//!   (`Event::PaneClosedToClients`, a word of the core's, never bytes of
+//!   the output), and the window closes its copy when it takes the word
+//!   ([`Workspace::closed_to_clients`]). Between the user's lifting and
+//!   that word, and for the pieces the core closes behind it, the window
+//!   closes each piece in the turn it feeds it
+//!   ([`Workspace::closes_fed_piece`]): the gate may hear "open" in
+//!   between, and no client is to read a piece of the isolated time out
+//!   of the window's copy in that moment.
 //! - **How an isolation came** is the window's to say
 //!   ([`Workspace::isolation_began`]): the core writes down which pane
 //!   runs isolated, and one that is isolated only until the window knows
@@ -35,24 +40,55 @@ impl Workspace {
     /// has said all of these, a title that arrives is one of before.
     pub(super) fn hold_title(&mut self, pane: PaneId) {
         self.titles_held.insert(pane, 1 + CLOSED_TAIL);
+        // And what arrives of the pane until the core has said where it
+        // closed is of the isolated time: closed as it is fed.
+        self.closes_as_fed.insert(pane, None);
+    }
+
+    /// Whether the piece of output that is fed now is closed to clients
+    /// right behind it: the user lifted the isolation of the pane and the
+    /// core has not said yet where it closed, or the piece is one of
+    /// those the core closes behind that place ([`CLOSED_TAIL`]; the core
+    /// counts the same pieces).
+    pub(super) fn closes_fed_piece(&mut self, pane: PaneId) -> bool {
+        match self.closes_as_fed.get_mut(&pane) {
+            None => false,
+            Some(None) => true,
+            Some(Some(left)) => {
+                *left = left.saturating_sub(1);
+                if *left == 0 {
+                    self.closes_as_fed.remove(&pane);
+                }
+                true
+            }
+        }
     }
 
     /// The core closed everything the pane holds at this place of its
-    /// stream (the window's copy closed with the mark in the output): the
-    /// title of before is held back, and a pane that begins closed says
-    /// so to the user, with the reason.
+    /// stream: the window's copy is closed at the same place, the title
+    /// of before is held back, and a pane that begins closed says so to
+    /// the user, with the reason.
     pub(super) fn closed_to_clients(
         &mut self,
         pane: PaneId,
         why: ClosedWhy,
         cx: &mut gpui::Context<Self>,
     ) {
+        if let Some(held) = self.panes.get(&pane) {
+            held.view.update(cx, |view, _| view.close_to_clients());
+        }
+        // The core's word for the lifting: the pieces it closes behind it
+        // are counted from here.
+        if why == ClosedWhy::Lifted && self.closes_as_fed.contains_key(&pane) {
+            self.closes_as_fed.insert(pane, Some(CLOSED_TAIL));
+        }
         let awaited = self.titles_held.entry(pane).or_insert(0);
         *awaited = awaited.saturating_sub(1);
         let said = match why {
             ClosedWhy::Lifted | ClosedWhy::Tail => return,
             ClosedWhy::Entered => t!("notice.pane_began_closed", pane = pane.0),
             ClosedWhy::Unjudged => t!("notice.pane_began_closed_unjudged", pane = pane.0),
+            ClosedWhy::SessionUnjudged => t!("notice.pane_began_closed_session", pane = pane.0),
         };
         self.note = Some(said.into_owned());
         cx.notify();

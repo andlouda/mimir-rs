@@ -14,15 +14,15 @@
 //!   session is there**: by the name alone, also where the name cannot be
 //!   judged. A session that is new loses an empty picture by it.
 //! - Whether such a pane begins **isolated** as well is the one thing tmux
-//!   is asked about ([`shown`]), and only tmux's own word changes
-//!   anything. It shows a session of that name that was made at another
-//!   time than the one the mark is for: the old session is over, its
-//!   marks retire, and the new one is nobody's past. It ran and names no
-//!   such session: the pane begins closed and not isolated, and the marks
-//!   stay. No answer, or a tmux that could not be started, leave the pane
-//!   closed and isolated.
-//! - A session Mimir ends itself takes its marks along
-//!   ([`State::pane_goes`], [`session_ended`]).
+//!   is asked about ([`shown`]), and only one answer changes anything:
+//!   tmux itself listed its sessions and none has that name. Then the
+//!   pane begins closed and not isolated, and the marks stay. Everything
+//!   else leaves the pane closed and isolated: no answer, a tmux that
+//!   could not be started or said no, a session of that name that was
+//!   made at another time than the entry says. Nothing tmux shows lets a
+//!   mark go.
+//! - Marks retire in one way: Mimir itself ended the session, and tmux
+//!   itself then lists its sessions without it ([`retire_if_gone`]).
 
 use std::sync::Arc;
 
@@ -31,9 +31,10 @@ use tokio::sync::oneshot;
 
 use super::{Envelope, State};
 use crate::agent::Root;
-use crate::host::Host;
+use crate::host::{Host, SessionDetail};
 use crate::isolated_panes::IsolatedPanes;
 use crate::peer_lineage;
+use crate::sessions_on_host::MAX_SESSIONS;
 
 /// A pane of this machine that is to be opened in a session whose
 /// isolation stood, once tmux was asked whether it shows another session
@@ -54,16 +55,18 @@ pub(super) struct Noted {
     panes: IsolatedPanes,
     pane: PaneId,
     ids: Vec<String>,
-    /// Where tmux is asked when the session of the pane was made.
+    /// Where tmux is asked when the session of the pane was made, and
+    /// under which name.
     host: Arc<dyn Host>,
+    session: Option<String>,
 }
 
 impl Noted {
     /// Asks tmux when the session of the pane was made, if nobody has said
     /// yet: by that a later session of the same name is told from it.
     pub(super) async fn with_its_session(mut self) -> Self {
-        if let Some(session) = self.panes.asks_made(self.pane.0) {
-            if let Some(made) = made_of(&*self.host, &session).await {
+        if let (true, Some(session)) = (self.panes.asks_made(self.pane.0), &self.session) {
+            if let Some(made) = made_of(&*self.host, session).await {
                 self.ids.extend(self.panes.set_made(self.pane.0, made));
             }
         }
@@ -80,47 +83,80 @@ impl Noted {
 /// When tmux says a session of this host was made; `None` where it did not
 /// say, for whatever reason.
 async fn made_of(host: &dyn Host, session: &str) -> Option<u64> {
-    let details = host.session_details().await.ok()?;
-    let found = details.sessions.iter().find(|one| one.name == session)?;
-    found.created
+    listed(host, session).await??.created
 }
 
 /// What tmux shows under the name of a session whose isolation stood.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shown {
-    /// The session of the mark, or nobody can say: tmux did not answer,
-    /// could not be started, or did not say when the session was made.
+    /// The session of the mark, as far as anybody can say.
     Same,
-    /// tmux ran and names no session of this name: a pane that is opened
-    /// in it gets a new one.
+    /// tmux itself listed its sessions, and none has this name: a pane
+    /// that is opened in it gets a new one.
     NoSuch,
-    /// tmux shows a session of this name that was made at another time
-    /// than the one of the mark: that one is over.
-    Another,
+    /// Nobody can judge: tmux did not answer, could not be started, said
+    /// no for whatever reason, listed more sessions than Mimir reads, or
+    /// shows a session of this name that was made at another time than
+    /// the entry says. Never a reason to open anything, and never one to
+    /// let a mark go: what an entry says of when its session was made is
+    /// a plain file's word (finding IK2-1 of the second review).
+    Unjudged,
+}
+
+/// What a list of sessions that tmux itself gave says of one name: `None`
+/// where there is no such list. tmux gave one exactly where it ran and
+/// ended with status 0 (`SessionDetails::now` is set then, by
+/// `LocalHost::session_details` and by the script of a host alike) and
+/// Mimir read all of it (fewer than `MAX_SESSIONS`). "No server running",
+/// "error connecting", a tmux that could not be started and one that did
+/// not answer are all no list: that tmux's own words for "there is no
+/// such session" cannot be told from those through this door is why none
+/// of them counts as "no such session" (finding IK2-5).
+async fn listed(host: &dyn Host, session: &str) -> Option<Option<SessionDetail>> {
+    let details = host.session_details().await.ok()?;
+    if details.now.is_none() || details.sessions.len() >= MAX_SESSIONS {
+        return None;
+    }
+    Some(details.sessions.into_iter().find(|one| one.name == session))
 }
 
 /// Asks tmux what it shows under the name of a session; `made` is when
-/// the session of the mark was made, if tmux said so then. Only what tmux
-/// itself said counts as anything but [`Shown::Same`].
+/// the session of the mark was made, if tmux said so then.
 pub(super) async fn shown(host: &dyn Host, session: &str, made: Option<u64>) -> Shown {
-    // An error is a tmux that could not be started or did not answer.
-    let Ok(details) = host.session_details().await else {
-        return Shown::Same;
-    };
-    match details.sessions.iter().find(|one| one.name == session) {
-        None => Shown::NoSuch,
-        Some(found) => match (made, found.created) {
-            (Some(marked), Some(now)) if marked != now => Shown::Another,
+    match listed(host, session).await {
+        None => Shown::Unjudged,
+        Some(None) => Shown::NoSuch,
+        Some(Some(found)) => match (made, found.created) {
+            (Some(marked), Some(now)) if marked != now => Shown::Unjudged,
             _ => Shown::Same,
         },
     }
 }
 
-/// Mimir ended a session that no pane shows: its marks retire. Blocking;
-/// for the task that ended it.
-pub(super) fn session_ended(panes: &IsolatedPanes, profile: Option<&str>, session: &str) {
-    let ids = panes.retire(profile, session, crate::record_clock::now_ms());
-    let _ = panes.write(&ids);
+/// Whether a session is gone by tmux's own word: a list tmux gave does
+/// not name it. Asked after Mimir itself ended the session; only then do
+/// its marks retire (finding IK2-4: "ended" was taken from a kill that
+/// can fail without saying so).
+pub(super) async fn is_gone(host: &dyn Host, session: &str) -> bool {
+    matches!(listed(host, session).await, Some(None))
+}
+
+/// Mimir ended a session; if tmux itself says that it is gone, its marks
+/// retire. Away from the core.
+pub(super) async fn retire_if_gone(
+    panes: IsolatedPanes,
+    host: Arc<dyn Host>,
+    profile: Option<String>,
+    session: String,
+) {
+    if !is_gone(&*host, &session).await {
+        return;
+    }
+    let _ = tokio::task::spawn_blocking(move || {
+        let ids = panes.retire(profile.as_deref(), &session, crate::record_clock::now_ms());
+        panes.write(&ids)
+    })
+    .await;
 }
 
 impl State {
@@ -160,6 +196,7 @@ impl State {
                 pane,
                 ids: Vec::new(),
                 host,
+                session: None,
             };
         }
         let of_a_server = self.pane_hosts.get(&pane).is_some_and(|host| {
@@ -173,34 +210,64 @@ impl State {
         });
         let (held_in, profile) = self.held_in(pane);
         let now_ms = crate::record_clock::now_ms();
+        let session = held_in.clone();
         let ids = panes.note(pane.0, held_in, profile, isolated, now_ms);
         Noted {
             panes,
             pane,
             ids,
             host,
+            session,
         }
     }
 
-    /// A pane goes. `ends_session`: Mimir ends its session with it (the
-    /// pane is closed, not detached). An isolation that stood ends by
-    /// that; a session that is ended takes its marks along.
-    pub(super) fn pane_goes(&self, pane: PaneId, ends_session: bool) {
+    /// A pane goes: closed or detached. An isolation that stood ends by
+    /// that, as one whose pane went; the marks of its session stay.
+    pub(super) fn pane_goes(&self, pane: PaneId) {
         let now_ms = crate::record_clock::now_ms();
         let panes = self.isolated_panes.clone();
-        let mut ids = panes.gone(pane.0, now_ms);
-        if let (true, (Some(session), profile)) = (ends_session, self.held_in(pane)) {
-            ids.extend(panes.retire(profile.as_deref(), &session, now_ms));
-        }
+        let ids = panes.gone(pane.0, now_ms);
         if !ids.is_empty() {
             tokio::task::spawn_blocking(move || panes.write(&ids));
         }
     }
 
-    /// Whether a pane that enters this session of this machine would begin
-    /// isolated: then tmux is asked first whether it is another session.
-    pub(super) fn stood_here(&self, session: Option<&str>) -> bool {
-        session.is_some_and(|name| self.isolated_panes.begins_isolated(None, name))
+    /// What it takes to retire the marks of the session of a pane once
+    /// Mimir has ended that session: asked before the pane is forgotten,
+    /// used after the pane has closed ([`retire_if_gone`]). `None` for a
+    /// pane that is held in no session.
+    pub(super) fn session_to_retire(
+        &self,
+        pane: PaneId,
+    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        let (session, profile) = match self.held_in(pane) {
+            (Some(session), profile) => (session, profile),
+            (None, _) => return None,
+        };
+        let (panes, host) = (self.isolated_panes.clone(), self.host_of(pane));
+        Some(retire_if_gone(panes, host, profile, session))
+    }
+
+    /// The core stops: every isolation that stands ends as one whose pane
+    /// went, so that no entry is left without an end by a quit in order.
+    /// Blocking: for the end of the core.
+    pub(super) fn isolations_end_with_the_core(panes: &IsolatedPanes) {
+        let now_ms = crate::record_clock::now_ms();
+        let mut ids = Vec::new();
+        for pane in panes.isolated_now() {
+            ids.extend(panes.gone(pane, now_ms));
+        }
+        let _ = panes.write(&ids);
+    }
+
+    /// Whether tmux is asked about a session of this machine before a pane
+    /// is opened in it: its isolation stood (does the pane begin isolated
+    /// as well?), or the place of the entries cannot be used in this run
+    /// (is the pane new in this run, or did it come back?).
+    pub(super) fn asks_tmux_first(&self, session: Option<&str>) -> bool {
+        session.is_some_and(|name| {
+            self.isolated_panes.place_unusable() || self.isolated_panes.begins_isolated(None, name)
+        })
     }
 
     /// Opens a pane in a session of this machine whose isolation stood:
@@ -256,19 +323,18 @@ impl State {
     /// The pane that is opened next enters this session of this machine:
     /// it begins closed to clients by the marks of the name, whatever tmux
     /// shows, and isolated if the isolation stood and tmux did not itself
-    /// say that there is no such session. Where tmux shows another session
-    /// under the name than the one the marks are for, they retire first.
+    /// say that there is no such session. What tmux shows never lets a
+    /// mark go and never opens anything; where it cannot be judged, the
+    /// pane says so.
     pub(super) fn enters_here(&mut self, session: &str, shown: Shown) {
-        if shown == Shown::Another {
-            let now_ms = crate::record_clock::now_ms();
-            let panes = self.isolated_panes.clone();
-            let ids = panes.retire(None, session, now_ms);
-            tokio::task::spawn_blocking(move || panes.write(&ids));
-        }
         self.begins_closed = self.isolated_panes.begins_closed(None, session);
         if shown != Shown::NoSuch && self.isolated_panes.begins_isolated(None, session) {
             self.begins_isolated = true;
         }
+        if shown == Shown::Unjudged && self.begins_closed.is_some() {
+            self.begins_closed = Some(mimir_proto::ClosedWhy::SessionUnjudged);
+        }
+        self.enters_new = shown == Shown::NoSuch;
         self.say_unread_entries();
     }
 
@@ -277,6 +343,7 @@ impl State {
     pub(super) fn not_entering(&mut self) {
         self.begins_closed = None;
         self.begins_isolated = false;
+        self.enters_new = false;
     }
 
     /// Tells the window of entries that do not read, once for each state

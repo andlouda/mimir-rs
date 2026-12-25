@@ -67,7 +67,9 @@ impl Request {
             | Request::DeleteRecord {
                 scope: RecordScope::Host { .. } | RecordScope::All {},
             } => Reach::RecordOfMany,
-            Request::IsolatedPanes {} => Reach::WindowOnly,
+            // Whether a process runs in an isolated pane is asked by Mimir's
+            // own look at its clients, and by nobody from outside.
+            Request::IsolatedPanes {} | Request::FromIsolatedPane { .. } => Reach::WindowOnly,
             Request::RecordStatus {}
             | Request::SealPlainRecord {}
             | Request::RemovePlainRecord {}
@@ -146,7 +148,6 @@ impl Request {
             | Request::MakeVaultSshKey { .. }
             | Request::MakeHardwareSshKey { .. }
             | Request::DeleteSshKey { .. }
-            | Request::FromIsolatedPane { .. }
             | Request::ListPanes {} => Reach::Other,
         }
     }

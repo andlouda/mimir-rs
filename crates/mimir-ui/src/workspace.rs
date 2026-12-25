@@ -960,6 +960,11 @@ pub struct Workspace {
     /// is closed to clients (`closed`). With each how many more places the
     /// core will say it closes; at none, the next title is told again.
     titles_held: HashMap<PaneId, u8>,
+    /// The panes whose output is closed to clients as the window feeds it
+    /// into its own copy of the terminal (`closed`): from the user's
+    /// lifting until the core has said where it closed (`None`), and for
+    /// the pieces it closes behind that (their number).
+    closes_as_fed: HashMap<PaneId, Option<u8>>,
     /// The panes whose request the core has answered: the window knows
     /// what they are.
     answered: HashSet<PaneId>,
@@ -1240,6 +1245,7 @@ impl Workspace {
             was_isolated: HashSet::new(),
             lifted_by_user: HashSet::new(),
             titles_held: HashMap::new(),
+            closes_as_fed: HashMap::new(),
             answered: HashSet::new(),
             uploads: HashMap::new(),
             questions: VecDeque::new(),
@@ -2737,10 +2743,17 @@ impl Workspace {
                 rows,
             } => self.add_pane(pane, columns, rows, window, cx),
             Event::Output { pane, bytes } => {
+                // Output of a time that is closed to clients is closed in
+                // the same turn it is fed: no client reads the window's
+                // copy in between.
+                let closes = self.closes_fed_piece(pane);
                 if let Some(pane) = self.panes.get(&pane) {
                     let mouse_changed = pane.view.update(cx, |view, cx| {
                         let before = view.program_has_mouse();
                         view.feed(&bytes, cx);
+                        if closes {
+                            view.close_to_clients();
+                        }
                         view.program_has_mouse() != before
                     });
                     // The header says whether the program has the mouse;
@@ -3439,6 +3452,7 @@ impl Workspace {
         self.was_isolated.remove(&id);
         self.lifted_by_user.remove(&id);
         self.titles_held.remove(&id);
+        self.closes_as_fed.remove(&id);
         self.answered.remove(&id);
         self.asking_to_close.remove(&id);
         let detached = self.detaching.remove(&id);

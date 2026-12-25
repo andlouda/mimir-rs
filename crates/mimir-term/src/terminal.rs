@@ -102,13 +102,6 @@ enum Parameter {
 /// that sends one can only close more of its pane.
 pub const PICTURE_BEGINS: &[u8] = b"\x1b]mimir;picture;begins\x07";
 pub const PICTURE_ENDS: &[u8] = b"\x1b]mimir;picture;ends\x07";
-/// Stands in the output of a pane where the core closed everything the
-/// pane held to clients ([`Terminal::close_to_clients`]): every copy of the
-/// terminal that is fed the output closes at the same byte, whatever else
-/// is told beside the output and when (`docs/SPEC.md`, "Isolation: was über
-/// ein Terminal hinaus gilt"). Like the marks of a picture: a program that
-/// sends one can only close more of its pane.
-pub const CLOSED_HERE: &[u8] = b"\x1b]mimir;closed;here\x07";
 
 /// How far a control string agrees with [`PICTURE_BEGINS`] or
 /// [`PICTURE_ENDS`] so far.
@@ -116,8 +109,6 @@ pub const CLOSED_HERE: &[u8] = b"\x1b]mimir;closed;here\x07";
 struct Picture {
     begins: bool,
     ends: bool,
-    /// [`CLOSED_HERE`].
-    closes: bool,
 }
 
 impl Picture {
@@ -125,7 +116,6 @@ impl Picture {
     const OPEN: Self = Self {
         begins: true,
         ends: true,
-        closes: true,
     };
 
     /// With this byte at this place behind `ESC ]`.
@@ -133,7 +123,6 @@ impl Picture {
         Self {
             begins: self.begins && PICTURE_BEGINS.get(at + 2) == Some(&byte),
             ends: self.ends && PICTURE_ENDS.get(at + 2) == Some(&byte),
-            closes: self.closes && CLOSED_HERE.get(at + 2) == Some(&byte),
         }
     }
 }
@@ -151,8 +140,6 @@ enum Step {
     PictureBegins,
     /// This byte ends [`PICTURE_ENDS`].
     PictureEnds,
-    /// This byte ends [`CLOSED_HERE`].
-    ClosedHere,
 }
 
 impl Scan {
@@ -167,9 +154,6 @@ impl Scan {
                 }
                 if picture.ends {
                     return Step::PictureEnds;
-                }
-                if picture.closes {
-                    return Step::ClosedHere;
                 }
             }
             (Scan::String(..), 0x18 | 0x1A) => *self = Scan::Text,
@@ -731,11 +715,6 @@ impl Terminal {
                     if self.closed.is_some() {
                         self.close_to_clients();
                     }
-                }
-                Step::ClosedHere => {
-                    self.parse(start, index + 1, bytes);
-                    start = index + 1;
-                    self.close_to_clients();
                 }
             }
         }

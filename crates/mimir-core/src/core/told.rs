@@ -6,15 +6,17 @@
 //! no second reader of the entries. Two things are told, and nothing out
 //! of a pane is in either:
 //!
-//! - **every entry**, for the section "Isolierte Panes" of the page of the
-//!   sessions: pane, session, profile, the times, how it came and ended;
+//! - **every entry**, with its id in the store, for the section "Isolierte
+//!   Panes" of the page of the sessions;
 //! - **the times each machine had an isolated pane**, for the offer to
-//!   resume an earlier session isolated. A machine is a host and a user
-//!   there, as the profiles name them; this machine is one, whether it is
-//!   reached without a profile or through one that leads back here
-//!   ([`machine_of`]). A pane that went while its isolation stood, and
-//!   whose session still runs or cannot be asked about, is **still
-//!   isolated**: its time has no end ([`still_stands`]).
+//!   resume an earlier session isolated. A machine is where a login leads
+//!   (`mimir_proto::isolated::Machine::of_login`); the times of a pane
+//!   whose profile is gone count for every machine. When an isolation has
+//!   an end is one rule, `pane_records::interval_of`.
+//!
+//! **All of them or none**: where the entries are not known as a whole,
+//! the answer says so and gives no part of them
+//! (`crate::isolated_panes::entries_of`).
 //!
 //! A client of the control interface never gets this: the core refuses
 //! it by who asks, whatever let the request through.
@@ -23,61 +25,22 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use mimir_proto::isolated::{
-    IsolatedPaneInfo, IsolationEnded, IsolationInterval, Machine, MachineIsolation,
+    IsolatedPaneInfo, IsolatedPanesTold, IsolatedUnknown, IsolationEnded, IsolationInterval,
+    Machine, MachineIsolation,
 };
 use mimir_proto::{ErrorCode, Response};
 use tokio::sync::oneshot;
 
 use super::{error, State};
-use crate::host::Host;
 use crate::input_latch::Stamp;
-use crate::isolated_panes::pane_records::{Ended, Entries, PaneEntry};
+use crate::isolated_panes::pane_records::{interval_of, Ended, Kept};
+use crate::isolated_panes::{entries_of, Unknown};
 
-/// The hosts this machine is called when a profile leads back to it,
-/// beside its own name.
-const LOOPBACK: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
-
-/// The machine a profile leads to: this one, if its host is this machine
-/// and it names no other user than the one who runs Mimir; else the host
-/// and the user as the profile names them. `own_user` is `None` where the
-/// system did not say who runs Mimir: then only a profile without a user
-/// leads back here.
-fn machine_of(host: &str, user: &str, own_host: &str, own_user: Option<&str>) -> Machine {
-    let here = LOOPBACK.contains(&host) || host.eq_ignore_ascii_case(own_host);
-    let as_me = user.is_empty() || own_user == Some(user);
-    if here && as_me {
-        Machine::Here {}
-    } else {
-        Machine::Host {
-            host: host.to_owned(),
-            user: user.to_owned(),
-        }
-    }
-}
-
-/// Whether the isolation of an entry counts as standing still: it has no
-/// end; or its pane went while it stood, the entry still marks its
-/// session, and tmux did not itself list its sessions without that one.
-/// `listed` is the list tmux gave for the machine of the entry, `None`
-/// where it could not be asked or did not answer.
-fn still_stands(entry: &PaneEntry, listed: Option<&BTreeSet<String>>) -> bool {
-    if entry.until_ms.is_none() {
-        return true;
-    }
-    if entry.ended != Some(Ended::Gone) || !entry.marks() {
-        return false;
-    }
-    match (&entry.held_in, listed) {
-        (Some(session), Some(listed)) => listed.contains(session),
-        // A session, and nobody to say whether it runs.
-        (Some(_), None) => true,
-        (None, _) => false,
-    }
-}
-
-/// An entry as the page shows it.
-fn shown(entry: &PaneEntry) -> IsolatedPaneInfo {
+/// An entry as it is told.
+fn shown(kept: &Kept) -> IsolatedPaneInfo {
+    let entry = &kept.entry;
     IsolatedPaneInfo {
+        id: kept.id.clone(),
         pane: entry.pane,
         held_in: entry.held_in.clone(),
         profile: entry.profile.clone(),
@@ -89,60 +52,73 @@ fn shown(entry: &PaneEntry) -> IsolatedPaneInfo {
         }),
         lifted_ms: entry.lifted_ms,
         how: entry.how,
+        session_over_ms: entry.session_over_ms,
     }
 }
 
-/// The answer, from the entries, the machine of each profile and what
-/// tmux listed for each profile (`None` as the profile: this machine).
-fn answer(
-    entries: &Entries,
-    machines: &HashMap<String, Machine>,
-    listed: &HashMap<Option<String>, BTreeSet<String>>,
-) -> Response {
-    let mut kept: Vec<&PaneEntry> = entries.kept.iter().map(|kept| &kept.entry).collect();
-    kept.sort_by_key(|entry| (entry.since_ms, entry.pane));
+/// The answer, from the entries or why they are not known, and the
+/// machine each profile leads to (a profile that is not among them is
+/// gone or does not read).
+fn told(entries: Result<Vec<Kept>, Unknown>, machines: &HashMap<String, Machine>) -> Response {
+    let mut kept = match entries {
+        Ok(kept) => kept,
+        Err(unknown) => {
+            let why = match unknown {
+                Unknown::NoPlace => IsolatedUnknown::NoPlace,
+                Unknown::PlaceUnusable => IsolatedUnknown::PlaceUnusable,
+                Unknown::Unread => IsolatedUnknown::Unread,
+                Unknown::LetGo => IsolatedUnknown::LetGo,
+            };
+            return Response::IsolatedPanes {
+                panes: IsolatedPanesTold::No { why },
+            };
+        }
+    };
+    kept.sort_by_key(|kept| (kept.entry.since_ms, kept.entry.pane));
     let mut times: BTreeMap<Machine, Vec<IsolationInterval>> = BTreeMap::new();
-    for entry in &kept {
-        let machine = match &entry.profile {
-            None => Machine::Here {},
-            Some(profile) => machines.get(profile).cloned().unwrap_or(Machine::Unknown {
-                profile: profile.clone(),
-            }),
-        };
-        let stands = still_stands(entry, listed.get(&entry.profile));
-        times.entry(machine).or_default().push(IsolationInterval {
-            since_ms: entry.since_ms,
-            until_ms: entry.until_ms.filter(|_| !stands),
+    let mut everywhere = Vec::new();
+    for (at, one) in kept.iter().enumerate() {
+        let interval = interval_of(&one.entry);
+        // A pane that went while it was isolated, whose session a later
+        // pane entered: the isolation went on up to that pane, whose own
+        // entry says how it ended. Without this the first would stand for
+        // good although the second was lifted.
+        let taken_up = one.entry.session().and_then(|session| {
+            let later = kept[at + 1..]
+                .iter()
+                .find(|later| later.entry.session().as_ref() == Some(&session))?;
+            Some(later.entry.since_ms)
         });
+        let interval = IsolationInterval {
+            since_ms: interval.since_ms,
+            until_ms: interval.until_ms.or(taken_up),
+        };
+        let kept = one;
+        let machine = match &kept.entry.profile {
+            None => Some(Machine::Here {}),
+            Some(profile) => machines.get(profile).cloned(),
+        };
+        match machine {
+            Some(machine) => times.entry(machine).or_default().push(interval),
+            // Nobody can say where it was: it counts for every machine.
+            None => everywhere.push(interval),
+        }
     }
-    let unread = u32::try_from(entries.half_read.len()).unwrap_or(u32::MAX);
     Response::IsolatedPanes {
-        entries: kept.into_iter().map(shown).collect(),
-        machines: times
-            .into_iter()
-            .map(|(machine, intervals)| MachineIsolation { machine, intervals })
-            .collect(),
-        unread: entries.unjudged.saturating_add(unread),
+        panes: IsolatedPanesTold::Yes {
+            entries: kept.iter().map(shown).collect(),
+            machines: times
+                .into_iter()
+                .map(|(machine, intervals)| MachineIsolation { machine, intervals })
+                .collect(),
+            everywhere,
+        },
     }
-}
-
-/// The names of the sessions a host lists; `None` where tmux did not list
-/// them (it did not answer, could not be started, or its server is not
-/// there, which reads the same).
-async fn listed_on(host: &dyn Host) -> Option<BTreeSet<String>> {
-    let details = host.session_details().await.ok()?;
-    // `now` is there exactly where tmux listed its sessions.
-    if details.now.is_none() {
-        return None;
-    }
-    Some(details.sessions.into_iter().map(|one| one.name).collect())
 }
 
 impl State {
     /// Answers `Request::IsolatedPanes`, away from the core: the entries
-    /// are read again, the profiles are read for their machines, and tmux
-    /// is asked on this machine and on the hosts a connection stands to
-    /// (none is made for it).
+    /// are read again, and the profiles are read for their machines.
     pub(super) fn tell_isolated_panes(&self, stamp: Stamp, reply: oneshot::Sender<Response>) {
         if stamp.is_client() {
             let _ = reply.send(error(
@@ -154,23 +130,16 @@ impl State {
         let panes = self.isolated_panes.clone();
         let profiles = self.profiles.clone();
         let here = Arc::clone(&self.host);
-        let named = Arc::clone(&self.host);
-        let connected: Vec<(String, Arc<crate::ssh::SshHost>)> = self
-            .ssh_hosts
-            .iter()
-            .map(|(id, (_, host))| (id.clone(), Arc::clone(host)))
-            .collect();
         tokio::spawn(async move {
             let read = tokio::task::spawn_blocking(move || {
-                panes.refresh();
-                let entries = panes.entries();
-                let own_host = named.name();
+                let entries = entries_of(&panes);
+                let own_name = here.name();
                 let own_user = std::env::var("USER")
                     .ok()
                     .or_else(|| std::env::var("LOGNAME").ok());
                 let ids: BTreeSet<String> = entries
-                    .kept
                     .iter()
+                    .flatten()
                     .filter_map(|kept| kept.entry.profile.clone())
                     .collect();
                 let machines: HashMap<String, Machine> = ids
@@ -178,40 +147,25 @@ impl State {
                     .filter_map(|id| {
                         let used = profiles.get(&id).ok()?;
                         let profile = used.profile();
-                        let machine = machine_of(
+                        let machine = Machine::of_login(
                             &profile.host,
                             &profile.user,
-                            &own_host,
+                            profile.port,
+                            &own_name,
                             own_user.as_deref(),
                         );
                         Some((id, machine))
                     })
                     .collect();
-                (entries, machines)
+                told(entries, &machines)
             })
             .await;
-            let Ok((entries, machines)) = read else {
-                let _ = reply.send(error(
+            let _ = reply.send(read.unwrap_or_else(|_| {
+                error(
                     ErrorCode::Unavailable,
                     "the entries of the isolated panes could not be read",
-                ));
-                return;
-            };
-            // What still runs: this machine, and every host a connection
-            // stands to. No connection is made for the question.
-            let mut listed: HashMap<Option<String>, BTreeSet<String>> = HashMap::new();
-            if let Some(names) = listed_on(&*here).await {
-                listed.insert(None, names);
-            }
-            for (id, host) in connected {
-                if !host.connected().await {
-                    continue;
-                }
-                if let Some(names) = listed_on(&*host).await {
-                    listed.insert(Some(id), names);
-                }
-            }
-            let _ = reply.send(answer(&entries, &machines, &listed));
+                )
+            }));
         });
     }
 }
@@ -219,11 +173,12 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::isolated_panes::pane_records::Kept;
+    use crate::isolated_panes::pane_records::PaneEntry;
     use mimir_proto::IsolatedHow;
 
     const PROFILE: &str = "0123456789abcdef0123456789abcdef";
     const BACK_HERE: &str = "fedcba9876543210fedcba9876543210";
+    const GONE: &str = "00000000000000000000000000000000";
 
     fn entry(pane: u64, held_in: Option<&str>, profile: Option<&str>) -> PaneEntry {
         PaneEntry {
@@ -247,146 +202,124 @@ mod tests {
         entry
     }
 
-    fn entries(of: Vec<PaneEntry>) -> Entries {
+    fn kept(of: Vec<PaneEntry>) -> Vec<Kept> {
         let kept = of.into_iter().enumerate().map(|(at, entry)| Kept {
             id: format!("{at:032x}"),
             modified: 0,
             device: String::new(),
             entry,
         });
-        Entries {
-            kept: kept.collect(),
-            ..Entries::default()
-        }
+        kept.collect()
     }
 
-    /// Fails if a machine is the id of a profile again: this machine
-    /// reached through a profile would be another one than itself.
-    #[test]
-    fn this_machine_is_one_however_it_is_reached() {
-        let me = Some("t3");
-        for host in ["localhost", "127.0.0.1", "::1", "mimir-pi", "Mimir-Pi"] {
-            assert_eq!(
-                machine_of(host, "", "mimir-pi", me),
-                Machine::Here {},
-                "{host}"
-            );
-            assert_eq!(machine_of(host, "t3", "mimir-pi", me), Machine::Here {});
-            // Another user on this machine is another one to be.
-            assert!(matches!(
-                machine_of(host, "root", "mimir-pi", me),
-                Machine::Host { .. }
-            ));
-        }
-        let other = Machine::Host {
-            host: "build.example".to_owned(),
-            user: "t3".to_owned(),
-        };
-        assert_eq!(machine_of("build.example", "t3", "mimir-pi", me), other);
-        // Who runs Mimir is not known: a named user is not taken for it.
-        assert!(matches!(
-            machine_of("localhost", "t3", "mimir-pi", None),
-            Machine::Host { .. }
-        ));
-    }
-
-    /// Fails if a pane that went while its isolation stood is told with an
-    /// end although its session still runs (`still_stands` going by
-    /// `until_ms` alone), or without one although tmux itself lists its
-    /// sessions without that one.
-    #[test]
-    fn a_pane_that_went_isolated_is_still_isolated_while_its_session_runs() {
-        let gone = |pane, session| ended(entry(pane, Some(session), None), Ended::Gone, 9_000);
-        let mut retired = gone(4, "pane-4");
-        retired.session_over_ms = Some(9_500);
-        let of = entries(vec![
-            gone(1, "pane-1"),
-            gone(2, "pane-2"),
-            ended(entry(3, Some("pane-3"), None), Ended::Lifted, 9_000),
-            retired,
-            entry(5, None, None),
-            ended(entry(6, None, None), Ended::Gone, 9_000),
-            ended(
-                entry(7, Some("mimir-01234567-0123456789ab"), Some(PROFILE)),
-                Ended::Gone,
-                9_000,
-            ),
-        ]);
-        // tmux of this machine lists pane-1 and not pane-2; the host of
-        // the profile cannot be asked.
-        let listed = HashMap::from([(None, BTreeSet::from(["pane-1".to_owned()]))]);
-        let machines = HashMap::from([(
-            PROFILE.to_owned(),
-            Machine::Host {
-                host: "build.example".to_owned(),
-                user: "t3".to_owned(),
-            },
-        )]);
-
-        let Response::IsolatedPanes {
-            entries: told,
-            machines: times,
-            unread,
-        } = answer(&of, &machines, &listed)
-        else {
+    fn yes(response: Response) -> (Vec<IsolatedPaneInfo>, IsolatedPanesTold) {
+        let Response::IsolatedPanes { panes } = response else {
             panic!("another answer");
         };
-
-        assert_eq!(unread, 0);
-        assert_eq!(told.len(), 7);
-        assert_eq!(told[0].ended, Some(IsolationEnded::Gone));
-        assert_eq!(told[0].until_ms, Some(9_000), "the entry says what was");
-        let ends = |machine: &Machine| -> Vec<Option<u64>> {
-            let of = times.iter().find(|one| one.machine == *machine).unwrap();
-            of.intervals
-                .iter()
-                .map(|interval| interval.until_ms)
-                .collect()
+        let IsolatedPanesTold::Yes { entries, .. } = &panes else {
+            panic!("not known");
         };
-        // pane-1 still runs: no end. pane-2 is gone, 3 was lifted, 4 is
-        // over, 5 stands, 6 had no session.
-        assert_eq!(
-            ends(&Machine::Here {}),
-            [
-                None,
-                Some(9_000),
-                Some(9_000),
-                Some(9_000),
-                None,
-                Some(9_000)
-            ]
-        );
-        // The host cannot be asked: still isolated.
-        assert_eq!(ends(&machines[PROFILE]), [None]);
+        (entries.clone(), panes)
+    }
+
+    /// The one rule of when an isolation has an end. Fails if a pane that
+    /// went while it was isolated is told with an end although it was held
+    /// in a session nobody ended, or without one although it had no
+    /// session or Mimir ended its session.
+    #[test]
+    fn only_a_lift_a_pane_without_a_session_or_an_ended_session_end_an_isolation() {
+        let gone =
+            |pane, session: Option<&str>| ended(entry(pane, session, None), Ended::Gone, 9_000);
+        let mut over = gone(4, Some("pane-4"));
+        over.session_over_ms = Some(9_500);
+        let of = kept(vec![
+            gone(1, Some("pane-1")),
+            ended(entry(2, Some("pane-2"), None), Ended::Lifted, 8_000),
+            gone(3, None),
+            over,
+            entry(5, None, None),
+        ]);
+
+        let (entries, panes) = yes(told(Ok(of), &HashMap::new()));
+
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[0].id, format!("{:032x}", 0));
+        assert_eq!(entries[0].until_ms, Some(9_000), "the entry says what was");
+        assert_eq!(entries[3].session_over_ms, Some(9_500));
+        let ends: Vec<Option<u64>> = panes
+            .intervals_on(&Machine::Here {})
+            .unwrap()
+            .iter()
+            .map(|interval| interval.until_ms)
+            .collect();
+        // pane-1 runs on: no end. 2 was lifted, 3 had no session, the
+        // session of 4 is over, 5 stands.
+        assert_eq!(ends, [None, Some(8_000), Some(9_000), Some(9_500), None]);
+    }
+
+    /// Finding IK2-6 of the second review: a pane went while it was
+    /// isolated, its session was entered again, isolated, and that one was
+    /// lifted; the first entry stood for good and the machine with it.
+    /// Fails if an entry is judged without the later ones of its session.
+    #[test]
+    fn an_isolation_a_later_pane_took_up_ends_where_that_one_ends() {
+        let first = ended(entry(1, Some("pane-1"), None), Ended::Gone, 2_000);
+        let second = ended(entry(5, Some("pane-1"), None), Ended::Lifted, 6_000);
+
+        let (_, panes) = yes(told(Ok(kept(vec![first, second])), &HashMap::new()));
+
+        let spans: Vec<(u64, Option<u64>)> = panes
+            .intervals_on(&Machine::Here {})
+            .unwrap()
+            .iter()
+            .map(|interval| (interval.since_ms, interval.until_ms))
+            .collect();
+        assert_eq!(spans, [(1_000, Some(5_000)), (5_000, Some(6_000))]);
     }
 
     /// Fails if the times of this machine are split by how it was reached,
-    /// or if a profile that is gone lends its times to another machine.
+    /// or if a profile that is gone lends its times to no machine.
     #[test]
-    fn the_times_of_a_machine_are_one_list_whichever_profile_led_there() {
-        let of = entries(vec![
+    fn the_times_of_a_machine_are_one_list_and_a_profile_that_is_gone_counts_everywhere() {
+        let of = kept(vec![
             ended(entry(1, None, None), Ended::Lifted, 1_500),
             ended(entry(2, None, Some(BACK_HERE)), Ended::Lifted, 2_500),
             ended(entry(3, None, Some(PROFILE)), Ended::Lifted, 3_500),
+            ended(entry(4, None, Some(GONE)), Ended::Lifted, 4_500),
         ]);
-        let machines = HashMap::from([(BACK_HERE.to_owned(), Machine::Here {})]);
+        let build = Machine::of_login("build.example", "t3", 22, "mimir-pi", None);
+        let machines = HashMap::from([
+            (BACK_HERE.to_owned(), Machine::Here {}),
+            (PROFILE.to_owned(), build.clone()),
+        ]);
 
-        let Response::IsolatedPanes {
-            machines: times, ..
-        } = answer(&of, &machines, &HashMap::new())
-        else {
-            panic!("another answer");
-        };
+        let (_, panes) = yes(told(Ok(of), &machines));
 
-        assert_eq!(times.len(), 2);
-        let here = times
-            .iter()
-            .find(|one| one.machine == Machine::Here {})
-            .unwrap();
-        assert_eq!(here.intervals.len(), 2);
-        let gone = Machine::Unknown {
-            profile: PROFILE.to_owned(),
+        let since = |machine: &Machine| -> Vec<u64> {
+            let intervals = panes.intervals_on(machine).unwrap();
+            intervals.iter().map(|interval| interval.since_ms).collect()
         };
-        assert!(times.iter().any(|one| one.machine == gone));
+        assert_eq!(since(&Machine::Here {}), [1_000, 2_000, 4_000]);
+        assert_eq!(since(&build), [3_000, 4_000]);
+        let other = Machine::of_login("other.example", "", 22, "mimir-pi", None);
+        assert_eq!(since(&other), [4_000]);
+    }
+
+    /// Fails if a part of the entries is told where they are not known as
+    /// a whole.
+    #[test]
+    fn entries_that_are_not_known_as_a_whole_are_not_told_in_part() {
+        for (unknown, why) in [
+            (Unknown::NoPlace, IsolatedUnknown::NoPlace),
+            (Unknown::PlaceUnusable, IsolatedUnknown::PlaceUnusable),
+            (Unknown::Unread, IsolatedUnknown::Unread),
+            (Unknown::LetGo, IsolatedUnknown::LetGo),
+        ] {
+            let Response::IsolatedPanes { panes } = told(Err(unknown), &HashMap::new()) else {
+                panic!("another answer");
+            };
+            assert_eq!(panes, IsolatedPanesTold::No { why });
+            assert_eq!(panes.intervals_on(&Machine::Here {}), None);
+        }
     }
 }

@@ -107,13 +107,13 @@ fn a_title_of_the_isolated_time_is_not_told_until_the_program_sets_a_new_one(
     // The user saw the title all along; nothing of this is their view.
 }
 
-/// Findings I1 and I8, and IK-11 of the review: the window's own copy of a
-/// terminal is closed at the byte of the output the core marks, also for
-/// a pane that was never isolated in this window (it entered a session
-/// that is closed); the title it has is held back, and the user is told
-/// that the pane began closed. Fails if the window's terminal does not
-/// obey the mark in the output, or if `Event::PaneClosedToClients` is
-/// passed over by the window.
+/// Findings I1 and I8: the window's own copy of a terminal is closed where
+/// the core says so, also for a pane that was never isolated in this
+/// window (it entered a session that is closed); the title it has is held
+/// back, and the user is told that the pane began closed. A mark in the
+/// bytes of the output closes nothing (finding IK2-3 of the second
+/// review). Fails if `Event::PaneClosedToClients` is passed over by the
+/// window.
 #[gpui::test]
 fn the_windows_copy_of_a_terminal_is_closed_where_the_core_says(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
@@ -128,12 +128,16 @@ fn the_windows_copy_of_a_terminal_is_closed_where_the_core_says(cx: &mut TestApp
     });
     assert_eq!(open_from(&mut setup), Some(0));
 
-    // The mark comes in the output, the reason beside it.
+    // What a host could send closes nothing; the core's word does.
     setup.event(Event::Output {
         pane: PaneId(1),
-        bytes: mimir_term::CLOSED_HERE.to_vec(),
+        bytes: b"\x1b]mimir;closed;here\x07".to_vec(),
     });
-    assert_eq!(open_from(&mut setup), Some(2), "closed by the mark alone");
+    assert_eq!(
+        open_from(&mut setup),
+        Some(0),
+        "closed by bytes a host sends"
+    );
     setup.event(Event::PaneClosedToClients {
         pane: PaneId(1),
         why: ClosedWhy::Entered,
@@ -211,4 +215,51 @@ fn the_user_is_told_of_entries_that_do_not_read_and_of_a_client_turned_away(
     said.sort();
     said.dedup();
     assert_eq!(said.len(), 4, "four things, four sentences: {said:?}");
+}
+
+/// A line of output of pane 2, as the core hands it on.
+fn piece_for_two(setup: &mut Setup, text: &str) {
+    setup.event(Event::Output {
+        pane: PaneId(2),
+        bytes: format!("{text}\r\n").into_bytes(),
+    });
+}
+
+/// The first row of pane 2 a client may read, by the window's own copy.
+fn open_from_two(setup: &mut Setup) -> Option<u64> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let view = workspace.pane_view(PaneId(2)).expect("pane 2").read(cx);
+        view.terminal().open_to_clients()
+    })
+}
+
+/// Findings I8 and IK-11: between the user's lifting and the core's word
+/// for where it closed, and for the pieces the core closes behind it,
+/// output that reaches the window is closed in the turn it is fed, so
+/// that no client reads it out of the window's copy while the gate
+/// already says "open". Fails if the window waits for the core's word to
+/// close a piece (`closes_fed_piece` taken out of the feeding of output).
+#[gpui::test]
+fn output_of_the_isolated_time_is_closed_in_the_turn_the_window_feeds_it(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.cx.dispatch_action(ToggleIsolation);
+    piece_for_two(&mut setup, "shown while isolated");
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(open_from_two(&mut setup), Some(1));
+
+    // Still on its way when the user lifted: no word of the core yet.
+    piece_for_two(&mut setup, "waiting in the queue");
+    assert_eq!(open_from_two(&mut setup), Some(2));
+    setup.event(Event::PaneClosedToClients {
+        pane: PaneId(2),
+        why: ClosedWhy::Lifted,
+    });
+    // The two pieces the core closes behind it, before their own words.
+    piece_for_two(&mut setup, "in the pipe, one");
+    assert_eq!(open_from_two(&mut setup), Some(3));
+    piece_for_two(&mut setup, "in the pipe, two");
+    assert_eq!(open_from_two(&mut setup), Some(4));
+    // And what comes after that is new.
+    piece_for_two(&mut setup, "written after the lifting");
+    assert_eq!(open_from_two(&mut setup), Some(4));
 }

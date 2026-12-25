@@ -8,9 +8,7 @@ use std::time::Duration;
 
 use mimir_proto::ssh::ConnectFailure;
 use mimir_proto::{ClipboardText, ClosedWhy, ErrorCode, Event, Exit, PaneId, ReadScope, Response};
-use mimir_term::{
-    clean_paste, encode_paste, host_may_write, Paste, Terminal, TerminalEvent, CLOSED_HERE,
-};
+use mimir_term::{clean_paste, encode_paste, host_may_write, Paste, Terminal, TerminalEvent};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{sleep_until, timeout, Instant};
 
@@ -500,10 +498,6 @@ pub(crate) fn start(
     // output of the pane reaches it.
     let begins_closed = terminal.was_closed_to_clients();
     if begins_closed {
-        outbox.push_back(Event::Output {
-            pane: id,
-            bytes: CLOSED_HERE.to_vec(),
-        });
         outbox.push_back(Event::PaneClosedToClients {
             pane: id,
             why: begins.closed.unwrap_or(ClosedWhy::Entered),
@@ -667,15 +661,14 @@ impl Pane {
         }
     }
 
-    /// Closes everything the terminal holds now to clients. The window's
-    /// copy closes at the same byte, by a mark in the output of the pane
-    /// ([`CLOSED_HERE`]); the event behind it says why.
+    /// Closes everything the terminal holds now to clients, and says so
+    /// to the window at this place of the stream of the pane, right
+    /// behind the output before it: a typed word of the core's own, never
+    /// bytes in the output, which a host could send as well (finding
+    /// IK2-3 of the second review). The window closes its copy when it
+    /// takes the event, in the order of the stream.
     fn close_to_clients(&mut self, why: ClosedWhy) {
         self.terminal.close_to_clients();
-        self.outbox.push_back(Event::Output {
-            pane: self.id,
-            bytes: CLOSED_HERE.to_vec(),
-        });
         self.outbox
             .push_back(Event::PaneClosedToClients { pane: self.id, why });
     }
@@ -713,13 +706,13 @@ impl Pane {
         }
         let requests = self.terminal.feed(&bytes);
         // Output that was on its way when the isolation was lifted: closed
-        // like what stood before it. The mark goes into the same piece, so
-        // that no copy of the terminal holds the piece without it.
+        // like what stood before it. The window counts the same pieces
+        // from the same place and closes its copy as it feeds each
+        // ([`CLOSED_TAIL`]); the event behind the piece says it once more.
         let tail = self.close_tail > 0;
         if tail {
             self.close_tail -= 1;
             self.terminal.close_to_clients();
-            bytes.extend_from_slice(CLOSED_HERE);
         }
         self.outbox.push_back(Event::Output {
             pane: self.id,

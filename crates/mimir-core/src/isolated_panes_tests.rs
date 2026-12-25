@@ -336,3 +336,119 @@ fn without_a_place_for_data_only_this_run_counts() {
     let again = panes.note(3, session, None, Some(IsolatedHow::User), 1_500);
     assert_eq!(again, [""; 0]);
 }
+
+/// Finding IK2-11 of the second review: a host can offer a session whose
+/// name ends in words of its choosing. Fails if such a name is written
+/// into an entry, or if the session is not found again under what was
+/// written.
+#[test]
+fn only_a_name_of_mimirs_own_making_is_written_and_another_as_its_digest() {
+    for own in ["pane-3", ON_HOST] {
+        assert_eq!(pane_records::held_as(own), own);
+    }
+    let offered = "mimir-01234567-0123456789ab-and words of the host";
+    let written = pane_records::held_as(offered);
+    assert!(
+        written.starts_with("sha256-") && written.len() == 7 + 32,
+        "{written}"
+    );
+    assert!(!written.contains("host"));
+    for other in [
+        "pane-03",
+        "mimir-0123456-0123456789ab",
+        "mimir-01234567-0123456789AB",
+        "work",
+    ] {
+        assert_ne!(pane_records::held_as(other), other, "{other}");
+    }
+
+    let place = tempfile::tempdir().unwrap();
+    let panes = opened(place.path());
+    told(
+        &panes,
+        4,
+        offered,
+        Some(PROFILE),
+        Some(IsolatedHow::User),
+        1_000,
+    );
+    let text = format!("{:?}", values(place.path()));
+    assert!(!text.contains("words of the host"), "{text}");
+    for panes in [opened(place.path()), panes] {
+        assert!(panes.begins_closed(Some(PROFILE), offered).is_some());
+        assert!(panes.begins_isolated(Some(PROFILE), offered));
+    }
+}
+
+/// Finding IK2-6: a run that ended without a word (a crash) left entries
+/// without an end, and a pane without a session then counted as isolated
+/// for good. Fails if the start does not give them the end "the pane
+/// went", or if that end lifts the isolation of a session.
+#[test]
+fn an_entry_a_run_left_without_an_end_gets_the_end_that_its_pane_went() {
+    let place = tempfile::tempdir().unwrap();
+    let crashed = opened(place.path());
+    told(&crashed, 3, "pane-3", None, Some(IsolatedHow::User), 1_000);
+    let plain = crashed.note(4, None, None, Some(IsolatedHow::User), 1_000);
+    assert!(crashed.write(&plain));
+    drop(crashed);
+
+    let next = opened(place.path());
+    let entries = next.entries();
+    assert_eq!(entries.kept.len(), 2);
+    for kept in &entries.kept {
+        assert_eq!(kept.entry.ended, Some(Ended::Gone));
+        assert!(kept.entry.until_ms.is_some());
+    }
+    // The session's isolation stood, and counts as standing on.
+    assert!(next.begins_isolated(None, "pane-3"));
+    let spans = entries.intervals(None);
+    let ended: Vec<bool> = spans.iter().map(|span| span.until_ms.is_some()).collect();
+    assert!(ended.contains(&true) && ended.contains(&false), "{spans:?}");
+}
+
+/// The reader of the earlier sessions gets every entry or none
+/// (`entries_of`). Fails if a part of the entries is handed out where one
+/// does not read, where entries were let go, or where the place is none
+/// or cannot be used.
+#[test]
+fn the_entries_are_handed_out_as_a_whole_or_not_at_all() {
+    let place = tempfile::tempdir().unwrap();
+    let panes = opened(place.path());
+    assert_eq!(entries_of(&panes), Ok(Vec::new()));
+    told(&panes, 3, "pane-3", None, Some(IsolatedHow::User), 1_000);
+    let whole = entries_of(&panes).expect("known");
+    assert_eq!(whole.len(), 1);
+    assert_eq!(whole[0].id.len(), 32);
+    assert_eq!(whole[0].entry.held_in.as_deref(), Some("pane-3"));
+
+    let store = Store::open(place.path()).unwrap();
+    let odd = serde_json::json!({"pane": "nine", "held_in": "pane-9", "since_ms": 5});
+    let id = Store::new_id().unwrap();
+    store.put(KIND, &id, &odd).unwrap();
+    assert_eq!(entries_of(&panes), Err(Unknown::Unread));
+    // Taken out again, with the note of that: what was is not whole.
+    store.delete(KIND, &id).unwrap();
+    assert_eq!(entries_of(&panes), Err(Unknown::LetGo));
+
+    let nowhere = IsolatedPanes::of(Place::NoPlace);
+    assert_eq!(entries_of(&nowhere), Err(Unknown::NoPlace));
+    let unusable = IsolatedPanes::of(Place::Unusable);
+    assert_eq!(entries_of(&unusable), Err(Unknown::PlaceUnusable));
+}
+
+/// Finding IK2-9: in a run whose place cannot be used, only a pane that
+/// is new in the run can be freed. Fails if the core lifts the isolation
+/// of a pane that came back from before in such a run.
+#[test]
+fn in_a_run_without_a_usable_place_only_a_pane_new_in_the_run_is_freed() {
+    let unusable = IsolatedPanes::of(Place::Unusable);
+    unusable.entered(3);
+    assert!(!unusable.may_lift(3), "it came back from before");
+    assert!(unusable.may_lift(4), "new in this run");
+
+    let place = tempfile::tempdir().unwrap();
+    let usable = opened(place.path());
+    usable.entered(3);
+    assert!(usable.may_lift(3));
+}

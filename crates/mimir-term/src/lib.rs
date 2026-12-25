@@ -30,5 +30,5 @@ pub use search::{search, search_rows, RowChar, SearchMatch, MAX_SEARCH_MATCHES};
 pub use selection::{GridPoint, Selection};
 pub use terminal::{
     CommandOutput, HyperlinkSpan, NumberedLine, Run, Terminal, TerminalEvent, TerminalOptions,
-    CLOSED_HERE, MAX_COLUMNS, MAX_SCREEN_LINES, PICTURE_BEGINS, PICTURE_ENDS,
+    MAX_COLUMNS, MAX_SCREEN_LINES, PICTURE_BEGINS, PICTURE_ENDS,
 };

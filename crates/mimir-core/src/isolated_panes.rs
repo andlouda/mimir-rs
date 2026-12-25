@@ -88,6 +88,30 @@ impl Place {
     }
 }
 
+/// The entries of the panes that ran isolated are not known as a whole,
+/// and why: never a reason to take a pane for one that did not run
+/// isolated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unknown {
+    /// The core has no place for data in this run.
+    NoPlace,
+    /// It has one, and it cannot be used.
+    PlaceUnusable,
+    /// Entries do not read, or cannot be listed.
+    Unread,
+    /// Entries were let go since: the ones left are not all that was.
+    LetGo,
+}
+
+/// Every entry of the panes that ran isolated, with its id in the store,
+/// or that they are not known as a whole ([`IsolatedPanes::records`]).
+/// The one function the reader of the earlier sessions needs: it has the
+/// shape of `isolation_read::IsolationRecords::entries`. Reads the disk:
+/// not to be called on the runtime.
+pub(crate) fn entries_of(panes: &IsolatedPanes) -> Result<Vec<pane_records::Kept>, Unknown> {
+    panes.records()
+}
+
 /// An isolation that stands in this run.
 #[derive(Debug, Clone)]
 struct Period {
@@ -112,6 +136,9 @@ struct Known {
     /// The panes the core itself began isolated, because the isolation of
     /// their session stood: never "only until the pane is placed".
     carried: HashSet<u64>,
+    /// The panes that began closed: they entered a session of before this
+    /// run, or one nobody can say that of.
+    entered: HashSet<u64>,
 }
 
 /// The panes that ran isolated. Cheap to clone; every clone is the same.
@@ -133,9 +160,11 @@ impl IsolatedPanes {
                 now: HashMap::new(),
                 said_unread: None,
                 carried: HashSet::new(),
+                entered: HashSet::new(),
             })),
         };
         panes.refresh();
+        panes.end_what_stood();
         panes.prune();
         panes
     }
@@ -153,6 +182,65 @@ impl IsolatedPanes {
             Place::Unusable => None,
         };
         self.known().disk = disk;
+    }
+
+    /// An entry of an earlier run without an end: that run ended without a
+    /// word (a crash, a kill). Its pane is gone, so the entry gets the end
+    /// "the pane went", at the time of this start. The isolation of its
+    /// session stood, and counts as standing on. Without this an entry of
+    /// a pane without a session would say "still isolated" for good.
+    fn end_what_stood(&self) {
+        let Place::Open(store) = &self.place else {
+            return;
+        };
+        let Some(entries) = self.known().disk.clone() else {
+            return;
+        };
+        let now_ms = crate::record_clock::now_ms();
+        let mut ended = false;
+        for kept in entries.kept {
+            if kept.entry.until_ms.is_some() {
+                continue;
+            }
+            let mut entry = kept.entry;
+            entry.until_ms = Some(now_ms.max(entry.since_ms));
+            entry.ended = Some(Ended::Gone);
+            ended |= store.put(KIND, &kept.id, &entry).is_ok();
+        }
+        if ended {
+            self.refresh();
+        }
+    }
+
+    /// Every entry, with its id in the store, or that they are not known:
+    /// the place cannot be used or is none, the entries cannot be listed,
+    /// one of them does not read, or entries were let go since. Never a
+    /// part of them. What this run was told is among them whether or not
+    /// the disk took it. Reads the disk: blocking.
+    pub(crate) fn records(&self) -> Result<Vec<pane_records::Kept>, Unknown> {
+        self.refresh();
+        {
+            let known = self.known();
+            match (&self.place, &known.disk) {
+                (Place::NoPlace, _) => return Err(Unknown::NoPlace),
+                (Place::Unusable, _) => return Err(Unknown::PlaceUnusable),
+                (Place::Open(_), None) => return Err(Unknown::Unread),
+                (Place::Open(_), Some(disk)) => {
+                    if disk.unjudged > 0 || !disk.half_read.is_empty() {
+                        return Err(Unknown::Unread);
+                    }
+                    if disk.pruned {
+                        return Err(Unknown::LetGo);
+                    }
+                }
+            }
+        }
+        Ok(self.entries().kept)
+    }
+
+    /// Whether the place of the entries cannot be used in this run.
+    pub(crate) fn place_unusable(&self) -> bool {
+        matches!(self.place, Place::Unusable)
     }
 
     /// Lets the oldest entries go that have ended and mark no session,
@@ -192,6 +280,7 @@ impl IsolatedPanes {
     /// to that moment closed to clients, and why. From memory: never
     /// waits, and asks nobody whether the session is there.
     pub(crate) fn begins_closed(&self, profile: Option<&str>, session: &str) -> Option<ClosedWhy> {
+        let session = &pane_records::held_as(session);
         let entries = self.entries();
         if entries.ran_isolated(profile, session) {
             Some(ClosedWhy::Entered)
@@ -206,14 +295,16 @@ impl IsolatedPanes {
     /// isolation of the pane that showed it last was never lifted. From
     /// memory: never waits.
     pub(crate) fn begins_isolated(&self, profile: Option<&str>, session: &str) -> bool {
-        self.entries().stood(profile, session)
+        self.entries()
+            .stood(profile, &pane_records::held_as(session))
     }
 
     /// When tmux said the session was made that the newest mark of this
     /// name is for; `None` where there is no mark, or tmux did not say.
     pub(crate) fn made(&self, profile: Option<&str>, session: &str) -> Option<u64> {
         let entries = self.entries();
-        entries.newest(profile, session)?.entry.session_made
+        let session = pane_records::held_as(session);
+        entries.newest(profile, &session)?.entry.session_made
     }
 
     /// What the window is to be told of entries that do not read, if it
@@ -251,6 +342,9 @@ impl IsolatedPanes {
         now_ms: u64,
     ) -> Vec<String> {
         let mut known = self.known();
+        // Nothing a host chose is written: a name that is not of Mimir's
+        // own making goes in as its digest.
+        let held_in = held_in.map(|name| pane_records::held_as(&name));
         let Some(how) = isolated else {
             let Some(mut period) = known.now.remove(&pane) else {
                 return Vec::new();
@@ -318,15 +412,13 @@ impl IsolatedPanes {
         }
     }
 
-    /// The session an isolated pane is held in, if it is one to write down
+    /// Whether an isolated pane is one to write down, is held in a session,
     /// and nobody has said yet when that session was made: tmux is asked.
-    pub(crate) fn asks_made(&self, pane: u64) -> Option<String> {
+    pub(crate) fn asks_made(&self, pane: u64) -> bool {
         let known = self.known();
-        let period = known.now.get(&pane).filter(|period| period.real)?;
-        match period.entry.session_made {
-            None => period.entry.held_in.clone(),
-            Some(_) => None,
-        }
+        known.now.get(&pane).is_some_and(|period| {
+            period.real && period.entry.held_in.is_some() && period.entry.session_made.is_none()
+        })
     }
 
     /// tmux said when the session of an isolated pane was made.
@@ -346,11 +438,27 @@ impl IsolatedPanes {
         self.known().carried.insert(pane);
     }
 
+    /// The core begins this pane closed: it enters a session of before.
+    pub(crate) fn entered(&self, pane: u64) {
+        self.known().entered.insert(pane);
+    }
+
+    /// Whether the isolation of a pane may be lifted in this run. In a run
+    /// whose place for the entries cannot be used nothing of before can be
+    /// read and nothing can be written: there only a pane that is new in
+    /// this run can be freed; one that came back from before stays
+    /// isolated until the place is in order (the rule of a run with an
+    /// unusable data directory, held here and not in the window alone).
+    pub(crate) fn may_lift(&self, pane: u64) -> bool {
+        !(self.place_unusable() && self.known().entered.contains(&pane))
+    }
+
     /// A pane is gone: closed, detached. An isolation that stood ends by
     /// that, and its session, if it goes on, is entered isolated.
     pub(crate) fn gone(&self, pane: u64, now_ms: u64) -> Vec<String> {
         let mut known = self.known();
         known.carried.remove(&pane);
+        known.entered.remove(&pane);
         let Some(mut period) = known.now.remove(&pane) else {
             return Vec::new();
         };
@@ -366,6 +474,7 @@ impl IsolatedPanes {
     /// or tmux shows another one under its name. Its entries mark nothing
     /// from now on; they stay as what was.
     pub(crate) fn retire(&self, profile: Option<&str>, session: &str, now_ms: u64) -> Vec<String> {
+        let session = &pane_records::held_as(session);
         let entries = self.entries();
         let mut known = self.known();
         let mut changed = Vec::new();
