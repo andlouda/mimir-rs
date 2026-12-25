@@ -2736,6 +2736,11 @@ impl Workspace {
                     }
                 }
             }
+            Event::Mark { pane, mark } => {
+                if let Some(pane) = self.panes.get(&pane) {
+                    pane.view.update(cx, |view, cx| view.mark(mark, cx));
+                }
+            }
             Event::Resized {
                 pane,
                 columns,

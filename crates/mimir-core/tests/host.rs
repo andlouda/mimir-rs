@@ -190,7 +190,7 @@ fn script(session: Option<&str>, script: &str) -> SessionSpec {
 async fn output_until(events: &mut tokio::sync::mpsc::Receiver<PtyEvent>, needle: &str) -> String {
     let mut output = Vec::new();
     loop {
-        match timeout(PATIENCE, events.recv()).await {
+        match timeout(PATIENCE, mimir_core::pty::recv_plain(events)).await {
             Ok(Some(PtyEvent::Output(bytes))) => {
                 output.extend_from_slice(&bytes);
                 let text = String::from_utf8_lossy(&output).into_owned();
@@ -671,7 +671,7 @@ async fn shows(
 ) -> Result<(), String> {
     let mut output = Vec::new();
     loop {
-        match timeout(PATIENCE, events.recv()).await {
+        match timeout(PATIENCE, mimir_core::pty::recv_plain(events)).await {
             Ok(Some(PtyEvent::Output(bytes))) => {
                 output.extend_from_slice(&bytes);
                 if String::from_utf8_lossy(&output).contains(needle) {
@@ -689,7 +689,7 @@ async fn shows(
 /// Waits for the end of a session's events.
 async fn ends(events: &mut tokio::sync::mpsc::Receiver<PtyEvent>) -> bool {
     loop {
-        match timeout(PATIENCE, events.recv()).await {
+        match timeout(PATIENCE, mimir_core::pty::recv_plain(events)).await {
             Ok(Some(PtyEvent::Output(_))) => {}
             Ok(Some(PtyEvent::Exited(_))) => return true,
             _ => return false,

@@ -12,6 +12,7 @@
 use std::time::Duration;
 
 use gpui::Context;
+use mimir_term::Mark;
 
 use super::TerminalView;
 
@@ -24,6 +25,21 @@ impl TerminalView {
     /// the rest by and by.
     pub(super) fn feed_in_slices(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.backlog.push(bytes);
+        self.work_on_what_waits(cx);
+    }
+
+    /// Takes what the core says about the output at this place of it
+    /// (`Event::Mark`). It stands in line behind the output that came
+    /// before it, so the grid of the window meets it where the grid of
+    /// the core did.
+    pub fn mark(&mut self, mark: Mark, cx: &mut Context<Self>) {
+        self.backlog.push_mark(mark);
+        self.work_on_what_waits(cx);
+        cx.notify();
+    }
+
+    /// One slice now; the rest by and by.
+    fn work_on_what_waits(&mut self, cx: &mut Context<Self>) {
         self.backlog.work(&mut self.terminal);
         if self.backlog.is_empty() || self.feeding {
             return;

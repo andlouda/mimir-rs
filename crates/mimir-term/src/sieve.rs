@@ -7,8 +7,7 @@
 //! - its parser keeps a control string (OSC) in memory until the string
 //!   ends, however long it is;
 //! - a repeat (`CSI n b`) writes up to 65535 characters for a few bytes;
-//! - it does not say that the screen or the scrollback was erased, nor
-//!   where one of Mimir's own marks stands in the output.
+//! - it does not say that the screen or the scrollback was erased.
 //!
 //! Mimir once followed the bytes with a state machine of its own for that.
 //! The two disagreed (`ESC NUL ]` began a control string for the parser and
@@ -41,22 +40,14 @@
 
 use alacritty_terminal::vte::{Params, Parser, Perform};
 
-/// Stands in the output of a pane right before and right after what
-/// rebuilds its picture from the history of tmux: that output is not new,
-/// and what was closed to clients stays closed
-/// ([`crate::Terminal::close_to_clients`]). A control string no program
-/// sends and every terminal ignores; a program that sends one can only
-/// close more of its pane.
-pub const PICTURE_BEGINS: &[u8] = b"\x1b]mimir;picture;begins\x07";
-pub const PICTURE_ENDS: &[u8] = b"\x1b]mimir;picture;ends\x07";
-
-/// Stands in the output of a pane where its owner ended a synchronized
-/// update that the program left open (`CSI ? 2026 h` without its end). The
-/// owner of a pane decides that, by its clock; every other grid that is fed
-/// the same output ends the update at this very place and so shows the
-/// same screen (finding T-5 of the same audit). A program that sends the
-/// mark itself ends its own update early, which it may do anyway.
-pub const UPDATE_ENDS: &[u8] = b"\x1b]mimir;update;ends\x07";
+/// The name that begins every control string of Mimir's own making. In
+/// the output of a pane it means nothing: what stands behind it is left
+/// out before any grid gets it, for every name there is or will be. What
+/// Mimir has to say about the output of a pane it says beside the output
+/// (`mimir_proto::PaneMark`), never in it (finding TB-7 of the review of
+/// this branch: a program on a host could send the marks, and the grids
+/// obeyed).
+const OWN_NAME: &[u8] = b"]mimir;";
 
 const ESCAPE: u8 = 0x1B;
 const BELL: u8 = 0x07;
@@ -73,17 +64,11 @@ const HOLD: usize = 32;
 
 /// What the sieve found at a place in the output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mark {
+pub(crate) enum Sign {
     /// The screen is erased (`CSI 2 J`).
     ScreenErased,
     /// The scrollback is gone (`CSI 3 J` or a full reset).
     ScrollbackErased,
-    /// [`PICTURE_BEGINS`].
-    PictureBegins,
-    /// [`PICTURE_ENDS`].
-    PictureEnds,
-    /// [`UPDATE_ENDS`].
-    UpdateEnds,
 }
 
 /// What the sieve hands on, in the order of the output.
@@ -91,9 +76,9 @@ pub(crate) enum Mark {
 pub(crate) enum Part<'a> {
     /// Bytes for the grid library.
     Bytes(&'a [u8]),
-    /// The last byte of a sequence that means `Mark`. Everything before it
+    /// The last byte of a sequence that means `Sign`. Everything before it
     /// was handed on already; with this byte the library acts.
-    Ends(Mark, u8),
+    Ends(Sign, u8),
 }
 
 /// The limits that depend on the terminal.
@@ -119,7 +104,7 @@ struct Watch {
 }
 
 enum Found {
-    Mark(Mark),
+    Sign(Sign),
     /// A repeat of this count.
     Repeat(usize),
 }
@@ -129,11 +114,6 @@ impl Watch {
         self.acted = true;
         self.over = true;
     }
-}
-
-/// Whether a control string is these three words.
-fn is_words(params: &[&[u8]], words: [&[u8]; 3]) -> bool {
-    params.len() == words.len() && params.iter().zip(words).all(|(param, word)| *param == word)
 }
 
 impl Perform for Watch {
@@ -161,22 +141,9 @@ impl Perform for Watch {
         self.ended();
     }
 
-    fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
+    /// A control string means nothing to the sieve, whatever its name.
+    fn osc_dispatch(&mut self, _params: &[&[u8]], _bell_terminated: bool) {
         self.ended();
-        // Mimir's marks end with a bell.
-        if !bell_terminated {
-            return;
-        }
-        let mark = if is_words(params, [b"mimir", b"picture", b"begins"]) {
-            Mark::PictureBegins
-        } else if is_words(params, [b"mimir", b"picture", b"ends"]) {
-            Mark::PictureEnds
-        } else if is_words(params, [b"mimir", b"update", b"ends"]) {
-            Mark::UpdateEnds
-        } else {
-            return;
-        };
-        self.found = Some(Found::Mark(mark));
     }
 
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
@@ -193,8 +160,8 @@ impl Perform for Watch {
             .and_then(|parameter| parameter.first().copied())
             .unwrap_or(0);
         self.found = match (action, first) {
-            ('J', 2) => Some(Found::Mark(Mark::ScreenErased)),
-            ('J', 3) => Some(Found::Mark(Mark::ScrollbackErased)),
+            ('J', 2) => Some(Found::Sign(Sign::ScreenErased)),
+            ('J', 3) => Some(Found::Sign(Sign::ScrollbackErased)),
             // No count and a count of zero are one.
             ('b', count) => Some(Found::Repeat(usize::from(count.max(1)))),
             _ => None,
@@ -204,7 +171,7 @@ impl Perform for Watch {
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
         self.ended();
         if byte == b'c' && intermediates.is_empty() {
-            self.found = Some(Found::Mark(Mark::ScrollbackErased));
+            self.found = Some(Found::Sign(Sign::ScrollbackErased));
         }
     }
 
@@ -231,7 +198,7 @@ pub(crate) struct Sieve {
     /// Bytes that were let through beyond the limit to end a character.
     overrun: u8,
     /// The first bytes behind the last escape.
-    head: [u8; 4],
+    head: [u8; OWN_NAME.len()],
     head_length: usize,
     /// A sequence began with the last escape and may still be a repeat: it
     /// is not handed on yet.
@@ -296,7 +263,12 @@ impl Sieve {
                 }
                 run = &run[..1];
             } else {
-                run = &run[..run.len().min(limit - self.silent)];
+                // While the first bytes behind an escape are not all
+                // known, no more than those are read: they decide which
+                // limit holds.
+                let head = self.head.len() - self.head_length;
+                let head = if head == 0 { usize::MAX } else { head };
+                run = &run[..run.len().min(limit - self.silent).min(head)];
                 // The parser can lose a character where a piece ends inside
                 // one (tests/split_feed.rs).
                 match len_without_partial_character(run) {
@@ -338,11 +310,11 @@ impl Sieve {
                     self.holding = false;
                     self.repeated = self.repeated.saturating_add(count.min(limits.repeat));
                 }
-                Some(Found::Mark(mark)) => {
+                Some(Found::Sign(sign)) => {
                     self.holding = false;
                     self.hand_on(bytes, &mut from, at - 1, sink);
                     from = at;
-                    sink(Part::Ends(mark, bytes[at - 1]));
+                    sink(Part::Ends(sign, bytes[at - 1]));
                 }
             }
         }
@@ -364,10 +336,15 @@ impl Sieve {
 
     /// How many bytes the parser may be silent for behind the last escape.
     fn limit(&self, limits: Limits) -> usize {
-        // Only a string that begins exactly so is a write to the
-        // clipboard. Anything else that is long has the small limit; a
-        // wrong guess here can cost a string, never memory without end.
-        if self.head[..self.head_length] == *b"]52;" {
+        let head = &self.head[..self.head_length];
+        if head == OWN_NAME {
+            // Nothing behind Mimir's own name reaches a grid.
+            OWN_NAME.len()
+        } else if head.starts_with(b"]52;") {
+            // Only a string that begins exactly so is a write to the
+            // clipboard. Anything else that is long has the small limit;
+            // a wrong guess here can cost a string, never memory without
+            // end.
             limits.clipboard_string
         } else {
             limits.string

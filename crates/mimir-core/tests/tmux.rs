@@ -156,7 +156,7 @@ async fn output_until(events: &mut Receiver<PtyEvent>, needle: &str) -> Vec<u8> 
         if contains(&output, needle.as_bytes()) {
             return output;
         }
-        match timeout(PATIENCE, events.recv()).await {
+        match timeout(PATIENCE, mimir_core::pty::recv_plain(events)).await {
             Ok(Some(PtyEvent::Output(bytes))) => output.extend_from_slice(&bytes),
             other => panic!(
                 "waiting for {needle:?}, got {other:?}, output so far: {:?}",
@@ -170,7 +170,7 @@ async fn output_until(events: &mut Receiver<PtyEvent>, needle: &str) -> Vec<u8> 
 async fn run_to_end(events: &mut Receiver<PtyEvent>) -> (String, Exit) {
     let mut output = Vec::new();
     loop {
-        match timeout(PATIENCE, events.recv()).await {
+        match timeout(PATIENCE, mimir_core::pty::recv_plain(events)).await {
             Ok(Some(PtyEvent::Output(bytes))) => output.extend_from_slice(&bytes),
             Ok(Some(PtyEvent::Exited(exit))) => {
                 assert!(
@@ -209,7 +209,7 @@ async fn show_until(
 ) {
     let deadline = Instant::now() + PATIENCE;
     while !done(terminal) {
-        match timeout_at(deadline, events.recv()).await {
+        match timeout_at(deadline, mimir_core::pty::recv_plain(events)).await {
             Ok(Some(PtyEvent::Output(bytes))) => {
                 terminal.feed(&bytes);
             }
@@ -355,7 +355,7 @@ async fn read_by_program(events: &mut Receiver<PtyEvent>, file: &Path) -> Vec<u8
     let deadline = Instant::now() + PASTE_PATIENCE;
     let mut output = Vec::new();
     while !contains(&output, b"end.") {
-        match timeout_at(deadline, events.recv()).await {
+        match timeout_at(deadline, mimir_core::pty::recv_plain(events)).await {
             Ok(Some(PtyEvent::Output(bytes))) => output.extend_from_slice(&bytes),
             other => panic!(
                 "the program still waits for input ({other:?}); so far it got {:?}",
@@ -1313,7 +1313,7 @@ async fn a_flood_that_nobody_reads_stays_bounded_and_ends_with_the_right_picture
         if last.starts_with("over ") && (cursor.line, cursor.column) == (23, last.len() + 1) {
             break;
         }
-        match timeout_at(deadline, events.recv()).await {
+        match timeout_at(deadline, mimir_core::pty::recv_plain(&mut events)).await {
             Ok(Some(PtyEvent::Output(bytes))) => {
                 arrived += bytes.len() as u64;
                 resets += usize::from(contains(&bytes, RESET));
@@ -1394,7 +1394,7 @@ async fn a_session_whose_output_nobody_reads_can_still_be_killed() {
 
     let mut held = 0;
     let exit = loop {
-        match timeout(PATIENCE, events.recv()).await {
+        match timeout(PATIENCE, mimir_core::pty::recv_plain(&mut events)).await {
             Ok(Some(PtyEvent::Output(bytes))) => held += bytes.len(),
             Ok(Some(PtyEvent::Exited(exit))) => break exit,
             other => panic!("waiting for the end of the session, got {other:?}"),

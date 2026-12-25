@@ -8,74 +8,118 @@
 //! 2026). So the window feeds a slice ([`Backlog::work`]), lets everything
 //! else have its turn, and comes back for the rest.
 //!
-//! A slice is measured in work, not in time: bytes of output plus the
-//! characters that repeats wrote ([`SLICE_WORK`]). The same output is
-//! therefore cut at the same places on every machine and in every test.
+//! A slice is measured in work, not in time: bytes of output plus what the
+//! terminal counts for sequences that cost more than their bytes
+//! ([`SLICE_WORK`]). The same output is therefore cut at the same places on
+//! every machine and in every test.
+//!
+//! What waits is not output alone. Whatever has its place among the output
+//! stands in the same line and is applied when its turn comes: what Mimir
+//! says about the output ([`Mark`]). So the grid of the window goes
+//! through the same states as the grid of the pane's owner, only later.
+
+use std::collections::VecDeque;
 
 use crate::limits::{MAX_BACKLOG, SLICE_PIECE, SLICE_WORK};
-use crate::terminal::{Terminal, TerminalEvent};
+use crate::terminal::Terminal;
+use crate::Mark;
 
-/// Output in the order it came, and how far it has been fed.
+/// One thing that waits for the grid.
+#[derive(Debug)]
+enum Item {
+    Output(Vec<u8>),
+    Mark(Mark),
+}
+
+/// What waits for a terminal, in the order it came.
 #[derive(Debug, Default)]
 pub struct Backlog {
-    bytes: Vec<u8>,
-    /// Where the bytes begin that are not fed yet.
+    items: VecDeque<Item>,
+    /// How much of the first item is fed already, if it is output.
     fed: usize,
+    /// How many bytes of output wait.
+    waiting: usize,
 }
 
 impl Backlog {
     /// Adds output behind what waits already.
     pub fn push(&mut self, bytes: &[u8]) {
-        // What is fed already makes room first.
-        if self.fed > 0 && self.fed >= self.bytes.len() / 2 {
-            self.bytes.drain(..self.fed);
-            self.fed = 0;
+        if bytes.is_empty() {
+            return;
         }
-        self.bytes.extend_from_slice(bytes);
+        self.waiting += bytes.len();
+        let alone = self.items.len() == 1;
+        match self.items.back_mut() {
+            Some(Item::Output(last)) => {
+                // What is fed of it already makes room first.
+                if alone && self.fed >= last.len() / 2 {
+                    last.drain(..self.fed);
+                    self.fed = 0;
+                }
+                last.extend_from_slice(bytes);
+            }
+            _ => self.items.push_back(Item::Output(bytes.to_vec())),
+        }
+    }
+
+    /// Adds what Mimir says about the output at this place of it.
+    pub fn push_mark(&mut self, mark: Mark) {
+        self.items.push_back(Item::Mark(mark));
     }
 
     /// Whether nothing waits.
     pub fn is_empty(&self) -> bool {
-        self.fed == self.bytes.len()
+        self.items.is_empty()
     }
 
-    /// How many bytes wait.
+    /// How many bytes of output wait.
     pub fn len(&self) -> usize {
-        self.bytes.len() - self.fed
+        self.waiting
     }
 
-    /// Feeds `terminal` one slice of what waits and returns what the
-    /// program asked for in it. More than one slice only while more than
-    /// [`MAX_BACKLOG`] bytes wait: output that comes faster than it is fed
-    /// for good must not pile up without end.
-    pub fn work(&mut self, terminal: &mut Terminal) -> Vec<TerminalEvent> {
-        self.feed(terminal, SLICE_WORK)
+    /// Feeds `terminal` one slice of what waits. More than one slice only
+    /// while more than [`MAX_BACKLOG`] bytes wait: output that comes faster
+    /// than it is fed for good must not pile up without end.
+    ///
+    /// What the program asks for in the output is not collected: the
+    /// owner of the program answers it, not a copy of its grid.
+    pub fn work(&mut self, terminal: &mut Terminal) {
+        self.feed(terminal, SLICE_WORK);
     }
 
     /// Feeds `terminal` everything that waits: before anything that has to
-    /// find the grid as the output left it, such as a new size.
-    pub fn finish(&mut self, terminal: &mut Terminal) -> Vec<TerminalEvent> {
-        self.feed(terminal, usize::MAX)
+    /// find the grid as the output left it.
+    pub fn finish(&mut self, terminal: &mut Terminal) {
+        self.feed(terminal, usize::MAX);
     }
 
-    fn feed(&mut self, terminal: &mut Terminal, most: usize) -> Vec<TerminalEvent> {
-        let mut events = Vec::new();
+    fn feed(&mut self, terminal: &mut Terminal, most: usize) {
         let mut work: usize = 0;
         // Repeats from before this slice are not its work.
         terminal.take_repeated();
-        while !self.is_empty() && (work < most || self.len() > MAX_BACKLOG) {
-            let end = self.bytes.len().min(self.fed + SLICE_PIECE);
-            events.extend(terminal.feed(&self.bytes[self.fed..end]));
-            work = work
-                .saturating_add(end - self.fed)
-                .saturating_add(terminal.take_repeated());
-            self.fed = end;
+        while work < most || self.waiting > MAX_BACKLOG {
+            match self.items.front() {
+                None => break,
+                Some(Item::Mark(mark)) => {
+                    let mark = *mark;
+                    self.items.pop_front();
+                    terminal.mark(mark);
+                }
+                Some(Item::Output(bytes)) => {
+                    let length = bytes.len();
+                    let end = length.min(self.fed + SLICE_PIECE);
+                    terminal.feed(&bytes[self.fed..end]);
+                    work = work
+                        .saturating_add(end - self.fed)
+                        .saturating_add(terminal.take_repeated());
+                    self.waiting -= end - self.fed;
+                    self.fed = end;
+                    if end == length {
+                        self.items.pop_front();
+                        self.fed = 0;
+                    }
+                }
+            }
         }
-        if self.is_empty() {
-            // A flood does not leave its room behind.
-            self.bytes = Vec::new();
-            self.fed = 0;
-        }
-        events
     }
 }

@@ -16,7 +16,8 @@ use crate::mouse::{MouseModes, MouseReporting};
 use crate::palette::{default_color, Rgb, COLOR_COUNT};
 use crate::requests::{is_known_answer, Requests};
 use crate::selection::GridPoint;
-use crate::sieve::{len_without_partial_character, Limits, Mark, Part, Sieve};
+use crate::sieve::{len_without_partial_character, Limits, Part, Sieve, Sign};
+use crate::Mark;
 
 mod cells;
 
@@ -218,7 +219,7 @@ pub struct Terminal {
     commands: VecDeque<Command>,
     /// What is kept from clients; `None` for a terminal that never was.
     closed: Option<Closed>,
-    /// The picture of the pane is being rebuilt ([`crate::PICTURE_BEGINS`]).
+    /// The picture of the pane is being rebuilt ([`Mark::PictureBegins`]).
     picture: bool,
 }
 
@@ -378,17 +379,45 @@ impl Terminal {
         self.term.mode().contains(TermMode::BRACKETED_PASTE)
     }
 
-    /// When an open synchronized update is to be ended with
-    /// `end_sync_update`, because the program did not end it. Only the
-    /// owner of the pane goes by this clock; it tells every other grid of
-    /// the same output where it ended the update ([`crate::UPDATE_ENDS`]).
+    /// When an open synchronized update is to be ended, because the
+    /// program did not end it. Only the owner of the pane goes by this
+    /// clock: it ends the update with [`Mark::UpdateEnds`] and hands every
+    /// other grid of the same output the same mark at the same place.
     pub fn sync_deadline(&self) -> Option<Instant> {
         self.parser.sync_timeout().sync_timeout()
     }
 
-    /// Shows what an open synchronized update held back.
+    /// Shows what an open synchronized update held back: the same as
+    /// [`Mark::UpdateEnds`].
     pub fn end_sync_update(&mut self) -> Vec<TerminalEvent> {
-        self.stop_sync();
+        self.mark(Mark::UpdateEnds)
+    }
+
+    /// Takes what Mimir says about the output at this place of it. There
+    /// is one way to apply a mark, for the grid of the pane's owner and
+    /// for every copy: the same marks at the same places between the same
+    /// output leave the same grid. Returns what the program asked for in
+    /// output that the mark let through.
+    ///
+    /// A mark is no output and reaches no parser: a sequence the program
+    /// has begun stays begun, in every grid alike (finding TB-1 of the
+    /// review of this branch: as bytes, the mark ended such a sequence in
+    /// the copy and not in the owner's grid).
+    pub fn mark(&mut self, mark: Mark) -> Vec<TerminalEvent> {
+        match mark {
+            Mark::PictureBegins => self.picture = true,
+            Mark::PictureEnds => {
+                self.picture = false;
+                if self.closed.is_some() {
+                    self.close_to_clients();
+                }
+            }
+            Mark::UpdateEnds => {
+                if self.sync_update_pending() {
+                    self.stop_sync();
+                }
+            }
+        }
         self.take_events()
     }
 
@@ -421,8 +450,7 @@ impl Terminal {
 
     /// Hands output to the parser by way of the sieve, which leaves out what
     /// goes beyond the limits of `crate::limits` and says where the program
-    /// erases the screen or the scrollback and where a mark of Mimir's own
-    /// stands.
+    /// erases the screen or the scrollback.
     fn advance(&mut self, bytes: &[u8]) {
         let limits = Limits {
             repeat: repeat_limit(self.columns(), self.screen_lines()),
@@ -449,32 +477,18 @@ impl Terminal {
 
     /// Takes a part of the output from the sieve.
     fn take_part(&mut self, part: Part<'_>) {
-        let (mark, last) = match part {
+        let (sign, last) = match part {
             Part::Bytes(bytes) => return self.parse(bytes),
-            Part::Ends(mark, last) => (mark, [last]),
+            Part::Ends(sign, last) => (sign, [last]),
         };
         // Asked before the parser acts: the look at the scrollback after
         // it forgets the commands already.
         let was_running = !self.commands.is_empty();
         // The grid has to be in the state right after the sequence.
         self.parse(&last);
-        match mark {
-            Mark::ScreenErased => self.screen_erased(),
-            Mark::ScrollbackErased => self.scrollback_erased(was_running),
-            Mark::PictureBegins => self.picture = true,
-            Mark::PictureEnds => {
-                self.picture = false;
-                if self.closed.is_some() {
-                    self.close_to_clients();
-                }
-            }
-            // The owner of the pane ended an update the program left open;
-            // from the same place on this grid shows what that one shows.
-            Mark::UpdateEnds => {
-                if self.sync_update_pending() {
-                    self.stop_sync();
-                }
-            }
+        match sign {
+            Sign::ScreenErased => self.screen_erased(),
+            Sign::ScrollbackErased => self.scrollback_erased(was_running),
         }
     }
 

@@ -251,7 +251,7 @@ impl Drop for Server {
 async fn output_until(session: &mut Session, needle: &str) -> String {
     let mut output = Vec::new();
     loop {
-        match timeout(PATIENCE, session.events.recv()).await {
+        match timeout(PATIENCE, mimir_core::pty::recv_plain(&mut session.events)).await {
             Ok(Some(PtyEvent::Output(bytes))) => {
                 output.extend_from_slice(&bytes);
                 let text = String::from_utf8_lossy(&output).into_owned();
@@ -271,7 +271,7 @@ async fn output_until(session: &mut Session, needle: &str) -> String {
 async fn to_the_end(session: &mut Session) -> (String, Exit) {
     let mut output = Vec::new();
     loop {
-        match timeout(PATIENCE, session.events.recv()).await {
+        match timeout(PATIENCE, mimir_core::pty::recv_plain(&mut session.events)).await {
             Ok(Some(PtyEvent::Output(bytes))) => output.extend_from_slice(&bytes),
             Ok(Some(PtyEvent::Exited(exit))) => {
                 return (String::from_utf8_lossy(&output).into_owned(), exit)
@@ -1694,7 +1694,8 @@ async fn a_session_on_the_host_comes_back_whole_after_its_width_changed() {
     let mut terminal = mimir_term::Terminal::new(usize::from(SIZE.columns), 30, 10_000);
     let deadline = tokio::time::Instant::now() + PATIENCE;
     while !terminal.all_text().ends_with("first>") {
-        match tokio::time::timeout_at(deadline, again.events.recv()).await {
+        let next = mimir_core::pty::recv_plain(&mut again.events);
+        match tokio::time::timeout_at(deadline, next).await {
             Ok(Some(PtyEvent::Output(bytes))) => {
                 terminal.feed(&bytes);
             }

@@ -214,7 +214,7 @@ impl Drop for Way {
 async fn to_the_end(session: &mut Session) -> (Vec<u8>, Exit) {
     let mut output = Vec::new();
     loop {
-        match timeout(PATIENCE, session.events.recv()).await {
+        match timeout(PATIENCE, mimir_core::pty::recv_plain(&mut session.events)).await {
             Ok(Some(PtyEvent::Output(bytes))) => output.extend_from_slice(&bytes),
             Ok(Some(PtyEvent::Exited(exit))) => return (output, exit),
             other => panic!("no end: {other:?} {}", String::from_utf8_lossy(&output)),

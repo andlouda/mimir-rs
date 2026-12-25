@@ -25,11 +25,11 @@ fn a_little_output_is_in_the_grid_at_once() {
     let mut backlog = Backlog::default();
 
     backlog.push(b"hello\x07");
-    let events = backlog.work(&mut term);
+    backlog.work(&mut term);
 
     assert!(backlog.is_empty());
+    assert_eq!(backlog.len(), 0);
     assert_eq!(term.row_text(0), "hello");
-    assert_eq!(events, [mimir_term::TerminalEvent::Bell]);
 }
 
 /// Fails without the end of the slice in `Backlog::feed` (`work < most`):

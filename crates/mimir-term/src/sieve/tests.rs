@@ -5,7 +5,7 @@
 
 use alacritty_terminal::vte::{Params, Parser, Perform};
 
-use super::{Limits, Mark, Part, Sieve, PICTURE_BEGINS, PICTURE_ENDS};
+use super::{Limits, Part, Sieve, Sign};
 
 /// A control string may have this many bytes in these tests.
 const STRING: usize = 64;
@@ -83,16 +83,16 @@ fn seen(bytes: &[u8]) -> Vec<Seen> {
 
 /// What the sieve hands on for output that comes in these pieces: the
 /// bytes, and what it found behind how many of them.
-fn sieved(pieces: &[&[u8]], limits: Limits) -> (Vec<u8>, Vec<(usize, Mark)>) {
+fn sieved(pieces: &[&[u8]], limits: Limits) -> (Vec<u8>, Vec<(usize, Sign)>) {
     let mut sieve = Sieve::default();
     let mut bytes = Vec::new();
     let mut marks = Vec::new();
     for piece in pieces {
         sieve.feed(piece, limits, &mut |part| match part {
             Part::Bytes(part) => bytes.extend_from_slice(part),
-            Part::Ends(mark, last) => {
+            Part::Ends(sign, last) => {
                 bytes.push(last);
-                marks.push((bytes.len(), mark));
+                marks.push((bytes.len(), sign));
             }
         });
     }
@@ -330,31 +330,45 @@ fn a_string_grows_in_silence_and_these_bytes_end_it() {
 #[test]
 fn erasing_is_found_where_the_parser_finds_it() {
     let marks = |output: &[u8]| sieved(&[output], LIMITS).1;
-    assert_eq!(marks(b"ab\x1b[2Jc"), [(6, Mark::ScreenErased)]);
-    assert_eq!(marks(b"\x1b[3J"), [(4, Mark::ScrollbackErased)]);
-    assert_eq!(marks(b"\x1bc"), [(2, Mark::ScrollbackErased)]);
-    assert_eq!(marks(b"\x1b\x00[3J"), [(5, Mark::ScrollbackErased)]);
-    assert_eq!(marks(b"\x1b\x00c"), [(3, Mark::ScrollbackErased)]);
-    assert_eq!(marks(b"\x1b[2;5J"), [(6, Mark::ScreenErased)]);
-    assert_eq!(marks(b"\x1b[\n2J"), [(5, Mark::ScreenErased)]);
+    assert_eq!(marks(b"ab\x1b[2Jc"), [(6, Sign::ScreenErased)]);
+    assert_eq!(marks(b"\x1b[3J"), [(4, Sign::ScrollbackErased)]);
+    assert_eq!(marks(b"\x1bc"), [(2, Sign::ScrollbackErased)]);
+    assert_eq!(marks(b"\x1b\x00[3J"), [(5, Sign::ScrollbackErased)]);
+    assert_eq!(marks(b"\x1b\x00c"), [(3, Sign::ScrollbackErased)]);
+    assert_eq!(marks(b"\x1b[2;5J"), [(6, Sign::ScreenErased)]);
+    assert_eq!(marks(b"\x1b[\n2J"), [(5, Sign::ScreenErased)]);
     // Other sequences, and these with something between parameter and end.
     assert_eq!(marks(b"\x1b[J\x1b[0J\x1b[1J\x1b[?2J\x1b[2 J\x1b[2K\x1b(c"), []);
     // An escape ends a string; without one the bytes are its text.
-    assert_eq!(marks(b"\x1b]0;\x1b[2J"), [(8, Mark::ScreenErased)]);
+    assert_eq!(marks(b"\x1b]0;\x1b[2J"), [(8, Sign::ScreenErased)]);
     assert_eq!(marks(b"\x1b]0;[2J\x07"), []);
 }
 
+/// Finding TB-7 of the review of this branch: Mimir's own name means
+/// nothing in the output of a pane. What stands behind it is left out
+/// before the grid library gets it, whatever the name, and nothing is
+/// found in it.
+///
+/// Fails without `OWN_NAME` in `Sieve::limit`.
 #[test]
-fn the_marks_of_the_picture_are_found_and_nothing_like_them() {
-    let marks = |output: &[u8]| sieved(&[output], LIMITS).1;
-    let begins = PICTURE_BEGINS.len();
-    assert_eq!(marks(PICTURE_BEGINS), [(begins, Mark::PictureBegins)]);
-    assert_eq!(marks(PICTURE_ENDS), [(PICTURE_ENDS.len(), Mark::PictureEnds)]);
-    assert_eq!(marks(b"\x1b]mimir;picture;begins\x1b\\"), []);
-    assert_eq!(marks(b"\x1b]mimir;picture;begins;\x07"), []);
-    assert_eq!(marks(b"\x1b]mimir;picture\x07"), []);
-    assert_eq!(marks(b"\x1b]0;mimir;picture;begins\x07"), []);
-    assert_eq!(marks(b"mimir;picture;begins\x07"), []);
+fn nothing_behind_mimirs_name_reaches_the_grid() {
+    for name in ["picture;begins", "picture;ends", "update;ends", "anything;later"] {
+        for end in [&b"\x07"[..], b"\x1b\\"] {
+            let mut output = b"a\x1b]mimir;".to_vec();
+            output.extend_from_slice(name.as_bytes());
+            output.extend_from_slice(end);
+            output.extend_from_slice(b"b");
+            let mut expected = b"a\x1b]mimir;".to_vec();
+            expected.extend_from_slice(end);
+            expected.extend_from_slice(b"b");
+
+            let whole = sieved(&[&output], LIMITS);
+            let single: Vec<&[u8]> = output.chunks(1).collect();
+
+            assert_eq!(whole, (expected, Vec::new()), "{name}");
+            assert_eq!(sieved(&single, LIMITS), whole, "{name}, byte by byte");
+        }
+    }
 }
 
 /// A piece of a sequence that is held back comes out as it went in once

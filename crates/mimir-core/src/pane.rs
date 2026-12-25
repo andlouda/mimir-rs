@@ -564,6 +564,7 @@ impl Pane {
                 {
                     match event {
                         Some(PtyEvent::Output(bytes)) => self.output(bytes, &mut pty_events),
+                        Some(PtyEvent::Marked(pieces)) => self.marked(pieces),
                         Some(PtyEvent::Exited(exit)) => self.exited(exit),
                         Some(PtyEvent::Kept(kept)) => self.kept(kept),
                         Some(PtyEvent::Unreached(failure)) => self.unreached(failure),
@@ -571,13 +572,7 @@ impl Pane {
                         None => self.exited(Exit::Unknown),
                     }
                 }
-                () = sync_timeout => {
-                    let requests = self.terminal.end_sync_update();
-                    // Every other grid of this output ends the update here.
-                    let bytes = mimir_term::UPDATE_ENDS.to_vec();
-                    self.outbox.push_back(Event::Output { pane: self.id, bytes });
-                    self.apply(requests);
-                }
+                () = sync_timeout => self.mark(mimir_proto::PaneMark::UpdateEnds),
             }
         };
         self.close(reply, pty_events, events).await;
@@ -589,9 +584,15 @@ impl Pane {
         let mut kept = None;
         let mut unreached = None;
         let mut logged_in = None;
+        let mut marked = None;
         while bytes.len() < COALESCE_LIMIT {
             match pty_events.try_recv() {
                 Ok(PtyEvent::Output(more)) => bytes.extend_from_slice(&more),
+                // In its order: after the output before it.
+                Ok(PtyEvent::Marked(pieces)) => {
+                    marked = Some(pieces);
+                    break;
+                }
                 Ok(PtyEvent::Exited(status)) => {
                     exit = Some(status);
                     break;
@@ -614,12 +615,10 @@ impl Pane {
                 Err(_) => break,
             }
         }
-        let requests = self.terminal.feed(&bytes);
-        self.outbox.push_back(Event::Output {
-            pane: self.id,
-            bytes,
-        });
-        self.apply(requests);
+        self.fed(bytes);
+        if let Some(pieces) = marked {
+            self.marked(pieces);
+        }
         if let Some(kept) = kept {
             self.kept(kept);
         }
@@ -973,6 +972,7 @@ impl Pane {
                     Some(PtyEvent::Exited(exit)) => break exit,
                     Some(
                         PtyEvent::Output(_)
+                        | PtyEvent::Marked(_)
                         | PtyEvent::Kept(_)
                         | PtyEvent::Unreached(_)
                         | PtyEvent::LoggedIn(_),
@@ -1002,6 +1002,8 @@ impl Pane {
         .await;
     }
 }
+
+mod marks;
 
 #[cfg(test)]
 mod tests {
