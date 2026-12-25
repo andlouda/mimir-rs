@@ -682,19 +682,21 @@ fn the_page_vault_says_which_touch_the_key_waits_for_when_the_core_says_so(
     );
     assert!(painted(&mut setup, "vault-touch") && !painted(&mut setup, "vault-touch-count"));
 
-    // The core says each time a PIN goes to the key; the page counts.
+    // The core says each time the key waits for a touch; the page counts.
+    // (Three since 25 December 2026: the key is asked once more without
+    // the PIN. Before, this test expected "of 2".)
     setup.event(Event::KeyWaits {});
     assert_eq!(
         vault_touch(&mut setup)
             .and_then(|(count, _)| count)
             .as_deref(),
-        Some("Touch 1 of 2")
+        Some("Touch 1 of 3")
     );
     setup.event(Event::KeyWaits {});
     assert_eq!(
         vault_touch(&mut setup),
         Some((
-            Some("Touch 2 of 2".to_owned()),
+            Some("Touch 2 of 3".to_owned()),
             "Touch the key once more: it blinks again.".to_owned()
         ))
     );

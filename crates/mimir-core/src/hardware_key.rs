@@ -282,6 +282,13 @@ pub trait Authenticator: Send {
     ) -> WithoutPin {
         WithoutPin::NotTold
     }
+
+    /// Whether [`Authenticator::answer_without_pin`] really asks the key,
+    /// which then waits for a touch: the window is told of a touch only
+    /// where there is one. The default is for stand-ins, which ask nothing.
+    fn asks_without_pin(&self) -> bool {
+        false
+    }
 }
 
 /// A key in a box is that key: the core holds the key of a run without
@@ -319,6 +326,10 @@ impl<A: Authenticator + ?Sized> Authenticator for Box<A> {
         salt: &[u8; 32],
     ) -> WithoutPin {
         (**self).answer_without_pin(relying_party, credential, salt)
+    }
+
+    fn asks_without_pin(&self) -> bool {
+        (**self).asks_without_pin()
     }
 
     fn answer(
@@ -536,15 +547,20 @@ impl<A: Authenticator> Guard<A> {
     /// Asks the key for its answer without a PIN
     /// ([`Authenticator::answer_without_pin`]). No PIN is on its way, so
     /// none of the safeguards of an attempt applies: nothing here can cost
-    /// a try. Nobody is told that the key waits: the window counts the
-    /// touches of a request by that word, and this one is asked for before
-    /// the first (`docs/SPEC.md`, "Nach der Prüfung des Tresors", VH-M1).
+    /// a try. Where the key is really asked it waits for a touch, and
+    /// whoever listens is told so, as before every touch: the window counts
+    /// what the key does (`docs/SPEC.md`, "Nach der Prüfung des Tresors").
     pub fn answer_without_pin(
         &mut self,
         relying_party: &str,
         credential: &[u8],
         salt: &[u8; 32],
     ) -> WithoutPin {
+        if self.key.asks_without_pin() {
+            if let Some(tell) = &mut self.before_sending {
+                tell();
+            }
+        }
         self.key.answer_without_pin(relying_party, credential, salt)
     }
 

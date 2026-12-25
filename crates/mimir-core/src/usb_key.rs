@@ -134,6 +134,10 @@ impl Authenticator for UsbKey {
         self.asked_without_pin(relying_party, credential, salt)
     }
 
+    fn asks_without_pin(&self) -> bool {
+        true
+    }
+
     fn answer(
         &mut self,
         pin: &Secret,

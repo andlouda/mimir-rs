@@ -2353,13 +2353,16 @@ impl VaultPage {
     }
 
     /// How often the key is touched for the request of the open form:
-    /// once for a proof and once to open the vault, twice to become a way
-    /// in. `None` for a form that asks no key.
+    /// once for a proof and once to open the vault, three times to become a
+    /// way in (the credential, its answer with the PIN, and once more
+    /// without the PIN: the test whether the key needs it; decision of the
+    /// main session of 25 December 2026, the page counts what the key
+    /// really does). `None` for a form that asks no key.
     fn touches_needed(&self) -> Option<u8> {
         let proof = u8::from(self.proof_by() == Some(ProofBy::Key));
         match self.shown_form()? {
             Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => Some(1),
-            Form::AddKey => Some(2 + proof),
+            Form::AddKey => Some(3 + proof),
             Form::RemoveWay { .. }
             | Form::DeleteVault
             | Form::Export

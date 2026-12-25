@@ -3777,12 +3777,15 @@ fn while_a_key_is_added_the_page_says_which_of_its_two_touches_the_key_waits_for
     assert!(shown(cx, "vault-touch") && shown(cx, "vault-touch-steps"));
     assert!(!shown(cx, "vault-touch-count"));
 
-    // The PIN goes to the key: the first of two touches.
+    // The PIN goes to the key: the first of three touches. (Three since 25
+    // December 2026: the key is asked once more without the PIN, to try
+    // whether it needs it, and the page counts what the key really does.
+    // Before, this test expected "of 2".)
     key_waits(&page, cx);
     assert_eq!(
         touch_says(&page, cx),
         Some((
-            Some("Touch 1 of 2".to_owned()),
+            Some("Touch 1 of 3".to_owned()),
             "Touch the key now.".to_owned()
         ))
     );
@@ -3792,18 +3795,27 @@ fn while_a_key_is_added_the_page_says_which_of_its_two_touches_the_key_waits_for
     assert_eq!(
         touch_says(&page, cx),
         Some((
-            Some("Touch 2 of 2".to_owned()),
+            Some("Touch 2 of 3".to_owned()),
             "Touch the key once more: it blinks again.".to_owned()
         ))
     );
     assert!(near(bounds(cx, "vault-touch-count").left(), first.left()));
-    // A word too many is not a third touch.
+    // And a third time, without the PIN.
+    key_waits(&page, cx);
+    assert_eq!(
+        touch_says(&page, cx),
+        Some((
+            Some("Touch 3 of 3".to_owned()),
+            "Touch the key once more: it blinks again.".to_owned()
+        ))
+    );
+    // A word too many is not a fourth touch.
     key_waits(&page, cx);
     assert_eq!(
         touch_says(&page, cx)
             .and_then(|(count, _)| count)
             .as_deref(),
-        Some("Touch 2 of 2")
+        Some("Touch 3 of 3")
     );
     // Still nothing to press, and nothing typed.
     assert!(!shown(cx, "vault-add-this-key"));
