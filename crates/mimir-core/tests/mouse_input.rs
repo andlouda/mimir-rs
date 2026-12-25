@@ -41,7 +41,7 @@ fn mouse_taker(file: &Path, count: usize) -> String {
 /// A tmux server for one test, ended when the test ends, also if it fails.
 struct Server {
     /// Before the directory: it ends the server whose socket lies there.
-    tmux: Guard,
+    _tmux: Guard,
     directory: tempfile::TempDir,
 }
 
@@ -50,7 +50,7 @@ impl Server {
         mimir_testkit::programs::need("tmux")?;
         let directory = tempfile::tempdir().expect("a temporary directory");
         Some(Self {
-            tmux: Guard::at(directory.path().join("tmux.socket")),
+            _tmux: Guard::at(directory.path().join("tmux.socket")),
             directory,
         })
     }

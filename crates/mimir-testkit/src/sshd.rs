@@ -403,6 +403,7 @@ mod tests {
         let mut this = Daemon {
             child,
             lease: ports::lease(),
+            tmux: at("tmux"),
             ended: false,
         };
         let waited = Duration::from_secs(1);

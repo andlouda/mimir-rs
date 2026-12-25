@@ -34,7 +34,7 @@ const WATCHDOG: &str = "(sleep 600; kill -HUP 0) >/dev/null 2>&1 & ";
 /// the test.
 struct Place {
     /// Before the directory: it ends the server whose socket lies there.
-    tmux: Guard,
+    _tmux: Guard,
     directory: tempfile::TempDir,
 }
 
@@ -42,7 +42,7 @@ impl Place {
     fn new() -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         Self {
-            tmux: Guard::at(directory.path().join("tmux.socket")),
+            _tmux: Guard::at(directory.path().join("tmux.socket")),
             directory,
         }
     }
