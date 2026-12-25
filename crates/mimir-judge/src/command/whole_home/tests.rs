@@ -116,8 +116,14 @@ fn a_program_stands_in_a_home_where_no_word_of_it_is_a_place() {
     assert_eq!(operands("rg", &["/home"]), (vec![], true));
     assert_eq!(operands("grep", &["-r", "-e", "/", "src"]).0, [3]);
     assert_eq!(operands("rg", &["--regex", "KEY", "/"]).0, [2]);
-    assert_eq!(operands("fd", &["--search-path", "/", "KEY"]), (vec![1], false));
-    assert_eq!(operands("tar", &["c", "--exclude", "/home", "/usr"]).0, [0, 3]);
+    assert_eq!(
+        operands("fd", &["--search-path", "/", "KEY"]),
+        (vec![1], false)
+    );
+    assert_eq!(
+        operands("tar", &["c", "--exclude", "/home", "/usr"]).0,
+        [0, 3]
+    );
     assert_eq!(operands("mv", &["a", "~"]).0, [0]);
     assert_eq!(operands("mv", &["~", "a"]).0, [0]);
 }
@@ -155,7 +161,12 @@ fn every_directory_above_the_home_is_taken_like_the_home() {
     }
     // `/` and `/home` hold homes whoever asks.
     for homes in [&homes[..], &[]] {
-        for command in ["tar c /", "tar c /home", "cd / && tar c .", "tar c $HOME/../.."] {
+        for command in [
+            "tar c /",
+            "tar c /home",
+            "cd / && tar c .",
+            "tar c $HOME/../..",
+        ] {
             assert!(taken(command, None, homes), "{command}");
         }
     }

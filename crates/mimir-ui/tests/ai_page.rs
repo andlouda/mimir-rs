@@ -119,7 +119,7 @@ fn open(
         .detach();
     });
     // Tall enough for the whole page, which grows with its list of tools.
-    cx.simulate_resize(size(px(USUAL), px(6000.)));
+    cx.simulate_resize(size(px(USUAL), px(9000.)));
     (page, cx, events)
 }
 
@@ -2828,7 +2828,7 @@ fn a_profile_to_confirm_shows_where_it_leads(cx: &mut TestAppContext) {
         let shown_at = bounds(cx, "ai-seal-shown");
         assert!(inside(shown_at, room), "{width}: {shown_at:?} in {room:?}");
     }
-    cx.simulate_resize(size(px(USUAL), px(6000.)));
+    cx.simulate_resize(size(px(USUAL), px(9000.)));
     click(cx, "ai-seal-confirm");
     assert_eq!(
         *events.borrow(),
@@ -2896,7 +2896,7 @@ fn the_developer_switch_calls_the_vault_locked_only_when_it_is(cx: &mut TestAppC
     use mimir_core::seal::SealState;
     let (page, cx, _events) = open(cx, with_seals(SealState::Locked));
     cx.focus(&page);
-    cx.simulate_resize(size(px(USUAL), px(6000.)));
+    cx.simulate_resize(size(px(USUAL), px(9000.)));
     assert!(shown(cx, "ai-developer-waits"));
     assert!(!shown(cx, "ai-developer-waits-seals"));
     for seals in [SealState::Unreadable, SealState::Gone] {
