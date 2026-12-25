@@ -638,7 +638,7 @@ fn disguises_that_are_not_caught_are_named_here() {
     assert!(!judgment.is_dangerous() && !judgment.may_be_ruled());
     // A whole home taken along names no SSH file: asked about (the list
     // `whole_home`), not refused.
-    assert!(!judge("tar cf /tmp/x.tar /home/t3", &[]).refused);
+    assert!(!judge("tar cf /tmp/x.tar /home/ada", &[]).refused);
     // A glob without three plain characters of a key name, in a directory
     // nobody names.
     assert!(!judge("cat i*", &[]).refused);
@@ -1171,7 +1171,7 @@ fn a_command_that_names_mimirs_variables_or_drops_the_environment_asks_with_a_wa
         "env -C /tmp ls",
         "unset FOO",
         "export PATH=/usr/bin",
-        "cd /srv/nvme/mimir/mimir-rs",
+        "cd /srv/work/mimir/mimir-rs",
         "exec bash",
         "ls -i",
         "claude -p hi",

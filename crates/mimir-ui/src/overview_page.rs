@@ -1447,8 +1447,8 @@ mod tests {
     #[test]
     fn two_equal_panes_get_two_rows_that_do_not_look_alike() {
         let panes = [
-            shell(1, "bash · t3", Some("~/a/t3")),
-            shell(2, "bash · t3", Some("~/b/t3")),
+            shell(1, "bash · ada", Some("~/a/ada")),
+            shell(2, "bash · ada", Some("~/b/ada")),
         ];
         let rows = overview_rows(&panes);
         assert_eq!(rows.terminals.len(), 2);

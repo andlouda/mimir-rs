@@ -20,6 +20,7 @@ use mimir_core::control::{ControlServer, Handler};
 use mimir_core::installed::{self, Layout, WhereToLook};
 use mimir_core::instance::{self, Instance};
 use mimir_core::ssh::SshClient;
+#[cfg(feature = "hardware-key")]
 use mimir_core::usb_key::UsbKey;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::control::Levels;
@@ -111,6 +112,10 @@ fn main() -> ExitCode {
         }
         Ok(Command::Version) => {
             println!("mimir {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::ThirdParty) => {
+            mimir_ui::built_from::print();
             return ExitCode::SUCCESS;
         }
         Ok(Command::Mcp(instance)) => return serve_agent(instance),
@@ -256,6 +261,12 @@ fn main() -> ExitCode {
     core_options.memory = hardened;
     // The sockets of shared SSH connections, where the settings page says.
     core_options.ssh = paths.ssh_sockets.clone().map(SshClient::for_user);
+    // Which OpenSSH the `ssh` of this machine is, asked once: an old one
+    // lacks what part of Mimir leans on, and without a word about it that
+    // only shows as something that does not happen (`mimir_ui::ssh_version`).
+    if let Some(ssh) = &core_options.ssh {
+        notices.extend(mimir_ui::ssh_version::notice(ssh.local_version()));
+    }
     // What the core keeps lives with the data of the user's programs, and
     // the keys it offers for a profile are looked for where ssh has them.
     core_options.data = paths.data.clone();
@@ -302,7 +313,10 @@ fn main() -> ExitCode {
     // never among them, and on this device only.
     core_options.record = paths.record.clone();
     // The hardware key at a USB port, as a way into the vault. A run that
-    // a test drives gets none unless the test asks for it.
+    // a test drives gets none unless the test asks for it. A build without
+    // the feature has none either: the core then answers "unavailable", and
+    // the vault page says that this build is without hardware keys.
+    #[cfg(feature = "hardware-key")]
     if options.reaches_hardware_key() {
         core_options.hardware_key = Some(Box::new(UsbKey::new()));
     }
