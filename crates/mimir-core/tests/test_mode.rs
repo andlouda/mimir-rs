@@ -57,6 +57,7 @@ async fn every_word_of_the_test_interface_is_a_line_with_fixed_words_only() {
             .map(String::as_str)
             .collect();
         keys.retain(|key| *key != "pane");
+        keys.sort_unstable();
         assert_eq!(
             keys,
             ["client", "outcome", "role", "time", "tool"],

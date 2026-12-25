@@ -163,12 +163,23 @@ say_built() { # <program> <path>
 case "$1" in
   test)
     if [ "$does" = edit ]; then echo changed >>version; fi
-    echo "running 1 test"
+    passed=1
+    case "$*" in
+      # The tests of the program as it is released: at least three run.
+      *"--test without_test_mode"*) if [ "$does" != hollow ]; then passed=3; fi ;;
+      # What cargo leaves behind with test mode holds the mark of it.
+      *mimir-ui/test-mode*)
+        mkdir -p target/debug
+        if [ "$does" != unmarked ]; then echo mimir-test-interface-is-in-this-program; fi >target/debug/mimir
+        echo hook >target/debug/mimir-hook
+        ;;
+    esac
+    echo "running $passed tests"
     if [ "$does" = fail ]; then
       echo "test result: FAILED. 0 passed; 1 failed; 0 ignored"
       exit 101
     fi
-    echo "test result: ok. 1 passed; 0 failed; 0 ignored"
+    echo "test result: ok. $passed passed; 0 failed; 0 ignored"
     ;;
   build)
     echo "$*" >"$here/words"
@@ -210,6 +221,16 @@ echo fail >"$CARGO/does"
 run_script check.sh
 check "a check that fails ends so" [ "$STATUS" -ne 0 ]
 check "and leaves no stamp" not_stamped
+# What is tested without test mode, and the mark that tells the two programs
+# apart (docs/SPEC.md, "Testmodus").
+echo hollow >"$CARGO/does"
+run_script check.sh
+check "a check without the tests of the released program fails" [ "$STATUS" -ne 0 ]
+check "and leaves no stamp either" not_stamped
+echo unmarked >"$CARGO/does"
+run_script check.sh
+check "a check whose program with test mode has no mark fails" [ "$STATUS" -ne 0 ]
+check "and leaves no stamp as well" not_stamped
 echo edit >"$CARGO/does"
 run_script check.sh
 check "a tree that changed during its check gets no stamp" not_stamped
