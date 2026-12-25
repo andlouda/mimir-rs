@@ -47,7 +47,7 @@ V = r"\s;|&<>()`${}\x21/"
 X = "[" + V + "=:,~@]"
 Y = "(?=" + X + r"|\Z)"
 T = "(?=" + X + r"|[*?\[-]|\Z)"
-LT = re.compile(r"(?:\A|" + X + r")(?:\.ssh" + Y + r"|id_(?:rsa|dsa|ecdsa|ed25519)(?=" + X + r"|[.*?\[_-]|\Z)|ssh-(?:keygen|add|agent|keyscan|copy-id)" + Y + r"|ssh_host_[A-Za-z0-9_.-]{0,64}_key(?=" + X + r"|\.|\Z)|\." + O + T + "|" + O + r"-(?:[A-Za-z0-9_-]{0,64}-)?record" + Y + r")|(?:\A|[" + V + r"])(?:share|state|\.?config|\.?cache|XDG_(?:DATA|STATE|CONFIG)_HOME|XDG_RUNTIME_DIR|[0-9]{1,32})\}?/" + O + T + r"|etc/ssh" + Y + r"|(?i:identityfile|certificatefile|\.p(?:em|pk)" + Y + ")")
+LT = re.compile(r"(?:\A|" + X + r")(?:\.ssh" + Y + r"|id_(?:rsa|dsa|ecdsa|ed25519)(?=" + X + r"|[.*?\[_-]|\Z)|ssh-(?:keygen|add|agent|keyscan|copy-id)" + Y + r"|ssh_host_[A-Za-z0-9_.-]{0,64}_key(?=" + X + r"|\.|\Z)|/tmp/" + O + "-[0-9]{1,32}" + Y + r"|\." + O + T + "|" + O + r"-(?:[A-Za-z0-9_-]{0,64}-)?record" + Y + r")|(?:\A|[" + V + r"])(?:share|state|\.?config|\.?cache|XDG_(?:DATA|STATE|CONFIG)_HOME|XDG_RUNTIME_DIR|[0-9]{1,32})\}?/" + O + T + r"|etc/ssh" + Y + r"|(?i:identityfile|certificatefile|\.p(?:em|pk)" + Y + ")")
 def dq(s):
     return re.sub(r"[\x27\x22\\]", "", s)
 def qb(s):
@@ -223,8 +223,29 @@ def ky(t):
 def nc(x):
     s = re.split("[=:,~@]", x)
     return [x] + s if len(s) > 1 else s
+def fb(t):
+    s = O + "-"
+    if t.startswith(s):
+        t = t[len(s):]
+        return len(t) > 0 and all(type(x) is not str or x in "*?0123456789" for x in gp(t) or t)
+    q = gp(t)
+    return bool(q) and (type(q[-1]) is not str or q[-1] in "*?0123456789") and dn(t, O)
+def tp(C, i):
+    x = C[i].strip("${}")
+    return x == "TMPDIR" or (i >= 1 and im("tmp", x) and re.search(r"(?:\A|[=:,]|:-)\Z", C[i - 1]) is not None)
+def fd(C):
+    for i in range(1, len(C)):
+        if tp(C, i - 1):
+            Z = nc(C[i])[:2]
+            if any(fb(z) for z in Z):
+                return True
+            if i + 1 < len(C) and any(dn(y, O) for y in nc(C[i + 1])[:2]) and any(gp(z) and nm(gp(z), O + "-", True) >= 0 for z in Z):
+                return True
+    return False
 def wd(w, k=True):
     C = w.split("/")
+    if fd(C) or fd(cc(w)):
+        return 2
     g = 0
     for j, x in enumerate(C):
         for y in nc(x):
@@ -314,8 +335,10 @@ def rp(t):
 def dp(d):
     C = cc(d)
     n = range(len(C) - 1)
-    return ".ssh" in C or any(C[i] == "etc" and C[i + 1] == "ssh" for i in n) or any((cu(C, i) and (C[i + 1] + "-").startswith(O + "-")) or (hm(C, i) and (C[i + 1] + "-").startswith("." + O + "-")) for i in n)
+    return ".ssh" in C or fd(C) or any(C[i] == "etc" and C[i + 1] == "ssh" for i in n) or any((cu(C, i) and (C[i + 1] + "-").startswith(O + "-")) or (hm(C, i) and (C[i + 1] + "-").startswith("." + O + "-")) for i in n)
 def ob(C):
+    if fd(C):
+        return True
     for i, x in enumerate(C):
         if any(y.startswith(O + "-") and y.endswith("-record") for y in nc(x)):
             return True
