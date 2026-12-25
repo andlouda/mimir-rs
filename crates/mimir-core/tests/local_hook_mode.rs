@@ -61,9 +61,25 @@ fn it_is_switched_on_only_with_the_open_vault_and_a_list_that_stands() {
     assert!(mode.bar.contains(&vec!["rm".to_owned()]));
     setup.lock_if_locked();
     assert!(!only_bars(&gate), "locked: it asks");
+    let before = setup.live(LOCAL_MODE_KIND);
     assert!(!gate.local_hook_only_bar(None));
+    assert_eq!(setup.live(LOCAL_MODE_KIND), before, "nothing was written");
     setup.open_again();
     assert!(only_bars(&gate));
+}
+
+/// Fails if the question about the vault is taken out of
+/// `Gate::local_hook_only_bar`: with no mode chosen before, an entry without
+/// a seal would stand there, for a choice the window said was refused.
+#[test]
+fn while_the_vault_is_locked_the_first_choice_writes_nothing() {
+    let setup = Setup::new(Vault::Locked);
+    let gate = setup.start();
+    setup.lock_if_locked();
+    assert!(!gate.local_hook_only_bar(None));
+    assert!(setup.live(LOCAL_MODE_KIND).is_empty());
+    setup.open_again();
+    assert!(!only_bars(&gate) && gate.unconfirmed().is_empty());
 }
 
 /// Fails if an entry somebody else wrote switches the hook to only bar, or

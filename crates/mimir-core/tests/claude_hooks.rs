@@ -886,6 +886,29 @@ const MODULES_OF_THE_GATE: [&str; 13] = [
     "tmux",
 ];
 
+/// The two files of the gate that keep the user's bar lists and the mode of
+/// this machine: rights, sealed like the others, which the window changes.
+const FILES_OF_THE_BARS: [&str; 2] = [
+    "mimir-core/src/access/bars.rs",
+    "mimir-core/src/access/local_mode.rs",
+];
+
+/// Those two, and the two that seal, confirm and lower entries of every kind.
+const MAY_NAME_THE_BARS: [&str; 4] = [
+    FILES_OF_THE_BARS[0],
+    FILES_OF_THE_BARS[1],
+    "mimir-core/src/access.rs",
+    "mimir-core/src/access/lowered.rs",
+];
+
+/// The functions in them that take a rule out or have the hook ask less.
+const GIVES_WITH_THE_BARS: [&str; 4] = [
+    "remove_bar_rule",
+    "remove_bar_list",
+    "name_bar_list",
+    "local_hook_only_bar",
+];
+
 /// No tool has a name about hooks, and no file of the control interface
 /// names what sets hooks up, checks with them or keeps their record, or
 /// any module of the core beyond [`MODULES_OF_THE_GATE`].
@@ -957,10 +980,26 @@ fn no_tool_of_the_control_interface_reads_or_changes_hooks() {
                 .chars()
                 .take_while(|letter| letter.is_ascii_alphanumeric() || *letter == '_')
                 .collect();
+            let of_the_bars = named == "bar_sets" && MAY_NAME_THE_BARS.contains(&&*source.name);
             assert!(
-                MODULES_OF_THE_GATE.contains(&named.as_str()),
+                of_the_bars || MODULES_OF_THE_GATE.contains(&named.as_str()),
                 "{} names crate::{named}, which is not among the modules the control \
                  interface may use (a group `crate::{{…}}` is to be written out)",
+                source.name
+            );
+        }
+    }
+    // What gives with a bar list or with the mode of this machine is called
+    // by the window alone: nothing of the control interface names it.
+    for file in FILES_OF_THE_BARS {
+        assert!(sources.iter().any(|source| source.name == file), "{file}");
+    }
+    for source in &sources {
+        for word in GIVES_WITH_THE_BARS {
+            let own = FILES_OF_THE_BARS.contains(&&*source.name);
+            assert!(
+                own || !source.code.contains(word),
+                "{} names {word}",
                 source.name
             );
         }
