@@ -826,9 +826,9 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
             profile: String::new(),
             local_port: mimir_proto::FORWARD_LOWEST_LOCAL_PORT,
         },
-        // The earlier sessions of Claude Code: which there are is read
-        // like the sessions without a pane; resuming one is asked every
-        // time.
+        // The earlier sessions of Claude Code: both tools keep their
+        // levels and are held back at the gate, which refuses every call
+        // (`docs/SPEC.md`, "Werkzeuge für frühere Sitzungen").
         Tool::ListAgentSessions {
             profile: String::new(),
         },

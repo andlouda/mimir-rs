@@ -183,9 +183,7 @@ impl Reason {
             }
             Reason::Isolation => {
                 "Only the user isolates a pane or ends its isolation, in the window; no \
-                 tool can change it. Nor does a tool lift the mark of an earlier session \
-                 that ran in an isolated pane: a client would release to itself what was \
-                 said in isolation."
+                 tool can change it."
             }
             Reason::ClientQuestion => {
                 "Only the user answers the question of an AI client, by a click or with \

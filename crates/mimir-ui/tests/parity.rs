@@ -969,7 +969,7 @@ fn the_page_of_earlier_sessions_has_its_tools() {
 // `show_page` does, and a session that runs leads to its pane as
 // `focus_pane` does.
 #[test]
-fn the_sessions_in_the_foot_and_the_mark_have_their_entries() {
+fn the_sessions_in_the_foot_have_their_entries() {
     let parity = |id: &str| &triggers::by_id(id).expect("on the list").parity;
     let names = |id: &str| match parity(id) {
         Parity::Tools(tools) => tools.to_vec(),
