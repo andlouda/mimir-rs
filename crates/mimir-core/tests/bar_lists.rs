@@ -220,3 +220,31 @@ fn the_log_says_which_list_was_changed() {
         ]
     );
 }
+
+/// Finding H3 of the review of 25 December 2026: the user has the hook of
+/// this machine bar by a list, and deletes the list later. Whoever then
+/// writes an entry of one harmless rule under the id that is still named does
+/// not take Mimir's list away with it.
+///
+/// Fails if `read_bar` lets a list that no seal keeps stand alone (`told`
+/// from the stored entry although there is a vault).
+#[test]
+fn an_entry_put_back_under_the_id_of_a_deleted_list_takes_nothing_away() {
+    for locked in [false, true] {
+        let setup = Setup::new(Vault::Locked);
+        let gate = setup.start();
+        let id = gate.add_bar_list("Mine").expect("a list");
+        assert!(gate.local_hook_only_bar(Some(&id)));
+        assert!(gate.remove_bar_list(&id));
+        let planted = json!({"name": "Mine", "rules": [["make", "clean"]]});
+        setup.plant(BAR_KIND, &id, &planted);
+        let mode = gate.local_hook_mode();
+        assert!(mode.counts, "the user's own word for the mode");
+        assert!(mode.bar.contains(&rule("rm")) && mode.bar.contains(&rule("make clean")));
+        if locked {
+            setup.lock_if_locked();
+        }
+        assert!(bars(&setup, &id, "rm"), "locked: {locked}");
+        assert_eq!(gate.bar_lists().len(), 1, "it is shown");
+    }
+}
