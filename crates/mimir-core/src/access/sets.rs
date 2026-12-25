@@ -337,7 +337,35 @@ pub(super) fn unconfirmed_sets(store: &Store, reading: &Reading) -> Vec<Unconfir
                 Some(waits.compared(reading, PANE_SETS_KIND))
             }),
     );
+    found.extend(unread_choices(store));
     found
+}
+
+/// The entries of [`PANE_SETS_KIND`] that do not say whose choice they hold
+/// ([`Choices::read`] calls them blind): while one is there no set is on in
+/// any pane, so the page lists it and the user can take it away (finding M5
+/// of the second review of 25 December 2026). A file that does not read has
+/// no content to show.
+fn unread_choices(store: &Store) -> Vec<Unconfirmed> {
+    let Ok(listing) = store.list::<serde_json::Value>(PANE_SETS_KIND) else {
+        return Vec::new();
+    };
+    let damaged = listing.damaged.iter().filter_map(|damaged| {
+        let id = damaged.file.file_stem()?.to_str()?;
+        is_profile_id(id).then(|| (id.to_owned(), serde_json::Value::Null))
+    });
+    let malformed = listing.live().filter_map(|entry| {
+        let value = entry.value.clone()?;
+        serde_json::from_value::<PaneSetsValue>(value.clone())
+            .is_err()
+            .then(|| (entry.id.clone(), value))
+    });
+    damaged
+        .chain(malformed)
+        .map(|(id, value)| {
+            Unconfirmed::of(super::SealedKind::PaneSetsUnread, id.clone(), id, &value)
+        })
+        .collect()
 }
 
 impl Gate {

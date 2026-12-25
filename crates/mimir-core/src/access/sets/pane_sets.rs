@@ -204,7 +204,12 @@ impl Gate {
     }
 
     /// Writes the choice for a session in the place of any it had. Called
-    /// with the turn at the switches.
+    /// with the turn at the switches, never with the one at the disk.
+    ///
+    /// Writing it, sealing it and ending the one before are one step against
+    /// a click: one that fell in between met two choices for the session, did
+    /// nothing, and the set it switched off was on again after the next start
+    /// (finding H3 of the second review of 25 December 2026).
     fn write_pane_sets(
         &self,
         store: &Store,
@@ -219,42 +224,38 @@ impl Gate {
         if !value.is_sound() {
             return false;
         }
-        // Whether it is in the store, and whether it carries its seal. Left
-        // behind without its seal it does not count, and nothing is on.
         let put = || {
             let stored = store.put(PANE_SETS_KIND, &id, &value).is_ok();
-            (
-                stored,
-                stored && self.sealed_now(PANE_SETS_KIND, &id, &value),
-            )
+            // Where the entry cannot be written and the user takes something
+            // away, the seal is made without it: then nothing is on in that
+            // session after the next start either ([`Choices::of`]), instead
+            // of the older choice (rest of finding H1.3).
+            let sealed =
+                (stored || given.is_none()) && self.sealed_now(PANE_SETS_KIND, &id, &value);
+            // Nothing that counts came in the place of the one before, so
+            // that one stays: with it gone the profile would decide again.
+            // What was to give leaves nothing behind. What takes stays beside
+            // it, and while two are there neither counts.
+            if !(stored && sealed) {
+                if given.is_some() && stored {
+                    let _ = store.delete(PANE_SETS_KIND, &id);
+                }
+                return false;
+            }
+            self.end_pane_sets(store, |known, value| {
+                known != id && value.names(session.profile.as_deref(), &session.session)
+            });
+            true
         };
-        let (stored, written) = match given {
+        match given {
             // Not if the user took something away since it was begun: then
             // the choice that stands stays as it is.
-            Some(seen) => match self.gives(seen, put) {
-                Some(put) => put,
-                None => return false,
-            },
-            None => put(),
-        };
-        // Nothing came in the place of the one before, so that one stays: with
-        // it gone the profile would decide again after the next start. Where
-        // the user takes something away, the seal is made without the entry:
-        // then nothing is on in that session after the next start either
-        // ([`Choices::of`]), instead of the older choice (rest of finding
-        // H1.3).
-        if !stored {
-            if given.is_none() {
-                self.sealed_now(PANE_SETS_KIND, &id, &value);
+            Some(seen) => self.gives(seen, put) == Some(true),
+            None => {
+                let _kept = self.kept_turn();
+                put()
             }
-            return false;
         }
-        // Only then the one before: while both are there neither counts, and
-        // the profile never decides in between.
-        self.end_pane_sets(store, |known, value| {
-            known != id && value.names(session.profile.as_deref(), &session.session)
-        });
-        written
     }
 
     /// Ends every kept choice `ends` names by its id and what it holds,

@@ -2741,10 +2741,13 @@ impl Gate {
         self.ring();
     }
 
-    /// The pane that showed this session is gone for good, or the session
-    /// is: its switch ends, and so does the highest level of the pane. Only
-    /// the window calls this; it knows whether a pane was closed or Mimir
-    /// itself ends, and whether another pane shows the session.
+    /// The pane that showed this session is gone, and the session may run
+    /// on: what the user had given it ends, its switch and the sets switched
+    /// on in it. What they had restricted stays with the session, its highest
+    /// level and the sets switched off in it: a client can let a pane go
+    /// and open its session again ([`Gate::end_sets_given`]). Only the
+    /// window calls this; it knows whether a pane was closed or Mimir itself
+    /// ends, and whether another pane shows the session.
     pub fn end_switch(&self, pane: u64, profile: Option<&str>, session: &str) {
         let Some(store) = self.store() else {
             return;
@@ -2753,25 +2756,28 @@ impl Gate {
         if self.end_switches(&store, |kept| kept.names(profile, session)) {
             self.note_simple(pane, false);
         }
-        self.end_levels(&store, |level| {
-            level.profile.as_deref() == profile && level.session == session
-        });
-        self.end_pane_sets(&store, |_, sets| {
-            sets.profile.as_deref() == profile && sets.session == session
-        });
+        self.end_sets_given(&store, profile, session);
     }
 
-    /// Ends the switches and the levels of sessions that are gone, at the
-    /// start: `local` is every session on this machine, `hosts` every
-    /// session (profile and name) on hosts that Mimir keeps; `None` where
-    /// that list is not known to be complete, and then nothing of that side
-    /// ends.
+    /// Ends what is kept for sessions that are gone, at the start: `local`
+    /// is every session on this machine, as tmux itself listed them, `hosts`
+    /// every session (profile and name) on hosts that Mimir keeps; `None`
+    /// where that list is not known to be complete, and then nothing of that
+    /// side ends.
+    ///
+    /// The list of the hosts is Mimir's own, entries that anything may have
+    /// kept from being written: it ends the switches, which give, and never
+    /// a level or a choice of sets (findings H1 and N2 of the second review
+    /// of 25 December 2026).
     pub fn end_gone_switches(&self, local: Option<&[String]>, hosts: Option<&[(String, String)]>) {
         let Some(store) = self.store() else {
             return;
         };
+        let gone_here = |profile: &Option<String>, name: &String| {
+            profile.is_none() && local.is_some_and(|local| !local.contains(name))
+        };
         let gone = |profile: &Option<String>, name: &String| match profile {
-            None => local.is_some_and(|local| !local.contains(name)),
+            None => gone_here(profile, name),
             Some(profile) => hosts.is_some_and(|hosts| {
                 !hosts
                     .iter()
@@ -2780,8 +2786,8 @@ impl Gate {
         };
         let _turn = self.switching();
         self.end_switches(&store, |kept| gone(&kept.profile, &kept.session));
-        self.end_levels(&store, |level| gone(&level.profile, &level.session));
-        self.end_pane_sets(&store, |_, sets| gone(&sets.profile, &sets.session));
+        self.end_levels(&store, |level| gone_here(&level.profile, &level.session));
+        self.end_pane_sets(&store, |_, sets| gone_here(&sets.profile, &sets.session));
     }
 
     /// Notes which session a pane shows, by the profile of its host (`None`
@@ -3934,7 +3940,7 @@ impl Gate {
         else {
             return false;
         };
-        if now.content != shown.content || now.is_no_list() {
+        if now.content != shown.content || !now.may_be_confirmed() {
             return false;
         }
         // An entry that names a bar list is confirmed only while that list
@@ -3961,6 +3967,8 @@ impl Gate {
         let id = now.id.as_str();
         let seal = || match now.kind {
             _ if !self.still_in_force(&store, &list) => false,
+            // Refused above.
+            SealedKind::PaneSetsUnread => false,
             SealedKind::Rule => seals.seal_written(RULE_KIND, id, &now.content),
             SealedKind::Developer => seals.seal_written(DEVELOPER_KIND, id, &now.content),
             SealedKind::PaneSwitch => seals.seal_written(SWITCH_KIND, id, &now.content),
@@ -4152,6 +4160,9 @@ impl Gate {
             SealedKind::PaneLevel => given(&|| self.delete_with_seal(&store, PANE_LEVEL_KIND, id)),
             SealedKind::ApprovalSet => self.delete_with_seal(&store, SET_KIND, id),
             SealedKind::PaneSets => self.discard_pane_sets(&store, shown, clicked),
+            // The entry alone: a seal under its id says whose choice it
+            // keeps, and that one holds on.
+            SealedKind::PaneSetsUnread => given(&|| store.delete(PANE_SETS_KIND, id).is_ok()),
             // Kept: what its seal keeps goes back into the store.
             SealedKind::PaneLevelRemoved => put_back(PANE_LEVEL_KIND),
             SealedKind::BarList => given(&|| self.delete_with_seal(&store, BAR_KIND, id)),
@@ -6169,6 +6180,10 @@ pub enum SealedKind {
     /// The sets the user chose for the pane that shows a session, without
     /// their seal: none is on there.
     PaneSets,
+    /// An entry of the sets chosen for a pane that does not say whose choice
+    /// it holds, or does not read at all: it could be anybody's, so no set
+    /// is on in any pane. It can only be taken away.
+    PaneSetsUnread,
     /// A bar list of the checking hook that nobody sealed. It holds all the
     /// same: it only takes away.
     BarList,
@@ -6194,7 +6209,7 @@ impl SealedKind {
             SealedKind::Pattern | SealedKind::PatternRemoved => DANGER_KIND,
             SealedKind::PaneLevel | SealedKind::PaneLevelRemoved => PANE_LEVEL_KIND,
             SealedKind::ApprovalSet => SET_KIND,
-            SealedKind::PaneSets => PANE_SETS_KIND,
+            SealedKind::PaneSets | SealedKind::PaneSetsUnread => PANE_SETS_KIND,
             SealedKind::BarList | SealedKind::BarListRemoved => BAR_KIND,
             SealedKind::LocalHookMode => LOCAL_MODE_KIND,
         }
@@ -6211,6 +6226,7 @@ fn gives_when_discarded(kind: SealedKind) -> bool {
         | SealedKind::PatternRemoved
         | SealedKind::PaneLevel
         | SealedKind::PaneLevelRemoved
+        | SealedKind::PaneSetsUnread
         | SealedKind::BarList
         | SealedKind::BarListRemoved => true,
         SealedKind::Rule
@@ -6344,6 +6360,13 @@ impl Unconfirmed {
         matches!(self.kind, SealedKind::BarList | SealedKind::BarListRemoved)
             && !self.content.is_null()
             && crate::bar_sets::BarValue::sound_in(&self.content).is_none()
+    }
+
+    /// Whether a yes to it can mean anything: not to a bar list that is none
+    /// ([`Unconfirmed::is_no_list`]), nor to a choice of sets nobody can
+    /// read.
+    pub fn may_be_confirmed(&self) -> bool {
+        !self.is_no_list() && self.kind != SealedKind::PaneSetsUnread
     }
 
     /// Whether the store still holds the entry with the very content shown,

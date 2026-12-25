@@ -628,8 +628,13 @@ async fn the_sets_of_a_profile_are_on_in_its_panes_until_the_user_chooses_otherw
     let (id, _) = setup.kept(PANE_SETS_KIND).remove(0);
     setup.store.delete(PANE_SETS_KIND, &id).unwrap();
     assert!(!setup.unasked(2, "ls").await);
-    // The pane is gone for good: its choice goes with it.
+    // The pane is gone: what the user switched off stays with the session
+    // (decision 18 of 25 December 2026, turned round: it ended with the pane
+    // before, and a client could let the pane go and open the session again).
     setup.gate.end_switch(2, Some(PROFILE), "work");
+    assert!(!setup.unasked(2, "ls").await);
+    // The user's own click brings it back.
+    assert!(setup.gate.set_pane_set(2, REVIEW, true));
     assert!(setup.unasked(2, "ls").await);
 }
 
