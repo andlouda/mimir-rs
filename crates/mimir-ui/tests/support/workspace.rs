@@ -663,6 +663,12 @@ impl CoreClient for FakeCore {
                 },
                 None => Response::Done,
             },
+            Request::ReadRecord { .. } => Response::Record {
+                entries: Vec::new(),
+                complete: true,
+                damaged: Default::default(),
+                other: Default::default(),
+            },
             Request::ReadPane { .. } => Response::PaneContent {
                 text: self.content.borrow().clone(),
                 columns: 80,
