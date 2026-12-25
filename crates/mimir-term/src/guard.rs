@@ -64,6 +64,12 @@ impl<'a, L: EventListener> Guard<'a, L> {
         Self { term, titles }
     }
 
+    /// How many modes of the keyboard count as put aside.
+    #[cfg(test)]
+    pub(crate) fn keyboard_modes(&self) -> usize {
+        self.titles.keyboard_modes
+    }
+
     /// Where the library puts a character without width that comes now
     /// (`Term::input`, 0.26.0): onto the cell before the cursor, onto the
     /// cursor's own while the row is full, and onto the first cell of a
@@ -170,16 +176,21 @@ impl<L: EventListener> Handler for Guard<'_, L> {
         Handler::pop_title(&mut *self.term);
     }
 
-    /// A full reset drops the titles put aside (`Term::reset_state`).
+    /// A full reset drops the titles and the modes of the keyboard put
+    /// aside (`Term::reset_state`).
     fn reset_state(&mut self) {
         self.titles.depth = 0;
+        self.titles.keyboard_modes = 0;
         Handler::reset_state(&mut *self.term);
     }
 
     /// At most [`MAX_KEYBOARD_MODES`] are put aside (finding TB-10 of the
     /// review of this branch). Counted here whether the library keeps
-    /// them or not, and not forgotten on a reset: too few is the safe
-    /// side.
+    /// them or not. The library keeps a stack for each of its two
+    /// screens and this is one count for both: at most twice the limit
+    /// is kept, and a full reset starts the count anew, as it empties
+    /// both (finding TB2-11: without that, sixteen programs that ended
+    /// without taking their mode back left the pane without any).
     fn push_keyboard_mode(&mut self, mode: KeyboardModes) {
         if self.titles.keyboard_modes >= MAX_KEYBOARD_MODES {
             return;

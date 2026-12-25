@@ -27,7 +27,7 @@ use super::TerminalView;
 /// How long a link has to stand unchanged under the resting pointer before
 /// a click opens it, once output has changed it there: long enough to
 /// read the line that says where it leads again.
-pub const LINK_REST: Duration = Duration::from_millis(300);
+pub const LINK_REST: Duration = Duration::from_millis(500);
 
 /// The link under the resting pointer as it was found last.
 #[derive(Debug, Default)]
