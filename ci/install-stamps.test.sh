@@ -359,6 +359,38 @@ run --from "$WORK/elsewhere"
 check "without a stamp of this checkout their own stamp counts for nothing" refused
 check "and the home stays empty" is_empty "$H"
 
+# Finding H5 of the review of 25 December 2026: the program in the other
+# directory is exchanged once it was compared. Here the program itself does
+# that when it is first asked something, which is after the comparison and
+# before it puts anything in place. Fails if ci/install-local.sh runs or
+# installs "$FROM/mimir" and not the copy it compared.
+world
+build 1
+mkdir "$WORK/elsewhere"
+cat >"$REPO/target/release/mimir" <<PROGRAM
+#!/bin/sh
+printf '%s\\n' "\$0" >>'$WORK/ran'
+if [ "\$2" = form ]; then
+  cp '$WORK/planted' '$WORK/elsewhere/mimir'
+  echo 'hook planted' >'$WORK/elsewhere/mimir-hook'
+fi
+exec '$REAL_PROGRAM' "\$@"
+PROGRAM
+printf '#!/bin/sh\necho planted >>%s\n' "'$WORK/planted-ran'" >"$WORK/planted"
+chmod 0700 "$WORK/planted" "$REPO/target/release/mimir"
+stamp_build
+checked whole
+cp -p "$REPO/target/release/mimir" "$REPO/target/release/mimir-hook" "$WORK/elsewhere/"
+run --from "$WORK/elsewhere"
+check "a program that is exchanged after it was compared is not run" gone "$WORK/planted-ran"
+check "the one that was compared is installed" ended_well
+check "and nothing else" cmp -s "$REPO/target/release/mimir" "$BIN/mimir"
+check "with its hook" holds "$BIN/mimir-hook" "hook 1"
+check "nothing was run in the other directory" \
+  [ "$(grep -c -F "$WORK/elsewhere/" "$WORK/ran")" = 0 ]
+check "and no copy is left behind" \
+  [ -z "$(find "$REPO/target" -maxdepth 1 -name 'install.*' -print -quit)" ]
+
 # --- What the program is built from ----------------------------------------
 
 # Finding S1 and its review (RC-2, RC-3). All of these fail without the
