@@ -2895,3 +2895,36 @@ Zweig `w-vault-head`, acht weitere Commits auf den sieben von vorher. Prüfung i
 6. **Darf eine Abhängigkeit für gesperrten Speicher dazukommen** (`mlock` und `MADV_DONTDUMP` für die Seite mit dem Schlüssel des Tresors)? Was auf diesem Rechner in der Registry liegt: `memmap2` 0.9.12 (steht schon in `Cargo.lock`, kommt über andere Pakete mit, hängt nur an `libc`; bietet ohne `unsafe` beim Aufrufer `MmapOptions::map_anon()`, `lock()` und `advise(Advice::DontDump)`: damit bräuchte Mimir selbst keinen `unsafe`-Code, nur eine neue direkte Abhängigkeit); `nix` 0.31.4 und 0.32.0 (`mlock` ist dort `unsafe`); `libc` 0.2.x (alles `unsafe`); `secrecy` 0.10.3 (sperrt nichts, nur ein Wrapper). Nicht in der Registry: `memsec`, `region`, `secmem`. Empfehlung: `memmap2` für die eine Seite von `VaultKey`; die 64 MiB von Argon2id und der Ruhezustand bleiben "löschen und sagen". Der Vorschlag der Prüfung (ein eigenes kleines Modul mit etwa zwanzig Zeilen `unsafe`) bräuchte eine Ausnahme von `unsafe_code = "forbid"`.
 7. **Soll ein Tresor, dessen Siegel weggenommen wurden, sich sperren** (Entscheidung 5)? Dann braucht es einen Weg, die Siegel bei gesperrtem Tresor neu anzulegen.
 8. **Soll die Seite beim Hinzufügen eines Schlüssels "Berührung 1 von 3" zählen** (Entscheidung 1)?
+
+## Prüfung des Tresors, dritte Runde (25. Dezember 2026: Entscheidungen der Hauptsitzung zu den Fragen 6 bis 8; geschrieben, nicht gebaut, nicht getestet)
+
+Zweig `w-vault-head`, sieben weitere Commits (23 insgesamt). Wieder ohne `cargo`, ohne Tests, ohne echten Schlüssel.
+
+### Entschieden von der Hauptsitzung, gebaut
+
+6. **Gesperrter Speicher: ja, mit `memmap2` 0.9.12.** Geprüft vorher: Das Paket steht in `Cargo.lock` (über `fontdb`, `xkbcommon` und `perf-event2`, also über die Bibliotheken des Fensters im Programm), hat keine Features, und `MmapOptions::map_anon`, `MmapMut::lock` und `MmapMut::advise(Advice::DontDump)` sind in genau dieser Fassung ohne `unsafe` beim Aufrufer (gelesen in `~/.cargo/registry`, `src/lib.rs:787, 1598, 1655`, `src/advice.rs:137`). Direkte Abhängigkeit von `mimir-core`, gepinnt mit `=`. `Cargo.lock` hat dafür eine Zeile mehr (in der Liste von `mimir-core`), von Hand eingetragen: Die Menge der Pakete ändert sich nicht.
+7. **Weggenommene Siegel: keine Sperre, alles streng** (ersetzt Frage 7 oben). Es ist dieselbe strenge Lesart wie bei gesperrtem Tresor; ein Test hält es fest.
+8. **Drei Berührungen: Die Seite zählt, was der Schlüssel tut** (ersetzt Entscheidung 1 der zweiten Runde und Frage 8).
+
+### Entscheidungen beim Schreiben
+
+1. **Der Arbeitsspeicher von Argon2id wird nicht festgehalten.** Zwei Gründe, jeder genügt: 64 MiB sind das Achtfache der Grenze ab Werk (und bis zu 1 GiB, wenn ein Kopf mehr verlangt), und die Blöcke von `argon2` lassen sich ohne `unsafe` nicht in eine Abbildung legen (aus `&mut [u8]` wird ohne `unsafe` kein `&mut [Block]`). Die Grenze zur Laufzeit zu lesen hätte daran nichts geändert; ich lese sie deshalb nicht, sondern probiere das Festhalten einer Seite und sage, was das System geantwortet hat. Er wird wie bisher gelöscht.
+2. **Eine Seite je Schlüssel.** Jeder `VaultKey` hat seine eigene Abbildung (ein `mmap`, ein `mlock`, beim Loslassen löschen und `munmap`). Bei 8 MiB Grenze sind das 2048 Schlüssel zugleich (512 bei 16-KiB-Seiten wie auf dem Pi 5); ein Lauf hält eine Handvoll.
+3. **Kann nicht festgehalten werden, liegt der Schlüssel auf dem Heap wie vorher**, und der Lauf sagt es von da an, auch wenn es später wieder geht.
+4. **`credProtect` abgelehnt: zweiter Versuch ohne Schutz im Kern, nicht im Modul des Schlüssels.** Jeder der beiden Versuche geht für sich durch den Wächter. Erkannt wird es an "kann ich nicht" mit lesbarer Zahl der Versuche danach; das trifft auch einen Schlüssel, der `hmac-secret` gar nicht kann: Dann scheitert auch der zweite Versuch, und die Antwort sagt es wie bisher.
+5. **Die Liste der Zugänge wird beim Einrichten nicht geschrieben**, erst mit dem ersten Hardware-Schlüssel oder wenn ein neuer Tresorschlüssel einen Tresor mit Hardware-Schlüssel trifft. Grund: Ein frisch eingerichteter Tresor soll weiter nichts enthalten (Tests zählen, was er hält), und mit nur einem Zugang gibt es nichts zu vergleichen.
+6. **Die Zählung der Berührungen ist in einem Fall um eins daneben**: wenn der Schlüssel `credProtect` ablehnt und Mimir ein zweites Mal anlegt. Der Kern meldet dann vier Versuche; die Seite bleibt bei "3 von 3".
+
+### Geänderte Tests, mit Grund
+
+- `crates/mimir-ui/tests/vault_page.rs` (`while_a_key_is_added_…`) und `tests/workspace_clients_vault.rs` (`the_page_vault_says_which_touch_…`): erwarten "Touch 1 of 3", "2 of 3" (und "3 of 3") statt "1 of 2", "2 of 2". Grund: Entscheidung 8; der Schlüssel wird wirklich dreimal gefragt. Der Name des ersten Tests nennt noch "two touches".
+- `crates/mimir-ui/tests/vault_page.rs`: drei Literale von `VaultMemory` nennen `key_memory`; `NAMED` hat zwei Namen mehr. `tests/vault_page_new_key.rs`: `ways_changed` im Literal von `VaultHealth`.
+
+### Offen, je eine Zeile
+
+- Nichts davon ist gebaut; `memmap2` als direkte Abhängigkeit hat noch kein `cargo` gesehen (die Zeile in `Cargo.lock` ist von Hand).
+- V-M2 bleibt bis zum Versuch am echten Schlüssel "geschrieben, nicht bewiesen" (Schritte in den Notizen).
+- Der Kern hat keinen Test für den zweiten Versuch ohne `credProtect` über die Anfrage (getestet ist die Entscheidung, wann er gemacht wird).
+- Nicht festgehalten: Argon2id, `Secret`, `SealKey`, der Schlüssel der Aufzeichnung, Seeds, Antworten der Schlüssel (VH-L4 bleibt).
+- VH-L8, VH-L9, V-L1 wie oben.
+- Die Sätze der Seite (jetzt elf neue) hat niemand im gebauten Programm angesehen.
