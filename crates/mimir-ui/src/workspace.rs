@@ -685,6 +685,9 @@ pub struct Workspace {
     /// fallback directory. It is shown whenever nothing else is, and a
     /// click does not take it away ([`Self::set_standing_notice`]).
     standing: Option<String>,
+    /// The start shut the vault for this whole run
+    /// ([`Self::set_vault_shut_by_start`]).
+    vault_shut_by_start: bool,
     /// Something the user is told that is no failure: what was done at
     /// their wish, what an AI client did. It is said in the same place and
     /// without the colour of a failure, and a failure is read first.
@@ -1267,6 +1270,7 @@ impl Workspace {
             login_tests: HashSet::new(),
             core_failed: None,
             standing: None,
+            vault_shut_by_start: false,
             input_held: HashMap::new(),
             inputs_sent: 0,
             names: HashMap::new(),
@@ -2741,6 +2745,13 @@ impl Workspace {
         cx.notify();
     }
 
+    /// How Mimir was started shuts the vault for this whole run: known before
+    /// the window opens, so the page "Vault" shows no field for a secret from
+    /// its first frame on.
+    pub fn set_vault_shut_by_start(&mut self) {
+        self.vault_shut_by_start = true;
+    }
+
     /// What is said for the whole run, if anything.
     pub fn standing_notice(&self) -> Option<&str> {
         self.standing.as_deref()
@@ -3990,7 +4001,10 @@ impl Workspace {
             self.vault_ways = None;
             self.vault_key = None;
             let view = self.vault_view();
-            let page = cx.new(|cx| VaultPage::new(view, cx));
+            let memory = self
+                .vault_shut_by_start
+                .then_some(mimir_proto::VaultMemory::SHUT_BY_START);
+            let page = cx.new(|cx| VaultPage::new(view, memory, cx));
             let events = cx.subscribe_in(&page, window, Self::handle_vault_event);
             self.vault = Some((page, events));
             self.tell_open_page(cx);
@@ -4363,20 +4377,42 @@ impl Workspace {
     /// password may be tried now, for the page "Vault" if it is shown.
     /// There is no clock of the window for it: it is read when the page is
     /// shown and after every answer about the vault.
+    ///
+    /// The page asks for no secret before it knows whether the vault may be
+    /// opened in this run. So an answer that does not say it (the core has too
+    /// much to do) is asked for again, for as long as the page is there and
+    /// does not know.
     fn ask_vault_locking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.vault.is_none() {
             return;
         }
-        let response = self.client.send(Request::VaultLocking {});
-        cx.spawn_in(window, async move |this, cx| {
-            let response = response.await;
-            let _ = this.update(cx, |this, cx| {
-                if let (Response::VaultLocking { locking }, Some((page, _))) =
-                    (response, &this.vault)
-                {
+        /// How long until it is asked again.
+        const AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
+        let mut response = self.client.send(Request::VaultLocking {});
+        cx.spawn_in(window, async move |this, cx| loop {
+            let said = response.await;
+            let unknown = this.update(cx, |this, cx| {
+                let Some((page, _)) = &this.vault else {
+                    return false;
+                };
+                if let Response::VaultLocking { locking } = said {
                     page.update(cx, |page, cx| page.set_locking(locking, cx));
                 }
+                page.read(cx).memory_unknown()
             });
+            if !matches!(unknown, Ok(true)) {
+                return;
+            }
+            cx.background_executor().timer(AGAIN).await;
+            let again = this.update(cx, |this, _| {
+                this.vault
+                    .is_some()
+                    .then(|| this.client.send(Request::VaultLocking {}))
+            });
+            let Ok(Some(again)) = again else {
+                return;
+            };
+            response = again;
         })
         .detach();
     }

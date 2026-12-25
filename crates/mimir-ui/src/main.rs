@@ -236,6 +236,7 @@ fn main() -> ExitCode {
     // else it says in between.
     let mut standing: Vec<String> = Vec::new();
     let vault_shut = at_start.vault_shut();
+    let vault_is_shut = vault_shut.is_some();
     if let Some(shut) = &vault_shut {
         standing.push(shut.notice());
     }
@@ -844,6 +845,7 @@ fn main() -> ExitCode {
         },
         no_window: Arc::default(),
         standing,
+        vault_is_shut,
         text_size: settings.text_size,
         settings_refused,
         keep_at,
@@ -915,6 +917,8 @@ struct Start {
     no_window: Arc<std::sync::atomic::AtomicBool>,
     /// What holds for the whole run and stays said in the window.
     standing: Vec<String>,
+    /// The start shut the vault for this run.
+    vault_is_shut: bool,
     core: Core,
     events: Receiver<Event>,
     notices: Vec<String>,
@@ -1092,6 +1096,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     let Start {
         no_window,
         standing,
+        vault_is_shut,
         core,
         mut events,
         mut notices,
@@ -1383,6 +1388,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 workspace.update(cx, |workspace, cx| {
                     workspace.show_notice(notices.join(" · "), cx)
                 });
+            }
+            if vault_is_shut {
+                workspace.update(cx, |workspace, _| workspace.set_vault_shut_by_start());
             }
             if !standing.is_empty() {
                 workspace.update(cx, |workspace, cx| {

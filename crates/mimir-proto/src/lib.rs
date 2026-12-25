@@ -783,6 +783,20 @@ pub struct VaultMemory {
 }
 
 impl VaultMemory {
+    /// Both parts held, and there is nothing to choose.
+    pub const PROTECTED: Self = Self {
+        not_dumpable: true,
+        no_core_file: true,
+        open_anyway: false,
+        shut_by_start: false,
+    };
+    /// The start shut the vault for this run: known before the core says
+    /// anything, and nothing it says lifts it.
+    pub const SHUT_BY_START: Self = Self {
+        shut_by_start: true,
+        ..Self::PROTECTED
+    };
+
     /// Whether the memory is protected as a whole: both parts held.
     pub fn is_protected(self) -> bool {
         self.not_dumpable && self.no_core_file

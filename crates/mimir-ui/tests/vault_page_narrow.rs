@@ -12,7 +12,9 @@
 //! the whole process; nothing else may run beside it.
 
 use gpui::{px, size, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext};
-use mimir_proto::{KeySends, KeyStatus, SecretSlot, VaultStatus, VaultWay, VaultWayKind};
+use mimir_proto::{
+    KeySends, KeyStatus, SecretSlot, VaultMemory, VaultStatus, VaultWay, VaultWayKind,
+};
 use mimir_ui::theme::{self, TextSize, PAD, SIDEBAR_WIDTH, TEXT_SIZE};
 use mimir_ui::vault_page::{self, ImportHolds, KeptRow, VaultPage, VaultView};
 
@@ -85,7 +87,7 @@ fn open_narrow(
     text_size: u32,
 ) -> (Entity<VaultPage>, &mut VisualTestContext) {
     cx.update(vault_page::init);
-    let (page, cx) = cx.add_window_view(|_window, cx| VaultPage::new(view, cx));
+    let (page, cx) = cx.add_window_view(|_window, cx| VaultPage::new(view, Some(VaultMemory::PROTECTED), cx));
     let text_size = TextSize::from_pixels(text_size).expect("a step");
     cx.update(|window, _| theme::apply_text_size(text_size, window));
     cx.simulate_resize(size(px(ROOM), px(TALL)));

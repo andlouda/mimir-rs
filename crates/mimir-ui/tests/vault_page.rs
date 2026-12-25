@@ -215,8 +215,19 @@ fn open(
     cx: &mut TestAppContext,
     view: VaultView,
 ) -> (Entity<VaultPage>, &mut VisualTestContext, Events) {
+    // As once the owner has said that the vault may be opened.
+    open_knowing(cx, view, Some(PROTECTED))
+}
+
+/// The same, with what the page knows at its first frame of whether the vault
+/// may be opened in this run.
+fn open_knowing(
+    cx: &mut TestAppContext,
+    view: VaultView,
+    memory: Option<VaultMemory>,
+) -> (Entity<VaultPage>, &mut VisualTestContext, Events) {
     cx.update(vault_page::init);
-    let (page, cx) = cx.add_window_view(|_window, cx| VaultPage::new(view, cx));
+    let (page, cx) = cx.add_window_view(|_window, cx| VaultPage::new(view, memory, cx));
     let events = Events::default();
     cx.update(|_, cx| {
         let events = events.clone();
@@ -7488,8 +7499,17 @@ fn with_memory(memory: VaultMemory) -> VaultLocking {
 /// `VaultMemory::may_open` asking it (`mimir-proto`).
 #[gpui::test]
 fn a_vault_shut_by_the_start_shows_the_reason_and_asks_for_no_secret(cx: &mut TestAppContext) {
-    let (page, cx, events) = open(cx, locked_with(vec![master_way(), desk_key()], Some(READY)));
-    assert!(shown(cx, "vault-master"), "before the owner said anything");
+    let ways = vec![master_way(), desk_key()];
+    let known = Some(VaultMemory::SHUT_BY_START);
+    let (page, cx, events) = open_knowing(cx, locked_with(ways, Some(READY)), known);
+    // Finding M6 of the review of 25 December 2026: this asked for the field
+    // here, "before the owner said anything", and so held the defect fast.
+    // The start is known when the page is made.
+    assert!(!shown(cx, "vault-master"), "from the first frame on");
+    assert!(shown(cx, "vault-memory"), "and the reason is there");
+    // Nothing the owner says later lifts it.
+    tell_locking(&page, cx, with_memory(PROTECTED));
+    assert!(!shown(cx, "vault-master"));
     let shut = VaultMemory {
         shut_by_start: true,
         ..PROTECTED
@@ -7543,6 +7563,30 @@ fn a_vault_shut_by_the_start_shows_the_reason_and_asks_for_no_secret(cx: &mut Te
     assert!(!shown(cx, "vault-master"));
 }
 
+/// Finding M6 of the review of 25 December 2026: until somebody has said
+/// whether the vault may be opened in this run, the page has no field for a
+/// secret and no key that opens, and says that it is asking. Then the field is
+/// there.
+///
+/// Fails if `memory_shut` takes "not known" for "may be opened".
+#[gpui::test]
+fn no_secret_is_asked_for_before_it_is_known_that_the_vault_may_open(cx: &mut TestAppContext) {
+    for view in [
+        locked_with(vec![master_way(), desk_key()], Some(READY)),
+        not_set_up(),
+    ] {
+        let (page, cx, _events) = open_knowing(cx, view, None);
+        for field in ["vault-master", "vault-unlock", "vault-way-open-1"] {
+            assert!(!shown(cx, field), "{field}");
+        }
+        assert!(shown(cx, "vault-memory-asking"));
+        assert!(!shown(cx, "vault-open-anyway"), "nothing to choose yet");
+        tell_locking(&page, cx, with_memory(PROTECTED));
+        assert!(shown(cx, "vault-master"));
+        assert!(!shown(cx, "vault-memory-asking"));
+    }
+}
+
 /// While the memory is not protected the vault does not open by any way
 /// in: no field for the master password, no key that opens, and the page
 /// says why right under the state, in a narrow and a wide window. Only the
@@ -7552,8 +7596,11 @@ fn a_vault_shut_by_the_start_shows_the_reason_and_asks_for_no_secret(cx: &mut Te
 /// On the old code the page offered the master password as always.
 #[gpui::test]
 fn an_unprotected_memory_keeps_the_vault_shut_and_says_why(cx: &mut TestAppContext) {
-    let (page, cx, events) = open(cx, locked_with(vec![master_way(), desk_key()], Some(READY)));
-    assert!(shown(cx, "vault-master"), "before the owner said anything");
+    let ways = vec![master_way(), desk_key()];
+    let (page, cx, events) = open_knowing(cx, locked_with(ways, Some(READY)), None);
+    // Changed with finding M6 of the review of 25 December 2026: the field
+    // was asked for here before anybody had said how the memory stands.
+    assert!(!shown(cx, "vault-master"), "before the owner said anything");
     tell_locking(&page, cx, with_memory(DUMPABLE));
     assert!(page.read_with(cx, |page, _| page.memory_shut()));
     for width in [NARROW, WIDE] {
