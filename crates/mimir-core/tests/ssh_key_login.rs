@@ -60,7 +60,10 @@ fn fake_handle() -> String {
     string(&mut bytes, b"");
     bytes.extend_from_slice(&1_u32.to_be_bytes());
     string(&mut bytes, &blob);
-    string(&mut bytes, b"a fake handle, no key, only as long as a real one would be here");
+    string(
+        &mut bytes,
+        b"a fake handle, no key, only as long as a real one would be here",
+    );
     let encoded = STANDARD.encode(bytes);
     let mut text = String::from("-----BEGIN OPENSSH PRIVATE KEY-----\n"); // gitleaks:allow (the first line of the format, not a key)
     for line in encoded.as_bytes().chunks(70) {

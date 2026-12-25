@@ -400,6 +400,95 @@ fn setting_the_vault_up_hands_the_master_password_to_the_core_and_to_nobody_else
     assert_eq!(notice_of(&mut setup), None);
 }
 
+/// Finding M6 of the review of 25 December 2026: the core is too busy to say
+/// whether the vault may be opened in this run. The window asks again, and
+/// until it was told there is no field for the master password.
+///
+/// Fails if `Workspace::ask_vault_locking` drops an answer that does not say
+/// it, or if the page shows the field before.
+#[gpui::test]
+fn no_master_password_is_asked_for_until_the_core_said_the_vault_may_open(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    // Busy at the first question and at the next two.
+    setup.core.locking_busy.set(3);
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    setup.cx.run_until_parked();
+    for left in [2, 1, 0] {
+        assert_eq!(setup.core.locking_busy.get(), left, "asked each second");
+        assert!(setup.cx.debug_bounds("vault-master").is_none());
+        assert!(setup.cx.debug_bounds("vault-memory-asking").is_some());
+        if left > 0 {
+            setup
+                .cx
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            setup.cx.run_until_parked();
+        }
+    }
+    setup
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("vault-master").is_some());
+}
+
+/// Findings M6.1 and M6.2 of the review of the fixes of 25 December 2026: the
+/// core never answers the question, or it never gets to it because the
+/// profiles were not named. The page is not shut for good: it asks again.
+///
+/// Fails if the clock of `Workspace::keep_asking_vault_locking` starts only
+/// with an answer.
+#[gpui::test]
+fn the_vault_opens_also_after_an_answer_that_never_came(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.locking_hangs.set(true);
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("vault-master").is_none());
+    setup.core.locking_hangs.set(false);
+    setup
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("vault-master").is_some());
+}
+
+/// The second half: the profiles are never named.
+///
+/// Fails if how the vault stands is asked only behind them.
+#[gpui::test]
+fn the_vault_opens_also_where_the_profiles_are_not_named(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.profiles_busy.set(true);
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("vault-master").is_none());
+    setup
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("vault-master").is_some());
+}
+
+/// The same finding: a start that shut the vault is known before the page
+/// is made, and shows its reason without a word of the core.
+///
+/// Fails if `Workspace::show_vault` does not hand it to the page.
+#[gpui::test]
+fn a_start_that_shut_the_vault_is_known_to_the_page_at_once(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.locking_busy.set(usize::MAX);
+    let workspace = setup.workspace.clone();
+    workspace.update(setup.cx, |workspace, _| workspace.set_vault_shut_by_start());
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("vault-memory").is_some());
+    assert!(setup.cx.debug_bounds("vault-master").is_none());
+}
+
 #[gpui::test]
 fn the_vault_is_opened_with_its_master_password_and_locked_again(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
@@ -1707,11 +1796,17 @@ fn the_sidebar_shows_the_tool_an_agent_runs_and_its_duration_moves_with_the_cloc
 
     // A minute passes and the core names the same call: the duration has
     // moved by the clock of the window.
-    setup.cx.executor().advance_clock(Duration::from_secs(60));
+    setup
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(60));
     setup.cx.run_until_parked();
     assert_eq!(tool_in_sidebar(&mut setup, 1), bash_for(72));
     // A second more, with no answer of the core in between.
-    setup.cx.executor().advance_clock(Duration::from_secs(1));
+    setup
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     setup.cx.run_until_parked();
     assert_eq!(tool_in_sidebar(&mut setup, 1), bash_for(73));
     assert_eq!(

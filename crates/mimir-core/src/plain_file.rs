@@ -66,8 +66,7 @@ pub fn is_not_regular(error: &io::Error) -> bool {
     let said = error
         .get_ref()
         .is_some_and(|inner| inner.to_string() == NOT_REGULAR);
-    said || number == Some(Errno::LOOP.raw_os_error())
-        || number == Some(Errno::NXIO.raw_os_error())
+    said || number == Some(Errno::LOOP.raw_os_error()) || number == Some(Errno::NXIO.raw_os_error())
 }
 
 /// The regular file at this path, open for reading. A link is followed only

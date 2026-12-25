@@ -91,7 +91,11 @@ fn while_mimirs_tmux_server_runs_no_data_is_removed() {
 
     // A server of this user that was started with another `TMUX_TMPDIR`
     // than this environment names is a Mimir that runs as well.
-    let elsewhere = world.root.path().join("other").join(socket.parent().unwrap().file_name().unwrap());
+    let elsewhere = world
+        .root
+        .path()
+        .join("other")
+        .join(socket.parent().unwrap().file_name().unwrap());
     make_directory(&elsewhere);
     let other = UnixListener::bind(elsewhere.join("mimir")).unwrap();
     let refused = data.quiet().unwrap_err();
@@ -109,7 +113,10 @@ fn while_mimirs_tmux_server_runs_no_data_is_removed() {
     let (removed, result) = data.remove(&quiet);
     assert_eq!(removed, Vec::<PathBuf>::new());
     assert_eq!(result.unwrap_err().code, Code::TmuxServerRuns);
-    assert_eq!(std::fs::read_to_string(mine.join("device")).unwrap(), "data");
+    assert_eq!(
+        std::fs::read_to_string(mine.join("device")).unwrap(),
+        "data"
+    );
     drop(server);
     let (removed, result) = data.remove(&quiet);
     assert_eq!(result, Ok(()));
@@ -143,6 +150,9 @@ fn only_the_socket_of_mimirs_own_server_is_meant() {
     assert_eq!(found("/tmp/tmux-7/mimir"), Some(elsewhere));
     // The same reading for the sockets of the runtime directory.
     assert!(names_a_socket_below(list, Path::new("/srv/t m")));
-    assert!(!names_a_socket_below(list, Path::new("/tmp/tmux-1000/mimir")));
+    assert!(!names_a_socket_below(
+        list,
+        Path::new("/tmp/tmux-1000/mimir")
+    ));
     assert!(!names_a_socket_below(list, Path::new("/x")));
 }

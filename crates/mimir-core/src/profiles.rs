@@ -562,6 +562,23 @@ impl Profiles {
         self.store_checked(profile, Origin::Elsewhere)
     }
 
+    /// Whether a save may leave the profile with the bar list it names: the
+    /// one it named before, or one that stands under its seal. Without an
+    /// open vault nothing tells one list from another, and a change of a
+    /// profile that reaches clients waits for the vault already.
+    fn may_name_list(
+        &self,
+        store: &Store,
+        before: Option<&serde_json::Value>,
+        after: &serde_json::Value,
+    ) -> bool {
+        let named = |value: &serde_json::Value| value.get("bar_set").cloned();
+        let reading = self.seals.reading();
+        !matches!(reading, crate::seal::Reading::Open(_))
+            || before.and_then(named) == named(after)
+            || crate::access::stands_as_named(store, &reading, after)
+    }
+
     /// Stores a profile after checking it; from the window, a new profile
     /// without a kind is refused.
     fn store_checked(&self, profile: &SshProfile, origin: Origin) -> Response {
@@ -652,6 +669,13 @@ impl Profiles {
         // unlike what the user chose.
         if needs_kind && reaches_clients && changed && self.seals.state().waits_for_vault() {
             return vault_needed();
+        }
+        // Naming a bar list gives as much as the list does, so the window
+        // names only one that carries its seal, as the form offers it
+        // (finding H4.2 of the review of the fixes of 25 December 2026). One
+        // the profile had before may stay: it holds beside Mimir's own.
+        if needs_kind && !self.may_name_list(store, before.as_ref(), &after) {
+            return invalid("the bar list of this profile does not carry its seal");
         }
         // The note before the entry: a run that ends between the two leaves
         // a note about nothing, never a profile that counts.
@@ -1199,6 +1223,58 @@ mod tests {
         ));
     }
 
+    /// Puts a bar list into the store under its seal, as the window does.
+    fn list_stands(profiles: &Profiles, id: &str) {
+        let list = serde_json::json!({"name": "Mine", "rules": [["make", "clean"]]});
+        let store = profiles.store.as_ref().unwrap();
+        store.put(crate::bar_sets::BAR_KIND, id, &list).unwrap();
+        assert!(profiles
+            .seals
+            .seal_written(crate::bar_sets::BAR_KIND, id, &list));
+    }
+
+    /// Finding H4.2 of the review of the fixes of 25 December 2026: the core
+    /// takes a profile that names a bar list only if that list carries its
+    /// seal; the form alone knew that. One that is named already may stay
+    /// when something else of the profile changes.
+    ///
+    /// Fails if `Profiles::store_checked` does not ask
+    /// `Profiles::may_name_list`.
+    #[test]
+    fn a_profile_names_only_a_bar_list_that_carries_its_seal() {
+        const LIST: &str = "aa11aa11aa11aa11aa11aa11aa11aa11";
+        let directory = tempfile::tempdir().unwrap();
+        let place = MemorySeals::open();
+        let profiles = profiles(&place, directory.path());
+        let naming = SshProfile {
+            // Without it the check leaves the list out.
+            hooks_check: true,
+            hooks_mode: HookMode::OnlyBar,
+            bar_set: Some(LIST.to_owned()),
+            ..agent_host()
+        };
+        let saved = |profile: &SshProfile| match profiles.save(profile) {
+            Response::ProfileSaved { profile } => Some(*profile),
+            _ => None,
+        };
+        assert!(saved(&naming).is_none(), "a list that is not there");
+        let store = profiles.store.as_ref().unwrap();
+        let planted = serde_json::json!({"name": "Mine", "rules": [["make", "clean"]]});
+        store
+            .put(crate::bar_sets::BAR_KIND, LIST, &planted)
+            .unwrap();
+        assert!(saved(&naming).is_none(), "nobody sealed it");
+        list_stands(&profiles, LIST);
+        let mut profile = saved(&naming).expect("it stands");
+        // Changed outside the window: the profile can still be edited.
+        let changed = serde_json::json!({"name": "Mine", "rules": [["ls"]]});
+        store
+            .put(crate::bar_sets::BAR_KIND, LIST, &changed)
+            .unwrap();
+        profile.name = "another name".to_owned();
+        assert!(saved(&profile).is_some());
+    }
+
     /// Finding N1 of the fourth review: the user's own connect reads a
     /// profile whose seal does not count restrictively, field by field,
     /// and says why; the way to the host and the key path stay.
@@ -1214,6 +1290,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let place = MemorySeals::open();
         let profiles = profiles(&place, directory.path());
+        list_stands(&profiles, "aa11aa11aa11aa11aa11aa11aa11aa11");
         let wide = SshProfile {
             auth: mimir_proto::ssh::SshAuth::Key,
             key_path: "~/.ssh/id_build".to_owned(),

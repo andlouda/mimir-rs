@@ -359,7 +359,8 @@ pub fn check_command_with(
 ) -> Option<String> {
     let command = check_command(checker, agents, directory)?;
     Some(match bar {
-        Some(bar) => format!("{command} {}", shell_word(&mimir_judge::bar::to_word(bar))),
+        // A list the word cannot hold whole makes no entry at all.
+        Some(bar) => format!("{command} {}", shell_word(&mimir_judge::bar::to_word(bar)?)),
         None => command,
     })
 }
@@ -1053,6 +1054,8 @@ pub enum PlanError {
     Ambiguous,
     #[error("the home directory on the host holds a blank, a quote or another character a shell reads: the checking hook cannot name the directory of Mimir's sockets in it; switch \"check as well\" off in the profile to report only")]
     HomeUnusable,
+    #[error("the bar list of the profile, with everything that was sealed of it, has more rules than a hook entry holds: confirm the list or take the change back on the page \"AI\" first")]
+    BarNotWhole,
 }
 
 impl PlanError {
@@ -1069,6 +1072,7 @@ impl PlanError {
             Self::NoSender => ErrorCode::HostNoSender,
             Self::NoChecker => ErrorCode::HostNoChecker,
             Self::HomeUnusable => ErrorCode::HostHomeUnusable,
+            Self::BarNotWhole => ErrorCode::HostBarNotWhole,
         }
     }
 }
@@ -1220,6 +1224,9 @@ pub fn plan_recorded(
                             Checking::OnlyBar(_, _, bar) => Some(bar),
                             _ => None,
                         };
+                        if bar.is_some_and(|bar| mimir_judge::bar::to_word(bar).is_none()) {
+                            return Err(PlanError::BarNotWhole);
+                        }
                         let directory = socket_directory(&settings.home);
                         if check_command(checker, agents, &directory).is_none()
                             && plain_program_path(&checker.path)
@@ -1463,8 +1470,7 @@ impl RemoteHookServer {
             return Err(HostHooksProblem::NoHookServer);
         };
         let dropped = Arc::new(AtomicU64::new(0));
-        let checker =
-            hook_server::Checker::of(&serving.place).sharing(Arc::clone(&serving.modes));
+        let checker = hook_server::Checker::of(&serving.place).sharing(Arc::clone(&serving.modes));
         checker.begins_for(profile);
         let shared = Arc::new(Shared {
             link: serving.link.clone(),

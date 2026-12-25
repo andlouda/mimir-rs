@@ -271,3 +271,12 @@ fn tools_naming(pane: u64) -> Vec<Tool> {
     });
     found
 }
+
+/// Takes an entry away as the page "AI" lists it right now.
+fn discard_listed(gate: &Gate, kind: SealedKind, id: &str) -> bool {
+    let listed = gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == kind && entry.id == id);
+    shown.is_some_and(|entry| gate.discard(gate.clicked(), entry))
+}

@@ -84,9 +84,7 @@ pub(crate) fn standing(
             match quiet.get(&secret_id) {
                 Ok(Some(handle)) => {
                     let head = public_blob_of_handle(handle.expose());
-                    return by_handle(head.as_deref(), public.blob(), || {
-                        by_seal(id, entry, seals)
-                    });
+                    return by_handle(head.as_deref(), public.blob(), || by_seal(id, entry, seals));
                 }
                 Ok(None) => Ok(false),
                 Err(failure) => Err(failure),
@@ -234,9 +232,7 @@ pub(crate) fn listed(
             .kept_of(KIND, &key.id)
             .filter(|kept| Some(kept) != content.as_ref())
             .and_then(|kept| serde_json::from_value::<KeyEntry>(kept).ok())
-            .filter(|sealed| {
-                standing(&key.id, sealed, vault, seals) == SshKeyStanding::Checked
-            });
+            .filter(|sealed| standing(&key.id, sealed, vault, seals) == SshKeyStanding::Checked);
         match sealed {
             Some(sealed) => {
                 let shown = Entry {
@@ -260,11 +256,7 @@ pub(crate) fn listed(
 /// public key of a hardware key comes from a file a process of the user's
 /// can swap (finding SO-9 of the review of 25 December 2026: such a key
 /// was called checked without the derivation).
-pub(crate) fn made(
-    made: &Entry<KeyEntry>,
-    vault: &Vault,
-    seals: &Seals,
-) -> Option<SshKeyInfo> {
+pub(crate) fn made(made: &Entry<KeyEntry>, vault: &Vault, seals: &Seals) -> Option<SshKeyInfo> {
     let value = made.value.as_ref()?;
     let stands = standing(&made.id, value, Some(vault), seals);
     if stands != SshKeyStanding::Checked {
@@ -296,7 +288,11 @@ pub(crate) fn info(entry: &Entry<KeyEntry>, standing: SshKeyStanding) -> Option<
         } else {
             value.fingerprint.clone()
         },
-        public_key: if checked { public.line() } else { String::new() },
+        public_key: if checked {
+            public.line()
+        } else {
+            String::new()
+        },
         install_command: if checked { install } else { String::new() },
         standing,
     })
@@ -345,13 +341,19 @@ mod tests {
         let blob = sk_blob(3);
         let locked = || SshKeyStanding::NotCheckable;
         let sealed = || SshKeyStanding::Checked;
-        assert_eq!(by_handle(Some(blob.as_slice()), &blob, locked), SshKeyStanding::Checked);
+        assert_eq!(
+            by_handle(Some(blob.as_slice()), &blob, locked),
+            SshKeyStanding::Checked
+        );
         assert_eq!(
             by_handle(Some(sk_blob(4).as_slice()), &blob, sealed),
             SshKeyStanding::NotTheVaultKey,
             "another key in the handle, whatever a seal says"
         );
-        assert_eq!(by_handle(None, &blob, locked), SshKeyStanding::HandleNotRead);
+        assert_eq!(
+            by_handle(None, &blob, locked),
+            SshKeyStanding::HandleNotRead
+        );
         assert_eq!(by_handle(None, &blob, sealed), SshKeyStanding::Checked);
         assert!(!SshKeyStanding::HandleNotRead.is_offered());
         assert!(SshKeyStanding::ShownAsSealed.is_offered());

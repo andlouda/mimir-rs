@@ -15,6 +15,7 @@ pub mod desktop_notice;
 pub mod distinct;
 pub mod ending;
 pub mod fonts;
+pub mod gate_changes;
 pub mod hook_watch;
 pub mod hooks_page;
 pub mod import_words;

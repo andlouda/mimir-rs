@@ -219,12 +219,16 @@ impl Gate {
         if !value.is_sound() {
             return false;
         }
-        // Left behind without its seal it does not count, and nothing is on.
+        // Whether it is in the store, and whether it carries its seal. Left
+        // behind without its seal it does not count, and nothing is on.
         let put = || {
-            store.put(PANE_SETS_KIND, &id, &value).is_ok()
-                && self.sealed_now(PANE_SETS_KIND, &id, &value)
+            let stored = store.put(PANE_SETS_KIND, &id, &value).is_ok();
+            (
+                stored,
+                stored && self.sealed_now(PANE_SETS_KIND, &id, &value),
+            )
         };
-        let written = match given {
+        let (stored, written) = match given {
             // Not if the user took something away since it was begun: then
             // the choice that stands stays as it is.
             Some(seen) => match self.gives(seen, put) {
@@ -233,6 +237,18 @@ impl Gate {
             },
             None => put(),
         };
+        // Nothing came in the place of the one before, so that one stays: with
+        // it gone the profile would decide again after the next start. Where
+        // the user takes something away, the seal is made without the entry:
+        // then nothing is on in that session after the next start either
+        // ([`Choices::of`]), instead of the older choice (rest of finding
+        // H1.3).
+        if !stored {
+            if given.is_none() {
+                self.sealed_now(PANE_SETS_KIND, &id, &value);
+            }
+            return false;
+        }
         // Only then the one before: while both are there neither counts, and
         // the profile never decides in between.
         self.end_pane_sets(store, |known, value| {
@@ -242,23 +258,29 @@ impl Gate {
     }
 
     /// Ends every kept choice `ends` names by its id and what it holds,
-    /// sealed or not. Called with the turn at the switches.
+    /// sealed or not. An entry whose seal was made for another session goes,
+    /// and its seal stays: it keeps the choice for that one. Called with the
+    /// turn at the switches.
     pub(in crate::access) fn end_pane_sets(
         &self,
         store: &Store,
         ends: impl Fn(&str, &PaneSetsValue) -> bool,
     ) {
         let seals = self.seals();
-        let mut gone: BTreeSet<String> = Reading::Unsealed
+        for read in Reading::Unsealed
             .entries(store, PANE_SETS_KIND)
             .unwrap_or_default()
-            .into_iter()
-            .filter(|read| {
-                read.shown_as::<PaneSetsValue>()
-                    .is_some_and(|value| ends(read.id(), &value))
-            })
-            .map(|read| read.id().to_owned())
-            .collect();
+        {
+            if read
+                .shown_as::<PaneSetsValue>()
+                .is_some_and(|value| ends(read.id(), &value))
+            {
+                // The entry first: a seal without one keeps everything off.
+                let _ = store.delete(PANE_SETS_KIND, read.id());
+                seals.dropped_as(PANE_SETS_KIND, read.id(), read.shown_only());
+            }
+        }
+        let mut gone: BTreeSet<String> = BTreeSet::new();
         if let Reading::Open(opened) = seals.reading() {
             gone.extend(
                 opened
@@ -272,7 +294,6 @@ impl Gate {
             );
         }
         for id in gone {
-            // The entry first: a seal without one keeps everything off.
             let _ = store.delete(PANE_SETS_KIND, &id);
             seals.dropped(PANE_SETS_KIND, &id);
         }
@@ -299,20 +320,105 @@ impl Gate {
 
     /// The user takes away the choice for a pane whose entry does not carry
     /// its seal: an empty one stands in its place, sealed, so that taking it
-    /// away never brings the sets of the profile back.
-    pub(in crate::access) fn discard_pane_sets(&self, store: &Store, id: &str) -> bool {
+    /// away never brings the sets of the profile back. Where the seal was made
+    /// for another session, what it keeps goes back into the store instead:
+    /// taking the changed entry away must not end the choice for that one. The
+    /// session the entry names gets the empty choice then in an entry of its
+    /// own, unless it has one. That switches on again what the seal names, so
+    /// it is done only to the entry the page showed (finding M3.1 of the review
+    /// of the fixes of 25 December 2026), and the page says it
+    /// ([`Unconfirmed::is_of_other_session`]).
+    pub(in crate::access) fn discard_pane_sets(
+        &self,
+        store: &Store,
+        shown: &Unconfirmed,
+        clicked: Clicked,
+    ) -> bool {
         let _turn = self.switching();
-        let Ok(Some(entry)) = store.get::<PaneSetsValue>(PANE_SETS_KIND, id) else {
+        let id = shown.id.as_str();
+        let Some(said) = crate::access::live_value(store, PANE_SETS_KIND, id) else {
             return false;
         };
-        let Some(value) = entry.value else {
+        let Ok(value) = serde_json::from_value::<PaneSetsValue>(said.clone()) else {
             return false;
         };
         let none = PaneSetsValue {
             sets: BTreeSet::new(),
             ..value
         };
+        if let Some(kept) = self.choice_of_other_session(id, &said) {
+            let put_back = || {
+                shown.is_still_said(store)
+                    && self.keep_off(store, id, &none)
+                    && store.put(PANE_SETS_KIND, id, &kept).is_ok()
+            };
+            return self.gives(clicked.seen, put_back) == Some(true);
+        }
         store.put(PANE_SETS_KIND, id, &none).is_ok() && self.sealed_now(PANE_SETS_KIND, id, &none)
+    }
+
+    /// Writes and seals this empty choice in an entry of its own, unless one
+    /// beside the entry `id` names the session already: two would stand in
+    /// each other's way.
+    fn keep_off(&self, store: &Store, id: &str, none: &PaneSetsValue) -> bool {
+        let has_one = Reading::Unsealed
+            .entries(store, PANE_SETS_KIND)
+            .unwrap_or_default()
+            .iter()
+            .filter(|read| read.id() != id)
+            .filter_map(Verified::shown_as::<PaneSetsValue>)
+            .any(|value| value.names(none.profile.as_deref(), &none.session));
+        has_one
+            || Store::new_id().is_ok_and(|other| {
+                store.put(PANE_SETS_KIND, &other, none).is_ok()
+                    && self.sealed_now(PANE_SETS_KIND, &other, none)
+            })
+    }
+
+    /// What the seal of this entry keeps, where it was made for another
+    /// session than the one `said` names.
+    fn choice_of_other_session(
+        &self,
+        id: &str,
+        said: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        let Reading::Open(opened) = self.seals().reading() else {
+            return None;
+        };
+        opened
+            .seals_other_session(PANE_SETS_KIND, id, said)
+            .then(|| opened.kept_of(PANE_SETS_KIND, id))
+            .flatten()
+    }
+
+    /// Before a choice the user confirms gets the seal of its entry: where
+    /// that seal was made for another session, its choice is kept in an entry
+    /// of its own first. `false` if it could not be, and then nothing may be
+    /// confirmed. Called with the turn at the disk.
+    ///
+    /// Compared with `content`, which is what gets the seal, and never with
+    /// what the file says by now: one that is gone or changed back meanwhile
+    /// would say that there is nothing to keep (finding H1.2 of the review of
+    /// the fixes of 25 December 2026). A seal that does not say whose choice it
+    /// keeps is not replaced either.
+    pub(in crate::access) fn keep_choice_of_other_session(
+        &self,
+        store: &Store,
+        id: &str,
+        content: &serde_json::Value,
+    ) -> bool {
+        if let Reading::Open(opened) = self.seals().reading() {
+            if opened.has_seal(PANE_SETS_KIND, id) && opened.kept_of(PANE_SETS_KIND, id).is_none() {
+                return false;
+            }
+        }
+        let Some(kept) = self.choice_of_other_session(id, content) else {
+            return true;
+        };
+        Store::new_id().is_ok_and(|other| {
+            store.put(PANE_SETS_KIND, &other, &kept).is_ok()
+                && self.sealed_now(PANE_SETS_KIND, &other, &kept)
+        })
     }
 
     /// While the seals cannot be checked nothing is on, and nothing says what

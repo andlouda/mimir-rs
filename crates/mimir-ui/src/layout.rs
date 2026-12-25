@@ -454,7 +454,9 @@ pub(crate) fn read_small(path: &Path, what: &str) -> Result<Option<Vec<u8>>, Str
         Err(Unread::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(Unread::Io(error)) => Err(error.to_string()),
         Err(Unread::TooLarge(size)) => Err(format!("{size} bytes are too many for {what}")),
-        Err(Unread::Grew) => Err(format!("more than {MAX_BYTES} bytes are too many for {what}")),
+        Err(Unread::Grew) => Err(format!(
+            "more than {MAX_BYTES} bytes are too many for {what}"
+        )),
     }
 }
 

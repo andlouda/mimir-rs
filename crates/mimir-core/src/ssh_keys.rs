@@ -24,7 +24,9 @@
 //! socket and public key of the agent) live in fresh private directories
 //! below one runtime directory ([`RuntimeDir`]), on the tmpfs of
 //! `$XDG_RUNTIME_DIR`, and go as soon as they are not needed; leftovers of
-//! a run that ended badly are removed at the next start.
+//! a run that ended badly are removed at the next start. In a login without
+//! that directory they would lie below `/tmp`, which is a disk on many
+//! machines: a handle is never written there ([`RuntimeDir::fresh_for_handle`]).
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
@@ -43,6 +45,7 @@ use zeroize::Zeroizing;
 
 use crate::secrets::{Secret, SecretError, SecretId, SecretSource, MAX_SECRET};
 use crate::store::{Entry, Store, StoreError};
+use crate::FALLBACK_BASE;
 
 /// The kind of the entries of SSH keys in the store.
 pub const KIND: &str = "ssh_key";
@@ -103,6 +106,10 @@ pub enum KeyError {
     /// `ssh` would expand something in this path (`%`, `$`, `~`, a space).
     #[error("the runtime directory has characters that ssh would change")]
     UnsafePath,
+    /// The runtime directory is the one Mimir makes below `/tmp` where the
+    /// login has none: the handle of a hardware key is not written there.
+    #[error("this login has no runtime directory of its own (XDG_RUNTIME_DIR), and the handle of a hardware key is not written below /tmp, which may be a disk")]
+    HandleOnDisk,
     #[error("the system gave no random bytes")]
     Random,
     /// The authenticator does not do `verify-required`. The key can be
@@ -662,7 +669,8 @@ impl HardwareKeygen {
     ) -> Result<Self, KeyError> {
         let name = clean_name(name)?;
         let id = Store::new_id()?;
-        let directory = runtime.fresh()?;
+        // `ssh-keygen` writes the handle there.
+        let directory = runtime.fresh_for_handle()?;
         Ok(Self {
             directory,
             id,
@@ -856,6 +864,16 @@ fn has_entries(path: &Path) -> io::Result<bool> {
     Ok(fs::read_dir(path)?.next().transpose()?.is_some())
 }
 
+/// Whether a directory lies in the one Mimir makes below `base` for a login
+/// without `XDG_RUNTIME_DIR` (`docs/SPEC.md`, "Start ohne
+/// Laufzeitverzeichnis"), by whatever spelling.
+fn in_fallback(path: &Path, base: &Path) -> bool {
+    let user = rustix::process::getuid().as_raw();
+    let fallback = base.join(crate::instance::runtime_fallback(user));
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    path.starts_with(&fallback) || real(path).starts_with(real(&fallback))
+}
+
 /// How long a run that starts waits for another one that is just clearing
 /// the directory ([`RuntimeDir::for_run`]).
 const CLEARING_PATIENCE: Duration = Duration::from_secs(2);
@@ -865,6 +883,9 @@ const CLEARING_PATIENCE: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone)]
 pub struct RuntimeDir {
     path: PathBuf,
+    /// It lies in the directory that stands in for the one of the login
+    /// ([`in_fallback`]).
+    is_fallback: bool,
     /// The directory itself, with this run's shared lock on it
     /// ([`RuntimeDir::for_run`]): while it is held, no other Mimir takes
     /// what is in the directory for left behind.
@@ -876,6 +897,12 @@ impl RuntimeDir {
     /// it with 0700. One that is there and open to others is closed to
     /// them; one that belongs to another user, or a link, is refused.
     pub fn open(path: &Path) -> Result<Self, KeyError> {
+        Self::open_with(path, Path::new(FALLBACK_BASE))
+    }
+
+    /// [`RuntimeDir::open`], with the directory below which the fallback of a
+    /// login lies: another one only in a test.
+    pub fn open_with(path: &Path, fallback_base: &Path) -> Result<Self, KeyError> {
         if !is_safe_for_ssh(path) {
             return Err(KeyError::UnsafePath);
         }
@@ -887,8 +914,21 @@ impl RuntimeDir {
         })?;
         Ok(Self {
             path: path.to_owned(),
+            is_fallback: in_fallback(path, fallback_base),
             _in_use: None,
         })
+    }
+
+    /// A fresh directory for the handle of a hardware key. Refused where the
+    /// runtime directory is the fallback below `/tmp`: that is a disk on many
+    /// machines and outlives the login, and a file that was removed can still
+    /// be read off a disk. Every handle Mimir writes, or has `ssh-keygen`
+    /// write, goes through here.
+    pub fn fresh_for_handle(&self) -> Result<PrivateDir, KeyError> {
+        if self.is_fallback {
+            return Err(KeyError::HandleOnDisk);
+        }
+        self.fresh()
     }
 
     /// Opens the directory for a run of Mimir, before any login: removes
@@ -1019,7 +1059,7 @@ impl HandleFile {
         if !handle.expose().starts_with(HANDLE_HEAD) {
             return Err(KeyError::Damaged);
         }
-        let directory = runtime.fresh()?;
+        let directory = runtime.fresh_for_handle()?;
         let file = directory.write_private(HANDLE_FILE, handle.expose())?;
         Ok(Self { directory, file })
     }

@@ -249,7 +249,7 @@ pub fn runtime_directory(
 }
 
 /// Where the fallback directories of all users are made.
-pub const FALLBACK_BASE: &str = "/tmp";
+pub use mimir_core::FALLBACK_BASE;
 
 /// The fallback for a login without a usable `XDG_RUNTIME_DIR`:
 /// `/tmp/mimir-rs-<user>`, the way tmux, OpenSSH and gpg keep their
@@ -289,7 +289,9 @@ pub fn checked_fallback(
             Err(NoFallback::NotADirectory(directory))
         }
         Some(found) if found.owner != user => Err(NoFallback::Foreign(directory)),
-        Some(found) if found.mode != 0o700 => Err(NoFallback::WrongMode(directory)),
+        Some(found) if found.mode != mimir_core::FALLBACK_MODE => {
+            Err(NoFallback::WrongMode(directory))
+        }
         Some(_) => Ok(directory),
     }
 }

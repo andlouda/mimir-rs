@@ -109,7 +109,9 @@ pub(super) fn sound_checks(hooks: &Value) -> Vec<&str> {
 /// entry: what the plan of a setup tells the user.
 pub(super) fn rules_written(bar: &[Vec<String>]) -> u32 {
     let word = mimir_judge::bar::to_word(bar);
-    let rules = mimir_judge::bar::from_word(&word).map_or(0, |rules| rules.len());
+    let rules = word
+        .and_then(|word| mimir_judge::bar::from_word(&word))
+        .map_or(0, |rules| rules.len());
     u32::try_from(rules).unwrap_or(u32::MAX)
 }
 
@@ -174,7 +176,14 @@ impl SeenChecks {
                 HostCheckEntry::AsProfile
             };
         };
-        let bar = wanted.bar.map(mimir_judge::bar::to_word);
+        let bar = match wanted.bar.map(mimir_judge::bar::to_word) {
+            None => None,
+            Some(Some(word)) => Some(word),
+            // No entry can hold this list whole, so none on the host is the
+            // one of the profile, least of all one without a list.
+            Some(None) if self.any => return HostCheckEntry::Other,
+            Some(None) => return HostCheckEntry::Missing,
+        };
         let fits = |parts: &CheckParts| {
             parts.agents == wanted.agents
                 && parts.directory == self.directory
@@ -266,7 +275,7 @@ mod tests {
                     assert_eq!(parts.checker, checker);
                     assert_eq!(parts.agents, agents);
                     assert_eq!(parts.directory, directory);
-                    assert_eq!(parts.bar, list.map(mimir_judge::bar::to_word));
+                    assert_eq!(parts.bar, list.and_then(mimir_judge::bar::to_word));
                 }
             }
         }
@@ -324,6 +333,41 @@ mod tests {
         assert_eq!(usual.against(any_checker), HostCheckEntry::AsProfile);
         // The profile no longer checks, the entry is still there.
         assert_eq!(usual.against(None), HostCheckEntry::Other);
+    }
+
+    /// Finding H2 of the review of 25 December 2026: a list of more rules
+    /// than an entry holds makes no plan, and an entry that is there never
+    /// counts as the one of the profile.
+    ///
+    /// Fails if [`mimir_judge::bar::to_word`] cuts the list instead of giving
+    /// `None`, or if [`SeenChecks::against`] takes "no word" for "no list".
+    #[test]
+    fn a_list_no_entry_can_hold_whole_is_refused_and_not_shortened() {
+        let checker = python();
+        let mut long = mimir_judge::bar::destructive();
+        while long.len() <= mimir_judge::bar::MAX_BARS {
+            long.push(vec![format!("tool{}", long.len())]);
+        }
+        let agents = HostAgents::Autonomous;
+        let refused = plan_checked(
+            "p",
+            "t",
+            HostHooksChange::SetUp,
+            &settings(HostFile::Missing),
+            Some(&perl()),
+            Checking::OnlyBar(&checker, agents, &long),
+        );
+        assert_eq!(refused, Err(super::super::PlanError::BarNotWhole));
+        let usual = SeenChecks::of(&set_up(Checking::With(&checker, agents))).expect("a file");
+        let wants = wanted(&checker, agents, Some(&long));
+        assert_eq!(usual.against(wants), HostCheckEntry::Other);
+        long.pop();
+        let whole = SeenChecks::of(&set_up(Checking::OnlyBar(&checker, agents, &long)));
+        let wants = wanted(&checker, agents, Some(&long));
+        assert_eq!(
+            whole.expect("a file").against(wants),
+            HostCheckEntry::AsProfile
+        );
     }
 
     /// Guards the three other answers: no entry where the profile checks is

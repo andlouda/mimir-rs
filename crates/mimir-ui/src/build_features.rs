@@ -46,11 +46,14 @@ mod tests {
         }
     }
 
-    // Fails when the constant no longer follows the feature: with the
-    // default features the program talks to hardware keys, and the pass of
-    // `ci/check.sh` without them compiles the other value.
+    // What the vault page says is what the core can do. Fails when the
+    // feature of this crate no longer switches on the one of the core
+    // (`hardware-key = ["mimir-core/hardware-key"]` in `Cargo.toml`), or when
+    // the constant is written as a plain value: the page would then offer
+    // keys to a core that knows none, or the other way round. (Until 25
+    // December 2026 this compared the constant with its own definition.)
     #[test]
-    fn the_constant_follows_the_feature() {
-        assert_eq!(HARDWARE_KEY, cfg!(feature = "hardware-key"));
+    fn the_program_says_what_its_core_was_built_with() {
+        assert_eq!(HARDWARE_KEY, mimir_core::HARDWARE_KEY);
     }
 }

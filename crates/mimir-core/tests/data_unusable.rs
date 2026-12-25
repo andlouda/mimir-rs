@@ -184,7 +184,10 @@ async fn everything_strict_is_in_doubt(place: &DataPlace) {
         lines: None,
         since: None,
     };
-    assert_eq!(code(&call(&gate, read).await), Some(RefusalCode::UnknownPane));
+    assert_eq!(
+        code(&call(&gate, read).await),
+        Some(RefusalCode::UnknownPane)
+    );
 
     // Finding SO-2 of the review of 25 December 2026: the user's word in
     // the window ended the isolation of any pane, also of one that was
@@ -200,7 +203,10 @@ async fn everything_strict_is_in_doubt(place: &DataPlace) {
     gate.set_pane_session(3, session("mimir-3", LONG_AGO));
     for pane in [1, 3] {
         gate.set_isolated(pane, false);
-        assert!(gate.is_isolated(pane), "pane {pane} is from before this run");
+        assert!(
+            gate.is_isolated(pane),
+            "pane {pane} is from before this run"
+        );
     }
     assert_eq!(listed(&gate).await, (Vec::new(), 3));
     // Let go before its session is known: free once it is, not before.

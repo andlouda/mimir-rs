@@ -11,10 +11,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use mimir_core::askpass::AskpassListener;
-use mimir_core::{Core, CoreOptions};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use mimir_core::askpass::AskpassListener;
+use mimir_core::{Core, CoreOptions};
 use mimir_proto::ssh::{SshKeyInfo, SshKeyStanding};
 use mimir_proto::{Event, Request, Response, SecretText, SshKeygenOutcome};
 use tokio::sync::mpsc::Receiver;
@@ -98,7 +98,9 @@ async fn listed(core: &Core) -> Vec<SshKeyInfo> {
 }
 
 fn of<'a>(keys: &'a [SshKeyInfo], id: &str) -> &'a SshKeyInfo {
-    keys.iter().find(|key| key.id == id).expect("the key is listed")
+    keys.iter()
+        .find(|key| key.id == id)
+        .expect("the key is listed")
 }
 
 /// What a process of the user's does: the public key and the fingerprint of
@@ -127,7 +129,9 @@ async fn a_planted_public_key_is_not_offered_as_the_users_key() {
     let mine = made(&core, "Laptop").await;
     let other = made(&core, "Other").await;
     assert_eq!(mine.standing, SshKeyStanding::Checked);
-    assert!(mine.command().is_some_and(|command| command.contains(&mine.public_key)));
+    assert!(mine
+        .command()
+        .is_some_and(|command| command.contains(&mine.public_key)));
 
     // As made, both are the vault's keys.
     let keys = listed(&core).await;
@@ -226,7 +230,10 @@ async fn a_name_changed_outside_is_not_sealed_and_the_sealed_name_is_shown() {
     // a seal vouches for.
     assert_eq!(ask(&core, Request::LockVault {}).await, Response::Done);
     let keys = listed(&core).await;
-    assert_eq!(of(&keys, &staging.id).standing, SshKeyStanding::NotCheckable);
+    assert_eq!(
+        of(&keys, &staging.id).standing,
+        SshKeyStanding::NotCheckable
+    );
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
@@ -331,7 +338,10 @@ async fn a_hardware_key_whose_public_file_is_not_the_handles_key_is_taken_back()
     );
     let outcome = hardware_key(&core, &mut events, "Stick").await;
     assert_eq!(outcome, SshKeygenOutcome::Failed);
-    assert!(listed(&core).await.is_empty(), "taken back, with its handle");
+    assert!(
+        listed(&core).await.is_empty(),
+        "taken back, with its handle"
+    );
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 
     // The same stand-in with the public line of the handle's own key: made

@@ -110,7 +110,10 @@ async fn a_core_on_an_unusable_place_is_strict_and_keeps_its_vault() {
     let Response::RecordStatus { status } = ask(&core, Request::RecordStatus {}).await else {
         panic!("no status");
     };
-    assert_eq!((status.local, status.local_stored), (RecordLevel::Actions, None));
+    assert_eq!(
+        (status.local, status.local_stored),
+        (RecordLevel::Actions, None)
+    );
     // The self-lock is the shortest there is.
     let unlock = Request::UnlockVault { master: master() };
     assert_eq!(ask(&core, unlock).await, Response::Done);

@@ -165,8 +165,23 @@ case "$1" in
     if [ "$does" = edit ]; then echo changed >>version; fi
     passed=1
     case "$*" in
-      # The tests of the program as it is released: at least three run.
-      *"--test without_test_mode"*) if [ "$does" != hollow ]; then passed=3; fi ;;
+      # The tests of the program as it is released, by their names.
+      *"--test without_test_mode"*)
+        case "$does" in
+          hollow) passed=0 ;;
+          renamed) passed=3 ;;
+          *)
+            passed=3
+            for name in the_option_parser_knows_no_switch_of_the_test_mode \
+              nothing_of_a_test_counts_in_a_program_without_test_mode \
+              the_help_names_no_switch_of_the_test_mode; do
+              echo "test $name ... ok"
+            done
+            ;;
+        esac
+        ;;
+      # The others of the same configuration: more than three.
+      *"--test start_checks"*) passed=5 ;;
       # What cargo leaves behind with test mode holds the mark of it.
       *mimir-ui/test-mode*)
         mkdir -p target/debug
@@ -189,6 +204,7 @@ case "$1" in
     mkdir -p "$release"
     cp "$here/program" "$release/mimir"
     echo hook >"$release/mimir-hook"
+    if [ "$does" = marked ]; then echo '# mimir-test-interface-is-in-this-program' >>"$release/mimir"; fi
     say_built mimir "$PWD/$release/mimir"
     say_built mimir-hook "$PWD/$release/mimir-hook"
     ;;
@@ -227,6 +243,12 @@ echo hollow >"$CARGO/does"
 run_script check.sh
 check "a check without the tests of the released program fails" [ "$STATUS" -ne 0 ]
 check "and leaves no stamp either" not_stamped
+# Three tests pass there, and they are others: the number alone says nothing.
+echo renamed >"$CARGO/does"
+run_script check.sh
+check "a check without one of these tests by its name fails" [ "$STATUS" -ne 0 ]
+check "and names the test" said "the_option_parser_knows_no_switch_of_the_test_mode"
+check "and leaves no stamp" not_stamped
 echo unmarked >"$CARGO/does"
 run_script check.sh
 check "a check whose program with test mode has no mark fails" [ "$STATUS" -ne 0 ]
@@ -274,6 +296,37 @@ echo edited >"$REPO/version"
 run_script build-release.sh
 check "a change that is hidden in the index is not built" refused
 
+# A program with test mode is no release (docs/SPEC.md, "Testmodus"): the
+# mark is looked for in what was built, and nothing is left to install.
+# Fails without that look in ci/build-release.sh.
+g update-index --no-skip-worktree version
+g checkout -q -- version
+echo marked >"$CARGO/does"
+run_script build-release.sh
+check "a release that holds the mark of the test mode is refused" refused
+check "and says so" said "was built with test mode"
+check "the program is gone" gone "$REPO/target/release/mimir"
+check "and there is no stamp" gone "$REPO/target/release/mimir-build.txt"
+: >"$CARGO/does"
+
+# A question whose answer could not be read is not a "no" (finding L1 of the
+# review of 25 December 2026). Fails if `found_in` in ci/clean-env.sh passes
+# the status of grep on.
+asks_grep() { # <file to look into>
+  OUT="$(clean bash -p -c '. "$1/ci/clean-env.sh"
+    if found_in -q word -- "$2"; then echo found; else echo none; fi' ask "$REPO" "$1" 2>&1)"
+  STATUS=$?
+}
+echo word >"$WORK/asked"
+asks_grep "$WORK/asked"
+check "what is there is found" said found
+echo other >"$WORK/asked"
+asks_grep "$WORK/asked"
+check "what is not there is none" said none
+asks_grep "$WORK/no-such-file"
+check "a file that cannot be read ends the script" [ "$STATUS" = 2 ]
+check "and is not taken for none" not_said none
+
 # --- Programs from another directory (--from) ------------------------------
 
 # Finding S8: what vouches for programs is the stamp ci/build-release.sh
@@ -305,6 +358,38 @@ rm "$REPO/target/release/mimir-build.txt"
 run --from "$WORK/elsewhere"
 check "without a stamp of this checkout their own stamp counts for nothing" refused
 check "and the home stays empty" is_empty "$H"
+
+# Finding H5 of the review of 25 December 2026: the program in the other
+# directory is exchanged once it was compared. Here the program itself does
+# that when it is first asked something, which is after the comparison and
+# before it puts anything in place. Fails if ci/install-local.sh runs or
+# installs "$FROM/mimir" and not the copy it compared.
+world
+build 1
+mkdir "$WORK/elsewhere"
+cat >"$REPO/target/release/mimir" <<PROGRAM
+#!/bin/sh
+printf '%s\\n' "\$0" >>'$WORK/ran'
+if [ "\$2" = form ]; then
+  cp '$WORK/planted' '$WORK/elsewhere/mimir'
+  echo 'hook planted' >'$WORK/elsewhere/mimir-hook'
+fi
+exec '$REAL_PROGRAM' "\$@"
+PROGRAM
+printf '#!/bin/sh\necho planted >>%s\n' "'$WORK/planted-ran'" >"$WORK/planted"
+chmod 0700 "$WORK/planted" "$REPO/target/release/mimir"
+stamp_build
+checked whole
+cp -p "$REPO/target/release/mimir" "$REPO/target/release/mimir-hook" "$WORK/elsewhere/"
+run --from "$WORK/elsewhere"
+check "a program that is exchanged after it was compared is not run" gone "$WORK/planted-ran"
+check "the one that was compared is installed" ended_well
+check "and nothing else" cmp -s "$REPO/target/release/mimir" "$BIN/mimir"
+check "with its hook" holds "$BIN/mimir-hook" "hook 1"
+check "nothing was run in the other directory" \
+  [ "$(grep -c -F "$WORK/elsewhere/" "$WORK/ran")" = 0 ]
+check "and no copy is left behind" \
+  [ -z "$(find "$REPO/target" -maxdepth 1 -name 'install.*' -print -quit)" ]
 
 # --- What the program is built from ----------------------------------------
 

@@ -38,9 +38,9 @@ fn every_pane_begins_isolated_and_one_from_before_the_run_stays_so(cx: &mut Test
     setup.cx.dispatch_action(ToggleIsolation);
     setup.cx.run_until_parked();
     assert_eq!(isolated(&mut setup), [3]);
-    let said = setup
-        .workspace
-        .read_with(setup.cx, |workspace, _| workspace.notice().map(str::to_owned));
+    let said = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.notice().map(str::to_owned)
+    });
     let expected = mimir_ui::text("notice.data_unusable_no_lift", "en").replace("%{pane}", "3");
     assert_eq!(said, Some(expected));
 }
@@ -55,7 +55,11 @@ fn a_pane_this_run_made_can_be_let_go(cx: &mut TestAppContext) {
         workspace.stand_on_unusable_data(SAID.to_owned(), cx);
     });
     setup.announce(1);
-    assert_eq!(isolated(&mut setup), [1], "it begins isolated like every pane");
+    assert_eq!(
+        isolated(&mut setup),
+        [1],
+        "it begins isolated like every pane"
+    );
     choose_in_sidebar(&mut setup, SidebarEvent::PaneChosen(PaneId(1)));
     setup.cx.dispatch_action(ToggleIsolation);
     setup.cx.run_until_parked();
@@ -68,9 +72,7 @@ fn a_pane_this_run_made_can_be_let_go(cx: &mut TestAppContext) {
 /// not isolate a session from before the run that the kept list does not
 /// name (remove the `unnamed` block there).
 #[gpui::test]
-fn a_session_from_before_the_run_that_nothing_kept_names_begins_isolated(
-    cx: &mut TestAppContext,
-) {
+fn a_session_from_before_the_run_that_nothing_kept_names_begins_isolated(cx: &mut TestAppContext) {
     cx.update(workspace::init);
     let core = Rc::new(FakeCore::default());
     let client: Rc<dyn CoreClient> = core.clone();
@@ -141,7 +143,10 @@ fn an_environment_without_a_home_is_an_unusable_place_with_words() {
     assert_eq!(unusable.damage, Damage::NoDirectory);
     for locale in ["en", "de"] {
         let said = mimir_ui::text("notice.data_unnamed", locale);
-        assert!(said.contains("HOME") && !said.starts_with("notice."), "{said}");
+        assert!(
+            said.contains("HOME") && !said.starts_with("notice."),
+            "{said}"
+        );
     }
     assert!(mimir_ui::data_notice::standing(unusable).contains("HOME"));
 }
@@ -166,7 +171,10 @@ fn a_stored_record_level_that_is_not_followed_is_said_at_the_start() {
         }))
         .expect("a status as the core sends it")
     };
-    assert_eq!(mimir_ui::data_notice::record_not_followed(&status(None)), None);
+    assert_eq!(
+        mimir_ui::data_notice::record_not_followed(&status(None)),
+        None
+    );
     let said = mimir_ui::data_notice::record_not_followed(&status(Some(RecordLevel::Off)))
         .expect("said at the start");
     let off = mimir_ui::text("hooks.record_off", "en");

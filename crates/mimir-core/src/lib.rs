@@ -100,6 +100,10 @@ pub mod whole_file;
 
 /// The judge of commands, which the checking hook carries as well.
 pub use mimir_judge::command;
+/// Whether this core was built with the library for hardware keys.
+pub const HARDWARE_KEY: bool = cfg!(feature = "hardware-key");
+/// Where a login without a runtime directory has one, and its mode.
+pub use mimir_judge::names::{FALLBACK_BASE, FALLBACK_MODE};
 
 pub use crate::core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 pub use crate::end_now::end_now;

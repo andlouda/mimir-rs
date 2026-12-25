@@ -1190,13 +1190,14 @@ pub fn check_command(program: &Path) -> String {
 /// [`check_command`] with the bar list behind it where the hook of this
 /// machine decides nothing else ([`crate::bar_sets::LocalMode`]): one word
 /// ([`mimir_judge::bar::to_word`]), as in the entry on a host, so that the
-/// list holds while Mimir is away.
-pub fn check_command_with(program: &Path, bar: Option<&[Vec<String>]>) -> String {
+/// list holds while Mimir is away. `None` for a list the word cannot hold
+/// whole: no entry is written for it, and never one with a shorter list.
+pub fn check_command_with(program: &Path, bar: Option<&[Vec<String>]>) -> Option<String> {
     let command = check_command(program);
-    match bar {
-        Some(bar) => format!("{command} {}", shell_word(&mimir_judge::bar::to_word(bar))),
+    Some(match bar {
+        Some(bar) => format!("{command} {}", shell_word(&mimir_judge::bar::to_word(bar)?)),
         None => command,
-    }
+    })
 }
 
 /// A command of the checking hook without the bar list behind it.

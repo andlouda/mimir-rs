@@ -104,11 +104,22 @@ fn a_named_set_that_does_not_count_is_said_and_can_be_taken_off(cx: &mut TestApp
 }
 
 /// Fails if the form names more sets than a pane can have on: the core
-/// would cut the list without a word.
+/// would cut the list without a word. That holds for the switch of Mimir's
+/// own set as well, which had no limit (review of 25 December 2026): fails
+/// without the question in `Switch::ReviewSet`.
 #[gpui::test]
 fn no_more_sets_are_named_than_a_pane_can_have_on(cx: &mut TestAppContext) {
     let sets = (1..=MAX_PANE_SETS + 1).map(|at| own(at, true)).collect();
     let (page, cx) = open(cx, sets, (1..=MAX_PANE_SETS).map(id).collect());
     click(cx, &format!("ssh-own-set-{MAX_PANE_SETS}"));
     assert_eq!(named(&page, cx).len(), MAX_PANE_SETS);
+    click(cx, "ssh-switch-review-set");
+    let full: Vec<String> = (1..=MAX_PANE_SETS).map(id).collect();
+    assert_eq!(named(&page, cx), full, "nor the one of Mimir");
+    // With room for one it goes on, and off again.
+    click(cx, "ssh-own-set-0");
+    click(cx, "ssh-switch-review-set");
+    assert!(named(&page, cx).contains(&REVIEW.to_owned()));
+    click(cx, "ssh-switch-review-set");
+    assert_eq!(named(&page, cx).len(), MAX_PANE_SETS - 1);
 }

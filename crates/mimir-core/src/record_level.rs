@@ -464,7 +464,13 @@ mod tests {
         // Rewritten outside the window.
         places
             .store
-            .put(LEVEL_KIND, &id, &LevelValue { level: RecordLevel::Prompts })
+            .put(
+                LEVEL_KIND,
+                &id,
+                &LevelValue {
+                    level: RecordLevel::Prompts,
+                },
+            )
             .unwrap();
         assert_eq!(
             standing_in(&places.store, &places.seals),

@@ -3469,7 +3469,7 @@ Offen:
 
 ### Start ohne Laufzeitverzeichnis (P4; nach der Prüfung des Zweigs neu entschieden, NT-M4)
 
-1. **Ersatzverzeichnis statt Ablehnung** (Entscheidung der Hauptsitzung vom 25. Dezember 2026; hier stand zuerst die Ablehnung, mit dem falschen Einwand gegen `/tmp`: `mkdir` mit 0700 und danach `lstat` ist dort das bewährte, sichere Muster). `/tmp/mimir-rs-<uid>`, je Instanz ein Verzeichnis darunter. Abgelehnt wird nur noch, wenn auch das Ersatzverzeichnis nicht zu gebrauchen ist. **Offen (beim Bauen gefunden, 25. Dezember 2026):** Der Richter und beide Prüfskripte kennen diesen Ort nicht. `cat /run/user/1000/mimir-rs/control.sock` wird abgelehnt, `cat /tmp/mimir-rs-1000/mimir-rs/control.sock` nicht (ohne Mimir gefragt, mit Mimir nach den übrigen Regeln). `/tmp` einfach zu den Nutzerverzeichnissen zu zählen geht nicht: Dann fragte jedes `find /tmp`. Es braucht eine eigene Regel für `/tmp/mimir-rs-<Zahl>` in Kern und Skripten. Betroffen sind nur Anmeldungen ohne `XDG_RUNTIME_DIR`.
+1. **Ersatzverzeichnis statt Ablehnung** (Entscheidung der Hauptsitzung vom 25. Dezember 2026; hier stand zuerst die Ablehnung, mit dem falschen Einwand gegen `/tmp`: `mkdir` mit 0700 und danach `lstat` ist dort das bewährte, sichere Muster). `/tmp/mimir-rs-<uid>`, je Instanz ein Verzeichnis darunter. Abgelehnt wird nur noch, wenn auch das Ersatzverzeichnis nicht zu gebrauchen ist. **Beim Bauen gefunden, inzwischen geschlossen (Befund M4 der Prüfung vom 25. Dezember 2026, Zweig `w-landed-25`: eine eigene Regel in Kern und beiden Skripten, Fälle in `ssh_file_forms.json`):** Der Richter und beide Prüfskripte kannten diesen Ort nicht. `cat /run/user/1000/mimir-rs/control.sock` wird abgelehnt, `cat /tmp/mimir-rs-1000/mimir-rs/control.sock` nicht (ohne Mimir gefragt, mit Mimir nach den übrigen Regeln). `/tmp` einfach zu den Nutzerverzeichnissen zu zählen geht nicht: Dann fragte jedes `find /tmp`. Es braucht eine eigene Regel für `/tmp/mimir-rs-<Zahl>` in Kern und Skripten. Betroffen sind nur Anmeldungen ohne `XDG_RUNTIME_DIR`.
 2. **"Nicht brauchbar" heißt jeder Mangel**, nicht nur "nicht gesetzt": Auch ein `XDG_RUNTIME_DIR`, das ein Link ist, einem anderen gehört oder für andere offen ist, führt zum Ersatzverzeichnis, und die stehende Meldung nennt den Grund. Der Prüfer empfahl, ein genanntes, aber mangelhaftes Verzeichnis weiter abzulehnen; die Vorgabe sagt "ohne brauchbares". Beides ist sicher, weil nie etwas in das mangelhafte gelegt wird.
 3. **Modus genau 0700**, und ein vorhandenes Verzeichnis wird nie repariert (`chmod` auf etwas, das ein anderer angelegt haben kann, wäre der Fehler). Mit einer ungewöhnlichen `umask` (etwa 0277) entsteht das Verzeichnis enger als 0700 und wird dann abgelehnt.
 4. **Mimir setzt `XDG_RUNTIME_DIR` in der eigenen Umgebung auf das Ersatzverzeichnis**, statt den Pfad durch alle Stellen zu reichen (`Paths`, `CoreOptions::from_environment`, `ssh_keys::runtime_path`, `mcp::socket_path` lesen alle die Variable). Die Panes bekommen den alten Wert zurück. Folge, in SPEC als Grenze: kein Sitzungsbus über `$XDG_RUNTIME_DIR/bus` in einem solchen Lauf.
@@ -3593,3 +3593,50 @@ Offen, je eine Zeile:
 - SO-17: In so einem Lauf fragt jeder geprüfte Hook nach; das gewöhnt an "Ja". Nicht geändert; SO-2 macht den Zustand unattraktiver, nicht kürzer.
 - SO-18: SF-6 ist weiter nur für den Speicher, die Marken und die kleinen Dateien des Fensters geschlossen (`record.rs`, `audit.rs`, `sets.rs`, `claude_hooks.rs`, `known_hosts.rs`, `ssh_keys.rs:754`, `ssh_profile.rs`, `core.rs` lesen erst den Namen).
 - Die sichtbaren Änderungen (stehende Leiste, Texte der Schlüssel, Zeile auf der Seite Hooks) sind nicht im gebauten Programm angesehen und nicht mit dem Design-Skill gestaltet: ohne Bau nicht möglich.
+
+## Prüfung des Gelandeten vom 25. Dezember 2026 (Zweig `w-landed-25`; geschrieben, nicht gebaut, nicht geprüft, nicht formatiert)
+
+Befunde H1 bis H5, M1 bis M9, L1 und L2 sowie die Tabelle der schwachen Tests. Ein Commit je Befund. Was entschieden wurde, mit Grund:
+
+1. **H1:** Wessen Wahl oder Stufe ein Eintrag ist, sagt sein Siegel, nicht der Eintrag. Ein Siegel für eine andere Sitzung wird nirgends mehr weggenommen oder ersetzt, auch nicht durch eine vorgemerkte Änderung beim Öffnen des Tresors (`Opened::seals_other_session`). Bestätigt der Nutzer eine Wahl, die die Sitzung gewechselt hat, bleibt die versiegelte in einem eigenen Eintrag; "Wegnehmen" stellt sie wieder her.
+2. **H3:** Eine Liste ohne Siegel gilt neben Mimirs eigener. Folge: Eine Liste, die bei gesperrtem Tresor angelegt wird, sperrt bis zum nächsten Öffnen mehr, als sie sagt.
+3. **H2:** Kein Kürzen, sondern eine Ablehnung beim Einrichten. Abgelehnt wird auch auf diesem Rechner; ohne Liste einzurichten wäre dort zwar strenger bei Gefahren, sperrte aber eigene Regeln nicht.
+4. **H4:** Auch ein SSH-Profil, das eine Sperrliste nennt, lässt sich erst bestätigen, wenn die Liste ihr Siegel trägt. Nennt es eine, die es nicht mehr gibt, wählt der Nutzer auf der Seite "SSH" eine andere.
+5. **M1 und M3:** Was auf der Seite "KI" nur nimmt, geht immer; was dort etwas zurückgibt, nur solange der Eintrag sagt, was gezeigt wurde.
+6. **M7:** Ein `|` am rechten Rand ist nie ein Rahmen. Ein mit ASCII gezeichneter Kasten steht deshalb ganz in der Frage. Gewählt, weil jede engere Regel einen Befehl zuließe, der sich als Kasten ausgibt. Für die Zeichen U+2500 bis U+259F bleibt diese Lücke in kleiner Form: Beginnen und enden alle Zeilen eines Befehls damit, zählt er als Kasten.
+7. **M8:** 200 Zeilen und 16 KiB für die Zeile, 1 MiB für alle Lesarten zusammen. Offen: Wie lange der Richter für 1 MiB auf dem Pi braucht, ist nicht gemessen; er läuft im asynchronen Teil des Gatters.
+8. **M5:** Ein eigenes Ersatzverzeichnis mit falschem Modus macht aus jedem geprüften Aufruf außerhalb eines Panes eine Frage, statt still übergangen zu werden.
+9. **Handle eines Hardware-Schlüssels:** abgelehnt nach dem Ort (das Ersatzverzeichnis), nicht nach dem Dateisystem. Ein `XDG_RUNTIME_DIR`, das selbst auf einer Platte liegt, ist damit nicht erfasst; das bräuchte `statfs` und Tests, deren Verzeichnisse auf einer Platte liegen dürfen.
+10. **M9, nur zum Teil** (nur Programme mit Testmodus): Isolierte Panes fehlen jetzt in jeder Liste des Kerns, und nach dem Log wird noch einmal hingesehen. Offen: Die Aufzeichnung eines Hosts mit einem isolierten Pane wird weiter gelesen; ohne KI-Zugang (kein Gatter) kennt die Testschnittstelle keine Isolation; der Filter hat einen Sammelarm, eine neue Antwort übersetzt also ohne Entscheidung.
+
+Geänderte Tests, mit Grund:
+
+- `bar_sets.rs`, `a_bar_list_holds_with_or_without_its_seal_…`: verlangte, dass eine Liste ohne Siegel allein gilt (H3).
+- `bar_lists_window.rs`, `nothing_is_offered_that_the_gate_would_refuse`: verlangte "Liste löschen" für eine Liste ohne Siegel (M2).
+- `vault_page.rs`, zwei Tests: verlangten das Feld für das Master-Passwort, bevor jemand sagte, ob der Tresor öffnen darf (M6). Sie hielten den Fehler fest.
+- `build_features.rs`: verglich eine Konstante mit ihrer eigenen Definition; vergleicht sie jetzt mit dem Kern.
+- Alle Aufrufe von Funktionen, die geben, tragen `gate.clicked()`; am Inhalt dieser Tests änderte das nichts (M1).
+- `claude_hooks.rs`: Die Liste der Dateien, die Sperrlisten nennen dürfen, hat `access/named_list.rs` dazu (H4).
+
+Offen für `w-gate-focus`: `GateWork::change` beginnt dort eine Erweiterung erst auf dem Thread (`begin_ticketed`); der Klick muss auch dafür vorher festgehalten werden (`Gate::clicked`), und die Karten kennen die Sperrlisten noch nicht.
+
+## Nachprüfung der Korrekturen vom 25. Dezember 2026 (Zweig `w-landed-25b`)
+
+Grundlage: die Prüfung von `w-landed-25` durch ein zweites Modell, jede Aussage am Code nachgesehen. Regeln in `docs/SPEC.md` bei den Befundnummern. Selbst entschieden, nach "Sicherheit und Stabilität zuerst":
+
+1. *Eine geänderte Wahl von Sets wegnehmen* holt weiter die versiegelte der anderen Sitzung zurück (sie ist dein Wort), sagt es jetzt aber, und die genannte Sitzung bekommt eine leere Wahl statt der Sets ihres Profils.
+2. *"Fragen" auf der Seite "Hooks"* wird immer geschickt. Ein Test verlangte das Gegenteil ("es fragt schon") und ist geändert: Die Seite weiß nicht, was noch wartet.
+3. *Eine versiegelte Sperrliste, die keine ist,* gilt neben Mimirs eigener und lässt sich löschen, obwohl sie sich nicht ändern lässt.
+4. *Eine Liste bestätigen und sofort danach den Modus, der sie nennt:* Der Modus wartet noch einmal auf dein Ja, wenn die Seite die Liste beim Klick noch nicht als bestätigt zeigte.
+
+Offen:
+
+- **M9:** Über den Testzugang lässt sich die Aufzeichnung eines Hosts lesen, auch wenn dort ein isoliertes Pane ist; ohne KI-Zugang kennt der Testzugang keine Isolierung; eine neue Antwort des Kerns kommt ohne Entscheidung durch. Betrifft nur Programme mit Testmodus.
+- **M7.2:** Ein Leerzeichen in der letzten Spalte ohne Umbruchzeichen beendet die Zeile. Von einer kürzeren Zeile ist das nicht zu unterscheiden; `tests/links.rs` hält das Verhalten fest.
+- **M8.4:** Von einer gekürzten Zeile wird vor Enter nur der gezeigte Teil noch einmal verglichen; die Frage warnt.
+- **H2.2:** Wie lange das Urteilen nach sehr vielen fremden Regeln neben einer versiegelten Liste dauert, ist nicht gemessen.
+- **H4.2, geschlossen:** Der Kern lehnt das Speichern eines SSH-Profils aus dem Fenster ab, wenn es bei offenem Tresor eine Sperrliste neu nennt, die ihr Siegel nicht trägt. Eine, die das Profil schon nannte, darf bleiben: Sie gilt neben Mimirs eigener.
+- **M1.4, geschlossen:** Der Zeitpunkt der Antwort auf eine Frage hat jetzt einen Test.
+- **H1.3, Rest:** Nimmt der Datenträger den Eintrag nicht an, mit dem einem Pane die Sets genommen werden, wird das Siegel ohne den Eintrag gemacht: Nach dem nächsten Start ist in dieser Sitzung nichts an. Bei gesperrtem Tresor, ohne Tresor oder wenn auch der Tresor nicht geschrieben werden kann, gilt es nur in diesem Lauf.
+- **Ohne eigenen Test:** M8.3 (es werden keine Texte mehr gebaut, wenn die Arbeit aufgebraucht ist) und der Zähler in `Gate::clicked_away`: Wer ihn herausnimmt, lässt keinen Test scheitern, weil der Eintrag dann schon weg ist (zweite Sicherung).
+- **Beim Bauen gefunden:** In `check.pl` trug die neue Suche in überlangen Feldern den Namen einer älteren Funktion und lief deshalb nie (die Antwort war "zu lang" statt der Ablehnung). Ein Test hält jetzt fest, dass kein Name zweimal vergeben ist.

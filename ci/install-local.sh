@@ -141,7 +141,8 @@ readonly HOME_DIR DATA_HOME
 readonly BIN="$HOME_DIR/.local/bin"
 readonly INSTALL_DIR="$DATA_HOME/mimir-rs-install"
 
-# What is made here and not in the home: the entry of the menu.
+# What is made here and not in the home: the copies of the programs that are
+# checked, run and installed, and the entry of the menu.
 DRAFT=''
 tidy_draft() {
   if [ -n "$DRAFT" ]; then rm -rf -- "${DRAFT:?}"; fi
@@ -237,14 +238,21 @@ read_build_stamp() {
   fi
 }
 
-require_program() { # <file> <sha256>
-  local now
-  if [ -L "$1" ] || [ ! -f "$1" ]; then
-    die "$1 fehlt oder ist keine gewöhnliche Datei. Erst: ci/build-release.sh"
+# Copies a program into the directory only this user may enter ($DRAFT) and
+# compares the copy. From here on nothing looks at the place it came from:
+# what was compared, what is asked whether it knows the words, what puts the
+# files in place and what is installed are one file (finding H5 of the review
+# of 25 December 2026; before, the path was read again each time, and whoever
+# may write to the directory of --from could exchange it in between).
+stage_program() { # <name> <sha256>
+  local from="$FROM/$1" staged="$DRAFT/$1"
+  if [ -L "$from" ] || [ ! -f "$from" ]; then
+    die "$from fehlt oder ist keine gewöhnliche Datei. Erst: ci/build-release.sh"
   fi
-  now="$(hash_of "$1")"
-  if [ "$now" != "$2" ]; then
-    die "$1 ist nicht das Programm, das ci/build-release.sh gebaut hat (Prüfsumme anders). Erst: ci/build-release.sh"
+  cp -- "$from" "$staged" || die "$from lässt sich nicht kopieren."
+  chmod 0700 -- "$staged"
+  if [ "$(hash_of "$staged")" != "$2" ]; then
+    die "$from ist nicht das Programm, das ci/build-release.sh gebaut hat (Prüfsumme anders). Erst: ci/build-release.sh"
   fi
 }
 
@@ -279,8 +287,9 @@ require_checked_commit() {
   if [ "$BUILT_COMMIT" != "$NEW_COMMIT" ]; then
     die "die hier gebauten Programme (target/release/mimir-build.txt) sind aus dem Commit '$BUILT_COMMIT', nicht aus $NEW_COMMIT. Erst: ci/build-release.sh"
   fi
-  require_program "$FROM/mimir" "$BUILT_MIMIR"
-  require_program "$FROM/mimir-hook" "$BUILT_HOOK"
+  DRAFT="$(mktemp -d -- "$ROOT/target/install.XXXXXXXX")"
+  stage_program mimir "$BUILT_MIMIR"
+  stage_program mimir-hook "$BUILT_HOOK"
 }
 
 # The path as the value of `Exec`: quoted as the Desktop Entry Specification
@@ -380,22 +389,21 @@ command_install() {
     *) FROM="$PWD/$FROM" ;;
   esac
   require_checked_commit
-  if ! knows_the_words "$FROM/mimir"; then
+  if ! knows_the_words "$DRAFT/mimir"; then
     die "$FROM/mimir startet nicht oder ist zu alt für dieses Skript. Erst: ci/build-release.sh"
   fi
   # The entry goes into the menu with a path that needs quoting.
   case "$BIN" in
     *[[:cntrl:]]* | *'"'* | *\\*) die "der Pfad '$BIN' ist nicht einfach genug (keine Steuerzeichen, kein \" und kein \\)." ;;
   esac
-  DRAFT="$(mktemp -d -- "$ROOT/target/install.XXXXXXXX")"
   entry="$DRAFT/$APP_ID.desktop"
   write_desktop_entry "$entry"
   check_descriptions "$entry"
   if [ "$FORCE" = 1 ]; then force=(--force); fi
   # The programs with the sums of the build stamp, not of what lies there
   # now: what is written has to have them.
-  change_files "$FROM/mimir" install "${force[@]}" --commit "$NEW_COMMIT" \
-    --mimir "$FROM/mimir" "$BUILT_MIMIR" --hook "$FROM/mimir-hook" "$BUILT_HOOK" \
+  change_files "$DRAFT/mimir" install "${force[@]}" --commit "$NEW_COMMIT" \
+    --mimir "$DRAFT/mimir" "$BUILT_MIMIR" --hook "$DRAFT/mimir-hook" "$BUILT_HOOK" \
     --entry "$entry" --icon "$ROOT/ci/install/$APP_ID.svg" \
     --about "$ROOT/ci/install/$APP_ID.metainfo.xml" || exit $?
   refresh_caches

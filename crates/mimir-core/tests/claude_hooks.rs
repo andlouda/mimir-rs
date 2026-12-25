@@ -886,17 +886,21 @@ const MODULES_OF_THE_GATE: [&str; 13] = [
     "tmux",
 ];
 
-/// The two files of the gate that keep the user's bar lists and the mode of
-/// this machine: rights, sealed like the others, which the window changes.
-const FILES_OF_THE_BARS: [&str; 2] = [
+/// The files of the gate that keep the user's bar lists and the mode of this
+/// machine: rights, sealed like the others, which the window changes. The
+/// third one says whether the list an entry names stands, for both ways of
+/// giving that mode; it reads and changes nothing itself.
+const FILES_OF_THE_BARS: [&str; 3] = [
     "mimir-core/src/access/bars.rs",
     "mimir-core/src/access/local_mode.rs",
+    "mimir-core/src/access/named_list.rs",
 ];
 
 /// Those two, and the two that seal, confirm and lower entries of every kind.
-const MAY_NAME_THE_BARS: [&str; 4] = [
+const MAY_NAME_THE_BARS: [&str; 5] = [
     FILES_OF_THE_BARS[0],
     FILES_OF_THE_BARS[1],
+    FILES_OF_THE_BARS[2],
     "mimir-core/src/access.rs",
     "mimir-core/src/access/lowered.rs",
 ];
@@ -1317,11 +1321,14 @@ fn checking_is_not_written_into_a_link_a_changed_or_without_the_log() {
 fn a_checking_entry_with_a_bar_list_is_replaced_and_taken_out_like_any_other() {
     let program = Path::new(HOOK);
     let asks = claude_hooks::check_command(program);
-    assert_eq!(claude_hooks::check_command_with(program, None), asks);
+    assert_eq!(
+        claude_hooks::check_command_with(program, None).as_ref(),
+        Some(&asks)
+    );
     let shipped = mimir_core::bar_sets::destructive();
-    let bars = claude_hooks::check_command_with(program, Some(&shipped));
+    let bars = claude_hooks::check_command_with(program, Some(&shipped)).unwrap();
     let own = vec![vec!["rm".to_owned()], vec!["mkfs*".to_owned()]];
-    let bars_own = claude_hooks::check_command_with(program, Some(&own));
+    let bars_own = claude_hooks::check_command_with(program, Some(&own)).unwrap();
     let word = bars_own.strip_prefix(&asks).expect("the same command");
     assert_eq!(word, " 'bar=rm,mkfs*'");
     let mut hooks = Value::Null;

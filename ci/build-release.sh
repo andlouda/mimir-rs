@@ -153,7 +153,7 @@ refuse_builder_places mimir-hook
 # does), and no other program does. One that holds it is removed, and
 # nothing is stamped.
 TEST_MODE_MARK='mimir-test-interface-is-in-this-program'
-if grep -a -q -F -e "$TEST_MODE_MARK" -- "$release/mimir"; then
+if found_in -a -q -F -e "$TEST_MODE_MARK" -- "$release/mimir"; then
   rm -f -- "$release/mimir" "$release/mimir-hook"
   echo "ci/build-release.sh: the program was built with test mode (it holds '$TEST_MODE_MARK'); a release program must not. Look for a feature of mimir-ui switched on in Cargo.toml or in the settings of cargo" >&2
   exit 1

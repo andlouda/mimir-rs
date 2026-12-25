@@ -1513,6 +1513,11 @@ pub struct VaultPage {
     /// page keeps no clock of its own: the owner reads it again when the
     /// page is shown and after every answer of the core.
     locking: Option<VaultLocking>,
+    /// Whether the vault may be opened in this run at all, as far as it is
+    /// known: from the start where that shut it, else from the owner with
+    /// [`VaultPage::set_locking`]. While it is `None` the page shows no field
+    /// for a secret ([`VaultPage::memory_shut`]).
+    memory: Option<VaultMemory>,
     /// The page "AI" asked for the form that makes the seals anew
     /// ([`VaultPage::open_seals_anew`]) and it is not open yet: it opens as
     /// soon as the owner says the vault is open and a way in can be given.
@@ -1573,7 +1578,10 @@ impl HoldsVaultContent for VaultPage {
 }
 
 impl VaultPage {
-    pub fn new(view: VaultView, cx: &mut Context<Self>) -> Self {
+    /// `memory`: whether the vault may be opened in this run, where that is
+    /// known already ([`VaultMemory::SHUT_BY_START`]); else `None`, and the
+    /// page asks for no secret before its owner has said so.
+    pub fn new(view: VaultView, memory: Option<VaultMemory>, cx: &mut Context<Self>) -> Self {
         let (master, master_changes) = typed_field(true, cx);
         let (again, again_changes) = typed_field(true, cx);
         let (new_master, new_changes) = typed_field(true, cx);
@@ -1605,6 +1613,7 @@ impl VaultPage {
             asked: None,
             health: None,
             locking: None,
+            memory,
             seals_anew_wanted: false,
             handles: HashMap::new(),
             order: Vec::new(),
@@ -1848,9 +1857,17 @@ impl VaultPage {
     pub fn set_locking(&mut self, locking: VaultLocking, cx: &mut Context<Self>) {
         if self.locking != Some(locking) {
             self.locking = Some(locking);
+            // What the start shut stays shut, whatever is said later.
+            let by_start = self.memory.is_some_and(|memory| memory.shut_by_start);
+            self.memory = Some(VaultMemory {
+                shut_by_start: by_start || locking.memory.shut_by_start,
+                ..locking.memory
+            });
             // Whether the vault may be opened in this run is part of it: a
             // form that would open it has no place while it may not.
             self.forget_what_is_gone(cx);
+            // And one that waited for this word has its place now.
+            self.open_what_was_wanted(cx);
             cx.notify();
         }
     }
@@ -1859,18 +1876,24 @@ impl VaultPage {
     /// the owner last said (`docs/SPEC.md`, "Tresor ohne Schutz des
     /// Speichers"). `None` while it is, or while the owner has not said.
     pub fn memory_unprotected(&self) -> Option<VaultMemory> {
-        self.locking
-            .map(|locking| locking.memory)
+        self.memory
             .filter(|memory| !memory.is_protected() || memory.shut_by_start)
     }
 
-    /// Whether the vault may not be opened in this run: the memory is not
-    /// protected and the user has not chosen to open it anyway. Nothing on
-    /// the page then opens or sets it up, by a field or a key; the core
-    /// refuses the same.
+    /// Whether nobody has said yet if the vault may be opened in this run.
+    pub fn memory_unknown(&self) -> bool {
+        self.memory.is_none()
+    }
+
+    /// Whether the vault may not be opened in this run, as far as the page
+    /// knows: the start shut it, the memory is not protected and the user has
+    /// not chosen to open it anyway, or nobody has said yet how it stands
+    /// (finding M6 of the review of 25 December 2026: the field was there
+    /// until the answer came, and for good where none did). Nothing on the
+    /// page then opens or sets it up, by a field or a key; the core refuses
+    /// the same.
     pub fn memory_shut(&self) -> bool {
-        self.memory_unprotected()
-            .is_some_and(|memory| !memory.may_open())
+        self.memory.is_none_or(|memory| !memory.may_open())
     }
 
     /// What the page says of Mimir's memory where it is not protected,
@@ -3650,10 +3673,10 @@ impl VaultPage {
             // once the owner says it holds. Only while there is one to make.
             Act::ToConfirm => cx.emit(VaultPageEvent::RightsRequested),
             Act::OpenAnyway => {
-                let by_start = self
-                    .memory_unprotected()
-                    .is_some_and(|memory| memory.shut_by_start);
-                if self.memory_shut() && !by_start {
+                let to_choose = self
+                    .memory
+                    .is_some_and(|memory| !memory.shut_by_start && !memory.may_open());
+                if to_choose {
                     self.said = None;
                     cx.emit(VaultPageEvent::OpenUnprotectedRequested);
                 }
@@ -5020,13 +5043,20 @@ impl VaultPage {
     /// right under the state, and, while the user has not chosen, the
     /// action that opens the vault in this run anyway with what follows
     /// from it written out beside it. Nothing where the memory is
-    /// protected, and nothing until the owner has said how it stands.
+    /// protected; until the owner has said how it stands, that it is asked.
     fn memory_blocks(
         &mut self,
         blocks: &mut Vec<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if self.memory_unknown() {
+            let asks = said(t!("vault.memory_asking").into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-memory-asking".into());
+            self.push(blocks, block().mt(m(PAD)).child(asks));
+            return;
+        }
         let Some(memory) = self.memory_unprotected() else {
             return;
         };

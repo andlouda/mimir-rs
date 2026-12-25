@@ -10,13 +10,13 @@
 //! the bounds on what a listener gets and can do.
 //!
 //! The program under test is a build with debug assertions: only such a
-//! build reads the switches these tests use (`--runtime`, `--home`,
+//! build reads the switches these tests use (`--runtime`, `--fallback`, `--home`,
 //! `--slow-judge`, `--slow-home`). With `cargo test --release` they do not exist, and
 //! this file has no tests.
 #![cfg(debug_assertions)]
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -671,4 +671,71 @@ fn an_account_database_that_stalls_costs_neither_a_denial_nor_the_run() {
     let (decision, reason) = told(&output).expect("a decision");
     assert_eq!(decision, "ask");
     assert!(reason.contains("(rule own_directory)"), "{reason}");
+}
+
+/// Finding M5 of the review of 25 December 2026: a login without a runtime
+/// directory of the system. Mimir has its sockets below `/tmp` then, and an
+/// agent outside a pane was checked without the user's own patterns.
+///
+/// Fails if `places` leaves the fallback out, or if `fallback_place` takes a
+/// link or a directory that others may enter.
+#[test]
+fn a_mimir_in_the_fallback_directory_is_asked_and_nobody_else_there() {
+    let now = Duration::ZERO;
+    let nowhere = Path::new("/nonexistent");
+    let user = std::fs::metadata("/proc/self").map(|found| found.uid());
+    let name = format!("mimir-rs-{}", user.unwrap());
+    let ask = |base: &Path| {
+        let more = ["--fallback", base.to_str().unwrap()];
+        let (output, _) = check_with(nowhere, None, &more, &event("make deploy"));
+        told(&output)
+    };
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    let base = tempfile::tempdir().unwrap();
+    assert_eq!(ask(base.path()), None, "nobody is there");
+    let place = base.path().join(&name);
+    std::fs::create_dir(&place).unwrap();
+    mode(&place, 0o700);
+    let (_, saw) = listens(&place, "mimir-rs", b"deny own\n", now);
+    let (decision, _) = ask(base.path()).expect("a decision");
+    assert_eq!(decision, "deny");
+    assert_eq!(sent(&saw).get("mark"), None, "the mark is the pane's");
+
+    // Opened up: nobody in it is asked, and the call is a question.
+    mode(&place, 0o755);
+    assert_eq!(ask(base.path()).expect("a question").0, "ask");
+    assert!(saw.try_recv().is_err(), "not asked");
+    mode(&place, 0o700);
+
+    // A link to a directory that would pass is somebody's, not Mimir's.
+    let other = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(&place, other.path().join(&name)).unwrap();
+    assert_eq!(ask(other.path()), None);
+    assert!(saw.try_recv().is_err(), "not asked through a link");
+}
+
+/// Finding M5.1 of the review of the fixes of 25 December 2026: a healthy Mimir
+/// in the directory of the system bars the call, and the directory in `/tmp`
+/// is one others may enter. The healthy one is asked, and its no holds; where
+/// it says nothing the call is a question.
+///
+/// Fails if a place that cannot be looked at ends the look at the others.
+#[test]
+fn a_place_that_cannot_be_looked_at_keeps_no_other_mimir_from_denying() {
+    let user = std::fs::metadata("/proc/self").map(|found| found.uid());
+    let base = tempfile::tempdir().unwrap();
+    let opened_up = base.path().join(format!("mimir-rs-{}", user.unwrap()));
+    std::fs::create_dir(&opened_up).unwrap();
+    std::fs::set_permissions(&opened_up, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let more = ["--fallback", base.path().to_str().unwrap()];
+    for (answer, expected) in [(&b"deny own\n"[..], "deny"), (&b"none\n"[..], "ask")] {
+        let runtime = tempfile::tempdir().unwrap();
+        let (_, saw) = listens(runtime.path(), "mimir-rs", answer, Duration::ZERO);
+        let (output, _) = check_with(runtime.path(), None, &more, &event("make deploy"));
+        assert_eq!(told(&output).expect("a decision").0, expected);
+        assert!(saw.try_recv().is_ok(), "the healthy one was asked");
+    }
 }

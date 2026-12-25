@@ -74,8 +74,7 @@ impl State {
     /// is, and never before.
     fn is_made_in_this_run(&self, pane: u64) -> bool {
         self.sessions.get(&pane).is_some_and(|session| {
-            session.profile.is_none()
-                && session.created.saturating_mul(1_000) >= self.lacking.began
+            session.profile.is_none() && session.created.saturating_mul(1_000) >= self.lacking.began
         })
     }
 

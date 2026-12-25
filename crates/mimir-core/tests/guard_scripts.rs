@@ -256,6 +256,26 @@ fn each_told(commands: &[String], agents: HostAgents, socket: Option<&Path>) -> 
     each_event_told(&events, agents, socket)
 }
 
+/// No function has a name that another one of the same script has: perl and
+/// python take the last and say nothing, and every caller of the first gets
+/// something else. On 25 December 2026 the search for names in a field that
+/// is too long never ran in the Perl script for that reason.
+#[test]
+fn no_function_of_a_script_is_defined_twice() {
+    for (script, begins) in [(PERL, "sub "), (PYTHON, "def ")] {
+        let mut names: Vec<&str> = script
+            .lines()
+            .filter_map(|line| line.strip_prefix(begins))
+            .filter_map(|rest| rest.split([' ', '(']).next())
+            .collect();
+        let count = names.len();
+        assert!(count > 50, "{begins}: {count} functions found");
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count, "{begins}: a name is there twice");
+    }
+}
+
 /// Finding R36 of the seventh review: the scripts could print two lines.
 /// An answer was being written when the alarm came; the handler wrote the
 /// question behind it, and the shell around the checker reads two lines as

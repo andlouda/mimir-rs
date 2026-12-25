@@ -116,6 +116,13 @@ struct FakeCore {
     /// What the next request that sends a PIN to the key is answered with,
     /// in the place of what was asked for.
     key_answer: RefCell<Option<Response>>,
+    /// How often the core still says that it is too busy to tell how the
+    /// vault locks itself.
+    locking_busy: Cell<usize>,
+    /// The core never answers how the vault locks itself.
+    locking_hangs: Cell<bool>,
+    /// The core is too busy to name the profiles.
+    profiles_busy: Cell<bool>,
     /// Whether the core keeps a way that is to be removed, because too few
     /// would be left.
     too_few_ways: Cell<bool>,
@@ -309,6 +316,10 @@ impl CoreClient for FakeCore {
             self.requests.borrow_mut().push(request);
             return Box::pin(std::future::pending());
         }
+        if matches!(request, Request::VaultLocking {}) && self.locking_hangs.get() {
+            self.requests.borrow_mut().push(request);
+            return Box::pin(std::future::pending());
+        }
         if matches!(request, Request::AddVaultKey { .. }) && self.key_hangs.get() {
             self.requests.borrow_mut().push(request);
             return Box::pin(std::future::pending());
@@ -382,6 +393,10 @@ impl CoreClient for FakeCore {
             Request::Paste {
                 confirmed: false, ..
             } if self.paste_needs_confirmation.get() => Response::PasteNeedsConfirmation,
+            Request::ListProfiles {} if self.profiles_busy.get() => Response::Error {
+                code: ErrorCode::Busy,
+                message: "too many requests wait".into(),
+            },
             Request::ListProfiles {} => Response::Profiles {
                 profiles: self.profiles.borrow().clone(),
                 damaged: self.profiles_damaged.get(),
@@ -458,6 +473,29 @@ impl CoreClient for FakeCore {
                 Response::Done
             }
             Request::VaultWays {} => self.vault_ways(),
+            Request::VaultLocking {} if self.locking_busy.get() > 0 => {
+                self.locking_busy.set(self.locking_busy.get() - 1);
+                Response::Error {
+                    code: ErrorCode::Busy,
+                    message: "too many requests wait".into(),
+                }
+            }
+            // Mimir's memory is protected, so the vault may be opened: the
+            // page asks for no secret before it was told.
+            Request::VaultLocking {} => Response::VaultLocking {
+                locking: mimir_proto::VaultLocking {
+                    auto_lock: mimir_proto::VaultAutoLock::default(),
+                    locks_in_seconds: None,
+                    failed_attempts: 0,
+                    password_wait_seconds: 0,
+                    password_closed: false,
+                    suspend_watched: true,
+                    screen_lock_watched: true,
+                    held_instead: None,
+                    screen_lock_not_asked: false,
+                    memory: mimir_proto::VaultMemory::PROTECTED,
+                },
+            },
             Request::HardwareKey {} => Response::HardwareKey {
                 status: self.key.get().unwrap_or(KeyStatus::NoKey),
             },

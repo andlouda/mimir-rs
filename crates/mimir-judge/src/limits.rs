@@ -42,6 +42,15 @@ pub enum Limit {
     /// of a command. A line is as wide as the pane; this is more than any
     /// has.
     ShownStarts,
+    /// How many rows of a line on the screen are tried as the beginning of
+    /// what Enter runs.
+    ShownRows,
+    /// The bytes all readings of one line on the screen come to together: it
+    /// is read from each of its words and from each of its rows on, so the
+    /// work grows with the square of its length (finding M8 of the review of
+    /// 25 December 2026). The line itself is a field like any other
+    /// ([`Limit::Field`]).
+    ShownWork,
     /// How many directories one command is read from: the one its call
     /// runs in, and each it changes to itself (`cd x && …`, `tar -C x`).
     Directories,
@@ -49,7 +58,7 @@ pub enum Limit {
 
 impl Limit {
     /// Every bound.
-    pub const ALL: [Limit; 8] = [
+    pub const ALL: [Limit; 10] = [
         Limit::Length,
         Limit::Field,
         Limit::Depth,
@@ -57,6 +66,8 @@ impl Limit {
         Limit::BraceWords,
         Limit::ExtglobDepth,
         Limit::ShownStarts,
+        Limit::ShownRows,
+        Limit::ShownWork,
         Limit::Directories,
     ];
 
@@ -70,6 +81,8 @@ impl Limit {
             Limit::BraceWords => 64,
             Limit::ExtglobDepth => 8,
             Limit::ShownStarts => 256,
+            Limit::ShownRows => 200,
+            Limit::ShownWork => 1024 * 1024,
             Limit::Directories => 8,
         }
     }
