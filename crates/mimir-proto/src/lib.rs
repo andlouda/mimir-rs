@@ -2802,7 +2802,8 @@ pub enum Response {
     },
     /// The answer to `Request::RecordStatus`.
     RecordStatus {
-        status: RecordStatus,
+        // Boxed: its words would make every answer large.
+        status: Box<RecordStatus>,
     },
     /// The answer to `Request::ListForwards`, by profile and port.
     Forwards {

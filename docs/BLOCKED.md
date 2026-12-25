@@ -3563,6 +3563,13 @@ Offen, je eine Zeile:
 - SF-1: Die Liste "Was bleibt" steht nicht auf der Seite "Installiertes Programm" (SF-4), und die Seite "KI" hat keinen eigenen Satz für ein nicht benutzbares Datenverzeichnis; beides sagt der stehende Hinweis bzw. die Deinstallation.
 - `record::local_level_in` und `set_local_level_in` (rohes Lesen ohne Siegel) bleiben öffentlich, weil `tests/record.rs` sie benutzt; der Kern ruft sie nicht mehr auf.
 
+Beim Bauen (25. Dezember 2026):
+
+- Der Prüfer der Hooks liest auf `main` mit einer Frist (`hook_server/reading.rs`); "das Verzeichnis lässt sich nicht öffnen" heißt dort jetzt "welche Muster gelten, ist nicht bekannt", also fragen.
+- Die Deinstallation sieht in der Liste des Kernels jeden tmux-Server Mimirs auf dem Rechner, auch den eines anderen Tests. Das bleibt so (im Zweifel nichts löschen). Die Tests in Rust sehen nur ihr eigenes Verzeichnis; der Shell-Test der Daten steht in `ci/install-data.test.sh` und läuft in einem eigenen Netz-Namensraum.
+- `access/place.rs` darf `data_place` nennen, und nur diese Datei (`tests/claude_hooks.rs`).
+- Offen: Läufe der Tests lassen tmux-Server zurück (über 50 am 25. Dezember 2026, Verzeichnisse schon gelöscht). Welcher Test das ist, ist nicht gesucht.
+
 ### Nach der Prüfung des Patches (SO-1 bis SO-18, 25. Dezember 2026; weiter weder übersetzt noch getestet noch formatiert)
 
 Befunde aus `target/m2/patch-review-store-open.md`, auf demselben Zweig. Was sich an den Entscheidungen oben ändert:

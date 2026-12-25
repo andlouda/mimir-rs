@@ -4352,7 +4352,7 @@ impl State {
             .await;
             let response = match done {
                 Ok(Ok(_)) => Response::RecordStatus {
-                    status: record_status(Some(store), local, dropped).await,
+                    status: Box::new(record_status(Some(store), local, dropped).await),
                 },
                 Ok(Err((code, failure))) => error(code, failure),
                 Err(_) => error(ErrorCode::Unavailable, "the record could not be changed"),
@@ -4519,7 +4519,9 @@ impl State {
                 let (local, dropped) = (self.record_local.get(), self.record_dropped);
                 tokio::spawn(async move {
                     let status = record_status(store, local, dropped).await;
-                    let _ = reply.send(Response::RecordStatus { status });
+                    let _ = reply.send(Response::RecordStatus {
+                        status: Box::new(status),
+                    });
                 });
             }
             Request::SealPlainRecord {} => self.plain_record_request(true, store, reply),
@@ -4576,7 +4578,9 @@ impl State {
                 let (local, dropped) = (self.record_local.get(), self.record_dropped);
                 tokio::spawn(async move {
                     let status = record_status(store, local, dropped).await;
-                    let _ = reply.send(Response::RecordStatus { status });
+                    let _ = reply.send(Response::RecordStatus {
+                        status: Box::new(status),
+                    });
                 });
             }
             _ => {

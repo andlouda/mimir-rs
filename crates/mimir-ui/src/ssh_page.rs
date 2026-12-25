@@ -385,7 +385,7 @@ pub fn key_standing_text(standing: SshKeyStanding) -> Option<String> {
         SshKeyStanding::Checked => None,
         SshKeyStanding::NotCheckable => Some(t!("ssh_keys.not_checkable").into_owned()),
         SshKeyStanding::NotTheVaultKey => Some(t!("ssh_keys.not_the_vault_key").into_owned()),
-        SshKeyStanding::ShownAsSealed => Some(t!("ssh_keys.shown_as_sealed").into_owned()),
+        SshKeyStanding::ShownAsSealed => Some(t!("ssh_keys.sealed_text_shown").into_owned()),
         SshKeyStanding::HandleNotRead => Some(t!("ssh_keys.handle_not_read").into_owned()),
     }
 }

@@ -80,7 +80,7 @@ async fn ask(core: &Core, request: Request) -> Response {
 
 async fn status(core: &Core) -> RecordStatus {
     match ask(core, Request::RecordStatus {}).await {
-        Response::RecordStatus { status } => status,
+        Response::RecordStatus { status } => *status,
         other => panic!("no status: {other:?}"),
     }
 }

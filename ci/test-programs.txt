@@ -78,5 +78,6 @@ mksh | extra | mksh | /bin/mksh /usr/bin/mksh |
 
 # The tests of the installer's scripts (ci/install-local.test.sh).
 script | required | bsdutils | PATH |
+unshare | required | util-linux | PATH |
 flock | required | util-linux | PATH |
 strace | required | strace | PATH |

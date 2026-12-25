@@ -106,18 +106,18 @@ fn without_a_kept_list_no_session_is_isolated_for_lack_of_a_name(cx: &mut TestAp
 /// `dismiss_notice` or another notice takes it away.
 #[gpui::test]
 fn the_standing_notice_has_a_bar_of_its_own_and_is_not_clicked_away(cx: &mut TestAppContext) {
-    let mut setup = open_two(cx);
+    let setup = open_two(cx);
     setup.workspace.update(setup.cx, |workspace, cx| {
-        assert_eq!(workspace.standing_notice(), None);
+        assert_eq!(workspace.unusable_data_notice(), None);
         workspace.stand_on_unusable_data(SAID.to_owned(), cx);
         // Something else is said beside it, and clicked away alone.
         workspace.show_notice("newer".to_owned(), cx);
         assert_eq!(workspace.notice(), Some("newer"));
-        assert_eq!(workspace.standing_notice(), Some(SAID));
+        assert_eq!(workspace.unusable_data_notice(), Some(SAID));
         workspace.dismiss_notice(cx);
         workspace.dismiss_notice(cx);
         assert_eq!(workspace.notice(), None);
-        assert_eq!(workspace.standing_notice(), Some(SAID));
+        assert_eq!(workspace.unusable_data_notice(), Some(SAID));
     });
     setup.cx.run_until_parked();
     // Both bars are in the window at once.
@@ -125,7 +125,7 @@ fn the_standing_notice_has_a_bar_of_its_own_and_is_not_clicked_away(cx: &mut Tes
         workspace.show_notice("newer".to_owned(), cx);
     });
     setup.cx.run_until_parked();
-    assert!(setup.cx.debug_bounds("standing-notice").is_some());
+    assert!(setup.cx.debug_bounds("unusable-data-notice").is_some());
     assert!(setup.cx.debug_bounds("notice").is_some());
 }
 

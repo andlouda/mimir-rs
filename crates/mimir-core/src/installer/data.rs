@@ -101,6 +101,16 @@ pub(super) fn listed_tmux_socket(list: &[u8], socket: &Path) -> Option<PathBuf> 
         .map(Path::to_owned)
 }
 
+/// The lines of a list of sockets that name one below this directory.
+#[cfg(test)]
+fn below(list: &[u8], directory: &Path) -> Vec<u8> {
+    let list = String::from_utf8_lossy(list);
+    let lines = list
+        .lines()
+        .filter(|line| path_in(line).is_some_and(|path| path.starts_with(directory)));
+    lines.collect::<Vec<_>>().join("\n").into_bytes()
+}
+
 impl Data {
     /// Finds the data in this environment. Every directory has to be inside
     /// the home, on a way without a link that nobody else may write into.
@@ -170,9 +180,24 @@ impl Data {
         Ok(quiet)
     }
 
-    fn require_no_socket(&self) -> Said<()> {
+    /// The sockets of this machine, as the kernel lists them.
+    fn sockets(&self) -> Said<Vec<u8>> {
         let list = std::fs::read(SOCKETS)
             .map_err(|_| Message::about(Code::CannotTellRunning, Path::new(SOCKETS)))?;
+        // The list is one of the whole machine: a Mimir the developer runs and
+        // the tmux servers of other tests stand in it, and rightly keep an
+        // uninstall from going on. A test sees the sockets of its own
+        // directory alone.
+        #[cfg(test)]
+        let list = below(
+            &list,
+            self.layout.home.parent().expect("the place of a test"),
+        );
+        Ok(list)
+    }
+
+    fn require_no_socket(&self) -> Said<()> {
+        let list = self.sockets()?;
         if names_a_socket_below(&list, &self.runtime) {
             return Err(Message::of(Code::StillRunning));
         }

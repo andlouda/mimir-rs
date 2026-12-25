@@ -42,8 +42,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The standing notice, if there is one.
-    pub fn standing_notice(&self) -> Option<&str> {
+    /// What stands in the bar for the whole run, if the directory does not
+    /// open. What else is said for a whole run has no bar of its own
+    /// ([`Workspace::standing_notice`]).
+    pub fn unusable_data_notice(&self) -> Option<&str> {
         self.data_unusable.as_deref()
     }
 
@@ -53,7 +55,7 @@ impl Workspace {
         let notice = self.data_unusable.clone()?;
         Some(
             div()
-                .debug_selector(|| "standing-notice".into())
+                .debug_selector(|| "unusable-data-notice".into())
                 .flex_shrink_0()
                 .px(theme::m(theme::PAD))
                 .py(theme::m(theme::PAD_SMALL))

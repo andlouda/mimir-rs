@@ -1312,7 +1312,6 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     // on the page "Hooks" (finding SO-12 of the review of 25 December
     // 2026): Mimir may be recording what they switched off, until the
     // vault is open or the level is chosen again.
-    let mut notices = notices;
     if let Response::RecordStatus { status } = core.send(Request::RecordStatus {}).await {
         notices.extend(mimir_ui::data_notice::record_not_followed(&status));
     }
