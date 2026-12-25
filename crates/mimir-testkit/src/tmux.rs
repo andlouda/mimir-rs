@@ -202,7 +202,8 @@ mod tests {
     /// The way the servers were left behind: one is started while the end is
     /// on its way.
     ///
-    /// Fails if `end_all_in` looks once only, or not by the directory.
+    /// Fails if only a server that listens already is ended, as `kill-server`
+    /// does, and not what is about to start one.
     #[test]
     fn one_that_is_just_being_started_is_ended_too() {
         if crate::programs::need("tmux").is_none() {

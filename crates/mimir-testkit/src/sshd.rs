@@ -308,7 +308,8 @@ mod tests {
     ///
     /// Fails if `start` returns before the server answers (`shows` giving
     /// `Came::Shown` at once), and if `end` does not end the server: the
-    /// port then still shows a key afterwards.
+    /// port then still shows a key afterwards. Fails as well if `end` leaves
+    /// what the sessions started in tmux.
     #[test]
     fn a_started_server_shows_its_own_key_and_ends_with_its_handle() {
         if !installed() {
@@ -320,7 +321,8 @@ mod tests {
         let d = place.path().display();
         let config = format!(
             "HostKey {d}/host_key\nPidFile none\nPasswordAuthentication no\n\
-             KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\n"
+             KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\n\
+             SetEnv TMUX_TMPDIR={d}/tmux\n"
         );
         let daemon = start(&Start {
             config: &config,
@@ -340,8 +342,21 @@ mod tests {
         // Ended, with the port still held: no other test can start a
         // server there before the look (finding TH-14 of the review).
         let mut daemon = daemon;
+        // What a session left running, as tmux does: in no group of the
+        // server's, known by its environment alone.
+        let mut left = Command::new("sleep")
+            .arg("60")
+            .env("TMUX_TMPDIR", at("tmux"))
+            .process_group(0)
+            .spawn()
+            .expect("sleep starts");
         daemon.end();
         assert_eq!(shown_key(port, &kind), None);
+        let status = left.wait().expect("it can be asked");
+        assert!(
+            !status.success(),
+            "it was ended, and did not come to its end"
+        );
         drop(daemon);
     }
 
@@ -366,7 +381,8 @@ mod tests {
         let d = place.path().display();
         let config = format!(
             "HostKey {d}/host_key\nPidFile none\nPasswordAuthentication no\n\
-             KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\n"
+             KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\n\
+             SetEnv TMUX_TMPDIR={d}/tmux\n"
         );
         let foreign = start(&Start {
             config: &config,
