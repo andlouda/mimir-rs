@@ -902,7 +902,7 @@ fn the_key_of_an_orphaned_record_is_made_anew_only_on_the_users_act() {
     // Not orphaned: refused, and the key stays the one it is.
     assert!(!store.key_is_orphaned());
     let kept = keys.key.lock().unwrap().clone();
-    assert!(matches!(store.make_key_anew(), Err(RecordError::Invalid(_))));
+    assert!(matches!(store.make_key_anew(NOW + 5), Err(RecordError::Invalid(_))));
     assert_eq!(*keys.key.lock().unwrap(), kept);
     drop(store);
 
@@ -916,7 +916,7 @@ fn the_key_of_an_orphaned_record_is_made_anew_only_on_the_users_act() {
     // Locked, nothing can be told and nothing is made.
     keys.lock();
     assert!(!store.key_is_orphaned());
-    assert!(store.make_key_anew().is_err());
+    assert!(store.make_key_anew(NOW + 5).is_err());
     assert!(keys.key.lock().unwrap().is_none());
     keys.unlock();
 
@@ -925,7 +925,7 @@ fn the_key_of_an_orphaned_record_is_made_anew_only_on_the_users_act() {
         .iter()
         .map(|file| std::fs::read(file).unwrap())
         .collect();
-    store.make_key_anew().unwrap();
+    store.make_key_anew(NOW + 5).unwrap();
     assert!(keys.key.lock().unwrap().is_some());
     assert!(!store.key_is_orphaned());
     assert_eq!(store.seal_state().waiting, 0, "what waited is sealed");
@@ -941,7 +941,97 @@ fn the_key_of_an_orphaned_record_is_made_anew_only_on_the_users_act() {
     assert_eq!(subjects(&read.entries), ["waits"]);
     assert_eq!(read.unopened, 1);
     // A second time there is nothing to make anew.
-    assert!(matches!(store.make_key_anew(), Err(RecordError::Invalid(_))));
+    assert!(matches!(store.make_key_anew(NOW + 5), Err(RecordError::Invalid(_))));
+}
+
+/// Second review of 25 December 2026, VH2-M3: after the key of the record
+/// was made anew, the sealed files of isolation that no key opens no longer
+/// leave every pane isolated for clients for good. They are set aside, and
+/// the strictest finite reading of what they said holds instead: the record
+/// of every pane up to that moment stays closed.
+///
+/// Fails if `RecordStore::make_key_anew` leaves those files among the live
+/// ones (every pane then reads as isolated without end), deletes them, or
+/// moves them without keeping the floor in the vault first.
+#[test]
+fn after_the_key_is_made_anew_unreadable_isolation_files_are_set_aside_and_panes_open_again() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(4, NOW, "before"), NOW).unwrap();
+    store.seal(7, true, NOW + 1).unwrap();
+    drop(store);
+    let live = root(place.path()).join("isolation");
+    let aside = root(place.path()).join(mimir_core::record::ISOLATION_ASIDE);
+    let files = |directory: &Path| -> Vec<Vec<u8>> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(directory)
+            .map(|listing| listing.flatten().map(|entry| entry.path()).collect())
+            .unwrap_or_default();
+        found.sort();
+        found.iter().map(|file| std::fs::read(file).unwrap()).collect()
+    };
+    let sealed_isolation = files(&live);
+    assert_eq!(sealed_isolation.len(), 1);
+
+    // A vault that has no key for this record, and knows nothing of its
+    // panes.
+    *keys.key.lock().unwrap() = None;
+    *keys.marks.lock().unwrap() = None;
+    let store = store_with(place.path(), &keys);
+    assert!(store.key_is_orphaned());
+    assert_eq!(store.sealed_through(4), u64::MAX, "closed while orphaned");
+    assert_eq!(store.isolation_set_aside(), 0);
+
+    let made_at = NOW + 10;
+    store.make_key_anew(made_at).unwrap();
+    // Kept as they were, in a place nothing reads.
+    assert!(files(&live).is_empty());
+    assert_eq!(files(&aside), sealed_isolation);
+    assert_eq!(store.isolation_set_aside(), 1);
+    // Every pane: closed up to that moment, and not for good.
+    for pane in [4, 7, 99] {
+        assert_eq!(store.sealed_through(pane), made_at, "pane {pane}");
+    }
+    // The next run reads the same from the vault.
+    drop(store);
+    let next = store_with(place.path(), &keys);
+    next.unlocked().unwrap();
+    assert_eq!(next.sealed_through(4), made_at);
+    assert_eq!(next.isolation_set_aside(), 1);
+}
+
+/// Second review, VH2-M2: "the key was taken from it" is the likeliest
+/// orphan, and the act did not cover it. A vault of format 3 whose file of
+/// the record key is gone answers "damaged", not "none": the record was
+/// dead, and no action was offered.
+///
+/// Fails if `RecordStore::orphaned` asks only for `Ok(None)`.
+#[test]
+fn a_record_key_whose_file_is_gone_counts_as_orphaned_and_can_be_made_anew() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Arc::new(Vault::open(&directory));
+    let master = Secret::new(b"not-a-real-master-password".to_vec());
+    vault.set_up(&master).unwrap();
+    let shared: Arc<dyn RecordVault> = vault.clone();
+    let store = RecordStore::with_vault(&root(place.path()), RecordLimits::default(), Some(shared))
+        .unwrap();
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Made);
+    store.append(&entry(3, NOW, "before"), NOW).unwrap();
+    assert!(!store.key_is_orphaned());
+
+    std::fs::remove_file(directory.join("secrets").join("record.x25519.json")).unwrap();
+    assert!(store.key_is_orphaned());
+    // Locked, nothing is told.
+    vault.lock();
+    assert!(!store.key_is_orphaned());
+    vault.unlock(&master).unwrap();
+
+    store.make_key_anew(NOW + 5).unwrap();
+    assert!(!store.key_is_orphaned());
+    store.append(&entry(3, NOW + 6, "after"), NOW + 6).unwrap();
+    assert_eq!(read_pane(&store, 3, NOW + 7), ["after"]);
+    // The vault is whole again: nothing of it is missing.
+    assert!(vault.findings().unwrap().is_clean());
 }
 
 /// A renewal that broke off between the new key in the vault and its public

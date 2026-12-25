@@ -181,6 +181,10 @@ const MAX_READ_FILE: u64 = 4 * MAX_FILE_BYTES;
 /// isolated panes.
 const SEALED: &str = "sealed";
 const ISOLATION: &str = "isolation";
+/// Where sealed files of isolation lie that no key of the vault opens, once
+/// the user made the key of the record anew: kept as they are, and read by
+/// nothing ([`RecordStore::make_key_anew`]).
+pub const ISOLATION_ASIDE: &str = "isolation-unread";
 const SEALED_ENDING: &str = ".rec";
 /// The kinds of the sealed lines that are no entries.
 const FILE_KIND: &str = "file";
@@ -770,6 +774,16 @@ struct Mark {
     /// When the latest mark was written, and whether it isolated.
     last: u64,
     isolated: bool,
+}
+
+/// The marks that say: the record of every pane up to `now_ms` is kept
+/// from clients, and nothing else. What takes the place of marks that are
+/// gone when the vault gets a new key (`crate::secrets::WhenGone`): what
+/// they said is lost, and "no marks" would read as "never isolated".
+pub(crate) fn marks_closed_through(now_ms: u64) -> Vec<u8> {
+    let mut marks = Marks::new();
+    marks.floor = now_ms;
+    serde_json::to_vec(&marks).unwrap_or_default()
 }
 
 impl Marks {
@@ -1652,6 +1666,39 @@ impl RecordStore {
         on_disk: OnDisk,
         path: &Path,
     ) -> Result<Option<(ReadKeys<'a>, KeyCheck)>, RecordError> {
+        let (renewal, retired) = match self.without_key(turn, vault, &on_disk)? {
+            WithoutKey::Orphaned => return Ok(None),
+            WithoutKey::Make { renewal, retired } => (renewal, retired),
+        };
+        let private = PrivateKey::generate().map_err(RecordError::Seal)?;
+        vault
+            .keep_record_key(&Secret::new(private.expose().to_vec()))
+            .map_err(vault_error)?;
+        let public = private.public();
+        write_whole(path, format!("{}\n", public.to_text()).as_bytes())?;
+        let check = if renewal {
+            KeyCheck::Renewed
+        } else {
+            KeyCheck::Made
+        };
+        let keys = ReadKeys {
+            now: private,
+            retired: std::cell::OnceCell::from(retired),
+            vault,
+        };
+        Ok(Some((keys, check)))
+    }
+
+    /// How a vault that hands out no key for the record stands: may a key
+    /// be made, or is the record orphaned. Only looks: nothing is made and
+    /// nothing is written (second review of 25 December 2026, VH2-L3: the
+    /// question "is it orphaned" went through the code that makes a key).
+    fn without_key(
+        &self,
+        turn: &Turn,
+        vault: &dyn RecordVault,
+        on_disk: &OnDisk,
+    ) -> Result<WithoutKey, RecordError> {
         // A vault that is gone (seen in the run, its head away now) never
         // gets a new key: that would orphan the record for good.
         if !vault.is_set_up() {
@@ -1683,29 +1730,13 @@ impl RecordStore {
         // witnesses hold (review of 25 December 2026, VH-M3).
         let newest = retired.last().map(|old| old.key.public());
         let renewal = newest.is_some_and(|newest| {
-            matches!(on_disk, OnDisk::Key(key) if key == newest)
+            matches!(on_disk, OnDisk::Key(key) if *key == newest)
                 && turn.public.is_none_or(|key| key == newest)
         });
         if witnessed && !renewal {
-            return Ok(None);
+            return Ok(WithoutKey::Orphaned);
         }
-        let private = PrivateKey::generate().map_err(RecordError::Seal)?;
-        vault
-            .keep_record_key(&Secret::new(private.expose().to_vec()))
-            .map_err(vault_error)?;
-        let public = private.public();
-        write_whole(path, format!("{}\n", public.to_text()).as_bytes())?;
-        let check = if renewal {
-            KeyCheck::Renewed
-        } else {
-            KeyCheck::Made
-        };
-        let keys = ReadKeys {
-            now: private,
-            retired: std::cell::OnceCell::from(retired),
-            vault,
-        };
-        Ok(Some((keys, check)))
+        Ok(WithoutKey::Make { renewal, retired })
     }
 
     /// The vault was opened (or set up): the key of the record is checked
@@ -1731,9 +1762,25 @@ impl RecordStore {
         let Some(vault) = self.sealed_vault() else {
             return false;
         };
-        // `key_of` writes only where it finds or makes a key; for a vault
-        // without one and with a witness it answers `None` and does nothing.
-        matches!(vault.record_key(), Ok(None)) && matches!(self.key_of(turn, vault), Ok(None))
+        match vault.record_key() {
+            Ok(Some(_)) => false,
+            // The vault never kept one (it is not the vault of this record):
+            // orphaned where a witness says that there was one.
+            Ok(None) => {
+                let on_disk = read_public(&self.directory);
+                matches!(
+                    self.without_key(turn, vault, &on_disk),
+                    Ok(WithoutKey::Orphaned)
+                )
+            }
+            // The vault lists one and its file is gone or does not open:
+            // "the key was taken from it". The record is as dead as with no
+            // key, and the same act is the way out (second review of 25
+            // December 2026, VH2-M2; before, this case was offered nothing).
+            Err(SecretError::Damaged) => true,
+            // Locked, or no vault: nothing can be told.
+            Err(_) => false,
+        }
     }
 
     /// Makes the key of an orphaned record anew: the user's deliberate act
@@ -1743,18 +1790,29 @@ impl RecordStore {
     /// refused, so that a key that is there is never replaced this way.
     ///
     /// The new public key takes the place of the one beside the record, and
-    /// what waited in memory is sealed to it. The sealed files of before
-    /// stay where they are and are not touched: no key of this vault opens
-    /// them, so they count as "not opened" until their age removes them (or
-    /// until the vault they belong to is back with its key, which this does
-    /// not prevent). While a sealed file of isolation among them does not
-    /// open, every pane counts as isolated for clients, as it did while the
-    /// record was orphaned.
+    /// what waited in memory is sealed to it. The sealed files of entries
+    /// of before stay where they are and are not touched: no key of this
+    /// vault opens them, so they count as "not opened" until their age
+    /// removes them (or until the vault they belong to is back with its
+    /// key, which this does not prevent).
     ///
-    /// Without this the only way out of an orphaned record was to delete
-    /// the vault, with every password in it (review of 25 December 2026,
-    /// "ways this could lock a user out", 2).
-    pub fn make_key_anew(&self) -> Result<(), RecordError> {
+    /// **The sealed files of isolation that no key opens are set aside**
+    /// (second review of 25 December 2026, VH2-M3). While one of them lay
+    /// among the live ones, every pane counted as isolated for clients, and
+    /// nothing ever removed such a file: the way out of "orphaned" left the
+    /// clients shut out for good. They are moved, as they are, into
+    /// [`ISOLATION_ASIDE`] beside the record, which nothing reads as a
+    /// state any more; [`RecordStore::isolation_set_aside`] counts them for
+    /// the page. What they said is lost, so the strictest reading of it is
+    /// kept in the vault first: the record of **every** pane up to `now_ms`
+    /// is kept from clients (the floor of the marks). What is recorded
+    /// after that is judged as always. If the marks cannot be kept, no file
+    /// is moved, and every pane stays closed to clients as before.
+    ///
+    /// Without this act the only way out of an orphaned record was to
+    /// delete the vault, with every password in it (review of 25 December
+    /// 2026, "ways this could lock a user out", 2).
+    pub fn make_key_anew(&self, now_ms: u64) -> Result<(), RecordError> {
         let mut turn = self.turn();
         if !self.orphaned(&turn) {
             return Err(RecordError::Invalid("the record is not orphaned"));
@@ -1775,7 +1833,60 @@ impl RecordStore {
         turn.check = None;
         turn.finding = None;
         // Read as every opening reads it, and what waited is sealed.
-        self.key(&mut turn).map(|_| ())
+        let keys = self.key(&mut turn)?;
+        self.set_isolation_aside(vault, &keys, now_ms)
+    }
+
+    /// Moves the sealed files of isolation that no key opens out of the
+    /// live ones, after the vault keeps that the record of every pane up to
+    /// `now_ms` is closed to clients. See [`RecordStore::make_key_anew`].
+    fn set_isolation_aside(
+        &self,
+        vault: &dyn RecordVault,
+        keys: &ReadKeys<'_>,
+        now_ms: u64,
+    ) -> Result<(), RecordError> {
+        let unread: Vec<PathBuf> = sealed_files(&self.directory.join(ISOLATION))
+            .into_iter()
+            .filter(|path| opened_header(keys, path).is_none())
+            .collect();
+        if unread.is_empty() {
+            return Ok(());
+        }
+        // The strictest reading of what those files said, kept first. Marks
+        // in the vault that do not read are left as they are: then every
+        // pane stays closed, and nothing is moved.
+        let mut marks = match vault.isolation_marks().map_err(vault_error)? {
+            Some(kept) => Marks::read(kept.expose())
+                .ok_or(RecordError::Vault(SecretError::Damaged))?,
+            None => Marks::new(),
+        };
+        marks.floor = marks.floor.max(now_ms);
+        let bytes = serde_json::to_vec(&marks).map_err(|_| RecordError::Invalid("not JSON"))?;
+        vault
+            .keep_isolation_marks(&Secret::new(bytes))
+            .map_err(vault_error)?;
+        let aside = self.directory.join(ISOLATION_ASIDE);
+        private_directory(&aside, true)?;
+        for path in unread {
+            let Some(name) = path.file_name() else {
+                continue;
+            };
+            let target = aside.join(name);
+            std::fs::rename(&path, &target).map_err(|source| RecordError::Io {
+                path: path.clone(),
+                source,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// How many sealed files of isolation were set aside as history that
+    /// no key of this vault reads ([`RecordStore::make_key_anew`]): kept,
+    /// named on the page "Vault", read as nothing.
+    pub fn isolation_set_aside(&self) -> u32 {
+        let count = sealed_files(&self.directory.join(ISOLATION_ASIDE)).len();
+        u32::try_from(count).unwrap_or(u32::MAX)
     }
 
     /// A swapped or orphaned key found by a check since the last call, once:
@@ -2537,6 +2648,16 @@ fn decode(line: &[u8]) -> Stored {
 fn file_of(path: &Path) -> Option<[u8; FILE_ID_LENGTH]> {
     let name = path.file_name()?.to_str()?;
     record_seal::file_id(name.strip_suffix(SEALED_ENDING)?)
+}
+
+/// How a vault that hands out no key for the record stands
+/// ([`RecordStore::without_key`]).
+enum WithoutKey {
+    /// Something says that there was a key: none is made.
+    Orphaned,
+    /// A key may be made: the first one, or (`renewal`) the one after a new
+    /// key of the vault retired the last.
+    Make { renewal: bool, retired: Vec<Retired> },
 }
 
 /// The private key of the record as the vault keeps it now, and those the

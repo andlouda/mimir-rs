@@ -164,10 +164,10 @@ mod own;
 mod way_pins;
 
 pub use key_material::{key_memory, KeyMemory, VaultKey};
-pub use way_pins::WAY_PINS;
+pub use way_pins::{WaysStand, WAY_PINS};
 pub use own::{
-    is_own, on_new_key, retired_number, OnNewKey, OwnFamily, OwnSecret, MANY_RETIRED, OWN,
-    OWN_FAMILIES, OWN_SECRETS, RECORD_KEY_RETIRED,
+    is_own, on_new_key, retired_number, when_gone, OnNewKey, OwnFamily, OwnSecret, WhenGone,
+    MANY_RETIRED, OWN, OWN_FAMILIES, OWN_SECRETS, RECORD_KEY_RETIRED,
 };
 use key_material::WorkMemory;
 use open_key::{proved_by, OpenKey, OpenedFrom};
@@ -2652,8 +2652,15 @@ impl Vault {
                     key_by_master(&head, old, made)
                 })?;
                 let id = head.ways[at].id().to_owned();
+                let before = head.clone();
                 head.ways[at] = password_way_as(id, new, &key, head.format, made)?.0;
-                head
+                // Format 2: the way of the master password is another one
+                // from now on (its salt); the record of the ways follows,
+                // around the head.
+                self.begin_ways(turn, &key, HeadOnDisk::Now(before), &head.ways, None)?;
+                self.write_head(held, &head)?;
+                let _ = self.finish_ways(turn, &key, head);
+                return Ok(());
             }
         };
         // Whole or not at all: until the new head stands in the place of
@@ -2811,11 +2818,14 @@ impl Vault {
         // kept under the key of the vault first: the head is read without a
         // key and is only a hint (`way_pins`). If the way is not written
         // after this, the page says that the head and the vault disagree.
+        if head.ways.len() >= MAX_WAYS {
+            return Err(SecretError::TooManyWays);
+        }
         let mut ways = head.ways.clone();
         ways.push(way.clone());
         let granted = pin.map(|pin| (told.id.as_str(), pin));
-        self.keep_ways(&turn, &key, HeadOnDisk::Now(head), &ways, granted)?;
-        // The head as it stands now: keeping the list wrote its index.
+        self.begin_ways(&turn, &key, HeadOnDisk::Now(head), &ways, granted)?;
+        // The head as it stands now: keeping the record wrote its index.
         let (_key, mut head) = self.ways_to_change(&turn)?;
         let held = turn.held()?;
         if head.ways.len() >= MAX_WAYS {
@@ -2823,6 +2833,12 @@ impl Vault {
         }
         head.ways.push(way);
         self.write_head(held, &head)?;
+        // The way is in. That the record says so as well is finished here;
+        // if this does not get written, the note of before names exactly
+        // these ways, and nothing reads as changed.
+        if let Ok((key, head)) = self.ways_to_change(&turn) {
+            let _ = self.finish_ways(&turn, &key, head);
+        }
         Ok(told)
     }
 
@@ -2870,9 +2886,10 @@ impl Vault {
                 // Format 2: the ways the vault has from now on, noted under
                 // its key before the head says so.
                 let ways = head.ways.clone();
-                self.keep_ways(turn, &key, HeadOnDisk::Now(head.clone()), &ways, None)?;
+                self.begin_ways(turn, &key, HeadOnDisk::Now(head.clone()), &ways, None)?;
                 self.write_head(held, &head)?;
                 let _ = sync_directory(&self.directory);
+                let _ = self.finish_ways(turn, &key, head);
                 Ok(())
             },
         )
@@ -3863,8 +3880,12 @@ impl Vault {
         let new_key = VaultKey::random()?;
         // What each hardware key granted for its PIN, as the vault keeps it
         // under its key: the word in the head is never taken for it.
-        let pins = self.pins_under(key, &HeadOnDisk::Now(head.clone()))?;
-        let ways = wrapped_anew(&staying, proofs, &new_key, made, &pins)?;
+        // A way that stays and of which the head says something else than
+        // the vault keeps stops the new key here, before anything is
+        // written (`way_pins`).
+        let for_new_key = self.ways_for_new_key(key, head, &staying)?;
+        let pins = &for_new_key.pins;
+        let ways = wrapped_anew(&staying, proofs, &new_key, made, pins)?;
         let entries = self.entries_named(head.entries_name())?;
         // Deletions while the vault was locked are taken in first, by the
         // one place that takes them in and tells of it (`settled`): a new
@@ -3883,7 +3904,23 @@ impl Vault {
             head
         };
         let (carried, next) = if head.format == FORMAT {
-            if !self.findings_with(key, head)?.is_clean() {
+            // What is carried is what the index names and whose file is
+            // the one it names. An old copy put back or a file the index
+            // does not know stops the new key, and so does a secret of the
+            // user's that is gone (the user sees it named and deletes it).
+            // One of Mimir's own that is gone does not: nothing could ever
+            // write it again, and the vault could then never get a new key
+            // (no way removed, no master password changed). It is left out
+            // of the new index; whoever keeps it then finds "none" and
+            // decides by its own witnesses whether to make it anew (the
+            // seals: unreadable; the key of the record: orphaned; the
+            // record of the ways: written anew as claims), or, where
+            // "none" would open something (the marks of isolation), its
+            // strictest reading takes its place: `own::WhenGone`. The page
+            // names it as missing before (second review of 25 December
+            // 2026, VH2-M2).
+            let found = self.findings_with(key, head)?;
+            if !found.rolled_back.is_empty() || !found.foreign.is_empty() {
                 return Err(SecretError::Inconsistent);
             }
             let index = open_index(key, head)?;
@@ -3894,7 +3931,10 @@ impl Vault {
                     carried.push((id, secret, version));
                 }
             }
-            (carried, index.next)
+            // Left out, or its strictest reading in its place (`own`).
+            let now_ms = system_seconds().saturating_mul(1000);
+            own::carried_for_the_gone(carried, index.next, &found.missing, now_ms)?
+                .ok_or(SecretError::Inconsistent)?
         } else {
             second_format_secrets(key, &entries)?
         };
@@ -3904,7 +3944,13 @@ impl Vault {
         let (carried, next) = own::carried_under_a_new_key(carried, next)?;
         // And the list of the ways that stay, with what each key granted.
         let staying_ways: Vec<WayOnDisk> = ways.iter().map(|(way, _)| way.clone()).collect();
-        let (carried, next) = way_pins::carried_with_ways(carried, next, &staying_ways)?;
+        let (carried, next) = way_pins::carried_with_ways(
+            carried,
+            next,
+            &staying_ways,
+            pins,
+            for_new_key.kept_before,
+        )?;
         if carried.len() > MAX_LISTED {
             return Err(SecretError::TooLarge);
         }
@@ -5619,3 +5665,7 @@ mod witness_tests;
 #[cfg(test)]
 #[path = "secrets/only_way_tests.rs"]
 mod only_way_tests;
+
+#[cfg(test)]
+#[path = "secrets/way_out_tests.rs"]
+mod way_out_tests;

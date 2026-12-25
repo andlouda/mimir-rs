@@ -5,6 +5,7 @@
 //!
 //! No secret in this file is anyone's: the words are made up for the tests.
 
+use super::way_pins::WaysStand;
 use super::*;
 
 const MASTER: &str = "not-a-real-master-password";
@@ -204,8 +205,8 @@ fn a_forged_word_in_the_head_is_not_made_genuine_by_a_new_key_of_the_vault() {
 }
 
 // Review of 25 December 2026, VH-L1. Fails if the vault does not keep which
-// ways there are under its key (`way_pins::keep_ways`), or if
-// `Vault::ways_changed` takes any list of ways in a head that reuses the
+// ways there are under its key (`way_pins::begin_ways`), or if
+// `Vault::ways_stand` takes any list of ways in a head that reuses the
 // real proof.
 #[test]
 fn a_way_struck_from_the_head_or_a_line_added_to_it_is_told() {
@@ -215,12 +216,12 @@ fn a_way_struck_from_the_head_or_a_line_added_to_it_is_told() {
     vault.set_up(&secret(MASTER)).unwrap();
     // Only its master password, and no list: nothing is compared, and
     // setting a vault up writes nothing beside its head.
-    assert_eq!(vault.ways_changed(), Ok(false));
+    assert_eq!(vault.ways_stand(), Ok(WaysStand::Same));
     assert!(vault.kept().unwrap().is_empty());
 
     let first = add_key(&vault, 1, Some(PinBound::Required));
     let _second = add_key(&vault, 2, None);
-    assert_eq!(vault.ways_changed(), Ok(false));
+    assert_eq!(vault.ways_stand(), Ok(WaysStand::Same));
     let real = std::fs::read_to_string(directory.join(HEAD)).unwrap();
     let with_ways = |change: &dyn Fn(&mut Vec<serde_json::Value>)| {
         let mut head: serde_json::Value = serde_json::from_str(&real).unwrap();
@@ -234,18 +235,18 @@ fn a_way_struck_from_the_head_or_a_line_added_to_it_is_told() {
         ways.pop();
     });
     assert_eq!(vault.ways().unwrap().len(), 2);
-    assert_eq!(vault.ways_changed(), Ok(true));
+    assert_eq!(vault.ways_stand(), Ok(WaysStand::Changed));
     assert!(vault.is_open());
     // A line added (a copy of a way under another id).
     with_ways(&|ways| {
         let mut added = ways[1].clone();
-        added["id"] = serde_json::Value::from("0123456789abcdef");
+        added["id"] = serde_json::Value::from(hex(&[0xA5; 8]));
         ways.push(added);
     });
-    assert_eq!(vault.ways_changed(), Ok(true));
+    assert_eq!(vault.ways_stand(), Ok(WaysStand::Changed));
     // As Mimir wrote it.
     std::fs::write(directory.join(HEAD), &real).unwrap();
-    assert_eq!(vault.ways_changed(), Ok(false));
+    assert_eq!(vault.ways_stand(), Ok(WaysStand::Same));
 
     // A new key of the vault, and a way removed by it: the list follows.
     let answers = answers_for_a_new_key(&vault);
@@ -260,7 +261,7 @@ fn a_way_struck_from_the_head_or_a_line_added_to_it_is_told() {
     };
     vault.remove_way(&first.id, &proofs).unwrap();
     assert_eq!(vault.ways().unwrap().len(), 2);
-    assert_eq!(vault.ways_changed(), Ok(false));
+    assert_eq!(vault.ways_stand(), Ok(WaysStand::Same));
     assert!(vault.kept_pins().unwrap().is_empty(), "the word of the way that went is gone");
     assert!(vault.findings().unwrap().is_clean());
 }

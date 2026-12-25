@@ -3027,6 +3027,9 @@ impl State {
                     if let Response::VaultHealth { health } = &mut answer {
                         health.record_orphaned =
                             record.as_deref().is_some_and(RecordStore::key_is_orphaned);
+                        health.record_set_aside = record
+                            .as_deref()
+                            .map_or(0, RecordStore::isolation_set_aside);
                     }
                     answer
                 });
@@ -6726,6 +6729,10 @@ fn vault_health(vault: Option<&Vault>) -> Response {
         keys_pin_claimed: Vec::new(),
         record_orphaned: false,
         ways_changed: false,
+        ways_interrupted: false,
+        ways_unvouched: false,
+        ways_differing: Vec::new(),
+        record_set_aside: 0,
     };
     let Some(vault) = vault else {
         return Response::VaultHealth {
@@ -6769,9 +6776,26 @@ fn vault_health(vault: Option<&Vault>) -> Response {
     // changed (review of 25 December 2026, VH-M2).
     // Whether the ways in the head are the ones the vault keeps under its
     // key; known only while it is open.
-    health.ways_changed = vault.ways_changed().unwrap_or(false);
+    // Three answers, never one word for all (second review, VH2-M5): a
+    // change that broke off is not "changed from outside", and a record
+    // that is gone is neither.
+    let stand = vault.ways_stand().ok();
+    health.ways_changed = stand == Some(crate::secrets::WaysStand::Changed);
+    health.ways_interrupted = stand == Some(crate::secrets::WaysStand::Interrupted);
+    health.ways_unvouched = stand == Some(crate::secrets::WaysStand::Lost);
+    let differing = vault.ways_differing().unwrap_or_default();
     let kept = vault.kept_pins().ok();
     for way in vault.ways().unwrap_or_default() {
+        if differing.contains(&way.id) {
+            health.ways_differing.push(VaultWay {
+                id: way.id.clone(),
+                kind: match way.kind {
+                    WayKind::HardwareKey => VaultWayKind::HardwareKey,
+                    WayKind::MasterPassword => VaultWayKind::MasterPassword,
+                },
+                name: way.name.clone(),
+            });
+        }
         if way.kind != WayKind::HardwareKey {
             continue;
         }
@@ -6925,7 +6949,7 @@ fn make_record_key_anew(
     let log = log.ok_or_else(refused)?;
     log.record(&crate::vault_lock::vault_entry(record::KEY_ANEW_WORD))
         .map_err(|_| refused())?;
-    record.make_key_anew().map_err(|_| {
+    record.make_key_anew(crate::hook_server::now_ms()).map_err(|_| {
         error(
             ErrorCode::Unavailable,
             "the vault did not take the new key of the record",

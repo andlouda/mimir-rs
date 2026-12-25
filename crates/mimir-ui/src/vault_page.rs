@@ -1954,6 +1954,15 @@ impl VaultPage {
         Some(t!("vault.keys_pin_claimed", names = names).into_owned())
     }
 
+    /// What the page says of the sealed files of isolation that were set
+    /// aside when the key of the record was made anew: how many, that they
+    /// are kept and read by nothing, and what holds for clients since.
+    /// `None` where there are none.
+    pub fn set_aside_says(&self) -> Option<String> {
+        let count = self.health.as_ref()?.record_set_aside;
+        (count > 0).then(|| t!("vault.record_set_aside", count = count).into_owned())
+    }
+
     /// Whether the record of the agents waits for the user to make its key
     /// anew, as the owner last said how the vault stands.
     pub fn record_orphaned(&self) -> bool {
@@ -1966,10 +1975,38 @@ impl VaultPage {
     /// others than the vault keeps under its key. `None` where they are the
     /// same, where the vault keeps no list, and while it is locked.
     pub fn ways_changed_says(&self) -> Option<String> {
-        self.health
-            .as_ref()
-            .is_some_and(|health| health.ways_changed)
-            .then(|| t!("vault.ways_changed").into_owned())
+        let health = self.health.as_ref()?;
+        if !health.ways_changed {
+            return None;
+        }
+        let said = t!("vault.ways_changed").into_owned();
+        if health.ways_differing.is_empty() {
+            return Some(said);
+        }
+        let names = health
+            .ways_differing
+            .iter()
+            .map(|way| way.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "{said} {}",
+            t!("vault.ways_differing", names = names)
+        ))
+    }
+
+    /// What the page says where a change of the ways broke off, or where
+    /// what the vault keeps of its ways is gone: neither is "changed from
+    /// outside". `None` otherwise.
+    pub fn ways_stand_says(&self) -> Option<String> {
+        let health = self.health.as_ref()?;
+        if health.ways_unvouched {
+            Some(t!("vault.ways_unvouched").into_owned())
+        } else if health.ways_interrupted {
+            Some(t!("vault.ways_interrupted").into_owned())
+        } else {
+            None
+        }
     }
 
     /// What the page says of the swap of this machine where memory that is
@@ -5271,6 +5308,12 @@ impl VaultPage {
                 .debug_selector(|| "vault-ways-changed".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
         }
+        if let Some(stand) = self.ways_stand_says() {
+            let line = said(stand)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-ways-stand".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        }
         if let Some(claimed) = self.pin_claimed_says() {
             let line = said(claimed).debug_selector(|| "vault-keys-pin-claimed".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
@@ -5292,7 +5335,14 @@ impl VaultPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.record_orphaned() || self.form.is_some() {
+        if self.form.is_some() {
+            return;
+        }
+        if let Some(aside) = self.set_aside_says() {
+            let line = said(aside).debug_selector(|| "vault-record-set-aside".into());
+            self.push(blocks, block().mt(m(PAD)).child(line));
+        }
+        if !self.record_orphaned() {
             return;
         }
         let line = said(t!("vault.record_orphaned").into_owned())

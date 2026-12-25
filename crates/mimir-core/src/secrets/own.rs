@@ -91,6 +91,29 @@ pub struct OwnSecret {
     pub on_new_key: OnNewKey,
     /// Why this is what a new key of the vault does with it.
     pub why: &'static str,
+    /// What happens when the vault lists it and its file is gone.
+    pub when_gone: WhenGone,
+}
+
+/// What happens to one of Mimir's own secrets that the vault lists and
+/// whose file is gone or does not open. Until then it reads as damaged,
+/// which is the strict reading (nothing is made anew without a word). It
+/// must not be the end, though: nothing could write the secret again, the
+/// vault could never get a new key, and the only way on was to delete the
+/// vault with every password in it (second review of 25 December 2026,
+/// VH2-M2). So every secret says here what its way out is, and a secret
+/// without one does not build.
+#[derive(Debug, Clone, Copy)]
+pub enum WhenGone {
+    /// A new key of the vault leaves it out. Whoever keeps it then finds
+    /// none and tells by witnesses of its own that there was one:
+    /// `way_out` says which, and what the user does.
+    LeftOut { way_out: &'static str },
+    /// "None" would open something (the marks of isolation: no mark reads
+    /// as "never isolated"). A new key of the vault writes instead the
+    /// strictest reading that ends: the function is given the time in
+    /// milliseconds and returns what is kept from then on.
+    Strictest(fn(u64) -> Vec<u8>),
 }
 
 /// A family of names of Mimir's own that are made, not listed: retired
@@ -105,6 +128,8 @@ pub struct OwnFamily {
     pub on_new_key: OnNewKey,
     /// Why this is what a new key of the vault does with them.
     pub why: &'static str,
+    /// What happens when the vault lists one and its file is gone.
+    pub when_gone: WhenGone,
 }
 
 /// What the retired private keys of the record are called: this, and a
@@ -128,16 +153,26 @@ pub const OWN: [OwnSecret; 6] = [
         why: "a seal counts only if the index of the seals in the vault holds it, and that \
               index cannot be written without the key of the vault: the old key of the seals \
               alone seals nothing that counts",
+        when_gone: WhenGone::LeftOut {
+            way_out: "the seals read as unreadable (the witness `seals-made`), and the user \
+                      makes them anew on the page AI",
+        },
     },
     OwnSecret {
         name: crate::seal::INDEX_NAME,
         on_new_key: OnNewKey::Carried,
         why: "no key: the list of what is sealed, which is no secret beyond the vault",
+        when_gone: WhenGone::LeftOut {
+            way_out: "as the key of the seals: unreadable, made anew by the user",
+        },
     },
     OwnSecret {
         name: crate::seal::STRICT_NAME,
         on_new_key: OnNewKey::Carried,
         why: "no key: what Mimir keeps that only makes it stricter",
+        when_gone: WhenGone::LeftOut {
+            way_out: "as the key of the seals: unreadable, made anew by the user",
+        },
     },
     OwnSecret {
         name: crate::record_seal::RECORD_KEY,
@@ -146,17 +181,26 @@ pub const OWN: [OwnSecret; 6] = [
         },
         why: "every line of the record is sealed to its public half: with the old private \
               key, whoever copies the record reads everything that is recorded from now on",
+        when_gone: WhenGone::LeftOut {
+            way_out: "the record is orphaned (its witnesses), and the user makes its key anew \
+                      on the page Vault",
+        },
     },
     OwnSecret {
         name: super::WAY_PINS,
         on_new_key: OnNewKey::Carried,
         why: "no key: what each hardware key granted for its PIN, which a new key of the \
               vault reads to wrap the ways",
+        when_gone: WhenGone::LeftOut {
+            way_out: "the ways cannot be vouched for, the page says so, and the next change of \
+                      the ways writes the record anew from the head, every PIN as a claim",
+        },
     },
     OwnSecret {
         name: crate::record::ISOLATION_MARKS,
         on_new_key: OnNewKey::Carried,
         why: "no key: up to when the record of each pane is kept from clients",
+        when_gone: WhenGone::Strictest(crate::record::marks_closed_through),
     },
 ];
 
@@ -165,8 +209,12 @@ pub const OWN_FAMILIES: [OwnFamily; 1] = [OwnFamily {
     what: "the keys the record had before the vault got a new key",
     is: is_retired_record_key,
     on_new_key: OnNewKey::Carried,
-    why: "kept for reading what was sealed to them; nothing new is sealed to one, and the \
-          record has them removed when no file needs them",
+    why: "kept for reading what was sealed to them; nothing new is sealed to one, and \
+          nothing removes one by itself",
+    when_gone: WhenGone::LeftOut {
+        way_out: "what was sealed to it does not open any more; the record says how many \
+                  files it could not open",
+    },
 }];
 
 fn is_retired_record_key(name: &str) -> bool {
@@ -260,6 +308,41 @@ pub(super) fn carried_under_a_new_key(
     Ok((carried, next))
 }
 
+/// What happens when the vault lists this secret and its file is gone;
+/// `None` for a secret of the user's (it stops a new key until the user
+/// deletes it by name).
+pub fn when_gone(id: &SecretId) -> Option<WhenGone> {
+    if let Some(own) = OWN.iter().find(|own| own.name == id.as_str()) {
+        return Some(own.when_gone);
+    }
+    family_of(id).map(|family| family.when_gone)
+}
+
+/// What a vault with a new key carries in the place of Mimir's own secrets
+/// that are gone (`missing`: listed, and the file away): nothing for one
+/// that is left out, and its strictest reading for one where "none" would
+/// open something ([`WhenGone`]). `None` if one of `missing` is not Mimir's
+/// own: then the new key does not go through.
+pub(super) fn carried_for_the_gone(
+    mut carried: Vec<Carried>,
+    mut next: u64,
+    missing: &[SecretId],
+    now_ms: u64,
+) -> Result<Option<(Vec<Carried>, u64)>, SecretError> {
+    for id in missing {
+        match when_gone(id) {
+            None => return Ok(None),
+            Some(WhenGone::LeftOut { .. }) => {}
+            Some(WhenGone::Strictest(strictest)) => {
+                next = next.checked_add(1).ok_or(SecretError::Damaged)?;
+                carried.retain(|(known, _, _)| known != id);
+                carried.push((id.clone(), super::Secret::new(strictest(now_ms)), next));
+            }
+        }
+    }
+    Ok(Some((carried, next)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Secret;
@@ -271,6 +354,38 @@ mod tests {
 
     fn carried(name: &str, version: u64) -> Carried {
         (id(name), Secret::new(name.as_bytes().to_vec()), version)
+    }
+
+    // Second review, VH2-M2: every own secret has a way out when its file
+    // is gone. Fails if `carried_for_the_gone` lets a secret of the user's
+    // pass, or leaves the marks of isolation out (no marks read as "never
+    // isolated": that would open the record of a pane to clients).
+    #[test]
+    fn a_gone_secret_of_mimirs_own_is_left_out_or_replaced_by_its_strictest_reading() {
+        let gone: Vec<SecretId> = OWN.iter().map(|own| id(own.name)).collect();
+        let (carried, next) = carried_for_the_gone(Vec::new(), 7, &gone, 1_000)
+            .unwrap()
+            .expect("all Mimir's own");
+        assert_eq!(
+            names(&carried),
+            [(crate::record::ISOLATION_MARKS.to_owned(), 8)]
+        );
+        assert_eq!(next, 8);
+        assert_eq!(
+            carried[0].1.expose(),
+            crate::record::marks_closed_through(1_000).as_slice()
+        );
+        // A retired key of the record is left out, and said so.
+        let retired = id(&format!("{RECORD_KEY_RETIRED}3"));
+        assert!(matches!(
+            when_gone(&retired),
+            Some(WhenGone::LeftOut { .. })
+        ));
+        // One of the user's stops it.
+        let users = [id("profile/some-host/password")];
+        assert!(carried_for_the_gone(Vec::new(), 7, &users, 1_000)
+            .unwrap()
+            .is_none());
     }
 
     fn names(carried: &[Carried]) -> Vec<(String, u64)> {

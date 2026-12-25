@@ -593,12 +593,31 @@ pub struct VaultHealth {
     /// key anew on the page "Vault" (`Request::MakeRecordKeyAnew`). Said
     /// only in the answer to `Request::VaultHealth`.
     pub record_orphaned: bool,
-    /// The ways in the head of the vault (their ids and kinds) are others
-    /// than the vault keeps under its key: somebody else changed the file,
-    /// struck a way or added a line. No way that was added so opens the
-    /// vault. Known only while the vault is open, and only for a vault that
-    /// has or had a hardware key.
+    /// The head of the vault says of its ways something else than the vault
+    /// keeps under its key (for each: id, kind, name, credential and salt,
+    /// as a digest): somebody else changed the file, struck a way, added a
+    /// line or changed a name. No way that was added so opens the vault.
+    /// Known only while the vault is open, and only for a vault that has
+    /// or had a hardware key.
     pub ways_changed: bool,
+    /// A change of the ways broke off between what the vault keeps and its
+    /// head (a crash, a full disk). Nothing was changed from outside: the
+    /// head has the ways of before, and the change is done again.
+    pub ways_interrupted: bool,
+    /// What the vault keeps of its ways is gone or does not read: the ways
+    /// in the head cannot be vouched for. Managing the ways still works
+    /// after its proofs; the next change writes the record anew from the
+    /// head, every PIN as a claim.
+    pub ways_unvouched: bool,
+    /// The ways of which the head says something else than the vault
+    /// keeps: a new key of the vault stops while one of them stays. The
+    /// user removes it (that goes through) or puts the file right.
+    pub ways_differing: Vec<VaultWay>,
+    /// How many sealed files of the isolation of panes were set aside when
+    /// the key of the record was made anew: no key of this vault reads
+    /// them. They are kept beside the record and read as nothing; the
+    /// record of every pane up to that moment stays closed to clients.
+    pub record_set_aside: u32,
 }
 
 /// After how long without use the open vault locks itself (`docs/SPEC.md`,

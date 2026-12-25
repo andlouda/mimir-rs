@@ -92,6 +92,10 @@ fn health(layout: VaultLayout, to_ask: Vec<VaultWay>, answered: &[&str]) -> Vaul
         keys_pin_claimed: Vec::new(),
         record_orphaned: false,
         ways_changed: false,
+        ways_interrupted: false,
+        ways_unvouched: false,
+        ways_differing: Vec::new(),
+        record_set_aside: 0,
     }
 }
 
@@ -451,6 +455,44 @@ fn a_key_whose_pin_is_not_bound_is_named_on_the_page(cx: &mut TestAppContext) {
         Some(mimir_ui::text("vault.ways_changed", "en"))
     );
     assert!(shown(cx, "vault-ways-changed"));
+    // Second review, VH2-M5 and VH2-M2: a change that broke off and a
+    // record that is gone are each said as what they are, and the way that
+    // differs is named. Fails if `VaultPage::ways_stand_says` or the names
+    // in `ways_changed_says` are missing.
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            ways_changed: true,
+            ways_differing: vec![desk_key()],
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    let differing = page
+        .read_with(cx, |page, _| page.ways_changed_says())
+        .expect("said");
+    assert!(differing.contains("Desk key"), "{differing}");
+    assert_eq!(page.read_with(cx, |page, _| page.ways_stand_says()), None);
+    for (interrupted, unvouched, key) in [
+        (true, false, "vault.ways_interrupted"),
+        (false, true, "vault.ways_unvouched"),
+    ] {
+        set_health(
+            &page,
+            cx,
+            VaultHealth {
+                ways_interrupted: interrupted,
+                ways_unvouched: unvouched,
+                ..health(VaultLayout::Current, Vec::new(), &[])
+            },
+        );
+        assert_eq!(
+            page.read_with(cx, |page, _| page.ways_stand_says()),
+            Some(mimir_ui::text(key, "en"))
+        );
+        assert_eq!(page.read_with(cx, |page, _| page.ways_changed_says()), None);
+        assert!(shown(cx, "vault-ways-stand"));
+    }
     // A key that only says so of itself is named as that (VH-M1). Fails if
     // `VaultPage::pin_claimed_says` does not name `keys_pin_claimed`.
     assert_eq!(page.read_with(cx, |page, _| page.pin_claimed_says()), None);
@@ -511,6 +553,21 @@ fn an_orphaned_record_offers_to_make_its_key_anew_and_says_what_is_lost(cx: &mut
     assert!(shown(cx, "vault-record-anew-does"));
     assert_eq!(events.borrow().len(), sent_before, "nothing is sent by the action");
     assert!(page.read_with(cx, |page, _| page.record_orphaned()));
+    // What was set aside by the act is said afterwards (VH2-M3). Fails if
+    // `VaultPage::set_aside_says` says nothing for `record_set_aside`.
+    assert_eq!(page.read_with(cx, |page, _| page.set_aside_says()), None);
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            record_set_aside: 2,
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    let aside = page
+        .read_with(cx, |page, _| page.set_aside_says())
+        .expect("said");
+    assert!(aside.contains('2'), "{aside}");
     for locale in ["de", "en"] {
         let does = mimir_ui::text("vault.record_anew_does", locale);
         assert!(
