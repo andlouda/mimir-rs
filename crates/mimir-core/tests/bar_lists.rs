@@ -377,6 +377,30 @@ fn the_old_list_never_goes_over_a_rule_put_in_since() {
     }
 }
 
+/// The same finding, for a taking of another kind: between the click and its
+/// turn the user put a rule into another list. The entry itself says what the
+/// page showed, and what gives is not done all the same.
+///
+/// Fails if `Gate::discard` takes the moment of its own turn instead of
+/// `clicked`.
+#[test]
+fn the_old_list_is_not_put_back_once_anything_was_taken_away_since_the_click() {
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    let id = gate.add_bar_list("Mine").expect("a list");
+    let other = gate.add_bar_list("Other").expect("a list");
+    setup.plant(
+        BAR_KIND,
+        &id,
+        &json!({"name": "Mine", "rules": [["shred"]]}),
+    );
+    let shown = waiting(&gate, SealedKind::BarListRemoved);
+    let clicked = gate.clicked();
+    assert!(gate.add_bar_rule(&other, &rule("make clean")));
+    assert!(!gate.discard(clicked, &shown));
+    assert!(gate.discard(gate.clicked(), &shown));
+}
+
 /// Finding M3.3 of the review of the fixes of 25 December 2026: the file is
 /// changed by somebody else while the log is written, past the gate. What the
 /// page did not show is not written over.

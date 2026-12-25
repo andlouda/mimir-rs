@@ -409,12 +409,22 @@ fn setting_the_vault_up_hands_the_master_password_to_the_core_and_to_nobody_else
 #[gpui::test]
 fn no_master_password_is_asked_for_until_the_core_said_the_vault_may_open(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
-    setup.core.locking_busy.set(1);
+    // Busy at the first question and at the next two.
+    setup.core.locking_busy.set(3);
     choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
     setup.cx.run_until_parked();
-    assert_eq!(setup.core.locking_busy.get(), 0, "asked once");
-    assert!(setup.cx.debug_bounds("vault-master").is_none());
-    assert!(setup.cx.debug_bounds("vault-memory-asking").is_some());
+    for left in [2, 1, 0] {
+        assert_eq!(setup.core.locking_busy.get(), left, "asked each second");
+        assert!(setup.cx.debug_bounds("vault-master").is_none());
+        assert!(setup.cx.debug_bounds("vault-memory-asking").is_some());
+        if left > 0 {
+            setup
+                .cx
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            setup.cx.run_until_parked();
+        }
+    }
     setup
         .cx
         .executor()

@@ -3548,7 +3548,7 @@ Geänderte Tests, mit Grund:
 
 Offen für `w-gate-focus`: `GateWork::change` beginnt dort eine Erweiterung erst auf dem Thread (`begin_ticketed`); der Klick muss auch dafür vorher festgehalten werden (`Gate::clicked`), und die Karten kennen die Sperrlisten noch nicht.
 
-## Nachprüfung der Korrekturen vom 25. Dezember 2026 (Zweig `w-landed-25b`; geschrieben, nicht gebaut, nicht getestet)
+## Nachprüfung der Korrekturen vom 25. Dezember 2026 (Zweig `w-landed-25b`)
 
 Grundlage: die Prüfung von `w-landed-25` durch ein zweites Modell, jede Aussage am Code nachgesehen. Regeln in `docs/SPEC.md` bei den Befundnummern. Selbst entschieden, nach "Sicherheit und Stabilität zuerst":
 
@@ -3564,4 +3564,7 @@ Offen:
 - **M8.4:** Von einer gekürzten Zeile wird vor Enter nur der gezeigte Teil noch einmal verglichen; die Frage warnt.
 - **H2.2:** Wie lange das Urteilen nach sehr vielen fremden Regeln neben einer versiegelten Liste dauert, ist nicht gemessen.
 - **H4.2, geschlossen:** Der Kern lehnt das Speichern eines SSH-Profils aus dem Fenster ab, wenn es bei offenem Tresor eine Sperrliste neu nennt, die ihr Siegel nicht trägt. Eine, die das Profil schon nannte, darf bleiben: Sie gilt neben Mimirs eigener.
-- **M1.4:** Für den Zeitpunkt der Antwort auf eine Frage gibt es keinen Test.
+- **M1.4, geschlossen:** Der Zeitpunkt der Antwort auf eine Frage hat jetzt einen Test.
+- **H1.3, Rest:** Nimmt der Datenträger den Eintrag nicht an, mit dem einem Pane die Sets genommen werden, wird das Siegel ohne den Eintrag gemacht: Nach dem nächsten Start ist in dieser Sitzung nichts an. Bei gesperrtem Tresor, ohne Tresor oder wenn auch der Tresor nicht geschrieben werden kann, gilt es nur in diesem Lauf.
+- **Ohne eigenen Test:** M8.3 (es werden keine Texte mehr gebaut, wenn die Arbeit aufgebraucht ist) und der Zähler in `Gate::clicked_away`: Wer ihn herausnimmt, lässt keinen Test scheitern, weil der Eintrag dann schon weg ist (zweite Sicherung).
+- **Beim Bauen gefunden:** In `check.pl` trug die neue Suche in überlangen Feldern den Namen einer älteren Funktion und lief deshalb nie (die Antwort war "zu lang" statt der Ablehnung). Ein Test hält jetzt fest, dass kein Name zweimal vergeben ist.
