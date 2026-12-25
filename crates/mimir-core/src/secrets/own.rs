@@ -41,28 +41,46 @@
 //! (review of 25 December 2026, VH-M5). They are comments because their
 //! names are not on this branch.
 //!
-//! - `w-audit-chain`, `crate::audit::chain::KEY_NAME` (`mimir-log-key`):
-//!   **`Carried`**. Rotating it would break the chain of the log at every
-//!   new key of the vault, and a log that restarts whenever a way in
-//!   changes is worth less than one that does not. Carrying is right on one
-//!   condition, which the merge has to check in that branch: the heads the
-//!   vault keeps (`mimir-log-heads`) pin every line, so that whoever read
-//!   the key under an old way can forge no line that counts without writing
-//!   the heads, which takes the key of the vault of today. If the heads do
-//!   not pin every line: `Rotated`, with the old key retired for verifying
-//!   the lines of before.
-//! - `w-audit-chain`, `crate::audit::chain::HEADS_NAME` (`mimir-log-heads`):
-//!   `Carried`, no key.
+//! - `w-audit-chain`, by that branch's own rule (its `docs/SPEC.md`,
+//!   "Epochen", and its notes; second review of 25 December 2026, VH2-M6):
+//!   - `crate::audit::chain::KEY_NAME` (`mimir-log-key`): **`Rotated`**,
+//!     `retired: crate::audit::chain::RETIRED_PREFIX`
+//!     (`mimir-log-key-retired/`). The heads in the vault hold the newest
+//!     keyed line of each log, not every line: whoever read the key under
+//!     an old way could append keyed lines that count until the next head.
+//!     A new key begins an epoch; the first line of the new epoch binds
+//!     the last of the old, so the chain does not break at the seam. The
+//!     chain makes its new key itself when it finds none under the name.
+//!     `when_gone`: `LeftOut`; the chain begins an epoch, and the lines of
+//!     before read as "written under a key that is no more".
+//!   - `crate::audit::chain::HEADS_NAME` (`mimir-log-heads`): `Carried`,
+//!     no key. `when_gone`: that branch has to say (a head that is gone
+//!     must not read as "no line was ever written": `Strictest`, or
+//!     `LeftOut` only if the chain tells a missing head by a witness).
+//!   - a line in [`OWN_FAMILIES`] for the retired keys of the chain
+//!     (`retired_number(RETIRED_PREFIX, ..)`, as a fn item): `Carried`,
+//!     kept for checking the lines written under them. `when_gone`:
+//!     `LeftOut`; their lines read as of a key that is no more.
+//!
+//!   (An earlier form of this comment said `Carried` for the key, and
+//!   named a secret `mimir-log-keys-retired`: neither is that branch's.)
 //! - `w-watch-touch`, `crate::key_yes::SECRET` (`mimir/yes-by-key`):
 //!   `Carried`. The setting and the public key of the touch credential; no
 //!   key material, and the credential stays the same key on the same
-//!   hardware.
+//!   hardware. `when_gone`: `Strictest` (the setting that asks for the
+//!   touch), never `LeftOut`: "none" would read as "no touch asked".
 //! - `w-resume-4`, `isolated_panes::KEY_NAME` (`sessions/isolated-key`):
 //!   `Carried` if, like the key of the seals, what it seals counts only
 //!   through the list the vault keeps (`sessions/isolated-marks` and its
 //!   pieces); otherwise `Rotated`. `isolated_panes::HEAD_NAME`: `Carried`,
 //!   no key. Its pieces: a line in [`OWN_FAMILIES`] with
-//!   `isolated_panes::is_chunk_name`, `Carried`, no key.
+//!   `isolated_panes::is_chunk_name`, `Carried`, no key. `when_gone` for
+//!   each: `Strictest` (every pane isolated up to now), as
+//!   [`crate::record::ISOLATION_MARKS`] here. (`w-isolation-keep` keeps its
+//!   records as plain entries of the store and adds no secret.)
+//!
+//! Every entry needs its `when_gone` ([`WhenGone`]): the table does not
+//! build without it.
 
 use super::{Carried, SecretError, SecretId};
 
@@ -448,6 +466,7 @@ mod tests {
         for theirs in [
             "mimir-log-key",
             "mimir-log-heads",
+            "mimir-log-key-retired/3",
             "mimir/yes-by-key",
             "sessions/isolated-key",
             "sessions/isolated-marks",
