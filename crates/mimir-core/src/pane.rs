@@ -336,6 +336,17 @@ impl Backend {
         }
     }
 
+    /// The witness that tmux itself ended the session of the program when
+    /// the pane was closed (`Tmux::kill_witness`); `None` for a program in
+    /// no tmux session. To be taken before [`Backend::close`].
+    pub(crate) fn kill_witness(&self) -> Option<Arc<AtomicBool>> {
+        match self {
+            Backend::Pty(_) => None,
+            Backend::Tmux(tmux) => Some(tmux.kill_witness()),
+            Backend::Staged(staged) => staged.stage().now.as_ref().and_then(Backend::kill_witness),
+        }
+    }
+
     pub(crate) fn close(self, closing: Closing) {
         match (self, closing) {
             (Backend::Pty(pty), _) => pty.close(),
@@ -397,9 +408,21 @@ pub(crate) struct PaneHandle {
     /// What the terminal of the pane holds is to be kept from clients; the
     /// pane does it before it answers the next read at the latest.
     to_close: Arc<AtomicBool>,
+    /// Set by the pane before it answers its closing, if tmux itself ended
+    /// its session then: see [`PaneHandle::session_killed`].
+    session_killed: Arc<AtomicBool>,
 }
 
 impl PaneHandle {
+    /// To be taken before [`PaneHandle::close`] and read after its answer:
+    /// whether the pane was closed with [`Closing::End`] and tmux itself
+    /// then ended the session of its program, as the pane's own client of
+    /// tmux witnessed it (`Tmux::kill_witness`). `false` says nothing: the
+    /// session may be over or not.
+    pub(crate) fn session_killed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.session_killed)
+    }
+
     /// Keeps everything the pane shows and has in its scrollback now from
     /// clients: its isolation was lifted. Holds also where the pane has no
     /// room for another command: then the next read closes it first.
@@ -504,6 +527,7 @@ pub(crate) fn start(
         });
     }
     let to_close = Arc::new(AtomicBool::new(false));
+    let session_killed = Arc::new(AtomicBool::new(false));
     let pane = Pane {
         id,
         terminal,
@@ -512,6 +536,7 @@ pub(crate) fn start(
         exit_reported: false,
         in_session: Arc::clone(&in_session),
         to_close: Arc::clone(&to_close),
+        session_killed: Arc::clone(&session_killed),
         close_tail: 0,
         closes_on_entering: begins.closed.filter(|_| !begins_closed),
         clipboard_write,
@@ -526,6 +551,7 @@ pub(crate) fn start(
         close,
         in_session,
         to_close,
+        session_killed,
     }
 }
 
@@ -541,6 +567,8 @@ struct Pane {
     in_session: Arc<AtomicBool>,
     /// Shared with the handle: see `PaneHandle::to_close`.
     to_close: Arc<AtomicBool>,
+    /// Shared with the handle: see `PaneHandle::session_killed`.
+    session_killed: Arc<AtomicBool>,
     /// How many of the next pieces of output are closed to clients as they
     /// arrive ([`CLOSED_TAIL`]).
     close_tail: u8,
@@ -1084,6 +1112,12 @@ impl Pane {
             })
             .collect();
         if let Some(backend) = self.backend.take() {
+            // Whether tmux itself ends the session now: asked before the
+            // backend is handed over, read when its events have ended.
+            let witness = match closing {
+                Closing::End => backend.kill_witness(),
+                Closing::Leave => None,
+            };
             backend.close(closing);
             let exit = loop {
                 match pty_events.recv().await {
@@ -1097,6 +1131,9 @@ impl Pane {
                     None => break Exit::Unknown,
                 }
             };
+            if witness.is_some_and(|killed| killed.load(Ordering::SeqCst)) {
+                self.session_killed.store(true, Ordering::SeqCst);
+            }
             if !self.exit_reported {
                 last_events.push(Event::PaneExited {
                     pane: self.id,
@@ -1217,6 +1254,7 @@ mod tests {
             exit_reported: false,
             clipboard_write: false,
             to_close: Arc::new(AtomicBool::new(false)),
+            session_killed: Arc::new(AtomicBool::new(false)),
             close_tail: 0,
             closes_on_entering: None,
             input: InputLatch::default(),

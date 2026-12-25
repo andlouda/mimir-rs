@@ -22,7 +22,8 @@
 //!   made at another time than the entry says. Nothing tmux shows lets a
 //!   mark go.
 //! - Marks retire in one way: Mimir itself ended the session, and tmux
-//!   itself then lists its sessions without it ([`retire_if_gone`]).
+//!   itself says that it is over ([`Ended`]): the pane's own client heard
+//!   tmux end it, or tmux lists its sessions without it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -140,18 +141,6 @@ pub(super) async fn shown(host: &dyn Host, session: &str, made: Option<u64>) -> 
     }
 }
 
-/// Whether a session is gone by tmux's own word: a list tmux gave, read
-/// whole, does not name it (`Some(true)`) or names it (`Some(false)`);
-/// `None` where there is no such list. Asked after Mimir itself ended the
-/// session; only then do its marks retire (finding IK2-4: "ended" was
-/// taken from a kill that can fail without saying so).
-pub(super) async fn is_gone(host: &dyn Host, session: &str) -> Option<bool> {
-    match list(host).await {
-        Some(Listed::Whole(sessions)) => Some(named(&sessions, session).is_none()),
-        Some(Listed::Partial | Listed::Refused) | None => None,
-    }
-}
-
 /// How often tmux is asked again while its list still names a session
 /// Mimir has just ended, and how long Mimir waits in between: the end of a
 /// session and the list are two questions, and tmux may answer the second
@@ -160,36 +149,101 @@ pub(super) async fn is_gone(host: &dyn Host, session: &str) -> Option<bool> {
 const ASKED_AGAIN: u32 = 3;
 const AGAIN_AFTER: Duration = Duration::from_millis(400);
 
-/// [`is_gone`], asked again for a moment while a list read whole still
-/// names the session. Any other answer is taken as it is: no list is never
-/// a reason to wait for one.
-async fn gone_soon(host: &dyn Host, session: &str) -> bool {
-    for attempt in 0..=ASKED_AGAIN {
-        match is_gone(host, session).await {
-            Some(true) => return true,
-            Some(false) if attempt < ASKED_AGAIN => tokio::time::sleep(AGAIN_AFTER).await,
-            Some(false) | None => return false,
-        }
-    }
-    false
+/// Who says that a session Mimir asked the end of is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Witness {
+    /// tmux itself said so to this program: the pane's own client wrote
+    /// tmux the line that ends its session, by tmux's id of the session,
+    /// and tmux then ended the client (`Tmux::kill_witness`).
+    Heard,
+    /// Mimir asked for the end, and nothing came back that says it
+    /// happened.
+    Asked,
 }
 
-/// Mimir ended a session; if tmux itself says that it is gone, its marks
-/// retire. Away from the core.
+/// A session Mimir asked the end of, and what it takes to let its marks
+/// go once the end is known.
+pub(super) struct Ended {
+    panes: IsolatedPanes,
+    host: Arc<dyn Host>,
+    profile: Option<String>,
+    session: String,
+}
+
+impl Ended {
+    pub(super) fn new(
+        panes: IsolatedPanes,
+        host: Arc<dyn Host>,
+        profile: Option<String>,
+        session: String,
+    ) -> Self {
+        Self {
+            panes,
+            host,
+            profile,
+            session,
+        }
+    }
+
+    /// Whether the session is over, as far as tmux's list can say, for
+    /// this witness. A list read whole that still names the session is
+    /// asked again for a moment; one that does not name it says "over" for
+    /// either witness. A tmux that says no (it has no server: the server
+    /// ends with its last session) says "over" only where tmux itself was
+    /// heard ending the session: by itself that answer cannot be told from
+    /// other failures (finding IK2-5), behind tmux's own word it is what a
+    /// server that ended with its last session answers (finding IK3-3).
+    /// A list that was not read whole, and no answer, never say "over".
+    async fn is_over(&self, witness: Witness) -> bool {
+        for attempt in 0..=ASKED_AGAIN {
+            match list(&*self.host).await {
+                Some(Listed::Whole(sessions)) => {
+                    if named(&sessions, &self.session).is_none() {
+                        return true;
+                    }
+                }
+                Some(Listed::Refused) => return witness == Witness::Heard,
+                Some(Listed::Partial) | None => return false,
+            }
+            if attempt < ASKED_AGAIN {
+                tokio::time::sleep(AGAIN_AFTER).await;
+            }
+        }
+        false
+    }
+
+    /// Lets the marks of the session go if it is over ([`Ended::is_over`]).
+    /// Away from the core.
+    pub(super) async fn over(self, witness: Witness) {
+        if !self.is_over(witness).await {
+            return;
+        }
+        let Ended {
+            panes,
+            profile,
+            session,
+            ..
+        } = self;
+        let _ = tokio::task::spawn_blocking(move || {
+            let ids = panes.retire(profile.as_deref(), &session, crate::record_clock::now_ms());
+            panes.write(&ids)
+        })
+        .await;
+    }
+}
+
+/// Mimir asked for the end of a session by its name, and nothing says
+/// that it happened: its marks retire only if tmux itself lists its
+/// sessions without it. Away from the core.
 pub(super) async fn retire_if_gone(
     panes: IsolatedPanes,
     host: Arc<dyn Host>,
     profile: Option<String>,
     session: String,
 ) {
-    if !gone_soon(&*host, &session).await {
-        return;
-    }
-    let _ = tokio::task::spawn_blocking(move || {
-        let ids = panes.retire(profile.as_deref(), &session, crate::record_clock::now_ms());
-        panes.write(&ids)
-    })
-    .await;
+    Ended::new(panes, host, profile, session)
+        .over(Witness::Asked)
+        .await;
 }
 
 impl State {
@@ -267,18 +321,15 @@ impl State {
 
     /// What it takes to retire the marks of the session of a pane once
     /// Mimir has ended that session: asked before the pane is forgotten,
-    /// used after the pane has closed ([`retire_if_gone`]). `None` for a
-    /// pane that is held in no session.
-    pub(super) fn session_to_retire(
-        &self,
-        pane: PaneId,
-    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+    /// used after the pane has closed ([`Ended::over`]). `None` for a pane
+    /// that is held in no session.
+    pub(super) fn session_to_retire(&self, pane: PaneId) -> Option<Ended> {
         let (session, profile) = match self.held_in(pane) {
             (Some(session), profile) => (session, profile),
             (None, _) => return None,
         };
         let (panes, host) = (self.isolated_panes.clone(), self.host_of(pane));
-        Some(retire_if_gone(panes, host, profile, session))
+        Some(Ended::new(panes, host, profile, session))
     }
 
     /// The core stops: every isolation that stands ends as one whose pane

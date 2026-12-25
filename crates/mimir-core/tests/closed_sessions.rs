@@ -309,3 +309,80 @@ async fn a_session_left_isolated_is_entered_isolated_and_a_new_one_of_its_name_i
         "a new session began closed"
     );
 }
+
+/// How a pane began, as the window hears it: `(isolated, closed)`. Both
+/// words come in the pane's own queue around its first word, so they are
+/// there with it or a moment after.
+async fn began(seen: &Arc<Mutex<Vec<Event>>>, pane: PaneId) -> (bool, bool) {
+    let marks = |seen: &Vec<Event>| {
+        let isolated = seen.contains(&Event::PaneWasIsolated { pane });
+        let closed = seen.iter().any(
+            |event| matches!(event, Event::PaneClosedToClients { pane: of, .. } if *of == pane),
+        );
+        (isolated, closed)
+    };
+    let mut opened_for = 0;
+    for _ in 0..400 {
+        {
+            let seen = seen.lock().unwrap();
+            let found = marks(&seen);
+            if found != (false, false) {
+                return found;
+            }
+            let opened = seen
+                .iter()
+                .any(|event| matches!(event, Event::PaneOpened { pane: of, .. } if *of == pane));
+            if opened {
+                opened_for += 1;
+            }
+        }
+        // A second after its first word nothing more comes of this.
+        if opened_for > 20 {
+            return (false, false);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the pane never said its first word");
+}
+
+/// Finding IK3-3 of the third review: the marks of a session retired only
+/// if tmux listed its sessions without it afterwards, and a server that
+/// ends with its last session lists nothing. One isolated pane, closed
+/// while its session is the only one: the mark stayed, and the next pane
+/// that got the name began closed and isolated "cannot be judged" although
+/// its session was brand new. Fails if the pane's own word that tmux ended
+/// its session is not taken (`Tmux::kill_witness` never set, or
+/// `Ended::is_over` not taking tmux's "no" behind `Witness::Heard`).
+#[tokio::test]
+async fn the_last_session_of_the_server_takes_its_marks_along_when_its_pane_is_closed() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, events) = server.core(data.path());
+    let seen = kept(events);
+    let pane = open(&core, "pane-1").await;
+    shows(&core, pane, "before").await;
+    isolation(&core, pane, true).await;
+    let ended = timeout(PATIENCE, core.request(Request::ClosePane { pane })).await;
+    assert_eq!(ended.expect("closes in time"), Response::Done);
+
+    // The marks go behind the answer of the closing: the first pane that
+    // gets the name may still come before that, the one after it not.
+    let mut new = (true, true);
+    for _ in 0..3 {
+        let again = open(&core, "pane-1").await;
+        new = began(&seen, again).await;
+        if new == (false, false) {
+            break;
+        }
+        let ended = timeout(PATIENCE, core.request(Request::ClosePane { pane: again })).await;
+        assert_eq!(ended.expect("closes in time"), Response::Done);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(
+        new,
+        (false, false),
+        "a brand-new session began (isolated, closed) under the name of one Mimir ended"
+    );
+}

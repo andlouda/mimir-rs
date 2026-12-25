@@ -16,9 +16,10 @@ use mimir_proto::{ClosedWhy, ErrorCode, Event, IsolatedHow, PaneId, Request, Res
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-use super::{is_gone, shown, Shown};
+use super::{shown, Ended, Shown, Witness};
 use crate::core::{Core, CoreOptions};
 use crate::host::{Answer, Capabilities, Host, HostError, Session, SessionSpec};
+use crate::isolated_panes::{IsolatedPanes, Place};
 use crate::pane::{Backend, Staged, Stages};
 use crate::pty::{Kept, PtyEvent};
 use crate::sessions_listed::{Listed, ListedSession};
@@ -248,9 +249,8 @@ async fn left_isolated() -> (Core, Arc<Scripted>, mpsc::Receiver<Event>) {
 }
 
 /// Fails if anything but a list read whole counts as "tmux itself listed
-/// its sessions": in `closed::shown` or `closed::is_gone`, take
-/// `Listed::Refused`, `Listed::Partial` or no answer for a list without the
-/// session.
+/// its sessions": in `closed::shown`, take `Listed::Refused`,
+/// `Listed::Partial` or no answer for a list without the session.
 #[tokio::test]
 async fn only_a_list_read_whole_says_that_a_session_is_not_there() {
     let undated = ListedSession {
@@ -258,33 +258,74 @@ async fn only_a_list_read_whole_says_that_a_session_is_not_there() {
         ..session("pane-1", 100, 0)
     };
     let cases = [
-        (Tmux::Lists(Vec::new()), Shown::NoSuch, Some(true)),
-        (
-            Tmux::Lists(vec![session("pane-2", 100, 1)]),
-            Shown::NoSuch,
-            Some(true),
-        ),
-        (
-            Tmux::Lists(vec![session("pane-1", 100, 0)]),
-            Shown::Same,
-            Some(false),
-        ),
+        (Tmux::Lists(Vec::new()), Shown::NoSuch),
+        (Tmux::Lists(vec![session("pane-2", 100, 1)]), Shown::NoSuch),
+        (Tmux::Lists(vec![session("pane-1", 100, 0)]), Shown::Same),
         // Made at another time than the entry says: nobody can judge.
         (
             Tmux::Lists(vec![session("pane-1", 101, 0)]),
             Shown::Unjudged,
-            Some(false),
         ),
         // tmux did not say when it was made: taken for the same.
-        (Tmux::Lists(vec![undated]), Shown::Same, Some(false)),
-        (Tmux::Partial, Shown::Unjudged, None),
-        (Tmux::Refuses, Shown::Unjudged, None),
-        (Tmux::Fails, Shown::Unjudged, None),
+        (Tmux::Lists(vec![undated]), Shown::Same),
+        (Tmux::Partial, Shown::Unjudged),
+        (Tmux::Refuses, Shown::Unjudged),
+        (Tmux::Fails, Shown::Unjudged),
     ];
-    for (tmux, wanted, gone) in cases {
+    for (tmux, wanted) in cases {
         let host = Scripted::new(tmux.clone());
         assert_eq!(shown(&*host, "pane-1", Some(100)).await, wanted, "{tmux:?}");
-        assert_eq!(is_gone(&*host, "pane-1").await, gone, "{tmux:?}");
+    }
+}
+
+/// A record of its own in which a pane ran isolated in `pane-1` and went
+/// while the isolation stood.
+fn marked() -> IsolatedPanes {
+    let panes = IsolatedPanes::of(Place::NoPlace);
+    let session = Some("pane-1".to_owned());
+    let noted = panes.note(1, session, None, Some(IsolatedHow::User), 1_000);
+    assert_eq!(noted.len(), 1);
+    assert_eq!(panes.gone(1, 2_000).len(), 1);
+    assert!(panes.begins_isolated(None, "pane-1"));
+    panes
+}
+
+/// Finding IK3-3 and the rule of retiring. Fails if a mark retires where
+/// nothing says that its session is over (in `Ended::is_over`: a list that
+/// was not read whole, no answer, or tmux's "no" without tmux's own word
+/// before it, taken for "over"), and fails if the last session of a
+/// server keeps its marks although the pane's own client heard tmux end
+/// it (`Listed::Refused` not taken behind `Witness::Heard`).
+#[tokio::test]
+async fn the_marks_of_a_session_retire_on_tmuxs_own_word_and_never_on_a_question_that_failed() {
+    let without = Tmux::Lists(vec![session("pane-2", 100, 1)]);
+    let still = Tmux::Lists(vec![session("pane-1", 100, 0)]);
+    let cases = [
+        (without.clone(), Witness::Heard, true),
+        (without, Witness::Asked, true),
+        // The server ended with its last session.
+        (Tmux::Refuses, Witness::Heard, true),
+        // The same answer with nothing before it says nothing.
+        (Tmux::Refuses, Witness::Asked, false),
+        // The session is still listed: the client ended for another
+        // reason.
+        (still, Witness::Heard, false),
+        (Tmux::Partial, Witness::Heard, false),
+        (Tmux::Fails, Witness::Heard, false),
+        (Tmux::Fails, Witness::Asked, false),
+    ];
+    for (tmux, witness, retires) in cases {
+        let panes = marked();
+        let host = Scripted::new(tmux.clone());
+        let asked = Arc::clone(&host) as Arc<dyn Host>;
+        Ended::new(panes.clone(), asked, None, "pane-1".to_owned())
+            .over(witness)
+            .await;
+        assert_eq!(
+            panes.begins_closed(None, "pane-1").is_none(),
+            retires,
+            "{tmux:?} behind {witness:?}"
+        );
     }
 }
 
@@ -340,9 +381,9 @@ async fn a_session_left_isolated_is_entered_closed_and_isolated_unless_tmux_list
     }
 }
 
-/// Fails if the marks of a session retire on anything but tmux's own list,
-/// read whole, without it: in `closed::retire_if_gone`, take out the
-/// question, or see the first test. `EndSession` answers "done" in every
+/// Fails if the marks of a session Mimir ended by its name retire on
+/// anything but tmux's own list, read whole, without it: in
+/// `closed::retire_if_gone`, take out the question. `EndSession` answers "done" in every
 /// case, as before.
 #[tokio::test]
 async fn the_marks_of_a_session_mimir_ended_retire_only_when_tmux_lists_its_sessions_without_it() {

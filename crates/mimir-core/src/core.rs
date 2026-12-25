@@ -1978,13 +1978,15 @@ impl State {
             Request::ClosePane { pane } => {
                 // The session of the pane ends with it. Its marks retire
                 // once the pane has closed and tmux itself says that the
-                // session is gone, not before and not on the kill's word.
+                // session is over: to the pane's own client, which ends it
+                // by tmux's id of it, or in its list (`closed::Ended`).
                 let retiring = self.session_to_retire(pane);
                 self.pane_goes(pane);
                 match self.forget_pane(pane) {
                     Some(handle) => match retiring {
                         None => handle.close(Closing::End, reply),
                         Some(retiring) => {
+                            let killed = handle.session_killed();
                             let (done, closed) = oneshot::channel();
                             handle.close(Closing::End, done);
                             tokio::spawn(async move {
@@ -1994,7 +1996,13 @@ impl State {
                                 if let Ok(response) = closed.await {
                                     let _ = reply.send(response);
                                 }
-                                retiring.await;
+                                let heard = killed.load(std::sync::atomic::Ordering::SeqCst);
+                                let witness = if heard {
+                                    closed::Witness::Heard
+                                } else {
+                                    closed::Witness::Asked
+                                };
+                                retiring.over(witness).await;
                             });
                         }
                     },
