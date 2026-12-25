@@ -429,3 +429,30 @@ fn over_ssh_with_ids_a_wait_ends_with_its_own_call_and_no_other() {
         (Some(AgentState::Working), Some(WaitsFor::Subagents))
     );
 }
+
+// A host may send the id with the start of a call and not with its end
+// (an input too large to read, an interpreter without JSON): read to the
+// safe side. Fails if an end without an id closed a call that has one.
+#[test]
+fn over_ssh_an_end_without_its_id_does_not_end_the_wait_of_a_call_that_has_one() {
+    use HookEventName as E;
+    let mut events = vec![
+        event(E::UserPromptSubmit),
+        remote_call(E::PreToolUse, "b1", None),
+        remote_call(E::PermissionRequest, "b1", None),
+    ];
+    assert_eq!(told(&after_remote(&events)), WAITS);
+    // Some call ended; which one is not said.
+    events.push(HookEvent {
+        tool_use_id: None,
+        tool_name: None,
+        ..event(E::PostToolUse)
+    });
+    assert_eq!(told(&after_remote(&events)), WAITS);
+    // The end of the turn ends it.
+    events.push(event(E::Stop));
+    assert_eq!(
+        told(&after_remote(&events)),
+        (Some(AgentState::Done), None)
+    );
+}
