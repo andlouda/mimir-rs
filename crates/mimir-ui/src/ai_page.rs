@@ -2770,8 +2770,9 @@ impl AiPage {
                     | SealedKind::PaneLevelRemoved
                     | SealedKind::BarListRemoved
             );
-            // What is no list cannot be confirmed: its line says so.
-            let confirm = (!entry.is_no_list()).then(|| {
+            // What is no list, or no choice, cannot be confirmed: its line
+            // says so.
+            let confirm = entry.may_be_confirmed().then(|| {
                 self.button(
                     Button {
                         stop: Stop::Seal(row, true),
@@ -3342,6 +3343,7 @@ pub fn taken_over_text(entry: &Unconfirmed) -> String {
         | SealedKind::PatternRemoved
         | SealedKind::PaneLevel
         | SealedKind::PaneLevelRemoved
+        | SealedKind::PaneSetsUnread
         | SealedKind::BarList
         | SealedKind::BarListRemoved => t!("ai.over_other", what = what),
     }
@@ -3380,6 +3382,7 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
         SealedKind::BarListRemoved => t!("ai.seal_bar_list_removed", what = what),
         SealedKind::LocalHookMode if entry.what.is_empty() => t!("ai.seal_local_hook"),
         SealedKind::LocalHookMode => t!("ai.seal_local_hook_list", what = what),
+        SealedKind::PaneSetsUnread => t!("ai.seal_sets_unread", what = what),
         SealedKind::PaneSets => {
             let on = entry.switches_on.as_ref();
             let sets: Vec<String> = on

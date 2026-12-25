@@ -198,6 +198,15 @@ mod tests {
             .spawn()
             .expect("a shell");
         let shell = ProcessId::of(other.id()).expect("the shell");
+        // The kernel lets the parent go on a moment before it puts the new
+        // program in the place of the old one, and until then the child
+        // still runs this one: 1213 of 20000 starts on the Pi. The question
+        // is about the shell.
+        let began = std::time::Instant::now();
+        while program_of(shell) == program_of(me) {
+            assert!(began.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::yield_now();
+        }
         assert!(!each_runs_as(&[shell], me));
         assert!(!each_runs_as(&[me, shell], me));
         assert!(each_runs_as(&[shell], shell));

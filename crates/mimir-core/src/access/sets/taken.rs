@@ -93,6 +93,9 @@ impl Gate {
     ///   would switch on cannot be told, so the choice is empty. That takes
     ///   more than was asked and never less; the user switches on again what
     ///   is wanted once the vault is open.
+    /// - **It has two:** neither counts, and either could be gone tomorrow.
+    ///   An empty choice takes the place of both (finding N4 of the second
+    ///   review of 25 December 2026).
     ///
     /// A pane whose session is not known has nothing kept: for it the set is
     /// off for this run ([`Gate::forget_pane_sets`]).
@@ -153,15 +156,7 @@ impl Gate {
                         sets,
                         ..value.clone()
                     };
-                    click.chose = self.lower_entry(
-                        store,
-                        PANE_SETS_KIND,
-                        id,
-                        Some(stored),
-                        &after,
-                        grants,
-                        click,
-                    );
+                    click.chose = self.lower_choice(store, id, Some(stored), &after, grants, click);
                 }
             }
             [] => {
@@ -193,17 +188,115 @@ impl Gate {
                     return;
                 }
                 let grants = !chosen.is_empty();
-                click.chose =
-                    self.lower_entry(store, PANE_SETS_KIND, &id, None, &value, grants, click);
+                click.chose = self.lower_choice(store, &id, None, &value, grants, click);
             }
-            // Two for one session: neither counts, and nothing is on.
-            _ => return,
+            two => {
+                let Ok(id) = Store::new_id() else {
+                    click.failed = true;
+                    return;
+                };
+                let none = PaneSetsValue::of(&session, &BTreeSet::new());
+                click.chose = self.lower_choice(store, &id, None, &none, false, click);
+                // They stay where the empty one does not count: two keep
+                // everything off as well.
+                let counts = matches!(&reading, Reading::Withheld(_))
+                    || self
+                        .seals()
+                        .reading()
+                        .entry(store, PANE_SETS_KIND, &id)
+                        .is_ok_and(|read| read.is_some_and(|read| read.counts()));
+                if click.chose && counts {
+                    self.end_pane_sets(store, |known, _| {
+                        two.iter().any(|(old, _, _)| old == known)
+                    });
+                }
+            }
         }
         click.sets_off = match set {
             Some(set) if on.contains(set) || (!told && click.chose) => vec![set.to_owned()],
             Some(_) => Vec::new(),
             None => on.into_iter().collect(),
         };
+    }
+
+    /// Writes a choice with less in it ([`Gate::lower_entry`]). Where the
+    /// store does not take it, the vault gets the seal of an empty choice
+    /// under its id: an entry that does not carry its seal, or is not there,
+    /// keeps everything off in that session after the next start as well
+    /// (finding M1 of the second review of 25 December 2026). Called with
+    /// the turn at the disk. `true` if the entry was written.
+    fn lower_choice(
+        &self,
+        store: &Arc<Store>,
+        id: &str,
+        before: Option<&serde_json::Value>,
+        after: &PaneSetsValue,
+        grants: bool,
+        click: &mut Click,
+    ) -> bool {
+        if self.lower_entry(store, PANE_SETS_KIND, id, before, after, grants, click) {
+            return true;
+        }
+        let none = PaneSetsValue {
+            sets: BTreeSet::new(),
+            ..after.clone()
+        };
+        if none.is_sound() {
+            let _ = self.sealed_now(PANE_SETS_KIND, id, &none);
+        }
+        false
+    }
+
+    /// The pane that showed this session is gone while the session may run
+    /// on: what the user had switched on there ends, and what they had
+    /// switched off stays (decision 18 of 25 December 2026; finding N1). A
+    /// client lets a pane go without a question and can open its session
+    /// again, so nothing the user restricted may end with the pane.
+    ///
+    /// Of the choice stays what the profile of the host switches on too.
+    /// Where that cannot be told, or the choice does not count, nothing
+    /// stays on; one whose seal was made for another session is left alone.
+    /// On this machine nothing is on without a choice, so it goes whole.
+    /// Called with the turn at the switches.
+    pub(in crate::access) fn end_sets_given(
+        &self,
+        store: &Arc<Store>,
+        profile: Option<&str>,
+        session: &str,
+    ) {
+        let _kept = self.kept_turn();
+        let Some(host) = profile else {
+            self.end_pane_sets(store, |_, sets| sets.names(None, session));
+            return;
+        };
+        let reading = self.seals().reading();
+        let by_profile = match &reading {
+            Reading::Withheld(_) => BTreeSet::new(),
+            _ => super::profile_sets(store, &reading, host),
+        };
+        for read in reading.entries(store, PANE_SETS_KIND).unwrap_or_default() {
+            let Some(value) = read.shown_as::<PaneSetsValue>() else {
+                continue;
+            };
+            let of_other = matches!(&reading, Reading::Open(opened)
+                if opened.seals_other_session(PANE_SETS_KIND, read.id(), read.shown_only()));
+            if of_other || !value.names(profile, session) {
+                continue;
+            }
+            let sets: BTreeSet<String> = if read.counts() {
+                value.sets.intersection(&by_profile).cloned().collect()
+            } else {
+                BTreeSet::new()
+            };
+            if sets == value.sets {
+                continue;
+            }
+            let grants = !sets.is_empty();
+            let after = PaneSetsValue { sets, ..value };
+            let before = Some(read.shown_only());
+            let mut click = Click::default();
+            let _ = self.lower_choice(store, read.id(), before, &after, grants, &mut click);
+        }
     }
 
     /// The click that takes a rule out of a set: the set is written without

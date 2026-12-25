@@ -31,27 +31,34 @@ async fn a_level_comes_back_with_its_pane_after_a_restart_before_anything_is_ask
 }
 
 #[tokio::test]
-async fn a_level_ends_with_its_pane_and_with_a_session_that_is_gone() {
+async fn a_level_stays_with_its_session_until_that_is_gone() {
     let setup = setup();
     for (pane, session) in [(1, "pane-1"), (2, "pane-2")] {
         setup.shows(pane, session);
         assert!(setup.gate.set_pane_level(pane, Level::Read));
     }
 
-    // Closed for good, as the window says it.
+    // The pane goes, as the window says it: the level does not (decision 18
+    // of 25 December 2026, turned round: it ended with the pane before, and
+    // a client could let the pane go and open the session again).
     setup.gate.forget_pane(1);
     setup.gate.end_switch(1, None, "pane-1");
-    assert_eq!(setup.kept().len(), 1);
+    assert_eq!(setup.kept().len(), 2);
     setup.shows(3, "pane-1");
+    assert_eq!(setup.gate.pane_level(3), Level::Read);
+
+    // At a start, only where the list of sessions is known.
+    setup.gate.end_gone_switches(None, Some(&[]));
+    assert_eq!(setup.kept().len(), 2);
+    setup
+        .gate
+        .end_gone_switches(Some(&["pane-2".to_owned()]), None);
+    assert_eq!(setup.kept().len(), 1);
     assert_eq!(
         setup.gate.pane_level(3),
         Level::Run,
         "also its seal is gone"
     );
-
-    // At a start, only where the list of sessions is known.
-    setup.gate.end_gone_switches(None, Some(&[]));
-    assert_eq!(setup.kept().len(), 1);
     setup.gate.end_gone_switches(Some(&[]), None);
     assert!(setup.kept().is_empty());
 }
