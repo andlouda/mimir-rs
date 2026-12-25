@@ -213,11 +213,22 @@ nice -n 10 "$cargo" clippy "${LOCKED[@]}" --workspace --no-default-features --li
 # What each of the two runs printed stays in target/check-released-*.log:
 # a filter that matches no test passes with "0 tests", so the number of
 # tests that really ran is asked for below.
-RELEASED_UI=(--test without_test_mode --test start_checks --test started_with
+#
+# The tests that say there is no test mode run on their own, with a log of
+# their own, and each is asked for by its name: added up with the others,
+# those alone reached the number (finding L2 of the review of 25 December
+# 2026).
+RELEASED_MODE=(the_option_parser_knows_no_switch_of_the_test_mode
+  nothing_of_a_test_counts_in_a_program_without_test_mode
+  the_help_names_no_switch_of_the_test_mode)
+RELEASED_UI=(--test start_checks --test started_with
   --test startup --test fonts --test locales)
 RELEASED_CORE_TEST=a_program_without_test_mode_admits_no_client_as_a_test
 {
   built=0
+  echo "check-run: released-without-test-mode"
+  nice -n 10 "$cargo" test "${LOCKED[@]}" -p mimir-ui --test without_test_mode \
+    --jobs "$JOBS" --no-fail-fast 2>&1 | tee target/check-released-mode.log || built=$?
   echo "check-run: released-window"
   nice -n 10 "$cargo" test "${LOCKED[@]}" -p mimir-ui "${RELEASED_UI[@]}" \
     --jobs "$JOBS" --no-fail-fast 2>&1 | tee target/check-released-ui.log || built=$?
@@ -258,9 +269,9 @@ RELEASED_CORE_TEST=a_program_without_test_mode_admits_no_client_as_a_test
       }'
 
 # The tests of the released configuration really ran: the one test of the
-# core by its exact name, and of the window's tests at least the three of
-# without_test_mode. A renamed test or a filter that matches nothing would
-# otherwise pass as "0 tests".
+# core and the three of without_test_mode by their exact names, and some of
+# the window's others. A renamed test, an ignored one or a filter that
+# matches nothing would otherwise pass as "0 tests".
 released_passed() { # <log file>: the tests that passed in it
   awk '/^test result: ok\./ { passed += $4 } END { print passed + 0 }' "$1"
 }
@@ -268,8 +279,14 @@ if [ "$(released_passed target/check-released-core.log)" -ne 1 ]; then
   echo "check: the test $RELEASED_CORE_TEST did not run without test mode (see target/check-released-core.log); was it renamed?" >&2
   exit 1
 fi
-if [ "$(released_passed target/check-released-ui.log)" -lt 3 ]; then
-  echo "check: fewer than three tests of the released configuration ran (see target/check-released-ui.log)" >&2
+for name in "${RELEASED_MODE[@]}"; do
+  if ! found_in -qxF -e "test $name ... ok" -- target/check-released-mode.log; then
+    echo "check: the test $name of without_test_mode did not pass without test mode (see target/check-released-mode.log); was it renamed or ignored?" >&2
+    exit 1
+  fi
+done
+if [ "$(released_passed target/check-released-ui.log)" -lt 1 ]; then
+  echo "check: no other test of the released window ran (see target/check-released-ui.log)" >&2
   exit 1
 fi
 

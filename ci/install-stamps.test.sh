@@ -165,8 +165,23 @@ case "$1" in
     if [ "$does" = edit ]; then echo changed >>version; fi
     passed=1
     case "$*" in
-      # The tests of the program as it is released: at least three run.
-      *"--test without_test_mode"*) if [ "$does" != hollow ]; then passed=3; fi ;;
+      # The tests of the program as it is released, by their names.
+      *"--test without_test_mode"*)
+        case "$does" in
+          hollow) passed=0 ;;
+          renamed) passed=3 ;;
+          *)
+            passed=3
+            for name in the_option_parser_knows_no_switch_of_the_test_mode \
+              nothing_of_a_test_counts_in_a_program_without_test_mode \
+              the_help_names_no_switch_of_the_test_mode; do
+              echo "test $name ... ok"
+            done
+            ;;
+        esac
+        ;;
+      # The others of the same configuration: more than three.
+      *"--test start_checks"*) passed=5 ;;
       # What cargo leaves behind with test mode holds the mark of it.
       *mimir-ui/test-mode*)
         mkdir -p target/debug
@@ -228,6 +243,12 @@ echo hollow >"$CARGO/does"
 run_script check.sh
 check "a check without the tests of the released program fails" [ "$STATUS" -ne 0 ]
 check "and leaves no stamp either" not_stamped
+# Three tests pass there, and they are others: the number alone says nothing.
+echo renamed >"$CARGO/does"
+run_script check.sh
+check "a check without one of these tests by its name fails" [ "$STATUS" -ne 0 ]
+check "and names the test" said "the_option_parser_knows_no_switch_of_the_test_mode"
+check "and leaves no stamp" not_stamped
 echo unmarked >"$CARGO/does"
 run_script check.sh
 check "a check whose program with test mode has no mark fails" [ "$STATUS" -ne 0 ]
