@@ -6,8 +6,8 @@
 //! with the vault open where there is one, after its entry in the log, and
 //! counting only with its seal. Whether it is chosen on the page "Hooks" or an
 //! entry is confirmed on the page "AI", the list it names has to carry its
-//! seal ([`super::named_list`]) and the log gets the same entry. Back to asking is what the user can always
-//! do: at the click, the seal first and then the entry
+//! seal ([`super::named_list`]) and the log gets the same entry. Back to
+//! asking is what the user can always do: at the click, the seal first and then the entry
 //! ([`Gate::local_hook_asks`]). Without an entry the hook asks.
 //!
 //! Only the window calls the functions that change anything here: there is

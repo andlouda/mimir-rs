@@ -338,7 +338,7 @@ impl Gate {
         let Reading::Open(opened) = self.seals().reading() else {
             return None;
         };
-        let said = super::live_value(store, PANE_SETS_KIND, id)?;
+        let said = crate::access::live_value(store, PANE_SETS_KIND, id)?;
         opened
             .seals_other_session(PANE_SETS_KIND, id, &said)
             .then(|| opened.kept_of(PANE_SETS_KIND, id))

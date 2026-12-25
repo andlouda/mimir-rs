@@ -144,7 +144,7 @@ fn a_line_on_the_screen_that_is_too_long_is_asked_about_and_names_stay_refused()
     let rows = "x".repeat(79) + "\n";
     let long = rows.repeat(1 << 13);
     let judgment = judge_shown(&long, &[]);
-    assert_eq!(judgment.dangers, [unread.clone()]);
+    assert_eq!(judgment.dangers, std::slice::from_ref(&unread));
     assert!(!judgment.refused && !judgment.may_be_ruled());
     for line in [
         format!("{long}cat ~/.ssh/id_ed25519"),

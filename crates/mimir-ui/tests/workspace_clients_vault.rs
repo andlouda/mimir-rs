@@ -415,7 +415,10 @@ fn no_master_password_is_asked_for_until_the_core_said_the_vault_may_open(cx: &m
     assert_eq!(setup.core.locking_busy.get(), 0, "asked once");
     assert!(setup.cx.debug_bounds("vault-master").is_none());
     assert!(setup.cx.debug_bounds("vault-memory-asking").is_some());
-    setup.cx.executor().advance_clock(Duration::from_secs(1));
+    setup
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     setup.cx.run_until_parked();
     assert!(setup.cx.debug_bounds("vault-master").is_some());
 }

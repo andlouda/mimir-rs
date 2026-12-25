@@ -84,7 +84,6 @@ pub use place::Place;
 pub use private_keys::{hide_private_keys, mark_private_keys, KeyMark};
 pub use rule_words::{covers, is_pattern_words, is_rule_words, suggested_words};
 pub use segment::SHELLS;
-pub use segment::SHELLS;
 use segment::{
     judge_segment, names_key_option, program_start, runs_shell, KEY_NAMES, KEY_PROGRAMS,
     SSH_VALUE_OPTIONS, WRAPPERS, WRAPPERS_WITH_A_VALUE,
