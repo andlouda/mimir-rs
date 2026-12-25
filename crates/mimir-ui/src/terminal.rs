@@ -70,7 +70,10 @@ use mimir_term::{
 };
 
 mod copying;
+mod link_stood;
 mod slices;
+
+pub use link_stood::LINK_REST;
 
 actions!(
     terminal,
@@ -559,6 +562,9 @@ pub struct TerminalView {
     /// (`chooses_links`). The address under it is underlined. `None`
     /// otherwise, which is nearly always: then no address is looked for.
     link_pointer: Option<(Point<Pixels>, Modifiers)>,
+    /// The link under the resting pointer as it was found last, and when
+    /// output changed it (`link_stood.rs`).
+    rested: link_stood::Rested,
     /// Where the pane takes the pointer, as of the last frame: it tells
     /// whether the pointer is over the pane when only a key changes.
     hitbox: Option<Hitbox>,
@@ -603,6 +609,7 @@ impl TerminalView {
             remote_asked: false,
             search: None,
             link_pointer: None,
+            rested: link_stood::Rested::default(),
             hitbox: None,
             reported_button: None,
             reported_cell: None,
@@ -635,6 +642,8 @@ impl TerminalView {
         self.remote_told = Some(Instant::now());
         if self.remote != remote {
             self.remote = remote;
+            // A reference under the pointer may be a link from now on.
+            self.look_at_link_anew();
             cx.notify();
         }
     }
@@ -2476,6 +2485,7 @@ impl TerminalView {
         }
         let before = self.pointed_link();
         self.link_pointer = pointer;
+        self.look_at_link_anew();
         if self.pointed_link() != before {
             cx.notify();
         }
@@ -2550,7 +2560,12 @@ impl TerminalView {
                     .then(|| self.link_under(position))
                     .flatten();
                 match chosen {
-                    Some(link) => cx.emit(TerminalViewEvent::LinkChosen(link.address)),
+                    Some(link) if self.link_stood(cx) => {
+                        cx.emit(TerminalViewEvent::LinkChosen(link.address));
+                    }
+                    // Output has just changed the link under the pointer:
+                    // the click opens nothing, and is nothing else.
+                    Some(_) => cx.notify(),
                     None => self.mouse_down(position, cx),
                 }
             }

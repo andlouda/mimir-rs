@@ -111,6 +111,8 @@ impl TerminalView {
             // others now.
             self.selection = None;
         }
+        // Output may have changed the link under the resting pointer.
+        self.note_pointed_link(cx);
         self.tell_owner(cx);
     }
 
