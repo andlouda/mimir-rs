@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::*;
-use crate::seal::{SealState, Seals};
+use crate::seal::{Reading, SealState, Seals};
 use crate::vault_marker::{seals_made_in, SEALS_FILE};
 use crate::vault_seen::VaultSeen;
 
@@ -63,6 +63,24 @@ fn the_entries_of_a_vault_of_format_2_moved_aside_do_not_get_new_seals() {
     // The vault stays open: the user makes the seals anew, or puts the
     // entries back.
     assert!(vault.is_open());
+    // And everything is read as strictly as while the vault is locked: it
+    // is the one restrictive reading (no entry counts, whatever it grants),
+    // not a state of its own with rules of its own. Fails if seals that
+    // were taken away were read as "no vault" or as open with nothing in
+    // them, under which entries count.
+    let taken_away = seals(&vault, &witness);
+    assert!(matches!(
+        taken_away.reading(),
+        Reading::Withheld(SealState::Unreadable)
+    ));
+    assert!(taken_away.unreadable_now());
+    // Only the user's act makes them anew, and that seals nothing.
+    assert!(taken_away.start_anew());
+    assert!(matches!(taken_away.reading(), Reading::Open(_)));
+    vault.lock();
+    fs::remove_dir_all(directory.join(ENTRIES)).unwrap();
+    private_directory(&directory.join(ENTRIES)).unwrap();
+    vault.unlock(&secret(MASTER)).unwrap();
 
     vault.lock();
     fs::remove_dir(directory.join(ENTRIES)).unwrap();

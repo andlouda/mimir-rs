@@ -1,10 +1,12 @@
 //! Where memory that the system swaps out ends up (`docs/SPEC.md`, "Nach
 //! der Prüfung des Tresors", V-M1).
 //!
-//! Mimir cannot lock the page with the key of the open vault into memory
-//! (`crate::secrets`, "What this does not hold"). So a machine short of
-//! memory can write it to its swap, where it stays after a lock and after
-//! the program ended; and a hibernation writes all of memory there. What
+//! Mimir locks the page with the key of the open vault into memory where
+//! the system lets it, and nothing else (`crate::secrets`, "What this does
+//! not hold"): the memory Argon2id works in and secrets on their way to a
+//! login are not. So a machine short of memory can write those to its swap,
+//! where they stay after a lock and after the program ended; and a
+//! hibernation writes all of memory there. What
 //! Mimir can do is look, once at its start, and say on the page "Vault"
 //! what it found: swap in clear on a disk is the one case that needs the
 //! user.
