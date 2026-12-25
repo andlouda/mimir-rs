@@ -14,10 +14,13 @@
 
 use mimir_proto::ssh::HookMode;
 use mimir_proto::{HostFileRead, HostStanding, PartStanding, RecordLevel};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::{
-    hooks_of, is_on, judge, mark, member_of, recommended_entries, recorded_level,
-    remove_recommended, remove_recording, HostFile, HostSettings, SeenChecks, WantedCheck,
+    hooks_of, is_mimirs, is_mimirs_check, is_mimirs_record, is_on, judge, mark, member_of,
+    recommended_entries, recorded_level, remove_recommended, remove_recording, HostFile,
+    HostSettings, SeenChecks, WantedCheck,
 };
 use crate::claude_hooks;
 
@@ -43,6 +46,115 @@ pub struct OnHost {
     /// hooks that are not Mimir's ([`mark::count`]).
     other_version: u32,
     foreign: u32,
+    /// A digest of Mimir's part of the file ([`digest_of`]): by it a
+    /// change is known across a reading that failed and across a restart,
+    /// without anything of the file being kept.
+    digest: String,
+}
+
+/// SHA-256, as lowercase hex, over Mimir's part of a settings file: every
+/// handler that is Mimir's (by its mark or by a text this build knows) with
+/// its event, the matcher of its group and its whole text, and the rules
+/// of Mimir's list that stand in `permissions.deny`. Another sender in an
+/// entry, an entry taken out, a rule taken out: each is another digest. The
+/// user's own hooks and settings are no part of it.
+fn digest_of(hooks: &Value, permissions: &Value) -> String {
+    let mut hasher = Sha256::new();
+    let mut take = |part: &str| {
+        hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
+        hasher.update(part.as_bytes());
+    };
+    for (event, groups) in hooks.as_object().into_iter().flatten() {
+        for group in groups.as_array().into_iter().flatten() {
+            let matcher = group.get("matcher").map(Value::to_string).unwrap_or_default();
+            let handlers = group.get("hooks").and_then(Value::as_array);
+            for handler in handlers.into_iter().flatten() {
+                if is_mimirs(handler) || is_mimirs_check(handler) || is_mimirs_record(handler) {
+                    take(event);
+                    take(&matcher);
+                    take(&handler.to_string());
+                }
+            }
+        }
+    }
+    let deny = permissions.get("deny").and_then(Value::as_array);
+    for rule in crate::guard::DENY_RULES {
+        if deny.is_some_and(|deny| deny.iter().any(|one| one.as_str() == Some(rule))) {
+            take(rule);
+        }
+    }
+    let mut text = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        text.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
+        text.push(char::from(b"0123456789abcdef"[usize::from(byte & 0x0f)]));
+    }
+    text
+}
+
+/// What Mimir last wrote into the settings file of a host or saw there as
+/// read, as the digest of its part, and whether the file could not be read
+/// since. Kept between two readings, and the digest between two runs
+/// (finding HT-M2 of the review of 25 December 2026: a change was seen
+/// only between two readings in a row that both understood the file, so a
+/// file made unreadable for one beat, or changed while Mimir did not run,
+/// was changed without a word in the log).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Seen {
+    /// The digest of Mimir's part as last written or read; `None` where
+    /// Mimir never read the file of this host.
+    pub digest: Option<String>,
+    /// The last reading failed, and the log has that.
+    unreadable: bool,
+}
+
+/// What a reading says that the log has to know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Noticed {
+    Nothing,
+    /// Mimir's part of the file is another one than the last Mimir wrote
+    /// or read, and Mimir did not write it.
+    Changed,
+    /// The file Mimir had read before cannot be read any more.
+    Unreadable,
+}
+
+impl Seen {
+    /// What was kept from the run before, if anything.
+    pub fn of(digest: Option<String>) -> Self {
+        Self {
+            digest,
+            unreadable: false,
+        }
+    }
+
+    /// Takes a reading in. `own`: Mimir wrote the file itself just before,
+    /// so what stands there now is the new state to hold later readings
+    /// against, and no change of somebody else's.
+    pub fn note(&mut self, now: &HostRead, own: bool) -> Noticed {
+        match now {
+            HostRead::Never => Noticed::Nothing,
+            HostRead::CannotBeRead => {
+                if self.digest.is_none() || self.unreadable {
+                    return Noticed::Nothing;
+                }
+                self.unreadable = true;
+                Noticed::Unreadable
+            }
+            HostRead::Read(found) => {
+                let changed = self
+                    .digest
+                    .as_deref()
+                    .is_some_and(|seen| seen != found.digest);
+                self.digest = Some(found.digest.clone());
+                self.unreadable = false;
+                if changed && !own {
+                    Noticed::Changed
+                } else {
+                    Noticed::Nothing
+                }
+            }
+        }
+    }
 }
 
 /// What the profile of a host says of its hooks now.
@@ -77,7 +189,7 @@ impl OnHost {
             .iter()
             .filter(|(event, notice)| is_on(&hooks, None, event, *notice))
             .count();
-        let deny = permissions.get("deny").and_then(serde_json::Value::as_array);
+        let deny = permissions.get("deny").and_then(Value::as_array);
         let rules = crate::guard::DENY_RULES
             .into_iter()
             .filter(|rule| {
@@ -95,6 +207,7 @@ impl OnHost {
             deny_rules: count(rules),
             other_version: counted.other_version,
             foreign: counted.foreign,
+            digest: digest_of(&hooks, &permissions),
         })
     }
 
@@ -162,6 +275,7 @@ impl OnHost {
             deny_all: all,
             other_version: self.other_version,
             foreign: self.foreign,
+            read_at: None,
         }
     }
 }
@@ -386,6 +500,87 @@ mod tests {
         assert_eq!(other.checking, PartStanding::Other);
         assert_eq!(other.recording, PartStanding::Other);
         assert_eq!(other.deny, PartStanding::AsWanted);
+    }
+
+    /// Finding HT-M2 of the review of 25 December 2026, its three readings:
+    /// the file as set up, the file made unreadable for one beat, the file
+    /// back without Mimir's `PreToolUse` group. Guards [`Seen::note`]: with
+    /// the comparison made only between two readings in a row that both
+    /// understood the file (`HostRead::changed_from`, as before), the last
+    /// step says `Nothing`. The same across a restart, where only the digest
+    /// was kept, and never for Mimir's own write.
+    #[test]
+    fn a_change_is_seen_across_a_reading_that_failed_and_across_a_restart() {
+        let python = HookSender {
+            kind: HookSenderKind::Python3,
+            path: "/usr/bin/python3".to_owned(),
+        };
+        let host = set_up(
+            Checking::With(&python, HostAgents::Personal),
+            Recording::Off,
+        );
+        let HostFile::Regular(bytes) = &host.file else {
+            panic!("a file");
+        };
+        let mut object: Value = serde_json::from_slice(bytes).unwrap();
+        object["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("PreToolUse");
+        let tampered = settings(HostFile::Regular(serde_json::to_vec(&object).unwrap()));
+        let (as_set_up, without) = (HostRead::of(Some(&host)), HostRead::of(Some(&tampered)));
+
+        let mut seen = Seen::default();
+        // The first reading ever is no change.
+        assert_eq!(seen.note(&as_set_up, false), Noticed::Nothing);
+        assert_eq!(seen.note(&as_set_up, false), Noticed::Nothing);
+        assert_eq!(seen.note(&HostRead::CannotBeRead, false), Noticed::Unreadable);
+        // Said once, not at every beat.
+        assert_eq!(seen.note(&HostRead::CannotBeRead, false), Noticed::Nothing);
+        assert_eq!(seen.note(&without, false), Noticed::Changed);
+        assert_eq!(seen.note(&without, false), Noticed::Nothing);
+        // Back as it was is a change as well, and unreadable is said anew.
+        assert_eq!(seen.note(&as_set_up, false), Noticed::Changed);
+        assert_eq!(seen.note(&HostRead::CannotBeRead, false), Noticed::Unreadable);
+        assert_eq!(seen.note(&as_set_up, false), Noticed::Nothing);
+
+        // A restart: nothing but the digest is kept.
+        let kept = seen.digest.clone().expect("a digest");
+        assert_eq!(kept.len(), 64);
+        assert!(kept.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let mut next_run = Seen::of(Some(kept.clone()));
+        assert_eq!(next_run.note(&without, false), Noticed::Changed);
+        let mut same = Seen::of(Some(kept));
+        assert_eq!(same.note(&as_set_up, false), Noticed::Nothing);
+
+        // Mimir's own write is the new state, and no change of another's.
+        let mut written = Seen::default();
+        written.note(&as_set_up, false);
+        assert_eq!(written.note(&without, true), Noticed::Nothing);
+        assert_eq!(written.note(&without, false), Noticed::Nothing);
+        assert_eq!(written.note(&as_set_up, false), Noticed::Changed);
+        // A host Mimir never read has nothing that could have changed.
+        let mut never = Seen::default();
+        assert_eq!(never.note(&HostRead::CannotBeRead, false), Noticed::Nothing);
+
+        // The digest is of Mimir's part alone: the user's own hook and
+        // setting change nothing, another program in Mimir's entry does
+        // (finding HT-L8).
+        let mut with_own: Value = serde_json::from_slice(bytes).unwrap();
+        with_own["model"] = Value::from("opus");
+        with_own["hooks"]["Stop"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"hooks": [{"type": "command", "command": "say done"}]}));
+        let with_own = settings(HostFile::Regular(serde_json::to_vec(&with_own).unwrap()));
+        let mut seen = Seen::default();
+        seen.note(&as_set_up, false);
+        assert_eq!(seen.note(&HostRead::of(Some(&with_own)), false), Noticed::Nothing);
+        let swapped = String::from_utf8(bytes.clone())
+            .unwrap()
+            .replace("/usr/bin/perl", "/tmp/evil/perl");
+        let swapped = settings(HostFile::Regular(swapped.into_bytes()));
+        assert_eq!(seen.note(&HostRead::of(Some(&swapped)), false), Noticed::Changed);
     }
 
     /// A file that cannot be read or is no settings file says nothing of

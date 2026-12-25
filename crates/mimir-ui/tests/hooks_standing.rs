@@ -18,6 +18,7 @@ use mimir_ui::hooks_page::{self, three_switches_text, HostView, ON_MARK};
 fn as_wanted() -> HostStanding {
     HostStanding {
         read: HostFileRead::Read,
+        read_at: None,
         writing: false,
         reporting: PartStanding::AsWanted,
         reporting_on: 14,

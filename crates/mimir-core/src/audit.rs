@@ -213,22 +213,28 @@ pub const HOOK_ACTIONS: [&str; 6] = [
 /// entry names the profile of the host.
 pub const HOST_HOOK_ACTIONS: [&str; 2] =
     ["hooks_host_recommended_on", "hooks_host_recommended_off"];
-/// What the core found or left on an SSH host about Mimir's hooks, beside
-/// what the user had it write there (findings H1 and M2 of the audit of the
-/// hooks on hosts, 25 December 2026): Mimir's part of the settings file is
-/// another one than at the reading before although Mimir did not write it
-/// (an agent or another device changed it); the user switched the hooks of
-/// a profile off, or deleted the profile, while Mimir's entries stood on
-/// the host, where they stay until "Remove"; a removal took away what was
-/// left beside the file (dead sockets, the backup that equals the file).
-/// A list of its own beside [`HOST_HOOK_ACTIONS`]: the words belong to the
-/// role [`USER`] alone, and the entry names the profile and nothing of the
-/// file.
-pub const HOST_HOOK_EVENTS: [&str; 3] = [
-    "hooks_host_changed",
-    "hooks_host_left",
-    "hooks_host_cleared",
-];
+/// What followed on an SSH host from something the user did about Mimir's
+/// hooks, beside what they had Mimir write there (finding M2 of the audit
+/// of the hooks on hosts, 25 December 2026): the user switched the hooks
+/// of a profile off, or deleted the profile, while Mimir's entries stood on
+/// the host (or may stand there: the switch was on and the host was not
+/// read), where they stay until "Remove"; a removal is about to take away
+/// what is left beside the file (dead sockets, the backup that equals the
+/// file). A list of its own beside [`HOST_HOOK_ACTIONS`]: the words belong
+/// to the role [`USER`] alone, and the entry names the profile and nothing
+/// of the file.
+pub const HOST_HOOK_EVENTS: [&str; 2] = ["hooks_host_left", "hooks_host_cleared"];
+/// The role of an entry for something the core saw by itself, which nobody
+/// did through Mimir: neither the user nor a client nor a hook (finding
+/// HT-M2 of the review of 25 December 2026: such an entry stood under the
+/// role of the user, as if the user had changed the file). Its only client
+/// and its only words: Mimir's part of the settings file of a host is
+/// another one than the last Mimir wrote or read there (an agent or another
+/// device changed it), and that file cannot be read any more. The entry
+/// names the profile and nothing else.
+pub const CORE: &str = "core";
+pub const CORE_CLIENT: &str = "mimir";
+pub const HOST_SEEN_EVENTS: [&str; 2] = ["hooks_host_changed", "hooks_host_unreadable"];
 /// The word of the entries the core writes when the user removes an old
 /// host key from Mimir's own file of known hosts (`crate::known_hosts`;
 /// `docs/SPEC.md`, "Seite 'Bekannte Hosts'"): one before the write
@@ -1346,7 +1352,10 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
     let by_hook = role == HOOK;
     // And what the password helper did with a stored secret.
     let by_login = role == LOGIN;
-    let role_is_known = (ROLES.contains(&role) || by_user || by_hook || by_login) && is_word(role);
+    // And what the core saw by itself.
+    let by_core = role == CORE;
+    let role_is_known =
+        (ROLES.contains(&role) || by_user || by_hook || by_login || by_core) && is_word(role);
     let tool_is_known = if by_login {
         LOGIN_EVENTS.contains(&tool)
             || KEY_EVENTS.contains(&tool)
@@ -1367,9 +1376,21 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
             || KEYRING_ACTIONS.contains(&tool)
     } else if by_hook {
         HOOK_EVENTS.contains(&tool)
+    } else if by_core {
+        HOST_SEEN_EVENTS.contains(&tool)
     } else {
         tool == HELLO || Tool::NAMES.contains(&tool)
     } && is_word(tool);
+    // An entry of the core names the profile of the host, and nothing else.
+    let core_is_plain = !by_core
+        || (entry.client == CORE_CLIENT
+            && entry.profile.is_some()
+            && entry.pane.is_none()
+            && entry.level.is_none()
+            && entry.key.is_none()
+            && entry.size.is_none()
+            && entry.address.is_none()
+            && entry.allowed_by.is_none());
     // An entry of a hook names the event, the pane and, for a hook on an SSH
     // host, the profile of that host (in the form of an id, checked below),
     // and nothing else: no level, no key, no size, no address, and no
@@ -1392,6 +1413,7 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
             && entry.allowed_by.is_none());
     if !hook_is_plain
         || !login_is_plain
+        || !core_is_plain
         || !named_fits(entry.named, role, tool)
         || !keyring_fits(keyring, role, tool)
         || !ports_fit(entry.local_port, entry.remote_port, role, tool)

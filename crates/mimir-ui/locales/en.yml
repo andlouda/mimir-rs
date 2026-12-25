@@ -2265,3 +2265,5 @@ audit.tool_hooks_host_changed: "hooks of an SSH host: Mimir's part of the settin
 audit.tool_hooks_host_left: "hooks of an SSH host: switched off or profile deleted while Mimir's entries stand there; they stay until removed"
 audit.tool_hooks_host_cleared: "hooks of an SSH host: a removal took away what was left beside the file (sockets nobody listens on, the backup that equals the file)"
 hooks.thing_rules_note: "Mimir's note settings.json.mimir-rules beside the settings file: one number that says which rules of permissions.deny were yours when Mimir added its own"
+ai.role_core: "Mimir itself (what it saw without anybody acting through it)"
+audit.tool_hooks_host_unreadable: "hooks of an SSH host: the settings file there cannot be read any more"

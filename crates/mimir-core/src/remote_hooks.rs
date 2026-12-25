@@ -79,7 +79,7 @@ mod rules_note_tests;
 mod standing;
 
 pub use entry::{CheckParts, SeenChecks, WantedCheck};
-pub use standing::{HostRead, OnHost, Wanted};
+pub use standing::{HostRead, Noticed, OnHost, Seen, Wanted};
 
 /// The directory below the home on the host that holds the sockets of this
 /// instance.

@@ -65,6 +65,12 @@ pub enum HostFileRead {
 #[serde(deny_unknown_fields)]
 pub struct HostStanding {
     pub read: HostFileRead,
+    /// When the core last tried to read the file, in milliseconds since
+    /// the Unix epoch; `None` where it never did. What is said here is as
+    /// old as that, and the pages say so once it is more than a few
+    /// minutes (finding HT-L11 of the review of 25 December 2026).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<u64>,
     /// A write of Mimir's to the file may still be under way on the host
     /// (its temporary directory is there): what was read may not be the
     /// end of it.

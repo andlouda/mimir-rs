@@ -5744,9 +5744,10 @@ async fn carry_out(
     // `~/.claude` that is empty now. It is part of the removal the log
     // knows of; what could not be taken stays, and the next plan lists it.
     if let Some(clear) = planned.clear.as_ref().filter(|clear| !clear.is_nothing()) {
-        if host.clear_hooks_leftovers(clear).await.is_ok() {
-            host.log_host_event(crate::audit::HOST_HOOK_EVENTS[2]);
-        }
+        // The log first, as everywhere: nothing is taken that it does not
+        // know of (finding HT-L12 of the review of 25 December 2026).
+        host.log_host_event(crate::audit::HOST_HOOK_EVENTS[1]);
+        let _ = host.clear_hooks_leftovers(clear).await;
     }
     // The switch of the profile: on after a setup, off after a removal.
     let profiles = profiles.clone();
@@ -5814,8 +5815,10 @@ fn stop_hooks(host: &Arc<SshHost>) {
     // knows that its entries stand there, the log says that they were left
     // (finding M2 of the audit of 25 December 2026), and the page Hooks
     // goes on to show the host with "on the host, not wanted".
-    if host.has_mimirs_entries() {
-        host.log_host_event(crate::audit::HOST_HOOK_EVENTS[1]);
+    // The same where the switch was on and the host was not read in this
+    // run, or cannot be read: the entries may stand there (HT-L10).
+    if host.has_mimirs_entries() || host.hooks_not_known() {
+        host.log_host_event(crate::audit::HOST_HOOK_EVENTS[0]);
     }
     host.switch_hooks(false);
     let host = Arc::clone(host);

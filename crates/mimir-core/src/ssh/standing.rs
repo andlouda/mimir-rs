@@ -10,7 +10,10 @@
 //! ([`SshHost::look_again`]): an agent that takes Mimir's entry out of the
 //! file, or a second device that sets the host up another way, shows within
 //! half a minute and gets an entry in the log (`hooks_host_changed`, with
-//! the id of the profile and nothing of the file).
+//! the id of the profile and nothing of the file). What a reading is held
+//! against is the digest of Mimir's part as Mimir last wrote or read it,
+//! kept through a reading that failed and, in the store, through a restart
+//! ([`SEEN_KIND`]; finding HT-M2 of the review of 25 December 2026).
 //!
 //! The answer for the pages is made when they ask, from what was read and
 //! the profile as it is at that moment ([`SshHost::standing`]).
@@ -21,15 +24,38 @@ use std::time::Instant;
 use mimir_proto::HostStanding;
 
 use super::{socket_check_due, SshHost, SSH_FAILED};
-use crate::audit::{AuditEntry, AuditOutcome, AuditSink, HOST_HOOK_EVENTS, USER};
+use serde::{Deserialize, Serialize};
+
+use crate::audit::{AuditEntry, AuditOutcome, AuditSink, CORE, CORE_CLIENT, HOST_SEEN_EVENTS, USER};
 use crate::host::{Host, HostError};
-use crate::remote_hooks::{HostRead, HostSettings, Wanted, WantedCheck};
+use crate::remote_hooks::{HostRead, HostSettings, Noticed, Seen, Wanted, WantedCheck};
+
+/// The kind of the entry that keeps, per profile, the digest of Mimir's
+/// part of the settings file of its host as Mimir last wrote or read it
+/// (`docs/SPEC.md`, "Was auf einem Host steht"). Its id is the id of the
+/// profile. It gives no right and holds nothing of the file: by it a change
+/// made while Mimir did not run is seen at the next reading.
+pub const SEEN_KIND: &str = "host_hooks_seen";
+
+/// What that entry holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeenOnHost {
+    /// SHA-256 of Mimir's part of the file, 64 lowercase hex digits.
+    digest: String,
+}
 
 /// What a host keeps of its settings file between two readings.
 #[derive(Debug, Default)]
 pub(super) struct Kept {
     /// What the last reading came to.
     read: HostRead,
+    /// When that was, in milliseconds since the Unix epoch.
+    read_at: Option<u64>,
+    /// What Mimir last wrote or read there, to hold the next reading
+    /// against; `None` until the first reading of this run has looked up
+    /// what the run before kept.
+    seen: Option<Seen>,
     /// When the window's question last had the file read again.
     looked: Option<Instant>,
     /// A write of Mimir's may still be under way there.
@@ -47,14 +73,67 @@ impl SshHost {
     /// gets an entry in the log, unless Mimir wrote it itself (`own`).
     pub(crate) fn note_standing(&self, read: Option<&HostSettings>, own: bool) {
         let now = HostRead::of(read);
-        let changed = {
-            let mut kept = self.kept();
-            let changed = now.changed_from(&kept.read);
-            kept.read = now;
-            changed
+        // What the run before kept, looked up once and outside the lock.
+        let stored = if self.kept().seen.is_none() {
+            Some(self.stored_digest())
+        } else {
+            None
         };
-        if changed && !own {
-            self.log_host_event(HOST_HOOK_EVENTS[0]);
+        let (noticed, keep) = {
+            let mut kept = self.kept();
+            let seen = kept
+                .seen
+                .get_or_insert_with(|| Seen::of(stored.flatten()));
+            let before = seen.digest.clone();
+            let noticed = seen.note(&now, own);
+            let after = seen.digest.clone();
+            kept.read = now;
+            kept.read_at = Some(crate::hook_server::now_ms());
+            (noticed, after.filter(|after| Some(after) != before.as_ref()))
+        };
+        if let Some(digest) = keep {
+            self.keep_digest(digest);
+        }
+        match noticed {
+            Noticed::Nothing => {}
+            Noticed::Changed => self.log_host_seen(HOST_SEEN_EVENTS[0]),
+            Noticed::Unreadable => self.log_host_seen(HOST_SEEN_EVENTS[1]),
+        }
+    }
+
+    /// The digest the run before kept for this profile, if it kept one that
+    /// has the form of one.
+    fn stored_digest(&self) -> Option<String> {
+        let store = self.serving.as_ref()?.store.as_ref()?;
+        let entry = store
+            .get::<SeenOnHost>(SEEN_KIND, &self.profile.id)
+            .ok()??;
+        let digest = entry.value?.digest;
+        (digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+        .then_some(digest)
+    }
+
+    /// Keeps the digest of Mimir's part as last written or read, away from
+    /// the runtime. Where it cannot be kept, a change between two runs goes
+    /// unseen, as before; within a run nothing depends on it.
+    fn keep_digest(&self, digest: String) {
+        let Some(store) = self
+            .serving
+            .as_ref()
+            .and_then(|serving| serving.store.clone())
+        else {
+            return;
+        };
+        let id = self.profile.id.clone();
+        let keep = move || {
+            let _ = store.put(SEEN_KIND, &id, &SeenOnHost { digest });
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(keep)),
+            Err(_) => keep(),
         }
     }
 
@@ -69,7 +148,13 @@ impl SshHost {
         ) {
             return;
         }
-        self.kept().read = HostRead::CannotBeRead;
+        self.note_standing(None, false);
+    }
+
+    /// Whether Mimir's entries may stand on the host although nothing says
+    /// so: the file was never read in this run, or cannot be read.
+    pub(crate) fn hooks_not_known(&self) -> bool {
+        !matches!(self.kept().read, HostRead::Read(_))
     }
 
     /// Reads the settings file again if the last look of this kind is
@@ -104,9 +189,9 @@ impl SshHost {
     /// and the bar list under the seal of the profile (the reading the plan
     /// uses).
     pub(crate) async fn standing(&self) -> HostStanding {
-        let (read, writing) = {
+        let (read, read_at, writing) = {
             let kept = self.kept();
-            (kept.read.clone(), kept.writing)
+            (kept.read.clone(), kept.read_at, kept.writing)
         };
         let reports = self.hooks_wanted();
         let checks = reports && self.check_wanted();
@@ -123,21 +208,34 @@ impl SshHost {
             record: self.record_wanted(),
         });
         standing.writing = writing;
+        standing.read_at = read_at;
         standing
     }
 
     /// Writes an entry about the hooks of this host into the log, away from
-    /// the runtime: one of the fixed words of [`HOST_HOOK_EVENTS`] and the
+    /// the runtime: one of the fixed words of `audit::HOST_HOOK_EVENTS` and the
     /// id of the profile. Without a log (a host without the serving of
     /// hooks) nothing is written.
     pub(crate) fn log_host_event(&self, word: &'static str) {
+        self.log_about_host(USER, crate::access::WINDOW, word);
+    }
+
+    /// The same for what the core saw by itself on the host, which nobody
+    /// did through Mimir: the role of the core, one of the fixed words of
+    /// `audit::HOST_SEEN_EVENTS` (finding HT-M2 of the review of 25 December
+    /// 2026).
+    fn log_host_seen(&self, word: &'static str) {
+        self.log_about_host(CORE, CORE_CLIENT, word);
+    }
+
+    fn log_about_host(&self, role: &'static str, client: &str, word: &'static str) {
         let Some(serving) = &self.serving else {
             return;
         };
         let entry = AuditEntry {
             time: crate::hook_server::now_ms(),
-            role: USER,
-            client: crate::access::WINDOW.to_owned(),
+            role,
+            client: client.to_owned(),
             tool: word,
             level: None,
             pane: None,

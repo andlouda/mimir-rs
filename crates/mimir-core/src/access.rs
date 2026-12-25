@@ -7310,7 +7310,14 @@ fn is_own_name(name: &str) -> bool {
         .flat_map(char::to_lowercase)
         .collect();
     plain.starts_with("mimir")
-        || [WINDOW, USER_ROLE, crate::audit::HOOK, crate::audit::LOGIN].contains(&plain.as_str())
+        || [
+            WINDOW,
+            USER_ROLE,
+            crate::audit::HOOK,
+            crate::audit::LOGIN,
+            crate::audit::CORE,
+        ]
+        .contains(&plain.as_str())
 }
 
 /// The first line of `text` without control characters, without characters
