@@ -360,10 +360,10 @@ pub(crate) struct HookState {
     pub(crate) lost: u32,
     /// The session the lines of an SSH host name, once one named one
     /// ([`bound::named_session`]). Never shown or logged.
+    pub(crate) host_session: Option<String>,
     /// When the first event of this state came: an answer of a host to a
     /// question older than that says nothing of it ([`bound::at_round`]).
     pub(crate) born_ms: u64,
-    pub(crate) host_session: Option<String>,
     /// The Claude Code process whose hooks told the kept session, on this
     /// machine, once the hook server named one ([`bound::is_inner`]).
     pub(crate) sender: Option<u32>,
@@ -597,7 +597,9 @@ pub(crate) fn apply_remote(
     event: &HookEvent,
     now_ms: u64,
 ) -> Option<HookState> {
-    if bound::is_remote_compaction(before.as_ref(), event) {
+    if bound::spares_the_question(before.as_ref(), event)
+        || bound::is_remote_compaction(before.as_ref(), event)
+    {
         return before.map(|mut kept| {
             kept.last_ms = now_ms;
             kept

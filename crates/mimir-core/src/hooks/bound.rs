@@ -189,6 +189,34 @@ pub(super) fn is_remote_compaction(before: Option<&HookState>, event: &HookEvent
         && same
 }
 
+/// Whether a line of an SSH host that names no session must not touch a
+/// state with an open question (review findings AS2-1 and AS2-7):
+///
+/// - A `SessionStart` or `SessionEnd`: the agent whose dialog is open
+///   neither starts nor ends its session; the line is another's.
+/// - Once lines of this host have named their session
+///   ([`HookState::host_session`]), also a `Stop` and a
+///   `UserPromptSubmit` without one: the agent's own would name it, so
+///   any process of the user on the host could otherwise clear a real
+///   question with one line.
+///
+/// What remains on a host that sends no ids at all: a `UserPromptSubmit`
+/// there ends the questions of its pane, and nothing tells the user's
+/// own from a forged one.
+pub(super) fn spares_the_question(before: Option<&HookState>, event: &HookEvent) -> bool {
+    let Some(kept) = before else {
+        return false;
+    };
+    if kept.calls.asking().is_none() || event.session_id.is_some() {
+        return false;
+    }
+    match event.name {
+        HookEventName::SessionStart | HookEventName::SessionEnd => true,
+        HookEventName::Stop | HookEventName::UserPromptSubmit => kept.host_session.is_some(),
+        _ => false,
+    }
+}
+
 /// What [`inner_event`] made of an event of an SSH host.
 pub(super) enum Taken {
     /// The event was an inner session's (or one about it): this is kept,
@@ -222,7 +250,12 @@ pub(super) fn inner_event(before: Option<HookState>, event: &HookEvent, now_ms: 
     // and where the host is too slow for a round, or a second agent runs
     // below the same first process, nothing else would ever let a `Stop`
     // of the agent through again.
-    if kept.inner > 0 && now_ms.saturating_sub(kept.inner_since_ms) >= UNHEARD_MS {
+    // Never while a question is open, and only after five minutes
+    // without any line of the pane (review finding AS2-1): an inner
+    // session that works is heard, and a pane that waits for the user is
+    // silent because it waits.
+    let quiet = now_ms.saturating_sub(kept.last_ms) >= UNHEARD_MS;
+    if kept.inner > 0 && quiet && kept.calls.asking().is_none() {
         kept.inner = 0;
     }
     let about_inner = match event.name {
@@ -276,7 +309,13 @@ pub(super) fn named_session(before: Option<HookState>, event: &HookEvent, now_ms
     if !other {
         return Taken::Open(Some(kept));
     }
-    let heard = now_ms.saturating_sub(kept.own_ms) < UNHEARD_MS;
+    // A session that waits for the user is silent because it waits: with
+    // a question open it keeps its place for as long as it takes (review
+    // finding AS2-1). Otherwise it loses it only when no line of any
+    // session came for five minutes: a Claude Code of the agent's own
+    // that runs long keeps the pane heard.
+    let heard = kept.calls.asking().is_some()
+        || now_ms.saturating_sub(kept.last_ms) < UNHEARD_MS;
     if in_turn(&kept) && heard {
         if super::calls::Calls::is_asking(event) {
             return Taken::Open(Some(kept));

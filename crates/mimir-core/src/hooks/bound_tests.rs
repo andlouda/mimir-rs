@@ -328,3 +328,131 @@ fn a_count_of_inner_sessions_that_no_round_heals_does_not_swallow_stops_for_good
     let done = apply_remote(Some(after), &remote(E::Stop), 2_500).unwrap();
     assert_eq!(done.state, Some(AgentState::Done));
 }
+
+/// What is kept after these lines of an SSH host, each with its time;
+/// bound to the process 77 after the first if `bound`.
+fn at_times(events: &[(HookEvent, u64)], bound: bool) -> Option<HookState> {
+    let mut kept = None;
+    for (at, (event, at_ms)) in events.iter().enumerate() {
+        kept = apply_remote(kept, event, *at_ms);
+        if at == 0 && bound {
+            let seen = SeenAgent {
+                process: 77,
+                alone: false,
+            };
+            assert!(at_round(kept.as_mut().expect("kept"), seen, *at_ms));
+        }
+    }
+    kept
+}
+
+// Review finding AS2-1, sequence a. Fails without
+// `kept.calls.asking().is_some()` in `named_session`: after five silent
+// minutes any line of another session under the mark took the place of
+// the session that waits, and its question with it.
+#[test]
+fn a_session_that_waits_for_the_user_keeps_its_place_however_long() {
+    use HookEventName as E;
+    let minute = 60_000;
+    let mut events = vec![
+        (event(E::UserPromptSubmit, Some(OUTER)), 1_000),
+        (event(E::PermissionRequest, Some(OUTER)), 2_000),
+    ];
+    // The user is away for an hour. A second session under the same mark
+    // works meanwhile.
+    for (at, name) in [E::SessionStart, E::PreToolUse, E::PostToolUse, E::Stop]
+        .into_iter()
+        .enumerate()
+    {
+        events.push((event(name, Some(INNER)), 60 * minute + at as u64));
+        let kept = at_times(&events, false).expect("the state stays");
+        assert_eq!(kept.state, Some(AgentState::Waiting), "{name:?}");
+        assert_eq!(kept.host_session.as_deref(), Some(OUTER), "{name:?}");
+    }
+    // Without a question, and with five minutes in which no session said
+    // anything, the other one takes the place; a Claude Code of the
+    // agent's own that works all the while does not.
+    let busy = [
+        (event(E::UserPromptSubmit, Some(OUTER)), 1_000),
+        (event(E::PreToolUse, Some(INNER)), 4 * minute),
+        (event(E::PreToolUse, Some(INNER)), 8 * minute),
+        (event(E::Stop, Some(INNER)), 12 * minute),
+    ];
+    let kept = at_times(&busy, false).unwrap();
+    assert_eq!(
+        (kept.state, kept.host_session.as_deref()),
+        (Some(AgentState::Working), Some(OUTER))
+    );
+}
+
+// Review finding AS2-1, sequence b. Fails if `inner_event` ages the count
+// while a question is open, if `Calls::turn_ended` clears a counted
+// question at a `Stop`, or if an unnamed `SessionEnd` removes a state
+// whose question is open (`bound::spares_the_question`): the `Stop` and
+// the end of the agent's own background `claude -p` said "done" and then
+// took the state away while the dialog was open.
+#[test]
+fn over_ssh_without_ids_the_end_of_an_inner_session_never_ends_a_question() {
+    use HookEventName as E;
+    let minute = 60_000;
+    let mut events = vec![
+        (remote(E::UserPromptSubmit), 1_000),
+        // The agent starts `claude -p` in the background.
+        (remote(E::SessionStart), 2_000),
+        // More than five minutes later the agent itself asks.
+        (remote(E::PreToolUse), 7 * minute),
+        (remote(E::PermissionRequest), 7 * minute + 1),
+    ];
+    assert_eq!(
+        at_times(&events, true).unwrap().state,
+        Some(AgentState::Waiting)
+    );
+    // The inner one stops and ends, whenever.
+    for (name, at_ms) in [(E::Stop, 8 * minute), (E::SessionEnd, 20 * minute)] {
+        events.push((remote(name), at_ms));
+        let kept = at_times(&events, true).expect("the state stays");
+        assert_eq!(kept.state, Some(AgentState::Waiting), "{name:?}");
+    }
+    // The same for a state no round has bound.
+    assert_eq!(
+        at_times(&events, false).map(|kept| kept.state),
+        Some(Some(AgentState::Waiting))
+    );
+}
+
+// Review finding AS2-7. Fails without the `host_session.is_some()` arm of
+// `bound::spares_the_question`: once the lines of a host name their
+// session, a line without one (any process of the user there can send it)
+// cleared a real question.
+#[test]
+fn once_a_host_names_its_sessions_a_line_without_one_ends_no_question() {
+    use HookEventName as E;
+    let asks = vec![
+        (event(E::UserPromptSubmit, Some(OUTER)), 1_000),
+        (event(E::PermissionRequest, Some(OUTER)), 2_000),
+    ];
+    for forged in [E::UserPromptSubmit, E::Stop, E::SessionStart, E::SessionEnd] {
+        let mut events = asks.clone();
+        events.push((remote(forged), 3_000));
+        let kept = at_times(&events, false).expect("the state stays");
+        assert_eq!(kept.state, Some(AgentState::Waiting), "{forged:?}");
+    }
+    // The agent's own prompt, with its session, ends it.
+    let mut events = asks;
+    events.push((event(E::UserPromptSubmit, Some(OUTER)), 3_000));
+    assert_eq!(
+        at_times(&events, false).unwrap().state,
+        Some(AgentState::Working)
+    );
+    // What remains on a host that sends no ids: a prompt ends the
+    // questions of its pane, whoever sent it.
+    let plain = [
+        (remote(E::UserPromptSubmit), 1_000),
+        (remote(E::PermissionRequest), 2_000),
+        (remote(E::UserPromptSubmit), 3_000),
+    ];
+    assert_eq!(
+        at_times(&plain, false).unwrap().state,
+        Some(AgentState::Working)
+    );
+}

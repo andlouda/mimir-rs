@@ -271,16 +271,18 @@ fn without_ids_a_wait_ends_only_when_fewer_calls_are_open_than_questions() {
     assert_eq!(told(&kept), WORKS);
 }
 
-// Fails without the clearing in `Calls::turn_ended`: a question whose end
-// was lost would outlive the turn of an agent that runs nothing else.
+// Fails without the clearing in `Calls::turn_ended`: on this machine a
+// question whose call is not known (its `PreToolUse` was lost, and so was
+// its end) would outlive the turn of an agent that runs nothing else.
+// (Over SSH without ids a counted question is kept at a `Stop` since
+// review finding AS2-1: the `Stop` may be another's.)
 #[test]
 fn nothing_asks_once_the_agent_sits_at_its_prompt() {
     use HookEventName as E;
-    let kept = after_remote(&[
-        remote(E::UserPromptSubmit),
-        // The `PreToolUse` of the call was lost, and so was its end.
-        remote(E::PermissionRequest),
-        remote(E::Stop),
+    let kept = after(&[
+        event(E::UserPromptSubmit),
+        event(E::PermissionRequest),
+        event(E::Stop),
     ]);
     assert_eq!(told(&kept), (Some(AgentState::Done), None));
     assert_eq!(kept.calls, super::Calls::default());
@@ -376,13 +378,14 @@ fn over_ssh_the_stop_of_the_manager_does_not_end_the_wait_of_a_subagent_it_no_lo
         remote(E::Stop),
     ];
     assert_eq!(told(&after_remote(&lost_start)), WAITS);
-    // A new session forgets all of it.
+    // A session that ends or starts without a name while the question is
+    // open is not the agent's (review finding AS2-1): the question stays.
     events.push(remote(E::SessionEnd));
     events.push(remote(E::SessionStart));
-    assert_eq!(
-        told(&after_remote(&events)),
-        (Some(AgentState::Done), None)
-    );
+    assert_eq!(told(&after_remote(&events)), WAITS);
+    // The next prompt ends it.
+    events.push(remote(E::UserPromptSubmit));
+    assert_eq!(told(&after_remote(&events)), WORKS);
 }
 
 /// A tool event of an SSH host whose command passes the ids on.

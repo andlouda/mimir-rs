@@ -366,7 +366,13 @@ impl Calls {
         // The agent's own calls are all over at its `Stop`. A call that
         // is still counted is somebody else's (a subagent whose start was
         // lost or reset away), and so may a question be.
-        let others = subagents_run || self.reset_open || self.counted > 0;
+        // And a counted question is never the agent's own at its `Stop`
+        // (review finding AS2-1): no agent ends its turn with its own
+        // dialog open, so the `Stop` is another's (a Claude Code the agent
+        // started, whose count was lost) or the question is. It ends by
+        // the count of calls, the answer, a prompt or a new session.
+        let counted_asks = self.asks.iter().any(|ask| ask.by == By::Counted);
+        let others = subagents_run || self.reset_open || self.counted > 0 || counted_asks;
         if !others {
             self.clear();
             return;
