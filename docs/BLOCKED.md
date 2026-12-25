@@ -3547,3 +3547,21 @@ Geänderte Tests, mit Grund:
 - `claude_hooks.rs`: Die Liste der Dateien, die Sperrlisten nennen dürfen, hat `access/named_list.rs` dazu (H4).
 
 Offen für `w-gate-focus`: `GateWork::change` beginnt dort eine Erweiterung erst auf dem Thread (`begin_ticketed`); der Klick muss auch dafür vorher festgehalten werden (`Gate::clicked`), und die Karten kennen die Sperrlisten noch nicht.
+
+## Nachprüfung der Korrekturen vom 25. Dezember 2026 (Zweig `w-landed-25b`; geschrieben, nicht gebaut, nicht getestet)
+
+Grundlage: die Prüfung von `w-landed-25` durch ein zweites Modell, jede Aussage am Code nachgesehen. Regeln in `docs/SPEC.md` bei den Befundnummern. Selbst entschieden, nach "Sicherheit und Stabilität zuerst":
+
+1. *Eine geänderte Wahl von Sets wegnehmen* holt weiter die versiegelte der anderen Sitzung zurück (sie ist dein Wort), sagt es jetzt aber, und die genannte Sitzung bekommt eine leere Wahl statt der Sets ihres Profils.
+2. *"Fragen" auf der Seite "Hooks"* wird immer geschickt. Ein Test verlangte das Gegenteil ("es fragt schon") und ist geändert: Die Seite weiß nicht, was noch wartet.
+3. *Eine versiegelte Sperrliste, die keine ist,* gilt neben Mimirs eigener und lässt sich löschen, obwohl sie sich nicht ändern lässt.
+4. *Eine Liste bestätigen und sofort danach den Modus, der sie nennt:* Der Modus wartet noch einmal auf dein Ja, wenn die Seite die Liste beim Klick noch nicht als bestätigt zeigte.
+
+Offen:
+
+- **M9:** Über den Testzugang lässt sich die Aufzeichnung eines Hosts lesen, auch wenn dort ein isoliertes Pane ist; ohne KI-Zugang kennt der Testzugang keine Isolierung; eine neue Antwort des Kerns kommt ohne Entscheidung durch. Betrifft nur Programme mit Testmodus.
+- **M7.2:** Ein Leerzeichen in der letzten Spalte ohne Umbruchzeichen beendet die Zeile. Von einer kürzeren Zeile ist das nicht zu unterscheiden; `tests/links.rs` hält das Verhalten fest.
+- **M8.4:** Von einer gekürzten Zeile wird vor Enter nur der gezeigte Teil noch einmal verglichen; die Frage warnt.
+- **H2.2:** Wie lange das Urteilen nach sehr vielen fremden Regeln neben einer versiegelten Liste dauert, ist nicht gemessen.
+- **H4.2:** Der Kern prüft beim Speichern eines SSH-Profils nicht, ob die genannte Liste ihr Siegel trägt; nur das Formular tut es. Ohne Siegel gilt sie neben Mimirs eigener.
+- **M1.4:** Für den Zeitpunkt der Antwort auf eine Frage gibt es keinen Test.

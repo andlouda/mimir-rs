@@ -42,6 +42,18 @@ fn the_release_build_and_the_check_look_for_the_mark_of_the_program() {
     );
 }
 
+/// Finding L1 of the review of the fixes of 25 December 2026: a program that
+/// fails while it writes the list a loop reads leaves a shorter list, and the
+/// loop ends as if it were whole.
+///
+/// Fails if a loop over licence files reads from such a program again, or if
+/// the check asks `grep` without `found_in` whether it was partial.
+#[test]
+fn no_list_of_licences_is_read_from_a_program_that_may_fail_unseen() {
+    assert!(!script("ci/third-party.sh").contains("done < <("));
+    assert!(!script("ci/check.sh").contains("if grep -qv"));
+}
+
 /// Finding NT-M6 of the review of 25 December 2026: after a check,
 /// `target/debug/mimir` is the program with the test interface, and the
 /// program the owner starts used to be a copy of that very file made by
