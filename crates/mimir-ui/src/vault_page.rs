@@ -1962,6 +1962,21 @@ impl VaultPage {
         }
     }
 
+    /// What the page says where the key of the vault is not in locked
+    /// memory in this run, with the reason. `None` where it is, and while
+    /// the owner has not said.
+    pub fn key_memory_says(&self) -> Option<String> {
+        match self.locking?.memory.key_memory {
+            mimir_proto::VaultKeyMemory::Locked => None,
+            mimir_proto::VaultKeyMemory::NotLockedLimit => {
+                Some(t!("vault.key_memory_limit").into_owned())
+            }
+            mimir_proto::VaultKeyMemory::NotLocked => {
+                Some(t!("vault.key_memory_not_locked").into_owned())
+            }
+        }
+    }
+
     /// How the vault locks itself, as the owner last said.
     pub fn locking(&self) -> Option<VaultLocking> {
         self.locking
@@ -5203,13 +5218,19 @@ impl VaultPage {
     /// to do about it, while there is a vault to open or an open one.
     /// Nothing else on the page depends on it.
     fn swap_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
-        let Some(sentence) = self.swap_says() else {
-            return;
-        };
-        let line = said(sentence)
-            .text_color(rgb(TEXT))
-            .debug_selector(|| "vault-swap".into());
-        self.push(blocks, block().mt(m(PAD)).child(line));
+        if let Some(sentence) = self.swap_says() {
+            let line = said(sentence)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-swap".into());
+            self.push(blocks, block().mt(m(PAD)).child(line));
+        }
+        // Beside it: whether the key itself is kept out of the swap.
+        if let Some(sentence) = self.key_memory_says() {
+            let line = said(sentence)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-key-memory".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        }
     }
 
     /// How many entries that give a right wait to be confirmed, and the way

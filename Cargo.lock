@@ -3523,6 +3523,7 @@ dependencies = [
  "ctap-hid-fido2",
  "curve25519-dalek",
  "ed25519-dalek",
+ "memmap2",
  "mimir-agents",
  "mimir-judge",
  "mimir-proto",

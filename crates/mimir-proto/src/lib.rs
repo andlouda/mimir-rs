@@ -796,6 +796,24 @@ pub struct VaultMemory {
     /// does not lock its memory, so what the system swaps out can end up
     /// there. Told on the page; no part of [`VaultMemory::is_protected`].
     pub swap: VaultSwap,
+    /// Whether the key of the vault is kept in memory that is locked into
+    /// RAM and out of dumps, in this run. Told on the page beside the swap;
+    /// no part of [`VaultMemory::is_protected`].
+    pub key_memory: VaultKeyMemory,
+}
+
+/// Whether the key of the vault is in locked memory (`docs/SPEC.md`, "Nach
+/// der Prüfung des Tresors", gesperrter Speicher).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultKeyMemory {
+    /// Locked into memory and out of dumps.
+    Locked,
+    /// Not locked: the limit of this process for locked memory is used up
+    /// or zero. The key is wiped as before, and can reach the swap.
+    NotLockedLimit,
+    /// Not locked: the system refused for another reason.
+    NotLocked,
 }
 
 /// Where memory that the system swaps out ends up on this machine

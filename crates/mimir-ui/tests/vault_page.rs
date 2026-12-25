@@ -5762,7 +5762,7 @@ fn the_keys_do_not_scroll_while_a_field_of_a_form_has_the_keyboard(cx: &mut Test
 // What the forms paint.
 
 /// Everything the page can show that has a name, in every state and form.
-const NAMED: [&str; 77] = [
+const NAMED: [&str; 78] = [
     "vault-state",
     "vault-done",
     "vault-intro",
@@ -5829,6 +5829,7 @@ const NAMED: [&str; 77] = [
     "vault-new-key-renews",
     "vault-new-key-ssh-keys",
     "vault-swap",
+    "vault-key-memory",
     "vault-keys-without-pin",
     "vault-keys-pin-changed",
     "vault-keys-pin-claimed",
@@ -6976,6 +6977,7 @@ const PROTECTED: VaultMemory = VaultMemory {
     no_core_file: true,
     open_anyway: false,
     swap: mimir_proto::VaultSwap::None,
+    key_memory: mimir_proto::VaultKeyMemory::Locked,
 };
 
 /// How the vault locks itself as the core says it: this choice, this time
@@ -7509,6 +7511,7 @@ const DUMPABLE: VaultMemory = VaultMemory {
     no_core_file: true,
     open_anyway: false,
     swap: mimir_proto::VaultSwap::None,
+    key_memory: mimir_proto::VaultKeyMemory::Locked,
 };
 
 /// How the vault locks itself, with Mimir's memory as `memory` says.
@@ -7560,6 +7563,36 @@ fn swap_in_clear_is_said_on_the_page_and_shuts_nothing(cx: &mut TestAppContext) 
             assert!(shown(cx, "vault-master"), "{swap:?} at {width}");
         }
         assert!(!page.read_with(cx, |page, _| page.memory_shut()));
+    }
+    // Whether the key is in locked memory stands beside it (decision of 25
+    // December 2026 on locked memory). Fails if `VaultPage::key_memory_says`
+    // says nothing where the key could not be locked.
+    assert_eq!(page.read_with(cx, |page, _| page.key_memory_says()), None);
+    for (state, key) in [
+        (
+            mimir_proto::VaultKeyMemory::NotLockedLimit,
+            "vault.key_memory_limit",
+        ),
+        (
+            mimir_proto::VaultKeyMemory::NotLocked,
+            "vault.key_memory_not_locked",
+        ),
+    ] {
+        tell_locking(
+            &page,
+            cx,
+            with_memory(VaultMemory {
+                key_memory: state,
+                ..PROTECTED
+            }),
+        );
+        assert_eq!(
+            page.read_with(cx, |page, _| page.key_memory_says()),
+            Some(mimir_ui::text(key, "en")),
+            "{state:?}"
+        );
+        assert!(shown(cx, "vault-key-memory"), "{state:?}");
+        assert!(shown(cx, "vault-master"), "nothing is shut by it");
     }
     // What to do stands in the sentence, in both languages.
     for locale in ["de", "en"] {
@@ -7683,6 +7716,7 @@ fn an_unprotected_memory_sets_no_vault_up(cx: &mut TestAppContext) {
             no_core_file: false,
             open_anyway: false,
             swap: mimir_proto::VaultSwap::None,
+            key_memory: mimir_proto::VaultKeyMemory::Locked,
         }),
     );
     assert!(!shown(cx, "vault-set-up"));

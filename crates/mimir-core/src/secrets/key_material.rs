@@ -19,26 +19,46 @@
 //! - [`WorkMemory`] is the memory of Argon2id, Mimir's own, wiped before it
 //!   is freed.
 //!
+//! # Locked, and kept out of dumps
+//!
+//! The place of a [`VaultKey`] is a page of its own: an anonymous mapping
+//! (`memmap2`, which the program already builds for its window) that is
+//! locked into memory (`mlock`), so that the system never writes it to
+//! swap, and marked `MADV_DONTDUMP`, so that it is in no core dump. The
+//! library has safe calls for all three (`MmapOptions::map_anon`,
+//! `MmapMut::lock`, `MmapMut::advise`), so Mimir's core still has no
+//! `unsafe` code (decision of the main session of 25 December 2026, on
+//! question 6 of the review).
+//!
+//! **Not being able to lock is no error.** A process may lock only so much
+//! (`RLIMIT_MEMLOCK`, 8 MiB by default on Debian 12; a key takes one page),
+//! and a container may forbid it. Then the key is kept on the heap as
+//! before, wiped when it is let go, and Mimir says so: [`key_memory`] is
+//! asked at the start (`crate::harden::Hardened::key_memory`) and whenever
+//! the page "Vault" asks, and the page says that the key of the vault can
+//! reach the swap, with the reason.
+//!
 //! # What this does not hold
 //!
-//! The pages are **not locked into memory** (`mlock`) and not kept out of
-//! a dump of the kernel's (`madvise(MADV_DONTDUMP)`): both calls take a raw
-//! address and are `unsafe` in every library Mimir has, and Mimir's core
-//! has no `unsafe` code. So a machine short of memory can still write the
-//! page with the open key, or pages of the work of Argon2id, to its swap,
-//! and a hibernation writes all of memory there. Mimir says at its start
-//! and on the page "Vault" how the swap of the machine stands
-//! (`crate::swap`), and how to encrypt it. (`docs/SPEC.md`, "Nach der
-//! Prüfung des Tresors", V-M1.)
-//!
-//! The ciphers copy a key into their own state while they work
-//! (`chacha20poly1305` wipes that state when it is dropped; `argon2` wipes
-//! its first hash). Those copies end with the call.
+//! - **The memory of Argon2id is not locked** ([`WorkMemory`]): 64 MiB for
+//!   each key from a master password, eight times the default limit, and
+//!   its blocks cannot be laid into a mapping without `unsafe` code. It is
+//!   wiped before it is freed; under memory pressure pages of it can reach
+//!   the swap while the key is made. The page "Vault" says how the swap of
+//!   the machine stands (`crate::swap`).
+//! - **Hibernation** writes locked pages to the disk as well.
+//! - The ciphers copy a key into their own state while they work
+//!   (`chacha20poly1305` wipes that state when it is dropped; `argon2`
+//!   wipes its first hash), and a result of a hash passes over the stack
+//!   on its way into the place. Those copies are short-lived, not locked.
 
 use std::fmt;
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use argon2::Block;
+use memmap2::{Advice, MmapMut, MmapOptions};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{never_implements, SecretError, KEY_LENGTH};
@@ -49,7 +69,114 @@ use super::{never_implements, SecretError, KEY_LENGTH};
 ///
 /// The type can be named outside the core (`Vault::purpose_key` hands one
 /// out); what is in it can be read only inside.
-pub struct VaultKey(Arc<Zeroizing<[u8; KEY_LENGTH]>>);
+pub struct VaultKey(Arc<Place>);
+
+/// Where the bytes of a key are.
+enum Place {
+    /// A page of its own, locked into memory and kept out of dumps.
+    Locked(MmapMut),
+    /// The heap, where no page could be locked.
+    Heap(Zeroizing<[u8; KEY_LENGTH]>),
+}
+
+impl Place {
+    /// A place for one key, all zeros: locked if the system lets it be.
+    fn new() -> Self {
+        Self::of(locked_page())
+    }
+
+    fn of(locked: io::Result<MmapMut>) -> Self {
+        match locked {
+            Ok(page) => Self::Locked(page),
+            Err(_) => {
+                // Remembered for the page "Vault": from now on a key of
+                // this run was kept where the system may swap it out.
+                NOT_LOCKED.store(true, Ordering::SeqCst);
+                Self::Heap(Zeroizing::new([0u8; KEY_LENGTH]))
+            }
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Locked(page) => &page[..KEY_LENGTH],
+            Self::Heap(bytes) => bytes.as_slice(),
+        }
+    }
+
+    fn bytes_mut(&mut self) -> Option<&mut [u8; KEY_LENGTH]> {
+        match self {
+            Self::Locked(page) => page.get_mut(..KEY_LENGTH)?.try_into().ok(),
+            Self::Heap(bytes) => {
+                let bytes: &mut [u8; KEY_LENGTH] = bytes;
+                Some(bytes)
+            }
+        }
+    }
+}
+
+impl Drop for Place {
+    /// Wiped before the page goes back to the system. (The heap wipes
+    /// itself.)
+    fn drop(&mut self) {
+        if let Self::Locked(page) = self {
+            page[..].zeroize();
+        }
+    }
+}
+
+/// A key of this run was kept in memory that is not locked.
+static NOT_LOCKED: AtomicBool = AtomicBool::new(false);
+
+/// A page for one key: anonymous, locked into memory, and not part of a
+/// dump. An error if the system refuses one of the three; a page that is
+/// mapped and not locked is given back, since it would be no better than
+/// the heap.
+fn locked_page() -> io::Result<MmapMut> {
+    let page = MmapOptions::new().len(KEY_LENGTH).map_anon()?;
+    page.lock()?;
+    page.advise(Advice::DontDump)?;
+    Ok(page)
+}
+
+/// Whether key material of this run is in locked memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyMemory {
+    /// A page can be locked, and no key of this run was kept elsewhere.
+    Locked,
+    /// The system lets this process lock no (more) memory: its limit
+    /// (`RLIMIT_MEMLOCK`) is used up or zero.
+    NotLockedLimit,
+    /// Locking was refused for another reason (not permitted here, or the
+    /// system has no such call).
+    NotLocked,
+}
+
+/// How the memory of key material stands right now: a page is tried, and
+/// what this run had to do before counts as well. Costs one page for a
+/// moment; never an error.
+pub fn key_memory() -> KeyMemory {
+    let tried = locked_page();
+    match tried {
+        Ok(_) if !NOT_LOCKED.load(Ordering::SeqCst) => KeyMemory::Locked,
+        // A page can be locked now, and one could not before: the limit was
+        // used up then.
+        Ok(_) => KeyMemory::NotLockedLimit,
+        Err(failure) => not_locked_for(&failure),
+    }
+}
+
+/// Why a page was not locked, from what the system said.
+fn not_locked_for(failure: &io::Error) -> KeyMemory {
+    use rustix::io::Errno;
+    let limit = [Errno::NOMEM, Errno::AGAIN];
+    match failure.raw_os_error() {
+        Some(code) if limit.iter().any(|errno| errno.raw_os_error() == code) => {
+            KeyMemory::NotLockedLimit
+        }
+        _ => KeyMemory::NotLocked,
+    }
+}
 
 impl VaultKey {
     /// A key whose bytes `fill` writes, in the place where they stay. If
@@ -57,10 +184,10 @@ impl VaultKey {
     pub(crate) fn filled(
         fill: impl FnOnce(&mut [u8; KEY_LENGTH]) -> Result<(), SecretError>,
     ) -> Result<Self, SecretError> {
-        let mut place = Arc::new(Zeroizing::new([0u8; KEY_LENGTH]));
+        let mut place = Arc::new(Place::new());
         // Just made, so nobody else holds it. If that were ever not so, no
         // key of zeros is handed out: there is no key then.
-        let Some(bytes) = Arc::get_mut(&mut place) else {
+        let Some(bytes) = Arc::get_mut(&mut place).and_then(Place::bytes_mut) else {
             return Err(SecretError::Damaged);
         };
         fill(bytes)?;
@@ -88,7 +215,7 @@ impl VaultKey {
 
     /// The bytes, where they are.
     pub(crate) fn as_slice(&self) -> &[u8] {
-        self.0.as_slice()
+        self.0.bytes()
     }
 
     /// One more holder of the same key. No byte is copied; the place is
@@ -151,6 +278,44 @@ mod tests {
         assert_eq!(Arc::strong_count(&key.0), 2);
         drop(shared);
         assert_eq!(Arc::strong_count(&key.0), 1);
+    }
+
+    // Decision of 25 December 2026 (mlock). Fails if a key that cannot be
+    // locked is an error instead of a key on the heap, or if such a key is
+    // not told (`NOT_LOCKED`).
+    #[test]
+    fn a_key_that_cannot_be_locked_is_kept_on_the_heap_and_said() {
+        let refused = io::Error::from(io::ErrorKind::PermissionDenied);
+        let mut place = Place::of(Err(refused));
+        assert!(matches!(place, Place::Heap(_)));
+        assert!(NOT_LOCKED.load(Ordering::SeqCst));
+        place.bytes_mut().unwrap().copy_from_slice(&[3; KEY_LENGTH]);
+        assert_eq!(place.bytes(), [3; KEY_LENGTH]);
+        // From then on the run says so, whatever a page does now.
+        assert_ne!(key_memory(), KeyMemory::Locked);
+        // What the system said decides the reason.
+        let limit = io::Error::from_raw_os_error(rustix::io::Errno::NOMEM.raw_os_error());
+        assert_eq!(not_locked_for(&limit), KeyMemory::NotLockedLimit);
+        let other = io::Error::from_raw_os_error(rustix::io::Errno::PERM.raw_os_error());
+        assert_eq!(not_locked_for(&other), KeyMemory::NotLocked);
+    }
+
+    // Where the system locks a page (it does wherever the limit is not
+    // zero), a key lives in one, reads back, and is as long as a key.
+    #[test]
+    fn a_locked_page_holds_a_key_and_reads_back() {
+        let Ok(page) = locked_page() else {
+            // A machine that locks nothing: the heap is tested above.
+            return;
+        };
+        assert_eq!(page.len(), KEY_LENGTH);
+        let mut place = Place::of(Ok(page));
+        assert!(matches!(place, Place::Locked(_)));
+        assert_eq!(place.bytes(), [0; KEY_LENGTH], "a new page is zeros");
+        place.bytes_mut().unwrap().copy_from_slice(&[9; KEY_LENGTH]);
+        assert_eq!(place.bytes(), [9; KEY_LENGTH]);
+        let key = VaultKey::from_slice(&[4; KEY_LENGTH]).unwrap();
+        assert_eq!(key.as_slice(), [4; KEY_LENGTH]);
     }
 
     #[test]

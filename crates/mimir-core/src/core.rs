@@ -1569,6 +1569,21 @@ impl MemoryGuard {
                 crate::swap::Swap::OnDisk => mimir_proto::VaultSwap::OnDisk,
                 crate::swap::Swap::Unknown => mimir_proto::VaultSwap::Unknown,
             },
+            // As tried at the start, and as this run had to keep its keys
+            // since: asked anew each time the page asks.
+            key_memory: match (self.hardened.key_memory, crate::secrets::key_memory()) {
+                (crate::secrets::KeyMemory::Locked, crate::secrets::KeyMemory::Locked) => {
+                    mimir_proto::VaultKeyMemory::Locked
+                }
+                (crate::secrets::KeyMemory::NotLocked, _)
+                | (_, crate::secrets::KeyMemory::NotLocked) => {
+                    mimir_proto::VaultKeyMemory::NotLocked
+                }
+                (crate::secrets::KeyMemory::NotLockedLimit, _)
+                | (_, crate::secrets::KeyMemory::NotLockedLimit) => {
+                    mimir_proto::VaultKeyMemory::NotLockedLimit
+                }
+            },
         }
     }
 
