@@ -181,15 +181,25 @@ enum Protect {
     No,
 }
 
-/// What an assertion without PIN that the library could not finish means:
-/// a refusal of the key (it answered with a status), or nothing that can be
-/// told (no key, no touch in time, a failure before the key answered).
+/// The statuses of CTAP2 with which a key says "not without the PIN": no
+/// credential is to be had without user verification (what `credProtect`
+/// level 3 answers), and a PIN is required.
+const NO_CREDENTIALS: u8 = 0x2E;
+const PIN_REQUIRED: u8 = 0x36;
+
+/// What an assertion without PIN that the library could not finish means.
+/// A refusal only where the key's status is about the PIN
+/// ([`NO_CREDENTIALS`], [`PIN_REQUIRED`]). Every other status says nothing
+/// about it (the key was busy with a browser, an operation was denied, a
+/// parameter was not liked, a vendor's own code), and so does no key, no
+/// touch in time and a failure before the key answered: then it could not
+/// be told, and a claim stays a claim (second review of 25 December 2026,
+/// VH2-M1; before, any status counted as "refused" and was recorded as
+/// proved).
 fn without_pin_refused(words: &str) -> WithoutPin {
-    match refusal(words) {
-        KeyError::NoKey | KeyError::NotTouched => WithoutPin::NotTold,
-        // Read as a status of the key: it answered, and the answer was no.
-        _ if status_in(words).is_some() => WithoutPin::Refused,
-        _ => WithoutPin::NotTold,
+    match status_in(words) {
+        Some(NO_CREDENTIALS | PIN_REQUIRED) => WithoutPin::Refused,
+        Some(_) | None => WithoutPin::NotTold,
     }
 }
 
@@ -308,8 +318,9 @@ impl UsbKey {
             });
         match (found.next(), found.next()) {
             (Some(output), None) => WithoutPin::Answered(Secret::new(output.to_vec())),
-            // It answered without its part of the key: nothing opens by it.
-            _ => WithoutPin::Refused,
+            // It answered without its part of the key, or with more than
+            // one: that says nothing certain about the PIN.
+            _ => WithoutPin::NotTold,
         }
     }
 }
@@ -466,11 +477,23 @@ mod tests {
         for refused in [
             "response_status err = 0x2E CTAP2_ERR_NO_CREDENTIALS",
             "response_status err = 0x36 CTAP2_ERR_PIN_REQUIRED",
-            "response_status err = 0x33 CTAP2_ERR_PIN_AUTH_INVALID",
         ] {
             assert!(matches!(said(refused), WithoutPin::Refused), "{refused}");
         }
+        // Second review, VH2-M1: statuses that say nothing about the PIN.
+        // Fails if any status of the key counts as a refusal again.
         for not_told in [
+            "response_status err = 0x33 CTAP2_ERR_PIN_AUTH_INVALID",
+            "response_status err = 0x06 CTAP1_ERR_CHANNEL_BUSY",
+            "response_status err = 0x27 CTAP2_ERR_OPERATION_DENIED",
+            "response_status err = 0x30 CTAP2_ERR_NOT_ALLOWED",
+            "response_status err = 0x11 CTAP2_ERR_CBOR_UNEXPECTED_TYPE",
+            "response_status err = 0x12 CTAP2_ERR_INVALID_CBOR",
+            "response_status err = 0x14 CTAP2_ERR_MISSING_PARAMETER",
+            "response_status err = 0x02 CTAP1_ERR_INVALID_PARAMETER",
+            "response_status err = 0x7F CTAP1_ERR_OTHER",
+            "response_status err = 0xF2",
+            "response_status err = 0x35 CTAP2_ERR_PIN_NOT_SET",
             "response_status err = 0x2F CTAP2_ERR_USER_ACTION_TIMEOUT",
             "response_status err = 0x2D CTAP2_ERR_KEEPALIVE_CANCEL",
             "FIDO device not found.",
