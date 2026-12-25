@@ -136,6 +136,10 @@ fn locked_page() -> io::Result<MmapMut> {
     let page = MmapOptions::new().len(KEY_LENGTH).map_anon()?;
     page.lock()?;
     page.advise(Advice::DontDump)?;
+    // Not in a child either: every pane, shell and ssh is a fork and an
+    // exec, and between the two the child would share the page, unlocked
+    // (second review of 25 December 2026, VH2-L2).
+    page.advise(Advice::DontFork)?;
     Ok(page)
 }
 

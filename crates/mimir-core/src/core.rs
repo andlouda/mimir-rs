@@ -6593,12 +6593,19 @@ fn unlock_with_key(
 
 /// Makes the hardware key that is plugged in a way into the open vault.
 ///
-/// Two calls go to the key, each through the guard and with the PIN the
-/// user typed for this request: the key makes a credential, then it
-/// answers a salt nobody has used before. The second call is made only if
-/// the first was done. The PIN is then known to be right, so this is not a
-/// second try of a PIN in doubt. If the second call is held or refused, no
-/// way is added and the answer says what the key said.
+/// Three calls go to the key, and the user touches it for each: with the
+/// PIN the user typed for this request, each through the guard, the key
+/// makes a credential (asked to bind its PIN into it), then it answers a
+/// salt nobody has used before; then it is asked the same without any PIN,
+/// which tells whether the PIN is really needed. The second call is made
+/// only if the first was done. The PIN is then known to be right, so this
+/// is not a second try of a PIN in doubt. If the second call is held or
+/// refused, no way is added and the answer says what the key said.
+///
+/// A fourth call, and touch, only for a key that refuses the protection
+/// of its PIN without taking a try (`Guard::protection_refused`): its
+/// credential is made once more without the protection, and the way is
+/// recorded as "not bound".
 fn add_key(
     vault: Option<&Vault>,
     key: Option<&Mutex<KeyGuard>>,
@@ -6628,7 +6635,7 @@ fn add_key(
     // it granted; that is kept with the way, and the page warns of a way
     // whose PIN is not bound (audit of the vault, 25 December 2026, V-M2).
     let made = turn.make_protected_credential(&pin, confirmed, RELYING_PARTY, &vault.name());
-    let made = if crate::hardware_key::protection_refused(&made) {
+    let made = if turn.protection_refused(&made) {
         // The key cannot make this credential with the protection of its
         // PIN (some list it and refuse it for a credential they do not
         // keep). It becomes a way in without it, through the guard once

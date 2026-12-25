@@ -2410,7 +2410,8 @@ impl VaultPage {
     /// no key is asked for.
     pub fn touch_says(&self) -> Option<TouchLine> {
         let needed = self.touches_needed().filter(|_| self.sent)?;
-        Some(TouchLine::of(self.touches.min(needed), needed))
+        let (touch, of) = self.touch_of(needed);
+        Some(TouchLine::of(touch, of))
     }
 
     /// How often the key is touched for the request of the open form:
@@ -2434,11 +2435,28 @@ impl VaultPage {
         }
     }
 
+    /// Which touch of how many the page names. A word too many is no touch
+    /// more, but for a key that becomes a way in: one that refuses the
+    /// protection of its PIN is asked for its credential once more without
+    /// it, and that is a fourth touch the key really waits for (second
+    /// review of 25 December 2026, VH2-L5). The page never says "3 of 3"
+    /// while the key blinks a fourth time.
+    fn touch_of(&self, needed: u8) -> (u8, u8) {
+        let one_more = matches!(self.shown_form(), Some(Form::AddKey))
+            && self.touches == needed.saturating_add(1);
+        if one_more {
+            (self.touches, self.touches)
+        } else {
+            (self.touches.min(needed), needed)
+        }
+    }
+
     /// What stands where the action of a form stood while its request is
     /// at the key.
     fn touch_going_on(&self) -> Div {
         let needed = self.touches_needed().unwrap_or(1);
-        touch_row(self.touches.min(needed), needed)
+        let (touch, of) = self.touch_of(needed);
+        touch_row(touch, of)
     }
 
     /// What the page says was done last, if it still says so.

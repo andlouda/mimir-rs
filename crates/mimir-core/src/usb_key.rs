@@ -242,8 +242,10 @@ impl UsbKey {
             speaks_2_1 = about.versions.iter().any(|known| known == CTAP_2_1);
             // Asked for only where the key lists it: a key must pass over
             // an extension it does not know, but one that refused instead
-            // would cost a second call with the PIN, and there is never a
-            // second one.
+            // would cost a second call with the PIN. (A key that lists it
+            // and refuses it all the same is asked once more without it,
+            // through the guard and only if no try was lost:
+            // `Guard::protection_refused`.)
             if about.extensions.iter().any(|known| known == CRED_PROTECT) {
                 extensions.push(CredentialExtension::CredProtect(Some(
                     CredentialProtectionPolicy::UserVerificationRequired,

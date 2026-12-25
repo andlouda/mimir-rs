@@ -51,8 +51,10 @@
 //!     A new key begins an epoch; the first line of the new epoch binds
 //!     the last of the old, so the chain does not break at the seam. The
 //!     chain makes its new key itself when it finds none under the name.
-//!     `when_gone`: `LeftOut`; the chain begins an epoch, and the lines of
-//!     before read as "written under a key that is no more".
+//!     `when_gone`: `MarkedGone` if the chain reads a value that is no
+//!     key as "there was one" and begins an epoch (the lines of before
+//!     then read as "written under a key that is no more"); `LeftOut`
+//!     only if finding none can never pass for a first start.
 //!   - `crate::audit::chain::HEADS_NAME` (`mimir-log-heads`): `Carried`,
 //!     no key. `when_gone`: that branch has to say (a head that is gone
 //!     must not read as "no line was ever written": `Strictest`, or
@@ -123,9 +125,16 @@ pub struct OwnSecret {
 /// without one does not build.
 #[derive(Debug, Clone, Copy)]
 pub enum WhenGone {
-    /// A new key of the vault leaves it out. Whoever keeps it then finds
-    /// none and tells by witnesses of its own that there was one:
-    /// `way_out` says which, and what the user does.
+    /// A new key of the vault writes [`GONE`] in its place: no value of
+    /// the secret, so its keeper reads "there was one, and it does not
+    /// read", as it did while the file was missing. Never "none", which a
+    /// keeper answers by making a new one without a word: the witnesses
+    /// outside the vault that would speak against that are plain files,
+    /// and whoever deleted the secret can delete them too. `way_out` says
+    /// what the user does; that act writes a real value over the mark.
+    MarkedGone { way_out: &'static str },
+    /// A new key of the vault leaves it out, because "none" opens nothing
+    /// and makes nothing: `way_out` says why, and what follows.
     LeftOut { way_out: &'static str },
     /// "None" would open something (the marks of isolation: no mark reads
     /// as "never isolated"). A new key of the vault writes instead the
@@ -171,16 +180,16 @@ pub const OWN: [OwnSecret; 6] = [
         why: "a seal counts only if the index of the seals in the vault holds it, and that \
               index cannot be written without the key of the vault: the old key of the seals \
               alone seals nothing that counts",
-        when_gone: WhenGone::LeftOut {
-            way_out: "the seals read as unreadable (the witness `seals-made`), and the user \
-                      makes them anew on the page AI",
+        when_gone: WhenGone::MarkedGone {
+            way_out: "the seals read as unreadable, and the user makes them anew on the page \
+                      AI",
         },
     },
     OwnSecret {
         name: crate::seal::INDEX_NAME,
         on_new_key: OnNewKey::Carried,
         why: "no key: the list of what is sealed, which is no secret beyond the vault",
-        when_gone: WhenGone::LeftOut {
+        when_gone: WhenGone::MarkedGone {
             way_out: "as the key of the seals: unreadable, made anew by the user",
         },
     },
@@ -189,7 +198,8 @@ pub const OWN: [OwnSecret; 6] = [
         on_new_key: OnNewKey::Carried,
         why: "no key: what Mimir keeps that only makes it stricter",
         when_gone: WhenGone::LeftOut {
-            way_out: "as the key of the seals: unreadable, made anew by the user",
+            way_out: "it is read only when the seals are made anew, and written again from \
+                      the index when it says something else",
         },
     },
     OwnSecret {
@@ -199,9 +209,9 @@ pub const OWN: [OwnSecret; 6] = [
         },
         why: "every line of the record is sealed to its public half: with the old private \
               key, whoever copies the record reads everything that is recorded from now on",
-        when_gone: WhenGone::LeftOut {
-            way_out: "the record is orphaned (its witnesses), and the user makes its key anew \
-                      on the page Vault",
+        when_gone: WhenGone::MarkedGone {
+            way_out: "the record is orphaned, and the user makes its key anew on the page \
+                      Vault",
         },
     },
     OwnSecret {
@@ -210,8 +220,9 @@ pub const OWN: [OwnSecret; 6] = [
         why: "no key: what each hardware key granted for its PIN, which a new key of the \
               vault reads to wrap the ways",
         when_gone: WhenGone::LeftOut {
-            way_out: "the ways cannot be vouched for, the page says so, and the next change of \
-                      the ways writes the record anew from the head, every PIN as a claim",
+            way_out: "the ways cannot be vouched for, the page says so, and every change of \
+                      the ways (a new key of the vault too, in the same step) writes the \
+                      record anew from the head, every PIN as a claim",
         },
     },
     OwnSecret {
@@ -314,7 +325,12 @@ pub(super) fn carried_under_a_new_key(
                 .filter_map(|(id, _, _)| retired_number(retired, id))
                 .collect()
         };
-        if let Some(at) = carried.iter().position(|(id, _, _)| id.as_str() == own.name) {
+        // The mark of a key that is gone is no key: it is not retired, or
+        // the name would be empty and its keeper would find "none".
+        let at = carried
+            .iter()
+            .position(|(id, secret, _)| id.as_str() == own.name && secret.expose() != GONE);
+        if let Some(at) = at {
             let last = numbers(&carried).into_iter().max().unwrap_or(0);
             let number = last.checked_add(1).ok_or(SecretError::Damaged)?;
             let id = SecretId::new(&format!("{retired}{number}")).ok_or(SecretError::Damaged)?;
@@ -325,6 +341,10 @@ pub(super) fn carried_under_a_new_key(
     }
     Ok((carried, next))
 }
+
+/// What stands in the place of a secret that is [`WhenGone::MarkedGone`]:
+/// no key (not 32 bytes), no index and no list (no JSON).
+pub const GONE: &[u8] = b"mimir: gone";
 
 /// What happens when the vault lists this secret and its file is gone;
 /// `None` for a secret of the user's (it stops a new key until the user
@@ -338,8 +358,9 @@ pub fn when_gone(id: &SecretId) -> Option<WhenGone> {
 
 /// What a vault with a new key carries in the place of Mimir's own secrets
 /// that are gone (`missing`: listed, and the file away): nothing for one
-/// that is left out, and its strictest reading for one where "none" would
-/// open something ([`WhenGone`]). `None` if one of `missing` is not Mimir's
+/// that is left out, the mark [`GONE`] for one whose keeper must not find
+/// "none", and its strictest reading for one where "none" would open
+/// something ([`WhenGone`]). `None` if one of `missing` is not Mimir's
 /// own: then the new key does not go through.
 pub(super) fn carried_for_the_gone(
     mut carried: Vec<Carried>,
@@ -351,6 +372,11 @@ pub(super) fn carried_for_the_gone(
         match when_gone(id) {
             None => return Ok(None),
             Some(WhenGone::LeftOut { .. }) => {}
+            Some(WhenGone::MarkedGone { .. }) => {
+                next = next.checked_add(1).ok_or(SecretError::Damaged)?;
+                carried.retain(|(known, _, _)| known != id);
+                carried.push((id.clone(), super::Secret::new(GONE.to_vec()), next));
+            }
             Some(WhenGone::Strictest(strictest)) => {
                 next = next.checked_add(1).ok_or(SecretError::Damaged)?;
                 carried.retain(|(known, _, _)| known != id);
@@ -376,23 +402,36 @@ mod tests {
 
     // Second review, VH2-M2: every own secret has a way out when its file
     // is gone. Fails if `carried_for_the_gone` lets a secret of the user's
-    // pass, or leaves the marks of isolation out (no marks read as "never
-    // isolated": that would open the record of a pane to clients).
+    // pass, leaves the marks of isolation out (no marks read as "never
+    // isolated": that would open the record of a pane to clients), or
+    // leaves a key out whose keeper would make a new one on finding none.
     #[test]
     fn a_gone_secret_of_mimirs_own_is_left_out_or_replaced_by_its_strictest_reading() {
         let gone: Vec<SecretId> = OWN.iter().map(|own| id(own.name)).collect();
         let (carried, next) = carried_for_the_gone(Vec::new(), 7, &gone, 1_000)
             .unwrap()
             .expect("all Mimir's own");
-        assert_eq!(
-            names(&carried),
-            [(crate::record::ISOLATION_MARKS.to_owned(), 8)]
-        );
-        assert_eq!(next, 8);
-        assert_eq!(
-            carried[0].1.expose(),
-            crate::record::marks_closed_through(1_000).as_slice()
-        );
+        let mut expected = vec![
+            (crate::seal::KEY_NAME.to_owned(), 8),
+            (crate::seal::INDEX_NAME.to_owned(), 9),
+            (crate::record_seal::RECORD_KEY.to_owned(), 10),
+            (crate::record::ISOLATION_MARKS.to_owned(), 11),
+        ];
+        expected.sort();
+        assert_eq!(names(&carried), expected);
+        assert_eq!(next, 11);
+        for (id, secret, _) in &carried {
+            if id.as_str() == crate::record::ISOLATION_MARKS {
+                assert_eq!(
+                    secret.expose(),
+                    crate::record::marks_closed_through(1_000).as_slice()
+                );
+            } else {
+                // No key and nothing that parses: never "none".
+                assert_eq!(secret.expose(), GONE);
+                assert_ne!(GONE.len(), 32);
+            }
+        }
         // A retired key of the record is left out, and said so.
         let retired = id(&format!("{RECORD_KEY_RETIRED}3"));
         assert!(matches!(
@@ -404,6 +443,24 @@ mod tests {
         assert!(carried_for_the_gone(Vec::new(), 7, &users, 1_000)
             .unwrap()
             .is_none());
+    }
+
+    // Fails if `carried_under_a_new_key` retires the mark of a key that is
+    // gone: its name would be empty, and its keeper would make a new key
+    // without a word.
+    #[test]
+    fn the_mark_of_a_key_that_is_gone_stays_under_its_name() {
+        let gone = (
+            id(crate::record_seal::RECORD_KEY),
+            Secret::new(GONE.to_vec()),
+            4,
+        );
+        let (carried, next) = carried_under_a_new_key(vec![gone], 9).unwrap();
+        assert_eq!(
+            names(&carried),
+            [(crate::record_seal::RECORD_KEY.to_owned(), 4)]
+        );
+        assert_eq!(next, 9);
     }
 
     fn names(carried: &[Carried]) -> Vec<(String, u64)> {

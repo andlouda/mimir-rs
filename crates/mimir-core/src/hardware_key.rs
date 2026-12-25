@@ -451,6 +451,9 @@ pub struct Guard<A: Authenticator> {
     /// Who is told that a PIN goes to the key now, if anybody. It is told
     /// that and nothing else, and what it does decides nothing here.
     before_sending: Option<Box<dyn FnMut() + Send>>,
+    /// Whether the last PIN this guard sent took a try, or cannot be shown
+    /// to have taken none ([`Guard::protection_refused`]).
+    took_a_try: bool,
 }
 
 impl<A: Authenticator> fmt::Debug for Guard<A> {
@@ -475,6 +478,7 @@ impl<A: Authenticator> Guard<A> {
             wrong: 0,
             in_a_row: 0,
             before_sending: None,
+            took_a_try: false,
         }
     }
 
@@ -582,6 +586,18 @@ impl<A: Authenticator> Guard<A> {
         self.key.answer_without_pin(relying_party, credential, salt)
     }
 
+    /// Whether the key refused the attempt that just came back, a
+    /// credential with the protection of its PIN, in a way that is worth
+    /// one more attempt without the protection: [`protection_refused`], and
+    /// the PIN that went with it took no try. "The count could be read"
+    /// alone does not say that: a key that answers "this I cannot do" and
+    /// counts a try all the same was sent a wrong PIN, and the same PIN
+    /// does not go a second time (second review of 25 December 2026,
+    /// VH2-L4).
+    pub fn protection_refused<T>(&self, attempt: &Attempt<T>) -> bool {
+        protection_refused(attempt) && !self.took_a_try
+    }
+
     /// The one way to the key. Every safeguard is a check of its own that
     /// asks nothing of the others, and `send` is something that can be
     /// called once and no more.
@@ -634,6 +650,7 @@ impl<A: Authenticator> Guard<A> {
         match send(&mut self.key) {
             Ok(done) => {
                 self.in_a_row = 0;
+                self.took_a_try = false;
                 Attempt::Done(done)
             }
             Err(why) => {
@@ -642,6 +659,7 @@ impl<A: Authenticator> Guard<A> {
                 // under any other name, and what cannot be shown to have
                 // taken none.
                 let gone = after.is_none_or(|now| now < left);
+                self.took_a_try = why == KeyError::WrongPin || gone;
                 if why == KeyError::WrongPin || gone {
                     self.wrong = self.wrong.saturating_add(1);
                     self.in_a_row = self.in_a_row.saturating_add(1);

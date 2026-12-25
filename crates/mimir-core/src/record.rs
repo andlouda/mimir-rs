@@ -1763,7 +1763,10 @@ impl RecordStore {
             return false;
         };
         match vault.record_key() {
-            Ok(Some(_)) => false,
+            // What a new key of the vault leaves in the place of a key that
+            // was gone (`crate::secrets::GONE`), or anything else that is
+            // no key: there was one, and it is no more.
+            Ok(Some(kept)) => PrivateKey::from_bytes(kept.expose()).is_none(),
             // The vault never kept one (it is not the vault of this record):
             // orphaned where a witness says that there was one.
             Ok(None) => {

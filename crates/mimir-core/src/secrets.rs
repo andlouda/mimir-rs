@@ -167,7 +167,7 @@ pub use key_material::{key_memory, KeyMemory, VaultKey};
 pub use way_pins::{WaysStand, WAY_PINS};
 pub use own::{
     is_own, on_new_key, retired_number, when_gone, OnNewKey, OwnFamily, OwnSecret, WhenGone,
-    MANY_RETIRED, OWN, OWN_FAMILIES, OWN_SECRETS, RECORD_KEY_RETIRED,
+    GONE, MANY_RETIRED, OWN, OWN_FAMILIES, OWN_SECRETS, RECORD_KEY_RETIRED,
 };
 use key_material::WorkMemory;
 use open_key::{proved_by, OpenKey, OpenedFrom};
@@ -3910,13 +3910,12 @@ impl Vault {
             // user's that is gone (the user sees it named and deletes it).
             // One of Mimir's own that is gone does not: nothing could ever
             // write it again, and the vault could then never get a new key
-            // (no way removed, no master password changed). It is left out
-            // of the new index; whoever keeps it then finds "none" and
-            // decides by its own witnesses whether to make it anew (the
-            // seals: unreadable; the key of the record: orphaned; the
-            // record of the ways: written anew as claims), or, where
-            // "none" would open something (the marks of isolation), its
-            // strictest reading takes its place: `own::WhenGone`. The page
+            // (no way removed, no master password changed). What stands in
+            // its place under the new key is what `own::WhenGone` says for
+            // it: a mark that reads as "gone" to its keeper (never "none",
+            // which a keeper answers by making a new one), its strictest
+            // reading where "none" would open something (the marks of
+            // isolation), or nothing where "none" does no harm. The page
             // names it as missing before (second review of 25 December
             // 2026, VH2-M2).
             let found = self.findings_with(key, head)?;

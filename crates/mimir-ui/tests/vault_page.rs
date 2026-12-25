@@ -3754,7 +3754,7 @@ fn send_a_new_key(page: &Entity<VaultPage>, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn while_a_key_is_added_the_page_says_which_of_its_two_touches_the_key_waits_for(
+fn while_a_key_is_added_the_page_says_which_of_its_touches_the_key_waits_for(
     cx: &mut TestAppContext,
 ) {
     let (page, cx, events) = open(cx, open_with(vec![master_way()], Some(READY)));
@@ -3809,7 +3809,19 @@ fn while_a_key_is_added_the_page_says_which_of_its_two_touches_the_key_waits_for
             "Touch the key once more: it blinks again.".to_owned()
         ))
     );
-    // A word too many is not a fourth touch.
+    // One word more is a fourth touch here: a key that refuses the
+    // protection of its PIN is asked once more without it (second review
+    // of 25 December 2026, VH2-L5; before, the page stayed at "3 of 3"
+    // while the key blinked a fourth time). Fails if `VaultPage::touch_of`
+    // caps the count for a key that becomes a way in.
+    key_waits(&page, cx);
+    assert_eq!(
+        touch_says(&page, cx)
+            .and_then(|(count, _)| count)
+            .as_deref(),
+        Some("Touch 4 of 4")
+    );
+    // A word beyond that is not a fifth touch.
     key_waits(&page, cx);
     assert_eq!(
         touch_says(&page, cx)

@@ -273,8 +273,13 @@ fn with_the_file_of_any_own_secret_gone_the_vault_opens_and_can_still_be_managed
                 vault.kept_pins().unwrap().get(&proved.id),
                 Some(&PinBound::Required)
             );
+        } else if matches!(when_gone(&id(&name)), Some(WhenGone::MarkedGone { .. })) {
+            // A key or an index: its keeper must never find "none" and
+            // make a new one without a word. The mark is no key and reads
+            // as none; the user's act writes a real one over it.
+            assert_eq!(now.unwrap().expect("the mark").expose(), GONE, "{name}");
         } else {
-            // Left out: its keeper finds none and tells by its witnesses.
+            // Left out: "none" opens nothing and makes nothing.
             assert!(matches!(now, Ok(None)), "{name}");
         }
     }
