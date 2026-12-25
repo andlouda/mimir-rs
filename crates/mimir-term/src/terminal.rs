@@ -391,9 +391,6 @@ struct Closed {
     on_return: bool,
 }
 
-/// What a shell of the Bourne family writes in front of every further line of
-/// a command (`PS2`).
-const CONTINUES: &str = "> ";
 /// How many rows without the mark, and how many lines before a continuation
 /// prompt, [`Terminal::line_at_cursor`] goes back at most.
 const MOST_LINES: usize = 50;
@@ -1229,8 +1226,8 @@ impl Terminal {
     /// - a row that is filled to the last column counts as continued without
     ///   the mark too (a shell in tmux whose pane was made narrower leaves
     ///   none), on a line of its own: whether it goes on is not known. What the user is asked about must not begin in the middle;
-    /// - behind a continuation prompt ([`CONTINUES`]) the lines before it
-    ///   come along, each on a line of its own, back to the one that began
+    /// - behind a continuation prompt ([`Terminal::continues`]) the lines
+    ///   before it come along, also where nothing was typed behind it yet, each on a line of its own, back to the one that began
     ///   the command: Enter runs all of them.
     ///
     /// What is shown too much is a full row of output right above a prompt.
@@ -1245,13 +1242,24 @@ impl Terminal {
         let mut line = self.joined(first, last);
         let top = -(self.history_size() as i32);
         let mut lines = 0;
-        while line.starts_with(CONTINUES) && first > top && lines < MOST_LINES {
+        while self.continues(first) && first > top && lines < MOST_LINES {
             let above = first - 1;
             first = self.first_row_of(above);
             line = format!("{}\n{line}", self.joined(first, above));
             lines += 1;
         }
         line
+    }
+
+    /// Whether a line that begins in this row begins with what a shell of the
+    /// Bourne family writes in front of every further line of a command
+    /// (`PS2`, `> `). Read from the cells: the text of a row is without the
+    /// blanks at its end, so of the prompt alone only `>` is left there, and
+    /// the question then showed nothing of what Enter runs (finding M7 of the
+    /// review of 25 December 2026).
+    fn continues(&self, row: i32) -> bool {
+        let cells = &self.term.grid()[Line(row)];
+        cells[Column(0)].c == '>' && cells[Column(1)].c == ' '
     }
 
     /// The first row of the line this row belongs to.
@@ -1274,17 +1282,35 @@ impl Terminal {
     /// Whether a row without the mark is filled to its last column with what
     /// may be the middle of a line. Not on the alternate screen, where a
     /// program draws whole rows, and not where the frame of a box ends.
+    ///
+    /// A frame is told by more than the last column, for anything may stand
+    /// there in the middle of a command (finding M7 of the review of 25
+    /// December 2026: `echo xy|` over `wc` was asked about as `wc`): the row
+    /// begins with a box-drawing character too, and the row below it with one
+    /// in the same column. A pipe of ASCII is never one; a box drawn with them
+    /// is shown whole.
     fn row_goes_on(&self, row: i32) -> bool {
         if self.alternate_screen() {
             return false;
         }
         let last = GridPoint::new(row, self.columns() - 1);
         let text = self.text_between(last, last);
-        let framed =
-            |character: char| character == '|' || ('\u{2500}'..='\u{259f}').contains(&character);
-        text.chars()
-            .next()
-            .is_some_and(|character| !character.is_whitespace() && !framed(character))
+        let Some(edge) = text.chars().next().filter(|edge| !edge.is_whitespace()) else {
+            return false;
+        };
+        let begins = self.frame_begins(row);
+        let boxed = draws_boxes(edge) && begins.is_some() && begins == self.frame_begins(row + 1);
+        !boxed
+    }
+
+    /// The column of the first character of a row, if that is a box-drawing
+    /// one. `None` for a row outside the grid.
+    fn frame_begins(&self, row: i32) -> Option<usize> {
+        let first = self
+            .row_chars(row)
+            .into_iter()
+            .find(|cell| !cell.character.is_whitespace())?;
+        draws_boxes(first.character).then_some(first.column)
     }
 
     /// These rows as one text: where they carry the mark as they are copied,
@@ -1514,6 +1540,11 @@ impl Terminal {
     pub fn alternate_scroll(&self) -> bool {
         self.term.mode().contains(TermMode::ALTERNATE_SCROLL)
     }
+}
+
+/// Whether a character draws lines and blocks (U+2500 to U+259F).
+fn draws_boxes(character: char) -> bool {
+    ('\u{2500}'..='\u{259f}').contains(&character)
 }
 
 fn same_style(a: &Run, b: &Run) -> bool {

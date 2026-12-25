@@ -62,6 +62,42 @@ fn the_frame_of_a_box_and_the_alternate_screen_join_nothing() {
     assert_eq!(terminal.line_at_cursor(), "abc");
 }
 
+/// Finding M7 of the review of 25 December 2026: the prompt for a further line
+/// is there and nothing was typed behind it. Enter runs what stands above.
+///
+/// Fails if the prompt is looked for in the text of the row, which has no
+/// blank at its end.
+#[test]
+fn an_empty_continuation_prompt_shows_the_command_it_belongs_to() {
+    let terminal = screen(30, "$ rm -rf x \\\r\n> ");
+    assert_eq!(terminal.line_at_cursor(), "$ rm -rf x \\\n>");
+    // Also in the middle, where the way up stopped at it.
+    let terminal = screen(30, "$ rm -rf x \\\r\n> \r\n> y");
+    assert_eq!(terminal.line_at_cursor(), "$ rm -rf x \\\n>\n> y");
+    // A sign that is no prompt is none.
+    let terminal = screen(30, "$ ls\r\n>x");
+    assert_eq!(terminal.line_at_cursor(), ">x");
+}
+
+/// The second half of the finding: a pipe, or a character that also draws
+/// boxes, in the last column of a row the terminal did not mark.
+///
+/// Fails if what stands in the last column alone makes a frame.
+#[test]
+fn a_pipe_at_the_edge_hides_no_part_of_the_command() {
+    for edge in ['|', '│', '█'] {
+        let terminal = screen(10, &format!("$ echo xy{edge}\x1b[2;1Hwc"));
+        assert_eq!(terminal.line_at_cursor(), format!("$ echo xy{edge}\nwc"));
+        // Nor where a row in the middle begins with one as well.
+        let rows = format!("$ rm -rf x\x1b[2;1H{edge}cccccccc{edge}\x1b[3;1Hwc");
+        let terminal = screen(10, &rows);
+        assert_eq!(
+            terminal.line_at_cursor(),
+            format!("$ rm -rf x\n{edge}cccccccc{edge}\nwc")
+        );
+    }
+}
+
 /// Bounded, whatever a program draws: a host cannot have the whole history
 /// put into the question.
 #[test]
