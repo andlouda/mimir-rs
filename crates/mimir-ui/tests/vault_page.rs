@@ -6972,6 +6972,7 @@ const PROTECTED: VaultMemory = VaultMemory {
     not_dumpable: true,
     no_core_file: true,
     open_anyway: false,
+    shut_by_start: false,
 };
 
 /// How the vault locks itself as the core says it: this choice, this time
@@ -7465,6 +7466,7 @@ const DUMPABLE: VaultMemory = VaultMemory {
     not_dumpable: false,
     no_core_file: true,
     open_anyway: false,
+    shut_by_start: false,
 };
 
 /// How the vault locks itself, with Mimir's memory as `memory` says.
@@ -7473,6 +7475,72 @@ fn with_memory(memory: VaultMemory) -> VaultLocking {
         memory,
         ..locking(VaultAutoLock::After30Minutes, None)
     }
+}
+
+/// Finding NT-M5 of the review of 25 December 2026: a run whose vault the
+/// start shut (LD_PRELOAD and the like) still showed the field for the
+/// master password, and the user was led to type it into exactly the run
+/// that should never see it. The page shows the reason instead, with no
+/// field, no key that opens and no "open anyway", narrow and wide.
+///
+/// Fails without `shut_by_start` in `memory_unprotected`, `memory_says`
+/// and `memory_blocks` of `src/vault_page.rs`, or without
+/// `VaultMemory::may_open` asking it (`mimir-proto`).
+#[gpui::test]
+fn a_vault_shut_by_the_start_shows_the_reason_and_asks_for_no_secret(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, locked_with(vec![master_way(), desk_key()], Some(READY)));
+    assert!(shown(cx, "vault-master"), "before the owner said anything");
+    let shut = VaultMemory {
+        shut_by_start: true,
+        ..PROTECTED
+    };
+    assert!(!shut.may_open() && shut.is_protected());
+    tell_locking(&page, cx, with_memory(shut));
+    assert!(page.read_with(cx, |page, _| page.memory_shut()));
+    for width in [NARROW, WIDE] {
+        cx.simulate_resize(size(px(width), px(TALL)));
+        assert!(!shown(cx, "vault-master"), "at {width}");
+        assert!(!shown(cx, "vault-unlock"), "at {width}");
+        assert!(!shown(cx, "vault-way-open-1"), "no key opens at {width}");
+        assert!(!shown(cx, "vault-change-password"), "at {width}");
+        assert!(
+            !shown(cx, "vault-open-anyway"),
+            "nothing to choose at {width}"
+        );
+        assert!(shown(cx, "vault-memory"), "the reason at {width}");
+    }
+    let says = page.read_with(cx, |page, _| page.memory_says());
+    assert_eq!(
+        says,
+        [
+            mimir_ui::text("vault.start_shut", "en"),
+            mimir_ui::text("vault.start_shut_nothing_typed", "en"),
+            mimir_ui::text("vault.start_shut_what_to_do", "en"),
+        ]
+    );
+    for locale in ["de", "en"] {
+        let reason = mimir_ui::text("vault.start_shut", locale);
+        for variable in ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"] {
+            assert!(reason.contains(variable), "{locale}: {variable}");
+        }
+    }
+    // Nothing was asked of the owner.
+    assert!(!events.borrow().iter().any(|event| matches!(
+        event,
+        VaultPageEvent::UnlockRequested(_) | VaultPageEvent::OpenUnprotectedRequested
+    )));
+    // The same with a memory that is not protected either: the choice
+    // "open anyway" is not offered, since it would lift nothing.
+    tell_locking(
+        &page,
+        cx,
+        with_memory(VaultMemory {
+            shut_by_start: true,
+            ..DUMPABLE
+        }),
+    );
+    assert!(!shown(cx, "vault-open-anyway"));
+    assert!(!shown(cx, "vault-master"));
 }
 
 /// While the memory is not protected the vault does not open by any way
@@ -7541,6 +7609,7 @@ fn an_unprotected_memory_keeps_the_vault_shut_and_says_why(cx: &mut TestAppConte
         cx,
         with_memory(VaultMemory {
             open_anyway: true,
+            shut_by_start: false,
             ..DUMPABLE
         }),
     );
@@ -7584,6 +7653,7 @@ fn an_unprotected_memory_sets_no_vault_up(cx: &mut TestAppContext) {
             not_dumpable: true,
             no_core_file: false,
             open_anyway: false,
+            shut_by_start: false,
         }),
     );
     assert!(!shown(cx, "vault-set-up"));

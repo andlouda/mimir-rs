@@ -13,6 +13,7 @@ pub mod copied_profiles;
 pub mod desktop_notice;
 pub mod distinct;
 pub mod ending;
+pub mod fonts;
 pub mod hook_watch;
 pub mod hooks_page;
 pub mod import_words;
@@ -41,10 +42,17 @@ pub mod sidebar;
 pub mod split;
 pub mod ssh_page;
 pub mod ssh_version;
+pub mod start_checks;
+pub mod started_with;
 pub mod startup;
 pub mod tags;
 pub mod terminal;
+// The test mode: only in a program built with it (docs/SPEC.md,
+// "Testmodus"). A release program has none of these two.
+#[cfg(feature = "test-mode")]
 pub mod test_interface;
+#[cfg(feature = "test-mode")]
+pub mod test_mode;
 pub mod text_field;
 pub mod theme;
 pub mod triggers;

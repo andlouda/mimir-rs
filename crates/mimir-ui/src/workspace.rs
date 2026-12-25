@@ -86,6 +86,10 @@ mod pane_rights;
 mod record;
 mod restarted;
 mod shell_tag;
+// What the window tells a test of itself, and the few things only a test
+// does in it: only in a program built with test mode (docs/SPEC.md,
+// "Testmodus").
+#[cfg(feature = "test-mode")]
 mod shown;
 mod simple_commands;
 mod ssh_keys;
@@ -676,6 +680,11 @@ pub struct Workspace {
     placements: HashMap<PaneId, (PaneId, Edge)>,
     /// Something went wrong that the user has to know about.
     notice: Option<String>,
+    /// What holds for the whole run and has to stay said: the vault is
+    /// shut because of how Mimir was started, the sockets lie in a
+    /// fallback directory. It is shown whenever nothing else is, and a
+    /// click does not take it away ([`Self::set_standing_notice`]).
+    standing: Option<String>,
     /// Something the user is told that is no failure: what was done at
     /// their wish, what an AI client did. It is said in the same place and
     /// without the colour of a failure, and a failure is read first.
@@ -1257,6 +1266,7 @@ impl Workspace {
             logged_in: HashMap::new(),
             login_tests: HashSet::new(),
             core_failed: None,
+            standing: None,
             input_held: HashMap::new(),
             inputs_sent: 0,
             names: HashMap::new(),
@@ -2711,11 +2721,29 @@ impl Workspace {
             .as_deref()
             .or(self.notice.as_deref())
             .or(self.note.as_deref())
+            .or(self.standing.as_deref())
     }
 
     /// Whether what the window says is about something that went wrong.
+    /// What stands for the whole run is said in that colour too, while it
+    /// is what the window says.
     pub fn notice_is_failure(&self) -> bool {
-        self.core_failed.is_some() || self.notice.is_some()
+        self.core_failed.is_some()
+            || self.notice.is_some()
+            || (self.note.is_none() && self.standing.is_some())
+    }
+
+    /// Says something for the whole run, or stops saying it: it shows
+    /// whenever the window has nothing else to say at its bottom edge, and
+    /// comes back when that is clicked away. Clicking it away does nothing.
+    pub fn set_standing_notice(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
+        self.standing = notice;
+        cx.notify();
+    }
+
+    /// What is said for the whole run, if anything.
+    pub fn standing_notice(&self) -> Option<&str> {
+        self.standing.as_deref()
     }
 
     /// Tells the user about something that went wrong.

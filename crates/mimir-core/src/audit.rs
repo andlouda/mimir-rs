@@ -1369,7 +1369,7 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
     } else if by_hook {
         HOOK_EVENTS.contains(&tool)
     } else {
-        tool == HELLO || Tool::NAMES.contains(&tool)
+        tool == HELLO || Tool::NAMES.contains(&tool) || test_interface_word(role, tool)
     } && is_word(tool);
     // An entry of a hook names the event, the pane and, for a hook on an SSH
     // host, the profile of that host (in the form of an id, checked below),
@@ -1760,6 +1760,20 @@ fn keyring_fits(keyring: Option<&str>, role: &str, tool: &str) -> bool {
                 && !program.chars().any(char::is_control)
         }
     }
+}
+
+/// Whether `tool` is a word a run in test mode notes of its test interface
+/// (`crate::test_mode::WORDS`), beside the role of a test. A program built
+/// without test mode has no such words: nothing can write them there.
+#[cfg(feature = "test-mode")]
+fn test_interface_word(role: &str, tool: &str) -> bool {
+    role == crate::test_mode::ROLE && crate::test_mode::WORDS.contains(&tool)
+}
+
+/// The same in a program without test mode: there are no such words.
+#[cfg(not(feature = "test-mode"))]
+fn test_interface_word(_role: &str, _tool: &str) -> bool {
+    false
 }
 
 /// The tools whose entry may name the ports of a port forward.

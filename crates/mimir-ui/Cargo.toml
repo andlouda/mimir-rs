@@ -37,6 +37,13 @@ hardware-key = ["mimir-core/hardware-key"]
 # needed to run: without a keyring on the desktop the choice is not
 # offered.
 system-keyring = ["mimir-core/system-keyring"]
+# The test mode (docs/SPEC.md, "Testmodus"): the switches `--test-*`, the
+# test socket and everything that exists only for them. Never part of a
+# release program: `ci/build-release.sh` builds without it and then looks
+# into the program for the mark of the test interface
+# (`src/test_mode.rs`, `MARK`). The checks and the tests of the whole
+# program build with it: `cargo build -p mimir-ui --features test-mode`.
+test-mode = ["mimir-core/test-mode"]
 
 [[bin]]
 name = "mimir"

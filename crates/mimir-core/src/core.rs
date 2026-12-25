@@ -183,6 +183,15 @@ pub struct CoreOptions {
     /// says "not hardened" here, and never depends on how the process that
     /// runs it stands.
     pub memory: Hardened,
+    /// Why the vault stays shut in this run because of how the process was
+    /// started (`docs/SPEC.md`, "Womit dieser Lauf gestartet wurde"): it
+    /// was started with a variable that loads code into it (`LD_PRELOAD`,
+    /// `LD_AUDIT`), or that could not be found out. The sentence is the
+    /// core's refusal. Unlike an unprotected memory there is no "open
+    /// anyway": the vault is not opened, not set up and gets no new master
+    /// password until Mimir is started without it. `None`, the default,
+    /// where nothing of the kind is known; the program says what it read.
+    pub vault_shut_by_start: Option<String>,
 }
 
 impl fmt::Debug for CoreOptions {
@@ -215,6 +224,7 @@ impl fmt::Debug for CoreOptions {
             .field("keyring", &self.keyring.is_some())
             .field("screen_lock_bus", &self.screen_lock_bus)
             .field("memory", &self.memory)
+            .field("vault_shut_by_start", &self.vault_shut_by_start)
             .finish()
     }
 }
@@ -272,6 +282,7 @@ impl Default for CoreOptions {
             keyring: None,
             screen_lock_bus: None,
             memory: Hardened::WHOLE,
+            vault_shut_by_start: None,
         }
     }
 }
@@ -909,6 +920,7 @@ impl Core {
         // "Tresor ohne Schutz des Speichers"): the helper's listener is
         // dropped, and `ssh` asks in the pane as for any other profile.
         let memory = options.memory;
+        let shut_by_start = options.vault_shut_by_start.take();
         let askpass = options.askpass.take().filter(|_| memory.is_whole());
         let askpass = askpass.map(|listener| {
             Arc::new(crate::askpass::start(
@@ -979,7 +991,7 @@ impl Core {
             suspend_watched,
             screen_lock_watched: false,
             screen_lock_asked,
-            memory: MemoryGuard::new(memory),
+            memory: MemoryGuard::new(memory, shut_by_start),
         };
         tokio::spawn(run(state, receiver, screen_lock));
         let core = Self {
@@ -1557,13 +1569,18 @@ struct State {
 struct MemoryGuard {
     hardened: Hardened,
     open_anyway: Arc<std::sync::atomic::AtomicBool>,
+    /// Why the way the process was started shuts the vault for this run
+    /// ([`CoreOptions::vault_shut_by_start`]). No choice of the user lifts
+    /// it.
+    shut_by_start: Option<Arc<str>>,
 }
 
 impl MemoryGuard {
-    fn new(hardened: Hardened) -> Self {
+    fn new(hardened: Hardened, shut_by_start: Option<String>) -> Self {
         Self {
             hardened,
             open_anyway: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            shut_by_start: shut_by_start.map(Arc::from),
         }
     }
 
@@ -1573,6 +1590,7 @@ impl MemoryGuard {
             not_dumpable: self.hardened.not_dumpable,
             no_core_file: self.hardened.no_core_file,
             open_anyway: self.open_anyway.load(std::sync::atomic::Ordering::SeqCst),
+            shut_by_start: self.shut_by_start.is_some(),
         }
     }
 
@@ -1582,6 +1600,11 @@ impl MemoryGuard {
     /// before any key is made from what was typed, so that nothing of the
     /// vault is ever in an unprotected memory without that choice.
     fn lets_open(&self) -> Result<(), Response> {
+        // How the process was started comes first, and "open anyway" does
+        // not lift it: code of somebody else's choice may be in here.
+        if let Some(reason) = &self.shut_by_start {
+            return Err(error(ErrorCode::Unavailable, reason.to_string()));
+        }
         if self.view().may_open() {
             Ok(())
         } else {
@@ -1597,6 +1620,11 @@ impl MemoryGuard {
     /// the log of hooks first, and without that entry it does not hold.
     /// Refused where the memory is protected: there is nothing to choose.
     fn open_anyway(&self, log: Option<&AuditLog>) -> Result<(), Response> {
+        // Nothing to choose where the start shuts the vault: the choice
+        // would be logged and change nothing.
+        if let Some(reason) = &self.shut_by_start {
+            return Err(error(ErrorCode::Unavailable, reason.to_string()));
+        }
         if self.hardened.is_whole() {
             return Err(error(
                 ErrorCode::Invalid,
@@ -2808,9 +2836,11 @@ impl State {
             Request::StartSealsAnew { proof } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
+                let memory = self.memory.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(start_seals_anew(vault, key, &seals, log.as_deref(), &proof))
+                    let log = log.as_deref();
+                    either(start_seals_anew(&memory, vault, key, &seals, log, &proof))
                 });
                 return;
             }
@@ -2962,18 +2992,27 @@ impl State {
                 confirmed,
             } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
+                let memory = self.memory.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(add_key(vault, key, &proof, &name, &pin, confirmed))
+                    either(add_key(&memory, vault, key, &proof, &name, &pin, confirmed))
                 });
                 return;
             }
             Request::RemoveVaultWay { proof, way } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
+                let memory = self.memory.clone();
                 let log = self.hook_log.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(remove_way(vault, key, &proof, &way, log.as_deref()))
+                    either(remove_way(
+                        &memory,
+                        vault,
+                        key,
+                        &proof,
+                        &way,
+                        log.as_deref(),
+                    ))
                 });
                 return;
             }
@@ -3014,17 +3053,21 @@ impl State {
                 confirmed,
             } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
+                let memory = self.memory.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(answer_for_new_key(vault, key, &way, &pin, confirmed))
+                    either(answer_for_new_key(
+                        &memory, vault, key, &way, &pin, confirmed,
+                    ))
                 });
                 return;
             }
             Request::TakeOverVault { proof } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
+                let memory = self.memory.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(take_over_vault(vault, key, &proof))
+                    either(take_over_vault(&memory, vault, key, &proof))
                 });
                 return;
             }
@@ -3035,8 +3078,15 @@ impl State {
                 let markers = self.vault_markers.clone();
                 let store = self.data_store.clone();
                 let lock_teller = self.lock_teller.clone();
+                let memory = self.memory.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
+                    // Asked before anything is noted or changed: in a run
+                    // whose vault is shut no proof is taken, so nothing
+                    // may be written as if the vault were about to end.
+                    if let Err(refused) = memory.lets_open() {
+                        return refused;
+                    }
                     // What counts for nothing under its seals now goes on
                     // waiting for the user's confirmation without the
                     // vault (the class of finding N6 of the fourth review).
@@ -3063,7 +3113,7 @@ impl State {
                         );
                     }
                     // Deleting locks the vault first, at the user's word.
-                    let delete = || delete_vault(vault, key, &proof, &name);
+                    let delete = || delete_vault(&memory, vault, key, &proof, &name);
                     let done = match &lock_teller {
                         Some(teller) => teller.because(VaultLockReason::Asked, delete),
                         None => delete(),
@@ -3118,9 +3168,11 @@ impl State {
             } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let log = self.hook_log.clone();
+                let memory = self.memory.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
                     either(export_vault(
+                        &memory,
                         vault,
                         key,
                         log.as_deref(),
@@ -6469,7 +6521,26 @@ fn vault_there(vault: Option<&Vault>) -> Result<&Vault, Response> {
 ///
 /// `key` is the turn at the key of whoever asks, which a proof by key
 /// needs.
-fn prove(vault: &Vault, key: Option<&mut KeyGuard>, proof: &VaultProof) -> Result<(), Response> {
+///
+/// `memory` is asked first, and there is no proof without it (finding
+/// NT-M5 of the review of 25 December 2026): checking a master password
+/// derives the key of the vault from it "as opening does", and a proof by
+/// hardware key takes a PIN and the key's answer. In a run whose vault is
+/// shut (an unprotected memory without the user's choice, or a start with
+/// code loaded into Mimir) none of that is to be in this memory, so every
+/// request that takes a proof is refused before anything is derived or a
+/// key is touched: deleting the vault, removing a way, adding a key,
+/// taking the vault over, making the seals anew, exporting. This is the
+/// one place; the requests that open or set up the vault, give it a new
+/// master password or keep a hardware key's answer ask the same guard
+/// themselves.
+fn prove(
+    memory: &MemoryGuard,
+    vault: &Vault,
+    key: Option<&mut KeyGuard>,
+    proof: &VaultProof,
+) -> Result<(), Response> {
+    memory.lets_open()?;
     match proof {
         VaultProof::Master { master } => {
             vault.proves_master(&secret(master)).map_err(vault_refusal)
@@ -6509,16 +6580,19 @@ fn prove(vault: &Vault, key: Option<&mut KeyGuard>, proof: &VaultProof) -> Resul
 /// proof: the vault, once the proof holds. The turn at the key ends with
 /// the proof.
 fn proved<'a>(
+    memory: &MemoryGuard,
     vault: Option<&'a Vault>,
     key: Option<&Mutex<KeyGuard>>,
     proof: &VaultProof,
 ) -> Result<&'a Vault, Response> {
+    // Before the turn at the key is taken, too.
+    memory.lets_open()?;
     let vault = vault_there(vault)?;
     let mut turn = match proof {
         VaultProof::Key { .. } => Some(at_key(key)?),
         VaultProof::Master { .. } => None,
     };
-    prove(vault, turn.as_deref_mut(), proof)?;
+    prove(memory, vault, turn.as_deref_mut(), proof)?;
     Ok(vault)
 }
 
@@ -6590,6 +6664,7 @@ fn unlock_with_key(
 /// second try of a PIN in doubt. If the second call is held or refused, no
 /// way is added and the answer says what the key said.
 fn add_key(
+    memory: &MemoryGuard,
     vault: Option<&Vault>,
     key: Option<&Mutex<KeyGuard>>,
     proof: &VaultProof,
@@ -6597,6 +6672,8 @@ fn add_key(
     pin: &SecretText,
     confirmed: bool,
 ) -> Result<Response, Response> {
+    // Before the turn at the key is taken.
+    memory.lets_open()?;
     let vault = vault_there(vault)?;
     // The key is this request's from here to its end, also where the
     // proof is the master password: whether the key is to be had says
@@ -6604,7 +6681,7 @@ fn add_key(
     // the master password.
     let mut turn = at_key(key)?;
     let guard: &mut KeyGuard = &mut turn;
-    prove(vault, Some(guard), proof)?;
+    prove(memory, vault, Some(guard), proof)?;
     // Judged before the key is asked for anything: nobody touches a key
     // twice to hear that the vault is locked, has no room, or that the
     // name is none.
@@ -6639,13 +6716,14 @@ const WAY_REMOVED: &str = "vault_way_removed";
 /// log of hooks is told once the way is gone: a removal that is refused is
 /// not in it as one that happened.
 fn remove_way(
+    memory: &MemoryGuard,
     vault: Option<&Vault>,
     key: Option<&Mutex<KeyGuard>>,
     proof: &VaultProof,
     way: &str,
     log: Option<&AuditLog>,
 ) -> Result<Response, Response> {
-    let vault = proved(vault, key, proof)?;
+    let vault = proved(memory, vault, key, proof)?;
     // In format 3 the vault gets a new key: the master password of the
     // proof wraps it for its way, the answers kept for it for the keys.
     let answers = vault.take_answers();
@@ -6734,12 +6812,16 @@ fn vault_health(vault: Option<&Vault>) -> Response {
 /// key of the vault, and keeps the answer in the vault until then. Through
 /// the guard, with the PIN typed for this request, as every PIN.
 fn answer_for_new_key(
+    memory: &MemoryGuard,
     vault: Option<&Vault>,
     key: Option<&Mutex<KeyGuard>>,
     way: &str,
     pin: &SecretText,
     confirmed: bool,
 ) -> Result<Response, Response> {
+    // A PIN and the answer of a key, kept in this memory: not in a run
+    // whose vault is shut (see [`prove`]).
+    memory.lets_open()?;
     let vault = vault_there(vault)?;
     // A way that is not there, or no hardware key, costs no touch.
     let question = vault
@@ -6769,11 +6851,12 @@ fn answer_for_new_key(
 /// Takes the vault of format 2 over into format 3, on the user's word and
 /// with a proof (`docs/SPEC.md`, "Übernahme eines Tresors im Format 2").
 fn take_over_vault(
+    memory: &MemoryGuard,
     vault: Option<&Vault>,
     key: Option<&Mutex<KeyGuard>>,
     proof: &VaultProof,
 ) -> Result<Response, Response> {
-    let vault = proved(vault, key, proof)?;
+    let vault = proved(memory, vault, key, proof)?;
     vault_open(vault)?;
     let answers = vault.take_answers();
     let master = proof_master(proof);
@@ -6798,13 +6881,14 @@ fn take_over_vault(
 /// Nothing is sealed by it ([`crate::seal::Seals::start_anew`]); every
 /// rights entry then waits on the page "AI" for the user to confirm it.
 fn start_seals_anew(
+    memory: &MemoryGuard,
     vault: Option<&Vault>,
     key: Option<&Mutex<KeyGuard>>,
     seals: &crate::seal::Seals,
     log: Option<&AuditLog>,
     proof: &VaultProof,
 ) -> Result<Response, Response> {
-    let vault = proved(vault, key, proof)?;
+    let vault = proved(memory, vault, key, proof)?;
     vault_open(vault)?;
     // Said before the log is written: seals that read are not made anew.
     if seals.state() != crate::seal::SealState::Unreadable {
@@ -6840,12 +6924,13 @@ fn seals_logged(log: Option<&AuditLog>) -> Result<(), Response> {
 /// Deletes the vault with everything in it: only with a proof, and only
 /// if the user typed its name out. The vault does not have to be open.
 fn delete_vault(
+    memory: &MemoryGuard,
     vault: Option<&Vault>,
     key: Option<&Mutex<KeyGuard>>,
     proof: &VaultProof,
     name: &str,
 ) -> Result<Response, Response> {
-    let vault = proved(vault, key, proof)?;
+    let vault = proved(memory, vault, key, proof)?;
     // Only now the name: a vault whose directory has no name cannot be
     // named, and is not deleted from here.
     let own = vault.name();
@@ -6914,6 +6999,7 @@ fn vault_open(vault: &Vault) -> Result<(), Response> {
 /// Exports the open vault into a new file: only with a proof, and only
 /// where `Vault::may_export_to` allows it.
 fn export_vault(
+    memory: &MemoryGuard,
     vault: Option<&Vault>,
     key: Option<&Mutex<KeyGuard>>,
     log: Option<&AuditLog>,
@@ -6921,7 +7007,7 @@ fn export_vault(
     file: &str,
     passphrase: &SecretText,
 ) -> Result<Response, Response> {
-    let vault = proved(vault, key, proof)?;
+    let vault = proved(memory, vault, key, proof)?;
     vault_open(vault)?;
     let (file, passphrase) = (std::path::Path::new(file), secret(passphrase));
     // What would refuse is said before anything is written, the log too.

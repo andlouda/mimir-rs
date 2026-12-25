@@ -1,4 +1,9 @@
 //! The requests of the test interface that the window answers.
+//!
+//! Part of the test mode (`docs/SPEC.md`, "Testmodus"): compiled, like what
+//! it tests, only with the feature `test-mode`. `ci/check.sh` runs it with
+//! it.
+#![cfg(feature = "test-mode")]
 
 use std::future::Future;
 use std::pin::Pin;

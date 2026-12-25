@@ -63,7 +63,7 @@ Status: 0 erledigt, 2 Aufruf- oder Protokollfehler, 3 nicht vorhanden (kein solc
 ## Hooks über SSH von Ende zu Ende: `ssh-hooks.sh`
 
 ```sh
-cargo build -p mimir-ui --bin mimir
+ci/build-test-program.sh   # das Programm mit Testmodus, nach target/test-mode
 e2e/ssh-hooks.sh [x11|wayland|all] [Arbeitsverzeichnis]   # MIMIR=<Programm> überschreibt den Pfad
 ```
 
@@ -78,7 +78,7 @@ Zwei Läufe je Anzeige: ohne tmux auf Deutsch, mit tmux auf Englisch. Bildschirm
 Prüft, ob sich Panes in der Sidebar mit der Maus in Ordner verteilen lassen (`docs/SPEC.md`, "Sidebar", "Ordner", "Ziehen"). Ein Lauf je Anzeigeserver (X11, Wayland), mit `persistence: tmux`, zwei lokale Panes, kein SSH.
 
 ```sh
-cargo build -p mimir-ui --bin mimir
+ci/build-test-program.sh   # das Programm mit Testmodus, nach target/test-mode
 e2e/sidebar-folders.sh [x11|wayland|all] [Arbeitsordner, Standard target/e2e-sidebar-folders]
 ```
 

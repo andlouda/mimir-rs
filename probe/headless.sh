@@ -60,6 +60,20 @@ stop_server() {
   wait "$SERVER_PID" 2>/dev/null
 }
 
+# What every program built with test mode holds and no other
+# (crates/mimir-ui/src/test_mode.rs, MARK).
+TEST_MODE_MARK='mimir-test-interface-is-in-this-program'
+# The tests of the whole program drive it through the test interface, which
+# only a program built with test mode has (docs/SPEC.md, "Testmodus"). A
+# release program refuses `--test-socket` as a wrong argument; said here,
+# before a test waits for a socket that never comes.
+require_test_mode() { # <program>
+  if ! grep -a -q -F -e "$TEST_MODE_MARK" -- "$1"; then
+    echo "$1 is not there or was built without test mode; build it with: ci/build-test-program.sh" >&2
+    exit 2
+  fi
+}
+
 # A command in the environment of the running test server.
 run() { clean_env "$W" "${ENVV[@]}" "$@"; }
 # Starts a program in the background in the clean environment. `exec` makes

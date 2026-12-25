@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use mimir_core::instance::Instance;
 use mimir_ui::install_files::Task;
+#[cfg(feature = "test-mode")]
 use mimir_ui::layout::Fixed;
 use mimir_ui::startup::{
     choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, vault_path,
@@ -59,6 +60,9 @@ fn the_word_install_files_does_the_work_of_the_installation_script() {
     );
 }
 
+// Test mode: compiled and run only with the feature `test-mode`, like what
+// it tests (docs/SPEC.md, "Testmodus"). `ci/check.sh` runs it with it.
+#[cfg(feature = "test-mode")]
 #[test]
 fn the_test_socket_is_an_argument() {
     assert_eq!(
@@ -70,6 +74,9 @@ fn the_test_socket_is_an_argument() {
     );
 }
 
+// Test mode: compiled and run only with the feature `test-mode`, like what
+// it tests (docs/SPEC.md, "Testmodus"). `ci/check.sh` runs it with it.
+#[cfg(feature = "test-mode")]
 #[test]
 fn a_test_can_say_where_the_window_goes() {
     // A test that drags the pointer above the window needs room there.
@@ -89,6 +96,9 @@ fn a_test_can_say_where_the_window_goes() {
     }
 }
 
+// Test mode: compiled and run only with the feature `test-mode`, like what
+// it tests (docs/SPEC.md, "Testmodus"). `ci/check.sh` runs it with it.
+#[cfg(feature = "test-mode")]
 #[test]
 fn a_test_can_say_how_large_the_window_is() {
     // A page arranges itself by the room it has: a test has to see it wide
@@ -111,6 +121,9 @@ fn a_test_can_say_how_large_the_window_is() {
     }
 }
 
+// Test mode: compiled and run only with the feature `test-mode`, like what
+// it tests (docs/SPEC.md, "Testmodus"). `ci/check.sh` runs it with it.
+#[cfg(feature = "test-mode")]
 #[test]
 fn what_a_test_says_about_the_window_counts_in_test_mode_only() {
     let said = Options {
@@ -166,11 +179,49 @@ fn wrong_arguments_are_refused_by_name() {
         arguments(&["--render", "fast"]),
         Err("--render fast".to_owned())
     );
+    assert_eq!(arguments(&["stray"]), Err("stray".to_owned()));
+}
+
+// Moved out of the test above without a change (the switch exists only in
+// a program built with test mode).
+#[cfg(feature = "test-mode")]
+#[test]
+fn the_test_socket_without_its_path_is_refused_by_name() {
     assert_eq!(
         arguments(&["--test-socket"]),
         Err("--test-socket".to_owned())
     );
-    assert_eq!(arguments(&["stray"]), Err("stray".to_owned()));
+}
+
+/// Findings T4 and S1 of the audit of 25 December 2026: the switch for the
+/// configuration of `ssh` used to count without the socket of a test, in
+/// the program the user runs, and nothing in the window said so. It counts
+/// only in a run a test drives.
+///
+/// Fails if `Options::ssh_config_of_a_test` in `src/startup.rs` stops
+/// asking for the socket.
+#[cfg(feature = "test-mode")]
+#[test]
+fn the_configuration_of_a_test_counts_only_with_the_socket_of_a_test() {
+    let options = |list: &[&str]| match arguments(list) {
+        Ok(Command::Run(options)) => options,
+        other => panic!("{other:?}"),
+    };
+    let alone = options(&["--test-ssh-config", "/work/ssh/config"]);
+    assert!(!alone.is_driven_by_a_test());
+    assert_eq!(alone.ssh_config_of_a_test(), None);
+
+    let driven = options(&[
+        "--test-socket",
+        "/run/user/1000/mimir-test.sock",
+        "--test-ssh-config",
+        "/work/ssh/config",
+    ]);
+    assert!(driven.is_driven_by_a_test());
+    assert_eq!(
+        driven.ssh_config_of_a_test(),
+        Some(Path::new("/work/ssh/config"))
+    );
 }
 
 #[test]
@@ -266,6 +317,69 @@ fn software(root: &Path, file: &str) -> Option<PathBuf> {
     Some(root.join(file))
 }
 
+/// Finding P7 of the audit of 25 December 2026: with the drivers of two
+/// architectures installed (the 32-bit Mesa beside the 64-bit one, as on
+/// every machine with Steam), the first file by name won:
+/// `lvp_icd.i686.json`, whose library a 64-bit program cannot load.
+///
+/// Fails without `driver_for` in `src/startup.rs` (the first file by name
+/// is then taken again).
+#[test]
+fn the_software_driver_is_the_one_of_the_architecture_of_the_program() {
+    let both = root_with(&[
+        "usr/share/vulkan/icd.d/lvp_icd.i686.json",
+        "usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
+    ]);
+    let found =
+        |architecture: &str| Graphics::detect_for(both.path(), architecture).software_driver;
+    assert_eq!(
+        found("x86_64"),
+        software(both.path(), "usr/share/vulkan/icd.d/lvp_icd.x86_64.json")
+    );
+    assert_eq!(
+        found("x86"),
+        software(both.path(), "usr/share/vulkan/icd.d/lvp_icd.i686.json")
+    );
+    // Neither is a driver for a program of a third architecture.
+    assert_eq!(found("aarch64"), None);
+
+    // The running program asks for its own.
+    let own = format!(
+        "usr/share/vulkan/icd.d/lvp_icd.{}.json",
+        match std::env::consts::ARCH {
+            "x86" => "i686",
+            "arm" => "armv7l",
+            other => other,
+        }
+    );
+    let mine = root_with(&["usr/share/vulkan/icd.d/lvp_icd.i686.json", own.as_str()]);
+    assert_eq!(
+        Graphics::detect(mine.path()).software_driver,
+        software(mine.path(), &own)
+    );
+
+    // A file that names no architecture is taken where none names this
+    // one, a file of another architecture never.
+    let plain = root_with(&[
+        "usr/share/vulkan/icd.d/lvp_icd.i686.json",
+        "usr/share/vulkan/icd.d/lvp_icd.json",
+    ]);
+    assert_eq!(
+        Graphics::detect_for(plain.path(), "x86_64").software_driver,
+        software(plain.path(), "usr/share/vulkan/icd.d/lvp_icd.json")
+    );
+    // A directory with only the wrong one does not hide the right one in
+    // a later directory.
+    let later = root_with(&[
+        "etc/vulkan/icd.d/lvp_icd.i686.json",
+        "usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
+    ]);
+    assert_eq!(
+        Graphics::detect_for(later.path(), "x86_64").software_driver,
+        software(later.path(), "usr/share/vulkan/icd.d/lvp_icd.x86_64.json")
+    );
+}
+
 #[test]
 fn the_software_driver_is_found_where_vulkan_keeps_its_drivers() {
     let root = root_with(&[
@@ -273,13 +387,16 @@ fn the_software_driver_is_found_where_vulkan_keeps_its_drivers() {
         "usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
     ]);
     assert_eq!(
-        Graphics::detect(root.path()).software_driver,
+        Graphics::detect_for(root.path(), "aarch64").software_driver,
         software(root.path(), "usr/share/vulkan/icd.d/lvp_icd.aarch64.json")
     );
 
+    // Asked for a program of that architecture (changed with finding P7 of
+    // the audit of 25 December 2026: the file of another architecture is
+    // no driver for this program; before, this passed on any machine).
     let root = root_with(&["etc/vulkan/icd.d/lvp_icd.x86_64.json"]);
     assert_eq!(
-        Graphics::detect(root.path()).software_driver,
+        Graphics::detect_for(root.path(), "x86_64").software_driver,
         software(root.path(), "etc/vulkan/icd.d/lvp_icd.x86_64.json")
     );
 
@@ -505,6 +622,9 @@ fn the_socket_of_mimirs_own_tmux_is_where_tmux_puts_it() {
     );
 }
 
+// Test mode: compiled and run only with the feature `test-mode`, like what
+// it tests (docs/SPEC.md, "Testmodus"). `ci/check.sh` runs it with it.
+#[cfg(feature = "test-mode")]
 #[test]
 fn a_test_can_give_ssh_a_configuration_of_its_own() {
     let expected = Options {
@@ -525,6 +645,9 @@ fn a_test_can_give_ssh_a_configuration_of_its_own() {
     );
 }
 
+// Test mode: compiled and run only with the feature `test-mode`, like what
+// it tests (docs/SPEC.md, "Testmodus"). `ci/check.sh` runs it with it.
+#[cfg(feature = "test-mode")]
 #[test]
 fn a_run_that_a_test_drives_does_not_reach_the_hardware_key_unless_the_test_says_so() {
     // A hardware key counts wrong PINs and locks for good. A test that

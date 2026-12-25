@@ -145,7 +145,7 @@ fn whole_rows_within(output: &str, most: usize) -> &str {
 fn row(line: &str) -> Option<Process> {
     let (pid, rest) = first_word(line)?;
     let (parent, rest) = first_word(rest)?;
-    let command = rest.trim();
+    let command = without_kernel_name(rest.trim());
     let pid: u32 = pid.parse().ok()?;
     let parent: u32 = parent.parse().ok()?;
     if pid == 0 || command.is_empty() {
@@ -156,6 +156,55 @@ fn row(line: &str) -> Option<Process> {
         parent,
         command: command.to_owned(),
     })
+}
+
+/// The most bytes the kernel's name of a process has (`TASK_COMM_LEN`
+/// less its end).
+const MAX_KERNEL_NAME: usize = 15;
+
+/// The command line of a row without what the `ps` of busybox puts before
+/// it (finding P6 of the audit of 25 December 2026). Where the kernel's
+/// name of a process is not the first word of its command line, busybox
+/// prints that name in braces first: `{claude} node /usr/…/cli.js`,
+/// `{tmux: server} tmux -L x`. An agent started through `#!/usr/bin/env
+/// node` is such a process, on every Alpine host and in most containers.
+///
+/// The name in braces is dropped, never read: the process chose it. It is
+/// only taken for one where it has the kernel's form (not empty, at most
+/// [`MAX_KERNEL_NAME`] bytes, closed, and followed by a blank and a
+/// command line). Everything else is the command line as it stands; a
+/// program that is really called `{x}` and has arguments is the one case
+/// this reads wrongly, and it then shows as its first argument.
+///
+/// A kernel name may itself hold `}` and blanks. The name ends at the
+/// **last** `} ` within its greatest length, not at the first (finding
+/// NT-L5 of the review of this branch): a process that names itself
+/// `x} claude ` would otherwise leave `claude } sleep 60` behind, and what
+/// it chose as its name would be read as its program after all.
+fn without_kernel_name(command: &str) -> &str {
+    let Some(inner) = command.strip_prefix('{') else {
+        return command;
+    };
+    // Every `}` within reach that a blank follows; the last one ends the
+    // name.
+    let end = inner
+        .char_indices()
+        .take_while(|(at, _)| *at <= MAX_KERNEL_NAME)
+        .filter(|(at, character)| {
+            *character == '}' && inner[at + 1..].starts_with(char::is_whitespace)
+        })
+        .map(|(at, _)| at)
+        .last();
+    let Some(end) = end.filter(|end| *end > 0) else {
+        return command;
+    };
+    let line = inner[end + 1..].trim_start();
+    // A command line has to follow the blank.
+    if line.is_empty() {
+        command
+    } else {
+        line
+    }
 }
 
 /// The first word of a text and what follows it.

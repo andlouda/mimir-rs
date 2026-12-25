@@ -1861,7 +1861,7 @@ impl VaultPage {
     pub fn memory_unprotected(&self) -> Option<VaultMemory> {
         self.locking
             .map(|locking| locking.memory)
-            .filter(|memory| !memory.is_protected())
+            .filter(|memory| !memory.is_protected() || memory.shut_by_start)
     }
 
     /// Whether the vault may not be opened in this run: the memory is not
@@ -1882,6 +1882,15 @@ impl VaultPage {
         let Some(memory) = self.memory_unprotected() else {
             return Vec::new();
         };
+        // Shut by the start: that is all there is to say, and there is
+        // nothing to choose. Where to read more stands in the sentence.
+        if memory.shut_by_start {
+            return vec![
+                t!("vault.start_shut").into_owned(),
+                t!("vault.start_shut_nothing_typed").into_owned(),
+                t!("vault.start_shut_what_to_do").into_owned(),
+            ];
+        }
         let mut sentences = Vec::new();
         if !memory.not_dumpable {
             sentences.push(t!("vault.memory_dumpable").into_owned());
@@ -2489,6 +2498,15 @@ impl VaultPage {
     /// Whether the state of the vault has a place for a form: the vault is
     /// in the state the form is for, and the way it is about is there.
     fn has_place_for(&self, form: &Form) -> bool {
+        // While the vault may not be opened in this run (an unprotected
+        // memory without the user's choice, or a start that shut it), no
+        // form has a place: every one of them takes a master password, a
+        // PIN or a passphrase, and the core takes none of them then
+        // (finding NT-M5 of the review of 25 December 2026). The page
+        // says why instead.
+        if self.memory_shut() {
+            return false;
+        }
         let open = self.view.status == Some(VaultStatus::Unlocked);
         match form {
             // Not while Mimir's memory is not protected and the user has
@@ -3632,7 +3650,10 @@ impl VaultPage {
             // once the owner says it holds. Only while there is one to make.
             Act::ToConfirm => cx.emit(VaultPageEvent::RightsRequested),
             Act::OpenAnyway => {
-                if self.memory_shut() {
+                let by_start = self
+                    .memory_unprotected()
+                    .is_some_and(|memory| memory.shut_by_start);
+                if self.memory_shut() && !by_start {
                     self.said = None;
                     cx.emit(VaultPageEvent::OpenUnprotectedRequested);
                 }
@@ -5009,7 +5030,12 @@ impl VaultPage {
         let Some(memory) = self.memory_unprotected() else {
             return;
         };
-        let title = page::section(t!("vault.memory_title").into_owned());
+        let title = if memory.shut_by_start {
+            t!("vault.start_shut_title")
+        } else {
+            t!("vault.memory_title")
+        };
+        let title = page::section(title.into_owned());
         let head = block()
             .debug_selector(|| "vault-memory".into())
             .mt(m(PAD))
@@ -5023,7 +5049,9 @@ impl VaultPage {
                 .debug_selector(move || format!("vault-memory-{index}"));
             self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
         }
-        if !memory.open_anyway && !self.sent {
+        // "Open anyway" is for a memory that is not protected. A start
+        // that shut the vault leaves nothing to choose.
+        if !memory.open_anyway && !memory.shut_by_start && !self.sent {
             let open = self.button(
                 Button {
                     stop: Stop::OpenAnyway,
