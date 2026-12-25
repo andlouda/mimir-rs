@@ -23,13 +23,16 @@ const SOCKET_PREFIX: &str = "hook-";
 
 /// Whether somebody listens on the socket `$1`: `live`, `dead` (the connect
 /// is refused: nobody ever will again) or `unknown`, by the program `$p` of
-/// the kind `$k` (perl or python3, the sender of the host). Three seconds
-/// at most. A shell cannot connect to a socket, so without such a program
+/// the kind `$k` (perl or python3, the sender of the host). One second at
+/// most with perl, two with python3, and [`INVENTORY`] asks no further
+/// socket once ten seconds are over (the rest is "unknown" and stays):
+/// sockets whose listener takes nobody could hold the whole list past
+/// Mimir's patience (finding HT-L1 of the review of 25 December 2026). A shell cannot connect to a socket, so without such a program
 /// nothing is said. A connect that is taken is closed at once and sends
 /// nothing.
 macro_rules! live_on_host {
     () => {
-        r##"live() { case $k in perl) "$p" -MSocket -MPOSIX=errno -MErrno=ECONNREFUSED -e "alarm 3; socket(my \$s, AF_UNIX, SOCK_STREAM, 0) or exit 0; print connect(\$s, sockaddr_un(\$ARGV[0])) ? q{live} : errno() == ECONNREFUSED ? q{dead} : q{unknown}" "$1" 2>/dev/null;; python3) "$p" -I -c "import errno, socket, sys; s = socket.socket(socket.AF_UNIX); s.settimeout(2); e = s.connect_ex(sys.argv[1]); print(\"live\" if e == 0 else \"dead\" if e == errno.ECONNREFUSED else \"unknown\", end=\"\")" "$1" 2>/dev/null;; esac; }; mine() { case $1 in "$x"*.sock) ;; *) return 1;; esac; [ -z "$(printf %s "$1" | tr -d "A-Za-z0-9._-")" ]; }; "##
+        r##"live() { case $k in perl) "$p" -MSocket -MPOSIX=errno -MErrno=ECONNREFUSED -e "alarm 1; socket(my \$s, AF_UNIX, SOCK_STREAM, 0) or exit 0; print connect(\$s, sockaddr_un(\$ARGV[0])) ? q{live} : errno() == ECONNREFUSED ? q{dead} : q{unknown}" "$1" 2>/dev/null;; python3) "$p" -I -c "import errno, socket, sys; s = socket.socket(socket.AF_UNIX); s.settimeout(2); e = s.connect_ex(sys.argv[1]); print(\"live\" if e == 0 else \"dead\" if e == errno.ECONNREFUSED else \"unknown\", end=\"\")" "$1" 2>/dev/null;; esac; }; mine() { case $1 in "$x"*.sock) ;; *) return 1;; esac; [ -z "$(printf %s "$1" | tr -d "A-Za-z0-9._-")" ]; }; "##
     };
 }
 
@@ -39,13 +42,14 @@ macro_rules! live_on_host {
 /// one), `$6` and `$7` the kind and the path of the program that can
 /// connect (`none` and `-` for none), `$8` the directory of what was
 /// uploaded to be pasted, `$9` the start of the name of a socket of
-/// Mimir's. It reads names and asks whether somebody listens; it writes,
-/// removes and follows nothing. Of Mimir's directory at most
+/// Mimir's. It reads names line by line (a name with a blank in it is one
+/// name, not two words that each look harmless; HT-L3) and asks whether
+/// somebody listens; it writes, removes and follows nothing. Of Mimir's directory at most
 /// [`MAX_SOCKETS`] names are looked at.
 pub(super) const INVENTORY: &str = concat!(
-    r##"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; set -f; unset TMUX TMUX_PANE; k=$6; p=$7; x=$9; "##,
+    r##"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; set -f; unset TMUX TMUX_PANE; k=$6; p=$7; x=$9; q=$(date +%s 2>/dev/null); [ "$q" -gt 0 ] 2>/dev/null || q=0; "##,
     live_on_host!(),
-    r##"d=./$1; if [ -L "$d" ]; then echo "directory link"; elif [ -d "$d" ]; then echo "directory yes"; n=0; for b in $(ls -A -- "$d" 2>/dev/null); do n=$((n + 1)); if [ "$n" -gt 64 ]; then echo "more"; break; fi; s=$d/$b; if mine "$b" && [ -S "$s" ]; then :; else echo "other"; continue; fi; if [ -L "$s" ]; then echo "other"; continue; fi; if [ "$b" = "$4" ] || [ "$b" = "$5" ]; then echo "socket own $b"; continue; fi; l=$(live "$s"); case $l in live|dead) ;; *) l=unknown;; esac; echo "socket $l $b"; done; else echo "directory no"; fi; c=./$2; if [ -L "$c" ]; then echo "claude link"; echo "temporary 0"; elif [ -d "$c" ]; then o=0; for b in $(ls -A -- "$c" 2>/dev/null); do case $b in "$3"|"$3.mimir-backup"|"$3.mimir-rules"|".$3.mimir-"*) ;; *) o=1;; esac; done; echo "claude yes $o"; echo "temporary $(find "$c" -maxdepth 1 -type d -name ".$3.mimir-*" 2>/dev/null | wc -l | tr -d " ")"; else echo "claude no"; echo "temporary 0"; fi; n=0; if command -v tmux >/dev/null 2>&1; then n=$(tmux -L @SERVER@ -f /dev/null list-sessions -F x 2>/dev/null | wc -l | tr -d " "); fi; echo "sessions $n"; u=0; if [ -L "./$8" ]; then :; elif [ -d "./$8" ]; then u=$(find "./$8" -maxdepth 1 -type f \( -name "paste-*" -o -name "drop-*" \) 2>/dev/null | wc -l | tr -d " "); fi; echo "uploads $u"; echo end"##
+    r##"d=./$1; if [ -L "$d" ]; then echo "directory link"; elif [ -d "$d" ]; then echo "directory yes"; n=0; ls -A -- "$d" 2>/dev/null | while IFS= read -r b; do n=$((n + 1)); if [ "$n" -gt 64 ]; then echo "more"; break; fi; s=$d/$b; if mine "$b" && [ -S "$s" ]; then :; else echo "other"; continue; fi; if [ -L "$s" ]; then echo "other"; continue; fi; if [ "$b" = "$4" ] || [ "$b" = "$5" ]; then echo "socket own $b"; continue; fi; e=$(date +%s 2>/dev/null); [ "$e" -gt 0 ] 2>/dev/null || e=$q; if [ "$((e - q))" -gt 10 ]; then l=unknown; else l=$(live "$s" </dev/null); fi; case $l in live|dead) ;; *) l=unknown;; esac; echo "socket $l $b"; done; else echo "directory no"; fi; c=./$2; if [ -L "$c" ]; then echo "claude link"; echo "temporary 0"; elif [ -d "$c" ]; then o=$(ls -A -- "$c" 2>/dev/null | while IFS= read -r b; do case $b in "$3"|"$3.mimir-backup"|"$3.mimir-rules"|".$3.mimir-"*) ;; *) echo 1; break;; esac; done); case $o in 1) ;; *) o=0;; esac; echo "claude yes $o"; echo "temporary $(find "$c" -maxdepth 1 -type d -name ".$3.mimir-*" 2>/dev/null | wc -l | tr -d " ")"; else echo "claude no"; echo "temporary 0"; fi; n=0; if command -v tmux >/dev/null 2>&1; then n=$(tmux -L @SERVER@ -f /dev/null list-sessions -F x 2>/dev/null | wc -l | tr -d " "); fi; echo "sessions $n"; u=0; if [ -L "./$8" ]; then :; elif [ -d "./$8" ]; then u=$(find "./$8" -maxdepth 1 -type f \( -name "paste-*" -o -name "drop-*" \) 2>/dev/null | wc -l | tr -d " "); fi; echo "uploads $u"; echo end"##
 );
 
 /// Takes away what a removal leaves beside the settings file. `$1` to `$3`
@@ -286,10 +290,22 @@ mod tests {
             .sockets
             .iter()
             .all(|(life, _)| matches!(life, SocketLife::Own | SocketLife::Unknown)));
-        // Something of the user's in `~/.claude`: it is theirs.
+        // Something of the user's in `~/.claude`: it is theirs. Also a file
+        // whose name is made of names of Mimir's with a blank between them,
+        // which read as words would pass for two of them (finding HT-L3 of
+        // the review of 25 December 2026; with `for b in $(ls -A …)` back
+        // in the script the second assertion fails).
         std::fs::write(claude.join("CLAUDE.md"), "x").unwrap();
         assert!(inventory(home, kind, path).claude_has_others);
         std::fs::remove_file(claude.join("CLAUDE.md")).unwrap();
+        let two_names = claude.join("settings.json settings.json.mimir-backup");
+        std::fs::write(&two_names, "x").unwrap();
+        assert!(inventory(home, kind, path).claude_has_others);
+        std::fs::remove_file(&two_names).unwrap();
+        // Mimir's note about the rules is Mimir's.
+        std::fs::write(claude.join("settings.json.mimir-rules"), "0\n").unwrap();
+        assert!(!inventory(home, kind, path).claude_has_others);
+        std::fs::remove_file(claude.join("settings.json.mimir-rules")).unwrap();
 
         // The removal: both others are named, only the dead one goes; the
         // backup equals the file and goes; `~/.claude` is not empty.

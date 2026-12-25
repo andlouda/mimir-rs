@@ -457,6 +457,14 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 let state = this.host_hooks.hosts.entry(profile.clone()).or_default();
                 state.busy = state.busy.saturating_sub(1);
+                // A setup or a removal was carried out: the next asking
+                // to delete this profile leads to the plan again where
+                // Mimir's hooks stand (finding HT-L9 of the review of 25
+                // December 2026).
+                if matches!(response, Response::Done) {
+                    this.host_hooks.leave_asked.remove(&profile);
+                }
+                let state = this.host_hooks.hosts.entry(profile.clone()).or_default();
                 state.outcome = Some(match response {
                     Response::Done => HostOutcome::Applied(change),
                     Response::Error { code, message } => {
