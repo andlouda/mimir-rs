@@ -722,16 +722,11 @@ pub trait RecordVault: Send + Sync {
     /// what was sealed to them, and as the vault's word that the key of the
     /// record is to be made anew. None for a vault that never retired one.
     /// Each with the number the vault retired it under, the oldest first.
-    /// Never counts as a use of the vault.
+    /// Never counts as a use of the vault. Nothing ever removes one by
+    /// itself: neither the vault nor the record (review of 25 December
+    /// 2026, VH2-H1).
     fn retired_record_keys(&self) -> Result<Vec<(u64, Secret)>, SecretError> {
         Ok(Vec::new())
-    }
-    /// Removes the retired key of this number from the vault: the record
-    /// asks for that only once no sealed file of its own opens with the key
-    /// any more ([`RecordStore::unlocked`]). The vault never drops one by
-    /// itself.
-    fn drop_retired_record_key(&self, _number: u64) -> Result<(), SecretError> {
-        Ok(())
     }
     /// The marks of isolation the vault keeps ([`ISOLATION_MARKS`]),
     /// `None` if it keeps none yet. Never counts as a use of the vault.
@@ -878,13 +873,6 @@ impl RecordVault for Vault {
         // Named by the sealed index of the vault, never by the names of
         // files (finding VH-M4 of the review of 25 December 2026).
         self.retired_under(crate::secrets::RECORD_KEY_RETIRED)
-    }
-
-    fn drop_retired_record_key(&self, number: u64) -> Result<(), SecretError> {
-        use crate::secrets::{SecretSource, RECORD_KEY_RETIRED};
-        let id = SecretId::new(&format!("{RECORD_KEY_RETIRED}{number}"))
-            .ok_or(SecretError::Damaged)?;
-        SecretSource::delete(self, &id).map(|_| ())
     }
 
     fn isolation_marks(&self) -> Result<Option<Secret>, SecretError> {
@@ -1270,7 +1258,7 @@ impl RecordStore {
             // (finding H5, `crate::vault_marker`): it stays when the key
             // and the sealed files are gone too.
             let left_behind = !matches!(read_public(directory), OnDisk::Missing)
-                || !sealed_files(&directory.join(SEALED)).is_empty()
+                || sealed_there(&directory.join(SEALED)).unwrap_or(true)
                 || crate::vault_marker::present_in(directory);
             if left_behind || vault.is_set_up() {
                 seen.saw();
@@ -1677,7 +1665,13 @@ impl RecordStore {
         // earlier in this run, or a sealed file of entries. (Not the sealed
         // files of isolation: they stay when the user ends a vault in the
         // window, and a vault set up afterwards has to get its key.)
-        let sealed_before = !sealed_files(&self.directory.join(SEALED)).is_empty();
+        // A listing that fails is not "none": then nothing can be told, and
+        // nothing is made (review of 25 December 2026, VH2-H1).
+        let sealed = self.directory.join(SEALED);
+        let sealed_before = sealed_there(&sealed).map_err(|source| RecordError::Io {
+            path: sealed.clone(),
+            source,
+        })?;
         let witnessed =
             !matches!(on_disk, OnDisk::Missing) || turn.public.is_some() || sealed_before;
         // Unless the vault itself says that this key is to be made anew: the
@@ -1719,43 +1713,8 @@ impl RecordStore {
     /// after every opening; every read does the same first.
     pub fn unlocked(&self) -> Result<KeyCheck, RecordError> {
         let mut turn = self.turn();
-        let keys = self.key(&mut turn)?;
-        self.forget_unused_retired(&keys);
+        self.key(&mut turn)?;
         Ok(turn.check.unwrap_or(KeyCheck::Fine))
-    }
-
-    /// Has the vault remove the retired keys that no sealed file of the
-    /// record opens with any more (the files went by their age, or were
-    /// deleted). A retired key that a file still needs stays, however many
-    /// new keys the vault gets: nothing of the record becomes unreadable
-    /// because the vault got another master password once more (review of
-    /// 25 December 2026, "ways this could lose data", 1).
-    ///
-    /// If one sealed file opens with no key at all, nothing is removed:
-    /// which key it was sealed to cannot be told.
-    fn forget_unused_retired(&self, keys: &ReadKeys<'_>) {
-        let retired = keys.retired();
-        if retired.is_empty() {
-            return;
-        }
-        let mut used = vec![false; retired.len()];
-        let files = sealed_files(&self.directory.join(SEALED))
-            .into_iter()
-            .chain(sealed_files(&self.directory.join(ISOLATION)));
-        for path in files {
-            let Some((key, _)) = opened_header(keys, &path) else {
-                return;
-            };
-            if let Some(at) = retired.iter().position(|old| std::ptr::eq(&old.key, key)) {
-                used[at] = true;
-            }
-        }
-        for (old, used) in retired.iter().zip(used) {
-            if !used {
-                // A key that does not go now goes at the next opening.
-                let _ = keys.vault.drop_retired_record_key(old.number);
-            }
-        }
     }
 
     /// Whether the record is orphaned right now: the open vault has no key
@@ -2592,10 +2551,8 @@ struct ReadKeys<'a> {
     vault: &'a dyn RecordVault,
 }
 
-/// A key the record had before the vault got a new key, with the number
-/// the vault keeps it under.
+/// A key the record had before the vault got a new key.
 struct Retired {
-    number: u64,
     key: PrivateKey,
 }
 
@@ -2628,9 +2585,8 @@ fn retired_keys(vault: &dyn RecordVault) -> Result<Vec<Retired>, SecretError> {
     Ok(vault
         .retired_record_keys()?
         .iter()
-        .filter_map(|(number, key)| {
+        .filter_map(|(_number, key)| {
             Some(Retired {
-                number: *number,
                 key: PrivateKey::from_bytes(key.expose())?,
             })
         })
@@ -2727,6 +2683,25 @@ fn sealed_files(directory: &Path) -> Vec<PathBuf> {
     }
     files.sort();
     files
+}
+
+/// Whether a sealed file is in `directory`, for whoever decides something
+/// by it: an error is an error, never "none" (only a directory that is not
+/// there has none), and whatever stands under the name of a sealed file
+/// counts, whatever it is. [`sealed_files`] is for reading: there a file
+/// that cannot be listed is one that is not read.
+fn sealed_there(directory: &Path) -> io::Result<bool> {
+    let listing = match std::fs::read_dir(directory) {
+        Ok(listing) => listing,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for item in listing {
+        if file_of(&item?.path()).is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Adds the entries of one plain file that are not older than `cutoff`.

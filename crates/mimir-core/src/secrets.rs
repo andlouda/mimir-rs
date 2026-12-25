@@ -166,8 +166,8 @@ mod way_pins;
 pub use key_material::{key_memory, KeyMemory, VaultKey};
 pub use way_pins::WAY_PINS;
 pub use own::{
-    is_own, on_new_key, retired_number, OnNewKey, OwnFamily, OwnSecret, OWN, OWN_FAMILIES,
-    OWN_SECRETS, RECORD_KEY_RETIRED,
+    is_own, on_new_key, retired_number, OnNewKey, OwnFamily, OwnSecret, MANY_RETIRED, OWN,
+    OWN_FAMILIES, OWN_SECRETS, RECORD_KEY_RETIRED,
 };
 use key_material::WorkMemory;
 use open_key::{proved_by, OpenKey, OpenedFrom};

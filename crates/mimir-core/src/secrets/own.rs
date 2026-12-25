@@ -33,7 +33,7 @@
 //!      on** (the key of the record): `Rotated`, with the prefix its
 //!      retired ones are kept under, and whoever keeps the secret makes the
 //!      new one when it finds none under the name and a retired one beside
-//!      it, and removes a retired one when nothing needs it any more.
+//!      it. Nobody removes a retired one by itself.
 //!
 //! # Entries that arrive with other branches
 //!
@@ -110,6 +110,12 @@ pub struct OwnFamily {
 /// What the retired private keys of the record are called: this, and a
 /// number that grows with every new key of the vault.
 pub const RECORD_KEY_RETIRED: &str = "record/x25519-retired/";
+/// From this many retired keys of one secret on, the page "Vault" says so
+/// (`docs/SPEC.md`): a number no vault reaches by ordinary use (one for
+/// each new master password or removed way). They are still all kept;
+/// removing old ones is the user's act, which is not built yet.
+pub const MANY_RETIRED: usize = 256;
+
 /// Mimir's own secrets: the key and the index of the seals over rights
 /// entries and what it keeps that only makes Mimir stricter (`crate::seal`),
 /// the private key of the record of the agents (`crate::record_seal`) and
@@ -221,10 +227,12 @@ pub fn retired_number(retired: &str, id: &SecretId) -> Option<u64> {
 /// table [`OWN`] walked. A secret that is [`OnNewKey::Rotated`] leaves its
 /// name and gets the next retired one, with a number of a write of its own
 /// (`next` grows by one for each). Everything else is carried as it is,
-/// every retired secret too: a new key never drops one by itself (what was
-/// sealed to it could not be read again). Whoever keeps the secret removes
-/// a retired one when nothing needs it any more (the record:
-/// `RecordStore::unlocked`).
+/// every retired secret too. Nothing drops a retired secret by itself,
+/// ever: not a new key, and not whoever keeps the secret (what was sealed
+/// to it could not be read again; a rule that tried to tell when none is
+/// needed any more deleted them all when a directory listed as empty,
+/// review of 25 December 2026, VH2-H1). They are 32 bytes each, one for
+/// each new key of the vault; see [`MANY_RETIRED`].
 pub(super) fn carried_under_a_new_key(
     mut carried: Vec<Carried>,
     mut next: u64,

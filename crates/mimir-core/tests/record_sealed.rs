@@ -109,12 +109,6 @@ impl RecordVault for Keys {
             .collect())
     }
 
-    fn drop_retired_record_key(&self, number: u64) -> Result<(), SecretError> {
-        self.opened()?;
-        self.retired.lock().unwrap().retain(|(known, _)| *known != number);
-        Ok(())
-    }
-
     fn isolation_marks(&self) -> Result<Option<Secret>, SecretError> {
         self.opened()?;
         Ok(self.marks.lock().unwrap().clone().map(Secret::new))
@@ -975,14 +969,17 @@ fn a_renewal_that_broke_off_before_the_public_key_is_finished_and_is_no_swap() {
     assert_eq!(read_pane(&next, 4, NOW + 1), ["first"]);
 }
 
-/// Review of 25 December 2026, "ways this could lose data", 1: a retired
-/// key stays for as long as a sealed file of the record opens with it,
-/// however many new keys the vault gets, and goes once none does.
+/// Second review of 25 December 2026, VH2-H1 (and the main session's
+/// decision): a retired key of the record is never removed by itself. The
+/// rule that removed one "once no sealed file opens with it" removed all
+/// of them whenever the record directory listed as empty: missing, not yet
+/// copied over, unreadable for a moment. The files that came back never
+/// opened again.
 ///
-/// Fails if `RecordStore::forget_unused_retired` drops a key that a file
-/// still opens with, or keeps one that none does.
+/// Fails if anything in `RecordStore::unlocked` (or a read) has the vault
+/// drop a retired key.
 #[test]
-fn a_retired_key_stays_while_a_file_needs_it_and_goes_when_none_does() {
+fn an_empty_missing_or_unreadable_record_directory_removes_no_retired_key() {
     let place = tempfile::tempdir().unwrap();
     let (store, keys) = sealed_store(place.path());
     store.append(&entry(4, NOW, "under-the-first"), NOW).unwrap();
@@ -990,21 +987,68 @@ fn a_retired_key_stays_while_a_file_needs_it_and_goes_when_none_does() {
         let retired = keys.retired.lock().unwrap();
         retired.iter().map(|(number, _)| *number).collect()
     };
-    // Ten new keys of the vault, and nothing recorded under the keys in
-    // between: only the first retired key has a file, and it stays.
-    for _ in 0..10 {
+    for _ in 0..3 {
         keys.retire_key();
         assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
     }
-    assert_eq!(numbers(&keys), [1]);
-    assert_eq!(read_pane(&store, 4, NOW + 1), ["under-the-first"]);
+    // Every one is kept, also those no file was ever sealed to.
+    assert_eq!(numbers(&keys), [1, 2, 3]);
+    drop(store);
 
-    // The file goes (the user deletes the record of the pane): at the next
-    // opening the key that only it needed goes as well.
-    let pane = RecordScope::Pane { pane: PaneId(4) };
-    assert_eq!(store.delete(&pane).unwrap(), 1);
+    let sealed = root(place.path()).join("sealed");
+    let aside = place.path().join("sealed-aside");
+    // The sealed files are not there at this opening (the directory came
+    // later, on a new machine): nothing goes.
+    std::fs::rename(&sealed, &aside).unwrap();
+    let store = store_with(place.path(), &keys);
+    let _ = store.unlocked();
+    assert_eq!(numbers(&keys), [1, 2, 3]);
+    drop(store);
+    // An empty directory: nothing goes.
+    std::fs::create_dir(&sealed).unwrap();
+    let store = store_with(place.path(), &keys);
+    let _ = store.unlocked();
+    let _ = store.read(&RecordScope::Pane { pane: PaneId(4) }, NOW + 1, 50);
+    assert_eq!(numbers(&keys), [1, 2, 3]);
+    drop(store);
+    // One that cannot be listed: nothing goes.
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let store = store_with(place.path(), &keys);
+    let _ = store.unlocked();
+    assert_eq!(numbers(&keys), [1, 2, 3]);
+    drop(store);
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // The files are back: what was sealed under the first key still reads.
+    std::fs::remove_dir(&sealed).unwrap();
+    std::fs::rename(&aside, &sealed).unwrap();
+    let store = store_with(place.path(), &keys);
     store.unlocked().unwrap();
-    assert!(numbers(&keys).is_empty());
+    assert_eq!(read_pane(&store, 4, NOW + 1), ["under-the-first"]);
+}
+
+/// VH2-H1, the same listing as a witness: sealed files that cannot be
+/// listed are not "no sealed file". With the public key gone as well, no
+/// key is made over files that may be there.
+///
+/// Fails if `RecordStore::key_made` reads a listing that failed as empty
+/// (`sealed_files(..).is_empty()`).
+#[test]
+fn sealed_files_that_cannot_be_listed_are_not_taken_for_none() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(4, NOW, "before"), NOW).unwrap();
+    drop(store);
+    *keys.key.lock().unwrap() = None;
+    std::fs::remove_file(root(place.path()).join(PUBLIC_FILE)).unwrap();
+    let sealed = root(place.path()).join("sealed");
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let store = store_with(place.path(), &keys);
+    let opened = store.unlocked();
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // (A run as root lists everything; then the files are the witness.)
+    assert!(opened.is_err());
+    assert!(keys.key.lock().unwrap().is_none(), "no key was made");
 }
 
 /// Finding VH-M4 of the review of 25 December 2026: files put among the
