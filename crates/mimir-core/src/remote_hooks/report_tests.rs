@@ -236,8 +236,9 @@ fn the_alarm_is_armed_first_and_the_ids_never_cost_the_line() {
     );
     // The parser is loaded where the ids are read and nowhere before: a
     // host whose perl or python has none still reports, without ids. (The
-    // probe for a sender, `ssh.rs` `HOOK_SENDER`, therefore does not ask
-    // for it, and `ssh_probe_tests` reads only what is loaded at the top.)
+    // probe for a sender, `ssh.rs` `HOOK_SENDER`, takes an interpreter
+    // with its parser before one without, and one without before none;
+    // `ssh_probe_tests` reads only what is loaded at the top.)
     assert!(!PERL_SEND.contains("use JSON::PP"));
     assert!(!PYTHON_SEND.contains("import json"));
     // One word in single quotes for any shell.

@@ -283,11 +283,20 @@ const HOOKED_SHELL: &str = r#"MIMIR_PANE_MARK=$1; MIMIR_HOOK_SOCKET=$2; export M
 /// in them where the login shell could see one, and without an
 /// exclamation mark.
 ///
-/// Which sender the host has: `perl` with `IO::Socket::UNIX`, else
-/// `python3`, each looked for in the places of the system first, then on
-/// the search path. One line, `perl <path>` or `python3 <path>`, or
-/// nothing.
-const HOOK_SENDER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MIO::Socket::UNIX -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import signal, socket, sys; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; exit 0"#;
+/// Which sender the host has, each looked for in the places of the system
+/// first, then on the search path. One line, `python3 <path>` or `perl
+/// <path>`, or nothing.
+///
+/// `python3` before `perl` (re-review of 25 December 2026, AS2-2 and AI-1):
+/// the sender also reads the ids of an event out of the input of Claude
+/// Code, python parses it about ten times faster than perl's `JSON::PP`
+/// and is started isolated (`-I`), while perl obeys `PERL5OPT` and
+/// `PERL5LIB` of the pane, and a broken one sends no line at all. And one
+/// with its JSON parser before one without: first `python3` with `json`,
+/// then `perl` with `JSON::PP`, and only then either without, which still
+/// reports, without ids. A host that was set up while perl came first
+/// keeps its entries, and with them perl, until it is set up again.
+const HOOK_SENDER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import json, signal, socket, sys; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MIO::Socket::UNIX -MJSON::PP -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import signal, socket, sys; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MIO::Socket::UNIX -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; exit 0"#;
 /// Which checker the host has for the checking hook ("Hooks prüfen
 /// (PreToolUse)"): `perl` with `IO::Socket::UNIX` and `JSON::PP`, else
 /// `python3` with `json` and the built-in `_signal` (the checker arms its
