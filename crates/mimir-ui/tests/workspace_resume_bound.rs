@@ -382,3 +382,165 @@ fn a_wish_that_waits_at_a_question_ends_with_its_time(cx: &mut TestAppContext) {
     assert!(notice.contains("question"), "{notice}");
     names_no_command(&notice);
 }
+
+// The order on every path (finding R5-L10 of the review of w-resume-5):
+// the pane of a session that resumes isolated is isolated BEFORE the core
+// is asked to type into it for the first time. The core refuses a line for
+// a pane it was not told is isolated, and the program tells it of an
+// isolation when the workspace tells its owner (`WorkspaceEvent::Isolated`,
+// `main.rs`): so the telling has to come first.
+
+/// Notes every isolation the workspace tells its owner from now on, each
+/// with how many requests to type into that very pane the core had got by
+/// then.
+fn isolations_with_typings_before(setup: &mut Setup) -> Rc<RefCell<Vec<(u64, usize)>>> {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let core = setup.core.clone();
+    setup.cx.update(|_, cx| {
+        let seen = seen.clone();
+        cx.subscribe(&setup.workspace, move |_, event: &WorkspaceEvent, _| {
+            if let WorkspaceEvent::Isolated {
+                pane,
+                isolated: true,
+            } = event
+            {
+                let before = core
+                    .requests
+                    .borrow()
+                    .iter()
+                    .filter(|request| {
+                        matches!(request, Request::TypeResume { pane: asked, .. } if asked == pane)
+                    })
+                    .count();
+                seen.borrow_mut().push((pane.0, before));
+            }
+        })
+        .detach();
+    });
+    seen
+}
+
+/// The pane asks where its profile, whose seal does not count, leads, and
+/// its program has ended: the question stands in it.
+fn asks_about_its_way(setup: &mut Setup, pane: u64) {
+    use mimir_proto::ssh::{KnownHostsCheck, UnconfirmedWay, WayHop};
+    setup.event(Event::PaneUnreached {
+        pane: PaneId(pane),
+        failure: ConnectFailure::UnconfirmedWay {
+            way: Box::new(UnconfirmedWay {
+                host: WayHop {
+                    user: "dev".to_owned(),
+                    host: "10.6.6.6".to_owned(),
+                    port: 22,
+                },
+                jumps: Vec::new(),
+                why: mimir_proto::ProfileRestriction::VaultLocked,
+                known_hosts: KnownHostsCheck::NotChecked,
+                last: None,
+                shell_settings: None,
+                shell_diff: None,
+            }),
+        },
+    });
+    setup.event(Event::PaneExited {
+        pane: PaneId(pane),
+        exit: Exit::Lost,
+    });
+    assert!(painted_at(setup, "way-question").is_some());
+}
+
+/// Clicks an answer of the question in the pane, once it has stood.
+fn answer(setup: &mut Setup, name: &str) {
+    let_the_question_be_read(setup);
+    let at = painted_at(setup, name).unwrap_or_else(|| panic!("no {name}"));
+    setup.cx.simulate_click(at.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+}
+
+// R5-L10, this machine. Fails if `Workspace::type_resume` in
+// `src/workspace/past_sessions.rs` isolates the pane only after it has
+// asked the core (move `self.set_isolated(pane, true, cx)` behind the
+// first `this.client.send(request)`), or not at all.
+#[gpui::test]
+fn on_this_machine_the_pane_is_isolated_before_the_core_is_asked_to_type(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    core_lists(&mut setup, vec![past(Some(LINE), true)]);
+    let seen = isolations_with_typings_before(&mut setup);
+
+    resume_on(&mut setup, 0);
+    setup.announce(3);
+
+    assert_eq!(*seen.borrow(), [(3, 0)]);
+    assert_eq!(typings(&mut setup), [typing_of(3, Some(LINE))]);
+}
+
+// R5-L10, a host. Fails if the pane a connect opens for a wish gets its
+// first request before `type_resume` has isolated it (`connect_answered`
+// in `src/workspace.rs` asking the core itself in the place of calling
+// `type_resume`).
+#[gpui::test]
+fn on_a_host_the_pane_is_isolated_before_the_core_is_asked_to_type(cx: &mut TestAppContext) {
+    let mut setup = with_a_pane_on_the_build_box(cx);
+    core_lists(&mut setup, vec![past(Some(LINE), true)]);
+    let seen = isolations_with_typings_before(&mut setup);
+
+    resume_on(&mut setup, 1);
+    setup.announce(4);
+
+    assert_eq!(*seen.borrow(), [(4, 0)]);
+    assert_eq!(typings(&mut setup), [typing_of(4, Some(LINE))]);
+}
+
+// R5-L10, a wish carried over a question. Fails if the wish that goes on
+// to the pane the user's answer opens loses that it resumes isolated
+// (`Past::wish_for_connect` handing on a `Wanted` with `isolated: false`),
+// or if that pane is asked before it is isolated.
+#[gpui::test]
+fn the_pane_an_answer_opens_is_isolated_before_the_core_is_asked_to_type(cx: &mut TestAppContext) {
+    let mut setup = with_a_pane_on_the_build_box(cx);
+    core_lists(&mut setup, vec![past(Some(LINE), true)]);
+    setup
+        .core
+        .resume_answers
+        .borrow_mut()
+        .extend([not_yet(), not_yet()]);
+    let seen = isolations_with_typings_before(&mut setup);
+    resume_on(&mut setup, 1);
+    setup.announce(4);
+    assert_eq!(typings(&mut setup), [typing_of(4, Some(LINE))]);
+
+    asks_about_its_way(&mut setup, 4);
+    answer(&mut setup, "way-answer-connect");
+
+    // Both panes of the wish, each before its first request.
+    assert_eq!(*seen.borrow(), [(4, 0), (5, 0)]);
+    assert_eq!(typings(&mut setup), [typing_of(5, Some(LINE))]);
+}
+
+// R5-L10, the further pane after a password. Fails if the wish that goes
+// on in one more pane loses that it resumes isolated (`isolated` dropped
+// where `src/workspace/past_sessions/wishes.rs` makes the `Wanted` of the
+// further pane), or if that pane is asked before it is isolated.
+#[gpui::test]
+fn the_further_pane_after_a_password_is_isolated_before_the_core_is_asked(cx: &mut TestAppContext) {
+    let mut setup = with_a_pane_on_the_build_box(cx);
+    core_lists(&mut setup, vec![past(Some(LINE), true)]);
+    setup
+        .core
+        .resume_answers
+        .borrow_mut()
+        .extend([not_yet(), not_yet(), refused_for_good()]);
+    let seen = isolations_with_typings_before(&mut setup);
+    resume_on(&mut setup, 1);
+    setup.announce(4);
+    setup.cx.simulate_input("not-a-real-password");
+    setup.cx.run_until_parked();
+    setup.core.shell_waits.set(Some(Some(true)));
+    pass(&mut setup, Duration::from_secs(3));
+    setup.announce(5);
+    pass(&mut setup, Duration::from_secs(1));
+
+    assert_eq!(*seen.borrow(), [(4, 0), (5, 0)]);
+    let typed = typings(&mut setup);
+    assert!(typed.contains(&typing_of(5, Some(LINE))), "{typed:?}");
+}
